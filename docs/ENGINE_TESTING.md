@@ -4,12 +4,12 @@
 
 Last updated: 2026-12-05
 
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1091 passed,
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1097 passed,
   0 failed, 0 ignored.
   - lode-css 291 (75 unit, 131 in `tests/css.rs`, 22 in `tests/calc.rs`, 40 in
-    `tests/custom_properties.rs`, 13 in `tests/layer.rs`, 10 in `tests/pseudo.rs`), lode-dom 8,
-    lode-fuzz 18 (3 unit, 15 in `tests/regressions.rs`), lode-html 59 (24 unit, 34 robustness, 1
-    html5lib conformance harness), lode-layout 319, lode-paint 189, lode-text 12, lode-shell 13 (6
+    `tests/custom_properties.rs`, 13 in `tests/layer.rs`, 10 in `tests/pseudo.rs`), lode-dom 11,
+    lode-fuzz 18 (3 unit, 15 in `tests/regressions.rs`), lode-html 61 (26 unit, 34 robustness, 1
+    html5lib conformance harness), lode-layout 320, lode-paint 189, lode-text 12, lode-shell 13 (6
     unit, 7 CLI), lodestone 182 (61 API tests, 6 in `tests/absolute_position.rs`, 12 in
     `tests/borders.rs`, 8 in `tests/box_shadow.rs`, 3 in `tests/font_units.rs`, 7 in
     `tests/generated_content.rs`, 14 in `tests/gradients.rs`, 15 in `tests/hit_test.rs`, 3 in
@@ -83,6 +83,11 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
     ancestor counting Bloom filter and budgets (see [SECURITY_MODEL.md](SECURITY_MODEL.md)).
   - Each frame cost as much as the whole document. Rendering now translates and culls; it is still
     linear in the number of display items per frame.
+  - Nested flex containers re-measured the intrinsic width of their whole subtree at every level
+    (found by `lode-fuzz` seed 1, iterations 16 and 2615: 2.4 s and 2.9 s for 75 KB and 49 KB).
+    The intrinsic size is now memoized on the box (`BoxNode::intrinsic`), so the text is measured
+    once: the same inputs lay out in 36 ms and 22 ms (layout stage), and the test
+    `nested_flex_items_measure_their_text_once` counts the shaping calls.
 - Adversarial pages can hit the matching budget. Selectors that still need an ancestor walk then
   stop matching. This is a deliberate deviation that affects only such pages.
 - The `~` combinator scans at most 512 sibling steps per match. `a ~ b` does not match when the

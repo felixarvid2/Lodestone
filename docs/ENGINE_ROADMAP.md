@@ -5,9 +5,9 @@
 Last updated: 2026-12-05
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1091 passed,
-  0 failed, 0 ignored. Per crate: lode-css 291, lode-dom 8, lode-fuzz 18, lode-html 59,
-  lode-layout 319, lode-paint 189, lode-text 12, lodestone 182, lode-shell 13.
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1097 passed,
+  0 failed, 0 ignored. Per crate: lode-css 291, lode-dom 11, lode-fuzz 18, lode-html 61,
+  lode-layout 320, lode-paint 189, lode-text 12, lodestone 182, lode-shell 13.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -34,7 +34,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 | Task | Content | Status |
 |---|---|---|
 | M1.1 | Skeleton, CI, docs | **Implemented** (`.github/workflows/ci.yml`: fmt, clippy, test, deny, independence check) |
-| M1.2 | DOM (`lode-dom`) | **Implemented** (8 unit tests) |
+| M1.2 | DOM (`lode-dom`) | **Implemented** (11 unit tests) |
 | M1.3 | Tokenizer (`lode-html`) | **Implemented** (`lode-html`, minimal scope) |
 | M1.4 | Tree builder (`lode-html`) | **Implemented** (`lode-html`; html5lib tree-construction harness: 1577 passed, 0 failed, 298 skipped; see ENGINE_TESTING) |
 | M1.5 | CSS parser (`lode-css`) | **Implemented** (`lode-css`) |
@@ -54,6 +54,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   bogus comments). `<![CDATA[` is always a bogus comment (no foreign content).
 - Tree builder: WHATWG tree construction. **Implemented** (no foreign content). Caps: 512 open elements (deeper elements are appended but not pushed), 512 attributes per tag, 1000 recorded errors,
   64 entries in the active formatting list.
+- Element and attribute namespaces: **Implemented** in the DOM (`Namespace`, `create_element_in`,
+  `Attribute` prefixes and `qualified_name`; HTML names are lower-cased, foreign names keep their
+  case; `document_element`, `head`, `body`, `child_element` and `title` are HTML-only; the html5lib
+  dump prints `<svg svg>`, `<math math>` and `xlink href="..."`). The parser still creates only
+  HTML elements, because the foreign content rules are not implemented yet.
 - Quirks and limited-quirks mode: **Implemented** from the spec's doctype name, public and
   system identifier lists.
 - Adoption agency algorithm (misnested formatting elements): **Implemented** (bounded)

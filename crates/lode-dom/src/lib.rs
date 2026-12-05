@@ -5,8 +5,11 @@
 //! elsewhere never dangle; it can be re-inserted. There is no garbage collection
 //! of detached nodes yet.
 //!
-//! Element and attribute names are stored lower-cased (HTML namespace only).
+//! Every element carries a [`Namespace`]. HTML element and attribute names are
+//! stored lower-cased; a name in another namespace keeps the case it is given
+//! (the HTML parser applies the tag-name and attribute adjustments first).
 
+use std::borrow::Cow;
 use std::fmt;
 
 /// Index of a node inside its [`Document`]'s arena.
@@ -27,64 +30,172 @@ impl fmt::Debug for NodeId {
     }
 }
 
-/// One attribute of an element. `name` is lower-case.
+/// The namespace of an element (the DOM's "namespace").
+///
+/// The HTML parser creates HTML elements in [`Namespace::Html`] and foreign
+/// content (`svg`, `math` and their descendants) in the other namespaces.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Namespace {
+    /// The HTML namespace, `http://www.w3.org/1999/xhtml`.
+    #[default]
+    Html,
+    /// The SVG namespace, `http://www.w3.org/2000/svg`.
+    Svg,
+    /// The MathML namespace, `http://www.w3.org/1998/Math/MathML`.
+    MathMl,
+}
+
+/// One attribute of an element. `name` is the local name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attribute {
+    /// Namespace prefix (`xlink`, `xml` or `xmlns`) from the parser's foreign
+    /// attribute adjustments; `None` for an unprefixed attribute.
+    pub prefix: Option<String>,
+    /// Local name. Lower-case for an HTML element; a foreign name keeps the
+    /// case the parser adjusted it to.
     pub name: String,
     pub value: String,
 }
 
 impl Attribute {
+    /// An unprefixed attribute, whose name is kept as given. The parser
+    /// lower-cases HTML attribute names; [`ElementData::new_in`] also lower-cases
+    /// them for an HTML element.
     pub fn new(name: impl Into<String>, value: impl Into<String>) -> Self {
         Attribute {
-            name: name.into().to_ascii_lowercase(),
+            prefix: None,
+            name: name.into(),
             value: value.into(),
         }
+    }
+
+    /// An attribute with a namespace prefix, as the parser's foreign attribute
+    /// adjustments produce it (`xlink:href` becomes prefix `xlink`, local name
+    /// `href`). Names are kept as given.
+    pub fn new_with_prefix(
+        prefix: impl Into<String>,
+        name: impl Into<String>,
+        value: impl Into<String>,
+    ) -> Self {
+        Attribute {
+            prefix: Some(prefix.into()),
+            name: name.into(),
+            value: value.into(),
+        }
+    }
+
+    /// The qualified name (`prefix:local`), as written in the source.
+    pub fn qualified_name(&self) -> Cow<'_, str> {
+        match &self.prefix {
+            Some(prefix) => Cow::Owned(format!("{prefix}:{}", self.name)),
+            None => Cow::Borrowed(self.name.as_str()),
+        }
+    }
+}
+
+/// True if the two attributes have the same qualified name under the name rules
+/// of `namespace`: ASCII case-insensitive for HTML, exact otherwise.
+fn same_name(a: &Attribute, b: &Attribute, namespace: Namespace) -> bool {
+    let (a, b) = (a.qualified_name(), b.qualified_name());
+    if namespace == Namespace::Html {
+        a.eq_ignore_ascii_case(&b)
+    } else {
+        a == b
     }
 }
 
 /// Data carried by an element node.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ElementData {
-    /// Lower-case local name, e.g. `"div"`.
+    /// The element's namespace.
+    pub namespace: Namespace,
+    /// Local name, e.g. `"div"`. Lower-case in the HTML namespace; in another
+    /// namespace it keeps the case the parser adjusted it to (`"foreignObject"`).
     pub name: String,
     /// Attributes in source order, without duplicates (first one wins, as in HTML).
     pub attrs: Vec<Attribute>,
 }
 
 impl ElementData {
+    /// An HTML element.
     pub fn new(name: impl Into<String>, attrs: Vec<Attribute>) -> Self {
+        Self::new_in(Namespace::Html, name, attrs)
+    }
+
+    /// An element in `namespace`. HTML names are lower-cased; a name in another
+    /// namespace is kept as given, because the parser has already applied the
+    /// tag-name and attribute adjustments.
+    pub fn new_in(namespace: Namespace, name: impl Into<String>, attrs: Vec<Attribute>) -> Self {
+        let mut name = name.into();
+        if namespace == Namespace::Html {
+            name.make_ascii_lowercase();
+        }
         let mut out: Vec<Attribute> = Vec::with_capacity(attrs.len());
-        for a in attrs {
-            let a = Attribute::new(a.name, a.value);
-            if !out.iter().any(|b| b.name == a.name) {
+        for mut a in attrs {
+            if namespace == Namespace::Html {
+                a.name.make_ascii_lowercase();
+            }
+            if !out.iter().any(|b| same_name(&a, b, namespace)) {
                 out.push(a);
             }
         }
         ElementData {
-            name: name.into().to_ascii_lowercase(),
+            namespace,
+            name,
             attrs: out,
         }
     }
 
-    /// Value of the attribute `name` (case-insensitive).
-    pub fn attr(&self, name: &str) -> Option<&str> {
-        self.attrs
-            .iter()
-            .find(|a| a.name.eq_ignore_ascii_case(name))
-            .map(|a| a.value.as_str())
+    /// The position of the attribute whose qualified name is `name`. Matching
+    /// is ASCII case-insensitive for an HTML element and exact otherwise.
+    fn position_of(&self, name: &str) -> Option<usize> {
+        let html = self.namespace == Namespace::Html;
+        self.attrs.iter().position(|a| {
+            let qualified = a.qualified_name();
+            if html {
+                qualified.eq_ignore_ascii_case(name)
+            } else {
+                qualified == name
+            }
+        })
     }
 
-    /// Sets or replaces an attribute.
+    /// Value of the attribute `name` (case-insensitive for an HTML element).
+    pub fn attr(&self, name: &str) -> Option<&str> {
+        self.position_of(name).map(|i| self.attrs[i].value.as_str())
+    }
+
+    /// Sets or replaces an attribute. For a foreign element a `prefix:local`
+    /// name is stored with its prefix.
     pub fn set_attr(&mut self, name: &str, value: impl Into<String>) {
-        let name = name.to_ascii_lowercase();
-        match self.attrs.iter_mut().find(|a| a.name == name) {
-            Some(a) => a.value = value.into(),
-            None => self.attrs.push(Attribute {
-                name,
-                value: value.into(),
-            }),
+        if let Some(i) = self.position_of(name) {
+            self.attrs[i].value = value.into();
+            return;
         }
+        let value = value.into();
+        let attr = if self.namespace == Namespace::Html {
+            Attribute {
+                prefix: None,
+                name: name.to_ascii_lowercase(),
+                value,
+            }
+        } else if let Some((prefix, local)) = name.split_once(':')
+            && !prefix.is_empty()
+            && !local.is_empty()
+        {
+            Attribute {
+                prefix: Some(prefix.to_string()),
+                name: local.to_string(),
+                value,
+            }
+        } else {
+            Attribute {
+                prefix: None,
+                name: name.to_string(),
+                value,
+            }
+        };
+        self.attrs.push(attr);
     }
 
     /// The `id` attribute, if present and non-empty.
@@ -256,15 +367,38 @@ impl Document {
             .is_some_and(|e| e.name.eq_ignore_ascii_case(name))
     }
 
+    /// True if `id` is an element in the HTML namespace.
+    pub fn is_html_element(&self, id: NodeId) -> bool {
+        self.namespace(id) == Some(Namespace::Html)
+    }
+
+    /// The namespace of element `id`, or `None` if `id` is not an element.
+    pub fn namespace(&self, id: NodeId) -> Option<Namespace> {
+        self.element(id).map(|e| e.namespace)
+    }
+
     fn push(&mut self, data: NodeData) -> NodeId {
         let id = NodeId(u32::try_from(self.nodes.len()).expect("too many DOM nodes"));
         self.nodes.push(Self::raw(data));
         id
     }
 
-    /// Creates a detached element.
+    /// Creates a detached HTML element.
     pub fn create_element(&mut self, name: &str, attrs: Vec<Attribute>) -> NodeId {
         self.push(NodeData::Element(ElementData::new(name, attrs)))
+    }
+
+    /// Creates a detached element in `namespace`. The HTML parser uses this for
+    /// foreign content; a name outside the HTML namespace keeps its case.
+    pub fn create_element_in(
+        &mut self,
+        namespace: Namespace,
+        name: &str,
+        attrs: Vec<Attribute>,
+    ) -> NodeId {
+        self.push(NodeData::Element(ElementData::new_in(
+            namespace, name, attrs,
+        )))
     }
 
     /// Creates a detached text node.
@@ -473,15 +607,16 @@ impl Document {
         s
     }
 
-    /// The first child element of `parent` named `name`.
+    /// The first HTML child element of `parent` named `name`.
     pub fn child_element(&self, parent: NodeId, name: &str) -> Option<NodeId> {
-        self.children(parent).find(|&c| self.is_element(c, name))
+        self.children(parent)
+            .find(|&c| self.is_html_element(c) && self.is_element(c, name))
     }
 
-    /// The root element (`<html>`), if any.
+    /// The document element: the first HTML element child of the document node.
     pub fn document_element(&self) -> Option<NodeId> {
         self.children(self.root())
-            .find(|&c| self.element(c).is_some())
+            .find(|&c| self.is_html_element(c))
     }
 
     pub fn head(&self) -> Option<NodeId> {
@@ -492,13 +627,13 @@ impl Document {
         self.child_element(self.document_element()?, "body")
     }
 
-    /// The document title: text of the first `<title>` element that is not
+    /// The document title: text of the first HTML `<title>` element that is not
     /// inside template contents, with whitespace collapsed and trimmed, as the
-    /// HTML standard specifies.
+    /// HTML standard specifies. A foreign `title` (in SVG) does not count.
     pub fn title(&self) -> Option<String> {
-        let t = self
-            .descendants(self.root())
-            .find(|&n| self.is_element(n, "title") && !self.in_template_contents(n))?;
+        let t = self.descendants(self.root()).find(|&n| {
+            self.is_html_element(n) && self.is_element(n, "title") && !self.in_template_contents(n)
+        })?;
         Some(
             self.text_content(t)
                 .split_ascii_whitespace()
@@ -686,6 +821,98 @@ mod tests {
         let mut e = e;
         e.set_attr("Title", "x");
         assert_eq!(e.attr("title"), Some("x"));
+        assert_eq!(
+            e.attr("TITLE"),
+            Some("x"),
+            "HTML names are case-insensitive"
+        );
+    }
+
+    #[test]
+    fn foreign_elements_keep_their_case() {
+        let mut d = Document::new();
+        let svg = d.create_element_in(Namespace::Svg, "svg", vec![]);
+        let fo = d.create_element_in(Namespace::Svg, "foreignObject", vec![]);
+        let math = d.create_element_in(Namespace::MathMl, "math", vec![]);
+        assert_eq!(d.namespace(svg), Some(Namespace::Svg));
+        assert_eq!(d.namespace(math), Some(Namespace::MathMl));
+        assert!(!d.is_html_element(svg));
+        assert!(!d.is_html_element(math));
+        assert_eq!(d.element(fo).unwrap().name, "foreignObject");
+        assert_eq!(d.namespace(d.root()), None, "the document node");
+        // An HTML name is still lower-cased in `create_element`.
+        let div = el(&mut d, "DIV");
+        assert_eq!(d.element(div).unwrap().name, "div");
+        assert!(d.is_html_element(div));
+    }
+
+    #[test]
+    fn foreign_elements_are_not_document_elements_or_titles() {
+        let mut d = Document::new();
+        let math = d.create_element_in(Namespace::MathMl, "math", vec![]);
+        d.append_child(d.root(), math).unwrap();
+        assert_eq!(d.document_element(), None, "a foreign root element");
+        assert_eq!(d.head(), None);
+        assert_eq!(d.body(), None);
+        let title = d.create_element_in(Namespace::Svg, "title", vec![]);
+        d.append_child(math, title).unwrap();
+        d.append_text(title, "foreign");
+        assert_eq!(d.title(), None, "a foreign title is not the document title");
+        let svg = d.create_element_in(Namespace::Svg, "svg", vec![]);
+        d.append_child(math, svg).unwrap();
+        let p = d.create_element_in(Namespace::Svg, "p", vec![]);
+        d.append_child(svg, p).unwrap();
+        assert_eq!(d.child_element(svg, "p"), None, "a foreign child");
+        // An HTML document element wins over an earlier foreign one.
+        let html = el(&mut d, "html");
+        d.append_child(d.root(), html).unwrap();
+        assert_eq!(d.document_element(), Some(html));
+    }
+
+    #[test]
+    fn attribute_prefixes() {
+        let e = ElementData::new_in(
+            Namespace::Svg,
+            "g",
+            vec![
+                Attribute::new_with_prefix("xlink", "href", "foo"),
+                Attribute::new_with_prefix("xml", "lang", "en"),
+                Attribute::new("viewBox", "0 0 1 1"),
+            ],
+        );
+        assert_eq!(e.attr("xlink:href"), Some("foo"));
+        assert_eq!(e.attr("xml:lang"), Some("en"));
+        assert_eq!(e.attr("viewBox"), Some("0 0 1 1"));
+        assert_eq!(e.attr("viewbox"), None, "foreign names are case-sensitive");
+        assert_eq!(e.attr("XLINK:HREF"), None);
+        assert_eq!(
+            e.attrs
+                .iter()
+                .map(|a| a.qualified_name().into_owned())
+                .collect::<Vec<_>>(),
+            ["xlink:href", "xml:lang", "viewBox"]
+        );
+        // A repeated qualified name is dropped (the first one wins).
+        let e = ElementData::new_in(
+            Namespace::Svg,
+            "g",
+            vec![
+                Attribute::new_with_prefix("xlink", "href", "first"),
+                Attribute::new_with_prefix("xlink", "href", "second"),
+                Attribute::new("viewBox", "a"),
+                Attribute::new("viewbox", "b"),
+            ],
+        );
+        assert_eq!(e.attrs.len(), 3, "case-sensitive duplicates are kept");
+        assert_eq!(e.attr("xlink:href"), Some("first"));
+        // `set_attr` splits a prefix, and a `viewbox` stays distinct.
+        let mut e = e;
+        e.set_attr("xml:lang", "de");
+        assert_eq!(e.attr("xml:lang"), Some("de"));
+        assert_eq!(e.attrs.len(), 4);
+        e.set_attr("xlink:href", "replaced");
+        assert_eq!(e.attr("xlink:href"), Some("replaced"));
+        assert_eq!(e.attrs.len(), 4, "an existing name is replaced");
     }
 
     #[test]

@@ -65,6 +65,9 @@ pub(crate) struct BoxNode {
     /// Out-of-flow (`position: absolute | fixed`) child boxes, in tree order. They take no part
     /// in `content`, so normal flow and intrinsic sizing never see them.
     pub abs: Vec<AbsChild>,
+    /// Min-/max-content widths of the content box, measured once (see
+    /// [`crate::intrinsic`]). A nested flex container asks for them at every level.
+    pub intrinsic: Cell<Option<crate::intrinsic::Intrinsic>>,
 }
 
 /// An out-of-flow box and where it would have been in flow (its static position).
@@ -176,6 +179,7 @@ impl Builder<'_> {
             content,
             marker: None,
             abs,
+            intrinsic: Cell::new(None),
         }
     }
 
@@ -235,6 +239,7 @@ impl Builder<'_> {
             content: BoxContent::Blocks(items),
             marker: None,
             abs,
+            intrinsic: Cell::new(None),
         }
     }
 
@@ -446,6 +451,7 @@ impl Builder<'_> {
                     content,
                     abs,
                     marker: None,
+                    intrinsic: Cell::new(None),
                 }));
             }
             Display::InlineBlock => {
@@ -457,6 +463,7 @@ impl Builder<'_> {
                     content,
                     abs,
                     marker: None,
+                    intrinsic: Cell::new(None),
                 };
                 // The opacity of the inline elements around the box applies to it as a whole.
                 node.style.opacity = ps.opacity.clamp(0.0, 1.0) * alpha;
@@ -484,6 +491,7 @@ impl Builder<'_> {
                     content: BoxContent::Blocks(items),
                     abs: Vec::new(),
                     marker: None,
+                    intrinsic: Cell::new(None),
                 };
                 if ps.display == Display::Flex {
                     out.push(Child::Block(node));
@@ -625,6 +633,7 @@ fn group(
             content: BoxContent::Inline(items),
             marker: None,
             abs: Vec::new(),
+            intrinsic: Cell::new(None),
         });
         for i in pending {
             if let Some(a) = abs.get_mut(i) {
@@ -676,6 +685,7 @@ fn flush_anonymous(
         content: BoxContent::Inline(taken),
         marker: None,
         abs: Vec::new(),
+        intrinsic: Cell::new(None),
     });
 }
 

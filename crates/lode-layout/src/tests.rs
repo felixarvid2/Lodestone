@@ -7215,6 +7215,57 @@ mod flex_tests {
     }
 
     #[test]
+    fn nested_flex_items_measure_their_text_once() {
+        // Each nesting level used to compute the intrinsic width of its whole subtree, so the
+        // same text was shaped once per level. `BoxNode`'s memo makes it once per box.
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Counting(AtomicUsize);
+        impl TextSystem for Counting {
+            fn select(&self, q: &FontQuery) -> FontId {
+                FakeText.select(q)
+            }
+            fn metrics(&self, f: FontId, size: f32) -> FontMetrics {
+                FakeText.metrics(f, size)
+            }
+            fn decoration_metrics(&self, f: FontId, size: f32) -> DecorationMetrics {
+                FakeText.decoration_metrics(f, size)
+            }
+            fn break_opportunities(&self, text: &str) -> Vec<BreakOpportunity> {
+                FakeText.break_opportunities(text)
+            }
+            fn shape(&self, f: FontId, size: f32, text: &str) -> ShapedRun {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                FakeText.shape(f, size, text)
+            }
+        }
+        let shapes = |levels: usize| {
+            let mut d = Doc::new();
+            let (_, body) = d.html_body();
+            let mut parent = body;
+            for _ in 0..levels {
+                parent = d.el(
+                    parent,
+                    "div",
+                    fx(|s| {
+                        s.flex_basis = FlexBasis::Size(LP::Percent(0.0));
+                        s.align_items = AlignItems::Baseline;
+                    }),
+                );
+            }
+            d.text(parent, &"word ".repeat(400));
+            let text = Counting(AtomicUsize::new(0));
+            let t = layout_with(&d.doc, &d.styles, &text, VIEWPORT);
+            assert_finite_box(t.root.as_ref().unwrap());
+            text.0.load(Ordering::Relaxed)
+        };
+        let shallow = shapes(1);
+        let deep = shapes(100);
+        assert!(shallow > 0);
+        assert_eq!(deep, shallow, "shaped once per nesting level");
+    }
+
+    #[test]
     fn nested_stretching_layouts_are_bounded() {
         // A chain of flex containers whose items stretch re-lays out the subtree at every
         // level; the global budget keeps this from going exponential.

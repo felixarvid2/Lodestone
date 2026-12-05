@@ -37,7 +37,7 @@ note = "`parse_fragment(context, html)` for HTML context elements: the context s
 [[category.feature]]
 name = "SVG and MathML (foreign content)"
 status = "planned"
-note = "`<![CDATA[` is a bogus comment until then"
+note = "The parser creates HTML elements only and `<![CDATA[` is a bogus comment; the DOM already stores element and attribute namespaces (`Namespace`, prefixes, qualified names)"
 
 [[category.feature]]
 name = "Encoding sniffing (`<meta charset>`, BOM)"

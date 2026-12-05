@@ -728,18 +728,14 @@ impl TreeBuilder {
             .collect()
     }
 
-    /// A new element with the same name and attributes as `id` (attributes are
-    /// copied directly: they are already de-duplicated).
+    /// A new element in the same namespace, with the same name and attributes
+    /// as `id`.
     fn clone_element(&mut self, id: NodeId) -> NodeId {
-        let (name, attrs) = match self.doc.element(id) {
-            Some(e) => (e.name.clone(), e.attrs.clone()),
-            None => (String::new(), Vec::new()),
+        let (namespace, name, attrs) = match self.doc.element(id) {
+            Some(e) => (e.namespace, e.name.clone(), e.attrs.clone()),
+            None => (lode_dom::Namespace::Html, String::new(), Vec::new()),
         };
-        let new = self.doc.create_element(&name, Vec::new());
-        if let Some(e) = self.doc.element_mut(new) {
-            e.attrs = attrs;
-        }
-        new
+        self.doc.create_element_in(namespace, &name, attrs)
     }
 
     /// The template contents node of `template`, or `template` itself if it has

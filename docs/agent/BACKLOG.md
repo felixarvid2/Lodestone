@@ -40,9 +40,20 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `input` and `select` start tags ("fragment case"). The 120 `#document-fragment` cases with an HTML
   context element run; the 49 foreign-context cases stay skipped (no foreign content). `BASELINE` is
   1577, 0 failed, 298 skipped, plus 9 robustness tests for fragment parsing.
-- [ ] Foreign content, part 1: SVG and MathML insertion in the tree builder, namespaces in the DOM,
+- [x] Foreign content, part 1: SVG and MathML insertion in the tree builder, namespaces in the DOM,
   attribute and tag-name adjustments, and `<![CDATA[` in foreign content. Run the matching
-  html5lib cases and raise `BASELINE`.
+  html5lib cases and raise `BASELINE`. Done: split into 1a and 1b after two failed attempts (the
+  foreign cases need breakout tags and integration points too, so the whole rule set was too large
+  for one run); part 2 is unchanged.
+- [x] Foreign content, part 1a: namespaces and foreign names in the DOM. Done: `Namespace` (`Html`,
+  `Svg`, `MathMl`), `ElementData::new_in` and its `namespace` field, `Attribute` prefix and
+  `qualified_name`, `Document::create_element_in` / `namespace` / `is_html_element`; `document_element`,
+  `head`, `body`, `child_element` and `title` only consider HTML elements; the html5lib dump writes
+  `<svg svg>`, `<math math>` and `xlink href="..."`. The parser still creates only HTML elements.
+- [ ] Foreign content, part 1b: the tree builder's foreign content rules: elements created in the
+  current node's namespace with the SVG tag-name and attribute adjustments, the MathML
+  `definitionURL` and the adjusted foreign attributes, and `<![CDATA[` in foreign content. The
+  skipped html5lib cases only all pass once part 2 is in, so `BASELINE` stays unchanged there.
 - [ ] Foreign content, part 2: breakout tags, `annotation-xml` and HTML integration points.
 
 ## CSS

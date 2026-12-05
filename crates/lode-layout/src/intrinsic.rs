@@ -96,9 +96,23 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         self.content_intrinsic(b)
     }
 
-    /// Min-/max-content widths of the content box of `b`.
+    /// Min-/max-content widths of the content box of `b`, measured once per box
+    /// (`BoxNode::intrinsic`). Nested flex containers ask for their items' intrinsic
+    /// sizes at every level, so without the memo the same text is measured once per
+    /// nesting level (see [`crate::flex`]).
     #[inline(never)]
     pub(crate) fn content_intrinsic(&self, b: &BoxNode) -> Intrinsic {
+        if let Some(i) = b.intrinsic.get() {
+            return i;
+        }
+        let i = self.content_intrinsic_uncached(b);
+        b.intrinsic.set(Some(i));
+        i
+    }
+
+    /// The uncached body of [`Self::content_intrinsic`]; recurses for a child.
+    #[inline(never)]
+    fn content_intrinsic_uncached(&self, b: &BoxNode) -> Intrinsic {
         match &b.content {
             // A single-line flex container in a row is as wide as its items side by side (the
             // sum of their contributions, CSS Flexbox 1 §9.9.1 simplified: flex factors and

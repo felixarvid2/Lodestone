@@ -31,6 +31,9 @@
 //!    negative), then cross-axis alignment. The reverse directions place the items from the
 //!    other end of the main axis; `start` / `end` stay on the same physical side.
 //!
+//! Intrinsic widths are memoized per box (`BoxNode::intrinsic`, see [`crate::intrinsic`]), so a
+//! chain of nested flex containers measures its text once rather than once per nesting level.
+//!
 //! Deviations (each is deliberate and bounded):
 //! - Out-of-flow children (`position: absolute | fixed`) are not items: box generation keeps them
 //!   in the container's `abs` list (anchor 0), so their static position is the start of the

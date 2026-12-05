@@ -18,15 +18,15 @@ Last updated: 2026-12-05
   roadmap for what is not included)
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1091 passed,
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1097 passed,
   0 failed, 0 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo deny check bans licenses sources` pass.
 - Detailed status and verified results: [docs/ENGINE_ROADMAP.md](docs/ENGINE_ROADMAP.md)
 
 | Crate | Purpose | Status |
 |---|---|---|
-| `lode-dom` | Arena DOM (`Document`, `NodeId`) | **Implemented** (8 unit tests) |
-| `lode-html` | HTML tokenizer and tree builder | **Implemented** (59 tests: 24 unit, 34 robustness, 1 html5lib conformance harness) |
+| `lode-dom` | Arena DOM (`Document`, `NodeId`); elements carry a namespace | **Implemented** (11 unit tests) |
+| `lode-html` | HTML tokenizer and tree builder | **Implemented** (61 tests: 26 unit, 34 robustness, 1 html5lib conformance harness) |
 | `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 291 tests) |
 | `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 12 tests) |
 | `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes, `position: relative | absolute | fixed`, single-line flexbox | **Implemented** (minimal scope; 319 tests) |
@@ -87,8 +87,9 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   scrolling is handled. `View::hit_test` finds the topmost element under a point (no
   `pointer-events`, no `opacity: 0` targets).
 - No subresources: images and external stylesheets are not loaded.
-- HTML: no SVG or MathML (foreign content), no encoding sniffing (input is UTF-8, invalid bytes
-  become U+FFFD). Fragment parsing (section 13.4) is implemented for HTML context elements; a
+- HTML: no SVG or MathML (foreign content): the parser creates only HTML elements, although the
+  DOM already stores element and attribute namespaces. No encoding sniffing (input is UTF-8, invalid
+  bytes become U+FFFD). Fragment parsing (section 13.4) is implemented for HTML context elements; a
   foreign context element (SVG or MathML) is not supported. A `template` element's contents are an
   arena node in the document tree, not a fragment with its own owner document.
 - CSS: selectors include `+`, `~`, the structural and `:nth-*` pseudo-classes, and `:not()`,
