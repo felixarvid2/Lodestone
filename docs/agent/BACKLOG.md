@@ -38,12 +38,18 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   context element sets the tokenizer state and the insertion mode, a template context pushes
   "in template" and counts as template contents for form start tags, and a `select` context ignores
   `input` and `select` start tags ("fragment case"). The 120 `#document-fragment` cases with an HTML
-  context element run; the 49 foreign-context cases stay skipped (no foreign content). `BASELINE` is
-  1577, 0 failed, 298 skipped, plus 9 robustness tests for fragment parsing.
-- [ ] Foreign content, part 1: SVG and MathML insertion in the tree builder, namespaces in the DOM,
+  context element run (foreign contexts followed in the next task). `BASELINE` is 1577, 0 failed,
+  298 skipped, plus 9 robustness tests for fragment parsing.
+- [x] Foreign content, part 1: SVG and MathML insertion in the tree builder, namespaces in the DOM,
   attribute and tag-name adjustments, and `<![CDATA[` in foreign content. Run the matching
   html5lib cases and raise `BASELINE`.
-- [ ] Foreign content, part 2: breakout tags, `annotation-xml` and HTML integration points.
+  Done: `Namespace` in `lode-dom` (`ElementData`, `create_element_in`, `is_html_element`,
+  `Attribute` prefixes), foreign insertion, adjustments and CDATA states in `lode-html`; `BASELINE`
+  is 1875 with 0 failed, 0 skipped (fragment contexts included), plus 11 new tests.
+- [x] Foreign content, part 2: breakout tags, `annotation-xml` and HTML integration points.
+  Done with part 1 (the html5lib cases need both): breakout start tags and `br`/`p` end tags pop
+  foreign elements, MathML text and HTML integration points dispatch to HTML rules; namespace-aware
+  scope, implied end tags, the special category and stack popping.
 
 ## CSS
 

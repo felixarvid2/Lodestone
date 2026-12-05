@@ -5,9 +5,9 @@
 Last updated: 2026-12-05
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 645 passed,
-  0 failed, 0 ignored. Per crate: lode-css 217, lode-dom 8,
-  lode-fuzz 17, lode-html 50, lode-layout 165, lode-paint 96,
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 660 passed,
+  0 failed, 0 ignored. Per crate: lode-css 217, lode-dom 9,
+  lode-fuzz 17, lode-html 64, lode-layout 165, lode-paint 96,
   lode-text 10, lodestone 74, lode-shell 8.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
@@ -37,7 +37,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 | M1.1 | Skeleton, CI, docs | **Implemented** (`.github/workflows/ci.yml`: fmt, clippy, test, deny, independence check) |
 | M1.2 | DOM (`lode-dom`) | **Implemented** (8 unit tests) |
 | M1.3 | Tokenizer (`lode-html`) | **Implemented** (`lode-html`, minimal scope) |
-| M1.4 | Tree builder (`lode-html`) | **Implemented** (`lode-html`; html5lib tree-construction harness: 1577 passed, 0 failed, 298 skipped; see ENGINE_TESTING) |
+| M1.4 | Tree builder (`lode-html`) | **Implemented** (`lode-html`; html5lib tree-construction harness: 1875 passed, 0 failed, 0 skipped; see ENGINE_TESTING) |
 | M1.5 | CSS parser (`lode-css`) | **Implemented** (`lode-css`) |
 | M1.6 | Cascade and computed style (`lode-css`) | **Implemented** (`lode-css`) |
 | M1.7 | Text (`lode-text`) | **Implemented** (`lode-text`, bundled fonts only) |
@@ -50,11 +50,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 ### HTML
 
-- Tokenizer: WHATWG state machine. **Implemented**, including the script-data escape states and
+- Tokenizer: WHATWG state machine. **Implemented**, including the script-data escape states,
   processing instructions (`<?target data?>`, with the `xml`/`xml-stylesheet` targets turned into
-  bogus comments). `<![CDATA[` is always a bogus comment (no foreign content).
-- Tree builder: WHATWG tree construction. **Implemented** (no foreign content). Caps: 512 open elements (deeper elements are appended but not pushed), 512 attributes per tag, 1000 recorded errors,
-  64 entries in the active formatting list.
+  bogus comments) and CDATA sections (`<![CDATA[`, a CDATA section when the adjusted current node
+  is not an HTML element and a bogus comment otherwise).
+- Tree builder: WHATWG tree construction. **Implemented**, including foreign content: SVG and MathML
+  namespaces in the DOM, the SVG tag-name and attribute adjustments, the MathML `definitionurl`
+  adjustment, the adjusted foreign attributes (`xlink:`, `xml:`, `xmlns`), breakout start tags and
+  `br`/`p` end tags, MathML text integration points and HTML integration points. Caps: 512 open
+  elements (deeper elements are appended but not pushed), 512 attributes per tag, 1000 recorded
+  errors, 64 entries in the active formatting list.
 - Quirks and limited-quirks mode: **Implemented** from the spec's doctype name, public and
   system identifier lists.
 - Adoption agency algorithm (misnested formatting elements): **Implemented** (bounded)
@@ -62,18 +67,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Select (current spec, `selectedcontent`), frameset, in-head-noscript and ruby: **Implemented**
 - Scripting flag (`ParserOptions::scripting`, off by default): **Implemented** (it switches
   `noscript` to raw text; `#script-on` html5lib cases run)
-- Fragment parsing (`parse_fragment`, section 13.4): **Implemented** for HTML context elements
-  (the context supplies the tokenizer state and the insertion mode; a template context pushes
-  "in template" and counts as template contents for form start tags; a `select` context ignores
-  `input` and `select` start tags). A foreign context element is not supported.
-- Scripting, SVG, MathML: not planned for M1
+- Fragment parsing (`parse_fragment`, section 13.4): **Implemented** for HTML, SVG and MathML
+  context elements (the context supplies its namespace, tokenizer state and insertion mode; a template
+  context pushes "in template" and counts as template contents for form start tags; a `select`
+  context ignores `input` and `select` start tags). The context element's attributes are not
+  available, so an `annotation-xml` context element is never an HTML integration point (a documented
+  deviation).
+- Scripting (execution) and SVG or MathML rendering: not planned for M1. Parsing foreign content
+  is implemented; layout and paint treat the elements as ordinary HTML-like boxes.
 - Encoding sniffing: not implemented (input is UTF-8; invalid bytes become U+FFFD)
 - Named character references: all 2231 defined by the standard. **Implemented**
 - html5lib-tests with a pass-count floor: the upstream tree-construction files (55 `.dat` files from
   web-platform-tests) are vendored in `crates/lode-html/tests/html5lib/`, alongside 46 hand-written
-  cases in `crates/lode-html/tests/conformance/`. Result: 1577 passed, 0 failed, 298 skipped. **Done**.
-- Not done: foreign content (SVG, MathML), including fragment cases whose context element is an SVG
-  or MathML element.
+  cases in `crates/lode-html/tests/conformance/`. Result: 1875 passed, 0 failed, 0 skipped. **Done**.
+  This includes the SVG/MathML foreign-content files and the fragment cases whose context element is
+  an SVG or MathML element.
 
 ### CSS
 
