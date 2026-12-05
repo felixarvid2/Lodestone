@@ -6,9 +6,11 @@
 //! upstream `.dat` file dropped into `tests/conformance/` or
 //! `tests/html5lib/` is picked up automatically. `#document-fragment` cases are
 //! parsed with the context element's local name (a fragment case whose context
-//! is an SVG or MathML element is skipped: foreign content is not implemented);
-//! cases whose expected tree contains an SVG/MathML element are skipped; and
-//! `#script-on` cases are parsed with the scripting flag set.
+//! is an SVG or MathML element is skipped: the context element has no
+//! namespace here); and `#script-on` cases are parsed with the scripting flag
+//! set. Foreign content (SVG and MathML namespaces, the SVG tag-name and
+//! attribute adjustments, CDATA sections, the breakout tags and the HTML
+//! integration points) is run.
 
 use lode_html::{
     ParserOptions, parse_fragment_with_options, parse_with_options, serialize_html5lib,
@@ -17,7 +19,7 @@ use lode_html::{
 use std::path::PathBuf;
 
 /// Non-regression floor: the number of cases that pass today.
-const BASELINE: usize = 1577;
+const BASELINE: usize = 1808;
 
 struct Case {
     data: String,
@@ -53,10 +55,7 @@ fn parse_dat(text: &str) -> Vec<Case> {
                 .as_deref()
                 .and_then(|c| c.split(' ').next())
                 .is_some_and(|ns| matches!(ns, "svg" | "math"));
-            let skip_case = *skip
-                || foreign_context
-                || expected.contains("<svg ")
-                || expected.contains("<math ");
+            let skip_case = *skip || foreign_context;
             cases.push(Case {
                 data: data.join("\n"),
                 expected,

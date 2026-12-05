@@ -4,7 +4,9 @@
 //! * The script data end tag open/name states are folded into one lookahead
 //!   ([`Tokenizer::raw_less_than`]); the observable tokens are the same.
 //! * The comment `<!--` nesting states only affect parse errors and are omitted.
-//! * `<![CDATA[` is always a bogus comment (there is no foreign content).
+//! * `<![CDATA[` is a CDATA section only when the tree builder says the
+//!   current node is in a foreign namespace (the markup declaration open state
+//!   consults "the current node"); otherwise it is a bogus comment.
 //! * Character tokens are coalesced into one [`Token::Character`] per run.
 //! * Processing instructions (`<?target data?>`, section 13.2.5.72) are tokenized
 //!   as the current spec does, except that the parser sanitizer configuration
@@ -92,6 +94,9 @@ enum St {
     PiData,
     PiQuestionable,
     BogusComment,
+    CdataSection,
+    CdataSectionBracket,
+    CdataSectionEnd,
     MarkupDeclOpen,
     CommentStart,
     CommentStartDash,
@@ -153,6 +158,9 @@ pub struct Tokenizer {
     text: String,
     finished: bool,
     last_start_tag: String,
+    /// Whether the tree builder's current node is not in the HTML namespace.
+    /// The markup declaration open state uses it to recognise CDATA sections.
+    in_foreign: bool,
     tag: TagBuilder,
     attr_name: String,
     attr_value: String,
@@ -210,6 +218,7 @@ impl Tokenizer {
             text: String::new(),
             finished: false,
             last_start_tag: String::new(),
+            in_foreign: false,
             tag: TagBuilder::default(),
             attr_name: String::new(),
             attr_value: String::new(),
@@ -232,6 +241,13 @@ impl Tokenizer {
             TextState::Script => St::Script,
             TextState::Plaintext => St::Plaintext,
         };
+    }
+
+    /// Tells the tokenizer whether the tree builder's current node is a foreign
+    /// element. Only the markup declaration open state reads it: `<![CDATA[`
+    /// starts a CDATA section only then, and is a bogus comment otherwise.
+    pub fn set_foreign(&mut self, in_foreign: bool) {
+        self.in_foreign = in_foreign;
     }
 
     /// Byte offset in the input of the next unread character.
@@ -1022,12 +1038,52 @@ impl Tokenizer {
                 } else if self.starts_with("DOCTYPE", true) {
                     self.pos += 7;
                     self.state = St::Doctype;
+                } else if self.in_foreign && self.starts_with("[CDATA[", false) {
+                    self.pos += 7;
+                    self.state = St::CdataSection;
                 } else {
                     self.err("incorrectly-opened-comment");
                     self.comment.clear();
                     self.state = St::BogusComment;
                 }
             }
+            St::CdataSection => match self.next() {
+                Some(']') => self.state = St::CdataSectionBracket,
+                Some(c) => self.emit_char(c),
+                None => {
+                    self.err("eof-in-cdata");
+                    self.eof();
+                }
+            },
+            St::CdataSectionBracket => match self.next() {
+                Some(']') => self.state = St::CdataSectionEnd,
+                Some(c) => {
+                    self.emit_char(']');
+                    self.back(Some(c));
+                    self.state = St::CdataSection;
+                }
+                None => {
+                    self.emit_char(']');
+                    self.err("eof-in-cdata");
+                    self.eof();
+                }
+            },
+            St::CdataSectionEnd => match self.next() {
+                Some(']') => self.emit_char(']'),
+                Some('>') => self.state = St::Data,
+                Some(c) => {
+                    self.emit_char(']');
+                    self.emit_char(']');
+                    self.back(Some(c));
+                    self.state = St::CdataSection;
+                }
+                None => {
+                    self.emit_char(']');
+                    self.emit_char(']');
+                    self.err("eof-in-cdata");
+                    self.eof();
+                }
+            },
             St::CommentStart => {
                 let c = self.next();
                 match c {
@@ -1478,6 +1534,22 @@ mod tests {
     #[test]
     fn crlf_normalised() {
         assert_eq!(toks("a\r\nb\rc"), vec![text("a\nb\nc")]);
+    }
+
+    #[test]
+    fn cdata_section() {
+        let mut t = Tokenizer::new("<![CDATA[x]]>");
+        t.set_foreign(true);
+        assert_eq!(t.next_token(), Token::Character("x".into()));
+        // Without the foreign flag it is a bogus comment.
+        let mut t = Tokenizer::new("<![CDATA[x]]>");
+        assert_eq!(t.next_token(), Token::Comment("[CDATA[x]]".into()));
+        // An unterminated section is text and an `eof-in-cdata` parse error.
+        let mut t = Tokenizer::new("<![CDATA[a]]");
+        t.set_foreign(true);
+        assert_eq!(t.next_token(), Token::Character("a]]".into()));
+        assert_eq!(t.next_token(), Token::Eof);
+        assert_eq!(t.take_errors()[0].message, "eof-in-cdata");
     }
 
     #[test]

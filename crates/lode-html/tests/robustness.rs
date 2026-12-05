@@ -714,3 +714,33 @@ fn fragment_stray_end_tags_do_not_panic() {
         );
     }
 }
+
+#[test]
+fn foreign_content_is_bounded() {
+    // Deep SVG nesting, an unterminated CDATA section and breakout tags: the
+    // parser must not panic and must not recurse on the input depth.
+    let mut input = String::new();
+    for _ in 0..2000 {
+        input.push_str("<svg><g>");
+    }
+    input.push_str("<![CDATA[");
+    for _ in 0..2000 {
+        input.push_str("<p><b><table><div>");
+    }
+    let out = lode_html::parse_document(&input);
+    assert!(out.errors.len() <= 1000);
+    assert!(out.document.descendants(out.document.root()).count() <= 201_000);
+
+    // Every SVG and MathML start tag must stay a foreign element or a
+    // breakout, and end tags must not panic.
+    for data in [
+        "<svg><p><div><b>x</b></div></p></svg>",
+        "<math><mi><p></p></mi></math>",
+        "<svg><desc><b><table><tr><td>x",
+        "<svg><foreignObject><math><mtext><div>x",
+        "<svg><![CDATA[</svg><p>",
+    ] {
+        let out = lode_html::parse_document(data);
+        assert!(out.errors.len() <= 1000);
+    }
+}

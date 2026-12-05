@@ -24,14 +24,21 @@
 //!   contents are parsed as markup; when it is on, they are raw text.
 //!   `selectedcontent` elements are filled with a copy of the selected option
 //!   after parsing.
+//! * Foreign content (section 13.2.6.5): SVG and MathML namespaces on
+//!   elements (with the SVG tag-name and attribute adjustments and the
+//!   adjusted `xlink`/`xml`/`xmlns` attributes), `<![CDATA[` sections, the
+//!   breakout start and end tags, MathML text integration points, SVG
+//!   `foreignObject`/`desc`/`title` and `annotation-xml` HTML integration
+//!   points, and the namespace-aware scope rules.
 //! * Fragment parsing ([`parse_fragment`], section 13.4): the context element
 //!   supplies its local name (the namespace is ignored) for the tokenizer
 //!   state, the insertion mode and the form element pointer. The result is the
 //!   root `html` element's children.
 //!
 //! # Not supported (yet)
-//! * SVG/MathML namespaces and foreign content (`svg`/`math` are ordinary
-//!   elements), encoding sniffing.
+//! * A fragment whose context element is an SVG or MathML element (the
+//!   context element is passed as a name, so it has no namespace), encoding
+//!   sniffing.
 //! * Template contents are a [`lode_dom::NodeData::TemplateContents`] node in
 //!   the arena, the template element's only child, rather than a fragment with
 //!   its own owner document.

@@ -22,7 +22,7 @@ note = "All states, including script-data escapes and processing instructions; 2
 [[category.feature]]
 name = "WHATWG tree construction"
 status = "supported"
-note = "Quirks modes, adoption agency, tables and foster parenting, select, frameset, ruby; scripting flag; html5lib: 1577 passed, 0 failed"
+note = "Quirks modes, adoption agency, tables and foster parenting, select, frameset, ruby; scripting flag; foreign content (SVG/MathML namespaces, adjustments, CDATA, breakout, integration points); html5lib: 1808 passed, 0 failed"
 
 [[category.feature]]
 name = "`<template>`"
@@ -36,8 +36,8 @@ note = "`parse_fragment(context, html)` for HTML context elements: the context s
 
 [[category.feature]]
 name = "SVG and MathML (foreign content)"
-status = "planned"
-note = "`<![CDATA[` is a bogus comment until then"
+status = "supported"
+note = "SVG/MathML namespaces, SVG tag-name and attribute adjustments, foreign attributes, `<![CDATA[` sections, breakout tags, HTML integration points; elements are parsed but not rendered; a fragment whose context element is SVG/MathML is not supported"
 
 [[category.feature]]
 name = "Encoding sniffing (`<meta charset>`, BOM)"

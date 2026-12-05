@@ -1,11 +1,18 @@
 # html5lib conformance failures
 
-Snapshot: 1577 passed, 0 failed, 298 skipped (46 of the passes are the hand-written
-`conformance/basic.dat` cases). Skipped = `#document-fragment` cases whose context element is an
-SVG or MathML element, and cases whose expected tree contains an SVG or MathML element (the
-harness skips any case whose expected tree contains `<svg ` or `<math `). Template contents are a
-`content` node, so `template.dat` and the template cases in `tests18.dat` now run. The eight
-`#script-on` cases run with `ParserOptions { scripting: true }`.
+Snapshot: 1808 passed, 0 failed, 67 skipped (46 of the passes are the hand-written
+`conformance/basic.dat` cases and 231 are foreign-content cases). Skipped = `#document-fragment`
+cases whose context element is an SVG or MathML element: the context element is passed as a name
+only, so it has no namespace. Template contents are a `content` node, so `template.dat` and the
+template cases in `tests18.dat` now run. The eight `#script-on` cases run with
+`ParserOptions { scripting: true }`.
+
+Foreign content (SVG and MathML namespaces, the SVG tag-name and attribute adjustments, the
+adjusted foreign attributes, `<![CDATA[` sections, the breakout tags, `font` with `color`/`face`/
+`size`, the `p`/`br` end-tag breakout, MathML text integration points, SVG `foreignObject`/`desc`/
+`title` integration points and `annotation-xml` with a `text/html` or `application/xhtml+xml`
+encoding) now runs; `svg.dat`, `math.dat`, `tests9.dat`, `tests10.dat`, `tests11.dat`,
+`tests21.dat` and `foreign-fragment.dat`'s HTML-context cases pass.
 
 Fragment parsing (`parse_fragment`, section 13.4) runs the `#document-fragment` cases with an HTML
 context element: the harness parses them with `parse_fragment_with_options(context, data)` and
@@ -35,5 +42,5 @@ entities02, inbody01, isindex, menuitem-element, noscript01, quirks01, ruby, scr
 tests2, tests3, tests5, tests8, tests14, tests15, tests16, tests17, tests22, tests23, tests24,
 tests25 and tricky01.
 
-Not covered by the run (skipped): foreign content (SVG/MathML), including fragment cases whose
-context element is an SVG or MathML element; fragment parsing is otherwise covered.
+Not covered by the run (skipped): fragment cases whose context element is an SVG or MathML
+element; fragment parsing is otherwise covered.

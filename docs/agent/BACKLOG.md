@@ -38,10 +38,20 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `input` and `select` start tags ("fragment case"). The 120 `#document-fragment` cases with an HTML
   context element run; the 49 foreign-context cases stay skipped (no foreign content). `BASELINE` is
   1577, 0 failed, 298 skipped, plus 9 robustness tests for fragment parsing.
-- [ ] Foreign content, part 1: SVG and MathML insertion in the tree builder, namespaces in the DOM,
+- [x] Foreign content, part 1: SVG and MathML insertion in the tree builder, namespaces in the DOM,
   attribute and tag-name adjustments, and `<![CDATA[` in foreign content. Run the matching
-  html5lib cases and raise `BASELINE`.
-- [ ] Foreign content, part 2: breakout tags, `annotation-xml` and HTML integration points.
+  html5lib cases and raise `BASELINE`. Done: `Namespace` on every `ElementData` (HTML names are
+  lower-cased; SVG names keep their adjusted case), prefixed attributes for `xlink:`/`xml:`/`xmlns:`,
+  `create_element_in`, the `foreign` insertion rules, the SVG tag-name and attribute adjustments,
+  `definitionURL`, CDATA sections in the tokenizer, and the namespace-aware stack helpers; 1808
+  passed, 0 failed, 67 skipped.
+- [x] Foreign content, part 2: breakout tags, `annotation-xml` and HTML integration points. Done in
+  the same run as part 1 (part 1 alone leaves these cases failing): the breakout start tags and
+  `font` with `color`/`face`/`size`, the `p`/`br` end-tag breakout, MathML text integration
+  points, SVG `foreignObject`/`desc`/`title` and `annotation-xml` integration points, the
+  dispatcher, and the scope rules that skip foreign elements (integration points are boundaries,
+  table scope ignores them); `BASELINE` is 1808. Fragment contexts that are SVG or MathML stay
+  unsupported.
 
 ## CSS
 

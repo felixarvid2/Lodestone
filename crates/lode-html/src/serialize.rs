@@ -1,6 +1,6 @@
 //! The html5lib-tests tree dump format.
 
-use lode_dom::{Document, NodeData, NodeId};
+use lode_dom::{Document, Namespace, NodeData, NodeId};
 use std::fmt::Write;
 
 /// Serializes `doc` the way the html5lib tree-construction tests expect:
@@ -61,11 +61,22 @@ fn serialize_children(doc: &Document, parent: NodeId) -> String {
                 let _ = write!(out, "| {indent}\"{t}\"");
             }
             NodeData::Element(e) => {
-                let _ = write!(out, "| {indent}<{}>", e.name);
+                // Foreign elements are printed as `<svg local>` or `<math
+                // local>`; HTML elements as `<local>`.
+                let ns = match e.namespace {
+                    Namespace::Html => "",
+                    Namespace::Svg => "svg ",
+                    Namespace::MathMl => "math ",
+                };
+                let _ = write!(out, "| {indent}<{ns}{}>", e.name);
                 let mut attrs: Vec<_> = e.attrs.iter().collect();
                 attrs.sort_by(|a, b| a.name.cmp(&b.name));
                 for a in attrs {
-                    let _ = write!(out, "\n| {indent}  {}=\"{}\"", a.name, a.value);
+                    let prefix = match a.prefix {
+                        Some(p) => format!("{p} "),
+                        None => String::new(),
+                    };
+                    let _ = write!(out, "\n| {indent}  {prefix}{}=\"{}\"", a.name, a.value);
                 }
             }
         }
