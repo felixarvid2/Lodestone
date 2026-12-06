@@ -994,6 +994,13 @@ pub struct DebugCounters {
     pub relayouts: u64,
     /// Display list builds.
     pub display_list_builds: u64,
+    /// Viewport rasterizations ([`View::render`] with a painted page).
+    pub rasters: u64,
+    /// Display items the rasterizer visited, summed over all rasterizations (the index skips
+    /// the items that cannot reach the viewport).
+    pub raster_items_visited: u64,
+    /// Items visited by the most recent rasterization.
+    pub last_raster_items_visited: u64,
 }
 
 /// A navigation request waiting for [`View::pump`] (or, in [`LoadMode::Immediate`], for the end of
@@ -1488,18 +1495,24 @@ impl View {
             self.viewport.scale_factor,
         );
         let image = match &self.page {
-            Some(page) if page.render_block.is_none() => lode_paint::rasterize_viewport_indexed(
-                &page.display_list,
-                &page.display_index,
-                &page.fonts.ctx,
-                w,
-                h,
-                scale,
-                lode_layout::Point {
-                    x: 0.0,
-                    y: self.scroll_y,
-                },
-            ),
+            Some(page) if page.render_block.is_none() => {
+                let (image, visited) = lode_paint::rasterize_viewport_counted(
+                    &page.display_list,
+                    Some(&page.display_index),
+                    &page.fonts.ctx,
+                    w,
+                    h,
+                    scale,
+                    lode_layout::Point {
+                        x: 0.0,
+                        y: self.scroll_y,
+                    },
+                );
+                self.counters.rasters += 1;
+                self.counters.raster_items_visited += visited as u64;
+                self.counters.last_raster_items_visited = visited as u64;
+                image
+            }
             // No document, or its first paint is waiting for stylesheets: a blank page.
             _ => {
                 let list = lode_paint::DisplayList {
@@ -1668,9 +1681,6 @@ impl View {
             page.dirty.relayout(&page.document);
         }
         self.queue_blocked_images();
-        if self.pending_subresources() == 0 {
-            self.release_load_finished();
-        }
     }
 
     /// Queues `LoadFinished` if it was held back for images.

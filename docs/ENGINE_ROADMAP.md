@@ -1406,6 +1406,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   visited (they are cheap and keep nesting identical), as are items with NaN extents, so the
   remaining per-frame cost is linear only in the number of push/pop items. Output is
   pixel-identical to the unindexed `rasterize_viewport`.
+  A seeded random-list test checks this (M3.11); `View::debug_counters` reports items visited per raster;
+  1080p raster of a 50 000 px page takes about 15-25 ms (see PHASE6_NETWORK_INPUT.md M3.11).
 - CPU rasterization with tiny-skia to RGBA. **Implemented**. Frame size is clamped to 1..=16384 px
   per side.
 - PNG encode and decode, image diff for reftests. **Implemented**
