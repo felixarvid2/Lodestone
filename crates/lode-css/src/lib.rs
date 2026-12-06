@@ -44,6 +44,7 @@ mod varmap;
 use crate::properties::Prop;
 pub use aspect::{MAX_ASPECT_RATIO, MIN_ASPECT_RATIO};
 pub use bidi::{MAX_AUTO_DIR_VISITS, first_strong};
+pub use cascade::MAX_FONT_SIZE;
 pub use clip_path::MAX_CLIP_PATH_POINTS;
 pub use content::{
     ContentItem, CounterOp, MAX_CONTENT_ITEMS, MAX_COUNTER_ENTRIES, MAX_QUOTE_BYTES,
@@ -64,8 +65,8 @@ pub use font_face::{
     MAX_FONT_FACE_SOURCES, MAX_FONT_NAME_BYTES, MAX_UNICODE_RANGES,
 };
 pub use font_features::{
-    FontFeatureSetting, FontVariantLigatures, FontVariantNumeric, MAX_FONT_FEATURES, NumericFigure,
-    NumericFraction, NumericSpacing,
+    FontFeatureSetting, FontKerning, FontSizeAdjust, FontVariantLigatures, FontVariantNumeric,
+    MAX_FONT_FEATURES, MAX_SIZE_ADJUST, NumericFigure, NumericFraction, NumericSpacing,
 };
 pub use properties::{Declaration, MAX_BOX_SHADOWS, MAX_CONTAINER_NAMES, MAX_CONTENT_BYTES};
 pub use registered::{MAX_INITIAL_TOKENS, MAX_PROPERTY_RULES, MAX_REGISTRATIONS, MAX_SYNTAX_BYTES};
@@ -1955,6 +1956,10 @@ pub struct ComputedStyle {
     /// Inherited. `font-feature-settings` (`normal` is the empty list); at most
     /// [`MAX_FONT_FEATURES`] entries.
     pub font_feature_settings: Vec<FontFeatureSetting>,
+    /// Inherited. `font-kerning` (see [`ComputedStyle::font_features`]).
+    pub font_kerning: FontKerning,
+    /// Inherited. `font-size-adjust`: layout scales the used `font-size` with it.
+    pub font_size_adjust: FontSizeAdjust,
     /// Inherited. `font-synthesis-weight: auto` (the initial value) lets the engine embolden
     /// text whose family has no bold face.
     pub font_synthesis_weight: bool,
@@ -2260,6 +2265,8 @@ impl Default for ComputedStyle {
             font_variant_ligatures: FontVariantLigatures::default(),
             font_variant_numeric: FontVariantNumeric::default(),
             font_feature_settings: Vec::new(),
+            font_kerning: FontKerning::Auto,
+            font_size_adjust: FontSizeAdjust::None,
             font_synthesis_weight: true,
             font_synthesis_style: true,
             font_synthesis_small_caps: true,
@@ -2446,6 +2453,8 @@ impl ComputedStyle {
             font_variant_ligatures: parent.font_variant_ligatures,
             font_variant_numeric: parent.font_variant_numeric,
             font_feature_settings: parent.font_feature_settings.clone(),
+            font_kerning: parent.font_kerning,
+            font_size_adjust: parent.font_size_adjust,
             font_synthesis_weight: parent.font_synthesis_weight,
             font_synthesis_style: parent.font_synthesis_style,
             font_synthesis_small_caps: parent.font_synthesis_small_caps,
@@ -2709,6 +2718,8 @@ impl StyledDocument {
                 Prop::FontFeatureSettings => {
                     s.font_feature_settings = fl.font_feature_settings.clone()
                 }
+                Prop::FontKerning => s.font_kerning = fl.font_kerning,
+                Prop::FontSizeAdjust => s.font_size_adjust = fl.font_size_adjust,
                 Prop::FontSynthesisWeight => s.font_synthesis_weight = fl.font_synthesis_weight,
                 Prop::FontSynthesisStyle => s.font_synthesis_style = fl.font_synthesis_style,
                 Prop::FontSynthesisSmallCaps => {
