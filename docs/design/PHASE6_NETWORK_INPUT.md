@@ -158,10 +158,10 @@ re-entered"), so its inputs must come from data the delegate owns.
   family, `data:` / `file:` load during the style pass (so the first layout already has them), `http(s)` on the worker
   pool through the same `Fetcher`, `ResourcePolicy` and `lode_net::policy` as images (mixed content blocks instead of
   upgrading). Workers read the body under `MAX_FONT_BYTES` and validate it with `lode_text::WebFont::parse` (TrueType,
-  OpenType, WOFF 1.0), so the embedder thread only registers a validated face. `font-display` behaves as `swap`: the
+  OpenType, WOFF 1.0, WOFF2), so the embedder thread only registers a validated face. `font-display` behaves as `swap`: the
   fallback is drawn until the face arrives, then `pump()` drops the shaped-text cache, marks a relayout and invalidates
   a frame, and `LoadFinished` waits for pending fonts like for images. Each page has its own `FontContext` fork. Not in
-  part 1: WOFF2, `local()`, font collections, variable axes, `font-stretch` matching, metric overrides.
+  part 2 (WOFF2 is done: `lode_text::woff2`, Brotli plus the glyf/loca/hmtx transforms; collections are rejected): `local()`, font collections, variable axes, `font-stretch` matching, metric overrides.
 - **Layout.** `box_gen` emits `InlineItem::Replaced { node, style }` for `<img>`; `layout` gains an
   input `&dyn ReplacedSizes`. Used size: CSS `width`/`height`, else attributes, else intrinsic, else
   0×0 (no alt text in phase 6). One unbreakable piece on the baseline. Block images: M3.7b.

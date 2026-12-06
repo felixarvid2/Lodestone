@@ -8,7 +8,7 @@
 //! family its faces are requested then. Declared faces whose family nothing uses cost nothing.
 //!
 //! The `src` list of a rule is tried in order. An entry is skipped when its `format()` / `tech()`
-//! is not one the engine supports (`woff2` and everything but `truetype`, `opentype` and `woff`)
+//! is not one the engine supports (everything but `truetype`, `opentype`, `woff` and `woff2`)
 //! and `local()` entries are skipped (installed fonts are matched through `font-family` names
 //! with [`crate::EngineConfig::system_fonts`], not through `src: local()`). The first entry
 //! that loads and parses as a font ([`lode_text::WebFont::parse`]) wins; an entry that is
@@ -39,7 +39,7 @@
 //! [`limits::MAX_FONTS_TOTAL_BYTES`] of encoded font data per page, at most
 //! [`limits::MAX_SUBRESOURCE_REQUESTS`] source attempts per page and
 //! `MAX_CONCURRENT_FETCHES_PER_VIEW` fetches in flight (font fetches have their own slots).
-//! Not supported: WOFF2, font collections, `local()`, variable font axes, `font-stretch`
+//! Not supported: font collections, `local()`, variable font axes, `font-stretch`
 //! matching, `size-adjust` and the other metric override descriptors, `font-display` timing, and
 //! synthetic bold or oblique for a family that has no such face.
 
@@ -536,7 +536,7 @@ fn fetch_font(
     request.top_level_url = Some(document_url.clone());
     request.headers.push((
         "Accept".into(),
-        "font/woff,font/ttf,font/otf,*/*;q=0.5".into(),
+        "font/woff2,font/woff,font/ttf,font/otf,*/*;q=0.5".into(),
     ));
     let fetch_limits = FetchLimits::new(limits::MAX_FONT_BYTES, cancel.clone());
     let mut ctx = PolicyContext::new(Initiator::Document(document_url));
