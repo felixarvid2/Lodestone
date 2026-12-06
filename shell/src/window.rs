@@ -200,6 +200,13 @@ impl App {
             Key::Character(c) if ctrl && c.eq_ignore_ascii_case("q") => event_loop.exit(),
             Key::Character(c) if ctrl && c.eq_ignore_ascii_case("r") => self.reload(),
             Key::Named(NamedKey::F5) => self.reload(),
+            // Page zoom; handled here and never sent to the engine as text or `Char`.
+            Key::Character(c) if zoom_command(c, ctrl, alt).is_some() => {
+                if let Some(cmd) = zoom_command(c, ctrl, alt) {
+                    self.view.set_zoom(cmd.apply(self.view.zoom()));
+                    self.sync_events();
+                }
+            }
             Key::Named(NamedKey::ArrowLeft) if alt => {
                 self.view.go_back();
                 self.sync_events();
@@ -258,6 +265,42 @@ impl App {
     }
 }
 
+/// Multiplier of one zoom step (Ctrl+= / Ctrl+-).
+const ZOOM_STEP: f32 = 1.1;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum ZoomCommand {
+    In,
+    Out,
+    Reset,
+}
+
+impl ZoomCommand {
+    /// The zoom after the command; values within 1% of 1.0 snap to 1.0 so the steps return
+    /// to exactly 100%. The engine clamps to its limits.
+    fn apply(self, zoom: f32) -> f32 {
+        let next = match self {
+            ZoomCommand::In => zoom * ZOOM_STEP,
+            ZoomCommand::Out => zoom / ZOOM_STEP,
+            ZoomCommand::Reset => 1.0,
+        };
+        if (next - 1.0).abs() < 0.01 { 1.0 } else { next }
+    }
+}
+
+/// Ctrl+= or Ctrl++ (zoom in), Ctrl+- (out), Ctrl+0 (reset), without Alt.
+fn zoom_command(key: &str, ctrl: bool, alt: bool) -> Option<ZoomCommand> {
+    if !ctrl || alt {
+        return None;
+    }
+    match key {
+        "=" | "+" => Some(ZoomCommand::In),
+        "-" | "_" => Some(ZoomCommand::Out),
+        "0" => Some(ZoomCommand::Reset),
+        _ => None,
+    }
+}
+
 impl ApplicationHandler for App {
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, (): ()) {
         self.sync_events();
@@ -311,10 +354,8 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::MouseWheel { delta, .. } => {
-                let scale = self
-                    .gfx
-                    .as_ref()
-                    .map_or(1.0, |g| g.window.scale_factor() as f32);
+                // The engine's coordinates are CSS px of the zoomed layout.
+                let scale = self.view.effective_scale();
                 let (dx, dy) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => (-x * LINE_PX, -y * LINE_PX),
                     MouseScrollDelta::PixelDelta(p) => {
@@ -324,10 +365,7 @@ impl ApplicationHandler for App {
                 self.scroll(dx, dy);
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let scale = self
-                    .gfx
-                    .as_ref()
-                    .map_or(1.0, |g| g.window.scale_factor() as f32);
+                let scale = self.view.effective_scale();
                 let (x, y) = (position.x as f32 / scale, position.y as f32 / scale);
                 self.pointer = (x, y);
                 self.pointer_input(InputEvent::PointerMove { x, y });
@@ -362,5 +400,30 @@ impl ApplicationHandler for App {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zoom_keys() {
+        assert_eq!(zoom_command("=", true, false), Some(ZoomCommand::In));
+        assert_eq!(zoom_command("+", true, false), Some(ZoomCommand::In));
+        assert_eq!(zoom_command("-", true, false), Some(ZoomCommand::Out));
+        assert_eq!(zoom_command("0", true, false), Some(ZoomCommand::Reset));
+        // Without Ctrl these are text; with Alt they are not ours.
+        assert_eq!(zoom_command("+", false, false), None);
+        assert_eq!(zoom_command("-", true, true), None);
+        assert_eq!(zoom_command("a", true, false), None);
+    }
+
+    #[test]
+    fn zoom_steps_return_to_one() {
+        let z = ZoomCommand::Out.apply(ZoomCommand::In.apply(1.0));
+        assert_eq!(z, 1.0);
+        assert!((ZoomCommand::In.apply(1.0) - 1.1).abs() < 1e-6);
+        assert_eq!(ZoomCommand::Reset.apply(3.0), 1.0);
     }
 }
