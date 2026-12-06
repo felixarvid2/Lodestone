@@ -1169,6 +1169,16 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
 - [ ] (claimed: claude) M3.12: security review of networking and resource loading, fuzz targets for
   the sniffer, redirects and URL policy, findings fixed and recorded.
 
+- [ ] (claimed: claude) Responsive images: `srcset` (`x` and `w` descriptors), `sizes`,
+  `<picture>` with `<source media type srcset>`, density-corrected natural size, `alt` text for
+  broken images.
+- [ ] (claimed: claude) `<details>` and `<summary>`: closed content hidden, click and keyboard
+  toggling of `open`, disclosure marker, exclusive `name` groups.
+- [ ] (claimed: claude) HTTP memory cache for subresources and documents: `Cache-Control`,
+  `Expires`, validators (`ETag`, `Last-Modified`) with conditional requests, size caps.
+- [ ] (claimed: claude) Form controls, part 4: caret from the click position, selection inside
+  fields (Shift+arrows, drag, Ctrl+A, copy), horizontal scrolling of long single-line fields.
+
 ## CSS, layout and paint, part 13
 
 - [ ] `scroll-margin-*` and `scroll-padding-*` (with the logical and shorthand forms), used when
