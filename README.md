@@ -18,7 +18,7 @@ Last updated: 2026-12-06
   roadmap for what is not included)
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2288 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2297 passed,
   0 failed, 0 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo deny check bans licenses sources` pass.
 - Detailed status and verified results: [docs/ENGINE_ROADMAP.md](docs/ENGINE_ROADMAP.md)
@@ -104,9 +104,11 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `@font-face`, `@property`, `url()` background and border images (only gradient backgrounds and gradient `border-image` sources exist),
   `env()` and `attr()` outside `content` are not supported. `@media`
   has no color or resolution features and no `<link media>`. See the roadmap for the full list.
-- Layout: floats are placed (`float: left | right` for block boxes, at most 128 per block) but
-  lines are not shortened around them yet, so text paints over them, and there is no `clear` or
-  float containment. (`relative`, `sticky`, `absolute` and
+- Layout: floats are placed (`float: left | right` for block boxes, at most 128 per block
+  formatting context) and lines are shortened beside them, also in nested blocks (a float
+  shortens a line only when its margin box contains the line's top edge; a line whose content
+  does not fit beside a float is not moved below it yet), and there is no `clear` or float
+  containment. (`relative`, `sticky`, `absolute` and
   `fixed` are implemented, `fixed` scrolls with the page), no
   replaced elements (images). Multi-column layout (`column-count`, `column-width`, `columns`, `column-gap`, `column-rule*`,
   `column-fill`) cuts between blocks and lines only: no `column-span`, `break-*`, `orphans` / `widows`, and tables, flex

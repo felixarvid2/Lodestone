@@ -5,7 +5,7 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2288 passed, 0
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2297 passed, 0
   failed, 0 ignored. Per crate: lode-css 505, lode-dom 9, lode-fuzz 20, lode-html 95,
   lode-layout 719, lode-paint 365, lode-text 13, lodestone 549, lode-shell 13.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
@@ -349,7 +349,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `establishes_bfc` in `lode-layout`'s `block.rs`, and `Flow::Float`). Limits: a BFC still
   neither contains nor avoids floats (float containment is part 2 of the floats work); `contain`
   does not exist yet. `transform` and `filter` do not establish one (they make a stacking
-  context and a containing block), so margins collapse through them as in browsers.
+  context and a containing block), so margins collapse through them as in browsers. A BFC starts
+  its own set of floats: the lines of its descendants are not shortened by floats outside it.
 - Inline text, greedy line breaking, whitespace processing, `text-align`: **Implemented**
   (minimal scope).
 - Inline element boxes (CSS 2.1 §8, §10.8; `box-decoration-break: slice`): **Implemented**. An
@@ -488,20 +489,27 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `text-top` / `text-bottom` use the font ascent / descent (the margin box for an inline-block),
   extra height from a `top` / `bottom` box is added below the baseline. In table cells
   `vertical-align` aligns the cell's content (see Tables, part 2).
-- Floats (`float: left | right`, CSS 2.1 §9.5): **Partial** (part 1a; part 1b shortens lines).
+- Floats (`float: left | right`, CSS 2.1 §9.5): **Partial** (parts 1a and 1b-i).
   `float: left | right | none` (not inherited; `inline-start`/`inline-end` invalid) blockifies
   `display` per §9.7 and computes to `none` on absolute/fixed boxes. A float is generated in its
   parent's flow order like a block, with its §10.3.5 width (shrink-to-fit when `auto`, auto
   margins 0), placed at the flow position (the top of the next line box) against the left or right
   content edge and below the floats laid out before it that it does not fit beside. Its margins do
   not collapse, it takes no flow space, it does not advance the parent's height and it adds nothing
-  to the parent's intrinsic widths; at most 128 floats are laid out per block
+  to the parent's intrinsic widths; at most 128 floats are laid out per block formatting context
   (`MAX_FLOATS`), further ones stay in flow. A float is a block formatting context root, paints
-  in tree order with the in-flow content and is not a containing block. Deviations (part 1a): lines
-  are not shortened around floats yet, so text paints over their place in the flow; a float only
-  reaches the block containers laid out directly in its parent's flow; only block-level block boxes
-  float (a floated flex container, grid or table is laid out in flow); float containment and
-  `clear` are not implemented (part 2).
+  in tree order with the in-flow content and is not a containing block.
+  Lines are shortened beside the floats of their formatting context (part 1b-i): a line starts
+  after the left floats and ends before the right floats whose margin box contains its top edge,
+  and fitting, `text-align`, `text-indent`, justification, `text-overflow: ellipsis` and
+  `overflow-wrap` all use the shortened width. The floats of a formatting context are handed down
+  to the nested blocks that do not establish one, so a float reaches their lines (and the content
+  after the block it is in) but not another formatting context.
+  Deviations: the height of a line is not known while its content is filled, so a float shortens
+  a line only when its margin box contains the line's top edge; a line whose content does not fit
+  beside a float is not moved below it yet (part 1b-ii); an atomic inline's shrink-to-fit width
+  ignores the floats; only block-level block boxes float (a floated flex container, grid or table
+  is laid out in flow); float containment and `clear` are not implemented (part 2).
 - Not supported: `clear`, float containment, `float` drop caps.
 - `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
   `right` and `top` over `bottom`): **Implemented**. The box and its descendants are offset after

@@ -85,8 +85,8 @@ use lode_css::{
 use lode_text::{FontId, ShapedGlyph};
 
 use crate::block::{
-    BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Flow, clamp_size, horizontal_edges,
-    resolve_lp, resolve_margin, width_sizes,
+    BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Floats, Flow, clamp_size,
+    horizontal_edges, resolve_lp, resolve_margin, width_sizes,
 };
 use crate::box_gen::FirstLine;
 use crate::box_gen::{AtomicItem, InlineItem, OpenItem};
@@ -108,10 +108,20 @@ const MAX_UNDERLINE_OFFSET: f32 = 1000.0;
 /// Tolerance when testing whether content fits on a line.
 const FIT_EPSILON: f32 = 1e-3;
 
-/// Lines of an inline formatting context laid out in the content box starting
-/// at (`x`, `y`) with `width` available (the `(x, y, width)` tuple), with `text-overflow:
-/// ellipsis` when `ellipsis`. Kept out of line so its locals do not
-/// grow the frames of the recursive block layout.
+/// The area an inline formatting context is laid out in: its content box's left edge `x`, top
+/// edge `y` and `width`, and the floats of its block formatting context (see
+/// [`Floats::line_bounds`]).
+#[derive(Copy, Clone)]
+pub(crate) struct LineArea<'a> {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub floats: &'a Floats,
+}
+
+/// Lines of an inline formatting context laid out in `area`, with `text-overflow: ellipsis` when
+/// `ellipsis`. Kept out of line so its locals do not grow the frames of the recursive block
+/// layout.
 #[inline(never)]
 pub(crate) fn layout_inline<T: TextSystem>(
     items: &[InlineItem],
@@ -119,9 +129,15 @@ pub(crate) fn layout_inline<T: TextSystem>(
     first_line: Option<&FirstLine>,
     ellipsis: bool,
     engine: &BlockLayout<'_, T>,
-    (x, y, width): (f32, f32, f32),
+    area: LineArea<'_>,
     cb_height: Option<f32>,
 ) -> Vec<LineBox> {
+    let LineArea {
+        x,
+        y,
+        width,
+        floats,
+    } = area;
     let width = non_negative(width);
     // A first-line style matters only when an item has a style of its own for the first line.
     let first_line = first_line.filter(|_| {
@@ -151,6 +167,7 @@ pub(crate) fn layout_inline<T: TextSystem>(
         y,
         width,
         indent: resolve_indent(block_style.text_indent, width),
+        floats,
         lines: Vec::new(),
     };
     let mut atomics = None;
@@ -329,12 +346,15 @@ fn layout_atomic<T: TextSystem>(
         width: cbw,
         height: cb_height,
     };
+    // An atomic inline establishes a block formatting context of its own.
+    let mut floats = Floats::default();
     let r = engine.layout_block(
         &a.node,
         cb,
         0.0,
         CollapsedMargin::default(),
         Flow::Atomic { width },
+        &mut floats,
     );
     place_atomic(&a.node.style, r)
 }
@@ -469,6 +489,9 @@ struct InlineContext<'a, T> {
     width: f32,
     /// `text-indent`: applies to the first line of the context only (px, may be negative).
     indent: f32,
+    /// The floats of the block formatting context the block is laid out in: each line is
+    /// shortened beside them (CSS 2.1 §9.5, see [`Floats::line_bounds`]).
+    floats: &'a Floats,
     lines: Vec<LineBox>,
 }
 
@@ -490,6 +513,13 @@ impl<T: TextSystem> InlineContext<'_, T> {
     /// Left edge of the line being built.
     fn line_x(&self) -> f32 {
         finite(self.x + self.line_indent())
+    }
+
+    /// The left edge and width of the line being built, outside the floats of its block
+    /// formatting context whose margin box contains the line's top edge (CSS 2.1 §9.5).
+    fn line_bounds(&self) -> (f32, f32) {
+        self.floats
+            .line_bounds(self.y, self.line_x(), self.line_width())
     }
 
     /// The strut of the line being built.
@@ -638,7 +668,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 .then(|| p.run_at(end - 1).map(|r| r.item))
                 .flatten();
             let hyphen = shy_item.map_or(0.0, |item| self.hyphen_piece(item).width);
-            if !line.is_empty() && line_width + body + hyphen > self.line_width() + FIT_EPSILON {
+            if !line.is_empty() && line_width + body + hyphen > self.line_bounds().1 + FIT_EPSILON {
                 if let Some(item) = pending_hyphen.take() {
                     let h = self.hyphen_piece(item);
                     insert_hyphen(&mut line, h);
@@ -658,7 +688,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             }
             if emergency
                 && let Some(open_before) = open_before
-                && body > self.line_width() + FIT_EPSILON
+                && body > self.line_bounds().1 + FIT_EPSILON
             {
                 // The word does not fit a line of its own: break it between clusters.
                 if let Some(last) =
@@ -729,7 +759,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
             (f.font, f.size, spacing, atomic)
         });
         let allowed: Vec<bool> = clusters.iter().map(|c| emergency_allowed(p, c.0)).collect();
-        let first_avail = self.line_width();
+        // Chunks after the first are filled against the block's full width: the height of the
+        // line they start on (and so the floats beside it) is not known yet.
+        let first_avail = self.line_bounds().1;
         let next_avail = non_negative(self.width);
         let (mut avail, mut acc) = (first_avail, *line_width);
         let mut cuts: Vec<usize> = Vec::new();
@@ -1267,7 +1299,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         if carry && let Some(k) = pieces.iter().rposition(|p| p.edge != Edge::Open) {
             carried = pieces.split_off(k + 1);
         }
-        let (line_x, avail) = (self.line_x(), self.line_width());
+        let (line_x, avail) = self.line_bounds();
         // Soft-wrapped lines follow `text-align`; the last line of the block and lines before a
         // forced break (the calls without `carry`) follow `text-align-last`.
         let align = if carry {

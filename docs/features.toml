@@ -184,7 +184,7 @@ demo = "boxmodel"
 [[category.feature]]
 name = "`display: flow-root` and block formatting contexts"
 status = "partial"
-note = "`flow-root`, `overflow` other than `visible`/`clip`, `inline-block`, flex items and containers, table cells, and out-of-flow boxes establish a BFC: their margins do not collapse with their children's and they are not collapsed through. No floats yet, so a BFC does not contain or avoid floats; no `contain` trigger (`transform` and `filter` correctly do not establish one)"
+note = "`flow-root`, `overflow` other than `visible`/`clip`, `inline-block`, flex items and containers, table cells, floats, and out-of-flow boxes establish a BFC: their margins do not collapse with their children's and they are not collapsed through, and they start their own set of floats, so their lines are not shortened by floats outside them. A BFC does not contain or avoid floats yet; no `contain` trigger (`transform` and `filter` correctly do not establish one)"
 
 [[category.feature]]
 name = "Margin, padding, border widths"
@@ -263,7 +263,7 @@ demo = "layout"
 [[category.feature]]
 name = "Floats and `clear`"
 status = "partial"
-note = "`float: left | right | none` (not inherited; inline-start/inline-end invalid) for block boxes, blockifying display; placed at the flow position against the left/right content edge with the shrink-to-fit width and below the floats it does not fit beside, taking no flow space or parent height and adding nothing to intrinsic widths; at most 128 floats per block (then in flow); floats establish a block formatting context and paint in tree order. No line shortening around floats yet (text paints over them), no clear and no float containment"
+note = "`float: left | right | none` (not inherited; inline-start/inline-end invalid) for block boxes, blockifying display; placed at the flow position against the left/right content edge with the shrink-to-fit width and below the floats it does not fit beside, taking no flow space or parent height and adding nothing to intrinsic widths; at most 128 floats per formatting context (then in flow); floats establish a block formatting context and paint in tree order. Lines are shortened beside the floats of their formatting context (start after left floats, end before right floats that contain the line's top edge; fitting, text-align, text-indent, justification, text-overflow and overflow-wrap use it), also in nested blocks; a float is not yet moved below when its word does not fit beside it; no clear and no float containment"
 demo = "layout"
 
 [[category.feature]]

@@ -60,11 +60,13 @@ In place or being built:
   that walk the stack once per token (so at most 512 steps), non-recursive CSS block parsing, and
   iterative DOM traversal. **Implemented**
 - Bounded style and layout:
-  - Floats: at most 128 floats laid out per block (`lode_layout::block::MAX_FLOATS`); further
-    ones are laid out in flow like a block. Each float is placed by scanning the floats laid out
-    before it in that block, so one block spends at most 128 x 128 placement steps; a move down
-    skips at least one of them, which bounds the retries. Float widths, heights and margins are
-    clamped finite like all layout coordinates.
+  - Floats: at most 128 floats laid out per block formatting context
+    (`lode_layout::block::MAX_FLOATS`); further ones are laid out in flow like a block. Each
+    float is placed by scanning the floats laid out before it in that context, so one context
+    spends at most 128 x 128 placement steps; a move down skips at least one of them, which
+    bounds the retries. A line scans that set once to find the space beside its top edge, so a
+    block spends at most 128 steps per line (text layout is bounded separately). Float widths,
+    heights and margins are clamped finite like all layout coordinates.
   - Flexbox: at most 1024 flex item re-layouts per layout pass (`lode_layout::flex`,
     `MAX_FLEX_RELAYOUTS`); further items keep their first layout with the final size set, so
     nested flex containers cannot make layout exponential. The freeze loop runs at most once per

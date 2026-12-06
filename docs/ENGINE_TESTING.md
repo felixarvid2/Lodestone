@@ -4,7 +4,7 @@
 
 Last updated: 2026-12-06
 
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2288 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2297 passed,
   0 failed, 0 ignored.
   - lode-css 505 (109 unit, 13 in `tests/background_layers.rs`, 17 in `tests/border_image.rs`,
     22 in `tests/calc.rs`, 18 in `tests/counter_style.rs`, 12 in `tests/counters.rs`, 210 in
@@ -12,7 +12,7 @@ Last updated: 2026-12-06
     `tests/float.rs`, 7 in `tests/has.rs`, 13 in `tests/layer.rs`, 8 in `tests/marker.rs`, 10 in
     `tests/multicol.rs`, 10 in `tests/pseudo.rs`), lode-dom 9, lode-fuzz 20 (3 unit, 17 in
     `tests/regressions.rs`), lode-html 95 (55 unit, 39 robustness, 1 html5lib conformance
-    harness), lode-layout 719, lode-paint 365, lode-text 13, lode-shell 13 (6 unit, 7 CLI),
+    harness), lode-layout 728, lode-paint 365, lode-text 13, lode-shell 13 (6 unit, 7 CLI),
     lodestone 549 (64 API tests, 6 in `tests/absolute_position.rs`, 5 in
     `tests/aspect_ratio.rs`, 13 in `tests/background_layers.rs`, 10 in `tests/blend_modes.rs`,
     22 in `tests/border_image.rs`, 12 in `tests/borders.rs`, 8 in `tests/box_shadow.rs`, 9 in

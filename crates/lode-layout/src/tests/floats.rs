@@ -1,5 +1,5 @@
-//! Floats, part 1a: the placement of block boxes with `float: left | right` and their effect
-//! on the flow. Lines are not shortened around them yet (part 1b).
+//! Floats: the placement of block boxes with `float: left | right`, their effect on the flow
+//! (part 1a) and the shortening of the lines beside them (part 1b-i).
 //!
 //! Fake metrics at 16px: 8px per character, a line is 19.2px tall.
 
@@ -231,4 +231,182 @@ fn a_float_inside_a_float_is_placed_in_its_parent() {
     // The outer float's margins do not collapse with the inner box's (it is a formatting
     // context root), but it does not contain the inner float yet (part 2).
     assert_eq!(get(&t, outer).dimensions.content.height, 0.0);
+}
+
+/// A `<p>` (block, no margins) with the text `s` in the body.
+fn paragraph(d: &mut Doc, body: NodeId, s: &str) -> NodeId {
+    let p = d.el(body, "p", block());
+    d.text(p, s);
+    p
+}
+
+/// The rect of line `i` of a box.
+fn line_rect(b: &LayoutBox, i: usize) -> (f32, f32, f32, f32) {
+    let r = b.lines[i].rect;
+    (r.x, r.y, r.width, r.height)
+}
+
+#[test]
+fn lines_beside_a_left_float_start_after_its_margin_box() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized_float(Float::Left, 100.0, 50.0));
+    let p = paragraph(&mut d, body, &"word ".repeat(80));
+    let t = d.layout();
+    // A line is 19.2 tall: the lines whose top is inside the float are shortened.
+    assert_eq!(line_rect(get(&t, p), 0), (100.0, 0.0, 700.0, 19.2));
+    assert_eq!(line_rect(get(&t, p), 1), (100.0, 19.2, 700.0, 19.2));
+    assert_eq!(line_rect(get(&t, p), 2), (100.0, 38.4, 700.0, 19.2));
+    // The first line whose top is below the float's bottom (50) takes the full width.
+    let (x, y, width, _) = line_rect(get(&t, p), 3);
+    assert_eq!((x, width), (0.0, 800.0));
+    assert!(approx(y, 57.6), "{y}");
+    // Every fragment of a shortened line starts after the float.
+    for line in &get(&t, p).lines[..3] {
+        for f in &line.fragments {
+            assert!(f.origin.x >= 100.0 - 1e-3, "{:?}", f.origin);
+            assert!(f.origin.x + f.width <= 800.0 + 1e-3, "{:?}", f.origin);
+        }
+    }
+}
+
+#[test]
+fn a_line_between_two_floats_fits_the_space_between_them() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized_float(Float::Left, 100.0, 50.0));
+    d.el(body, "div", sized_float(Float::Right, 200.0, 50.0));
+    let p = paragraph(&mut d, body, "aa bb");
+    let t = d.layout();
+    assert_eq!(line_rect(get(&t, p), 0), (100.0, 0.0, 500.0, 19.2));
+    assert_eq!(get(&t, p).lines[0].fragments[0].origin.x, 100.0);
+}
+
+#[test]
+fn lines_beside_a_right_float_end_before_it() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized_float(Float::Right, 150.0, 50.0));
+    let p = paragraph(&mut d, body, &"word ".repeat(80));
+    let t = d.layout();
+    assert_eq!(line_rect(get(&t, p), 0), (0.0, 0.0, 650.0, 19.2));
+    // The line is filled up to the float: 16 words of 40px fit in 650px.
+    let text = &get(&t, p).lines[0]
+        .fragments
+        .iter()
+        .map(|f| f.text.as_str())
+        .collect::<String>();
+    assert_eq!(text.trim_end().len(), 79, "{text:?}");
+    // Below the float the line is full width again.
+    let (x, y, width, _) = line_rect(get(&t, p), 3);
+    assert_eq!((x, width), (0.0, 800.0));
+    assert!(approx(y, 57.6), "{y}");
+}
+
+#[test]
+fn lines_are_shortened_by_the_floats_of_an_ancestor() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized_float(Float::Left, 100.0, 50.0));
+    let inner = d.el(body, "div", block());
+    let p = paragraph(&mut d, inner, "aa bb");
+    let t = d.layout();
+    // The nested block does not establish a formatting context: the float reaches its lines.
+    assert_eq!(line_rect(get(&t, p), 0), (100.0, 0.0, 700.0, 19.2));
+}
+
+#[test]
+fn a_float_in_a_nested_block_shortens_the_lines_after_that_block() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let inner = d.el(body, "div", block());
+    d.el(inner, "div", sized_float(Float::Left, 100.0, 50.0));
+    let p = paragraph(&mut d, body, "aa bb");
+    let t = d.layout();
+    // The float belongs to the body's formatting context, so it shortens the next block too.
+    assert_eq!(line_rect(get(&t, p), 0), (100.0, 0.0, 700.0, 19.2));
+}
+
+#[test]
+fn a_float_does_not_shorten_the_lines_of_another_formatting_context() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let inner = d.el(
+        body,
+        "div",
+        with(block(), |s| s.overflow_x = Overflow::Hidden),
+    );
+    d.el(inner, "div", sized_float(Float::Left, 100.0, 50.0));
+    let p = paragraph(&mut d, body, "aa bb");
+    let t = d.layout();
+    // The inner block establishes a block formatting context: its float stays inside it.
+    assert_eq!(line_rect(get(&t, p), 0), (0.0, 0.0, 800.0, 19.2));
+}
+
+#[test]
+fn a_float_inside_a_float_shortens_only_the_outer_float_s_lines() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let outer = d.el(
+        body,
+        "div",
+        with(sized_float(Float::Left, 300.0, 100.0), |s| {
+            s.height = LPA::Px(100.0);
+        }),
+    );
+    d.el(outer, "div", sized_float(Float::Left, 100.0, 50.0));
+    let p = paragraph(&mut d, outer, "aa bb");
+    let t = d.layout();
+    // The inner float shortens the lines inside the outer one.
+    assert_eq!(line_rect(get(&t, p), 0), (100.0, 0.0, 200.0, 19.2));
+    // The outer float's own margin box is not affected by it.
+    assert_eq!(rect(get(&t, outer)), (0.0, 0.0, 300.0, 100.0));
+}
+
+#[test]
+fn text_align_works_in_the_space_beside_a_float() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized_float(Float::Left, 100.0, 50.0));
+    let p = d.el(
+        body,
+        "p",
+        with(block(), |s| s.text_align = TextAlign::Right),
+    );
+    d.text(p, "aa bb");
+    let t = d.layout();
+    // The shortened line ends at the content box's right edge.
+    let f = &get(&t, p).lines[0].fragments[0];
+    assert_eq!(f.origin.x + f.width, 800.0);
+    assert_eq!(line_rect(get(&t, p), 0), (100.0, 0.0, 700.0, 19.2));
+}
+
+#[test]
+fn a_float_with_hostile_sizes_keeps_line_bounds_finite() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(
+        body,
+        "div",
+        with(sized_float(Float::Left, f32::MAX, f32::MAX), |s| {
+            s.margin.left = LPA::Px(1e30);
+        }),
+    );
+    d.el(body, "div", sized_float(Float::Right, -1e30, 1e30));
+    let p = paragraph(&mut d, body, &"word ".repeat(20));
+    let t = d.layout();
+    for (i, line) in get(&t, p).lines.iter().enumerate() {
+        let r = line.rect;
+        assert!(
+            r.x.is_finite() && r.y.is_finite() && r.width.is_finite() && r.height.is_finite(),
+            "line {i}: {r:?}"
+        );
+        assert!(r.width >= 0.0, "line {i}: {r:?}");
+        for f in &line.fragments {
+            assert!(
+                f.origin.x.is_finite() && f.width.is_finite(),
+                "line {i}: {f:?}"
+            );
+        }
+    }
 }

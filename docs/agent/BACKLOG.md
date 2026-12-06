@@ -114,10 +114,21 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   beside, takes no flow space, does not advance the parent's height, adds nothing to its intrinsic
   widths, does not collapse margins (`MAX_FLOATS` 128 per block, then in flow) and paints in tree
   order; 12 layout tests and 6 CSS tests. Text paints over a float until part 1b shortens lines.
-- [ ] Floats, part 1b: lines shortened around floats: a line starts after the left floats and
-  ends before the right floats whose margin box contains its top edge, floats reach the nested
-  blocks that do not establish a block formatting context, and a word that does not fit beside a
-  float moves the line below it.
+- [x] Floats, part 1b-i (part 1b split into 1b-i and 1b-ii): lines shortened around floats: a
+  line starts after the left floats and ends before the right floats whose margin box contains
+  its top edge, and the floats of a formatting context reach the nested blocks that do not
+  establish one. Done: `lode-layout` `block::Floats` holds the absolute margin boxes of one block
+  formatting context and is handed down to the blocks laid out in it (a box that establishes one
+  starts a fresh set, `Geometry::bfc`); `Floats::line_bounds` gives each line's left edge and
+  width, and `InlineContext::line_bounds` is used by fitting, `text-align`, `text-indent`,
+  justification, `text-overflow: ellipsis` and `overflow-wrap`; 9 layout tests (incl. two floats,
+  nesting, a nested formatting context and hostile sizes). A line is shortened only by the floats
+  containing its top edge; a line whose content does not fit beside a float is not moved below it
+  yet (part 1b-ii).
+- [ ] Floats, part 1b-ii: a line whose content does not fit beside a float moves below it
+  (CSS 2.1 §9.5: the line box is shifted down until it fits beside the floats or is below them
+  all), including a word wider than the space beside a float, bounded by at most `MAX_FLOATS`
+  moves per line.
 - [ ] Floats, part 2: `clear` and the block formatting context that floats establish.
 - [x] `text-indent` and `letter-spacing`. Done: first-line indent (length, percentage, calc, negative)
   and per-cluster spacing in layout widths and painted advances; `hanging` and `each-line` are invalid.

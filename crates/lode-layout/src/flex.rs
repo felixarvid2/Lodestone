@@ -596,12 +596,15 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: cbw,
             height: cb_height,
         };
+        // A flex item establishes a block formatting context of its own.
+        let mut floats = crate::block::Floats::default();
         let r = self.layout_block(
             node,
             cb,
             0.0,
             CollapsedMargin::default(),
             Flow::Flex { width, height },
+            &mut floats,
         );
         Box::new(Measured {
             width,
