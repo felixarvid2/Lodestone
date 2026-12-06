@@ -132,8 +132,8 @@ re-entered"), so its inputs must come from data the delegate owns.
   `View::load_error_page(html, failed_url)`: it commits an entry showing `failed_url` with an opaque
   origin; reload retries the real URL. The engine ships no error page.
 - **History.** `HistoryEntry { url, source, document: DocumentSeq, scroll }`. Back/forward restore
-  scroll (today `go_back` resets it). Traversal within one document only scrolls. No bfcache or
-  HTTP cache: traversal refetches.
+  scroll (today `go_back` resets it). Traversal within one document only scrolls. No bfcache. Traversal
+  refetches unless the embedder's fetcher has an HTTP cache (`lode_net::CachingFetcher`, below).
 - **Fragments.** A URL differing only in fragment: new entry, no fetch, scroll to `id` (else
   `a[name]`), `UrlChanged` with a new `nav`, no `LoadFinished`.
 - **Origins.** URL Standard tuple for http(s). Opaque for `data:`, each `file:` document, and
@@ -292,6 +292,20 @@ or raw) and br are decoded here with `flate2` (`miniz_oxide`) and `brotli-decomp
 ureq's own features (ureq has no deflate); decoding is streaming, so the caller's body limit counts
 decoded bytes. Tests use local `TcpListener` servers, including a TLS server with a self-signed
 certificate that must fail with `UnknownIssuer`. CI needs `--features http-client` to run them.
+
+**HTTP memory cache (done, `lode_net::CachingFetcher`, `crates/lode-net/src/cache.rs`):** a wrapper
+that is itself a `Fetcher`, so it works with `HttpFetcher` and any embedder fetcher and the engine
+does not know about it. Opt-in (`FetchRequest::cache_mode` is `Default` unless `View::reload` sets
+`NoCache`); `lode-shell --allow-network` enables it, `--no-cache` disables it. RFC 9111 as a private
+cache: GET with status 200, 203, 204, 300, 301, 308, 404, 405, 410, 414 or 501, fresh or
+validatable; `max-age`, `Expires`, 10 percent heuristic capped at a day, `Age`; `no-cache` and
+`no-store` (request and response); `Vary` (`*` and `Cookie` never stored); ETag / Last-Modified
+revalidation with 304 header merge; POST invalidates the URL and its same-origin `Location` and
+`Content-Location`; cached 301/308 reach the redirect driver. Caps: 8 MiB per body (bigger passes
+through unstored), 64 MiB total, 4096 entries, 8 variants per URL, LRU. Not done: disk, shared
+cache, `stale-while-revalidate`, `stale-if-error`, request `max-stale`/`min-fresh`/`only-if-cached`,
+ranges. Tests: unit tests in `cache.rs`, `crates/lode-net/tests/cache.rs` (local servers that count
+requests), `crates/lodestone/tests/http_cache.rs` (reload; policy still applies to cached sheets).
 | M3.5 | **Done**: History scroll restore, fragments, error pages, `load_html` origin (as wired: below) | Fragment nav does not fetch; back restores scroll; error-page reload retries |
 | M3.6 | **Done** (with deviations below); **asynchronous loading done** (part 2). Stylesheets, `ResourcePolicy`, `ResourceBlocked`, blocking timeout | Cascade order under reversed arrival; blocked sheet; timeout (`tests/async_stylesheets.rs`) |
 

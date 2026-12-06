@@ -45,6 +45,22 @@ impl Method {
     }
 }
 
+/// How a request may use an HTTP cache (see [`crate::CachingFetcher`]); transports without a
+/// cache ignore it. Request `Cache-Control` headers in [`FetchRequest::headers`] are honoured
+/// as well.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CacheMode {
+    /// Serve a fresh stored response, validate a stale one.
+    #[default]
+    Default,
+    /// Always validate with the origin before using a stored response (`Cache-Control:
+    /// no-cache`). A reload uses this.
+    NoCache,
+    /// Ignore stored responses; the new response replaces them.
+    Reload,
+}
+
 /// A request handed to a [`Fetcher`]. Build it with [`FetchRequest::new`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -64,6 +80,8 @@ pub struct FetchRequest {
     pub body: Option<Vec<u8>>,
     /// The `Content-Type` of `body`.
     pub content_type: Option<String>,
+    /// How an HTTP cache may be used (default [`CacheMode::Default`]).
+    pub cache_mode: CacheMode,
 }
 
 impl FetchRequest {
@@ -79,6 +97,7 @@ impl FetchRequest {
             headers: Vec::new(),
             body: None,
             content_type: None,
+            cache_mode: CacheMode::Default,
         }
     }
 
