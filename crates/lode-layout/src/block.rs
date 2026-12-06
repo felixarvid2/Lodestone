@@ -36,6 +36,12 @@
 //! paints over their place in the flow; a float reaches only the block containers that are
 //! laid out directly in its parent's flow.
 //!
+//! Float containment (CSS 2.1 §10.6.7): a box that establishes a block formatting context grows
+//! its auto height to include the bottom margin edge of the floats of its own flow, since those
+//! floats take part in that context. The floats of the boxes nested in it and of its multicol
+//! columns are not known to it (part 1b does not reach them), so they do not grow it; its
+//! intrinsic widths ignore its floats like those of every other box.
+//!
 //! `clear` (CSS 2.1 §9.5.2) moves a block-level box down so that its top border edge is
 //! below the bottom margin edge of the floats it clears; its own top margin still collapses
 //! with the preceding margins above the clearance. A cleared float starts below the floats it
@@ -204,6 +210,16 @@ impl Floats {
         (x, top)
     }
 
+    /// The bottom margin edge of the lowest float laid out so far, if any (the height of the
+    /// box that establishes this formatting context includes it, CSS 2.1 §10.6.7).
+    fn lowest_bottom(&self) -> Option<f32> {
+        let mut lowest = None;
+        for f in &self.rects {
+            lowest = Some(lowest.map_or(f.bottom, |b: f32| b.max(f.bottom)));
+        }
+        lowest
+    }
+
     /// The clearance a block-level box with `clear` whose hypothetical top border edge is at
     /// `border_edge` needs so that its top border edge is below the floats it clears (CSS 2.1
     /// §9.5.2), or 0 when it is already past them. Only the floats on the cleared side,
@@ -320,6 +336,9 @@ struct Geometry {
     ratio_grow: bool,
     separated_top: bool,
     separated_bottom: bool,
+    /// Whether this box establishes a block formatting context, so that its auto height includes
+    /// the bottom margin edge of the floats of its own flow (CSS 2.1 §10.6.7).
+    bfc: bool,
     /// Whether this box is the containing block of the out-of-flow boxes inside it.
     claims: bool,
     /// A transformed or filtered box is also the containing block of `fixed` descendants
@@ -396,6 +415,7 @@ fn geometry(
         ratio_grow: false,
         separated_top: false,
         separated_bottom: false,
+        bfc: false,
         claims: false,
         takes_fixed: false,
     };
@@ -423,7 +443,8 @@ fn geometry(
     }
     // A box that establishes a block formatting context does not collapse its margins with its
     // children's (CSS 2.1 §8.3.1), nor is it collapsed through.
-    let bfc = is_root || g.is_flex || g.is_grid || g.is_table || establishes_bfc(style);
+    g.bfc = is_root || g.is_flex || g.is_grid || g.is_table || establishes_bfc(style);
+    let bfc = g.bfc;
     g.separated_top = bfc || pt > 0.0 || bt > 0.0;
     g.separated_bottom = bfc || pb > 0.0 || bb > 0.0;
     // A `filter` also makes the box the containing block of absolute and fixed descendants
@@ -482,6 +503,8 @@ struct Flowed<'b> {
     cursor: f32,
     /// Margins pending after the last in-flow content.
     pending: CollapsedMargin,
+    /// Bottom margin edge of the lowest float of this flow, if it has any (CSS 2.1 §10.6.7).
+    float_bottom: Option<f32>,
     has_content: bool,
     baseline: Option<f32>,
     first_baseline: Option<f32>,
@@ -505,6 +528,7 @@ impl<'b> Flowed<'b> {
             } else {
                 top_set
             },
+            float_bottom: None,
             has_content: false,
             baseline: None,
             first_baseline: None,
@@ -1148,6 +1172,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         st.cursor = finite(top + out.height);
         // The margin after the last content is truncated, and the box is never collapsed through.
         st.pending = CollapsedMargin::default();
+        // The columns' height already accounts for their content: a float laid out while they were
+        // measured is not contained (its place in that single column is not the final one).
+        st.float_bottom = None;
         st.has_content = true;
     }
 
@@ -1203,6 +1230,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let r = self.layout_block(child, child_cb, y, st.pending, flow);
             st.absorb(r, child_cb, clearance);
         }
+        // The floats belong to this formatting context: the box's auto height includes them (see
+        // `close_block`, CSS 2.1 §10.6.7).
+        st.float_bottom = floats.lowest_bottom();
         st.record_abs(b, g, usize::MAX, finite(st.cursor + st.pending.resolve()));
     }
 
@@ -1341,6 +1371,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 g.clamp_h(finite(cursor + pending.resolve() - content_y)),
                 CollapsedMargin::new(g.mb),
             ),
+        };
+        // A box that establishes a block formatting context grows its auto height to include the
+        // bottom margin edge of the floats of its own flow (CSS 2.1 §10.6.7). A definite height
+        // and size containment ignore them (they overflow the box).
+        let height = match (g.bfc, g.specified_height, contained, st.float_bottom) {
+            (true, None, false, Some(bottom)) => g.clamp_h(finite(height.max(bottom - content_y))),
+            _ => height,
         };
         let border_y = finite(content_y - g.bt - g.pt);
         let dims = dimensions(g, border_y, non_negative(height));

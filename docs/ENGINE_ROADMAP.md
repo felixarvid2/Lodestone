@@ -485,10 +485,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `inline-block`, flex items and containers, table cells and out-of-flow boxes (and
   the root) do not collapse margins with their in-flow children and are never collapsed
   through. Floats themselves establish one (`float` other than `none` in
-  `establishes_bfc` in `lode-layout`'s `block.rs`, and `Flow::Float`). Limits: a BFC still
-  neither contains nor avoids floats (float containment is part 2 of the floats work); `contain`
-  does not exist yet. `transform` and `filter` do not establish one (they make a stacking
-  context and a containing block), so margins collapse through them as in browsers.
+  `establishes_bfc` in `lode-layout`'s `block.rs`, and `Flow::Float`). Its auto height includes
+  the floats of its own flow (CSS 2.1 §10.6.7; see Floats below). Limits: a BFC still does not
+  avoid floats (line shortening is part 1b of the floats work) and the floats of its nested blocks
+  and of its multicol columns are not part of its own set; `contain` does not exist yet.
+  `transform` and `filter` do not establish one (they make a stacking context and a
+  containing block), so margins collapse through them as in browsers.
 - Inline text, greedy line breaking, whitespace processing, `text-align`: **Implemented**
   (minimal scope).
 - Inline element boxes (CSS 2.1 §8, §10.8; `box-decoration-break: slice`): **Implemented**. An
@@ -628,7 +630,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   extra height from a `top` / `bottom` box is added below the baseline. In table cells
   `vertical-align` aligns the cell's content (see Tables, part 2).
 - Floats (`float: left | right`, CSS 2.1 §9.5) and `clear` (CSS 2.1 §9.5.2): **Partial**
-  (part 1a and part 2a; part 1b shortens lines, part 2b adds float containment).
+  (part 1a, part 2a and part 2b-i; part 1b shortens lines, part 2b-ii adds `clear` against an
+  ancestor's floats).
   `float: left | right | none` (not inherited; `inline-start`/`inline-end` invalid) blockifies
   `display` per §9.7 and computes to `none` on absolute/fixed boxes. A float is generated in its
   parent's flow order like a block, with its §10.3.5 width (shrink-to-fit when `auto`, auto
@@ -643,12 +646,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   its hypothetical position (where it would be with `clear: none`, after its top margin collapsed
   with the preceding margins); the clearance is above the top margin edge, so the collapsed margins
   stay below it and the top border edge ends at the float's bottom, and the parent's height includes
-  the clearance. Deviations (part 1a and 2a): lines are not shortened around floats yet, so text
-  paints over their place in the flow; a float and a cleared box only reach the block containers
-  laid out directly in their parent's flow, so an ancestor's floats do not move them; only
-  block-level block boxes float (a floated flex container, grid or table is laid out in flow); float
-  containment is not implemented (part 2b).
-- Not supported: float containment, `float` drop caps.
+  the clearance. Float containment (CSS 2.1 §10.6.7): a box that establishes a block formatting
+  context grows its auto height to the bottom margin edge of the floats of its own flow (so an
+  `overflow: hidden` wrapper or an outer float is as tall as its floats). A definite height and
+  size containment ignore them (the floats overflow), and `max-height` still caps it. Deviations
+  (part 1a, 2a and 2b-i): lines are not shortened around floats yet, so text paints over their
+  place in the flow; a float and a cleared box only reach the block containers laid out directly in
+  their parent's flow, so an ancestor's floats neither move them nor grow its height; only
+  block-level block boxes float (a floated flex container, grid or table is laid out in flow);
+  `clear` does not yet see an ancestor's floats (part 2b-ii).
+- Not supported: `float` drop caps.
 - `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
   `right` and `top` over `bottom`): **Implemented**. The box and its descendants are offset after
   layout without affecting siblings. Deviations: only block-level boxes are offset (a relatively
@@ -1100,8 +1107,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   unbounded) with a clip stack in the display list (a rounded padding edge is clipped through a clip-path group, see `border-radius`). Nested clips intersect; at
   most 256 nested clip entries (`MAX_CLIP_DEPTH`), deeper clips are folded into the innermost entry.
   Deviations: `scroll` and `auto` clip like `hidden` (no scrolling or scrollbars); `overflow` other than
-  `visible` and `clip` establishes a block formatting context (children's margins stay inside; there are
-  no floats to contain), so `hidden` and `clip` also differ there;
+  `visible` and `clip` establishes a block formatting context (children's margins stay inside and its
+  auto height includes the floats of its own flow), so `hidden` and `clip` also differ there;
   `overflow-clip-margin` is not supported.
 - `text-overflow: clip | ellipsis` (CSS Overflow 3 §5.1): **Implemented** for the end of a line in a
   block with `overflow-x` other than `visible` (also in the anonymous blocks of such a block). Not

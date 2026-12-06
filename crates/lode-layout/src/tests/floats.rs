@@ -5,7 +5,8 @@
 //! Fake metrics at 16px: 8px per character, a line is 19.2px tall.
 
 use lode_css::{
-    Clear, ComputedStyle, Display, Float, LengthPercentageAuto as LPA, SizeKeyword as K,
+    Clear, ComputedStyle, ContainerType, Display, Float, LengthPercentageAuto as LPA, Overflow,
+    SizeKeyword as K,
 };
 
 use super::*;
@@ -232,8 +233,117 @@ fn a_float_inside_a_float_is_placed_in_its_parent() {
     let t = d.layout();
     assert_eq!(rect(get(&t, inner)), (0.0, 0.0, 100.0, 40.0));
     // The outer float's margins do not collapse with the inner box's (it is a formatting
-    // context root), but it does not contain the inner float yet (part 2).
-    assert_eq!(get(&t, outer).dimensions.content.height, 0.0);
+    // context root) and its auto height includes the inner float (§10.6.7).
+    assert_eq!(get(&t, outer).dimensions.content.height, 40.0);
+}
+
+/// A block that establishes a block formatting context (`overflow: hidden`).
+fn bfc() -> ComputedStyle {
+    with(block(), |s| {
+        s.overflow_x = Overflow::Hidden;
+        s.overflow_y = Overflow::Hidden;
+    })
+}
+
+#[test]
+fn a_block_formatting_context_is_as_tall_as_its_floats() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let root = d.el(body, "div", bfc());
+    let f = d.el(root, "div", sized_float(Float::Left, 100.0, 80.0));
+    let t = d.layout();
+    assert_eq!(rect(get(&t, f)), (0.0, 0.0, 100.0, 80.0));
+    // The float is its only content: its auto height is the float's bottom margin edge.
+    assert_eq!(get(&t, root).dimensions.content.height, 80.0);
+    // The body does not establish a block formatting context: it only sees the box in flow.
+    assert_eq!(get(&t, body).dimensions.content.height, 80.0);
+}
+
+#[test]
+fn flow_root_contains_its_floats() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let root = d.el(
+        body,
+        "div",
+        with(block(), |s| s.display = Display::FlowRoot),
+    );
+    let left = d.el(root, "div", sized_float(Float::Left, 100.0, 30.0));
+    let right = d.el(root, "div", sized_float(Float::Right, 100.0, 50.0));
+    let after = d.el(root, "div", sized(10.0));
+    let t = d.layout();
+    assert_eq!(rect(get(&t, left)), (0.0, 0.0, 100.0, 30.0));
+    assert_eq!(rect(get(&t, right)), (700.0, 0.0, 100.0, 50.0));
+    // The in-flow block still starts at the flow position: the floats take no space.
+    assert_eq!(rect(get(&t, after)), (0.0, 0.0, 800.0, 10.0));
+    // The lowest float is below the in-flow content, so it sets the height.
+    assert_eq!(get(&t, root).dimensions.content.height, 50.0);
+}
+
+#[test]
+fn the_floats_bottom_margin_edge_is_contained() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let root = d.el(body, "div", bfc());
+    let f = d.el(
+        root,
+        "div",
+        with(sized_float(Float::Left, 100.0, 20.0), |s| {
+            s.margin = margins(0.0, 30.0);
+        }),
+    );
+    let t = d.layout();
+    // Content 20px, then its 30px bottom margin: its bottom margin edge is at 50px.
+    assert_eq!(rect(get(&t, f)), (0.0, 0.0, 100.0, 20.0));
+    assert_eq!(get(&t, root).dimensions.content.height, 50.0);
+}
+
+#[test]
+fn in_flow_content_taller_than_the_floats_sets_the_height() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let root = d.el(body, "div", bfc());
+    d.el(root, "div", sized_float(Float::Left, 100.0, 20.0));
+    d.el(root, "div", sized(60.0));
+    let t = d.layout();
+    assert_eq!(get(&t, root).dimensions.content.height, 60.0);
+}
+
+#[test]
+fn a_definite_height_is_not_grown_by_the_floats() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let root = d.el(body, "div", with(bfc(), |s| s.height = LPA::Px(30.0)));
+    d.el(root, "div", sized_float(Float::Left, 100.0, 80.0));
+    let t = d.layout();
+    // The float overflows the box, which keeps its height.
+    assert_eq!(get(&t, root).dimensions.content.height, 30.0);
+}
+
+#[test]
+fn max_height_caps_the_contained_floats() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let root = d.el(body, "div", with(bfc(), |s| s.max_height = LPA::Px(50.0)));
+    d.el(root, "div", sized_float(Float::Left, 100.0, 80.0));
+    let t = d.layout();
+    assert_eq!(get(&t, root).dimensions.content.height, 50.0);
+}
+
+#[test]
+fn size_containment_ignores_the_floats() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let root = d.el(
+        body,
+        "div",
+        with(bfc(), |s| s.container_type = ContainerType::Size),
+    );
+    let f = d.el(root, "div", sized_float(Float::Left, 100.0, 80.0));
+    let t = d.layout();
+    assert_eq!(rect(get(&t, f)), (0.0, 0.0, 100.0, 80.0));
+    // Size containment: the auto height ignores the contents, which overflow.
+    assert_eq!(get(&t, root).dimensions.content.height, 0.0);
 }
 
 /// A block `h` tall that fills the width, with `clear`.

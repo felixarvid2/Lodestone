@@ -132,8 +132,20 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   non-separated parent starts above the clearance, so the parent's height includes it). Deviation:
   only the floats of the box's own flow are seen (an ancestor's floats reach it with part 2b).
   13 layout tests, 4 CSS tests, fuzz styles.
-- [ ] Floats, part 2b: float containment (a block formatting context's height includes its
-  floats) and `clear` against a float of an ancestor's flow once floats reach nested blocks.
+- [x] Floats, part 2b (split into 2b-i and 2b-ii below): float containment (a block formatting
+  context's height includes its floats) and `clear` against a float of an ancestor's flow once floats
+  reach nested blocks.
+- [x] Floats, part 2b-i: float containment (the auto height of a box that establishes a block
+  formatting context includes the bottom margin edge of the floats of its own flow, CSS 2.1 §10.6.7);
+  a definite height, size containment and `max-height` still cap it. Tests for `overflow`, `flow-root`, an
+  outer float, the bottom margin, taller in-flow content, a definite height, size containment,
+  the cap, and a parent that does not establish one. Done: `Geometry.bfc`,
+  `Flowed.float_bottom` and `Floats::lowest_bottom` in `lode-layout`'s `block.rs`, applied in
+  `close_block`; seven new layout tests in `tests/floats.rs`, and the outer float test now expects its
+  height to include the inner float. Deviation: the floats of nested blocks and of multicol columns
+  are not part of the set (part 1b).
+- [ ] Floats, part 2b-ii: `clear` against a float of an ancestor's flow once part 1b lets floats
+  reach nested blocks (part 2a only sees the box's own flow).
 - [x] `text-indent` and `letter-spacing`. Done: first-line indent (length, percentage, calc, negative)
   and per-cluster spacing in layout widths and painted advances; `hanging` and `each-line` are invalid.
 

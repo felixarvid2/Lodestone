@@ -68,6 +68,9 @@ In place or being built:
   - `clear`: a cleared box scans the floats of its own flow once (at most 128) for the lowest
     bottom it must clear, so one box spends at most 128 steps; a cleared float is still placed by
     the bounded float scan. Clearances are clamped finite like all layout coordinates.
+  - Float containment: a block formatting context root scans the floats of its own flow once (at
+    most 128) for the lowest bottom margin edge its auto height includes, so one box spends at
+    most 128 steps; the floats of nested blocks are not part of that set.
   - Flexbox: at most 1024 flex item re-layouts per layout pass (`lode_layout::flex`,
     `MAX_FLEX_RELAYOUTS`); further items keep their first layout with the final size set, so
     nested flex containers cannot make layout exponential. The freeze loop runs at most once per

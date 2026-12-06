@@ -105,8 +105,11 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `env()` and `attr()` outside `content` are not supported. `@media`
   has no color or resolution features and no `<link media>`. See the roadmap for the full list.
 - Layout: floats are placed (`float: left | right` for block boxes, at most 128 per block) and
-  `clear` moves a box below the floats it clears in its own flow, but lines are not shortened
-  around floats yet, so text paints over them, and there is no float containment.
+  `clear` moves a box below the floats it clears in its own flow; lines are not shortened around
+  floats yet, so text paints over them. A box that establishes a block formatting context (`overflow`
+  other than `visible`, `flow-root`, an `inline-block`, a flex item or a float) grows its auto height
+  to include the floats of its own flow; the floats of nested blocks are not seen, and `clear` does
+  not see an ancestor's floats.
   (`relative`, `sticky`, `absolute` and
   `fixed` are implemented, `fixed` scrolls with the page), no
   replaced elements (images). Multi-column layout (`column-count`, `column-width`, `columns`, `column-gap`, `column-rule*`,
