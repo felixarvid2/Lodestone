@@ -276,7 +276,7 @@ demo = "layout"
 [[category.feature]]
 name = "`overflow`, `overflow-x`, `overflow-y`"
 status = "partial"
-note = "Per-axis rectangular clip to the padding box; `scroll`/`auto` boxes are scroll containers (offsets from the wheel, keys, focus and fragments, `hidden` by API only; no scrollbars, no `overflow-anchor`, no scroll snapping); clipped to the rounded padding edge when both axes clip and `border-radius` is set (through an offscreen group: nested deeper than 32 offscreen groups it paints nothing)"
+note = "Per-axis rectangular clip to the padding box; `scroll`/`auto` boxes are scroll containers (offsets from the wheel, keys, focus and fragments, `hidden` by API only; overlay scrollbars when `EngineConfig::show_scrollbars` is on (`scrollbar-width`, `scrollbar-color`, drag and track paging; no gutter scrollbars, no `scrollbar-gutter`), no `overflow-anchor`, no scroll snapping); clipped to the rounded padding edge when both axes clip and `border-radius` is set (through an offscreen group: nested deeper than 32 offscreen groups it paints nothing)"
 demo = "effects"
 
 [[category.feature]]
@@ -631,7 +631,7 @@ note = "`cursor` keywords (inherited; auto resolves to text over text, the arrow
 [[category.feature]]
 name = "Scrolling"
 status = "partial"
-note = "Page scrolling (vertical) and scroll containers (`overflow: auto | scroll`, both axes) from wheel events (`InputEvent::WheelAt`, chained innermost box, ancestors, page), keys (the container around the focused element), Tab focus and fragment navigation; offsets kept across relayout, clamped, dropped on navigation; hit testing follows the scrolled content; no scrollbars, no horizontal page scrolling, no smooth scrolling, no `scroll-behavior`, `overscroll-behavior` or snapping"
+note = "Page scrolling (vertical) and scroll containers (`overflow: auto | scroll`, both axes) from wheel events (`InputEvent::WheelAt`, chained innermost box, ancestors, page), keys (the container around the focused element), Tab focus and fragment navigation; offsets kept across relayout, clamped, dropped on navigation; hit testing follows the scrolled content; overlay scrollbars for the viewport and containers (opt-in `EngineConfig::show_scrollbars`: draggable thumb, track paging, `scrollbar-width`, `scrollbar-color`; no gutter, no arrow buttons, no auto-hide, no RTL placement), no horizontal page scrolling, no smooth scrolling, no `scroll-behavior`, `overscroll-behavior` or snapping"
 
 [[category.feature]]
 name = "JavaScript"

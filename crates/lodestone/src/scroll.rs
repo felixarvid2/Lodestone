@@ -22,8 +22,9 @@
 //! - **Into view**: Tab focus scrolls the element into view with the least movement through all
 //!   its scroll-container ancestors (hidden ones too, as `scrollIntoView` does) and then the
 //!   page; a fragment navigation aligns the target to the top edge of each.
-//! - No scrollbars are drawn and no gutter is reserved. Scrolled content is translated inside
-//!   the container's existing clip; boxes are not followed through transforms.
+//! - Scrollbars are overlays (no gutter is reserved) and opt-in, see the `scrollbar` module.
+//!   Scrolled content is translated inside the container's existing clip; boxes are not followed
+//!   through transforms.
 //! - [`View::scroll_offset_of`] reads an offset and [`View::set_scroll_offset_of`] sets one
 //!   programmatically (also for `overflow: hidden`), clamped.
 
@@ -37,10 +38,9 @@ impl Page {
     /// (re-clamped; unknown boxes and zero offsets are dropped).
     pub(crate) fn refresh_scroll(&mut self) {
         self.has_sticky = lode_layout::has_sticky(&self.layout);
-        self.scrollers = lode_layout::scroll_containers(&self.layout)
-            .into_iter()
-            .map(|c| (c.node, c))
-            .collect();
+        let list = lode_layout::scroll_containers(&self.layout);
+        self.scroll_order = list.iter().map(|c| c.node).collect();
+        self.scrollers = list.into_iter().map(|c| (c.node, c)).collect();
         let scrollers = &self.scrollers;
         self.offsets.retain(|n, off| match scrollers.get(n) {
             Some(c) => {
@@ -94,7 +94,7 @@ fn moves(off: f32, max: f32, delta: f32) -> bool {
 
 impl View {
     /// Rebuilds painting after offsets changed and asks for a frame.
-    fn offsets_changed(&mut self) {
+    pub(crate) fn offsets_changed(&mut self) {
         let scroll_y = self.scroll_y;
         if let Some(page) = self.page.as_mut() {
             page.rebuild_paint(scroll_y);

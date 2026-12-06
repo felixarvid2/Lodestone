@@ -93,6 +93,8 @@ fn run(options: &Options) -> Result<(), String> {
     let engine = Engine::new(EngineConfig {
         allow_file_urls: true,
         system_fonts: options.system_fonts,
+        // Overlay scrollbars in the window; a `--png` render stays the page as laid out.
+        show_scrollbars: options.png.is_none(),
         ..Default::default()
     });
     let config = ViewConfig {
