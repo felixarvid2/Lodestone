@@ -624,6 +624,11 @@ status = "partial"
 note = "Pointer move/leave/down/up (CSS px, scroll aware, modifiers, buttons) with cursor, hovered-link and new-view events; a primary click on an http(s)/file link navigates with cause LinkClick through the delegate, Ctrl/Meta/middle click or target=_blank asks for a new view, javascript:/data:/about: links are ignored; window shell wired. Keyboard: Tab / Shift+Tab focus order over `a[href]` and `tabindex` elements (positive first, wrapping, hidden and box-less elements skipped, scrolled into view), a UA focus ring on `:focus-visible`, Enter (Ctrl/Meta+Enter for a new view) on a focused link, arrow / Page / Space / Home / End scrolling. Not done: text input, `accesskey`, `autofocus`, target names other than _blank, drag and drop, touch, scripts. Text selection: primary press and drag select text (char boundary nearest the pointer), double click a word, triple click a block, Ctrl/Meta+A selects all, Ctrl/Meta+C queues `ViewEvent::CopyRequested` (the embedder owns the clipboard), `View::selected_text()`; translucent #3390FF highlight, `::selection` colours, `user-select: auto | none | text` (`all` is invalid). Selection in form fields is a separate, exclusive selection (form controls part 4). Not done: auto-scroll while dragging, bidi-visual selection across runs"
 
 [[category.feature]]
+name = "Find in page"
+status = "partial"
+note = "`View::find(query, FindOptions { case_sensitive, whole_word })` -> `FindResult { matches, active }`, `find_next` / `find_previous` with wrap-around, `stop_finding`. Searches the rendered text (collapsed white space, text-transform applied, a soft wrap counts as a space) block by block: matches span inline elements but not blocks; display:none, visibility:hidden and closed details text is not found, user-select:none text is. Case-insensitive by simple one-to-one lowercase folding; non-overlapping; caps of 1000 matches and 256 query chars. All matches painted yellow, the active one orange, behind the glyphs next to the selection highlight; the active match is scrolled into view through scroll containers and the page; recomputed after every relayout. Not done: regex, diacritic-insensitive matching, find in form field values, a shell prompt (the shell has no text input)"
+
+[[category.feature]]
 name = "`cursor` and `pointer-events`"
 status = "partial"
 note = "`cursor` keywords (inherited; auto resolves to text over text, the arrow elsewhere; UA gives links pointer); no url() cursor images. `pointer-events: auto | none` (inherited) for hit testing and pointer input; the SVG keywords are invalid"
@@ -636,7 +641,7 @@ note = "Page scrolling (vertical) and scroll containers (`overflow: auto | scrol
 [[category.feature]]
 name = "`<details>` and `<summary>`"
 status = "partial"
-note = "A closed details renders only its first summary (box-generation filter), `open` shows everything; disclosure-closed / disclosure-open inside markers on the summary, a generated default \"Details\" summary when there is none; click (not on links or controls), Enter and Space on the focused summary toggle `open` through the DOM mutation path, the summary is a Tab stop; `name` groups are exclusive (at load and on toggle). Not done: the `toggle` event, `::details-content`, `hidden=until-found`, find-in-page, animations; the default summary is not keyboard focusable; `open` set through the mutation API does not close the group"
+note = "A closed details renders only its first summary (box-generation filter), `open` shows everything; disclosure-closed / disclosure-open inside markers on the summary, a generated default \"Details\" summary when there is none; click (not on links or controls), Enter and Space on the focused summary toggle `open` through the DOM mutation path, the summary is a Tab stop; `name` groups are exclusive (at load and on toggle). Not done: the `toggle` event, `::details-content`, `hidden=until-found`, animations; find does not search closed details; the default summary is not keyboard focusable; `open` set through the mutation API does not close the group"
 
 [[category.feature]]
 name = "JavaScript"

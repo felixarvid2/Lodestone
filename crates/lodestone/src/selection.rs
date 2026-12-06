@@ -934,6 +934,7 @@ mod tests {
             skew: 0.0,
             emphasis: None,
             selection: None,
+            find: Vec::new(),
         }
     }
 

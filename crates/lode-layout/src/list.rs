@@ -230,6 +230,7 @@ pub(crate) fn place_marker<T: TextSystem>(
                 skew: style.synthetic_skew(),
                 emphasis: None,
                 selection: None,
+                find: Vec::new(),
             }))
         }
     }

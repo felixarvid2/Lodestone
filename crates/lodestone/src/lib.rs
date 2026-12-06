@@ -59,6 +59,7 @@
 
 mod base_url;
 mod details;
+mod find;
 mod fonts;
 mod forms;
 mod fragment;
@@ -91,6 +92,7 @@ pub use net::{ResourceDecision, ResourcePolicy, ResourceRequest, ViewServices};
 use lode_layout::Size;
 use lode_text::FontContext;
 
+pub use find::{FindOptions, FindResult};
 pub use fonts::FontStats;
 pub use images::ImageStats;
 pub use keyboard::Key;
@@ -785,6 +787,10 @@ struct Page {
     selection: Option<selection::Selection>,
     /// Some fragment of `layout` carries a selection mark that must be cleared.
     selection_marked: bool,
+    /// The find in page in progress (see the `find` module) and whether some fragment of
+    /// `layout` carries a find mark that must be cleared.
+    find: Option<find::FindState>,
+    find_marked: bool,
     /// The form control whose fragments carry a selection highlight (see the `forms` module).
     field_marked: Option<lode_dom::NodeId>,
     /// A control whose caret must be scrolled into view at the next layout (see `forms`).
@@ -806,6 +812,7 @@ impl Page {
     /// `scroll_y`.
     fn rebuild_paint(&mut self, scroll_y: f32) {
         self.apply_selection_marks();
+        self.apply_find_marks();
         self.apply_field_marks();
         // Scrolled containers first (their content moves), then the sticky boxes, whose
         // scrollports are the (stationary) padding boxes.
@@ -2390,6 +2397,8 @@ impl View {
             origin,
             selection: None,
             selection_marked: false,
+            find: None,
+            find_marked: false,
             field_marked: None,
             reveal: None,
             bar_env: scrollbar::BarEnv {
