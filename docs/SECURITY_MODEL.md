@@ -602,9 +602,26 @@ documents is not consulted, by design).
 - TLS (`HttpFetcher`, feature `http-client`): rustls with the ring provider and the platform
   verifier (OS trust store). There is no API to disable verification, add roots or accept
   certificates; the test suite includes a self-signed server that must fail. HTTP/1.1 only, no
-  cache, no proxy, no client certificates, URL credentials and caller-supplied `Cookie` and
+  proxy (an opt-in cache wrapper exists, see the next item), no client certificates, URL credentials and caller-supplied `Cookie` and
   `Authorization` request headers are never sent. Cookies are off unless the embedder attaches a
   `CookieJar` (see the next item). Timeouts: connect 30 s, read 30 s, total 120 s.
+- HTTP memory cache (`lode_net::CachingFetcher`, opt-in; `lode-shell --allow-network` turns it
+  on, `--no-cache` off): a private, in-memory RFC 9111 cache around any `Fetcher`, keyed by the
+  URL without fragment, `Vary`-aware, never written to disk, per wrapper (shared between views
+  only if the embedder shares the `Arc<HttpCache>`). **Caps:** 8 MiB per stored body (a bigger
+  response streams through unstored; only the prefix read so far plus one 16 KiB chunk is held
+  while deciding), 64 MiB for all entries together (bodies, headers, keys, 128 bytes overhead
+  each), 4096 entries, 8 `Vary` variants per URL, 64 KiB of response headers per entry; least
+  recently used entries are evicted, and an entry bigger than the total is not stored.
+  Buffering a body checks cancellation per chunk and a 120 s deadline. **Policy still applies:**
+  URL policy, mixed-content upgrade, `ResourcePolicy`, the delegate and every redirect hop run in
+  the engine before `Fetcher::fetch`, and sniffing, status checks and body limits run on the
+  response after it, so a cached response is checked like a network one (tested in
+  `crates/lodestone/tests/http_cache.rs`). The cache is single-user: responses to requests with
+  `Cookie` or `Authorization` are stored (fine for a private cache). The cookie jar adds
+  `Cookie` below the wrapper, so the cache cannot see it: `Vary: Cookie` responses are not
+  stored, and `Set-Cookie` is not kept in entries (a cache hit sets no cookies). A stale entry is
+  never served, also not when validation fails; `Range` and conditional requests bypass it.
 - Cookies (`lode_net::CookieJar`, opt-in through `HttpFetcher::with_cookie_jar`; `lode-shell
   --cookies`): in memory only, never written to disk, gone with the process, `clear()` empties
   it. RFC 6265bis parsing and matching (domain, default-path, path, `Secure`, `__Secure-` and

@@ -1185,8 +1185,16 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   toggle `open` through the DOM (not from links or controls); summaries are focusable; `name`
   groups close the others (also at load). Not done: the `toggle` event, `::details-content`,
   `hidden=until-found`, a focusable default summary, exclusivity for `open` set via `View::mutate`.
-- [ ] (claimed: claude) HTTP memory cache for subresources and documents: `Cache-Control`,
+- [x] HTTP memory cache for subresources and documents: `Cache-Control`,
   `Expires`, validators (`ETag`, `Last-Modified`) with conditional requests, size caps.
+  Done: `lode_net::CachingFetcher` around any `Fetcher` (RFC 9111 private cache): storable
+  statuses, `max-age`/`Expires`/heuristic freshness with `Age`, `ETag`/`Last-Modified`
+  revalidation, `Vary` (`*` and `Cookie` never stored), request directives and `CacheMode`
+  (`View::reload` revalidates the document), POST invalidation, cached 301/308 for the redirect
+  driver; caps 8 MiB per entry, 64 MiB total with LRU, 4096 entries; on in `lode-shell
+  --allow-network` (`--no-cache` turns it off); policy still runs before every fetch. Not done:
+  disk persistence, `stale-while-revalidate`/`stale-if-error`, range requests, reload of
+  subresources.
 - [x] Form controls, part 4: caret from the click position, selection inside
   fields (Shift+arrows, drag, Ctrl+A, copy), horizontal scrolling of long single-line fields.
   Done: an anchor next to the caret in `FormState`; caret from the click position (grapheme

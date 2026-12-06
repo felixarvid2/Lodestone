@@ -1219,9 +1219,9 @@ impl View {
     }
 
     /// Goes back one entry; `None` if there is none. The entry's page is fetched and rebuilt
-    /// again (no cache), unless it only differs from the current one in its fragment (then
-    /// nothing is rebuilt and only the scroll changes); the scroll position the entry had when it
-    /// was left is restored. The target is chosen when this is called, from the entries committed
+    /// again (an HTTP cache in the fetcher may answer), unless it only differs from the current
+    /// one in its fragment (then nothing is rebuilt and only the scroll changes); the scroll
+    /// position the entry had when it was left is restored. The target is chosen when this is called, from the entries committed
     /// so far.
     pub fn go_back(&mut self) -> Option<NavigationId> {
         let i = self.history_index.filter(|&i| i > 0)?;
@@ -2024,6 +2024,11 @@ impl View {
                 fetch.initiator = self.page.as_ref().map(|p| p.origin.clone());
             }
             fetch.top_level_url = Some(url.clone());
+            if cause == NavigationCause::Reload {
+                // A reload validates a cached document (a fetcher with an HTTP cache); back and
+                // forward may use it.
+                fetch.cache_mode = lode_net::CacheMode::NoCache;
+            }
             fetch.headers.push((
                 "Accept".into(),
                 "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8".into(),
