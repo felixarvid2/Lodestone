@@ -166,7 +166,7 @@ re-entered"), so its inputs must come from data the delegate owns.
   part 2 (WOFF2 is done: `lode_text::woff2`, Brotli plus the glyf/loca/hmtx transforms; collections are rejected): `local()`, font collections, variable axes, `font-stretch` matching, metric overrides.
 - **Layout.** `box_gen` emits `InlineItem::Replaced { node, style }` for `<img>`; `layout` gains an
   input `&dyn ReplacedSizes`. Used size: CSS `width`/`height`, else attributes, else intrinsic, else
-  0×0 (no alt text in phase 6). One unbreakable piece on the baseline. Block images: M3.7b.
+  0×0 (alt text and `srcset` / `<picture>` came later, see the roadmap). One unbreakable piece on the baseline. Block images: M3.7b.
 - **Paint.** `DisplayItem::Image { rect, image: ImageKey }`; rasterize takes `&dyn ImageStore` and
   uses tiny-skia `draw_pixmap`, bilinear.
 

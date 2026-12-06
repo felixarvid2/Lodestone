@@ -1038,8 +1038,30 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `height` attributes are presentational hints (author level, specificity 0, below every author
     rule; numbers and percentages, no `border`, `align`, `hspace` or `vspace`).
   - A broken image (no `src`, blocked, not loadable, undecodable) paints nothing and has no
-    natural size: it keeps a specified `width` / `height` and is otherwise 0 x 0. `alt` text is not
-    rendered; there is no broken-image icon.
+    natural size. With a non-empty `alt` it generates the alt text as the content of its own box
+    (an atomic inline for `display: inline`, so `width` / `height` still apply and the text wraps
+    in them; a block for `display: block`; at most 1024 characters, no broken-image icon; an
+    image that is still loading shows nothing). With an empty or missing `alt` it keeps a
+    specified `width` / `height` and is otherwise 0 x 0.
+  - Responsive images (`lodestone::responsive`, `lode_css::source_size`): `srcset` is parsed with
+    the specification's tokenizer (commas inside URLs, trailing commas, `w`, `x` and an ignored
+    `h` descriptor; a candidate with an invalid or repeated descriptor is dropped; `0w` and `0x`
+    are invalid; at most 64 candidates are read). `sizes` is a list of `<media-condition>?
+    <length>` evaluated with the `@media` machinery (`px`, `em` and `rem` = 16px, `vw`, `vh`,
+    absolute units, `calc()` / `min()` / `max()` / `clamp()` without percentages; an invalid entry
+    is skipped; default `100vw`; at most 64 entries). The choice is the smallest density that
+    covers the device pixel ratio, else the largest; with `w` descriptors the density is width
+    over source size (below 1px counts as 1px) and `src` and `x` candidates are not used; else
+    `src` is an implicit `1x` candidate and a later candidate with the same density is dropped.
+    In `<picture>` the first `<source>` before the `<img>` whose `srcset` has a candidate, whose
+    `media` matches and whose `type` is `image/png`, `jpeg`, `gif` or `webp` supplies `srcset`
+    and `sizes` (`<source src>` is ignored; at most 64 `<source>` elements are examined). The
+    natural size of the image is its pixel size over the chosen density (clamped to 0.01 ..
+    100). `View::resize` (size or scale factor) chooses again; a changed choice is fetched (only
+    the chosen URL ever is) and the old image shows until the new one arrives; a choice is
+    revisited only by a resize or an attribute / child-list mutation, so there is no refetch
+    loop. Not supported: `sizes="auto"`, `<source width/height>`, `h`-based sizing, `type` of
+    other formats (AVIF, SVG are not decodable).
   - `object-fit` (`fill`, `contain`, `cover`, `none`, `scale-down`) and `object-position` (the
     `background-position` syntax: keywords, percentages, lengths, edge offsets) place the image
     in the content box, which clips it (also with `border-radius`). `image-rendering: auto |
@@ -1053,7 +1075,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     a stale entry cannot reach another node.
   - Every `<img src>` loads, also under `display: none` and with `loading="lazy"` (loading is
     synchronous, there is nothing to defer to).
-  - Not supported: `srcset`, `sizes`, `<picture>`, `usemap`, EXIF-independent
+  - Not supported: `usemap`, EXIF-independent
     `image-orientation` (the EXIF orientation is always applied), the size keywords (`min-content`
     ...) on an image.
 
@@ -1536,7 +1558,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   apply. A new document or `View::stop` cancels the page's fetches; late results are ignored by a
   per-page generation. `LoadFinished` waits until the page's images arrived, failed or were
   blocked; `View::pending_subresources()` tells how many are pending. No fetcher: they stay
-  broken. Not done: no retry, no per-host connection limit, no `srcset`, no lazy loading, no
+  broken. Not done: no retry, no per-host connection limit, no lazy loading, no
   `Content-Type` check (the type is sniffed); `<link>` sheets are fetched asynchronously too (see the stylesheet entry).
   Part 2a, `background-image: url()`: **Implemented**. `url()` (unquoted, quoted, with escapes; at
   most 8192 bytes, no modifiers) is a `background-image` layer value next to gradients and `none`,
