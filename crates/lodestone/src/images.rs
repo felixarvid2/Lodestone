@@ -16,6 +16,10 @@
 //! - `http:` and `https:` are fetched **asynchronously**: see below. Without a fetcher in the
 //!   view's [`crate::ViewServices`] they stay broken images.
 //!
+//! `<img crossorigin>` fetches in CORS mode (see [`crate::crossorigin`]); resources are keyed by
+//! URL and mode, so the same URL with and without the attribute is two loads. A background image
+//! is always `no-cors`.
+//!
 //! # Asynchronous `http(s)` images
 //! A URL that needs the network is *pending*: layout treats the image as broken (the specified
 //! size only) until it arrives. The fetch runs on the engine's worker pool
@@ -74,6 +78,8 @@ use lode_net::policy::{self, Initiator, Verdict};
 use lode_net::redirect::{FetchLimits, HopDecision, PolicyContext, fetch_with_redirects};
 use lode_net::sniff::sniff_image;
 use lode_net::{CancelToken, Destination, FetchRequest, Fetcher, Origin, ReferrerPolicy};
+
+use crate::crossorigin::CrossOrigin;
 use url::Url;
 
 use crate::net::{Job, WakeHub, WorkerPool};
@@ -113,6 +119,7 @@ pub(crate) struct ImageResult {
     generation: u64,
     /// The URL as the page looked it up (before a mixed-content upgrade).
     url: Url,
+    cors: CrossOrigin,
     /// Bytes of the encoded body that were read (0 when the fetch failed first).
     encoded: u64,
     outcome: ImageOutcome,
@@ -128,6 +135,7 @@ enum ImageOutcome {
 /// A fetch waiting for a free slot.
 struct QueuedFetch {
     url: Url,
+    cors: CrossOrigin,
     fetch_url: Url,
     /// The Referrer Policy of the request.
     policy: ReferrerPolicy,
@@ -143,7 +151,13 @@ fn next_generation() -> u64 {
 struct Choice {
     url: Url,
     density: f32,
+    /// The `crossorigin` attribute of the `<img>`.
+    cors: CrossOrigin,
 }
+
+/// What a load is keyed by: the same URL fetched with and without CORS are two loads (the
+/// request mode is part of the request).
+type Key = (Url, CrossOrigin);
 
 /// The images of one page.
 pub(crate) struct PageImages {
@@ -163,7 +177,7 @@ pub(crate) struct PageImages {
     allow_file: bool,
     /// Every URL looked up so far and its result; kept for the life of the page, so an already
     /// decoded URL is reused and the page-wide caps keep counting across mutations.
-    resources: HashMap<Url, Option<Arc<DecodedImage>>>,
+    resources: HashMap<Key, Option<Arc<DecodedImage>>>,
     encoded_total: u64,
     /// The source each `<img>` node was last synced to (also for one that failed to load), to see
     /// which nodes changed. Node ids are never reused inside a document today; the sync
@@ -178,7 +192,7 @@ pub(crate) struct PageImages {
     /// Cancels the running fetches; cancelled when the page is dropped.
     cancel: CancelToken,
     /// URLs queued or running (not yet in `resources`).
-    loading: HashSet<Url>,
+    loading: HashSet<Key>,
     queue: VecDeque<QueuedFetch>,
     in_flight: usize,
     /// URLs the resource policy blocked since the last [`PageImages::take_blocked`].
@@ -277,7 +291,7 @@ impl PageImages {
             }
             None => self.stats.failed += 1,
         }
-        self.resources.insert(url, image);
+        self.resources.insert((url, CrossOrigin::None), image);
         self.seeded = true;
         self.refresh_counts();
     }
@@ -330,6 +344,7 @@ impl PageImages {
                 Some(Choice {
                     url: resolve(&self.base, &c.url)?,
                     density: c.density,
+                    cors: CrossOrigin::from_attr(el.attr("crossorigin")),
                 })
             }) else {
                 continue;
@@ -337,13 +352,14 @@ impl PageImages {
             if self.node_choice.get(&id) != Some(&choice) {
                 match self.image_of(
                     &choice.url,
+                    choice.cors,
                     crate::referrer::element_policy(el, self.referrer_policy),
                 ) {
                     Some(image) => {
                         self.by_node
                             .insert(id, lode_layout::ImageEntry::loaded(image, choice.density));
                     }
-                    None if self.loading.contains(&choice.url) => {
+                    None if self.loading.contains(&(choice.url.clone(), choice.cors)) => {
                         // Still the old image (if any) until the new one arrives.
                         self.by_node
                             .entry(id)
@@ -389,13 +405,13 @@ impl PageImages {
         self.cancel = CancelToken::new();
         self.queue.clear();
         self.in_flight = 0;
-        for url in std::mem::take(&mut self.loading) {
+        for key in std::mem::take(&mut self.loading) {
             for (node, choice) in &self.node_choice {
-                if choice.url == url {
+                if (&choice.url, choice.cors) == (&key.0, key.1) {
                     self.by_node.remove(node);
                 }
             }
-            self.resources.insert(url, None);
+            self.resources.insert(key, None);
             self.stats.failed += 1;
         }
         self.refresh_counts();
@@ -404,7 +420,8 @@ impl PageImages {
     /// Applies a worker's result. Returns whether an `<img>` is affected (the page must be laid out
     /// again). A result of another page or of a URL no longer pending is ignored.
     pub(crate) fn apply(&mut self, result: ImageResult) -> bool {
-        if result.generation != self.generation || !self.loading.remove(&result.url) {
+        let key = (result.url.clone(), result.cors);
+        if result.generation != self.generation || !self.loading.remove(&key) {
             return false;
         }
         self.in_flight = self.in_flight.saturating_sub(1);
@@ -429,9 +446,10 @@ impl PageImages {
         if image.is_none() {
             self.stats.failed += 1;
         }
-        self.resources.insert(url.clone(), image.clone());
+        self.resources.insert(key, image.clone());
+        let same = |c: &Choice| c.url == url && c.cors == result.cors;
         for (node, choice) in &self.node_choice {
-            if choice.url == url {
+            if same(choice) {
                 match &image {
                     Some(image) => {
                         self.by_node.insert(
@@ -449,16 +467,22 @@ impl PageImages {
         self.dispatch();
         self.refresh_counts();
         // A failure changes the layout too: a broken image may show its alt text.
-        image.is_some() || self.node_choice.values().any(|c| c.url == url)
+        image.is_some() || self.node_choice.values().any(same)
     }
 
     /// The image of `url`: from the resource map, or loaded now if the request cap allows (an
     /// `http(s)` URL starts a fetch and has no image until [`PageImages::apply`]).
-    fn image_of(&mut self, url: &Url, policy: ReferrerPolicy) -> Option<Arc<DecodedImage>> {
-        if let Some(known) = self.resources.get(url) {
+    fn image_of(
+        &mut self,
+        url: &Url,
+        cors: CrossOrigin,
+        policy: ReferrerPolicy,
+    ) -> Option<Arc<DecodedImage>> {
+        let key = (url.clone(), cors);
+        if let Some(known) = self.resources.get(&key) {
             return known.clone();
         }
-        if self.loading.contains(url) {
+        if self.loading.contains(&key) {
             return None;
         }
         let over_cap =
@@ -466,16 +490,16 @@ impl PageImages {
         let loaded = if over_cap {
             None
         } else if matches!(url.scheme(), "http" | "https") {
-            if self.start_fetch(url, policy) {
+            if self.start_fetch(url, cors, policy) {
                 // Pending: not in the resource map, not a failure.
                 self.refresh_counts();
                 return None;
             }
             None
         } else {
-            self.load_local(url)
+            self.load_local(url, cors)
         };
-        self.resources.insert(url.clone(), loaded.clone());
+        self.resources.insert(key, loaded.clone());
         if loaded.is_none() {
             self.stats.failed += 1;
         }
@@ -484,7 +508,11 @@ impl PageImages {
     }
 
     /// A `data:` or `file:` image, loaded and decoded now.
-    fn load_local(&mut self, url: &Url) -> Option<Arc<DecodedImage>> {
+    fn load_local(&mut self, url: &Url, cors: CrossOrigin) -> Option<Arc<DecodedImage>> {
+        // A `file:` response has no CORS headers: a CORS-enabled request for it fails.
+        if cors.is_cors() && url.scheme() == "file" {
+            return None;
+        }
         match policy::check_request(
             url,
             Destination::Image,
@@ -494,7 +522,7 @@ impl PageImages {
             _ => return None,
         }
         if let Some(policy) = self.net.as_ref().and_then(|n| n.policy.as_ref())
-            && !policy_allows(policy.as_ref(), &self.document_url, url, false)
+            && !policy_allows(policy.as_ref(), &self.document_url, url, false, cors)
         {
             self.blocked.push(url.clone());
             return None;
@@ -522,7 +550,7 @@ impl PageImages {
 
     /// Queues the fetch of an `http(s)` URL. `false` when it cannot be loaded at all (URL
     /// policy, no fetcher), in which case the caller records a failure.
-    fn start_fetch(&mut self, url: &Url, policy: ReferrerPolicy) -> bool {
+    fn start_fetch(&mut self, url: &Url, cors: CrossOrigin, policy: ReferrerPolicy) -> bool {
         let fetch_url = match policy::check_request(
             url,
             Destination::Image,
@@ -536,9 +564,10 @@ impl PageImages {
             return false;
         }
         // The resource policy runs on the worker, where it may be slow.
-        self.loading.insert(url.clone());
+        self.loading.insert((url.clone(), cors));
         self.queue.push_back(QueuedFetch {
             url: url.clone(),
+            cors,
             fetch_url,
             policy,
         });
@@ -566,7 +595,7 @@ impl PageImages {
                 self.generation,
                 (
                     self.document_url.clone(),
-                    next.url.clone(),
+                    (next.url.clone(), next.cors),
                     next.fetch_url,
                     next.policy,
                 ),
@@ -576,8 +605,8 @@ impl PageImages {
                 Ok(()) => self.in_flight += 1,
                 Err(_) => {
                     // The pool is full or gone: the image stays broken.
-                    self.loading.remove(&next.url);
-                    self.resources.insert(next.url, None);
+                    self.loading.remove(&(next.url.clone(), next.cors));
+                    self.resources.insert((next.url, next.cors), None);
                     self.stats.failed += 1;
                 }
             }
@@ -603,6 +632,7 @@ fn policy_allows(
     document_url: &Url,
     url: &Url,
     redirected: bool,
+    cors: CrossOrigin,
 ) -> bool {
     let request = ResourceRequest {
         url: url.clone(),
@@ -610,6 +640,7 @@ fn policy_allows(
         document_url: document_url.clone(),
         initiator: Origin::of(document_url),
         redirected,
+        mode: cors.request_mode(),
     };
     policy.resource_request(&request) == ResourceDecision::Allow
 }
@@ -622,7 +653,7 @@ fn fetch_job(
     (hub, tx): (Arc<WakeHub>, Sender<ImageResult>),
     cancel: CancelToken,
     generation: u64,
-    (document_url, url, fetch_url, referrer_policy): (Url, Url, Url, ReferrerPolicy),
+    (document_url, (url, cors), fetch_url, referrer_policy): (Url, Key, Url, ReferrerPolicy),
     decode: ImageLimits,
 ) -> Job {
     Box::new(move || {
@@ -632,7 +663,7 @@ fn fetch_job(
                 &*fetcher,
                 policy.as_deref(),
                 &document_url,
-                &fetch_url,
+                (&fetch_url, cors),
                 referrer_policy,
                 &cancel,
                 &decode,
@@ -645,6 +676,7 @@ fn fetch_job(
                 .send(ImageResult {
                     generation,
                     url,
+                    cors,
                     encoded,
                     outcome,
                 })
@@ -663,19 +695,21 @@ fn fetch_image(
     fetcher: &dyn Fetcher,
     policy: Option<&dyn ResourcePolicy>,
     document_url: &Url,
-    url: &Url,
+    (url, cors): (&Url, CrossOrigin),
     referrer_policy: ReferrerPolicy,
     cancel: &CancelToken,
     decode: &ImageLimits,
 ) -> (u64, ImageOutcome) {
     if let Some(policy) = policy
-        && !policy_allows(policy, document_url, url, false)
+        && !policy_allows(policy, document_url, url, false, cors)
     {
         return (0, ImageOutcome::Blocked);
     }
     let mut request = FetchRequest::new(url.clone(), Destination::Image);
     request.referrer_policy = referrer_policy;
     request.initiator = Some(Origin::of(document_url));
+    // `<img crossorigin>`: `cors` mode (after the initiator is set).
+    let mut request = cors.apply(request);
     request.top_level_url = Some(document_url.clone());
     request.headers.push((
         "Accept".into(),
@@ -686,7 +720,7 @@ fn fetch_image(
     ctx.referrer_source = Some(document_url);
     let mut hop_blocked = false;
     let mut hook = |hop: &lode_net::redirect::RedirectHop<'_>| match policy {
-        Some(p) if !policy_allows(p, document_url, hop.to, true) => {
+        Some(p) if !policy_allows(p, document_url, hop.to, true, cors) => {
             hop_blocked = true;
             HopDecision::Deny
         }
@@ -731,7 +765,7 @@ pub(crate) fn load_backgrounds(images: &mut PageImages, tree: &lode_layout::Layo
         let Some(url) = resolve(&images.base, &style_url) else {
             continue;
         };
-        if let Some(image) = images.image_of(&url, images.referrer_policy) {
+        if let Some(image) = images.image_of(&url, CrossOrigin::None, images.referrer_policy) {
             images.backgrounds.insert(style_url, image);
         }
     }
@@ -744,7 +778,10 @@ pub(crate) fn affects(batch: &lode_dom::MutationBatch) -> bool {
     batch.overflowed
         || batch.records.iter().any(|m| match m {
             lode_dom::Mutation::Attribute { name, .. } => {
-                matches!(name.as_str(), "src" | "srcset" | "sizes" | "media" | "type")
+                matches!(
+                    name.as_str(),
+                    "src" | "srcset" | "sizes" | "media" | "type" | "crossorigin"
+                )
             }
             lode_dom::Mutation::Text { .. } => false,
             // `Children` and any kind added later.

@@ -27,6 +27,35 @@ pub enum Destination {
     Font,
 }
 
+/// The Fetch request mode. It decides whether a cross-origin response may be used: see
+/// [`crate::cors`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RequestMode {
+    /// Cross-origin responses are used without a CORS check (the default of a subresource).
+    NoCors,
+    /// A cross-origin response must pass the CORS check ([`crate::cors::cors_check`]), and the
+    /// request carries `Origin`.
+    Cors,
+    /// A cross-origin request (or redirect) fails.
+    SameOrigin,
+    /// A navigation (the default of [`Destination::Document`]).
+    Navigate,
+}
+
+/// The Fetch credentials mode: whether cookies are sent and stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CredentialsMode {
+    /// No cookies are sent and `Set-Cookie` is ignored.
+    Omit,
+    /// Cookies only for same-origin requests.
+    SameOrigin,
+    /// Cookies as the cookie jar's own (third-party) policy allows. The default, which is
+    /// what requests did before request modes existed.
+    Include,
+}
+
 /// The request method. `POST` exists for form submission (a navigation with a body); the
 /// redirect driver turns it into `GET` where the Fetch Standard says so.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -86,6 +115,19 @@ pub struct FetchRequest {
     pub content_type: Option<String>,
     /// How an HTTP cache may be used (default [`CacheMode::Default`]).
     pub cache_mode: CacheMode,
+    /// The request mode (default [`RequestMode::Navigate`] for a document, else
+    /// [`RequestMode::NoCors`]).
+    pub mode: RequestMode,
+    /// The credentials mode (default [`CredentialsMode::Include`]).
+    pub credentials: CredentialsMode,
+    /// Fetch "tainted origin": a [`RequestMode::Cors`] request went through a cross-origin
+    /// redirect away from a cross-origin URL; its `Origin` is `null` from then on. Set by the
+    /// redirect driver.
+    pub tainted_origin: bool,
+    /// Fetch "response tainting is cors": a [`RequestMode::Cors`] request whose current URL is
+    /// cross-origin (sticky across redirects). Such a request sends `Origin` and its response
+    /// gets the CORS check. Set by the redirect driver.
+    pub cors_tainting: bool,
 }
 
 impl FetchRequest {
@@ -103,6 +145,53 @@ impl FetchRequest {
             body: None,
             content_type: None,
             cache_mode: CacheMode::Default,
+            mode: if destination == Destination::Document {
+                RequestMode::Navigate
+            } else {
+                RequestMode::NoCors
+            },
+            credentials: CredentialsMode::Include,
+            tainted_origin: false,
+            cors_tainting: false,
+        }
+    }
+
+    /// A CORS-mode request (Fetch `cors`) with `credentials`: what `crossorigin` attributes and
+    /// `@font-face` use. Set `initiator` too: the request origin comes from it.
+    pub fn with_cors(mut self, credentials: CredentialsMode) -> FetchRequest {
+        self.mode = RequestMode::Cors;
+        self.credentials = credentials;
+        self
+    }
+
+    /// The `Origin` header value to send, if any (Fetch "append a request `Origin` header"): a
+    /// request with cors tainting sends the serialized initiator, `null` when the origin is
+    /// opaque, missing or tainted; a `POST` with an initiator sends it too.
+    pub fn origin_header(&self) -> Option<String> {
+        if !(self.cors_tainting || self.method == Method::Post && self.initiator.is_some()) {
+            return None;
+        }
+        Some(match &self.initiator {
+            Some(o) if !self.tainted_origin => o.ascii_serialization(),
+            _ => "null".to_owned(),
+        })
+    }
+
+    /// Whether cookies may be sent and stored (Fetch "include credentials"): always for
+    /// [`CredentialsMode::Include`], never for `Omit`, and for `SameOrigin` only when the
+    /// request has an initiator, its URL has the initiator's origin and no cross-origin hop
+    /// happened ([`FetchRequest::cors_tainting`]). The cookie jar's own site policy applies on top.
+    pub fn include_credentials(&self) -> bool {
+        match self.credentials {
+            CredentialsMode::Include => true,
+            CredentialsMode::Omit => false,
+            CredentialsMode::SameOrigin => {
+                !self.cors_tainting
+                    && self
+                        .initiator
+                        .as_ref()
+                        .is_some_and(|i| *i == Origin::of(&self.url))
+            }
         }
     }
 
@@ -195,6 +284,9 @@ pub enum FetchError {
     BadRedirect(String),
     /// A local I/O failure.
     Io(String),
+    /// The request mode refused the load: a failed CORS check, a cross-origin request in
+    /// `same-origin` mode, or credentials in a CORS redirect.
+    Cors(crate::cors::CorsError),
 }
 
 impl fmt::Display for FetchError {
@@ -208,6 +300,7 @@ impl fmt::Display for FetchError {
             FetchError::TooManyRedirects => f.write_str("too many redirects"),
             FetchError::BadRedirect(e) => write!(f, "bad redirect: {e}"),
             FetchError::Io(e) => write!(f, "I/O error: {e}"),
+            FetchError::Cors(e) => write!(f, "CORS: {e}"),
         }
     }
 }

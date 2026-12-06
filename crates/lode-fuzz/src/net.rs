@@ -15,8 +15,8 @@ use lode_net::sniff::{
     stylesheet_allowed,
 };
 use lode_net::{
-    CancelToken, Destination, FetchError, FetchRequest, FetchResponse, Initiator, MockFetcher,
-    Origin, Site, Url,
+    CancelToken, CredentialsMode, Destination, FetchError, FetchRequest, FetchResponse, Initiator,
+    MockFetcher, Origin, RequestMode, Site, Url,
 };
 
 use crate::wire::Reader;
@@ -222,6 +222,15 @@ fn is_trustworthy(u: &Url) -> bool {
 /// `TooManyRedirects` means exactly `max_redirects + 1` requests; an embedder denial stops at
 /// the denied hop; every `Referer` is `http(s)`, free of credentials and fragment, and never
 /// sent from `https` to a non-trustworthy `http` URL.
+///
+/// Request modes (`lode_net::cors`): the request mode, the credentials mode and random
+/// `Access-Control-Allow-*` headers are part of the input. In `no-cors` mode no request has cors
+/// tainting or an `Origin` header; in `same-origin` mode every request is to the initiator's
+/// origin; in `cors` mode a request has `Origin` exactly when it has cors tainting, a tainted
+/// origin sends `null`, a redirect target with credentials is never requested once the request
+/// is cross-origin, no request is made without an initiator, and a successful cross-origin
+/// result carries exactly one `Access-Control-Allow-Origin` that is `*` (without credentials)
+/// or the serialized request origin.
 pub fn fuzz_redirects(data: &[u8]) {
     let mut r = Reader::new(data);
     let init_kind = r.u8();
@@ -231,6 +240,16 @@ pub fn fuzz_redirects(data: &[u8]) {
     let doc = Url::parse(&r.string()).ok();
     let initiator = initiator_of(init_kind, &doc);
     let entries = 1 + r.below(8);
+    let mode = [
+        RequestMode::NoCors,
+        RequestMode::Cors,
+        RequestMode::SameOrigin,
+    ][r.below(3)];
+    let credentials = [
+        CredentialsMode::Omit,
+        CredentialsMode::SameOrigin,
+        CredentialsMode::Include,
+    ][r.below(3)];
 
     let mock = MockFetcher::new();
     let mut first: Option<Url> = None;
@@ -239,11 +258,26 @@ pub fn fuzz_redirects(data: &[u8]) {
         let status = [200, 301, 302, 303, 307, 308, 300, 304, 404, 500, 399, 0][r.below(12)];
         let has_location = !r.u8().is_multiple_of(8);
         let location = r.string();
-        let headers: Vec<(&str, &str)> = if has_location {
+        let mut headers: Vec<(&str, &str)> = if has_location {
             vec![("Location", location.as_str())]
         } else {
             Vec::new()
         };
+        let cors_kind = r.u8();
+        let allow = r.string();
+        match cors_kind % 6 {
+            0 => headers.push(("Access-Control-Allow-Origin", "*")),
+            1 => headers.push(("Access-Control-Allow-Origin", allow.as_str())),
+            2 => {
+                headers.push(("Access-Control-Allow-Origin", allow.as_str()));
+                headers.push(("Access-Control-Allow-Credentials", "true"));
+            }
+            3 => {
+                headers.push(("Access-Control-Allow-Origin", "*"));
+                headers.push(("Access-Control-Allow-Origin", allow.as_str()));
+            }
+            _ => {}
+        }
         mock.respond(&url, status, &headers, b"body");
         if first.is_none() {
             first = Url::parse(&url).ok();
@@ -253,6 +287,9 @@ pub fn fuzz_redirects(data: &[u8]) {
 
     let mut request = FetchRequest::new(first, destination);
     request.initiator = doc.as_ref().map(Origin::of);
+    request.mode = mode;
+    request.credentials = credentials;
+    let request_origin = request.initiator.clone();
     let mut limits = FetchLimits::new(1 << 20, CancelToken::new());
     limits.max_redirects = max_redirects;
     let mut ctx = PolicyContext::new(initiator);
@@ -306,6 +343,13 @@ pub fn fuzz_redirects(data: &[u8]) {
             }
         }
     }
+    check_cors_invariants(
+        &calls,
+        mode,
+        credentials,
+        request_origin.as_ref(),
+        result.as_ref().ok().map(|f| &f.response.headers),
+    );
     match result {
         Ok(fin) => {
             assert_eq!(calls.len(), fin.chain.len() + 1);
@@ -328,6 +372,77 @@ pub fn fuzz_redirects(data: &[u8]) {
             assert_eq!(calls.len() as u32, hook_calls);
         }
         Err(_) => {}
+    }
+}
+
+/// The request-mode invariants of [`fuzz_redirects`]; `final_headers` are the headers of a
+/// successful result.
+fn check_cors_invariants(
+    calls: &[FetchRequest],
+    mode: RequestMode,
+    credentials: CredentialsMode,
+    initiator: Option<&Origin>,
+    final_headers: Option<&Vec<(String, String)>>,
+) {
+    if matches!(mode, RequestMode::Cors | RequestMode::SameOrigin) && initiator.is_none() {
+        assert!(
+            calls.is_empty(),
+            "a {mode:?} request without an initiator was sent"
+        );
+    }
+    let mut tainting_seen = false;
+    for c in calls {
+        match mode {
+            RequestMode::NoCors | RequestMode::Navigate => {
+                assert!(!c.cors_tainting && !c.tainted_origin);
+                assert_eq!(c.origin_header(), None);
+            }
+            RequestMode::SameOrigin => {
+                assert_eq!(
+                    Some(&Origin::of(&c.url)),
+                    initiator,
+                    "cross-origin {}",
+                    c.url
+                );
+                assert!(!c.cors_tainting);
+            }
+            _ => {
+                let cross = initiator.is_some_and(|i| *i != Origin::of(&c.url));
+                // Tainting is sticky and starts at the first cross-origin URL.
+                assert_eq!(c.cors_tainting, cross || tainting_seen, "{}", c.url);
+                tainting_seen |= c.cors_tainting;
+                assert_eq!(c.origin_header().is_some(), c.cors_tainting);
+                if c.tainted_origin {
+                    assert_eq!(c.origin_header().as_deref(), Some("null"));
+                }
+                if c.cors_tainting && calls.first().is_some_and(|f| !std::ptr::eq(f, c)) {
+                    assert!(c.url.username().is_empty() && c.url.password().is_none());
+                }
+            }
+        }
+        if credentials == CredentialsMode::Omit {
+            assert!(!c.include_credentials());
+        }
+    }
+    if mode == RequestMode::Cors
+        && let (Some(last), Some(headers)) = (calls.last(), final_headers)
+        && last.cors_tainting
+    {
+        let allow: Vec<&str> = headers
+            .iter()
+            .filter(|(n, _)| n.eq_ignore_ascii_case("access-control-allow-origin"))
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(allow.len(), 1, "passed without exactly one ACAO");
+        let own = last.origin_header().unwrap_or_default();
+        if credentials == CredentialsMode::Include {
+            assert_eq!(allow[0].trim_matches([' ', '\t']), own);
+        } else {
+            assert!(
+                allow[0].trim_matches([' ', '\t']) == "*"
+                    || allow[0].trim_matches([' ', '\t']) == own
+            );
+        }
     }
 }
 

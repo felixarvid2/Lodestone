@@ -69,6 +69,9 @@ pub struct ResourceRequest {
     pub initiator: Origin,
     /// The request is a redirect hop of an earlier one (`url` is the hop's target).
     pub redirected: bool,
+    /// The Fetch request mode: [`lode_net::RequestMode::Cors`] for `@font-face` fonts and for
+    /// `<img>` and `<link rel=stylesheet>` with a `crossorigin` attribute, else `NoCors`.
+    pub mode: lode_net::RequestMode,
 }
 
 /// A [`ResourcePolicy`] decision.
