@@ -1,9 +1,13 @@
 //! The JavaScript evaluation gate of decision D11: a bounded Boa context.
 //!
-//! This crate is an **evaluation**, not script support. Nothing in `lodestone` or `lode-shell`
-//! depends on it, pages do not run scripts, and there are no DOM bindings here (the benchmark
-//! binary in `examples/gate.rs` builds a throw-away node class only to measure). Measurements and
-//! the verdict are in `docs/design/JS_GATE.md`.
+//! This crate is an **evaluation plus groundwork**, not script support. Nothing in `lodestone` or
+//! `lode-shell` depends on it and pages do not run scripts. Measurements and the verdict of the
+//! gate are in `docs/design/JS_GATE.md`. On top of the gate, still unwired:
+//!
+//! - [`event_loop`]: an [`EventLoop`] with a task queue, a bounded microtask queue and timers on a
+//!   caller-supplied clock;
+//! - [`dom`]: wrappers over a `lode_dom::Document` (identity map, pins), attached with
+//!   [`JsContext::attach_document`].
 //!
 //! # Runaway scripts
 //!
@@ -39,11 +43,18 @@
 //! its call frames on Boa's VM stack, so every later call returns [`JsError::Poisoned`] and the
 //! caller must drop the context. All other errors leave the context usable.
 
+pub mod dom;
+pub mod event_loop;
+
+pub use event_loop::{EventLoop, LoopLimits, QueueError, TaskReport, TaskSource};
+
 use std::future::Future;
 use std::pin::pin;
+use std::rc::Rc;
 use std::task::{Context as TaskContext, Poll, Waker};
 use std::time::{Duration, Instant};
 
+use boa_engine::context::ContextBuilder;
 use boa_engine::error::{EngineError, RuntimeLimitError};
 use boa_engine::value::JsVariant;
 use boa_engine::{Context, JsError as BoaError, JsValue, Script, Source};
@@ -92,6 +103,12 @@ pub enum LimitKind {
     LoopIteration,
     Recursion,
     StackSize,
+    /// More promise jobs were queued than [`LoopLimits::max_microtasks`] allows (event loop only).
+    /// The overflowing job was dropped, so the context is poisoned.
+    MicrotaskQueue,
+    /// One microtask checkpoint ran more than [`LoopLimits::max_microtasks_per_checkpoint`] jobs
+    /// (an endless promise chain; event loop only). The context is poisoned.
+    MicrotaskCount,
 }
 
 /// Why an evaluation did not produce a value.
@@ -147,11 +164,15 @@ pub enum Value {
     Other(String),
 }
 
-/// A Boa context with [`Limits`]. One realm, no host objects, no timers, no I/O.
+/// A Boa context with [`Limits`]. One realm; no host objects until [`JsContext::attach_document`]
+/// or an [`EventLoop`] adds some; no I/O.
 pub struct JsContext {
-    ctx: Context,
+    pub(crate) ctx: Context,
     limits: Limits,
     poisoned: bool,
+    /// The bounded promise-job queue, when the context belongs to an [`EventLoop`].
+    micro: Option<Rc<event_loop::Microtasks>>,
+    pub(crate) dom: Option<Rc<dom::Shared>>,
 }
 
 impl std::fmt::Debug for JsContext {
@@ -166,7 +187,23 @@ impl std::fmt::Debug for JsContext {
 impl JsContext {
     /// A fresh context with the given limits.
     pub fn new(limits: Limits) -> Self {
-        let mut ctx = Context::default();
+        Self::with_context(Context::default(), limits, None)
+    }
+
+    /// A context whose promise jobs go to `micro` (the event loop's bounded queue).
+    pub(crate) fn with_microtasks(limits: Limits, micro: Rc<event_loop::Microtasks>) -> Self {
+        let ctx = ContextBuilder::new()
+            .job_executor(micro.clone())
+            .build()
+            .expect("a default context builds");
+        Self::with_context(ctx, limits, Some(micro))
+    }
+
+    fn with_context(
+        mut ctx: Context,
+        limits: Limits,
+        micro: Option<Rc<event_loop::Microtasks>>,
+    ) -> Self {
         let rt = ctx.runtime_limits_mut();
         rt.set_loop_iteration_limit(limits.loop_iteration_limit);
         rt.set_recursion_limit(limits.recursion_limit);
@@ -175,6 +212,46 @@ impl JsContext {
             ctx,
             limits,
             poisoned: false,
+            micro,
+            dom: None,
+        }
+    }
+
+    /// Binds `doc` to this context: defines the global `document` and the node wrappers of
+    /// [`dom`]. Errors if a document is attached already.
+    pub fn attach_document(
+        &mut self,
+        doc: Rc<std::cell::RefCell<lode_dom::Document>>,
+    ) -> Result<(), JsError> {
+        if self.dom.is_some() {
+            return Err(JsError::Thrown("a document is already attached".into()));
+        }
+        let shared = dom::install(&mut self.ctx, doc).map_err(convert_error)?;
+        self.dom = Some(shared);
+        Ok(())
+    }
+
+    /// Runs Boa's garbage collector and releases the pins of wrappers it freed. The host calls
+    /// this between tasks when it wants `Document::collect` to see the release (see
+    /// [`dom`]); wrappers that die in a collection Boa started by itself are released at the next
+    /// call of this method or at the end of the next event-loop task.
+    pub fn collect_garbage(&mut self) {
+        self.ctx.clear_kept_objects();
+        boa_gc::force_collect();
+        self.sweep_wrappers();
+    }
+
+    /// Entries in the wrapper identity map, live or dead and not yet swept (0 without a
+    /// document). For tests and diagnostics.
+    pub fn tracked_wrappers(&self) -> usize {
+        self.dom.as_ref().map_or(0, |d| d.map_len())
+    }
+
+    /// Releases the pins of wrappers that were finalized since the last sweep and forgets their
+    /// identity-map entries. Cheap when nothing died. No-op without an attached document.
+    pub fn sweep_wrappers(&mut self) {
+        if let Some(d) = &self.dom {
+            d.sweep();
         }
     }
 
@@ -222,11 +299,32 @@ impl JsContext {
                 }
             }
         };
+        // Promise reactions are script too, and the microtask checkpoint runs even when the
+        // script threw. Under an event loop they are bounded in number and checked against the
+        // deadline between jobs; otherwise only the loop and recursion limits apply (see the
+        // crate docs).
+        let drained = self.drain_jobs(deadline);
         let value = value.map_err(convert_error)?;
-        // Promise reactions are script too: they run under the loop and recursion limits (the
-        // deadline does not apply to them; see the crate docs).
-        self.ctx.run_jobs().map_err(convert_error)?;
+        drained?;
         self.summarize(&value)
+    }
+
+    fn drain_jobs(&mut self, deadline: Option<Instant>) -> Result<(), JsError> {
+        let Some(micro) = self.micro.clone() else {
+            return self.ctx.run_jobs().map_err(convert_error);
+        };
+        micro.begin(deadline);
+        let r = self.ctx.run_jobs();
+        if let Some(stop) = micro.take_stop() {
+            // Jobs were dropped or abandoned: promise state is no longer consistent.
+            self.poisoned = true;
+            return Err(match stop {
+                event_loop::Stop::Deadline => JsError::DeadlineExceeded,
+                event_loop::Stop::QueueFull => JsError::LimitExceeded(LimitKind::MicrotaskQueue),
+                event_loop::Stop::TooManyJobs => JsError::LimitExceeded(LimitKind::MicrotaskCount),
+            });
+        }
+        r.map_err(convert_error)
     }
 
     fn summarize(&mut self, v: &JsValue) -> Result<Value, JsError> {
@@ -298,7 +396,7 @@ fn drive<F: Future>(fut: F, deadline: Option<Instant>) -> Option<F::Output> {
     }
 }
 
-fn convert_error(e: BoaError) -> JsError {
+pub(crate) fn convert_error(e: BoaError) -> JsError {
     if let Some(EngineError::RuntimeLimit(l)) = e.as_engine() {
         return JsError::LimitExceeded(match l {
             RuntimeLimitError::LoopIteration => LimitKind::LoopIteration,

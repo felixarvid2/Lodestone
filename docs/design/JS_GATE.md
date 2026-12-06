@@ -4,8 +4,9 @@ Status: **evaluation finished, 2026-12-06. Verdict: pass with caveats.** This is
 [../DECISIONS.md](../DECISIONS.md) puts in front of phase 7 (step 8 of
 [INVALIDATION_AND_NODE_IDS.md](INVALIDATION_AND_NODE_IDS.md); phase D of
 [../LONG_TERM_PLAN.md](../LONG_TERM_PLAN.md)). It is an **evaluation, not script support**: the crate
-`crates/lode-js` is not a dependency of `lodestone` or `lode-shell`, pages do not run JavaScript, and
-there are no DOM bindings (the benchmark fixture below is a throw-away class).
+`crates/lode-js` is not a dependency of `lodestone` or `lode-shell` and pages do not run JavaScript.
+The gate itself has no DOM bindings (the benchmark fixture below is a throw-away class); the later
+"Phase 7 groundwork" section lists the event loop and wrapper layer added on top, also unwired.
 
 ## What was built
 
@@ -198,10 +199,80 @@ allocation failure and stack overflow.
    in the wrapper finalizer (the fixture shows the `Trace`/`Finalize` derives work with a
    forbid-unsafe crate), JS-side listeners, and measure that again with a realistic DOM, not an
    index into an arena.
+   (Started: identity map, pins and nine bindings, see "Phase 7 groundwork"; listeners and a
+   realistic-DOM measurement are not done.)
 4. Decide the event loop (tasks, microtasks, timers) around `Script::evaluate_async_with_budget`:
    the budgeted future is also the natural place to run a slice per frame.
+   (Started: `EventLoop`, see "Phase 7 groundwork"; per-frame slicing and `<script>` ordering are not
+   done.)
 5. Re-measure with `Intl` and `Temporal` features only if a page needs them: they pull in the large ICU
    data, and the 67 crates above are already the cost of the minimal build.
+
+## Phase 7 groundwork (inside `lode-js`, wired to nothing)
+
+Items 3 and 4 of the list above were started in the same crate. `lodestone` and `lode-shell` still
+do not depend on it, `<script>` is not handled, and **pages run no JavaScript**. Tests:
+`crates/lode-js/tests/event_loop.rs` and `tests/dom_wrappers.rs`.
+
+### What exists
+
+- **Event loop** (`event_loop.rs`, `EventLoop`, `LoopLimits`; I9 of
+  [INVALIDATION_AND_NODE_IDS.md](INVALIDATION_AND_NODE_IDS.md)). A task queue of scripts, due timers
+  appended behind queued tasks, and a microtask checkpoint after every task and script. Boa's
+  `SimpleJobExecutor` is replaced by a bounded one (`Microtasks`): a capped FIFO of promise jobs, a
+  per-checkpoint job cap and a wall-clock deadline checked between jobs. Timers:
+  `setTimeout`, `setInterval`, `clearTimeout`, `clearInterval`, ids from 1 and never reused, the
+  4 ms clamp when the nesting level is above 5 (an interval raises the level every time it
+  re-arms), delays converted like a WebIDL `long` and capped at `i32::MAX`. The clock is
+  `EventLoop::set_time` (monotonic, caller-supplied), so tests never sleep; `run_until(ms)` walks
+  timer by timer. Every task goes through `JsContext::eval`, so it runs under the gate's `Limits`
+  (loop, recursion, stack, deadline); a timer callback is entered through a JS trampoline
+  (`f(...args)` is a bytecode call) so that the deadline also stops a runaway callback. A task that
+  exceeds the deadline, or overflows a microtask cap, is reported and **poisons** the context; the loop
+  then refuses and returns nothing. Caps are in [../SECURITY_MODEL.md](../SECURITY_MODEL.md).
+  `JsContext::eval` now also runs the microtask checkpoint when the script threw (as HTML does).
+- **DOM wrappers** (`dom.rs`, `JsContext::attach_document(Rc<RefCell<lode_dom::Document>>)`).
+  A native wrapper holds a `NodeId` and the document handle; every access is `Document::get`, so a
+  freed node throws an `InvalidStateError` error. Identity: `NodeId` -> `WeakGc` of a traced cell
+  that points back at the wrapper (Boa 0.22 gives a `forbid(unsafe)` crate no public weak pointer to
+  a `JsObject`, hence the cell; the cycle is collectable), so `getElementById('a') ===
+  getElementById('a')` while it lives and a dead wrapper does not stay alive through the map.
+  Bindings: `document`, `document.documentElement`, `document.getElementById`, and on nodes
+  `nodeType`, `nodeName`, `parentNode`, `firstChild`, `nextSibling`, `textContent` (getter),
+  `getAttribute`, `setAttribute`, `removeAttribute` on elements. Attribute writes call
+  `Document::set_attribute` / `remove_attribute`, so the mutation log records them.
+- **Pins.** A wrapper takes one `Document::pin` when it is created. Boa 0.22 has a `Finalize` hook
+  that runs when the collector finds the wrapper unreachable, but a finalizer must not borrow the
+  document (a collection can start inside a native call that holds the borrow), so it only pushes the
+  node id on a release list. **An explicit sweep** (`JsContext::sweep_wrappers`, run after every
+  event-loop task, and `JsContext::collect_garbage`, which forces a Boa collection first) calls
+  `unpin` for those ids and drops dead map entries. A pin therefore outlives its wrapper until the
+  next sweep (never the other way round), so `Document::collect` keeps a detached node while script
+  can reach it and frees it after the wrapper was collected and swept. Pins are counted, so a
+  finalized-then-recreated wrapper leaves exactly one.
+
+### What Boa could not do
+
+- No public weak reference to a `JsObject` (`WeakRef` internals are `pub(crate)`); worked around with
+  the traced cell above, using `boa_gc::WeakGc` directly. `WeakRef` itself was not used because it
+  puts every target on the context's kept-alive list until the end of the job.
+- No way to run a call to a JS function under `evaluate_async_with_budget` (it exists for `Script`
+  only); the trampoline script above is the workaround. Native code that calls back into script
+  (`map`, `sort`, getters, `Reflect.apply`) is still unbudgeted.
+- Limit errors (loop, recursion) escape promise reactions as errors instead of rejecting the promise,
+  so one of them fails the task whose checkpoint ran the job.
+- The heap and native-call caveats of the gate are unchanged (see the sections above).
+
+### What does not exist
+
+`<script>` fetching and ordering, `lodestone` owning a script context or a `Rc<RefCell<Document>>`
+(its document is not behind shared ownership today, so wiring needs that decision), `window` and
+`globalThis` host members, events and listeners (`addEventListener`, dispatch), `Node` / `Element`
+constructors and `instanceof`, `NodeList` and `HTMLCollection`, `querySelector`, `textContent`
+assignment, `appendChild` / `removeChild` and other tree mutation, `innerHTML`, style access,
+`requestAnimationFrame`, `queueMicrotask`, string timer handlers (they throw), promise rejection
+tracking, `console`, `fetch`, `document.cookie`, and any process or sandbox boundary. Page content
+is not scanned for scripts, and `features.toml` keeps JavaScript "planned".
 
 ## Reproduce
 

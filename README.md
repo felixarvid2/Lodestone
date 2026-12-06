@@ -31,7 +31,7 @@ Last updated: 2026-12-06
 | `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 13 tests) |
 | `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes, `position: relative | absolute | fixed | sticky`, flexbox, grid, tables | **Implemented** (minimal scope; 662 tests) |
 | `lode-image` | Bounded image decoding (PNG, JPEG, GIF, WebP) to premultiplied RGBA8 | **Implemented** |
-| `lode-js` | Boa evaluation gate (D11): bounded context, limits, benchmarks. Not wired into the engine; pages run no JavaScript | **Evaluation only** (see [docs/design/JS_GATE.md](docs/design/JS_GATE.md)) |
+| `lode-js` | Boa evaluation gate (D11): bounded context, limits, benchmarks; phase 7 groundwork (event loop, DOM wrappers). Not wired into the engine; pages run no JavaScript | **Evaluation and groundwork only** (see [docs/design/JS_GATE.md](docs/design/JS_GATE.md)) |
 | `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 329 tests) |
 | `lodestone` | Public embedding API | **Implemented** (minimal scope; 418 tests) |
 | `lode-shell` | Test host (render a file to PNG, or show it in a window) | **Implemented** (minimal scope; 13 tests) |
