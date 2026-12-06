@@ -182,6 +182,76 @@ fn every_outline_style_follows_the_curve() {
     }
 }
 
+/// Like [`ring_samples`], but `true` for any shaded pixel (groove, ridge, inset, outset).
+fn ring_non_white(f: &Frame, r: f32) -> Vec<bool> {
+    (0..360)
+        .map(|d| on_ring(f, 90.0, 90.0, r, d as f32) != WHITE)
+        .collect()
+}
+
+/// Every style keeps its pattern at an outward and an inward offset: the ring's middle is at
+/// radius 50 + offset + 3, and nothing is painted either side or at the unoffset radius.
+#[test]
+fn every_outline_style_follows_a_positive_and_a_negative_offset() {
+    let circle = |style: &str, offset: i32| {
+        render(
+            &page(&format!(
+                "border-radius:50px;outline:6px {style} #f00;outline-offset:{offset}px"
+            )),
+            200,
+            200,
+        )
+    };
+    let share = |v: &[bool]| v.iter().filter(|&&b| b).count() as f32 / v.len() as f32;
+    for offset in [10, -20] {
+        let mid = 53.0 + offset as f32;
+        // Solid: unbroken at the middle, nothing at the unoffset radius or either side.
+        let solid = circle("solid", offset);
+        assert!(ring_samples(&solid, mid).iter().all(|&b| b), "{offset}");
+        assert!(ring_samples(&solid, 53.0).iter().all(|&b| !b), "{offset}");
+        assert!(
+            ring_samples(&solid, mid - 6.0).iter().all(|&b| !b),
+            "{offset}"
+        );
+        assert!(
+            ring_samples(&solid, mid + 6.0).iter().all(|&b| !b),
+            "{offset}"
+        );
+        // Dashed and dotted: gaps along the curve, and no pieces at the unoffset radius.
+        for style in ["dashed", "dotted"] {
+            let s = ring_samples(&circle(style, offset), mid);
+            assert!(
+                s.iter().any(|&b| b) && s.iter().any(|&b| !b),
+                "{style} {offset}"
+            );
+            assert!(
+                ring_samples(&circle(style, offset), 53.0)
+                    .iter()
+                    .all(|&b| !b),
+                "{style} {offset}"
+            );
+        }
+        // Double: two rings (radii mid - 2 and mid + 2) with the middle of the width as a gap.
+        let double = circle("double", offset);
+        assert!(share(&ring_samples(&double, mid - 2.0)) > 0.6, "{offset}");
+        assert!(share(&ring_samples(&double, mid)) < 0.15, "{offset}");
+        assert!(share(&ring_samples(&double, mid + 2.0)) > 0.6, "{offset}");
+        assert!(ring_samples(&double, 53.0).iter().all(|&b| !b), "{offset}");
+        // Groove, ridge, inset and outset: painted (shaded) all the way round.
+        for style in ["groove", "ridge", "inset", "outset"] {
+            let f = circle(style, offset);
+            assert!(
+                ring_non_white(&f, mid).iter().all(|&b| b),
+                "{style} {offset}"
+            );
+            assert!(
+                ring_non_white(&f, 53.0).iter().all(|&b| !b),
+                "{style} {offset}"
+            );
+        }
+    }
+}
+
 // ---- inline elements ----
 
 fn inline_boxes(html: &str) -> Vec<Rect> {
@@ -269,6 +339,41 @@ fn inline_outline_has_rounded_corners_and_follows_offset_and_style() {
         .map(|x| px(&f, x, y) == BLUE)
         .collect();
     assert!(row.iter().any(|&p| p) && row.iter().any(|&p| !p), "{row:?}");
+}
+
+#[test]
+fn an_inline_outline_negative_offset_shrinks_its_ring() {
+    // Padding keeps the text away from the fragment's edges, so the inward ring is visible in
+    // the padding: offset -6 with width 3 draws 3..6 px inside the border edge.
+    let html = "<!DOCTYPE html><style>body{margin:0;background:#fff}\
+        p{position:absolute;left:20px;top:20px;width:200px;margin:0;font:20px/40px sans-serif}\
+        span{padding:0 12px;outline:3px solid #00f;outline-offset:-6px}</style>\
+        <p>aa <span>bbbb</span> cc";
+    let boxes = inline_boxes(html);
+    assert_eq!(boxes.len(), 1, "{boxes:?}");
+    let r = boxes[0];
+    let f = render(html, 400, 300);
+    let cy = (r.y + r.height / 2.0) as i32;
+    assert_eq!(px(&f, r.x as i32 + 4, cy), BLUE, "{r:?}");
+    assert_eq!(px(&f, r.x as i32 + 2, cy), WHITE, "{r:?}");
+    // Nothing is painted outside the fragment.
+    assert_eq!(px(&f, r.x as i32 - 2, cy), WHITE, "{r:?}");
+    // The curve shrinks too: the border edge is 3 px in, so the outer radius is
+    // 10 - 3 = 7 and the inner one 7 - 3 = 4.
+    let rounded = html.replace(
+        "outline-offset:-6px",
+        "border-radius:10px;outline-offset:-6px",
+    );
+    let b = inline_boxes(&rounded)[0];
+    let f = render(&rounded, 400, 300);
+    // 45 degrees into the corner: the ring's middle (radius (7 + 4) / 2 = 5.5) is 3.9 px in.
+    let (x, y) = (
+        b.x + 10.0 - 5.5 * std::f32::consts::FRAC_1_SQRT_2,
+        b.y + 10.0 - 5.5 * std::f32::consts::FRAC_1_SQRT_2,
+    );
+    assert_eq!(px(&f, x.round() as i32, y.round() as i32), BLUE, "{b:?}");
+    // The square outer corner of the fragment is not painted.
+    assert_eq!(px(&f, b.x as i32 + 1, b.y as i32 + 1), WHITE, "{b:?}");
 }
 
 #[test]

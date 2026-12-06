@@ -1342,8 +1342,12 @@ DeepSeek agents skip them.
   `em` lengths keep the computed `font-size`. 4 CSS kerning tests, 7 `tests/font_size_adjust.rs`
   CSS tests, 2 layout kerning tests, 5 layout `font_size_adjust` tests and a `lode-text` test
   that the bundled sans kerns "AV" (wider with `kern` off).
-- [ ] `outline-offset` for all outline styles (also negative values, which shrink the ring), with
+- [x] `outline-offset` for all outline styles (also negative values, which shrink the ring), with
   `border-radius` growing or shrinking with the offset. Pixel tests.
+  Done: already delivered by the rounded-outline work (`outline-offset` grows the ring's rectangle
+  by `outline-offset + outline-width`, and the corner radii grow by the same amount, clamped at 0).
+  This run adds pixel tests for every outline style at an outward and an inward offset, and for
+  an inline fragment's inward offset with a shrunk radius.
 - [ ] `box-decoration-break: slice | clone` for inline boxes split across lines (each fragment gets
   its own borders, padding and background with `clone`) and for multicol column fragments if those
   are painted per column. Pixel tests.

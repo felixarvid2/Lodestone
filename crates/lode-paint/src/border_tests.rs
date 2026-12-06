@@ -480,6 +480,61 @@ fn outline_item_is_inflated_and_paints_after_children() {
 }
 
 #[test]
+fn outline_ring_grows_and_shrinks_rounded_corners_with_the_offset() {
+    let radius = |px: f32| {
+        let c = lode_css::CornerRadius {
+            horizontal: LengthPercentage::Px(px),
+            vertical: LengthPercentage::Px(px),
+        };
+        lode_css::BorderRadius {
+            top_left: c,
+            top_right: c,
+            bottom_right: c,
+            bottom_left: c,
+        }
+    };
+    let item = |off: f32, style: BorderStyle| {
+        let mut s = outlined(4.0, off, style);
+        s.border_radius = radius(5.0);
+        build_display_list(&tree(outline_box(s, r(20.0, 20.0, 40.0, 30.0))))
+            .items
+            .pop()
+            .unwrap()
+    };
+    // Radius 5, width 4, offset 6: the rectangle grows by 10 and the radii by the same.
+    let DisplayItem::RoundedBorder {
+        rect,
+        widths: w,
+        radii,
+        ..
+    } = item(6.0, BorderStyle::Solid)
+    else {
+        panic!()
+    };
+    assert_eq!(rect, r(10.0, 10.0, 60.0, 50.0));
+    assert_eq!(w, widths(4.0));
+    for c in [
+        radii.top_left,
+        radii.top_right,
+        radii.bottom_right,
+        radii.bottom_left,
+    ] {
+        assert_eq!(c, Radius { x: 15.0, y: 15.0 });
+    }
+    // Offset -2: it shrinks by 2 and the radii shrink with it (5 + 2 = 7).
+    let DisplayItem::RoundedBorder { rect, radii, .. } = item(-2.0, BorderStyle::Solid) else {
+        panic!()
+    };
+    assert_eq!(rect, r(18.0, 18.0, 44.0, 34.0));
+    assert_eq!(radii.top_left, Radius { x: 7.0, y: 7.0 });
+    // Offset -9 shrinks the radii below 0: the corners stay square.
+    let DisplayItem::Border { rect, .. } = item(-9.0, BorderStyle::Solid) else {
+        panic!()
+    };
+    assert_eq!(rect, r(25.0, 25.0, 30.0, 20.0));
+}
+
+#[test]
 fn no_outline_item_when_none_zero_transparent_or_collapsed() {
     let b = r(20.0, 20.0, 40.0, 30.0);
     let count = |s: ComputedStyle| build_display_list(&tree(outline_box(s, b))).items.len();
