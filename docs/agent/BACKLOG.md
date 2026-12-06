@@ -1228,7 +1228,7 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   `rel=icon`/`apple-touch-icon` candidate (`sizes` any or 32x32, else the first), policy-filtered,
   sent when the pick changes (also after mutations). Not done: fetching the icon, a
   `/favicon.ico` fallback, `theme-color`.
-- [ ] (claimed: claude) Form controls, part 5 (rendering): `<progress>`, `<meter>`, `input
+- [x] Form controls, part 5 (rendering): `<progress>`, `<meter>`, `input
   type=range` (with dragging and keys), `type=color` as a swatch, and `<dialog open>` rendering.
 - [x] Page zoom: `View::set_zoom` scaling CSS px (layout, text, images, hit
   testing, scroll positions kept proportional), with `@media` resolution and width reflecting it.
@@ -1237,6 +1237,12 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   and `srcset` follow; API coordinates are CSS px of the zoomed layout; the page scroll keeps its
   fraction of the document height, container offsets keep their CSS px; Ctrl+=/Ctrl+-/Ctrl+0 in
   `lode-shell`. Not done: text-only zoom, per-site zoom, pinch zoom.
+  Done: `<progress>` (determinate fill, static bar when indeterminate) and `<meter>` (green,
+  yellow or red by the optimum region) as 10em x 1em bars; `input type=range` slider with HTML
+  sanitization (`min`, `max`, `step`, `any`), press, drag and arrow/Page/Home/End keys,
+  `FormControlChanged`, submitted; `type=color` swatch (`#rrggbb`, no picker); `type=file` as a
+  disabled-looking button (no picker, never submitted); `<dialog open>` centred, closed hidden.
+  Not done: date/time pickers, `showModal`/`::backdrop`, datalist, vertical sliders, tick marks.
 
 ## CSS, layout and paint, part 13
 
