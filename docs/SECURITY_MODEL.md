@@ -619,6 +619,7 @@ Limits (constants in `lode_net::limits`; starting values accepted by the owner, 
 | Decoded image | at most 16384 px per side and 2^25 px, checked from the header |
 | Decoded images per document | 512 MiB |
 | Redirects | 20 |
+| Request body (form `POST`) | 1 MiB (`MAX_REQUEST_BODY_BYTES`) |
 | Time | connect 30 s, read 30 s, total 120 s |
 | Decoded `data:` body | 16 MiB (`MAX_DATA_URL_BYTES`) |
 | `Referer` length | 4096 bytes |
@@ -780,7 +781,28 @@ only for a control the user or embedder changed; a text value holds at most `MAX
 `View::set_form_value` are cut; one `Text` event is cut to 2000 chars before it is processed), so
 the map is bounded by the number of nodes times 2000 characters. Radio group and option lookups use
 the same scan caps as above. Grapheme-aware editing runs over at most 2000 characters per key press.
-The state is dropped with the document on navigation. Nothing is submitted.
+The state is dropped with the document on navigation.
+
+Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::entry_list`,
+`lode_net::form`):
+- A submission sends only what the user's state and the attributes say, to a URL the page chose, but
+  never anything the engine adds: no cookies, no credentials. `POST` goes only to `http(s)` (the
+  redirect driver and policy then run on every hop as for any document); `javascript:` is never run,
+  and `mailto:`, `data:`, `file:` (for POST) and every other scheme are refused with
+  `ViewEvent::FormSubmissionBlocked`. A `GET` to `file:` is a normal `file:` navigation and needs
+  `allow_file_urls`. `target` is ignored, so a form cannot open another view.
+- The body of a `POST` is at most 1 MiB (`lode_net::limits::MAX_REQUEST_BODY_BYTES`, also checked by
+  the redirect driver and `HttpFetcher`); a `GET` query is held to the same limit. The entry list is
+  built with a running byte count and gives up at 1 MiB of names and values (before encoding, so the
+  encoded form is never built for a huge list) and at 10 000 controls (`MAX_FORM_CONTROLS`).
+  `multipart/form-data` is refused rather than sent in another encoding.
+- A `POST` carries an `Origin` header (`null` for `load_html` documents); callers cannot set `Origin`
+  or `Content-Type` through request headers.
+- The POST body is never stored: history entries hold URLs only, so reload and back / forward cannot
+  re-submit a form (they re-request the final URL with `GET`).
+- Scans: the `form` attribute lookup and the control list scan at most 200 000 nodes
+  (`MAX_FORM_ID_SCAN`); a label's control search at most 512 nodes; click activation walks at most 64
+  ancestors.
 
 ### Text selection (`lodestone`)
 

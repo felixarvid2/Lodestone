@@ -1,0 +1,428 @@
+//! Form submission, reset and `<label>` activation (form controls part 3; HTML §4.10.21).
+//!
+//! **Triggers.** A submit button (`<button>` without `type`, with `type=submit` or with an
+//! invalid `type`; `<input type=submit>`) submits its form when it is clicked (press and release
+//! on it, or on something inside a `<button>`), or when Enter or Space is pressed while it has
+//! focus. A disabled button does nothing. Enter in a one-line field, a checkbox or a radio
+//! button is *implicit submission* (§4.10.21.2): the form's default button (its first submit
+//! button in tree order) is activated, and a disabled default button means nothing happens; a
+//! form without a submit button is submitted only when it has at most one field that blocks
+//! implicit submission (an `input` that is a one-line text field, which here is every `type`
+//! that is not a checkbox, radio, button, submit, reset or hidden). `<input type=image>` is not
+//! an image button: it is a text field here, and `type=file` is not supported at all (such an
+//! input is not in the entry list).
+//!
+//! **Form owner and the form data set.** The owner of a control is the `form` element its `form`
+//! attribute names (none if there is no such form), else its nearest `<form>` ancestor; the DOM
+//! does not record the parser's form pointer, and the parser never nests forms (see
+//! `lode_dom::forms::form_owner`). The entry list is built by `lode_dom::forms::entry_list`
+//! from the current form state (what was typed or toggled), in tree order: successful controls
+//! only (enabled, named, checked or selected where that applies, only the submitter among the
+//! buttons), newlines as CRLF, UTF-8.
+//!
+//! **Method, action, enctype.** `formaction`, `formmethod` and `formenctype` of the submitter
+//! override the form's `action`, `method` and `enctype`. The method is `get` (default and for
+//! every unknown value) or `post`; `dialog` is not supported (refused). The action is resolved
+//! against the document base URL; an empty or missing action is the document URL. `target` is
+//! ignored: the submission always navigates this view. Only `http`, `https`, `file` (when
+//! enabled for the view) and `about:blank` are navigated to; `javascript:` (never run),
+//! `mailto:`, `data:` and any other scheme are refused with
+//! [`ViewEvent::FormSubmissionBlocked`](crate::ViewEvent::FormSubmissionBlocked), and the page
+//! stays.
+//!
+//! - **GET**: the query of the action URL is replaced by the `application/x-www-form-urlencoded`
+//!   serialization (an empty list gives a trailing `?`, as the standard says), the fragment is
+//!   kept, and the view navigates to the result with [`NavigationCause::FormSubmit`].
+//! - **POST** (`http(s)` only): the body is the urlencoded serialization
+//!   (`application/x-www-form-urlencoded`, the default) or the `text/plain` encoding
+//!   (`enctype=text/plain`), sent with the matching `Content-Type`; the navigation carries an
+//!   `Origin` header (`null` for `load_html` documents). `multipart/form-data` is **not
+//!   supported**: such a `POST` is refused (not silently sent urlencoded, which the server would
+//!   misread). The body is at most [`lode_net::limits::MAX_REQUEST_BODY_BYTES`] (1 MiB) and at
+//!   most 10 000 controls are submitted; larger forms are refused. A `GET` query is capped by
+//!   the same byte limit.
+//! - **Redirects** after a `POST`: 301 and 302 become `GET`, 303 becomes `GET`, 307 and 308 keep
+//!   `POST` and the body (the redirect driver of `lode-net`); the body is dropped with the method.
+//! - **History**: the body is never stored. The committed history entry holds the final URL, so
+//!   reload, back and forward re-request it with `GET` and **never re-submit** the form. (After
+//!   a `POST` that was not redirected this fetches the action URL with `GET`, which a server may
+//!   answer differently; there is no "confirm form resubmission" prompt.)
+//!
+//! **Reset.** `<input type=reset>` and `<button type=reset>` clear the user state (typed text,
+//! toggles, chosen options) of every control of the form, so the content attributes show again.
+//!
+//! **`<label>`.** A click (press and release) on a `<label>`, or inside it on something that is
+//! not itself a control or link, activates its labeled control: the element with the id of
+//! `for` if that is labelable (`input` that is not hidden, `button`, `select`, `textarea`), else,
+//! without `for`, the first labelable descendant. A checkbox toggles and a radio is checked, a
+//! text field, `select` or `textarea` takes focus, a button is clicked (a submit button
+//! submits). A disabled control does nothing. Not done: `output`, `meter`, `progress` as
+//! labeled elements; `submit` and `reset` events and `requestSubmit` (no scripting); constraint
+//! validation (`required`, `pattern`, ... never block a submission); `novalidate`; target
+//! browsing contexts; `<input type=image>` coordinates; `dirname`.
+
+use lode_dom::{Document, NodeId, forms as f};
+use lode_net::form;
+use lode_net::limits::MAX_REQUEST_BODY_BYTES;
+
+use crate::{HistoryEntry, NavTarget, NavigationCause, NodeHandle, Source, Url, View, ViewEvent};
+
+/// The body of a form submission `POST`, carried by a not yet committed history entry.
+#[derive(Clone, Debug)]
+pub(crate) struct Submission {
+    pub body: Vec<u8>,
+    pub content_type: &'static str,
+}
+
+/// Why a form submission was refused (see [`ViewEvent::FormSubmissionBlocked`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SubmissionBlocked {
+    /// The action is not a URL.
+    InvalidAction,
+    /// The action's scheme is not navigated to (`javascript:`, `mailto:`, `data:`, ...).
+    UnsupportedScheme(String),
+    /// A `POST` to something other than `http(s)`.
+    PostScheme(String),
+    /// `enctype=multipart/form-data` with `POST`.
+    Multipart,
+    /// `method=dialog`.
+    DialogMethod,
+    /// The encoded form is larger than `limit` bytes.
+    TooLarge { limit: usize },
+    /// More controls than are submitted.
+    TooManyEntries,
+}
+
+impl std::fmt::Display for SubmissionBlocked {
+    fn fmt(&self, fm: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SubmissionBlocked::InvalidAction => fm.write_str("the form action is not a valid URL"),
+            SubmissionBlocked::UnsupportedScheme(s) => {
+                write!(fm, "forms cannot be submitted to {s}: URLs")
+            }
+            SubmissionBlocked::PostScheme(s) => {
+                write!(fm, "a POST to {s}: is not allowed (http and https only)")
+            }
+            SubmissionBlocked::Multipart => {
+                fm.write_str("multipart/form-data submission is not supported")
+            }
+            SubmissionBlocked::DialogMethod => {
+                fm.write_str("method=dialog submission is not supported")
+            }
+            SubmissionBlocked::TooLarge { limit } => {
+                write!(fm, "the form data is larger than {limit} bytes")
+            }
+            SubmissionBlocked::TooManyEntries => {
+                fm.write_str("the form has too many controls to submit")
+            }
+        }
+    }
+}
+
+impl std::error::Error for SubmissionBlocked {}
+
+/// What activating a button does.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ButtonKind {
+    Submit,
+    Reset,
+    /// `type=button`: nothing (no scripts).
+    Plain,
+}
+
+/// The kind of `node` if it is a `<button>` or an `<input>` push button.
+pub(crate) fn button_kind(doc: &Document, node: NodeId) -> Option<ButtonKind> {
+    let d = doc.element(node)?;
+    if d.namespace != lode_dom::Namespace::Html {
+        return None;
+    }
+    match d.name.as_str() {
+        "button" => {
+            let t = d.attr("type").map(str::trim).unwrap_or("");
+            Some(if t.eq_ignore_ascii_case("reset") {
+                ButtonKind::Reset
+            } else if t.eq_ignore_ascii_case("button") {
+                ButtonKind::Plain
+            } else {
+                ButtonKind::Submit
+            })
+        }
+        "input" => match f::input_type(d)? {
+            f::InputType::Submit => Some(ButtonKind::Submit),
+            f::InputType::Reset => Some(ButtonKind::Reset),
+            f::InputType::Button => Some(ButtonKind::Plain),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Elements a `<label>` can label (HTML §4.10.2, the subset that exists here).
+fn labelable(doc: &Document, node: NodeId) -> bool {
+    let Some(d) = doc.element(node) else {
+        return false;
+    };
+    if d.namespace != lode_dom::Namespace::Html {
+        return false;
+    }
+    match d.name.as_str() {
+        "button" | "select" | "textarea" => true,
+        "input" => f::input_type(d) != Some(f::InputType::Hidden),
+        _ => false,
+    }
+}
+
+/// The control `label` labels, if any.
+pub(crate) fn labeled_control(doc: &Document, label: NodeId) -> Option<NodeId> {
+    let d = doc.element(label)?;
+    if let Some(id) = d.attr("for") {
+        return f::find_by_id(doc, label, id).filter(|&n| labelable(doc, n));
+    }
+    doc.descendants(label)
+        .take(f::MAX_SCAN_NODES)
+        .find(|&n| n != label && labelable(doc, n))
+}
+
+/// `get`, `post` or `dialog` for a `method` / `formmethod` value (anything else is `get`).
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum SubmitMethod {
+    Get,
+    Post,
+    Dialog,
+}
+
+fn parse_method(v: &str) -> SubmitMethod {
+    let v = v.trim_matches(|c: char| c.is_ascii_whitespace());
+    if v.eq_ignore_ascii_case("post") {
+        SubmitMethod::Post
+    } else if v.eq_ignore_ascii_case("dialog") {
+        SubmitMethod::Dialog
+    } else {
+        SubmitMethod::Get
+    }
+}
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Enctype {
+    Urlencoded,
+    Multipart,
+    TextPlain,
+}
+
+fn parse_enctype(v: &str) -> Enctype {
+    let v = v.trim_matches(|c: char| c.is_ascii_whitespace());
+    if v.eq_ignore_ascii_case("multipart/form-data") {
+        Enctype::Multipart
+    } else if v.eq_ignore_ascii_case("text/plain") {
+        Enctype::TextPlain
+    } else {
+        Enctype::Urlencoded
+    }
+}
+
+/// What a submission does, decided from the document; the view then navigates or reports.
+enum Plan {
+    Navigate(HistoryEntry),
+    Blocked(SubmissionBlocked),
+}
+
+/// Builds the plan for submitting `form` with `submitter`.
+fn plan(
+    doc: &Document,
+    document_url: &Url,
+    base: &Url,
+    form_node: NodeId,
+    submitter: Option<NodeId>,
+) -> Plan {
+    let attr = |n: NodeId, name: &str| doc.element(n).and_then(|e| e.attr(name));
+    // The submitter's attributes win; only buttons are submitters.
+    let over = |name: &str| submitter.and_then(|s| attr(s, name));
+    let method = over("formmethod")
+        .or_else(|| attr(form_node, "method"))
+        .map_or(SubmitMethod::Get, parse_method);
+    let enctype = over("formenctype")
+        .or_else(|| attr(form_node, "enctype"))
+        .map_or(Enctype::Urlencoded, parse_enctype);
+    let action = over("formaction")
+        .or_else(|| attr(form_node, "action"))
+        .map(|a| a.trim_matches(|c: char| c.is_ascii_whitespace()))
+        .unwrap_or("");
+
+    if method == SubmitMethod::Dialog {
+        return Plan::Blocked(SubmissionBlocked::DialogMethod);
+    }
+    let mut url = if action.is_empty() {
+        document_url.clone()
+    } else {
+        match base.join(action) {
+            Ok(u) => u,
+            Err(_) => return Plan::Blocked(SubmissionBlocked::InvalidAction),
+        }
+    };
+    let scheme = url.scheme().to_owned();
+    let navigable = match scheme.as_str() {
+        "http" | "https" | "file" => true,
+        "about" => url.path() == "blank",
+        _ => false,
+    };
+    if !navigable {
+        return Plan::Blocked(SubmissionBlocked::UnsupportedScheme(scheme));
+    }
+    if method == SubmitMethod::Post {
+        if !matches!(scheme.as_str(), "http" | "https") {
+            return Plan::Blocked(SubmissionBlocked::PostScheme(scheme));
+        }
+        if enctype == Enctype::Multipart {
+            return Plan::Blocked(SubmissionBlocked::Multipart);
+        }
+    }
+
+    let entries = match f::entry_list(doc, form_node, submitter, MAX_REQUEST_BODY_BYTES) {
+        Ok(e) => e,
+        Err(f::EntryListError::TooManyEntries) => {
+            return Plan::Blocked(SubmissionBlocked::TooManyEntries);
+        }
+        Err(_) => {
+            return Plan::Blocked(SubmissionBlocked::TooLarge {
+                limit: MAX_REQUEST_BODY_BYTES,
+            });
+        }
+    };
+    let too_large = SubmissionBlocked::TooLarge {
+        limit: MAX_REQUEST_BODY_BYTES,
+    };
+    let mut entry;
+    match method {
+        SubmitMethod::Post => {
+            let (body, content_type) = if enctype == Enctype::TextPlain {
+                (form::text_plain(&entries), form::TEXT_PLAIN)
+            } else {
+                (form::urlencoded(&entries), form::URLENCODED)
+            };
+            if body.len() > MAX_REQUEST_BODY_BYTES {
+                return Plan::Blocked(too_large);
+            }
+            entry = HistoryEntry::new(url, Source::Url);
+            entry.submission = Some(Submission {
+                body: body.into_bytes(),
+                content_type,
+            });
+        }
+        _ => {
+            let query = form::urlencoded(&entries);
+            if query.len() > MAX_REQUEST_BODY_BYTES {
+                return Plan::Blocked(too_large);
+            }
+            url.set_query(Some(&query));
+            entry = HistoryEntry::new(url, Source::Url);
+        }
+    }
+    Plan::Navigate(entry)
+}
+
+impl View {
+    /// Submits `form` as started by `submitter` (a submit button, or `None` for implicit
+    /// submission of a form without one). See the module documentation.
+    pub(crate) fn submit_form(&mut self, form_node: NodeId, submitter: Option<NodeId>) {
+        let Some(page) = self.page.as_ref() else {
+            return;
+        };
+        match plan(&page.document, &page.url, &page.base, form_node, submitter) {
+            Plan::Navigate(entry) => {
+                self.request(NavigationCause::FormSubmit, NavTarget::Push(entry));
+            }
+            Plan::Blocked(reason) => {
+                self.events.push_back(ViewEvent::FormSubmissionBlocked {
+                    form: NodeHandle::of(form_node),
+                    reason,
+                });
+            }
+        }
+    }
+
+    /// Clears the user state of the controls of `form_node`.
+    pub(crate) fn reset_form(&mut self, form_node: NodeId) {
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
+        if page.document.reset_form(form_node) > 0 {
+            self.state_changed();
+        }
+    }
+
+    /// A click on the button `node`: submit or reset its form. Nothing for a disabled button,
+    /// a button without a form owner and `type=button`.
+    pub(crate) fn activate_button(&mut self, node: NodeId) {
+        let Some(page) = self.page.as_ref() else {
+            return;
+        };
+        let doc = &page.document;
+        if f::is_disabled(doc, node) {
+            return;
+        }
+        let (Some(kind), Some(form_node)) = (button_kind(doc, node), f::form_owner(doc, node))
+        else {
+            return;
+        };
+        match kind {
+            ButtonKind::Submit => self.submit_form(form_node, Some(node)),
+            ButtonKind::Reset => self.reset_form(form_node),
+            ButtonKind::Plain => {}
+        }
+    }
+
+    /// Enter in the field `node`: implicit submission (see the module documentation).
+    pub(crate) fn implicit_submit(&mut self, node: NodeId) {
+        let Some(page) = self.page.as_ref() else {
+            return;
+        };
+        let doc = &page.document;
+        let Some(form_node) = f::form_owner(doc, node) else {
+            return;
+        };
+        let controls = f::form_controls(doc, form_node);
+        let default = controls
+            .iter()
+            .copied()
+            .find(|&c| button_kind(doc, c) == Some(ButtonKind::Submit));
+        if let Some(b) = default {
+            if !f::is_disabled(doc, b) {
+                self.submit_form(form_node, Some(b));
+            }
+            return;
+        }
+        let blockers = controls
+            .iter()
+            .filter(|&&c| {
+                doc.element(c)
+                    .and_then(f::input_type)
+                    .is_some_and(|t| t.is_text_field())
+            })
+            .count();
+        if blockers <= 1 {
+            self.submit_form(form_node, None);
+        }
+    }
+
+    /// A click on the `<label>` `label`: activates its labeled control.
+    pub(crate) fn activate_label(&mut self, label: NodeId) {
+        let Some(page) = self.page.as_ref() else {
+            return;
+        };
+        let doc = &page.document;
+        let Some(control) = labeled_control(doc, label) else {
+            return;
+        };
+        if f::is_disabled(doc, control) {
+            return;
+        }
+        let is_button = button_kind(doc, control).is_some();
+        self.set_focus(Some(control), false);
+        if is_button {
+            self.activate_button(control);
+        } else {
+            self.activate_toggle(control);
+        }
+    }
+}
