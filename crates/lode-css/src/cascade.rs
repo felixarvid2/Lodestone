@@ -953,6 +953,25 @@ fn resolve_lpa(v: &Lpa, ctx: &Ctx) -> LengthPercentageAuto {
     }
 }
 
+/// `scroll-margin`: lengths only, so the computed value is px (clamped to `±MAX_LENGTH`).
+fn resolve_scroll_margin(v: &Lp, ctx: &Ctx) -> f32 {
+    match resolve_lp(v, ctx) {
+        LengthPercentage::Px(px) => px,
+        LengthPercentage::Percent(_) => 0.0,
+        LengthPercentage::Calc(c) => c.resolve(0.0),
+    }
+}
+
+/// `scroll-padding`: not negative, so a negative length or percentage becomes 0 (`auto` stays
+/// `auto`, and a `calc()` that may become negative is clamped when it is resolved).
+fn resolve_scroll_padding(v: &Lpa, ctx: &Ctx) -> LengthPercentageAuto {
+    match resolve_lpa(v, ctx) {
+        LengthPercentageAuto::Px(px) => LengthPercentageAuto::Px(px.max(0.0)),
+        LengthPercentageAuto::Percent(p) => LengthPercentageAuto::Percent(p.max(0.0)),
+        v => v,
+    }
+}
+
 /// A border width: lengths only (the parser rejects percentages).
 fn resolve_border_width(v: &Lp, ctx: &Ctx) -> f32 {
     match v {
@@ -1863,6 +1882,18 @@ fn compute_element(
             Act::Initial => LengthPercentage::Px(0.0),
             Act::Value(Value::Lp(v)) => resolve_lp(v, &ctx),
             Act::Value(_) => LengthPercentage::Px(0.0),
+        };
+        *pick(&mut s.scroll_margin, side) = match act(cascaded, Prop::scroll_margin(side)) {
+            Act::Inherit => get(&parent.scroll_margin, side),
+            Act::Initial => 0.0,
+            Act::Value(Value::Lp(v)) => resolve_scroll_margin(v, &ctx),
+            Act::Value(_) => 0.0,
+        };
+        *pick(&mut s.scroll_padding, side) = match act(cascaded, Prop::scroll_padding(side)) {
+            Act::Inherit => get(&parent.scroll_padding, side),
+            Act::Initial => LengthPercentageAuto::Auto,
+            Act::Value(Value::Lpa(v)) => resolve_scroll_padding(v, &ctx),
+            Act::Value(_) => LengthPercentageAuto::Auto,
         };
         let style = match act(cascaded, Prop::border_style(side)) {
             Act::Inherit => get(&parent.border_style, side),

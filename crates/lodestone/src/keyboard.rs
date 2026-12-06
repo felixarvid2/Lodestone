@@ -282,15 +282,18 @@ impl View {
         self.scroll_into_view(rect);
     }
 
-    /// Scrolls the least that brings `rect` (document space) into the viewport; a rect taller
-    /// than the viewport is aligned to the top.
+    /// Scrolls the least that brings `rect` (document space) into the viewport (inset by the
+    /// root element's `scroll-padding`); a rect taller than that region is aligned to its top.
     fn scroll_into_view(&mut self, rect: Rect) {
-        let h = self.viewport.css_size().height;
+        let pad = self.viewport_padding();
+        let p_top = self.scroll_y + pad.top;
+        let p_bottom = self.scroll_y + self.viewport.css_size().height - pad.bottom;
+        let h = (p_bottom - p_top).max(0.0);
         let (top, bottom) = (rect.y, rect.y + rect.height);
-        let dy = if top < self.scroll_y || rect.height > h {
-            top - self.scroll_y
-        } else if bottom > self.scroll_y + h {
-            bottom - (self.scroll_y + h)
+        let dy = if top < p_top || rect.height > h {
+            top - p_top
+        } else if bottom > p_bottom {
+            bottom - p_bottom
         } else {
             0.0
         };

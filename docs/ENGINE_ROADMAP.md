@@ -1347,7 +1347,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the clip (`lode_layout::apply_scroll`) and hit tests agree. `InputEvent::WheelAt` (position and both
   deltas) chains innermost box, ancestors, page; `overflow: hidden` is not user-scrollable but
   `View::set_scroll_offset_of` scrolls it; keys scroll the container around the focused element; Tab focus
-  and fragments scroll through the container ancestors. Scrollbars: **overlay** scrollbars (like macOS, Android and GTK: they take no layout space and are
+  and fragments scroll through the container ancestors. `scroll-margin` (CSS Scroll Snap 1 §3; `1` to `4`
+  `<length>` values, negative allowed, no percentages; not inherited) grows the target's border box into
+  its scroll snap area, and `scroll-padding` (`auto` or a `1` to `4` value `<length-percentage [0,inf]>`;
+  not inherited) insets each container's padding box into its optimal viewing region (percentages of the
+  scrollport width/height) and the root element's insets the viewport's; Tab focus and fragment
+  navigation align the snap area to that region (least movement, or the top edge for fragments) with the
+  usual clamping, and both have their logical forms (`scroll-{margin,padding}-{inline,block}[-start|-end]`)
+  and the one-to-four-value physical shorthands. Scrollbars: **overlay** scrollbars (like macOS, Android and GTK: they take no layout space and are
   drawn over the content at the right and bottom edges of the padding box), on when
   `EngineConfig::show_scrollbars` is set (off by default, so existing pages and reftests render unchanged; the
   `lode-shell` window turns it on). The viewport gets a vertical bar when the document is taller than it;
@@ -1362,7 +1369,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   transforms. Not supported: classic gutter scrollbars, `scrollbar-gutter`, arrow buttons, hover feedback, auto-hide
   timers, a light variant for dark backgrounds, RTL placement (the bars stay at the right), the root's `overflow`
   (`hidden` on `<html>` still shows a viewport bar). Not supported: `scroll-behavior`, `overscroll-behavior`,
-  scroll snapping, `overflow-anchor`, `scroll-padding` and `scroll-margin`, horizontal scrolling of the page. `position: sticky` inside a
+  scroll snapping, `overflow-anchor`, horizontal scrolling of the page. `position: sticky` inside a
   container uses its scrolled padding box as scrollport; the viewport-level sticky offset is unchanged.
 - `text-wrap-mode: wrap | nowrap`, `text-wrap-style: auto | balance` and the `text-wrap` shorthand
   (CSS Text 4 §5): **Implemented** (partial). `text-wrap-mode` and `text-wrap-style` are inherited. Soft

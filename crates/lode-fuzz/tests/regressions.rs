@@ -119,6 +119,25 @@ fn nested_relative_float_inline_block() {
 }
 
 #[test]
+fn hostile_scroll_margin_and_padding() {
+    // Huge, negative, percentage and `calc()` values (also mixed) for the scroll-into-view
+    // properties, on deeply nested scroll containers.
+    for style in [
+        "scroll-margin:-1e30px 50% auto;scroll-padding:calc(1e30px + 5%) -1px",
+        "overflow:auto;scroll-padding:1e9px 50%;scroll-margin:calc(1px + 1em) -9px",
+        "scroll-margin:1e30px;scroll-padding:auto 100% 0 -0",
+        "scroll-margin:calc(1e30px*1e30px);scroll-padding:calc(-1e30px);overflow:scroll",
+    ] {
+        run_all(
+            "hostile scroll margin",
+            &page("", &nest("div", style, 300, "x")),
+        );
+        fuzz_css(style.as_bytes());
+        fuzz_style_attr(style.as_bytes());
+    }
+}
+
+#[test]
 fn nested_wrapping_flex_measures_each_box_once() {
     // 150 nested wrapping flex containers around 600 nested flex spans: intrinsic sizing
     // re-measured every subtree once per nesting level before, so this page (179 DOM
