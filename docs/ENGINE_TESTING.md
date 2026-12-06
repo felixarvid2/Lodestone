@@ -4,39 +4,40 @@
 
 Last updated: 2026-12-06
 
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3483 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3620 passed,
   0 failed, 0 ignored.
-  - lode-css 744 (144 unit, 17 in `tests/background_layers.rs`, 8 in `tests/bidi.rs`, 17 in
+  - lode-css 760 (152 unit, 17 in `tests/background_layers.rs`, 8 in `tests/bidi.rs`, 17 in
     `tests/border_image.rs`, 29 in `tests/calc.rs`, 4 in `tests/clear.rs`, 17 in
     `tests/container.rs`, 13 in `tests/container_units.rs`, 18 in `tests/counter_style.rs`, 12
-    in `tests/counters.rs`, 222 in `tests/css.rs`, 40 in `tests/custom_properties.rs`, 10 in
-    `tests/emphasis.rs`, 10 in `tests/first_line.rs`, 6 in `tests/float.rs`, 4 in
-    `tests/font_family_names.rs`, 12 in `tests/font_features.rs`, 8 in `tests/form_states.rs`, 7
-    in `tests/has.rs`, 3 in `tests/img_hints.rs`, 13 in `tests/layer.rs`, 20 in
-    `tests/logical.rs`, 8 in `tests/marker.rs`, 12 in `tests/multicol.rs`, 18 in
-    `tests/nesting.rs`, 5 in `tests/overflow_clip_margin.rs`, 7 in `tests/pointer.rs`, 14 in
-    `tests/property_rule.rs`, 10 in `tests/pseudo.rs`, 24 in `tests/scope.rs`, 2 in
-    `tests/sheet_base_url.rs`, 10 in `tests/text_wrap.rs`), lode-dom 42, lode-fuzz 27 (3 unit,
-    24 in `tests/regressions.rs`), lode-html 95 (55 unit, 39 robustness, 1 html5lib conformance
-    harness), lode-layout 860, lode-net 147 (30 unit, 9 in `tests/body.rs`, 6 in
-    `tests/cookies.rs`, 9 in `tests/data_url.rs`, 6 in `tests/fetch.rs`, 25 in `tests/http.rs`,
-    5 in `tests/origin.rs`, 10 in `tests/policy.rs`, 28 in `tests/redirect.rs`, 5 in
-    `tests/referrer.rs`, 14 in `tests/sniff.rs`), lode-image 11, lode-paint 376, lode-text 64,
-    lode-shell 25 (12 unit, 13 CLI), lodestone 1092 (66 API tests, 6 in
-    `tests/absolute_position.rs`, 5 in `tests/aspect_ratio.rs`, 12 in
+    in `tests/counters.rs`, 222 in `tests/css.rs`, 40 in `tests/custom_properties.rs`, 8 in
+    `tests/details.rs`, 10 in `tests/emphasis.rs`, 10 in `tests/first_line.rs`, 6 in
+    `tests/float.rs`, 4 in `tests/font_family_names.rs`, 12 in `tests/font_features.rs`, 8 in
+    `tests/form_states.rs`, 7 in `tests/has.rs`, 3 in `tests/img_hints.rs`, 13 in
+    `tests/layer.rs`, 20 in `tests/logical.rs`, 8 in `tests/marker.rs`, 12 in
+    `tests/multicol.rs`, 18 in `tests/nesting.rs`, 5 in `tests/overflow_clip_margin.rs`, 7 in
+    `tests/pointer.rs`, 14 in `tests/property_rule.rs`, 10 in `tests/pseudo.rs`, 24 in
+    `tests/scope.rs`, 2 in `tests/sheet_base_url.rs`, 10 in `tests/text_wrap.rs`), lode-dom 43,
+    lode-fuzz 27 (3 unit, 24 in `tests/regressions.rs`), lode-html 95 (55 unit, 39 robustness, 1
+    html5lib conformance harness), lode-layout 869, lode-net 180 (52 unit, 9 in `tests/body.rs`,
+    11 in `tests/cache.rs`, 6 in `tests/cookies.rs`, 9 in `tests/data_url.rs`, 6 in
+    `tests/fetch.rs`, 25 in `tests/http.rs`, 5 in `tests/origin.rs`, 10 in `tests/policy.rs`, 28
+    in `tests/redirect.rs`, 5 in `tests/referrer.rs`, 14 in `tests/sniff.rs`), lode-image 11,
+    lode-paint 376, lode-text 64, lode-shell 25 (12 unit, 13 CLI), lodestone 1170 (66 API tests,
+    6 in `tests/absolute_position.rs`, 5 in `tests/aspect_ratio.rs`, 12 in
     `tests/async_stylesheets.rs`, 19 in `tests/background_images.rs`, 13 in
     `tests/background_layers.rs`, 13 in `tests/base_url.rs`, 13 in `tests/bidi.rs`, 10 in
     `tests/blend_modes.rs`, 22 in `tests/border_image.rs`, 12 in `tests/borders.rs`, 8 in
     `tests/box_shadow.rs`, 9 in `tests/clip_path.rs`, 3 in `tests/color_functions.rs`, 3 in
     `tests/complex_selectors.rs`, 16 in `tests/container_queries.rs`, 20 in
-    `tests/container_units.rs`, 5 in `tests/counter_style.rs`, 16 in `tests/counters.rs`, 5 in
-    `tests/encoding.rs`, 16 in `tests/filters.rs`, 17 in `tests/first_letter.rs`, 41 in
-    `tests/first_line.rs`, 5 in `tests/float_lines.rs`, 2 in `tests/font_fallback.rs`, 6 in
-    `tests/font_features.rs`, 7 in `tests/font_synthesis.rs`, 3 in `tests/font_units.rs`, 13 in
-    `tests/form_controls.rs`, 18 in `tests/form_editing.rs`, 23 in `tests/form_submission.rs`,
-    14 in `tests/fragments.rs`, 7 in `tests/generated_content.rs`, 21 in `tests/gradients.rs`, 9
-    in `tests/grid.rs`, 4 in `tests/grid_baseline.rs`, 6 in `tests/grid_part2.rs`, 2 in
-    `tests/has_selector.rs`, 16 in `tests/hit_test.rs`, 13 in `tests/http_images.rs`, 36 in
+    `tests/container_units.rs`, 5 in `tests/counter_style.rs`, 16 in `tests/counters.rs`, 18 in
+    `tests/details.rs`, 5 in `tests/encoding.rs`, 16 in `tests/filters.rs`, 17 in
+    `tests/first_letter.rs`, 41 in `tests/first_line.rs`, 5 in `tests/float_lines.rs`, 2 in
+    `tests/font_fallback.rs`, 6 in `tests/font_features.rs`, 7 in `tests/font_synthesis.rs`, 3
+    in `tests/font_units.rs`, 13 in `tests/form_controls.rs`, 18 in `tests/form_editing.rs`, 18
+    in `tests/form_selection.rs`, 23 in `tests/form_submission.rs`, 14 in `tests/fragments.rs`,
+    7 in `tests/generated_content.rs`, 21 in `tests/gradients.rs`, 9 in `tests/grid.rs`, 4 in
+    `tests/grid_baseline.rs`, 6 in `tests/grid_part2.rs`, 2 in `tests/has_selector.rs`, 16 in
+    `tests/hit_test.rs`, 2 in `tests/http_cache.rs`, 13 in `tests/http_images.rs`, 36 in
     `tests/images.rs`, 8 in `tests/justify.rs`, 17 in `tests/keyboard.rs`, 3 in
     `tests/layout_cache.rs`, 16 in `tests/line_clamp.rs`, 5 in `tests/list_inside.rs`, 6 in
     `tests/logical_properties.rs`, 11 in `tests/marker.rs`, 17 in `tests/mask.rs`, 3 in
@@ -44,15 +45,15 @@ Last updated: 2026-12-06
     `tests/nesting.rs`, 7 in `tests/net_security.rs`, 11 in `tests/network_nav.rs`, 6 in
     `tests/oblique.rs`, 7 in `tests/outline_radius.rs`, 7 in `tests/overflow.rs`, 4 in
     `tests/overflow_clip_margin.rs`, 25 in `tests/pointer.rs`, 4 in `tests/property_rule.rs`, 19
-    in `tests/pump_mutation.rs`, 1 in `tests/raster_counters.rs`, 19 in `tests/redirects.rs`, 11
-    in `tests/rounded_borders_clip.rs`, 8 in `tests/rtl_layout.rs`, 3 in `tests/scope.rs`, 13 in
-    `tests/scroll_containers.rs`, 17 in `tests/scrollbars.rs`, 23 in `tests/selection.rs`, 6 in
-    `tests/size_keywords.rs`, 5 in `tests/small_caps.rs`, 5 in `tests/soft_hyphens.rs`, 7 in
-    `tests/sticky.rs`, 19 in `tests/stylesheets.rs`, 4 in `tests/system_fonts.rs`, 5 in
-    `tests/tab_size.rs`, 19 in `tests/tables.rs`, 12 in `tests/tables_collapse.rs`, 4 in
-    `tests/tables_minmax.rs`, 15 in `tests/tables_part3.rs`, 7 in
-    `tests/text_decoration_style.rs`, 8 in `tests/text_emphasis.rs`, 3 in
-    `tests/text_overflow.rs`, 8 in `tests/text_shadow.rs`, 5 in
+    in `tests/pump_mutation.rs`, 1 in `tests/raster_counters.rs`, 19 in `tests/redirects.rs`, 18
+    in `tests/responsive_images.rs`, 11 in `tests/rounded_borders_clip.rs`, 8 in
+    `tests/rtl_layout.rs`, 3 in `tests/scope.rs`, 13 in `tests/scroll_containers.rs`, 17 in
+    `tests/scrollbars.rs`, 23 in `tests/selection.rs`, 6 in `tests/size_keywords.rs`, 5 in
+    `tests/small_caps.rs`, 5 in `tests/soft_hyphens.rs`, 7 in `tests/sticky.rs`, 19 in
+    `tests/stylesheets.rs`, 4 in `tests/system_fonts.rs`, 5 in `tests/tab_size.rs`, 19 in
+    `tests/tables.rs`, 12 in `tests/tables_collapse.rs`, 4 in `tests/tables_minmax.rs`, 15 in
+    `tests/tables_part3.rs`, 7 in `tests/text_decoration_style.rs`, 8 in
+    `tests/text_emphasis.rs`, 3 in `tests/text_overflow.rs`, 8 in `tests/text_shadow.rs`, 5 in
     `tests/text_underline_offset.rs`, 13 in `tests/text_wrap.rs`, 18 in `tests/transforms.rs`, 7
     in `tests/vertical_align.rs`, 11 in `tests/visibility_canvas.rs`, 16 in
     `tests/web_fonts.rs`, 15 in `tests/z_index.rs`, and 1 reftest harness over 5 pages).
