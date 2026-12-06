@@ -21,17 +21,72 @@
 //!   container, the page scrolls.
 //! - **Into view**: Tab focus scrolls the element into view with the least movement through all
 //!   its scroll-container ancestors (hidden ones too, as `scrollIntoView` does) and then the
-//!   page; a fragment navigation aligns the target to the top edge of each.
+//!   page; a fragment navigation aligns the target to the top edge of each. The target's
+//!   scroll snap area (its border box grown by `scroll-margin`) is aligned instead of the bare
+//!   border box, and the window a container or the viewport offers is its padding box inset by
+//!   `scroll-padding` (the root element's for the viewport).
 //! - Scrollbars are overlays (no gutter is reserved) and opt-in, see the `scrollbar` module.
 //!   Scrolled content is translated inside the container's existing clip; boxes are not followed
 //!   through transforms.
 //! - [`View::scroll_offset_of`] reads an offset and [`View::set_scroll_offset_of`] sets one
 //!   programmatically (also for `overflow: hidden`), clamped.
 
+use lode_css::{Edges, LengthPercentageAuto};
 use lode_dom::NodeId;
-use lode_layout::Rect;
+use lode_layout::{Rect, ScrollContainer};
 
 use crate::{NodeHandle, Page, View};
+
+/// The px of one `scroll-padding` side against `base`; never negative or NaN.
+fn padding_px(v: LengthPercentageAuto, base: f32) -> f32 {
+    let px = match v {
+        LengthPercentageAuto::Px(px) => px,
+        LengthPercentageAuto::Percent(p) => p / 100.0 * base,
+        LengthPercentageAuto::Calc(c) => c.resolve(base),
+        LengthPercentageAuto::Auto => 0.0,
+    };
+    if px.is_nan() { 0.0 } else { px.max(0.0) }
+}
+
+/// The scroll snap area of `node`: `rect` (a box of it, in unscrolled layout coordinates)
+/// grown by its `scroll-margin`. A negative margin shrinks the area, never below no area.
+pub(crate) fn snap_area(page: &Page, node: NodeId, rect: Rect) -> Rect {
+    let m = page
+        .styles
+        .get(node)
+        .map_or(Edges::all(0.0), |s| s.scroll_margin);
+    let (l, r) = (m.left, m.right);
+    let (t, b) = (m.top, m.bottom);
+    Rect {
+        x: rect.x - l,
+        y: rect.y - t,
+        width: (rect.width + l + r).max(0.0),
+        height: (rect.height + t + b).max(0.0),
+    }
+}
+
+/// The optimal viewing region of `c`: its padding box inset by its `scroll-padding`
+/// (percentages of the scrollport's width and height).
+fn viewing_region(page: &Page, c: &ScrollContainer) -> Rect {
+    let p = page
+        .styles
+        .get(c.node)
+        .map_or(Edges::all(LengthPercentageAuto::Auto), |s| s.scroll_padding);
+    let (l, r) = (
+        padding_px(p.left, c.port.width),
+        padding_px(p.right, c.port.width),
+    );
+    let (t, b) = (
+        padding_px(p.top, c.port.height),
+        padding_px(p.bottom, c.port.height),
+    );
+    Rect {
+        x: c.port.x + l,
+        y: c.port.y + t,
+        width: (c.port.width - l - r).max(0.0),
+        height: (c.port.height - t - b).max(0.0),
+    }
+}
 
 impl Page {
     /// Recomputes what depends on the layout: sticky flag, scroll containers, and the offsets
@@ -215,14 +270,15 @@ impl View {
     /// `rect`, its box in unscrolled layout coordinates, becomes visible in each: `top` aligns
     /// its top edge to the container's (a fragment target), otherwise the least movement is
     /// made (focus). Returns the rect where it now is in document coordinates, for the page to
-    /// scroll to.
+    /// scroll to. The scroll snap area of `node` (its `scroll-margin` included) is aligned, and
+    /// each container offers its optimal viewing region (its `scroll-padding` insets it).
     pub(crate) fn reveal_in_containers(&mut self, node: NodeId, rect: Rect, top: bool) -> Rect {
         let Some(page) = self.page.as_mut() else {
             return rect;
         };
         let chain = page.container_chain(node, true);
         let offsets: Vec<(f32, f32)> = chain.iter().map(|&n| page.offset(n)).collect();
-        let mut cur = rect;
+        let mut cur = snap_area(page, node, rect);
         for o in &offsets {
             cur.x -= o.0;
             cur.y -= o.1;
@@ -233,7 +289,8 @@ impl View {
                 continue;
             };
             // The container itself sits where the containers outside it have scrolled it to.
-            let (mut px, mut py) = (c.port.x, c.port.y);
+            let region = viewing_region(page, &c);
+            let (mut px, mut py) = (region.x, region.y);
             for o in &offsets[i + 1..] {
                 px -= o.0;
                 py -= o.1;
@@ -241,7 +298,7 @@ impl View {
             let port = Rect {
                 x: px,
                 y: py,
-                ..c.port
+                ..region
             };
             let ddx = if c.scrolls_x {
                 delta(cur.x, cur.width, port.x, port.width, false)
@@ -265,6 +322,24 @@ impl View {
             self.offsets_changed();
         }
         cur
+    }
+
+    /// The px the viewport's optimal viewing region is inset by: the root element's
+    /// `scroll-padding` (percentages of the viewport width and height).
+    pub(crate) fn viewport_padding(&self) -> Edges<f32> {
+        let Some(page) = self.page.as_ref() else {
+            return Edges::all(0.0);
+        };
+        let size = self.viewport.css_size();
+        page.document
+            .document_element()
+            .and_then(|root| page.styles.get(root))
+            .map_or(Edges::all(0.0), |s| Edges {
+                top: padding_px(s.scroll_padding.top, size.height),
+                right: padding_px(s.scroll_padding.right, size.width),
+                bottom: padding_px(s.scroll_padding.bottom, size.height),
+                left: padding_px(s.scroll_padding.left, size.width),
+            })
     }
 
     /// The scroll offset `(x, y)` of the scroll container generated by `node`: `None` when it

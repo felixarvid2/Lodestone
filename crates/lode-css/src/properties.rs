@@ -18,7 +18,7 @@ use crate::tokenizer::Token;
 use crate::transform::{SpecFn, parse_transform, parse_transform_origin};
 use crate::values::{
     ColorValue, Length, Lp, Lpa, components, parse_calc_lp, parse_calc_number, parse_color,
-    parse_length, parse_lp, parse_lpa, parse_single_color,
+    parse_length, parse_length_only, parse_lp, parse_lpa, parse_single_color,
 };
 use crate::{
     AlignContent, AlignItems, BackgroundBox, BackgroundRepeat, BlendMode, BorderCollapse,
@@ -221,9 +221,17 @@ pub(crate) enum Prop {
     ObjectFit,
     ObjectPosition,
     ImageRendering,
+    ScrollMarginTop,
+    ScrollMarginRight,
+    ScrollMarginBottom,
+    ScrollMarginLeft,
+    ScrollPaddingTop,
+    ScrollPaddingRight,
+    ScrollPaddingBottom,
+    ScrollPaddingLeft,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::ImageRendering as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::ScrollPaddingLeft as usize + 1;
 
 /// The `border-image` longhands.
 pub(crate) const BORDER_IMAGE_PROPS: [Prop; 5] = [
@@ -257,6 +265,22 @@ impl Prop {
             Prop::PaddingRight,
             Prop::PaddingBottom,
             Prop::PaddingLeft,
+        ][s as usize]
+    }
+    pub(crate) fn scroll_margin(s: Side) -> Prop {
+        [
+            Prop::ScrollMarginTop,
+            Prop::ScrollMarginRight,
+            Prop::ScrollMarginBottom,
+            Prop::ScrollMarginLeft,
+        ][s as usize]
+    }
+    pub(crate) fn scroll_padding(s: Side) -> Prop {
+        [
+            Prop::ScrollPaddingTop,
+            Prop::ScrollPaddingRight,
+            Prop::ScrollPaddingBottom,
+            Prop::ScrollPaddingLeft,
         ][s as usize]
     }
     pub(crate) fn border_width(s: Side) -> Prop {
@@ -793,6 +817,16 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "margin-right" => vec![Prop::MarginRight],
         "margin-bottom" => vec![Prop::MarginBottom],
         "margin-left" => vec![Prop::MarginLeft],
+        "scroll-margin" => all(Prop::scroll_margin),
+        "scroll-margin-top" => vec![Prop::ScrollMarginTop],
+        "scroll-margin-right" => vec![Prop::ScrollMarginRight],
+        "scroll-margin-bottom" => vec![Prop::ScrollMarginBottom],
+        "scroll-margin-left" => vec![Prop::ScrollMarginLeft],
+        "scroll-padding" => all(Prop::scroll_padding),
+        "scroll-padding-top" => vec![Prop::ScrollPaddingTop],
+        "scroll-padding-right" => vec![Prop::ScrollPaddingRight],
+        "scroll-padding-bottom" => vec![Prop::ScrollPaddingBottom],
+        "scroll-padding-left" => vec![Prop::ScrollPaddingLeft],
         "padding" => all(Prop::padding),
         "padding-top" => vec![Prop::PaddingTop],
         "padding-right" => vec![Prop::PaddingRight],
@@ -1072,6 +1106,11 @@ fn expand_box<T: Clone>(v: Vec<T>) -> Option<[T; 4]> {
         [a, b, c, d] => [a.clone(), b.clone(), c.clone(), d.clone()],
         _ => return None,
     })
+}
+
+/// One side of `scroll-margin`: a `<length>` (no percentages); negative values are allowed.
+fn scroll_margin_one(toks: &[Token]) -> Option<Lp> {
+    parse_length_only(toks, true)
 }
 
 fn border_width_one(toks: &[Token]) -> Option<Lp> {
@@ -2729,6 +2768,40 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
         "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
             let p = longhands_of(name)?[0];
             spec(out, p, Value::Lpa(parse_lpa(toks, true)?));
+        }
+        "scroll-margin" => {
+            let v = box_values(toks, scroll_margin_one)?;
+            for s in SIDES {
+                spec(
+                    out,
+                    Prop::scroll_margin(s),
+                    Value::Lp(v[s as usize].clone()),
+                );
+            }
+        }
+        "scroll-margin-top"
+        | "scroll-margin-right"
+        | "scroll-margin-bottom"
+        | "scroll-margin-left" => {
+            let p = longhands_of(name)?[0];
+            spec(out, p, Value::Lp(scroll_margin_one(toks)?));
+        }
+        "scroll-padding" => {
+            let v = box_values(toks, |t| parse_lpa(t, false))?;
+            for s in SIDES {
+                spec(
+                    out,
+                    Prop::scroll_padding(s),
+                    Value::Lpa(v[s as usize].clone()),
+                );
+            }
+        }
+        "scroll-padding-top"
+        | "scroll-padding-right"
+        | "scroll-padding-bottom"
+        | "scroll-padding-left" => {
+            let p = longhands_of(name)?[0];
+            spec(out, p, Value::Lpa(parse_lpa(toks, false)?));
         }
         "border-top-left-radius"
         | "border-top-right-radius"
