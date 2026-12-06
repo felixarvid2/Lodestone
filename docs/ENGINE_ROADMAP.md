@@ -1330,7 +1330,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   unbounded) with a clip stack in the display list (a rounded padding edge is clipped through a clip-path group, see `border-radius`). Nested clips intersect; at
   most 256 nested clip entries (`MAX_CLIP_DEPTH`), deeper clips are folded into the innermost entry.
   Scrolling: a box with `hidden`, `scroll` or `auto` on an axis is a scroll container (see "Scroll containers"
-  below); no scrollbars are painted and no gutter is reserved. Deviations: `overflow` other than
+  below); overlay scrollbars are painted by the engine on request (see "Scroll containers"), no gutter is reserved. Deviations: `overflow` other than
   `visible` and `clip` establishes a block formatting context (children's margins stay inside and its
   floats stay inside and grow its auto height), so `hidden` and `clip` also differ there;
   `overflow-clip-margin: <visual-box> || <length [0,inf)>` (default `padding-box`; not inherited) is
@@ -1347,9 +1347,22 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the clip (`lode_layout::apply_scroll`) and hit tests agree. `InputEvent::WheelAt` (position and both
   deltas) chains innermost box, ancestors, page; `overflow: hidden` is not user-scrollable but
   `View::set_scroll_offset_of` scrolls it; keys scroll the container around the focused element; Tab focus
-  and fragments scroll through the container ancestors. Not supported: scrollbars (none painted, no gutter),
-  `scroll-behavior`, `overscroll-behavior`, scroll snapping, `overflow-anchor`, `scroll-padding` and
-  `scroll-margin`, scrolling by dragging, horizontal scrolling of the page. `position: sticky` inside a
+  and fragments scroll through the container ancestors. Scrollbars: **overlay** scrollbars (like macOS, Android and GTK: they take no layout space and are
+  drawn over the content at the right and bottom edges of the padding box), on when
+  `EngineConfig::show_scrollbars` is set (off by default, so existing pages and reftests render unchanged; the
+  `lode-shell` window turns it on). The viewport gets a vertical bar when the document is taller than it;
+  `overflow: scroll` always shows its axis, `auto` only when that axis overflows, `hidden` and `clip` none.
+  8 px track (`scrollbar-width: thin`: 4 px, `none`: hidden but still scrollable), rounded thumb inset by a quarter
+  of the thickness, at least 24 px long, proportional to the visible part; semi-transparent dark grey thumb and
+  transparent track unless `scrollbar-color: <thumb> <track>` (inherited; `scrollbar-width` is not). A primary press
+  on the thumb drags (proportional scrolling), on the track it pages by one visible size; a bar press never
+  focuses, selects or activates the content under it. `View::scrollbars()` reports the geometry. Bars are added to the
+  display list last (above everything, clipped by the ancestors' padding boxes; a later overlapping sibling,
+  ancestor opacity, filters and clip paths do not affect them), 1024 boxes at most; none for containers inside
+  transforms. Not supported: classic gutter scrollbars, `scrollbar-gutter`, arrow buttons, hover feedback, auto-hide
+  timers, a light variant for dark backgrounds, RTL placement (the bars stay at the right), the root's `overflow`
+  (`hidden` on `<html>` still shows a viewport bar). Not supported: `scroll-behavior`, `overscroll-behavior`,
+  scroll snapping, `overflow-anchor`, `scroll-padding` and `scroll-margin`, horizontal scrolling of the page. `position: sticky` inside a
   container uses its scrolled padding box as scrollport; the viewport-level sticky offset is unchanged.
 - `text-wrap-mode: wrap | nowrap`, `text-wrap-style: auto | balance` and the `text-wrap` shorthand
   (CSS Text 4 §5): **Implemented** (partial). `text-wrap-mode` and `text-wrap-style` are inherited. Soft

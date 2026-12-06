@@ -958,6 +958,29 @@ pub enum TextOverflow {
     Ellipsis,
 }
 
+/// `scrollbar-width` (CSS Scrollbars 1 §2.3). Not inherited. Overlay scrollbars take no layout
+/// space, so the value only changes the thickness (`auto` 8 px, `thin` 4 px) or hides them.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum ScrollbarWidth {
+    #[default]
+    Auto,
+    Thin,
+    /// No scrollbar is shown; the box can still be scrolled.
+    None,
+}
+
+/// `scrollbar-color` (CSS Scrollbars 1 §2.2). Inherited.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum ScrollbarColor {
+    /// The user-agent colours.
+    #[default]
+    Auto,
+    Colors {
+        thumb: Color,
+        track: Color,
+    },
+}
+
 /// The `<visual-box>` of `overflow-clip-margin` (CSS Overflow 3 §3.2): the box edge the clip
 /// starts from.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
@@ -969,7 +992,7 @@ pub enum OverflowClipBox {
 }
 
 /// One axis of `overflow` (`overflow-x` / `overflow-y`, CSS Overflow 3 §3.1). `scroll` and
-/// `auto` are distinct computed values: the user can scroll both (no scrollbars are drawn),
+/// `auto` are distinct computed values: the user can scroll both (overlay scrollbars are drawn by the engine),
 /// `hidden` only script can. A pair is made consistent when computed (see [`Overflow::computed_pair`]).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum Overflow {
@@ -2168,6 +2191,10 @@ pub struct ComputedStyle {
     pub quotes: Quotes,
     /// `text-overflow` (not inherited).
     pub text_overflow: TextOverflow,
+    /// `scrollbar-width` (not inherited).
+    pub scrollbar_width: ScrollbarWidth,
+    /// `scrollbar-color` (inherited).
+    pub scrollbar_color: ScrollbarColor,
 }
 
 /// `parent`'s decorations plus `own`, merged by colour and capped.
@@ -2339,6 +2366,8 @@ impl Default for ComputedStyle {
             counter_set: Vec::new(),
             quotes: Quotes::Auto,
             text_overflow: TextOverflow::Clip,
+            scrollbar_width: ScrollbarWidth::Auto,
+            scrollbar_color: ScrollbarColor::Auto,
         }
     }
 }
@@ -2416,6 +2445,7 @@ impl ComputedStyle {
             letter_spacing: parent.letter_spacing,
             word_spacing: parent.word_spacing,
             tab_size: parent.tab_size,
+            scrollbar_color: parent.scrollbar_color,
             border_spacing: parent.border_spacing,
             border_collapse: parent.border_collapse,
             caption_side: parent.caption_side,

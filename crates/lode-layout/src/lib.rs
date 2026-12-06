@@ -46,7 +46,8 @@
 //! `visible` or `clip` establishes a block formatting context (its margins do not collapse with
 //! its children's, see [`block`]) but is otherwise laid out as before. The root's and (for an
 //! HTML root) the `<body>`'s values are reset to `visible` as they belong to the viewport. There are no
-//! scrollbars: `scroll` and `auto` behave like `hidden`.
+//! gutter: scrollbars are overlays painted by the embedding engine; `scroll` and `auto` lay out
+//! like `hidden` (see [`scroll`]).
 //!
 //! Replaced elements: `<img>` is a replaced element (see [`replaced`]): atomic inline by default,
 //! or a block when `display: block`, sized from the decoded image (passed in as an [`ImageMap`]
@@ -97,7 +98,7 @@ pub use box_gen::MAX_DEPTH;
 pub use emphasis::{EmphasisMarks, MAX_EMPHASIS_MARKS};
 pub use list::{BulletShape, ListMarker};
 pub use replaced::{ControlMark, ImageMap, ReplacedContent};
-pub use scroll::{ScrollContainer, apply_scroll, scroll_containers};
+pub use scroll::{ScrollContainer, ScrollFrame, apply_scroll, scroll_containers, scroll_frames};
 pub use sticky::{apply_sticky, has_sticky};
 
 use block::{BlockLayout, CollapsedMargin, ContainingBlock, Flow};

@@ -41,13 +41,13 @@ use crate::{
     GradientPoint, GridAutoFlow, GridLine, GridPlacement, Hyphens, ImageRendering, JustifyContent,
     LengthPercentage, LengthPercentageAuto, LineBreak, LineHeight, Linear, MaskComposite,
     MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin, Overflow, OverflowClipBox, OverflowWrap,
-    PointerEvents, Position, PseudoElement, SelectionStyle, SizeKeyword, StyledDocument,
-    Stylesheet, TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine,
-    TextDecorationStyle, TextDecorationThickness, TextEmphasisPosition, TextEmphasisStyle,
-    TextOverflow, TextShadow, TextTransform, TextUnderlineOffset, TextUnderlinePosition,
-    TextWrapMode, TextWrapStyle, TrackBreadth, TrackSize, TransformFunction, TransformOrigin,
-    UnicodeBidi, UserSelect, VerticalAlign, Viewport, Visibility, WhiteSpaceCollapse, WordBreak,
-    accumulate_decorations,
+    PointerEvents, Position, PseudoElement, ScrollbarColor, ScrollbarWidth, SelectionStyle,
+    SizeKeyword, StyledDocument, Stylesheet, TabSize, TableLayout, TemplateExtra, TextAlign,
+    TextDecoration, TextDecorationLine, TextDecorationStyle, TextDecorationThickness,
+    TextEmphasisPosition, TextEmphasisStyle, TextOverflow, TextShadow, TextTransform,
+    TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle, TrackBreadth,
+    TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, UserSelect, VerticalAlign,
+    Viewport, Visibility, WhiteSpaceCollapse, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -2099,6 +2099,29 @@ fn compute_element(
         Act::Inherit => parent.text_overflow,
         Act::Value(Value::TextOverflow(v)) => *v,
         Act::Initial | Act::Value(_) => TextOverflow::Clip,
+    };
+    s.scrollbar_width = match act(cascaded, Prop::ScrollbarWidth) {
+        Act::Inherit => parent.scrollbar_width,
+        Act::Value(Value::ScrollbarWidth(v)) => *v,
+        Act::Initial | Act::Value(_) => ScrollbarWidth::Auto,
+    };
+    s.scrollbar_color = match act(cascaded, Prop::ScrollbarColor) {
+        Act::Inherit => parent.scrollbar_color,
+        Act::Initial => ScrollbarColor::Auto,
+        Act::Value(Value::ScrollbarColor(pair)) => match pair {
+            None => ScrollbarColor::Auto,
+            Some((thumb, track)) => {
+                let resolve = |c: &ColorValue| match c {
+                    ColorValue::CurrentColor => s.color,
+                    ColorValue::Color(c) => *c,
+                };
+                ScrollbarColor::Colors {
+                    thumb: resolve(thumb),
+                    track: resolve(track),
+                }
+            }
+        },
+        Act::Value(_) => parent.scrollbar_color,
     };
     s.content = match act(cascaded, Prop::Content) {
         Act::Inherit => parent.content.clone(),

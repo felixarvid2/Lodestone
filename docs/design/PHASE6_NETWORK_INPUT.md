@@ -232,8 +232,9 @@ InputEvent::Key { key: Key, modifiers, pressed }        // Tab, Enter, arrows, P
   act on the innermost container around the focused element (chaining for arrows, Page and Space;
   Home/End without chaining), else the page. Tab focus scrolls the element into view through all
   its container ancestors and the page (nearest edge); fragment targets are aligned to the top of
-  each. No scrollbars are drawn and no gutter is reserved. Not done: scrollbar painting and
-  dragging, `scroll-behavior`, `overscroll-behavior`, scroll snap, `scrollIntoView` options,
+  each. Overlay scrollbars (no gutter) are drawn and dragged
+  when `EngineConfig::show_scrollbars` is on (see the `scrollbar` module). Not done: classic gutter scrollbars,
+  `scrollbar-gutter`, arrow buttons, auto-hide, RTL placement, `scroll-behavior`, `overscroll-behavior`, scroll snap, `scrollIntoView` options,
   `overflow-anchor`, containers inside transforms keep working only through the untransformed
   extent, the DOM ancestor chain is used instead of the containing-block chain for chaining.
 - **Deferred**: selection in form fields, shift+arrow selection, drag and drop, touch, IME, context menus (the embedder can call

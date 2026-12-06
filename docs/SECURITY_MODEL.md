@@ -789,6 +789,13 @@ The state is dropped with the document on navigation. Nothing is submitted.
 - A pointer move while selecting walks the layout once (linear in the fragments); moves without a held
   button do no selection work. Copying is only an event: the engine never reads or writes the OS clipboard.
 
+### Scrollbars (`lodestone`)
+
+- At most 1024 scroll containers per document get scrollbars (`MAX_SCROLLBAR_BOXES`, tree order); each
+  adds at most two bars of at most five display items. The bars are recomputed from the layout on
+  every paint rebuild and on viewport scrolls (linear in the bars; a viewport scroll also rebuilds the
+  culling index). Drag input is clamped to the scroll range and non-finite coordinates are ignored.
+
 ## Review checklist (planned)
 
 Before a change is merged, a reviewer checks:
