@@ -803,7 +803,25 @@ Planned, for the phases that need them:
   fragment is inherited when `Location` has none.
 - The response type is sniffed from the first 1445 bytes (`nosniff` honoured). `text/plain` is
   rendered by escaping the text into a `<pre>` document (`&`, `<`, `>`, `"`, `'`), so its markup
-  never reaches the parser as markup. Other types, including images, fail with `NotRenderable`.
+  never reaches the parser as markup. Other types, including images, become downloads (next item).
+- Downloads (`lodestone::download`). The engine never writes a file and never reads a download
+  body: a response with `Content-Disposition: attachment`, or of a type it cannot render, ends
+  the navigation with `ViewEvent::DownloadRequested`; the page and history stay. The
+  `suggested_filename` comes from an untrusted server and is only a suggestion: it takes
+  `filename*` (UTF-8 only) over `filename` over the `download` attribute over the URL's last
+  path segment over `"download"`, and is sanitised (only the last path component after `/` or
+  `\`; control, bidi (U+202A..202E, U+2066..2069, U+200E/F, U+061C) and zero-width characters
+  dropped; `< > : " | ? *` replaced by `_`; whitespace collapsed; leading dots and trailing dots
+  and spaces removed; Windows device names such as `CON`, `NUL`, `COM1` get a `_` prefix; never
+  empty). The embedder must still choose the directory, avoid overwriting, treat the file as
+  untrusted (no execution, mark-of-the-web where the platform has it) and ask the user. Caps: a
+  `Content-Disposition` value is parsed up to 8 KiB, a name is at most 200 bytes (cut on a char
+  boundary, a short extension kept). An `<a download>` link only starts a download when its URL
+  is same-origin with the document (opaque origins, such as `load_html` pages, never match) or a
+  `data:` URL; a cross-origin `download` link is an ordinary navigation, so a page cannot make
+  the embedder fetch other origins as downloads. A `data:` download URL is passed whole in the
+  event (bounded by the document size cap). The link-click URL policy still applies and the
+  delegate is asked first.
 - The built-in error page (`EngineConfig::error_pages`) escapes the failed URL and the error text;
   it has no subresources and no script, and uses only the document's own inline style.
 

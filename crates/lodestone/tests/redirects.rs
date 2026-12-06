@@ -56,6 +56,18 @@ fn failure(events: &[ViewEvent]) -> Option<LoadError> {
     })
 }
 
+/// The `(suggested_filename, mime)` of the first `DownloadRequested`.
+fn download(events: &[ViewEvent]) -> Option<(String, Option<String>)> {
+    events.iter().find_map(|e| match e {
+        ViewEvent::DownloadRequested {
+            suggested_filename,
+            mime,
+            ..
+        } => Some((suggested_filename.clone(), mime.clone())),
+        _ => None,
+    })
+}
+
 #[test]
 fn a_301_then_200_commits_the_final_url() {
     let mock = Arc::new(MockFetcher::new());
@@ -342,19 +354,18 @@ fn a_missing_type_is_sniffed() {
             .contains("<pre>just some words</pre>")
     );
     let (_, events) = load_one(&mock, "http://a.test/b");
+    // A type the engine cannot render is a download, not an error.
+    assert_eq!(failure(&events), None);
     assert_eq!(
-        failure(&events),
-        Some(LoadError::NotRenderable {
-            mime: "application/octet-stream".into()
-        })
+        download(&events),
+        Some(("b".into(), Some("application/octet-stream".into())))
     );
     // An image is not a document (images as documents are not implemented).
     let (_, events) = load_one(&mock, "http://a.test/i");
+    assert_eq!(failure(&events), None);
     assert_eq!(
-        failure(&events),
-        Some(LoadError::NotRenderable {
-            mime: "image/png".into()
-        })
+        download(&events),
+        Some(("i".into(), Some("image/png".into())))
     );
 }
 
@@ -398,11 +409,10 @@ fn nosniff_turns_sniffing_off() {
         b"<title>X</title>",
     );
     let (_, events) = load_one(&mock, "http://a.test/n");
+    assert_eq!(failure(&events), None);
     assert_eq!(
-        failure(&events),
-        Some(LoadError::NotRenderable {
-            mime: "application/octet-stream".into()
-        })
+        download(&events),
+        Some(("n".into(), Some("application/octet-stream".into())))
     );
     let (v, _) = load_one(&mock, "http://a.test/p");
     assert_eq!(v.title(), None);
@@ -410,10 +420,8 @@ fn nosniff_turns_sniffing_off() {
     let (v, _) = load_one(&mock, "http://a.test/h");
     assert_eq!(v.title().as_deref(), Some("H"));
     let (_, events) = load_one(&mock, "http://a.test/o");
-    assert!(matches!(
-        failure(&events),
-        Some(LoadError::NotRenderable { .. })
-    ));
+    assert_eq!(failure(&events), None);
+    assert!(download(&events).is_some());
 }
 
 #[test]
@@ -434,11 +442,10 @@ fn xhtml_still_renders_and_other_types_do_not() {
     let (v, _) = load_one(&mock, "http://a.test/x");
     assert_eq!(v.title().as_deref(), Some("X"));
     let (_, events) = load_one(&mock, "http://a.test/j");
+    assert_eq!(failure(&events), None);
     assert_eq!(
-        failure(&events),
-        Some(LoadError::NotRenderable {
-            mime: "application/json".into()
-        })
+        download(&events),
+        Some(("j".into(), Some("application/json".into())))
     );
 }
 

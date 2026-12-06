@@ -44,7 +44,9 @@
 //! driver of `lode-net` (20 hops, URL policy per hop, a redirect to `file:` or a blocked scheme
 //! fails with [`LoadError::Blocked`]); the final URL becomes the page URL and the history entry.
 //! The response type is sniffed: `text/html` renders, `text/plain` renders as a `<pre>`
-//! document, anything else fails with [`LoadError::NotRenderable`].
+//! document. Anything else, and every response with `Content-Disposition: attachment`, is a
+//! download ([`ViewEvent::DownloadRequested`]; see the `download` module): the page stays and the
+//! engine never writes a file.
 //!
 //! # Status
 //!
@@ -59,6 +61,7 @@
 
 mod base_url;
 mod details;
+mod download;
 mod favicon;
 mod find;
 mod fonts;
@@ -601,6 +604,25 @@ pub enum ViewEvent {
         url: String,
         error: LoadError,
     },
+    /// A navigation turned out to be a download, not a page: the response had
+    /// `Content-Disposition: attachment`, its type cannot be rendered, or the user activated an
+    /// `<a download>` link to a same-origin or `data:` URL (a cross-origin `download` link is a
+    /// normal navigation). The page stays as it is: no commit, no `UrlChanged`, no history entry,
+    /// and no `LoadFailed`; the navigation ends with `LoadFinished` (its `url` is `url` below),
+    /// right after this event. The response body was not read and the engine never writes a
+    /// file: the embedder decides whether and where to save, and fetches `url` itself (a
+    /// `data:` URL is carried whole). `suggested_filename` is a sanitised suggestion from an
+    /// untrusted source (never empty, no path separators, at most 200 bytes), see the
+    /// `download` module and `SECURITY_MODEL.md`; the embedder must still confirm it. `mime` is
+    /// the `Content-Type` essence (the media type of a `data:` URL), if there is one. For a
+    /// link, `NavigationStarted` is sent for `nav` only when the URL is `http(s)` (it is
+    /// fetched for its headers).
+    DownloadRequested {
+        nav: NavigationId,
+        url: Url,
+        suggested_filename: String,
+        mime: Option<String>,
+    },
     /// The embedder's [`ResourcePolicy`] blocked a subresource of the page (an external
     /// stylesheet or a sheet it imports), once per URL and page. `nav` is the navigation that
     /// created the page. Sent after `TitleChanged` and before `Diagnostics`, or, for a sheet
@@ -1063,6 +1085,10 @@ struct HistoryEntry {
     doc: u64,
     /// The scroll position when the entry was left, restored by back and forward.
     scroll: f32,
+    /// `Some` for the request of an `<a download>` link (the value is the attribute, the
+    /// file-name hint): it never commits and never enters the history, it ends in
+    /// [`ViewEvent::DownloadRequested`] (see the `download` module).
+    download: Option<String>,
 }
 
 impl HistoryEntry {
@@ -1074,6 +1100,7 @@ impl HistoryEntry {
             submission: None,
             doc: 0,
             scroll: 0.0,
+            download: None,
         }
     }
 }
@@ -1159,6 +1186,9 @@ enum LoadOutcome {
     Failed(LoadError),
     /// The document is being fetched on a worker.
     InFlight(CancelToken),
+    /// The response (or the link) became a download: `DownloadRequested` and `LoadFinished` are
+    /// queued, nothing was committed and there is no history entry.
+    Download,
 }
 
 enum NavTarget {
@@ -1919,14 +1949,15 @@ impl View {
                 NavTarget::Push(e)
                 | NavTarget::Replace(e)
                 | NavTarget::Traverse { entry: e, .. } => {
-                    self.finish_fetched(id, &e.url.clone(), cause, result.outcome)
+                    let hint = e.download.clone();
+                    self.finish_fetched(id, &e.url.clone(), cause, hint.as_deref(), result.outcome)
                 }
                 NavTarget::Invalid { .. } => continue,
             };
             match outcome {
                 LoadOutcome::Committed(url) => self.record_history(target, Some(url), Some(cause)),
                 LoadOutcome::Failed(error) => self.fail_navigation(id, target, error),
-                LoadOutcome::InFlight(_) => {}
+                LoadOutcome::InFlight(_) | LoadOutcome::Download => {}
             }
         }
     }
@@ -2129,20 +2160,22 @@ impl View {
                 });
             }
             target @ (NavTarget::Push(_) | NavTarget::Replace(_) | NavTarget::Traverse { .. }) => {
-                if self.try_same_document(id, cause, &target) {
-                    return;
-                }
                 let (NavTarget::Push(entry)
                 | NavTarget::Replace(entry)
                 | NavTarget::Traverse { entry, .. }) = &target
                 else {
                     return;
                 };
+                // A download link to the page's own URL plus a fragment is still a download.
+                if entry.download.is_none() && self.try_same_document(id, cause, &target) {
+                    return;
+                }
                 match self.load_entry(id, entry, cause) {
                     LoadOutcome::Committed(url) => {
                         self.record_history(target, Some(url), Some(cause));
                     }
                     LoadOutcome::Failed(error) => self.fail_navigation(id, target, error),
+                    LoadOutcome::Download => {}
                     LoadOutcome::InFlight(cancel) => {
                         self.inflight = Some(InFlight {
                             id,
@@ -2169,6 +2202,9 @@ impl View {
         cause: NavigationCause,
     ) -> LoadOutcome {
         let url = entry.url.clone();
+        if let (Some(hint), "data") = (&entry.download, url.scheme()) {
+            return self.download_data_url(nav, cause, url, hint);
+        }
         // A link click (or a declarative refresh) is the page's request, not the embedder's: the same URL policy as for a
         // page's subresources applies, so a web page cannot send the view to a `file:` URL
         // (the delegate and `allow_file_urls` come on top of this, not instead).
@@ -2269,14 +2305,24 @@ impl View {
             let cancel = CancelToken::new();
             return match self.load_mode {
                 LoadMode::Immediate => {
-                    let outcome = net::fetch_document(&*fetcher, &fetch, limit, &cancel);
-                    self.finish_fetched(nav, &url, cause, outcome)
+                    let outcome = net::fetch_document(
+                        &*fetcher,
+                        &fetch,
+                        limit,
+                        &cancel,
+                        entry.download.is_some(),
+                    );
+                    self.finish_fetched(nav, &url, cause, entry.download.as_deref(), outcome)
                 }
                 LoadMode::Deferred => {
-                    match self
-                        .net
-                        .spawn_document_fetch(nav, fetcher, fetch, limit, cancel.clone())
-                    {
+                    match self.net.spawn_document_fetch(
+                        nav,
+                        fetcher,
+                        fetch,
+                        limit,
+                        cancel.clone(),
+                        entry.download.is_some(),
+                    ) {
                         Ok(()) => LoadOutcome::InFlight(cancel),
                         Err(e) => LoadOutcome::Failed(e),
                     }
@@ -2310,6 +2356,7 @@ impl View {
         nav: NavigationId,
         requested: &Url,
         cause: NavigationCause,
+        download_hint: Option<&str>,
         outcome: Result<net::FetchedDocument, LoadError>,
     ) -> LoadOutcome {
         let doc = match outcome {
@@ -2325,6 +2372,12 @@ impl View {
                 return LoadOutcome::Failed(LoadError::Denied);
             }
         }
+        if let Some(meta) = &doc.download {
+            let suggested_filename =
+                download::suggest_filename(meta.disposition.as_deref(), download_hint, &doc.url);
+            self.finish_download(nav, doc.url.clone(), suggested_filename, meta.mime.clone());
+            return LoadOutcome::Download;
+        }
         match net::decode_document(&doc) {
             Ok((text, encoding)) => {
                 self.header_refresh = doc.refresh.clone();
@@ -2333,6 +2386,47 @@ impl View {
             }
             Err(e) => LoadOutcome::Failed(e),
         }
+    }
+
+    /// Ends a navigation as a download: `DownloadRequested`, then `LoadFinished`. The page,
+    /// the history and the scroll position are untouched.
+    fn finish_download(
+        &mut self,
+        nav: NavigationId,
+        url: Url,
+        suggested_filename: String,
+        mime: Option<String>,
+    ) {
+        self.events.push_back(ViewEvent::DownloadRequested {
+            nav,
+            url: url.clone(),
+            suggested_filename,
+            mime,
+        });
+        self.events.push_back(ViewEvent::LoadFinished { nav, url });
+    }
+
+    /// An `<a download href="data:...">` link: no fetch, the delegate is asked as for any
+    /// navigation, then the download is announced at once.
+    fn download_data_url(
+        &mut self,
+        nav: NavigationId,
+        cause: NavigationCause,
+        url: Url,
+        hint: &str,
+    ) -> LoadOutcome {
+        let request = NavigationRequest {
+            url: url.clone(),
+            cause,
+        };
+        if self.delegate.navigation_request(&request) == NavigationDecision::Deny {
+            return LoadOutcome::Failed(LoadError::Denied);
+        }
+        let hint = Some(hint).filter(|h| !h.is_empty());
+        let name = download::suggest_filename(None, hint, &url);
+        let mime = download::data_url_mime(&url);
+        self.finish_download(nav, url, name, mime);
+        LoadOutcome::Download
     }
 
     /// Reports a failed navigation: queues `LoadFailed`, and with

@@ -1530,8 +1530,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   #1A73E8`). Enter on a focused link activates it like a click (Ctrl/Meta+Enter: new view). No
   `FocusChanged` event (`View::focused_id` instead). **Implemented** (partial). Not done: text input,
   `accesskey`, `autofocus`, `target` names other than `_blank` (the `target` of `<base>` is ignored),
-  `rel=noopener`, downloads, same-document fragment navigation (a `#frag` link reloads the page),
+  `rel=noopener`, same-document fragment navigation (a `#frag` link reloads the page),
   drag and drop, touch, context menus. Dynamic event dispatch to scripts needs phase 7.
+  Downloads: **Implemented** (`crates/lodestone/src/download.rs`). A document response with `Content-Disposition:
+  attachment` (HTML too; `inline` is ignored), or of a type the engine cannot render (the old `NotRenderable`
+  case, images included until image documents land), and an `<a download>` link activated by click or Enter
+  whose URL is same-origin or `data:` (cross-origin: normal navigation) end the navigation with
+  `ViewEvent::DownloadRequested { nav, url, suggested_filename, mime }` followed by `LoadFinished`; the page,
+  history and scroll stay, there is no `LoadFailed`, and the body is not read (a link is fetched for its
+  headers only). Name: `filename*` (UTF-8 only), `filename`, the `download` attribute, the URL's last path
+  segment, `"download"`, sanitised (200 bytes, no separators, controls, bidi controls or leading dots, Windows
+  device names prefixed). The engine never writes files. Not done: saving, progress, `<area download>` (no image
+  maps); `data:` downloads get no `NavigationStarted`.
   Text selection and copy: **Implemented** (partial, `crates/lodestone/src/selection.rs`). Primary press and
   drag select text, a double click a word, a triple click a block; Ctrl or Meta + A selects all and + C queues
   `ViewEvent::CopyRequested` (no clipboard access); `View::selected_text()` (blocks and `<br>` are `\n`, soft
@@ -1618,8 +1628,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   to `file:` or another blocked scheme fails with `LoadError::Blocked`, a loop with
   `LoadError::TooManyRedirects`), the final URL becomes the page URL and the history entry, and the
   response type is sniffed (`nosniff`, HTML and image signatures): `text/html` renders, `text/plain`
-  renders as an escaped `<pre>` document, other types (images as documents included) fail with
-  `NotRenderable`. The embedder delegate is asked about the first URL and, if redirects led
+  renders as an escaped `<pre>` document, other types (images as documents included) and every
+  `Content-Disposition: attachment` response are downloads (`ViewEvent::DownloadRequested`, see below), not
+  `LoadError::NotRenderable`. The embedder delegate is asked about the first URL and, if redirects led
   elsewhere, about the final URL after the fetch (it is `!Send`, so not per hop on the worker);
   there is no `Redirected` event yet. M3.4 is **Implemented**: `HttpFetcher` (ureq 3, rustls with
   ring and the platform verifier, gzip/deflate/br) behind the non-default feature `http-client`,
