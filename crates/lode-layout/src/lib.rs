@@ -255,6 +255,9 @@ pub enum BoxKind {
     AnonymousBlock,
     /// An `inline-block` box: atomic on its line, a block container inside.
     InlineBlock,
+    /// A floated box (`float: left`, CSS 2.1 §9.5): taken out of the flow, a block container
+    /// inside.
+    Float,
 }
 
 /// A block-level box. Inline content is flattened into `lines`; a box has
@@ -329,6 +332,7 @@ pub(crate) fn layout_with<T: TextSystem>(
             flex_relayout_work: std::cell::Cell::new(flex::MAX_FLEX_RELAYOUT_WORK),
             table_cache: Default::default(),
             intrinsics: Default::default(),
+            floats: Default::default(),
         };
         let r = engine.layout_block(&root_box, cb, 0.0, CollapsedMargin::default(), Flow::Root);
         let mut laid_out = r.layout;

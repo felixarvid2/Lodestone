@@ -73,8 +73,8 @@ use lode_css::{
 use lode_text::{FontId, ShapedGlyph};
 
 use crate::block::{
-    BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Flow, clamp_size, content_size,
-    horizontal_edges, resolve_lp, resolve_margin, size_limits,
+    BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, FloatEdge, Flow, clamp_size,
+    content_size, horizontal_edges, resolve_lp, resolve_margin, size_limits,
 };
 use crate::box_gen::{AtomicItem, InlineItem, OpenItem};
 use crate::text_system::{TextSystem, finite, font_query, font_size, non_negative, shape_spaced};
@@ -99,6 +99,7 @@ pub(crate) fn layout_inline<T: TextSystem>(
     engine: &BlockLayout<'_, T>,
     (x, y, width): (f32, f32, f32),
     cb_height: Option<f32>,
+    floats: &[FloatEdge],
 ) -> Vec<LineBox> {
     let text = engine.text;
     let paragraphs = process(items, engine.doc);
@@ -121,6 +122,7 @@ pub(crate) fn layout_inline<T: TextSystem>(
         x,
         y,
         width,
+        floats,
         indent: resolve_indent(block_style.text_indent, width),
         lines: Vec::new(),
     };
@@ -357,6 +359,9 @@ struct InlineContext<'a, T> {
     x: f32,
     y: f32,
     width: f32,
+    /// The floats already laid out in this block formatting context, which shorten the lines
+    /// beside them (CSS 2.1 §9.5; left floats only).
+    floats: &'a [FloatEdge],
     /// `text-indent`: applies to the first line of the context only (px, may be negative).
     indent: f32,
     lines: Vec<LineBox>,
@@ -372,14 +377,50 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }
     }
 
+    /// The left edge and available width of a line whose top edge is at `self.y`: it starts after
+    /// the left floats whose margin box contains that top edge (CSS 2.1 §9.5), and the indent is
+    /// taken off the first line.
+    fn band(&self) -> (f32, f32) {
+        let left = finite(self.x + self.line_indent());
+        let right = finite(self.x + self.width);
+        let mut start = left;
+        for f in self.floats {
+            if f.top <= self.y && self.y < f.bottom {
+                start = start.max(f.right);
+            }
+        }
+        let start = finite(start.min(right));
+        (start, non_negative(right - start))
+    }
+
     /// Available width of the line being built (the indent is taken off the first line).
     fn line_width(&self) -> f32 {
-        non_negative(self.width - self.line_indent())
+        self.band().1
     }
 
     /// Left edge of the line being built.
     fn line_x(&self) -> f32 {
-        finite(self.x + self.line_indent())
+        self.band().0
+    }
+
+    /// Moves the next line below the floats that leave no room for it, and its first word below
+    /// the floats it does not fit beside (CSS 2.1 §9.5).
+    fn fit_beside_floats(&mut self, word: f32) {
+        for _ in 0..=self.floats.len() {
+            if self.line_width() > FIT_EPSILON && word <= self.line_width() + FIT_EPSILON {
+                return;
+            }
+            let mut bottom = self.y;
+            for f in self.floats {
+                if f.top <= self.y && self.y < f.bottom {
+                    bottom = bottom.max(f.bottom);
+                }
+            }
+            if bottom <= self.y {
+                return;
+            }
+            self.y = finite(bottom);
+        }
     }
 
     fn item_style(&self, item: usize) -> Option<&ComputedStyle> {
@@ -480,6 +521,11 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 // Start edges left dangling at the end of the line move to the next one.
                 line = self.finish_line(std::mem::take(&mut line), true);
                 line_width = line.iter().map(|p| p.width).sum();
+            }
+            if line.is_empty() {
+                // A line that is not beside a float starts below it (CSS 2.1 §9.5), also when
+                // its first word does not fit in the space the floats leave.
+                self.fit_beside_floats(body);
             }
             if let Some(open_before) = open_before
                 && body > self.line_width() + FIT_EPSILON

@@ -532,6 +532,17 @@ fn lighter(w: u16) -> u16 {
 }
 
 /// Computes the style of one element from its cascaded declarations and its parent's style.
+/// CSS 2.1 §9.7: the block-level `display` an out-of-flow or floated box gets.
+fn blockified(display: Display) -> Display {
+    match display {
+        Display::Inline | Display::InlineBlock => Display::Block,
+        Display::InlineFlex => Display::Flex,
+        Display::InlineTable => Display::Table,
+        d if d.is_table_internal() => Display::Block,
+        d => d,
+    }
+}
+
 fn compute_element(
     cascaded: &[Option<DeclValue>; PROP_COUNT],
     parent: &ComputedStyle,
@@ -741,15 +752,19 @@ fn compute_element(
         Act::Value(Value::Position(v)) => *v,
         Act::Value(_) => Position::Static,
     };
-    // CSS 2.1 §9.7: an out-of-flow box is blockified.
+    s.float = match act(cascaded, Prop::Float) {
+        Act::Inherit => parent.float,
+        Act::Initial => crate::Float::None,
+        Act::Value(Value::Float(v)) => *v,
+        Act::Value(_) => crate::Float::None,
+    };
+    // CSS 2.1 §9.7: an out-of-flow or floated box is blockified.
     if matches!(s.position, Position::Absolute | Position::Fixed) {
-        match s.display {
-            Display::Inline | Display::InlineBlock => s.display = Display::Block,
-            Display::InlineFlex => s.display = Display::Flex,
-            Display::InlineTable => s.display = Display::Table,
-            d if d.is_table_internal() => s.display = Display::Block,
-            _ => {}
-        }
+        // CSS 2.1 §9.5: `float` computes to `none` on an out-of-flow box.
+        s.float = crate::Float::None;
+        s.display = blockified(s.display);
+    } else if s.float != crate::Float::None {
+        s.display = blockified(s.display);
     }
     s.z_index = match act(cascaded, Prop::ZIndex) {
         Act::Inherit => parent.z_index,

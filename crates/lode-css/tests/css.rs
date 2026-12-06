@@ -4677,3 +4677,43 @@ fn filter_hostile_numbers_stay_finite() {
         }
     }
 }
+
+#[test]
+fn float_is_a_longhand_that_blockifies_display() {
+    let css = "div { float: left } span { float: left; display: inline-block } \
+               em { float: left; display: inline-flex } i { float: right } \
+               b { float: inline-start } u { float: left; position: absolute } \
+               s { float: left; position: relative } td { float: left; display: table-cell }";
+    let (mut d, _, _, body) = skeleton("");
+    let div = el(&mut d, body, "div", &[]);
+    let inner = el(&mut d, div, "p", &[]);
+    let span = el(&mut d, body, "span", &[]);
+    let em = el(&mut d, body, "em", &[]);
+    let i = el(&mut d, body, "i", &[]);
+    let b = el(&mut d, body, "b", &[]);
+    let u = el(&mut d, body, "u", &[]);
+    let s = el(&mut d, body, "s", &[]);
+    let td = el(&mut d, body, "td", &[]);
+    let st = only(&d, css);
+    let style = |n| st.get(n).unwrap();
+    assert_eq!(style(div).float, Float::Left);
+    // Not inherited.
+    assert_eq!(style(inner).float, Float::None);
+    // CSS 2.1 §9.7: a float is blockified.
+    assert_eq!(style(div).display, Display::Block);
+    assert_eq!(style(span).float, Float::Left);
+    assert_eq!(style(span).display, Display::Block);
+    assert_eq!(style(em).display, Display::Flex);
+    // `float: right` and `float: inline-start` are not supported: invalid declarations.
+    assert_eq!(style(i).float, Float::None);
+    assert_eq!(style(i).display, Display::Inline);
+    assert_eq!(style(b).float, Float::None);
+    // CSS 2.1 §9.5: `float` computes to `none` on an out-of-flow box.
+    assert_eq!(style(u).float, Float::None);
+    assert_eq!(style(u).display, Display::Block);
+    assert_eq!(style(s).float, Float::Left);
+    assert_eq!(style(s).display, Display::Block);
+    // A table-internal box is blockified too.
+    assert_eq!(style(td).display, Display::Block);
+    assert_eq!(author(css).diagnostics().len(), 2);
+}

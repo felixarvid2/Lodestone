@@ -87,6 +87,7 @@ pub(crate) enum Prop {
     BorderBottomRightRadius,
     BorderBottomLeftRadius,
     Position,
+    Float,
     ZIndex,
     Top,
     Right,
@@ -277,6 +278,7 @@ pub(crate) enum Value {
     /// Already clamped to `0..=1`.
     Opacity(f32),
     Position(Position),
+    Float(crate::Float),
     /// `None` is `auto`.
     ZIndex(Option<i32>),
     Overflow(Overflow),
@@ -529,6 +531,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "transform-origin" => vec![Prop::TransformOrigin],
         "filter" => vec![Prop::Filter],
         "position" => vec![Prop::Position],
+        "float" => vec![Prop::Float],
         "z-index" => vec![Prop::ZIndex],
         "top" => vec![Prop::Top],
         "right" => vec![Prop::Right],
@@ -1899,6 +1902,14 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::Position, Value::Position(v));
+        }
+        "float" => {
+            let v = match kw(one()?)?.as_str() {
+                "none" => crate::Float::None,
+                "left" => crate::Float::Left,
+                _ => return None,
+            };
+            spec(out, Prop::Float, Value::Float(v));
         }
         "top" | "right" | "bottom" | "left" => {
             let p = longhands_of(name)?[0];

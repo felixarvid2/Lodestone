@@ -119,6 +119,49 @@ impl PendingAbs<'_> {
     }
 }
 
+/// A floated box's margin box (CSS 2.1 §9.5): only `float: left` is supported, so a float lies
+/// against the left content edge and `right` is its margin box's right edge. Lines whose top edge
+/// lies in `top..bottom` start after it.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct FloatEdge {
+    pub right: f32,
+    pub top: f32,
+    pub bottom: f32,
+}
+
+/// Most floats laid out in one block formatting context; later floated boxes stay in flow. Each
+/// recorded float is visited by every line beside it, so this bounds that work (see
+/// docs/SECURITY_MODEL.md).
+pub(crate) const MAX_FLOATS: usize = 1_000;
+
+/// Where a float of content width `width` goes when laid out at the flow position `y`: as far
+/// left as possible (against the content edge `content_x` or the right edge of the floats it
+/// lies beside) and as high as possible, moved below the floats it does not fit beside (CSS
+/// 2.1 §9.5). Bounded by one pass per float.
+pub(crate) fn float_position(
+    floats: &[FloatEdge],
+    content_x: f32,
+    content_right: f32,
+    width: f32,
+    mut y: f32,
+) -> (f32, f32) {
+    for _ in 0..=floats.len() {
+        let mut x = content_x;
+        let mut bottom = y;
+        for f in floats {
+            if f.top <= y && y < f.bottom {
+                x = x.max(f.right);
+                bottom = bottom.max(f.bottom);
+            }
+        }
+        if x + width <= content_right + 1e-3 || bottom <= y {
+            return (finite(x), finite(y));
+        }
+        y = finite(bottom);
+    }
+    (finite(content_x), finite(y))
+}
+
 /// The solved geometry of an out-of-flow box (CSS 2.1 §10.3.7, §10.6.4).
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct AbsFlow {
@@ -148,6 +191,10 @@ pub(crate) enum Flow {
     Flex { width: f32, height: Option<f32> },
     /// An out-of-flow box with its geometry decided; it establishes a block formatting context.
     Abs(AbsFlow),
+    /// A floated box with its used content width already decided (shrink-to-fit, CSS 2.1
+    /// §10.3.5); it establishes a block formatting context, its auto margins are 0 and it is
+    /// taken out of the flow (§9.5).
+    Float { width: f32 },
     /// A block-level table with its used content width decided by [`crate::table`]; auto margins
     /// centre it (§10.3.3 with that width).
     Table { width: f32 },
@@ -268,7 +315,7 @@ fn geometry(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Geometry 
         Flow::Normal | Flow::Flex { .. } | Flow::Table { .. } | Flow::Cell { .. } => {
             matches!(style.position, Position::Relative | Position::Sticky) || transformed
         }
-        Flow::Atomic { .. } | Flow::Abs(_) => true,
+        Flow::Atomic { .. } | Flow::Float { .. } | Flow::Abs(_) => true,
     };
     g.takes_fixed = transformed && !matches!(flow, Flow::Root);
     g
@@ -388,6 +435,9 @@ pub(crate) struct BlockLayout<'a, T> {
     /// is measured once per layout, not once per ancestor that measures it.
     pub intrinsics:
         std::cell::RefCell<std::collections::HashMap<usize, crate::intrinsic::Intrinsic>>,
+    /// The floated boxes laid out in the block formatting context being laid out (CSS 2.1 §9.5),
+    /// which shorten the lines of content after them.
+    pub floats: std::cell::RefCell<Vec<FloatEdge>>,
     /// Column metrics of the tables measured so far, by box address (see [`crate::table`]).
     pub table_cache:
         std::cell::RefCell<std::collections::HashMap<usize, std::rc::Rc<TableMetrics>>>,
@@ -531,7 +581,7 @@ fn solve_width(
 /// with `width: min-width` (so `min-width` wins over `max-width`).
 fn horizontal(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Horizontal {
     let cbw = cb.width;
-    if let Flow::Atomic { width } | Flow::Flex { width, .. } = flow {
+    if let Flow::Atomic { width } | Flow::Flex { width, .. } | Flow::Float { width } = flow {
         let pl = resolve_lp(style.padding.left, cbw);
         let bl = non_negative(style.border_width.left);
         let ml = resolve_margin(style.margin.left, cbw).unwrap_or(0.0);
@@ -622,12 +672,28 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         self.block_layouts.set(self.block_layouts.get() + 1);
         let g = geometry(&b.style, cb, flow);
         let top_set = incoming.join(g.mt);
+        let saved = self.enter_floats(b, flow);
         let mut st = Flowed::new(&g, y, top_set);
         match &b.content {
             BoxContent::Blocks(boxes) if g.is_table => self.flow_table(b, boxes, &g, y, &mut st),
             _ => self.flow_content(b, &g, y, top_set, &mut st),
         }
-        self.close_block(b, &g, y, top_set, st)
+        let r = self.close_block(b, &g, y, top_set, st);
+        self.exit_floats(saved);
+        r
+    }
+
+    /// A box that establishes a block formatting context does not see the floats of the boxes
+    /// around it; its own floats are recorded until it ends (CSS 2.1 §9.5, §9.4.1).
+    fn enter_floats(&self, b: &BoxNode, flow: Flow) -> Option<Vec<FloatEdge>> {
+        let bfc = !matches!(flow, Flow::Normal) || (b.node.is_some() && establishes_bfc(&b.style));
+        bfc.then(|| std::mem::take(&mut *self.floats.borrow_mut()))
+    }
+
+    fn exit_floats(&self, saved: Option<Vec<FloatEdge>>) {
+        if let Some(saved) = saved {
+            *self.floats.borrow_mut() = saved;
+        }
     }
 
     /// Lays out the grid of the table `b` into `st` (a separate step so that nested tables do not
@@ -731,11 +797,49 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: g.h.width,
             height: g.specified_height,
         };
+        let cb_right = finite(child_cb.x + child_cb.width);
         for (i, child) in boxes.iter().enumerate() {
             st.record_abs(b, g, i, finite(st.cursor + st.pending.resolve()));
             let flow = self.child_flow(child, child_cb);
-            let r = self.layout_block(child, child_cb, st.cursor, st.pending, flow);
-            st.absorb(r, child_cb);
+            let Flow::Float { width } = flow else {
+                let r = self.layout_block(child, child_cb, st.cursor, st.pending, flow);
+                st.absorb(r, child_cb);
+                continue;
+            };
+            // CSS 2.1 §9.5: a float takes no flow space and its margins do not collapse, so
+            // it does not move the cursor or add to the parent's height. Its outer top is the
+            // flow position (the top of the next line box).
+            let style = &child.style;
+            let outer = finite(
+                width
+                    + horizontal_edges(style, child_cb.width)
+                    + resolve_margin(style.margin.left, child_cb.width).unwrap_or(0.0)
+                    + resolve_margin(style.margin.right, child_cb.width).unwrap_or(0.0),
+            );
+            let at_y = finite(st.cursor + st.pending.resolve());
+            let (x, at_y) = {
+                let floats = self.floats.borrow();
+                float_position(&floats, child_cb.x, cb_right, outer, at_y)
+            };
+            let mut r = self.layout_block(child, child_cb, at_y, CollapsedMargin::default(), flow);
+            let m = r.layout.dimensions.margin_box();
+            if finite(m.x) != x {
+                let dx = finite(x - m.x);
+                translate(&mut r.layout, dx, 0.0);
+                for q in &mut r.abs {
+                    q.shift(dx, 0.0);
+                }
+            }
+            let m = r.layout.dimensions.margin_box();
+            if self.floats.borrow().len() < MAX_FLOATS {
+                self.floats.borrow_mut().push(FloatEdge {
+                    right: finite(m.x + m.width),
+                    top: finite(m.y),
+                    bottom: finite(m.y + m.height),
+                });
+            }
+            st.abs.extend(r.abs);
+            st.children.push(r.layout);
         }
         st.record_abs(b, g, usize::MAX, finite(st.cursor + st.pending.resolve()));
     }
@@ -761,6 +865,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let ellipsis = style.text_overflow == lode_css::TextOverflow::Ellipsis
             && (style.overflow_x != lode_css::Overflow::Visible
                 || b.kind == crate::BoxKind::AnonymousBlock);
+        // The floats of the blocks around this one shorten its lines (CSS 2.1 §9.5).
+        let floats = self.floats.borrow().clone();
         st.lines = layout_inline(
             items,
             style,
@@ -768,6 +874,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             self,
             (g.h.content_x, start, g.h.width),
             g.specified_height,
+            &floats,
         );
         let text_work: usize = st
             .lines

@@ -251,9 +251,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   collapsing. `display: flow-root`, `overflow` other than `visible`/`clip` on either axis,
   `inline-block`, flex items and containers, table cells and out-of-flow boxes (and
   the root) do not collapse margins with their in-flow children and are never collapsed
-  through. Limits: there are no floats, so a BFC neither contains nor avoids them (the floats
-  work adds `float` to `establishes_bfc` in `lode-layout`'s `block.rs`); `contain` does not
-  exist yet. `transform` and `filter` do not establish one (they make a stacking context and a
+  through. A float (`Flow::Float`) also establishes one (on top of the style-only triggers
+  below); limits: a BFC does not yet contain its floats (`float` containment, part 2), and
+  `contain` does not exist yet. `transform` and `filter` do not establish one (they make a stacking context and a
   containing block), so margins collapse through them as in browsers.
 - Inline text, greedy line breaking, whitespace processing, `text-align`: **Implemented**
   (minimal scope).
@@ -350,8 +350,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `text-top` / `text-bottom` use the font ascent / descent (the margin box for an inline-block),
   extra height from a `top` / `bottom` box is added below the baseline. In table cells
   `vertical-align` aligns the cell's content (see Tables, part 2).
-- Not supported: floats.
-- Floats: **Planned**
+- Floats (CSS 2.1 §9.5): **Partial** (part 1a). `float: none | left` for block boxes (not
+  inherited; blockifies `display` per §9.7 and computes to `none` on an out-of-flow box).
+  A float generates a `BoxKind::Float` box at its flow position, against the left content edge
+  (or the right edge of the floats it lies beside) with its §10.3.5 shrink-to-fit width, moved
+  below the floats it does not fit beside; it takes no flow space, its margins do not collapse
+  and it adds nothing to the parent's height or intrinsic widths. Lines start after the left
+  floats whose margin box contains their top edge; a line with no room, or whose first word does
+  not fit beside a float, moves below it. Deviations: only `float: left` (`right` is an invalid
+  declaration); no `clear`, no float containment (parents ignore floats in their height, part 2),
+  a line is shortened at its top edge only, floats paint in tree order with the following
+  in-flow content (the engine paints a block's items in tree order).
 - `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
   `right` and `top` over `bottom`): **Implemented**. The box and its descendants are offset after
   layout without affecting siblings. Deviations: only block-level boxes are offset (a relatively

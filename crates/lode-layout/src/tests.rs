@@ -8140,3 +8140,170 @@ fn italic_text_keeps_its_layout_and_carries_the_skew() {
     assert_eq!(i.skew, FontStyle::Italic.skew());
     assert!(frag(FontStyle::Oblique(-10.0)).1.skew < 0.0);
 }
+
+mod floats {
+    use super::*;
+
+    fn floated(width: f32, height: f32) -> ComputedStyle {
+        ComputedStyle {
+            float: lode_css::Float::Left,
+            width: LPA::Px(width),
+            height: LPA::Px(height),
+            ..block()
+        }
+    }
+
+    #[test]
+    fn a_left_float_leaves_the_flow_and_lines_start_after_it() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let f = d.el(body, "div", floated(100.0, 40.0));
+        d.text(body, "aaaaaaaa aaaaaaaa");
+        let t = d.layout();
+        let dims = get(&t, f).dimensions;
+        assert_eq!(
+            (dims.content.x, dims.content.y, dims.content.width),
+            (0.0, 0.0, 100.0)
+        );
+        // The float takes no flow space: the body is only as tall as its line.
+        let body_box = get(&t, body);
+        assert!(approx(body_box.dimensions.content.height, 19.2));
+        assert_eq!(
+            body_box.children.len(),
+            2,
+            "the float and the anonymous block"
+        );
+        assert_eq!(body_box.children[0].kind, BoxKind::Float);
+        let anon = &body_box.children[1];
+        assert_eq!(anon.kind, BoxKind::AnonymousBlock);
+        assert_eq!(anon.lines.len(), 1);
+        assert_eq!(anon.lines[0].fragments[0].text, "aaaaaaaa aaaaaaaa");
+        // The line starts after the float's margin box and is that much shorter.
+        assert!(approx(anon.lines[0].rect.x, 100.0));
+        assert!(approx(anon.lines[0].rect.width, 700.0));
+        assert_eq!(line_texts(get(&t, body)), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_float_does_not_move_the_blocks_after_it() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let f = d.el(body, "div", floated(400.0, 200.0));
+        let below = d.el(body, "div", sized(10.0));
+        let t = d.layout();
+        assert!(approx(get(&t, f).dimensions.content.height, 200.0));
+        let dims = get(&t, below).dimensions;
+        assert!(approx(dims.content.y, 0.0), "the float takes no flow space");
+        assert!(approx(dims.content.x, 0.0), "a block is not shortened");
+        assert!(approx(dims.content.width, 800.0));
+    }
+
+    #[test]
+    fn a_float_below_an_earlier_one_it_does_not_fit_beside() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let one = d.el(body, "div", floated(600.0, 10.0));
+        let two = d.el(body, "div", floated(600.0, 10.0));
+        let three = d.el(body, "div", floated(10.0, 10.0));
+        let t = d.layout();
+        assert!(approx(get(&t, one).dimensions.content.x, 0.0));
+        let dims = get(&t, two).dimensions;
+        assert!(
+            approx(dims.content.y, 10.0),
+            "moved below the first float: {}",
+            dims.content.y
+        );
+        assert!(approx(dims.content.x, 0.0));
+        // It fits beside the first float: it stays on the first row.
+        let dims = get(&t, three).dimensions;
+        assert!(approx(dims.content.y, 0.0));
+        assert!(approx(dims.content.x, 600.0));
+    }
+
+    #[test]
+    fn a_float_wider_than_its_container_leaves_no_room_for_lines() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let f = d.el(body, "div", floated(2000.0, 30.0));
+        d.text(body, "aa");
+        let t = d.layout();
+        assert!(approx(get(&t, f).dimensions.content.x, 0.0));
+        let anon = &get(&t, body).children[1];
+        assert!(approx(anon.lines[0].rect.y, 30.0), "below the float");
+        assert!(approx(anon.lines[0].rect.x, 0.0));
+        assert!(approx(anon.lines[0].rect.width, 800.0));
+    }
+
+    #[test]
+    fn a_word_that_does_not_fit_beside_a_float_moves_the_line_below_it() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        d.el(body, "div", floated(700.0, 40.0));
+        d.text(body, "aaaaaaaaaaaaaaaaaaaa");
+        let t = d.layout();
+        let anon = &get(&t, body).children[1];
+        assert_eq!(anon.lines.len(), 1);
+        assert!(approx(anon.lines[0].rect.y, 40.0));
+        assert!(approx(anon.lines[0].rect.x, 0.0));
+        assert!(approx(anon.lines[0].rect.width, 800.0));
+    }
+
+    #[test]
+    fn a_float_in_a_flex_container_is_an_ordinary_item() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let flex = d.el(
+            body,
+            "div",
+            ComputedStyle {
+                display: Display::Flex,
+                ..block()
+            },
+        );
+        let f = d.el(flex, "div", floated(100.0, 50.0));
+        let b = d.el(flex, "div", sized(20.0));
+        let t = d.layout();
+        let container = get(&t, flex);
+        assert_eq!(container.children.len(), 2);
+        assert_eq!(container.children[0].kind, BoxKind::Block);
+        assert!(approx(get(&t, f).dimensions.content.x, 0.0));
+        assert!(approx(get(&t, b).dimensions.content.x, 100.0));
+    }
+
+    #[test]
+    fn a_float_does_not_widen_an_inline_block() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let block = d.el(
+            body,
+            "div",
+            ComputedStyle {
+                display: Display::InlineBlock,
+                ..block()
+            },
+        );
+        d.el(block, "div", floated(500.0, 10.0));
+        d.text(block, "aa");
+        let t = d.layout();
+        let dims = &get(&t, body).lines[0].atomics[0].layout.dimensions;
+        // Shrink-to-fit is the text's max-content width; the float does not add to it.
+        assert!(approx(dims.content.width, 16.0), "{}", dims.content.width);
+    }
+
+    #[test]
+    fn floats_beyond_the_cap_stay_in_flow() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        for _ in 0..crate::block::MAX_FLOATS {
+            d.el(body, "div", floated(1.0, 1.0));
+        }
+        let extra = d.el(body, "div", floated(1.0, 5.0));
+        let after = d.el(body, "div", sized(3.0));
+        let t = d.layout();
+        assert!(approx(get(&t, extra).dimensions.content.y, 0.0));
+        assert!(
+            approx(get(&t, after).dimensions.content.y, 5.0),
+            "the float past the cap takes flow space"
+        );
+    }
+}

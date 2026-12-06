@@ -105,8 +105,19 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 - [x] `display: inline-block` (shrink-to-fit width, baseline alignment). Done: atomic inline with
   memoized intrinsic sizing; inline-grid and inline-table still compute as inline.
 - [x] `position: relative` with `top`, `left`, `right` and `bottom`. Done: offsets applied after layout; absolute/fixed/sticky compute to static.
-- [ ] Floats, part 1: `float: left|right` for block boxes, with lines shortened around floats.
-- [ ] Floats, part 2: `clear` and the block formatting context that floats establish.
+- [x] Floats, part 1a: `float: left` for block boxes, with lines shortened around left floats.
+  Done: new `Float` (`none | left`) and `ComputedStyle::float` in lode-css (not inherited;
+  blockifies `display` per §9.7, computes to `none` out of flow; `right` / `inline-start` /
+  `inline-end` are invalid). A floated element generates a `BoxKind::Float` child at its flow
+  position, against the left content edge or beside earlier floats (below the floats it does not
+  fit beside) with its §10.3.5 shrink-to-fit width; it takes no flow space, its margins do not
+  collapse and it adds nothing to the parent's height or intrinsic widths. Lines start after the
+  left floats whose margin box contains their top edge; a line with no room, or whose first word
+  does not fit, moves below them; the floats of a block shorten its anonymous blocks; at most
+  1 000 floats per block formatting context, later ones stay in flow. 8 layout tests and 1 CSS
+  test.
+- [ ] Floats, part 1b: `float: right` for block boxes, with lines shortened on their right.
+- [ ] Floats, part 2: `clear` and float containment (a block's height includes its floats).
 - [x] `text-indent` and `letter-spacing`. Done: first-line indent (length, percentage, calc, negative)
   and per-cluster spacing in layout widths and painted advances; `hanging` and `each-line` are invalid.
 
@@ -480,7 +491,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `lode-layout/src/block.rs` (`flow-root`, `overflow` other than `visible`/`clip` on either axis,
   not `transform`/`filter`, which only make a stacking context) feeds the existing `separated_top/bottom` flags, which already covered the root,
   inline-blocks, flex items and containers, table cells and out-of-flow boxes; separated boxes are
-  also never collapsed through. `contain` does not exist yet; floats must add `float` to
-  `establishes_bfc` (Floats, part 2).
+  also never collapsed through. `contain` does not exist yet; a float establishes one through `Flow::Float` (Floats, part
+  1a), and float containment is part 2.
 - [ ] Tables, part 3: `table-layout: fixed`, percentage column widths, `<col>`/`<colgroup>`
   widths and backgrounds, borders and padding on rows and row groups.

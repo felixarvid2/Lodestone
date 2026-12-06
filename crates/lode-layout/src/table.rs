@@ -422,13 +422,43 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// or specified width here.
     #[inline]
     pub(crate) fn child_flow(&self, child: &BoxNode, cb: ContainingBlock) -> Flow {
-        if child.style.display == Display::Table && matches!(child.content, BoxContent::Blocks(_)) {
+        if child.kind == BoxKind::Float {
+            if self.floats.borrow().len() >= crate::block::MAX_FLOATS {
+                // Past the cap the box stays in flow (see [`MAX_FLOATS`]).
+                return Flow::Normal;
+            }
+            Flow::Float {
+                width: self.float_width(child, cb.width),
+            }
+        } else if child.style.display == Display::Table
+            && matches!(child.content, BoxContent::Blocks(_))
+        {
             Flow::Table {
                 width: self.table_width(child, cb.width),
             }
         } else {
             Flow::Normal
         }
+    }
+
+    /// The used content width of a float: its `width` or shrink-to-fit against `cbw` (CSS 2.1
+    /// §10.3.5, clamped by `min-width` / `max-width`); auto margins are 0.
+    #[inline]
+    fn float_width(&self, b: &BoxNode, cbw: f32) -> f32 {
+        let style = &b.style;
+        let edges = horizontal_edges(style, cbw);
+        let limits = size_limits(style, style.min_width, style.max_width, Some(cbw), edges);
+        let width = match content_size(style.width, Some(cbw), edges, style.box_sizing) {
+            Some(w) => w,
+            None => {
+                let margins = resolve_margin(style.margin.left, cbw).unwrap_or(0.0)
+                    + resolve_margin(style.margin.right, cbw).unwrap_or(0.0);
+                let available = non_negative(cbw - margins - edges);
+                let c = self.content_intrinsic(b);
+                c.min.max(available).min(c.max)
+            }
+        };
+        clamp_size(width, limits)
     }
 
     /// The column metrics of table `b`, measured once.

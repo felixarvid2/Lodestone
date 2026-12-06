@@ -171,7 +171,7 @@ demo = "boxmodel"
 [[category.feature]]
 name = "`display: flow-root` and block formatting contexts"
 status = "partial"
-note = "`flow-root`, `overflow` other than `visible`/`clip`, `inline-block`, flex items and containers, table cells, and out-of-flow boxes establish a BFC: their margins do not collapse with their children's and they are not collapsed through. No floats yet, so a BFC does not contain or avoid floats; no `contain` trigger (`transform` and `filter` correctly do not establish one)"
+note = "`flow-root`, `overflow` other than `visible`/`clip`, `inline-block`, flex items and containers, table cells, and out-of-flow boxes establish a BFC: their margins do not collapse with their children's and they are not collapsed through. A float also establishes one; the BFC does not yet contain its floats (`float` containment is part 2). No `contain` trigger (`transform` and `filter` correctly do not establish one)"
 
 [[category.feature]]
 name = "Margin, padding, border widths"
@@ -211,6 +211,12 @@ name = "CSS counters, `attr()` and quotes in `content`"
 status = "partial"
 note = "`counter-reset`, `counter-increment`, `counter-set`, `counter()`, `counters()`, `attr(name)` (string form), `open-quote` and friends, `quotes`; list markers use the `list-item` counter; no `reversed()`, typed `attr()` or `@counter-style`; documented caps"
 demo = "tables"
+
+[[category.feature]]
+name = "`float: left`"
+status = "partial"
+note = "Block boxes only, part 1a: out of flow at the flow position against the left content edge (or beside earlier floats), CSS 2.1 10.3.5 shrink-to-fit width, no margin collapsing, no flow space or parent height, lines shortened beside it; `float: right`, `clear` and float containment are not supported (later parts)"
+demo = "layout"
 
 [[category.feature]]
 name = "`position: relative`"

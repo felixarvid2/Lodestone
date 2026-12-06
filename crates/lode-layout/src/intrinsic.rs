@@ -160,9 +160,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 }
                 Intrinsic::new(non_negative(finite(acc.min)), non_negative(finite(acc.max)))
             }
-            BoxContent::Blocks(children) => children.iter().fold(Intrinsic::default(), |acc, c| {
-                acc.union(outer(&c.style, || self.content_intrinsic(c)))
-            }),
+            BoxContent::Blocks(children) => children
+                .iter()
+                // A float is out of flow and does not widen its container (CSS 2.1 §9.5).
+                .filter(|c| c.kind != crate::BoxKind::Float)
+                .fold(Intrinsic::default(), |acc, c| {
+                    acc.union(outer(&c.style, || self.content_intrinsic(c)))
+                }),
             BoxContent::Inline(items) => self.inline_intrinsic(items, b.style.text_indent),
         }
     }

@@ -264,3 +264,6 @@ Before a change is merged, a reviewer checks:
 
 Report security issues privately to the repository owner via GitHub (private vulnerability
 reporting / security advisories). There is no bug bounty.
+
+- `MAX_FLOATS` (1 000): floats laid out in one block formatting context; every line beside a
+  float visits it, so later floats stay in flow.

@@ -102,7 +102,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `@font-face`, `@property`, `url()` background images (only gradient backgrounds exist),
   `env()` and `attr()` outside `content` are not supported. `@media`
   has no color or resolution features and no `<link media>`. See the roadmap for the full list.
-- Layout: no floats, (`relative`, `sticky`, `absolute` and
+- Layout: `float: left` (not `right`), (`relative`, `sticky`, `absolute` and
   `fixed` are implemented, `fixed` scrolls with the page), no
   grid and no replaced elements (images). Tables have no `table-layout: fixed`, percentage column
   widths or `<col>` / `<colgroup>` styling (`colspan` / `rowspan`, `border-collapse`,

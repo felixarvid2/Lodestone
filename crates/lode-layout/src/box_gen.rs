@@ -153,6 +153,8 @@ pub(crate) struct AtomicItem {
 enum Child {
     Inline(InlineItem),
     Block(BoxNode),
+    /// A floated box (`float: left`; CSS 2.1 §9.5): laid out at its flow position, out of flow.
+    Float(BoxNode),
     /// A table-internal box (caption, row group, row or cell) that is not yet known to have a
     /// proper parent.
     Table(BoxNode),
@@ -162,6 +164,18 @@ enum Child {
 
 fn is_out_of_flow(s: &ComputedStyle) -> bool {
     matches!(s.position, Position::Absolute | Position::Fixed)
+}
+
+/// The child of a block container's flow that `b` becomes: out-of-flow boxes first, then floats
+/// (CSS 2.1 §9.5), which break the inline run at their position like blocks.
+fn child_of(b: BoxNode, style: &ComputedStyle) -> Child {
+    if is_out_of_flow(style) {
+        Child::Abs(b)
+    } else if b.kind == BoxKind::Float {
+        Child::Float(b)
+    } else {
+        Child::Block(b)
+    }
 }
 
 /// Builds the box of the root element, or `None` when it generates no box.
@@ -205,6 +219,16 @@ impl Builder<'_> {
 
     fn block(&self, el: NodeId, style: &ComputedStyle, depth: usize) -> BoxNode {
         self.container(BoxKind::Block, el, style, depth)
+    }
+
+    /// A block-level box: floated (`float: left`) or not (CSS 2.1 §9.5, §9.7).
+    fn block_of(&self, el: NodeId, style: &ComputedStyle, depth: usize) -> BoxNode {
+        let kind = if style.float == lode_css::Float::None {
+            BoxKind::Block
+        } else {
+            BoxKind::Float
+        };
+        self.container(kind, el, style, depth)
     }
 
     fn container(&self, kind: BoxKind, el: NodeId, style: &ComputedStyle, depth: usize) -> BoxNode {
@@ -356,7 +380,7 @@ impl Builder<'_> {
                     };
                     items.push(node);
                 }
-                Child::Block(b) | Child::Abs(b) => items.push(b),
+                Child::Block(b) | Child::Float(b) | Child::Abs(b) => items.push(b),
                 Child::Table(mut b) => {
                     b.style.display = Display::Block;
                     items.push(b);
@@ -452,22 +476,14 @@ impl Builder<'_> {
                     match cs.display {
                         Display::None => {}
                         Display::Block | Display::FlowRoot => {
-                            let b = self.block(c, cs, depth + 1);
-                            out.push(if is_out_of_flow(cs) {
-                                Child::Abs(b)
-                            } else {
-                                Child::Block(b)
-                            });
+                            let b = self.block_of(c, cs, depth + 1);
+                            out.push(child_of(b, cs));
                         }
                         Display::ListItem => {
-                            let mut b = self.block(c, cs, depth + 1);
+                            let mut b = self.block_of(c, cs, depth + 1);
                             b.extra = marker_spec(cs.list_style_type, ordinal)
                                 .map(|m| Box::new(BoxExtra::Marker(m)));
-                            out.push(if is_out_of_flow(cs) {
-                                Child::Abs(b)
-                            } else {
-                                Child::Block(b)
-                            });
+                            out.push(child_of(b, cs));
                         }
                         Display::Inline if e.name == "br" => {
                             out.push(Child::Inline(InlineItem::LineBreak));
@@ -484,12 +500,8 @@ impl Builder<'_> {
                             }
                         }
                         Display::Flex | Display::Table => {
-                            let b = self.block(c, cs, depth + 1);
-                            out.push(if is_out_of_flow(cs) {
-                                Child::Abs(b)
-                            } else {
-                                Child::Block(b)
-                            });
+                            let b = self.block_of(c, cs, depth + 1);
+                            out.push(child_of(b, cs));
                         }
                         Display::TableRowGroup
                         | Display::TableHeaderGroup
@@ -743,7 +755,10 @@ fn group(
     } else {
         children
     };
-    if !children.iter().any(|c| matches!(c, Child::Block(_))) {
+    if !children
+        .iter()
+        .any(|c| matches!(c, Child::Block(_) | Child::Float(_)))
+    {
         let mut items = Vec::new();
         for c in children {
             match c {
@@ -752,7 +767,7 @@ fn group(
                     anchor: usize::from(!items.is_empty()),
                     node,
                 }),
-                Child::Block(_) | Child::Table(_) => {}
+                Child::Block(_) | Child::Float(_) | Child::Table(_) => {}
             }
         }
         return (BoxContent::Inline(items), abs);
@@ -791,7 +806,7 @@ fn group(
     for c in children {
         match c {
             Child::Inline(i) => run.push(i),
-            Child::Block(b) => {
+            Child::Block(b) | Child::Float(b) => {
                 flush(&mut run, &mut blocks, &mut abs, &mut after_run);
                 blocks.push(b);
             }
