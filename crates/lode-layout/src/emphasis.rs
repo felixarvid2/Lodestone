@@ -13,7 +13,7 @@
 //! covered by `text-shadow`; a ligature or other multi-character cluster gets one mark.
 
 use crate::Point;
-use crate::text_system::{TextSystem, finite, font_size, non_negative, select_font};
+use crate::text_system::{TextSystem, finite, non_negative, select_font, used_font_size};
 use lode_css::{Color, ComputedStyle};
 use lode_text::{FontId, ShapedGlyph};
 
@@ -58,7 +58,7 @@ pub(crate) fn mark_extent<T: TextSystem>(text: &T, style: &ComputedStyle) -> (f3
 /// Mark font, and its ascent and descent at half the font size of `style`.
 fn mark_metrics<T: TextSystem>(text: &T, style: &ComputedStyle) -> (FontId, f32, f32) {
     let font = select_font(text, style);
-    let m = text.metrics(font, font_size(style) / 2.0);
+    let m = text.metrics(font, used_font_size(text, font, style) / 2.0);
     (font, non_negative(m.ascent), non_negative(m.descent))
 }
 

@@ -1328,10 +1328,20 @@ DeepSeek agents skip them.
   of the scrollport) and the viewport's (the root element's) by `scroll-padding`, for Tab focus
   and fragment navigation; a negative `scroll-padding` `calc()` is clamped to 0. 12 CSS tests,
   5 `tests/scroll_margin.rs` tests and a fuzz regression test.
-- [ ] `font-kerning: auto | normal | none` (the `kern` OpenType feature through the existing
+- [x] `font-kerning: auto | normal | none` (the `kern` OpenType feature through the existing
   feature list in lode-text) and `font-size-adjust: none | <number> | ex-height <number>` (scale the
   used font size so the x-height ratio matches). Tests: glyph advances with and without kerning
   for a pair the bundled face kerns ("AV"), and used font sizes with `font-size-adjust`.
+  Done: both properties are parsed, inherited and reset by the `font` shorthand.
+  `FontKerning` adds `kern` 1/0 first in `ComputedStyle::font_features` (`auto` adds nothing;
+  `font-feature-settings` still wins). `FontSizeAdjust::ExHeight` (clamped to
+  `MAX_SIZE_ADJUST` 1000) scales the used size through the new `TextSystem::x_height`
+  (`FontContext` measures the face's `x` outline; the default is `None`, so fake test text
+  systems keep their size), and `used_font_size` (capped at the now public `MAX_FONT_SIZE`)
+  is used by shaping, metrics, decorations, the ellipsis, list markers and emphasis marks;
+  `em` lengths keep the computed `font-size`. 4 CSS kerning tests, 7 `tests/font_size_adjust.rs`
+  CSS tests, 2 layout kerning tests, 5 layout `font_size_adjust` tests and a `lode-text` test
+  that the bundled sans kerns "AV" (wider with `kern` off).
 - [ ] `outline-offset` for all outline styles (also negative values, which shrink the ring), with
   `border-radius` growing or shrinking with the offset. Pixel tests.
 - [ ] `box-decoration-break: slice | clone` for inline boxes split across lines (each fragment gets

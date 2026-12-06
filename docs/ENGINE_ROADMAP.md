@@ -447,6 +447,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `font-variant` shorthand's ligature and numeric values (it only sets `font-variant-caps`),
   `font-feature-settings` ranges, `font-variation-settings` and `@font-face` feature descriptors.
   Ligatures are not disabled for non-zero `letter-spacing` (see below).
+- `font-kerning`: **Implemented** (inherited). `auto | normal | none`: `normal` adds `kern` 1 and
+  `none` `kern` 0 to the front of the feature list (`auto`, the initial value, adds nothing, so the
+  face's own kerning applies); `font-feature-settings` still wins for the `kern` tag.
+- `font-size-adjust`: **Implemented** (partial; inherited). `none | <number> | ex-height <number>`
+  (a bare number is an ex-height ratio; other aspect ratios such as `ch-height`, `from-font` and
+  `calc()` are invalid), clamped to `lode_css::MAX_SIZE_ADJUST` (1000). Layout's
+  `used_font_size` scales the specified `font-size` so that the face's x-height is the ratio of
+  it, measured by the new `TextSystem::x_height` (`FontContext` returns the real x-height of the
+  face's `x` outline; the default returns `None` for text systems that cannot measure it, which
+  leaves the size alone). The used size is capped at `MAX_FONT_SIZE` (10 000 px) and is what
+  shaping, metrics, decorations, `text-overflow: ellipsis`, list markers and emphasis marks use;
+  `em` lengths (`text-indent`, `column-gap: normal`, ...) keep the computed `font-size`.
 - `font-variant-caps` and `font-variant`: **Partial** (inherited). `font-variant-caps: normal |
   small-caps | all-small-caps`, and the `font-variant` shorthand with exactly those values (it
   resets `font-variant-caps`; `none`, ligature, numeric and other sub-properties are invalid; use the
