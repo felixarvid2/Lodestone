@@ -27,6 +27,29 @@ fn essence_parsing() {
     assert_eq!(mime_essence("/html"), None);
 }
 
+/// Found by the `sniff` fuzz target (M3.12): only HTTP whitespace is trimmed around a type, so
+/// a no-break space makes it unparsable instead of `text/html` (browsers sniff such a response).
+#[test]
+fn only_http_whitespace_is_trimmed_around_the_type() {
+    assert_eq!(
+        mime_essence(" \t\r\ntext/HTML ; x"),
+        Some("text/html".into())
+    );
+    for bad in [
+        "\u{a0}text/html",
+        "text/html\u{a0}",
+        "\u{2003}text/css",
+        "text/css\u{85}",
+    ] {
+        assert_eq!(mime_essence(bad), None, "{bad:?}");
+    }
+    assert_eq!(
+        sniff_document(Some("\u{a0}text/html"), true, b"<html>"),
+        DocumentType::Other("application/octet-stream".into())
+    );
+    assert!(!stylesheet_allowed(Some("\u{a0}text/css"), false));
+}
+
 #[test]
 fn nosniff_header() {
     assert!(has_nosniff(&h(&[("X-Content-Type-Options", "nosniff")])));

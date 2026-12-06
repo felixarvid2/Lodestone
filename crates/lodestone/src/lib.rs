@@ -1878,6 +1878,19 @@ impl View {
         cause: NavigationCause,
     ) -> LoadOutcome {
         let url = entry.url.clone();
+        // A link click is the page's request, not the embedder's: the same URL policy as for a
+        // page's subresources applies, so a web page cannot send the view to a `file:` URL
+        // (the delegate and `allow_file_urls` come on top of this, not instead).
+        if cause == NavigationCause::LinkClick
+            && let Some(page) = &self.page
+            && let lode_net::Verdict::Block(reason) = lode_net::policy::check_request(
+                &url,
+                Destination::Document,
+                lode_net::Initiator::Document(&page.url),
+            )
+        {
+            return LoadOutcome::Failed(LoadError::Blocked(reason.to_string()));
+        }
         // Strings are already text: UTF-8. Files are decoded below.
         let mut encoding = Encoding::Utf8;
         let mut network: Option<Arc<dyn Fetcher>> = None;

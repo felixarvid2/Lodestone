@@ -255,3 +255,20 @@ fn response_read_limited_checks_content_length_first() {
         b"hey"
     );
 }
+
+/// M3.12 review: a `Read` that reports more bytes than the buffer it was given (a broken
+/// embedder `Fetcher`) is an error, not a panic.
+#[test]
+fn a_lying_reader_is_an_io_error() {
+    struct Liar;
+    impl Read for Liar {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            buf.fill(b'x');
+            Ok(buf.len() + 1)
+        }
+    }
+    assert!(matches!(
+        read_body(&mut Liar, 1000, far(), &CancelToken::new()),
+        Err(FetchError::Io(_))
+    ));
+}

@@ -55,7 +55,12 @@ impl ImageKind {
 /// The lowercase `type/subtype` of a `Content-Type` value, parameters dropped; `None` if it is
 /// not of that form.
 pub fn mime_essence(content_type: &str) -> Option<String> {
-    let essence = content_type.split(';').next()?.trim();
+    // Only HTTP whitespace is trimmed: a no-break space around the type makes it unparsable
+    // (and so sniffed or refused), not `text/html`.
+    let essence = content_type
+        .split(';')
+        .next()?
+        .trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r'));
     let (ty, sub) = essence.split_once('/')?;
     let token = |s: &str| {
         !s.is_empty()
@@ -80,7 +85,13 @@ pub fn has_nosniff(headers: &[(String, String)]) -> bool {
 pub fn stylesheet_allowed(content_type: Option<&str>, nosniff: bool) -> bool {
     match content_type.and_then(mime_essence) {
         Some(e) => e == "text/css",
-        None => !nosniff && content_type.is_none_or(|c| c.trim().is_empty()),
+        None => {
+            !nosniff
+                && content_type.is_none_or(|c| {
+                    c.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r'))
+                        .is_empty()
+                })
+        }
     }
 }
 

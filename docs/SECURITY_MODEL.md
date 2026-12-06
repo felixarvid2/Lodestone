@@ -10,7 +10,7 @@ Last updated: 2026-12-06
 - `file:` access gating (off by default, delegate consulted before any read, regular files only,
   size limit): **Implemented**
 - Controls listed under "Controls" below: status per item, see that section
-- Security review checklist: **Planned**
+- Security review checklist: **Planned**; the network and input surface had its review in M3.12 (section "M3.12 review")
 - Fuzzing: **Implemented** (stable driver and cargo-fuzz targets; see ENGINE_TESTING)
 
 ## Scope today
@@ -593,7 +593,7 @@ documents is not consulted, by design).
   block), asks the embedder hook (which can veto), and recomputes `Referer`. At most 20 hops
   (`TooManyRedirects`, which also ends loops). A missing, empty or unparsable `Location` is an error.
 - MIME sniffing (`sniff`, WHATWG subset): `X-Content-Type-Options: nosniff` disables sniffing and
-  requires `text/css` for stylesheets and a matching `image/*` type for images; `text/plain` is
+  requires `text/css` for stylesheets and a matching `image/*` type for images (both enforced by the loaders since M3.12); `text/plain` is
   never sniffed as HTML; only the first 1445 bytes are examined; only a missing or unknown type
   is sniffed for documents. Images are decided by signature (PNG, JPEG, GIF, WebP, BMP).
 - TLS (`HttpFetcher`, feature `http-client`): rustls with the ring provider and the platform
@@ -788,6 +788,62 @@ The state is dropped with the document on navigation. Nothing is submitted.
   ones cannot be selected, highlighted or copied. A gap of `<br>` elements writes at most 1000 newlines.
 - A pointer move while selecting walks the layout once (linear in the fragments); moves without a held
   button do no selection work. Copying is only an event: the engine never reads or writes the OS clipboard.
+
+### M3.12 review (`lode-net`, `lodestone` resource loading, phase 6)
+
+Scope: `crates/lode-net` (policy, origin, `data:`, sniffing, redirects, bodies, referrer, `HttpFetcher`) and the loaders
+in `crates/lodestone` (`net.rs`, `images.rs`, `stylesheets.rs`, `fonts.rs`, link activation in `pointer.rs` and
+`load_entry` in `lib.rs`), read against this document. Each invariant, where it is enforced and the test that holds it:
+
+| Invariant | Enforced in | Tests |
+|---|---|---|
+| `file:` only from the embedder or a `file:` document, and only with `allow_file_urls` | `policy::file_access_allowed` in `check_request` (images, sheets, fonts, redirect hops); link clicks in `View::load_entry` (fixed in M3.12) | `lode-net/tests/policy.rs` (`file_gating`, fonts), `lodestone/tests/net_security.rs` (images, sheets, fonts, link click), `tests/stylesheets.rs` |
+| A redirect only leads to `http(s)`; `file:`, `data:`, `javascript:` and bad ports are refused without being requested | `redirect::fetch_with_redirects` | `lode-net/tests/redirect.rs`, `tests/redirects.rs` (documents), `net_security.rs` (images, sheets, fonts), fuzz `redirects` |
+| Mixed content: image upgraded, sheet and font blocked, also after a redirect; loopback exempt | `policy::mixed_content` (per hop) | `policy.rs` (`mixed_content_table`, fonts), `redirect.rs`, `net_security.rs`, fuzz `url_policy` |
+| Request header injection: CR, LF or NUL in a header name or value, or in a URL, cannot split a request | engine headers are constants; `Referer` is a serialized URL; `HttpFetcher` rejects invalid header names and values (http crate) before connecting; the URL parser removes CR/LF | `lode-net/tests/http.rs` (`header_injection_is_refused_before_connecting`, `forbidden_request_headers_are_dropped`) |
+| Forbidden headers (`Host`, `Cookie`, `Authorization`, framing, hop-by-hop) are never sent | `http::IGNORED_HEADERS` | same file |
+| Size caps per response type: document 16 MiB, image 16 MiB, stylesheet 4 MiB, font 16 MiB, `data:` 16 MiB, `file:` per type | `FetchLimits::max_body_bytes`, `read_body` (counts the real body, so a lying or missing `Content-Length` does not help), `decode_data_url` and `read_file` limits per caller | `lode-net/tests/body.rs`, `http_images.rs` (`the_size_caps_apply`), `net_security.rs` (stylesheet and font over the network, lying `Content-Length`), `stylesheets.rs`, `lode-net/tests/data_url.rs` |
+| Credentials: never sent with a request, and never forwarded across a redirect or in `Referer` | `HttpFetcher` strips URL userinfo and ignores `Cookie`/`Authorization`; `referrer_for` strips userinfo and fragment | `http.rs` (`url_credentials_are_not_sent`, `credentials_do_not_follow_a_cross_origin_redirect`), `referrer.rs`, fuzz `url_policy`, `redirects` |
+| `data:` navigation only from the embedder; `data:` subresources limited to 16 MiB decoded | `policy::data_navigation_allowed`, `decode_data_url` | `policy.rs`, `data_url.rs`, fuzz `data_url` |
+| Sniffing: a declared known type is never upgraded; `nosniff` honoured for documents, stylesheets and images | `sniff.rs`, `stylesheets::fetch_network_body`, `images::fetch_image` (both fixed in M3.12) | `lode-net/tests/sniff.rs`, `net_security.rs`, fuzz `sniff` |
+| Hop and time limits; cancel | `FetchLimits` (20 hops, 120 s), checked per hop and per 16 KiB chunk | `redirect.rs`, `body.rs`, fuzz `redirects` |
+
+Embedder-supplied `Fetcher` results are untrusted input. Where they are used: the status (a 3xx drives the redirect
+driver; a non-2xx subresource is a failure), `Location` (resolved and policy-checked per hop, fuzzed), `Content-Type`
+and `X-Content-Type-Options` (sniffer, fuzzed), `Content-Length` (only a pre-check; the body is counted anyway), and
+the body reader (read through `read_body`). A fetcher that panics is caught on the worker pool (documents, images,
+sheets, fonts); one that returns an error or a hostile body fails that resource only (`net_security.rs`,
+`a_misbehaving_fetcher_fails_the_resource_not_the_page`).
+
+Findings and fixes:
+
+1. **`Content-Type` with Unicode whitespace** (found by the `sniff` fuzz target): `mime_essence` trimmed Unicode
+   whitespace, so `\u{a0}text/html` was HTML (browsers trim only HTTP whitespace and sniff such a response). Now only
+   space, tab, CR and LF are trimmed.
+2. **Page-initiated `file:` navigation**: `View::load_entry` ran URL policy only for `http(s)` and as the embedder, so
+   a link click (`NavigationCause::LinkClick`, M3.9) on an `https` page to a `file:` URL loaded the local file when
+   `allow_file_urls` was on (the delegate was the only remaining gate). A link click now runs `check_request` with the
+   current document as initiator (`file:` from a web document is `Blocked`).
+3. **`nosniff` not applied by the loaders**: `stylesheet_allowed` and `sniff_image` existed but the engine did not
+   use them: a network stylesheet without a type loaded under `nosniff`, and an image declared as `text/html` loaded
+   under `nosniff`. Both loaders call them now.
+4. **`read_body` panic on a broken `Read`**: a body reader returning more bytes than the buffer made `take` panic. It
+   is an `Io` error now. (The worker pool caught the panic; an `Immediate` document fetch did not.)
+
+Known remaining gaps (not fixed, by decision or scope):
+
+- URLs with userinfo (`http://user:pw@host/`) are passed to the embedder's `Fetcher` unchanged for subresources and
+  documents; only `HttpFetcher` drops them. Browsers block such subresource requests. An embedder with its own
+  fetcher must not use them.
+- `OpenInNewViewRequested` carries any followable URL, `file:` included, to the embedder; the embedder decides.
+- Document redirects: the delegate is asked about the final URL only after the fetch (see above), so a vetoed target
+  has been requested.
+- `Content-Encoding` parsing of `HttpFetcher` (the only header parser of its own that is not in the fuzz targets)
+  is tested with sockets, not fuzzed. Header injection through an embedder's own `Fetcher` is that embedder's concern.
+- Sniffing remains a subset (no audio, video, font, archive, PDF, XML signatures; no charset handling of the header).
+- Sites have no public suffix list (stricter than browsers, see Origins).
+- Time-of-check differences between a `file:` path check and its read (a symlink swapped in between) are not
+  addressed: the loader opens the path it checked with `metadata` but does not pin the handle.
 
 ## Review checklist (planned)
 

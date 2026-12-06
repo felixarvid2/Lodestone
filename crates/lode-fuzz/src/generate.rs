@@ -1203,3 +1203,402 @@ pub fn woff2(rng: &mut Rng, max_len: usize) -> Vec<u8> {
     out.truncate(max_len.max(64));
     out
 }
+
+// ---------------------------------------------------------------------------------------------
+// Networking targets (M3.12). The byte layouts are those read in `net.rs` (see `wire`).
+// ---------------------------------------------------------------------------------------------
+
+use crate::wire::Writer;
+
+const CONTENT_TYPES: &[&str] = &[
+    "text/html",
+    "text/html; charset=utf-8",
+    "TEXT/HTML",
+    " text/html ",
+    "text/plain",
+    "text/plain;charset=iso-8859-1",
+    "text/css",
+    "text/css; charset=utf-8",
+    "image/png",
+    "image/jpeg",
+    "image/jpg",
+    "image/gif",
+    "image/webp",
+    "image/bmp",
+    "image/svg+xml",
+    "application/xhtml+xml",
+    "application/octet-stream",
+    "application/javascript",
+    "application/pdf",
+    "application/unknown",
+    "unknown/unknown",
+    "*/*",
+    "",
+    " ",
+    "text",
+    "text/",
+    "/html",
+    "text/html/x",
+    "text /html",
+    "text/ht ml",
+    "text/html,text/plain",
+    "\u{a0}text/html",
+    "text/html\u{a0}",
+    "text/\u{e9}",
+    ";text/html",
+    "text/html;",
+    "\"text/html\"",
+    "font/woff2",
+];
+
+const SNIFF_BODIES: &[&[u8]] = &[
+    b"<!DOCTYPE html><title>x</title>",
+    b"  \n\t<HTML>",
+    b"<html ",
+    b"<script>alert(1)</script>",
+    b"<!-- c -->",
+    b"<a href=x>",
+    b"<ab>",
+    b"\x89PNG\r\n\x1a\n",
+    b"\xff\xd8\xff\xe0",
+    b"GIF89a",
+    b"GIF87a",
+    b"RIFF\0\0\0\0WEBPVP8 ",
+    b"RIFF\0\0\0\0WEBP",
+    b"BM",
+    b"\xef\xbb\xbf<html>",
+    b"\xfe\xff",
+    b"\xff\xfe",
+    b"plain text\n",
+    b"\x00\x01\x02",
+    b"a\x0bb",
+    b"",
+];
+
+const REDIRECT_URLS: &[&str] = &[
+    "http://a.test/",
+    "https://a.test/p",
+    "https://a.test/p/q?x=1#frag",
+    "http://localhost:8080/x",
+    "http://127.0.0.1/",
+    "http://[::1]/",
+    "https://b.test:8443/y",
+    "http://a.test:25/",
+    "https://u:pw@a.test/z",
+    "http://a.test/%00",
+    "file:///etc/passwd",
+    "data:text/html,hi",
+    "about:blank",
+    "ftp://a.test/",
+    "javascript:alert(1)",
+];
+
+const ODD_LOCATIONS: &[&str] = &[
+    "/x",
+    "../y",
+    "?q",
+    "#f",
+    "//a.test/z",
+    "//b.test:25/",
+    "//localhost/",
+    "file:///etc/hosts",
+    "file://host/share",
+    "javascript:alert(1)",
+    "data:text/html,<script>1</script>",
+    "ftp://a.test/",
+    "blob:https://a.test/u",
+    "about:blank",
+    "http://",
+    "https://",
+    "http://a.test:99999/",
+    "http://a.test:25/",
+    "http://[::1",
+    "https://u:p@c.test/",
+    " \t/padded \r\n",
+    "/a\r\nSet-Cookie: x=1",
+    "\u{e9}t\u{e9}",
+    "%",
+    ".",
+    "..",
+    "http:/a.test/",
+    "https:a",
+    "",
+];
+
+fn pick_str<'a>(rng: &mut Rng, items: &[&'a str]) -> &'a str {
+    items[rng.below(items.len() as u32) as usize]
+}
+
+fn noise(rng: &mut Rng, max: u32) -> Vec<u8> {
+    let n = rng.below(max + 1);
+    (0..n).map(|_| rng.next_u32() as u8).collect()
+}
+
+/// A `Content-Type` value: a known type with case, whitespace and parameter noise, or junk.
+fn content_type(rng: &mut Rng) -> String {
+    let mut s = pick_str(rng, CONTENT_TYPES).to_string();
+    if rng.chance(25) {
+        s.push_str(pick_str(
+            rng,
+            &["; charset=utf-8", " ; q=1", ";;", "; a=\"b;c\""],
+        ));
+    }
+    if rng.chance(10) {
+        s = s.to_ascii_uppercase();
+    }
+    if rng.chance(10) {
+        s.insert(0, *rng.pick(&[' ', '\t', '\n', '\r', '\u{0}', '\u{85}']));
+    }
+    if rng.chance(8) {
+        s = String::from_utf8_lossy(&noise(rng, 24)).into_owned();
+    }
+    s
+}
+
+/// `sniff` input: flags, a `Content-Type`, then a body that starts with a signature (or HTML
+/// after whitespace, or past the sniffed window) followed by noise.
+pub fn sniff(rng: &mut Rng) -> Vec<u8> {
+    let mut w = Writer::default();
+    let has_ct = rng.chance(85);
+    w.u8(u8::from(rng.chance(30)) | (u8::from(has_ct) << 1));
+    if has_ct {
+        w.string(&content_type(rng));
+    }
+    let mut body = Vec::new();
+    if rng.chance(30) {
+        body.extend(std::iter::repeat_n(b' ', rng.below(1600) as usize));
+    }
+    body.extend_from_slice(SNIFF_BODIES[rng.below(SNIFF_BODIES.len() as u32) as usize]);
+    if rng.chance(50) {
+        body.extend(noise(rng, 64));
+    }
+    w.raw(&body);
+    w.0
+}
+
+/// `http_headers` input: a limit, flags, up to 8 headers (Content-Length with odd numbers,
+/// Content-Type, X-Content-Type-Options, repeats, CR/LF and non-ASCII values) and a body.
+pub fn http_headers(rng: &mut Rng) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.u8(rng.below(6) as u8);
+    w.u8(if rng.chance(85) {
+        0
+    } else {
+        rng.below(4) as u8
+    });
+    let n = rng.below(9) as u8;
+    w.u8(n);
+    for _ in 0..n {
+        let name = pick_str(
+            rng,
+            &[
+                "Content-Length",
+                "content-length",
+                "Content-Type",
+                "X-Content-Type-Options",
+                "x-content-type-options",
+                "Location",
+                "Content-Encoding",
+                "X\u{e9}",
+                "",
+                "bad name",
+            ],
+        );
+        let value = match name.to_ascii_lowercase().as_str() {
+            "content-length" => pick_str(
+                rng,
+                &[
+                    "0",
+                    "5",
+                    "100",
+                    "101",
+                    "4096",
+                    "4097",
+                    " 7 ",
+                    "-1",
+                    "+3",
+                    "1e3",
+                    "0x10",
+                    "18446744073709551615",
+                    "18446744073709551616",
+                    "99999999999999999999999",
+                    "5, 5",
+                    "",
+                    "abc",
+                ],
+            )
+            .to_string(),
+            "x-content-type-options" => pick_str(
+                rng,
+                &[
+                    "nosniff",
+                    "NoSniff",
+                    " nosniff ",
+                    "nosniff, x",
+                    "x, nosniff",
+                    "no-sniff",
+                    "",
+                ],
+            )
+            .to_string(),
+            "content-type" => content_type(rng),
+            _ => String::from_utf8_lossy(&noise(rng, 40)).into_owned(),
+        };
+        w.string(name);
+        w.string(&value);
+    }
+    let max = if rng.chance(20) { 5000 } else { 130 };
+    let body = noise(rng, max);
+    w.raw(&body);
+    w.0
+}
+
+/// A URL for the policy targets: a seed URL with a few bytes changed, or one assembled from
+/// scheme, userinfo, host, port and path pieces.
+fn url_text(rng: &mut Rng) -> String {
+    if rng.chance(15) {
+        let mut b = pick_str(rng, REDIRECT_URLS).as_bytes().to_vec();
+        for _ in 0..rng.below(4) {
+            if b.is_empty() {
+                break;
+            }
+            let i = rng.below(b.len() as u32) as usize;
+            b[i] = rng.next_u32() as u8;
+        }
+        return String::from_utf8_lossy(&b).into_owned();
+    }
+    let scheme = pick_str(
+        rng,
+        &[
+            "http",
+            "https",
+            "https",
+            "file",
+            "data",
+            "about",
+            "ftp",
+            "javascript",
+            "blob",
+            "ws",
+            "HTTP",
+        ],
+    );
+    let sep = if matches!(scheme, "data" | "about" | "javascript") {
+        ":"
+    } else {
+        "://"
+    };
+    let userinfo = if rng.chance(15) { "u:p@" } else { "" };
+    let host = pick_str(
+        rng,
+        &[
+            "a.test",
+            "b.test",
+            "localhost",
+            "127.0.0.1",
+            "[::1]",
+            "x.localhost",
+            "a.test.",
+            "0x7f.1",
+            "xn--a-9ga.test",
+            "\u{e9}.test",
+            "",
+        ],
+    );
+    let port = pick_str(
+        rng,
+        &[
+            "", "", "", ":80", ":443", ":25", ":8080", ":0", ":6667", ":65535", ":65536",
+        ],
+    );
+    let path = pick_str(
+        rng,
+        &[
+            "",
+            "/",
+            "/p",
+            "/p/q?x=1",
+            "/a#frag",
+            "/%2e%2e/x",
+            "text/html,hi",
+            "blank",
+        ],
+    );
+    format!("{scheme}{sep}{userinfo}{host}{port}{path}")
+}
+
+/// `url_policy` input: destination, initiator kind, a document URL, a target URL and a
+/// relative reference.
+pub fn url_policy(rng: &mut Rng) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.u8(rng.below(4) as u8);
+    w.u8(if rng.chance(75) { 1 } else { 0 });
+    w.string(&url_text(rng));
+    // Sometimes the target is empty, so the relative reference is resolved instead.
+    if rng.chance(70) {
+        w.string(&url_text(rng));
+    } else {
+        w.string("");
+    }
+    w.string(pick_str(rng, ODD_LOCATIONS));
+    w.0
+}
+
+/// `redirects` input: see `fuzz_redirects`. Most `Location` values name another entry of the
+/// same input, so chains and loops are common.
+pub fn redirects(rng: &mut Rng) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.u8(if rng.chance(80) { 1 } else { 0 });
+    w.u8(rng.below(4) as u8);
+    w.u8(match rng.below(4) {
+        0 => rng.below(3) as u8,
+        1 => 20,
+        _ => rng.below(26) as u8,
+    });
+    w.u8(if rng.chance(70) {
+        0
+    } else {
+        rng.below(8) as u8
+    });
+    w.string(pick_str(
+        rng,
+        &[
+            "https://a.test/p",
+            "http://a.test/",
+            "file:///tmp/doc.html",
+            "http://localhost/",
+        ],
+    ));
+    let entries = 1 + rng.below(8) as usize;
+    // The target reads `1 + (byte % 8)` entries.
+    w.u8((entries - 1) as u8);
+    let pool: Vec<String> = (0..entries)
+        .map(|i| {
+            if rng.chance(75) {
+                let host = pick_str(rng, &["a.test", "b.test", "localhost"]);
+                let scheme = pick_str(rng, &["http", "https", "https"]);
+                format!("{scheme}://{host}/{i}")
+            } else {
+                pick_str(rng, REDIRECT_URLS).to_string()
+            }
+        })
+        .collect();
+    for url in &pool {
+        w.string(url);
+        w.u8(rng.below(12) as u8);
+        w.u8(if rng.chance(90) { 1 } else { 0 });
+        let location = match rng.below(10) {
+            0..=5 => pool[rng.below(entries as u32) as usize].clone(),
+            6 => pick_str(rng, ODD_LOCATIONS).to_string(),
+            7 => pick_str(rng, REDIRECT_URLS).to_string(),
+            8 => {
+                // Huge: a long path, query or run of dot segments.
+                let unit = pick_str(rng, &["a", "../", "%41", "/./", "?"]);
+                format!("/{}", unit.repeat(rng.below(20_000) as usize + 300))
+            }
+            _ => String::from_utf8_lossy(&noise(rng, 60)).into_owned(),
+        };
+        w.string(&location);
+    }
+    w.0
+}

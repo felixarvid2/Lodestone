@@ -459,3 +459,131 @@ fn a_self_signed_certificate_fails_verification() {
     assert_eq!(served_rx.recv_timeout(Duration::from_secs(15)), Ok(false));
     server.join().unwrap();
 }
+
+/// M3.12 review: a header name or value with CR, LF or NUL cannot split the request. The
+/// request is refused before a connection is made.
+#[test]
+fn header_injection_is_refused_before_connecting() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let bad: [(&str, &str); 6] = [
+        ("Accept", "text/html\r\nX-Injected: 1"),
+        ("Accept", "text/html\nX-Injected: 1"),
+        ("Accept", "a\0b"),
+        ("X-A\r\nX-Injected", "1"),
+        ("X A", "1"),
+        ("", "1"),
+    ];
+    for (name, value) in bad {
+        let mut req = FetchRequest::new(
+            u(&format!("http://127.0.0.1:{port}/")),
+            Destination::Document,
+        );
+        req.headers.push((name.into(), value.into()));
+        let result = HttpFetcher::new().fetch(&req, &CancelToken::new());
+        assert!(result.is_err(), "{name:?}: {value:?} was accepted");
+    }
+    assert!(
+        listener.accept().is_err(),
+        "a connection was made for a request with an injected header"
+    );
+}
+
+/// M3.12 review: framing, hop-by-hop and credential headers the caller sets are dropped, and
+/// the request line cannot be changed through the URL (CR/LF in a URL are removed by the URL
+/// parser, so they never reach the wire).
+#[test]
+fn forbidden_request_headers_are_dropped() {
+    let (port, rx, server) = serve(1, |s| respond(s, "200 OK", &[], b""));
+    let mut req = FetchRequest::new(
+        u(&format!(
+            "http://127.0.0.1:{port}/a%0d%0aX-Injected:%201?q=a\r\nb"
+        )),
+        Destination::Document,
+    );
+    for (n, v) in [
+        ("Host", "evil.test"),
+        ("Transfer-Encoding", "chunked"),
+        ("Content-Length", "5"),
+        ("Connection", "upgrade"),
+        ("Upgrade", "websocket"),
+        ("TE", "trailers"),
+        ("Keep-Alive", "9"),
+        ("Proxy-Authorization", "Basic eA=="),
+        ("Accept-Encoding", "identity"),
+        ("Referer", "http://evil.test/"),
+        ("Cookie", "a=b"),
+        ("Authorization", "Bearer x"),
+    ] {
+        req.headers.push((n.into(), v.into()));
+    }
+    let mut resp = HttpFetcher::new().fetch(&req, &CancelToken::new()).unwrap();
+    read_all(&mut resp, 10).unwrap();
+    server.join().unwrap();
+    let head = rx.recv().unwrap().to_ascii_lowercase();
+    for bad in [
+        "evil.test",
+        "transfer-encoding",
+        "content-length",
+        "upgrade",
+        "\r\nte:",
+        "keep-alive",
+        "proxy-authorization",
+        "cookie",
+        "authorization",
+        "\r\nx-injected",
+        "accept-encoding: identity",
+    ] {
+        assert!(!head.contains(bad), "{bad}: {head}");
+    }
+    assert!(
+        head.contains(&format!("host: 127.0.0.1:{port}\r\n")),
+        "{head}"
+    );
+}
+
+/// M3.12 review: a cross-origin redirect never carries credentials from the first URL, and the
+/// `Referer` of the second hop has none either.
+#[test]
+fn credentials_do_not_follow_a_cross_origin_redirect() {
+    let (port_b, rx_b, server_b) = serve(1, |s| respond(s, "200 OK", &[], b"ok"));
+    let (port_a, rx_a, server_a) = serve(1, move |s| {
+        respond(
+            s,
+            "302 Found",
+            &[("Location", format!("http://localhost:{port_b}/next"))],
+            b"",
+        )
+    });
+    let source = u("http://user:secret@127.0.0.1:1/page?token=1#f");
+    let mut req = FetchRequest::new(
+        u(&format!("http://user:secret@127.0.0.1:{port_a}/start")),
+        Destination::Image,
+    );
+    req.headers
+        .push(("Authorization".into(), "Bearer leak".into()));
+    let mut ctx = PolicyContext::new(Initiator::Embedder);
+    ctx.referrer_source = Some(&source);
+    let limits = FetchLimits::new(100, CancelToken::new());
+    let mut fin = fetch_with_redirects(
+        &HttpFetcher::new(),
+        req,
+        ctx,
+        &mut |_| HopDecision::Follow,
+        &limits,
+    )
+    .unwrap();
+    assert_eq!(fin.read_body().unwrap(), b"ok");
+    server_a.join().unwrap();
+    server_b.join().unwrap();
+    for head in [rx_a.recv().unwrap(), rx_b.recv().unwrap()] {
+        let head = head.to_ascii_lowercase();
+        assert!(!head.contains("authorization"), "{head}");
+        assert!(
+            !head.contains("secret") && !head.contains("user:"),
+            "{head}"
+        );
+        assert!(!head.contains("token=1"), "{head}");
+    }
+}

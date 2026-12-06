@@ -4,7 +4,11 @@
 //! Each `fuzz_*` function must never panic, whatever the input.
 
 pub mod generate;
+mod net;
 pub mod rng;
+pub mod wire;
+
+pub use net::{fuzz_http_headers, fuzz_redirects, fuzz_sniff, fuzz_url_policy};
 
 use lode_css::Origin;
 use lodestone::{AllowAll, Engine, EngineConfig, InputEvent, Url, ViewConfig};
@@ -22,6 +26,10 @@ pub const TARGETS: &[(&str, FuzzFn)] = &[
     ("data_url", fuzz_data_url),
     ("image_decode", fuzz_image_decode),
     ("woff2", fuzz_woff2),
+    ("sniff", fuzz_sniff),
+    ("redirects", fuzz_redirects),
+    ("url_policy", fuzz_url_policy),
+    ("http_headers", fuzz_http_headers),
 ];
 
 /// Looks a target up by name.
@@ -220,6 +228,10 @@ mod tests {
                 let input = match *name {
                     "css" => generate::css(&mut rng, 2000),
                     "style_attr" => generate::declarations(&mut rng, 8),
+                    "sniff" => generate::sniff(&mut rng),
+                    "redirects" => generate::redirects(&mut rng),
+                    "url_policy" => generate::url_policy(&mut rng),
+                    "http_headers" => generate::http_headers(&mut rng),
                     "pipeline" => {
                         let mut v: Vec<u8> = (0..6).map(|_| rng.next_u32() as u8).collect();
                         v.extend(generate::html(&mut rng, 2000));
