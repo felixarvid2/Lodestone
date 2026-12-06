@@ -5,10 +5,10 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3620 passed, 0
-  failed, 0 ignored. Per crate: lode-css 760, lode-dom 43, lode-fuzz 27, lode-html 95,
-  lode-layout 869, lode-net 180, lode-image 11, lode-paint 376, lode-text 64, lodestone 1170,
-  lode-shell 25.
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3722 passed, 0
+  failed, 0 ignored. Per crate: lode-css 763, lode-dom 53, lode-fuzz 27, lode-html 95,
+  lode-layout 872, lode-net 180, lode-image 11, lode-paint 376, lode-text 64, lodestone 1254,
+  lode-shell 27.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -1468,10 +1468,26 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 ### Embedding and shell
 
 - `Engine`, `View`, `load_url`, `load_html`, `resize`, `render`, `drain_events`: **Implemented**
+- Page zoom (`View::set_zoom` / `zoom` / `effective_scale`): **Implemented**. Zoom 0.25 to 5.0 (non-finite ignored) multiplies the
+  scale factor, so layout, `@media` (`width`, `resolution`), `vw`/`vh`, `srcset` density, raster and hit testing all use the effective scale and text is laid
+  out again, not scaled. API coordinates are CSS px of the zoomed layout. The page scroll keeps its fraction of the document height; container
+  offsets keep their CSS px and are clamped. The shell maps Ctrl+= / Ctrl++ / Ctrl+- (steps of 1.1) and Ctrl+0. Not supported: text-only zoom,
+  per-site memory, pinch zoom, animation.
   (minimal scope; see [ENGINE_ARCHITECTURE.md](ENGINE_ARCHITECTURE.md))
 - Session history (back, forward, reload): **Implemented**. Each entry remembers its scroll
   position; back and forward restore it (after the re-fetched page is laid out, or between
   fragment entries). Reload and new navigations start at the top or the URL fragment's target.
+- Declarative refresh and favicon discovery: **Implemented, partial**. `<meta http-equiv=refresh>`
+  and the `Refresh` response header (the header wins; else the first valid meta) start a timer at the
+  first `pump(now)` after the commit, `PumpStatus::next_wakeup` is the deadline, and the navigation
+  has cause `NavigationCause::Refresh` (delay 0 or same URL replaces the entry, else adds one; no
+  target reloads). Link-click policy; delay over 24 h ignored; 20 instant refreshes in a row stop.
+  The meta is read at load only (later mutations are ignored), a new navigation, `stop()` (and a
+  fragment-only navigation) cancels the timer. `ViewEvent::FaviconChanged { nav, url }` reports the
+  `<link rel=icon | shortcut icon | apple-touch-icon>` pick (`sizes` 32x32 or `any`, else the first;
+  policy-checked as an image) at a commit when it differs from the last reported one (`None` after an icon page, no event
+  for an icon-less first page; the embedder may then try `/favicon.ico`) and again when a mutation changes it; nothing is fetched or decoded. Not done:
+  other `http-equiv` values, `<meta name=theme-color>`, a `RefreshScheduled` event.
 - Fragment navigation (M3.5): **Implemented**. A URL that only changes the fragment (link click,
   `load_url`, back/forward between such entries) pushes an entry, scrolls to the element with
   that `id`, else the first `<a name>` (percent-decoded; empty, `top` and a missing target go to
@@ -1524,6 +1540,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   text` (`all` is invalid). Offsets are chars of a node's rendered text. Selection inside form fields is separate
   (form controls part 4, below) and exclusive with it. Not done: auto-scroll while dragging, drag and drop, list markers and generated content in the copy,
   paragraph spacing in the copy, bidi-aware visual selection across runs of a mixed line.
+  Find in page: **Implemented** (partial, `crates/lodestone/src/find.rs`). `View::find(query, FindOptions)` ->
+  `FindResult { matches, active }`, `find_next`, `find_previous` (wrap-around), `stop_finding`. Searches the
+  rendered text (collapsed white space, `text-transform` applied, a soft wrap is a space) per block; matches span
+  inline element boundaries, not blocks; hidden text (`display: none`, `visibility: hidden`, closed `<details>`)
+  is not searched, `user-select: none` text is. Case-insensitive by simple one-to-one Unicode lowercase folding;
+  optional `case_sensitive` and `whole_word`; matches do not overlap. At most 1000 matches, 256 char queries.
+  All matches are painted `#FFFF00` (alpha 0.6) and the active one `#FF9632` (alpha 0.8) behind the glyphs
+  (`TextFragment::find`), coexisting with the selection highlight; the active match is scrolled into view through
+  scroll containers and the page (centred); the first find activates the first match at or below the viewport top.
+  Matches are recomputed after every relayout. Not done: regular expressions, diacritic-insensitive matching,
+  find in form field values, a shell prompt (Ctrl+F; the shell has no text input).
   `<base href>`: **Implemented** (`crates/lodestone/src/base_url.rs`). The base is the first `<base>` with an `href`
   in tree order (not inside `<template>`), resolved against the document URL; a value that does not parse or whose
   scheme is `data` or `javascript` leaves the document URL as the base (later `<base>` elements are not tried).
@@ -1614,7 +1641,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Form controls, phase C part 1 (rendering only, `lode-dom::forms`, UA sheet, `box_gen`, `lode-paint::controls`):
   **Done** (partial; editing, toggling and submission are part 2). `<input>` types text, password,
   search, email, url, tel, number, checkbox, radio, submit, reset, button, hidden (`display: none`);
-  every other `type` (including `file`, `color`, `date`, `range`, `image`) acts as text. `<textarea>`,
+  every other `type` (including `date`, `image`) acts as text (`file`, `color` and `range` since part 5). `<textarea>`,
   `<button>` (lays out its children), `<select>` are inline-block boxes with UA styles (13.333px
   sans-serif, `2px inset` borders, `1px 2px` padding, a grey button face, the font not inherited).
   Intrinsic sizes: a text field is `size` characters wide (default 20, as `width: <n>ch`, a
@@ -1634,9 +1661,32 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   attributes. Hit testing reports the controls like any element. Caps: see "Form controls" in
   SECURITY_MODEL.md. Not done: list boxes (`multiple` / `size` above 1 show one line and no arrow), the
   drop-down pop-up, `<option>` styling, `<optgroup>` labels, `<label>`, `<fieldset>` / `<legend>`
-  borders beyond the generic block UA style, `<progress>`, `<meter>`, `<datalist>`, `appearance`
+  borders beyond the generic block UA style, `<datalist>`, `appearance`
   (an author background or border on a checkbox is drawn around the mark, not instead of it), the
   `form` attribute, `:valid` / `:invalid` / `:in-range`, `:user-valid`.
+- Form controls, phase C part 5 (`progress`, `meter`, `range`, `color`, `file`, `<dialog open>`;
+  `lode-dom::forms`, UA sheet, `box_gen`, `lode-paint::controls`, `crates/lodestone/src/forms.rs`):
+  **Done** (partial). `<progress>` and `<meter>` are inline-block replaced boxes, 10em x 1em, a pill
+  track with a rounded fill: progress is blue (#1A73E8), determinate when `value` parses (clamped to
+  0..`max`, `max` default 1 and above 0), else indeterminate, drawn as a static partial bar (the middle
+  40%, no animation; `:indeterminate` matches it). Meter follows HTML §4.10.14 (`min` 0, `max` 1, `low`,
+  `high`, `optimum` clamped) and colours the fill green (optimum region), yellow (suboptimal) or red
+  (even less good). `input type=range` is a 129 x 16 slider (4 px track, accent part up to a round
+  16 px thumb) whose value is sanitized (`min` 0, `max` 100, `step` 1 or `any`, default the midpoint,
+  snapped to the step from `min`, ties up, `max < min` gives `min`) and kept in `FormState`; a primary
+  press or drag sets it from x, ArrowRight / Up and ArrowLeft / Down move one step (1% for `any`),
+  PageUp / PageDown 10% of the range in whole steps (at least one), Home / End go to `min` / `max`,
+  Enter submits; each change queues `FormControlChanged`; disabled ignores all. `input type=color` shows
+  a 50 x 27 button-like box with a swatch of its value (`#rrggbb` lower-cased, default `#000000`);
+  clicking does nothing (no picker) and the value is submitted. `input type=file` shows a
+  disabled-looking "Choose file  No file chosen" button, never takes focus and is never submitted (no
+  file picker). `View::form_value` returns the range number and the colour string; `set_form_value`
+  sets a range. `<dialog>`: UA styles of the HTML rendering section, `dialog:not([open])` is
+  `display: none`, an open one is absolutely positioned, centred horizontally (`inset-inline: 0`,
+  `margin: auto`, `width: fit-content`), white with a black border and 1em padding. Not done:
+  `showModal`, the top layer and `::backdrop` (no script), `form method=dialog` (still refused),
+  date / time pickers (`date`, `time`, `datetime-local`, `month`, `week` stay text fields), `datalist`,
+  vertical sliders, tick marks, animation of the indeterminate bar, right-to-left key direction.
 - Form controls, phase C part 2 (editing and toggling, `lode-dom::forms::FormState`,
   `crates/lodestone/src/forms.rs`): **Done** (partial). User state lives in a map inside the
   `Document` that the forms readers prefer over the attributes (value, checkedness, selected

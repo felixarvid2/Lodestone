@@ -1735,6 +1735,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 skew: style.synthetic_skew(),
                 emphasis: emphasis.map(Box::new),
                 selection: None,
+                find: Vec::new(),
             });
             pen = finite(pen + width);
         }

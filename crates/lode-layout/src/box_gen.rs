@@ -274,8 +274,8 @@ impl Builder<'_> {
     }
 
     fn container(&self, kind: BoxKind, el: NodeId, style: &ComputedStyle, depth: usize) -> BoxNode {
-        // An `<img>` or a checkbox / radio button is a replaced element: no children, no
-        // `::before` / `::after`.
+        // An `<img>`, a checkbox / radio button, `progress`, `meter`, `range` or `color` input
+        // is a replaced element: no children, no `::before` / `::after`.
         let mark = self.check_mark(el);
         if mark.is_some() || self.doc.element(el).is_some_and(|e| e.name == "img") {
             let entry = self.images.get(&el);
@@ -366,9 +366,28 @@ impl Builder<'_> {
         }
     }
 
-    /// The mark of a checkbox or radio button `el` (HTML §15.5.9): drawn in its 13 x 13 box.
+    /// The mark of a checkbox or radio button `el` (HTML §15.5.9): drawn in its 13 x 13 box; of a
+    /// `progress`, `meter`, `range` or `color` control (§15.5.11 to 15.5.14).
     fn check_mark(&self, el: NodeId) -> Option<ControlMark> {
         let d = self.doc.element(el)?;
+        let permille = |f: f64| (f * 1000.0).round().clamp(0.0, 1000.0) as u16;
+        if d.namespace == lode_dom::Namespace::Html {
+            match d.name.as_str() {
+                "progress" => {
+                    return Some(ControlMark::Progress {
+                        permille: lode_dom::forms::progress_fraction(self.doc, el).map(permille),
+                    });
+                }
+                "meter" => {
+                    let m = lode_dom::forms::meter_state(self.doc, el)?;
+                    return Some(ControlMark::Meter {
+                        permille: permille(m.fraction),
+                        region: m.region,
+                    });
+                }
+                _ => {}
+            }
+        }
         let (checked, disabled) = (
             lode_dom::forms::is_checked(self.doc, el),
             lode_dom::forms::is_disabled(self.doc, el),
@@ -378,6 +397,18 @@ impl Builder<'_> {
                 Some(ControlMark::Checkbox { checked, disabled })
             }
             lode_dom::forms::InputType::Radio => Some(ControlMark::Radio { checked, disabled }),
+            lode_dom::forms::InputType::Range => {
+                let p = lode_dom::forms::range_params(d);
+                let v = lode_dom::forms::range_value(self.doc, el)?;
+                Some(ControlMark::Range {
+                    permille: permille(p.fraction(v)),
+                    disabled,
+                })
+            }
+            lode_dom::forms::InputType::Color => Some(ControlMark::Color {
+                rgb: lode_dom::forms::color_rgb(d),
+                disabled,
+            }),
             _ => None,
         }
     }

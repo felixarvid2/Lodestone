@@ -59,12 +59,15 @@
 
 mod base_url;
 mod details;
+mod favicon;
+mod find;
 mod fonts;
 mod forms;
 mod fragment;
 mod images;
 mod keyboard;
 mod pointer;
+mod refresh;
 mod responsive;
 mod scroll;
 mod scrollbar;
@@ -91,6 +94,7 @@ pub use net::{ResourceDecision, ResourcePolicy, ResourceRequest, ViewServices};
 use lode_layout::Size;
 use lode_text::FontContext;
 
+pub use find::{FindOptions, FindResult};
 pub use fonts::FontStats;
 pub use images::ImageStats;
 pub use keyboard::Key;
@@ -191,6 +195,8 @@ impl Engine {
             fonts: Arc::clone(&self.fonts),
             delegate,
             viewport: config.sanitized(),
+            embedder_viewport: config.sanitized(),
+            zoom: 1.0,
             history: Vec::new(),
             history_index: None,
             next_document: 1,
@@ -205,6 +211,9 @@ impl Engine {
             frame_wanted: false,
             load_finished_waiting: None,
             counters: DebugCounters::default(),
+            header_refresh: None,
+            refresh_streak: 0,
+            shown_favicon: None,
             pointer: pointer::PointerState::default(),
             sel_input: selection::InputState::default(),
             _not_send: PhantomData,
@@ -393,6 +402,10 @@ impl Engine {
     }
 }
 
+/// Page zoom limits (see [`View::set_zoom`]).
+const MIN_ZOOM: f32 = 0.25;
+const MAX_ZOOM: f32 = 5.0;
+
 /// Viewport of a view, in device pixels, plus the device scale factor
 /// (device pixels per CSS pixel).
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -456,6 +469,10 @@ pub enum NavigationCause {
     /// delegate is asked like for a link, with the action URL (after the query of a `GET`
     /// submission was set); it is not told the method or the body.
     FormSubmit,
+    /// A declarative refresh fired (`<meta http-equiv=refresh>` or the `Refresh` header; see the
+    /// `refresh` module). The delegate is asked with the target URL like for a link; a reload of
+    /// the same document asks with its URL.
+    Refresh,
 }
 
 #[derive(Clone, Debug)]
@@ -592,6 +609,17 @@ pub enum ViewEvent {
         nav: NavigationId,
         url: Url,
         destination: Destination,
+    },
+    /// The page's icon changed: the URL of the `<link rel=icon>` (or `shortcut icon`,
+    /// `apple-touch-icon`) the engine picked, or `None` when the page has no usable icon link
+    /// (then the embedder may try `/favicon.ico`; the engine fetches nothing). Sent at a commit,
+    /// after `TitleChanged`, when the pick differs from the one last reported (so a view that
+    /// never had an icon gets no event for a page without one, and `None` follows a page that
+    /// had one), and again when a document mutation changes the pick. `nav` is the navigation
+    /// that created the page. See the `favicon` module for the rule.
+    FaviconChanged {
+        nav: NavigationId,
+        url: Option<Url>,
     },
     /// The rendered output changed; call [`View::render`].
     FrameInvalidated,
@@ -779,6 +807,10 @@ struct Page {
     selection: Option<selection::Selection>,
     /// Some fragment of `layout` carries a selection mark that must be cleared.
     selection_marked: bool,
+    /// The find in page in progress (see the `find` module) and whether some fragment of
+    /// `layout` carries a find mark that must be cleared.
+    find: Option<find::FindState>,
+    find_marked: bool,
     /// The form control whose fragments carry a selection highlight (see the `forms` module).
     field_marked: Option<lode_dom::NodeId>,
     /// A control whose caret must be scrolled into view at the next layout (see `forms`).
@@ -793,6 +825,25 @@ struct Page {
     frames: std::collections::HashMap<lode_dom::NodeId, lode_layout::ScrollFrame>,
     /// The scroll containers in tree order.
     scroll_order: Vec<lode_dom::NodeId>,
+    /// The declarative refresh the page asked for at build time, until it fires or is cancelled.
+    refresh: Option<refresh::Scheduled>,
+    /// The icon last reported (see the `favicon` module).
+    favicon: Option<Url>,
+}
+
+/// The favicon of `page` (see the `favicon` module), under the embedder's resource policy.
+fn pick_favicon(policy: Option<&Arc<dyn ResourcePolicy>>, page: &Page) -> Option<Url> {
+    let allow = |url: &Url| {
+        policy.is_none_or(|p| {
+            p.resource_request(&ResourceRequest {
+                url: url.clone(),
+                destination: Destination::Image,
+                document_url: page.url.clone(),
+                initiator: Origin::of(&page.url),
+            }) == ResourceDecision::Allow
+        })
+    };
+    favicon::pick(&page.document, &page.url, &page.base, &allow)
 }
 
 impl Page {
@@ -800,6 +851,7 @@ impl Page {
     /// `scroll_y`.
     fn rebuild_paint(&mut self, scroll_y: f32) {
         self.apply_selection_marks();
+        self.apply_find_marks();
         self.apply_field_marks();
         // Scrolled containers first (their content moves), then the sticky boxes, whose
         // scrollports are the (stationary) padding boxes.
@@ -1047,8 +1099,8 @@ pub enum LoadMode {
 #[non_exhaustive]
 pub struct PumpStatus {
     /// When the engine wants to be pumped again even if nothing else happens (a timer), or
-    /// `None`. Today only the end of the first-paint wait for pending stylesheets (see
-    /// [`View::pump`]); there are no other timers until phase 7.
+    /// `None`: the end of the first-paint wait for pending stylesheets and the deadline of a
+    /// declarative refresh (see [`View::pump`]); there are no other timers until phase 7.
     pub next_wakeup: Option<Instant>,
     /// A frame is wanted: the output changed since the last [`View::render`].
     pub wants_frame: bool,
@@ -1114,6 +1166,8 @@ enum NavTarget {
     Push(HistoryEntry),
     /// An existing entry (back, forward, reload).
     Traverse { index: usize, entry: HistoryEntry },
+    /// Replaces the current entry (a declarative refresh with delay 0 or to the same URL).
+    Replace(HistoryEntry),
     /// The request itself was invalid (`load_url` with an unparsable string).
     Invalid { url: String, error: LoadError },
 }
@@ -1121,7 +1175,9 @@ enum NavTarget {
 impl NavTarget {
     fn url(&self) -> String {
         match self {
-            NavTarget::Push(e) | NavTarget::Traverse { entry: e, .. } => e.url.to_string(),
+            NavTarget::Push(e) | NavTarget::Replace(e) | NavTarget::Traverse { entry: e, .. } => {
+                e.url.to_string()
+            }
             NavTarget::Invalid { url, .. } => url.clone(),
         }
     }
@@ -1138,7 +1194,13 @@ pub struct View {
     engine_config: EngineConfig,
     fonts: Arc<FontContext>,
     delegate: Box<dyn EmbedderDelegate>,
+    /// The viewport as layout sees it: `scale_factor` is the effective scale (the embedder's
+    /// scale factor times `zoom`), so every CSS-px computation uses it unchanged.
     viewport: ViewConfig,
+    /// The viewport as the embedder set it (what [`View::viewport`] returns).
+    embedder_viewport: ViewConfig,
+    /// Page zoom, see [`View::set_zoom`].
+    zoom: f32,
     history: Vec<HistoryEntry>,
     history_index: Option<usize>,
     /// Source of `HistoryEntry::doc` numbers.
@@ -1160,6 +1222,12 @@ pub struct View {
     /// (see [`View::pending_subresources`]).
     load_finished_waiting: Option<(NavigationId, Url)>,
     counters: DebugCounters,
+    /// The `Refresh` header of the document being committed, taken by `commit_page`.
+    header_refresh: Option<String>,
+    /// Delay-0 refreshes fired in a row (see the `refresh` module).
+    refresh_streak: u32,
+    /// The icon the embedder was last told about (none at the start).
+    shown_favicon: Option<Url>,
     /// Hover, press, cursor and hovered link (see the `pointer` module).
     pointer: pointer::PointerState,
     /// Selection drag and click counting (see the `selection` module).
@@ -1250,6 +1318,7 @@ impl View {
     /// navigation is waiting. (Subresources do not exist yet.)
     pub fn stop(&mut self) {
         self.abort_inflight();
+        self.cancel_refresh();
         let mut released = false;
         // The document's pending images are given up and stay broken; the load counts as
         // finished (`LoadFinished` is queued if it was waiting for them).
@@ -1306,6 +1375,11 @@ impl View {
     /// then [`View::render`] returns a blank (white) frame, no `FrameInvalidated` is queued and
     /// `next_wakeup` is that deadline. Sheets that arrive after the deadline restyle the page
     /// then.
+    ///
+    /// Declarative refresh (`<meta http-equiv=refresh>`, the `Refresh` header; see the `refresh`
+    /// module): the clock of a page's refresh starts at the first pump after the page was
+    /// committed, `next_wakeup` is its deadline, and a pump at or after the deadline starts the
+    /// navigation (cause [`NavigationCause::Refresh`]).
     pub fn pump(&mut self, now: Instant) -> PumpStatus {
         self.net.hub.rearm();
         self.apply_net_results();
@@ -1313,9 +1387,9 @@ impl View {
         self.apply_sheet_results();
         self.apply_font_results();
         self.run_pending_navigations();
+        let mut next_wakeup = self.refresh_tick(now);
         self.flush_rendering(true);
         // The first paint of a page waits for its pending sheets, but not past the deadline.
-        let mut next_wakeup = None;
         if let Some(page) = &mut self.page
             && let Some(deadline) = page.render_block
         {
@@ -1323,7 +1397,7 @@ impl View {
                 page.render_block = None;
                 self.invalidate_frame();
             } else {
-                next_wakeup = Some(deadline);
+                next_wakeup = Some(next_wakeup.map_or(deadline, |w: Instant| w.min(deadline)));
             }
         }
         // `LoadFinished` follows the rendering update of the last arrival.
@@ -1334,6 +1408,71 @@ impl View {
             next_wakeup,
             wants_frame: self.frame_wanted,
         }
+    }
+
+    /// Starts the waiting refresh's clock, fires it when due (at most one per call) and returns
+    /// when the engine wants to be pumped for it. See the `refresh` module.
+    fn refresh_tick(&mut self, now: Instant) -> Option<Instant> {
+        let arm = |view: &mut View| {
+            view.page
+                .as_mut()
+                .and_then(|p| p.refresh.as_mut())
+                .map(|r| *r.deadline.get_or_insert(now + r.delay))
+        };
+        let deadline = arm(self)?;
+        if now < deadline {
+            return Some(deadline);
+        }
+        self.fire_refresh();
+        self.run_pending_navigations();
+        arm(self)
+    }
+
+    /// Drops the waiting refresh, if any.
+    fn cancel_refresh(&mut self) {
+        if let Some(page) = &mut self.page {
+            page.refresh = None;
+        }
+    }
+
+    /// Navigates for a due refresh: the target is checked like a link click's and a blocked
+    /// one does nothing; delay 0 or the page's own URL replaces the entry, anything else adds
+    /// one; no target rebuilds the current entry.
+    fn fire_refresh(&mut self) {
+        let Some(page) = &mut self.page else { return };
+        let Some(r) = page.refresh.take() else { return };
+        if r.delay.is_zero() {
+            if self.refresh_streak >= refresh::MAX_INSTANT_REFRESHES {
+                return;
+            }
+            self.refresh_streak += 1;
+        } else {
+            self.refresh_streak = 0;
+        }
+        let Some(url) = r.target else {
+            if let Some(i) = self.history_index {
+                self.request_traverse(i, NavigationCause::Refresh);
+            }
+            return;
+        };
+        if !matches!(
+            lode_net::policy::check_request(
+                &url,
+                Destination::Document,
+                lode_net::Initiator::Document(&page.url),
+            ),
+            lode_net::Verdict::Allow
+        ) {
+            return;
+        }
+        let replace = r.delay.is_zero() || url == page.url;
+        let entry = HistoryEntry::new(url, Source::Url);
+        let target = if replace {
+            NavTarget::Replace(entry)
+        } else {
+            NavTarget::Push(entry)
+        };
+        self.request(NavigationCause::Refresh, target);
     }
 
     /// How often the pipeline ran so far, see [`DebugCounters`].
@@ -1362,16 +1501,72 @@ impl View {
         Some(r)
     }
 
-    /// Changes the viewport (device pixels and scale factor) and re-lays out.
+    /// Changes the viewport (device pixels and scale factor) and re-lays out. The page zoom
+    /// ([`View::set_zoom`]) is kept.
     pub fn resize(&mut self, config: ViewConfig) {
         let config = config.sanitized();
-        if config == self.viewport {
+        if config == self.embedder_viewport {
+            return;
+        }
+        self.embedder_viewport = config;
+        self.apply_viewport(false);
+    }
+
+    /// Sets the page zoom (like Ctrl+Plus / Ctrl+Minus in a browser). The effective device
+    /// pixels per CSS pixel become the scale factor times `zoom`, so the CSS viewport shrinks
+    /// when zooming in and the page reflows; `@media`, `vw`/`vh`, `resolution` and `srcset`
+    /// density selection see the zoomed values. Clamped to `0.25..=5.0`; a non-finite value is
+    /// ignored. Default 1.0.
+    ///
+    /// Coordinates and sizes in the API (pointer and wheel positions, [`View::scroll_y`],
+    /// [`View::document_height`], scrollbar rectangles) are in CSS px of the zoomed layout,
+    /// that is device px divided by [`View::effective_scale`]. The reading position is kept:
+    /// the page scroll stays at the same fraction of the document height (the content at the
+    /// top of the viewport stays roughly the same even though text reflows); a scroll
+    /// container's offset is in CSS px, which a zoom does not change, so it is kept and only
+    /// clamped to the reflowed content. Both are then clamped.
+    pub fn set_zoom(&mut self, zoom: f32) {
+        if !zoom.is_finite() {
+            return;
+        }
+        let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        if zoom == self.zoom {
+            return;
+        }
+        self.zoom = zoom;
+        self.apply_viewport(true);
+    }
+
+    /// The page zoom, see [`View::set_zoom`].
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    /// Device pixels per CSS pixel now: the scale factor times the zoom.
+    pub fn effective_scale(&self) -> f32 {
+        self.viewport.scale_factor
+    }
+
+    /// Recomputes the effective viewport from the embedder's viewport and the zoom, and
+    /// lays the page out again. `keep_reading_position` converts the scroll positions.
+    fn apply_viewport(&mut self, keep_reading_position: bool) {
+        let new = ViewConfig {
+            scale_factor: self.embedder_viewport.scale_factor * self.zoom,
+            ..self.embedder_viewport
+        };
+        if new == self.viewport {
             return;
         }
         // Edits that are still waiting apply at the old size first, so the pass below starts
         // from a document whose sheets, styles and dirty bits are current.
         self.flush_rendering(false);
-        self.viewport = config;
+        let old_height = self.document_height();
+        let scroll_fraction = if old_height > 0.0 {
+            self.scroll_y / old_height
+        } else {
+            0.0
+        };
+        self.viewport = new;
         if let Some(page) = &mut self.page {
             let size = self.viewport.css_size();
             page.bar_env.viewport = (size.width, size.height);
@@ -1411,6 +1606,9 @@ impl View {
             page.refresh_scroll();
             self.counters.restyles += 1;
             self.counters.relayouts += 1;
+        }
+        if keep_reading_position {
+            self.scroll_y = scroll_fraction * self.document_height();
         }
         self.clamp_scroll();
         let scroll_y = self.scroll_y;
@@ -1566,8 +1764,11 @@ impl View {
         self.page.as_ref().map(|p| p.encoding)
     }
 
+    /// The viewport as the embedder set it (device pixels and scale factor, without the zoom).
+    // The field `viewport` is the effective one (with the zoom), by design.
+    #[allow(clippy::misnamed_getters)]
     pub fn viewport(&self) -> ViewConfig {
-        self.viewport
+        self.embedder_viewport
     }
 
     /// Takes all pending events.
@@ -1715,7 +1916,9 @@ impl View {
                 continue;
             };
             let outcome = match &target {
-                NavTarget::Push(e) | NavTarget::Traverse { entry: e, .. } => {
+                NavTarget::Push(e)
+                | NavTarget::Replace(e)
+                | NavTarget::Traverse { entry: e, .. } => {
                     self.finish_fetched(id, &e.url.clone(), cause, result.outcome)
                 }
                 NavTarget::Invalid { .. } => continue,
@@ -1858,6 +2061,21 @@ impl View {
                 (cause == Some(NavigationCause::BackForward))
                     .then(|| self.history.get(index).map_or(0.0, |e| e.scroll))
             }
+            NavTarget::Replace(mut entry) => {
+                if let Some(url) = final_url {
+                    entry.url = url;
+                }
+                entry.submission = None;
+                entry.doc = doc;
+                match self.history_index.filter(|&i| i < self.history.len()) {
+                    Some(i) => self.history[i] = entry,
+                    None => {
+                        self.history.push(entry);
+                        self.history_index = Some(self.history.len() - 1);
+                    }
+                }
+                None
+            }
             NavTarget::Invalid { .. } => return,
         };
         let y = restore.unwrap_or_else(|| self.fragment_scroll_y());
@@ -1875,6 +2093,11 @@ impl View {
         self.next_navigation += 1;
         // A new navigation cancels the one being fetched.
         self.abort_inflight();
+        // ... and a waiting declarative refresh; only a refresh keeps the streak of instant ones.
+        self.cancel_refresh();
+        if cause != NavigationCause::Refresh {
+            self.refresh_streak = 0;
+        }
         self.pending.push(PendingNavigation { id, cause, target });
         match self.load_mode {
             LoadMode::Immediate => self.run_pending_navigations(),
@@ -1905,11 +2128,14 @@ impl View {
                     error,
                 });
             }
-            target @ (NavTarget::Push(_) | NavTarget::Traverse { .. }) => {
+            target @ (NavTarget::Push(_) | NavTarget::Replace(_) | NavTarget::Traverse { .. }) => {
                 if self.try_same_document(id, cause, &target) {
                     return;
                 }
-                let (NavTarget::Push(entry) | NavTarget::Traverse { entry, .. }) = &target else {
+                let (NavTarget::Push(entry)
+                | NavTarget::Replace(entry)
+                | NavTarget::Traverse { entry, .. }) = &target
+                else {
                     return;
                 };
                 match self.load_entry(id, entry, cause) {
@@ -1943,10 +2169,10 @@ impl View {
         cause: NavigationCause,
     ) -> LoadOutcome {
         let url = entry.url.clone();
-        // A link click is the page's request, not the embedder's: the same URL policy as for a
+        // A link click (or a declarative refresh) is the page's request, not the embedder's: the same URL policy as for a
         // page's subresources applies, so a web page cannot send the view to a `file:` URL
         // (the delegate and `allow_file_urls` come on top of this, not instead).
-        if cause == NavigationCause::LinkClick
+        if matches!(cause, NavigationCause::LinkClick | NavigationCause::Refresh)
             && let Some(page) = &self.page
             && let lode_net::Verdict::Block(reason) = lode_net::policy::check_request(
                 &url,
@@ -2101,6 +2327,7 @@ impl View {
         }
         match net::decode_document(&doc) {
             Ok((text, encoding)) => {
+                self.header_refresh = doc.refresh.clone();
                 self.commit_load(nav, doc.url.clone(), Rc::from(text), encoding);
                 LoadOutcome::Committed(doc.url)
             }
@@ -2119,7 +2346,10 @@ impl View {
                 error,
                 LoadError::Aborted | LoadError::Denied | LoadError::InvalidUrl(_)
             );
-        if let (true, NavTarget::Push(e) | NavTarget::Traverse { entry: e, .. }) = (shown, &target)
+        if let (
+            true,
+            NavTarget::Push(e) | NavTarget::Replace(e) | NavTarget::Traverse { entry: e, .. },
+        ) = (shown, &target)
         {
             let page_url = e.url.clone();
             let html = net::error_page_html(&url, &error);
@@ -2149,6 +2379,14 @@ impl View {
         self.save_scroll();
         let (mut page, mut html_errors, css_errors) = self.build_page(url.clone(), html, encoding);
         page.nav = Some(nav);
+        page.refresh = refresh::discover(
+            &page.document,
+            &url,
+            &page.base,
+            self.header_refresh.take().as_deref(),
+        );
+        let icon = pick_favicon(self.net.policy.as_ref(), &page);
+        page.favicon = icon.clone();
         let blocked = std::mem::take(&mut page.blocked_at_build);
         // Browsers create about:blank without running the HTML parser, so the
         // parser's missing-doctype error for the empty source is not reported.
@@ -2166,6 +2404,11 @@ impl View {
         let title = self.title();
         if title != old_title {
             self.events.push_back(ViewEvent::TitleChanged { title });
+        }
+        if icon != self.shown_favicon {
+            self.shown_favicon = icon.clone();
+            self.events
+                .push_back(ViewEvent::FaviconChanged { nav, url: icon });
         }
         self.queue_blocked(nav, blocked);
         self.queue_blocked_images();
@@ -2189,6 +2432,7 @@ impl View {
         }
     }
 
+    /// The favicon of `page` (see the `favicon` module), under the embedder's resource policy.
     /// How `http(s)` sheets are fetched: inline in `LoadMode::Immediate`, on the pool otherwise.
     fn sheet_fetch_mode(&self) -> stylesheets::FetchMode {
         match self.load_mode {
@@ -2316,6 +2560,8 @@ impl View {
             origin,
             selection: None,
             selection_marked: false,
+            find: None,
+            find_marked: false,
             field_marked: None,
             reveal: None,
             bar_env: scrollbar::BarEnv {
@@ -2329,6 +2575,8 @@ impl View {
             bar_items: 0,
             frames: Default::default(),
             scroll_order: Vec::new(),
+            refresh: None,
+            favicon: None,
         };
         page.blocked_at_build = loaded.newly_blocked;
         page.refresh_scroll();
@@ -2386,6 +2634,17 @@ impl View {
             if title != page.title {
                 page.title = title.clone();
                 self.events.push_back(ViewEvent::TitleChanged { title });
+            }
+            if favicon::affects(&batch) {
+                let icon = pick_favicon(self.net.policy.as_ref(), page);
+                if icon != page.favicon {
+                    page.favicon = icon.clone();
+                    self.shown_favicon = icon.clone();
+                    if let Some(nav) = page.nav {
+                        self.events
+                            .push_back(ViewEvent::FaviconChanged { nav, url: icon });
+                    }
+                }
             }
         }
         if page.dirty.is_clean() {

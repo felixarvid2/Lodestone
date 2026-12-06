@@ -230,6 +230,10 @@ pub struct TextFragment {
     /// The selected part of this fragment (set by the engine before painting; layout leaves it
     /// `None`). The painter draws the highlight behind the glyphs.
     pub selection: Option<TextSelection>,
+    /// The find-in-page matches inside this fragment (set by the engine before painting; layout
+    /// leaves it empty): disjoint, in order, each drawn as a highlight behind the glyphs and
+    /// behind the selection's. Colours only; the text colour is never changed.
+    pub find: Vec<TextSelection>,
 }
 
 /// The selected span of a [`TextFragment`]: a horizontal interval of the fragment and the

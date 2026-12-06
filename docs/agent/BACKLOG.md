@@ -1210,14 +1210,61 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   visible. Not done: IME, undo, spellcheck, bidi-aware caret, Shift+click, wrapped-line caret
   movement, auto-scroll while dragging, drag and drop of text.
 
-- [ ] (claimed: claude) Find in page: `View::find` with match highlighting, next/previous with
+- [x] Find in page: `View::find` with match highlighting, next/previous with
   scrolling into view, case-insensitive matching across inline boundaries, match count.
-- [ ] (claimed: claude) `<meta http-equiv=refresh>` and the `Refresh` header (delayed same-view
+  Done: `View::find`/`find_next`/`find_previous`/`stop_finding` with `FindOptions`
+  (`case_sensitive`, `whole_word`) over the rendered text (`selection.rs` model; inline boundaries
+  yes, blocks no; simple lowercase folding); all matches yellow, the active one orange, painted
+  under the selection; recomputed after relayout; the active match scrolls into view through
+  nested containers; caps of 1000 matches, 256-char queries and 4M chars searched. Not done:
+  regex, diacritic folding, form field values, a Ctrl+F prompt in `lode-shell`.
+- [x] `<meta http-equiv=refresh>` and the `Refresh` header (delayed same-view
   navigation, policy-checked), and favicon discovery (`<link rel=icon>` as a `ViewEvent`).
-- [ ] (claimed: claude) Form controls, part 5 (rendering): `<progress>`, `<meter>`, `input
+  Done: spec parser for the declarative refresh `content`; the `Refresh` header wins, else the
+  first valid meta at load (later mutations ignored); the timer starts at the first `pump` after
+  the commit and drives `next_wakeup`; `NavigationCause::Refresh`, replace for delay 0 or the same
+  URL; policy-checked at fire time; cancelled by other navigations and `stop()`; delays over 24 h
+  ignored, at most 20 instant refreshes in a row. `ViewEvent::FaviconChanged` with the best
+  `rel=icon`/`apple-touch-icon` candidate (`sizes` any or 32x32, else the first), policy-filtered,
+  sent when the pick changes (also after mutations). Not done: fetching the icon, a
+  `/favicon.ico` fallback, `theme-color`.
+- [x] Form controls, part 5 (rendering): `<progress>`, `<meter>`, `input
   type=range` (with dragging and keys), `type=color` as a swatch, and `<dialog open>` rendering.
-- [ ] (claimed: claude) Page zoom: `View::set_zoom` scaling CSS px (layout, text, images, hit
+- [x] Page zoom: `View::set_zoom` scaling CSS px (layout, text, images, hit
   testing, scroll positions kept proportional), with `@media` resolution and width reflecting it.
+  Done: `View::set_zoom`/`zoom`/`effective_scale` (0.25..=5.0, non-finite ignored); the effective
+  scale is the scale factor times the zoom, so layout, `@media`, `vw`/`vh`, raster, hit testing
+  and `srcset` follow; API coordinates are CSS px of the zoomed layout; the page scroll keeps its
+  fraction of the document height, container offsets keep their CSS px; Ctrl+=/Ctrl+-/Ctrl+0 in
+  `lode-shell`. Not done: text-only zoom, per-site zoom, pinch zoom.
+  Done: `<progress>` (determinate fill, static bar when indeterminate) and `<meter>` (green,
+  yellow or red by the optimum region) as 10em x 1em bars; `input type=range` slider with HTML
+  sanitization (`min`, `max`, `step`, `any`), press, drag and arrow/Page/Home/End keys,
+  `FormControlChanged`, submitted; `type=color` swatch (`#rrggbb`, no picker); `type=file` as a
+  disabled-looking button (no picker, never submitted); `<dialog open>` centred, closed hidden.
+  Not done: date/time pickers, `showModal`/`::backdrop`, datalist, vertical sliders, tick marks.
+
+## Interaction and resources, part 14 (Claude sessions)
+
+Embedder-facing work after M3 (toward the Ferrite integration, phase H of
+`docs/LONG_TERM_PLAN.md`). It needs public API changes, so these items are for Claude sessions;
+DeepSeek agents skip them.
+
+- [ ] (claimed: claude) Downloads: a document response with `Content-Disposition: attachment`, a
+  link with the `download` attribute (same origin, else a normal navigation), or a MIME type that
+  cannot be rendered becomes `ViewEvent::DownloadRequested { nav, url, suggested_filename, mime }`
+  instead of `LoadError::NotRenderable`; the filename is sanitised (RFC 6266 `filename*`, path
+  separators and control characters removed, length cap). The engine never writes files.
+- [ ] (claimed: claude) Image documents: navigating to an `image/*` response renders the image
+  centred on a dark background (scaled down to fit, a click toggles the actual size), with the
+  title "name (W×H)".
+- [ ] (claimed: claude) `Referrer-Policy`: the response header, `<meta name=referrer>` and the
+  `referrerpolicy` attribute on `<a>`, `<area>`, `<img>`, `<link>` and forms (`rel=noreferrer` on
+  links), feeding the existing `referrer_for` for navigations and subresources.
+- [ ] (claimed: claude) Context menu information: `View::context_info(x, y)` with the link (URL and
+  text), the image (URL and alt), the selected text and whether the point is in an editable field;
+  a right click (secondary button) emits `ViewEvent::ContextMenuRequested` and does not activate
+  links; `lode-shell` gets Alt+Left/Right (back/forward), F5 (reload) and Escape (stop).
 
 ## CSS, layout and paint, part 13
 

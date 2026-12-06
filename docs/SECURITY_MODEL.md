@@ -61,6 +61,13 @@ In place or being built:
 - `<details>` (`details.rs`): the click target walk goes at most 256 ancestors up (`MAX_ANCESTORS`);
   a toggle and the load-time exclusivity pass walk the document once (O(nodes), no new cap); box
   generation scans the children of a closed `details` once for its first `summary`.
+- Declarative refresh (`refresh.rs`): a delay over 24 h (`MAX_DELAY`, also any digit run that
+  overflows) is ignored; after 20 consecutive delay-0 refreshes (`MAX_INSTANT_REFRESHES`) with no
+  other navigation between them the next is dropped (loop guard); the target is checked like a link
+  click (no `javascript:`, `file:` only from `file:`) and a blocked one does nothing. Favicon
+  discovery (`favicon.rs`) walks the document once per commit and per mutation batch that touches
+  nodes, `rel`, `href` or `sizes` (O(nodes), like the `<base>` scan); candidates go through
+  `check_request` for images and the embedder's resource policy; nothing is fetched.
 - Bounded parsing: open-element stack cap (512), attribute cap (512 per tag), recorded-error cap
   (1000), a stack of template insertion modes bounded by the open-element stack, foreign end tags
   that walk the stack once per token (so at most 512 steps), non-recursive CSS block parsing, and
@@ -848,12 +855,30 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
   (`MAX_FORM_ID_SCAN`); a label's control search at most 512 nodes; click activation walks at most 64
   ancestors.
 
+Part 5 (`progress`, `meter`, `range`, `color`, `file`; `lode_dom::forms`): no new caps are needed.
+Numbers (`value`, `min`, `max`, `step`, `low`, `high`, `optimum`) are parsed by a strict scanner that
+rejects text over 400 bytes and non-finite results; the range sanitization is closed-form `f64`
+arithmetic with no loop whose length depends on the input (a tiny `step` over a huge range gives a huge
+but finite value, never a long computation); a range value is stored as text of at most about 330
+characters (inside the 2000-character `MAX_CONTROL_CHARS` budget). A slider drag reads one layout box
+per pointer move. A file input never reads the file system (there is no picker) and is never submitted.
+
 ### Text selection (`lodestone`)
 
 - At most 250 000 text fragments of a document take part in selection (`selection::MAX_RUNS`); later
   ones cannot be selected, highlighted or copied. A gap of `<br>` elements writes at most 1000 newlines.
 - A pointer move while selecting walks the layout once (linear in the fragments); moves without a held
   button do no selection work. Copying is only an event: the engine never reads or writes the OS clipboard.
+
+### Find in page (`lodestone::find`)
+
+- A find counts and highlights at most 1000 matches (`find::MAX_MATCHES`; the search stops there). A query
+  of more than 256 chars after white space is collapsed (`find::MAX_QUERY_CHARS`) finds nothing. At most
+  4 000 000 chars of the document are searched (`find::MAX_CELLS`); at most 250 000 text fragments take
+  part (`selection::MAX_RUNS`). The search is linear in the searched text (KMP, no backtracking), so a
+  hostile query or page cannot make it quadratic. It runs once per `find` command and once per relayout
+  while a find is active (recomputing the matches); nothing runs without a find. The find reads no form
+  values and never touches the clipboard.
 
 ### Selection and caret in form fields (`lodestone::forms`)
 

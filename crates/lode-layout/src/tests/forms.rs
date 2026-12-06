@@ -224,3 +224,107 @@ fn control_text_is_capped() {
     let n: usize = line_texts(&b).iter().map(|t| t.chars().count()).sum();
     assert_eq!(n, lode_dom::forms::MAX_CONTROL_CHARS);
 }
+
+fn control_mark_of(name: &str, attrs: &[(&str, &str)]) -> Option<ControlMark> {
+    let b = layout_control(
+        name,
+        attrs,
+        |s| {
+            s.width = LPA::Px(160.0);
+            s.height = LPA::Px(16.0);
+        },
+        |_, _| {},
+    );
+    // A replaced box: no children, no text, the size of the style.
+    assert!(b.lines.is_empty() && b.children.is_empty());
+    assert_eq!(
+        (b.dimensions.content.width, b.dimensions.content.height),
+        (160.0, 16.0)
+    );
+    b.replaced.and_then(|r| r.control)
+}
+
+#[test]
+fn progress_and_meter_are_replaced_boxes_with_their_fill() {
+    use lode_dom::forms::MeterRegion;
+    assert_eq!(
+        control_mark_of("progress", &[("value", "0.25")]),
+        Some(ControlMark::Progress {
+            permille: Some(250)
+        })
+    );
+    assert_eq!(
+        control_mark_of("progress", &[("value", "3"), ("max", "2")]),
+        Some(ControlMark::Progress {
+            permille: Some(1000)
+        })
+    );
+    assert_eq!(
+        control_mark_of("progress", &[]),
+        Some(ControlMark::Progress { permille: None })
+    );
+    assert_eq!(
+        control_mark_of(
+            "meter",
+            &[
+                ("value", "5"),
+                ("max", "10"),
+                ("low", "3"),
+                ("high", "7"),
+                ("optimum", "10")
+            ]
+        ),
+        Some(ControlMark::Meter {
+            permille: 500,
+            region: MeterRegion::Suboptimal
+        })
+    );
+}
+
+#[test]
+fn range_and_color_are_replaced_boxes_with_their_state() {
+    assert_eq!(
+        control_mark_of("input", &[("type", "range"), ("value", "25")]),
+        Some(ControlMark::Range {
+            permille: 250,
+            disabled: false
+        })
+    );
+    assert_eq!(
+        control_mark_of(
+            "input",
+            &[
+                ("type", "range"),
+                ("min", "10"),
+                ("max", "20"),
+                ("disabled", "")
+            ]
+        ),
+        Some(ControlMark::Range {
+            permille: 500,
+            disabled: true
+        })
+    );
+    assert_eq!(
+        control_mark_of("input", &[("type", "color"), ("value", "#FF8000")]),
+        Some(ControlMark::Color {
+            rgb: [255, 128, 0],
+            disabled: false
+        })
+    );
+    assert_eq!(
+        control_mark_of("input", &[("type", "color"), ("value", "nope")]),
+        Some(ControlMark::Color {
+            rgb: [0, 0, 0],
+            disabled: false
+        })
+    );
+}
+
+#[test]
+fn file_input_shows_its_label_and_no_file_chosen() {
+    let b = layout_control("input", &[("type", "file")], |_| {}, |_, _| {});
+    // (The fake text system keeps white space as the style says; the UA sheet makes it `pre`.)
+    assert_eq!(line_texts(&b), ["Choose file No file chosen"]);
+    assert!(b.replaced.is_none());
+}
