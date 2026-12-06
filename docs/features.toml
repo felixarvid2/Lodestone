@@ -316,7 +316,7 @@ demo = "grid"
 [[category.feature]]
 name = "Logical properties and place-* shorthands"
 status = "partial"
-note = "`margin-`, `padding-`, `inset-` and `border-` `inline` / `block` (`-start` / `-end`, `-width` / `-style` / `-color`), `inline-size` / `block-size` with `min-` / `max-`, and the `inset` shorthand; the inline axis follows the computed `direction` (`rtl` swaps left and right), the block axis is top to bottom (writing mode is always horizontal-tb), mapped in cascade order against physical declarations. `place-items`, `place-content`, `place-self`. On `dir=auto` elements without a declared `direction` logical properties use the inherited direction; a `direction` set through `var()` counts as inherited; no `overflow-*`, `border-*-radius` (`border-start-start-radius`), `scroll-*`, `contain-intrinsic-*` or `*-inline`/`-block` forms of other properties, no vertical writing modes"
+note = "`margin-`, `padding-`, `inset-` and `border-` `inline` / `block` (`-start` / `-end`, `-width` / `-style` / `-color`), `inline-size` / `block-size` with `min-` / `max-`, and the `inset` shorthand; the inline axis follows the computed `direction` (`rtl` swaps left and right), the block axis is top to bottom (writing mode is always horizontal-tb), mapped in cascade order against physical declarations. `place-items`, `place-content`, `place-self`, `scroll-margin-` and `scroll-padding-` `inline` / `block` (`-start` / `-end`). On `dir=auto` elements without a declared `direction` logical properties use the inherited direction; a `direction` set through `var()` counts as inherited; no `overflow-*`, `border-*-radius` (`border-start-start-radius`), `contain-intrinsic-*` or other `*-inline`/`-block` forms, no vertical writing modes"
 demo = "layout"
 
 [[category.feature]]
@@ -611,7 +611,7 @@ note = "Phase 6. http(s) documents load through an embedder Fetcher on a worker 
 [[category.feature]]
 name = "Fragment navigation and error pages"
 status = "supported"
-note = "A URL that only changes the fragment (link click, load_url, back/forward) is same-document: no fetch or rebuild, UrlChanged only, scrolls to the id (percent-decoded), else a[name]; empty, top and missing go to the top; a fresh load scrolls to its fragment. View::load_error_page for embedder pages; load_html documents have an opaque document_origin (reported, not yet enforced); elements without a box scroll to the next box, only the viewport scrolls"
+note = "A URL that only changes the fragment (link click, load_url, back/forward) is same-document: no fetch or rebuild, UrlChanged only, scrolls to the id (percent-decoded), else a[name]; empty, top and missing go to the top; a fresh load scrolls to its fragment. The target's scroll-margin shrinks the alignment and each container's and the viewport's scroll-padding insets the padded top edge. View::load_error_page for embedder pages; load_html documents have an opaque document_origin (reported, not yet enforced); elements without a box scroll to the next box, only the viewport scrolls"
 
 [[category.feature]]
 name = "Hit testing"
@@ -646,7 +646,7 @@ note = "`cursor` keywords (inherited; auto resolves to text over text, the arrow
 [[category.feature]]
 name = "Scrolling"
 status = "partial"
-note = "Page scrolling (vertical) and scroll containers (`overflow: auto | scroll`, both axes) from wheel events (`InputEvent::WheelAt`, chained innermost box, ancestors, page), keys (the container around the focused element), Tab focus and fragment navigation; offsets kept across relayout, clamped, dropped on navigation; hit testing follows the scrolled content; overlay scrollbars for the viewport and containers (opt-in `EngineConfig::show_scrollbars`: draggable thumb, track paging, `scrollbar-width`, `scrollbar-color`; no gutter, no arrow buttons, no auto-hide, no RTL placement), no horizontal page scrolling, no smooth scrolling, no `scroll-behavior`, `overscroll-behavior` or snapping"
+note = "Page scrolling (vertical) and scroll containers (`overflow: auto | scroll`, both axes) from wheel events (`InputEvent::WheelAt`, chained innermost box, ancestors, page), keys (the container around the focused element), Tab focus and fragment navigation; Tab focus and fragment navigation scroll the target's scroll snap area (its border box grown by `scroll-margin`, negative allowed) into each container's and the viewport's optimal viewing region (`scroll-padding`, percentages of the scrollport, `auto` as 0); offsets kept across relayout, clamped, dropped on navigation; hit testing follows the scrolled content; overlay scrollbars for the viewport and containers (opt-in `EngineConfig::show_scrollbars`: draggable thumb, track paging, `scrollbar-width`, `scrollbar-color`; no gutter, no arrow buttons, no auto-hide, no RTL placement), no horizontal page scrolling, no smooth scrolling, no `scroll-behavior`, `overscroll-behavior` or snapping"
 
 [[category.feature]]
 name = "`<details>` and `<summary>`"

@@ -331,6 +331,20 @@ pub(crate) fn parse_lp(toks: &[Token], allow_negative: bool) -> Option<Lp> {
     }
 }
 
+/// Parses a `<length>` (no percentages) that spans all of `toks`; negative values are allowed
+/// when `allow_negative`. A `calc()` that mixes in a percentage is rejected.
+pub(crate) fn parse_length_only(toks: &[Token], allow_negative: bool) -> Option<Lp> {
+    let [tok] = toks else {
+        return parse_calc_lp(toks, false);
+    };
+    let l = parse_length(tok)?;
+    if l.is_negative() && !allow_negative {
+        None
+    } else {
+        Some(Lp::Len(l))
+    }
+}
+
 pub(crate) fn parse_lpa(toks: &[Token], allow_negative: bool) -> Option<Lpa> {
     if let [Token::Ident(i)] = toks {
         return i.eq_ignore_ascii_case("auto").then_some(Lpa::Auto);

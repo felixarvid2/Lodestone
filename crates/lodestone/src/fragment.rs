@@ -9,11 +9,13 @@
 //!   percent-decoded), else the first `<a name>`; an empty fragment, `top` (any case) and a
 //!   fragment that matches nothing scroll to the top. The spec leaves the scroll alone for a
 //!   missing target; this engine goes to the top, so that loading `#missing` and clicking it show
-//!   the same position. The target's position is the top of its border box; an element without
-//!   a box of its own (an empty inline `<a name>`, `display: none`) uses the first box or text
-//!   that follows it in tree order.
+//!   the same position. The target's position is the top of its scroll snap area (its border
+//!   box grown by its `scroll-margin`); an element without a box of its own (an empty inline
+//!   `<a name>`, `display: none`) uses the first box or text that follows it in tree order.
 //!   Scroll containers around the target scroll it to their top edge too (the page then scrolls
-//!   to where the target ended up); see the `scroll` module. Horizontal alignment is not done.
+//!   to where the target ended up), as do each container's `scroll-padding`-inset region and
+//!   the viewport's (the root element's); see the `scroll` module. Horizontal alignment is not
+//!   done.
 //! - Every history entry remembers the scroll position it had when it was left; back and forward
 //!   restore it (clamped to the document), after the page was rebuilt or between fragment
 //!   entries. Reload and new navigations start at the top (or the fragment's target).
@@ -264,7 +266,10 @@ impl View {
                 height: 0.0,
             })
         };
-        self.reveal_in_containers(node, rect, true).y.max(0.0)
+        // The target's scroll snap area (see `reveal_in_containers`) is aligned to the padded top
+        // edge of each container, then of the viewport (the root element's `scroll-padding`).
+        let y = self.reveal_in_containers(node, rect, true).y;
+        (y - self.viewport_padding().top).max(0.0)
     }
 
     /// Gives the current page an opaque origin (`load_html`, error pages).
