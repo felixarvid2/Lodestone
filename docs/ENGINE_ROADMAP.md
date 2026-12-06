@@ -1524,6 +1524,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   text` (`all` is invalid). Offsets are chars of a node's rendered text. Selection inside form fields is separate
   (form controls part 4, below) and exclusive with it. Not done: auto-scroll while dragging, drag and drop, list markers and generated content in the copy,
   paragraph spacing in the copy, bidi-aware visual selection across runs of a mixed line.
+  Find in page: **Implemented** (partial, `crates/lodestone/src/find.rs`). `View::find(query, FindOptions)` ->
+  `FindResult { matches, active }`, `find_next`, `find_previous` (wrap-around), `stop_finding`. Searches the
+  rendered text (collapsed white space, `text-transform` applied, a soft wrap is a space) per block; matches span
+  inline element boundaries, not blocks; hidden text (`display: none`, `visibility: hidden`, closed `<details>`)
+  is not searched, `user-select: none` text is. Case-insensitive by simple one-to-one Unicode lowercase folding;
+  optional `case_sensitive` and `whole_word`; matches do not overlap. At most 1000 matches, 256 char queries.
+  All matches are painted `#FFFF00` (alpha 0.6) and the active one `#FF9632` (alpha 0.8) behind the glyphs
+  (`TextFragment::find`), coexisting with the selection highlight; the active match is scrolled into view through
+  scroll containers and the page (centred); the first find activates the first match at or below the viewport top.
+  Matches are recomputed after every relayout. Not done: regular expressions, diacritic-insensitive matching,
+  find in form field values, a shell prompt (Ctrl+F; the shell has no text input).
   `<base href>`: **Implemented** (`crates/lodestone/src/base_url.rs`). The base is the first `<base>` with an `href`
   in tree order (not inside `<template>`), resolved against the document URL; a value that does not parse or whose
   scheme is `data` or `javascript` leaves the document URL as the base (later `<base>` elements are not tried).

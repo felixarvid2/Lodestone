@@ -50,6 +50,7 @@ impl Page {
             None => false,
         });
         self.apply_reveal();
+        self.refresh_find();
     }
 
     pub(crate) fn offset(&self, node: NodeId) -> (f32, f32) {

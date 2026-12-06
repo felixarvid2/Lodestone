@@ -855,6 +855,16 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
 - A pointer move while selecting walks the layout once (linear in the fragments); moves without a held
   button do no selection work. Copying is only an event: the engine never reads or writes the OS clipboard.
 
+### Find in page (`lodestone::find`)
+
+- A find counts and highlights at most 1000 matches (`find::MAX_MATCHES`; the search stops there). A query
+  of more than 256 chars after white space is collapsed (`find::MAX_QUERY_CHARS`) finds nothing. At most
+  4 000 000 chars of the document are searched (`find::MAX_CELLS`); at most 250 000 text fragments take
+  part (`selection::MAX_RUNS`). The search is linear in the searched text (KMP, no backtracking), so a
+  hostile query or page cannot make it quadratic. It runs once per `find` command and once per relayout
+  while a find is active (recomputing the matches); nothing runs without a find. The find reads no form
+  values and never touches the clipboard.
+
 ### Selection and caret in form fields (`lodestone::forms`)
 
 - No new caps: a field's text is at most `MAX_CONTROL_CHARS` (2000 characters), so a press, a drag
