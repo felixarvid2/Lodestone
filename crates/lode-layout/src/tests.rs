@@ -32,6 +32,7 @@ mod replaced;
 mod rtl_layout;
 mod size_keywords;
 mod small_caps;
+mod stack;
 mod table;
 mod table_collapse;
 mod table_minmax;
@@ -1218,7 +1219,10 @@ fn many_inline_elements_lay_out_in_linear_time() {
     assert_eq!(pb.lines.len(), N / 50);
 }
 
-fn assert_finite_box(b: &LayoutBox) {
+/// The checks of one box, out of line: [`assert_finite_box`] recurses `MAX_DEPTH` deep and its
+/// frame must stay small (see `tests::stack`).
+#[inline(never)]
+fn assert_finite_own(b: &LayoutBox) {
     let d = &b.dimensions;
     for r in [d.content, d.padding_box(), d.border_box(), d.margin_box()] {
         for v in [r.x, r.y, r.width, r.height] {
@@ -1239,6 +1243,12 @@ fn assert_finite_box(b: &LayoutBox) {
                 assert!(v.is_finite(), "fragment {f:?}");
             }
         }
+    }
+}
+
+fn assert_finite_box(b: &LayoutBox) {
+    assert_finite_own(b);
+    for l in &b.lines {
         for a in &l.atomics {
             assert_finite_box(&a.layout);
         }

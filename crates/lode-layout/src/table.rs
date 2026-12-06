@@ -693,7 +693,8 @@ impl<'b> Rows<'b> {
     /// Takes the layout `r` of `cell`, which sits in the columns `cb`. Out of line: off the
     /// recursive frame of `layout_cell`.
     #[inline(never)]
-    fn absorb(&mut self, r: BlockResult<'b>, cell: &CellRef<'b>, cb: ContainingBlock) {
+    fn absorb(&mut self, r: Box<BlockResult<'b>>, cell: &CellRef<'b>, cb: ContainingBlock) {
+        let r = *r;
         let mut layout = r.layout;
         let bb = layout.dimensions.border_box();
         let height = finite(bb.height.max(min_border_height(&cell.node.style, cb.width)));
@@ -890,28 +891,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// definite.
     #[inline(never)]
     fn cell_widths(&self, cell: &BoxNode) -> CellWidths {
-        let style = &cell.style;
-        let edges = horizontal_edges(style, 0.0);
         let c = self.content_intrinsic(cell);
-        let min = finite(c.min + edges);
-        let mut max = finite(c.max + edges).max(min);
-        let mut fixed = false;
-        let pct = match SizeSpec::of(style.width) {
-            SizeSpec::Pct(p) => Some(p),
-            _ => None,
-        };
-        if let Some(w) = content_size(style.width, None, edges, style.box_sizing) {
-            // A definite `width` is the cell's maximum, never below its minimum.
-            max = finite(w + edges).max(min);
-            fixed = true;
-        }
-        let (min, max) = apply_limits(min, max, px_limits(style, edges));
-        CellWidths {
-            min,
-            max,
-            fixed,
-            pct,
-        }
+        cell_widths_of(&cell.style, c)
     }
 
     /// The metrics of table `b`. A thin driver like [`Self::layout_table`]: measuring the cells
@@ -937,12 +918,15 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// The width bounds of every placed cell of `g`, in grid order.
     #[inline(never)]
     fn measure_cells(&self, g: &Grid<'_>) -> Vec<CellWidths> {
-        g.groups
-            .iter()
-            .flat_map(|gr| &gr.rows)
-            .flat_map(|r| &r.cells)
-            .map(|cell| self.cell_widths(cell.node))
-            .collect()
+        let mut out = Vec::new();
+        for gr in &g.groups {
+            for r in &gr.rows {
+                for cell in &r.cells {
+                    out.push(self.cell_widths(cell.node));
+                }
+            }
+        }
+        out
     }
 
     /// The widest caption's min- and max-content width (0 without captions).
@@ -1034,6 +1018,15 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         area: TableArea,
     ) -> TableOut<'b> {
         let ctx = Box::new(self.table_ctx(b, boxes, area));
+        let head = self.table_head(&ctx, area);
+        let laid = self.table_rows(&ctx, finite(head.grid_top + ctx.sy));
+        Self::table_finish(b, &ctx, laid, area, head)
+    }
+
+    /// The result so far (the captions above the grid) and where the grid starts. Out of line and
+    /// boxed, like the other steps: the state lives across the layout of the rows.
+    #[inline(never)]
+    fn table_head<'b>(&self, ctx: &TableCtx<'b>, area: TableArea) -> Box<TableHead<'b>> {
         let mut out = TableOut {
             children: Vec::new(),
             height: 0.0,
@@ -1048,8 +1041,29 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             ..area
         };
         let grid_top = self.table_captions(&ctx.g, caption_area, &mut out, &mut bottom);
-        let laid = self.table_rows(&ctx, finite(grid_top + ctx.sy));
-        table_assemble(b, &ctx, laid, area, grid_top, bottom, &mut out);
+        Box::new(TableHead {
+            out,
+            bottom,
+            grid_top,
+        })
+    }
+
+    /// Gives the table its final geometry once its rows are laid out.
+    #[allow(clippy::boxed_local)] // moved out inside: the caller keeps only the pointer
+    #[inline(never)]
+    fn table_finish<'b>(
+        b: &BoxNode,
+        ctx: &TableCtx<'b>,
+        laid: Rows<'b>,
+        area: TableArea,
+        head: Box<TableHead<'b>>,
+    ) -> TableOut<'b> {
+        let TableHead {
+            mut out,
+            bottom,
+            grid_top,
+        } = *head;
+        table_assemble(b, ctx, laid, area, grid_top, bottom, &mut out);
         out
     }
 
@@ -1164,6 +1178,39 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             Flow::Cell { width: cb.width },
         );
         laid.absorb(r, cell, cb);
+    }
+}
+
+/// The captions above the grid of a table being laid out ([`BlockLayout::table_head`]).
+struct TableHead<'b> {
+    out: TableOut<'b>,
+    bottom: BottomCaptions<'b>,
+    grid_top: f32,
+}
+
+/// The width bounds of a cell with `style` whose content measures `c`. Out of line: it keeps the
+/// locals of the measuring off the recursive frame of [`BlockLayout::cell_widths`].
+#[inline(never)]
+fn cell_widths_of(style: &ComputedStyle, c: Intrinsic) -> CellWidths {
+    let edges = horizontal_edges(style, 0.0);
+    let min = finite(c.min + edges);
+    let mut max = finite(c.max + edges).max(min);
+    let mut fixed = false;
+    let pct = match SizeSpec::of(style.width) {
+        SizeSpec::Pct(p) => Some(p),
+        _ => None,
+    };
+    if let Some(w) = content_size(style.width, None, edges, style.box_sizing) {
+        // A definite `width` is the cell's maximum, never below its minimum.
+        max = finite(w + edges).max(min);
+        fixed = true;
+    }
+    let (min, max) = apply_limits(min, max, px_limits(style, edges));
+    CellWidths {
+        min,
+        max,
+        fixed,
+        pct,
     }
 }
 

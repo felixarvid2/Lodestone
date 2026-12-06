@@ -28,7 +28,7 @@ resource use and memory-safety bugs in parsers.
 |---|---|---|
 | Crash or hang on malformed HTML or CSS | Input from the embedder | Parsers are bounded for HTML and CSS parsing (see Controls); fuzzing **Implemented** |
 | Memory corruption | Parser or renderer code | No `unsafe` code: **Implemented** (`unsafe_code = "forbid"`) |
-| Stack overflow on deep nesting | Deep HTML or CSS | Depth caps and iterative traversal: **Implemented** |
+| Stack overflow on deep nesting | Deep HTML or CSS | Depth caps and iterative traversal; the recursive layout is tested on a 1.5 MiB stack in debug builds (see the layout stack budget below): **Implemented** |
 | Unbounded layout or style cost | Adversarial HTML or CSS | Budgets and fixes (see Controls): **Implemented** |
 | Reading unexpected files | `file:` URLs | Gated: **Implemented** (see Controls) |
 | Dependency supply chain | Crates | cargo-deny bans, licences and sources: **Implemented** (CI) |
@@ -73,6 +73,17 @@ In place or being built:
   that walk the stack once per token (so at most 512 steps), non-recursive CSS block parsing, and
   iterative DOM traversal. **Implemented**
 - Bounded style and layout:
+  - Layout stack budget: the layout recurses once per nesting level, at most `MAX_DEPTH` (256) levels.
+    A debug build (opt-level 0, default debuginfo, as `cargo test` runs in CI) uses at most about
+    4.7 KiB of stack per level for the worst kind (`inline-table` in `inline-table`, down from
+    8.2 KiB), 4.0 KiB for tables, 3.3 KiB for grids and 2.6 KiB for flex and blocks, so `MAX_DEPTH`
+    levels need under 1.2 MiB. `lode-layout` `tests::stack` lays out `MAX_DEPTH` nested boxes of every
+    kind (block, inline-block, table, inline-table, table cell, grid, flex, multicol) on a 1.5 MiB
+    thread stack (25% below the 2 MiB default of spawned threads), and `lode-fuzz`
+    `targets_survive_generated_inputs` passes with `RUST_MIN_STACK=1200000`. The frames on the recursive path
+    are kept small by moving cold branches and large temporaries into separate `#[inline(never)]`
+    functions and by boxing state that lives across the recursion (`BlockState`, `BlockResult`,
+    the flex and grid state). New code on that path must do the same. **Implemented**
   - Floats: at most 128 floats laid out per block formatting context (`lode_layout::block::MAX_FLOATS`); further
     ones are laid out in flow like a block. Each float is placed by scanning the floats laid out
     before it in that block, so one block spends at most 128 x 128 placement steps; a move down
