@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 
+use crate::referrer::NavReferrer;
 use lode_net::redirect::{FetchLimits, HopDecision, PolicyContext, fetch_with_redirects};
 use lode_net::sniff::{DocumentType, sniff_document};
 use lode_net::{
@@ -212,6 +213,9 @@ pub(crate) struct FetchedDocument {
     pub body: Vec<u8>,
     /// The `Refresh` response header, unparsed (see the `refresh` module).
     pub refresh: Option<String>,
+    /// The `Referrer-Policy` response header, parsed (`Default` if absent or without a
+    /// recognised token); the start of the page's policy (see the `referrer` module).
+    pub referrer_policy: lode_net::ReferrerPolicy,
 }
 
 /// A worker's answer for navigation `nav`.
@@ -326,6 +330,7 @@ impl NetState {
         nav: NavigationId,
         fetcher: Arc<dyn Fetcher>,
         request: FetchRequest,
+        referrer: Option<NavReferrer>,
         limit: u64,
         cancel: CancelToken,
     ) -> Result<(), LoadError> {
@@ -334,7 +339,7 @@ impl NetState {
         let job: Job = Box::new(move || {
             // A panicking fetcher must not kill the worker or leave the navigation waiting.
             let outcome = catch_unwind(AssertUnwindSafe(|| {
-                fetch_document(&*fetcher, &request, limit, &cancel)
+                fetch_document(&*fetcher, &request, referrer.as_ref(), limit, &cancel)
             }))
             .unwrap_or_else(|_| Err(LoadError::Network("the fetcher panicked".into())));
             // The view may be gone; a failed send is fine.
@@ -357,14 +362,23 @@ impl NetState {
 pub(crate) fn fetch_document(
     fetcher: &dyn Fetcher,
     request: &FetchRequest,
+    referrer: Option<&NavReferrer>,
     limit: u64,
     cancel: &CancelToken,
 ) -> Result<FetchedDocument, LoadError> {
     let limits = FetchLimits::new(limit, cancel.clone());
+    // A page-caused navigation (link, form, refresh) carries the page as referrer source and
+    // its policy; the embedder's own requests send none.
+    let mut request = request.clone();
+    let mut ctx = PolicyContext::new(Initiator::Embedder);
+    if let Some(r) = referrer {
+        request.referrer_policy = r.policy;
+        ctx.referrer_source = Some(&r.source);
+    }
     let mut response = fetch_with_redirects(
         fetcher,
-        request.clone(),
-        PolicyContext::new(Initiator::Embedder),
+        request,
+        ctx,
         &mut |_hop| HopDecision::Follow,
         &limits,
     )
@@ -372,11 +386,16 @@ pub(crate) fn fetch_document(
     let body = response.read_body().map_err(load_error_of_fetch)?;
     let kind = sniff_document(response.content_type(), response.nosniff(), &body);
     let refresh = response.response.header("refresh").map(str::to_string);
+    let referrer_policy = response.response.header("referrer-policy").map_or(
+        lode_net::ReferrerPolicy::Default,
+        lode_net::ReferrerPolicy::parse_header,
+    );
     Ok(FetchedDocument {
         url: response.url.clone(),
         kind,
         body,
         refresh,
+        referrer_policy,
     })
 }
 

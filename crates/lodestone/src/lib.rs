@@ -67,6 +67,7 @@ mod fragment;
 mod images;
 mod keyboard;
 mod pointer;
+mod referrer;
 mod refresh;
 mod responsive;
 mod scroll;
@@ -212,6 +213,7 @@ impl Engine {
             load_finished_waiting: None,
             counters: DebugCounters::default(),
             header_refresh: None,
+            header_referrer_policy: lode_net::ReferrerPolicy::Default,
             refresh_streak: 0,
             shown_favicon: None,
             pointer: pointer::PointerState::default(),
@@ -748,6 +750,9 @@ impl Frame {
 /// A loaded page: the full pipeline output.
 struct Page {
     url: Url,
+    /// The document's Referrer Policy: the `Referrer-Policy` header, then `<meta name=referrer>`
+    /// (see the `referrer` module); read when the page is built.
+    referrer_policy: lode_net::ReferrerPolicy,
     /// The document base URL (see [`base_url`]): what relative links, images and sheets resolve
     /// against.
     base: Url,
@@ -1058,6 +1063,9 @@ struct HistoryEntry {
     /// history: a committed entry has `None`, so reload and back and forward re-request the
     /// entry's URL with `GET` (see the `submit` module).
     submission: Option<submit::Submission>,
+    /// The referrer source and policy of a navigation the page caused (link, form, refresh);
+    /// dropped when the entry commits (see the `referrer` module).
+    referrer: Option<Box<referrer::NavReferrer>>,
     /// The document this entry shows: entries that only differ in their fragment share it, and
     /// traversing between them does not rebuild the page (see the `fragment` module).
     doc: u64,
@@ -1072,6 +1080,7 @@ impl HistoryEntry {
             url,
             source,
             submission: None,
+            referrer: None,
             doc: 0,
             scroll: 0.0,
         }
@@ -1224,6 +1233,8 @@ pub struct View {
     counters: DebugCounters,
     /// The `Refresh` header of the document being committed, taken by `commit_page`.
     header_refresh: Option<String>,
+    /// The `Referrer-Policy` header of the document being committed, taken by `build_page`.
+    header_referrer_policy: lode_net::ReferrerPolicy,
     /// Delay-0 refreshes fired in a row (see the `refresh` module).
     refresh_streak: u32,
     /// The icon the embedder was last told about (none at the start).
@@ -1466,7 +1477,12 @@ impl View {
             return;
         }
         let replace = r.delay.is_zero() || url == page.url;
-        let entry = HistoryEntry::new(url, Source::Url);
+        // A `Refresh` navigation carries the page as referrer, under the document policy.
+        let mut entry = HistoryEntry::new(url, Source::Url);
+        entry.referrer = Some(Box::new(referrer::NavReferrer {
+            source: page.url.clone(),
+            policy: page.referrer_policy,
+        }));
         let target = if replace {
             NavTarget::Replace(entry)
         } else {
@@ -2038,6 +2054,7 @@ impl View {
                     entry.url = url;
                 }
                 entry.submission = None;
+                entry.referrer = None;
                 entry.doc = doc;
                 let next = self.history_index.map_or(0, |i| i + 1);
                 self.history.truncate(next);
@@ -2066,6 +2083,7 @@ impl View {
                     entry.url = url;
                 }
                 entry.submission = None;
+                entry.referrer = None;
                 entry.doc = doc;
                 match self.history_index.filter(|&i| i < self.history.len()) {
                     Some(i) => self.history[i] = entry,
@@ -2269,14 +2287,24 @@ impl View {
             let cancel = CancelToken::new();
             return match self.load_mode {
                 LoadMode::Immediate => {
-                    let outcome = net::fetch_document(&*fetcher, &fetch, limit, &cancel);
+                    let outcome = net::fetch_document(
+                        &*fetcher,
+                        &fetch,
+                        entry.referrer.as_deref(),
+                        limit,
+                        &cancel,
+                    );
                     self.finish_fetched(nav, &url, cause, outcome)
                 }
                 LoadMode::Deferred => {
-                    match self
-                        .net
-                        .spawn_document_fetch(nav, fetcher, fetch, limit, cancel.clone())
-                    {
+                    match self.net.spawn_document_fetch(
+                        nav,
+                        fetcher,
+                        fetch,
+                        entry.referrer.as_deref().cloned(),
+                        limit,
+                        cancel.clone(),
+                    ) {
                         Ok(()) => LoadOutcome::InFlight(cancel),
                         Err(e) => LoadOutcome::Failed(e),
                     }
@@ -2328,6 +2356,7 @@ impl View {
         match net::decode_document(&doc) {
             Ok((text, encoding)) => {
                 self.header_refresh = doc.refresh.clone();
+                self.header_referrer_policy = doc.referrer_policy;
                 self.commit_load(nav, doc.url.clone(), Rc::from(text), encoding);
                 LoadOutcome::Committed(doc.url)
             }
@@ -2460,6 +2489,8 @@ impl View {
         // The parser built the tree without a log; from here on every change is recorded.
         document.enable_mutation_log();
         let base = base_url::document_base(&document, &url);
+        let referrer_policy =
+            referrer::document_policy(&document, std::mem::take(&mut self.header_referrer_policy));
         let started = Instant::now();
         let mut sheet_cache = stylesheets::SheetCache::new(&url, Some(self.net.sheet_net()));
         let sheet_mode = self.sheet_fetch_mode();
@@ -2471,6 +2502,7 @@ impl View {
                 allow_file: self.engine_config.allow_file_urls,
                 fetcher: self.net.fetcher.as_ref(),
                 policy: self.net.policy.as_ref(),
+                referrer_policy,
             },
             &mut sheet_cache,
             sheet_mode,
@@ -2478,19 +2510,19 @@ impl View {
         let author = loaded.sheets;
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());
-        let mut images = images::load(
+        let mut images = images::load_with_policy(
             &document,
             &url,
             &base,
             self.engine_config.allow_file_urls,
             self.viewport.style_viewport(),
-            Some(self.net.image_net()),
+            (Some(self.net.image_net()), referrer_policy),
         );
         let mut fonts = fonts::PageFonts::new(
             &self.fonts,
             &url,
             self.engine_config.allow_file_urls,
-            Some(self.net.font_net()),
+            (Some(self.net.font_net()), referrer_policy),
         );
         // A new document starts with an empty cache: nothing is kept across a rebuild.
         let mut layout_cache = lode_layout::LayoutCache::new();
@@ -2530,6 +2562,7 @@ impl View {
         let origin = Origin::of(&url);
         let mut page = Page {
             url,
+            referrer_policy,
             base,
             html,
             encoding,
@@ -2667,6 +2700,7 @@ impl View {
                     allow_file: self.engine_config.allow_file_urls,
                     fetcher: self.net.fetcher.as_ref(),
                     policy: self.net.policy.as_ref(),
+                    referrer_policy: page.referrer_policy,
                 },
                 &mut page.sheet_cache,
                 sheet_mode,

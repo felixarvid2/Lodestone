@@ -53,7 +53,7 @@ use lode_css::{FontFaceRule, FontFaceStyle, FontSource, Stylesheet, Viewport};
 use lode_net::limits;
 use lode_net::policy::{self, Initiator, Verdict};
 use lode_net::redirect::{FetchLimits, HopDecision, PolicyContext, fetch_with_redirects};
-use lode_net::{CancelToken, Destination, FetchRequest, Fetcher, Origin};
+use lode_net::{CancelToken, Destination, FetchRequest, Fetcher, Origin, ReferrerPolicy};
 use lode_text::{FontContext, WebFaceDesc, WebFont, WebStyle};
 use url::Url;
 
@@ -137,6 +137,9 @@ pub(crate) struct PageFonts {
     pub ctx: Arc<FontContext>,
     pub stats: FontStats,
     document_url: Url,
+    /// The document's Referrer Policy; the referrer source of a font request is the document
+    /// (not the stylesheet that declares the face).
+    referrer_policy: ReferrerPolicy,
     allow_file: bool,
     net: Option<FontNet>,
     generation: u64,
@@ -168,12 +171,13 @@ impl PageFonts {
         fonts: &FontContext,
         document_url: &Url,
         allow_file: bool,
-        net: Option<FontNet>,
+        (net, referrer_policy): (Option<FontNet>, ReferrerPolicy),
     ) -> PageFonts {
         PageFonts {
             ctx: Arc::new(fonts.fork()),
             stats: FontStats::default(),
             document_url: document_url.clone(),
+            referrer_policy,
             allow_file,
             net,
             generation: next_generation(),
@@ -451,7 +455,11 @@ impl PageFonts {
                 (Arc::clone(&net.hub), net.tx.clone()),
                 self.cancel.clone(),
                 self.generation,
-                (self.document_url.clone(), next.fetch_url),
+                (
+                    self.document_url.clone(),
+                    next.fetch_url,
+                    self.referrer_policy,
+                ),
                 (next.rule, next.source),
             );
             match net.pool.submit(job) {
@@ -484,7 +492,7 @@ fn fetch_job(
     (hub, tx): (Arc<WakeHub>, Sender<FontResult>),
     cancel: CancelToken,
     generation: u64,
-    (document_url, fetch_url): (Url, Url),
+    (document_url, fetch_url, referrer_policy): (Url, Url, ReferrerPolicy),
     (rule, source): (usize, usize),
 ) -> Job {
     Box::new(move || {
@@ -495,6 +503,7 @@ fn fetch_job(
                 policy.as_deref(),
                 &document_url,
                 &fetch_url,
+                referrer_policy,
                 &cancel,
             )
         }))
@@ -524,6 +533,7 @@ fn fetch_font(
     policy: Option<&dyn ResourcePolicy>,
     document_url: &Url,
     url: &Url,
+    referrer_policy: ReferrerPolicy,
     cancel: &CancelToken,
 ) -> (u64, FontOutcome) {
     if let Some(policy) = policy
@@ -532,6 +542,7 @@ fn fetch_font(
         return (0, FontOutcome::Blocked);
     }
     let mut request = FetchRequest::new(url.clone(), Destination::Font);
+    request.referrer_policy = referrer_policy;
     request.initiator = Some(Origin::of(document_url));
     request.top_level_url = Some(document_url.clone());
     request.headers.push((

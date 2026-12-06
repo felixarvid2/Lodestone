@@ -588,8 +588,17 @@ documents is not consulted, by design).
   `data:` subresources are allowed from any document.
 - Origins: tuple for `http(s)`, opaque for `data:`, `file:` and `about:blank`. Sites are scheme
   plus full host because there is no public suffix list: stricter than browsers, never looser.
-- Referrer: `strict-origin-when-cross-origin`; none for downgrades and for non-`http(s)` sources;
-  credentials and fragments removed; values over 4096 bytes reduced to the origin.
+- Referrer Policy (`lode_net::referrer`): the default stays `strict-origin-when-cross-origin`. All eight
+  policies are supported, set by the `Referrer-Policy` header, `<meta name=referrer>` (last valid wins,
+  legacy keywords mapped), `referrerpolicy` on `<a>`, `<area>`, `<img>`, `<link rel=stylesheet>` and
+  `rel=noreferrer`. Whatever the policy: only `http(s)` documents send a referrer, only to `http(s)`
+  targets; credentials and fragments are removed; a value over 4096 bytes (`MAX_REFERRER_BYTES`) is reduced
+  to the origin, also under `unsafe-url`. `unsafe-url` and `origin*` may leave an `https` page for an `http`
+  target (a downgrade, as the specification allows); `strict-*` and `no-referrer-when-downgrade` do not.
+  A redirect response's `Referrer-Policy` can only narrow the referrer (the next hop's source is the
+  referrer sent so far). `Referer` is never taken from the caller's headers: it is on
+  `http::IGNORED_HEADERS` and only the computed `FetchRequest::referrer` is sent. Embedder requests
+  (address bar, `load_url`), reload and back / forward send none.
 - `data:` decoding follows the Fetch "data: URL processor" (forgiving base64, percent-decoding,
   MIME type parser) and rejects bodies over `MAX_DATA_URL_BYTES` while decoding (no intermediate
   buffer beyond the input size). Fuzz target `data_url` in `lode-fuzz`.
@@ -919,7 +928,7 @@ in `crates/lodestone` (`net.rs`, `images.rs`, `stylesheets.rs`, `fonts.rs`, link
 | Request header injection: CR, LF or NUL in a header name or value, or in a URL, cannot split a request | engine headers are constants; `Referer` is a serialized URL; `HttpFetcher` rejects invalid header names and values (http crate) before connecting; the URL parser removes CR/LF | `lode-net/tests/http.rs` (`header_injection_is_refused_before_connecting`, `forbidden_request_headers_are_dropped`) |
 | Forbidden headers (`Host`, `Cookie`, `Authorization`, framing, hop-by-hop) supplied by the caller are never sent (`Cookie` comes only from an attached `CookieJar`) | `http::IGNORED_HEADERS` | same file |
 | Size caps per response type: document 16 MiB, image 16 MiB, stylesheet 4 MiB, font 16 MiB, `data:` 16 MiB, `file:` per type | `FetchLimits::max_body_bytes`, `read_body` (counts the real body, so a lying or missing `Content-Length` does not help), `decode_data_url` and `read_file` limits per caller | `lode-net/tests/body.rs`, `http_images.rs` (`the_size_caps_apply`), `net_security.rs` (stylesheet and font over the network, lying `Content-Length`), `stylesheets.rs`, `lode-net/tests/data_url.rs` |
-| Credentials: never sent with a request, and never forwarded across a redirect or in `Referer` | `HttpFetcher` strips URL userinfo and ignores `Cookie`/`Authorization`; `referrer_for` strips userinfo and fragment | `http.rs` (`url_credentials_are_not_sent`, `credentials_do_not_follow_a_cross_origin_redirect`), `referrer.rs`, fuzz `url_policy`, `redirects` |
+| Credentials: never sent with a request, and never forwarded across a redirect or in `Referer` | `HttpFetcher` strips URL userinfo and ignores `Cookie`/`Authorization`; `referrer_for_policy` strips userinfo and fragment | `http.rs` (`url_credentials_are_not_sent`, `credentials_do_not_follow_a_cross_origin_redirect`), `referrer.rs`, fuzz `url_policy`, `redirects` |
 | `data:` navigation only from the embedder; `data:` subresources limited to 16 MiB decoded | `policy::data_navigation_allowed`, `decode_data_url` | `policy.rs`, `data_url.rs`, fuzz `data_url` |
 | Sniffing: a declared known type is never upgraded; `nosniff` honoured for documents, stylesheets and images | `sniff.rs`, `stylesheets::fetch_network_body`, `images::fetch_image` (both fixed in M3.12) | `lode-net/tests/sniff.rs`, `net_security.rs`, fuzz `sniff` |
 | Hop and time limits; cancel | `FetchLimits` (20 hops, 120 s), checked per hop and per 16 KiB chunk | `redirect.rs`, `body.rs`, fuzz `redirects` |

@@ -329,7 +329,15 @@ impl View {
             return;
         };
         match plan(&page.document, &page.url, &page.base, form_node, submitter) {
-            Plan::Navigate(entry) => {
+            Plan::Navigate(mut entry) => {
+                if let Some(page) = &self.page {
+                    entry.referrer = crate::referrer::navigation_referrer(
+                        &page.document,
+                        form_node,
+                        &page.url,
+                        page.referrer_policy,
+                    );
+                }
                 self.request(NavigationCause::FormSubmit, NavTarget::Push(entry));
             }
             Plan::Blocked(reason) => {
