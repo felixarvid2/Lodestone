@@ -1286,7 +1286,7 @@ DeepSeek agents skip them.
   changes the selection; the shell's Alt+Left/Right moved into a tested function, a right
   click prints the info. Not done: `<area>` (no image maps), `contenteditable`.
 
-- [ ] Layout stack budget: in debug builds the recursive block, table, flex
+- [ ] (claimed: claude) Layout stack budget: in debug builds the recursive block, table, flex
   and grid layout uses about 7 to 8 KiB of stack per nesting level, so `MAX_DEPTH` (256) levels
   need close to 2 MiB, the default test-thread stack (`lode-fuzz` generated inputs overflowed it
   by a few percent before the float placement moved out of `flow_blocks_range`). Shrink the
@@ -1294,7 +1294,7 @@ DeepSeek agents skip them.
   `layout_grid`) or run layout on a thread with a known stack size, and add a test that lays out
   `MAX_DEPTH` nested tables, grids and flex boxes on a 1.5 MiB stack in a debug build.
 
-- [ ] Inline box fragment cap: a line gets one `InlineBoxFragment` per open inline box with a
+- [ ] (claimed: claude) Inline box fragment cap: a line gets one `InlineBoxFragment` per open inline box with a
   background, border or padding, so many lines inside deeply nested such boxes make lines ×
   depth fragments (and as many hit regions in `lode-paint`), with no cap. The fuzz-smoke input
   `slow-seed165-iter8809` (CI run 165: about 150 nested bordered `<span>`s over many lines) takes
