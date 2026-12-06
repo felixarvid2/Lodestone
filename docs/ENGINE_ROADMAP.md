@@ -1071,8 +1071,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     loads a newly inserted or changed `<img src>` with the same policy, the same page-wide caps
     and the per-page URL map (a known URL is reused), drops the entry of a removed node or of an
     `<img>` whose `src` was removed, and relayouts. Removing images frees no budget (no eviction).
-    Node ids are not reused inside a document, and the sync compares with the live document, so
-    a stale entry cannot reach another node.
+    Node ids carry a generation and the sync compares with the live document, so an entry of a
+    freed node cannot reach the node that reuses its slot.
   - Every `<img src>` loads, also under `display: none` and with `loading="lazy"` (loading is
     synchronous, there is nothing to defer to).
   - Not supported: `usemap`, EXIF-independent
@@ -1839,6 +1839,8 @@ Milestone 2 so far:
   page from 514 to 175 ms; a 5.4 MB page only from 5.0 to 4.1 s because of the cap. White-space
   processing is not cached (1.5 percent). See ENGINE_TESTING "Resize timings".
 
-Next: phase A of the long-term plan (node ids with generations, parent-relative layout, incremental
-restyle, text), then phase 6 from M3.2 (async navigation and cancellation, networking and input,
+Node ids with generations (step 4 of the invalidation design) are done: `NodeId { index, generation }`,
+a free list, `Document::get`, generation-tagged styles and `Document::collect` (see
+[design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md)). Next: phase A of the
+long-term plan (parent-relative layout, incremental relayout, text), then phase 6 from M3.2 (async navigation and cancellation, networking and input,
 [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md); M3.0 and M3.1 are done).

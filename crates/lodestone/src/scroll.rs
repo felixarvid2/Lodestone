@@ -348,7 +348,7 @@ impl View {
     /// or an unknown handle).
     pub fn scroll_offset_of(&self, node: NodeHandle) -> Option<(f32, f32)> {
         let page = self.page.as_ref()?;
-        let id = page.document.id_at(node.index())?;
+        let id = node.resolve(&page.document)?;
         page.scrollers.get(&id)?;
         Some(page.offset(id))
     }
@@ -358,7 +358,7 @@ impl View {
     /// offset now in effect, `None` when `node` is not a scroll container.
     pub fn set_scroll_offset_of(&mut self, node: NodeHandle, x: f32, y: f32) -> Option<(f32, f32)> {
         let page = self.page.as_mut()?;
-        let id = page.document.id_at(node.index())?;
+        let id = node.resolve(&page.document)?;
         let before = page.offset(id);
         let now = page.set_offset(id, (x, y))?;
         if now != before {

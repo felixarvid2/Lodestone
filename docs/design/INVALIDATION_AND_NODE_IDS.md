@@ -1,6 +1,6 @@
 # Design: invalidation and node ids (preparing for JavaScript, phase 7)
 
-Status: **Proposal** (2026-12-05); steps 0, 1, 2, 3 and 6 of the migration plan are **implemented**
+Status: **Proposal** (2026-12-05); steps 0, 1, 2, 3, 4 and 6 of the migration plan are **implemented**
 (2026-12-06, see below), the rest is not. It addresses four known design risks in
 [../ENGINE_ARCHITECTURE.md](../ENGINE_ARCHITECTURE.md): no `NodeId` generation, no dirty tracking,
 publicly mutable node data, and (indirectly) absolute layout coordinates. Changes to CONTRACT types
@@ -22,8 +22,8 @@ in `lode-dom`, `lode-css` and `lode-layout` need the architect's agreement.
 
 ## 1. Today
 
-- `NodeId(u32)` is an arena index; slots are never reused and detached nodes live until the
-  document is dropped (`crates/lode-dom/src/lib.rs`, D3).
+- (Before step 4.) `NodeId(u32)` was an arena index; slots were never reused and detached nodes
+  lived until the document was dropped (`crates/lode-dom/src/lib.rs`, D3).
 - Side tables keyed by `NodeId::index()`: `StyledDocument.styles: Vec<Option<ComputedStyle>>`
   (`crates/lode-css/src/lib.rs`) and the cascade's `extras` (`cascade.rs`). Layout boxes and text
   fragments store `NodeId`.
@@ -215,8 +215,8 @@ Targets, to confirm after step 0: resize of the 540 KB page under 100 ms; of the
   attribute and a failed insertion record nothing. Past the cap the records are freed and the batch
   says `overflowed`: the consumer marks everything dirty. The mutation methods and `detach` no
   longer panic on an id outside the arena; `Document::get` and `Document::id_at(index)` are the
-  checked accessors. Generations do not exist yet (step 4), so an in-range id from another
-  document is not detected.
+  checked accessors. Generations came with step 4 (below); an id of another document that
+  has a node of the same generation in that slot is still not detected.
 - `lodestone` (`dirty.rs`): `DirtySet` with the bits from the design (`STYLE_SELF`,
   `STYLE_SUBTREE`, `STYLE_DESCENDANT`, `BOX_TREE`, `LAYOUT_SELF`, `LAYOUT_DESCENDANT`) and the
   mapping table. Mutations of nodes outside the document tree (a detached subtree) and of
@@ -313,6 +313,37 @@ so it can flush (rejected alternative: keep `&self` and render stale content whe
 forgets to pump). Script layout queries (`offsetHeight`, `getBoundingClientRect`) force the same
 update synchronously, which is why it is one function, `flush_rendering()`.
 
+**As built (step 4).**
+
+- `lode-dom`: `NodeId { index: u32, generation: u32 }` (the field is `generation`: `gen` is a
+  reserved word in edition 2024), accessors `index()` and `generation()`, `Debug` prints `#3` or
+  `#3g2`. `Node` has a private generation and live flag; `Document::get` is checked (stale: `None`),
+  `Document::node` and `data` panic on a stale id, `element` returns `None` for one. `contains`,
+  `id_at(index)` (the live id of a slot), `len()` (slots), `live_count()`, `free_slots()`.
+- Liveness: a list of garbage candidates (created and detached nodes; pruned past a bound, see
+  SECURITY_MODEL). `Document::collect_keeping(keep)` finds the detached roots among them whose
+  component holds no pinned node, no node of `keep` and not the hover, active or focused element, and
+  frees each whole component: data dropped, links cleared, generation bumped, slot pushed on the free list
+  (a slot whose generation would wrap is retired), form state of the freed nodes forgotten.
+  `collect()` is `collect_keeping(&[])`; `pin`, `unpin` and `is_pinned` are the counted pins for
+  script wrappers (phase 7). Collection does nothing while mutation records are unread: they may
+  name the nodes. Cost: candidates plus freed nodes plus the depth of each kept node.
+- `lode-css`: `StyledDocument` tags each `Vec` entry (style, extras, custom properties) with the
+  generation, and keys the pseudo-element, first-letter, first-line and selection maps by the whole
+  `NodeId`; `forget_dead(doc)` releases the entries of freed nodes. `lode-layout`'s shaping cache is
+  verified by text, so it needs no change; layout and display lists are rebuilt from the tree.
+- `lodestone`: `View::collect_garbage` runs at the end of `pump` and of `render`, after the
+  rendering update, with these pins: the pointer's hover, active, press, control, details, image,
+  range and field targets and the scrollbar drag owner, the selection's anchor and focus text
+  nodes, the find matches' text nodes, the image document's `<img>`, the marked form field, the
+  control to reveal. The document itself keeps hover, active and focus. Scroll offsets and styles
+  of freed nodes are dropped; images follow the tree (`PageImages::sync`). `NodeHandle` holds a
+  `NodeId`: a handle of a freed node fails every call. Because an embedder cannot pin, the
+  `DomEditor` keeps the last `EDITOR_KEEP` (4096) nodes it created or detached alive.
+- Not done: `Document::collect` is not time-sliced or triggered by a byte threshold (it runs at
+  every rendering update, in time proportional to the garbage); script wrappers (phase 7) will
+  use `pin` and `unpin`.
+
 ## 4. Event loop for scripts (I9)
 
 Mapped onto the phase 6 API ([PHASE6_NETWORK_INPUT.md](PHASE6_NETWORK_INPUT.md)):
@@ -345,7 +376,7 @@ untrusted content.
 | 1 (**smallest first step**, **done**) | Make `Node.data` private; `data_mut`/`element_mut` crate-private; add `set_attribute`, `remove_attribute`, `set_text`; `merge_attrs` became the public `merge_attrs_if_absent` (and `append_text_data` serves the parser). No behaviour change. | Existing 226 tests pass; unit tests for the new methods |
 | 2 (**done**) | Mutation log (off during parse, bounded); `DirtySet` in `lodestone`; one coalesced rendering update per `pump()`; phase 6 sheet/image arrivals use it | Two arrivals in one pump → one restyle (debug counters). Done, see "As built (step 2)" below; the sheet and image arrivals will use it when M3.6 and M3.7 land |
 | 3 (**done**, shaping only) | `LayoutCache` for shaping and whitespace; resize uses it | Pixel-identical reftests; step 0 timing re-run. Done: `lode_layout::LayoutCache` (64 MiB cap) caches shaped slices, owned by the `View`'s page, kept on resize, dropped on rebuild; 540 KB resize 514 to 175 ms; all 17 demo pages byte-identical with `--png`. White-space processing is not cached: it is 1.5 percent of a resize |
-| 4 | `NodeId { index, gen }`, free list, checked `get`, generation-tagged `StyledDocument`; `Document::collect()` with engine pins | Stale id after free reads `None`; reused slot never shows the old style; collection keeps pinned components |
+| 4 (**done**) | `NodeId { index, gen }`, free list, checked `get`, generation-tagged `StyledDocument`; `Document::collect()` with engine pins | Stale id after free reads `None`; reused slot never shows the old style; collection keeps pinned components. Done, see "As built (step 4)" below |
 | 5 | Parent-relative layout coordinates (contract change) | Reftests byte-identical; layout tests ported |
 | 6 (**done**, relayout still full) | Incremental restyle with change kinds; paint-only fast path skips layout | Differential test: random mutation sequences, incremental styles equal full restyle. Done: `lode_css::restyle` (below, "As built (step 6)"); incremental for attribute, class, id, `style`, state, text and child changes whenever the sheets allow it; a block's `background-color` change skips layout; every other change relays out the whole document, and sheet changes, `@scope`, container queries, `::first-line`, unanchored `:has()` and viewport changes restyle everything |
 | 7 | Box-tree reuse and per-box layout cache | Differential test against full layout (boxes and display list equal) |
@@ -382,3 +413,5 @@ can still change a policy answer.
    shape is decided with the event loop.
 6. Detached-node collection waits for phase 7. In phase 6 only the parser and the embedder
    mutate the tree, so there is little to collect, and a navigation drops the whole document.
+   (Superseded: step 4 added collection in the engine's rendering update, because the embedder's
+   `DomEditor` can already create nodes in a loop.)
