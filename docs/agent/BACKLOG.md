@@ -1118,8 +1118,13 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   forwards Ctrl+A and Ctrl+C. Not done: selection in form fields, Shift+arrows, auto-scroll while
   dragging, drag and drop, `user-select: all`, the OS clipboard in the shell, list markers and
   generated content in copied text, visual-order highlight across mixed bidi runs.
-- [ ] (claimed: claude) `@font-face`, part 2: WOFF2 (Brotli, transformed `glyf`/`loca`/`hmtx`) with
+- [x] `@font-face`, part 2: WOFF2 (Brotli, transformed `glyf`/`loca`/`hmtx`) with
   caps and a fuzz target.
+  Done: `lode_text::decode_woff2` (header and directory checks, Brotli via `brotli-decompressor`,
+  transformed `glyf`/`loca` with all seven streams and the overlap bitmap, transformed `hmtx`,
+  sfnt rebuilt with checksums); `format(woff2)` and sniffed `wOF2` load; caps of 64 tables, 64 MiB,
+  65535 glyphs and 16384 points per glyph; fuzz target `woff2` (also in the libFuzzer CI job).
+  Not done: WOFF2 collections (`ttcf`, rejected); metadata and private blocks are only bounds-checked.
 - [x] M3.11: display-list bin index for raster (identical pixels with and without)
   and raster timings at 1920x1080.
   Done: the existing `DisplayIndex` (interval tree over item extents; push/pop items always
