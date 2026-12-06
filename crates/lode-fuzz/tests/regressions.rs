@@ -610,3 +610,11 @@ fn csp_targets_hostile_policies() {
     }
     fuzz_csp(b"");
 }
+
+#[test]
+fn restyle_template_contents_keep_the_ancestor_path() {
+    // Minimised from a CI fuzz-smoke find (seed 182): an empty sheet and
+    // `<ul><template><e>h</template><ul>`; styling the template contents in place emptied the
+    // ancestor path, so the full cascade lost `ul ul` for the list after the template.
+    lode_fuzz::fuzz_restyle(b"></ol>></l></ol><ul><template><e>h</template><ul>");
+}

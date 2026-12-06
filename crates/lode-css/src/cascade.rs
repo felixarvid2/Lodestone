@@ -3232,9 +3232,26 @@ fn run_with_budget(
     );
     let has_first_line = pass.has_first_line();
     // Iterative pre-order walk: parents are always computed before their children, and
-    // arbitrarily deep trees cannot overflow the call stack.
-    for el in doc.descendants(doc.root()) {
-        pass.visit(el);
+    // arbitrarily deep trees cannot overflow the call stack. Template contents are walked after
+    // the tree that holds them, each as its own root: their elements are styled without element
+    // ancestors, and visiting them in place would empty the ancestor path that the elements
+    // after the `<template>` still need.
+    let mut starts = vec![doc.root()];
+    let mut next_start = 0;
+    let mut stack = Vec::new();
+    while let Some(&start) = starts.get(next_start) {
+        next_start += 1;
+        stack.push(start);
+        while let Some(n) = stack.pop() {
+            if n != start && matches!(doc.data(n), lode_dom::NodeData::TemplateContents) {
+                starts.push(n);
+                continue;
+            }
+            pass.visit(n);
+            let first = stack.len();
+            stack.extend(doc.children(n));
+            stack[first..].reverse();
+        }
     }
     let (var_budget, capped, rem, generated_bytes, hasher) = pass.finish();
     let features = crate::restyle::scan_features(sheets);
