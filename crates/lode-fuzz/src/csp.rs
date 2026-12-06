@@ -1,0 +1,74 @@
+//! Fuzz target for Content Security Policy (`lode_net::csp`): the header and `<meta>` parsers and
+//! the matcher, with the invariants of `docs/SECURITY_MODEL.md`.
+
+use lode_net::csp::{Csp, InlineStyle, MAX_POLICIES};
+use lode_net::{Destination, Url};
+
+use crate::net::DESTINATIONS;
+use crate::wire::Reader;
+
+fn url_or(text: &str, fallback: &str) -> Url {
+    Url::parse(text).unwrap_or_else(|_| Url::parse(fallback).unwrap())
+}
+
+/// Input: a header value, a meta value, the document URL, the target URL, a nonce and a
+/// destination.
+///
+/// Invariants: parsing and matching never panic; at most `MAX_POLICIES + 1` policies are kept;
+/// an empty policy allows everything and a `Document` is never restricted; and `'none'` never
+/// allows: a policy that starts with `img-src 'none'` (likewise `font-src`, `style-src-elem`,
+/// `style-src-attr`) blocks every URL of that destination (or every inline style of that kind,
+/// whatever nonce the element has), whatever follows it (a later duplicate directive is ignored
+/// and every further policy only restricts more), for every document URL and target URL and
+/// whether or not the load is a redirect hop.
+pub fn fuzz_csp(data: &[u8]) {
+    let mut r = Reader::new(data);
+    let header = r.string();
+    let meta = r.string();
+    let doc = url_or(&r.string(), "https://a.test/");
+    let target = url_or(&r.string(), "https://b.test/x");
+    let nonce = r.string();
+    let destination = DESTINATIONS[r.below(DESTINATIONS.len())];
+
+    let mut csp = Csp::parse_headers([header.as_str()]);
+    csp.extend(Csp::parse_meta(&meta));
+    assert!(csp.len() <= MAX_POLICIES + 1);
+    for redirected in [false, true] {
+        let _ = csp.allows_url(destination, &target, &doc, redirected);
+    }
+    let _ = csp.allows_inline(InlineStyle::Attribute);
+    let _ = csp.allows_inline(InlineStyle::Element {
+        nonce: Some(&nonce),
+    });
+    let _ = csp.upgrade_insecure_requests();
+    assert!(csp.allows_url(Destination::Document, &target, &doc, false));
+
+    let empty = Csp::default();
+    assert!(empty.allows_url(destination, &target, &doc, false));
+    assert!(empty.allows_inline(InlineStyle::Attribute));
+
+    let strict = |directive: &str| {
+        let mut c = Csp::parse_headers([format!("{directive} 'none'; {header}").as_str()]);
+        c.extend(Csp::parse_meta(&meta));
+        c
+    };
+    for (directive, dest) in [
+        ("img-src", Destination::Image),
+        ("font-src", Destination::Font),
+        ("style-src-elem", Destination::Style),
+    ] {
+        let c = strict(directive);
+        for redirected in [false, true] {
+            assert!(
+                !c.allows_url(dest, &target, &doc, redirected),
+                "{directive} 'none' allowed {target} for {doc}"
+            );
+        }
+    }
+    assert!(
+        !strict("style-src-elem").allows_inline(InlineStyle::Element {
+            nonce: Some(&nonce)
+        })
+    );
+    assert!(!strict("style-src-attr").allows_inline(InlineStyle::Attribute));
+}

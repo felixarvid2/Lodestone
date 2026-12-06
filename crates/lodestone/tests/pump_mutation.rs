@@ -49,10 +49,11 @@ fn counters(v: &View) -> DebugCounters {
     v.debug_counters()
 }
 
+/// Restyle passes (full or incremental), relayouts and display-list builds since `before`.
 fn since(v: &View, before: DebugCounters) -> (u64, u64, u64) {
     let now = v.debug_counters();
     (
-        now.restyles - before.restyles,
+        (now.restyles + now.incremental_restyles) - (before.restyles + before.incremental_restyles),
         now.relayouts - before.relayouts,
         now.display_list_builds - before.display_list_builds,
     )
@@ -311,8 +312,8 @@ fn text_change_relays_out_and_renders_the_new_text() {
         assert!(d.set_text(t, "WWWWWW"));
     });
     v.pump(Instant::now());
-    // Text alone keeps the styles: layout and paint only.
-    assert_eq!(since(&v, before), (0, 1, 1));
+    // Text alone keeps the styles: an incremental restyle pass finds no difference, then layout and paint.
+    assert_eq!(since(&v, before), (1, 1, 1));
     let new = v.render();
     assert_ne!(new, old, "the text on screen changed");
     let html = PAGE.replace(">ab<", ">WWWWWW<");
@@ -369,7 +370,8 @@ fn class_change_restyles_and_changes_colour() {
         d.set_attribute(b, "class", "on");
     });
     v.pump(Instant::now());
-    assert_eq!(since(&v, before), (1, 1, 1));
+    // A background colour alone is paint-only: restyled, not laid out again, repainted.
+    assert_eq!(since(&v, before), (1, 0, 1));
     assert_eq!(pixel(&v.render(), 10, 10), [0, 0, 255, 255]);
     // Removing it restyles back.
     v.mutate(|d| {
@@ -485,10 +487,11 @@ fn render_after_a_mutation_without_pump_shows_the_new_state() {
     let before = counters(&v);
     let frame = v.render();
     assert_eq!(pixel(&frame, 10, 10), [0, 0, 255, 255]);
-    assert_eq!(since(&v, before), (1, 1, 1));
+    // A background colour alone is paint-only: restyled, not laid out again, repainted.
+    assert_eq!(since(&v, before), (1, 0, 1));
     // The update was consumed: a pump afterwards has nothing to do.
     let status = v.pump(Instant::now());
-    assert_eq!(since(&v, before), (1, 1, 1));
+    assert_eq!(since(&v, before), (1, 0, 1));
     assert!(!status.wants_frame);
 }
 

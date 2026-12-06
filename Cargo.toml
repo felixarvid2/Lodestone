@@ -9,6 +9,7 @@ members = [
     "crates/lode-layout",
     "crates/lode-net",
     "crates/lode-image",
+    "crates/lode-js",
     "crates/lode-paint",
     "crates/lodestone",
     "crates/lode-fuzz",

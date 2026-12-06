@@ -646,6 +646,152 @@ impl Selector {
     }
 }
 
+/// Names an element's change can matter through, for one relationship (ancestor or sibling).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Names {
+    pub classes: bool,
+    pub ids: bool,
+    /// Lower-case attribute names (attribute selectors and the attributes that state
+    /// pseudo-classes read).
+    pub attrs: std::collections::HashSet<String>,
+    /// A state pseudo-class sits in this position: every attribute and state change matters.
+    pub all: bool,
+}
+
+impl Names {
+    /// Whether a change of the attribute `name` of an element can change what its descendants
+    /// (or siblings) match.
+    pub(crate) fn attr_matters(&self, name: &str) -> bool {
+        self.all
+            || match name {
+                "class" => self.classes,
+                "id" => self.ids,
+                n => self.attrs.contains(n),
+            }
+    }
+}
+
+/// What a set of selectors can depend on beyond the element itself, for incremental restyle
+/// ([`crate::restyle`]): a change to one element may change the style of which others?
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Features {
+    /// Names of compounds that are matched against ancestors (left of a descendant or child
+    /// combinator), plus the attributes that make a descendant's state change (`:disabled`).
+    pub anc: Names,
+    /// Names of compounds that are matched against previous siblings (left of `+` or `~`, and
+    /// the argument of `:nth-child(.. of S)`).
+    pub sib: Names,
+    /// Something that can depend on any element: `:has()` with an untagged anchor or a sibling
+    /// combinator, `:checked`, `:default`, `:indeterminate`.
+    pub global: bool,
+    /// Tag names of the anchors of `:has()` (all tagged, with descendant/child arguments).
+    pub has_tags: std::collections::HashSet<String>,
+    /// `:placeholder-shown`: the text inside a control matters.
+    pub text: bool,
+}
+
+/// What a compound is matched against, relative to the element whose style is computed.
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Pos {
+    Own,
+    Anc,
+    Sib,
+    /// Both an ancestor and a sibling (arguments of `:nth-child(.. of S)` in a relative position).
+    Both,
+}
+
+fn mark(f: &mut Features, pos: Pos, g: impl Fn(&mut Names)) {
+    match pos {
+        Pos::Own => {}
+        Pos::Anc => g(&mut f.anc),
+        Pos::Sib => g(&mut f.sib),
+        Pos::Both => {
+            g(&mut f.anc);
+            g(&mut f.sib);
+        }
+    }
+}
+
+/// Scans a complex selector whose rightmost compound is matched at `last`; the others are
+/// matched against the relatives their combinator names.
+fn scan_complex(parts: &[Part], last: Pos, tag: Option<&str>, f: &mut Features) {
+    let n = parts.len();
+    for (i, p) in parts.iter().enumerate() {
+        let pos = if i + 1 == n {
+            last
+        } else {
+            match parts[i + 1].combinator {
+                Combinator::Descendant | Combinator::Child => Pos::Anc,
+                Combinator::NextSibling | Combinator::SubsequentSibling => Pos::Sib,
+            }
+        };
+        scan_compound(&p.compound, pos, if i + 1 == n { tag } else { None }, f);
+    }
+}
+
+/// `tag` is the type selector of the compound this one is an argument of (`details:not(:has(..))`).
+fn scan_compound(c: &Compound, pos: Pos, tag: Option<&str>, f: &mut Features) {
+    mark(f, pos, |n| {
+        n.ids |= !c.ids.is_empty();
+        n.classes |= !c.classes.is_empty();
+        n.attrs
+            .extend(c.attrs.iter().map(|a| a.name.to_ascii_lowercase()));
+    });
+    for p in &c.pseudos {
+        match p {
+            Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::Nesting => {}
+            Pseudo::NthOf { of, .. } => {
+                let inner = if pos == Pos::Own { Pos::Sib } else { Pos::Both };
+                of.iter().for_each(|a| scan_complex(a, inner, None, f));
+            }
+            Pseudo::Logical(_, args) => {
+                let t = c.tag.as_deref().or(tag);
+                args.iter().for_each(|a| scan_complex(a, pos, t, f));
+            }
+            Pseudo::Has(rels) => {
+                let simple = rels.iter().all(|r| {
+                    matches!(r.lead, Combinator::Descendant | Combinator::Child)
+                        && r.parts.iter().skip(1).all(|p| {
+                            matches!(p.combinator, Combinator::Descendant | Combinator::Child)
+                        })
+                });
+                match c.tag.as_deref().or(tag) {
+                    Some(tag) if simple && pos == Pos::Own => {
+                        f.has_tags.insert(tag.to_string());
+                    }
+                    _ => f.global = true,
+                }
+            }
+            Pseudo::State(State::Form(s)) => match s {
+                FormState::Checked | FormState::Default | FormState::Indeterminate => {
+                    f.global = true;
+                }
+                FormState::Disabled
+                | FormState::Enabled
+                | FormState::ReadOnly
+                | FormState::ReadWrite => {
+                    f.anc.attrs.extend(
+                        ["disabled", "contenteditable", "readonly"]
+                            .into_iter()
+                            .map(String::from),
+                    );
+                    mark(f, pos, |n| n.all = true);
+                }
+                FormState::Required | FormState::Optional => {}
+                FormState::PlaceholderShown => f.text = true,
+            },
+            Pseudo::State(_) => mark(f, pos, |n| n.all = true),
+        }
+    }
+}
+
+impl Selector {
+    /// Adds what this selector depends on to `f`.
+    pub(crate) fn scan_features(&self, f: &mut Features) {
+        scan_complex(&self.parts, Pos::Own, None, f);
+    }
+}
+
 /// Parses the relative selector list of `:has()`; `pos` is just after the `(`. Consumes the
 /// closing `)`. Not forgiving: one invalid argument (empty, `:has(>)`, a pseudo-element, a
 /// nested `:has()`, ...) invalidates the whole pseudo-class.
@@ -1722,6 +1868,11 @@ impl MatchBudget {
             remaining: steps,
             has_remaining: DEFAULT_HAS_BUDGET,
         }
+    }
+
+    /// Whether a budget ran out (results after that depend on the order of the walk).
+    pub(crate) fn exhausted(&self) -> bool {
+        self.remaining == 0 || self.has_remaining == 0
     }
 
     /// Sets the per-document budget of `:has()` node visits.

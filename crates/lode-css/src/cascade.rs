@@ -110,7 +110,7 @@ struct Entry {
 
 /// Rules bucketed by the id / class / type of their rightmost compound.
 /// Every selector is in exactly one bucket.
-struct RuleIndex<'a> {
+pub(crate) struct RuleIndex<'a> {
     sheets: &'a [&'a Stylesheet],
     /// Selectors without a pseudo-element, and those ending in `::before` / `::after` / `::marker`.
     normal: Buckets<'a>,
@@ -121,7 +121,7 @@ struct RuleIndex<'a> {
     first_line: Buckets<'a>,
     selection: Buckets<'a>,
     /// Whether any `::first-line` rule is indexed (most documents have none).
-    has_first_line: bool,
+    pub(crate) has_first_line: bool,
     /// Per sheet, per layer of the sheet: the cascade keys of the layer, or `None` when it was
     /// dropped (layer cap) or never established.
     layer_keys: LayerKeys,
@@ -271,7 +271,7 @@ impl<'a> Buckets<'a> {
 
 impl<'a> RuleIndex<'a> {
     /// Indexes the rules whose enclosing `@media` queries all match `viewport`.
-    fn build(sheets: &'a [&'a Stylesheet], viewport: Viewport) -> Self {
+    pub(crate) fn build(sheets: &'a [&'a Stylesheet], viewport: Viewport) -> Self {
         let mut ix = RuleIndex {
             sheets,
             normal: Buckets::default(),
@@ -416,8 +416,8 @@ impl<'a> RuleIndex<'a> {
 }
 
 /// Per-element data that the contract's `ComputedStyle` cannot carry but inheritance needs.
-#[derive(Copy, Clone, Default)]
-struct Extra {
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub(crate) struct Extra {
     /// Bit 0: background-color is `currentcolor`; bits 1..=4: border colours by side.
     current_color: u8,
     /// Border widths before zeroing for `border-style: none`.
@@ -2645,61 +2645,183 @@ pub(crate) fn run_with_stats(
     run_with_budget(doc, sheets, vp, &crate::ContainerSizes::default())
 }
 
-fn run_with_budget(
-    doc: &Document,
-    sheets: &[&Stylesheet],
+/// The result of visiting one element (see [`Pass::visit`]).
+pub(crate) struct Visit {
+    /// The style the element had before, `None` if it had none.
+    pub old: Option<ComputedStyle>,
+    /// Its pseudo-element styles before.
+    pub old_pseudos: crate::PseudoSet,
+    /// Whether anything its children inherit or read from it differs from before: its computed
+    /// style, the extra inherited data, or its custom properties.
+    pub influence: bool,
+}
+
+/// What a later incremental restyle needs to know about the walk that built a
+/// [`StyledDocument`] (see [`crate::restyle`]).
+#[derive(Clone, Debug)]
+pub(crate) struct IncState {
+    /// The key of the custom property maps stored per element.
+    pub hasher: RandomState,
+    /// `font-size` of the root element (`rem`).
+    pub rem: f32,
+    pub vp: Viewport,
+    /// Upper bound of the bytes of generated content charged so far.
+    pub generated_bytes: usize,
+    pub features: crate::selector::Features,
+    /// An incremental restyle is possible: no budget or cap was hit, no `::first-line` rules, no
+    /// `@scope`, no container queries, nothing global in the selectors.
+    pub ok: bool,
+}
+
+/// One walk over (part of) a document's elements: the state of the cascade that is shared by
+/// consecutive elements. Elements must be visited in pre-order, each after its parent, but whole
+/// subtrees may be skipped (an incremental restyle visits only what changed).
+pub(crate) struct Pass<'a, 'o> {
+    doc: &'a Document,
+    sheets: &'a [&'a Stylesheet],
     vp: Viewport,
-    containers: &crate::ContainerSizes,
-) -> (StyledDocument, Budget) {
-    let vp = Viewport {
-        width: sane_extent(vp.width),
-        height: sane_extent(vp.height),
-        device_pixel_ratio: vp.device_pixel_ratio,
-    };
-    let mut out = StyledDocument::new(doc.len());
-    out.set_counter_styles(crate::CounterStyles::from_sheets(sheets, vp));
-    let registry = Registry::from_sheets(sheets, vp);
-    let mut extras: Vec<Extra> = vec![Extra::default(); doc.len()];
-    let index = RuleIndex::build(sheets, vp);
-    let sibling_index = SiblingIndex::build(doc);
-    let root_el = doc.document_element();
-    let default_style = ComputedStyle::default();
-    let default_extra = initial_extra();
-    let mut rem = MEDIUM_FONT_SIZE;
-    let mut cq = crate::container::CqState::new(containers, sheets, doc);
-    let mut scopes = crate::scope::ScopeTracker::new(sheets, doc.len());
+    registry: Registry,
+    index: RuleIndex<'a>,
+    sibling_index: &'a SiblingIndex,
+    out: &'o mut StyledDocument,
+    rem: f32,
+    cq: crate::container::CqState<'a>,
+    scopes: ScopeTracker,
+    budget: MatchBudget,
+    hasher: RandomState,
+    var_budget: Budget,
+    /// The element ancestors of the current element (root first), then the element itself.
+    /// Between visits `filter` holds the features of every entry of `path`, and `var_path[i]`
+    /// and `extra_path[i]` hold the custom properties and extra data of `path[i]`.
+    path: Vec<ElementInfo<'a>>,
+    var_path: Vec<VarMap>,
+    extra_path: Vec<Extra>,
+    filter: AncestorFilter,
+    generated_bytes: usize,
+    auto_dir_budget: usize,
+    /// `::first-line` contexts, parallel to `path` (see `FirstLineFrame`), and the number of
+    /// first-line styles made per root and in all.
+    fl_frames: Vec<Option<FirstLineFrame>>,
+    fl_used: Vec<usize>,
+    fl_total: usize,
+    root_el: Option<lode_dom::NodeId>,
+    default_style: ComputedStyle,
+    default_extra: Extra,
+    /// A cap or budget that changes results was hit.
+    capped: bool,
+    /// The root element's `font-size` changed (`rem` units everywhere).
+    pub(crate) rem_changed: bool,
+}
 
-    let mut budget = MatchBudget::new(
-        MATCH_BUDGET_BASE.saturating_add(MATCH_BUDGET_PER_NODE.saturating_mul(doc.len() as u64)),
-    )
-    .with_has_budget(
-        HAS_BUDGET_BASE.saturating_add(HAS_BUDGET_PER_NODE.saturating_mul(doc.len() as u64)),
-    );
-    // Custom properties: one random hash key per computation (see `varmap.rs`), and the
-    // substitution budgets (see `custom.rs`).
-    let hasher = RandomState::new();
-    let mut var_budget = Budget::for_document(doc.len());
-    let no_vars = VarMap::default();
-    // The element ancestors of the current element (root first), then the element itself.
-    // Between iterations `filter` holds the features of every entry of `path`, and
-    // `var_path[i]` holds the computed custom properties of `path[i]`.
-    let mut path: Vec<ElementInfo<'_>> = Vec::new();
-    let mut var_path: Vec<VarMap> = Vec::new();
-    let mut filter = AncestorFilter::default();
-    let mut generated_bytes = 0usize;
-    let mut auto_dir_budget = crate::MAX_AUTO_DIR_VISITS;
-    // `::first-line` contexts, parallel to `path` (see `FirstLineFrame`), and the number of
-    // first-line styles made per root and in all.
-    let mut fl_frames: Vec<Option<FirstLineFrame>> = Vec::new();
-    let mut fl_used: Vec<usize> = Vec::new();
-    let mut fl_total = 0usize;
+impl<'a, 'o> Pass<'a, 'o> {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        doc: &'a Document,
+        sheets: &'a [&'a Stylesheet],
+        vp: Viewport,
+        containers: &'a crate::ContainerSizes,
+        out: &'o mut StyledDocument,
+        sibling_index: &'a SiblingIndex,
+        (rem, hasher, generated_bytes): (f32, RandomState, usize),
+        index: RuleIndex<'a>,
+    ) -> Self {
+        Pass {
+            doc,
+            sheets,
+            vp,
+            registry: Registry::from_sheets(sheets, vp),
+            index,
+            sibling_index,
+            out,
+            rem,
+            cq: crate::container::CqState::new(containers, sheets, doc),
+            scopes: crate::scope::ScopeTracker::new(sheets, doc.len()),
+            budget: MatchBudget::new(
+                MATCH_BUDGET_BASE
+                    .saturating_add(MATCH_BUDGET_PER_NODE.saturating_mul(doc.len() as u64)),
+            )
+            .with_has_budget(
+                HAS_BUDGET_BASE
+                    .saturating_add(HAS_BUDGET_PER_NODE.saturating_mul(doc.len() as u64)),
+            ),
+            hasher,
+            var_budget: Budget::for_document(doc.len()),
+            path: Vec::new(),
+            var_path: Vec::new(),
+            extra_path: Vec::new(),
+            filter: AncestorFilter::default(),
+            generated_bytes,
+            auto_dir_budget: crate::MAX_AUTO_DIR_VISITS,
+            fl_frames: Vec::new(),
+            fl_used: Vec::new(),
+            fl_total: 0,
+            root_el: doc.document_element(),
+            default_style: ComputedStyle::default(),
+            default_extra: initial_extra(),
+            capped: false,
+            rem_changed: false,
+        }
+    }
 
-    // Iterative pre-order walk: parents are always computed before their children, and
-    // arbitrarily deep trees cannot overflow the call stack.
-    for el in doc.descendants(doc.root()) {
-        let Some(data) = doc.element(el) else {
-            continue;
-        };
+    /// Whether the rules have `::first-line`.
+    pub(crate) fn has_first_line(&self) -> bool {
+        self.index.has_first_line
+    }
+
+    /// Whether a budget or cap that makes results depend on the walk order was hit.
+    pub(crate) fn capped(&self) -> bool {
+        self.capped
+            || self.budget.exhausted()
+            || self.var_budget.document_exhausted()
+            || self.auto_dir_budget == 0
+    }
+
+    /// Finishes the walk: the data an incremental restyle needs, and the custom property budget.
+    pub(crate) fn finish(self) -> (Budget, bool, f32, usize, RandomState) {
+        let capped = self.capped();
+        (
+            self.var_budget,
+            capped,
+            self.rem,
+            self.generated_bytes,
+            self.hasher,
+        )
+    }
+
+    /// Computes the style of `el` and everything generated for it, and stores them in the
+    /// output (replacing what it had). `None` if `el` is not an element.
+    pub(crate) fn visit(&mut self, el: lode_dom::NodeId) -> Option<Visit> {
+        let vp = self.vp;
+        let mut rem = self.rem;
+        let mut generated_bytes = self.generated_bytes;
+        let mut auto_dir_budget = self.auto_dir_budget;
+        let mut fl_total = self.fl_total;
+        let Pass {
+            doc,
+            sheets,
+            registry,
+            index,
+            sibling_index,
+            out,
+            cq,
+            scopes,
+            budget,
+            hasher,
+            var_budget,
+            path,
+            var_path,
+            extra_path,
+            filter,
+            fl_frames,
+            fl_used,
+            root_el,
+            default_style,
+            default_extra,
+            capped,
+            rem_changed,
+            ..
+        } = self;
+        let data = doc.element(el)?;
         let parent_id = doc.node(el).parent();
         // Leave the elements whose subtrees are finished. Afterwards `path` holds exactly the
         // element ancestors of `el` (pre-order keeps them on the stack).
@@ -2708,26 +2830,30 @@ fn run_with_budget(
                 filter.remove_all(&done.hashes);
             }
             var_path.pop();
+            extra_path.pop();
             fl_frames.pop();
         }
         cq.enter(path.len());
+        let no_vars = VarMap::default();
+        let pseudos_before = out.take_pseudos(el);
         let parent_vars = var_path.last().unwrap_or(&no_vars);
-        path.push(ElementInfo::new(doc, el, data, &sibling_index));
-        scopes.enter(sheets, &path, &filter, &mut budget);
+        path.push(ElementInfo::new(doc, el, data, sibling_index));
+        scopes.enter(sheets, path, filter, &mut *budget);
         let attr_decls = match data.attr("style") {
+            _ if doc.inline_styles_blocked() => Vec::new(),
             Some(attr) => parse_declarations(&tokenize(attr), &mut Vec::new()),
             None => Vec::new(),
         };
         let hints = presentational_hints(data);
         // (level, specificity, sheet, rule, declaration index) -> declaration
-        let mut matched = index.matching_rules(&path, &filter, &mut budget, &scopes, None);
+        let mut matched = index.matching_rules(path, filter, &mut *budget, scopes, None);
         cq.filter(sheets, &mut matched, vp, rem);
         let (parent, pextra) = match parent_id {
             Some(p) if doc.element(p).is_some() => match out.get(p) {
-                Some(ps) => (ps, &extras[p.index()]),
-                None => (&default_style, &default_extra),
+                Some(ps) => (ps, extra_path.last().unwrap_or(&*default_extra)),
+                None => (&*default_style, &*default_extra),
             },
-            _ => (&default_style, &default_extra),
+            _ => (&*default_style, &*default_extra),
         };
         let (cascaded, vars) = cascade_declarations(
             sheets,
@@ -2736,14 +2862,14 @@ fn run_with_budget(
             (&hints, &attr_decls),
             &VarEnv {
                 vars: parent_vars,
-                reg: &registry,
+                reg: &*registry,
                 parent,
                 rem,
                 vp,
                 cq: cq.units(vp),
             },
-            &hasher,
-            &mut var_budget,
+            &*hasher,
+            &mut *var_budget,
         );
         let (mut style, extra) = compute_element(&cascaded, parent, pextra, rem, vp, cq.units(vp));
         // `dir=auto` and `<bdi>` take their direction from their text (see `bidi.rs`); a
@@ -2751,7 +2877,7 @@ fn run_with_budget(
         if crate::bidi::is_auto(data) && cascaded[Prop::Direction as usize].is_none() {
             style.direction = crate::bidi::auto_direction(doc, el, &mut auto_dir_budget);
         }
-        if Some(el) == root_el {
+        if Some(el) == *root_el {
             match style.display {
                 Display::Inline | Display::InlineBlock => style.display = Display::Block,
                 Display::InlineFlex => style.display = Display::Flex,
@@ -2759,6 +2885,9 @@ fn run_with_budget(
                 Display::InlineTable => style.display = Display::Table,
                 d if d.is_table_internal() => style.display = Display::Block,
                 _ => {}
+            }
+            if rem != style.font_size {
+                *rem_changed = true;
             }
             rem = style.font_size;
         }
@@ -2771,10 +2900,10 @@ fn run_with_budget(
         let mut own_first_line = None;
         if index.has_first_line && is_block_container(style.display) {
             let mut matched = index.matching_rules(
-                &path,
-                &filter,
-                &mut budget,
-                &scopes,
+                path,
+                filter,
+                &mut *budget,
+                scopes,
                 Some(PseudoElement::FirstLine),
             );
             cq.filter(sheets, &mut matched, vp, rem);
@@ -2786,14 +2915,14 @@ fn run_with_budget(
                     (&[], &[]),
                     &VarEnv {
                         vars: &vars,
-                        reg: &registry,
+                        reg: &*registry,
                         parent: &style,
                         rem,
                         vp,
                         cq: cq.units(vp),
                     },
-                    &hasher,
-                    &mut var_budget,
+                    &*hasher,
+                    &mut *var_budget,
                 );
                 let mut allowed: [Option<DeclValue>; PROP_COUNT] = std::array::from_fn(|_| None);
                 for p in &FIRST_LINE_PROPS {
@@ -2852,8 +2981,7 @@ fn run_with_budget(
         }
         // Generated boxes: `::before` and `::after` inherit from this element's style.
         for which in [PseudoElement::Before, PseudoElement::After] {
-            let mut matched =
-                index.matching_rules(&path, &filter, &mut budget, &scopes, Some(which));
+            let mut matched = index.matching_rules(path, filter, &mut *budget, scopes, Some(which));
             cq.filter(sheets, &mut matched, vp, rem);
             if matched.is_empty() {
                 continue;
@@ -2865,14 +2993,14 @@ fn run_with_budget(
                 (&[], &[]),
                 &VarEnv {
                     vars: &vars,
-                    reg: &registry,
+                    reg: &*registry,
                     parent: &style,
                     rem,
                     vp,
                     cq: cq.units(vp),
                 },
-                &hasher,
-                &mut var_budget,
+                &*hasher,
+                &mut *var_budget,
             );
             let (ps, _) = compute_element(&pc, &style, &extra, rem, vp, cq.units(vp));
             // `content: none` (an empty list) generates no box either.
@@ -2882,6 +3010,9 @@ fn run_with_budget(
             // Static text counts by its length; every computed item (counter, attribute,
             // quote) is charged a flat amount, as its text is only known at box generation.
             let cost: usize = items.iter().map(content_cost).sum();
+            if generated_bytes.saturating_add(cost) > MAX_GENERATED_BYTES {
+                *capped = true;
+            }
             if ps.display == Display::None
                 || generated_bytes.saturating_add(cost) > MAX_GENERATED_BYTES
             {
@@ -2898,10 +3029,10 @@ fn run_with_budget(
         // `::marker` are cascaded; it inherits from the list item.
         if style.display == Display::ListItem {
             let mut matched = index.matching_rules(
-                &path,
-                &filter,
-                &mut budget,
-                &scopes,
+                path,
+                filter,
+                &mut *budget,
+                scopes,
                 Some(PseudoElement::Marker),
             );
             cq.filter(sheets, &mut matched, vp, rem);
@@ -2913,14 +3044,14 @@ fn run_with_budget(
                     (&[], &[]),
                     &VarEnv {
                         vars: &vars,
-                        reg: &registry,
+                        reg: &*registry,
                         parent: &style,
                         rem,
                         vp,
                         cq: cq.units(vp),
                     },
-                    &hasher,
-                    &mut var_budget,
+                    &*hasher,
+                    &mut *var_budget,
                 );
                 let mut allowed: [Option<DeclValue>; PROP_COUNT] = std::array::from_fn(|_| None);
                 for p in MARKER_PROPS {
@@ -2934,6 +3065,7 @@ fn run_with_budget(
                     .map(content_cost)
                     .sum();
                 if generated_bytes.saturating_add(cost) > MAX_GENERATED_BYTES {
+                    *capped = true;
                     // Over the document cap: the marker falls back to its default content.
                     ps.content = None;
                 } else {
@@ -2955,10 +3087,10 @@ fn run_with_budget(
                 | Display::TableCaption
         ) {
             let mut matched = index.matching_rules(
-                &path,
-                &filter,
-                &mut budget,
-                &scopes,
+                path,
+                filter,
+                &mut *budget,
+                scopes,
                 Some(PseudoElement::FirstLetter),
             );
             cq.filter(sheets, &mut matched, vp, rem);
@@ -2970,14 +3102,14 @@ fn run_with_budget(
                     (&[], &[]),
                     &VarEnv {
                         vars: &vars,
-                        reg: &registry,
+                        reg: &*registry,
                         parent: &style,
                         rem,
                         vp,
                         cq: cq.units(vp),
                     },
-                    &hasher,
-                    &mut var_budget,
+                    &*hasher,
+                    &mut *var_budget,
                 );
                 let mut allowed: [Option<DeclValue>; PROP_COUNT] = std::array::from_fn(|_| None);
                 let mut declared = Vec::new();
@@ -2999,10 +3131,10 @@ fn run_with_budget(
         // Its colours are stored as declared; the engine inherits them down the tree.
         if !index.selection.is_empty() {
             let mut matched = index.matching_rules(
-                &path,
-                &filter,
-                &mut budget,
-                &scopes,
+                path,
+                filter,
+                &mut *budget,
+                scopes,
                 Some(PseudoElement::Selection),
             );
             cq.filter(sheets, &mut matched, vp, rem);
@@ -3014,14 +3146,14 @@ fn run_with_budget(
                     (&[], &[]),
                     &VarEnv {
                         vars: &vars,
-                        reg: &registry,
+                        reg: &*registry,
                         parent: &style,
                         rem,
                         vp,
                         cq: cq.units(vp),
                     },
-                    &hasher,
-                    &mut var_budget,
+                    &*hasher,
+                    &mut *var_budget,
                 );
                 let mut allowed: [Option<DeclValue>; PROP_COUNT] = std::array::from_fn(|_| None);
                 let color = pc[Prop::Color as usize].take();
@@ -3039,13 +3171,85 @@ fn run_with_budget(
                 );
             }
         }
-        extras[el.index()] = extra;
-        out.set(el, style);
+        let old_pseudos = pseudos_before;
+        let (old_extra, old_vars) = out.set_state(el, extra, vars.clone());
+        let influence = match out.get(el) {
+            Some(prev) => *prev != style,
+            None => true,
+        } || old_extra != Some(extra)
+            || old_vars.as_ref().is_none_or(|v| !v.ptr_eq(&vars));
+        let old = out.replace(el, style);
+        let influence = influence || old.is_none();
         var_path.push(vars);
+        extra_path.push(extra);
         fl_frames.push(frame);
         if let Some(me) = path.last() {
             filter.insert_all(&me.hashes);
         }
+        self.rem = rem;
+        self.generated_bytes = generated_bytes;
+        self.auto_dir_budget = auto_dir_budget;
+        self.fl_total = fl_total;
+        Some(Visit {
+            old,
+            old_pseudos,
+            influence,
+        })
     }
+}
+
+/// `vp` with the extents made finite and sane, as the cascade uses it.
+pub(crate) fn sane_viewport(vp: Viewport) -> Viewport {
+    Viewport {
+        width: sane_extent(vp.width),
+        height: sane_extent(vp.height),
+        device_pixel_ratio: vp.device_pixel_ratio,
+    }
+}
+
+fn run_with_budget(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    vp: Viewport,
+    containers: &crate::ContainerSizes,
+) -> (StyledDocument, Budget) {
+    let vp = sane_viewport(vp);
+    let mut out = StyledDocument::new(doc.len());
+    out.set_counter_styles(crate::CounterStyles::from_sheets(sheets, vp));
+    let sibling_index = SiblingIndex::build(doc);
+    let index = RuleIndex::build(sheets, vp);
+    // Custom properties: one random hash key per computation (see `varmap.rs`), and the
+    // substitution budgets (see `custom.rs`).
+    let mut pass = Pass::new(
+        doc,
+        sheets,
+        vp,
+        containers,
+        &mut out,
+        &sibling_index,
+        (MEDIUM_FONT_SIZE, RandomState::new(), 0),
+        index,
+    );
+    let has_first_line = pass.has_first_line();
+    // Iterative pre-order walk: parents are always computed before their children, and
+    // arbitrarily deep trees cannot overflow the call stack.
+    for el in doc.descendants(doc.root()) {
+        pass.visit(el);
+    }
+    let (var_budget, capped, rem, generated_bytes, hasher) = pass.finish();
+    let features = crate::restyle::scan_features(sheets);
+    let ok = !capped
+        && !has_first_line
+        && !features.global
+        && !crate::needs_container_pass(doc, sheets)
+        && sheets.iter().all(|s| s.scopes.is_empty());
+    out.set_inc(IncState {
+        hasher,
+        rem,
+        vp,
+        generated_bytes,
+        features,
+        ok,
+    });
     (out, var_budget)
 }

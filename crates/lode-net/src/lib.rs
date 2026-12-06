@@ -14,6 +14,7 @@
 //! - The request types and the [`Fetcher`] trait, [`CancelToken`] and a [`MockFetcher`].
 //! - Bounded body reading ([`body`]) with a size limit, a deadline and cancellation.
 //! - `data:` URL decoding ([`data_url`]) and the `file:` loader ([`file`]).
+//! - Content Security Policy ([`csp`], [`Csp`]): the header and `<meta>` parsers and the matching for stylesheets, images and fonts.
 //! - Referrer Policy ([`referrer`], [`ReferrerPolicy`]): the eight policies, parsers and the referrer computation.
 //! - The limits table of `docs/design/PHASE6_NETWORK_INPUT.md` as constants ([`limits`]).
 //!
@@ -32,6 +33,7 @@
 pub mod body;
 mod cache;
 pub mod cookies;
+pub mod csp;
 pub mod data_url;
 pub mod file;
 pub mod form;
@@ -48,6 +50,7 @@ pub mod sniff;
 
 pub use cache::{CacheLimits, CacheStats, CachingFetcher, HttpCache};
 pub use cookies::{CookieJar, SameSite, SiteContext};
+pub use csp::{Csp, InlineStyle};
 #[cfg(feature = "http-client")]
 pub use http::HttpFetcher;
 pub use mock::MockFetcher;

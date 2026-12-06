@@ -95,4 +95,11 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "csp"
+path = "fuzz_targets/csp.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]

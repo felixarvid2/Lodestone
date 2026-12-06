@@ -67,6 +67,8 @@ pub struct ResourceRequest {
     pub document_url: Url,
     /// The origin of that document.
     pub initiator: Origin,
+    /// The request is a redirect hop of an earlier one (`url` is the hop's target).
+    pub redirected: bool,
 }
 
 /// A [`ResourcePolicy`] decision.
@@ -216,6 +218,8 @@ pub(crate) struct FetchedDocument {
     /// The `Referrer-Policy` response header, parsed (`Default` if absent or without a
     /// recognised token); the start of the page's policy (see the `referrer` module).
     pub referrer_policy: lode_net::ReferrerPolicy,
+    /// The `Content-Security-Policy` header fields, parsed (see the `csp` module).
+    pub csp: lode_net::Csp,
     /// Set when the response is a download instead of a page; `body` is then empty (it was not
     /// read).
     pub download: Option<DownloadMeta>,
@@ -415,6 +419,14 @@ pub(crate) fn fetch_document(
     // A download is decided from the headers where possible, so its body is never read: the
     // response is dropped (the transport closes the connection) and the token stays untouched,
     // because cancelling it would also drop this result.
+    let csp = lode_net::Csp::parse_headers(
+        response
+            .response
+            .headers
+            .iter()
+            .filter(|(n, _)| n.eq_ignore_ascii_case("content-security-policy"))
+            .map(|(_, v)| v.as_str()),
+    );
     let download_of = |mime: Option<String>| DownloadMeta {
         disposition: disposition.clone(),
         mime,
@@ -436,6 +448,7 @@ pub(crate) fn fetch_document(
             body: Vec::new(),
             refresh: None,
             referrer_policy,
+            csp: lode_net::Csp::default(),
             download: Some(download_of(mime)),
         });
     }
@@ -451,6 +464,7 @@ pub(crate) fn fetch_document(
             body: Vec::new(),
             refresh: None,
             referrer_policy,
+            csp: lode_net::Csp::default(),
             download: Some(download_of(Some(m.clone()))),
             kind,
         });
@@ -461,6 +475,7 @@ pub(crate) fn fetch_document(
         body,
         refresh,
         referrer_policy,
+        csp,
         download: None,
     })
 }

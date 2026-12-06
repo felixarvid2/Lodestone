@@ -78,7 +78,6 @@ impl VarMap {
 
     /// True when both maps share the same root (the cheap clone of an element that declares
     /// no custom property).
-    #[cfg(test)]
     pub(crate) fn ptr_eq(&self, other: &VarMap) -> bool {
         match (&self.root, &other.root) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),

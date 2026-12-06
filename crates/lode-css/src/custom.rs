@@ -374,6 +374,8 @@ fn close_var_frame(frames: &mut Vec<Frame>, end: usize, resume: usize) -> Result
 pub(crate) struct Budget {
     document: u64,
     element: u64,
+    /// The document allowance refused a charge.
+    document_spent: bool,
     /// Total units charged.
     pub(crate) used: u64,
     /// Tokens copied by substitution.
@@ -390,6 +392,7 @@ impl Budget {
             document: DOCUMENT_BUDGET_BASE
                 .saturating_add(DOCUMENT_BUDGET_PER_NODE.saturating_mul(node_count as u64)),
             element: ELEMENT_BUDGET,
+            document_spent: false,
             used: 0,
             tokens_copied: 0,
             map_inserts: 0,
@@ -398,12 +401,20 @@ impl Budget {
     }
 
     /// Resets the per-element allowance.
+    /// Whether the document allowance ever refused a charge.
+    pub(crate) fn document_exhausted(&self) -> bool {
+        self.document_spent
+    }
+
     pub(crate) fn start_element(&mut self) {
         self.element = ELEMENT_BUDGET;
     }
 
     /// Charges `n` units if both allowances can pay for them; nothing is charged otherwise.
     fn charge(&mut self, n: u64) -> bool {
+        if n > self.document {
+            self.document_spent = true;
+        }
         if n > self.element || n > self.document {
             return false;
         }

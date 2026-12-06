@@ -1,0 +1,524 @@
+//! Incremental restyle (design I6): recompute only the styles that a set of mutations can have
+//! changed, and report what kind of rendering work each changed style needs.
+//!
+//! The result must always equal a full [`crate::compute_styles`]; whatever cannot be decided
+//! cheaply and safely makes [`restyle`] return `None`, and the caller restyles everything.
+//!
+//! # What is recomputed
+//!
+//! Each [`DirtyRoot`] says what changed at one element. [`restyle`] turns the roots into a plan
+//! using what the sheets can depend on (see `selector::Features`):
+//!
+//! - the element itself is always recomputed;
+//! - a changed attribute (or state) whose name appears in a compound that is matched against
+//!   ancestors (left of a descendant or child combinator) recomputes the whole subtree;
+//! - one that appears left of a sibling combinator, or in `:nth-child(.. of S)`, recomputes the
+//!   subtree of the parent (the following siblings and everything below them);
+//! - inserted or removed children (`subtree`) recompute the whole subtree of the parent, so
+//!   `:first-child`, `:nth-*` and `+`/`~` see the new structure;
+//! - elements that compute their direction from their content (`dir=auto`, `<bdi>`) above a
+//!   change, and elements that are the anchor of a `:has()` above a change, are recomputed
+//!   (`:has()` with any other anchor, `:checked`, `:default` and `:indeterminate` make the whole
+//!   document fall back to a full restyle).
+//!
+//! Below a recomputed element that is not recomputed with its subtree, a child is recomputed only
+//! if the parent's computed style, inherited-from-parent extra data or custom properties changed
+//! (a child can read any property of its parent through `inherit`, so the check is on all of
+//! them, not only the inherited ones); the walk stops at the first element whose influence is
+//! unchanged. Ancestors of a recomputed element are recomputed too, to rebuild the matching
+//! state (Bloom filter, custom properties, `rem`); they come out unchanged.
+//!
+//! # What falls back to a full restyle (`None`)
+//!
+//! `@scope`, `@container` and container query units (also in a `style` attribute), `::first-line` rules, `:has()` that is not
+//! on a tagged anchor with descendant arguments, `:checked`/`:default`/`:indeterminate`, a change
+//! of the root element's `font-size` (every `rem`), a viewport that differs from the one the
+//! styles were computed for, more than [`MAX_RESTYLE_ROOTS`] roots, and any walk that spends a
+//! match, custom property, generated content or `dir=auto` budget (their results depend on the
+//! order of the walk).
+
+use std::collections::{HashMap, HashSet};
+
+use lode_dom::{Document, Mutation, MutationBatch, NodeId};
+
+use crate::cascade::{Pass, RuleIndex};
+use crate::selector::{Features, SiblingIndex};
+use crate::{ChangeKind, StyledDocument, Stylesheet, Viewport, classify};
+
+/// Most dirty roots one [`restyle`] call plans for; more makes it return `None`.
+pub const MAX_RESTYLE_ROOTS: usize = 4096;
+/// Most attribute names recorded for one root before it becomes a whole-subtree root.
+const MAX_ATTRS_PER_ROOT: usize = 16;
+
+/// What changed at one element, as recorded in the mutation log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DirtyRoot {
+    pub node: NodeId,
+    /// Lower-case names of attributes that changed on the element (`style` included).
+    pub attrs: Vec<String>,
+    /// The `:hover`, `:active` or focus state of the element changed.
+    pub state: bool,
+    /// Children were inserted or removed, or the element must be recomputed with everything
+    /// below it.
+    pub subtree: bool,
+    /// The text inside the element changed (a text node child, not the element's attributes).
+    pub text: bool,
+}
+
+/// What kind of change a [`DirtyRoot`] describes, for [`DirtyRoot::new`] and the builders.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DirtyKind {
+    /// The `style` attribute or another attribute changed; see [`DirtyRoot::attr`].
+    Attribute,
+    State,
+    Subtree,
+    Text,
+}
+
+impl DirtyRoot {
+    /// A root with nothing recorded yet (it still recomputes the element itself).
+    pub fn new(node: NodeId) -> DirtyRoot {
+        DirtyRoot {
+            node,
+            attrs: Vec::new(),
+            state: false,
+            subtree: false,
+            text: false,
+        }
+    }
+
+    /// Records that the attribute `name` changed.
+    pub fn attr(mut self, name: &str) -> DirtyRoot {
+        self.add_attr(name);
+        self
+    }
+
+    /// [`DirtyRoot::attr`] in place.
+    pub fn add_attr(&mut self, name: &str) {
+        let name = name.to_ascii_lowercase();
+        if self.attrs.len() >= MAX_ATTRS_PER_ROOT {
+            self.subtree = true;
+        } else if !self.attrs.contains(&name) {
+            self.attrs.push(name);
+        }
+    }
+
+    /// Records a change of `kind`.
+    pub fn with(mut self, kind: DirtyKind) -> DirtyRoot {
+        match kind {
+            DirtyKind::Attribute => {}
+            DirtyKind::State => self.state = true,
+            DirtyKind::Subtree => self.subtree = true,
+            DirtyKind::Text => self.text = true,
+        }
+        self
+    }
+
+    /// Merges what `other` (same node) records.
+    pub fn merge(&mut self, other: &DirtyRoot) {
+        for a in &other.attrs {
+            if self.attrs.len() >= MAX_ATTRS_PER_ROOT {
+                self.subtree = true;
+                break;
+            }
+            if !self.attrs.contains(a) {
+                self.attrs.push(a.clone());
+            }
+        }
+        self.state |= other.state;
+        self.subtree |= other.subtree;
+        self.text |= other.text;
+    }
+}
+
+/// What [`restyle`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RestyleOutcome {
+    /// The elements whose styles changed and how, in tree order. Unchanged elements are not
+    /// listed.
+    pub changes: Vec<(NodeId, ChangeKind)>,
+    /// The largest kind in `changes` ([`ChangeKind::None`] when nothing changed).
+    pub kind: ChangeKind,
+    /// How many elements were recomputed (ancestors rebuilt for matching included).
+    pub recomputed: usize,
+}
+
+/// The roots a batch of mutations of `doc` describes, for [`restyle`]: what an embedder without
+/// its own dirty tracking passes. `None` when the log overflowed (restyle everything).
+/// Mutations of nodes outside the tree are ignored. A change to a `<style>`, `<link>` or `<base>`
+/// is not recognised here: the caller must restyle everything for those itself.
+pub fn roots_from_mutations(doc: &Document, batch: &MutationBatch) -> Option<Vec<DirtyRoot>> {
+    if batch.overflowed {
+        return None;
+    }
+    let mut roots: HashMap<NodeId, DirtyRoot> = HashMap::new();
+    for m in &batch.records {
+        match m {
+            Mutation::Attribute { node, name } if connected(doc, *node) => {
+                roots
+                    .entry(*node)
+                    .or_insert_with(|| DirtyRoot::new(*node))
+                    .add_attr(name);
+            }
+            Mutation::State { node } if connected(doc, *node) => {
+                roots
+                    .entry(*node)
+                    .or_insert_with(|| DirtyRoot::new(*node))
+                    .state = true;
+            }
+            Mutation::Text { node } if connected(doc, *node) => {
+                if let Some(p) = doc.get(*node).and_then(|n| n.parent()) {
+                    roots.entry(p).or_insert_with(|| DirtyRoot::new(p)).text = true;
+                }
+            }
+            Mutation::Children { parent, .. } if connected(doc, *parent) => {
+                roots
+                    .entry(*parent)
+                    .or_insert_with(|| DirtyRoot::new(*parent))
+                    .subtree = true;
+            }
+            Mutation::Attribute { .. }
+            | Mutation::State { .. }
+            | Mutation::Text { .. }
+            | Mutation::Children { .. } => {}
+            // `Mutation` is non_exhaustive: an unknown kind is "anything changed".
+            _ => return None,
+        }
+    }
+    Some(roots.into_values().collect())
+}
+
+/// The `Features` of every selector of `sheets` (and of their `@scope` preludes).
+pub(crate) fn scan_features(sheets: &[&Stylesheet]) -> Features {
+    let mut f = Features::default();
+    for sheet in sheets {
+        for rule in &sheet.rules {
+            for sel in &rule.selectors {
+                sel.scan_features(&mut f);
+            }
+        }
+        for scope in &sheet.scopes {
+            for sel in scope.start.iter().flatten().chain(&scope.end) {
+                sel.scan_features(&mut f);
+            }
+        }
+    }
+    f
+}
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Scope {
+    SelfOnly,
+    Subtree,
+}
+
+struct Plan<'d> {
+    doc: &'d Document,
+    scopes: HashMap<NodeId, Scope>,
+}
+
+impl Plan<'_> {
+    fn add(&mut self, node: NodeId, scope: Scope) {
+        // The document node itself is not styled: its element children stand in for it.
+        if self.doc.element(node).is_none() {
+            if node == self.doc.root() {
+                let kids: Vec<NodeId> = self.doc.children(node).collect();
+                for c in kids {
+                    if self.doc.element(c).is_some() {
+                        self.add(c, Scope::Subtree);
+                    }
+                }
+            }
+            return;
+        }
+        let e = self.scopes.entry(node).or_insert(scope);
+        if scope == Scope::Subtree {
+            *e = Scope::Subtree;
+        }
+    }
+
+    fn add_parent_subtree(&mut self, node: NodeId) {
+        match self.doc.node(node).parent() {
+            Some(p) => self.add(p, Scope::Subtree),
+            None => self.add(node, Scope::Subtree),
+        }
+    }
+}
+
+/// Whether `node` is in the document tree.
+fn connected(doc: &Document, node: NodeId) -> bool {
+    let mut cur = node;
+    loop {
+        if cur == doc.root() {
+            return true;
+        }
+        match doc.get(cur).and_then(|n| n.parent()) {
+            Some(p) => cur = p,
+            None => return false,
+        }
+    }
+}
+
+/// Recomputes the styles that `roots` can have changed in `styled`, which must be the result of
+/// [`crate::compute_styles`] (or an earlier `restyle`) for the same `sheets` and `viewport` and
+/// for the document before the mutations. Afterwards `styled` equals a full restyle of the
+/// current document for every element in the tree.
+///
+/// Returns `None` when an incremental restyle is not possible (see the module documentation).
+/// `styled` is then unspecified (partly updated) and must be recomputed with
+/// [`crate::compute_styles`].
+pub fn restyle(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    viewport: Viewport,
+    styled: &mut StyledDocument,
+    roots: &[DirtyRoot],
+) -> Option<RestyleOutcome> {
+    if roots.len() > MAX_RESTYLE_ROOTS {
+        return None;
+    }
+    let vp = crate::cascade::sane_viewport(viewport);
+    let inc = styled.inc()?.clone();
+    if !inc.ok || inc.vp != vp {
+        return None;
+    }
+    let features = &inc.features;
+
+    // ---- plan ----
+    let mut plan = Plan {
+        doc,
+        scopes: HashMap::new(),
+    };
+    for r in roots {
+        if doc.get(r.node).is_none() || !connected(doc, r.node) {
+            continue;
+        }
+        let node = r.node;
+        let text_only = r.text && r.attrs.is_empty() && !r.state && !r.subtree;
+        if !text_only || features.text {
+            plan.add(node, Scope::SelfOnly);
+        }
+        for a in &r.attrs {
+            if features.anc.attr_matters(a) {
+                plan.add(node, Scope::Subtree);
+            }
+            if features.sib.attr_matters(a) {
+                plan.add_parent_subtree(node);
+            }
+        }
+        if r.state {
+            if features.anc.all {
+                plan.add(node, Scope::Subtree);
+            }
+            if features.sib.all {
+                plan.add_parent_subtree(node);
+            }
+        }
+        if r.subtree {
+            plan.add(node, Scope::Subtree);
+        }
+        // Ancestors whose style reads what is below or beside the change.
+        let mut cur = Some(node);
+        while let Some(a) = cur {
+            if let Some(d) = doc.element(a) {
+                if features.has_tags.contains(&d.name.to_ascii_lowercase()) {
+                    plan.add(a, Scope::Subtree);
+                }
+                if crate::bidi::is_auto(d) {
+                    plan.add(a, Scope::SelfOnly);
+                }
+            }
+            cur = doc.get(a).and_then(|n| n.parent());
+        }
+    }
+    let scopes = plan.scopes;
+    let mut on_path: HashSet<NodeId> = HashSet::new();
+    for &n in scopes.keys() {
+        let mut cur = doc.get(n).and_then(|x| x.parent());
+        while let Some(a) = cur {
+            if !on_path.insert(a) {
+                break;
+            }
+            cur = doc.get(a).and_then(|x| x.parent());
+        }
+    }
+
+    if scopes.is_empty() {
+        // Nothing can have changed (a text edit that no selector or direction reads).
+        return Some(RestyleOutcome::default());
+    }
+
+    // ---- walk ----
+    let sibling_index = SiblingIndex::build(doc);
+    let index = RuleIndex::build(sheets, vp);
+    if index.has_first_line {
+        return None;
+    }
+    let containers = crate::ContainerSizes::default();
+    let mut out_changes: Vec<(NodeId, ChangeKind)> = Vec::new();
+    let mut kind = ChangeKind::None;
+    let mut recomputed = 0usize;
+    let (rem, hasher, generated) = (inc.rem, inc.hasher.clone(), inc.generated_bytes);
+    let (final_rem, final_generated, ok) = {
+        let mut pass = Pass::new(
+            doc,
+            sheets,
+            vp,
+            &containers,
+            styled,
+            &sibling_index,
+            (rem, hasher, generated),
+            index,
+        );
+        struct Frame {
+            next: Option<NodeId>,
+            all: bool,
+            influence: bool,
+        }
+        let mut stack = vec![Frame {
+            next: doc.node(doc.root()).first_child(),
+            all: false,
+            influence: false,
+        }];
+        let mut changed: Vec<(NodeId, crate::PseudoSet, Option<crate::ComputedStyle>)> = Vec::new();
+        while let Some(top) = stack.last_mut() {
+            let Some(c) = top.next else {
+                stack.pop();
+                continue;
+            };
+            top.next = doc.node(c).next_sibling();
+            let (all, influence) = (top.all, top.influence);
+            if doc.element(c).is_none() {
+                // Elements below a node that is not an element (template contents) are styled
+                // as roots, without a parent style: only what is dirty or on the way to it.
+                if all || on_path.contains(&c) {
+                    stack.push(Frame {
+                        next: doc.node(c).first_child(),
+                        all,
+                        influence: false,
+                    });
+                }
+                continue;
+            }
+            let scope = scopes.get(&c).copied();
+            if !(all || influence || scope.is_some() || on_path.contains(&c)) {
+                continue;
+            }
+            // A `style` attribute that starts using container query units needs the layout of
+            // the containers first: full restyle.
+            if doc
+                .element(c)
+                .and_then(|e| e.attr("style"))
+                .is_some_and(crate::mentions_cq_units)
+            {
+                return None;
+            }
+            let v = pass.visit(c)?;
+            recomputed += 1;
+            changed.push((c, v.old_pseudos, v.old));
+            stack.push(Frame {
+                next: doc.node(c).first_child(),
+                all: all || scope == Some(Scope::Subtree),
+                influence: v.influence,
+            });
+            if pass.rem_changed || pass.capped() {
+                return None;
+            }
+        }
+        let (_, capped, rem, generated, _) = pass.finish();
+        // Classify after the walk: the pass holds the styled document.
+        let ok = !capped;
+        for (node, old_pseudos, old) in changed {
+            let k = classify_visit(styled, node, old.as_ref(), &old_pseudos);
+            if k != ChangeKind::None {
+                out_changes.push((node, k));
+                kind = kind.max(k);
+            }
+        }
+        (rem, generated, ok)
+    };
+    if !ok {
+        return None;
+    }
+    if let Some(inc) = styled.inc_mut() {
+        inc.rem = final_rem;
+        inc.generated_bytes = final_generated;
+    }
+    Some(RestyleOutcome {
+        changes: out_changes,
+        kind,
+        recomputed,
+    })
+}
+
+fn classify_visit(
+    styled: &StyledDocument,
+    node: NodeId,
+    old: Option<&crate::ComputedStyle>,
+    old_pseudos: &crate::PseudoSet,
+) -> ChangeKind {
+    let Some(new) = styled.get(node) else {
+        return ChangeKind::BoxTree;
+    };
+    let mut kind = match old {
+        None => return ChangeKind::BoxTree,
+        Some(old) => classify(old, new),
+    };
+    let new_pseudos = styled.pseudos(node);
+    if new_pseudos != *old_pseudos {
+        kind = kind.max(crate::PseudoSet::change_kind(old_pseudos, &new_pseudos));
+    }
+    kind
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Origin, parse_stylesheet};
+
+    fn features(css: &str) -> Features {
+        scan_features(&[&parse_stylesheet(css, Origin::Author)])
+    }
+
+    #[test]
+    fn names_are_recorded_by_position() {
+        let f =
+            features(".a .b { color: red } [data-x] > span { color: red } #i + p { color: red }");
+        assert!(f.anc.classes && f.anc.attr_matters("data-x"));
+        assert!(!f.anc.ids && !f.anc.attr_matters("data-y"));
+        assert!(f.sib.ids && !f.sib.classes);
+        assert!(!f.global);
+        // The rightmost compound is the element itself: no widening.
+        let f = features(".b { color: red } p.c { color: red }");
+        assert_eq!(f, Features::default());
+    }
+
+    #[test]
+    fn has_with_a_tagged_anchor_is_bounded_and_the_rest_is_global() {
+        let f =
+            features("details:not(:has(> summary)) { color: red } section:has(.a) { color: red }");
+        assert!(!f.global);
+        assert!(f.has_tags.contains("details") && f.has_tags.contains("section"));
+        assert!(features(".x:has(.a) { color: red }").global);
+        assert!(features("div:has(+ p) { color: red }").global);
+        assert!(features("input:checked { color: red }").global);
+        assert!(!features("input:required { color: red }").global);
+    }
+
+    #[test]
+    fn state_and_nth_of_widen_by_position() {
+        let f = features("a:hover span { color: red }");
+        assert!(f.anc.all && !f.sib.all);
+        let f = features(":nth-child(2n of .a) { color: red }");
+        assert!(f.sib.classes);
+        let f = features(".a:focus + .b { color: red }");
+        assert!(f.sib.all);
+        // `:disabled` reads ancestors even on the rightmost compound.
+        let f = features("input:disabled { color: red }");
+        assert!(f.anc.attr_matters("disabled") && !f.anc.attr_matters("class"));
+        assert!(features("textarea:placeholder-shown { color: red }").text);
+    }
+}

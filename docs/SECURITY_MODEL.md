@@ -569,6 +569,18 @@ Known limits of these controls:
   relayout. The log is off while the parser builds the tree, so a document costs nothing until it
   is edited. A record is two ids and, for an attribute, a name; a `Children` record holds the ids
   of the nodes inserted or removed by that one call.
+- The incremental restyle (`lode_css::restyle`) takes at most `MAX_RESTYLE_ROOTS` (4096) dirty
+  roots, at most 16 attribute names per root (more makes the root a whole-subtree root), and
+  otherwise returns `None` so the caller restyles everything. It reuses the cascade's budgets
+  (rule matching, `:has()`, custom property substitution, generated content, `dir=auto`) with
+  fresh counters per call and gives up (`None`) if any of them runs out, because a spent budget
+  makes results depend on the order of the walk; the generated-content total carries over as an
+  upper bound, so repeated incremental updates cannot exceed the document cap. Per element it
+  stores one `Extra` (24 bytes) and one shared custom property map handle (16 bytes), and the
+  walk recomputes each ancestor of a dirty element once, so one call costs at most the nodes it
+  recomputes plus an O(nodes) sibling index and the rule index. A paint-only update clones no
+  layout; the patch (`lode_layout::patch_background`) refuses anything it cannot prove equal to a
+  fresh layout.
 - Dirty bits are one byte per node, allocated when the first mutation of a flush is absorbed;
   marking a node walks its ancestors and stops at the first one already marked, so a flush costs
   at most the cap times the tree depth.
@@ -824,6 +836,37 @@ Planned, for the phases that need them:
 - Script isolation (phase 7)
 - Process isolation, evaluated in phases 6 to 8
 
+### Content Security Policy (`lode-net::csp`, `lodestone::csp`)
+
+The page's policy is the `Content-Security-Policy` header fields of its response plus its
+`<meta http-equiv="Content-Security-Policy">` elements (a child of `<head>`, not inside a
+`<template>`); `file:` and embedder-loaded (`load_html`) pages have no header policy, the meta one
+applies. Every policy must allow. Enforced: `default-src`, `style-src`, `style-src-elem`,
+`style-src-attr`, `img-src`, `font-src` for stylesheets, images (including CSS images and the
+favicon URLs offered to the embedder) and fonts, and inline styles (`'unsafe-inline'`,
+`'nonce-...'` for `<style>`; a blocked `<style>` is not parsed, blocked `style` attributes are
+ignored by the cascade). Lodestone runs no scripts, so script directives are not parsed (they are
+unknown directives, which are ignored). The check wraps the embedder's `ResourcePolicy`, so it runs
+before every request, for `data:` and `file:` loads too, and on every redirect hop (the final URL
+is the last hop); a blocked load makes no request. Not enforced: `-Report-Only` headers and any
+reporting, hash sources (they never match; their presence still disables `'unsafe-inline'` for
+`<style>`, so the failure is closed), `nonce` on `<link>`, `upgrade-insecure-requests`
+(recognised, not applied). A `<meta>` policy applies to the whole document.
+
+Caps (an input over a cap is replaced by a policy that blocks everything the parser knows, never
+by a truncated, weaker one):
+
+- 16 KiB per header field or `<meta content>` value.
+- 16 policies per document (headers and meta together); the 17th and later become one block-all
+  policy.
+- 32 directive names per policy (unknown ones count).
+- 64 source expressions per directive, 1 KiB per token.
+- Matching is linear in the source count; no regular expressions, no recursion. Nonce and path
+  comparisons are exact after percent-decoding.
+
+`lode-fuzz csp` checks that any input parses and matches without a panic and that `'none'` as the
+first directive never allows.
+
 ### Network workers and cancellation (`lodestone`, phase 6 M3.2)
 
 - A fixed pool of 4 threads per `Engine` (`lode-net-0` to `lode-net-3`), started on the first
@@ -1027,6 +1070,27 @@ Known remaining gaps (not fixed, by decision or scope):
 - Sites have no public suffix list (stricter than browsers, see Origins).
 - Time-of-check differences between a `file:` path check and its read (a symlink swapped in between) are not
   addressed: the loader opens the path it checked with `metadata` but does not pin the handle.
+
+### JavaScript evaluation gate (`lode-js`, D11)
+
+`crates/lode-js` is an evaluation crate: nothing in `lodestone` or `lode-shell` depends on it, no
+page script runs, and nothing here changes the status "no JavaScript" above. Its caps, for whoever
+wires it in at phase 7 (measurements in `docs/design/JS_GATE.md`):
+
+- Source size: 1 MiB (`Limits::max_source_bytes`), checked in bytes before parsing.
+- Parser stack: Boa's parser is recursive and aborts the process on native stack overflow, so
+  source is refused before parsing when bracket nesting exceeds 64 (`max_nesting`) or a run of
+  prefix-operator characters exceeds 128 (`max_operator_run`). The scan is lexical and
+  over-approximating; it does not cover every recursive construct (a 100 000-long `a?b:` chain still
+  aborts), so scripts must also run on a thread with a large explicit stack (64 MiB or more).
+- Runtime: 1 000 000 loop iterations per call frame, recursion depth 256, 10 240 VM stack values
+  (Boa `RuntimeLimits`; the first two are not catchable by script).
+- Wall clock: 1 s deadline, cooperative (Boa's budgeted async evaluation, checked every 256 cycles);
+  the context is poisoned afterwards and must be dropped.
+- **Not bounded** (open risks for phase 7): a single long native call (huge `sort`, `fill`,
+  catastrophic regular expression) is never interrupted; Boa 0.22 has no heap limit and no string
+  length cap, so `s += s` makes the allocator fail and the process abort. Both need a sandboxed
+  renderer process or an address-space limit (D12), or upstream changes.
 
 ## Review checklist (planned)
 
