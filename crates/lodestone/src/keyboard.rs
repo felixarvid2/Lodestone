@@ -16,8 +16,10 @@
 //!   `tabindex` in tree order, wrapping around. Elements with `display: none`, a `visibility`
 //!   other than `visible` (on the element itself) or no box with an area are skipped. Tab from a
 //!   focused element that is not in that sequence (a negative `tabindex`) starts at the first
-//!   (Shift+Tab: last) element. Keyboard focus scrolls the element into view (through its scroll containers, then the page) with the least
-//!   movement and makes it match `:focus-visible`; pointer focus does not.
+//!   (Shift+Tab: last) element. Keyboard focus scrolls the element's `scroll-margin` area into
+//!   view (through its scroll containers, then the page, whose region excludes the root
+//!   element's `scroll-padding`) with the least movement and makes it match
+//!   `:focus-visible`; pointer focus does not.
 //! - **Enter** on a focused `a[href]` activates it like a click (same followable schemes,
 //!   delegate and policy path; Ctrl or Meta gives [`crate::ViewEvent::OpenInNewViewRequested`]).
 //!
@@ -273,15 +275,19 @@ impl View {
         self.scroll_into_view(rect);
     }
 
-    /// Scrolls the least that brings `rect` (document space) into the viewport; a rect taller
-    /// than the viewport is aligned to the top.
+    /// Scrolls the least that brings `rect` (document space) into the viewport's optimal
+    /// viewing region (the viewport minus the root element's `scroll-padding`); a rect taller
+    /// than that region is aligned to its top.
     fn scroll_into_view(&mut self, rect: Rect) {
         let h = self.viewport.css_size().height;
+        let (pt, pb) = self.page_scroll_padding();
+        let start = self.scroll_y + pt;
+        let end = (self.scroll_y + h - pb).max(start);
         let (top, bottom) = (rect.y, rect.y + rect.height);
-        let dy = if top < self.scroll_y || rect.height > h {
-            top - self.scroll_y
-        } else if bottom > self.scroll_y + h {
-            bottom - (self.scroll_y + h)
+        let dy = if top < start || rect.height > end - start {
+            top - start
+        } else if bottom > end {
+            bottom - end
         } else {
             0.0
         };

@@ -13,7 +13,9 @@
 //!   a box of its own (an empty inline `<a name>`, `display: none`) uses the first box or text
 //!   that follows it in tree order.
 //!   Scroll containers around the target scroll it to their top edge too (the page then scrolls
-//!   to where the target ended up); see the `scroll` module. Horizontal alignment is not done.
+//!   to where the target ended up); see the `scroll` module. The target's `scroll-margin` and
+//!   the `scroll-padding` of each box (the viewport takes the root element's) move the aligned
+//!   edges (CSS Scroll Snap 1 §3). Horizontal alignment is not done.
 //! - Every history entry remembers the scroll position it had when it was left; back and forward
 //!   restore it (clamped to the document), after the page was rebuilt or between fragment
 //!   entries. Reload and new navigations start at the top (or the fragment's target).
@@ -264,7 +266,10 @@ impl View {
                 height: 0.0,
             })
         };
-        self.reveal_in_containers(node, rect, true).y.max(0.0)
+        let y = self.reveal_in_containers(node, rect, true).y;
+        // The viewport's optimal viewing region starts below its `scroll-padding-top`.
+        let (top, _) = self.page_scroll_padding();
+        (y - top).max(0.0)
     }
 
     /// Gives the current page an opaque origin (`load_html`, error pages).

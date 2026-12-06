@@ -1972,6 +1972,14 @@ pub struct ComputedStyle {
     pub background_color_clip: BackgroundBox,
     pub margin: Edges<LengthPercentageAuto>,
     pub padding: Edges<LengthPercentage>,
+    /// `scroll-margin` (CSS Scroll Snap 1 §3.2, not inherited): how far the element's scroll
+    /// snap area grows beyond its border box, in px per side (may be negative).
+    pub scroll_margin: Edges<f32>,
+    /// `scroll-padding` (CSS Scroll Snap 1 §3.3, not inherited): the inset of a scroll
+    /// container's optimal viewing region per side; `None` is `auto` (treated as 0).
+    /// Percentages are of the scrollport width (left, right) or height (top, bottom) and are
+    /// resolved when a box is scrolled into view.
+    pub scroll_padding: Edges<Option<LengthPercentage>>,
     /// px; already 0 where the side's style is `none`.
     pub border_width: Edges<f32>,
     pub border_style: Edges<BorderStyle>,
@@ -2236,6 +2244,8 @@ impl Default for ComputedStyle {
             background_color_clip: BackgroundBox::BorderBox,
             margin: Edges::all(LengthPercentageAuto::Px(0.0)),
             padding: Edges::all(LengthPercentage::Px(0.0)),
+            scroll_margin: Edges::all(0.0),
+            scroll_padding: Edges::all(None),
             border_width: Edges::all(0.0),
             border_style: Edges::all(BorderStyle::None),
             border_color: Edges::all(Color::BLACK),

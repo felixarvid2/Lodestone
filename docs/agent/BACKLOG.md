@@ -1116,9 +1116,16 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
 
 ## CSS, layout and paint, part 13
 
-- [ ] `scroll-margin-*` and `scroll-padding-*` (with the logical and shorthand forms), used when
+- [x] `scroll-margin-*` and `scroll-padding-*` (with the logical and shorthand forms), used when
   fragment navigation and focus scroll a target into view (`lodestone` fragment and keyboard code).
   Tests through the `lodestone` API for the final scroll offset.
+  Done: both shorthands (1-4 values) and their physical and flow-relative longhands in `lode-css`
+  (`scroll-margin` lengths, negative allowed; `scroll-padding` `auto` or non-negative
+  length-percentage), not inherited. `reveal_in_containers` grows the target by its `scroll-margin`
+  and insets each container's port by its `scroll-padding`; fragment navigation and focus also use
+  the viewport region inset by the root element's `scroll-padding` (percentages of the scrollport).
+  `lode-fuzz` generates both properties, with an adversarial regression test. 12 CSS tests,
+  5 `@supports` cases and 8 `lodestone` tests (`tests/scroll_snap.rs`).
 - [ ] `font-kerning: auto | normal | none` (the `kern` OpenType feature through the existing
   feature list in lode-text) and `font-size-adjust: none | <number> | ex-height <number>` (scale the
   used font size so the x-height ratio matches). Tests: glyph advances with and without kerning

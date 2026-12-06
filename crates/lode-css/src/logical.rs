@@ -12,7 +12,8 @@
 //! syntax, CSS-wide keywords and `var()` behave as for the physical property.
 //!
 //! Handled: `margin-*`, `padding-*`, `inset-*`, `border-{inline,block}[-start|-end][-width|
-//! -style|-color]`, and `[min-|max-]{inline,block}-size`. A two-value shorthand (`margin-inline:
+//! -style|-color]`, `scroll-{margin,padding}-{inline,block}[-start|-end]`, and
+//! `[min-|max-]{inline,block}-size`. A two-value shorthand (`margin-inline:
 //! 1px 2px`) is split into its components before `var()` substitution, so a `var()` that expands
 //! to two values inside such a shorthand is invalid at computed-value time.
 
@@ -71,9 +72,21 @@ pub(crate) fn expand(name: &str, toks: &[Token]) -> Option<Result<Vec<Sub>, Stri
     if let Some(p) = physical_size {
         return Some(Ok(vec![same(p, toks)]));
     }
-    let (base, rest) = ["margin", "padding", "inset", "border"]
-        .iter()
-        .find_map(|b| Some((*b, name.strip_prefix(b)?.strip_prefix('-')?)))?;
+    let (base, rest) = [
+        "margin",
+        "padding",
+        "inset",
+        "border",
+        "scroll-margin",
+        "scroll-padding",
+    ]
+    .iter()
+    .find_map(|b| Some((*b, name.strip_prefix(b)?.strip_prefix('-')?)))?;
+    // The bare `scroll-margin` / `scroll-padding` shorthand takes one to four values; the
+    // logical names are per axis or side only (the physical parser handles the shorthand).
+    if rest.is_empty() && base.starts_with("scroll-") {
+        return None;
+    }
     let (inline, rest) = if let Some(r) = rest.strip_prefix("inline") {
         (true, r)
     } else {

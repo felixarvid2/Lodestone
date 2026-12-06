@@ -218,6 +218,11 @@ mod tests {
         assert!(t("(width: 2ch)"));
         assert!(t("(COLOR: RED)"));
         assert!(t("(margin: 1px 2px)"));
+        assert!(t("(scroll-margin: 1px 2px)"));
+        assert!(t("(scroll-padding: auto)"));
+        assert!(f("(scroll-margin: 5%)"));
+        assert!(f("(scroll-padding: -1px)"));
+        assert!(f("(scroll-padding: auto -1px)"));
         assert!(t("(color: red !important)"));
         assert!(t("(color: var(--x))"));
         assert!(t("(--anything: 1 2 {x})"));

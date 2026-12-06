@@ -611,7 +611,7 @@ note = "Phase 6. http(s) documents load through an embedder Fetcher on a worker 
 [[category.feature]]
 name = "Fragment navigation and error pages"
 status = "supported"
-note = "A URL that only changes the fragment (link click, load_url, back/forward) is same-document: no fetch or rebuild, UrlChanged only, scrolls to the id (percent-decoded), else a[name]; empty, top and missing go to the top; a fresh load scrolls to its fragment. View::load_error_page for embedder pages; load_html documents have an opaque document_origin (reported, not yet enforced); elements without a box scroll to the next box, only the viewport scrolls"
+note = "A URL that only changes the fragment (link click, load_url, back/forward) is same-document: no fetch or rebuild, UrlChanged only, scrolls to the id (percent-decoded), else a[name]; empty, top and missing go to the top; a fresh load scrolls to its fragment, through the target's scroll containers and then the viewport (see `scroll-margin` and `scroll-padding`). View::load_error_page for embedder pages; load_html documents have an opaque document_origin (reported, not yet enforced); elements without a box scroll to the next box"
 
 [[category.feature]]
 name = "Hit testing"
@@ -632,6 +632,11 @@ note = "`cursor` keywords (inherited; auto resolves to text over text, the arrow
 name = "Scrolling"
 status = "partial"
 note = "Page scrolling (vertical) and scroll containers (`overflow: auto | scroll`, both axes) from wheel events (`InputEvent::WheelAt`, chained innermost box, ancestors, page), keys (the container around the focused element), Tab focus and fragment navigation; offsets kept across relayout, clamped, dropped on navigation; hit testing follows the scrolled content; no scrollbars, no horizontal page scrolling, no smooth scrolling, no `scroll-behavior`, `overscroll-behavior` or snapping"
+
+[[category.feature]]
+name = "`scroll-margin` and `scroll-padding`"
+status = "supported"
+note = "Physical and flow-relative longhands and the one-to-four-value shorthands; `scroll-margin` takes lengths (negative allowed) and `scroll-padding` `auto` or non-negative length-percentages. Fragment navigation and Tab focus align the target's margin box within each scroll container's optimal viewing region and then the viewport's (the root element's `scroll-padding`); they do not affect wheel or key scrolling; no snapping"
 
 [[category.feature]]
 name = "JavaScript"

@@ -105,7 +105,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 - CSS Syntax 3 tokenizer and parser: **Implemented** (minimal scope)
 - CSS Logical Properties 1 (`lode-css`, `logical.rs`): **Implemented** for `margin-`, `padding-`,
-  `inset-` and `border-` `{inline,block}[-start|-end][-width|-style|-color]`, `{,min-,max-}{inline,
+  `inset-` and `border-` `{inline,block}[-start|-end][-width|-style|-color]`,
+  `scroll-{margin,padding}-{inline,block}[-start|-end]`, `{,min-,max-}{inline,
   block}-size` and the `inset` shorthand. Writing mode is always `horizontal-tb`: block-start/-end
   are top/bottom, `inline-size` is `width`, and those names are rewritten when parsing. The inline
   axis depends on `direction` (inline-start is left under `ltr`, right under `rtl`): the parser
@@ -118,7 +119,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   is resolved from the text after the cascade; a `direction` set with `var()` counts as inherited;
   a two-value logical shorthand with `var()` is split before substitution, so a `var()` holding
   two values is invalid at computed-value time. Not supported: logical `overflow-*`,
-  `border-*-radius`, `scroll-*`, `float`/`clear`/`text-align` values, vertical writing modes.
+  `border-*-radius`, `float`/`clear`/`text-align` values, vertical writing modes.
 - CSS Box Alignment 3 `place-items`, `place-content`, `place-self`: **Implemented** as shorthands for
   the `align-*` and `justify-*` longhands (one value sets both and must be valid for both, so
   `place-items: auto` is invalid; `place-self` takes `auto`).
@@ -1346,9 +1347,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   deltas) chains innermost box, ancestors, page; `overflow: hidden` is not user-scrollable but
   `View::set_scroll_offset_of` scrolls it; keys scroll the container around the focused element; Tab focus
   and fragments scroll through the container ancestors. Not supported: scrollbars (none painted, no gutter),
-  `scroll-behavior`, `overscroll-behavior`, scroll snapping, `overflow-anchor`, `scroll-padding` and
-  `scroll-margin`, scrolling by dragging, horizontal scrolling of the page. `position: sticky` inside a
-  container uses its scrolled padding box as scrollport; the viewport-level sticky offset is unchanged.
+  `scroll-behavior`, `overscroll-behavior`, scroll snapping, `overflow-anchor`, scrolling by dragging,
+  horizontal scrolling of the page. `position: sticky` inside a container uses its scrolled padding box
+  as scrollport; the viewport-level sticky offset is unchanged.
+- `scroll-margin` and `scroll-padding` (CSS Scroll Snap 1 §3): **Implemented**. Both are shorthands
+  of one to four values and physical (or flow-relative, per `direction`) longhands; `scroll-margin`
+  takes any length (negative allowed) and `scroll-padding` `auto` or a non-negative
+  length-percentage (of the scrollport width or height). They are not inherited and do not affect the
+  wheel, keys or `View::set_scroll_offset_of`. Fragment navigation aligns the target's margin box to
+  the top of each scroll container's optimal viewing region (its padding box inset by its
+  `scroll-padding`) and then the viewport's, which the root element's `scroll-padding` insets; Tab
+  focus uses the same regions for the least movement. No snapping.
 - `text-wrap-mode: wrap | nowrap`, `text-wrap-style: auto | balance` and the `text-wrap` shorthand
   (CSS Text 4 §5): **Implemented** (partial). `text-wrap-mode` and `text-wrap-style` are inherited. Soft
   wrapping follows `text-wrap-mode` alone; the `white-space` shorthand sets it as in Text 4 (`pre`
@@ -1425,7 +1434,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `LoadFinished`. A fresh load scrolls to its fragment. Limits: an element without a box (empty
   inline anchor, `display: none`) scrolls to the next box in tree order; scroll containers other
   than the viewport are scrolled too: the target's scroll containers align it to their top edge and the page
-  follows (horizontal alignment is not done).
+  follows (the target's `scroll-margin` and the `scroll-padding` of each box move those edges;
+  horizontal alignment is not done).
 - `EmbedderDelegate`: only `navigation_request` exists. **Implemented**. Resource and permission
   decisions are **Planned** with phase 6.
 - `lode-shell` PNG output: **Implemented**
@@ -1455,7 +1465,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   PageUp/PageDown/Space/Shift+Space a viewport minus 10%, Home/End the ends (clamped). Focus: `a[href]` and
   elements with an integer `tabindex` (negative: pointer-focusable only); Tab / Shift+Tab visit positive
   `tabindex` first, then 0 and links in tree order, wrapping, skipping `display: none`, non-visible
-  `visibility` and box-less elements, and scroll the element into view. A press focuses the nearest
+  `visibility` and box-less elements, and scroll the element's `scroll-margin` area into the
+  viewport inset by the root element's `scroll-padding`. A press focuses the nearest
   focusable element or clears focus. `:focus-visible` (keyboard only) gets a UA ring (`outline: 2px solid
   #1A73E8`). Enter on a focused link activates it like a click (Ctrl/Meta+Enter: new view). No
   `FocusChanged` event (`View::focused_id` instead). **Implemented** (partial). Not done: text input,

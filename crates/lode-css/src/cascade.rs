@@ -698,6 +698,24 @@ fn calc_px(c: &SCalc, ctx: &Ctx, base: f32) -> f32 {
     }
 }
 
+/// A length-only specified `Lp` in px: percentages cannot occur (the parser rejects them) and
+/// a computed `calc()` is evaluated against 0.
+fn resolve_length(v: &Lp, ctx: &Ctx) -> f32 {
+    match resolve_lp(v, ctx) {
+        LengthPercentage::Px(px) => px,
+        LengthPercentage::Percent(_) => 0.0,
+        LengthPercentage::Calc(c) => c.resolve(0.0),
+    }
+}
+
+/// `v`, non-negative on each axis (`scroll-padding`); a negative `calc()` is clamped.
+fn clamp_lp_non_negative(v: LengthPercentage) -> LengthPercentage {
+    match v {
+        LengthPercentage::Px(p) => LengthPercentage::Px(clamp_non_negative(p)),
+        other => other,
+    }
+}
+
 fn resolve_lp(v: &Lp, ctx: &Ctx) -> LengthPercentage {
     match v {
         Lp::Len(l) => LengthPercentage::Px(clamp_length(l.resolve(ctx))),
@@ -1841,6 +1859,21 @@ fn compute_element(
             Act::Initial => LengthPercentage::Px(0.0),
             Act::Value(Value::Lp(v)) => resolve_lp(v, &ctx),
             Act::Value(_) => LengthPercentage::Px(0.0),
+        };
+        *pick(&mut s.scroll_margin, side) = match act(cascaded, Prop::scroll_margin(side)) {
+            Act::Inherit => get(&parent.scroll_margin, side),
+            Act::Initial => 0.0,
+            Act::Value(Value::Lp(v)) => resolve_length(v, &ctx),
+            Act::Value(_) => 0.0,
+        };
+        *pick(&mut s.scroll_padding, side) = match act(cascaded, Prop::scroll_padding(side)) {
+            Act::Inherit => get(&parent.scroll_padding, side),
+            Act::Initial => None,
+            Act::Value(Value::ScrollPadding(None)) => None,
+            Act::Value(Value::ScrollPadding(Some(v))) => {
+                Some(clamp_lp_non_negative(resolve_lp(v, &ctx)))
+            }
+            Act::Value(_) => None,
         };
         let style = match act(cascaded, Prop::border_style(side)) {
             Act::Inherit => get(&parent.border_style, side),

@@ -205,6 +205,28 @@ fn extreme_position_offsets() {
 }
 
 #[test]
+fn hostile_scroll_margins_and_paddings() {
+    let css = "div{scroll-margin:1e30px -1e30px 1e308px -1e308px;\
+               scroll-padding:calc(1e30px*1e30) 50% 1e9px auto;overflow:auto;height:20px}\
+               html{scroll-padding-top:calc(1e999px)}";
+    let body = format!(
+        "{}{}{}",
+        "<div>".repeat(200),
+        "<p id=x>text</p>",
+        "</div>".repeat(200)
+    );
+    run_all("scroll margins", &page(css, &body));
+    fuzz_css(css.as_bytes());
+    fuzz_style_attr(css.as_bytes());
+    // Over-long shorthands and the logical forms on deep nesting stay bounded.
+    let long = format!(
+        "div{{scroll-margin:{};scroll-padding-inline:1px 2px}}",
+        "1px ".repeat(1000)
+    );
+    run_all("scroll margins long", &page(&long, &"<div>".repeat(200)));
+}
+
+#[test]
 fn huge_ol_start_and_markers() {
     let mut body = String::new();
     for start in [
