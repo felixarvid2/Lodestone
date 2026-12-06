@@ -101,6 +101,13 @@ pub(crate) struct BarDrag {
     grab: f32,
 }
 
+impl BarDrag {
+    /// The scroll container whose thumb is dragged (`None`: the viewport).
+    pub(crate) fn owner(&self) -> Option<NodeId> {
+        self.owner
+    }
+}
+
 fn inset_of(thickness: f32) -> f32 {
     thickness / 4.0
 }

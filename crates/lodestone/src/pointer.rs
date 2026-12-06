@@ -88,13 +88,13 @@ pub(crate) struct PointerState {
     cursor: Option<Cursor>,
     link: Option<Url>,
     /// The press in progress: button and the link it started on.
-    press: Option<(PointerButton, Option<NodeId>)>,
+    pub(crate) press: Option<(PointerButton, Option<NodeId>)>,
     /// The checkbox or radio a primary press started on (see the `forms` module).
     pub(crate) control_press: Option<NodeId>,
     /// The `details` a primary press started on the summary of (see the `details` module).
     pub(crate) details_press: Option<NodeId>,
     /// The element a primary press hit, for the click of an image document.
-    image_press: Option<NodeId>,
+    pub(crate) image_press: Option<NodeId>,
     /// The range slider a primary press started on; moving sets its value (see `forms`).
     pub(crate) range_drag: Option<NodeId>,
     /// The text field or textarea a primary press put the caret in; moving selects (see `forms`).
