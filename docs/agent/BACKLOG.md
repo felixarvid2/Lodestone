@@ -1244,6 +1244,28 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   disabled-looking button (no picker, never submitted); `<dialog open>` centred, closed hidden.
   Not done: date/time pickers, `showModal`/`::backdrop`, datalist, vertical sliders, tick marks.
 
+## Interaction and resources, part 14 (Claude sessions)
+
+Embedder-facing work after M3 (toward the Ferrite integration, phase H of
+`docs/LONG_TERM_PLAN.md`). It needs public API changes, so these items are for Claude sessions;
+DeepSeek agents skip them.
+
+- [ ] (claimed: claude) Downloads: a document response with `Content-Disposition: attachment`, a
+  link with the `download` attribute (same origin, else a normal navigation), or a MIME type that
+  cannot be rendered becomes `ViewEvent::DownloadRequested { nav, url, suggested_filename, mime }`
+  instead of `LoadError::NotRenderable`; the filename is sanitised (RFC 6266 `filename*`, path
+  separators and control characters removed, length cap). The engine never writes files.
+- [ ] (claimed: claude) Image documents: navigating to an `image/*` response renders the image
+  centred on a dark background (scaled down to fit, a click toggles the actual size), with the
+  title "name (W×H)".
+- [ ] (claimed: claude) `Referrer-Policy`: the response header, `<meta name=referrer>` and the
+  `referrerpolicy` attribute on `<a>`, `<area>`, `<img>`, `<link>` and forms (`rel=noreferrer` on
+  links), feeding the existing `referrer_for` for navigations and subresources.
+- [ ] (claimed: claude) Context menu information: `View::context_info(x, y)` with the link (URL and
+  text), the image (URL and alt), the selected text and whether the point is in an editable field;
+  a right click (secondary button) emits `ViewEvent::ContextMenuRequested` and does not activate
+  links; `lode-shell` gets Alt+Left/Right (back/forward), F5 (reload) and Escape (stop).
+
 ## CSS, layout and paint, part 13
 
 - [ ] `scroll-margin-*` and `scroll-padding-*` (with the logical and shorthand forms), used when
