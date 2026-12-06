@@ -110,7 +110,13 @@ fn run(options: &Options) -> Result<(), String> {
         if options.cookies {
             fetcher = fetcher.with_cookie_jar(lode_net::CookieJar::new());
         }
-        services.fetcher = Some(Arc::new(fetcher));
+        // The HTTP memory cache (RFC 9111, private, in memory) wraps the fetcher; `--no-cache`
+        // leaves it out. The cookie jar sits below it, which is fine for one user.
+        services.fetcher = if options.no_cache {
+            Some(Arc::new(fetcher))
+        } else {
+            Some(Arc::new(lode_net::CachingFetcher::new(fetcher)))
+        };
     }
     let mut view = engine.create_view_with(config, services);
     // In a window the shell drives the view the way an embedder with an event loop does: loads

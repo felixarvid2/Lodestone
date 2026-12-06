@@ -83,6 +83,10 @@ pub(crate) struct PointerState {
     press: Option<(PointerButton, Option<NodeId>)>,
     /// The checkbox or radio a primary press started on (see the `forms` module).
     pub(crate) control_press: Option<NodeId>,
+    /// The `details` a primary press started on the summary of (see the `details` module).
+    pub(crate) details_press: Option<NodeId>,
+    /// The text field or textarea a primary press put the caret in; moving selects (see `forms`).
+    pub(crate) field_drag: Option<NodeId>,
     /// The scrollbar thumb being dragged (see the `scrollbar` module).
     pub(crate) bar_drag: Option<crate::scrollbar::BarDrag>,
 }
@@ -171,6 +175,7 @@ impl View {
             return;
         }
         self.selection_drag(x, y);
+        self.forms_drag(x, y);
         let target = self.pointer_target(x, y);
         self.set_hover(target.as_ref().map(|t| t.element));
         self.report_pointer(target.as_ref());
@@ -189,7 +194,8 @@ impl View {
         self.focus_for_press(target.as_ref().map(|t| t.element));
         if button == PointerButton::Primary {
             self.set_active(target.as_ref().map(|t| t.element));
-            self.forms_press(target.as_ref().map(|t| t.element));
+            self.forms_press(target.as_ref().map(|t| t.element), x, y);
+            self.details_press(x, y);
         }
         self.pointer.press = target
             .as_ref()
@@ -207,6 +213,7 @@ impl View {
         if button == PointerButton::Primary {
             self.set_active(None);
             self.forms_release(target.as_ref().map(|t| t.element));
+            self.details_release(x, y);
         }
         let press = match self.pointer.press {
             Some((b, link)) if b == button => {

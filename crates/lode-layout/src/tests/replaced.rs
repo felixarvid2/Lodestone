@@ -27,7 +27,7 @@ fn img_box(natural: Option<(u32, u32)>, f: impl FnOnce(&mut ComputedStyle)) -> L
     let img = d.el(p, "img", s);
     let mut images = ImageMap::new();
     if let Some((w, h)) = natural {
-        images.insert(img, image(w, h));
+        images.insert(img, image(w, h).into());
     }
     let t = layout_images(&d.doc, &d.styles, &FakeText, VIEWPORT, None, &images);
     get_any(&t, img).clone()
@@ -144,7 +144,7 @@ fn inline_image_sits_on_the_baseline_and_makes_the_line_tall() {
     let img = d.el(p, "img", inline());
     d.text(p, "cd");
     let mut images = ImageMap::new();
-    images.insert(img, image(20, 50));
+    images.insert(img, image(20, 50).into());
     let t = layout_images(&d.doc, &d.styles, &FakeText, VIEWPORT, None, &images);
     let pb = get(&t, p);
     assert_eq!(pb.lines.len(), 1);
@@ -173,7 +173,7 @@ fn block_image_is_block_level_and_auto_margins_centre_it() {
     let img = d.el(body, "img", s);
     let below = d.el(body, "div", sized(10.0));
     let mut images = ImageMap::new();
-    images.insert(img, image(100, 40));
+    images.insert(img, image(100, 40).into());
     let t = layout_images(&d.doc, &d.styles, &FakeText, VIEWPORT, None, &images);
     let b = get(&t, img);
     assert_eq!(size_of(b), (100.0, 40.0));
@@ -190,7 +190,7 @@ fn block_image_does_not_stretch_to_the_container() {
     let (_, body) = d.html_body();
     let img = d.el(body, "img", block());
     let mut images = ImageMap::new();
-    images.insert(img, image(100, 40));
+    images.insert(img, image(100, 40).into());
     let t = layout_images(&d.doc, &d.styles, &FakeText, VIEWPORT, None, &images);
     assert_eq!(size_of(get(&t, img)), (100.0, 40.0));
 }
@@ -203,7 +203,7 @@ fn image_contributes_its_width_to_shrink_to_fit() {
     let holder = d.el(p, "span", ib());
     let img = d.el(holder, "img", inline());
     let mut images = ImageMap::new();
-    images.insert(img, image(70, 10));
+    images.insert(img, image(70, 10).into());
     let t = layout_images(&d.doc, &d.styles, &FakeText, VIEWPORT, None, &images);
     assert_eq!(get_any(&t, holder).dimensions.content.width, 70.0);
 }
@@ -216,7 +216,7 @@ fn image_children_and_generated_content_are_ignored() {
     let img = d.el(p, "img", inline());
     d.text(img, "fallback");
     let mut images = ImageMap::new();
-    images.insert(img, image(5, 5));
+    images.insert(img, image(5, 5).into());
     let t = layout_images(&d.doc, &d.styles, &FakeText, VIEWPORT, None, &images);
     let b = get_any(&t, img);
     assert!(b.lines.is_empty() && b.children.is_empty());
@@ -239,4 +239,134 @@ fn no_image_map_means_broken_images() {
 fn huge_natural_sizes_stay_finite() {
     let b = img_box(Some((16384, 2048)), |s| s.width = LPA::Px(1e30));
     assert!(b.dimensions.content.width.is_finite() && b.dimensions.content.height.is_finite());
+}
+
+/// An `<img>` of pixel size `w` x `h` and density `density`, styled by `f`.
+fn dense_box(w: u32, h: u32, density: f32, f: impl FnOnce(&mut ComputedStyle)) -> LayoutBox {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, Some(400.0));
+    let mut s = inline();
+    f(&mut s);
+    let img = d.el(p, "img", s);
+    let mut images = ImageMap::new();
+    images.insert(img, crate::ImageEntry::loaded(image(w, h), density));
+    let t = layout_images(&d.doc, &d.styles, &FakeText, VIEWPORT, None, &images);
+    get_any(&t, img).clone()
+}
+
+#[test]
+fn density_divides_the_natural_size() {
+    let b = dense_box(60, 40, 2.0, |_| {});
+    assert_eq!(size_of(&b), (30.0, 20.0));
+    let b = dense_box(60, 40, 1.5, |_| {});
+    assert!(approx(b.dimensions.content.width, 40.0));
+    assert!(approx(b.dimensions.content.height, 80.0 / 3.0));
+    // A density below 1 enlarges the image.
+    let b = dense_box(30, 20, 0.5, |_| {});
+    assert_eq!(size_of(&b), (60.0, 40.0));
+}
+
+#[test]
+fn density_corrects_the_natural_size_when_only_one_side_is_set() {
+    // The ratio is that of the pixels; the density only matters when a size comes from the image.
+    let b = dense_box(60, 40, 2.0, |s| s.width = LPA::Px(90.0));
+    assert_eq!(size_of(&b), (90.0, 60.0));
+    let b = dense_box(60, 40, 2.0, |s| s.height = LPA::Px(10.0));
+    assert_eq!(size_of(&b), (15.0, 10.0));
+    // `aspect-ratio` keeps the natural width (density corrected) and takes the height from it.
+    let b = dense_box(60, 40, 2.0, |s| s.aspect_ratio = Some(1.0));
+    assert_eq!(size_of(&b), (30.0, 30.0));
+}
+
+#[test]
+fn density_limits_apply_to_the_natural_size() {
+    let b = dense_box(400, 200, 2.0, |s| s.max_width = LPA::Px(100.0));
+    assert_eq!(size_of(&b), (100.0, 50.0));
+}
+
+#[test]
+fn absurd_densities_are_clamped_or_ignored() {
+    for d in [0.0, -3.0, f32::NAN, f32::INFINITY] {
+        let b = dense_box(30, 20, d, |_| {});
+        assert_eq!(size_of(&b), (30.0, 20.0));
+    }
+    let b = dense_box(100, 100, 1e9, |_| {});
+    assert_eq!(size_of(&b), (1.0, 1.0));
+    let b = dense_box(100, 100, 1e-9, |_| {});
+    assert_eq!(size_of(&b), (10000.0, 10000.0));
+}
+
+#[test]
+fn pending_image_is_a_replaced_box_without_alt() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, Some(400.0));
+    let mut s = inline();
+    s.width = LPA::Px(30.0);
+    s.height = LPA::Px(20.0);
+    let img = d.el(p, "img", s);
+    d.doc.set_attribute(img, "alt", "words");
+    let mut images = ImageMap::new();
+    images.insert(img, crate::ImageEntry::pending());
+    let t = layout_images(&d.doc, &d.styles, &FakeText, VIEWPORT, None, &images);
+    let b = get_any(&t, img);
+    assert_eq!(size_of(b), (30.0, 20.0));
+    assert!(b.replaced.is_some() && b.lines.is_empty());
+}
+
+#[test]
+fn broken_image_with_alt_lays_out_the_text() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, Some(400.0));
+    let img = d.el(p, "img", inline());
+    d.doc.set_attribute(img, "alt", "  abc  ");
+    let t = d.layout();
+    let b = get_any(&t, img);
+    // Not a replaced box: the box holds the text, 3 characters of 8px.
+    assert!(b.replaced.is_none());
+    assert_eq!(b.dimensions.content.width, 24.0);
+    assert!(b.dimensions.content.height > 0.0);
+}
+
+#[test]
+fn broken_image_with_alt_keeps_specified_size() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, Some(400.0));
+    let mut s = inline();
+    s.width = LPA::Px(100.0);
+    s.height = LPA::Px(50.0);
+    let img = d.el(p, "img", s);
+    d.doc.set_attribute(img, "alt", "abc");
+    let t = d.layout();
+    assert_eq!(size_of(get_any(&t, img)), (100.0, 50.0));
+}
+
+#[test]
+fn broken_image_with_empty_alt_shows_nothing() {
+    for alt in ["", "   "] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = para(&mut d, body, Some(400.0));
+        let img = d.el(p, "img", inline());
+        d.doc.set_attribute(img, "alt", alt);
+        let t = d.layout();
+        let b = get_any(&t, img);
+        assert!(b.replaced.is_some() && b.lines.is_empty());
+        assert_eq!(size_of(b), (0.0, 0.0));
+    }
+}
+
+#[test]
+fn alt_text_is_capped() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, Some(1e6));
+    let img = d.el(p, "img", inline());
+    d.doc.set_attribute(img, "alt", "a".repeat(5000));
+    let t = d.layout();
+    let w = get_any(&t, img).dimensions.content.width;
+    assert_eq!(w, 8.0 * crate::MAX_ALT_CHARS as f32);
 }
