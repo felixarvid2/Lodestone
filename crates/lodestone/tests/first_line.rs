@@ -44,6 +44,8 @@ fn layout_tree(css: &str, body: &str) -> lode_layout::LayoutTree {
             height: 600.0,
         },
     )
+    // Positions in the layout are parent-relative; these tests assert document px.
+    .into_absolute()
 }
 
 #[derive(Debug, Clone, PartialEq)]

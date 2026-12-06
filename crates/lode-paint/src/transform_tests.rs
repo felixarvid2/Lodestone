@@ -523,7 +523,8 @@ fn children_and_borders_move_with_the_box() {
         lbox(r(10.0, 10.0, 30.0, 30.0), Color::TRANSPARENT),
         vec![TF::Translate(px(50.0), px(0.0))],
     );
-    b.children = vec![lbox(r(15.0, 15.0, 10.0, 10.0), BLUE)];
+    // Document (15, 15); relative to the content origin (12, 12) set below.
+    b.children = vec![lbox(r(3.0, 3.0, 10.0, 10.0), BLUE)];
     b.style.border_width = Edges::all(2.0);
     b.style.border_style = Edges::all(BorderStyle::Solid);
     b.style.border_color = Edges::all(RED);
@@ -568,7 +569,8 @@ fn an_inner_clip_is_transformed_with_the_content() {
     );
     b.style.overflow_x = Overflow::Hidden;
     b.style.overflow_y = Overflow::Hidden;
-    b.children = vec![lbox(r(30.0, 45.0, 200.0, 200.0), RED)];
+    // At the box's own content origin (30, 45).
+    b.children = vec![lbox(r(0.0, 0.0, 200.0, 200.0), RED)];
     let img = render(&list_of(vec![b], 100), 100);
     assert!(is(&img, 50, 60, RED_PX, 2));
     // Without the clip the child would reach far past the box; rotated, it would cover the

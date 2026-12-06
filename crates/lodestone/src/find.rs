@@ -394,7 +394,7 @@ impl Page {
         Some((
             p.node,
             lode_layout::Rect {
-                x: r.frag.origin.x + x0,
+                x: r.origin_x + x0,
                 y: r.line.y,
                 width: x1 - x0,
                 height: r.line.height,

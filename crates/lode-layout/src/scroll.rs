@@ -22,8 +22,9 @@ use std::collections::HashMap;
 use lode_css::Overflow;
 use lode_dom::NodeId;
 
+use crate::coords::{shift_children, shift_own_content};
 use crate::text_system::finite;
-use crate::{LayoutBox, LayoutTree, Rect, translate};
+use crate::{LayoutBox, LayoutTree, Point, Rect, content_origin, placed};
 
 /// A box that scrolls (or could be scrolled by script): its geometry for scroll offset zero.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -101,53 +102,64 @@ fn add(acc: &mut Option<(f32, f32, f32, f32)>, r: Rect) {
     });
 }
 
-/// The union of the descendants' extents (see the module documentation).
-fn content_extent(root: &LayoutBox) -> Option<(f32, f32, f32, f32)> {
+/// The union of the descendants' extents, in document px (see the module documentation). `own`
+/// is the document position of the content-box origin of `root`.
+fn content_extent(root: &LayoutBox, own: Point) -> Option<(f32, f32, f32, f32)> {
     let mut acc = None;
-    let mut stack: Vec<&LayoutBox> = vec![root];
-    while let Some(b) = stack.pop() {
+    // (box, document position of its content-box origin)
+    let mut stack: Vec<(&LayoutBox, Point)> = vec![(root, own)];
+    while let Some((b, own)) = stack.pop() {
         for line in &b.lines {
             for f in &line.fragments {
                 add(
                     &mut acc,
                     Rect {
-                        x: f.origin.x,
-                        y: line.rect.y,
+                        x: own.x + f.origin.x,
+                        y: own.y + line.rect.y,
                         width: f.width,
                         height: line.rect.height,
                     },
                 );
             }
             for ib in &line.inline_boxes {
-                add(&mut acc, ib.rect);
+                add(
+                    &mut acc,
+                    Rect {
+                        x: own.x + ib.rect.x,
+                        y: own.y + ib.rect.y,
+                        ..ib.rect
+                    },
+                );
             }
             for a in &line.atomics {
-                add(&mut acc, a.layout.dimensions.border_box());
+                add(&mut acc, placed(&a.layout, own).border_box());
                 if !(a.layout.style.overflow_x.clips() && a.layout.style.overflow_y.clips()) {
-                    stack.push(&a.layout);
+                    stack.push((&a.layout, content_origin(&a.layout, own)));
                 }
             }
         }
         for c in &b.children {
-            add(&mut acc, c.dimensions.border_box());
+            add(&mut acc, placed(c, own).border_box());
             if !(c.style.overflow_x.clips() && c.style.overflow_y.clips()) {
-                stack.push(c);
+                stack.push((c, content_origin(c, own)));
             }
         }
     }
     acc
 }
 
-fn container_of(b: &LayoutBox) -> Option<ScrollContainer> {
+/// The container `b` is, if it is one; `frame` is the document position of the content-box
+/// origin of its parent.
+fn container_of(b: &LayoutBox, frame: Point) -> Option<ScrollContainer> {
     let node = b.node?;
     if !is_container(b) {
         return None;
     }
-    let d = &b.dimensions;
+    let d = placed(b, frame);
     let port = d.padding_box();
     let (mut x0, mut y0) = (port.x, port.y);
     let (mut x1, mut y1) = (port.x + port.width, port.y + port.height);
-    if let Some((_, _, cx1, cy1)) = content_extent(b) {
+    if let Some((_, _, cx1, cy1)) = content_extent(b, content_origin(b, frame)) {
         x1 = x1.max(cx1 + d.padding.right);
         y1 = y1.max(cy1 + d.padding.bottom);
     }
@@ -208,11 +220,15 @@ fn intersect(a: Option<Rect>, b: Rect) -> Rect {
 pub fn scroll_frames(tree: &LayoutTree) -> HashMap<NodeId, ScrollFrame> {
     const BIG: f32 = 1.0e9;
     let mut out = HashMap::new();
-    let mut stack: Vec<(&LayoutBox, Option<Rect>, bool)> =
-        tree.root.iter().map(|b| (b, None, false)).collect();
-    while let Some((b, clip, transformed)) = stack.pop() {
+    // (box, clip, transformed, document position of its parent's content-box origin)
+    let mut stack: Vec<(&LayoutBox, Option<Rect>, bool, Point)> = tree
+        .root
+        .iter()
+        .map(|b| (b, None, false, Point::default()))
+        .collect();
+    while let Some((b, clip, transformed, frame)) = stack.pop() {
         let transformed = transformed || !b.style.transform.is_empty();
-        if let Some(c) = container_of(b) {
+        if let Some(c) = container_of(b, frame) {
             out.insert(
                 c.node,
                 ScrollFrame {
@@ -224,7 +240,7 @@ pub fn scroll_frames(tree: &LayoutTree) -> HashMap<NodeId, ScrollFrame> {
         }
         let (cx, cy) = (b.style.overflow_x.clips(), b.style.overflow_y.clips());
         let inner = if cx || cy {
-            let p = b.dimensions.padding_box();
+            let p = placed(b, frame).padding_box();
             let r = Rect {
                 x: if cx { p.x } else { -BIG },
                 y: if cy { p.y } else { -BIG },
@@ -235,9 +251,14 @@ pub fn scroll_frames(tree: &LayoutTree) -> HashMap<NodeId, ScrollFrame> {
         } else {
             clip
         };
-        stack.extend(b.children.iter().map(|c| (c, inner, transformed)));
+        let own = content_origin(b, frame);
+        stack.extend(b.children.iter().map(|c| (c, inner, transformed, own)));
         for l in &b.lines {
-            stack.extend(l.atomics.iter().map(|a| (&a.layout, inner, transformed)));
+            stack.extend(
+                l.atomics
+                    .iter()
+                    .map(|a| (&a.layout, inner, transformed, own)),
+            );
         }
     }
     out
@@ -248,15 +269,17 @@ pub fn scroll_frames(tree: &LayoutTree) -> HashMap<NodeId, ScrollFrame> {
 /// must be the unscrolled layout.
 pub fn scroll_containers(tree: &LayoutTree) -> Vec<ScrollContainer> {
     let mut out = Vec::new();
-    let mut stack: Vec<&LayoutBox> = tree.root.iter().collect();
-    while let Some(b) = stack.pop() {
-        out.extend(container_of(b));
+    let mut stack: Vec<(&LayoutBox, Point)> =
+        tree.root.iter().map(|b| (b, Point::default())).collect();
+    while let Some((b, frame)) = stack.pop() {
+        out.extend(container_of(b, frame));
+        let own = content_origin(b, frame);
         stack.extend(
             b.lines
                 .iter()
-                .flat_map(|l| l.atomics.iter().map(|a| &a.layout)),
+                .flat_map(|l| l.atomics.iter().map(|a| (&a.layout, own))),
         );
-        stack.extend(b.children.iter().rev());
+        stack.extend(b.children.iter().rev().map(|c| (c, own)));
     }
     out
 }
@@ -270,34 +293,32 @@ pub fn apply_scroll(tree: &LayoutTree, offsets: &HashMap<NodeId, (f32, f32)>) ->
     if offsets.is_empty() {
         return out;
     }
-    let mut stack: Vec<&mut LayoutBox> = out.root.iter_mut().collect();
-    while let Some(b) = stack.pop() {
+    // (box, document position of its parent's content-box origin, after the shifts above it)
+    let mut stack: Vec<(&mut LayoutBox, Point)> =
+        out.root.iter_mut().map(|b| (b, Point::default())).collect();
+    while let Some((b, frame)) = stack.pop() {
         if let Some(node) = b.node
             && let Some(&off) = offsets.get(&node)
-            && let Some(c) = container_of(b)
+            && let Some(c) = container_of(b, frame)
         {
             let (dx, dy) = c.clamp(off);
             if dx != 0.0 || dy != 0.0 {
-                translate_contents(b, -dx, -dy);
+                // The content moves by changing the offsets of the direct content: the
+                // descendants follow. The box itself and its list marker stay.
+                shift_own_content(b, -dx, -dy, false);
+                shift_children(b, -dx, -dy);
             }
         }
+        let own = content_origin(b, frame);
         let LayoutBox {
             children, lines, ..
         } = b;
-        stack.extend(children.iter_mut());
+        stack.extend(children.iter_mut().map(|c| (c, own)));
         for l in lines.iter_mut() {
-            stack.extend(l.atomics.iter_mut().map(|a| &mut a.layout));
+            stack.extend(l.atomics.iter_mut().map(|a| (&mut a.layout, own)));
         }
     }
     out
-}
-
-/// Moves everything inside `b` but not `b` itself (its content rectangle and list marker stay).
-fn translate_contents(b: &mut LayoutBox, dx: f32, dy: f32) {
-    let (content, marker) = (b.dimensions.content, b.marker.take());
-    translate(b, dx, dy);
-    b.dimensions.content = content;
-    b.marker = marker;
 }
 
 #[cfg(test)]

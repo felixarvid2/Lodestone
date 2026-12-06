@@ -8,7 +8,6 @@ use lode_image::DecodedImage;
 
 use super::*;
 use crate::ImageMap;
-use crate::layout_images;
 
 fn image(w: u32, h: u32) -> Arc<DecodedImage> {
     Arc::new(

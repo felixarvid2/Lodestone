@@ -76,17 +76,22 @@ fn summary_click(doc: &Document, t: NodeId) -> Option<NodeId> {
 
 /// The border box of the first child of the box of `node` when that child has no element (the
 /// generated default summary of a `details` without `summary`).
-fn generated_first_child(b: &lode_layout::LayoutBox, node: NodeId) -> Option<lode_layout::Rect> {
+fn generated_first_child(
+    b: &lode_layout::LayoutBox,
+    node: NodeId,
+    frame: lode_layout::Point,
+) -> Option<lode_layout::Rect> {
+    let own = lode_layout::content_origin(b, frame);
     if b.node == Some(node) {
         return b
             .children
             .first()
             .filter(|c| c.node.is_none())
-            .map(|c| c.dimensions.border_box());
+            .map(|c| lode_layout::placed_border_box(c, own));
     }
     b.children
         .iter()
-        .find_map(|c| generated_first_child(c, node))
+        .find_map(|c| generated_first_child(c, node, own))
 }
 
 impl View {
@@ -100,7 +105,11 @@ impl View {
         }
         // The default summary: a click on the details itself, inside its generated first line.
         if doc.is_details(target) && doc.first_summary(target).is_none() {
-            let r = generated_first_child(page.layout.root.as_ref()?, target)?;
+            let r = generated_first_child(
+                page.layout.root.as_ref()?,
+                target,
+                lode_layout::Point::default(),
+            )?;
             let y = y + self.scroll_y;
             if x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height {
                 return Some(target);
