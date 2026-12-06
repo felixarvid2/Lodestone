@@ -11,7 +11,7 @@
 //! children's and it is never collapsed through (see [`establishes_bfc`]); the root does too.
 //! Simplifications: a box that collapses through is placed at the
 //! position its top margin resolves to without its own bottom margin (as if it
-//! had a bottom border), and clearance does not exist yet. `min-height` above zero prevents collapsing through, and
+//! had a bottom border). `min-height` above zero prevents collapsing through, and
 //! a `min-height`/`max-height` that changes an auto height keeps the last child's bottom
 //! margin inside the box.
 //!
@@ -34,7 +34,15 @@
 //! are laid out; further ones stay in flow. A float paints in tree order with the in-flow content
 //! and is not a containing block. Lines are not shortened around floats yet (part 1b), so text
 //! paints over their place in the flow; a float reaches only the block containers that are
-//! laid out directly in its parent's flow.
+//! laid out directly in its parent's flow (and so does `clear`).
+//!
+//! `clear` (CSS 2.1 §9.5.2) moves a block-level box of a block's flow below the floats it
+//! clears (`left`, `right` or `both`) when one of them reaches past its top margin edge, and
+//! the content after it follows. The clearance is introduced above its top margin edge, so its
+//! own top margin still applies below the floats and it does not collapse with the content
+//! before it (the box's own height includes the clearance). A cleared float starts below the
+//! floats it clears. Only the floats of the box's own block's flow are cleared, since a float
+//! reaches no nested block yet (part 1b); the scan is linear in the floats laid out so far.
 //!
 //! Boxes that establish a block formatting context (the root, `inline-block` boxes, flex
 //! items, table cells, out-of-flow boxes, floats, `overflow` other than `visible`/`clip`, `flow-root`
@@ -47,8 +55,8 @@
 //! cells are laid out as [`Flow::Cell`] boxes by the table algorithm.
 
 use lode_css::{
-    BoxSizing, ComputedStyle, Display, Float, LengthPercentage, LengthPercentageAuto, Overflow,
-    Position, SizeKeyword,
+    BoxSizing, Clear, ComputedStyle, Display, Float, LengthPercentage, LengthPercentageAuto,
+    Overflow, Position, SizeKeyword,
 };
 use lode_dom::Document;
 use std::cell::Cell;
@@ -175,6 +183,27 @@ impl Floats {
         }
         // No room beside the floats: it overflows on its side.
         self.record(side, w, h, top, cbw)
+    }
+
+    /// The bottom of the floats that a box with `clear` must be below when one of them
+    /// reaches past `y`, else `None` (CSS 2.1 §9.5.2). A cleared box is moved down until it
+    /// is below every float on the cleared side; `clear` of `none` clears nothing.
+    ///
+    /// Linear in the floats laid out so far (at most [`MAX_FLOATS`]).
+    fn clearance(&self, clear: Clear, y: f32) -> Option<f32> {
+        let mut bottom: Option<f32> = None;
+        for f in &self.rects {
+            let clears = match clear {
+                Clear::None => false,
+                Clear::Left => f.side == Float::Left,
+                Clear::Right => f.side == Float::Right,
+                Clear::Both => true,
+            };
+            if clears && f.bottom > y {
+                bottom = Some(bottom.map_or(f.bottom, |b: f32| b.max(f.bottom)));
+            }
+        }
+        bottom
     }
 
     /// Records a float of margin box width `w` and height `h` at y `top`, against its edge.
@@ -1132,15 +1161,29 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // around them yet (part 1b), so text paints over their place in the flow.
         let mut floats = Floats::default();
         for (i, child) in boxes.iter().enumerate() {
-            st.record_abs(b, g, i, finite(st.cursor + st.pending.resolve()));
+            let y = finite(st.cursor + st.pending.resolve());
             if is_float(child) && floats.rects.len() < MAX_FLOATS {
-                let y = finite(st.cursor + st.pending.resolve());
+                // CSS 2.1 §9.5.2: a cleared float starts below the floats it clears, and
+                // still takes no flow space (the caller keeps the flow cursor).
+                let y = floats.clearance(child.style.clear, y).unwrap_or(y);
+                st.record_abs(b, g, i, y);
                 let r = self.layout_float(child, child_cb, y, &mut floats);
                 st.abs.extend(r.abs);
                 // Floats paint in tree order with the in-flow content (see `lode-paint`).
                 st.children.push(r.layout);
                 continue;
             }
+            // CSS 2.1 §9.5.2: a box that clears floats starts below them. The clearance is
+            // introduced above its top margin edge, so its margins do not collapse with the
+            // previous content's (the flow continues from the floats' bottom).
+            if let Some(bottom) = floats.clearance(child.style.clear, y) {
+                // The clearance is part of this box's content, so the content box starts
+                // where the flow did (it is not moved down with the cleared box).
+                st.content_y.get_or_insert(y);
+                st.cursor = bottom;
+                st.pending = CollapsedMargin::default();
+            }
+            st.record_abs(b, g, i, finite(st.cursor + st.pending.resolve()));
             let flow = self.child_flow(child, child_cb);
             let r = self.layout_block(child, child_cb, st.cursor, st.pending, flow);
             st.absorb(r, child_cb);

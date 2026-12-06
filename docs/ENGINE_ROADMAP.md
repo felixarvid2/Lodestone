@@ -485,10 +485,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `inline-block`, flex items and containers, table cells and out-of-flow boxes (and
   the root) do not collapse margins with their in-flow children and are never collapsed
   through. Floats themselves establish one (`float` other than `none` in
-  `establishes_bfc` in `lode-layout`'s `block.rs`, and `Flow::Float`). Limits: a BFC still
-  neither contains nor avoids floats (float containment is part 2 of the floats work); `contain`
-  does not exist yet. `transform` and `filter` do not establish one (they make a stacking
-  context and a containing block), so margins collapse through them as in browsers.
+  `establishes_bfc` in `lode-layout`'s `block.rs`, and `Flow::Float`). Limits: a BFC does not
+  contain its floats yet (float containment is the next part of the floats work), and `clear`
+  only avoids the floats of the box's own block's flow; `contain` does not exist yet.
+  `transform` and `filter` do not establish one (they make a stacking context and a containing
+  block), so margins collapse through them as in browsers.
 - Inline text, greedy line breaking, whitespace processing, `text-align`: **Implemented**
   (minimal scope).
 - Inline element boxes (CSS 2.1 §8, §10.8; `box-decoration-break: slice`): **Implemented**. An
@@ -636,12 +637,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   not collapse, it takes no flow space, it does not advance the parent's height and it adds nothing
   to the parent's intrinsic widths; at most 128 floats are laid out per block
   (`MAX_FLOATS`), further ones stay in flow. A float is a block formatting context root, paints
-  in tree order with the in-flow content and is not a containing block. Deviations (part 1a): lines
-  are not shortened around floats yet, so text paints over their place in the flow; a float only
-  reaches the block containers laid out directly in its parent's flow; only block-level block boxes
-  float (a floated flex container, grid or table is laid out in flow); float containment and
-  `clear` are not implemented (part 2).
-- Not supported: `clear`, float containment, `float` drop caps.
+  in tree order with the in-flow content and is not a containing block. `clear: none | left |
+  right | both` (not inherited; `inline-start`/`inline-end` invalid) moves a block-level box of
+  a block's flow below the floats it clears when one of them reaches past its top margin edge,
+  and the content after it follows; the clearance is introduced above the box's top margin edge,
+  so its own margin still applies below the floats and it does not collapse with the content
+  before it; a cleared float starts below the floats it clears. Deviations: lines are not
+  shortened around floats yet, so text paints over their place in the flow; a float (and a
+  cleared box) only reaches the block containers laid out directly in its parent's flow; only
+  block-level block boxes float (a floated flex container, grid or table is laid out in flow);
+  float containment is not implemented (part 2).
+- Not supported: float containment, `float` drop caps.
 - `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
   `right` and `top` over `bottom`): **Implemented**. The box and its descendants are offset after
   layout without affecting siblings. Deviations: only block-level boxes are offset (a relatively

@@ -3,7 +3,9 @@
 //!
 //! Fake metrics at 16px: 8px per character, a line is 19.2px tall.
 
-use lode_css::{ComputedStyle, Display, Float, LengthPercentageAuto as LPA, SizeKeyword as K};
+use lode_css::{
+    Clear, ComputedStyle, Display, Float, LengthPercentageAuto as LPA, SizeKeyword as K,
+};
 
 use super::*;
 
@@ -231,4 +233,155 @@ fn a_float_inside_a_float_is_placed_in_its_parent() {
     // The outer float's margins do not collapse with the inner box's (it is a formatting
     // context root), but it does not contain the inner float yet (part 2).
     assert_eq!(get(&t, outer).dimensions.content.height, 0.0);
+}
+
+// `clear` (CSS 2.1 §9.5.2): a box that clears floats starts below them.
+
+fn cleared(mut s: ComputedStyle, clear: Clear) -> ComputedStyle {
+    s.clear = clear;
+    s
+}
+
+#[test]
+fn clear_left_moves_the_box_and_the_flow_below_a_left_float() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized_float(Float::Left, 100.0, 50.0));
+    let a = d.el(body, "div", cleared(sized(10.0), Clear::Left));
+    let b = d.el(body, "div", sized(10.0));
+    let t = d.layout();
+    // The clearance is above its top margin edge, so its border box starts there.
+    assert_eq!(rect(get(&t, a)), (0.0, 50.0, 800.0, 10.0));
+    // The content after it follows it.
+    assert_eq!(rect(get(&t, b)), (0.0, 60.0, 800.0, 10.0));
+    assert_eq!(get(&t, body).dimensions.content.height, 70.0);
+}
+
+#[test]
+fn clear_left_and_right_only_clear_their_own_side() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized_float(Float::Right, 100.0, 50.0));
+    let a = d.el(body, "div", cleared(sized(10.0), Clear::Left));
+    let b = d.el(body, "div", cleared(sized(10.0), Clear::Right));
+    let t = d.layout();
+    // Only a right float is there: `clear: left` does not move the box.
+    assert_eq!(rect(get(&t, a)), (0.0, 0.0, 800.0, 10.0));
+    // `clear: right` does, below the right float.
+    assert_eq!(rect(get(&t, b)), (0.0, 50.0, 800.0, 10.0));
+}
+
+#[test]
+fn clear_both_moves_the_box_below_the_lowest_float_on_either_side() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized_float(Float::Left, 100.0, 40.0));
+    d.el(body, "div", sized_float(Float::Right, 100.0, 60.0));
+    let a = d.el(body, "div", cleared(sized(10.0), Clear::Both));
+    let t = d.layout();
+    // Below both, at the bottom of the lower one.
+    assert_eq!(rect(get(&t, a)), (0.0, 60.0, 800.0, 10.0));
+}
+
+#[test]
+fn clear_none_does_not_move_the_box() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized_float(Float::Left, 100.0, 50.0));
+    let a = d.el(body, "div", cleared(sized(10.0), Clear::None));
+    let t = d.layout();
+    assert_eq!(rect(get(&t, a)), (0.0, 0.0, 800.0, 10.0));
+}
+
+#[test]
+fn a_cleared_box_keeps_its_top_margin_below_the_float() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized_float(Float::Left, 100.0, 50.0));
+    let a = d.el(
+        body,
+        "div",
+        with(cleared(sized(10.0), Clear::Left), |s| {
+            s.margin = margins(20.0, 0.0);
+        }),
+    );
+    let t = d.layout();
+    // The clearance puts its top margin edge at the float's bottom and the margin applies
+    // below it, so the margins do not collapse with the float.
+    assert_eq!(rect(get(&t, a)), (0.0, 70.0, 800.0, 10.0));
+    assert_eq!(get(&t, body).dimensions.content.height, 80.0);
+}
+
+#[test]
+fn clear_does_not_move_a_box_that_is_already_below_the_floats() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized_float(Float::Left, 100.0, 50.0));
+    let above = d.el(body, "div", sized(60.0));
+    let a = d.el(body, "div", cleared(sized(10.0), Clear::Both));
+    let t = d.layout();
+    // The in-flow block is already below the float (it takes no flow space), so the cleared
+    // box follows it without moving.
+    assert_eq!(rect(get(&t, above)), (0.0, 0.0, 800.0, 60.0));
+    assert_eq!(rect(get(&t, a)), (0.0, 60.0, 800.0, 10.0));
+}
+
+#[test]
+fn a_cleared_float_starts_below_the_floats_it_clears() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let a = d.el(body, "div", sized_float(Float::Left, 100.0, 50.0));
+    // It would fit beside the first float; `clear: left` puts it below it instead.
+    let b = d.el(
+        body,
+        "div",
+        with(sized_float(Float::Left, 100.0, 20.0), |s| {
+            s.clear = Clear::Left;
+        }),
+    );
+    let c = d.el(body, "div", sized_float(Float::Left, 100.0, 10.0));
+    let t = d.layout();
+    assert_eq!(rect(get(&t, a)), (0.0, 0.0, 100.0, 50.0));
+    assert_eq!(rect(get(&t, b)), (0.0, 50.0, 100.0, 20.0));
+    // The next float still fits beside the first one (a float laid out below does not
+    // shorten the space beside one above it).
+    assert_eq!(rect(get(&t, c)), (100.0, 0.0, 100.0, 10.0));
+}
+
+#[test]
+fn clear_inside_a_nested_block_clears_the_floats_of_that_block() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let outer = d.el(
+        body,
+        "div",
+        with(floater(Float::Left), |s| {
+            s.width = LPA::Px(200.0);
+        }),
+    );
+    let inner = d.el(outer, "div", sized(20.0));
+    d.el(inner, "div", sized_float(Float::Left, 100.0, 30.0));
+    let a = d.el(inner, "div", cleared(sized(10.0), Clear::Left));
+    let t = d.layout();
+    // The float of the nested block is cleared; the outer float is not reached (part 1b).
+    assert_eq!(rect(get(&t, a)), (0.0, 30.0, 200.0, 10.0));
+}
+
+#[test]
+fn hostile_clear_layout_stays_finite() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    for _ in 0..40 {
+        d.el(body, "div", sized_float(Float::Left, 1e30, 1e30));
+        d.el(body, "div", sized_float(Float::Right, 1e30, 1e30));
+    }
+    let a = d.el(body, "div", cleared(sized(10.0), Clear::Both));
+    let t = d.layout();
+    for b in [get(&t, body), get(&t, a)] {
+        let c = b.dimensions.content;
+        assert!(
+            c.x.is_finite() && c.y.is_finite() && c.width.is_finite() && c.height.is_finite(),
+            "{c:?}"
+        );
+    }
 }

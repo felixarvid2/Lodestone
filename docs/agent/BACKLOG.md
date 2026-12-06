@@ -114,11 +114,27 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   beside, takes no flow space, does not advance the parent's height, adds nothing to its intrinsic
   widths, does not collapse margins (`MAX_FLOATS` 128 per block, then in flow) and paints in tree
   order; 12 layout tests and 6 CSS tests. Text paints over a float until part 1b shortens lines.
-- [ ] Floats, part 1b: lines shortened around floats: a line starts after the left floats and
-  ends before the right floats whose margin box contains its top edge, floats reach the nested
-  blocks that do not establish a block formatting context, and a word that does not fit beside a
-  float moves the line below it.
-- [ ] Floats, part 2: `clear` and the block formatting context that floats establish.
+- [ ] Floats, part 1b: split into 1b-i and 1b-ii (the whole task failed four times in recent
+  runs, see `recent-failures.md`; the agent took the next task instead).
+- [ ] Floats, part 1b-i: lines shortened around floats: a line starts after the left floats and
+  ends before the right floats whose margin box contains its top edge, and floats reach the nested
+  blocks that do not establish a block formatting context.
+- [ ] Floats, part 1b-ii: a word that does not fit beside a float moves the line below it.
+- [ ] Floats, part 2: split into 2a and 2b (two features).
+- [x] Floats, part 2a: `clear: none | left | right | both` (not inherited; `inline-start` /
+  `inline-end` invalid) moves a block-level box of a block's flow below the floats it clears
+  (CSS 2.1 §9.5.2), with tests, and a cleared float starts below them.
+  Done: `lode-css` `Clear` and `ComputedStyle::clear`; `lode-layout` `Floats::clearance` (the
+  bottom of the floats on the cleared side past the box's top margin edge), used by `flow_blocks`
+  for every block-level child and for a float; the clearance is introduced above the box's top
+  margin edge (its own margin still applies and it does not collapse with the content before
+  it, and the box's own height includes the clearance) and the content after it follows. Only
+  the floats of the box's own block's flow are cleared (they reach no nested block yet, part
+  1b). 9 layout tests and 4 CSS tests; linear in the floats of the flow.
+- [ ] Floats, part 2b: the block formatting context that floats establish: a BFC root's height
+  includes its floats (float containment), so a `flow-root`, `overflow` or `inline-block` box
+  wraps them, plus `clear` against a float of an ancestor's flow once floats reach nested blocks
+  (part 1b).
 - [x] `text-indent` and `letter-spacing`. Done: first-line indent (length, percentage, calc, negative)
   and per-cluster spacing in layout widths and painted advances; `hanging` and `each-line` are invalid.
 

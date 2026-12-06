@@ -120,3 +120,55 @@ fn supports_reports_float() {
     );
     assert_eq!(width("(float: nope)"), LengthPercentageAuto::Px(1.0));
 }
+
+#[test]
+fn clear_parses_none_left_right_and_both() {
+    assert_eq!(p_style("clear: none").clear, Clear::None);
+    assert_eq!(p_style("clear: left").clear, Clear::Left);
+    assert_eq!(p_style("clear: right").clear, Clear::Right);
+    assert_eq!(p_style("clear: both").clear, Clear::Both);
+    assert_eq!(p_style("clear: LEFT").clear, Clear::Left);
+    // The initial value.
+    assert_eq!(p_style("color: red").clear, Clear::None);
+}
+
+#[test]
+fn clear_rejects_the_logical_keywords_and_other_values() {
+    for decl in [
+        "clear: inline-start",
+        "clear: inline-end",
+        "clear: left right",
+        "clear: 1px",
+        "clear: auto",
+    ] {
+        let (p, _, diagnostics) = compute(&format!("p {{ clear: left; {decl} }}"));
+        assert_eq!(p.clear, Clear::Left, "{decl} is invalid");
+        assert_eq!(diagnostics, 1, "{decl} reports one diagnostic");
+    }
+}
+
+#[test]
+fn clear_is_not_inherited() {
+    let (p, span, _) = compute("p { clear: both }");
+    assert_eq!(p.clear, Clear::Both);
+    assert_eq!(span.clear, Clear::None);
+    let (_, span, _) = compute("p { clear: right } span { clear: inherit }");
+    assert_eq!(span.clear, Clear::Right);
+}
+
+#[test]
+fn supports_reports_clear() {
+    let width = |q: &str| {
+        compute(&format!(
+            "p {{ width: 1px }} @supports {q} {{ p {{ width: 2px }} }}"
+        ))
+        .0
+        .width
+    };
+    assert_eq!(width("(clear: both)"), LengthPercentageAuto::Px(2.0));
+    assert_eq!(width("(clear: none)"), LengthPercentageAuto::Px(2.0));
+    assert_eq!(
+        width("(clear: inline-start)"),
+        LengthPercentageAuto::Px(1.0)
+    );
+}

@@ -632,6 +632,7 @@ const PROPS: &[&str] = &[
     "text-align",
     "white-space",
     "float",
+    "clear",
     "position",
     "z-index",
     "overflow",
