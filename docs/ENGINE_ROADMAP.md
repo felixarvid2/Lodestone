@@ -1786,7 +1786,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `novalidate`, target browsing contexts, `dirname`, a "confirm resubmission" prompt, the parser's
   form-element pointer (nearest ancestor `<form>` is the owner), radio groups across the `form`
   attribute.
-- JavaScript (`lode-js`, Boa evaluation, DOM bindings): **Planned** (phase 7)
+- JavaScript (`lode-js`, Boa evaluation, DOM bindings): **Planned** (phase 7). The D11 evaluation gate
+  is **done: pass with caveats** (2026-12-06, `docs/design/JS_GATE.md`): `crates/lode-js` wraps
+  `boa_engine` 0.22.0 with source, nesting, loop, recursion, stack and wall-clock limits and a
+  benchmark example. It is **not** wired into `lodestone` or `lode-shell`, there are no DOM
+  bindings, no event loop and no `<script>` handling: pages still run no JavaScript. Caveats that
+  phase 7 must solve: no interrupt for long native calls, no heap cap (allocation failure aborts), a
+  recursive parser that needs a nesting guard and a large script-thread stack.
 - Ferrite integration: **Planned** (phase 8, explicit approval required)
 
 ## Next steps

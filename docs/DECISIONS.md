@@ -221,6 +221,19 @@ engine-neutral, so a switch rewrites only `lode-js`.
 generated from Web IDL rather than written by hand. Performance work in Boa can be contributed
 upstream.
 
+**Gate result (2026-12-06): pass with caveats.** Evaluated with `boa_engine` 0.22.0 (default
+features off) in `crates/lode-js`, which no other crate depends on; pages still run no script.
+Startup about 0.1 ms and 106 KiB per context; native wrappers over a Rust arena cost 0.6 to 1.3 x a
+plain-JS object model per operation and about 155 bytes each (a plain object: about 355); loop,
+recursion and stack limits plus Boa's budgeted async evaluation stop bytecode runaways in
+milliseconds. Caveats: Boa has no interrupt hook, so a long native call (huge `sort`, `fill`,
+catastrophic regex) is not stopped; it has no heap or string-length cap, so `s += s` aborts the
+process on allocation failure; its recursive parser overflows the native stack on hostile nesting
+(`lode-js` refuses the common cases lexically). Phase 7 therefore needs a script thread with a big
+stack and a sandboxed or address-space-limited process (D12), and upstream limits or a QuickJS
+re-check. `deny.toml` and the independence check pass unchanged (67 new crates). Numbers, method
+and the list of what phase 7 needs: `docs/design/JS_GATE.md`. The decision above is unchanged.
+
 ## D12: Process model
 
 Date: 2026-12-06

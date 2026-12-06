@@ -666,7 +666,7 @@ note = "All eight policies plus the empty default (`strict-origin-when-cross-ori
 [[category.feature]]
 name = "JavaScript"
 status = "planned"
-note = "Phase 7 (Boa evaluation, DOM bindings)"
+note = "Not supported: pages run no JavaScript, there is no `<script>` handling, DOM bindings or event loop. Phase 7 (Boa, D11). The evaluation gate is done (`crates/lode-js`, not wired into the engine; pass with caveats, see docs/design/JS_GATE.md)"
 
 [[category.feature]]
 name = "Forms and form controls"
