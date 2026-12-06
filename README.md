@@ -18,7 +18,7 @@ Last updated: 2026-12-06
   roadmap for what is not included)
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3483 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3620 passed,
   0 failed, 0 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo deny check bans licenses sources` pass.
 - Detailed status and verified results: [docs/ENGINE_ROADMAP.md](docs/ENGINE_ROADMAP.md)
@@ -82,7 +82,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   enabled by the shell) and HTML strings passed in by the embedder are loaded. `http(s)` documents
   load when the embedder supplies a `Fetcher` (`ViewServices`; `lode-shell --allow-network` supplies
   the built-in `HttpFetcher`): redirects are followed (20 hops, URL policy per hop), the type is
-  sniffed, `text/html` renders and `text/plain` renders as preformatted text. Cookies only with the opt-in `--cookies` (in memory, third-party blocked); no cache or
+  sniffed, `text/html` renders and `text/plain` renders as preformatted text. Cookies only with the opt-in `--cookies` (in memory, third-party blocked); an in-memory HTTP cache (RFC 9111, private; `--no-cache` turns it off); no
   proxy; HTTP/1.1 only. Without a fetcher `http(s)` fails with `UnsupportedScheme`; `data` and
   other schemes fail the same way.
 - No JavaScript. There is no scripting engine. The HTML parser's scripting flag is an option
@@ -96,7 +96,8 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - Form controls: `<input>` (text-like types, checkbox, radio, buttons, hidden), `<textarea>`,
   `<button>` and `<select>` (closed state) are drawn from their attributes, and `:checked`, `:disabled`,
   `:required` and the other form pseudo-classes match. Controls take focus (click, Tab) and can be
-  edited: typing, Backspace / Delete, arrows, Home / End, a caret, `maxlength`, `readonly`, a
+  edited: typing, Backspace / Delete, arrows, Home / End, a caret placed by click, selection inside
+  fields (Shift + keys, drag, double click, Ctrl + A / C / X), long values scrolling, `maxlength`, `readonly`, a
   textarea's Enter; a click or Space toggles a checkbox and checks a radio (its group unchecks);
   the arrow keys change a select's option (no pop-up). Forms submit: a submit button (click, Enter,
   Space) or Enter in a field sends the form with `GET` (query replaced) or `POST`
@@ -105,15 +106,15 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   followed by 301, 302 or 303 becomes a GET), reset buttons, and `<label>` clicks that toggle or focus
   the labelled control; reload and back / forward never re-submit. Not supported: `multipart/form-data`
   and `<input type=file>`, the `submit` event, `requestSubmit`, constraint validation, `target`
-  (always this view), selection inside fields, IME, undo, clipboard, `input` / `change` events,
-  horizontal scrolling of a long field, validation (`:valid` / `:invalid`), list boxes (`multiple`,
+  (always this view), IME, undo, spellcheck, a clipboard API (copy is an event, paste is `InputEvent::Text`),
+  `input` / `change` events, bidi-aware caret movement in fields, validation (`:valid` / `:invalid`), list boxes (`multiple`,
   `size` above 1), the select pop-up, `file` / `color` / `date` / `range` inputs (drawn as text),
   `<progress>`, `<meter>`, `<datalist>`.
 - Subresources: `<img>` images (PNG, JPEG, GIF first frame, WebP) load from `data:` URLs and, next to a
   `file:` document, from `file:` URLs, and are decoded under size limits; `http(s)` images load
   asynchronously through the embedder `Fetcher` on the worker pool (broken until they arrive), `<link rel=stylesheet>` and `@import` load from `data:`, `file:` and an embedder
-  `Fetcher` (on the worker pool in deferred mode: the first paint waits at most 2 s for the sheets pending at the build, later arrivals restyle the page; inline with a 2 s budget in the default immediate mode), and a broken image shows nothing (no alt
-  text). `<base href>` is honoured for links, images and sheets, and `url()` in a sheet is relative to the sheet. Not supported: `srcset` / `<picture>`, animated GIFs
+  `Fetcher` (on the worker pool in deferred mode: the first paint waits at most 2 s for the sheets pending at the build, later arrivals restyle the page; inline with a 2 s budget in the default immediate mode), and a broken image shows its `alt` text (no
+  broken-image icon). `<base href>` is honoured for links, images and sheets, and `url()` in a sheet is relative to the sheet. `srcset`, `sizes` and `<picture>` choose the source (re-chosen on resize). Not supported: animated GIFs
   (first frame only), `list-style-image`, `border-image` and `mask`
   image sources, SVG images. `background-image: url()` works (not on inline elements' fragments).
 - HTML: SVG and MathML foreign content is parsed (namespaces, name adjustments, breakout tags,

@@ -32,7 +32,8 @@ pub const MAX_CONTROL_CHARS: usize = 2000;
 
 /// The edited state of the form controls of one document: values of text fields and
 /// textareas, checkedness of checkboxes and radios, the chosen option of a `select`, and the
-/// caret (a character index into the value). Entries exist only for controls the user or the
+/// caret (a character index into the value) and the selection anchor next to it (the caret is the
+/// selection's focus). Entries exist only for controls the user or the
 /// embedder changed; each value holds at most [`MAX_CONTROL_CHARS`] characters.
 #[derive(Clone, Debug, Default)]
 pub struct FormState {
@@ -40,6 +41,7 @@ pub struct FormState {
     checked: HashMap<NodeId, bool>,
     selected: HashMap<NodeId, NodeId>,
     carets: HashMap<NodeId, usize>,
+    anchors: HashMap<NodeId, usize>,
 }
 
 impl Document {
@@ -61,6 +63,7 @@ impl Document {
         let changed = current_text(self, node) != v;
         self.form.values.insert(node, v);
         self.form.carets.insert(node, end);
+        self.form.anchors.remove(&node);
         if changed {
             self.record(Mutation::Attribute {
                 node,
@@ -141,6 +144,42 @@ impl Document {
             let len = current_text(self, node).chars().count();
             self.form.carets.insert(node, caret.min(len));
         }
+    }
+
+    /// The selection anchor of the text field or textarea `node` (a character index; the caret
+    /// is the other end), equal to the caret when nothing is selected.
+    pub fn control_anchor(&self, node: NodeId) -> usize {
+        let len = current_text(self, node).chars().count();
+        self.form
+            .anchors
+            .get(&node)
+            .map_or_else(|| self.control_caret(node), |&a| a.min(len))
+    }
+
+    /// Places (`Some`, clamped) or removes the selection anchor. Nothing is logged: like the
+    /// caret, the selection is painted by the caller's repaint.
+    pub fn set_control_anchor(&mut self, node: NodeId, anchor: Option<usize>) {
+        match anchor {
+            Some(a) if text_kind(self, node).is_some() => {
+                let len = current_text(self, node).chars().count();
+                self.form.anchors.insert(node, a.min(len));
+            }
+            _ => {
+                self.form.anchors.remove(&node);
+            }
+        }
+    }
+
+    /// The selected characters of the text field or textarea `node` as `start..end` character
+    /// indices, `None` when the anchor and the caret coincide.
+    pub fn control_selection(&self, node: NodeId) -> Option<(usize, usize)> {
+        let (a, c) = (self.control_anchor(node), self.control_caret(node));
+        (a != c).then(|| (a.min(c), a.max(c)))
+    }
+
+    /// Drops the selection of every control (the document selection took over).
+    pub fn clear_control_anchors(&mut self) {
+        self.form.anchors.clear();
     }
 }
 
@@ -904,6 +943,7 @@ impl Document {
     /// (HTML §4.10.18.4). A change is logged like the writes of `set_control_*`.
     pub fn reset_control(&mut self, node: NodeId) {
         self.form.carets.remove(&node);
+        self.form.anchors.remove(&node);
         if self.form.values.remove(&node).is_some() {
             self.record(Mutation::Attribute {
                 node,
@@ -1262,6 +1302,39 @@ mod tests {
         let p = el(&mut d, r, "progress", &[]);
         let p2 = el(&mut d, r, "progress", &[("value", "1")]);
         assert!(is_indeterminate(&d, p) && !is_indeterminate(&d, p2));
+    }
+
+    #[test]
+    fn selection_anchor_is_clamped_and_cleared_by_new_values() {
+        let (mut d, r) = root();
+        let t = el(&mut d, r, "input", &[("value", "hello")]);
+        let c = el(&mut d, r, "input", &[("type", "checkbox")]);
+        assert_eq!(d.control_selection(t), None);
+        d.set_control_caret(t, 4);
+        d.set_control_anchor(t, Some(1));
+        assert_eq!(d.control_selection(t), Some((1, 4)));
+        d.set_control_caret(t, 0);
+        assert_eq!(d.control_selection(t), Some((0, 1)));
+        d.set_control_anchor(t, Some(99));
+        assert_eq!(d.control_anchor(t), 5);
+        d.set_control_anchor(t, Some(0));
+        assert_eq!(d.control_selection(t), None);
+        d.set_control_anchor(t, Some(2));
+        assert!(d.set_control_value(t, "ab"));
+        assert_eq!(
+            d.control_selection(t),
+            None,
+            "a new value drops the selection"
+        );
+        d.set_control_anchor(t, Some(0));
+        d.reset_control(t);
+        assert_eq!(d.control_selection(t), None);
+        // Only text controls hold one.
+        d.set_control_anchor(c, Some(0));
+        assert_eq!(d.control_selection(c), None);
+        d.set_control_anchor(t, Some(0));
+        d.clear_control_anchors();
+        assert_eq!(d.control_anchor(t), d.control_caret(t));
     }
 
     #[test]

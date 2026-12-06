@@ -97,7 +97,9 @@ use lode_text::{FontId, ShapedGlyph};
 pub use box_gen::MAX_DEPTH;
 pub use emphasis::{EmphasisMarks, MAX_EMPHASIS_MARKS};
 pub use list::{BulletShape, ListMarker};
-pub use replaced::{ControlMark, ImageMap, ReplacedContent};
+pub use replaced::{
+    ControlMark, ImageEntry, ImageMap, MAX_ALT_CHARS, MAX_DENSITY, MIN_DENSITY, ReplacedContent,
+};
 pub use scroll::{ScrollContainer, ScrollFrame, apply_scroll, scroll_containers, scroll_frames};
 pub use sticky::{apply_sticky, has_sticky};
 

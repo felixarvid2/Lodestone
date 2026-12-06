@@ -649,6 +649,21 @@ impl Document {
             .is_some_and(|e| e.name.eq_ignore_ascii_case(name))
     }
 
+    /// Whether `id` is an HTML `details` element.
+    pub fn is_details(&self, id: NodeId) -> bool {
+        self.element(id)
+            .is_some_and(|e| e.namespace == Namespace::Html && e.name == "details")
+    }
+
+    /// The first HTML `summary` child of `details` (HTML §4.11.1: the "summary element" of a
+    /// details element); `None` if there is none.
+    pub fn first_summary(&self, details: NodeId) -> Option<NodeId> {
+        self.children(details).find(|&c| {
+            self.element(c)
+                .is_some_and(|e| e.namespace == Namespace::Html && e.name == "summary")
+        })
+    }
+
     fn push(&mut self, data: NodeData) -> NodeId {
         let id = NodeId(u32::try_from(self.nodes.len()).expect("too many DOM nodes"));
         self.nodes.push(Self::raw(data));

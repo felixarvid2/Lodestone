@@ -5,9 +5,9 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3483 passed, 0
-  failed, 0 ignored. Per crate: lode-css 744, lode-dom 42, lode-fuzz 27, lode-html 95,
-  lode-layout 860, lode-net 147, lode-image 11, lode-paint 376, lode-text 64, lodestone 1092,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3620 passed, 0
+  failed, 0 ignored. Per crate: lode-css 760, lode-dom 43, lode-fuzz 27, lode-html 95,
+  lode-layout 869, lode-net 180, lode-image 11, lode-paint 376, lode-text 64, lodestone 1170,
   lode-shell 25.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
@@ -667,6 +667,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   Tabs in `pre` advance to multiples of 8 characters.
 - Min and max sizes (`min-width`, `max-width`, `min-height`, `max-height`; CSS 2.1 §10.4, §10.7)
   and `box-sizing: content-box | border-box`, for block boxes: **Implemented**.
+- `<details>` and `<summary>` (HTML §4.11.1, §15.5.4): **Implemented** (partial). The UA sheet makes the
+  first `summary` child of a `details` a `display: list-item` with `list-style: disclosure-closed inside`
+  (`disclosure-open` under `details[open]`; both are predefined counter styles, drawn as the glyphs
+  U+25B8 / U+25BE) and `counter-increment: none`. A closed `details` renders only that summary: box
+  generation (`lode-layout` `box_gen`, the slot model in spirit) skips all other children including text,
+  as if `display: none` applied to them; a box-tree filter rather than a cascade rule because text nodes
+  have no style and "first summary" is a sibling condition. Without a `summary` child a generated
+  "Details" block (`::before`, glyph in its text) is the default summary. A primary press and release
+  on the summary or a non-interactive descendant (not links, controls, `label`, ...) flips `open`
+  through the DOM mutation API (restyle and relayout by the dirty tracking, `FrameInvalidated`); the
+  first summary is focusable (Tab like a link) and Enter / Space toggle it. `name` groups are exclusive:
+  opening one closes the others, and at load only the first open one of a group stays open. Not done:
+  the `toggle` event, `::details-content`, `hidden=until-found` and find-in-page, animations; the default
+  summary is not focusable (no keyboard toggle); an `open` set through `View::mutate` does not close the
+  others of its group.
 - List markers for `display: list-item`: **Implemented**. `list-style-type` none, any counter
   style (see "CSS Counter Styles 3" below: every predefined style of §6 and `@counter-style`
   rules) or a string; the `list-style` shorthand; `ol start`, `li value`, `ol reversed`. `list-style-position: outside` draws
@@ -1023,8 +1038,30 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `height` attributes are presentational hints (author level, specificity 0, below every author
     rule; numbers and percentages, no `border`, `align`, `hspace` or `vspace`).
   - A broken image (no `src`, blocked, not loadable, undecodable) paints nothing and has no
-    natural size: it keeps a specified `width` / `height` and is otherwise 0 x 0. `alt` text is not
-    rendered; there is no broken-image icon.
+    natural size. With a non-empty `alt` it generates the alt text as the content of its own box
+    (an atomic inline for `display: inline`, so `width` / `height` still apply and the text wraps
+    in them; a block for `display: block`; at most 1024 characters, no broken-image icon; an
+    image that is still loading shows nothing). With an empty or missing `alt` it keeps a
+    specified `width` / `height` and is otherwise 0 x 0.
+  - Responsive images (`lodestone::responsive`, `lode_css::source_size`): `srcset` is parsed with
+    the specification's tokenizer (commas inside URLs, trailing commas, `w`, `x` and an ignored
+    `h` descriptor; a candidate with an invalid or repeated descriptor is dropped; `0w` and `0x`
+    are invalid; at most 64 candidates are read). `sizes` is a list of `<media-condition>?
+    <length>` evaluated with the `@media` machinery (`px`, `em` and `rem` = 16px, `vw`, `vh`,
+    absolute units, `calc()` / `min()` / `max()` / `clamp()` without percentages; an invalid entry
+    is skipped; default `100vw`; at most 64 entries). The choice is the smallest density that
+    covers the device pixel ratio, else the largest; with `w` descriptors the density is width
+    over source size (below 1px counts as 1px) and `src` and `x` candidates are not used; else
+    `src` is an implicit `1x` candidate and a later candidate with the same density is dropped.
+    In `<picture>` the first `<source>` before the `<img>` whose `srcset` has a candidate, whose
+    `media` matches and whose `type` is `image/png`, `jpeg`, `gif` or `webp` supplies `srcset`
+    and `sizes` (`<source src>` is ignored; at most 64 `<source>` elements are examined). The
+    natural size of the image is its pixel size over the chosen density (clamped to 0.01 ..
+    100). `View::resize` (size or scale factor) chooses again; a changed choice is fetched (only
+    the chosen URL ever is) and the old image shows until the new one arrives; a choice is
+    revisited only by a resize or an attribute / child-list mutation, so there is no refetch
+    loop. Not supported: `sizes="auto"`, `<source width/height>`, `h`-based sizing, `type` of
+    other formats (AVIF, SVG are not decodable).
   - `object-fit` (`fill`, `contain`, `cover`, `none`, `scale-down`) and `object-position` (the
     `background-position` syntax: keywords, percentages, lengths, edge offsets) place the image
     in the content box, which clips it (also with `border-radius`). `image-rendering: auto |
@@ -1038,7 +1075,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     a stale entry cannot reach another node.
   - Every `<img src>` loads, also under `display: none` and with `loading="lazy"` (loading is
     synchronous, there is nothing to defer to).
-  - Not supported: `srcset`, `sizes`, `<picture>`, `usemap`, EXIF-independent
+  - Not supported: `usemap`, EXIF-independent
     `image-orientation` (the EXIF orientation is always applied), the size keywords (`min-content`
     ...) on an image.
 
@@ -1491,8 +1528,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `ViewEvent::CopyRequested` (no clipboard access); `View::selected_text()` (blocks and `<br>` are `\n`, soft
   wraps a space, collapsed white space stays collapsed). Painted as a translucent `#3390FF` highlight behind
   the glyphs (text colour unchanged); `::selection { color; background-color }`; `user-select: auto | none |
-  text` (`all` is invalid). Offsets are chars of a node's rendered text. Not done: selection in form fields,
-  shift+arrow, auto-scroll while dragging, drag and drop, list markers and generated content in the copy,
+  text` (`all` is invalid). Offsets are chars of a node's rendered text. Selection inside form fields is separate
+  (form controls part 4, below) and exclusive with it. Not done: auto-scroll while dragging, drag and drop, list markers and generated content in the copy,
   paragraph spacing in the copy, bidi-aware visual selection across runs of a mixed line.
   `<base href>`: **Implemented** (`crates/lodestone/src/base_url.rs`). The base is the first `<base>` with an `href`
   in tree order (not inside `<template>`), resolved against the document URL; a value that does not parse or whose
@@ -1528,7 +1565,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   apply. A new document or `View::stop` cancels the page's fetches; late results are ignored by a
   per-page generation. `LoadFinished` waits until the page's images arrived, failed or were
   blocked; `View::pending_subresources()` tells how many are pending. No fetcher: they stay
-  broken. Not done: no retry, no per-host connection limit, no `srcset`, no lazy loading, no
+  broken. Not done: no retry, no per-host connection limit, no lazy loading, no
   `Content-Type` check (the type is sniffed); `<link>` sheets are fetched asynchronously too (see the stylesheet entry).
   Part 2a, `background-image: url()`: **Implemented**. `url()` (unquoted, quoted, with escapes; at
   most 8192 bytes, no modifiers) is a `background-image` layer value next to gradients and `none`,
@@ -1566,7 +1603,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   elsewhere, about the final URL after the fetch (it is `!Send`, so not per hop on the worker);
   there is no `Redirected` event yet. M3.4 is **Implemented**: `HttpFetcher` (ureq 3, rustls with
   ring and the platform verifier, gzip/deflate/br) behind the non-default feature `http-client`,
-  no way to disable certificate verification; HTTP/1.1 only, no cache or proxy; cookies are
+  no way to disable certificate verification; HTTP/1.1 only, no proxy; an opt-in memory HTTP cache (`CachingFetcher`, RFC 9111 as a private cache, see `docs/SECURITY_MODEL.md`; on with `lode-shell --allow-network`, `--no-cache` turns it off; reload revalidates; no disk cache, no `stale-while-revalidate`, no ranges); cookies are
   opt-in (`CookieJar`, RFC 6265bis, in memory, third-party cookies blocked, no public suffix list:
   see `docs/SECURITY_MODEL.md`; `lode-shell --cookies`; no `document.cookie`, persistence or CHIPS);
   `lode-shell --allow-network` gives the shell view an `HttpFetcher` (compiled into the shell
@@ -1620,10 +1657,26 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `readonly` blocks edits; `number` fields take only `0-9+-.eE`; ArrowUp / Down in a select pick
   the previous / next enabled option. The edit keys do not scroll. A 1 px caret in the text
   colour is appended to the display list. API: `View::form_value`, `set_form_value`,
-  `is_checked`, `set_checked`, `ViewEvent::FormControlChanged`. Not done: selection inside fields, IME, undo, clipboard, spellcheck, `input` /
-  `change` events, caret placement from the click position, horizontal scrolling of a long field
-  (a caret past the content box is not painted), visual-line caret movement in a wrapped
-  textarea, caret blink, a pop-up for select, multiple selection.
+  `is_checked`, `set_checked`, `ViewEvent::FormControlChanged`. Not done: IME, undo, spellcheck, `input` /
+  `change` events, visual-line caret movement in a wrapped
+  textarea, caret blink, a pop-up for select, multiple selection (caret placement, selection and
+  scrolling of fields: part 4, below).
+- Form controls, phase C part 4 (caret from the pointer, selection in fields and field scrolling,
+  `crates/lodestone/src/forms.rs`, `FormState` anchor in `lode_dom::forms`): **Done** (partial). A primary
+  press in a focused text field or textarea puts the caret at the nearest grapheme cluster boundary of the
+  laid-out text (the line under the pointer in a textarea). The field has a selection anchor (the caret is
+  the focus): Shift + ArrowLeft / Right / Home / End (and Up / Down in a textarea) extend it, a drag selects,
+  a double click selects a word, a triple click a textarea line or the whole field, Ctrl or Meta + A selects
+  the field's text, typing, Backspace and Delete replace or remove it. It is painted with the document
+  highlight (`::selection` applies) without a caret and is exclusive with the document selection
+  (`View::selected_text` / `has_selection` report the focused field's). Ctrl or Meta + C queues
+  `CopyRequested` with the selection (nothing for `password`), + X also deletes, + V is taken and does
+  nothing: the embedder pastes by sending `InputEvent::Text` (no clipboard API). A field is a scroll
+  container (UA `overflow: hidden`): its offset in the page's scroll offsets follows the caret (horizontal
+  for a field, vertical for a textarea), clamped, so the caret is always painted inside the content box.
+  Not done: IME, undo and redo, spellcheck, drag and drop of text, bidi-aware caret movement and selection
+  in fields (logical order), Shift + click, wrapped-line caret movement, auto-scroll while dragging outside
+  the box (each pointer move reveals the caret instead), caret blink.
 - Form controls, phase C part 3 (submission, reset and `<label>`, `crates/lodestone/src/submit.rs`,
   `lode_dom::forms::entry_list`, `lode_net::form`): **Done** (partial). A submit button (click, Enter
   or Space when focused; `<button>` without `type`, `type=submit`, `<input type=submit>`) or Enter in

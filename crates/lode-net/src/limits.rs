@@ -43,3 +43,16 @@ pub const BODY_CHUNK_BYTES: usize = 16 * 1024;
 pub const MAX_DATA_URL_BYTES: u64 = MAX_DOCUMENT_BYTES;
 /// Longest `Referer` value, bytes; longer values are reduced to the origin (Referrer Policy).
 pub const MAX_REFERRER_BYTES: usize = 4096;
+/// One response body the HTTP memory cache ([`crate::CachingFetcher`]) stores, bytes. A larger
+/// response is passed through unstored; at most this many bytes plus one read chunk are
+/// buffered, never the rest.
+pub const CACHE_MAX_ENTRY_BYTES: usize = 8 * 1024 * 1024;
+/// All entries of one HTTP memory cache together (bodies, headers and keys), bytes. Least
+/// recently used entries are evicted past it.
+pub const CACHE_MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+/// Entries (URL and `Vary` variant) one HTTP memory cache holds.
+pub const CACHE_MAX_ENTRIES: usize = 4096;
+/// `Vary` variants kept per URL (the least recently used one is dropped for a new one).
+pub const CACHE_MAX_VARIANTS: usize = 8;
+/// Response header bytes (names and values) of one stored response; more is not stored.
+pub const CACHE_MAX_HEADER_BYTES: usize = 64 * 1024;

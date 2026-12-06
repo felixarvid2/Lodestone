@@ -17,6 +17,8 @@
 //! - The `strict-origin-when-cross-origin` referrer computation ([`referrer`]).
 //! - The limits table of `docs/design/PHASE6_NETWORK_INPUT.md` as constants ([`limits`]).
 //!
+//! - [`CachingFetcher`] (`cache`): an opt-in RFC 9111 private memory cache around any
+//!   [`Fetcher`] ([`HttpCache`], [`CacheMode`]).
 //! - The redirect driver ([`redirect::fetch_with_redirects`], M3.3) and the MIME sniffing
 //!   subset ([`sniff`]).
 //! - With the cargo feature `http-client` (not a default feature): `HttpFetcher` (M3.4), a
@@ -28,6 +30,7 @@
 //! supplies an `HttpFetcher`. Images and stylesheets over the network are not loaded yet.
 
 pub mod body;
+mod cache;
 pub mod cookies;
 pub mod data_url;
 pub mod file;
@@ -43,6 +46,7 @@ pub mod referrer;
 mod request;
 pub mod sniff;
 
+pub use cache::{CacheLimits, CacheStats, CachingFetcher, HttpCache};
 pub use cookies::{CookieJar, SameSite, SiteContext};
 #[cfg(feature = "http-client")]
 pub use http::HttpFetcher;
@@ -50,6 +54,6 @@ pub use mock::MockFetcher;
 pub use origin::{Origin, Site};
 pub use policy::{BlockReason, Initiator, Verdict};
 pub use request::{
-    CancelToken, Destination, FetchError, FetchRequest, FetchResponse, Fetcher, Method,
+    CacheMode, CancelToken, Destination, FetchError, FetchRequest, FetchResponse, Fetcher, Method,
 };
 pub use url::Url;

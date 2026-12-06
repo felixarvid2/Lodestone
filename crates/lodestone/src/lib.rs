@@ -58,12 +58,14 @@
 //! see `docs/design/PHASE6_NETWORK_INPUT.md` M3.6).
 
 mod base_url;
+mod details;
 mod fonts;
 mod forms;
 mod fragment;
 mod images;
 mod keyboard;
 mod pointer;
+mod responsive;
 mod scroll;
 mod scrollbar;
 mod selection;
@@ -777,6 +779,10 @@ struct Page {
     selection: Option<selection::Selection>,
     /// Some fragment of `layout` carries a selection mark that must be cleared.
     selection_marked: bool,
+    /// The form control whose fragments carry a selection highlight (see the `forms` module).
+    field_marked: Option<lode_dom::NodeId>,
+    /// A control whose caret must be scrolled into view at the next layout (see `forms`).
+    reveal: Option<lode_dom::NodeId>,
     /// Whether scrollbars are on and the viewport's size (see [`scrollbar`]).
     bar_env: scrollbar::BarEnv,
     /// The scrollbars painted now, document coordinates; their items are the last `bar_items`
@@ -794,6 +800,7 @@ impl Page {
     /// `scroll_y`.
     fn rebuild_paint(&mut self, scroll_y: f32) {
         self.apply_selection_marks();
+        self.apply_field_marks();
         // Scrolled containers first (their content moves), then the sticky boxes, whose
         // scrollports are the (stationary) padding boxes.
         let scrolled = (!self.offsets.is_empty())
@@ -1213,9 +1220,9 @@ impl View {
     }
 
     /// Goes back one entry; `None` if there is none. The entry's page is fetched and rebuilt
-    /// again (no cache), unless it only differs from the current one in its fragment (then
-    /// nothing is rebuilt and only the scroll changes); the scroll position the entry had when it
-    /// was left is restored. The target is chosen when this is called, from the entries committed
+    /// again (an HTTP cache in the fetcher may answer), unless it only differs from the current
+    /// one in its fragment (then nothing is rebuilt and only the scroll changes); the scroll
+    /// position the entry had when it was left is restored. The target is chosen when this is called, from the entries committed
     /// so far.
     pub fn go_back(&mut self) -> Option<NavigationId> {
         let i = self.history_index.filter(|&i| i > 0)?;
@@ -1368,6 +1375,10 @@ impl View {
         if let Some(page) = &mut self.page {
             let size = self.viewport.css_size();
             page.bar_env.viewport = (size.width, size.height);
+            // `srcset` and `sizes` depend on the size and the pixel ratio: choose again (the
+            // layout below uses what the choice gives; a new candidate shows when it arrives).
+            page.images
+                .reselect(&page.document, self.viewport.style_viewport());
             // Viewport units resolve against the new size, so styles are recomputed first.
             let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
             sheets.extend(page.author.iter());
@@ -1407,6 +1418,7 @@ impl View {
             page.rebuild_paint(scroll_y);
             self.counters.display_list_builds += 1;
         }
+        self.queue_blocked_images();
         self.invalidate_frame();
     }
 
@@ -2018,6 +2030,11 @@ impl View {
                 fetch.initiator = self.page.as_ref().map(|p| p.origin.clone());
             }
             fetch.top_level_url = Some(url.clone());
+            if cause == NavigationCause::Reload {
+                // A reload validates a cached document (a fetcher with an HTTP cache); back and
+                // forward may use it.
+                fetch.cache_mode = lode_net::CacheMode::NoCache;
+            }
             fetch.headers.push((
                 "Accept".into(),
                 "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8".into(),
@@ -2195,6 +2212,7 @@ impl View {
     fn build_page(&mut self, url: Url, html: Rc<str>, encoding: Encoding) -> (Page, usize, usize) {
         let parsed = lode_html::parse_document(&html);
         let mut document = parsed.document;
+        details::ensure_exclusivity(&mut document);
         // The parser built the tree without a log; from here on every change is recorded.
         document.enable_mutation_log();
         let base = base_url::document_base(&document, &url);
@@ -2221,6 +2239,7 @@ impl View {
             &url,
             &base,
             self.engine_config.allow_file_urls,
+            self.viewport.style_viewport(),
             Some(self.net.image_net()),
         );
         let mut fonts = fonts::PageFonts::new(
@@ -2297,6 +2316,8 @@ impl View {
             origin,
             selection: None,
             selection_marked: false,
+            field_marked: None,
+            reveal: None,
             bar_env: scrollbar::BarEnv {
                 on: self.engine_config.show_scrollbars,
                 viewport: {
