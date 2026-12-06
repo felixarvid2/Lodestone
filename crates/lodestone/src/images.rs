@@ -64,6 +64,7 @@ use lode_image::{DecodedImage, ImageLimits};
 use lode_net::limits;
 use lode_net::policy::{self, Initiator, Verdict};
 use lode_net::redirect::{FetchLimits, HopDecision, PolicyContext, fetch_with_redirects};
+use lode_net::sniff::sniff_image;
 use lode_net::{CancelToken, Destination, FetchRequest, Fetcher, Origin};
 use url::Url;
 
@@ -569,6 +570,10 @@ fn fetch_image(
         return (0, ImageOutcome::Failed);
     };
     let encoded = body.len() as u64;
+    // Under `nosniff` the declared type must be the image type the signature shows.
+    if sniff_image(response.content_type(), response.nosniff(), &body).is_none() {
+        return (encoded, ImageOutcome::Failed);
+    }
     match lode_image::decode(&body, decode) {
         Ok(image) => (encoded, ImageOutcome::Decoded(image)),
         Err(_) => (encoded, ImageOutcome::Failed),

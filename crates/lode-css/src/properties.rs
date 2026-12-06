@@ -28,9 +28,9 @@ use crate::{
     GridTemplateAreas, Hyphens, JustifyContent, LineBreak, ListStylePosition, ListStyleType,
     MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES, MAX_GRID_SPAN,
     MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowClipBox, OverflowWrap, PointerEvents,
-    Position, TableLayout, TextAlign, TextAlignLast, TextDecorationLine, TextDecorationStyle,
-    TextOverflow, TextTransform, TextWrapMode, TextWrapStyle, UnicodeBidi, UserSelect,
-    VerticalAlign, Visibility, WhiteSpace, WhiteSpaceCollapse, WordBreak,
+    Position, ScrollbarWidth, TableLayout, TextAlign, TextAlignLast, TextDecorationLine,
+    TextDecorationStyle, TextOverflow, TextTransform, TextWrapMode, TextWrapStyle, UnicodeBidi,
+    UserSelect, VerticalAlign, Visibility, WhiteSpace, WhiteSpaceCollapse, WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -173,6 +173,8 @@ pub(crate) enum Prop {
     Transform,
     TransformOrigin,
     TextOverflow,
+    ScrollbarWidth,
+    ScrollbarColor,
     TextShadow,
     BorderSpacing,
     BorderCollapse,
@@ -315,6 +317,7 @@ impl Prop {
                 | Prop::ImageRendering
                 | Prop::PointerEvents
                 | Prop::Cursor
+                | Prop::ScrollbarColor
                 | Prop::UserSelect
                 | Prop::WordBreak
                 | Prop::OverflowWrap
@@ -448,6 +451,9 @@ pub(crate) enum Value {
     ListStylePosition(ListStylePosition),
     BoxSizing(BoxSizing),
     TextOverflow(TextOverflow),
+    ScrollbarWidth(ScrollbarWidth),
+    /// `None` is `auto`.
+    ScrollbarColor(Option<(ColorValue, ColorValue)>),
     TextDecorationLine(TextDecorationLine),
     TextDecorationStyle(TextDecorationStyle),
     TextDecorationThickness(ThicknessValue),
@@ -762,6 +768,8 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "counter-set" => vec![Prop::CounterSet],
         "quotes" => vec![Prop::Quotes],
         "text-overflow" => vec![Prop::TextOverflow],
+        "scrollbar-width" => vec![Prop::ScrollbarWidth],
+        "scrollbar-color" => vec![Prop::ScrollbarColor],
         "background-image" => vec![Prop::BackgroundImage],
         "background-size" => vec![Prop::BackgroundSize],
         "background-repeat" => vec![Prop::BackgroundRepeat],
@@ -2510,7 +2518,7 @@ fn parse_overflow(toks: &[Token]) -> Option<(Overflow, Overflow)> {
 /// `@supports` evaluates these as unsupported, so pages that feature-test for grid, flex or
 /// out-of-flow positioning take their fallback path. Whoever implements one of these values
 /// MUST remove its entry here. Deliberately not listed (partial but useful, so `@supports` is
-/// true): `overflow(-x|-y): scroll | auto` (clip like `hidden`, no scrollbars), `visibility: collapse`
+/// true): `overflow(-x|-y): scroll | auto` (clip like `hidden`, overlay scrollbars), `visibility: collapse`
 /// (same as `hidden` outside tables) and `outline-style: auto`.
 const UNIMPLEMENTED_KEYWORDS: &[(&str, &[&str])] = &[];
 
@@ -3962,6 +3970,28 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::TextOverflow, Value::TextOverflow(v));
+        }
+        "scrollbar-width" => {
+            let v = match kw(one()?)?.as_str() {
+                "auto" => ScrollbarWidth::Auto,
+                "thin" => ScrollbarWidth::Thin,
+                "none" => ScrollbarWidth::None,
+                _ => return None,
+            };
+            spec(out, Prop::ScrollbarWidth, Value::ScrollbarWidth(v));
+        }
+        "scrollbar-color" => {
+            // `auto` or exactly two colours: thumb, then track.
+            let v = match toks {
+                [t] if kw(t).as_deref() == Some("auto") => None,
+                _ => match components(toks)?.as_slice() {
+                    [thumb, track] => {
+                        Some((parse_single_color(thumb)?, parse_single_color(track)?))
+                    }
+                    _ => return None,
+                },
+            };
+            spec(out, Prop::ScrollbarColor, Value::ScrollbarColor(v));
         }
         _ => return None,
     }

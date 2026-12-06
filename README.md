@@ -18,7 +18,7 @@ Last updated: 2026-12-06
   roadmap for what is not included)
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3368 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3483 passed,
   0 failed, 0 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo deny check bans licenses sources` pass.
 - Detailed status and verified results: [docs/ENGINE_ROADMAP.md](docs/ENGINE_ROADMAP.md)
@@ -82,7 +82,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   enabled by the shell) and HTML strings passed in by the embedder are loaded. `http(s)` documents
   load when the embedder supplies a `Fetcher` (`ViewServices`; `lode-shell --allow-network` supplies
   the built-in `HttpFetcher`): redirects are followed (20 hops, URL policy per hop), the type is
-  sniffed, `text/html` renders and `text/plain` renders as preformatted text. No cookies, cache or
+  sniffed, `text/html` renders and `text/plain` renders as preformatted text. Cookies only with the opt-in `--cookies` (in memory, third-party blocked); no cache or
   proxy; HTTP/1.1 only. Without a fetcher `http(s)` fails with `UnsupportedScheme`; `data` and
   other schemes fail the same way.
 - No JavaScript. There is no scripting engine. The HTML parser's scripting flag is an option
@@ -98,8 +98,14 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `:required` and the other form pseudo-classes match. Controls take focus (click, Tab) and can be
   edited: typing, Backspace / Delete, arrows, Home / End, a caret, `maxlength`, `readonly`, a
   textarea's Enter; a click or Space toggles a checkbox and checks a radio (its group unchecks);
-  the arrow keys change a select's option (no pop-up). Not supported: form submission, `<label>`
-  activation, selection inside fields, IME, undo, clipboard, `input` / `change` events,
+  the arrow keys change a select's option (no pop-up). Forms submit: a submit button (click, Enter,
+  Space) or Enter in a field sends the form with `GET` (query replaced) or `POST`
+  (`application/x-www-form-urlencoded` or `text/plain`, 1 MiB at most) through the view's `Fetcher`, with
+  `formaction` / `formmethod` / `formenctype`, the `form` attribute, redirects as in Fetch (a POST
+  followed by 301, 302 or 303 becomes a GET), reset buttons, and `<label>` clicks that toggle or focus
+  the labelled control; reload and back / forward never re-submit. Not supported: `multipart/form-data`
+  and `<input type=file>`, the `submit` event, `requestSubmit`, constraint validation, `target`
+  (always this view), selection inside fields, IME, undo, clipboard, `input` / `change` events,
   horizontal scrolling of a long field, validation (`:valid` / `:invalid`), list boxes (`multiple`,
   `size` above 1), the select pop-up, `file` / `color` / `date` / `range` inputs (drawn as text),
   `<progress>`, `<meter>`, `<datalist>`.
@@ -150,7 +156,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   and `outline` are painted (also on rounded corners; `groove`/`ridge`/`inset`/`outset` borders
   are painted solid). Rounded corners, opacity, `filter`, `clip-path` basic shapes, gradient `mask-image` masks, 2D transforms, text decorations (with `text-decoration-style` and `-thickness`) and `overflow: hidden` clipping (to the
   padding box, with rounded corners) and `box-shadow` (outer and inset, blur capped at 100 px) and `text-shadow` are implemented; gradient backgrounds are supported, images are not. `overflow-x`/`-y`
-  clip per axis; `scroll`/`auto` boxes scroll from the wheel and keys (no scrollbars are drawn), `hidden` by script only.
+  clip per axis; `scroll`/`auto` boxes scroll from the wheel, keys and overlay scrollbars (opt-in: `EngineConfig::show_scrollbars`; they take no layout space, no gutter scrollbars or `scrollbar-gutter`), `hidden` by script only.
 - No standards compliance is claimed. Parser behaviour is checked against a small set of
   html5lib tree-construction tests (vendored from web-platform-tests, plus 48 hand-written cases
   in the same format: 1877 passed, 0 failed, 0 skipped; see the testing document). No other

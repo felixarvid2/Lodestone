@@ -5,10 +5,10 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3368 passed, 0
-  failed, 0 ignored. Per crate: lode-css 744, lode-dom 35, lode-fuzz 23, lode-html 95,
-  lode-layout 860, lode-net 98, lode-image 11, lode-paint 376, lode-text 64, lodestone 1040,
-  lode-shell 22.
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3483 passed, 0
+  failed, 0 ignored. Per crate: lode-css 744, lode-dom 42, lode-fuzz 27, lode-html 95,
+  lode-layout 860, lode-net 147, lode-image 11, lode-paint 376, lode-text 64, lodestone 1092,
+  lode-shell 25.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -1330,7 +1330,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   unbounded) with a clip stack in the display list (a rounded padding edge is clipped through a clip-path group, see `border-radius`). Nested clips intersect; at
   most 256 nested clip entries (`MAX_CLIP_DEPTH`), deeper clips are folded into the innermost entry.
   Scrolling: a box with `hidden`, `scroll` or `auto` on an axis is a scroll container (see "Scroll containers"
-  below); no scrollbars are painted and no gutter is reserved. Deviations: `overflow` other than
+  below); overlay scrollbars are painted by the engine on request (see "Scroll containers"), no gutter is reserved. Deviations: `overflow` other than
   `visible` and `clip` establishes a block formatting context (children's margins stay inside and its
   floats stay inside and grow its auto height), so `hidden` and `clip` also differ there;
   `overflow-clip-margin: <visual-box> || <length [0,inf)>` (default `padding-box`; not inherited) is
@@ -1347,9 +1347,22 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the clip (`lode_layout::apply_scroll`) and hit tests agree. `InputEvent::WheelAt` (position and both
   deltas) chains innermost box, ancestors, page; `overflow: hidden` is not user-scrollable but
   `View::set_scroll_offset_of` scrolls it; keys scroll the container around the focused element; Tab focus
-  and fragments scroll through the container ancestors. Not supported: scrollbars (none painted, no gutter),
-  `scroll-behavior`, `overscroll-behavior`, scroll snapping, `overflow-anchor`, `scroll-padding` and
-  `scroll-margin`, scrolling by dragging, horizontal scrolling of the page. `position: sticky` inside a
+  and fragments scroll through the container ancestors. Scrollbars: **overlay** scrollbars (like macOS, Android and GTK: they take no layout space and are
+  drawn over the content at the right and bottom edges of the padding box), on when
+  `EngineConfig::show_scrollbars` is set (off by default, so existing pages and reftests render unchanged; the
+  `lode-shell` window turns it on). The viewport gets a vertical bar when the document is taller than it;
+  `overflow: scroll` always shows its axis, `auto` only when that axis overflows, `hidden` and `clip` none.
+  8 px track (`scrollbar-width: thin`: 4 px, `none`: hidden but still scrollable), rounded thumb inset by a quarter
+  of the thickness, at least 24 px long, proportional to the visible part; semi-transparent dark grey thumb and
+  transparent track unless `scrollbar-color: <thumb> <track>` (inherited; `scrollbar-width` is not). A primary press
+  on the thumb drags (proportional scrolling), on the track it pages by one visible size; a bar press never
+  focuses, selects or activates the content under it. `View::scrollbars()` reports the geometry. Bars are added to the
+  display list last (above everything, clipped by the ancestors' padding boxes; a later overlapping sibling,
+  ancestor opacity, filters and clip paths do not affect them), 1024 boxes at most; none for containers inside
+  transforms. Not supported: classic gutter scrollbars, `scrollbar-gutter`, arrow buttons, hover feedback, auto-hide
+  timers, a light variant for dark backgrounds, RTL placement (the bars stay at the right), the root's `overflow`
+  (`hidden` on `<html>` still shows a viewport bar). Not supported: `scroll-behavior`, `overscroll-behavior`,
+  scroll snapping, `overflow-anchor`, `scroll-padding` and `scroll-margin`, horizontal scrolling of the page. `position: sticky` inside a
   container uses its scrolled padding box as scrollport; the viewport-level sticky offset is unchanged.
 - `text-wrap-mode: wrap | nowrap`, `text-wrap-style: auto | balance` and the `text-wrap` shorthand
   (CSS Text 4 §5): **Implemented** (partial). `text-wrap-mode` and `text-wrap-style` are inherited. Soft
@@ -1546,7 +1559,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   elsewhere, about the final URL after the fetch (it is `!Send`, so not per hop on the worker);
   there is no `Redirected` event yet. M3.4 is **Implemented**: `HttpFetcher` (ureq 3, rustls with
   ring and the platform verifier, gzip/deflate/br) behind the non-default feature `http-client`,
-  no way to disable certificate verification; HTTP/1.1 only, no cookies, cache or proxy;
+  no way to disable certificate verification; HTTP/1.1 only, no cache or proxy; cookies are
+  opt-in (`CookieJar`, RFC 6265bis, in memory, third-party cookies blocked, no public suffix list:
+  see `docs/SECURITY_MODEL.md`; `lode-shell --cookies`; no `document.cookie`, persistence or CHIPS);
   `lode-shell --allow-network` gives the shell view an `HttpFetcher` (compiled into the shell
   binary, unused without the flag). M3.5 is **partly Implemented**: `EngineConfig::error_pages`
   (off by default) shows a built-in minimal error page for a failed top-level navigation (failed
@@ -1598,11 +1613,35 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `readonly` blocks edits; `number` fields take only `0-9+-.eE`; ArrowUp / Down in a select pick
   the previous / next enabled option. The edit keys do not scroll. A 1 px caret in the text
   colour is appended to the display list. API: `View::form_value`, `set_form_value`,
-  `is_checked`, `set_checked`, `ViewEvent::FormControlChanged`. Not done: form submission,
-  `<label>` activation, selection inside fields, IME, undo, clipboard, spellcheck, `input` /
+  `is_checked`, `set_checked`, `ViewEvent::FormControlChanged`. Not done: selection inside fields, IME, undo, clipboard, spellcheck, `input` /
   `change` events, caret placement from the click position, horizontal scrolling of a long field
   (a caret past the content box is not painted), visual-line caret movement in a wrapped
   textarea, caret blink, a pop-up for select, multiple selection.
+- Form controls, phase C part 3 (submission, reset and `<label>`, `crates/lodestone/src/submit.rs`,
+  `lode_dom::forms::entry_list`, `lode_net::form`): **Done** (partial). A submit button (click, Enter
+  or Space when focused; `<button>` without `type`, `type=submit`, `<input type=submit>`) or Enter in
+  a field (implicit submission: the default button, else at most one text field) submits the
+  form; disabled buttons do nothing. The entry list follows "constructing the entry list" (tree order,
+  form owner by the `form` attribute or the nearest ancestor `<form>`, current state, checked
+  checkboxes and radios with default value `on`, selected options, only the submitter among the buttons,
+  disabled controls and those in a disabled fieldset skipped, CRLF newlines, `_charset_`).
+  `formaction` / `formmethod` / `formenctype` override the form. `GET` replaces the query of the
+  action (default: the document URL) and keeps its fragment; `POST` sends
+  `application/x-www-form-urlencoded` (or `text/plain`) with `Content-Type` and `Origin`.
+  `lode_net::Request` has `Method::Post`, `body` and `content_type`; `HttpFetcher` and `MockFetcher`
+  implement POST; the redirect driver turns a POST into a GET after 301, 302 and 303 (body dropped)
+  and keeps it after 307 and 308. Only `http(s)` is POSTed to; `javascript:`, `mailto:`, `data:` and
+  other schemes, `method=dialog` and `multipart/form-data` POSTs are refused with
+  `ViewEvent::FormSubmissionBlocked` (the page stays); `target` is ignored. The body is capped at 1 MiB
+  (a larger form is refused). The history entry never keeps the body, so reload and back / forward
+  re-request the final URL with GET and never re-submit. `<input type=reset>` / `<button type=reset>`
+  clear the user state of the form's controls. A click on a `<label>` (`for` or the first labelable
+  descendant) toggles a checkbox or radio, focuses a field or clicks a button. Not done:
+  `<input type=file>` (left out of the entry list) and `type=image`, `multipart/form-data`, the
+  `submit` / `reset` events and `requestSubmit`, constraint validation (`required` does not block),
+  `novalidate`, target browsing contexts, `dirname`, a "confirm resubmission" prompt, the parser's
+  form-element pointer (nearest ancestor `<form>` is the owner), radio groups across the `form`
+  attribute.
 - JavaScript (`lode-js`, Boa evaluation, DOM bindings): **Planned** (phase 7)
 - Ferrite integration: **Planned** (phase 8, explicit approval required)
 

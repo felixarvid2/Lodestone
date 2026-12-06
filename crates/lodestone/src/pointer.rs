@@ -23,7 +23,8 @@
 //! `HoveredLinkChanged`. The `href` is resolved against the document URL (`<base>` is not
 //! supported). Keyboard focus and activation are in the `keyboard` module; a pointer press focuses
 //! the nearest focusable element or clears focus. Not done: `target` names other than
-//! `_blank`, `rel`, downloads, drag, touch, selection, scroll containers.
+//! `_blank`, `rel`, downloads, drag, touch. Presses on overlay scrollbars belong to the
+//! `scrollbar` module and never reach the content.
 
 use lode_dom::NodeId;
 
@@ -82,6 +83,8 @@ pub(crate) struct PointerState {
     press: Option<(PointerButton, Option<NodeId>)>,
     /// The checkbox or radio a primary press started on (see the `forms` module).
     pub(crate) control_press: Option<NodeId>,
+    /// The scrollbar thumb being dragged (see the `scrollbar` module).
+    pub(crate) bar_drag: Option<crate::scrollbar::BarDrag>,
 }
 
 impl PointerState {
@@ -157,6 +160,16 @@ impl View {
     }
 
     fn pointer_move(&mut self, x: f32, y: f32) {
+        if self.scrollbar_dragging() {
+            self.scrollbar_drag(x, y);
+            return;
+        }
+        if self.over_scrollbar(x, y) {
+            // A scrollbar is no link or text: the default cursor, nothing hovered.
+            self.set_hover(None);
+            self.report_pointer(None);
+            return;
+        }
         self.selection_drag(x, y);
         let target = self.pointer_target(x, y);
         self.set_hover(target.as_ref().map(|t| t.element));
@@ -164,6 +177,12 @@ impl View {
     }
 
     fn pointer_down(&mut self, x: f32, y: f32, button: PointerButton) {
+        // A scrollbar is above the content: the press is its own, whatever is under it.
+        if self.scrollbar_press(x, y, button == PointerButton::Primary) {
+            self.pointer.press = None;
+            self.report_pointer(None);
+            return;
+        }
         let target = self.pointer_target(x, y);
         self.set_hover(target.as_ref().map(|t| t.element));
         self.selection_press(x, y, button);
@@ -179,6 +198,9 @@ impl View {
     }
 
     fn pointer_up(&mut self, x: f32, y: f32, button: PointerButton, modifiers: Modifiers) {
+        if button == PointerButton::Primary && self.scrollbar_release() {
+            return;
+        }
         self.selection_release(button);
         let target = self.pointer_target(x, y);
         self.set_hover(target.as_ref().map(|t| t.element));

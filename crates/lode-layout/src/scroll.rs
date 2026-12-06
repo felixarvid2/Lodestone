@@ -6,7 +6,7 @@
 //! reports, per container, the padding box (the scrollport) and the scrollable overflow area,
 //! and [`apply_scroll`] returns a copy of the tree with the content of each scrolled container
 //! moved by its offset, so painting (inside the container's existing clip) and hit testing work
-//! on ordinary geometry, like [`crate::apply_sticky`]. No scrollbars exist, so no gutter is
+//! on ordinary geometry, like [`crate::apply_sticky`]. Scrollbars are overlays, so no gutter is
 //! reserved and the scrollport is the whole padding box.
 //!
 //! The scrollable overflow area is the padding box united with the border boxes of the
@@ -43,6 +43,10 @@ pub struct ScrollContainer {
     pub user_x: bool,
     /// `overflow-y` is `scroll` or `auto`.
     pub user_y: bool,
+    /// `overflow-x` is `scroll`: its scrollbar is always shown (`auto` only when it overflows).
+    pub always_x: bool,
+    /// `overflow-y` is `scroll`.
+    pub always_y: bool,
 }
 
 impl ScrollContainer {
@@ -162,7 +166,81 @@ fn container_of(b: &LayoutBox) -> Option<ScrollContainer> {
         scrolls_y: scrolls(b.style.overflow_y),
         user_x: user_scrolls(b.style.overflow_x),
         user_y: user_scrolls(b.style.overflow_y),
+        always_x: b.style.overflow_x == Overflow::Scroll,
+        always_y: b.style.overflow_y == Overflow::Scroll,
     })
+}
+
+/// Where a scroll container is in a (possibly scrolled or sticky-shifted) tree, for painting
+/// its scrollbars: see [`scroll_frames`].
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct ScrollFrame {
+    /// The padding box in the tree's coordinates (document px).
+    pub port: Rect,
+    /// The intersection of the clips of the ancestors (per axis, their padding boxes), `None`
+    /// when no ancestor clips.
+    pub clip: Option<Rect>,
+    /// The box or an ancestor has a `transform`: its coordinates are not document ones, so no
+    /// scrollbar is painted for it.
+    pub transformed: bool,
+}
+
+fn intersect(a: Option<Rect>, b: Rect) -> Rect {
+    let Some(a) = a else { return b };
+    let (x0, y0) = (a.x.max(b.x), a.y.max(b.y));
+    let (x1, y1) = (
+        (a.x + a.width).min(b.x + b.width),
+        (a.y + a.height).min(b.y + b.height),
+    );
+    Rect {
+        x: x0,
+        y: y0,
+        width: (x1 - x0).max(0.0),
+        height: (y1 - y0).max(0.0),
+    }
+}
+
+/// The [`ScrollFrame`] of every scroll container of `tree`, which may be a scrolled
+/// ([`apply_scroll`]) or sticky-shifted copy of the layout: ports follow the content that moved
+/// them. Ancestor clips are the padding boxes of the ancestors that clip (`overflow` other than
+/// `visible`) on the respective axis; `overflow-clip-margin`, `border-radius` and `clip-path` of
+/// the ancestors are not taken into account.
+pub fn scroll_frames(tree: &LayoutTree) -> HashMap<NodeId, ScrollFrame> {
+    const BIG: f32 = 1.0e9;
+    let mut out = HashMap::new();
+    let mut stack: Vec<(&LayoutBox, Option<Rect>, bool)> =
+        tree.root.iter().map(|b| (b, None, false)).collect();
+    while let Some((b, clip, transformed)) = stack.pop() {
+        let transformed = transformed || !b.style.transform.is_empty();
+        if let Some(c) = container_of(b) {
+            out.insert(
+                c.node,
+                ScrollFrame {
+                    port: c.port,
+                    clip,
+                    transformed,
+                },
+            );
+        }
+        let (cx, cy) = (b.style.overflow_x.clips(), b.style.overflow_y.clips());
+        let inner = if cx || cy {
+            let p = b.dimensions.padding_box();
+            let r = Rect {
+                x: if cx { p.x } else { -BIG },
+                y: if cy { p.y } else { -BIG },
+                width: if cx { p.width } else { 2.0 * BIG },
+                height: if cy { p.height } else { 2.0 * BIG },
+            };
+            Some(intersect(clip, r))
+        } else {
+            clip
+        };
+        stack.extend(b.children.iter().map(|c| (c, inner, transformed)));
+        for l in &b.lines {
+            stack.extend(l.atomics.iter().map(|a| (&a.layout, inner, transformed)));
+        }
+    }
+    out
 }
 
 /// Every scroll container of `tree` that has a generating element, in tree order (outer before
@@ -235,6 +313,8 @@ mod tests {
             scrolls_y: y,
             user_x: x,
             user_y: y,
+            always_x: false,
+            always_y: false,
         }
     }
 

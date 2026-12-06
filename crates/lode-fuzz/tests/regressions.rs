@@ -393,3 +393,148 @@ fn woff2_survives_hostile_inputs() {
         fuzz_woff2(input);
     }
 }
+
+#[test]
+fn sniff_target_hostile_declared_types() {
+    use lode_fuzz::fuzz_sniff;
+    use lode_fuzz::wire::Writer;
+    // Found by the `sniff` target: a no-break space around the type was trimmed, so
+    // `\u{a0}text/html` was taken as HTML. It is unparsable (sniffed or refused) now.
+    let cases: [(&str, bool, &[u8]); 8] = [
+        ("\u{a0}text/html", false, b"<html>"),
+        ("\u{a0}text/html", true, b"<html>"),
+        ("text/html\u{85}", false, b"\x89PNG\r\n\x1a\n"),
+        ("image/svg+xml", false, b"<html><script>"),
+        ("application/octet-stream", false, b"<!DOCTYPE html>"),
+        ("text/plain", false, b"<script>alert(1)</script>"),
+        ("", false, b"  <html "),
+        ("*/*", true, b"<html>"),
+    ];
+    for (ct, nosniff, body) in cases {
+        let mut w = Writer::default();
+        w.u8(2 | u8::from(nosniff)).string(ct).raw(body);
+        fuzz_sniff(&w.0);
+    }
+    // No type, a body longer than the sniffed window with the HTML past it, and empty input.
+    let mut w = Writer::default();
+    w.u8(0).raw(&[b' '; 1500]).raw(b"<html>");
+    fuzz_sniff(&w.0);
+    fuzz_sniff(b"");
+}
+
+#[test]
+fn redirects_target_loops_and_hostile_locations() {
+    use lode_fuzz::fuzz_redirects;
+    use lode_fuzz::wire::Writer;
+    let huge = format!("/{}", "../".repeat(30_000));
+    // (document, entries of (url, status index, location))
+    type Entries<'a> = Vec<(&'a str, u8, String)>;
+    let sets: [(&str, Entries); 5] = [
+        // A two-cycle on an https page.
+        (
+            "https://a.test/p",
+            vec![
+                ("https://a.test/0", 1, "https://a.test/1".into()),
+                ("https://a.test/1", 2, "https://a.test/0".into()),
+            ],
+        ),
+        // Hostile targets: a local file, a bad port, a script URL.
+        (
+            "https://a.test/p",
+            vec![
+                ("https://a.test/0", 1, "file:///etc/hosts".into()),
+                ("https://a.test/1", 1, "http://a.test:25/".into()),
+                ("https://a.test/2", 1, "javascript:alert(1)".into()),
+            ],
+        ),
+        (
+            "file:///tmp/doc.html",
+            vec![("file:///tmp/a.html", 1, "https://a.test/".into())],
+        ),
+        ("https://a.test/p", vec![("http://a.test/0", 1, huge)]),
+        (
+            "http://a.test/",
+            vec![("http://a.test/0", 1, "https://u:p@b.test:8443/x#f".into())],
+        ),
+    ];
+    for (doc, entries) in sets {
+        for init in [0u8, 1] {
+            for dest in 0u8..4 {
+                for max in [0u8, 1, 20] {
+                    let mut w = Writer::default();
+                    w.u8(init).u8(dest).u8(max).u8(0).string(doc);
+                    w.u8((entries.len() - 1) as u8);
+                    for (url, status, location) in &entries {
+                        w.string(url).u8(*status).u8(1).string(location);
+                    }
+                    fuzz_redirects(&w.0);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn url_policy_target_edge_cases() {
+    use lode_fuzz::fuzz_url_policy;
+    use lode_fuzz::wire::Writer;
+    // `http://h:443/` upgrades to `https://h/` and `http://h/` to `https://h/`: the default
+    // ports map to each other, which the target had to learn.
+    let docs = [
+        "https://a.test/",
+        "http://a.test/",
+        "file:///tmp/x",
+        "data:,x",
+    ];
+    let targets = [
+        "http://a.test:443/x",
+        "http://b.test/",
+        "http://localhost:8080/",
+        "file:///etc/hosts",
+        "data:text/html,hi",
+        "about:blank",
+        "ftp://a.test/",
+        "http://a.test:25/",
+        "https://u:p@a.test/#f",
+        "blob:https://a.test/u",
+    ];
+    for dest in 0u8..4 {
+        for doc in docs {
+            for target in targets {
+                let mut w = Writer::default();
+                w.u8(dest).u8(1).string(doc).string(target).string("/rel");
+                fuzz_url_policy(&w.0);
+            }
+        }
+    }
+    fuzz_url_policy(b"");
+}
+
+#[test]
+fn http_headers_target_hostile_headers() {
+    use lode_fuzz::fuzz_http_headers;
+    use lode_fuzz::wire::Writer;
+    let body = vec![b'x'; 200];
+    for limit in 0u8..6 {
+        for flags in 0u8..4 {
+            for cl in [
+                "0",
+                "100",
+                "101",
+                "18446744073709551616",
+                "-1",
+                " 7 ",
+                "5, 5",
+                "",
+            ] {
+                let mut w = Writer::default();
+                w.u8(limit).u8(flags).u8(3);
+                w.string("content-length").string(cl);
+                w.string("X-Content-Type-Options").string("nosniff, x");
+                w.string("Content-Type").string("\u{a0}text/css");
+                w.raw(&body);
+                fuzz_http_headers(&w.0);
+            }
+        }
+    }
+}

@@ -8,8 +8,8 @@ use crate::request::{CancelToken, FetchError};
 
 /// Reads `reader` to the end, at most `limit` bytes.
 ///
-/// The reader is wrapped in `take(limit + 1)` (saturating): reading one byte more than the limit
-/// proves the body is too large without ever buffering more than `limit + 1` bytes. Data is
+/// At most `limit + 1` bytes (saturating) are ever requested from the reader: reading one byte
+/// more than the limit proves the body is too large without buffering more than that. Data is
 /// read in [`BODY_CHUNK_BYTES`] chunks; before each read the cancel token and the deadline are
 /// checked, so the call returns [`FetchError::Cancelled`] or [`FetchError::TimedOut`] after at
 /// most one more read. A single blocking `read` cannot be interrupted from here: a transport
@@ -24,7 +24,6 @@ pub fn read_body(
     cancel: &CancelToken,
 ) -> Result<Vec<u8>, FetchError> {
     let max = limit.saturating_add(1);
-    let mut reader = reader.take(max);
     let mut out: Vec<u8> = Vec::new();
     let mut chunk = vec![0u8; BODY_CHUNK_BYTES];
     loop {
@@ -34,8 +33,19 @@ pub fn read_body(
         if Instant::now() >= deadline {
             return Err(FetchError::TimedOut);
         }
-        let n = match reader.read(&mut chunk) {
+        let want = (max - out.len() as u64).min(chunk.len() as u64) as usize;
+        if want == 0 {
+            break;
+        }
+        let n = match reader.read(&mut chunk[..want]) {
             Ok(0) => break,
+            // The reader may come from an embedder's `Fetcher`: one that claims more bytes than
+            // the buffer it was given would otherwise make `take` or a slice index panic.
+            Ok(n) if n > want => {
+                return Err(FetchError::Io(
+                    "reader returned more bytes than the buffer holds".into(),
+                ));
+            }
             Ok(n) => n,
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(e) => return Err(FetchError::Io(e.to_string())),

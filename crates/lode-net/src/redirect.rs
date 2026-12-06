@@ -13,7 +13,11 @@
 //! 5. asks the embedder's hook, which can veto the hop ([`BlockReason::Embedder`]),
 //! 6. recomputes `Referer` from the original referrer source ([`referrer_for`]).
 //!
-//! `GET` is the only method, so 303 (which turns other methods into `GET`) changes nothing.
+//! Method (Fetch Standard, "HTTP-redirect fetch"): after 301 or 302 a `POST` becomes `GET`, and
+//! after 303 every method except `GET` does; the body and its `Content-Type` are dropped with
+//! it. 307 and 308 keep method and body. A `POST` body larger than
+//! [`limits::MAX_REQUEST_BODY_BYTES`] is refused before the first request
+//! ([`FetchError::TooLarge`]).
 //! After [`FetchLimits::max_redirects`] followed hops the next redirect response is
 //! [`FetchError::TooManyRedirects`]; this cap is also the loop detector.
 
@@ -24,7 +28,9 @@ use url::Url;
 use crate::limits;
 use crate::policy::{BlockReason, Initiator, Verdict, check_request};
 use crate::referrer::referrer_for;
-use crate::request::{CancelToken, Destination, FetchError, FetchRequest, FetchResponse, Fetcher};
+use crate::request::{
+    CancelToken, Destination, FetchError, FetchRequest, FetchResponse, Fetcher, Method,
+};
 use crate::sniff;
 
 /// Who the request is for, from the engine's point of view.
@@ -187,6 +193,16 @@ pub fn fetch_with_redirects(
         req.referrer = referrer_for(src, &req.url);
     }
 
+    if req
+        .body
+        .as_ref()
+        .is_some_and(|b| b.len() > limits::MAX_REQUEST_BODY_BYTES)
+    {
+        return Err(FetchError::TooLarge {
+            limit: limits::MAX_REQUEST_BODY_BYTES as u64,
+        });
+    }
+
     let mut hops: u32 = 0;
     loop {
         if limits.cancel.is_cancelled() {
@@ -234,6 +250,13 @@ pub fn fetch_with_redirects(
         }
         let next = apply_policy(next, destination, policy_ctx.initiator)?;
         hops += 1;
+        if (matches!(status, 301 | 302) && req.method == Method::Post)
+            || (status == 303 && req.method != Method::Get)
+        {
+            req.method = Method::Get;
+            req.body = None;
+            req.content_type = None;
+        }
         let hop = RedirectHop {
             from: &req.url,
             to: &next,

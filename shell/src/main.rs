@@ -93,6 +93,8 @@ fn run(options: &Options) -> Result<(), String> {
     let engine = Engine::new(EngineConfig {
         allow_file_urls: true,
         system_fonts: options.system_fonts,
+        // Overlay scrollbars in the window; a `--png` render stays the page as laid out.
+        show_scrollbars: options.png.is_none(),
         ..Default::default()
     });
     let config = ViewConfig {
@@ -102,7 +104,13 @@ fn run(options: &Options) -> Result<(), String> {
     };
     let mut services = ViewServices::new(Box::new(AllowAll));
     if options.allow_network {
-        services.fetcher = Some(Arc::new(lode_net::HttpFetcher::new()));
+        // The fetcher lives in the view's services, so one jar is shared by every navigation
+        // of this view.
+        let mut fetcher = lode_net::HttpFetcher::new();
+        if options.cookies {
+            fetcher = fetcher.with_cookie_jar(lode_net::CookieJar::new());
+        }
+        services.fetcher = Some(Arc::new(fetcher));
     }
     let mut view = engine.create_view_with(config, services);
     // In a window the shell drives the view the way an embedder with an event loop does: loads

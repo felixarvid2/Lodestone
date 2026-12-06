@@ -53,7 +53,7 @@
 //! scrolling; rendering to an RGBA frame; hit testing ([`View::hit_test`]); `http(s)` documents through
 //! an embedder [`Fetcher`] (with redirects and MIME sniffing), an optional built-in error page
 //! ([`EngineConfig::error_pages`]), pointer input (hover, cursor, link clicks; see
-//! [`InputEvent`]). keyboard input (scroll keys, focus, Tab, Enter on links), form control editing and toggling (see the `forms` module). Not yet: event dispatch, JavaScript. Subresources: `<img>` (`data:`, `file:`) and external stylesheets
+//! [`InputEvent`]). keyboard input (scroll keys, focus, Tab, Enter on links), form control editing and toggling (see the `forms` module), form submission, reset and `<label>` activation (see the `submit` module). Not yet: event dispatch, JavaScript. Subresources: `<img>` (`data:`, `file:`) and external stylesheets
 //! (`<link rel=stylesheet>`, `@import`; `data:`, `file:` and the fetcher; `http(s)` sheets load on the worker pool in deferred mode,
 //! see `docs/design/PHASE6_NETWORK_INPUT.md` M3.6).
 
@@ -65,8 +65,10 @@ mod images;
 mod keyboard;
 mod pointer;
 mod scroll;
+mod scrollbar;
 mod selection;
 mod stylesheets;
+mod submit;
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -92,8 +94,11 @@ pub use images::ImageStats;
 pub use keyboard::Key;
 pub use lode_html::Encoding;
 pub use lode_layout::LayoutTimings;
+pub use lode_layout::Rect;
 pub use pointer::{Cursor, Modifiers, OpenDisposition, PointerButton};
+pub use scrollbar::{MAX_SCROLLBAR_BOXES, MIN_THUMB, ScrollbarInfo, THICKNESS, THIN_THICKNESS};
 pub use stylesheets::StylesheetStats;
+pub use submit::SubmissionBlocked;
 pub use url::Url;
 
 /// Engine-wide configuration.
@@ -118,6 +123,11 @@ pub struct EngineConfig {
     /// decision) or an unparsable URL. The page takes the failed URL and a history entry whose
     /// reload retries the real URL; no `LoadFinished` is queued for it.
     pub error_pages: bool,
+    /// Whether views paint overlay scrollbars for the viewport and for scroll containers and let
+    /// the pointer drag and click them (see the `scrollbar` module: [`View::scrollbars`]). Off by
+    /// default, so a page renders exactly as its layout says and full-page comparisons do not
+    /// get a scrollbar; an embedder with a window turns it on.
+    pub show_scrollbars: bool,
 }
 
 impl Default for EngineConfig {
@@ -127,6 +137,7 @@ impl Default for EngineConfig {
             max_document_bytes: 16 * 1024 * 1024,
             system_fonts: false,
             error_pages: false,
+            show_scrollbars: false,
         }
     }
 }
@@ -439,6 +450,10 @@ pub enum NavigationCause {
     Reload,
     /// A click on a link in the document (see [`InputEvent::PointerUp`]).
     LinkClick,
+    /// A form submission (a submit button, or Enter in a field); see the `submit` module. The
+    /// delegate is asked like for a link, with the action URL (after the query of a `GET`
+    /// submission was set); it is not told the method or the body.
+    FormSubmit,
 }
 
 #[derive(Clone, Debug)]
@@ -600,6 +615,14 @@ pub enum ViewEvent {
     FormControlChanged {
         node: NodeHandle,
     },
+    /// A form submission was refused before any navigation started, for the reason given (an
+    /// unsupported `enctype`, a `POST` to a scheme other than `http(s)`, a body over the limit,
+    /// ...). The page stays as it is. Accepted submissions are visible as the usual
+    /// `NavigationStarted` (cause [`NavigationCause::FormSubmit`]) and need no event of their own.
+    FormSubmissionBlocked {
+        form: NodeHandle,
+        reason: SubmissionBlocked,
+    },
     /// The user asked to copy the selection (Ctrl or Meta + C): `text` is
     /// [`View::selected_text`]. Never sent for an empty selection. The embedder puts it on the
     /// clipboard; the engine does not touch it.
@@ -754,6 +777,16 @@ struct Page {
     selection: Option<selection::Selection>,
     /// Some fragment of `layout` carries a selection mark that must be cleared.
     selection_marked: bool,
+    /// Whether scrollbars are on and the viewport's size (see [`scrollbar`]).
+    bar_env: scrollbar::BarEnv,
+    /// The scrollbars painted now, document coordinates; their items are the last `bar_items`
+    /// items of `display_list`.
+    bars: Vec<scrollbar::Bar>,
+    bar_items: usize,
+    /// Where the scroll containers are in the painted (scrolled) tree, for their scrollbars.
+    frames: std::collections::HashMap<lode_dom::NodeId, lode_layout::ScrollFrame>,
+    /// The scroll containers in tree order.
+    scroll_order: Vec<lode_dom::NodeId>,
 }
 
 impl Page {
@@ -774,11 +807,19 @@ impl Page {
             lode_layout::apply_sticky(tree, at)
         });
         let tree = sticky.as_ref().unwrap_or(tree);
+        if self.bar_env.on && !self.scroll_order.is_empty() {
+            self.frames = lode_layout::scroll_frames(tree);
+        } else {
+            self.frames.clear();
+        }
         (self.display_list, self.hit_map) =
             lode_paint::build_display_list_with_images(tree, &self.images.backgrounds);
         if let Some(item) = forms::caret_item(&self.document, &self.styles, tree) {
             self.display_list.items.push(item);
         }
+        // The old bars went with the old list.
+        self.bar_items = 0;
+        self.set_bars(scroll_y);
         self.display_index = lode_paint::DisplayIndex::build(&self.display_list);
     }
 }
@@ -954,6 +995,10 @@ enum Source {
 struct HistoryEntry {
     url: Url,
     source: Source,
+    /// The `POST` body of a form submission that has not committed yet. Never kept in the
+    /// history: a committed entry has `None`, so reload and back and forward re-request the
+    /// entry's URL with `GET` (see the `submit` module).
+    submission: Option<submit::Submission>,
     /// The document this entry shows: entries that only differ in their fragment share it, and
     /// traversing between them does not rebuild the page (see the `fragment` module).
     doc: u64,
@@ -967,6 +1012,7 @@ impl HistoryEntry {
         HistoryEntry {
             url,
             source,
+            submission: None,
             doc: 0,
             scroll: 0.0,
         }
@@ -1320,6 +1366,8 @@ impl View {
         self.flush_rendering(false);
         self.viewport = config;
         if let Some(page) = &mut self.page {
+            let size = self.viewport.css_size();
+            page.bar_env.viewport = (size.width, size.height);
             // Viewport units resolve against the new size, so styles are recomputed first.
             let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
             sheets.extend(page.author.iter());
@@ -1391,9 +1439,13 @@ impl View {
         self.clamp_scroll();
         if self.scroll_y != before {
             let scroll_y = self.scroll_y;
-            if let Some(page) = self.page.as_mut().filter(|p| p.has_sticky) {
-                page.rebuild_paint(scroll_y);
-                self.counters.display_list_builds += 1;
+            if let Some(page) = self.page.as_mut() {
+                if page.has_sticky {
+                    page.rebuild_paint(scroll_y);
+                    self.counters.display_list_builds += 1;
+                } else {
+                    page.scrolled_bars(scroll_y);
+                }
             }
             self.invalidate_frame();
         }
@@ -1770,6 +1822,7 @@ impl View {
                 if let Some(url) = final_url {
                     entry.url = url;
                 }
+                entry.submission = None;
                 entry.doc = doc;
                 let next = self.history_index.map_or(0, |i| i + 1);
                 self.history.truncate(next);
@@ -1878,11 +1931,32 @@ impl View {
         cause: NavigationCause,
     ) -> LoadOutcome {
         let url = entry.url.clone();
+        // A link click is the page's request, not the embedder's: the same URL policy as for a
+        // page's subresources applies, so a web page cannot send the view to a `file:` URL
+        // (the delegate and `allow_file_urls` come on top of this, not instead).
+        if cause == NavigationCause::LinkClick
+            && let Some(page) = &self.page
+            && let lode_net::Verdict::Block(reason) = lode_net::policy::check_request(
+                &url,
+                Destination::Document,
+                lode_net::Initiator::Document(&page.url),
+            )
+        {
+            return LoadOutcome::Failed(LoadError::Blocked(reason.to_string()));
+        }
         // Strings are already text: UTF-8. Files are decoded below.
         let mut encoding = Encoding::Utf8;
         let mut network: Option<Arc<dyn Fetcher>> = None;
         let html: Rc<str> = match &entry.source {
             Source::Html(h) => Rc::clone(h),
+            Source::Url
+                if entry.submission.is_some() && !matches!(url.scheme(), "http" | "https") =>
+            {
+                // Defence in depth: `submit` already refuses these.
+                return LoadOutcome::Failed(LoadError::Blocked(
+                    "a POST navigation is only allowed to http(s)".into(),
+                ));
+            }
             Source::Url => match url.scheme() {
                 "about" if url.path() == "blank" => Rc::from(""),
                 "file" if !self.engine_config.allow_file_urls => {
@@ -1930,7 +2004,19 @@ impl View {
             url: url.clone(),
         });
         if let Some(fetcher) = network {
-            let mut fetch = FetchRequest::new(url.clone(), Destination::Document);
+            let mut fetch = match &entry.submission {
+                Some(post) => FetchRequest::post(
+                    url.clone(),
+                    Destination::Document,
+                    post.body.clone(),
+                    post.content_type,
+                ),
+                None => FetchRequest::new(url.clone(), Destination::Document),
+            };
+            if entry.submission.is_some() {
+                // The `Origin` header of the POST.
+                fetch.initiator = self.page.as_ref().map(|p| p.origin.clone());
+            }
             fetch.top_level_url = Some(url.clone());
             fetch.headers.push((
                 "Accept".into(),
@@ -2211,6 +2297,17 @@ impl View {
             origin,
             selection: None,
             selection_marked: false,
+            bar_env: scrollbar::BarEnv {
+                on: self.engine_config.show_scrollbars,
+                viewport: {
+                    let s = self.viewport.css_size();
+                    (s.width, s.height)
+                },
+            },
+            bars: Vec::new(),
+            bar_items: 0,
+            frames: Default::default(),
+            scroll_order: Vec::new(),
         };
         page.blocked_at_build = loaded.newly_blocked;
         page.refresh_scroll();
