@@ -22,6 +22,7 @@ mod emphasis;
 mod float_lines;
 mod floats;
 mod font_features;
+mod font_size_adjust;
 mod forms;
 mod generated;
 mod grid_baseline;

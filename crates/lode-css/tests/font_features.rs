@@ -354,3 +354,48 @@ fn author_stylesheet_rules_apply() {
     assert_eq!(sheet.rule_count(), 2);
     assert_eq!(sheet.diagnostics().len(), 1, "{:?}", sheet.diagnostics());
 }
+
+#[test]
+fn kerning_keywords_make_the_kern_feature() {
+    assert_eq!(features("font-kerning: normal"), f(&[("kern", 1)]));
+    assert_eq!(features("font-kerning: NONE"), f(&[("kern", 0)]));
+    // `auto` (the initial value) leaves the font's own kerning alone.
+    assert!(features("font-kerning: auto").is_empty());
+}
+
+#[test]
+fn kerning_invalid_values_are_dropped() {
+    for bad in ["business", "1", "auto normal", "none auto", ""] {
+        let s = one(&format!("font-kerning: none; font-kerning: {bad}"));
+        assert_eq!(s.font_kerning, FontKerning::None, "{bad}");
+    }
+}
+
+#[test]
+fn kerning_comes_first_so_settings_win() {
+    assert_eq!(
+        features("font-kerning: none; font-feature-settings: 'kern' 1"),
+        f(&[("kern", 0), ("kern", 1)])
+    );
+    assert_eq!(
+        features("font-feature-settings: 'kern' 0; font-kerning: normal"),
+        f(&[("kern", 1), ("kern", 0)])
+    );
+}
+
+#[test]
+fn kerning_is_inherited_and_reset_by_initial_and_the_font_shorthand() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let outer = el(&mut d, body, "div", &[("style", "font-kerning: none")]);
+    let inner = el(&mut d, outer, "p", &[]);
+    let reset = el(&mut d, outer, "p", &[("style", "font-kerning: initial")]);
+    let short = el(&mut d, outer, "p", &[("style", "font: 16px serif")]);
+    let st = compute_styles(&d, &[]);
+    assert_eq!(st.get(inner).unwrap().font_kerning, FontKerning::None);
+    assert_eq!(st.get(reset).unwrap().font_kerning, FontKerning::Auto);
+    assert_eq!(st.get(short).unwrap().font_kerning, FontKerning::Auto);
+    assert!(st.get(short).unwrap().font_features().is_empty());
+}

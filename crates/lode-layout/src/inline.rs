@@ -105,7 +105,7 @@ use crate::box_gen::{AtomicItem, InlineItem, OpenItem};
 use crate::cache::{ShapeKey, features_key};
 use crate::ellipsis::{Ellipsis, apply_ellipsis};
 use crate::text_system::{
-    MAX_COORD, TextSystem, finite, font_size, non_negative, select_font, shape_spaced,
+    MAX_COORD, TextSystem, finite, non_negative, select_font, shape_spaced, used_font_size,
 };
 use crate::whitespace::{OBJECT_REPLACEMENT, Paragraph, SMALL_CAPS_SCALE, Styling, process_with};
 use crate::{
@@ -394,8 +394,8 @@ fn used_line_height<T: TextSystem>(text: &T, style: &ComputedStyle) -> f32 {
 }
 
 pub(crate) fn vertical_metrics<T: TextSystem>(text: &T, style: &ComputedStyle) -> ItemFont {
-    let size = font_size(style);
     let font = select_font(text, style);
+    let size = used_font_size(text, font, style);
     let m = text.metrics(font, size);
     let (ascent, descent) = (finite(m.ascent), finite(m.descent));
     let content = finite(ascent + descent);

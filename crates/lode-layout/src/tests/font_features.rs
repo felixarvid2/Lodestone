@@ -8,7 +8,9 @@
 use std::cell::RefCell;
 
 use super::*;
-use lode_css::{FontFeatureSetting, FontVariantLigatures, FontVariantNumeric, NumericSpacing};
+use lode_css::{
+    FontFeatureSetting, FontKerning, FontVariantLigatures, FontVariantNumeric, NumericSpacing,
+};
 
 type Features = Vec<([u8; 4], u32)>;
 
@@ -99,6 +101,39 @@ fn tabular_nums_reach_the_shaper_and_change_the_advances() {
     assert_eq!(first_width(&d, p, &rec), 8.0 * 12.0);
     assert!(!rec.calls.borrow().is_empty());
     assert!(rec.calls.borrow().iter().all(|c| c == &[(*b"tnum", 1)]));
+}
+
+#[test]
+fn kerning_reaches_the_shaper() {
+    let kerned = |f: FontKerning| {
+        let (d, p) = page(|s| s.font_kerning = f);
+        let rec = Recorder::new();
+        assert_eq!(first_width(&d, p, &rec), 8.0 * 8.0);
+        rec.calls.borrow().last().cloned()
+    };
+    // `auto` (the initial value) asks for nothing: the font's own kerning.
+    assert_eq!(kerned(FontKerning::Auto), None);
+    assert_eq!(kerned(FontKerning::Normal), Some(vec![(*b"kern", 1)]));
+    assert_eq!(kerned(FontKerning::None), Some(vec![(*b"kern", 0)]));
+}
+
+#[test]
+fn font_kerning_comes_first_so_settings_win() {
+    let (d, p) = page(|s| {
+        s.font_kerning = FontKerning::None;
+        s.font_feature_settings = vec![FontFeatureSetting {
+            tag: *b"kern",
+            value: 1,
+        }];
+    });
+    let rec = Recorder::new();
+    assert_eq!(first_width(&d, p, &rec), 8.0 * 8.0);
+    assert!(
+        rec.calls
+            .borrow()
+            .iter()
+            .all(|c| c == &[(*b"kern", 0), (*b"kern", 1)])
+    );
 }
 
 #[test]

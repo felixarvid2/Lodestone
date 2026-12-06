@@ -1200,6 +1200,29 @@ mod tests {
     }
 
     #[test]
+    fn kerning_is_an_optional_feature() {
+        let ctx = FontContext::with_bundled_fonts();
+        let f = ctx.select(&q(Family::SansSerif, 400, false));
+        let size = 100.0;
+        // The bundled sans kerns "AV" by default, and turning `kern` off makes it wider.
+        let kerned = ctx.shape(f, size, "AV");
+        let unkerned = ctx.shape_features(f, size, "AV", false, &[(*b"kern", 0)]);
+        assert_eq!(kerned.glyphs.len(), unkerned.glyphs.len());
+        assert!(
+            unkerned.width > kerned.width + 1.0,
+            "{} vs {}",
+            unkerned.width,
+            kerned.width
+        );
+        // Asking for `kern` (as `font-kerning: normal` does) is the default; the last value
+        // of a tag wins, as in the shaper.
+        let on = ctx.shape_features(f, size, "AV", false, &[(*b"kern", 1)]);
+        assert!((on.width - kerned.width).abs() < 0.01, "{}", on.width);
+        let off = ctx.shape_features(f, size, "AV", false, &[(*b"kern", 1), (*b"kern", 0)]);
+        assert!((off.width - unkerned.width).abs() < 0.01, "{}", off.width);
+    }
+
+    #[test]
     fn decoration_metrics_are_sane_for_every_bundled_face() {
         let ctx = FontContext::with_bundled_fonts();
         for id in 0..4 {

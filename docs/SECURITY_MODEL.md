@@ -299,7 +299,9 @@ In place or being built:
     blending straight into the surface below, so hostile nesting or sibling counts stay bounded and
     never drop content. `isolate` on a box that already has a group adds no surface.
   - Numeric clamps: computed lengths to ±1e7 px, font-size to 0..=10 000 px, layout coordinates to
-    ±1e9.
+    ±1e9. `font-size-adjust` ratios are clamped to 0..=1000 (`lode_css::MAX_SIZE_ADJUST`) and the
+    used size it scales `font-size` to is capped at 10 000 px too, so it cannot make a font
+    larger than any other `font-size`.
   - `tab-size`: the computed value (a number of spaces or a length) is clamped to 0..=1e7 and a
     non-finite value is 0; a tab stop distance in px (count times the advance of a space, or the
     length) is clamped to 0..=1e7 again at layout. Placing a tab is one division and remainder

@@ -1,7 +1,7 @@
 //! The text services layout needs, behind a small trait so that unit tests can
 //! use deterministic fake metrics. Production code uses [`FontContext`].
 
-use lode_css::{ComputedStyle, FontStyle, GenericFamily};
+use lode_css::{ComputedStyle, FontSizeAdjust, FontStyle, GenericFamily, MAX_FONT_SIZE};
 use lode_text::{
     BreakOpportunity, DecorationMetrics, Family, FontContext, FontId, FontMetrics, FontQuery,
     ShapedRun,
@@ -27,6 +27,13 @@ pub(crate) trait TextSystem {
         self.select_with(query, synthesize_bold)
     }
     fn metrics(&self, font: FontId, size_px: f32) -> FontMetrics;
+    /// The x-height of `font` at `size_px`, in px, when the text system can measure it (for
+    /// `font-size-adjust`). The default cannot (test text systems without outlines), so
+    /// `font-size-adjust` leaves their used size alone.
+    fn x_height(&self, font: FontId, size_px: f32) -> Option<f32> {
+        let _ = (font, size_px);
+        None
+    }
     fn decoration_metrics(&self, font: FontId, size_px: f32) -> DecorationMetrics;
     fn shape(&self, font: FontId, size_px: f32, text: &str) -> ShapedRun;
     /// Shapes one bidi run, right to left when `rtl` (glyphs in visual order). The default
@@ -78,6 +85,9 @@ impl TextSystem for FontContext {
     fn metrics(&self, font: FontId, size_px: f32) -> FontMetrics {
         FontContext::metrics(self, font, size_px)
     }
+    fn x_height(&self, font: FontId, size_px: f32) -> Option<f32> {
+        Some(FontContext::x_height(self, font, size_px))
+    }
     fn decoration_metrics(&self, font: FontId, size_px: f32) -> DecorationMetrics {
         FontContext::decoration_metrics(self, font, size_px)
     }
@@ -128,6 +138,35 @@ pub(crate) fn font_query(style: &ComputedStyle) -> FontQuery {
 /// A font size safe to hand to the text system (finite, non-negative).
 pub(crate) fn font_size(style: &ComputedStyle) -> f32 {
     non_negative(style.font_size)
+}
+
+/// The used `font-size` of `style` for `font`, i.e. its specified size scaled by
+/// `font-size-adjust` (CSS Fonts 5 §7): the size whose x-height is `ratio` times it, so a
+/// face with a small x-height is enlarged. The specified size when `font-size-adjust` is `none`,
+/// when the size or the face's x-height is zero, or when the text system cannot measure the
+/// x-height; capped at [`MAX_FONT_SIZE`] like any computed font size.
+pub(crate) fn used_font_size<T: TextSystem + ?Sized>(
+    text: &T,
+    font: FontId,
+    style: &ComputedStyle,
+) -> f32 {
+    let size = font_size(style);
+    let FontSizeAdjust::ExHeight(ratio) = style.font_size_adjust else {
+        return size;
+    };
+    let Some(x_height) = text.x_height(font, size) else {
+        return size;
+    };
+    if size <= 0.0 || !x_height.is_finite() || x_height <= 0.0 {
+        return size;
+    }
+    // The used size times the ratio is the face's x-height (which scales with the size).
+    let used = size * ratio / (x_height / size);
+    if used.is_finite() {
+        used.clamp(0.0, MAX_FONT_SIZE)
+    } else {
+        size
+    }
 }
 
 /// Largest magnitude any layout coordinate or length may take (px). Keeps sums
