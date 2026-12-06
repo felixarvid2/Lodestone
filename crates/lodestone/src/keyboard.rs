@@ -18,6 +18,8 @@
 //!   focused element that is not in that sequence (a negative `tabindex`) starts at the first
 //!   (Shift+Tab: last) element. Keyboard focus scrolls the element into view (through its scroll containers, then the page) with the least
 //!   movement and makes it match `:focus-visible`; pointer focus does not.
+//! - The first `summary` of a `details` is focusable too; Enter and Space on it toggle it (see the
+//!   `details` module).
 //! - **Enter** on a focused `a[href]` activates it like a click (same followable schemes,
 //!   delegate and policy path; Ctrl or Meta gives [`crate::ViewEvent::OpenInNewViewRequested`]).
 //!
@@ -73,6 +75,7 @@ fn focusable(doc: &Document, node: NodeId) -> bool {
     doc.element(node).is_some_and(|e| {
         (e.name == "a" && e.attr("href").is_some()) || tabindex(doc, node).is_some()
     }) || crate::forms::focusable_control(doc, node)
+        || crate::details::is_summary_widget(doc, node)
 }
 
 /// The nearest focusable element from `node` up.
@@ -206,6 +209,12 @@ impl View {
         }
         // A focused form control takes its editing and toggling keys first (`forms` module).
         if self.forms_key(key, modifiers) {
+            return;
+        }
+        if matches!(key, Key::Enter | Key::Space)
+            && !(modifiers.ctrl || modifiers.alt || modifiers.meta || modifiers.shift)
+            && self.details_key()
+        {
             return;
         }
         if key == Key::Enter {

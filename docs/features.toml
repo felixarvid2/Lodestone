@@ -634,6 +634,11 @@ status = "partial"
 note = "Page scrolling (vertical) and scroll containers (`overflow: auto | scroll`, both axes) from wheel events (`InputEvent::WheelAt`, chained innermost box, ancestors, page), keys (the container around the focused element), Tab focus and fragment navigation; offsets kept across relayout, clamped, dropped on navigation; hit testing follows the scrolled content; overlay scrollbars for the viewport and containers (opt-in `EngineConfig::show_scrollbars`: draggable thumb, track paging, `scrollbar-width`, `scrollbar-color`; no gutter, no arrow buttons, no auto-hide, no RTL placement), no horizontal page scrolling, no smooth scrolling, no `scroll-behavior`, `overscroll-behavior` or snapping"
 
 [[category.feature]]
+name = "`<details>` and `<summary>`"
+status = "partial"
+note = "A closed details renders only its first summary (box-generation filter), `open` shows everything; disclosure-closed / disclosure-open inside markers on the summary, a generated default \"Details\" summary when there is none; click (not on links or controls), Enter and Space on the focused summary toggle `open` through the DOM mutation path, the summary is a Tab stop; `name` groups are exclusive (at load and on toggle). Not done: the `toggle` event, `::details-content`, `hidden=until-found`, find-in-page, animations; the default summary is not keyboard focusable; `open` set through the mutation API does not close the group"
+
+[[category.feature]]
 name = "JavaScript"
 status = "planned"
 note = "Phase 7 (Boa evaluation, DOM bindings)"
