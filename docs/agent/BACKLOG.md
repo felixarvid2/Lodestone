@@ -1286,13 +1286,18 @@ DeepSeek agents skip them.
   changes the selection; the shell's Alt+Left/Right moved into a tested function, a right
   click prints the info. Not done: `<area>` (no image maps), `contenteditable`.
 
-- [ ] (claimed: claude) Layout stack budget: in debug builds the recursive block, table, flex
+- [x] Layout stack budget: in debug builds the recursive block, table, flex
   and grid layout uses about 7 to 8 KiB of stack per nesting level, so `MAX_DEPTH` (256) levels
   need close to 2 MiB, the default test-thread stack (`lode-fuzz` generated inputs overflowed it
   by a few percent before the float placement moved out of `flow_blocks_range`). Shrink the
   remaining large frames (`layout_block`, `layout_cell`, `layout_table`, `measure_item`,
   `layout_grid`) or run layout on a thread with a known stack size, and add a test that lays out
   `MAX_DEPTH` nested tables, grids and flex boxes on a 1.5 MiB stack in a debug build.
+  Done: per-level debug stack cut from 8.2 to 4.7 KiB (inline-table), 7.2 to 4.0 (table), 6.9 to
+  3.3 (grid) and 6.7 to 2.6 (flex) by moving state and cold branches out of the recursive frames
+  (boxed `BlockState` and `BlockResult`, split flex/grid/table/intrinsic/box generation
+  functions); `MAX_DEPTH` nesting of every kind is tested on a 1.5 MiB stack
+  (`lode-layout` `tests::stack`); the fuzz test passes down to about `RUST_MIN_STACK=1200000`.
 
 - [x] Inline box fragment cap: a line gets one `InlineBoxFragment` per open inline box with a
   background, border or padding, so many lines inside deeply nested such boxes make lines ×
