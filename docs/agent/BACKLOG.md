@@ -1210,8 +1210,14 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   visible. Not done: IME, undo, spellcheck, bidi-aware caret, Shift+click, wrapped-line caret
   movement, auto-scroll while dragging, drag and drop of text.
 
-- [ ] (claimed: claude) Find in page: `View::find` with match highlighting, next/previous with
+- [x] Find in page: `View::find` with match highlighting, next/previous with
   scrolling into view, case-insensitive matching across inline boundaries, match count.
+  Done: `View::find`/`find_next`/`find_previous`/`stop_finding` with `FindOptions`
+  (`case_sensitive`, `whole_word`) over the rendered text (`selection.rs` model; inline boundaries
+  yes, blocks no; simple lowercase folding); all matches yellow, the active one orange, painted
+  under the selection; recomputed after relayout; the active match scrolls into view through
+  nested containers; caps of 1000 matches, 256-char queries and 4M chars searched. Not done:
+  regex, diacritic folding, form field values, a Ctrl+F prompt in `lode-shell`.
 - [ ] (claimed: claude) `<meta http-equiv=refresh>` and the `Refresh` header (delayed same-view
   navigation, policy-checked), and favicon discovery (`<link rel=icon>` as a `ViewEvent`).
 - [ ] (claimed: claude) Form controls, part 5 (rendering): `<progress>`, `<meter>`, `input
