@@ -584,6 +584,26 @@ impl Page {
         block_range(&runs, &dom, |_| true)
     }
 
+    /// Whether the document selection is not collapsed and the text position under the viewport
+    /// point (which must be over text) lies within it, ends included.
+    pub(crate) fn selection_contains(&self, scroll_y: f32, x: f32, y: f32) -> bool {
+        let Some(sel) = self.selection.filter(|s| !s.is_collapsed()) else {
+            return false;
+        };
+        let Some(at) = self.pick_selection(scroll_y, x, y, true, 1) else {
+            return false;
+        };
+        let dom = DomOrder::build(&self.document);
+        let Some((start, end)) = dom.range(&sel) else {
+            return false;
+        };
+        let key = |p: TextPos| dom.order.get(&p.node).map(|&n| (n, p.offset));
+        match (key(start), key(end), key(at.anchor)) {
+            (Some(s), Some(e), Some(a)) => s <= a && a <= e,
+            _ => false,
+        }
+    }
+
     /// What a pointer at the viewport point `(x, y)` (document y = `y + scroll_y`) selects.
     /// `exact` needs the point to be over text; otherwise the nearest selectable fragment is
     /// used. `clicks` is 1 (a position), 2 (the word) or 3 (the block).

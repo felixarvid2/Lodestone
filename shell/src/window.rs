@@ -153,6 +153,13 @@ impl App {
                 ViewEvent::OpenInNewViewRequested { url, disposition } => {
                     eprintln!("lode-shell: new view requested ({disposition:?}): {url}");
                 }
+                ViewEvent::ContextMenuRequested { x, y } => {
+                    // No menu in this host: print what is there, for manual testing.
+                    eprintln!(
+                        "lode-shell: context menu at ({x}, {y}): {:?}",
+                        self.view.context_info(x, y)
+                    );
+                }
                 ViewEvent::LoadFailed { url, error, .. } => {
                     eprintln!("lode-shell: failed to load {url}: {error}");
                 }
@@ -195,6 +202,7 @@ impl App {
     fn key(&mut self, key: &Key, event_loop: &ActiveEventLoop) {
         let ctrl = self.modifiers.control_key();
         let alt = self.modifiers.alt_key();
+        let shift = self.modifiers.shift_key();
         match key {
             Key::Named(NamedKey::Escape) => event_loop.exit(),
             Key::Character(c) if ctrl && c.eq_ignore_ascii_case("q") => event_loop.exit(),
@@ -207,12 +215,16 @@ impl App {
                     self.sync_events();
                 }
             }
-            Key::Named(NamedKey::ArrowLeft) if alt => {
-                self.view.go_back();
-                self.sync_events();
-            }
-            Key::Named(NamedKey::ArrowRight) if alt => {
-                self.view.go_forward();
+            Key::Named(named) if history_command(*named, ctrl, alt, shift).is_some() => {
+                match history_command(*named, ctrl, alt, shift) {
+                    Some(HistoryCommand::Back) => {
+                        self.view.go_back();
+                    }
+                    Some(HistoryCommand::Forward) => {
+                        self.view.go_forward();
+                    }
+                    None => {}
+                }
                 self.sync_events();
             }
             // Other Ctrl + character keys (select all, copy) go to the engine as `Key::Char`.
@@ -297,6 +309,24 @@ fn zoom_command(key: &str, ctrl: bool, alt: bool) -> Option<ZoomCommand> {
         "=" | "+" => Some(ZoomCommand::In),
         "-" | "_" => Some(ZoomCommand::Out),
         "0" => Some(ZoomCommand::Reset),
+        _ => None,
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum HistoryCommand {
+    Back,
+    Forward,
+}
+
+/// Alt+Left (back) and Alt+Right (forward), without Ctrl or Shift.
+fn history_command(key: NamedKey, ctrl: bool, alt: bool, shift: bool) -> Option<HistoryCommand> {
+    if !alt || ctrl || shift {
+        return None;
+    }
+    match key {
+        NamedKey::ArrowLeft => Some(HistoryCommand::Back),
+        NamedKey::ArrowRight => Some(HistoryCommand::Forward),
         _ => None,
     }
 }
@@ -417,6 +447,32 @@ mod tests {
         assert_eq!(zoom_command("+", false, false), None);
         assert_eq!(zoom_command("-", true, true), None);
         assert_eq!(zoom_command("a", true, false), None);
+    }
+
+    #[test]
+    fn history_keys() {
+        assert_eq!(
+            history_command(NamedKey::ArrowLeft, false, true, false),
+            Some(HistoryCommand::Back)
+        );
+        assert_eq!(
+            history_command(NamedKey::ArrowRight, false, true, false),
+            Some(HistoryCommand::Forward)
+        );
+        // Plain arrows scroll or move the caret; Ctrl or Shift with Alt are not ours.
+        assert_eq!(
+            history_command(NamedKey::ArrowLeft, false, false, false),
+            None
+        );
+        assert_eq!(
+            history_command(NamedKey::ArrowLeft, true, true, false),
+            None
+        );
+        assert_eq!(
+            history_command(NamedKey::ArrowRight, false, true, true),
+            None
+        );
+        assert_eq!(history_command(NamedKey::ArrowUp, false, true, false), None);
     }
 
     #[test]
