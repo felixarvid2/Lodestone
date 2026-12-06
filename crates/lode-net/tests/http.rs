@@ -459,3 +459,124 @@ fn a_self_signed_certificate_fails_verification() {
     assert_eq!(served_rx.recv_timeout(Duration::from_secs(15)), Ok(false));
     server.join().unwrap();
 }
+
+/// Reads the head and the body (by `Content-Length`) of one request.
+fn read_request_with_body(stream: &mut TcpStream) -> (String, Vec<u8>) {
+    let head = read_request(stream);
+    let len = head
+        .lines()
+        .find_map(|l| {
+            l.to_ascii_lowercase()
+                .strip_prefix("content-length:")
+                .and_then(|v| v.trim().parse::<usize>().ok())
+        })
+        .unwrap_or(0);
+    let mut body = vec![0u8; len];
+    let _ = stream.read_exact(&mut body);
+    (head, body)
+}
+
+#[test]
+fn post_sends_body_content_type_and_origin() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let seen = read_request_with_body(&mut stream);
+        let _ = tx.send(seen);
+        respond(
+            &mut stream,
+            "200 OK",
+            &[("Content-Type", "text/plain".into())],
+            b"posted",
+        );
+    });
+    let mut req = FetchRequest::post(
+        u(&format!("http://127.0.0.1:{port}/submit")),
+        Destination::Document,
+        b"a=1&b=%C3%A9".to_vec(),
+        "application/x-www-form-urlencoded",
+    );
+    req.initiator = Some(lode_net::Origin::of(&u("https://example.test/")));
+    // A caller-supplied Content-Type or Origin header does not override the request's.
+    req.headers
+        .push(("Content-Type".into(), "evil/type".into()));
+    req.headers
+        .push(("Origin".into(), "https://evil.test".into()));
+    let mut resp = HttpFetcher::new().fetch(&req, &CancelToken::new()).unwrap();
+    assert_eq!(read_all(&mut resp, 100).unwrap(), b"posted");
+    let (head, body) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    server.join().unwrap();
+    assert!(head.starts_with("POST /submit HTTP/1.1\r\n"), "{head}");
+    let lower = head.to_ascii_lowercase();
+    assert!(
+        lower.contains("content-type: application/x-www-form-urlencoded\r\n"),
+        "{head}"
+    );
+    assert!(!lower.contains("evil"), "{head}");
+    assert!(lower.contains("origin: https://example.test\r\n"), "{head}");
+    assert_eq!(body, b"a=1&b=%C3%A9");
+}
+
+#[test]
+fn an_oversized_post_body_is_refused_before_connecting() {
+    let req = FetchRequest::post(
+        u("http://127.0.0.1:9/never"),
+        Destination::Document,
+        vec![b'a'; lode_net::limits::MAX_REQUEST_BODY_BYTES + 1],
+        "text/plain",
+    );
+    let err = HttpFetcher::new()
+        .fetch(&req, &CancelToken::new())
+        .unwrap_err();
+    assert!(matches!(err, FetchError::TooLarge { .. }), "{err:?}");
+}
+
+#[test]
+fn a_post_redirected_with_303_is_fetched_with_get() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = mpsc::channel();
+    let server = thread::spawn(move || {
+        for i in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let seen = read_request_with_body(&mut stream);
+            let _ = tx.send(seen);
+            if i == 0 {
+                respond(
+                    &mut stream,
+                    "303 See Other",
+                    &[("Location", "/done".into())],
+                    b"",
+                );
+            } else {
+                respond(&mut stream, "200 OK", &[], b"ok");
+            }
+        }
+    });
+    let req = FetchRequest::post(
+        u(&format!("http://127.0.0.1:{port}/submit")),
+        Destination::Document,
+        b"x=1".to_vec(),
+        "application/x-www-form-urlencoded",
+    );
+    let limits = FetchLimits::new(100, CancelToken::new());
+    let mut fin = fetch_with_redirects(
+        &HttpFetcher::new(),
+        req,
+        PolicyContext::new(Initiator::Embedder),
+        &mut |_| HopDecision::Follow,
+        &limits,
+    )
+    .unwrap();
+    assert_eq!(fin.read_body().unwrap(), b"ok");
+    let (h1, b1) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let (h2, b2) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    server.join().unwrap();
+    assert!(h1.starts_with("POST /submit"), "{h1}");
+    assert_eq!(b1, b"x=1");
+    assert!(h2.starts_with("GET /done"), "{h2}");
+    assert!(b2.is_empty());
+    assert!(!h2.to_ascii_lowercase().contains("content-type"), "{h2}");
+}

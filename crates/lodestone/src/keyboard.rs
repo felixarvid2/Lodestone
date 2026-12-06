@@ -310,7 +310,7 @@ impl View {
         self.set_focus(node, false);
     }
 
-    fn set_focus(&mut self, node: Option<NodeId>, visible: bool) {
+    pub(crate) fn set_focus(&mut self, node: Option<NodeId>, visible: bool) {
         let Some(page) = self.page.as_mut() else {
             return;
         };

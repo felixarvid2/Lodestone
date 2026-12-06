@@ -18,6 +18,8 @@
 //!   bytes are what the caller's body limit counts, so a compression bomb stops at the limit.
 //!   `Content-Encoding` and `Content-Length` are removed from the returned headers once the
 //!   body is decoded. Unknown encodings are an error rather than undecoded bytes.
+//! - `POST` (form submission) sends `FetchRequest::body` with its `Content-Type` and an `Origin`
+//!   header from the initiator; the body is capped at [`crate::limits::MAX_REQUEST_BODY_BYTES`].
 //! - Request headers come from [`FetchRequest::headers`] (`Accept`, `User-Agent`) plus
 //!   `Referer` (and `Cookie` from the jar, if one is attached); hop-by-hop, framing and credential
 //!   headers are ignored, and URL credentials
@@ -27,11 +29,11 @@ use std::io::{self, Cursor, Read};
 use std::sync::Arc;
 
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-use ureq::{Agent, Error as UreqError};
+use ureq::{Agent, Error as UreqError, RequestBuilder};
 
 use crate::cookies::{CookieJar, SiteContext, site_context};
-use crate::limits::{CONNECT_TIMEOUT, READ_TIMEOUT, TOTAL_TIMEOUT};
-use crate::request::{CancelToken, FetchError, FetchRequest, FetchResponse, Fetcher};
+use crate::limits::{CONNECT_TIMEOUT, MAX_REQUEST_BODY_BYTES, READ_TIMEOUT, TOTAL_TIMEOUT};
+use crate::request::{CancelToken, FetchError, FetchRequest, FetchResponse, Fetcher, Method};
 
 /// Value of `Accept-Encoding`: what [`decode_body`] can decode.
 const ACCEPT_ENCODING: &str = "gzip, deflate, br";
@@ -58,6 +60,8 @@ const IGNORED_HEADERS: &[&str] = &[
     "authorization",
     "proxy-authorization",
     "referer",
+    "origin",
+    "content-type",
 ];
 
 /// The built-in ureq [`Fetcher`]. Cloning shares the connection pool.
@@ -117,6 +121,20 @@ impl HttpFetcher {
     }
 }
 
+/// Adds the caller's headers (minus [`IGNORED_HEADERS`]), `Accept-Encoding` and `Referer`.
+fn with_headers<B>(mut builder: RequestBuilder<B>, req: &FetchRequest) -> RequestBuilder<B> {
+    for (name, value) in &req.headers {
+        if !IGNORED_HEADERS.iter().any(|h| name.eq_ignore_ascii_case(h)) {
+            builder = builder.header(name.as_str(), value.as_str());
+        }
+    }
+    builder = builder.header("Accept-Encoding", ACCEPT_ENCODING);
+    if let Some(referrer) = &req.referrer {
+        builder = builder.header("Referer", referrer.as_str());
+    }
+    builder
+}
+
 fn map_error(e: UreqError) -> FetchError {
     match e {
         UreqError::Timeout(_) => FetchError::TimedOut,
@@ -141,23 +159,41 @@ impl Fetcher for HttpFetcher {
         let _ = url.set_username("");
         let _ = url.set_password(None);
 
-        let mut builder = self.agent.get(url.as_str());
-        for (name, value) in &req.headers {
-            if !IGNORED_HEADERS.iter().any(|h| name.eq_ignore_ascii_case(h)) {
-                builder = builder.header(name.as_str(), value.as_str());
-            }
-        }
-        builder = builder.header("Accept-Encoding", ACCEPT_ENCODING);
+        // Cookies from the jar (if one is attached) under the third-party policy; a
+        // caller-supplied `Cookie` header is in `IGNORED_HEADERS`.
         let jar_ctx = self.jar.as_ref().map(|jar| (jar, site_context(req)));
-        if let Some((jar, ctx)) = &jar_ctx
-            && let Some(cookie) = jar.cookie_header(&url, *ctx)
-        {
-            builder = builder.header("Cookie", cookie.as_str());
-        }
-        if let Some(referrer) = &req.referrer {
-            builder = builder.header("Referer", referrer.as_str());
-        }
-        let response = builder.call().map_err(map_error)?;
+        let cookie = jar_ctx
+            .as_ref()
+            .and_then(|(jar, ctx)| jar.cookie_header(&url, *ctx));
+        let response = match req.method {
+            Method::Post => {
+                let body = req.body.as_deref().unwrap_or_default();
+                if body.len() > MAX_REQUEST_BODY_BYTES {
+                    return Err(FetchError::TooLarge {
+                        limit: MAX_REQUEST_BODY_BYTES as u64,
+                    });
+                }
+                let mut builder = with_headers(self.agent.post(url.as_str()), req);
+                if let Some(cookie) = &cookie {
+                    builder = builder.header("Cookie", cookie.as_str());
+                }
+                if let Some(ct) = &req.content_type {
+                    builder = builder.header("Content-Type", ct.as_str());
+                }
+                if let Some(origin) = &req.initiator {
+                    // Fetch: a POST carries `Origin` (`null` for an opaque origin).
+                    builder = builder.header("Origin", origin.ascii_serialization());
+                }
+                builder.send(body).map_err(map_error)?
+            }
+            _ => {
+                let mut builder = with_headers(self.agent.get(url.as_str()), req);
+                if let Some(cookie) = &cookie {
+                    builder = builder.header("Cookie", cookie.as_str());
+                }
+                builder.call().map_err(map_error)?
+            }
+        };
         if cancel.is_cancelled() {
             return Err(FetchError::Cancelled);
         }

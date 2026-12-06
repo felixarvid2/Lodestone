@@ -26,11 +26,23 @@ pub enum Destination {
     Font,
 }
 
-/// The request method. Only `GET` exists: the engine has no forms or script yet.
+/// The request method. `POST` exists for form submission (a navigation with a body); the
+/// redirect driver turns it into `GET` where the Fetch Standard says so.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Method {
     Get,
+    Post,
+}
+
+impl Method {
+    /// The method token (`GET`, `POST`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Method::Get => "GET",
+            Method::Post => "POST",
+        }
+    }
 }
 
 /// A request handed to a [`Fetcher`]. Build it with [`FetchRequest::new`].
@@ -48,6 +60,10 @@ pub struct FetchRequest {
     pub referrer: Option<Url>,
     /// Extra headers (`Accept`, `User-Agent`).
     pub headers: Vec<(String, String)>,
+    /// The request body (`POST` only; at most [`crate::limits::MAX_REQUEST_BODY_BYTES`]).
+    pub body: Option<Vec<u8>>,
+    /// The `Content-Type` of `body`.
+    pub content_type: Option<String>,
 }
 
 impl FetchRequest {
@@ -61,6 +77,23 @@ impl FetchRequest {
             top_level_url: None,
             referrer: None,
             headers: Vec::new(),
+            body: None,
+            content_type: None,
+        }
+    }
+
+    /// A `POST` for `url` with `body` of type `content_type` (otherwise like [`FetchRequest::new`]).
+    pub fn post(
+        url: Url,
+        destination: Destination,
+        body: Vec<u8>,
+        content_type: &str,
+    ) -> FetchRequest {
+        FetchRequest {
+            method: Method::Post,
+            body: Some(body),
+            content_type: Some(content_type.to_owned()),
+            ..FetchRequest::new(url, destination)
         }
     }
 }

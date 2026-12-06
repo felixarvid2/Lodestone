@@ -513,3 +513,105 @@ fn body_limit_applies_to_the_final_response() {
         FetchError::TooLarge { limit: 1024 }
     );
 }
+
+fn post(url: &str) -> FetchRequest {
+    FetchRequest::post(
+        u(url),
+        Destination::Document,
+        b"a=1".to_vec(),
+        "application/x-www-form-urlencoded",
+    )
+}
+
+fn run_post(m: &MockFetcher, url: &str) -> Result<FinalResponse, FetchError> {
+    fetch_with_redirects(
+        m,
+        post(url),
+        emb(),
+        &mut |_: &RedirectHop<'_>| HopDecision::Follow,
+        &limits(),
+    )
+}
+
+#[test]
+fn post_redirect_methods_follow_the_fetch_standard() {
+    for (status, becomes_get) in [
+        (301, true),
+        (302, true),
+        (303, true),
+        (307, false),
+        (308, false),
+    ] {
+        let m = MockFetcher::new();
+        m.respond("https://a.test/p", status, &[("Location", "/q")], b"")
+            .respond("https://a.test/q", 200, &[], b"ok");
+        let fin = run_post(&m, "https://a.test/p").unwrap();
+        assert_eq!(fin.url.as_str(), "https://a.test/q");
+        let calls = m.calls();
+        assert_eq!(calls[0].method, Method::Post);
+        assert_eq!(calls[0].body.as_deref(), Some(&b"a=1"[..]));
+        if becomes_get {
+            assert_eq!(calls[1].method, Method::Get, "{status}");
+            assert!(
+                calls[1].body.is_none() && calls[1].content_type.is_none(),
+                "{status}"
+            );
+        } else {
+            assert_eq!(calls[1].method, Method::Post, "{status}");
+            assert_eq!(calls[1].body.as_deref(), Some(&b"a=1"[..]), "{status}");
+            assert!(calls[1].content_type.is_some(), "{status}");
+        }
+    }
+}
+
+#[test]
+fn a_303_then_301_chain_stays_get_and_307_keeps_post() {
+    let m = MockFetcher::new();
+    m.respond("https://a.test/1", 307, &[("Location", "/2")], b"")
+        .respond("https://a.test/2", 303, &[("Location", "/3")], b"")
+        .respond("https://a.test/3", 301, &[("Location", "/4")], b"")
+        .respond("https://a.test/4", 200, &[], b"ok");
+    run_post(&m, "https://a.test/1").unwrap();
+    let methods: Vec<Method> = m.calls().iter().map(|c| c.method).collect();
+    assert_eq!(
+        methods,
+        vec![Method::Post, Method::Post, Method::Get, Method::Get]
+    );
+}
+
+#[test]
+fn a_post_redirect_to_file_is_still_blocked() {
+    let m = MockFetcher::new();
+    m.respond(
+        "https://a.test/p",
+        307,
+        &[("Location", "file:///etc/passwd")],
+        b"",
+    );
+    assert_eq!(
+        run_post(&m, "https://a.test/p").unwrap_err(),
+        FetchError::Blocked(BlockReason::FileAccess)
+    );
+}
+
+#[test]
+fn an_oversized_request_body_is_refused_before_the_first_request() {
+    let m = MockFetcher::new();
+    m.respond("https://a.test/p", 200, &[], b"ok");
+    let req = FetchRequest::post(
+        u("https://a.test/p"),
+        Destination::Document,
+        vec![0; lode_net::limits::MAX_REQUEST_BODY_BYTES + 1],
+        "text/plain",
+    );
+    let err = fetch_with_redirects(
+        &m,
+        req,
+        emb(),
+        &mut |_: &RedirectHop<'_>| HopDecision::Follow,
+        &limits(),
+    )
+    .unwrap_err();
+    assert!(matches!(err, FetchError::TooLarge { .. }));
+    assert!(m.calls().is_empty());
+}

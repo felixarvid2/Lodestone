@@ -309,9 +309,49 @@ pub fn input_type(d: &ElementData) -> Option<InputType> {
     (html(d) && d.name == "input").then(|| InputType::parse(d.attr("type")))
 }
 
-/// The nearest `form` ancestor of `node`, within [`MAX_ANCESTOR_STEPS`] (the `form` attribute
-/// is not supported).
+/// Elements the `form` attribute applies to (HTML §4.10.18.3 "form owner"; `object`, `output`
+/// and the like are not rendered, only the ones with a state here matter).
+fn is_form_associated(d: &ElementData) -> bool {
+    html(d)
+        && matches!(
+            d.name.as_str(),
+            "button" | "fieldset" | "input" | "select" | "textarea"
+        )
+}
+
+/// Most nodes searched for the element a `form` attribute names.
+pub const MAX_FORM_ID_SCAN: usize = 200_000;
+
+/// The first element in tree order with `id`, in the tree of `near` (at most
+/// [`MAX_FORM_ID_SCAN`] nodes are searched).
+pub fn find_by_id(doc: &Document, near: NodeId, id: &str) -> Option<NodeId> {
+    let root = doc
+        .ancestors(near)
+        .take(MAX_ANCESTOR_STEPS)
+        .last()
+        .unwrap_or(near);
+    doc.descendants(root)
+        .take(MAX_FORM_ID_SCAN)
+        .find(|&n| doc.element(n).is_some_and(|e| e.id() == Some(id)))
+}
+
+/// The form owner of `node` (HTML §4.10.18.3): for a form-associated element (`button`,
+/// `fieldset`, `input`, `select`, `textarea`) with a `form` attribute, the `form` element of the
+/// same tree whose `id` is that value (none if there is no such form, even when the element is
+/// inside another form); otherwise the nearest `form` ancestor, within [`MAX_ANCESTOR_STEPS`].
+///
+/// The parser's "form element pointer" is not recorded in the DOM. It only matters for controls
+/// that end up outside their form's subtree through misnested markup (a form in a table); and
+/// the parser never nests forms, so the nearest ancestor is the owner. For nested forms built
+/// with DOM edits the nearest ancestor wins (the spec would use the one at insertion time).
 pub fn form_owner(doc: &Document, node: NodeId) -> Option<NodeId> {
+    if let Some(d) = doc.element(node)
+        && is_form_associated(d)
+        && let Some(id) = d.attr("form")
+    {
+        return find_by_id(doc, node, id)
+            .filter(|&n| doc.is_html_element(n) && doc.is_element(n, "form"));
+    }
     doc.ancestors(node)
         .take(MAX_ANCESTOR_STEPS)
         .find(|&a| doc.element(a).is_some_and(|e| html(e) && e.name == "form"))
@@ -798,6 +838,247 @@ pub fn matches_required(doc: &Document, node: NodeId, required: bool) -> bool {
     applies && has_attr(d, "required") == required
 }
 
+// ---- submission and reset ----
+
+/// Most controls a form submits or resets.
+pub const MAX_FORM_CONTROLS: usize = 10_000;
+
+/// The value of an `option` (HTML §4.10.10): its `value` attribute, else its text with white
+/// space stripped and collapsed (not its `label`).
+pub fn option_value(doc: &Document, option: NodeId) -> String {
+    if let Some(v) = doc.element(option).and_then(|e| e.attr("value")) {
+        return v.chars().take(MAX_CONTROL_CHARS).collect();
+    }
+    let mut raw = String::new();
+    for n in doc.descendants(option).take(MAX_SCAN_NODES) {
+        if let NodeData::Text(t) = doc.data(n) {
+            raw.extend(t.chars().take(MAX_CONTROL_CHARS));
+            if raw.len() >= MAX_CONTROL_CHARS {
+                break;
+            }
+        }
+    }
+    let mut out = String::new();
+    for w in raw.split(|c: char| c.is_ascii_whitespace()) {
+        if w.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(w);
+    }
+    out.chars().take(MAX_CONTROL_CHARS).collect()
+}
+
+/// The `button`, `input`, `select` and `textarea` elements owned by `form` ([`form_owner`]), in
+/// tree order, template contents excluded, at most [`MAX_FORM_CONTROLS`] plus one (the extra one
+/// tells the caller that there are more).
+pub fn form_controls(doc: &Document, form: NodeId) -> Vec<NodeId> {
+    let root = doc
+        .ancestors(form)
+        .take(MAX_ANCESTOR_STEPS)
+        .last()
+        .unwrap_or(form);
+    let mut out = Vec::new();
+    for n in doc.descendants(root).take(MAX_FORM_ID_SCAN) {
+        let Some(d) = doc.element(n) else { continue };
+        if !html(d)
+            || !matches!(d.name.as_str(), "button" | "input" | "select" | "textarea")
+            || doc.in_template_contents(n)
+            || form_owner(doc, n) != Some(form)
+        {
+            continue;
+        }
+        if out.len() > MAX_FORM_CONTROLS {
+            break;
+        }
+        out.push(n);
+    }
+    out
+}
+
+impl Document {
+    /// Resets the user state of the form control `node` (its value, checkedness or selected
+    /// option and caret) to what its content attributes say, as the form reset algorithm does
+    /// (HTML §4.10.18.4). A change is logged like the writes of `set_control_*`.
+    pub fn reset_control(&mut self, node: NodeId) {
+        self.form.carets.remove(&node);
+        if self.form.values.remove(&node).is_some() {
+            self.record(Mutation::Attribute {
+                node,
+                name: "value".to_owned(),
+            });
+        }
+        if self.form.checked.remove(&node).is_some() {
+            self.record(Mutation::Attribute {
+                node,
+                name: "checked".to_owned(),
+            });
+        }
+        if let Some(chosen) = self.form.selected.remove(&node) {
+            let now = selected_options(self, node);
+            for o in now.into_iter().chain([chosen]) {
+                self.record(Mutation::Attribute {
+                    node: o,
+                    name: "selected".to_owned(),
+                });
+            }
+        }
+    }
+
+    /// Resets every control owned by `form`; returns how many were visited.
+    pub fn reset_form(&mut self, form: NodeId) -> usize {
+        let controls = form_controls(self, form);
+        for &c in &controls {
+            self.reset_control(c);
+        }
+        controls.len()
+    }
+}
+
+/// Why [`entry_list`] gave up.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum EntryListError {
+    /// More than [`MAX_FORM_CONTROLS`] entries.
+    TooManyEntries,
+    /// More than the byte limit given by the caller (names and values together, before encoding).
+    TooLarge,
+}
+
+/// Replaces every CR not followed by LF, and every LF not preceded by CR, by CRLF.
+fn normalize_newlines(s: &str) -> String {
+    if !s.contains(['\r', '\n']) {
+        return s.to_owned();
+    }
+    let mut out = String::with_capacity(s.len() + 8);
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        match c {
+            '\r' => {
+                if it.peek() == Some(&'\n') {
+                    it.next();
+                }
+                out.push_str("\r\n");
+            }
+            '\n' => out.push_str("\r\n"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The entry list of `form` (HTML §4.10.21.4 "constructing the entry list") for a submission
+/// started by `submitter` (a submit button, or `None`), as `(name, value)` pairs with CRLF
+/// newlines, in tree order. Read from the current [`FormState`], so what the user typed is what
+/// is submitted.
+///
+/// Included: controls owned by `form` that are not disabled (itself or through a disabled
+/// `fieldset`), not inside a `datalist`, and have a non-empty `name`:
+/// - text fields (every `input` type that is not listed below), `hidden` fields (an `input
+///   type=hidden name=_charset_` submits `UTF-8`) and `textarea`s: the current text;
+/// - checked checkboxes and radios: the `value` attribute, default `on`;
+/// - every selected, not disabled `option` of a `select`: its value ([`option_value`]);
+/// - the `submitter`, if it is a `button` or `input type=submit` (value: its `value` attribute,
+///   else the empty string; the localized default label is not submitted).
+///
+/// Left out: other buttons, `input type=file` and `type=image` (not supported: no file
+/// selection, no image buttons), and everything the engine does not model. `limit` is the most
+/// bytes of names and values together.
+pub fn entry_list(
+    doc: &Document,
+    form: NodeId,
+    submitter: Option<NodeId>,
+    limit: usize,
+) -> Result<Vec<(String, String)>, EntryListError> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut bytes = 0usize;
+    let mut push = |out: &mut Vec<(String, String)>, name: &str, value: &str| {
+        let (n, v) = (normalize_newlines(name), normalize_newlines(value));
+        bytes = bytes.saturating_add(n.len()).saturating_add(v.len());
+        if out.len() >= MAX_FORM_CONTROLS {
+            return Err(EntryListError::TooManyEntries);
+        }
+        if bytes > limit {
+            return Err(EntryListError::TooLarge);
+        }
+        out.push((n, v));
+        Ok(())
+    };
+    let controls = form_controls(doc, form);
+    if controls.len() > MAX_FORM_CONTROLS {
+        return Err(EntryListError::TooManyEntries);
+    }
+    for n in controls {
+        let Some(d) = doc.element(n) else { continue };
+        if is_disabled(doc, n)
+            || doc.ancestors(n).take(MAX_ANCESTOR_STEPS).any(|a| {
+                doc.element(a)
+                    .is_some_and(|e| html(e) && e.name == "datalist")
+            })
+        {
+            continue;
+        }
+        let name = d.attr("name").unwrap_or("");
+        if name.is_empty() {
+            continue;
+        }
+        match d.name.as_str() {
+            "button" => {
+                if submitter == Some(n) {
+                    push(&mut out, name, d.attr("value").unwrap_or(""))?;
+                }
+            }
+            "select" => {
+                for o in selected_options(doc, n) {
+                    if !is_disabled(doc, o) {
+                        push(&mut out, name, &option_value(doc, o))?;
+                    }
+                }
+            }
+            "textarea" => push(&mut out, name, &current_text(doc, n))?,
+            "input" => {
+                let raw_type = d.attr("type").map(str::trim);
+                if raw_type.is_some_and(|t| {
+                    t.eq_ignore_ascii_case("file") || t.eq_ignore_ascii_case("image")
+                }) {
+                    continue;
+                }
+                let Some(ty) = input_type(d) else { continue };
+                match ty {
+                    InputType::Checkbox | InputType::Radio => {
+                        if checkedness(doc, n) {
+                            let v: String = d
+                                .attr("value")
+                                .unwrap_or("on")
+                                .chars()
+                                .take(MAX_CONTROL_CHARS)
+                                .collect();
+                            push(&mut out, name, &v)?;
+                        }
+                    }
+                    InputType::Submit => {
+                        if submitter == Some(n) {
+                            push(&mut out, name, d.attr("value").unwrap_or(""))?;
+                        }
+                    }
+                    InputType::Reset | InputType::Button => {}
+                    InputType::Hidden => {
+                        if name.eq_ignore_ascii_case("_charset_") {
+                            push(&mut out, name, "UTF-8")?;
+                        } else {
+                            push(&mut out, name, &input_value(d, ty))?;
+                        }
+                    }
+                    _ => push(&mut out, name, &current_text(doc, n))?,
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1063,5 +1344,215 @@ mod tests {
         assert!(!current_text(&d, t).contains('\n'));
         d.set_control_value(ta, "a\r\nb\rc");
         assert_eq!(textarea_value(&d, ta), "a\nb\nc");
+    }
+
+    fn pairs(doc: &Document, form: NodeId, submitter: Option<NodeId>) -> Vec<(String, String)> {
+        entry_list(doc, form, submitter, 1 << 20).unwrap()
+    }
+
+    fn p(n: &str, v: &str) -> (String, String) {
+        (n.to_owned(), v.to_owned())
+    }
+
+    #[test]
+    fn entry_list_in_tree_order_with_defaults() {
+        let (mut d, r) = root();
+        let f = el(&mut d, r, "form", &[]);
+        el(&mut d, f, "input", &[("name", "t"), ("value", "hi")]);
+        el(&mut d, f, "input", &[("name", "nm")]);
+        el(
+            &mut d,
+            f,
+            "input",
+            &[("type", "hidden"), ("name", "h"), ("value", "x")],
+        );
+        el(
+            &mut d,
+            f,
+            "input",
+            &[("type", "checkbox"), ("name", "c"), ("checked", "")],
+        );
+        el(&mut d, f, "input", &[("type", "checkbox"), ("name", "off")]);
+        el(
+            &mut d,
+            f,
+            "input",
+            &[("type", "radio"), ("name", "r"), ("value", "1")],
+        );
+        el(
+            &mut d,
+            f,
+            "input",
+            &[
+                ("type", "radio"),
+                ("name", "r"),
+                ("value", "2"),
+                ("checked", ""),
+            ],
+        );
+        el(&mut d, f, "input", &[("value", "nameless")]);
+        el(&mut d, f, "input", &[("type", "file"), ("name", "up")]);
+        el(&mut d, f, "input", &[("type", "image"), ("name", "img")]);
+        el(&mut d, f, "input", &[("type", "button"), ("name", "b")]);
+        el(&mut d, f, "input", &[("type", "reset"), ("name", "rs")]);
+        let ta = el(&mut d, f, "textarea", &[("name", "ta")]);
+        let tx = d.create_text("l1\nl2");
+        d.append_child(ta, tx).unwrap();
+        assert_eq!(
+            pairs(&d, f, None),
+            vec![
+                p("t", "hi"),
+                p("nm", ""),
+                p("h", "x"),
+                p("c", "on"),
+                p("r", "2"),
+                p("ta", "l1\r\nl2"),
+            ]
+        );
+    }
+
+    #[test]
+    fn entry_list_reads_the_edited_state_and_selects() {
+        let (mut d, r) = root();
+        let f = el(&mut d, r, "form", &[]);
+        let t = el(&mut d, f, "input", &[("name", "t"), ("value", "old")]);
+        let c = el(
+            &mut d,
+            f,
+            "input",
+            &[("type", "checkbox"), ("name", "c"), ("value", "v")],
+        );
+        let s = el(&mut d, f, "select", &[("name", "s")]);
+        let _o1 = el(&mut d, s, "option", &[("value", "a")]);
+        let o2 = el(&mut d, s, "option", &[]);
+        let ot = d.create_text("  two \n words ");
+        d.append_child(o2, ot).unwrap();
+        let m = el(&mut d, f, "select", &[("name", "m"), ("multiple", "")]);
+        el(&mut d, m, "option", &[("value", "1"), ("selected", "")]);
+        el(&mut d, m, "option", &[("value", "2")]);
+        el(
+            &mut d,
+            m,
+            "option",
+            &[("value", "3"), ("selected", ""), ("disabled", "")],
+        );
+        el(&mut d, m, "option", &[("value", "4"), ("selected", "")]);
+        d.set_control_value(t, "new & \"x\"");
+        d.set_control_checked(c, true);
+        d.set_control_selected(s, o2);
+        assert_eq!(
+            pairs(&d, f, None),
+            vec![
+                p("t", "new & \"x\""),
+                p("c", "v"),
+                p("s", "two words"),
+                p("m", "1"),
+                p("m", "4"),
+            ]
+        );
+    }
+
+    #[test]
+    fn entry_list_includes_only_the_submitter_among_buttons() {
+        let (mut d, r) = root();
+        let f = el(&mut d, r, "form", &[]);
+        let b1 = el(&mut d, f, "button", &[("name", "b1"), ("value", "one")]);
+        let b2 = el(&mut d, f, "button", &[("name", "b2"), ("value", "two")]);
+        let i = el(&mut d, f, "input", &[("type", "submit"), ("name", "i")]);
+        assert_eq!(pairs(&d, f, None), Vec::<(String, String)>::new());
+        assert_eq!(pairs(&d, f, Some(b2)), vec![p("b2", "two")]);
+        assert_eq!(pairs(&d, f, Some(i)), vec![p("i", "")]);
+        assert_eq!(pairs(&d, f, Some(b1)), vec![p("b1", "one")]);
+    }
+
+    #[test]
+    fn entry_list_skips_disabled_and_datalist_controls() {
+        let (mut d, r) = root();
+        let f = el(&mut d, r, "form", &[]);
+        el(&mut d, f, "input", &[("name", "a"), ("disabled", "")]);
+        let fs = el(&mut d, f, "fieldset", &[("disabled", "")]);
+        el(&mut d, fs, "input", &[("name", "b")]);
+        let lg = el(&mut d, fs, "legend", &[]);
+        el(&mut d, lg, "input", &[("name", "in_legend")]);
+        let dl = el(&mut d, f, "datalist", &[]);
+        el(&mut d, dl, "input", &[("name", "dl")]);
+        let s = el(&mut d, f, "select", &[("name", "s"), ("multiple", "")]);
+        el(
+            &mut d,
+            s,
+            "option",
+            &[("value", "x"), ("selected", ""), ("disabled", "")],
+        );
+        assert_eq!(pairs(&d, f, None), vec![p("in_legend", "")]);
+    }
+
+    #[test]
+    fn form_attribute_and_nested_forms() {
+        let (mut d, r) = root();
+        let f1 = el(&mut d, r, "form", &[("id", "f1")]);
+        let f2 = el(&mut d, r, "form", &[("id", "f2")]);
+        el(&mut d, f1, "input", &[("name", "in1")]);
+        // Inside f1 but owned by f2.
+        el(&mut d, f1, "input", &[("name", "moved"), ("form", "f2")]);
+        // Outside any form, owned by f1.
+        el(&mut d, r, "input", &[("name", "outside"), ("form", "f1")]);
+        // A `form` value that names no form: no owner, even inside a form.
+        el(&mut d, f2, "input", &[("name", "orphan"), ("form", "nope")]);
+        el(&mut d, f2, "input", &[("name", "in2")]);
+        assert_eq!(pairs(&d, f1, None), vec![p("in1", ""), p("outside", "")]);
+        assert_eq!(pairs(&d, f2, None), vec![p("moved", ""), p("in2", "")]);
+        // Nearest ancestor for nested forms built with DOM edits.
+        let inner = el(&mut d, f1, "form", &[]);
+        el(&mut d, inner, "input", &[("name", "deep")]);
+        assert_eq!(pairs(&d, inner, None), vec![p("deep", "")]);
+        assert!(!pairs(&d, f1, None).contains(&p("deep", "")));
+    }
+
+    #[test]
+    fn entry_list_newlines_charset_and_limits() {
+        let (mut d, r) = root();
+        let f = el(&mut d, r, "form", &[]);
+        let ta = el(&mut d, f, "textarea", &[("name", "a\nb")]);
+        d.set_control_value(ta, "x\ry\r\nz\n");
+        el(
+            &mut d,
+            f,
+            "input",
+            &[("type", "hidden"), ("name", "_charset_"), ("value", "zz")],
+        );
+        assert_eq!(
+            pairs(&d, f, None),
+            vec![p("a\r\nb", "x\r\ny\r\nz\r\n"), p("_charset_", "UTF-8")]
+        );
+        assert_eq!(entry_list(&d, f, None, 10), Err(EntryListError::TooLarge));
+        let big = el(&mut d, r, "form", &[]);
+        for _ in 0..MAX_FORM_CONTROLS + 5 {
+            el(&mut d, big, "input", &[("name", "n")]);
+        }
+        assert_eq!(
+            entry_list(&d, big, None, usize::MAX).map(|v| v.len()),
+            Err(EntryListError::TooManyEntries)
+        );
+    }
+
+    #[test]
+    fn reset_restores_the_content_attributes() {
+        let (mut d, r) = root();
+        let f = el(&mut d, r, "form", &[]);
+        let t = el(&mut d, f, "input", &[("name", "t"), ("value", "init")]);
+        let c = el(&mut d, f, "input", &[("type", "checkbox"), ("checked", "")]);
+        let s = el(&mut d, f, "select", &[]);
+        let o1 = el(&mut d, s, "option", &[]);
+        let o2 = el(&mut d, s, "option", &[]);
+        let other = el(&mut d, r, "input", &[("value", "keep")]);
+        d.set_control_value(t, "typed");
+        d.set_control_value(other, "kept");
+        d.set_control_checked(c, false);
+        d.set_control_selected(s, o2);
+        assert_eq!(d.reset_form(f), 3);
+        assert_eq!(current_text(&d, t), "init");
+        assert!(checkedness(&d, c));
+        assert_eq!(selected_options(&d, s), vec![o1]);
+        assert_eq!(current_text(&d, other), "kept");
     }
 }

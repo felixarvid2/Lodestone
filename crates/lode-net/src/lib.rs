@@ -31,6 +31,7 @@ pub mod body;
 pub mod cookies;
 pub mod data_url;
 pub mod file;
+pub mod form;
 #[cfg(feature = "http-client")]
 mod http;
 pub mod limits;

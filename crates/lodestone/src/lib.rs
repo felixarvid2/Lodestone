@@ -53,7 +53,7 @@
 //! scrolling; rendering to an RGBA frame; hit testing ([`View::hit_test`]); `http(s)` documents through
 //! an embedder [`Fetcher`] (with redirects and MIME sniffing), an optional built-in error page
 //! ([`EngineConfig::error_pages`]), pointer input (hover, cursor, link clicks; see
-//! [`InputEvent`]). keyboard input (scroll keys, focus, Tab, Enter on links), form control editing and toggling (see the `forms` module). Not yet: event dispatch, JavaScript. Subresources: `<img>` (`data:`, `file:`) and external stylesheets
+//! [`InputEvent`]). keyboard input (scroll keys, focus, Tab, Enter on links), form control editing and toggling (see the `forms` module), form submission, reset and `<label>` activation (see the `submit` module). Not yet: event dispatch, JavaScript. Subresources: `<img>` (`data:`, `file:`) and external stylesheets
 //! (`<link rel=stylesheet>`, `@import`; `data:`, `file:` and the fetcher; `http(s)` sheets load on the worker pool in deferred mode,
 //! see `docs/design/PHASE6_NETWORK_INPUT.md` M3.6).
 
@@ -68,6 +68,7 @@ mod scroll;
 mod scrollbar;
 mod selection;
 mod stylesheets;
+mod submit;
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -97,6 +98,7 @@ pub use lode_layout::Rect;
 pub use pointer::{Cursor, Modifiers, OpenDisposition, PointerButton};
 pub use scrollbar::{MAX_SCROLLBAR_BOXES, MIN_THUMB, ScrollbarInfo, THICKNESS, THIN_THICKNESS};
 pub use stylesheets::StylesheetStats;
+pub use submit::SubmissionBlocked;
 pub use url::Url;
 
 /// Engine-wide configuration.
@@ -448,6 +450,10 @@ pub enum NavigationCause {
     Reload,
     /// A click on a link in the document (see [`InputEvent::PointerUp`]).
     LinkClick,
+    /// A form submission (a submit button, or Enter in a field); see the `submit` module. The
+    /// delegate is asked like for a link, with the action URL (after the query of a `GET`
+    /// submission was set); it is not told the method or the body.
+    FormSubmit,
 }
 
 #[derive(Clone, Debug)]
@@ -608,6 +614,14 @@ pub enum ViewEvent {
     /// state with [`View::form_value`] and [`View::is_checked`].
     FormControlChanged {
         node: NodeHandle,
+    },
+    /// A form submission was refused before any navigation started, for the reason given (an
+    /// unsupported `enctype`, a `POST` to a scheme other than `http(s)`, a body over the limit,
+    /// ...). The page stays as it is. Accepted submissions are visible as the usual
+    /// `NavigationStarted` (cause [`NavigationCause::FormSubmit`]) and need no event of their own.
+    FormSubmissionBlocked {
+        form: NodeHandle,
+        reason: SubmissionBlocked,
     },
     /// The user asked to copy the selection (Ctrl or Meta + C): `text` is
     /// [`View::selected_text`]. Never sent for an empty selection. The embedder puts it on the
@@ -981,6 +995,10 @@ enum Source {
 struct HistoryEntry {
     url: Url,
     source: Source,
+    /// The `POST` body of a form submission that has not committed yet. Never kept in the
+    /// history: a committed entry has `None`, so reload and back and forward re-request the
+    /// entry's URL with `GET` (see the `submit` module).
+    submission: Option<submit::Submission>,
     /// The document this entry shows: entries that only differ in their fragment share it, and
     /// traversing between them does not rebuild the page (see the `fragment` module).
     doc: u64,
@@ -994,6 +1012,7 @@ impl HistoryEntry {
         HistoryEntry {
             url,
             source,
+            submission: None,
             doc: 0,
             scroll: 0.0,
         }
@@ -1803,6 +1822,7 @@ impl View {
                 if let Some(url) = final_url {
                     entry.url = url;
                 }
+                entry.submission = None;
                 entry.doc = doc;
                 let next = self.history_index.map_or(0, |i| i + 1);
                 self.history.truncate(next);
@@ -1916,6 +1936,14 @@ impl View {
         let mut network: Option<Arc<dyn Fetcher>> = None;
         let html: Rc<str> = match &entry.source {
             Source::Html(h) => Rc::clone(h),
+            Source::Url
+                if entry.submission.is_some() && !matches!(url.scheme(), "http" | "https") =>
+            {
+                // Defence in depth: `submit` already refuses these.
+                return LoadOutcome::Failed(LoadError::Blocked(
+                    "a POST navigation is only allowed to http(s)".into(),
+                ));
+            }
             Source::Url => match url.scheme() {
                 "about" if url.path() == "blank" => Rc::from(""),
                 "file" if !self.engine_config.allow_file_urls => {
@@ -1963,7 +1991,19 @@ impl View {
             url: url.clone(),
         });
         if let Some(fetcher) = network {
-            let mut fetch = FetchRequest::new(url.clone(), Destination::Document);
+            let mut fetch = match &entry.submission {
+                Some(post) => FetchRequest::post(
+                    url.clone(),
+                    Destination::Document,
+                    post.body.clone(),
+                    post.content_type,
+                ),
+                None => FetchRequest::new(url.clone(), Destination::Document),
+            };
+            if entry.submission.is_some() {
+                // The `Origin` header of the POST.
+                fetch.initiator = self.page.as_ref().map(|p| p.origin.clone());
+            }
             fetch.top_level_url = Some(url.clone());
             fetch.headers.push((
                 "Accept".into(),

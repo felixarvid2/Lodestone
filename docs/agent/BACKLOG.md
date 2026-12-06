@@ -1141,9 +1141,15 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   pending at the build, `LoadFinished` waits for sheets, `stop()` and navigation cancel.
   `Immediate` mode stays inline with the shared 2 s budget. No `load`/`error` events, no preload.
 
-- [ ] (claimed: claude) Form controls, part 3: submission (GET, POST urlencoded, `formaction` /
+- [x] Form controls, part 3: submission (GET, POST urlencoded, `formaction` /
   `formmethod`, implicit submission, POST redirects per fetch, no silent re-POST), reset buttons and
   `<label>` activation.
+  Done: `crates/lodestone/src/submit.rs` and `lode_dom::forms::entry_list` (tree order, `form`
+  attribute, current state), `lode_net::form` (urlencoded and text/plain), `Method::Post` with
+  body and `Origin` in `HttpFetcher` (cookies included), 301/302/303 to GET and 307/308 keep POST,
+  1 MiB body cap, `FormSubmissionBlocked` for refused schemes, `dialog` and multipart; reset;
+  `<label>` activation; reload and traversal re-request with GET. Not done: file and image inputs,
+  multipart, the `submit` event, constraint validation, `target`, a resubmit prompt.
 - [x] Cookies: opt-in in-memory `CookieJar` (RFC 6265bis) for the built-in
   `HttpFetcher`, third-party cookies blocked, caps, shell `--cookies`.
   Done: `lode_net::CookieJar` (RFC 6265bis parsing, domain/path matching, prefixes, Secure rules,

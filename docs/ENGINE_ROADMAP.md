@@ -1613,11 +1613,35 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `readonly` blocks edits; `number` fields take only `0-9+-.eE`; ArrowUp / Down in a select pick
   the previous / next enabled option. The edit keys do not scroll. A 1 px caret in the text
   colour is appended to the display list. API: `View::form_value`, `set_form_value`,
-  `is_checked`, `set_checked`, `ViewEvent::FormControlChanged`. Not done: form submission,
-  `<label>` activation, selection inside fields, IME, undo, clipboard, spellcheck, `input` /
+  `is_checked`, `set_checked`, `ViewEvent::FormControlChanged`. Not done: selection inside fields, IME, undo, clipboard, spellcheck, `input` /
   `change` events, caret placement from the click position, horizontal scrolling of a long field
   (a caret past the content box is not painted), visual-line caret movement in a wrapped
   textarea, caret blink, a pop-up for select, multiple selection.
+- Form controls, phase C part 3 (submission, reset and `<label>`, `crates/lodestone/src/submit.rs`,
+  `lode_dom::forms::entry_list`, `lode_net::form`): **Done** (partial). A submit button (click, Enter
+  or Space when focused; `<button>` without `type`, `type=submit`, `<input type=submit>`) or Enter in
+  a field (implicit submission: the default button, else at most one text field) submits the
+  form; disabled buttons do nothing. The entry list follows "constructing the entry list" (tree order,
+  form owner by the `form` attribute or the nearest ancestor `<form>`, current state, checked
+  checkboxes and radios with default value `on`, selected options, only the submitter among the buttons,
+  disabled controls and those in a disabled fieldset skipped, CRLF newlines, `_charset_`).
+  `formaction` / `formmethod` / `formenctype` override the form. `GET` replaces the query of the
+  action (default: the document URL) and keeps its fragment; `POST` sends
+  `application/x-www-form-urlencoded` (or `text/plain`) with `Content-Type` and `Origin`.
+  `lode_net::Request` has `Method::Post`, `body` and `content_type`; `HttpFetcher` and `MockFetcher`
+  implement POST; the redirect driver turns a POST into a GET after 301, 302 and 303 (body dropped)
+  and keeps it after 307 and 308. Only `http(s)` is POSTed to; `javascript:`, `mailto:`, `data:` and
+  other schemes, `method=dialog` and `multipart/form-data` POSTs are refused with
+  `ViewEvent::FormSubmissionBlocked` (the page stays); `target` is ignored. The body is capped at 1 MiB
+  (a larger form is refused). The history entry never keeps the body, so reload and back / forward
+  re-request the final URL with GET and never re-submit. `<input type=reset>` / `<button type=reset>`
+  clear the user state of the form's controls. A click on a `<label>` (`for` or the first labelable
+  descendant) toggles a checkbox or radio, focuses a field or clicks a button. Not done:
+  `<input type=file>` (left out of the entry list) and `type=image`, `multipart/form-data`, the
+  `submit` / `reset` events and `requestSubmit`, constraint validation (`required` does not block),
+  `novalidate`, target browsing contexts, `dirname`, a "confirm resubmission" prompt, the parser's
+  form-element pointer (nearest ancestor `<form>` is the owner), radio groups across the `form`
+  attribute.
 - JavaScript (`lode-js`, Boa evaluation, DOM bindings): **Planned** (phase 7)
 - Ferrite integration: **Planned** (phase 8, explicit approval required)
 

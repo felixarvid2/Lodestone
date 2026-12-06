@@ -11,7 +11,8 @@
 //!   disabled `fieldset`) ignores every input.
 //! - **Toggling**: a primary press and release on the same checkbox toggles it; on a radio it
 //!   checks it and unchecks the others of its group (same non-empty `name`, same form owner or
-//!   none). Space on the focused control does the same. `<label>` activation is not done.
+//!   none). Space on the focused control does the same. A click on a `<label>` activates its
+//!   control, and buttons submit or reset forms (see the `submit` module).
 //! - **Text** ([`crate::InputEvent::Text`], [`Key`]): in a focused, editable (not `readonly`,
 //!   not disabled) text field or `textarea` the text is inserted at the caret; Backspace and
 //!   Delete remove one extended grapheme cluster; ArrowLeft and ArrowRight move the caret by a
@@ -30,7 +31,7 @@
 //!   focused editable control at the caret (it does not blink). Not done: horizontal scrolling
 //!   of a field (a caret past the content box is not painted), caret placement from the click
 //!   position, wrapped-line (visual) caret movement in a `textarea`, selection, IME, undo,
-//!   clipboard, form submission, `input` / `change` events for scripts.
+//!   clipboard, `input` / `change` events for scripts.
 
 use lode_dom::{Document, NodeId, forms as f};
 use lode_layout::{LayoutBox, LayoutTree, Rect};
@@ -51,6 +52,8 @@ enum Control {
     Checkbox,
     Radio,
     Select,
+    /// A `button` or an `input` push button (`submit`, `reset`, `button`).
+    Button,
 }
 
 /// A step of text editing.
@@ -95,9 +98,11 @@ fn classify(doc: &Document, node: NodeId) -> Option<Control> {
             number: false,
         }),
         "select" => Some(Control::Select),
+        "button" => Some(Control::Button),
         "input" => match f::input_type(d)? {
             f::InputType::Checkbox => Some(Control::Checkbox),
             f::InputType::Radio => Some(Control::Radio),
+            t if t.is_push_button() => Some(Control::Button),
             t if t.is_text_field() => Some(Control::Text {
                 multiline: false,
                 number: t == f::InputType::Number,
@@ -298,7 +303,7 @@ impl View {
     }
 
     /// The control state changed: a rendering update is due.
-    fn state_changed(&mut self) {
+    pub(crate) fn state_changed(&mut self) {
         self.invalidate_frame();
         self.wake();
     }
@@ -346,9 +351,20 @@ impl View {
             return false;
         };
         match control {
-            Control::Checkbox | Control::Radio => {
-                if key == Key::Space {
+            Control::Checkbox | Control::Radio => match key {
+                Key::Space => {
                     self.toggle(node, control);
+                    true
+                }
+                Key::Enter => {
+                    self.implicit_submit(node);
+                    true
+                }
+                _ => false,
+            },
+            Control::Button => {
+                if matches!(key, Key::Enter | Key::Space) {
+                    self.activate_button(node);
                     return true;
                 }
                 false
@@ -363,6 +379,11 @@ impl View {
                 true
             }
             Control::Text { multiline, .. } => {
+                // Implicit submission needs no editable field (a read-only one submits too).
+                if key == Key::Enter && !multiline {
+                    self.implicit_submit(node);
+                    return true;
+                }
                 if !self.editable(node) {
                     return false;
                 }
@@ -455,58 +476,89 @@ impl View {
         }
     }
 
-    /// A primary press at the element `target` (after focus moved): remembers a toggle control
-    /// for the click and puts the caret of a pressed text control at its end.
+    /// A primary press at the element `target` (after focus moved): remembers the control, button
+    /// or label the click will activate and puts the caret of a pressed text control at its end.
     pub(crate) fn forms_press(&mut self, target: Option<NodeId>) {
         self.pointer.control_press = None;
         let (Some(page), Some(t)) = (self.page.as_mut(), target) else {
             return;
         };
-        match classify(&page.document, t) {
-            Some(Control::Checkbox | Control::Radio) => self.pointer.control_press = Some(t),
-            Some(Control::Text { .. }) if page.document.focus() == Some(t) => {
-                let end = f::current_text(&page.document, t).chars().count();
-                if page.document.control_caret(t) != end {
-                    page.document.set_control_caret(t, end);
-                    self.caret_moved();
-                }
+        self.pointer.control_press = click_target(&page.document, t);
+        if let Some(Control::Text { .. }) = classify(&page.document, t)
+            && page.document.focus() == Some(t)
+        {
+            let end = f::current_text(&page.document, t).chars().count();
+            if page.document.control_caret(t) != end {
+                page.document.set_control_caret(t, end);
+                self.caret_moved();
             }
-            _ => {}
         }
     }
 
-    /// A primary release at the element `target`: a click on the control that was pressed.
+    /// A primary release at the element `target`: a click if the press began on the same
+    /// control, button or label.
     pub(crate) fn forms_release(&mut self, target: Option<NodeId>) {
         let Some(pressed) = self.pointer.control_press.take() else {
             return;
         };
-        if target != Some(pressed) {
+        let Some(page) = self.page.as_ref() else {
+            return;
+        };
+        if target.and_then(|t| click_target(&page.document, t)) != Some(pressed) {
             return;
         }
-        let control = self
-            .page
-            .as_ref()
-            .and_then(|p| classify(&p.document, pressed));
+        let doc = &page.document;
+        if doc.is_element(pressed, "label") {
+            self.activate_label(pressed);
+        } else if crate::submit::button_kind(doc, pressed).is_some() {
+            self.activate_button(pressed);
+        } else {
+            self.activate_toggle(pressed);
+        }
+    }
+
+    /// Toggles `node` if it is an enabled checkbox or radio.
+    pub(crate) fn activate_toggle(&mut self, node: NodeId) {
+        let control = self.page.as_ref().and_then(|p| classify(&p.document, node));
         if let Some(c @ (Control::Checkbox | Control::Radio)) = control {
-            self.toggle(pressed, c);
+            self.toggle(node, c);
         }
     }
 }
 
-/// The value of an `option`: its `value` attribute, else its label text.
-fn option_value(doc: &Document, option: NodeId) -> String {
-    match doc.element(option).and_then(|e| e.attr("value")) {
-        Some(v) => v.to_owned(),
-        None => {
-            // The label of an option without `label` is its collapsed text; `label` is not
-            // used for the value, so read the text through an `option_label` that ignores it.
-            let text = doc.text_content(option);
-            text.split(|c: char| c.is_ascii_whitespace())
-                .filter(|w| !w.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ")
+/// Ancestors searched by [`click_target`].
+const MAX_CLICK_ANCESTORS: usize = 64;
+
+/// What a primary click at the element `t` activates: the nearest ancestor-or-self that is a
+/// checkbox, radio, button or `<label>`. `None` when the click lands on a link or on a control
+/// that handles clicks by focus alone (text fields, `select`), so those do not trigger a label
+/// around them.
+fn click_target(doc: &Document, t: NodeId) -> Option<NodeId> {
+    for n in std::iter::once(t).chain(doc.ancestors(t).take(MAX_CLICK_ANCESTORS)) {
+        let Some(d) = doc.element(n) else { continue };
+        if d.namespace != lode_dom::Namespace::Html {
+            continue;
+        }
+        match d.name.as_str() {
+            "label" | "button" => return Some(n),
+            "a" if d.attr("href").is_some() => return None,
+            "textarea" | "select" => return None,
+            "input" => {
+                let hit = matches!(
+                    f::input_type(d),
+                    Some(f::InputType::Checkbox | f::InputType::Radio)
+                ) || crate::submit::button_kind(doc, n).is_some();
+                return hit.then_some(n);
+            }
+            _ => {}
         }
     }
+    None
+}
+
+/// The value of an `option`: its `value` attribute, else its text.
+fn option_value(doc: &Document, option: NodeId) -> String {
+    f::option_value(doc, option)
 }
 
 // ---- the caret ----

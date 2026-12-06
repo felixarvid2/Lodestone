@@ -276,7 +276,7 @@ Deviations and details:
 - A 3xx without a usable `Location` is `FetchError::BadRedirect` (the Fetch Standard returns the
   3xx as is). New `FetchError::TooManyRedirects` after 20 followed hops (the loop detector).
 - The fragment is inherited when `Location` has none. `Referer` is recomputed per hop from
-  `PolicyContext::referrer_source`. `GET` is the only method, so 303 changes nothing.
+  `PolicyContext::referrer_source`. After a POST (form submission) 301, 302 and 303 become GET without a body and 307 and 308 keep method and body.
 - `FinalResponse` has `url`, `chain` (URLs requested before it) and `read_body()` under the
   fetch's size limit, deadline and cancel token.
 - Sniffing subset: `nosniff`; documents (declared `text/html` and `text/plain` as declared, a
@@ -332,6 +332,7 @@ separately from images.
 | M3.9 | **Done** (`crates/lodestone/src/pointer.rs`): `InputEvent::Pointer*`, `CursorChanged`, `HoveredLinkChanged`, `OpenInNewViewRequested`, `NavigationCause::LinkClick`, `:hover` / `:active` / `:link` in the selector engine (state held in `lode_dom::Document`, logged as `Mutation::State`), `cursor` and `pointer-events` properties. Followed links: `http`, `https`, `file` only; `data:` stays embedder-only per D10. Shell window mode wired. | Click → `LinkClick`; down/up on different links; Ctrl-click |
 | M3.10 | **Done** (`crates/lodestone/src/keyboard.rs`): `InputEvent::Key`, `View::focused_id`, focus held in `lode_dom::Document` (`:focus`, `:focus-visible`, `:focus-within` in the selector engine), Tab order with `tabindex`, Enter activation, scroll keys, UA ring `:focus-visible { outline: 2px solid #1A73E8 }` instead of an overlay; no `FocusChanged` event. Shell keys wired. | Tab order and wraparound; ring pixels (`tests/keyboard.rs`) |
 | M3.10b | **Done** (form controls part 2, `crates/lodestone/src/forms.rs`): `InputEvent::Text`, `Key::Backspace` / `Delete`, focusable controls, toggling, text editing with a painted caret, select arrows, `View::form_value` / `set_form_value` / `is_checked` / `set_checked`, `ViewEvent::FormControlChanged`. `InputEvent` lost `Copy` (it carries a `String`). | `tests/form_editing.rs` |
+| M3.10c | **Done** (form controls part 3, `crates/lodestone/src/submit.rs`): form submission with GET and POST (`Method::Post`, `FetchRequest::body` / `content_type`, `lode_net::form` encodings, POST redirect rules in the redirect driver, `HttpFetcher` POST), reset, `<label>` activation, `NavigationCause::FormSubmit`, `ViewEvent::FormSubmissionBlocked`. The body is capped at 1 MiB and never kept in history (reload and traversal use GET). `multipart/form-data` and `<input type=file>` are not supported. | `tests/form_submission.rs`, `lode-net` tests |
 | M3.11 | **Done**: culling index (kept), seeded property test, raster counters, timing recorded. Identical pixels with/without index (random lists); timing recorded | See "M3.11 as built" below. |
 | M3.12 | Security review; fuzz `data:`, sniffer, image decode, redirects; docs | Fuzz runs recorded; SECURITY_MODEL updated |
 
