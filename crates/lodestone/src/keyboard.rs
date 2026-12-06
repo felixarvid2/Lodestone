@@ -206,6 +206,9 @@ impl View {
             self.activate_focused(modifiers);
             return;
         }
+        if self.selection_key(key, modifiers) {
+            return;
+        }
         if modifiers.ctrl || modifiers.alt || modifiers.meta {
             return;
         }

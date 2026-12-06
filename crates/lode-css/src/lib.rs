@@ -1116,6 +1116,17 @@ pub enum PointerEvents {
     None,
 }
 
+/// `user-select` (CSS UI 4 §6.2): `auto`, `none` and `text`. Inherited. `auto` computes to the
+/// parent's `none` and otherwise behaves like `text`. `all` (select the element as one unit) is not
+/// supported: the declaration is invalid.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum UserSelect {
+    #[default]
+    Auto,
+    None,
+    Text,
+}
+
 /// `cursor` (CSS UI 4 §6.1.1), keywords only; `url()` images are not supported (the declaration
 /// is invalid). Inherited. `Auto` leaves the choice to the engine: the text cursor over text, the
 /// default arrow elsewhere.
@@ -1907,6 +1918,8 @@ pub struct ComputedStyle {
     pub pointer_events: PointerEvents,
     /// Inherited.
     pub cursor: Cursor,
+    /// `user-select` (inherited).
+    pub user_select: UserSelect,
     pub text_transform: TextTransform,
     /// Inherited. Synthesized small capitals (see [`FontVariantCaps`]).
     pub font_variant_caps: FontVariantCaps,
@@ -2205,6 +2218,7 @@ impl Default for ComputedStyle {
             visibility: Visibility::Visible,
             pointer_events: PointerEvents::Auto,
             cursor: Cursor::Auto,
+            user_select: UserSelect::Auto,
             text_transform: TextTransform::None,
             font_variant_caps: FontVariantCaps::Normal,
             font_variant_ligatures: FontVariantLigatures::default(),
@@ -2386,6 +2400,7 @@ impl ComputedStyle {
             image_rendering: parent.image_rendering,
             pointer_events: parent.pointer_events,
             cursor: parent.cursor,
+            user_select: parent.user_select,
             text_transform: parent.text_transform,
             font_variant_caps: parent.font_variant_caps,
             font_variant_ligatures: parent.font_variant_ligatures,
@@ -2441,11 +2456,22 @@ pub struct StyledDocument {
     first_line: HashMap<usize, ComputedStyle>,
     /// Elements with a matching `::first-line` rule that got a first-line style.
     first_line_roots: std::collections::HashSet<usize>,
+    /// `::selection` colours by element index (see [`StyledDocument::selection_style`]).
+    selection: HashMap<usize, SelectionStyle>,
     /// The first-line styles of `::before` / `::after` boxes (see
     /// [`StyledDocument::first_line_pseudo`]).
     first_line_pseudo: HashMap<(usize, PseudoElement), ComputedStyle>,
     /// The counter styles of the document (`@counter-style` rules over the predefined ones).
     counter_styles: Arc<CounterStyles>,
+}
+
+/// What a `::selection` rule declares (CSS Pseudo-Elements 4 §3.2; only these two properties
+/// apply). A `None` field was not declared and falls back to the parent's highlight, then to the
+/// default highlight colours.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct SelectionStyle {
+    pub color: Option<Color>,
+    pub background_color: Option<Color>,
 }
 
 /// The `::first-letter` style of one element: computed against the element, computed against
@@ -2479,6 +2505,9 @@ pub enum PseudoElement {
     /// properties in `cascade::FIRST_LINE_PROPS` apply; layout reads the resulting styles with
     /// [`StyledDocument::first_line`] and [`StyledDocument::first_line_pseudo`].
     FirstLine,
+    /// The selected part of an element's text (CSS Pseudo-Elements 4 §3.2); only `color` and
+    /// `background-color` apply (see [`StyledDocument::selection_style`]).
+    Selection,
 }
 
 impl StyledDocument {
@@ -2489,6 +2518,7 @@ impl StyledDocument {
             first_letter: HashMap::new(),
             first_line: HashMap::new(),
             first_line_roots: std::collections::HashSet::new(),
+            selection: HashMap::new(),
             first_line_pseudo: HashMap::new(),
             counter_styles: Arc::new(CounterStyles::default()),
         }
@@ -2516,6 +2546,15 @@ impl StyledDocument {
     /// styles.
     pub fn counter_styles(&self) -> &Arc<CounterStyles> {
         &self.counter_styles
+    }
+    pub(crate) fn set_selection(&mut self, id: NodeId, style: SelectionStyle) {
+        self.selection.insert(id.index(), style);
+    }
+    /// The colours the `::selection` rules that match the element `id` itself declare (not
+    /// inherited: the caller walks up the ancestors, as the highlight pseudo-element inherits
+    /// from its parent's). `None` when no rule matched.
+    pub fn selection_style(&self, id: NodeId) -> Option<SelectionStyle> {
+        self.selection.get(&id.index()).copied()
     }
     pub(crate) fn set_counter_styles(&mut self, styles: CounterStyles) {
         self.counter_styles = Arc::new(styles);

@@ -768,6 +768,13 @@ Planned, for the phases that need them:
   `lode-css`); zero, negative and non-numeric values use the defaults. A control is one box with one line
   or a wrapped text: no new layout recursion.
 
+### Text selection (`lodestone`)
+
+- At most 250 000 text fragments of a document take part in selection (`selection::MAX_RUNS`); later
+  ones cannot be selected, highlighted or copied. A gap of `<br>` elements writes at most 1000 newlines.
+- A pointer move while selecting walks the layout once (linear in the fragments); moves without a held
+  button do no selection work. Copying is only an event: the engine never reads or writes the OS clipboard.
+
 ## Review checklist (planned)
 
 Before a change is merged, a reviewer checks:

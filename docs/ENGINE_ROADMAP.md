@@ -206,7 +206,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     Caps: at most 1024 first-line styles per block with rules and 16 384 per document (later
     elements keep their normal style on the line; later blocks with rules get none); the search
     for the block of the first line visits at most 100 000 boxes and items.
-    Not supported: `::selection` and `::placeholder`.
+    `::selection` supports `color` and `background-color` only (inherited down the tree).
+    Not supported: `::placeholder`.
 - Cascade: origins, `!important`, specificity, source order, `style` attribute. **Implemented**.
   Budgets: 65 536 selectors per stylesheet (extra rules are dropped with a diagnostic) and 131 072
   in total.
@@ -1461,7 +1462,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `FocusChanged` event (`View::focused_id` instead). **Implemented** (partial). Not done: text input,
   `accesskey`, `autofocus`, `target` names other than `_blank` (the `target` of `<base>` is ignored),
   `rel=noopener`, downloads, same-document fragment navigation (a `#frag` link reloads the page),
-  drag, touch, selection, context menus. Dynamic event dispatch to scripts needs phase 7.
+  drag and drop, touch, context menus. Dynamic event dispatch to scripts needs phase 7.
+  Text selection and copy: **Implemented** (partial, `crates/lodestone/src/selection.rs`). Primary press and
+  drag select text, a double click a word, a triple click a block; Ctrl or Meta + A selects all and + C queues
+  `ViewEvent::CopyRequested` (no clipboard access); `View::selected_text()` (blocks and `<br>` are `\n`, soft
+  wraps a space, collapsed white space stays collapsed). Painted as a translucent `#3390FF` highlight behind
+  the glyphs (text colour unchanged); `::selection { color; background-color }`; `user-select: auto | none |
+  text` (`all` is invalid). Offsets are chars of a node's rendered text. Not done: selection in form fields,
+  shift+arrow, auto-scroll while dragging, drag and drop, list markers and generated content in the copy,
+  paragraph spacing in the copy, bidi-aware visual selection across runs of a mixed line.
   `<base href>`: **Implemented** (`crates/lodestone/src/base_url.rs`). The base is the first `<base>` with an `href`
   in tree order (not inside `<template>`), resolved against the document URL; a value that does not parse or whose
   scheme is `data` or `javascript` leaves the document URL as the base (later `<base>` elements are not tried).
