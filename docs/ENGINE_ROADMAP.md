@@ -5,9 +5,9 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3292 passed, 0
-  failed, 0 ignored. Per crate: lode-css 742, lode-dom 32, lode-fuzz 22, lode-html 95,
-  lode-layout 860, lode-net 98, lode-image 11, lode-paint 375, lode-text 49, lodestone 986,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3368 passed, 0
+  failed, 0 ignored. Per crate: lode-css 744, lode-dom 35, lode-fuzz 23, lode-html 95,
+  lode-layout 860, lode-net 98, lode-image 11, lode-paint 376, lode-text 64, lodestone 1040,
   lode-shell 22.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
@@ -207,7 +207,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     Caps: at most 1024 first-line styles per block with rules and 16 384 per document (later
     elements keep their normal style on the line; later blocks with rules get none); the search
     for the block of the first line visits at most 100 000 boxes and items.
-    Not supported: `::selection` and `::placeholder`.
+    `::selection` supports `color` and `background-color` only (inherited down the tree).
+    Not supported: `::placeholder`.
 - Cascade: origins, `!important`, specificity, source order, `style` attribute. **Implemented**.
   Budgets: 65 536 selectors per stylesheet (extra rules are dropped with a diagnostic) and 131 072
   in total.
@@ -537,20 +538,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   family (also after a restyle or a resize that makes a `@media` rule apply): `data:` and `file:` synchronously
   before the first layout, `http(s)` on the worker pool with destination `Font` (mixed content blocked, the
   resource policy asked per hop, `ResourceBlocked` events with destination `Font`); the `src` list is tried in
-  order, an entry that is blocked, unreadable, too big or not a font moves on. TrueType, OpenType and WOFF 1.0
-  (zlib, rebuilt into an `sfnt` by `lode_text::WebFont`); a font skrifa rejects, without a usable character
+  order, an entry that is blocked, unreadable, too big or not a font moves on. TrueType, OpenType, WOFF 1.0
+  (zlib) and WOFF2 (Brotli, glyf/loca/hmtx transforms undone, `lode_text::woff2`), all rebuilt into an `sfnt` by
+  `lode_text::WebFont`; a font skrifa rejects, without a usable character
   map or metrics, or a bad container is a failed load. `lode-text` keeps the faces per page
   (`FontContext::fork`, `add_web_face`), tries them before system and bundled faces for a `font-family` list
   that names the family, matches style then weight per CSS Fonts 4 §5.2 (later rule wins ties) and picks the
   face per character from the `unicode-range` (sibling faces of the family, then the usual fallback).
   `font-display` is always `swap`: no invisible text; on arrival the page is laid out again, the shaped-text
-  cache dropped and a frame invalidated, and `LoadFinished` waits for pending fonts. Not done: WOFF2 (the
-  `format(woff2)` entry is skipped so a TrueType fallback in the same `src` is used), font collections,
+  cache dropped and a frame invalidated, and `LoadFinished` waits for pending fonts. Not done: font collections
+  (also as WOFF2),
   `local()` sources, variable axes, `font-stretch` matching, metric overrides (`size-adjust`,
   `ascent-override`), `font-feature-settings` / `font-variation-settings` descriptors, synthetic bold or
   oblique for web families, `@font-face` in `@container`, `FontFace` API, `font-display` timing. Caps: 256
   rules per sheet and per page, 16 `src` entries, 256 `unicode-range` ranges, 256 faces per page, 16 MiB per
-  font and 64 MiB of font data per page, 64 MiB decoded WOFF (`docs/SECURITY_MODEL.md`).
+  font and 64 MiB of font data per page, 64 MiB decoded WOFF / WOFF2, 16384 points per WOFF2 glyph (`docs/SECURITY_MODEL.md`).
 - Shaping (harfrust), metrics and outlines (skrifa): **Implemented** (minimal scope)
 - Line-break opportunities (UAX #14, unicode-linebreak): **Implemented** (minimal scope). Kerning
   is lost across break points.
@@ -1415,6 +1417,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   visited (they are cheap and keep nesting identical), as are items with NaN extents, so the
   remaining per-frame cost is linear only in the number of push/pop items. Output is
   pixel-identical to the unindexed `rasterize_viewport`.
+  A seeded random-list test checks this (M3.11); `View::debug_counters` reports items visited per raster;
+  1080p raster of a 50 000 px page takes about 15-25 ms (see PHASE6_NETWORK_INPUT.md M3.11).
 - CPU rasterization with tiny-skia to RGBA. **Implemented**. Frame size is clamped to 1..=16384 px
   per side.
 - PNG encode and decode, image diff for reftests. **Implemented**
@@ -1472,7 +1476,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `FocusChanged` event (`View::focused_id` instead). **Implemented** (partial). Not done: text input,
   `accesskey`, `autofocus`, `target` names other than `_blank` (the `target` of `<base>` is ignored),
   `rel=noopener`, downloads, same-document fragment navigation (a `#frag` link reloads the page),
-  drag, touch, selection, context menus. Dynamic event dispatch to scripts needs phase 7.
+  drag and drop, touch, context menus. Dynamic event dispatch to scripts needs phase 7.
+  Text selection and copy: **Implemented** (partial, `crates/lodestone/src/selection.rs`). Primary press and
+  drag select text, a double click a word, a triple click a block; Ctrl or Meta + A selects all and + C queues
+  `ViewEvent::CopyRequested` (no clipboard access); `View::selected_text()` (blocks and `<br>` are `\n`, soft
+  wraps a space, collapsed white space stays collapsed). Painted as a translucent `#3390FF` highlight behind
+  the glyphs (text colour unchanged); `::selection { color; background-color }`; `user-select: auto | none |
+  text` (`all` is invalid). Offsets are chars of a node's rendered text. Not done: selection in form fields,
+  shift+arrow, auto-scroll while dragging, drag and drop, list markers and generated content in the copy,
+  paragraph spacing in the copy, bidi-aware visual selection across runs of a mixed line.
   `<base href>`: **Implemented** (`crates/lodestone/src/base_url.rs`). The base is the first `<base>` with an `href`
   in tree order (not inside `<template>`), resolved against the document URL; a value that does not parse or whose
   scheme is `data` or `javascript` leaves the document URL as the base (later `<base>` elements are not tried).
@@ -1584,6 +1596,24 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   borders beyond the generic block UA style, `<progress>`, `<meter>`, `<datalist>`, `appearance`
   (an author background or border on a checkbox is drawn around the mark, not instead of it), the
   `form` attribute, `:valid` / `:invalid` / `:in-range`, `:user-valid`.
+- Form controls, phase C part 2 (editing and toggling, `lode-dom::forms::FormState`,
+  `crates/lodestone/src/forms.rs`): **Done** (partial). User state lives in a map inside the
+  `Document` that the forms readers prefer over the attributes (value, checkedness, selected
+  option); the attributes stay as parsed, so `:default` is right and a navigation starts clean. A
+  write is logged as the attribute it shadows, so restyle and relayout use the existing dirty
+  tracking. Enabled controls are focusable (click, Tab). Click (press and release on the same
+  control) or Space toggles a checkbox and checks a radio (same non-empty `name` and form owner
+  unchecked); disabled controls ignore input. `InputEvent::Text` and `Key::Backspace`, `Delete`,
+  arrows, `Home`, `End`, `Space`, `Enter` (textarea) edit a focused text field or textarea:
+  Backspace, Delete and the arrows work on extended grapheme clusters; `maxlength` counts chars;
+  `readonly` blocks edits; `number` fields take only `0-9+-.eE`; ArrowUp / Down in a select pick
+  the previous / next enabled option. The edit keys do not scroll. A 1 px caret in the text
+  colour is appended to the display list. API: `View::form_value`, `set_form_value`,
+  `is_checked`, `set_checked`, `ViewEvent::FormControlChanged`. Not done: form submission,
+  `<label>` activation, selection inside fields, IME, undo, clipboard, spellcheck, `input` /
+  `change` events, caret placement from the click position, horizontal scrolling of a long field
+  (a caret past the content box is not painted), visual-line caret movement in a wrapped
+  textarea, caret blink, a pop-up for select, multiple selection.
 - JavaScript (`lode-js`, Boa evaluation, DOM bindings): **Planned** (phase 7)
 - Ferrite integration: **Planned** (phase 8, explicit approval required)
 

@@ -155,7 +155,7 @@ fn a_family_that_starts_being_used_later_is_loaded_then() {
 
 #[test]
 fn src_entries_are_tried_in_order() {
-    // woff2 is not supported (skipped), local() is skipped, a bad data URL fails to parse and
+    // a woff2 entry that cannot be fetched fails and moves on, local() is skipped, a bad data URL fails to parse and
     // the next entry is used; a fourth entry is never needed.
     let src = format!(
         "url(a.woff2) format(woff2), local(Nothing), url(\"data:font/ttf;base64,AAAA\") format(truetype), url({}) format(\"truetype\")",

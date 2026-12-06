@@ -29,8 +29,8 @@ use crate::{
     MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES, MAX_GRID_SPAN,
     MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowClipBox, OverflowWrap, PointerEvents,
     Position, TableLayout, TextAlign, TextAlignLast, TextDecorationLine, TextDecorationStyle,
-    TextOverflow, TextTransform, TextWrapMode, TextWrapStyle, UnicodeBidi, VerticalAlign,
-    Visibility, WhiteSpace, WhiteSpaceCollapse, WordBreak,
+    TextOverflow, TextTransform, TextWrapMode, TextWrapStyle, UnicodeBidi, UserSelect,
+    VerticalAlign, Visibility, WhiteSpace, WhiteSpaceCollapse, WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -137,6 +137,7 @@ pub(crate) enum Prop {
     Visibility,
     PointerEvents,
     Cursor,
+    UserSelect,
     BoxShadow,
     WordBreak,
     OverflowWrap,
@@ -338,6 +339,7 @@ impl Prop {
                 | Prop::ImageRendering
                 | Prop::PointerEvents
                 | Prop::Cursor
+                | Prop::UserSelect
                 | Prop::WordBreak
                 | Prop::OverflowWrap
                 | Prop::LineBreak
@@ -465,6 +467,7 @@ pub(crate) enum Value {
     Visibility(Visibility),
     PointerEvents(PointerEvents),
     Cursor(Cursor),
+    UserSelect(UserSelect),
     ListStyleType(ListStyleType),
     ListStylePosition(ListStylePosition),
     BoxSizing(BoxSizing),
@@ -921,6 +924,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "visibility" => vec![Prop::Visibility],
         "pointer-events" => vec![Prop::PointerEvents],
         "cursor" => vec![Prop::Cursor],
+        "user-select" | "-webkit-user-select" => vec![Prop::UserSelect],
         "box-shadow" => vec![Prop::BoxShadow],
         "text-shadow" => vec![Prop::TextShadow],
         "text-transform" => vec![Prop::TextTransform],
@@ -3538,6 +3542,16 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::PointerEvents, Value::PointerEvents(v));
+        }
+        "user-select" | "-webkit-user-select" => {
+            // `all` (select the element as a unit) is not supported, so it is invalid.
+            let v = match kw(one()?)?.as_str() {
+                "auto" => UserSelect::Auto,
+                "none" => UserSelect::None,
+                "text" => UserSelect::Text,
+                _ => return None,
+            };
+            spec(out, Prop::UserSelect, Value::UserSelect(v));
         }
         "cursor" => {
             // Keywords only: a `url()` image list is not supported, so it is invalid.

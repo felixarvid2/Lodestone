@@ -956,6 +956,7 @@ dependencies = [
  "lode-html",
  "lode-image",
  "lode-net",
+ "lode-text",
  "lodestone",
 ]
 
@@ -1022,6 +1023,7 @@ dependencies = [
 name = "lode-text"
 version = "0.1.0"
 dependencies = [
+ "brotli-decompressor",
  "flate2",
  "fontique",
  "harfrust",
@@ -1043,6 +1045,7 @@ dependencies = [
  "lode-paint",
  "lode-text",
  "png",
+ "unicode-segmentation",
  "url",
 ]
 

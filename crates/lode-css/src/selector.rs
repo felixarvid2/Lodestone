@@ -534,6 +534,7 @@ fn pseudo_element_at(toks: &[Token], pos: usize) -> Option<(PseudoElement, usize
         "first-line" => Some((PseudoElement::FirstLine, len)),
         // The newer pseudo-elements have no legacy single-colon form.
         "marker" if len == 3 => Some((PseudoElement::Marker, len)),
+        "selection" if len == 3 => Some((PseudoElement::Selection, len)),
         _ => None,
     }
 }
@@ -2838,6 +2839,10 @@ mod tests {
         assert_eq!(pe("a ::before"), Some(PseudoElement::Before));
         assert_eq!(pe("li::marker"), Some(PseudoElement::Marker));
         assert_eq!(pe("::marker"), Some(PseudoElement::Marker));
+        assert_eq!(pe("p::selection"), Some(PseudoElement::Selection));
+        assert_eq!(pe("::SELECTION"), Some(PseudoElement::Selection));
+        assert!(parse("p:selection").is_err());
+        assert!(parse("p::selection b").is_err());
         assert_eq!(pe("LI::MARKER"), Some(PseudoElement::Marker));
         assert_eq!(pe("ul > li.x::marker"), Some(PseudoElement::Marker));
         assert_eq!(pe("p::first-letter"), Some(PseudoElement::FirstLetter));
@@ -2871,7 +2876,6 @@ mod tests {
             "p::before.x",
             "p::before[a]",
             "p:before:after",
-            "p::selection",
             "p:marker",
             "li::marker::before",
             "li::before::marker",

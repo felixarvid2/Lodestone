@@ -53,17 +53,19 @@
 //! scrolling; rendering to an RGBA frame; hit testing ([`View::hit_test`]); `http(s)` documents through
 //! an embedder [`Fetcher`] (with redirects and MIME sniffing), an optional built-in error page
 //! ([`EngineConfig::error_pages`]), pointer input (hover, cursor, link clicks; see
-//! [`InputEvent`]). keyboard input (scroll keys, focus, Tab, Enter on links). Not yet: event dispatch, text input, JavaScript. Subresources: `<img>` (`data:`, `file:`) and external stylesheets
+//! [`InputEvent`]). keyboard input (scroll keys, focus, Tab, Enter on links), form control editing and toggling (see the `forms` module). Not yet: event dispatch, JavaScript. Subresources: `<img>` (`data:`, `file:`) and external stylesheets
 //! (`<link rel=stylesheet>`, `@import`; `data:`, `file:` and the fetcher; `http(s)` sheets load on the worker pool in deferred mode,
 //! see `docs/design/PHASE6_NETWORK_INPUT.md` M3.6).
 
 mod base_url;
 mod fonts;
+mod forms;
 mod fragment;
 mod images;
 mod keyboard;
 mod pointer;
 mod scroll;
+mod selection;
 mod stylesheets;
 
 use std::collections::VecDeque;
@@ -191,6 +193,7 @@ impl Engine {
             load_finished_waiting: None,
             counters: DebugCounters::default(),
             pointer: pointer::PointerState::default(),
+            sel_input: selection::InputState::default(),
             _not_send: PhantomData,
         }
     }
@@ -590,6 +593,19 @@ pub enum ViewEvent {
         url: Url,
         disposition: OpenDisposition,
     },
+    /// The user changed a form control (typed in a text field or `textarea`, toggled a checkbox
+    /// or radio, moved a `select`'s selection with the keys); see the `forms` module. Not sent
+    /// for [`View::set_form_value`] and [`View::set_checked`], nor for a caret move. Read the new
+    /// state with [`View::form_value`] and [`View::is_checked`].
+    FormControlChanged {
+        node: NodeHandle,
+    },
+    /// The user asked to copy the selection (Ctrl or Meta + C): `text` is
+    /// [`View::selected_text`]. Never sent for an empty selection. The embedder puts it on the
+    /// clipboard; the engine does not touch it.
+    CopyRequested {
+        text: String,
+    },
     /// Non-fatal problems found while loading (HTML parse errors, CSS errors).
     Diagnostics {
         html_errors: usize,
@@ -600,9 +616,13 @@ pub enum ViewEvent {
 /// Input events. Pointer positions are CSS pixels relative to the top-left of the viewport (the
 /// space of [`View::hit_test`]; the scroll offset is added by the view). See the `pointer`
 /// module documentation for what they cause; keyboard input is described in the `keyboard` module.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum InputEvent {
+    /// Typed text for the focused text field or `textarea` (inserted at the caret, see the
+    /// `forms` module); ignored when no editable text control has focus. A space is sent as
+    /// [`Key::Space`], and Backspace, Delete, Enter and the arrows as keys, not as text.
+    Text { text: String },
     /// Scroll the page (the viewport) by this many CSS pixels (positive = down), whatever is
     /// under the pointer; scroll containers are not involved (see [`InputEvent::WheelAt`]).
     Wheel { delta_y: f32 },
@@ -730,29 +750,35 @@ struct Page {
     /// The document's origin: that of its URL, but opaque for HTML given to
     /// [`View::load_html`] and for error pages (see [`View::document_origin`]).
     origin: Origin,
+    /// The text selection (see the `selection` module); a new page starts without one.
+    selection: Option<selection::Selection>,
+    /// Some fragment of `layout` carries a selection mark that must be cleared.
+    selection_marked: bool,
 }
 
 impl Page {
     /// Rebuilds the display list, its index and the hit map for the viewport scrolled to
     /// `scroll_y`.
     fn rebuild_paint(&mut self, scroll_y: f32) {
+        self.apply_selection_marks();
         // Scrolled containers first (their content moves), then the sticky boxes, whose
         // scrollports are the (stationary) padding boxes.
         let scrolled = (!self.offsets.is_empty())
             .then(|| lode_layout::apply_scroll(&self.layout, &self.offsets));
         let tree = scrolled.as_ref().unwrap_or(&self.layout);
-        (self.display_list, self.hit_map) = if self.has_sticky {
+        let sticky = self.has_sticky.then(|| {
             let at = lode_layout::Point {
                 x: 0.0,
                 y: scroll_y,
             };
-            lode_paint::build_display_list_with_images(
-                &lode_layout::apply_sticky(tree, at),
-                &self.images.backgrounds,
-            )
-        } else {
-            lode_paint::build_display_list_with_images(tree, &self.images.backgrounds)
-        };
+            lode_layout::apply_sticky(tree, at)
+        });
+        let tree = sticky.as_ref().unwrap_or(tree);
+        (self.display_list, self.hit_map) =
+            lode_paint::build_display_list_with_images(tree, &self.images.backgrounds);
+        if let Some(item) = forms::caret_item(&self.document, &self.styles, tree) {
+            self.display_list.items.push(item);
+        }
         self.display_index = lode_paint::DisplayIndex::build(&self.display_list);
     }
 }
@@ -994,6 +1020,13 @@ pub struct DebugCounters {
     pub relayouts: u64,
     /// Display list builds.
     pub display_list_builds: u64,
+    /// Viewport rasterizations ([`View::render`] with a painted page).
+    pub rasters: u64,
+    /// Display items the rasterizer visited, summed over all rasterizations (the index skips
+    /// the items that cannot reach the viewport).
+    pub raster_items_visited: u64,
+    /// Items visited by the most recent rasterization.
+    pub last_raster_items_visited: u64,
 }
 
 /// A navigation request waiting for [`View::pump`] (or, in [`LoadMode::Immediate`], for the end of
@@ -1076,6 +1109,8 @@ pub struct View {
     counters: DebugCounters,
     /// Hover, press, cursor and hovered link (see the `pointer` module).
     pointer: pointer::PointerState,
+    /// Selection drag and click counting (see the `selection` module).
+    sel_input: selection::InputState,
     /// Keeps the view `!Send` on purpose (single-threaded embedding model).
     _not_send: PhantomData<Rc<()>>,
 }
@@ -1329,6 +1364,7 @@ impl View {
 
     pub fn send_input(&mut self, event: InputEvent) {
         match event {
+            InputEvent::Text { text } => self.text_input(&text),
             InputEvent::Wheel { delta_y } => self.scroll_page_by(delta_y),
             InputEvent::WheelAt {
                 x,
@@ -1488,18 +1524,24 @@ impl View {
             self.viewport.scale_factor,
         );
         let image = match &self.page {
-            Some(page) if page.render_block.is_none() => lode_paint::rasterize_viewport_indexed(
-                &page.display_list,
-                &page.display_index,
-                &page.fonts.ctx,
-                w,
-                h,
-                scale,
-                lode_layout::Point {
-                    x: 0.0,
-                    y: self.scroll_y,
-                },
-            ),
+            Some(page) if page.render_block.is_none() => {
+                let (image, visited) = lode_paint::rasterize_viewport_counted(
+                    &page.display_list,
+                    Some(&page.display_index),
+                    &page.fonts.ctx,
+                    w,
+                    h,
+                    scale,
+                    lode_layout::Point {
+                        x: 0.0,
+                        y: self.scroll_y,
+                    },
+                );
+                self.counters.rasters += 1;
+                self.counters.raster_items_visited += visited as u64;
+                self.counters.last_raster_items_visited = visited as u64;
+                image
+            }
             // No document, or its first paint is waiting for stylesheets: a blank page.
             _ => {
                 let list = lode_paint::DisplayList {
@@ -1654,8 +1696,8 @@ impl View {
 
     /// Applies the font results workers queued: a face that arrived is registered, and the page
     /// is laid out again with it (shaped text is dropped; the next `flush_rendering` lays out
-    /// and invalidates the frame). Results of an earlier page are ignored. Releases the held
-    /// `LoadFinished` once nothing is pending.
+    /// and invalidates the frame). Results of an earlier page are ignored. `pump` releases the held
+    /// `LoadFinished` after the rendering update.
     fn apply_font_results(&mut self) {
         let mut arrived = false;
         while let Some(result) = self.net.try_recv_font() {
@@ -2012,6 +2054,7 @@ impl View {
         }
         self.page = Some(page);
         self.pointer.reset();
+        self.sel_input.reset();
         self.scroll_y = 0.0;
         self.events.push_back(ViewEvent::UrlChanged {
             nav,
@@ -2166,6 +2209,8 @@ impl View {
             dirty: DirtySet::default(),
             title,
             origin,
+            selection: None,
+            selection_marked: false,
         };
         page.blocked_at_build = loaded.newly_blocked;
         page.refresh_scroll();

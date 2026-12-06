@@ -2,12 +2,11 @@
 //! and the per-context registry of loaded faces with CSS Fonts 4 §5.2 matching.
 //!
 //! Font data comes from the page and is untrusted. [`WebFont::parse`] never panics: it accepts
-//! TrueType and OpenType (`sfnt`) data and WOFF 1.0 (zlib compressed tables, rebuilt into an
-//! `sfnt`), bounded by [`MAX_WEB_FONT_BYTES`] for the decoded font and
+//! TrueType and OpenType (`sfnt`) data, WOFF 1.0 (zlib compressed tables, rebuilt into an
+//! `sfnt`) and WOFF2 (Brotli, with the glyf/loca/hmtx transforms undone, see [`crate::woff2`]), bounded by [`MAX_WEB_FONT_BYTES`] for the decoded font and
 //! [`MAX_WOFF_TABLES`] tables. A font the parser (skrifa) rejects, that has no usable character map
 //! or no vertical metrics, or whose WOFF container is inconsistent is an error: the caller treats
-//! the load as failed. WOFF2 (Brotli plus the glyf/loca/hmtx transforms) is not decoded, and
-//! neither are font collections (`ttcf`).
+//! the load as failed. Font collections (`ttcf`), also as WOFF2, are not supported.
 //!
 //! Matching: among the faces registered under a family name (ASCII case-insensitive), faces are
 //! ordered by style (for an italic or oblique request: italic, oblique, normal; for a normal
@@ -40,7 +39,7 @@ pub enum WebFontError {
     Invalid,
     /// A WOFF container that is truncated, inconsistent or over a limit.
     BadContainer,
-    /// WOFF2 and font collections.
+    /// Font collections (`ttcf`).
     UnsupportedFormat,
     /// The decoded font is over [`MAX_WEB_FONT_BYTES`].
     TooLarge,
@@ -57,11 +56,12 @@ pub struct WebFont {
 }
 
 impl WebFont {
-    /// Parses `data`: `sfnt` (TrueType, OpenType) or WOFF 1.0.
+    /// Parses `data`: `sfnt` (TrueType, OpenType), WOFF 1.0 or WOFF2.
     pub fn parse(data: Vec<u8>) -> Result<WebFont, WebFontError> {
         let sfnt = match data.get(..4) {
             Some(b"wOFF") => decode_woff(&data)?,
-            Some(b"wOF2" | b"ttcf") => return Err(WebFontError::UnsupportedFormat),
+            Some(b"wOF2") => crate::woff2::decode_woff2(&data)?,
+            Some(b"ttcf") => return Err(WebFontError::UnsupportedFormat),
             Some(_) if data.len() <= MAX_WEB_FONT_BYTES => data,
             Some(_) => return Err(WebFontError::TooLarge),
             None => return Err(WebFontError::Invalid),

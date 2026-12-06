@@ -16,7 +16,7 @@ Status: **Accepted** (2026-12-06, D10 and D12 in [../DECISIONS.md](../DECISIONS.
 | N7 | Origins | Tuple for http(s); opaque for `data:`, `file:`, embedder `about:blank`, and by default `load_html`. |
 | N8 | Subresources | `<link rel=stylesheet>`, `<img>` (PNG/JPEG/GIF via `image`, no default features), decoded off-thread under limits; relayout on arrival. |
 | N9 | Hit testing | On the layout tree; contract adds `InlineFragment { node, rect }` per inline element per line and `LayoutBox.overflow`. |
-| N10 | Input | Pointer move/down/up, link activation (`LinkClick`), cursor/hover events, Tab focus over links, keyboard scroll. Selection and scroll containers deferred. |
+| N10 | Input | Pointer move/down/up, link activation (`LinkClick`), cursor/hover events, Tab focus over links, keyboard scroll. Scroll containers deferred. Text selection and copy: see `crates/lodestone/src/selection.rs` (drag, word and block click, Ctrl+A, `CopyRequested`, `::selection`, `user-select`). |
 | N11 | Display list | Flat list + `Image` items + vertical bin index. Clip/scroll tables designed, not built. CPU raster stays. |
 
 ## 1. Crate structure and embedder boundary
@@ -158,10 +158,10 @@ re-entered"), so its inputs must come from data the delegate owns.
   family, `data:` / `file:` load during the style pass (so the first layout already has them), `http(s)` on the worker
   pool through the same `Fetcher`, `ResourcePolicy` and `lode_net::policy` as images (mixed content blocks instead of
   upgrading). Workers read the body under `MAX_FONT_BYTES` and validate it with `lode_text::WebFont::parse` (TrueType,
-  OpenType, WOFF 1.0), so the embedder thread only registers a validated face. `font-display` behaves as `swap`: the
+  OpenType, WOFF 1.0, WOFF2), so the embedder thread only registers a validated face. `font-display` behaves as `swap`: the
   fallback is drawn until the face arrives, then `pump()` drops the shaped-text cache, marks a relayout and invalidates
   a frame, and `LoadFinished` waits for pending fonts like for images. Each page has its own `FontContext` fork. Not in
-  part 1: WOFF2, `local()`, font collections, variable axes, `font-stretch` matching, metric overrides.
+  part 2 (WOFF2 is done: `lode_text::woff2`, Brotli plus the glyf/loca/hmtx transforms; collections are rejected): `local()`, font collections, variable axes, `font-stretch` matching, metric overrides.
 - **Layout.** `box_gen` emits `InlineItem::Replaced { node, style }` for `<img>`; `layout` gains an
   input `&dyn ReplacedSizes`. Used size: CSS `width`/`height`, else attributes, else intrinsic, else
   0×0 (no alt text in phase 6). One unbreakable piece on the baseline. Block images: M3.7b.
@@ -236,7 +236,7 @@ InputEvent::Key { key: Key, modifiers, pressed }        // Tab, Enter, arrows, P
   dragging, `scroll-behavior`, `overscroll-behavior`, scroll snap, `scrollIntoView` options,
   `overflow-anchor`, containers inside transforms keep working only through the untransformed
   extent, the DOM ancestor chain is used instead of the containing-block chain for chaining.
-- **Deferred**: selection, drag, touch, IME, context menus (the embedder can call
+- **Deferred**: selection in form fields, shift+arrow selection, drag and drop, touch, IME, context menus (the embedder can call
   `View::hit_test_link(x, y)`).
 
 ## 6. Display list
@@ -328,7 +328,8 @@ separately from images.
 | M3.8 | **Done**: inline hit testing and `pointer-events`. Built on the paint-order `HitMap` (per-line text and inline-box fragments between the display list's clips) instead of a layout-tree `hit_test` with `InlineFragment` / `LayoutBox.overflow`: clips, transforms, rounded corners and z-order were already exact there. `TextFragment` and `InlineBoxFragment` gain `hittable`. `HitTestResult` gains `text` and `link`. | Links, nested spans, multi-line links, overflowing children, `pointer-events`, scroll |
 | M3.9 | **Done** (`crates/lodestone/src/pointer.rs`): `InputEvent::Pointer*`, `CursorChanged`, `HoveredLinkChanged`, `OpenInNewViewRequested`, `NavigationCause::LinkClick`, `:hover` / `:active` / `:link` in the selector engine (state held in `lode_dom::Document`, logged as `Mutation::State`), `cursor` and `pointer-events` properties. Followed links: `http`, `https`, `file` only; `data:` stays embedder-only per D10. Shell window mode wired. | Click → `LinkClick`; down/up on different links; Ctrl-click |
 | M3.10 | **Done** (`crates/lodestone/src/keyboard.rs`): `InputEvent::Key`, `View::focused_id`, focus held in `lode_dom::Document` (`:focus`, `:focus-visible`, `:focus-within` in the selector engine), Tab order with `tabindex`, Enter activation, scroll keys, UA ring `:focus-visible { outline: 2px solid #1A73E8 }` instead of an overlay; no `FocusChanged` event. Shell keys wired. | Tab order and wraparound; ring pixels (`tests/keyboard.rs`) |
-| M3.11 | Bin index, raster timing | Identical pixels with/without index (random lists); timing recorded |
+| M3.10b | **Done** (form controls part 2, `crates/lodestone/src/forms.rs`): `InputEvent::Text`, `Key::Backspace` / `Delete`, focusable controls, toggling, text editing with a painted caret, select arrows, `View::form_value` / `set_form_value` / `is_checked` / `set_checked`, `ViewEvent::FormControlChanged`. `InputEvent` lost `Copy` (it carries a `String`). | `tests/form_editing.rs` |
+| M3.11 | **Done**: culling index (kept), seeded property test, raster counters, timing recorded. Identical pixels with/without index (random lists); timing recorded | See "M3.11 as built" below. |
 | M3.12 | Security review; fuzz `data:`, sniffer, image decode, redirects; docs | Fuzz runs recorded; SECURITY_MODEL updated |
 
 **M3.3 as wired** (`crates/lodestone/src/net.rs`, `lib.rs`; tests in `crates/lodestone/tests/redirects.rs`):
@@ -428,3 +429,48 @@ follows. A policy answer can still be changed by the owner.
    by page content (links, forms, later script) are blocked, as in current browsers.
 8. Process isolation is out of scope for phase 6. The boundaries are kept message-shaped so the
    sandboxed renderer of phase F can be added (D12).
+
+**M3.11 as built** (`crates/lode-paint/src/lib.rs`, `index_property_tests.rs`, `examples/raster_timing.rs`):
+- **Index shape: kept the existing `DisplayIndex`, not fixed-height bands.** It is an implicit
+  interval tree over the leaf items' vertical extents (the exact extents the rasterizer culls
+  against), `O(log n + k)` per query, merged with an always-visited list in paint order, so no
+  duplicates and no band-size parameter. Bands would need a band height (a tall item such as a
+  page background lands in every band) and a dedupe pass; the tree has neither problem and no
+  worst case from extreme coordinates. Push/pop items (clips, layers, transform, filter, blend,
+  clip-path, mask) are always visited, so nesting is identical by construction; leaves inside a
+  transform or filter group are indexed by the group's transformed extent. Skipping whole groups
+  that miss the viewport was not added: it was measured unnecessary (below).
+- Without the index: `rasterize_viewport` (the flag is the function). `rasterize_viewport_counted(list,
+  index: Option<&DisplayIndex>, ...)` returns the image plus the items visited.
+- `View::debug_counters()` gained `rasters`, `raster_items_visited` (sum) and
+  `last_raster_items_visited`, updated by `View::render`.
+- Tests: `index_property_tests::random_lists_raster_identically_with_and_without_the_index`
+  (40 seeds of a fixed xorshift, 6 random viewport rects each at scales 1, 1.5, 2, with rects,
+  rounded rects, box shadows, text, clips, transforms, opacity layers, filter and blend groups,
+  nested up to 3 deep; byte-identical pixels required) and `lodestone/tests/raster_counters.rs`;
+  the existing reftests and index tests run unchanged.
+- **Timing** (`cargo run --release -p lode-paint --example raster_timing`; synthetic page of 3501
+  items over 50 000 px: a page-tall background, 1000 rows of card, text line and divider, and 100
+  opacity+clip groups; 1920x1080, scale 1, median of 15 runs, single thread). Machine: 4-core
+  Intel Xeon @ 2.30 GHz VM, shared with other builds at the time, so numbers are noisy
+  (+-5 ms):
+
+  | scroll y | without index | with index | items visited |
+  |---|---|---|---|
+  | 0 | 22.7 ms | 19.8 ms | 3501 / 469 |
+  | 12 345 | 21.5 ms | 18.3 ms | 3501 / 469 |
+  | 25 000 | 22.8 ms | 23.4 ms | 3501 / 469 |
+  | 38 000.5 | 14.9 ms | 20.8 ms | 3501 / 469 |
+  | 48 920 | 16.9 ms | 23.7 ms | 3501 / 469 |
+
+  Index build: 0.34 ms. Reading: a frame costs about 15-24 ms either way. Visiting 3000 culled
+  items costs well under a millisecond, so on this page the index mostly cuts the visit count (the
+  469 are the always-visited push/pop items and the page background); the frame time is pixel work
+  (filling and compositing 1920x1080, glyphs of about 25 visible rows). The with/without
+  differences above are inside the noise. The index will matter more for pages with tens of
+  thousands of items.
+- **Decision: not needed yet.** A full-viewport CPU raster at 1080p is about 15-25 ms (40-60 frames
+  per second) on a loaded 2.3 GHz VM, with no per-frame work that grows with document length beyond
+  the push/pop items. A tall backing buffer (scroll by blitting) and wgpu are deferred; revisit if
+  a realistic page shows frames over 30 ms or pages with many thousands of group items (then skip
+  whole groups that miss the viewport). Not done: GPU raster, tiling or caching of rastered bands.

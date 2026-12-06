@@ -1378,7 +1378,12 @@ fn build_lists(
                     };
                     out.hit_region(rect, CornerRadii::ZERO, f.node);
                 }
-                push_fragment(&mut out, f);
+                match f.selection {
+                    Some(sel) if f.visible && !f.glyphs.is_empty() => {
+                        push_selected_fragment(&mut out, f, &sel, line);
+                    }
+                    _ => push_fragment(&mut out, f),
+                }
             }
             Work::InlineBox(f) => push_inline_box(&mut out, f),
             Work::InlineOutline(f) => push_inline_outline(&mut out, f),
@@ -2237,6 +2242,85 @@ fn decoration_strokes(
                 i += 1;
             }
             out
+        }
+    }
+}
+
+/// A fragment with a selected span (see [`lode_layout::TextSelection`]): the highlight fills the
+/// span's interval over the line's height, behind everything the fragment paints; with a
+/// highlight text colour, the glyphs inside the interval are painted with it and the rest of the
+/// fragment keeps its own (each part is the whole fragment clipped to its side of the interval).
+fn push_selected_fragment(
+    out: &mut ListBuilder,
+    f: &lode_layout::TextFragment,
+    sel: &lode_layout::TextSelection,
+    line: Rect,
+) {
+    let opacity = sane_opacity(f.opacity);
+    let width = if f.width.is_finite() {
+        f.width.max(0.0)
+    } else {
+        0.0
+    };
+    let start = if sel.start.is_finite() {
+        sel.start.clamp(0.0, width)
+    } else {
+        0.0
+    };
+    let end = if sel.end.is_finite() {
+        sel.end.clamp(start, width)
+    } else {
+        start
+    };
+    if opacity <= 0.0 || end <= start {
+        push_fragment(out, f);
+        return;
+    }
+    let (x0, x1) = (f.origin.x + start, f.origin.x + end);
+    let highlight = Rect {
+        x: x0,
+        y: line.y,
+        width: x1 - x0,
+        height: line.height,
+    };
+    let background = fade(sel.background, opacity);
+    if !background.is_transparent() && highlight.height > 0.0 {
+        out.push(
+            DisplayItem::SolidRect {
+                rect: highlight,
+                color: background,
+            },
+            Extent::of_rect(highlight),
+        );
+    }
+    let Some(color) = sel.color else {
+        push_fragment(out, f);
+        return;
+    };
+    let mut selected = f.clone();
+    selected.color = color;
+    if start <= 0.0 && end >= width {
+        push_fragment(out, &selected);
+        return;
+    }
+    // Glyphs, shadows and marks can reach far from the line box; strips this tall do not cut them.
+    const REACH: f32 = 100_000.0;
+    let strip = |left: f32, right: f32| Rect {
+        x: left,
+        y: line.y - REACH,
+        width: right - left,
+        height: line.height + 2.0 * REACH,
+    };
+    let parts = [
+        (strip(f.origin.x - REACH, x0), f),
+        (strip(x0, x1), &selected),
+        (strip(x1, f.origin.x + width + REACH), f),
+    ];
+    for (clip, frag) in parts {
+        if clip.width > 0.0 {
+            out.push_clip(clip);
+            push_fragment(out, frag);
+            out.pop_clip();
         }
     }
 }
@@ -5197,7 +5281,7 @@ pub fn rasterize_viewport(
     scale: f32,
     scroll: Point,
 ) -> Image {
-    rasterize_inner(list, None, fonts, width, height, scale, scroll)
+    rasterize_inner(list, None, fonts, width, height, scale, scroll).0
 }
 
 /// [`rasterize_viewport`] using a prebuilt [`DisplayIndex`] of `list`, so the cost scales with the
@@ -5213,6 +5297,22 @@ pub fn rasterize_viewport_indexed(
     scroll: Point,
 ) -> Image {
     let index = (index.item_count() == list.items.len()).then_some(index);
+    rasterize_inner(list, index, fonts, width, height, scale, scroll).0
+}
+
+/// Like [`rasterize_viewport_indexed`] (`index` is `Some`) or [`rasterize_viewport`] (`None`),
+/// and also returns how many display items the rasterizer visited, to show what the index
+/// saves. The image is the same in both modes.
+pub fn rasterize_viewport_counted(
+    list: &DisplayList,
+    index: Option<&DisplayIndex>,
+    fonts: &lode_text::FontContext,
+    width: u32,
+    height: u32,
+    scale: f32,
+    scroll: Point,
+) -> (Image, usize) {
+    let index = index.filter(|ix| ix.item_count() == list.items.len());
     rasterize_inner(list, index, fonts, width, height, scale, scroll)
 }
 
@@ -5224,7 +5324,7 @@ fn rasterize_inner(
     height: u32,
     scale: f32,
     scroll: Point,
-) -> Image {
+) -> (Image, usize) {
     let (w, h) = (
         width.clamp(1, MAX_DIMENSION),
         height.clamp(1, MAX_DIMENSION),
@@ -5232,11 +5332,12 @@ fn rasterize_inner(
     let mut pm = match Pixmap::new(w, h).or_else(|| Pixmap::new(1, 1)) {
         Some(p) => p,
         None => {
-            return Image {
+            let blank = Image {
                 width: 1,
                 height: 1,
                 rgba: vec![0; 4],
             };
+            return (blank, 0);
         }
     };
     pm.fill(tiny_skia::Color::WHITE);
@@ -5274,7 +5375,9 @@ fn rasterize_inner(
         Some(v) => Box::new(v.iter().map(|&i| &list.items[i as usize])),
         None => Box::new(list.items.iter()),
     };
+    let mut items_visited = 0usize;
     for item in items {
+        items_visited += 1;
         match item {
             DisplayItem::PushLayer { bounds, opacity } => {
                 let clip = clips.current(layers.surfaces.len());
@@ -5798,11 +5901,12 @@ fn rasterize_inner(
         let c = p.demultiply();
         rgba.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
     }
-    Image {
+    let image = Image {
         width: pm.width(),
         height: pm.height(),
         rgba,
-    }
+    };
+    (image, items_visited)
 }
 
 /// Encodes an image as PNG (RGBA8). Writing to a `Vec` cannot fail for a
@@ -5982,6 +6086,7 @@ mod tests {
             hittable: true,
             skew: 0.0,
             emphasis: None,
+            selection: None,
         }
     }
 
@@ -9869,6 +9974,8 @@ mod hit_map_tests {
     }
 }
 
+#[cfg(test)]
+mod index_property_tests;
 #[cfg(test)]
 mod transform_tests;
 

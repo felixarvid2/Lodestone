@@ -788,6 +788,7 @@ mod text_shadow {
                 visible: true,
                 hittable: true,
                 emphasis: None,
+                selection: None,
             }],
             atomics: vec![],
             inline_boxes: vec![],

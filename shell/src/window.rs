@@ -208,8 +208,26 @@ impl App {
                 self.view.go_forward();
                 self.sync_events();
             }
+            // Other Ctrl + character keys (select all, copy) go to the engine as `Key::Char`.
+            Key::Character(c) if ctrl && !alt => {
+                if let Some(ch) = c.chars().next() {
+                    let modifiers = self.pointer_modifiers();
+                    self.pointer_input(InputEvent::Key {
+                        key: EngineKey::Char(ch.to_ascii_lowercase()),
+                        modifiers,
+                        pressed: true,
+                    });
+                }
+            }
+            Key::Character(c) if !ctrl && !alt => {
+                self.pointer_input(InputEvent::Text {
+                    text: c.to_string(),
+                });
+            }
             Key::Named(named) => {
                 let key = match named {
+                    NamedKey::Backspace => EngineKey::Backspace,
+                    NamedKey::Delete => EngineKey::Delete,
                     NamedKey::Tab => EngineKey::Tab,
                     NamedKey::Enter => EngineKey::Enter,
                     NamedKey::Space => EngineKey::Space,

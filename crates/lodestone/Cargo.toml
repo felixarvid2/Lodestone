@@ -20,6 +20,7 @@ lode-paint.workspace = true
 lode-net.workspace = true
 lode-image.workspace = true
 url.workspace = true
+unicode-segmentation.workspace = true
 
 [dev-dependencies]
 png.workspace = true

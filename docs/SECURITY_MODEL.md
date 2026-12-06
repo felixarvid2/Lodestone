@@ -631,13 +631,19 @@ and `local()` names up to 256 bytes, at most 1024 source attempts per page (`MAX
 fetches in flight, 16 MiB per font body and 64 MiB of font data per page, at most 256 registered faces per page
 (`MAX_WEB_FACES`), and for WOFF 1.0 at most 64 tables and 64 MiB decoded (`MAX_WEB_FONT_BYTES`, `MAX_WOFF_TABLES`; each
 table is inflated under its declared size plus one byte, so a compression bomb stops at the declared limits and a
-mismatch is an error). A face is fetched only when a computed style names its family, so declaring many faces costs
+mismatch is an error). WOFF2 (`lode_text::woff2`, Brotli through `brotli-decompressor`) has the same 64 tables; the
+sums of the declared original lengths and of the stream lengths are each capped at 64 MiB before anything is
+decompressed, the Brotli output is read under the declared stream size plus one byte and must match it exactly, the
+rebuilt `sfnt` (glyf reconstruction included) is capped at 64 MiB, a glyph has at most 16384 points
+(`MAX_WOFF2_GLYPH_POINTS`) and a font at most 65535 glyphs (`MAX_WOFF2_GLYPHS`, the 16-bit field); every read of the
+seven glyf streams is bounds checked, UIntBase128 and 255UInt16 values are validated as the spec requires, coordinates
+that leave 16 bits, reserved bits and versions, and inconsistent `glyf`/`loca`/`hmtx` transforms are errors. Font
+collections (`ttcf`) are rejected. The `lode-fuzz` target `woff2` covers the decoder. A face is fetched only when a computed style names its family, so declaring many faces costs
 nothing until they are used. Fonts are parsed lazily by skrifa; one it rejects, or without a usable character map or
 metrics, fails the load and the next `src` entry is tried. The parse of a fetched font runs on a worker thread. Fonts
 follow the image policy except mixed content: an `http:` font on an `https:` page is blocked (not upgraded); `file:`
 fonts need a `file:` document and `EngineConfig::allow_file_urls`; the resource policy sees destination `Font`. A page's
-faces live in its own `FontContext` fork and never reach another page or view. WOFF2 is not decoded (no Brotli
-transform code runs on page data).
+faces live in its own `FontContext` fork and never reach another page or view.
 
 External stylesheets (`lodestone::stylesheets`, M3.6) add these caps per page: at most 256 external sheets (links and
 imports, every use counted; `MAX_SHEETS_PER_PAGE`), `@import` nesting of at most 8 levels below the `<link>` sheet
@@ -767,6 +773,21 @@ Planned, for the phases that need them:
 - `size` and `cols` are clamped to 1000 and `rows` to 1000 (`MAX_CONTROL_COLS`, `MAX_CONTROL_ROWS` in
   `lode-css`); zero, negative and non-numeric values use the defaults. A control is one box with one line
   or a wrapped text: no new layout recursion.
+
+Part 2 (editing and toggling): the user's state is a per-document map (`FormState`) with an entry
+only for a control the user or embedder changed; a text value holds at most `MAX_CONTROL_CHARS`
+(2000) characters (typed text beyond it, `InputEvent::Text` payloads of any size and
+`View::set_form_value` are cut; one `Text` event is cut to 2000 chars before it is processed), so
+the map is bounded by the number of nodes times 2000 characters. Radio group and option lookups use
+the same scan caps as above. Grapheme-aware editing runs over at most 2000 characters per key press.
+The state is dropped with the document on navigation. Nothing is submitted.
+
+### Text selection (`lodestone`)
+
+- At most 250 000 text fragments of a document take part in selection (`selection::MAX_RUNS`); later
+  ones cannot be selected, highlighted or copied. A gap of `<br>` elements writes at most 1000 newlines.
+- A pointer move while selecting walks the layout once (linear in the fragments); moves without a held
+  button do no selection work. Copying is only an event: the engine never reads or writes the OS clipboard.
 
 ## Review checklist (planned)
 
