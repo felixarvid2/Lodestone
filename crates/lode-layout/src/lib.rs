@@ -339,7 +339,7 @@ pub(crate) fn layout_with<T: TextSystem>(
             grid_relayout_work: std::cell::Cell::new(grid::MAX_GRID_RELAYOUT_WORK),
             grid_track_budget: std::cell::Cell::new(grid::MAX_GRID_TRACK_BUDGET),
         };
-        let r = engine.layout_block(&root_box, cb, 0.0, CollapsedMargin::default(), Flow::Root);
+        let r = engine.layout_rooted(&root_box, cb, 0.0, CollapsedMargin::default(), Flow::Root);
         let mut laid_out = r.layout;
         block::apply_relative(&mut laid_out, cb);
         // Out-of-flow boxes without a positioned ancestor, and every `fixed` one, use the

@@ -18,7 +18,7 @@ Last updated: 2026-12-06
   roadmap for what is not included)
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2156 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2167 passed,
   0 failed, 0 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo deny check bans licenses sources` pass.
 - Detailed status and verified results: [docs/ENGINE_ROADMAP.md](docs/ENGINE_ROADMAP.md)
@@ -26,12 +26,12 @@ Last updated: 2026-12-06
 | Crate | Purpose | Status |
 |---|---|---|
 | `lode-dom` | Arena DOM (`Document`, `NodeId`) | **Implemented** (9 unit tests) |
-| `lode-html` | HTML tokenizer and tree builder | **Implemented** (79 tests: 39 unit, 39 robustness, 1 html5lib conformance harness) |
-| `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 412 tests) |
+| `lode-html` | HTML tokenizer and tree builder | **Implemented** (95 tests: 55 unit, 39 robustness, 1 html5lib conformance harness) |
+| `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 464 tests) |
 | `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 13 tests) |
-| `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes, `position: relative | absolute | fixed | sticky`, flexbox, grid, tables | **Implemented** (minimal scope; 662 tests) |
+| `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes, `position: relative | absolute | fixed | sticky`, flexbox, grid, tables | **Implemented** (minimal scope; 727 tests) |
 | `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 329 tests) |
-| `lodestone` | Public embedding API | **Implemented** (minimal scope; 418 tests) |
+| `lodestone` | Public embedding API | **Implemented** (minimal scope; 497 tests) |
 | `lode-shell` | Test host (render a file to PNG, or show it in a window) | **Implemented** (minimal scope; 13 tests) |
 
 ## Pipeline
@@ -104,9 +104,10 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `@font-face`, `@property`, `url()` background images (only gradient backgrounds exist),
   `env()` and `attr()` outside `content` are not supported. `@media`
   has no color or resolution features and no `<link media>`. See the roadmap for the full list.
-- Layout: floats are placed (`float: left | right` for block boxes, at most 128 per block) but
-  lines are not shortened around them yet, so text paints over them, and there is no `clear` or
-  float containment. (`relative`, `sticky`, `absolute` and
+- Layout: floats are placed (`float: left | right` for block boxes, at most 128 per formatting
+  context) and lines start after the left floats and end before the right floats whose margin box
+  contains their top edge (no word moves below a float yet, and there is no `clear` or float
+  containment). (`relative`, `sticky`, `absolute` and
   `fixed` are implemented, `fixed` scrolls with the page), no
   replaced elements (images). Multi-column layout (`column-count`, `column-width`, `columns`, `column-gap`, `column-rule*`,
   `column-fill`) cuts between blocks and lines only: no `column-span`, `break-*`, `orphans` / `widows`, and tables, flex

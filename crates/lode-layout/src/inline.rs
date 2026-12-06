@@ -11,6 +11,14 @@
 //! - Lines are filled greedily against the available width. A segment that does
 //!   not fit on an empty line is placed alone and overflows. Collapsible spaces
 //!   at the end of a line are removed and do not count towards fitting.
+//! - A line is shortened by the floats of its block formatting context whose
+//!   margin box contains its top edge (CSS 2.1 §9.5): it starts after the left
+//!   floats and ends before the right floats, and fitting, `text-align`,
+//!   `text-indent`, justification, `text-overflow: ellipsis` and `overflow-wrap`
+//!   all use that width ([`InlineContext::line_bounds`]). The line's height is
+//!   not known while its content is filled, so only its top edge is tested; a
+//!   line whose content does not fit beside a float overflows on its side
+//!   instead of moving below it (part 1b-ii).
 //! - Vertical metrics use the half-leading model: every fragment contributes its
 //!   font's ascent and descent plus half the leading of its `line-height`, and so
 //!   does the block's strut.
@@ -85,8 +93,8 @@ use lode_css::{
 use lode_text::{FontId, ShapedGlyph};
 
 use crate::block::{
-    BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Flow, clamp_size, horizontal_edges,
-    resolve_lp, resolve_margin, width_sizes,
+    BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Floats, Flow, clamp_size,
+    horizontal_edges, resolve_lp, resolve_margin, width_sizes,
 };
 use crate::box_gen::FirstLine;
 use crate::box_gen::{AtomicItem, InlineItem, OpenItem};
@@ -108,8 +116,17 @@ const MAX_UNDERLINE_OFFSET: f32 = 1000.0;
 /// Tolerance when testing whether content fits on a line.
 const FIT_EPSILON: f32 = 1e-3;
 
-/// Lines of an inline formatting context laid out in the content box starting
-/// at (`x`, `y`) with `width` available (the `(x, y, width)` tuple), with `text-overflow:
+/// Where the lines of an inline formatting context go: its content box (left edge `x`, top
+/// `y` and `width`) and the floats of its block formatting context (see
+/// [`Floats::bounds`]).
+pub(crate) struct LineArea<'a> {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) width: f32,
+    pub(crate) floats: &'a Floats,
+}
+
+/// Lines of an inline formatting context laid out in `area`, with `text-overflow:
 /// ellipsis` when `ellipsis`. Kept out of line so its locals do not
 /// grow the frames of the recursive block layout.
 #[inline(never)]
@@ -119,9 +136,15 @@ pub(crate) fn layout_inline<T: TextSystem>(
     first_line: Option<&FirstLine>,
     ellipsis: bool,
     engine: &BlockLayout<'_, T>,
-    (x, y, width): (f32, f32, f32),
+    area: LineArea<'_>,
     cb_height: Option<f32>,
 ) -> Vec<LineBox> {
+    let LineArea {
+        x,
+        y,
+        width,
+        floats,
+    } = area;
     let width = non_negative(width);
     // A first-line style matters only when an item has a style of its own for the first line.
     let first_line = first_line.filter(|_| {
@@ -152,6 +175,7 @@ pub(crate) fn layout_inline<T: TextSystem>(
         width,
         indent: resolve_indent(block_style.text_indent, width),
         lines: Vec::new(),
+        floats,
     };
     let mut atomics = None;
     let mut styling = Styling::default();
@@ -329,7 +353,7 @@ fn layout_atomic<T: TextSystem>(
         width: cbw,
         height: cb_height,
     };
-    let r = engine.layout_block(
+    let r = engine.layout_rooted(
         &a.node,
         cb,
         0.0,
@@ -469,6 +493,8 @@ struct InlineContext<'a, T> {
     width: f32,
     /// `text-indent`: applies to the first line of the context only (px, may be negative).
     indent: f32,
+    /// The floats of the block formatting context (see [`Floats::bounds`]).
+    floats: &'a Floats,
     lines: Vec<LineBox>,
 }
 
@@ -482,14 +508,21 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }
     }
 
-    /// Available width of the line being built (the indent is taken off the first line).
-    fn line_width(&self) -> f32 {
-        non_negative(self.width - self.line_indent())
+    /// The left and right edges of the line being built: the block's content box shortened by
+    /// the floats that contain the line's top edge (CSS 2.1 §9.5).
+    fn line_bounds(&self) -> (f32, f32) {
+        self.floats.bounds(self.y, self.x, self.width)
     }
 
-    /// Left edge of the line being built.
+    /// Available width of the line being built (the indent and the floats are taken off it).
+    fn line_width(&self) -> f32 {
+        let (left, right) = self.line_bounds();
+        non_negative(finite(right - left) - self.line_indent())
+    }
+
+    /// Left edge of the line being built (after the left floats).
     fn line_x(&self) -> f32 {
-        finite(self.x + self.line_indent())
+        finite(self.line_bounds().0 + self.line_indent())
     }
 
     /// The strut of the line being built.

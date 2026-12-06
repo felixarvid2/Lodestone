@@ -596,7 +596,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: cbw,
             height: cb_height,
         };
-        let r = self.layout_block(
+        let r = self.layout_rooted(
             node,
             cb,
             0.0,

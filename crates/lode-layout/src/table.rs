@@ -1074,7 +1074,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let mut cursor = y;
         let mut pending = CollapsedMargin::default();
         for cap in captions {
-            let r = self.layout_block(cap, cb, cursor, pending, Flow::Normal);
+            // A table is a block formatting context root, so a caption starts a fresh set.
+            let r = self.layout_rooted(cap, cb, cursor, pending, Flow::Normal);
             abs.extend(r.abs);
             let mut cap_box = r.layout;
             if !r.collapsed_through {
@@ -1128,7 +1129,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: column.1,
             height: None,
         };
-        let r = self.layout_block(
+        let r = self.layout_rooted(
             cell.node,
             cb,
             laid.rows[cell.row].top,

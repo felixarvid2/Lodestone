@@ -114,10 +114,20 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   beside, takes no flow space, does not advance the parent's height, adds nothing to its intrinsic
   widths, does not collapse margins (`MAX_FLOATS` 128 per block, then in flow) and paints in tree
   order; 12 layout tests and 6 CSS tests. Text paints over a float until part 1b shortens lines.
-- [ ] Floats, part 1b: lines shortened around floats: a line starts after the left floats and
-  ends before the right floats whose margin box contains its top edge, floats reach the nested
-  blocks that do not establish a block formatting context, and a word that does not fit beside a
-  float moves the line below it.
+- [x] Floats, part 1b-i (the task was closed twice, so part 1b is split into 1b-i and 1b-ii):
+  lines shortened around floats: a line starts after the left floats and ends before the right
+  floats whose margin box contains its top edge, and the floats reach the nested blocks that do
+  not establish a block formatting context. Done: `Floats` keeps the absolute margin boxes of one
+  formatting context, is handed down to `layout_block` / `flow_blocks` / `flow_inline` (a BFC root
+  starts a fresh set in `layout_block`, see `Geometry.bfc`) and is truncated at the end of a
+  block's flow, so a float reaches its block's content and descendants but not the content after
+  it; `Floats::bounds` shortens each line at its top edge, and fitting, `text-align`,
+  `text-indent`, justification, `text-overflow: ellipsis` and `overflow-wrap` use that width;
+  8 layout tests and 3 end-to-end tests. A word that does not fit beside a float still overflows
+  (part 1b-ii).
+- [ ] Floats, part 1b-ii: a word that does not fit beside a float moves the line below it (the
+  lowest float it does not fit beside, `InlineContext::move_below_floats`), so it wraps beside
+  the float instead of overflowing over it; each move skips at least one float.
 - [ ] Floats, part 2: `clear` and the block formatting context that floats establish.
 - [x] `text-indent` and `letter-spacing`. Done: first-line indent (length, percentage, calc, negative)
   and per-cluster spacing in layout widths and painted advances; `hanging` and `each-line` are invalid.
