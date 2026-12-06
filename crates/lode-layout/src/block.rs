@@ -609,7 +609,8 @@ impl<'b> Flowed<'b> {
     }
 
     /// Takes the layout of the next in-flow block child, moved down by `clearance`.
-    fn absorb(&mut self, r: BlockResult<'b>, child_cb: ContainingBlock, clearance: f32) {
+    fn absorb(&mut self, r: Box<BlockResult<'b>>, child_cb: ContainingBlock, clearance: f32) {
+        let r = *r;
         self.abs.extend(r.abs);
         let mut child_box = r.layout;
         if r.baseline.is_some() {
@@ -1057,6 +1058,15 @@ fn float_width<T: TextSystem>(
     clamp_size(width, limits)
 }
 
+/// The state of a block being laid out (see [`BlockLayout::begin_block`]).
+struct BlockState<'b> {
+    g: Geometry,
+    st: Flowed<'b>,
+    top_set: CollapsedMargin,
+    /// The floats of the surrounding formatting context, set aside while this block's own are used.
+    outer: Option<Floats>,
+}
+
 impl<T: TextSystem> BlockLayout<'_, T> {
     /// Lays out `b` whose margin box starts after content ending at `y`, with
     /// `incoming` margins (previous siblings' bottom margins, or the parent's
@@ -1072,7 +1082,24 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         y: f32,
         incoming: CollapsedMargin,
         flow: Flow,
-    ) -> BlockResult<'b> {
+    ) -> Box<BlockResult<'b>> {
+        let mut state = self.begin_block(b, cb, y, incoming, flow);
+        self.flow_content(b, &mut state, y);
+        self.end_block(b, state, y)
+    }
+
+    /// The geometry and flow state of `b`, boxed: the state lives across the recursive layout of
+    /// the content, and boxed it costs [`Self::layout_block`] one pointer of stack instead of
+    /// several hundred bytes per nesting level.
+    #[inline(never)]
+    fn begin_block<'b>(
+        &self,
+        b: &'b BoxNode,
+        cb: ContainingBlock,
+        y: f32,
+        incoming: CollapsedMargin,
+        flow: Flow,
+    ) -> Box<BlockState<'b>> {
         self.block_layouts.set(self.block_layouts.get() + 1);
         // Only block-level boxes in normal flow take their width from the style, so only they
         // need the content measure for a keyword (memoized, see `content_intrinsic`).
@@ -1093,22 +1120,38 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             self.replaced_height(&b.style, nat, cb, flow, &mut g);
         }
         let top_set = incoming.join(g.mt);
-        let mut st = Flowed::new(&g, y, top_set);
+        let st = Flowed::new(&g, y, top_set);
         // A block formatting context has floats of its own (and contains those of its content).
         let outer = g.bfc.then(|| self.floats.take());
-        match &b.content {
-            BoxContent::Blocks(boxes) if g.is_table => {
-                self.flow_table(b, boxes, &mut g, y, &mut st)
-            }
-            _ => self.flow_content(b, &g, y, top_set, &mut st),
-        }
+        Box::new(BlockState {
+            g,
+            st,
+            top_set,
+            outer,
+        })
+    }
+
+    /// Closes the block `b` laid out into `state` (see [`Self::begin_block`]).
+    #[inline(never)]
+    fn end_block<'b>(
+        &self,
+        b: &'b BoxNode,
+        state: Box<BlockState<'b>>,
+        y: f32,
+    ) -> Box<BlockResult<'b>> {
+        let BlockState {
+            g,
+            st,
+            top_set,
+            outer,
+        } = *state;
         let mut floats_bottom = None;
         if let Some(outer) = outer {
             // The floats of this formatting context: captured before the surrounding ones return.
             floats_bottom = self.floats.borrow().lowest_bottom();
             self.floats.replace(outer);
         }
-        self.close_block(b, &g, y, top_set, st, floats_bottom)
+        Box::new(self.close_block(b, &g, y, top_set, st, floats_bottom))
     }
 
     /// The content height of a replaced box (CSS 2.2 §10.6.2). A height decided by the flex or
@@ -1180,18 +1223,15 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         st.has_content = true;
     }
 
-    /// Lays out the content of `b` (flex items, block children or lines) into `st`. Only picks
-    /// the step: each one is out of line so that its locals stay off the recursive frame.
+    /// Lays out the content of `b` (a table, flex items, block children or lines) into the state.
+    /// Only picks the step: each one is out of line so that its locals stay off the recursive
+    /// frame.
     #[inline(never)]
-    fn flow_content<'b>(
-        &self,
-        b: &'b BoxNode,
-        g: &Geometry,
-        y: f32,
-        top_set: CollapsedMargin,
-        st: &mut Flowed<'b>,
-    ) {
+    fn flow_content<'b>(&self, b: &'b BoxNode, state: &mut BlockState<'b>, y: f32) {
+        let BlockState { g, st, top_set, .. } = state;
+        let top_set = *top_set;
         match &b.content {
+            BoxContent::Blocks(boxes) if g.is_table => self.flow_table(b, boxes, g, y, st),
             BoxContent::Blocks(boxes) if g.is_grid => self.flow_grid(b, boxes, g, y, st),
             BoxContent::Blocks(boxes) if g.is_flex => self.flow_flex(b, boxes, g, y, st),
             _ if b.style.is_multicol() && !g.is_table => self.flow_multicol(b, g, y, top_set, st),
@@ -1550,7 +1590,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // again around it.
         self.float_relayouts.set(self.float_relayouts.get() - 1);
         let fr = self.layout_float(next, parent_cb, line_y);
-        *r = self.layout_block(child, cb, y, pending, flow);
+        *r = *self.layout_block(child, cb, y, pending, flow);
         Some(Box::new(fr))
     }
 
@@ -1661,7 +1701,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
         }
         apply_relative(&mut r.layout, cb);
-        r
+        *r
     }
 
     /// The lines of `b`.

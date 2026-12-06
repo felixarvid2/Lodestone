@@ -613,6 +613,76 @@ fn place_item(m: &mut Measured<'_>, p: &Placement) -> f32 {
     }
 }
 
+/// An item laid out and placed by [`BlockLayout::flex_final`].
+struct FinalItem<'b> {
+    measured: Box<Measured<'b>>,
+    baseline: f32,
+    baseline_aligned: bool,
+    /// Where the next item of the line starts along the main axis.
+    next_offset: f32,
+}
+
+/// Moves the layout and the pending out-of-flow boxes of a placed item into the container's.
+#[inline(never)]
+fn collect_item<'b>(
+    mut m: Box<Measured<'b>>,
+    child_cb: ContainingBlock,
+    children: &mut Vec<LayoutBox>,
+    abs: &mut Vec<PendingAbs<'b>>,
+) {
+    abs.append(&mut m.abs);
+    let mut layout = m.layout;
+    apply_relative(&mut layout, child_cb);
+    children.push(layout);
+}
+
+/// What [`BlockLayout::layout_flex`] works on between its steps.
+struct FlexState<'b> {
+    axis: Axis,
+    wrap: bool,
+    items: Vec<Item<'b>>,
+    main_gap: f32,
+    cross_gap: f32,
+    main_size: f32,
+    lines: Vec<Line>,
+    cross_size: f32,
+}
+
+/// The key of the memoized item sizes: the box, the width, the containing block's width and
+/// (when the item uses it) height.
+type ItemKey = (usize, u32, u32, Option<u32>);
+
+/// The key of [`BlockLayout::measure_auto`]. Out of line with the rest of the bookkeeping: the
+/// frames of the measuring are on the stack once per nesting level.
+#[inline(never)]
+fn item_key(node: &BoxNode, width: f32, cbw: f32, cb_height: Option<f32>) -> ItemKey {
+    let st = &node.style;
+    let pct = |v: LengthPercentageAuto| {
+        matches!(
+            v,
+            LengthPercentageAuto::Percent(_) | LengthPercentageAuto::Calc(_)
+        )
+    };
+    let uses_cb_height = pct(st.min_height) || pct(st.max_height);
+    (
+        std::ptr::from_ref(node) as usize,
+        width.to_bits(),
+        cbw.to_bits(),
+        cb_height.filter(|_| uses_cb_height).map(f32::to_bits),
+    )
+}
+
+/// The measured item for a laid-out block.
+#[inline(never)]
+fn into_measured(r: Box<crate::block::BlockResult<'_>>) -> Box<Measured<'_>> {
+    let r = *r;
+    Box::new(Measured {
+        layout: r.layout,
+        baseline: r.first_baseline.map(finite),
+        abs: r.abs,
+    })
+}
+
 impl<T: TextSystem> BlockLayout<'_, T> {
     /// Lays `node` out as a flex item at content width `width` (content height `height` when
     /// forced), with its margin box's top left corner at (0, 0).
@@ -637,11 +707,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             CollapsedMargin::default(),
             Flow::Flex { width, height },
         );
-        Box::new(Measured {
-            layout: r.layout,
-            baseline: r.first_baseline.map(finite),
-            abs: r.abs,
-        })
+        into_measured(r)
     }
 
     /// Measures `node` laid out as an item at content width `width` with an auto height
@@ -667,24 +733,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // percentage `height` is not used, and its children's percentages resolve against its
         // indefinite height), so it is left out of the key otherwise. A container laid out
         // again at a definite height then still finds its items' measures.
-        let st = &node.style;
-        let pct = |v: LengthPercentageAuto| {
-            matches!(
-                v,
-                LengthPercentageAuto::Percent(_) | LengthPercentageAuto::Calc(_)
-            )
-        };
-        let uses_cb_height = pct(st.min_height) || pct(st.max_height);
-        let key = (
-            std::ptr::from_ref(node) as usize,
-            width.to_bits(),
-            cbw.to_bits(),
-            cb_height.filter(|_| uses_cb_height).map(f32::to_bits),
-        );
+        let key = item_key(node, width, cbw, cb_height);
         if let Some(s) = self.item_sizes.borrow().get(&key) {
             return (*s, None);
         }
         let m = self.measure_item(node, width, None, cbw, cb_height);
+        (self.remember_size(key, &m), Some(m))
+    }
+
+    /// Memoizes the size of the measured item `m` under `key`.
+    #[inline(never)]
+    fn remember_size(&self, key: ItemKey, m: &Measured<'_>) -> ItemSize {
         let bb = m.layout.dimensions.border_box();
         let size = ItemSize {
             height: m.layout.dimensions.content.height,
@@ -692,7 +751,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             border_bottom: bb.y + bb.height,
         };
         self.item_sizes.borrow_mut().insert(key, size);
-        (size, Some(m))
+        size
     }
 
     /// The item's final layout: the measured one when it already has the used size, else a
@@ -754,6 +813,107 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         area: FlexArea,
     ) -> FlexOutput<'b> {
         let cs = &container.style;
+        let cbw = area.width;
+        let mut fl = self.flex_prepare(cs, boxes, area);
+        if !fl.axis.row {
+            // The content height of a column item is the layout of it at its cross size.
+            self.flex_measure(&mut fl.items, false, area);
+        }
+        self.flex_resolve(&mut fl, area);
+        if fl.axis.row {
+            self.flex_measure(&mut fl.items, true, area);
+        }
+        self.flex_arrange(&mut fl, cs, area);
+
+        let child_cb = ContainingBlock {
+            x: area.x,
+            width: cbw,
+            height: area.height,
+        };
+        let mut children = Vec::with_capacity(fl.items.len());
+        let mut first_baseline = None;
+        let mut abs = Vec::new();
+        let mut baseline_found = false;
+        for line_idx in 0..fl.lines.len() {
+            let (start, end) = (fl.lines[line_idx].start, fl.lines[line_idx].end);
+            let frame = Self::flex_frame(&fl, line_idx, cs, area);
+            let mut offset = frame.lead;
+            for idx in 0..end - start {
+                let f = self.flex_final(&mut fl.items[start + idx], &frame, offset, area);
+                if line_idx == 0 {
+                    if f.baseline_aligned && !baseline_found {
+                        first_baseline = Some(f.baseline);
+                        baseline_found = true;
+                    } else if idx == 0 && !baseline_found {
+                        first_baseline = Some(f.baseline);
+                    }
+                }
+                offset = f.next_offset;
+                collect_item(f.measured, child_cb, &mut children, &mut abs);
+            }
+        }
+
+        FlexOutput {
+            children,
+            height: non_negative(if fl.axis.row {
+                fl.cross_size
+            } else {
+                fl.main_size
+            }),
+            first_baseline,
+            abs,
+        }
+    }
+
+    #[inline(never)]
+    fn flex_frame(
+        fl: &FlexState<'_>,
+        line: usize,
+        cs: &ComputedStyle,
+        area: FlexArea,
+    ) -> Box<Frame> {
+        let line = &fl.lines[line];
+        Box::new(main_axis_frame(
+            &fl.items[line.start..line.end],
+            cs,
+            fl.axis,
+            area,
+            fl.main_size,
+            line,
+            fl.main_gap,
+        ))
+    }
+
+    /// The final layout of one item at `offset` along the main axis of `frame`, placed.
+    #[inline(never)]
+    fn flex_final<'b>(
+        &self,
+        it: &mut Item<'b>,
+        frame: &Frame,
+        offset: f32,
+        area: FlexArea,
+    ) -> FinalItem<'b> {
+        let p = plan_item(it, frame, offset);
+        let mut measured = self.final_item(it, &p, area.width, area.height);
+        let baseline = place_item(&mut measured, &p);
+        FinalItem {
+            measured,
+            baseline,
+            baseline_aligned: p.baseline_aligned,
+            next_offset: finite(offset + p.outer_main + frame.between),
+        }
+    }
+
+    /// The axes, the items (margins and edges resolved, a column's cross size) and the gaps of a
+    /// flex container. No layout. Out of line, with the other steps below, and boxed: the
+    /// recursive [`Self::layout_flex`] stays small (it is on the stack once per nesting level).
+    #[inline(never)]
+    fn flex_prepare<'b>(
+        &self,
+        cs: &ComputedStyle,
+        boxes: &'b [BoxNode],
+        area: FlexArea,
+    ) -> Box<FlexState<'b>> {
         let row = matches!(
             cs.flex_direction,
             FlexDirection::Row | FlexDirection::RowReverse
@@ -774,7 +934,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // §5.4: items are laid out, and so painted, in `order` (a stable sort).
         let mut ordered: Vec<&'b BoxNode> = boxes.iter().collect();
         ordered.sort_by_key(|b| b.style.order);
-        let mut items: Vec<Item<'b>> = ordered
+        let items: Vec<Item<'b>> = ordered
             .into_iter()
             .map(|b| self.prepare_item(b, cs, axis, area, wrap))
             .collect();
@@ -785,9 +945,31 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         } else {
             (row_gap, column_gap)
         };
-        if !axis.row {
-            // The content height of a column item is the layout of it at its cross size.
-            for it in &mut items {
+        Box::new(FlexState {
+            axis,
+            wrap,
+            items,
+            main_gap,
+            cross_gap,
+            main_size: 0.0,
+            lines: Vec::new(),
+            cross_size: 0.0,
+        })
+    }
+
+    /// Lays out every item once at its cross size (`row == false`: a column, to learn its content
+    /// height) or its target main size (`row`: the cross size of the line).
+    #[inline(never)]
+    fn flex_measure(&self, items: &mut [Item<'_>], row: bool, area: FlexArea) {
+        let cbw = area.width;
+        for it in items {
+            if row {
+                let (size, m) = self.measure_auto(it.node, it.target, cbw, area.height);
+                it.cross = non_negative(size.height);
+                it.measured_width = it.target;
+                it.size = Some(size);
+                it.measured = m;
+            } else {
                 let (size, m) = self.measure_auto(it.node, it.cross, cbw, area.height);
                 it.natural = Some(non_negative(size.height));
                 it.measured_width = it.cross;
@@ -795,7 +977,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 it.measured = m;
             }
         }
-        for it in &mut items {
+    }
+
+    /// The flex base sizes, the lines and the resolved flexible lengths. No layout.
+    #[inline(never)]
+    fn flex_resolve(&self, fl: &mut FlexState<'_>, area: FlexArea) {
+        let (axis, cbw) = (fl.axis, area.width);
+        for it in &mut fl.items {
             self.size_item(it, axis, area);
         }
 
@@ -807,89 +995,49 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         } else {
             area.height.or(area.max_height).unwrap_or(MAX_COORD)
         };
-        let ranges = collect_lines(&items, wrap, avail, main_gap);
-        let main_size = if axis.row {
+        let ranges = collect_lines(&fl.items, fl.wrap, avail, fl.main_gap);
+        fl.main_size = if axis.row {
             cbw
         } else {
             area.height.unwrap_or_else(|| {
                 let longest = ranges
                     .iter()
-                    .map(|r| hypothetical_line_size(&items[r.clone()], main_gap))
+                    .map(|r| hypothetical_line_size(&fl.items[r.clone()], fl.main_gap))
                     .fold(0.0, f32::max);
                 clamp_height(longest)
             })
         };
         for r in &ranges {
-            let gaps = main_gap * (r.len() - 1) as f32;
-            resolve_flexible_lengths(&mut items[r.clone()], finite(main_size - gaps));
+            let gaps = fl.main_gap * (r.len() - 1) as f32;
+            resolve_flexible_lengths(&mut fl.items[r.clone()], finite(fl.main_size - gaps));
         }
-
-        if axis.row {
-            for it in &mut items {
-                let (size, m) = self.measure_auto(it.node, it.target, cbw, area.height);
-                it.cross = non_negative(size.height);
-                it.measured_width = it.target;
-                it.size = Some(size);
-                it.measured = m;
-            }
-        }
-
-        let mut lines: Vec<Line> = ranges
+        fl.lines = ranges
             .iter()
             .map(|r| Line {
                 start: r.start,
                 end: r.end,
-                ..line_geometry(&items[r.clone()], axis)
+                cross: 0.0,
+                before: 0.0,
+                after: 0.0,
+                pos: 0.0,
             })
             .collect();
-        let cross_size = arrange_lines(&mut lines, axis, area, cs, cross_gap, clamp_height);
+    }
 
-        let child_cb = ContainingBlock {
-            x: area.x,
-            width: cbw,
-            height: area.height,
-        };
-        let mut children = Vec::with_capacity(items.len());
-        let mut first_baseline = None;
-        let mut abs = Vec::new();
-        let mut baseline_found = false;
-        for (line_idx, line) in lines.iter().enumerate() {
-            let frame = main_axis_frame(
-                &items[line.start..line.end],
-                cs,
-                axis,
-                area,
-                main_size,
-                line,
-                main_gap,
-            );
-            let mut offset = frame.lead;
-            for (idx, it) in items[line.start..line.end].iter_mut().enumerate() {
-                let p = plan_item(it, &frame, offset);
-                let mut m = self.final_item(it, &p, cbw, area.height);
-                let baseline = place_item(&mut m, &p);
-                if line_idx == 0 {
-                    if p.baseline_aligned && !baseline_found {
-                        first_baseline = Some(baseline);
-                        baseline_found = true;
-                    } else if idx == 0 && !baseline_found {
-                        first_baseline = Some(baseline);
-                    }
-                }
-                abs.append(&mut m.abs);
-                let mut layout = m.layout;
-                apply_relative(&mut layout, child_cb);
-                children.push(layout);
-                offset = finite(offset + p.outer_main + frame.between);
-            }
+    /// The geometry of the lines and the cross size of the container. No layout.
+    #[inline(never)]
+    fn flex_arrange(&self, fl: &mut FlexState<'_>, cs: &ComputedStyle, area: FlexArea) {
+        let axis = fl.axis;
+        for line in &mut fl.lines {
+            *line = Line {
+                start: line.start,
+                end: line.end,
+                ..line_geometry(&fl.items[line.start..line.end], axis)
+            };
         }
-
-        FlexOutput {
-            children,
-            height: non_negative(if axis.row { cross_size } else { main_size }),
-            first_baseline,
-            abs,
-        }
+        let clamp_height =
+            |v: f32| clamp_size(v, (area.min_height, area.max_height.unwrap_or(MAX_COORD)));
+        fl.cross_size = arrange_lines(&mut fl.lines, axis, area, cs, fl.cross_gap, clamp_height);
     }
 
     /// Resolves the item's margins and edges and (in a column) its cross size. No layout.

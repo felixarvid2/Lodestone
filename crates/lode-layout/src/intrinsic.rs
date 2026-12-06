@@ -40,7 +40,7 @@ use crate::inline::{
     break_cuts, cluster_widths, edge_widths, hyphen_run, resolve_indent, tabbed_width,
 };
 use crate::text_system::{MAX_COORD, TextSystem, finite, font_size, non_negative, select_font};
-use crate::whitespace::{Paragraph, SMALL_CAPS_SCALE, process};
+use crate::whitespace::{Paragraph, Run, SMALL_CAPS_SCALE, process};
 use lode_css::{
     ComputedStyle, Display, FlexDirection, FlexWrap, Gap, LengthPercentage, LineBreak, OverflowWrap,
 };
@@ -166,6 +166,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         {
             return single;
         }
+        Self::multicol_intrinsic(st, single)
+    }
+
+    /// The widths of a multicol container whose content measures `single` in one column. Out of
+    /// line to keep the frames of the recursive measuring small.
+    #[inline(never)]
+    fn multicol_intrinsic(st: &ComputedStyle, single: Intrinsic) -> Intrinsic {
         // A multicol container: `column-count` columns of the content side by side with the
         // gaps (the used `column-gap`, `normal` being 1em); with only a `column-width` it is
         // at least one column wide. Approximate, like the other intrinsic widths here.
@@ -192,8 +199,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     fn content_intrinsic_single(&self, b: &BoxNode) -> Intrinsic {
         // A replaced element's content width is its used width (percentages count as `auto`).
         if let Some(r) = b.replaced() {
-            let (w, _) = crate::replaced::used_size(&b.style, r.natural(), None, None);
-            return Intrinsic::new(w, w);
+            return Self::replaced_intrinsic(&b.style, r);
         }
         match &b.content {
             BoxContent::Blocks(_) if b.style.display.is_table() => self.table_intrinsic(b),
@@ -207,21 +213,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                         FlexDirection::Row | FlexDirection::RowReverse
                     ) =>
             {
-                let gap = gap_px(b.style.column_gap);
-                let wrap = b.style.flex_wrap != FlexWrap::NoWrap;
-                let mut acc = Intrinsic::default();
-                for (i, c) in children.iter().enumerate() {
-                    let o = outer(&c.style, || self.content_intrinsic(c));
-                    let g = if i == 0 { 0.0 } else { gap };
-                    // A wrapping container is as narrow as its widest item.
-                    let min = if wrap {
-                        acc.min.max(o.min)
-                    } else {
-                        acc.min + o.min + g
-                    };
-                    acc = Intrinsic::new(min, acc.max + o.max + g);
-                }
-                Intrinsic::new(non_negative(finite(acc.min)), non_negative(finite(acc.max)))
+                self.flex_row_intrinsic(&b.style, children)
             }
             BoxContent::Blocks(children)
                 if matches!(b.style.display, Display::Grid | Display::InlineGrid) =>
@@ -230,15 +222,50 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
             // A float takes no space in the flow, so it adds nothing to the widths of its
             // containing block (only the in-flow content does).
-            BoxContent::Blocks(children) => children.iter().fold(Intrinsic::default(), |acc, c| {
-                if c.style.float != lode_css::Float::None {
-                    acc
-                } else {
-                    acc.union(outer(&c.style, || self.content_intrinsic(c)))
-                }
-            }),
+            BoxContent::Blocks(children) => self.blocks_intrinsic(children),
             BoxContent::Inline(items) => self.inline_intrinsic(items, b.style.text_indent),
         }
+    }
+
+    #[inline(never)]
+    fn replaced_intrinsic(
+        style: &ComputedStyle,
+        r: &crate::replaced::ReplacedContent,
+    ) -> Intrinsic {
+        let (w, _) = crate::replaced::used_size(style, r.natural(), None, None);
+        Intrinsic::new(w, w)
+    }
+
+    #[inline(never)]
+    fn flex_row_intrinsic(&self, style: &ComputedStyle, children: &[BoxNode]) -> Intrinsic {
+        let gap = gap_px(style.column_gap);
+        let wrap = style.flex_wrap != FlexWrap::NoWrap;
+        let mut acc = Intrinsic::default();
+        for (i, c) in children.iter().enumerate() {
+            let o = outer(&c.style, || self.content_intrinsic(c));
+            let g = if i == 0 { 0.0 } else { gap };
+            // A wrapping container is as narrow as its widest item.
+            let min = if wrap {
+                acc.min.max(o.min)
+            } else {
+                acc.min + o.min + g
+            };
+            acc = Intrinsic::new(min, acc.max + o.max + g);
+        }
+        Intrinsic::new(non_negative(finite(acc.min)), non_negative(finite(acc.max)))
+    }
+
+    /// A float takes no space in the flow, so it adds nothing to the widths of its containing
+    /// block (only the in-flow content does).
+    #[inline(never)]
+    fn blocks_intrinsic(&self, children: &[BoxNode]) -> Intrinsic {
+        children.iter().fold(Intrinsic::default(), |acc, c| {
+            if c.style.float != lode_css::Float::None {
+                acc
+            } else {
+                acc.union(outer(&c.style, || self.content_intrinsic(c)))
+            }
+        })
     }
 
     /// Min-/max-content widths of an inline formatting context. Out of line so
@@ -369,6 +396,85 @@ impl<T: TextSystem> Measure<'_, '_, T> {
         )
     }
 
+    /// The `(min, max)` widths of `run` between `lo` and `hi`, starting at `at` on the line: an
+    /// atomic's outer contributions (this is the recursion into nested boxes) or the text's.
+    #[inline(never)]
+    fn run_widths(
+        &mut self,
+        p: &Paragraph,
+        run: &Run,
+        (lo, hi): (usize, usize),
+        at: f32,
+    ) -> (f32, f32) {
+        match self.items.get(run.item) {
+            Some(InlineItem::Atomic(a)) => {
+                let o = self.engine.atomic_outer(a);
+                (o.min, o.max)
+            }
+            Some(InlineItem::Text { .. }) => self.text_widths(p, run, (lo, hi), at),
+            _ => (0.0, 0.0),
+        }
+    }
+
+    /// The `(min, max)` widths of the text of `run` between `lo` and `hi`, starting at `at` on
+    /// the line. Out of line: its temporaries would enlarge the frame of `segment`, which is on
+    /// the stack once per nesting level.
+    #[inline(never)]
+    fn text_widths(
+        &mut self,
+        p: &Paragraph,
+        run: &Run,
+        (lo, hi): (usize, usize),
+        at: f32,
+    ) -> (f32, f32) {
+        let Some(InlineItem::Text { style, .. }) = self.items.get(run.item) else {
+            return (0.0, 0.0);
+        };
+        let (font, mut size) = self.font(run.item, style);
+        if run.small {
+            size *= SMALL_CAPS_SCALE;
+        }
+        let width = match p.text.get(lo..hi) {
+            Some(slice) => {
+                let spacing = (style.letter_spacing, style.word_spacing);
+                // Tabs depend on where they fall on the line.
+                tabbed_width(
+                    self.engine.text,
+                    (font, size),
+                    spacing,
+                    style.tab_size,
+                    slice,
+                    at,
+                    &style.font_features(),
+                )
+            }
+            None => 0.0,
+        };
+        // `overflow-wrap: anywhere` (and `word-break: break-word`) add soft wrap
+        // opportunities between clusters, so the run's min-content contribution
+        // is its widest cluster; `break-word` does not count (CSS Text 3 §5.5).
+        let min = if run.wrap
+            && (run.overflow_wrap == OverflowWrap::Anywhere
+                || run.line_break == LineBreak::Anywhere)
+        {
+            let info = |_| {
+                (
+                    font,
+                    size,
+                    (style.letter_spacing, style.word_spacing),
+                    None,
+                    style.font_features(),
+                )
+            };
+            cluster_widths(self.engine.text, p, lo..hi, info)
+                .iter()
+                .fold(0.0f32, |m, c| m.max(c.1))
+        } else {
+            width
+        };
+        (min, width)
+    }
+
     /// Mirrors `InlineContext::shape_segment`: the body (up to the trailing
     /// collapsible spaces) and the hanging spaces, each measured per run.
     fn segment(&mut self, p: &Paragraph, start: usize, end: usize, origin: f32) -> SegmentWidths {
@@ -404,58 +510,7 @@ impl<T: TextSystem> Measure<'_, '_, T> {
                     w.add(e, e, false);
                     next_mark += 1;
                 }
-                let (min, max) = match self.items.get(run.item) {
-                    Some(InlineItem::Atomic(a)) => {
-                        let o = self.engine.atomic_outer(a);
-                        (o.min, o.max)
-                    }
-                    Some(InlineItem::Text { style, .. }) => {
-                        let (font, mut size) = self.font(run.item, style);
-                        if run.small {
-                            size *= SMALL_CAPS_SCALE;
-                        }
-                        let width = match p.text.get(lo..hi) {
-                            Some(slice) => {
-                                let spacing = (style.letter_spacing, style.word_spacing);
-                                // Tabs depend on where they fall on the line.
-                                tabbed_width(
-                                    self.engine.text,
-                                    (font, size),
-                                    spacing,
-                                    style.tab_size,
-                                    slice,
-                                    finite(origin + w.full_max),
-                                    &style.font_features(),
-                                )
-                            }
-                            None => 0.0,
-                        };
-                        // `overflow-wrap: anywhere` (and `word-break: break-word`) add soft wrap
-                        // opportunities between clusters, so the run's min-content contribution
-                        // is its widest cluster; `break-word` does not count (CSS Text 3 §5.5).
-                        let min = if run.wrap
-                            && (run.overflow_wrap == OverflowWrap::Anywhere
-                                || run.line_break == LineBreak::Anywhere)
-                        {
-                            let info = |_| {
-                                (
-                                    font,
-                                    size,
-                                    (style.letter_spacing, style.word_spacing),
-                                    None,
-                                    style.font_features(),
-                                )
-                            };
-                            cluster_widths(self.engine.text, p, lo..hi, info)
-                                .iter()
-                                .fold(0.0f32, |m, c| m.max(c.1))
-                        } else {
-                            width
-                        };
-                        (min, width)
-                    }
-                    _ => (0.0, 0.0),
-                };
+                let (min, max) = self.run_widths(p, run, (lo, hi), finite(origin + w.full_max));
                 w.add(min, max, hang);
             }
         }

@@ -793,12 +793,7 @@ impl Builder<'_> {
             .filter(|&c| closed.is_none_or(|s| s == Some(c)))
         {
             match self.doc.data(c) {
-                NodeData::Text(_) => out.push(Child::Inline(InlineItem::Text {
-                    node: c,
-                    style: boxed_text_style(style, alpha),
-                    generated: None,
-                    first_line: self.first_line_text(parent, alpha),
-                })),
+                NodeData::Text(_) => self.push_text(c, parent, style, alpha, out),
                 NodeData::Element(e) => {
                     let Some(cs) = self.styles.get(c) else {
                         continue;
@@ -810,22 +805,10 @@ impl Builder<'_> {
                     match cs.display {
                         Display::None => {}
                         Display::Block | Display::FlowRoot => {
-                            let b = self.block(c, cs, depth + 1);
-                            out.push(if is_out_of_flow(cs) {
-                                Child::Abs(b)
-                            } else {
-                                Child::Block(b)
-                            });
+                            self.push_block(c, cs, depth + 1, None, out);
                         }
                         Display::ListItem => {
-                            let marker = self.marker_for(c, cs, ordinal);
-                            let mut b = self.block(c, cs, depth + 1);
-                            self.attach_marker(&mut b, c, cs, marker);
-                            out.push(if is_out_of_flow(cs) {
-                                Child::Abs(b)
-                            } else {
-                                Child::Block(b)
-                            });
+                            self.push_block(c, cs, depth + 1, Some(ordinal), out);
                         }
                         Display::Inline if e.name == "br" => {
                             out.push(Child::Inline(InlineItem::LineBreak));
@@ -840,18 +823,13 @@ impl Builder<'_> {
                                     )) =>
                         {
                             let wrap = style.wraps();
-                            out.push(Child::Inline(self.atomic(c, cs, wrap, alpha, depth + 1)));
+                            self.push_atomic(c, cs, wrap, alpha, depth + 1, out);
                         }
                         Display::Inline => {
                             let a = alpha * cs.opacity.clamp(0.0, 1.0);
                             let boxed = has_inline_box(cs);
                             if boxed {
-                                out.push(Child::Inline(open_item(
-                                    c,
-                                    cs,
-                                    a,
-                                    self.styles.first_line(c),
-                                )));
+                                self.push_open(c, cs, a, out);
                             }
                             self.collect(c, cs, a, depth + 1, out);
                             if boxed {
@@ -859,12 +837,7 @@ impl Builder<'_> {
                             }
                         }
                         Display::Flex | Display::Grid | Display::Table => {
-                            let b = self.block(c, cs, depth + 1);
-                            out.push(if is_out_of_flow(cs) {
-                                Child::Abs(b)
-                            } else {
-                                Child::Block(b)
-                            });
+                            self.push_block(c, cs, depth + 1, None, out);
                         }
                         Display::TableRowGroup
                         | Display::TableHeaderGroup
@@ -872,7 +845,7 @@ impl Builder<'_> {
                         | Display::TableRow
                         | Display::TableCell
                         | Display::TableCaption => {
-                            out.push(Child::Table(self.block(c, cs, depth + 1)));
+                            self.push_table_part(c, cs, depth + 1, out);
                         }
                         Display::TableColumn | Display::TableColumnGroup => {
                             out.push(Child::Table(self.column_box(c, cs)));
@@ -882,7 +855,7 @@ impl Builder<'_> {
                         | Display::InlineGrid
                         | Display::InlineTable => {
                             let wrap = style.wraps();
-                            out.push(Child::Inline(self.atomic(c, cs, wrap, alpha, depth + 1)));
+                            self.push_atomic(c, cs, wrap, alpha, depth + 1, out);
                         }
                     }
                 }
@@ -891,6 +864,75 @@ impl Builder<'_> {
         }
         self.generated(parent, PseudoElement::After, style, alpha, out);
         self.counters.borrow_mut().exit_frame();
+    }
+
+    /// The `collect` arms below are out of line: the boxes they build would otherwise all be
+    /// part of the frame of `collect`, which is on the stack once per nesting level.
+    #[inline(never)]
+    fn push_text(
+        &self,
+        node: NodeId,
+        parent: NodeId,
+        style: &ComputedStyle,
+        alpha: f32,
+        out: &mut Vec<Child>,
+    ) {
+        out.push(Child::Inline(InlineItem::Text {
+            node,
+            style: boxed_text_style(style, alpha),
+            generated: None,
+            first_line: self.first_line_text(parent, alpha),
+        }));
+    }
+
+    /// A block-level child; `ordinal` is `Some` for a list item (which gets its marker).
+    #[inline(never)]
+    fn push_block(
+        &self,
+        c: NodeId,
+        cs: &ComputedStyle,
+        depth: usize,
+        ordinal: Option<i32>,
+        out: &mut Vec<Child>,
+    ) {
+        let marker = ordinal.map(|o| self.marker_for(c, cs, o));
+        let mut b = self.block(c, cs, depth);
+        if let Some(marker) = marker {
+            self.attach_marker(&mut b, c, cs, marker);
+        }
+        out.push(if is_out_of_flow(cs) {
+            Child::Abs(b)
+        } else {
+            Child::Block(b)
+        });
+    }
+
+    #[inline(never)]
+    fn push_table_part(&self, c: NodeId, cs: &ComputedStyle, depth: usize, out: &mut Vec<Child>) {
+        out.push(Child::Table(self.block(c, cs, depth)));
+    }
+
+    #[inline(never)]
+    fn push_atomic(
+        &self,
+        c: NodeId,
+        cs: &ComputedStyle,
+        wrap: bool,
+        alpha: f32,
+        depth: usize,
+        out: &mut Vec<Child>,
+    ) {
+        out.push(Child::Inline(self.atomic(c, cs, wrap, alpha, depth)));
+    }
+
+    #[inline(never)]
+    fn push_open(&self, c: NodeId, cs: &ComputedStyle, alpha: f32, out: &mut Vec<Child>) {
+        out.push(Child::Inline(open_item(
+            c,
+            cs,
+            alpha,
+            self.styles.first_line(c),
+        )));
     }
 
     /// Appends the box generated by `el`'s `::before` / `::after`, if it has one.

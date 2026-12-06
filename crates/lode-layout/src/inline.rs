@@ -136,7 +136,9 @@ const BALANCE_STEPS: usize = 12;
 /// Lines of an inline formatting context laid out in the content box starting
 /// at (`x`, `y`) with `width` available (the `(x, y, width)` tuple), with `text-overflow:
 /// ellipsis` when `ellipsis`. Kept out of line so its locals do not
-/// grow the frames of the recursive block layout.
+/// grow the frames of the recursive block layout. Only the atomic inlines are laid out here (the
+/// recursion into nested boxes); the lines are made by [`layout_lines`], whose large context
+/// would otherwise sit on the stack once per nesting level.
 #[inline(never)]
 pub(crate) fn layout_inline<T: TextSystem>(
     items: &[InlineItem],
@@ -148,6 +150,25 @@ pub(crate) fn layout_inline<T: TextSystem>(
     cb_height: Option<f32>,
 ) -> Vec<LineBox> {
     let width = non_negative(width);
+    let atomics = layout_atomics(engine, items, width, cb_height);
+    layout_lines(
+        (items, block_style, first_line),
+        ellipsis,
+        engine,
+        (x, y, width),
+        atomics,
+    )
+}
+
+/// The lines of [`layout_inline`] around the laid-out `atomics`.
+#[inline(never)]
+fn layout_lines<T: TextSystem>(
+    (items, block_style, first_line): (&[InlineItem], &ComputedStyle, Option<&FirstLine>),
+    ellipsis: bool,
+    engine: &BlockLayout<'_, T>,
+    (x, y, width): (f32, f32, f32),
+    atomics: Vec<Option<Box<PlacedAtomic>>>,
+) -> Vec<LineBox> {
     // A first-line style matters only when an item has a style of its own for the first line.
     let first_line = first_line.filter(|_| {
         items.iter().any(|i| match i {
@@ -194,22 +215,21 @@ pub(crate) fn layout_inline<T: TextSystem>(
         cx.refresh_range();
         cx
     };
-    let mut atomics = None;
+    let mut atomics = atomics;
     let mut styling = Styling::default();
     if first_line.is_some() {
-        let Some((probed, until)) = probe_first_line(&make, items, engine, || {
-            layout_atomics(engine, items, width, cb_height)
-        }) else {
+        let Some((probed, until)) =
+            probe_first_line(&make, items, engine, || std::mem::take(&mut atomics))
+        else {
             return Vec::new();
         };
-        atomics = Some(probed);
+        atomics = probed;
         styling = until;
     }
     let paragraphs = process_with(items, engine.doc, styling);
     if paragraphs.is_empty() {
         return Vec::new();
     }
-    let atomics = atomics.unwrap_or_else(|| layout_atomics(engine, items, width, cb_height));
     let mut cx = make(atomics, false);
     for p in &paragraphs {
         cx.layout_paragraph(p);
@@ -514,7 +534,8 @@ fn atomic_width<T: TextSystem>(
 
 /// The placed atomic inline for the laid-out box `r`.
 #[inline(never)]
-fn place_atomic(style: &ComputedStyle, r: BlockResult<'_>) -> Box<PlacedAtomic> {
+fn place_atomic(style: &ComputedStyle, r: Box<BlockResult<'_>>) -> Box<PlacedAtomic> {
+    let r = *r;
     let m = r.layout.dimensions.margin_box();
     let height = finite(m.height);
     // CSS 2.1 §10.8.1: with `overflow` other than `visible` the baseline is the bottom margin edge.
