@@ -140,6 +140,7 @@ pub(crate) fn apply_ellipsis<T: TextSystem>(
         hittable: style.pointer_events == lode_css::PointerEvents::Auto,
         skew: style.synthetic_skew(),
         emphasis: None,
+        selection: None,
     });
 }
 
@@ -282,5 +283,6 @@ fn apply_ellipsis_rtl<T: TextSystem>(
         hittable: style.pointer_events == lode_css::PointerEvents::Auto,
         skew: style.font_style.skew(),
         emphasis: None,
+        selection: None,
     });
 }

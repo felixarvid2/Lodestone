@@ -157,6 +157,7 @@ impl View {
     }
 
     fn pointer_move(&mut self, x: f32, y: f32) {
+        self.selection_drag(x, y);
         let target = self.pointer_target(x, y);
         self.set_hover(target.as_ref().map(|t| t.element));
         self.report_pointer(target.as_ref());
@@ -165,6 +166,7 @@ impl View {
     fn pointer_down(&mut self, x: f32, y: f32, button: PointerButton) {
         let target = self.pointer_target(x, y);
         self.set_hover(target.as_ref().map(|t| t.element));
+        self.selection_press(x, y, button);
         self.focus_for_press(target.as_ref().map(|t| t.element));
         if button == PointerButton::Primary {
             self.set_active(target.as_ref().map(|t| t.element));
@@ -177,6 +179,7 @@ impl View {
     }
 
     fn pointer_up(&mut self, x: f32, y: f32, button: PointerButton, modifiers: Modifiers) {
+        self.selection_release(button);
         let target = self.pointer_target(x, y);
         self.set_hover(target.as_ref().map(|t| t.element));
         if button == PointerButton::Primary {

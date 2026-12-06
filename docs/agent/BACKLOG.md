@@ -1108,8 +1108,16 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   `View::form_value` / `set_form_value` / `is_checked` / `set_checked`, `FormControlChanged`.
   Not done: submission, `<label>`, selection in fields, IME, undo, caret from the click position,
   horizontal field scrolling, caret by wrapped line, caret blink, select pop-up, multi-select.
-- [ ] (claimed: claude) Text selection and copy: pointer drag, double-click word and select-all,
+- [x] Text selection and copy: pointer drag, double-click word and select-all,
   highlight painting with `::selection`, `View::selected_text()` and a copy event for the embedder.
+  Done: `crates/lodestone/src/selection.rs` (anchor/focus as text node and char offset in the
+  rendered text), press/drag, double-click word (UAX #29) and triple-click block, Ctrl/Meta+A,
+  Ctrl/Meta+C as `ViewEvent::CopyRequested`, `View::selected_text` / `has_selection` /
+  `select_all` / `clear_selection`, highlight `#3390FF` at 0.4 alpha behind the glyphs,
+  `::selection` (`color`, `background-color`), `user-select: auto | none | text`; the shell
+  forwards Ctrl+A and Ctrl+C. Not done: selection in form fields, Shift+arrows, auto-scroll while
+  dragging, drag and drop, `user-select: all`, the OS clipboard in the shell, list markers and
+  generated content in copied text, visual-order highlight across mixed bidi runs.
 - [ ] (claimed: claude) `@font-face`, part 2: WOFF2 (Brotli, transformed `glyf`/`loca`/`hmtx`) with
   caps and a fuzz target.
 - [x] M3.11: display-list bin index for raster (identical pixels with and without)

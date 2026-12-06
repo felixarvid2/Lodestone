@@ -1378,7 +1378,12 @@ fn build_lists(
                     };
                     out.hit_region(rect, CornerRadii::ZERO, f.node);
                 }
-                push_fragment(&mut out, f);
+                match f.selection {
+                    Some(sel) if f.visible && !f.glyphs.is_empty() => {
+                        push_selected_fragment(&mut out, f, &sel, line);
+                    }
+                    _ => push_fragment(&mut out, f),
+                }
             }
             Work::InlineBox(f) => push_inline_box(&mut out, f),
             Work::InlineOutline(f) => push_inline_outline(&mut out, f),
@@ -2237,6 +2242,85 @@ fn decoration_strokes(
                 i += 1;
             }
             out
+        }
+    }
+}
+
+/// A fragment with a selected span (see [`lode_layout::TextSelection`]): the highlight fills the
+/// span's interval over the line's height, behind everything the fragment paints; with a
+/// highlight text colour, the glyphs inside the interval are painted with it and the rest of the
+/// fragment keeps its own (each part is the whole fragment clipped to its side of the interval).
+fn push_selected_fragment(
+    out: &mut ListBuilder,
+    f: &lode_layout::TextFragment,
+    sel: &lode_layout::TextSelection,
+    line: Rect,
+) {
+    let opacity = sane_opacity(f.opacity);
+    let width = if f.width.is_finite() {
+        f.width.max(0.0)
+    } else {
+        0.0
+    };
+    let start = if sel.start.is_finite() {
+        sel.start.clamp(0.0, width)
+    } else {
+        0.0
+    };
+    let end = if sel.end.is_finite() {
+        sel.end.clamp(start, width)
+    } else {
+        start
+    };
+    if opacity <= 0.0 || end <= start {
+        push_fragment(out, f);
+        return;
+    }
+    let (x0, x1) = (f.origin.x + start, f.origin.x + end);
+    let highlight = Rect {
+        x: x0,
+        y: line.y,
+        width: x1 - x0,
+        height: line.height,
+    };
+    let background = fade(sel.background, opacity);
+    if !background.is_transparent() && highlight.height > 0.0 {
+        out.push(
+            DisplayItem::SolidRect {
+                rect: highlight,
+                color: background,
+            },
+            Extent::of_rect(highlight),
+        );
+    }
+    let Some(color) = sel.color else {
+        push_fragment(out, f);
+        return;
+    };
+    let mut selected = f.clone();
+    selected.color = color;
+    if start <= 0.0 && end >= width {
+        push_fragment(out, &selected);
+        return;
+    }
+    // Glyphs, shadows and marks can reach far from the line box; strips this tall do not cut them.
+    const REACH: f32 = 100_000.0;
+    let strip = |left: f32, right: f32| Rect {
+        x: left,
+        y: line.y - REACH,
+        width: right - left,
+        height: line.height + 2.0 * REACH,
+    };
+    let parts = [
+        (strip(f.origin.x - REACH, x0), f),
+        (strip(x0, x1), &selected),
+        (strip(x1, f.origin.x + width + REACH), f),
+    ];
+    for (clip, frag) in parts {
+        if clip.width > 0.0 {
+            out.push_clip(clip);
+            push_fragment(out, frag);
+            out.pop_clip();
         }
     }
 }
@@ -6002,6 +6086,7 @@ mod tests {
             hittable: true,
             skew: 0.0,
             emphasis: None,
+            selection: None,
         }
     }
 

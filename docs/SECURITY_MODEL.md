@@ -776,6 +776,13 @@ the map is bounded by the number of nodes times 2000 characters. Radio group and
 the same scan caps as above. Grapheme-aware editing runs over at most 2000 characters per key press.
 The state is dropped with the document on navigation. Nothing is submitted.
 
+### Text selection (`lodestone`)
+
+- At most 250 000 text fragments of a document take part in selection (`selection::MAX_RUNS`); later
+  ones cannot be selected, highlighted or copied. A gap of `<br>` elements writes at most 1000 newlines.
+- A pointer move while selecting walks the layout once (linear in the fragments); moves without a held
+  button do no selection work. Copying is only an event: the engine never reads or writes the OS clipboard.
+
 ## Review checklist (planned)
 
 Before a change is merged, a reviewer checks:

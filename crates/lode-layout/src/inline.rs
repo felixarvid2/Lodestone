@@ -1734,6 +1734,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 hittable: style.pointer_events == lode_css::PointerEvents::Auto,
                 skew: style.synthetic_skew(),
                 emphasis: emphasis.map(Box::new),
+                selection: None,
             });
             pen = finite(pen + width);
         }

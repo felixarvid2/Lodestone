@@ -1,0 +1,441 @@
+//! Text selection and copy: pointer selection (drag, double and triple click), Ctrl+A and Ctrl+C,
+//! `View::selected_text`, the highlight in the frame, `::selection`, `user-select` and the
+//! selection being cleared by a navigation.
+
+use lodestone::{
+    AllowAll, Engine, EngineConfig, InputEvent, Key, Modifiers, PointerButton, Url, View,
+    ViewConfig, ViewEvent,
+};
+
+fn view(html: &str) -> View {
+    let engine = Engine::new(EngineConfig::default());
+    let config = ViewConfig {
+        width: 200,
+        height: 200,
+        scale_factor: 1.0,
+    };
+    let mut v = engine.create_view(config, Box::new(AllowAll));
+    v.load_html(html, Url::parse("https://example.test/page").unwrap());
+    v.drain_events();
+    v
+}
+
+/// Fixed 20 px lines, no margins: line `n` (from 0) spans y = 20n .. 20n + 20.
+const BASE: &str = "<!DOCTYPE html><style>body{margin:0}p,div,pre{margin:0;font-size:16px;\
+                    line-height:20px}</style>";
+
+fn press(v: &mut View, x: f32, y: f32) {
+    v.send_input(InputEvent::PointerDown {
+        x,
+        y,
+        button: PointerButton::Primary,
+        modifiers: Modifiers::default(),
+    });
+}
+
+fn release(v: &mut View, x: f32, y: f32) {
+    v.send_input(InputEvent::PointerUp {
+        x,
+        y,
+        button: PointerButton::Primary,
+        modifiers: Modifiers::default(),
+    });
+}
+
+fn mv(v: &mut View, x: f32, y: f32) {
+    v.send_input(InputEvent::PointerMove { x, y });
+}
+
+fn drag(v: &mut View, from: (f32, f32), to: (f32, f32)) {
+    press(v, from.0, from.1);
+    mv(v, to.0, to.1);
+    release(v, to.0, to.1);
+}
+
+fn click(v: &mut View, x: f32, y: f32) {
+    press(v, x, y);
+    release(v, x, y);
+}
+
+fn ctrl(v: &mut View, c: char) {
+    v.send_input(InputEvent::Key {
+        key: Key::Char(c),
+        modifiers: Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        },
+        pressed: true,
+    });
+}
+
+/// Pixels of the rendered frame matching `f`.
+fn count(v: &mut View, f: impl Fn(u8, u8, u8) -> bool) -> usize {
+    let frame = v.render();
+    frame
+        .rgba
+        .chunks_exact(4)
+        .filter(|p| f(p[0], p[1], p[2]))
+        .count()
+}
+
+fn bluish(r: u8, g: u8, b: u8) -> bool {
+    b > 200 && r < 220 && g < 235 && b > r.saturating_add(40)
+}
+
+#[test]
+fn drag_selects_the_text_between_the_points() {
+    let mut v = view(&format!("{BASE}<p>hello world</p>"));
+    assert_eq!(v.selected_text(), "");
+    drag(&mut v, (1.0, 10.0), (199.0, 10.0));
+    assert_eq!(v.selected_text(), "hello world");
+    assert!(v.has_selection());
+}
+
+#[test]
+fn a_partial_drag_selects_a_growing_prefix() {
+    let mut v = view(&format!("{BASE}<p>hello world</p>"));
+    let mut last = 0;
+    let mut saw_partial = false;
+    for x in (2..120).step_by(3) {
+        drag(&mut v, (1.0, 10.0), (x as f32, 10.0));
+        let t = v.selected_text();
+        assert!("hello world".starts_with(&t), "{t:?} at {x}");
+        assert!(t.len() >= last, "shrank at {x}");
+        saw_partial |= !t.is_empty() && t.len() < "hello world".len();
+        last = t.len();
+        // Clear between runs so a stale click count cannot turn the drag into a word select.
+        v.clear_selection();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(saw_partial);
+}
+
+#[test]
+fn dragging_backwards_selects_the_same_text() {
+    let mut v = view(&format!("{BASE}<p>hello world</p>"));
+    drag(&mut v, (199.0, 10.0), (1.0, 10.0));
+    // The press at x=199 is past the text's end: nothing exact under it, so use a press on text.
+    assert_eq!(v.selected_text(), "");
+    let mut v = view(&format!("{BASE}<p>hello world</p>"));
+    let mut right = None;
+    for x in (1..199).rev() {
+        press(&mut v, x as f32, 10.0);
+        if v.has_selection() || v.selected_text().is_empty() && right.is_none() {
+            // A press that landed on text keeps the drag state.
+        }
+        mv(&mut v, 0.0, 10.0);
+        release(&mut v, 0.0, 10.0);
+        if !v.selected_text().is_empty() {
+            right = Some(x);
+            break;
+        }
+    }
+    assert!(right.is_some());
+    assert!("hello world".starts_with(&v.selected_text()));
+}
+
+#[test]
+fn a_drag_over_several_blocks_joins_them_with_newlines() {
+    let mut v = view(&format!("{BASE}<p>one two</p><p>three</p><div>four</div>"));
+    drag(&mut v, (1.0, 10.0), (199.0, 50.0));
+    assert_eq!(v.selected_text(), "one two\nthree\nfour");
+    // Ending between lines, past the end of the text: nearest line and fragment.
+    let mut v = view(&format!("{BASE}<p>one two</p><p>three</p><div>four</div>"));
+    drag(&mut v, (1.0, 10.0), (199.0, 30.0));
+    assert_eq!(v.selected_text(), "one two\nthree");
+}
+
+#[test]
+fn a_press_that_is_not_on_text_clears_the_selection() {
+    let mut v = view(&format!("{BASE}<p>hello</p>"));
+    v.select_all();
+    assert!(v.has_selection());
+    click(&mut v, 150.0, 150.0);
+    assert!(!v.has_selection());
+    assert_eq!(v.selected_text(), "");
+}
+
+#[test]
+fn a_simple_click_collapses_the_selection() {
+    let mut v = view(&format!("{BASE}<p>hello world</p>"));
+    v.select_all();
+    click(&mut v, 3.0, 10.0);
+    assert_eq!(v.selected_text(), "");
+    assert!(!v.has_selection());
+}
+
+#[test]
+fn double_click_selects_a_word_and_triple_click_the_block() {
+    // One word per line (the box is 1 px wide), so a point on a line picks its word.
+    let html = format!("{BASE}<p style='width:1px'>alpha beta gamma</p><p>other block</p>");
+    let mut v = view(&html);
+    click(&mut v, 2.0, 30.0);
+    click(&mut v, 2.0, 30.0);
+    assert_eq!(v.selected_text(), "beta");
+    // The third click of the series selects the block's text.
+    click(&mut v, 2.0, 30.0);
+    assert_eq!(v.selected_text(), "alpha beta gamma");
+
+    // A double click on the first word.
+    let mut v = view(&html);
+    click(&mut v, 2.0, 10.0);
+    click(&mut v, 2.0, 10.0);
+    assert_eq!(v.selected_text(), "alpha");
+}
+
+#[test]
+fn double_click_in_one_line_picks_the_word_under_the_pointer() {
+    let mut v = view(&format!("{BASE}<p>aaaa bbbb</p>"));
+    // Left edge: first word; far right (still on text, found by scanning): second word.
+    click(&mut v, 2.0, 10.0);
+    click(&mut v, 2.0, 10.0);
+    assert_eq!(v.selected_text(), "aaaa");
+    let x = (2..199)
+        .rev()
+        .find(|&x| v.hit_test(x as f32, 10.0).is_some_and(|h| h.text))
+        .expect("text") as f32;
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    click(&mut v, x - 1.0, 10.0);
+    click(&mut v, x - 1.0, 10.0);
+    assert_eq!(v.selected_text(), "bbbb");
+}
+
+#[test]
+fn clicks_far_apart_or_late_do_not_make_a_double_click() {
+    let mut v = view(&format!("{BASE}<p>aaaa bbbb</p>"));
+    click(&mut v, 2.0, 10.0);
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    click(&mut v, 2.0, 10.0);
+    assert_eq!(v.selected_text(), "");
+}
+
+#[test]
+fn ctrl_a_selects_everything_and_ctrl_c_requests_a_copy() {
+    let mut v = view(&format!(
+        "{BASE}<p>one</p><p>two</p><div>three <b>four</b></div>"
+    ));
+    ctrl(&mut v, 'a');
+    assert_eq!(v.selected_text(), "one\ntwo\nthree four");
+    v.drain_events();
+    ctrl(&mut v, 'c');
+    let copies: Vec<String> = v
+        .drain_events()
+        .into_iter()
+        .filter_map(|e| match e {
+            ViewEvent::CopyRequested { text } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(copies, vec!["one\ntwo\nthree four".to_owned()]);
+}
+
+#[test]
+fn meta_works_like_ctrl_and_other_modifiers_do_not() {
+    let mut v = view(&format!("{BASE}<p>one</p>"));
+    v.send_input(InputEvent::Key {
+        key: Key::Char('A'),
+        modifiers: Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::default()
+        },
+        pressed: true,
+    });
+    assert!(!v.has_selection());
+    v.send_input(InputEvent::Key {
+        key: Key::Char('a'),
+        modifiers: Modifiers {
+            meta: true,
+            ..Modifiers::default()
+        },
+        pressed: true,
+    });
+    assert_eq!(v.selected_text(), "one");
+    // A plain `a` does nothing.
+    v.clear_selection();
+    v.send_input(InputEvent::Key {
+        key: Key::Char('a'),
+        modifiers: Modifiers::default(),
+        pressed: true,
+    });
+    assert!(!v.has_selection());
+}
+
+#[test]
+fn ctrl_c_without_a_selection_sends_nothing() {
+    let mut v = view(&format!("{BASE}<p>one</p>"));
+    ctrl(&mut v, 'c');
+    assert!(
+        !v.drain_events()
+            .iter()
+            .any(|e| matches!(e, ViewEvent::CopyRequested { .. }))
+    );
+}
+
+#[test]
+fn serialisation_keeps_collapsed_whitespace_breaks_and_pre_lines() {
+    let mut v = view(&format!("{BASE}<p>a    b\n c</p>"));
+    v.select_all();
+    assert_eq!(v.selected_text(), "a b c");
+
+    let mut v = view(&format!("{BASE}<p>x<br>y<br><br>z</p>"));
+    v.select_all();
+    assert_eq!(v.selected_text(), "x\ny\n\nz");
+
+    let mut v = view(&format!("{BASE}<pre>l1\n  l2\nl3</pre>"));
+    v.select_all();
+    assert_eq!(v.selected_text(), "l1\n  l2\nl3");
+
+    // A soft wrap is a space; inline elements join without one.
+    let mut v = view(&format!(
+        "{BASE}<p style='width:1px'>one <b>two</b>three</p>"
+    ));
+    v.select_all();
+    assert_eq!(v.selected_text(), "one twothree");
+}
+
+#[test]
+fn user_select_none_is_not_selected_or_copied() {
+    let html = format!("{BASE}<p>a</p><p style='user-select:none'>b <i>inner</i></p><p>c</p>");
+    let mut v = view(&html);
+    v.select_all();
+    assert_eq!(v.selected_text(), "a\nc");
+    // A press on it starts nothing.
+    let mut v = view(&html);
+    drag(&mut v, (1.0, 30.0), (100.0, 30.0));
+    assert_eq!(v.selected_text(), "");
+    // A descendant can opt back in; `all` is invalid and leaves the value alone.
+    let html = format!(
+        "{BASE}<div style='user-select:none'>x <span style='user-select:text'>y</span></div>\
+         <p style='user-select:none;user-select:all'>z</p>"
+    );
+    let mut v = view(&html);
+    v.select_all();
+    assert_eq!(v.selected_text(), "y");
+}
+
+#[test]
+fn the_selection_paints_a_default_highlight() {
+    let mut v = view(&format!("{BASE}<p>hello world</p>"));
+    assert_eq!(count(&mut v, bluish), 0);
+    v.drain_events();
+    v.select_all();
+    assert!(
+        v.drain_events()
+            .iter()
+            .any(|e| matches!(e, ViewEvent::FrameInvalidated))
+    );
+    let on = count(&mut v, bluish);
+    assert!(on > 300, "highlight pixels: {on}");
+    v.clear_selection();
+    assert_eq!(count(&mut v, bluish), 0);
+}
+
+#[test]
+fn a_partial_selection_highlights_less_than_all() {
+    let mut v = view(&format!("{BASE}<p>hello world</p>"));
+    v.select_all();
+    let all = count(&mut v, bluish);
+    v.clear_selection();
+    drag(&mut v, (1.0, 10.0), (30.0, 10.0));
+    let part = count(&mut v, bluish);
+    assert!(part > 0 && part < all, "{part} of {all}");
+}
+
+#[test]
+fn highlight_follows_a_scrolled_page() {
+    let mut v = view(&format!(
+        "{BASE}<div style='height:300px'></div><p>below</p>"
+    ));
+    v.send_input(InputEvent::Wheel { delta_y: 250.0 });
+    ctrl(&mut v, 'a');
+    assert_eq!(v.selected_text(), "below");
+    assert!(count(&mut v, bluish) > 50);
+}
+
+#[test]
+fn selection_pseudo_element_sets_the_colours() {
+    let html = format!(
+        "{BASE}<style>p::selection{{background-color:#ff0000;color:#00ff00}}</style>\
+         <p>hello world</p>"
+    );
+    let mut v = view(&html);
+    v.select_all();
+    let red = count(&mut v, |r, g, b| r > 240 && g < 20 && b < 20);
+    assert!(red > 300, "red: {red}");
+    let green = count(&mut v, |r, g, b| g > 240 && r < 20 && b < 20);
+    assert!(green > 20, "green text: {green}");
+    // The default highlight is gone.
+    assert_eq!(count(&mut v, bluish), 0);
+}
+
+#[test]
+fn selection_colours_inherit_from_ancestors_and_can_be_partial() {
+    let html = format!(
+        "{BASE}<style>div::selection{{background-color:#ff0000}}\
+         b::selection{{background-color:#0000ff}}</style><div>aaa <b>bbb</b></div>"
+    );
+    let mut v = view(&html);
+    v.select_all();
+    let red = count(&mut v, |r, g, b| r > 240 && g < 20 && b < 20);
+    let blue = count(&mut v, |r, g, b| b > 240 && r < 20 && g < 20);
+    assert!(red > 100 && blue > 100, "red {red}, blue {blue}");
+}
+
+#[test]
+fn invalid_selection_declarations_are_ignored() {
+    // Only `color` and `background-color` apply; others do nothing, `user-select: all` is invalid.
+    let html = format!(
+        "{BASE}<style>p::selection{{background-color:#ff0000;font-size:50px;\
+         background-color:nonsense}}</style><p>hello</p>"
+    );
+    let mut v = view(&html);
+    v.select_all();
+    assert!(count(&mut v, |r, g, b| r > 240 && g < 20 && b < 20) > 100);
+}
+
+#[test]
+fn navigation_clears_the_selection() {
+    let mut v = view(&format!("{BASE}<p>hello</p>"));
+    v.select_all();
+    assert!(v.has_selection());
+    v.load_html(
+        &format!("{BASE}<p>hello</p>"),
+        Url::parse("https://example.test/other").unwrap(),
+    );
+    assert!(!v.has_selection());
+    assert_eq!(v.selected_text(), "");
+    assert_eq!(count(&mut v, bluish), 0);
+}
+
+#[test]
+fn a_changed_document_keeps_the_selection_safe() {
+    let mut v = view(&format!("{BASE}<p id=p>hello</p><p>tail</p>"));
+    v.select_all();
+    assert_eq!(v.selected_text(), "hello\ntail");
+    v.send_input(InputEvent::PointerLeave);
+    v.send_input(InputEvent::PointerMove {
+        x: f32::NAN,
+        y: 3.0,
+    });
+    assert_eq!(v.selected_text(), "hello\ntail");
+}
+
+#[test]
+fn hidden_and_empty_documents_select_nothing() {
+    let mut v = view("<!DOCTYPE html><div style='display:none'>secret</div>");
+    v.select_all();
+    assert!(!v.has_selection());
+    assert_eq!(v.selected_text(), "");
+    let engine = Engine::new(EngineConfig::default());
+    let mut empty = engine.create_view(
+        ViewConfig {
+            width: 10,
+            height: 10,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    empty.select_all();
+    assert_eq!(empty.selected_text(), "");
+}

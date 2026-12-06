@@ -229,6 +229,7 @@ pub(crate) fn place_marker<T: TextSystem>(
                 hittable: style.pointer_events == lode_css::PointerEvents::Auto,
                 skew: style.synthetic_skew(),
                 emphasis: None,
+                selection: None,
             }))
         }
     }

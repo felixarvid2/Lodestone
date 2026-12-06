@@ -224,6 +224,24 @@ pub struct TextFragment {
     pub skew: f32,
     /// `text-emphasis` marks over or under this fragment's characters, if it has any.
     pub emphasis: Option<Box<EmphasisMarks>>,
+    /// The selected part of this fragment (set by the engine before painting; layout leaves it
+    /// `None`). The painter draws the highlight behind the glyphs.
+    pub selection: Option<TextSelection>,
+}
+
+/// The selected span of a [`TextFragment`]: a horizontal interval of the fragment and the
+/// colours it is drawn with. A fragment holds glyphs of a single bidi level, so a selected range
+/// of its characters is always one contiguous interval.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextSelection {
+    /// Start of the highlight, px from the fragment's `origin.x` (before `end`).
+    pub start: f32,
+    /// End of the highlight, px from `origin.x`.
+    pub end: f32,
+    /// Fill behind the glyphs.
+    pub background: Color,
+    /// Text colour inside the highlight; `None` keeps the fragment's own colour.
+    pub color: Option<Color>,
 }
 
 /// One line box of an inline formatting context.

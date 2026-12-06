@@ -16,7 +16,7 @@ Status: **Accepted** (2026-12-06, D10 and D12 in [../DECISIONS.md](../DECISIONS.
 | N7 | Origins | Tuple for http(s); opaque for `data:`, `file:`, embedder `about:blank`, and by default `load_html`. |
 | N8 | Subresources | `<link rel=stylesheet>`, `<img>` (PNG/JPEG/GIF via `image`, no default features), decoded off-thread under limits; relayout on arrival. |
 | N9 | Hit testing | On the layout tree; contract adds `InlineFragment { node, rect }` per inline element per line and `LayoutBox.overflow`. |
-| N10 | Input | Pointer move/down/up, link activation (`LinkClick`), cursor/hover events, Tab focus over links, keyboard scroll. Selection and scroll containers deferred. |
+| N10 | Input | Pointer move/down/up, link activation (`LinkClick`), cursor/hover events, Tab focus over links, keyboard scroll. Scroll containers deferred. Text selection and copy: see `crates/lodestone/src/selection.rs` (drag, word and block click, Ctrl+A, `CopyRequested`, `::selection`, `user-select`). |
 | N11 | Display list | Flat list + `Image` items + vertical bin index. Clip/scroll tables designed, not built. CPU raster stays. |
 
 ## 1. Crate structure and embedder boundary
@@ -236,7 +236,7 @@ InputEvent::Key { key: Key, modifiers, pressed }        // Tab, Enter, arrows, P
   dragging, `scroll-behavior`, `overscroll-behavior`, scroll snap, `scrollIntoView` options,
   `overflow-anchor`, containers inside transforms keep working only through the untransformed
   extent, the DOM ancestor chain is used instead of the containing-block chain for chaining.
-- **Deferred**: selection, drag, touch, IME, context menus (the embedder can call
+- **Deferred**: selection in form fields, shift+arrow selection, drag and drop, touch, IME, context menus (the embedder can call
   `View::hit_test_link(x, y)`).
 
 ## 6. Display list

@@ -65,6 +65,7 @@ mod images;
 mod keyboard;
 mod pointer;
 mod scroll;
+mod selection;
 mod stylesheets;
 
 use std::collections::VecDeque;
@@ -192,6 +193,7 @@ impl Engine {
             load_finished_waiting: None,
             counters: DebugCounters::default(),
             pointer: pointer::PointerState::default(),
+            sel_input: selection::InputState::default(),
             _not_send: PhantomData,
         }
     }
@@ -598,6 +600,12 @@ pub enum ViewEvent {
     FormControlChanged {
         node: NodeHandle,
     },
+    /// The user asked to copy the selection (Ctrl or Meta + C): `text` is
+    /// [`View::selected_text`]. Never sent for an empty selection. The embedder puts it on the
+    /// clipboard; the engine does not touch it.
+    CopyRequested {
+        text: String,
+    },
     /// Non-fatal problems found while loading (HTML parse errors, CSS errors).
     Diagnostics {
         html_errors: usize,
@@ -742,12 +750,17 @@ struct Page {
     /// The document's origin: that of its URL, but opaque for HTML given to
     /// [`View::load_html`] and for error pages (see [`View::document_origin`]).
     origin: Origin,
+    /// The text selection (see the `selection` module); a new page starts without one.
+    selection: Option<selection::Selection>,
+    /// Some fragment of `layout` carries a selection mark that must be cleared.
+    selection_marked: bool,
 }
 
 impl Page {
     /// Rebuilds the display list, its index and the hit map for the viewport scrolled to
     /// `scroll_y`.
     fn rebuild_paint(&mut self, scroll_y: f32) {
+        self.apply_selection_marks();
         // Scrolled containers first (their content moves), then the sticky boxes, whose
         // scrollports are the (stationary) padding boxes.
         let scrolled = (!self.offsets.is_empty())
@@ -1096,6 +1109,8 @@ pub struct View {
     counters: DebugCounters,
     /// Hover, press, cursor and hovered link (see the `pointer` module).
     pointer: pointer::PointerState,
+    /// Selection drag and click counting (see the `selection` module).
+    sel_input: selection::InputState,
     /// Keeps the view `!Send` on purpose (single-threaded embedding model).
     _not_send: PhantomData<Rc<()>>,
 }
@@ -2039,6 +2054,7 @@ impl View {
         }
         self.page = Some(page);
         self.pointer.reset();
+        self.sel_input.reset();
         self.scroll_y = 0.0;
         self.events.push_back(ViewEvent::UrlChanged {
             nav,
@@ -2193,6 +2209,8 @@ impl View {
             dirty: DirtySet::default(),
             title,
             origin,
+            selection: None,
+            selection_marked: false,
         };
         page.blocked_at_build = loaded.newly_blocked;
         page.refresh_scroll();
