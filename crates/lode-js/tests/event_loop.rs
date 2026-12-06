@@ -1,0 +1,530 @@
+//! The event loop: tasks, microtasks, timers on a fake clock, caps and runaway tasks.
+
+use std::time::Duration;
+
+use lode_js::{
+    EventLoop, JsError, LimitKind, Limits, LoopLimits, QueueError, TaskReport, TaskSource, Value,
+};
+
+fn new_loop() -> EventLoop {
+    EventLoop::new(Limits::default(), LoopLimits::default())
+}
+
+fn run(l: &mut EventLoop, src: &str) -> TaskReport {
+    l.queue_script(src).unwrap();
+    l.run_next_task().expect("a task was queued")
+}
+
+fn log(l: &mut EventLoop) -> String {
+    match l.js_mut().eval("log.join(',')") {
+        Ok(Value::String(s)) => s,
+        other => panic!("log: {other:?}"),
+    }
+}
+
+#[test]
+fn microtasks_run_before_the_next_task() {
+    let mut l = new_loop();
+    run(&mut l, "var log = [];");
+    l.queue_script("log.push('A'); Promise.resolve().then(() => log.push('micro-A'));")
+        .unwrap();
+    l.queue_script("log.push('B');").unwrap();
+    let reports = l.run_until_idle();
+    assert_eq!(reports.len(), 2);
+    assert_eq!(log(&mut l), "A,micro-A,B");
+    assert_eq!(l.queued_microtasks(), 0);
+}
+
+#[test]
+fn microtasks_chain_and_run_after_a_throwing_script() {
+    let mut l = new_loop();
+    run(&mut l, "var log = [];");
+    let r = run(
+        &mut l,
+        "Promise.resolve().then(() => { log.push(1); return Promise.resolve(); })\
+         .then(() => log.push(2)); throw new Error('x');",
+    );
+    assert!(matches!(r.result, Err(JsError::Thrown(_))));
+    assert_eq!(log(&mut l), "1,2");
+}
+
+#[test]
+fn timers_fire_in_due_order_then_creation_order() {
+    let mut l = new_loop();
+    run(
+        &mut l,
+        "var log = [];\
+         setTimeout(() => log.push('c'), 30);\
+         setTimeout(() => log.push('a'), 10);\
+         setTimeout(() => log.push('b1'), 20);\
+         setTimeout(() => log.push('b2'), 20);",
+    );
+    assert!(l.run_until_idle().is_empty(), "nothing is due at t = 0");
+    assert_eq!(l.next_timer_due(), Some(10));
+    let reports = l.run_until(25);
+    assert_eq!(reports.len(), 3);
+    assert_eq!(log(&mut l), "a,b1,b2");
+    assert_eq!(l.now(), 25);
+    l.run_until(1000);
+    assert_eq!(log(&mut l), "a,b1,b2,c");
+    assert_eq!(l.timer_count(), 0);
+}
+
+#[test]
+fn timer_callback_gets_arguments_and_ids_are_positive_and_distinct() {
+    let mut l = new_loop();
+    run(
+        &mut l,
+        "var log = []; var ids = [setTimeout((x, y) => log.push(x + y), 0, 'p', 'q'), \
+         setTimeout(() => {}, 0), setInterval(() => {}, 1000)];",
+    );
+    assert_eq!(
+        l.js_mut().eval("ids.join(',')"),
+        Ok(Value::String("1,2,3".into()))
+    );
+    l.run_until_idle();
+    assert_eq!(log(&mut l), "pq");
+}
+
+#[test]
+fn timers_tasks_get_their_microtasks_before_the_next_timer() {
+    let mut l = new_loop();
+    run(
+        &mut l,
+        "var log = [];\
+         setTimeout(() => { log.push('t1'); Promise.resolve().then(() => log.push('m1')); }, 5);\
+         setTimeout(() => log.push('t2'), 5);",
+    );
+    l.run_until(5);
+    assert_eq!(log(&mut l), "t1,m1,t2");
+}
+
+#[test]
+fn clear_timeout_and_clear_interval() {
+    let mut l = new_loop();
+    run(
+        &mut l,
+        "var log = [];\
+         var a = setTimeout(() => log.push('a'), 10);\
+         var b = setInterval(() => log.push('b'), 10);\
+         clearTimeout(a);\
+         clearTimeout(12345); clearTimeout('x'); clearTimeout(); clearTimeout(null);",
+    );
+    assert_eq!(l.timer_count(), 1);
+    l.run_until(35);
+    assert_eq!(log(&mut l), "b,b,b");
+    // Either clear function clears either kind of timer.
+    run(&mut l, "clearTimeout(b);");
+    assert_eq!(l.timer_count(), 0);
+    l.run_until(500);
+    assert_eq!(log(&mut l), "b,b,b");
+}
+
+#[test]
+fn a_timer_cleared_after_it_became_due_does_not_run() {
+    let mut l = new_loop();
+    run(
+        &mut l,
+        "var log = [];\
+         var t2;\
+         setTimeout(() => { log.push('t1'); clearTimeout(t2); }, 5);\
+         t2 = setTimeout(() => log.push('t2'), 5);",
+    );
+    let reports = l.run_until(5);
+    assert_eq!(reports.len(), 1, "the cleared timer is skipped silently");
+    assert_eq!(log(&mut l), "t1");
+}
+
+#[test]
+fn an_interval_can_clear_itself() {
+    let mut l = new_loop();
+    run(
+        &mut l,
+        "var log = []; var n = 0; var id = setInterval(() => { log.push(++n); if (n == 3) clearInterval(id); }, 10);",
+    );
+    l.run_until(1000);
+    assert_eq!(log(&mut l), "1,2,3");
+    assert_eq!(l.timer_count(), 0);
+}
+
+/// Times (on the fake clock) at which a self-re-arming `setTimeout(f, 0)` chain fires.
+#[test]
+fn nested_timeouts_are_clamped_to_4ms_after_five_levels() {
+    let mut l = new_loop();
+    run(
+        &mut l,
+        "var log = []; var n = 0;\
+         function f() { log.push(n++); if (n < 9) setTimeout(f, 0); }\
+         setTimeout(f, 0);",
+    );
+    // Levels 1 to 5 are not clamped: all due at t = 0 and run in one idle pass.
+    let at0 = l.run_until_idle();
+    assert_eq!(at0.len(), 5, "levels 1..=5 fire without waiting");
+    assert_eq!(l.next_timer_due(), Some(4), "level 6 waits 4 ms");
+    l.set_time(3);
+    assert!(l.run_until_idle().is_empty());
+    l.set_time(4);
+    assert_eq!(l.run_until_idle().len(), 1);
+    assert_eq!(l.next_timer_due(), Some(8));
+    l.run_until(100);
+    assert_eq!(log(&mut l), "0,1,2,3,4,5,6,7,8");
+}
+
+#[test]
+fn a_larger_delay_is_not_changed_by_the_clamp() {
+    let mut l = new_loop();
+    run(
+        &mut l,
+        "var n = 0; function f() { if (++n < 8) setTimeout(f, 10); } setTimeout(f, 10);",
+    );
+    // 10 ms is above the clamp at every level: due times are 10, 20, 30, ...
+    for k in 1..=3 {
+        assert_eq!(l.next_timer_due(), Some(10 * k));
+        l.run_until(10 * k);
+    }
+}
+
+#[test]
+fn set_interval_nesting_raises_the_level_and_clamps() {
+    let mut l = new_loop();
+    run(&mut l, "var n = 0; setInterval(() => { n++; }, 0);");
+    // Fires at level 1..=5 at t = 0, then every 4 ms.
+    assert_eq!(l.run_until_idle().len(), 5);
+    assert_eq!(l.next_timer_due(), Some(4));
+    assert_eq!(l.run_until(12).len(), 3, "t = 4, 8 and 12");
+    assert_eq!(l.js_mut().eval("n"), Ok(Value::Number(8.0)));
+}
+
+#[test]
+fn delay_conversion() {
+    let mut l = new_loop();
+    run(
+        &mut l,
+        "setTimeout(() => {}, -5); setTimeout(() => {}, NaN); setTimeout(() => {}, '7');\
+         setTimeout(() => {}, 1e12); setTimeout(() => {});",
+    );
+    let reports = l.run_until_idle();
+    assert_eq!(reports.len(), 3, "negative, NaN and missing delays are 0");
+    assert_eq!(l.next_timer_due(), Some(7));
+    l.run_until(7);
+    assert_eq!(
+        l.next_timer_due(),
+        Some(i32::MAX as u64),
+        "huge delays are clamped"
+    );
+}
+
+#[test]
+fn bad_handlers_throw() {
+    let mut l = new_loop();
+    for src in [
+        "setTimeout('code', 0)",
+        "setTimeout()",
+        "setInterval(null)",
+        "setTimeout({}, 1)",
+    ] {
+        let r = run(&mut l, src);
+        assert!(
+            matches!(r.result, Err(JsError::Thrown(m)) if m.contains("TypeError")),
+            "{src}"
+        );
+    }
+    assert_eq!(l.timer_count(), 0);
+}
+
+#[test]
+fn the_clock_never_goes_backwards() {
+    let mut l = new_loop();
+    l.set_time(50);
+    l.set_time(10);
+    assert_eq!(l.now(), 50);
+    run(&mut l, "var t = 0; setTimeout(() => { t = 1; }, 5);");
+    assert_eq!(
+        l.next_timer_due(),
+        Some(55),
+        "relative to the clock when it was set"
+    );
+}
+
+#[test]
+fn a_throwing_callback_is_reported_and_the_loop_goes_on() {
+    let mut l = new_loop();
+    run(
+        &mut l,
+        "var log = []; setTimeout(() => { throw new Error('boom'); }, 1); setTimeout(() => log.push('ok'), 2);",
+    );
+    let reports = l.run_until(2);
+    assert_eq!(reports.len(), 2);
+    assert!(matches!(&reports[0].result, Err(JsError::Thrown(m)) if m.contains("boom")));
+    assert_eq!(reports[0].source, TaskSource::Timer { id: 1 });
+    assert_eq!(reports[1].result, Ok(Value::Undefined));
+    assert_eq!(log(&mut l), "ok");
+    assert!(!l.is_poisoned());
+}
+
+// ---- caps ----
+
+#[test]
+fn the_task_queue_is_capped() {
+    let mut l = EventLoop::new(
+        Limits::default(),
+        LoopLimits {
+            max_tasks: 3,
+            ..LoopLimits::default()
+        },
+    );
+    for _ in 0..3 {
+        l.queue_script("1").unwrap();
+    }
+    assert_eq!(l.queue_script("1"), Err(QueueError::Full));
+    assert_eq!(l.queued_tasks(), 3);
+    assert!(l.run_next_task().is_some());
+    l.queue_script("1").unwrap();
+}
+
+#[test]
+fn the_timer_count_is_capped() {
+    let mut l = EventLoop::new(
+        Limits::default(),
+        LoopLimits {
+            max_timers: 4,
+            ..LoopLimits::default()
+        },
+    );
+    let r = run(
+        &mut l,
+        "var n = 0; try { for (var i = 0; i < 10; i++) { setTimeout(() => {}, 100); n++; } } catch (e) { var err = String(e); }",
+    );
+    assert!(r.result.is_ok());
+    assert_eq!(l.js_mut().eval("n"), Ok(Value::Number(4.0)));
+    assert_eq!(
+        l.js_mut().eval("err"),
+        Ok(Value::String("RangeError: too many timers".into()))
+    );
+    // A cleared timer frees a slot.
+    run(&mut l, "clearTimeout(1); setTimeout(() => {}, 100);");
+    assert_eq!(l.timer_count(), 4);
+}
+
+#[test]
+fn timer_arguments_are_capped() {
+    let mut l = EventLoop::new(
+        Limits::default(),
+        LoopLimits {
+            max_timer_args: 2,
+            ..LoopLimits::default()
+        },
+    );
+    let r = run(&mut l, "setTimeout(() => {}, 0, 1, 2, 3)");
+    assert!(matches!(r.result, Err(JsError::Thrown(m)) if m.contains("too many timer arguments")));
+    assert!(run(&mut l, "setTimeout(() => {}, 0, 1, 2)").result.is_ok());
+}
+
+#[test]
+fn run_until_idle_stops_at_the_per_run_cap() {
+    let mut l = EventLoop::new(
+        Limits::default(),
+        LoopLimits {
+            max_tasks_per_run: 3,
+            ..LoopLimits::default()
+        },
+    );
+    for _ in 0..5 {
+        l.queue_script("1").unwrap();
+    }
+    assert_eq!(l.run_until_idle().len(), 3);
+    assert_eq!(l.run_until_idle().len(), 2);
+}
+
+#[test]
+fn the_microtask_queue_is_capped_and_overflow_poisons() {
+    let mut l = EventLoop::new(
+        Limits::default(),
+        LoopLimits {
+            max_microtasks: 10,
+            ..LoopLimits::default()
+        },
+    );
+    let r = run(
+        &mut l,
+        "for (var i = 0; i < 100; i++) Promise.resolve().then(() => {});",
+    );
+    assert_eq!(
+        r.result,
+        Err(JsError::LimitExceeded(LimitKind::MicrotaskQueue))
+    );
+    assert!(l.is_poisoned());
+    assert_eq!(l.queued_microtasks(), 0);
+    assert_eq!(l.queue_script("1"), Err(QueueError::Poisoned));
+    assert!(l.run_next_task().is_none());
+}
+
+#[test]
+fn an_endless_promise_chain_is_stopped() {
+    let mut l = EventLoop::new(
+        Limits::default(),
+        LoopLimits {
+            max_microtasks_per_checkpoint: 1000,
+            ..LoopLimits::default()
+        },
+    );
+    let r = run(
+        &mut l,
+        "var n = 0; function f() { n++; Promise.resolve().then(f); } f();",
+    );
+    assert_eq!(
+        r.result,
+        Err(JsError::LimitExceeded(LimitKind::MicrotaskCount))
+    );
+    assert!(l.is_poisoned());
+}
+
+#[test]
+fn a_long_but_finite_promise_chain_is_fine() {
+    let mut l = new_loop();
+    let r = run(
+        &mut l,
+        "var n = 0; function f() { if (++n < 5000) Promise.resolve().then(f); } f();",
+    );
+    assert_eq!(r.result, Ok(Value::Undefined));
+    assert_eq!(l.js_mut().eval("n"), Ok(Value::Number(5000.0)));
+}
+
+// ---- runaway tasks ----
+
+#[test]
+fn a_runaway_script_task_is_stopped_and_the_loop_is_poisoned() {
+    let mut l = EventLoop::new(
+        Limits {
+            loop_iteration_limit: u64::MAX,
+            deadline: Some(Duration::from_millis(100)),
+            ..Limits::default()
+        },
+        LoopLimits::default(),
+    );
+    l.queue_script("while (true) {}").unwrap();
+    l.queue_script("1").unwrap();
+    let r = l.run_next_task().unwrap();
+    assert_eq!(r.source, TaskSource::Script);
+    assert_eq!(r.result, Err(JsError::DeadlineExceeded));
+    assert!(l.is_poisoned());
+    assert!(
+        l.run_next_task().is_none(),
+        "no task runs on a poisoned context"
+    );
+}
+
+#[test]
+fn a_runaway_timer_callback_is_stopped_by_the_deadline() {
+    let mut l = EventLoop::new(
+        Limits {
+            loop_iteration_limit: u64::MAX,
+            deadline: Some(Duration::from_millis(100)),
+            ..Limits::default()
+        },
+        LoopLimits::default(),
+    );
+    run(&mut l, "setTimeout(() => { while (true) {} }, 5);");
+    let reports = l.run_until(5);
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].source, TaskSource::Timer { id: 1 });
+    assert_eq!(reports[0].result, Err(JsError::DeadlineExceeded));
+    assert!(l.is_poisoned());
+}
+
+#[test]
+fn a_loop_limit_error_in_a_timer_does_not_poison() {
+    let mut l = EventLoop::new(
+        Limits {
+            loop_iteration_limit: 1000,
+            ..Limits::default()
+        },
+        LoopLimits::default(),
+    );
+    run(
+        &mut l,
+        "setTimeout(() => { for (;;) {} }, 1); setTimeout(() => { globalThis.ok = 1; }, 2);",
+    );
+    let reports = l.run_until(2);
+    assert_eq!(reports.len(), 2);
+    assert_eq!(
+        reports[0].result,
+        Err(JsError::LimitExceeded(LimitKind::LoopIteration))
+    );
+    assert_eq!(reports[1].result, Ok(Value::Undefined));
+    assert!(!l.is_poisoned());
+}
+
+#[test]
+fn a_slow_microtask_chain_is_stopped_by_the_deadline() {
+    let mut l = EventLoop::new(
+        Limits {
+            deadline: Some(Duration::from_millis(50)),
+            ..Limits::default()
+        },
+        LoopLimits {
+            max_microtasks_per_checkpoint: usize::MAX,
+            ..LoopLimits::default()
+        },
+    );
+    // Every job is cheap, but the chain never ends; only the clock stops it.
+    let r = run(&mut l, "function f() { Promise.resolve().then(f); } f();");
+    assert_eq!(r.result, Err(JsError::DeadlineExceeded));
+    assert!(l.is_poisoned());
+}
+
+#[test]
+fn the_trampoline_does_nothing_for_page_script() {
+    let mut l = new_loop();
+    let r = run(
+        &mut l,
+        "var log = []; __lodeRunTimer(); __lodeRunTimer(); 1",
+    );
+    assert_eq!(r.result, Ok(Value::Number(1.0)));
+    assert_eq!(l.timer_count(), 0);
+}
+
+/// Deep JS recursion inside a timer callback and inside a promise reaction stops at the recursion
+/// limit. Boa recurses on the native stack here, so this runs on an explicit big stack like the
+/// recursion tests of the gate.
+#[test]
+fn runaway_recursion_in_timers_and_microtasks_is_a_limit_error() {
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            let mut l = new_loop();
+            run(
+                &mut l,
+                "function r() { return r() + 1; }\
+                 setTimeout(() => { r(); }, 1);\
+                 setTimeout(() => { Promise.resolve().then(() => r()); }, 2);\
+                 setTimeout(() => { globalThis.after = 1; }, 3);",
+            );
+            let reports = l.run_until(3);
+            assert_eq!(reports.len(), 3);
+            assert_eq!(
+                reports[0].result,
+                Err(JsError::LimitExceeded(LimitKind::Recursion))
+            );
+            // A limit error is not an exception: it escapes the promise reaction and fails the
+            // task whose checkpoint ran it (the other queued jobs still ran).
+            assert_eq!(
+                reports[1].result,
+                Err(JsError::LimitExceeded(LimitKind::Recursion))
+            );
+            assert_eq!(reports[2].result, Ok(Value::Undefined));
+            assert!(!l.is_poisoned());
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn a_plain_context_has_no_timers() {
+    let mut c = lode_js::JsContext::new(Limits::default());
+    assert_eq!(
+        c.eval("typeof setTimeout + typeof document"),
+        Ok(Value::String("undefinedundefined".into()))
+    );
+}

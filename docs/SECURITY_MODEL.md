@@ -1119,6 +1119,34 @@ wires it in at phase 7 (measurements in `docs/design/JS_GATE.md`):
   length cap, so `s += s` makes the allocator fail and the process abort. Both need a sandboxed
   renderer process or an address-space limit (D12), or upstream changes.
 
+#### Event loop and DOM wrapper caps (`lode-js`, phase 7 groundwork)
+
+Still unwired: no page script runs. These bound a script once `lodestone` hosts an `EventLoop`
+(`LoopLimits`, `lode_js::dom`):
+
+- Queued tasks: 1024 (`max_tasks`); `queue_script` returns `QueueError::Full` beyond it.
+- Live timers: 512 (`max_timers`); `setTimeout` / `setInterval` throw a `RangeError` beyond it.
+  Timer ids are never reused and stop at 2^31 - 1. A timer delay is clamped to `i32::MAX` ms; a
+  timer nested more than 5 levels deep waits at least 4 ms, so a self-re-arming `setTimeout(f, 0)`
+  cannot spin. Extra `setTimeout` arguments: 64 (`max_timer_args`).
+- Promise jobs queued: 65 536 (`max_microtasks`); one more drops the job and **poisons** the
+  context. Promise jobs per microtask checkpoint: 100 000 (`max_microtasks_per_checkpoint`; stops
+  `function f(){ Promise.resolve().then(f) }`), one more poisons the context. The checkpoint also
+  checks the task's wall-clock deadline between jobs (a single long job is still only bounded by
+  the gate's limits).
+- Tasks one `run_until_idle` / `run_until` call runs: 10 000 (`max_tasks_per_run`); the rest stay
+  queued, so the host regains control.
+- Every task (script or timer callback) runs under the gate's `Limits`, including the deadline;
+  a task that exceeds it, or a microtask overflow, poisons the context and the loop stops.
+  Timer callbacks are entered through a bytecode trampoline so that the deadline reaches them.
+- DOM wrappers: `getElementById` scans at most 1 000 000 nodes; attribute names at most 1024
+  bytes, values 1 MiB, 1024 attributes per element; `setAttribute` rejects names with whitespace,
+  control characters or any of `/ > < = " '`. A wrapper holds one pin on its node, so a script
+  can keep at most as many nodes alive as the document has (no new allocation of nodes). A
+  wrapper of a freed node throws; a document borrowed by the host makes wrapper calls throw instead
+  of panicking. Not bounded: the number of live wrappers (bounded by the document size) and the
+  Boa heap (see above).
+
 ## Review checklist (planned)
 
 Before a change is merged, a reviewer checks:

@@ -682,7 +682,7 @@ note = "`Content-Security-Policy` header (all fields, comma-separated policies, 
 [[category.feature]]
 name = "JavaScript"
 status = "planned"
-note = "Not supported: pages run no JavaScript, there is no `<script>` handling, DOM bindings or event loop. Phase 7 (Boa, D11). The evaluation gate is done (`crates/lode-js`, not wired into the engine; pass with caveats, see docs/design/JS_GATE.md)"
+note = "Not supported: pages run no JavaScript, there is no `<script>` handling, DOM bindings or event loop. Phase 7 (Boa, D11). The evaluation gate is done (pass with caveats), and `crates/lode-js` has groundwork that is not wired into the engine: an event loop (tasks, bounded microtasks, timers on a caller-supplied clock) and DOM wrappers over `lode_dom::Document` (identity map, pins, nine bindings). See docs/design/JS_GATE.md"
 
 [[category.feature]]
 name = "Forms and form controls"

@@ -21,7 +21,7 @@ Last updated: 2026-12-06
 | 4 | Layout | **Implemented** (minimal scope; block and inline layout) |
 | 5 | Paint and render (tiny-skia; wgpu evaluation later) | **Implemented** (minimal scope; CPU only) |
 | 6 | Resource loading, navigation, input, security boundaries | **In progress** (M3.0 done: `View::pump`, waker, `NavigationId`; M3.1, M3.3 and M3.4 done in `lode-net`: policy, origins, `data:`, `file:` loader, `Fetcher` trait, redirect driver, MIME sniffing subset, and the ureq `HttpFetcher` behind feature `http-client`; M3.2 done: worker pool and async navigation through an embedder `Fetcher`; M3.3 and M3.4 wired into `View` navigation (redirects, sniffing, `text/plain`, optional built-in error page) and the shell's `--allow-network`; M3.7 part 1 done: `<img>` from `data:` and `file:`; M3.7 part 2 done: asynchronous `http(s)` images, see [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md)) |
-| 7 | JavaScript (evaluate Boa; DOM bindings) | **Planned** |
+| 7 | JavaScript (evaluate Boa; DOM bindings) | **Planned** (gate done; event loop and wrapper groundwork in `lode-js`, not wired) |
 | 8 | Ferrite integration (opt-in engine after M3, see D14) | **Planned** |
 
 ## Milestone 1: minimal pipeline
@@ -1856,9 +1856,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   is **done: pass with caveats** (2026-12-06, `docs/design/JS_GATE.md`): `crates/lode-js` wraps
   `boa_engine` 0.22.0 with source, nesting, loop, recursion, stack and wall-clock limits and a
   benchmark example. It is **not** wired into `lodestone` or `lode-shell`, there are no DOM
-  bindings, no event loop and no `<script>` handling: pages still run no JavaScript. Caveats that
-  phase 7 must solve: no interrupt for long native calls, no heap cap (allocation failure aborts), a
-  recursive parser that needs a nesting guard and a large script-thread stack.
+  bindings in the engine, no event loop in the engine and no `<script>` handling: pages still run no
+  JavaScript. Caveats that phase 7 must solve: no interrupt for long native calls, no heap cap
+  (allocation failure aborts), a recursive parser that needs a nesting guard and a large
+  script-thread stack.
+  Phase 7 groundwork, **inside `lode-js` only and wired to nothing** (see "Phase 7 groundwork" in
+  `docs/design/JS_GATE.md`): `EventLoop` (task queue, bounded microtask queue drained after every
+  task and script, `setTimeout` / `setInterval` / `clearTimeout` / `clearInterval` with the 4 ms
+  clamp after 5 nesting levels, on a caller-supplied clock, every task under the gate's limits and
+  deadline) and a DOM wrapper layer over `Rc<RefCell<lode_dom::Document>>` (identity map of weak
+  pointers, a pin per wrapper released through the Boa finalizer plus an explicit sweep, stale
+  wrappers throw, `document`, `documentElement`, `getElementById`, `parentNode`, `firstChild`,
+  `nextSibling`, `nodeType`, `nodeName`, `textContent` (get), `getAttribute`, `setAttribute`,
+  `removeAttribute`). Not done: `<script>` loading and ordering, `window`, events and listeners,
+  `Node` / `Element` constructors, collections, `textContent` assignment, tree mutation methods,
+  `lodestone` ownership of a script context, `requestAnimationFrame`, string timer handlers.
 - Ferrite integration: **Planned** (phase 8, explicit approval required)
 
 ## Next steps

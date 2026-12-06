@@ -1,0 +1,664 @@
+//! The script event loop (I9 of `docs/design/INVALIDATION_AND_NODE_IDS.md`): a task queue, a
+//! bounded microtask queue and timers around one [`JsContext`]. Not wired into the engine.
+//!
+//! # Model
+//!
+//! - A **task** is one script ([`EventLoop::queue_script`]) or one timer callback. Tasks run one at
+//!   a time, in the order they were queued; due timers are appended to the queue when the loop is
+//!   asked for the next task ([`EventLoop::run_next_task`]).
+//! - After every task (and, inside [`JsContext::eval`], after every script) the **microtask
+//!   checkpoint** drains the promise-job queue completely, so promise reactions run before the next
+//!   task. Boa's own FIFO executor is replaced by [`Microtasks`], which bounds the queue and the
+//!   work of one checkpoint and checks the task's wall-clock deadline between jobs.
+//! - **Timers** (`setTimeout`, `setInterval`, `clearTimeout`, `clearInterval`) follow HTML's
+//!   "timer initialization steps" for what is implemented: ids are positive integers that are
+//!   never reused, a timer created at nesting level above 5 waits at least 4 ms, `setInterval`
+//!   re-arms itself after its callback (and raises the nesting level each time), and both clear
+//!   functions clear either kind. Not implemented: string handlers (`setTimeout("code")` throws a
+//!   `TypeError`), `requestAnimationFrame`, `queueMicrotask`, throttling of background pages.
+//! - The **clock is the caller's**: [`EventLoop::set_time`] moves it (never backwards); timers are
+//!   due when their time is `<=` the clock. Nothing here sleeps, so tests run instantly and a host
+//!   decides how to map real time onto it. The task *deadline* ([`Limits::deadline`]) is wall-clock
+//!   time and independent of that clock.
+//!
+//! # Budgets
+//!
+//! Each task runs through [`JsContext::eval`], so it is under [`Limits`] (loop, recursion, stack,
+//! deadline checked every `budget` cycles). A timer callback is entered from a small JS trampoline
+//! so that the call is a bytecode-to-bytecode call inside the budgeted evaluation (a native
+//! `Function.prototype.call` would run the callback on Boa's unbudgeted synchronous path). A task
+//! that trips the deadline, or whose microtasks overflow a cap, **poisons** the context: the
+//! loop then refuses new tasks and returns nothing more. Other errors (a throw, a loop-limit
+//! error) are reported in the [`TaskReport`] and the loop continues.
+//!
+//! # Caps ([`LoopLimits`])
+//!
+//! | Cap | Default |
+//! |---|---|
+//! | queued tasks | 1024 |
+//! | live timers | 512 |
+//! | extra arguments of one `setTimeout` | 64 |
+//! | queued promise jobs | 65 536 |
+//! | promise jobs per checkpoint | 100 000 |
+//! | tasks run by one `run_until_idle` / `run_until` call | 10 000 |
+//! | timer delay | clamped to `i32::MAX` ms |
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::rc::Rc;
+use std::time::Instant;
+
+use boa_engine::job::{Job, JobExecutor, PromiseJob};
+use boa_engine::object::ObjectInitializer;
+use boa_engine::object::builtins::JsArray;
+use boa_engine::property::Attribute;
+use boa_engine::{
+    Context, JsNativeError, JsObject, JsResult, JsValue, NativeFunction, Script, Source, js_string,
+};
+
+use crate::{JsContext, JsError, Limits, Value};
+
+/// Caps of an [`EventLoop`]; see the module documentation for the defaults.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoopLimits {
+    /// Tasks waiting in the queue (scripts and timers that became due).
+    pub max_tasks: usize,
+    /// Live timers (`setTimeout` and `setInterval` that were not cleared or fired).
+    pub max_timers: usize,
+    /// Extra arguments a timer passes to its callback.
+    pub max_timer_args: usize,
+    /// Promise jobs waiting in the microtask queue. One more poisons the context.
+    pub max_microtasks: usize,
+    /// Promise jobs one microtask checkpoint may run (stops endless promise chains). One more
+    /// poisons the context.
+    pub max_microtasks_per_checkpoint: usize,
+    /// Tasks one call of [`EventLoop::run_until_idle`] or [`EventLoop::run_until`] runs; the rest
+    /// stay queued for the next call.
+    pub max_tasks_per_run: usize,
+}
+
+impl Default for LoopLimits {
+    fn default() -> Self {
+        Self {
+            max_tasks: 1024,
+            max_timers: 512,
+            max_timer_args: 64,
+            max_microtasks: 65_536,
+            max_microtasks_per_checkpoint: 100_000,
+            max_tasks_per_run: 10_000,
+        }
+    }
+}
+
+/// Why a task could not be queued.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum QueueError {
+    /// [`LoopLimits::max_tasks`] tasks are waiting.
+    Full,
+    /// A deadline or microtask cap poisoned the context; the loop is finished.
+    Poisoned,
+}
+
+impl std::fmt::Display for QueueError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Full => "task queue is full",
+            Self::Poisoned => "the script context is poisoned",
+        })
+    }
+}
+
+impl std::error::Error for QueueError {}
+
+/// What a finished task was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TaskSource {
+    /// A script queued with [`EventLoop::queue_script`].
+    Script,
+    /// The callback of the timer with this id.
+    Timer { id: u32 },
+}
+
+/// The outcome of one task.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TaskReport {
+    pub source: TaskSource,
+    /// The completion value of a script (always `Undefined` for a timer) or why it failed.
+    pub result: Result<Value, JsError>,
+}
+
+// ---- microtasks ----
+
+/// Why a checkpoint stopped early.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stop {
+    Deadline,
+    QueueFull,
+    TooManyJobs,
+}
+
+/// Boa's job executor with bounds: a capped FIFO of promise jobs, a per-checkpoint job count, and
+/// a wall-clock deadline checked between jobs. Jobs of other kinds (async jobs, Boa's own timer
+/// jobs, finalization-registry cleanup) are counted and dropped: nothing in this crate creates
+/// them, and `lode-js` has no event source that could complete them.
+#[derive(Debug)]
+pub(crate) struct Microtasks {
+    queue: RefCell<VecDeque<PromiseJob>>,
+    max_queued: usize,
+    max_per_checkpoint: usize,
+    deadline: Cell<Option<Instant>>,
+    stop: Cell<Option<Stop>>,
+    dropped_other: Cell<usize>,
+}
+
+impl Microtasks {
+    fn new(limits: &LoopLimits) -> Self {
+        Self {
+            queue: RefCell::new(VecDeque::new()),
+            max_queued: limits.max_microtasks,
+            max_per_checkpoint: limits.max_microtasks_per_checkpoint,
+            deadline: Cell::new(None),
+            stop: Cell::new(None),
+            dropped_other: Cell::new(0),
+        }
+    }
+
+    /// Starts a checkpoint under the task's `deadline`.
+    pub(crate) fn begin(&self, deadline: Option<Instant>) {
+        self.deadline.set(deadline);
+    }
+
+    /// The reason the last checkpoint (or an enqueue since) gave up, if any; clears it.
+    pub(crate) fn take_stop(&self) -> Option<Stop> {
+        self.stop.take()
+    }
+
+    fn len(&self) -> usize {
+        self.queue.borrow().len()
+    }
+}
+
+impl JobExecutor for Microtasks {
+    fn enqueue_job(self: Rc<Self>, job: Job, _: &mut Context) {
+        match job {
+            Job::PromiseJob(p) => {
+                let mut q = self.queue.borrow_mut();
+                if q.len() >= self.max_queued {
+                    self.stop.set(Some(Stop::QueueFull));
+                } else {
+                    q.push_back(p);
+                }
+            }
+            _ => self.dropped_other.set(self.dropped_other.get() + 1),
+        }
+    }
+
+    fn run_jobs(self: Rc<Self>, context: &mut Context) -> JsResult<()> {
+        let mut ran = 0usize;
+        let mut first_error = None;
+        loop {
+            // The borrow ends here: a job may enqueue more jobs.
+            let Some(job) = self.queue.borrow_mut().pop_front() else {
+                break;
+            };
+            ran += 1;
+            if ran > self.max_per_checkpoint {
+                self.stop.set(Some(Stop::TooManyJobs));
+                self.queue.borrow_mut().clear();
+                break;
+            }
+            if self.deadline.get().is_some_and(|d| Instant::now() >= d) {
+                self.stop.set(Some(Stop::Deadline));
+                self.queue.borrow_mut().clear();
+                break;
+            }
+            if let Err(e) = job.call(context) {
+                first_error.get_or_insert(e);
+            }
+        }
+        if self.stop.get() == Some(Stop::QueueFull) {
+            // Something was dropped while enqueueing: the rest of the queue is not trustworthy.
+            self.queue.borrow_mut().clear();
+        }
+        context.clear_kept_objects();
+        first_error.map_or(Ok(()), Err)
+    }
+}
+
+// ---- timers ----
+
+/// A nested timer (level above 5) waits at least this long (HTML, timer initialization steps).
+const NESTING_CLAMP_MS: u64 = 4;
+/// Nesting level above which the clamp applies.
+const NESTING_CLAMP_LEVEL: u32 = 5;
+
+struct Timer {
+    callback: JsObject,
+    args: Vec<JsValue>,
+    /// Time of the next firing, on the caller's clock.
+    due: u64,
+    /// `Some(interval)` for `setInterval`.
+    interval: Option<u64>,
+    /// HTML's timer nesting level of the next firing.
+    nesting: u32,
+    /// Whether the timer waits in the schedule (false while its task is queued or running).
+    scheduled: bool,
+    seq: u64,
+}
+
+struct Pending {
+    callback: JsObject,
+    args: Vec<JsValue>,
+}
+
+/// State shared between the loop and the native timer functions (kept in the context's host data).
+struct LoopState {
+    limits: LoopLimits,
+    now: Cell<u64>,
+    /// Nesting level of the task that is running (0 for scripts).
+    nesting: Cell<u32>,
+    timers: RefCell<HashMap<u32, Timer>>,
+    /// `(due, seq, id)` of the scheduled timers, earliest first.
+    schedule: RefCell<BTreeSet<(u64, u64, u32)>>,
+    next_id: Cell<u32>,
+    next_seq: Cell<u64>,
+    /// The callback the next trampoline call runs; taken once.
+    pending: RefCell<Option<Pending>>,
+}
+
+/// Host-data wrapper (the context stores `Any`).
+struct LoopHandle(Rc<LoopState>);
+
+fn state(ctx: &Context) -> JsResult<Rc<LoopState>> {
+    ctx.get_data::<LoopHandle>()
+        .map(|h| h.0.clone())
+        .ok_or_else(|| JsNativeError::typ().with_message("no event loop").into())
+}
+
+fn range_error(msg: &str) -> boa_engine::JsError {
+    JsNativeError::range().with_message(msg.to_string()).into()
+}
+
+impl LoopState {
+    fn schedule_timer(&self, id: u32, t: &mut Timer) {
+        t.scheduled = true;
+        self.schedule.borrow_mut().insert((t.due, t.seq, id));
+    }
+
+    fn new_seq(&self) -> u64 {
+        let s = self.next_seq.get();
+        self.next_seq.set(s + 1);
+        s
+    }
+}
+
+/// Converts the `delay` argument as `setTimeout` does (a `long`, negative and NaN become 0).
+fn delay_ms(v: &JsValue, ctx: &mut Context) -> JsResult<u64> {
+    let n = if v.is_undefined() {
+        0.0
+    } else {
+        v.to_number(ctx)?
+    };
+    Ok(if n.is_nan() || n <= 0.0 {
+        0
+    } else {
+        n.min(f64::from(i32::MAX)) as u64
+    })
+}
+
+/// HTML: "if nesting level is greater than 5, and timeout is less than 4, set timeout to 4".
+fn clamp_delay(delay: u64, level: u32) -> u64 {
+    if level > NESTING_CLAMP_LEVEL {
+        delay.max(NESTING_CLAMP_MS)
+    } else {
+        delay
+    }
+}
+
+fn set_timer(args: &[JsValue], ctx: &mut Context, repeat: bool) -> JsResult<JsValue> {
+    let st = state(ctx)?;
+    let callback = args.first().and_then(JsValue::as_callable).ok_or_else(|| {
+        JsNativeError::typ()
+            .with_message("timer handler must be a function (string handlers are not supported)")
+    })?;
+    let delay = delay_ms(args.get(1).unwrap_or(&JsValue::undefined()), ctx)?;
+    let extra: Vec<JsValue> = args.iter().skip(2).cloned().collect();
+    if extra.len() > st.limits.max_timer_args {
+        return Err(range_error("too many timer arguments"));
+    }
+    if st.timers.borrow().len() >= st.limits.max_timers {
+        return Err(range_error("too many timers"));
+    }
+    let id = st.next_id.get();
+    let Some(next) = id.checked_add(1).filter(|n| *n <= i32::MAX as u32) else {
+        return Err(range_error("timer ids exhausted"));
+    };
+    st.next_id.set(next);
+    let level = st.nesting.get() + 1;
+    let mut timer = Timer {
+        callback,
+        args: extra,
+        due: st.now.get() + clamp_delay(delay, level),
+        interval: repeat.then_some(delay),
+        nesting: level,
+        scheduled: false,
+        seq: st.new_seq(),
+    };
+    st.schedule_timer(id, &mut timer);
+    st.timers.borrow_mut().insert(id, timer);
+    Ok(JsValue::from(id))
+}
+
+fn clear_timer(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let st = state(ctx)?;
+    let Some(v) = args.first() else {
+        return Ok(JsValue::undefined());
+    };
+    let id = v.to_i32(ctx)?;
+    if let Ok(id) = u32::try_from(id)
+        && let Some(t) = st.timers.borrow_mut().remove(&id)
+        && t.scheduled
+    {
+        st.schedule.borrow_mut().remove(&(t.due, t.seq, id));
+    }
+    Ok(JsValue::undefined())
+}
+
+/// `take` of the trampoline: hands the pending callback to script, once.
+fn take_pending(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let st = state(ctx)?;
+    let Some(p) = st.pending.borrow_mut().take() else {
+        return Ok(JsValue::undefined());
+    };
+    let args = JsArray::from_iter(p.args, ctx);
+    Ok(ObjectInitializer::new(ctx)
+        .property(js_string!("f"), p.callback, Attribute::all())
+        .property(js_string!("a"), args, Attribute::all())
+        .build()
+        .into())
+}
+
+/// Defines the timer globals and the trampoline global on `ctx`.
+fn install(ctx: &mut Context, state: Rc<LoopState>) -> JsResult<()> {
+    ctx.insert_data(LoopHandle(state));
+    type Native = fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>;
+    let fns: [(_, usize, Native); 4] = [
+        (js_string!("setTimeout"), 2, |_, a, c| {
+            set_timer(a, c, false)
+        }),
+        (js_string!("setInterval"), 2, |_, a, c| {
+            set_timer(a, c, true)
+        }),
+        (js_string!("clearTimeout"), 1, |_, a, c| clear_timer(a, c)),
+        (js_string!("clearInterval"), 1, |_, a, c| clear_timer(a, c)),
+    ];
+    for (name, len, f) in fns {
+        ctx.register_global_builtin_callable(name, len, NativeFunction::from_fn_ptr(f))?;
+    }
+    // `f(...a)` is a bytecode call: the callback runs inside the budgeted evaluation of the
+    // script that calls the trampoline, not on Boa's synchronous native path.
+    let maker = Script::parse(
+        Source::from_bytes(
+            b"(function (take) { return function () { var p = take(); \
+              if (p !== undefined) { var f = p.f; f(...p.a); } }; })",
+        ),
+        None,
+        ctx,
+    )?
+    .evaluate(ctx)?;
+    let take = NativeFunction::from_fn_ptr(take_pending).to_js_function(ctx.realm());
+    let maker = maker
+        .as_callable()
+        .ok_or_else(|| JsNativeError::typ().with_message("trampoline maker"))?;
+    let trampoline = maker.call(&JsValue::undefined(), &[take.into()], ctx)?;
+    ctx.register_global_property(
+        js_string!(TRAMPOLINE),
+        trampoline,
+        Attribute::NON_ENUMERABLE,
+    )?;
+    Ok(())
+}
+
+/// Global name of the trampoline. Page script can call it, but it does nothing unless the loop
+/// has just armed it.
+const TRAMPOLINE: &str = "__lodeRunTimer";
+
+// ---- the loop ----
+
+enum Task {
+    Script(String),
+    Timer(u32),
+}
+
+/// A [`JsContext`] with a task queue, a bounded microtask queue and timers. See the module
+/// documentation.
+pub struct EventLoop {
+    js: JsContext,
+    state: Rc<LoopState>,
+    micro: Rc<Microtasks>,
+    tasks: VecDeque<Task>,
+}
+
+impl std::fmt::Debug for EventLoop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EventLoop")
+            .field("now", &self.state.now.get())
+            .field("tasks", &self.tasks.len())
+            .field("timers", &self.state.timers.borrow().len())
+            .field("poisoned", &self.js.is_poisoned())
+            .finish_non_exhaustive()
+    }
+}
+
+impl EventLoop {
+    /// A loop with a fresh context. The clock starts at 0.
+    pub fn new(limits: Limits, loop_limits: LoopLimits) -> Self {
+        let micro = Rc::new(Microtasks::new(&loop_limits));
+        let mut js = JsContext::with_microtasks(limits, micro.clone());
+        let state = Rc::new(LoopState {
+            limits: loop_limits,
+            now: Cell::new(0),
+            nesting: Cell::new(0),
+            timers: RefCell::new(HashMap::new()),
+            schedule: RefCell::new(BTreeSet::new()),
+            next_id: Cell::new(1),
+            next_seq: Cell::new(0),
+            pending: RefCell::new(None),
+        });
+        install(&mut js.ctx, state.clone()).expect("defining the timer globals on a fresh realm");
+        Self {
+            js,
+            state,
+            micro,
+            tasks: VecDeque::new(),
+        }
+    }
+
+    /// The context, for `eval` of trusted setup code, `attach_document` and `collect_garbage`.
+    /// Anything evaluated here runs outside the task queue (its microtasks drain at its end).
+    pub fn js_mut(&mut self) -> &mut JsContext {
+        &mut self.js
+    }
+
+    /// The context, read-only.
+    pub fn js(&self) -> &JsContext {
+        &self.js
+    }
+
+    /// Whether a deadline or a microtask cap poisoned the context. The loop is finished then.
+    pub fn is_poisoned(&self) -> bool {
+        self.js.is_poisoned()
+    }
+
+    /// The loop's clock, in milliseconds.
+    pub fn now(&self) -> u64 {
+        self.state.now.get()
+    }
+
+    /// Moves the clock to `ms`. A value in the past is ignored (the clock is monotonic).
+    pub fn set_time(&mut self, ms: u64) {
+        if ms > self.state.now.get() {
+            self.state.now.set(ms);
+        }
+    }
+
+    /// Queues a script as a task.
+    pub fn queue_script(&mut self, source: impl Into<String>) -> Result<(), QueueError> {
+        if self.js.is_poisoned() {
+            return Err(QueueError::Poisoned);
+        }
+        if self.tasks.len() >= self.state.limits.max_tasks {
+            return Err(QueueError::Full);
+        }
+        self.tasks.push_back(Task::Script(source.into()));
+        Ok(())
+    }
+
+    /// Tasks waiting (due timers are counted once they were moved into the queue).
+    pub fn queued_tasks(&self) -> usize {
+        self.tasks.len()
+    }
+
+    /// Promise jobs waiting. Zero between tasks.
+    pub fn queued_microtasks(&self) -> usize {
+        self.micro.len()
+    }
+
+    /// Timers that were set and neither fired (timeouts) nor cleared.
+    pub fn timer_count(&self) -> usize {
+        self.state.timers.borrow().len()
+    }
+
+    /// The earliest time a scheduled timer is due.
+    pub fn next_timer_due(&self) -> Option<u64> {
+        self.state.schedule.borrow().first().map(|&(due, _, _)| due)
+    }
+
+    /// Appends the timers that are due at the current time to the task queue, earliest first.
+    fn promote_due_timers(&mut self) {
+        let now = self.state.now.get();
+        loop {
+            let first = self.state.schedule.borrow().first().copied();
+            let Some((due, seq, id)) = first else { break };
+            if due > now {
+                break;
+            }
+            self.state.schedule.borrow_mut().remove(&(due, seq, id));
+            if let Some(t) = self.state.timers.borrow_mut().get_mut(&id) {
+                t.scheduled = false;
+            }
+            // Bounded: at most `max_timers` timers exist, so the queue holds at most
+            // `max_tasks + max_timers` entries.
+            self.tasks.push_back(Task::Timer(id));
+        }
+    }
+
+    /// Runs the next task, if any, and returns its report. Due timers are queued behind the tasks
+    /// that are already waiting. `None` when nothing is due (or the context is poisoned). The
+    /// microtask checkpoint has run when this returns.
+    pub fn run_next_task(&mut self) -> Option<TaskReport> {
+        if self.js.is_poisoned() {
+            return None;
+        }
+        self.promote_due_timers();
+        let report = loop {
+            let task = self.tasks.pop_front()?;
+            match task {
+                Task::Script(src) => {
+                    self.state.nesting.set(0);
+                    break TaskReport {
+                        source: TaskSource::Script,
+                        result: self.js.eval(&src),
+                    };
+                }
+                Task::Timer(id) => {
+                    if let Some(r) = self.run_timer(id) {
+                        break r;
+                    }
+                }
+            }
+        };
+        self.state.nesting.set(0);
+        self.js.sweep_wrappers();
+        Some(report)
+    }
+
+    /// Runs the callback of timer `id`; `None` if it was cleared after it became due.
+    fn run_timer(&mut self, id: u32) -> Option<TaskReport> {
+        let st = self.state.clone();
+        let (callback, args, nesting, repeating) = {
+            let mut timers = st.timers.borrow_mut();
+            let t = timers.get_mut(&id)?;
+            let pending = (t.callback.clone(), t.args.clone(), t.nesting, t.interval);
+            if t.interval.is_none() {
+                timers.remove(&id);
+            }
+            pending
+        };
+        let fired_at = st.now.get();
+        st.nesting.set(nesting);
+        *st.pending.borrow_mut() = Some(Pending { callback, args });
+        let result = self
+            .js
+            .eval(&format!("{TRAMPOLINE}()"))
+            .map(|_| Value::Undefined);
+        *st.pending.borrow_mut() = None;
+        if let Some(interval) = repeating {
+            // Re-arm unless the callback cleared the timer (or the context is finished).
+            let mut timers = st.timers.borrow_mut();
+            if let Some(t) = timers.get_mut(&id) {
+                t.nesting = nesting + 1;
+                let delay = clamp_delay(interval, t.nesting);
+                t.due = fired_at + delay;
+                t.seq = st.new_seq();
+                st.schedule_timer(id, t);
+            }
+        }
+        Some(TaskReport {
+            source: TaskSource::Timer { id },
+            result,
+        })
+    }
+
+    /// Runs the tasks that are due now into `out`, until `out` holds `max_tasks_per_run` reports.
+    fn drain_due(&mut self, out: &mut Vec<TaskReport>) {
+        while out.len() < self.state.limits.max_tasks_per_run {
+            match self.run_next_task() {
+                Some(r) => out.push(r),
+                None => break,
+            }
+        }
+    }
+
+    /// Runs tasks until none is due at the current time, at most [`LoopLimits::max_tasks_per_run`]
+    /// of them. Returns their reports.
+    pub fn run_until_idle(&mut self) -> Vec<TaskReport> {
+        let mut out = Vec::new();
+        self.drain_due(&mut out);
+        out
+    }
+
+    /// Advances the clock to `ms` timer by timer, running every task that becomes due on the way
+    /// (so a timer set by a callback fires in the same call if it is due by `ms`), and leaves the
+    /// clock at `ms`. Stops early, with the clock where it is, after
+    /// [`LoopLimits::max_tasks_per_run`] tasks or when the context is poisoned.
+    pub fn run_until(&mut self, ms: u64) -> Vec<TaskReport> {
+        let mut out = Vec::new();
+        self.drain_due(&mut out);
+        while out.len() < self.state.limits.max_tasks_per_run && !self.js.is_poisoned() {
+            match self.next_timer_due() {
+                Some(due) if due <= ms => {
+                    self.set_time(due);
+                    self.drain_due(&mut out);
+                }
+                _ => {
+                    self.set_time(ms);
+                    break;
+                }
+            }
+        }
+        out
+    }
+}
