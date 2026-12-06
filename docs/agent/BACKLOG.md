@@ -1250,21 +1250,41 @@ Embedder-facing work after M3 (toward the Ferrite integration, phase H of
 `docs/LONG_TERM_PLAN.md`). It needs public API changes, so these items are for Claude sessions;
 DeepSeek agents skip them.
 
-- [ ] (claimed: claude) Downloads: a document response with `Content-Disposition: attachment`, a
+- [x] Downloads: a document response with `Content-Disposition: attachment`, a
   link with the `download` attribute (same origin, else a normal navigation), or a MIME type that
   cannot be rendered becomes `ViewEvent::DownloadRequested { nav, url, suggested_filename, mime }`
   instead of `LoadError::NotRenderable`; the filename is sanitised (RFC 6266 `filename*`, path
   separators and control characters removed, length cap). The engine never writes files.
-- [ ] (claimed: claude) Image documents: navigating to an `image/*` response renders the image
+  Done: `ViewEvent::DownloadRequested { nav, url, suggested_filename, mime }` then
+  `LoadFinished` (no commit, no history entry); attachment, a declared or sniffed type that cannot
+  be rendered (the body is not read when the headers decide), and same-origin or `data:`
+  `<a download>` (cross-origin navigates); RFC 6266/8187 filename, then the `download` hint, then
+  the URL; sanitised (last path component, control/bidi/zero-width removed, Windows names,
+  200 bytes); `Content-Disposition` parsed up to 8 KiB. Not done: `<area download>` (no image maps).
+- [x] Image documents: navigating to an `image/*` response renders the image
   centred on a dark background (scaled down to fit, a click toggles the actual size), with the
   title "name (W×H)".
-- [ ] (claimed: claude) `Referrer-Policy`: the response header, `<meta name=referrer>` and the
+  Done: PNG, JPEG, GIF and WebP responses (declared or sniffed) become an escaped synthetic
+  document with the response body seeded into the page's images (no second fetch); fit to the
+  window, a click toggles the `actual` class, zoom cursors only when larger than the viewport.
+  Not done: SVG and BMP (downloads), top-level `file:`/`data:` image navigation.
+- [x] `Referrer-Policy`: the response header, `<meta name=referrer>` and the
   `referrerpolicy` attribute on `<a>`, `<area>`, `<img>`, `<link>` and forms (`rel=noreferrer` on
   links), feeding the existing `referrer_for` for navigations and subresources.
-- [ ] (claimed: claude) Context menu information: `View::context_info(x, y)` with the link (URL and
+  Done: `lode_net::ReferrerPolicy` (8 policies), `referrer_for_policy` per the spec with the
+  4096-byte cap; the header, the last valid `<meta name=referrer>` (legacy values), `referrerpolicy`
+  on `<a>`, `<area>`, `<img>` and `<link>`, `rel=noreferrer`; applied to link clicks, forms,
+  `Refresh`, images, sheets, `@import` and fonts, per redirect hop (a redirect's own policy only
+  narrows). Not done: CSP `referrer`, workers, iframes, a stylesheet response's own policy.
+- [x] Context menu information: `View::context_info(x, y)` with the link (URL and
   text), the image (URL and alt), the selected text and whether the point is in an editable field;
   a right click (secondary button) emits `ViewEvent::ContextMenuRequested` and does not activate
   links; `lode-shell` gets Alt+Left/Right (back/forward), F5 (reload) and Escape (stop).
+  Done: `View::context_info` (link URL and text, image URL and alt after `srcset`, the selection
+  or field selection under the point, `editable`, `page_url`; caps 1000 and 100 000 chars);
+  secondary press emits `ViewEvent::ContextMenuRequested` and never activates, focuses or
+  changes the selection; the shell's Alt+Left/Right moved into a tested function, a right
+  click prints the info. Not done: `<area>` (no image maps), `contenteditable`.
 
 - [ ] (claimed: claude) Layout stack budget: in debug builds the recursive block, table, flex
   and grid layout uses about 7 to 8 KiB of stack per nesting level, so `MAX_DEPTH` (256) levels
