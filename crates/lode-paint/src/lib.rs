@@ -986,10 +986,22 @@ impl ListBuilder {
     }
 }
 
+/// `r` (relative to the content-box origin `at` of the box that holds it) in document px.
+fn moved(r: Rect, at: Point) -> Rect {
+    Rect {
+        x: at.x + r.x,
+        y: at.y + r.y,
+        ..r
+    }
+}
+
 /// A positioned or opacity-composited box found while painting a stacking context, painted by
 /// that context in z-order rather than where it sits in the tree.
 struct Entry<'a> {
     b: &'a lode_layout::LayoutBox,
+    /// The document position of the content-box origin of the parent of `b` (what `b`'s
+    /// parent-relative offset is added to).
+    frame: Point,
     /// The z layer: the `z-index` of a positioned box or flex / grid item, else 0.
     z: i32,
     /// Whether the box starts a stacking context (or is a flex / grid item with a `z-index`).
@@ -1001,19 +1013,22 @@ struct Entry<'a> {
 
 /// Painting work still to do, in reverse order on a stack.
 enum Work<'a> {
-    /// A box that is not a stacking context: its own items, then its in-flow content.
-    Box(&'a lode_layout::LayoutBox),
+    /// A box that is not a stacking context: its own items, then its in-flow content. The point
+    /// is the document position of its parent's content-box origin (its `frame`, see
+    /// `lode_layout::coords`); every `Point` below is the position of the content-box origin of
+    /// the box that holds the item, which the item's own relative coordinates are added to.
+    Box(&'a lode_layout::LayoutBox, Point),
     /// A stacking context: its own items, negative layers, in-flow content, then layers 0 and up.
-    Context(&'a lode_layout::LayoutBox),
+    Context(&'a lode_layout::LayoutBox, Point),
     /// A layered box of the context being painted: its ancestors' clips, then the box.
     Entry(Entry<'a>),
-    /// A text fragment and the rectangle of the line it sits on.
-    Text(&'a lode_layout::TextFragment, Rect),
-    InlineBox(&'a lode_layout::InlineBoxFragment),
+    /// A text fragment and the rectangle of the line it sits on (in document px).
+    Text(&'a lode_layout::TextFragment, Rect, Point),
+    InlineBox(&'a lode_layout::InlineBoxFragment, Point),
     /// The outline ring of an inline element's fragment, after the content of its line.
-    InlineOutline(&'a lode_layout::InlineBoxFragment),
+    InlineOutline(&'a lode_layout::InlineBoxFragment, Point),
     /// A list marker (inside the box's clip, before its lines).
-    Marker(&'a lode_layout::LayoutBox),
+    Marker(&'a lode_layout::LayoutBox, Point),
     /// A box's outline, painted after its content (and outside its overflow clip).
     Outline(DisplayItem),
     PopLayer,
@@ -1115,18 +1130,23 @@ fn content_boxes(b: &lode_layout::LayoutBox) -> impl Iterator<Item = &lode_layou
 /// order. A stacking context is one entry (its subtree is its own); a positioned box with
 /// `z-index: auto` is an entry and its subtree is searched too, since its layered descendants
 /// belong to this context (CSS 2.1 Appendix E, step 8). Iterative; each box is visited once.
-fn collect_entries(root: &lode_layout::LayoutBox) -> Vec<Entry<'_>> {
+fn collect_entries(root: &lode_layout::LayoutBox, root_frame: Point) -> Vec<Entry<'_>> {
     // The `overflow` clips met on the way down as a tree in an arena (no recursive drop):
     // (padding box, parent index).
     let mut arena: Vec<(OverflowClip, Option<usize>)> = Vec::new();
     let mut entries = Vec::new();
+    // (box, clip chain, parent box, document position of the parent's content-box origin)
+    let root_own = lode_layout::content_origin(root, root_frame);
     let mut stack: Vec<(
         &lode_layout::LayoutBox,
         Option<usize>,
         &lode_layout::LayoutBox,
-    )> = content_boxes(root).map(|c| (c, None, root)).collect();
+        Point,
+    )> = content_boxes(root)
+        .map(|c| (c, None, root, root_own))
+        .collect();
     stack.reverse();
-    while let Some((b, chain, parent)) = stack.pop() {
+    while let Some((b, chain, parent, frame)) = stack.pop() {
         let item = is_item_context(parent, b);
         if item || is_layered(b) {
             let mut clips = Vec::new();
@@ -1138,6 +1158,7 @@ fn collect_entries(root: &lode_layout::LayoutBox) -> Vec<Entry<'_>> {
             clips.reverse();
             entries.push(Entry {
                 b,
+                frame,
                 z: if item {
                     b.style.z_index.unwrap_or(0)
                 } else {
@@ -1152,11 +1173,12 @@ fn collect_entries(root: &lode_layout::LayoutBox) -> Vec<Entry<'_>> {
         }
         let mut below = chain;
         if b.style.overflow_x.clips() || b.style.overflow_y.clips() {
-            arena.push((overflow_clip(b), chain));
+            arena.push((overflow_clip(b, &lode_layout::placed(b, frame)), chain));
             below = Some(arena.len() - 1);
         }
         let at = stack.len();
-        stack.extend(content_boxes(b).map(|c| (c, below, b)));
+        let own = lode_layout::content_origin(b, frame);
+        stack.extend(content_boxes(b).map(|c| (c, below, b, own)));
         stack[at..].reverse();
     }
     entries
@@ -1243,14 +1265,19 @@ fn build_lists(
         hit_open: Vec::new(),
         inline_outlines: 0,
     };
-    let mut stack: Vec<Work> = tree.root.iter().map(Work::Context).collect();
+    let mut stack: Vec<Work> = tree
+        .root
+        .iter()
+        .map(|b| Work::Context(b, Point::default()))
+        .collect();
     while let Some(work) = stack.pop() {
         match work {
-            Work::Box(b) => {
-                paint_head(&mut out, &mut stack, b, images);
-                push_content(&mut stack, b);
+            Work::Box(b, frame) => {
+                paint_head(&mut out, &mut stack, b, frame, images);
+                push_content(&mut stack, b, frame);
             }
-            Work::Context(b) => {
+            Work::Context(b, frame) => {
+                let d = lode_layout::placed(b, frame);
                 let opacity = sane_opacity(b.style.opacity);
                 if opacity <= 0.0 {
                     continue;
@@ -1260,7 +1287,7 @@ fn build_lists(
                 let matrix = if b.style.transform.is_empty() {
                     None
                 } else {
-                    match transform::box_matrix(&b.style, b.dimensions.border_box()) {
+                    match transform::box_matrix(&b.style, d.border_box()) {
                         Some(m) => (!m.is_identity()).then_some(m),
                         None => continue,
                     }
@@ -1273,7 +1300,7 @@ fn build_lists(
                     .style
                     .clip_path
                     .as_deref()
-                    .map(|c| clip_path::resolve(c, &b.style.border_radius, &b.dimensions));
+                    .map(|c| clip_path::resolve(c, &b.style.border_radius, &d));
                 if clip_shape.as_ref().is_some_and(|s| s.bounds().is_none()) {
                     continue;
                 }
@@ -1281,7 +1308,7 @@ fn build_lists(
                 let mask = if b.style.mask.is_empty() {
                     None
                 } else {
-                    match mask_layers(b) {
+                    match mask_layers(b, &d) {
                         Some(m) => Some(m),
                         None => continue,
                     }
@@ -1322,8 +1349,8 @@ fn build_lists(
                     out.push_filter(resolved_filters(b));
                     stack.push(Work::PopFilter);
                 }
-                paint_head(&mut out, &mut stack, b, images);
-                let mut entries = collect_entries(b);
+                paint_head(&mut out, &mut stack, b, frame, images);
+                let mut entries = collect_entries(b, frame);
                 // Stable, so equal layers stay in tree order.
                 entries.sort_by_key(|e| e.z);
                 let first_zero = entries.partition_point(|e| e.z < 0);
@@ -1334,7 +1361,7 @@ fn build_lists(
                 // Pushed in reverse of the painting order.
                 stack.extend(above.drain(..).rev().map(Work::Entry));
                 stack.extend(zero.drain(..).rev().map(Work::Entry));
-                push_content(&mut stack, b);
+                push_content(&mut stack, b, frame);
                 stack.extend(below.drain(..).rev().map(Work::Entry));
             }
             Work::Entry(e) => {
@@ -1343,35 +1370,36 @@ fn build_lists(
                 }
                 // The clips pop after the box: the box runs first (it is on top).
                 stack.push(if e.stacking {
-                    Work::Context(e.b)
+                    Work::Context(e.b, e.frame)
                 } else {
-                    Work::Box(e.b)
+                    Work::Box(e.b, e.frame)
                 });
             }
-            Work::Marker(b) => {
+            Work::Marker(b, at) => {
                 match b
                     .marker
                     .as_ref()
                     .filter(|_| b.style.visibility == lode_css::Visibility::Visible)
                 {
                     Some(ListMarker::Bullet { shape, rect, color }) => {
+                        let rect = moved(*rect, at);
                         out.push(
                             DisplayItem::Bullet {
                                 shape: *shape,
-                                rect: *rect,
+                                rect,
                                 color: *color,
                             },
-                            Extent::of_rect(*rect),
+                            Extent::of_rect(rect),
                         );
                     }
-                    Some(ListMarker::Text(f)) => push_fragment(&mut out, f),
+                    Some(ListMarker::Text(f)) => push_fragment(&mut out, f, at),
                     None => {}
                 }
             }
-            Work::Text(f, line) => {
+            Work::Text(f, line, at) => {
                 if f.visible && f.hittable && f.width > 0.0 {
                     let rect = Rect {
-                        x: f.origin.x,
+                        x: at.x + f.origin.x,
                         y: line.y,
                         width: f.width,
                         height: line.height,
@@ -1379,17 +1407,17 @@ fn build_lists(
                     out.hit_region(rect, CornerRadii::ZERO, f.node);
                 }
                 if f.visible && !f.find.is_empty() {
-                    push_find_highlights(&mut out, f, line);
+                    push_find_highlights(&mut out, f, line, at);
                 }
                 match f.selection {
                     Some(sel) if f.visible && !f.glyphs.is_empty() => {
-                        push_selected_fragment(&mut out, f, &sel, line);
+                        push_selected_fragment(&mut out, f, &sel, line, at);
                     }
-                    _ => push_fragment(&mut out, f),
+                    _ => push_fragment(&mut out, f, at),
                 }
             }
-            Work::InlineBox(f) => push_inline_box(&mut out, f),
-            Work::InlineOutline(f) => push_inline_outline(&mut out, f),
+            Work::InlineBox(f, at) => push_inline_box(&mut out, f, at),
+            Work::InlineOutline(f, at) => push_inline_outline(&mut out, f, at),
             Work::Outline(item) => {
                 let extent = match &item {
                     DisplayItem::Border { rect, .. } | DisplayItem::RoundedBorder { rect, .. } => {
@@ -1431,9 +1459,12 @@ fn paint_head<'a>(
     out: &mut ListBuilder,
     stack: &mut Vec<Work<'a>>,
     b: &'a lode_layout::LayoutBox,
+    frame: Point,
     images: &BackgroundImages,
 ) {
-    let rect = b.dimensions.border_box();
+    // The box model in document px: the content rectangle at its position, the rest derived.
+    let dims = lode_layout::placed(b, frame);
+    let rect = dims.border_box();
     // `visibility: hidden` skips the box's own items (background, border, outline, marker)
     // but keeps its layers and clips, so visible descendants still paint inside them.
     let visible = b.style.visibility == lode_css::Visibility::Visible;
@@ -1455,7 +1486,7 @@ fn paint_head<'a>(
         push_shadows(out, b, rect, radii, false);
     }
     if has_area {
-        let boxes = BackgroundBoxes::of(b, rect, radii);
+        let boxes = BackgroundBoxes::of(&dims, rect, radii);
         // The colour is clipped to the last layer's `background-clip`.
         let (crect, cradii) = boxes.get(b.style.background_color_clip);
         if !b.style.background_color.is_transparent() && crect.width > 0.0 && crect.height > 0.0 {
@@ -1522,7 +1553,7 @@ fn paint_head<'a>(
             || solid(w.bottom, styles.bottom)
             || solid(w.left, styles.left))
     {
-        let widths = b.dimensions.border;
+        let widths = dims.border;
         let colors = b.style.border_color;
         out.push(
             if radii.is_zero() {
@@ -1550,13 +1581,13 @@ fn paint_head<'a>(
             image: Some(image), ..
         }) = &b.replaced
     {
-        let content = b.dimensions.content;
+        let content = dims.content;
         if content.width > 0.0 && content.height > 0.0 {
             // The border-radius clips the content at the padding edge minus the padding: the
             // rounded content edge.
             let radii = CornerRadii::resolve(&b.style.border_radius, rect.width, rect.height)
-                .inset(b.dimensions.border)
-                .inset(b.dimensions.padding)
+                .inset(dims.border)
+                .inset(dims.padding)
                 .scaled_to_fit(content.width, content.height);
             out.push(
                 DisplayItem::Image {
@@ -1577,7 +1608,7 @@ fn paint_head<'a>(
     }
     // The mark of a checkbox, radio button or select arrow paints over the box.
     if visible && let Some(mark) = b.replaced.as_ref().and_then(|r| r.control) {
-        for (item, area) in controls::items(mark, rect, b.dimensions.content) {
+        for (item, area) in controls::items(mark, rect, dims.content) {
             out.push(item, Extent::of_rect(area));
         }
     }
@@ -1587,7 +1618,7 @@ fn paint_head<'a>(
         stack.push(Work::Outline(item));
     }
     if b.style.overflow_x.clips() || b.style.overflow_y.clips() {
-        push_overflow_clip(out, stack, &overflow_clip(b));
+        push_overflow_clip(out, stack, &overflow_clip(b, &dims));
     }
 }
 
@@ -1601,10 +1632,10 @@ struct OverflowClip {
     shape: Option<ClipShape>,
 }
 
-fn overflow_clip(b: &lode_layout::LayoutBox) -> OverflowClip {
-    let rect = overflow_clip_rect(b);
+fn overflow_clip(b: &lode_layout::LayoutBox, d: &lode_layout::Dimensions) -> OverflowClip {
+    let rect = overflow_clip_rect(b, d);
     let both = b.style.overflow_x.clips() && b.style.overflow_y.clips();
-    let border = b.dimensions.border_box();
+    let border = d.border_box();
     let shape = both
         .then(|| {
             let outer = CornerRadii::resolve(&b.style.border_radius, border.width, border.height);
@@ -1613,13 +1644,10 @@ fn overflow_clip(b: &lode_layout::LayoutBox) -> OverflowClip {
             // floored at 0) or the content edge (those minus the padding widths).
             let (base, radii) = match b.style.overflow_clip_box {
                 lode_css::OverflowClipBox::BorderBox => (border, outer),
-                lode_css::OverflowClipBox::PaddingBox => {
-                    (b.dimensions.padding_box(), outer.inset(b.dimensions.border))
+                lode_css::OverflowClipBox::PaddingBox => (d.padding_box(), outer.inset(d.border)),
+                lode_css::OverflowClipBox::ContentBox => {
+                    (d.content, outer.inset(d.border).inset(d.padding))
                 }
-                lode_css::OverflowClipBox::ContentBox => (
-                    b.dimensions.content,
-                    outer.inset(b.dimensions.border).inset(b.dimensions.padding),
-                ),
             };
             // The margin grows the radius of every rounded corner with it (a square corner
             // stays square).
@@ -1686,8 +1714,7 @@ const UNBOUNDED_CLIP: f32 = 1.0e7;
 /// The overflow clip rectangle of `b` (CSS Overflow 3 §3.1): its padding box on each axis whose
 /// `overflow-x` / `overflow-y` clips, effectively unbounded on the other. A non-finite padding
 /// box stays non-finite, which culls everything as before.
-fn overflow_clip_rect(b: &lode_layout::LayoutBox) -> Rect {
-    let d = &b.dimensions;
+fn overflow_clip_rect(b: &lode_layout::LayoutBox, d: &lode_layout::Dimensions) -> Rect {
     let base = match b.style.overflow_clip_box {
         lode_css::OverflowClipBox::BorderBox => d.border_box(),
         lode_css::OverflowClipBox::PaddingBox => d.padding_box(),
@@ -1734,14 +1761,16 @@ fn overflow_clip_rect_of(padding_box: Rect, clip_x: bool, clip_y: bool) -> Rect 
 /// Queues the in-flow content of `b`, in painting order: the list marker, the lines (text,
 /// inline element fragments and atomic inline boxes) then the children. Layered boxes are left
 /// out: the stacking context paints them in z-order.
-fn push_content<'a>(stack: &mut Vec<Work<'a>>, b: &'a lode_layout::LayoutBox) {
+fn push_content<'a>(stack: &mut Vec<Work<'a>>, b: &'a lode_layout::LayoutBox, frame: Point) {
+    // What `b` holds is relative to its own content-box origin.
+    let own = lode_layout::content_origin(b, frame);
     // Pushed in reverse: children last, lines first.
     stack.extend(
         b.children
             .iter()
             .rev()
             .filter(|c| !is_layered_in(b, c))
-            .map(Work::Box),
+            .map(|c| Work::Box(c, own)),
     );
     for line in b.lines.iter().rev() {
         // Outline rings of the line's inline elements paint after everything on the line.
@@ -1750,26 +1779,26 @@ fn push_content<'a>(stack: &mut Vec<Work<'a>>, b: &'a lode_layout::LayoutBox) {
                 .iter()
                 .rev()
                 .filter(|f| f.outline.is_some())
-                .map(Work::InlineOutline),
+                .map(|f| Work::InlineOutline(f, own)),
         );
         let mut atomics = line.atomics.iter().rev().peekable();
         let mut boxes = line.inline_boxes.iter().rev().peekable();
         let flow = |a: &'a lode_layout::AtomicInline| {
-            (!is_layered(&a.layout)).then_some(Work::Box(&a.layout))
+            (!is_layered(&a.layout)).then_some(Work::Box(&a.layout, own))
         };
         for (i, f) in line.fragments.iter().enumerate().rev() {
             while let Some(a) = atomics.next_if(|a| a.before_fragment > i) {
                 stack.extend(flow(a));
             }
             while let Some(b) = boxes.next_if(|b| b.before_fragment > i) {
-                stack.push(Work::InlineBox(b));
+                stack.push(Work::InlineBox(b, own));
             }
-            stack.push(Work::Text(f, line.rect));
+            stack.push(Work::Text(f, moved(line.rect, own), own));
         }
         stack.extend(atomics.filter_map(flow));
-        stack.extend(boxes.map(Work::InlineBox));
+        stack.extend(boxes.map(|b| Work::InlineBox(b, own)));
     }
-    stack.push(Work::Marker(b));
+    stack.push(Work::Marker(b, own));
 }
 
 /// Emits the outer (`inset == false`) or inset `box-shadow` layers of `b`, last layer first
@@ -1819,8 +1848,7 @@ struct BackgroundBoxes {
 }
 
 impl BackgroundBoxes {
-    fn of(b: &lode_layout::LayoutBox, rect: Rect, radii: CornerRadii) -> BackgroundBoxes {
-        let d = &b.dimensions;
+    fn of(d: &lode_layout::Dimensions, rect: Rect, radii: CornerRadii) -> BackgroundBoxes {
         let (padding, content) = (d.padding_box(), d.content);
         let inner = |r: Rect, widths: EdgeSizes| {
             if radii.is_zero() {
@@ -1911,10 +1939,13 @@ fn image_layer_item(
 /// has `no-clip`, so the mask is not bounded by a box). The outer `None` is a mask that paints
 /// nowhere: the box is not visible.
 #[allow(clippy::type_complexity)]
-fn mask_layers(b: &lode_layout::LayoutBox) -> Option<(Option<Rect>, Vec<MaskLayer>)> {
-    let rect = b.dimensions.border_box();
+fn mask_layers(
+    b: &lode_layout::LayoutBox,
+    d: &lode_layout::Dimensions,
+) -> Option<(Option<Rect>, Vec<MaskLayer>)> {
+    let rect = d.border_box();
     let radii = CornerRadii::resolve(&b.style.border_radius, rect.width, rect.height);
-    let boxes = BackgroundBoxes::of(b, rect, radii);
+    let boxes = BackgroundBoxes::of(d, rect, radii);
     let mut area: Option<Extent> = None;
     let mut unbounded = false;
     let mut any = false;
@@ -2115,18 +2146,19 @@ fn outline_ring(
 
 /// The outline ring around one line fragment of an inline element (at most
 /// [`MAX_INLINE_OUTLINES`] per display list).
-fn push_inline_outline(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment) {
+fn push_inline_outline(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment, at: Point) {
     let opacity = sane_opacity(f.opacity);
     let Some(o) = &f.outline else { return };
+    let frect = moved(f.rect, at);
     if !f.visible
         || opacity <= 0.0
-        || !(f.rect.width > 0.0 && f.rect.height > 0.0)
+        || !(frect.width > 0.0 && frect.height > 0.0)
         || out.inline_outlines >= MAX_INLINE_OUTLINES
     {
         return;
     }
     let color = fade(o.color, opacity);
-    if let Some(item) = outline_ring(o.width, o.offset, o.style, color, &o.radius, f.rect) {
+    if let Some(item) = outline_ring(o.width, o.offset, o.style, color, &o.radius, frect) {
         out.inline_outlines += 1;
         let extent = match &item {
             DisplayItem::Border { rect, .. } | DisplayItem::RoundedBorder { rect, .. } => {
@@ -2138,9 +2170,9 @@ fn push_inline_outline(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment
     }
 }
 
-fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment) {
+fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment, at: Point) {
     let opacity = sane_opacity(f.opacity);
-    let rect = f.rect;
+    let rect = moved(f.rect, at);
     if !f.visible || opacity <= 0.0 || !(rect.width > 0.0 && rect.height > 0.0) {
         return;
     }
@@ -2254,7 +2286,12 @@ fn decoration_strokes(
 /// highlight text colour, the glyphs inside the interval are painted with it and the rest of the
 /// fragment keeps its own (each part is the whole fragment clipped to its side of the interval).
 /// Draws the find-in-page highlights of `f` behind its glyphs (and behind the selection).
-fn push_find_highlights(out: &mut ListBuilder, f: &lode_layout::TextFragment, line: Rect) {
+fn push_find_highlights(
+    out: &mut ListBuilder,
+    f: &lode_layout::TextFragment,
+    line: Rect,
+    at: Point,
+) {
     let opacity = sane_opacity(f.opacity);
     let width = if f.width.is_finite() {
         f.width.max(0.0)
@@ -2278,7 +2315,7 @@ fn push_find_highlights(out: &mut ListBuilder, f: &lode_layout::TextFragment, li
         let background = fade(m.background, opacity);
         if end > start && !background.is_transparent() {
             let rect = Rect {
-                x: f.origin.x + start,
+                x: at.x + f.origin.x + start,
                 y: line.y,
                 width: end - start,
                 height: line.height,
@@ -2299,6 +2336,7 @@ fn push_selected_fragment(
     f: &lode_layout::TextFragment,
     sel: &lode_layout::TextSelection,
     line: Rect,
+    at: Point,
 ) {
     let opacity = sane_opacity(f.opacity);
     let width = if f.width.is_finite() {
@@ -2317,10 +2355,11 @@ fn push_selected_fragment(
         start
     };
     if opacity <= 0.0 || end <= start {
-        push_fragment(out, f);
+        push_fragment(out, f, at);
         return;
     }
-    let (x0, x1) = (f.origin.x + start, f.origin.x + end);
+    let left = at.x + f.origin.x;
+    let (x0, x1) = (left + start, left + end);
     let highlight = Rect {
         x: x0,
         y: line.y,
@@ -2338,13 +2377,13 @@ fn push_selected_fragment(
         );
     }
     let Some(color) = sel.color else {
-        push_fragment(out, f);
+        push_fragment(out, f, at);
         return;
     };
     let mut selected = f.clone();
     selected.color = color;
     if start <= 0.0 && end >= width {
-        push_fragment(out, &selected);
+        push_fragment(out, &selected, at);
         return;
     }
     // Glyphs, shadows and marks can reach far from the line box; strips this tall do not cut them.
@@ -2356,31 +2395,36 @@ fn push_selected_fragment(
         height: line.height + 2.0 * REACH,
     };
     let parts = [
-        (strip(f.origin.x - REACH, x0), f),
+        (strip(left - REACH, x0), f),
         (strip(x0, x1), &selected),
-        (strip(x1, f.origin.x + width + REACH), f),
+        (strip(x1, left + width + REACH), f),
     ];
     for (clip, frag) in parts {
         if clip.width > 0.0 {
             out.push_clip(clip);
-            push_fragment(out, frag);
+            push_fragment(out, frag, at);
             out.pop_clip();
         }
     }
 }
 
-fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment) {
+fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point) {
     let opacity = sane_opacity(f.opacity);
     if !f.visible || f.glyphs.is_empty() || opacity <= 0.0 {
         return;
     }
+    // The pen start in document px (`f.origin` is relative to `at`).
+    let origin = Point {
+        x: at.x + f.origin.x,
+        y: at.y + f.origin.y,
+    };
     let decoration = |out: &mut ListBuilder, d: &lode_layout::DecorationLine| {
         let color = fade(d.color, opacity);
         let positive = |v: f32| v.is_finite() && v > 0.0;
         if color.is_transparent() || !positive(f.width) || !positive(d.thickness) {
             return;
         }
-        for rect in decoration_strokes(f.origin.x, f.width, d.y, d.thickness, d.style) {
+        for rect in decoration_strokes(origin.x, f.width, at.y + d.y, d.thickness, d.style) {
             out.push(
                 DisplayItem::Decoration {
                     kind: d.kind,
@@ -2396,8 +2440,8 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment) {
             .decorations
             .iter()
             .map(|d| Rect {
-                x: f.origin.x,
-                y: d.y,
+                x: origin.x,
+                y: at.y + d.y,
                 width: f.width,
                 height: d.thickness,
             })
@@ -2415,18 +2459,11 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment) {
                 y: finite(sh.offset_y),
             };
             let blur = finite(sh.blur).clamp(0.0, MAX_SHADOW_BLUR);
-            let b = text_shadow_bounds(
-                f.origin,
-                f.font_size,
-                &f.glyphs,
-                &lines,
-                offset,
-                blur,
-                f.skew,
-            );
+            let b =
+                text_shadow_bounds(origin, f.font_size, &f.glyphs, &lines, offset, blur, f.skew);
             out.push(
                 DisplayItem::TextShadow {
-                    origin: f.origin,
+                    origin,
                     font: f.font,
                     font_size: f.font_size,
                     glyphs: f.glyphs.clone(),
@@ -2452,14 +2489,14 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment) {
     // Generous: glyphs overshoot their advance box a little and rise up to about an em.
     let lean = skew_reach(f.skew, size);
     let extent = Extent::of(
-        f.origin.x - 0.5 * size - lean,
-        f.origin.y - 1.5 * size,
-        f.origin.x + advance + 0.5 * size + lean,
-        f.origin.y + 0.75 * size,
+        origin.x - 0.5 * size - lean,
+        origin.y - 1.5 * size,
+        origin.x + advance + 0.5 * size + lean,
+        origin.y + 0.75 * size,
     );
     out.push(
         DisplayItem::Text {
-            origin: f.origin,
+            origin,
             font: f.font,
             font_size: f.font_size,
             color: fade(f.color, opacity),
@@ -2471,11 +2508,15 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment) {
     // `text-emphasis` marks: one more text item (no shadow, no skew).
     if let Some(m) = &f.emphasis {
         let color = fade(m.color, opacity);
+        let m_origin = Point {
+            x: at.x + m.origin.x,
+            y: at.y + m.origin.y,
+        };
         let advance: f32 = m.glyphs.iter().map(|g| g.x_advance).sum();
         if !color.is_transparent() && !m.glyphs.is_empty() {
             out.push(
                 DisplayItem::Text {
-                    origin: m.origin,
+                    origin: m_origin,
                     font: m.font,
                     font_size: m.font_size,
                     color,
@@ -2483,10 +2524,10 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment) {
                     skew: 0.0,
                 },
                 Extent::of(
-                    m.origin.x - 0.5 * m.font_size,
-                    m.origin.y - 1.5 * m.font_size,
-                    m.origin.x + advance + 0.5 * m.font_size,
-                    m.origin.y + 0.75 * m.font_size,
+                    m_origin.x - 0.5 * m.font_size,
+                    m_origin.y - 1.5 * m.font_size,
+                    m_origin.x + advance + 0.5 * m.font_size,
+                    m_origin.y + 0.75 * m.font_size,
                 ),
             );
         }
@@ -6257,6 +6298,113 @@ mod tests {
         );
     }
 
+    /// Every position in the tree is relative to the content-box origin of the box that holds it:
+    /// the painter adds the offsets of all ancestors (children, lines, fragments, inline element
+    /// fragments, atomic inlines, list markers, find highlights, hit regions).
+    #[test]
+    fn offsets_accumulate_through_nested_boxes() {
+        // outer at (10, 20); mid at (5, 5) in outer, so its content origin is (15, 25); the
+        // leaf box, the line, the marker and the atomic inline are relative to that.
+        let mut root = lbox(rect(0.0, 0.0, 200.0, 200.0), Color::TRANSPARENT);
+        let mut outer = lbox(rect(10.0, 20.0, 150.0, 150.0), Color::TRANSPARENT);
+        let mut mid = lbox(rect(5.0, 5.0, 100.0, 100.0), Color::TRANSPARENT);
+        mid.children = vec![lbox(rect(2.0, 3.0, 10.0, 10.0), RED)];
+        let mut f = fragment("a");
+        f.origin = Point { x: 4.0, y: 12.0 };
+        f.find = vec![lode_layout::TextSelection {
+            start: 1.0,
+            end: 5.0,
+            background: GREEN,
+            color: None,
+        }];
+        let mut inline = inline_box(0, rect(4.0, 1.0, 8.0, 12.0), BLUE, Default::default());
+        inline.hittable = false;
+        let mut atomic = lbox(rect(30.0, 2.0, 6.0, 6.0), Color::rgb(9, 9, 9));
+        atomic.kind = BoxKind::InlineBlock;
+        mid.lines = vec![LineBox {
+            rect: rect(0.0, 0.0, 50.0, 14.0),
+            baseline: 12.0,
+            fragments: vec![f],
+            atomics: vec![AtomicInline {
+                before_fragment: 1,
+                layout: atomic,
+            }],
+            inline_boxes: vec![inline],
+        }];
+        mid.marker = Some(ListMarker::Bullet {
+            shape: BulletShape::Square,
+            rect: rect(-8.0, 4.0, 4.0, 4.0),
+            color: BLUE,
+        });
+        outer.children = vec![mid];
+        root.children = vec![outer];
+        let list = build_display_list(&tree(root));
+        let rects: Vec<Rect> = list
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                DisplayItem::SolidRect { rect, .. } | DisplayItem::Bullet { rect, .. } => {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .collect();
+        // Content origin of mid: (10 + 5, 20 + 5) = (15, 25).
+        assert!(
+            rects.contains(&rect(15.0 + 2.0, 25.0 + 3.0, 10.0, 10.0)),
+            "child box: {rects:?}"
+        );
+        assert!(
+            rects.contains(&rect(15.0 - 8.0, 25.0 + 4.0, 4.0, 4.0)),
+            "marker"
+        );
+        assert!(
+            rects.contains(&rect(15.0 + 4.0, 25.0 + 1.0, 8.0, 12.0)),
+            "inline element fragment"
+        );
+        assert!(
+            rects.contains(&rect(15.0 + 30.0, 25.0 + 2.0, 6.0, 6.0)),
+            "atomic inline"
+        );
+        // The find highlight: fragment origin x + start, over the line's height.
+        assert!(
+            rects.contains(&rect(15.0 + 4.0 + 1.0, 25.0, 4.0, 14.0)),
+            "find highlight: {rects:?}"
+        );
+        let text_origin = list.items.iter().find_map(|i| match i {
+            DisplayItem::Text { origin, .. } => Some(*origin),
+            _ => None,
+        });
+        assert_eq!(
+            text_origin,
+            Some(Point {
+                x: 15.0 + 4.0,
+                y: 25.0 + 12.0
+            })
+        );
+        // Hit regions are in document px too.
+        let (_, hits) = build_display_list_with_hits(&tree({
+            let mut r = lbox(rect(0.0, 0.0, 200.0, 200.0), Color::TRANSPARENT);
+            let mut o = lbox(rect(10.0, 20.0, 150.0, 150.0), Color::TRANSPARENT);
+            o.node = Some(lode_dom::Document::new().root());
+            o.children = vec![{
+                let mut c = lbox(rect(5.0, 5.0, 10.0, 10.0), Color::TRANSPARENT);
+                c.node = Some(lode_dom::Document::new().root());
+                c
+            }];
+            r.children = vec![o];
+            r
+        }));
+        assert!(
+            hits.hit(16.0, 26.0).is_some(),
+            "inside the child at (15, 25)"
+        );
+        assert!(
+            hits.hit(6.0, 6.0).is_none(),
+            "the child is not at its relative offset"
+        );
+    }
+
     #[test]
     fn transparent_and_empty_skipped() {
         let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
@@ -7791,7 +7939,8 @@ mod tests {
     fn opacity_wraps_a_box_and_its_subtree_in_a_layer() {
         let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
         let mut group = with_opacity(lbox(rect(10.0, 10.0, 30.0, 20.0), RED), 0.5);
-        group.children = vec![lbox(rect(20.0, 15.0, 40.0, 40.0), BLUE)];
+        // Children are relative to the parent's content-box origin (10, 10).
+        group.children = vec![lbox(rect(10.0, 5.0, 40.0, 40.0), BLUE)];
         let after = lbox(rect(70.0, 70.0, 5.0, 5.0), GREEN);
         root.children = vec![group, after];
         let list = build_display_list(&tree(root));
@@ -8763,10 +8912,11 @@ mod tests {
         ];
         // A clip with only invisible content disappears entirely.
         let mut empty = clipping(lbox(rect(100.0, 0.0, 50.0, 50.0), Color::TRANSPARENT));
-        empty.children = vec![lbox(rect(0.0, 0.0, 10.0, 10.0), BLUE)];
+        // (Child offsets are relative to the parent's content-box origin.)
+        empty.children = vec![lbox(rect(-100.0, 0.0, 10.0, 10.0), BLUE)];
         // A zero-height clip hides its content.
         let mut zero = clipping(lbox(rect(0.0, 100.0, 50.0, 0.0), Color::TRANSPARENT));
-        zero.children = vec![lbox(rect(0.0, 100.0, 50.0, 50.0), BLUE)];
+        zero.children = vec![lbox(rect(0.0, 0.0, 50.0, 50.0), BLUE)];
         root.children = vec![b, empty, zero];
         let l = build_display_list(&tree(root));
         assert_eq!(
@@ -8785,9 +8935,10 @@ mod tests {
         let mut outer = clipping(lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT));
         let mut inner = clipping(lbox(rect(50.0, 50.0, 100.0, 100.0), Color::TRANSPARENT));
         inner.children = vec![
-            lbox(rect(10.0, 10.0, 10.0, 10.0), RED), // inside inner only
-            lbox(rect(120.0, 120.0, 10.0, 10.0), BLUE), // inside inner only, outside outer
-            lbox(rect(60.0, 60.0, 10.0, 10.0), GREEN), // inside both
+            // Relative to inner's content origin (50, 50).
+            lbox(rect(-40.0, -40.0, 10.0, 10.0), RED), // inside inner only
+            lbox(rect(70.0, 70.0, 10.0, 10.0), BLUE),  // inside inner only, outside outer
+            lbox(rect(10.0, 10.0, 10.0, 10.0), GREEN), // inside both
         ];
         outer.children = vec![inner];
         root.children = vec![outer];
@@ -8839,7 +8990,8 @@ mod tests {
         b.style.border_style = Edges::all(BorderStyle::Solid);
         b.style.border_color = Edges::all(Color::BLACK);
         // Border box: 4..=46 (x and y); padding box: 8..=42.
-        b.children = vec![lbox(rect(20.0, 20.0, 100.0, 10.0), GREEN)];
+        // At document (20, 20): relative to the content origin (10, 10).
+        b.children = vec![lbox(rect(10.0, 10.0, 100.0, 10.0), GREEN)];
         root.children = vec![b];
         let img = rasterize(&build_display_list(&tree(root)), &fonts(), 100, 100, 1.0);
         assert_eq!(img.pixel(41, 25), [0, 255, 0, 255]);
@@ -9228,7 +9380,8 @@ mod tests {
         let mut li = clipping(lbox(rect(40.0, 10.0, 50.0, 30.0), Color::TRANSPARENT));
         li.marker = Some(ListMarker::Bullet {
             shape: BulletShape::Square,
-            rect: rect(30.0, 20.0, 6.0, 6.0),
+            // Document (30, 20), relative to the item's content origin (40, 10).
+            rect: rect(-10.0, 10.0, 6.0, 6.0),
             color: BLUE,
         });
         root.children = vec![li];
@@ -9435,16 +9588,17 @@ mod tests {
         let mut hidden_text = fragment("a");
         hidden_text.visible = false;
         parent.lines = vec![LineBox {
-            rect: rect(10.0, 10.0, 10.0, 10.0),
-            baseline: 20.0,
+            rect: rect(0.0, 0.0, 10.0, 10.0),
+            baseline: 10.0,
             fragments: vec![hidden_text],
             atomics: vec![],
             inline_boxes: vec![],
         }];
         hide(&mut parent);
-        let mut child = lbox(rect(60.0, 60.0, 10.0, 10.0), BLUE);
+        // Relative to the parent's content origin (10, 10): document (60, 60) and (80, 10).
+        let mut child = lbox(rect(50.0, 50.0, 10.0, 10.0), BLUE);
         child.style.visibility = lode_css::Visibility::Visible;
-        let mut hidden_child = lbox(rect(80.0, 10.0, 10.0, 10.0), GREEN);
+        let mut hidden_child = lbox(rect(70.0, 0.0, 10.0, 10.0), GREEN);
         hide(&mut hidden_child);
         parent.children = vec![child, hidden_child];
         root.children = vec![parent];

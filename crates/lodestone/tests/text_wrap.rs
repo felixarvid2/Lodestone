@@ -19,7 +19,9 @@ fn layout(css: &str, body: &str) -> (lode_dom::Document, lode_layout::LayoutTree
             width: 800.0,
             height: 600.0,
         },
-    );
+    )
+    // Positions in the layout are parent-relative; these tests assert document px.
+    .into_absolute();
     (doc, tree)
 }
 

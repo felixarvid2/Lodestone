@@ -16,7 +16,7 @@ use lode_css::{LengthPercentageAuto, Overflow, Position};
 
 use crate::block::resolve_inset;
 use crate::text_system::finite;
-use crate::{BoxKind, LayoutBox, LayoutTree, Point, Rect, translate};
+use crate::{BoxKind, LayoutBox, LayoutTree, Point, Rect, content_origin, placed};
 
 /// The resolved `top`/`right`/`bottom`/`left` of a sticky box; `None` is `auto` (no constraint).
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
@@ -131,23 +131,27 @@ pub fn apply_sticky(tree: &LayoutTree, scroll: Point) -> LayoutTree {
         width: tree.viewport.width,
         height: tree.viewport.height,
     };
-    // (box, containing block content box, scrollport)
-    let mut stack: Vec<(&mut LayoutBox, Rect, Rect)> = Vec::new();
+    // (box, containing block content box, scrollport, document position of the parent's
+    // content-box origin, after the moves above it); all in document px.
+    let mut stack: Vec<(&mut LayoutBox, Rect, Rect, Point)> = Vec::new();
     if let Some(root) = out.root.as_mut() {
-        stack.push((root, viewport, viewport));
+        stack.push((root, viewport, viewport, Point::default()));
     }
-    while let Some((b, cb, port)) = stack.pop() {
+    while let Some((b, cb, port, frame)) = stack.pop() {
         if is_sticky(b) {
-            let d = &b.dimensions;
+            let d = placed(b, frame);
             let (dx, dy) =
                 sticky_offset(port, insets_of(b, port), d.border_box(), d.margin_box(), cb);
             if dx != 0.0 || dy != 0.0 {
-                translate(b, dx, dy);
+                // Only the box's own offset changes: its content moves with it.
+                b.dimensions.content.x = finite(b.dimensions.content.x + dx);
+                b.dimensions.content.y = finite(b.dimensions.content.y + dy);
             }
         }
-        let content = b.dimensions.content;
+        let content = placed(b, frame).content;
+        let own = content_origin(b, frame);
         let port = if is_scroll_container(b) {
-            b.dimensions.padding_box()
+            placed(b, frame).padding_box()
         } else {
             port
         };
@@ -155,11 +159,11 @@ pub fn apply_sticky(tree: &LayoutTree, scroll: Point) -> LayoutTree {
             children, lines, ..
         } = b;
         for c in children.iter_mut() {
-            stack.push((c, content, port));
+            stack.push((c, content, port, own));
         }
         for l in lines.iter_mut() {
             for a in &mut l.atomics {
-                stack.push((&mut a.layout, content, port));
+                stack.push((&mut a.layout, content, port, own));
             }
         }
     }

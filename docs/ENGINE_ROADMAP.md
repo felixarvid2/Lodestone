@@ -1649,7 +1649,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   [design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md)) and a change that
   only alters a block's `background-color` skips layout; every other change still relays out the
   whole document, and sheet changes, `@scope`, container queries, `::first-line` rules, unanchored
-  `:has()` and viewport changes restyle everything. Incremental relayout is **Planned** (step 7).
+  `:has()` and viewport changes restyle everything. Parent-relative layout coordinates are **Implemented**
+  (step 5: the layout tree stores every position relative to the content-box origin of the box that
+  holds it; layout still computes in document coordinates and converts at the end). Incremental
+  relayout is **Planned** (step 7).
 
 ### Later phases
 
@@ -1885,5 +1888,5 @@ Milestone 2 so far:
 Node ids with generations (step 4 of the invalidation design) are done: `NodeId { index, generation }`,
 a free list, `Document::get`, generation-tagged styles and `Document::collect` (see
 [design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md)). Next: phase A of the
-long-term plan (parent-relative layout, incremental relayout, text), then phase 6 from M3.2 (async navigation and cancellation, networking and input,
+long-term plan (incremental relayout on the parent-relative layout of step 5, text), then phase 6 from M3.2 (async navigation and cancellation, networking and input,
 [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md); M3.0 and M3.1 are done).
