@@ -464,6 +464,7 @@ pub(crate) fn layout_images<T: TextSystem>(
             text,
             cache,
             abs_count: std::cell::Cell::new(0),
+            inline_box_budget: std::cell::Cell::new(inline::MAX_INLINE_BOX_FRAGMENTS),
             floats: Default::default(),
             float_relayouts: std::cell::Cell::new(block::MAX_FLOAT_RELAYOUTS),
             flex_budget: std::cell::Cell::new(flex::MAX_FLEX_RELAYOUTS),

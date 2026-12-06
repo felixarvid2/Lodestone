@@ -676,6 +676,9 @@ pub(crate) struct BlockLayout<'a, T> {
     /// Tracks grid containers may still create in this layout pass
     /// ([`crate::grid::MAX_GRID_TRACK_BUDGET`]).
     pub grid_track_budget: Cell<usize>,
+    /// Inline box fragments this layout pass may still create
+    /// ([`crate::inline::MAX_INLINE_BOX_FRAGMENTS`]).
+    pub inline_box_budget: Cell<usize>,
     /// Out-of-flow boxes laid out so far (against [`MAX_ABS_BOXES`]).
     pub abs_count: Cell<usize>,
     /// The floats of the block formatting context being laid out, in absolute coordinates. A

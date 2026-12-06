@@ -474,6 +474,14 @@ In place or being built:
   like every computed length, a non-finite or empty area paints nothing, `url()` and other
   image functions are invalid at parse time and `calc()` takes the usual `calc()` limits.
 
+- Inline box fragments: a line gets one fragment per open inline element with a background,
+  border or outline, so many lines inside deeply nested such elements multiply (lines x depth;
+  a fuzz input with 150 nested bordered spans took 3.3 s). At most `MAX_INLINE_BOX_FRAGMENTS`
+  (100 000) are created per layout pass (the budget is shared by the whole document and is also
+  spent by discarded relayouts). Past it an element paints no background, border or outline on
+  further lines; its text still lays out and paints, and hit regions of those boxes are gone.
+  Real pages need a few thousand at most, so this only degrades hostile input.
+
 - Out-of-flow boxes: at most `MAX_ABS_BOXES` (10 000) `position: absolute | fixed` boxes are laid
   out per document (later ones generate no box); each is laid out once, so the work stays linear
   in the box tree (plus one subtree shift for a `bottom`-anchored box with an auto height).

@@ -4397,6 +4397,29 @@ fn inline_box_split_over_three_lines_has_a_plain_middle_fragment() {
 }
 
 #[test]
+fn inline_box_fragments_are_capped_and_text_still_lays_out() {
+    // 100 nested boxed spans over many lines: lines x depth would be far above the cap.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, Some(40.0));
+    let mut parent = p;
+    for _ in 0..100 {
+        parent = d.el(parent, "span", boxed_inline(1.0, 1.0));
+    }
+    d.text(parent, &"ab ".repeat(2500));
+    let t = d.layout();
+    let lines = &get(&t, p).lines;
+    let boxes: usize = lines.iter().map(|l| l.inline_boxes.len()).sum();
+    assert!(lines.len() > 1000, "{} lines", lines.len());
+    assert!(boxes > 0 && boxes <= crate::inline::MAX_INLINE_BOX_FRAGMENTS);
+    // Later lines lost their boxes but keep their text.
+    let last = lines.last().unwrap();
+    assert!(last.inline_boxes.is_empty());
+    assert!(!last.fragments.is_empty());
+    assert!(lines.iter().all(|l| !l.fragments.is_empty()));
+}
+
+#[test]
 fn nested_inline_boxes_are_listed_outer_first() {
     let mut d = Doc::new();
     let (_, body) = d.html_body();
