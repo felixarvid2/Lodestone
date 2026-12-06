@@ -870,6 +870,10 @@ per pointer move. A file input never reads the file system (there is no picker) 
 - A pointer move while selecting walks the layout once (linear in the fragments); moves without a held
   button do no selection work. Copying is only an event: the engine never reads or writes the OS clipboard.
 
+- `View::context_info` caps the link text at 1000 chars (`context::MAX_LINK_TEXT`) and the selection it
+  reports at 100 000 chars (`context::MAX_SELECTION`); it walks the layout once per call (linear), and
+  never returns the selection of a password field.
+
 ### Find in page (`lodestone::find`)
 
 - A find counts and highlights at most 1000 matches (`find::MAX_MATCHES`; the search stops there). A query

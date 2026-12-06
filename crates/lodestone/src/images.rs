@@ -307,6 +307,11 @@ impl PageImages {
         self.refresh_counts();
     }
 
+    /// The URL the `<img>` node is currently synced to (after `srcset` selection), if any.
+    pub(crate) fn chosen_url(&self, node: NodeId) -> Option<&Url> {
+        self.node_choice.get(&node).map(|c| &c.url)
+    }
+
     fn refresh_counts(&mut self) {
         self.stats.urls = self.resources.len() + self.loading.len();
         self.stats.pending = self.loading.len();

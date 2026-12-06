@@ -169,6 +169,11 @@ fn classify(doc: &Document, node: NodeId) -> Option<Control> {
 }
 
 /// `maxlength` of a text control (`None`: no limit, or not a non-negative integer).
+/// Whether `node` is an enabled text field or `textarea`.
+pub(crate) fn is_text_control(doc: &Document, node: NodeId) -> bool {
+    matches!(classify(doc, node), Some(Control::Text { .. }))
+}
+
 fn max_length(doc: &Document, node: NodeId) -> Option<usize> {
     doc.element(node)?.attr("maxlength")?.trim().parse().ok()
 }

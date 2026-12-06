@@ -14,6 +14,12 @@
 //!   it). Ctrl or Meta + click, a middle click and `target="_blank"` emit
 //!   [`ViewEvent::OpenInNewViewRequested`] instead. A press and release on different links, or a
 //!   release outside the pressed link, does nothing; so does a secondary button.
+//! - A secondary-button press emits [`ViewEvent::ContextMenuRequested`] (on press, once per
+//!   press, only when the point is inside the viewport and not on a scrollbar) and does nothing
+//!   else: it never activates a link, toggles or submits a control, moves focus, or starts,
+//!   extends or clears a text selection (so a right click outside the selection keeps it, which
+//!   is also what browsers do for a right click on the selection). The release is ignored. What
+//!   is under the point is answered by [`View::context_info`] (the `context` module).
 //! - `:hover` and `:active` restyle through the document's mutation log (the same path as a DOM
 //!   edit); a document without a rule that mentions them is not restyled when the pointer moves.
 //!
@@ -192,6 +198,17 @@ impl View {
         }
         let target = self.pointer_target(x, y);
         self.set_hover(target.as_ref().map(|t| t.element));
+        if button == PointerButton::Secondary {
+            // The context menu is the embedder's: no selection change, focus, `:active`, form or
+            // link handling. Sent on press (the Linux convention); the release does nothing.
+            self.pointer.press = None;
+            if target.is_some() {
+                self.events
+                    .push_back(ViewEvent::ContextMenuRequested { x, y });
+            }
+            self.report_pointer(target.as_ref());
+            return;
+        }
         self.selection_press(x, y, button);
         self.focus_for_press(target.as_ref().map(|t| t.element));
         if button == PointerButton::Primary {

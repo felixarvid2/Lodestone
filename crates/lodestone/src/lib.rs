@@ -58,6 +58,7 @@
 //! see `docs/design/PHASE6_NETWORK_INPUT.md` M3.6).
 
 mod base_url;
+mod context;
 mod details;
 mod favicon;
 mod find;
@@ -94,6 +95,7 @@ pub use net::{ResourceDecision, ResourcePolicy, ResourceRequest, ViewServices};
 use lode_layout::Size;
 use lode_text::FontContext;
 
+pub use context::{ContextImage, ContextInfo, ContextLink};
 pub use find::{FindOptions, FindResult};
 pub use fonts::FontStats;
 pub use images::ImageStats;
@@ -637,6 +639,13 @@ pub enum ViewEvent {
     OpenInNewViewRequested {
         url: Url,
         disposition: OpenDisposition,
+    },
+    /// The secondary button went down at the viewport point `(x, y)` (CSS px, like pointer
+    /// input): the embedder may show a context menu, using [`View::context_info`] for what is
+    /// there. Nothing else happens in the view; see the `pointer` module.
+    ContextMenuRequested {
+        x: f32,
+        y: f32,
     },
     /// The user changed a form control (typed in a text field or `textarea`, toggled a checkbox
     /// or radio, moved a `select`'s selection with the keys); see the `forms` module. Not sent

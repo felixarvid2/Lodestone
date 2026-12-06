@@ -1501,7 +1501,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `lode-shell` PNG output: **Implemented**
 - Window mode in the shell (winit and softbuffer): **Implemented**; keys go to the engine (Tab, Enter, Space, arrows, Page, Home, End) next to the
   shell shortcuts (Esc and Ctrl+Q quit, Ctrl+R / F5 reload, Alt+arrows history); wheel handling (`WheelAt` with the pointer position and both deltas; see "Scroll containers")
-  not exercised.
+  not exercised. A right click prints `View::context_info` to stderr (no menu).
+- Context menu information (`View::context_info`, `ViewEvent::ContextMenuRequested`): **Implemented** (partial).
+  A secondary-button press emits `ContextMenuRequested { x, y }` once (on press) and does nothing else (no link
+  activation, toggle, submit, focus or selection change; the release is ignored). `context_info(x, y)` reports
+  the nearest `<a href>` (resolved and policy-checked like a click, `javascript:` gives none) with its rendered
+  text (collapsed, 1000 chars), the `<img>` with its current `srcset` source and `alt`, the selection under the
+  point (the field's own, or the document selection when the point is on it; 100 000 chars), whether the point
+  is on an editable (not `readonly`, not disabled) text field, and the page URL. Not done: `<area>` (no image
+  maps), `contenteditable`, the menu itself, clipboard access.
 - Hit testing (`View::hit_test`): **Implemented** (partial): topmost element by display-list paint
   order, overflow clips, `visibility`, scroll offset and `border-radius`; text resolves to its element,
   misses return `<html>`. Follows 2D transforms (nested, with clips inside and outside groups; the
