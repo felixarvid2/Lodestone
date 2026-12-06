@@ -21,6 +21,7 @@ pub const TARGETS: &[(&str, FuzzFn)] = &[
     ("decode", fuzz_decode),
     ("data_url", fuzz_data_url),
     ("image_decode", fuzz_image_decode),
+    ("woff2", fuzz_woff2),
 ];
 
 /// Looks a target up by name.
@@ -116,6 +117,22 @@ pub fn fuzz_image_decode(data: &[u8]) {
                 .all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3])
         );
     }
+}
+
+/// WOFF2 decoding: the container decoder directly (no panic, the rebuilt `sfnt` within the
+/// size cap, a valid offset table and the whole-file checksum when it has a `head` table), and
+/// the public parser, which also runs the font parser on whatever the decoder accepts.
+pub fn fuzz_woff2(data: &[u8]) {
+    if let Ok(sfnt) = lode_text::decode_woff2(data) {
+        assert!(sfnt.len() <= lode_text::MAX_WEB_FONT_BYTES + 12 + 20 * lode_text::MAX_WOFF_TABLES);
+        assert!(sfnt.len() % 4 == 0 && sfnt.len() >= 12);
+        let sum = sfnt.chunks(4).fold(0u32, |s, c| {
+            s.wrapping_add(u32::from_be_bytes([c[0], c[1], c[2], c[3]]))
+        });
+        let has_head = sfnt[12..].chunks(16).any(|e| e.starts_with(b"head"));
+        assert!(!has_head || sum == 0xB1B0_AFBA);
+    }
+    let _ = lode_text::WebFont::parse(data.to_vec());
 }
 
 pub fn fuzz_css(data: &[u8]) {

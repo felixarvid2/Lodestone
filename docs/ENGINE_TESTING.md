@@ -146,7 +146,7 @@ viewport, fully opaque, `document_height()` finite and >= 0, `scroll_y()` within
 
 - Stable driver (grammar-aware generators plus byte mutation of `tests/fixtures` and
   `tests/reftests`; catches panics; flags inputs slower than 2 s):
-  `cargo run --release -p lode-fuzz -- <html|css|style_attr|pipeline|decode|data_url|image_decode|all> --iterations 20000 --seed 1`
+  `cargo run --release -p lode-fuzz -- <html|css|style_attr|pipeline|decode|data_url|image_decode|woff2|all> --iterations 20000 --seed 1`
   (also `--max-len`, `--slow-ms`, `--artifacts`). A failing input is written to
   `fuzz/artifacts/<target>/` and the exit code is non-zero. `--replay FILE` (repeatable) runs saved
   inputs once each and prints the time per input, which separates a real slow input from a

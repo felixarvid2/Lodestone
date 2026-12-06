@@ -536,20 +536,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   family (also after a restyle or a resize that makes a `@media` rule apply): `data:` and `file:` synchronously
   before the first layout, `http(s)` on the worker pool with destination `Font` (mixed content blocked, the
   resource policy asked per hop, `ResourceBlocked` events with destination `Font`); the `src` list is tried in
-  order, an entry that is blocked, unreadable, too big or not a font moves on. TrueType, OpenType and WOFF 1.0
-  (zlib, rebuilt into an `sfnt` by `lode_text::WebFont`); a font skrifa rejects, without a usable character
+  order, an entry that is blocked, unreadable, too big or not a font moves on. TrueType, OpenType, WOFF 1.0
+  (zlib) and WOFF2 (Brotli, glyf/loca/hmtx transforms undone, `lode_text::woff2`), all rebuilt into an `sfnt` by
+  `lode_text::WebFont`; a font skrifa rejects, without a usable character
   map or metrics, or a bad container is a failed load. `lode-text` keeps the faces per page
   (`FontContext::fork`, `add_web_face`), tries them before system and bundled faces for a `font-family` list
   that names the family, matches style then weight per CSS Fonts 4 §5.2 (later rule wins ties) and picks the
   face per character from the `unicode-range` (sibling faces of the family, then the usual fallback).
   `font-display` is always `swap`: no invisible text; on arrival the page is laid out again, the shaped-text
-  cache dropped and a frame invalidated, and `LoadFinished` waits for pending fonts. Not done: WOFF2 (the
-  `format(woff2)` entry is skipped so a TrueType fallback in the same `src` is used), font collections,
+  cache dropped and a frame invalidated, and `LoadFinished` waits for pending fonts. Not done: font collections
+  (also as WOFF2),
   `local()` sources, variable axes, `font-stretch` matching, metric overrides (`size-adjust`,
   `ascent-override`), `font-feature-settings` / `font-variation-settings` descriptors, synthetic bold or
   oblique for web families, `@font-face` in `@container`, `FontFace` API, `font-display` timing. Caps: 256
   rules per sheet and per page, 16 `src` entries, 256 `unicode-range` ranges, 256 faces per page, 16 MiB per
-  font and 64 MiB of font data per page, 64 MiB decoded WOFF (`docs/SECURITY_MODEL.md`).
+  font and 64 MiB of font data per page, 64 MiB decoded WOFF / WOFF2, 16384 points per WOFF2 glyph (`docs/SECURITY_MODEL.md`).
 - Shaping (harfrust), metrics and outlines (skrifa): **Implemented** (minimal scope)
 - Line-break opportunities (UAX #14, unicode-linebreak): **Implemented** (minimal scope). Kerning
   is lost across break points.

@@ -22,3 +22,10 @@ fontique.workspace = true
 version = "1"
 default-features = false
 features = ["rust_backend"]
+
+# WOFF 2.0 tables are one Brotli stream. The decoder is already in the workspace (lode-net, for
+# `Content-Encoding: br`); `std` only, so no unsafe allocator or FFI features.
+[dependencies.brotli-decompressor]
+version = "5"
+default-features = false
+features = ["std"]

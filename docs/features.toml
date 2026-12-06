@@ -184,7 +184,7 @@ demo = "nesting"
 [[category.feature]]
 name = "`@font-face`"
 status = "partial"
-note = "Rules in `@media` / `@supports` / `@layer` with `font-family`, `src` (`url()` with `format()` / `tech()`; `local()` is parsed and skipped), `font-weight` and `font-style` ranges, `unicode-range` and `font-display` (parsed; text always uses the fallback until the face arrives, then the page is laid out again); TrueType, OpenType and WOFF 1.0 from `data:`, `file:` and `http(s)` (async), fetched only when a style uses the family; matching follows CSS Fonts 4 within a family; no WOFF2, font collections, `local()`, variable axes, `font-stretch` matching, metric overrides or synthetic bold/italic; caps: 256 rules per sheet and per page, 16 sources, 256 ranges, 16 MiB per font, 64 MiB per page, 256 faces"
+note = "Rules in `@media` / `@supports` / `@layer` with `font-family`, `src` (`url()` with `format()` / `tech()`; `local()` is parsed and skipped), `font-weight` and `font-style` ranges, `unicode-range` and `font-display` (parsed; text always uses the fallback until the face arrives, then the page is laid out again); TrueType, OpenType, WOFF 1.0 and WOFF2 (Brotli, glyf/loca/hmtx transforms) from `data:`, `file:` and `http(s)` (async), fetched only when a style uses the family; matching follows CSS Fonts 4 within a family; no font collections, `local()`, variable axes, `font-stretch` matching, metric overrides or synthetic bold/italic; caps: 256 rules per sheet and per page, 16 sources, 256 ranges, 16 MiB per font, 64 MiB per page, 256 faces, 64 MiB decoded and 16384 points per glyph for WOFF2"
 
 [[category.feature]]
 name = "CSS Nesting"
