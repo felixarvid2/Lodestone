@@ -210,6 +210,8 @@ pub(crate) struct FetchedDocument {
     /// What the response is, after sniffing.
     pub kind: DocumentType,
     pub body: Vec<u8>,
+    /// The `Refresh` response header, unparsed (see the `refresh` module).
+    pub refresh: Option<String>,
 }
 
 /// A worker's answer for navigation `nav`.
@@ -369,10 +371,12 @@ pub(crate) fn fetch_document(
     .map_err(load_error_of_fetch)?;
     let body = response.read_body().map_err(load_error_of_fetch)?;
     let kind = sniff_document(response.content_type(), response.nosniff(), &body);
+    let refresh = response.response.header("refresh").map(str::to_string);
     Ok(FetchedDocument {
         url: response.url.clone(),
         kind,
         body,
+        refresh,
     })
 }
 
