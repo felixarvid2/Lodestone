@@ -411,6 +411,17 @@ pub enum Position {
     Fixed,
 }
 
+/// `float` (CSS 2.1 §9.5.1). Not inherited. `inline-start` and `inline-end` (CSS Logical 1) are
+/// not supported (the declaration is invalid). A floated element's `display` is blockified
+/// (§9.7); `float` computes to `none` on an absolutely positioned box (§9.7).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum Float {
+    #[default]
+    None,
+    Left,
+    Right,
+}
+
 /// `text-overflow` (CSS Overflow 3 §5.1, CSS UI 3): what a block with `overflow` other than
 /// `visible` shows where a line overflows its content box at the end. Not inherited. The
 /// two-value syntax and `<string>` values are not supported (the declaration is invalid).
@@ -763,6 +774,8 @@ pub struct ComputedStyle {
     pub opacity: f32,
     /// `static`, `relative`, `sticky`, `absolute` or `fixed` (not inherited).
     pub position: Position,
+    /// `float` (not inherited).
+    pub float: Float,
     /// `z-index`: `None` is `auto`, `Some(n)` an integer (clamped to the `i32` range; not
     /// inherited). It only matters on boxes whose `position` is not `Static`.
     pub z_index: Option<i32>,
@@ -871,6 +884,7 @@ impl Default for ComputedStyle {
             text_decorations: Vec::new(),
             opacity: 1.0,
             position: Position::Static,
+            float: Float::None,
             z_index: None,
             inset: Edges::all(LengthPercentageAuto::Auto),
             flex_direction: FlexDirection::Row,

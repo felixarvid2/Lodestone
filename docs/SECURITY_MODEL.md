@@ -154,6 +154,11 @@ In place or being built:
   in the box tree (plus one subtree shift for a `bottom`-anchored box with an auto height).
   Recursion depth is bounded by the box tree depth (`MAX_DEPTH`). Non-finite offsets are `auto`
   and results are clamped finite.
+- Floats: at most `MAX_FLOATS` (128) `float` boxes are placed per block (later ones stay in normal
+  flow). Placing a float scans the earlier floats of the block and moves down at most once per
+  earlier float, and a line that cannot hold a word beside floats moves down at most once per
+  float, so the work is bounded by the square of the cap per float. Each float is laid out once;
+  non-finite sizes are clamped finite.
 
 - Layout stack use: block layout recurses once per nesting level, so the frames of the recursive
   path (`layout_block`, `flow_content`, `layout_inline`, `layout_atomic`, `layout_flex`) are kept

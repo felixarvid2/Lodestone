@@ -238,7 +238,8 @@ demo = "layout"
 
 [[category.feature]]
 name = "Floats and `clear`"
-status = "planned"
+status = "partial"
+note = "`float: left | right` on block boxes: shrink-to-fit width, placed at the flow position beside earlier floats or below them, lines shortened where their top edge meets a float (also in nested blocks that do not establish a formatting context), a word that does not fit moves below the float; max 128 floats per block, then in flow. Not supported: `clear`, float containment by the parent, `inline-start`/`inline-end`, floats in flex containers (ignored), float paint order (tree order), lines shortened by any overlap rather than their top edge"
 
 [[category.feature]]
 name = "`vertical-align`"

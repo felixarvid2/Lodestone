@@ -206,6 +206,8 @@ fn gen_nested(rng: &mut Rng, out: &mut String) {
         "--x:var(--x);margin:var(--x)",
         "width:calc(100% - 1px);height:calc(1px/0)",
         "float:left;overflow:hidden;position:relative;opacity:.3",
+        "float:right;width:30%;height:1e30px;margin:0 1e30px",
+        "float:left;display:inline;padding:1px",
         "display:flex;flex:1 1 0%;align-items:baseline;margin:auto",
         "display:flex;flex-direction:column;flex-grow:1e9;min-height:1e7px",
         "display:inline-flex;flex-direction:row-reverse;justify-content:space-around",

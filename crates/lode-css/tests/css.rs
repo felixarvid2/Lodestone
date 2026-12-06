@@ -3781,3 +3781,51 @@ fn text_overflow_supports_query() {
     assert!(!red("(text-overflow: \"x\")"));
     assert!(!red("(text-overflow: clip clip)"));
 }
+
+#[test]
+fn float_parses_computes_and_is_not_inherited() {
+    for (v, want) in [
+        ("left", lode_css::Float::Left),
+        ("right", lode_css::Float::Right),
+        ("none", lode_css::Float::None),
+        ("LEFT", lode_css::Float::Left),
+    ] {
+        let css = format!("div {{ float: {v} }}");
+        assert!(author(&css).diagnostics().is_empty(), "{v}");
+        assert_eq!(one_div_style(&css).float, want, "{v}");
+    }
+    for bad in [
+        "inline-start",
+        "inline-end",
+        "bogus",
+        "left right",
+        "1px",
+        "",
+    ] {
+        assert!(
+            !author(&format!("div {{ float: {bad} }}"))
+                .diagnostics()
+                .is_empty(),
+            "{bad}"
+        );
+    }
+    assert_eq!(one_div_style("div { }").float, lode_css::Float::None);
+}
+
+#[test]
+fn float_blockifies_and_is_none_when_absolutely_positioned() {
+    let s = one_div_style("div { float: left; display: inline }");
+    assert_eq!(s.display, Display::Block);
+    let s = one_div_style("div { float: right; display: inline-block }");
+    assert_eq!(s.display, Display::Block);
+    let s = one_div_style("div { float: left; display: inline-flex }");
+    assert_eq!(s.display, Display::Flex);
+    let s = one_div_style("div { float: left; display: none }");
+    assert_eq!(s.display, Display::None);
+    for p in ["absolute", "fixed"] {
+        let s = one_div_style(&format!("div {{ float: left; position: {p} }}"));
+        assert_eq!(s.float, lode_css::Float::None, "{p}");
+    }
+    let s = one_div_style("div { float: left; position: relative }");
+    assert_eq!(s.float, lode_css::Float::Left);
+}

@@ -23,7 +23,7 @@ use crate::values::{ColorValue, Ctx, Lp, Lpa};
 use crate::varmap::VarMap;
 use crate::{
     AlignContent, AlignItems, BorderStyle, BoxShadow, BoxSizing, Calc, Color, ComputedStyle,
-    CornerRadius, Display, Edges, FlexBasis, FlexDirection, FlexWrap, FontStyle, Gap,
+    CornerRadius, Display, Edges, FlexBasis, FlexDirection, FlexWrap, Float, FontStyle, Gap,
     JustifyContent, LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow,
     OverflowWrap, Position, PseudoElement, StyledDocument, Stylesheet, TextDecoration,
     TextDecorationLine, TextOverflow, TextTransform, TransformFunction, TransformOrigin,
@@ -709,6 +709,24 @@ fn compute_element(
     };
     // CSS 2.1 §9.7: an out-of-flow box is blockified.
     if matches!(s.position, Position::Absolute | Position::Fixed) {
+        match s.display {
+            Display::Inline | Display::InlineBlock => s.display = Display::Block,
+            Display::InlineFlex => s.display = Display::Flex,
+            _ => {}
+        }
+    }
+    s.float = match act(cascaded, Prop::Float) {
+        Act::Inherit => parent.float,
+        Act::Initial => Float::None,
+        Act::Value(Value::Float(v)) => *v,
+        Act::Value(_) => Float::None,
+    };
+    // CSS 2.1 §9.7: `float` computes to `none` on an absolutely positioned box; a floated box
+    // is blockified.
+    if matches!(s.position, Position::Absolute | Position::Fixed) {
+        s.float = Float::None;
+    }
+    if s.float != Float::None {
         match s.display {
             Display::Inline | Display::InlineBlock => s.display = Display::Block,
             Display::InlineFlex => s.display = Display::Flex,

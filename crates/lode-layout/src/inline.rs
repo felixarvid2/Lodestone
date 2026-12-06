@@ -73,8 +73,8 @@ use lode_css::{
 use lode_text::{FontId, ShapedGlyph};
 
 use crate::block::{
-    BlockLayout, CollapsedMargin, ContainingBlock, Flow, clamp_size, content_size,
-    horizontal_edges, resolve_lp, resolve_margin, size_limits,
+    BlockLayout, CollapsedMargin, ContainingBlock, FloatRect, Flow, clamp_size, content_size,
+    float_bounds, horizontal_edges, next_float_bottom, resolve_lp, resolve_margin, size_limits,
 };
 use crate::box_gen::{AtomicItem, InlineItem, OpenItem};
 use crate::text_system::{TextSystem, finite, font_query, font_size, non_negative, shape_spaced};
@@ -99,6 +99,7 @@ pub(crate) fn layout_inline<T: TextSystem>(
     engine: &BlockLayout<'_, T>,
     (x, y, width): (f32, f32, f32),
     cb_height: Option<f32>,
+    floats: &[FloatRect],
 ) -> Vec<LineBox> {
     let text = engine.text;
     let paragraphs = process(items, engine.doc);
@@ -122,6 +123,7 @@ pub(crate) fn layout_inline<T: TextSystem>(
         y,
         width,
         indent: resolve_indent(block_style.text_indent, width),
+        floats,
         lines: Vec::new(),
     };
     for p in &paragraphs {
@@ -320,6 +322,8 @@ struct Piece {
 }
 
 struct InlineContext<'a, T> {
+    /// Floats of the enclosing blocks that shorten the lines (absolute px).
+    floats: &'a [FloatRect],
     items: &'a [InlineItem],
     text: &'a T,
     /// Laid-out atomic inlines by item index (empty when there are none);
@@ -355,12 +359,23 @@ impl<T: TextSystem> InlineContext<'_, T> {
 
     /// Available width of the line being built (the indent is taken off the first line).
     fn line_width(&self) -> f32 {
-        non_negative(self.width - self.line_indent())
+        let (l, r) = self.line_span();
+        non_negative(r - l - self.line_indent())
+    }
+
+    /// The left and right edge of the space for the line being built, after the floats.
+    fn line_span(&self) -> (f32, f32) {
+        let right = finite(self.x + self.width);
+        if self.floats.is_empty() {
+            (self.x, right)
+        } else {
+            float_bounds(self.floats, self.y, self.x, right)
+        }
     }
 
     /// Left edge of the line being built.
     fn line_x(&self) -> f32 {
-        finite(self.x + self.line_indent())
+        finite(self.line_span().0 + self.line_indent())
     }
 
     fn item_style(&self, item: usize) -> Option<&ComputedStyle> {
@@ -435,6 +450,22 @@ impl<T: TextSystem> InlineContext<'_, T> {
         out
     }
 
+    /// CSS 2.1 §9.5: a line that cannot hold `body` px beside the floats moves down, past the
+    /// bottom of the nearest float, until it fits or no float is in the way. Does nothing when
+    /// the word would not fit the unshortened line either.
+    fn drop_below_floats(&mut self, body: f32) {
+        if self.floats.is_empty() {
+            return;
+        }
+        let full = non_negative(self.width - self.line_indent());
+        while body > self.line_width() + FIT_EPSILON && self.line_width() + FIT_EPSILON < full {
+            match next_float_bottom(self.floats, self.y) {
+                Some(bottom) if bottom > self.y => self.y = finite(bottom),
+                _ => break,
+            }
+        }
+    }
+
     fn layout_paragraph(&mut self, p: &Paragraph) {
         if p.text.is_empty() && !p.forced_end && !p.marks.iter().any(|m| m.open) {
             // Only end edges of elements opened earlier: nothing to show, no line.
@@ -457,6 +488,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
             let open_before = emergency.then(|| self.shaping_open.clone());
             let mut segment = self.shape_segment(p, start..end);
             let body: f32 = segment.iter().filter(|s| !s.hang).map(|s| s.width).sum();
+            if line.is_empty() {
+                self.drop_below_floats(body);
+            }
             if !line.is_empty() && line_width + body > self.line_width() + FIT_EPSILON {
                 // Start edges left dangling at the end of the line move to the next one.
                 line = self.finish_line(std::mem::take(&mut line), true);

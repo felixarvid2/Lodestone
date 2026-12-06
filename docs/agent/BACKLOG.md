@@ -105,7 +105,10 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 - [x] `display: inline-block` (shrink-to-fit width, baseline alignment). Done: atomic inline with
   memoized intrinsic sizing; inline-grid and inline-table still compute as inline.
 - [x] `position: relative` with `top`, `left`, `right` and `bottom`. Done: offsets applied after layout; absolute/fixed/sticky compute to static.
-- [ ] Floats, part 1: `float: left|right` for block boxes, with lines shortened around floats.
+- [x] Floats, part 1: `float: left|right` for block boxes, with lines shortened around floats.
+  Done: `float` computed (blockified, `none` when absolute), floats placed beside/below earlier
+  floats, lines shortened at their top edge (also in nested non-BFC blocks), max 128 per block;
+  no `clear` or containment (part 2).
 - [ ] Floats, part 2: `clear` and the block formatting context that floats establish.
 - [x] `text-indent` and `letter-spacing`. Done: first-line indent (length, percentage, calc, negative)
   and per-cluster spacing in layout widths and painted advances; `hanging` and `each-line` are invalid.

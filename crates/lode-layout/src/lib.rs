@@ -311,6 +311,7 @@ pub(crate) fn layout_with<T: TextSystem>(
             doc,
             text,
             abs_count: std::cell::Cell::new(0),
+            floats: std::cell::RefCell::new(Vec::new()),
             flex_budget: std::cell::Cell::new(flex::MAX_FLEX_RELAYOUTS),
         };
         let r = engine.layout_block(&root_box, cb, 0.0, CollapsedMargin::default(), Flow::Root);

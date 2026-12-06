@@ -101,7 +101,8 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `@font-face`, `@property`, `url()` background images (only `linear-gradient()` backgrounds exist),
   `env()` and `attr()` are not supported. `@media`
   has no color or resolution features and no `<link media>`. See the roadmap for the full list.
-- Layout: no floats, (`relative`, `sticky`, `absolute` and
+- Layout: `float: left | right` on block boxes shortens lines (no `clear`, and a float is not
+  contained by its parent yet), (`relative`, `sticky`, `absolute` and
   `fixed` are implemented, `fixed` scrolls with the page), no
   tables, no grid and no replaced elements (images). Flexbox supports `flex-wrap`, `order`
   and `gap` (baseline alignment in rows only). `list-style-image` is not supported.

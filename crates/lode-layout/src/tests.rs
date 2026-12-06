@@ -8046,3 +8046,246 @@ mod text_overflow {
         assert_eq!(line_texts(&get(&t, outer).children[0]), [LONG]);
     }
 }
+
+// ---------------------------------------------------------------- float: left | right
+
+mod floats {
+    use super::*;
+    use lode_css::Float;
+
+    fn float(side: Float, width: f32, height: f32) -> ComputedStyle {
+        ComputedStyle {
+            float: side,
+            width: LPA::Px(width),
+            height: LPA::Px(height),
+            ..block()
+        }
+    }
+
+    fn container(d: &mut Doc, body: NodeId, width: f32) -> NodeId {
+        d.el(
+            body,
+            "div",
+            ComputedStyle {
+                width: LPA::Px(width),
+                ..block()
+            },
+        )
+    }
+
+    fn content(t: &LayoutTree, n: NodeId) -> (f32, f32, f32, f32) {
+        let r = get(t, n).dimensions.content;
+        (r.x, r.y, r.width, r.height)
+    }
+
+    #[test]
+    fn left_and_right_floats_sit_at_the_edges_without_taking_flow_space() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = container(&mut d, body, 200.0);
+        let l = d.el(c, "div", float(Float::Left, 50.0, 30.0));
+        let r = d.el(c, "div", float(Float::Right, 40.0, 20.0));
+        let after = d.el(c, "div", sized(10.0));
+        let t = d.layout();
+        assert_eq!(content(&t, l), (0.0, 0.0, 50.0, 30.0));
+        assert_eq!(content(&t, r), (160.0, 0.0, 40.0, 20.0));
+        assert_eq!(content(&t, after).1, 0.0, "the flow ignores floats");
+        assert_eq!(content(&t, c).3, 10.0, "the parent does not contain them");
+    }
+
+    #[test]
+    fn floats_stack_side_by_side_and_wrap_below_when_too_wide() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = container(&mut d, body, 100.0);
+        let a = d.el(c, "div", float(Float::Left, 60.0, 20.0));
+        let b = d.el(c, "div", float(Float::Left, 30.0, 10.0));
+        let w = d.el(c, "div", float(Float::Left, 50.0, 10.0));
+        let t = d.layout();
+        assert_eq!(content(&t, a).0, 0.0);
+        assert_eq!(content(&t, b).0, 60.0);
+        // 60 + 30 + 50 > 100: below the nearest bottom edge (b ends at 10), where 60 + 50 > 100
+        // still holds, then below a.
+        assert_eq!(content(&t, w), (0.0, 20.0, 50.0, 10.0));
+    }
+
+    #[test]
+    fn margins_of_floats_do_not_collapse() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = container(&mut d, body, 100.0);
+        let mut s = float(Float::Left, 20.0, 20.0);
+        s.margin = Edges::all(LPA::Px(5.0));
+        let a = d.el(c, "div", s.clone());
+        let b = d.el(c, "div", s);
+        let t = d.layout();
+        assert_eq!(content(&t, a).0, 5.0);
+        assert_eq!(content(&t, a).1, 5.0);
+        assert_eq!(content(&t, b).0, 35.0, "margin boxes touch");
+    }
+
+    #[test]
+    fn auto_width_float_shrinks_to_fit() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = container(&mut d, body, 400.0);
+        let f = d.el(
+            c,
+            "div",
+            ComputedStyle {
+                float: Float::Right,
+                ..block()
+            },
+        );
+        d.text(f, "abcde");
+        let t = d.layout();
+        // Five characters of 8 px.
+        assert_eq!(content(&t, f).0, 360.0);
+        assert_eq!(content(&t, f).2, 40.0);
+    }
+
+    #[test]
+    fn lines_are_shortened_beside_a_float_and_return_below_it() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = container(&mut d, body, 200.0);
+        d.el(c, "div", float(Float::Left, 100.0, 25.0));
+        d.text(c, "aaaa bbbb cccc dddd eeee ffff gggg hhhh");
+        let t = d.layout();
+        let anon = &get(&t, c).children[1];
+        assert!(anon.lines.len() >= 3);
+        for l in &anon.lines {
+            if l.rect.y < 25.0 {
+                assert_eq!(l.rect.x, 100.0, "starts after the left float");
+                assert_eq!(l.rect.width, 100.0);
+            } else {
+                assert_eq!(l.rect.x, 0.0, "full width below it");
+                assert_eq!(l.rect.width, 200.0);
+            }
+        }
+        assert!(anon.lines.iter().any(|l| l.rect.y >= 25.0));
+    }
+
+    #[test]
+    fn right_float_shortens_the_right_side() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = container(&mut d, body, 200.0);
+        d.el(c, "div", float(Float::Right, 120.0, 100.0));
+        d.text(c, "aaaa bbbb cccc dddd");
+        let t = d.layout();
+        let anon = &get(&t, c).children[1];
+        for l in &anon.lines {
+            assert_eq!((l.rect.x, l.rect.width), (0.0, 80.0));
+        }
+    }
+
+    #[test]
+    fn lines_of_nested_blocks_are_shortened_too() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = container(&mut d, body, 200.0);
+        d.el(c, "div", float(Float::Left, 50.0, 100.0));
+        let p = d.el(c, "div", block());
+        d.text(p, "aaaa bbbb");
+        let t = d.layout();
+        assert_eq!(get(&t, p).lines[0].rect.x, 50.0);
+        assert_eq!(get(&t, p).dimensions.content.x, 0.0, "the box itself spans");
+    }
+
+    #[test]
+    fn a_block_formatting_context_is_not_shortened() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = container(&mut d, body, 200.0);
+        d.el(c, "div", float(Float::Left, 50.0, 100.0));
+        let p = d.el(
+            c,
+            "div",
+            ComputedStyle {
+                overflow_x: Overflow::Hidden,
+                overflow_y: Overflow::Hidden,
+                ..block()
+            },
+        );
+        d.text(p, "aaaa");
+        let t = d.layout();
+        assert_eq!(get(&t, p).lines[0].rect.x, 0.0);
+    }
+
+    #[test]
+    fn a_word_that_does_not_fit_beside_the_float_moves_below_it() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = container(&mut d, body, 100.0);
+        d.el(c, "div", float(Float::Left, 70.0, 40.0));
+        // 8 characters = 64 px: wider than the 30 px beside the float, narrower than 100.
+        d.text(c, "abcdefgh");
+        let t = d.layout();
+        let anon = &get(&t, c).children[1];
+        assert_eq!(anon.lines[0].rect.y, 40.0);
+        assert_eq!(anon.lines[0].rect.x, 0.0);
+    }
+
+    #[test]
+    fn floats_in_a_flex_container_are_ordinary_items() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            ComputedStyle {
+                display: Display::Flex,
+                width: LPA::Px(200.0),
+                ..block()
+            },
+        );
+        let a = d.el(c, "div", float(Float::Right, 50.0, 10.0));
+        let b = d.el(c, "div", float(Float::Right, 50.0, 10.0));
+        let t = d.layout();
+        assert_eq!(content(&t, a).0, 0.0);
+        assert_eq!(content(&t, b).0, 50.0);
+    }
+
+    #[test]
+    fn floats_beyond_the_cap_stay_in_flow_and_nothing_panics() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = container(&mut d, body, 100.0);
+        for _ in 0..(crate::block::MAX_FLOATS + 50) {
+            d.el(c, "div", float(Float::Left, 30.0, 5.0));
+        }
+        d.text(c, "text");
+        let t = d.layout();
+        assert!(t.root.is_some());
+        assert!(
+            content(&t, c).3 >= 50.0 * 5.0,
+            "the extra boxes are in flow"
+        );
+    }
+
+    #[test]
+    fn hostile_sizes_and_deep_nesting_stay_finite() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = container(&mut d, body, 100.0);
+        let big = ComputedStyle {
+            float: Float::Left,
+            width: LPA::Px(f32::MAX),
+            height: LPA::Px(f32::NAN),
+            margin: Edges::all(LPA::Px(f32::MAX)),
+            ..block()
+        };
+        d.el(c, "div", big);
+        d.text(c, "x y z");
+        let mut parent = body;
+        for _ in 0..200 {
+            parent = d.el(parent, "div", float(Float::Right, 10.0, 10.0));
+        }
+        d.text(parent, "deep");
+        let t = d.layout();
+        assert!(t.root.is_some());
+        let anon = &get(&t, c).children;
+        assert!(anon.iter().all(|b| b.dimensions.content.x.is_finite()));
+    }
+}
