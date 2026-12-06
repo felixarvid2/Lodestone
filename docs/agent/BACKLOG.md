@@ -1144,8 +1144,14 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
 - [ ] (claimed: claude) Form controls, part 3: submission (GET, POST urlencoded, `formaction` /
   `formmethod`, implicit submission, POST redirects per fetch, no silent re-POST), reset buttons and
   `<label>` activation.
-- [ ] (claimed: claude) Cookies: opt-in in-memory `CookieJar` (RFC 6265bis) for the built-in
+- [x] Cookies: opt-in in-memory `CookieJar` (RFC 6265bis) for the built-in
   `HttpFetcher`, third-party cookies blocked, caps, shell `--cookies`.
+  Done: `lode_net::CookieJar` (RFC 6265bis parsing, domain/path matching, prefixes, Secure rules,
+  SameSite with `Lax` default, 400-day cap, injectable clock), `HttpFetcher::with_cookie_jar`
+  (redirect hops included), `site_context` blocks third-party cookies (site = scheme + host);
+  caps 4096 bytes per cookie, 50 per domain, 3000 total, 64 `Set-Cookie` per response, 8 KiB
+  header; `lode-shell --cookies`. Not done: persistence, `document.cookie`, CHIPS, a full public
+  suffix list (small built-in heuristic), cookie UI, a `lodestone`-level option.
 - [ ] (claimed: claude) Overlay scrollbars for the viewport and scroll containers (thumb drag, track
   paging, `scrollbar-width`, `scrollbar-color`).
 - [ ] (claimed: claude) M3.12: security review of networking and resource loading, fuzz targets for
