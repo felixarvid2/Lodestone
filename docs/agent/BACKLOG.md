@@ -1178,8 +1178,13 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
 - [ ] (claimed: claude) Responsive images: `srcset` (`x` and `w` descriptors), `sizes`,
   `<picture>` with `<source media type srcset>`, density-corrected natural size, `alt` text for
   broken images.
-- [ ] (claimed: claude) `<details>` and `<summary>`: closed content hidden, click and keyboard
+- [x] `<details>` and `<summary>`: closed content hidden, click and keyboard
   toggling of `open`, disclosure marker, exclusive `name` groups.
+  Done: box generation renders only the first `summary` of a closed `details`; UA
+  `disclosure-open`/`disclosure-closed` markers; default "Details" summary; click, Enter and Space
+  toggle `open` through the DOM (not from links or controls); summaries are focusable; `name`
+  groups close the others (also at load). Not done: the `toggle` event, `::details-content`,
+  `hidden=until-found`, a focusable default summary, exclusivity for `open` set via `View::mutate`.
 - [ ] (claimed: claude) HTTP memory cache for subresources and documents: `Cache-Control`,
   `Expires`, validators (`ETag`, `Last-Modified`) with conditional requests, size caps.
 - [ ] (claimed: claude) Form controls, part 4: caret from the click position, selection inside
