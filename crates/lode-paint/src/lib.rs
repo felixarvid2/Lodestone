@@ -5197,7 +5197,7 @@ pub fn rasterize_viewport(
     scale: f32,
     scroll: Point,
 ) -> Image {
-    rasterize_inner(list, None, fonts, width, height, scale, scroll)
+    rasterize_inner(list, None, fonts, width, height, scale, scroll).0
 }
 
 /// [`rasterize_viewport`] using a prebuilt [`DisplayIndex`] of `list`, so the cost scales with the
@@ -5213,6 +5213,22 @@ pub fn rasterize_viewport_indexed(
     scroll: Point,
 ) -> Image {
     let index = (index.item_count() == list.items.len()).then_some(index);
+    rasterize_inner(list, index, fonts, width, height, scale, scroll).0
+}
+
+/// Like [`rasterize_viewport_indexed`] (`index` is `Some`) or [`rasterize_viewport`] (`None`),
+/// and also returns how many display items the rasterizer visited, to show what the index
+/// saves. The image is the same in both modes.
+pub fn rasterize_viewport_counted(
+    list: &DisplayList,
+    index: Option<&DisplayIndex>,
+    fonts: &lode_text::FontContext,
+    width: u32,
+    height: u32,
+    scale: f32,
+    scroll: Point,
+) -> (Image, usize) {
+    let index = index.filter(|ix| ix.item_count() == list.items.len());
     rasterize_inner(list, index, fonts, width, height, scale, scroll)
 }
 
@@ -5224,7 +5240,7 @@ fn rasterize_inner(
     height: u32,
     scale: f32,
     scroll: Point,
-) -> Image {
+) -> (Image, usize) {
     let (w, h) = (
         width.clamp(1, MAX_DIMENSION),
         height.clamp(1, MAX_DIMENSION),
@@ -5232,11 +5248,12 @@ fn rasterize_inner(
     let mut pm = match Pixmap::new(w, h).or_else(|| Pixmap::new(1, 1)) {
         Some(p) => p,
         None => {
-            return Image {
+            let blank = Image {
                 width: 1,
                 height: 1,
                 rgba: vec![0; 4],
             };
+            return (blank, 0);
         }
     };
     pm.fill(tiny_skia::Color::WHITE);
@@ -5274,7 +5291,9 @@ fn rasterize_inner(
         Some(v) => Box::new(v.iter().map(|&i| &list.items[i as usize])),
         None => Box::new(list.items.iter()),
     };
+    let mut items_visited = 0usize;
     for item in items {
+        items_visited += 1;
         match item {
             DisplayItem::PushLayer { bounds, opacity } => {
                 let clip = clips.current(layers.surfaces.len());
@@ -5798,11 +5817,12 @@ fn rasterize_inner(
         let c = p.demultiply();
         rgba.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
     }
-    Image {
+    let image = Image {
         width: pm.width(),
         height: pm.height(),
         rgba,
-    }
+    };
+    (image, items_visited)
 }
 
 /// Encodes an image as PNG (RGBA8). Writing to a `Vec` cannot fail for a
@@ -9869,6 +9889,8 @@ mod hit_map_tests {
     }
 }
 
+#[cfg(test)]
+mod index_property_tests;
 #[cfg(test)]
 mod transform_tests;
 
