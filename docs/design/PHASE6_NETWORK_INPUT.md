@@ -239,7 +239,7 @@ InputEvent::Key { key: Key, modifiers, pressed }        // Tab, Enter, arrows, P
   `scrollbar-gutter`, arrow buttons, auto-hide, RTL placement, `scroll-behavior`, `overscroll-behavior`, scroll snap, `scrollIntoView` options,
   `overflow-anchor`, containers inside transforms keep working only through the untransformed
   extent, the DOM ancestor chain is used instead of the containing-block chain for chaining.
-- **Deferred**: selection in form fields, shift+arrow selection, drag and drop, touch, IME, context menus (the embedder can call
+- **Deferred**: drag and drop, touch, IME, context menus (the embedder can call
   `View::hit_test_link(x, y)`).
 
 ## 6. Display list
@@ -333,6 +333,7 @@ separately from images.
 | M3.10 | **Done** (`crates/lodestone/src/keyboard.rs`): `InputEvent::Key`, `View::focused_id`, focus held in `lode_dom::Document` (`:focus`, `:focus-visible`, `:focus-within` in the selector engine), Tab order with `tabindex`, Enter activation, scroll keys, UA ring `:focus-visible { outline: 2px solid #1A73E8 }` instead of an overlay; no `FocusChanged` event. Shell keys wired. | Tab order and wraparound; ring pixels (`tests/keyboard.rs`) |
 | M3.10b | **Done** (form controls part 2, `crates/lodestone/src/forms.rs`): `InputEvent::Text`, `Key::Backspace` / `Delete`, focusable controls, toggling, text editing with a painted caret, select arrows, `View::form_value` / `set_form_value` / `is_checked` / `set_checked`, `ViewEvent::FormControlChanged`. `InputEvent` lost `Copy` (it carries a `String`). | `tests/form_editing.rs` |
 | M3.10c | **Done** (form controls part 3, `crates/lodestone/src/submit.rs`): form submission with GET and POST (`Method::Post`, `FetchRequest::body` / `content_type`, `lode_net::form` encodings, POST redirect rules in the redirect driver, `HttpFetcher` POST), reset, `<label>` activation, `NavigationCause::FormSubmit`, `ViewEvent::FormSubmissionBlocked`. The body is capped at 1 MiB and never kept in history (reload and traversal use GET). `multipart/form-data` and `<input type=file>` are not supported. | `tests/form_submission.rs`, `lode-net` tests |
+| M3.10d | **Done** (form controls part 4, `crates/lodestone/src/forms.rs`): caret from the click position, selection in fields (Shift + keys, drag, double and triple click, Ctrl/Meta + A / C / X; paste is `InputEvent::Text`), field selection highlight, exclusivity with the document selection, caret-following scroll offsets for fields and textareas. | `tests/form_selection.rs` |
 | M3.11 | **Done**: culling index (kept), seeded property test, raster counters, timing recorded. Identical pixels with/without index (random lists); timing recorded | See "M3.11 as built" below. |
 | M3.12 | Security review; fuzz `data:`, sniffer, image decode, redirects; docs | Fuzz runs recorded; SECURITY_MODEL updated |
 
