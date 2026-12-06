@@ -1175,9 +1175,15 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   SECURITY_MODEL. Remaining gaps listed there (userinfo to custom fetchers, `file:` in
   `OpenInNewViewRequested`, sniffer subset, `file:` symlink race).
 
-- [ ] (claimed: claude) Responsive images: `srcset` (`x` and `w` descriptors), `sizes`,
+- [x] Responsive images: `srcset` (`x` and `w` descriptors), `sizes`,
   `<picture>` with `<source media type srcset>`, density-corrected natural size, `alt` text for
   broken images.
+  Done: `crates/lodestone/src/responsive.rs` (spec `srcset` tokenizer and selection by device
+  pixel ratio), `lode_css::source_size` for `sizes`, `<picture>` sources by `media` and `type`,
+  density-corrected natural size in layout, re-selection on resize and scale change (old image kept
+  until the new one arrives), alt text box for broken images; caps 64 candidates, sources and
+  `sizes` entries, 1024 alt chars. Not done: `sizes=auto`, `loading=lazy`, `image-set()`, `em` in
+  `sizes` from the cascade (fixed 16px).
 - [x] `<details>` and `<summary>`: closed content hidden, click and keyboard
   toggling of `open`, disclosure marker, exclusive `name` groups.
   Done: box generation renders only the first `summary` of a closed `details`; UA
