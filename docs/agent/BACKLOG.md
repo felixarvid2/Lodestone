@@ -1141,15 +1141,49 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   pending at the build, `LoadFinished` waits for sheets, `stop()` and navigation cancel.
   `Immediate` mode stays inline with the shared 2 s budget. No `load`/`error` events, no preload.
 
-- [ ] (claimed: claude) Form controls, part 3: submission (GET, POST urlencoded, `formaction` /
+- [x] Form controls, part 3: submission (GET, POST urlencoded, `formaction` /
   `formmethod`, implicit submission, POST redirects per fetch, no silent re-POST), reset buttons and
   `<label>` activation.
-- [ ] (claimed: claude) Cookies: opt-in in-memory `CookieJar` (RFC 6265bis) for the built-in
+  Done: `crates/lodestone/src/submit.rs` and `lode_dom::forms::entry_list` (tree order, `form`
+  attribute, current state), `lode_net::form` (urlencoded and text/plain), `Method::Post` with
+  body and `Origin` in `HttpFetcher` (cookies included), 301/302/303 to GET and 307/308 keep POST,
+  1 MiB body cap, `FormSubmissionBlocked` for refused schemes, `dialog` and multipart; reset;
+  `<label>` activation; reload and traversal re-request with GET. Not done: file and image inputs,
+  multipart, the `submit` event, constraint validation, `target`, a resubmit prompt.
+- [x] Cookies: opt-in in-memory `CookieJar` (RFC 6265bis) for the built-in
   `HttpFetcher`, third-party cookies blocked, caps, shell `--cookies`.
-- [ ] (claimed: claude) Overlay scrollbars for the viewport and scroll containers (thumb drag, track
+  Done: `lode_net::CookieJar` (RFC 6265bis parsing, domain/path matching, prefixes, Secure rules,
+  SameSite with `Lax` default, 400-day cap, injectable clock), `HttpFetcher::with_cookie_jar`
+  (redirect hops included), `site_context` blocks third-party cookies (site = scheme + host);
+  caps 4096 bytes per cookie, 50 per domain, 3000 total, 64 `Set-Cookie` per response, 8 KiB
+  header; `lode-shell --cookies`. Not done: persistence, `document.cookie`, CHIPS, a full public
+  suffix list (small built-in heuristic), cookie UI, a `lodestone`-level option.
+- [x] Overlay scrollbars for the viewport and scroll containers (thumb drag, track
   paging, `scrollbar-width`, `scrollbar-color`).
-- [ ] (claimed: claude) M3.12: security review of networking and resource loading, fuzz targets for
+  Done: `crates/lodestone/src/scrollbar.rs` (8 px overlay bars, 4 px thin, 24 px minimum thumb,
+  painted last and clipped by ancestor clips), `scrollbar-width` and `scrollbar-color` in lode-css,
+  thumb drag and track paging that never reach links, focus or selection, `View::scrollbars()`,
+  opt-in `EngineConfig::show_scrollbars` (the shell turns it on for windows), cap of 1024 boxes.
+  Not done: gutter scrollbars, `scrollbar-gutter`, arrow buttons, hover, auto-hide, RTL placement,
+  bars for containers inside transforms, the root's `overflow` for the viewport bar.
+- [x] M3.12: security review of networking and resource loading, fuzz targets for
   the sniffer, redirects and URL policy, findings fixed and recorded.
+  Done: fuzz targets `sniff`, `redirects`, `url_policy` and `http_headers` (also in the libFuzzer
+  CI job); four fixes, each with a test: HTTP-whitespace-only `Content-Type` trimming, link clicks
+  to `file:` from web pages blocked, `nosniff` applied to stylesheets and images, `read_body` no
+  longer panics on a broken reader; `tests/net_security.rs`; the "M3.12 review" table in
+  SECURITY_MODEL. Remaining gaps listed there (userinfo to custom fetchers, `file:` in
+  `OpenInNewViewRequested`, sniffer subset, `file:` symlink race).
+
+- [ ] (claimed: claude) Responsive images: `srcset` (`x` and `w` descriptors), `sizes`,
+  `<picture>` with `<source media type srcset>`, density-corrected natural size, `alt` text for
+  broken images.
+- [ ] (claimed: claude) `<details>` and `<summary>`: closed content hidden, click and keyboard
+  toggling of `open`, disclosure marker, exclusive `name` groups.
+- [ ] (claimed: claude) HTTP memory cache for subresources and documents: `Cache-Control`,
+  `Expires`, validators (`ETag`, `Last-Modified`) with conditional requests, size caps.
+- [ ] (claimed: claude) Form controls, part 4: caret from the click position, selection inside
+  fields (Shift+arrows, drag, Ctrl+A, copy), horizontal scrolling of long single-line fields.
 
 ## CSS, layout and paint, part 13
 

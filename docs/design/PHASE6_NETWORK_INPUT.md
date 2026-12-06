@@ -31,7 +31,9 @@ Options:
    says the browser "must not link an async runtime" (Ferrite `docs/ARCHITECTURE.md`, MCP section).
 3. **Embedder fetcher trait with a built-in default** (chosen). The engine owns *policy* (what may
    be requested, by whom, with which limits; redirects; MIME handling). The fetcher owns *transport*
-   (DNS, TLS, connections, cookies, cache, proxy).
+   (DNS, TLS, connections, cookies, cache, proxy). Amendment: the built-in `HttpFetcher` can
+   optionally use a `lode_net::CookieJar` (see "Cookies" below); an embedder with its own
+   cookie store keeps supplying its own `Fetcher`.
 
 `lode-net` owns: scheme allowlist per destination; the Fetch "bad ports" list; mixed-content
 blocking (an https document never loads http subresources, no auto-upgrade); `file:` gating;
@@ -232,8 +234,9 @@ InputEvent::Key { key: Key, modifiers, pressed }        // Tab, Enter, arrows, P
   act on the innermost container around the focused element (chaining for arrows, Page and Space;
   Home/End without chaining), else the page. Tab focus scrolls the element into view through all
   its container ancestors and the page (nearest edge); fragment targets are aligned to the top of
-  each. No scrollbars are drawn and no gutter is reserved. Not done: scrollbar painting and
-  dragging, `scroll-behavior`, `overscroll-behavior`, scroll snap, `scrollIntoView` options,
+  each. Overlay scrollbars (no gutter) are drawn and dragged
+  when `EngineConfig::show_scrollbars` is on (see the `scrollbar` module). Not done: classic gutter scrollbars,
+  `scrollbar-gutter`, arrow buttons, auto-hide, RTL placement, `scroll-behavior`, `overscroll-behavior`, scroll snap, `scrollIntoView` options,
   `overflow-anchor`, containers inside transforms keep working only through the untransformed
   extent, the DOM ancestor chain is used instead of the containing-block chain for chaining.
 - **Deferred**: selection in form fields, shift+arrow selection, drag and drop, touch, IME, context menus (the embedder can call
@@ -273,7 +276,7 @@ Deviations and details:
 - A 3xx without a usable `Location` is `FetchError::BadRedirect` (the Fetch Standard returns the
   3xx as is). New `FetchError::TooManyRedirects` after 20 followed hops (the loop detector).
 - The fragment is inherited when `Location` has none. `Referer` is recomputed per hop from
-  `PolicyContext::referrer_source`. `GET` is the only method, so 303 changes nothing.
+  `PolicyContext::referrer_source`. After a POST (form submission) 301, 302 and 303 become GET without a body and 307 and 308 keep method and body.
 - `FinalResponse` has `url`, `chain` (URLs requested before it) and `read_body()` under the
   fetch's size limit, deadline and cancel token.
 - Sniffing subset: `nosniff`; documents (declared `text/html` and `text/plain` as declared, a
@@ -320,7 +323,7 @@ import; 8 levels, 256 sheets per page (every use counts), cycles skipped. (5) `m
 skip loading: the sheet is parsed and gated like an `@media` block, so it follows the viewport (resize) without a
 reload. (6) `<link>` changes by DOM mutation re-resolve the sheets; URLs seen before are not fetched again (a per-page
 cache). (7) `<base href>` is honoured (first `<base href>` in tree order; a `data:` / `javascript:` or unparsable value falls back to the document URL); `url()` in a sheet resolves against the sheet's own URL, in `<style>` against the base; `@import` in `<style>` elements is loaded too. (8) Network sheets need a 2xx status and a `text/css` type if one is named (a missing
-type is accepted); `data:` and `file:` sheets are not type-checked. (9) UTF-8 only, BOM removed; `@charset` and the
+type is accepted unless `nosniff` is set, M3.12); `data:` and `file:` sheets are not type-checked. (9) UTF-8 only, BOM removed; `@charset` and the
 HTTP charset are ignored. (10) Stylesheet bytes count toward the 128 MiB total and the request count toward 256 sheets
 separately from images.
 
@@ -329,8 +332,9 @@ separately from images.
 | M3.9 | **Done** (`crates/lodestone/src/pointer.rs`): `InputEvent::Pointer*`, `CursorChanged`, `HoveredLinkChanged`, `OpenInNewViewRequested`, `NavigationCause::LinkClick`, `:hover` / `:active` / `:link` in the selector engine (state held in `lode_dom::Document`, logged as `Mutation::State`), `cursor` and `pointer-events` properties. Followed links: `http`, `https`, `file` only; `data:` stays embedder-only per D10. Shell window mode wired. | Click → `LinkClick`; down/up on different links; Ctrl-click |
 | M3.10 | **Done** (`crates/lodestone/src/keyboard.rs`): `InputEvent::Key`, `View::focused_id`, focus held in `lode_dom::Document` (`:focus`, `:focus-visible`, `:focus-within` in the selector engine), Tab order with `tabindex`, Enter activation, scroll keys, UA ring `:focus-visible { outline: 2px solid #1A73E8 }` instead of an overlay; no `FocusChanged` event. Shell keys wired. | Tab order and wraparound; ring pixels (`tests/keyboard.rs`) |
 | M3.10b | **Done** (form controls part 2, `crates/lodestone/src/forms.rs`): `InputEvent::Text`, `Key::Backspace` / `Delete`, focusable controls, toggling, text editing with a painted caret, select arrows, `View::form_value` / `set_form_value` / `is_checked` / `set_checked`, `ViewEvent::FormControlChanged`. `InputEvent` lost `Copy` (it carries a `String`). | `tests/form_editing.rs` |
+| M3.10c | **Done** (form controls part 3, `crates/lodestone/src/submit.rs`): form submission with GET and POST (`Method::Post`, `FetchRequest::body` / `content_type`, `lode_net::form` encodings, POST redirect rules in the redirect driver, `HttpFetcher` POST), reset, `<label>` activation, `NavigationCause::FormSubmit`, `ViewEvent::FormSubmissionBlocked`. The body is capped at 1 MiB and never kept in history (reload and traversal use GET). `multipart/form-data` and `<input type=file>` are not supported. | `tests/form_submission.rs`, `lode-net` tests |
 | M3.11 | **Done**: culling index (kept), seeded property test, raster counters, timing recorded. Identical pixels with/without index (random lists); timing recorded | See "M3.11 as built" below. |
-| M3.12 | Security review; fuzz `data:`, sniffer, image decode, redirects; docs | Fuzz runs recorded; SECURITY_MODEL updated |
+| M3.12 | **Done**: security review of `lode-net` and the subresource loaders against `docs/SECURITY_MODEL.md` (section "M3.12 review" there: invariants, tests, findings), and fuzz targets `data_url` and `image_decode` (earlier) plus `sniff`, `redirects`, `url_policy` and `http_headers` (new, structure-aware generators in `lode-fuzz`, byte format in `lode_fuzz::wire`). Each new target ran 20 000 iterations (seed 1) and 200 000 (seed 2612) in release without a failure after the fixes; the runs are in `docs/ENGINE_TESTING.md`. Findings fixed: a no-break space around a `Content-Type` was trimmed (`\u{a0}text/html` was HTML); a link click could send a view with `allow_file_urls` from a web page to a `file:` URL; `nosniff` was not applied to network stylesheets without a type or to images; `read_body` panicked on a `Read` that returns more than the buffer length. Tests: `crates/lodestone/tests/net_security.rs`, `crates/lode-net/tests/{http,body,sniff,policy}.rs`, `crates/lode-fuzz/tests/regressions.rs`. | Fuzz runs recorded; SECURITY_MODEL updated |
 
 **M3.3 as wired** (`crates/lodestone/src/net.rs`, `lib.rs`; tests in `crates/lodestone/tests/redirects.rs`):
 - `fetch_document` calls `fetch_with_redirects` with `Initiator::Embedder`, destination `Document`
@@ -415,7 +419,8 @@ follows. A policy answer can still be changed by the owner.
    Ferrite either enables it or supplies its own `Fetcher`. A library build without it has no
    network code.
 2. HTTP/1.1 only is accepted for phase 6 (D10). HTTP/2 comes later as a second `Fetcher`.
-3. The engine defines an embedder `CookieStore` trait. A built-in implementation on
+3. (Superseded in part by "Cookies" below: the built-in jar is hand-written, not `cookie_store`
+   and `psl`, and needs no trait yet.) The engine defines an embedder `CookieStore` trait. A built-in implementation on
    `cookie_store` and `psl` lands behind a feature when phase 7 needs `document.cookie` (D10).
 4. Mixed-content images on an HTTPS page are **upgraded** to HTTPS, as Mixed Content Level 2
    does for upgradeable content. If the upgraded load fails, the image is not shown. Stylesheets
@@ -474,3 +479,17 @@ follows. A policy answer can still be changed by the owner.
   the push/pop items. A tall backing buffer (scroll by blitting) and wgpu are deferred; revisit if
   a realistic page shows frames over 30 ms or pages with many thousands of group items (then skip
   whole groups that miss the viewport). Not done: GPU raster, tiling or caching of rastered bands.
+
+## Cookies for the built-in fetcher (as built)
+
+`lode_net::CookieJar` is an opt-in, in-memory RFC 6265bis jar (`lode-net/src/cookies.rs`) that
+`HttpFetcher::with_cookie_jar` attaches; without it nothing changes (no `Cookie`, `Set-Cookie`
+ignored, a caller-supplied `Cookie` header always ignored). The fetcher is called once per
+redirect hop, so each hop sends the jar's cookies and stores its `Set-Cookie` headers. The
+fetcher lives in `ViewServices`, so one jar serves every navigation of a view; `lode-shell
+--cookies` (needs `--allow-network`) enables it, `lodestone` itself needs no option because it
+has no HTTP client. Policy: third-party cookies are blocked (a request not same-site with
+`top_level_url`, or the initiator without it, neither sends nor stores; no site context counts as
+a top-level navigation), `SameSite` Strict/Lax/None as in the RFC, no public suffix list (a small
+two-level suffix heuristic, otherwise host-only), caps and details in `docs/SECURITY_MODEL.md`.
+Not built: persistence, `document.cookie`, partitioned cookies, a public suffix list, cookie UI.

@@ -1,7 +1,13 @@
 //! `HttpFetcher`: the built-in [`Fetcher`] (cargo feature `http-client`, M3.4).
 //!
-//! - Transport: ureq 3, HTTP/1.1 only, no cookies, no cache, no proxy (the embedder that needs
-//!   them supplies its own [`Fetcher`]; environment proxies are deliberately ignored).
+//! - Transport: ureq 3, HTTP/1.1 only, no cache, no proxy (the embedder that needs them supplies
+//!   its own [`Fetcher`]; environment proxies are deliberately ignored).
+//! - Cookies are off unless a [`CookieJar`] is attached ([`HttpFetcher::with_cookie_jar`]). With
+//!   a jar, every request (redirect hops included, the engine's redirect driver calls `fetch` per
+//!   hop) gets a `Cookie` header and every response's `Set-Cookie` headers are stored, under the
+//!   "third-party cookies blocked" policy of [`site_context`]: a request that is not same-site
+//!   with the top-level document neither sends nor stores cookies. A caller-supplied `Cookie`
+//!   header is always ignored.
 //! - TLS: rustls 0.23 with the `ring` provider (no aws-lc-rs) and `rustls-platform-verifier`
 //!   for certificates (the operating system's trust store; no bundled `webpki-roots`). There
 //!   is no API to turn verification off or to add roots, and none is planned (decision N3).
@@ -12,18 +18,22 @@
 //!   bytes are what the caller's body limit counts, so a compression bomb stops at the limit.
 //!   `Content-Encoding` and `Content-Length` are removed from the returned headers once the
 //!   body is decoded. Unknown encodings are an error rather than undecoded bytes.
+//! - `POST` (form submission) sends `FetchRequest::body` with its `Content-Type` and an `Origin`
+//!   header from the initiator; the body is capped at [`crate::limits::MAX_REQUEST_BODY_BYTES`].
 //! - Request headers come from [`FetchRequest::headers`] (`Accept`, `User-Agent`) plus
-//!   `Referer`; hop-by-hop, framing and credential headers are ignored, and URL credentials
+//!   `Referer` (and `Cookie` from the jar, if one is attached); hop-by-hop, framing and credential
+//!   headers are ignored, and URL credentials
 //!   are never sent.
 
 use std::io::{self, Cursor, Read};
 use std::sync::Arc;
 
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-use ureq::{Agent, Error as UreqError};
+use ureq::{Agent, Error as UreqError, RequestBuilder};
 
-use crate::limits::{CONNECT_TIMEOUT, READ_TIMEOUT, TOTAL_TIMEOUT};
-use crate::request::{CancelToken, FetchError, FetchRequest, FetchResponse, Fetcher};
+use crate::cookies::{CookieJar, SiteContext, site_context};
+use crate::limits::{CONNECT_TIMEOUT, MAX_REQUEST_BODY_BYTES, READ_TIMEOUT, TOTAL_TIMEOUT};
+use crate::request::{CancelToken, FetchError, FetchRequest, FetchResponse, Fetcher, Method};
 
 /// Value of `Accept-Encoding`: what [`decode_body`] can decode.
 const ACCEPT_ENCODING: &str = "gzip, deflate, br";
@@ -50,12 +60,15 @@ const IGNORED_HEADERS: &[&str] = &[
     "authorization",
     "proxy-authorization",
     "referer",
+    "origin",
+    "content-type",
 ];
 
 /// The built-in ureq [`Fetcher`]. Cloning shares the connection pool.
 #[derive(Clone)]
 pub struct HttpFetcher {
     agent: Agent,
+    jar: Option<CookieJar>,
 }
 
 impl std::fmt::Debug for HttpFetcher {
@@ -92,8 +105,34 @@ impl HttpFetcher {
             .timeout_global(Some(TOTAL_TIMEOUT))
             .build()
             .into();
-        HttpFetcher { agent }
+        HttpFetcher { agent, jar: None }
     }
+
+    /// Enables cookies with `jar` (opt-in; the default is no cookies). The jar is shared with
+    /// every clone of this fetcher and with every other holder of the same [`CookieJar`].
+    pub fn with_cookie_jar(mut self, jar: CookieJar) -> HttpFetcher {
+        self.jar = Some(jar);
+        self
+    }
+
+    /// The attached cookie jar, if any.
+    pub fn cookie_jar(&self) -> Option<&CookieJar> {
+        self.jar.as_ref()
+    }
+}
+
+/// Adds the caller's headers (minus [`IGNORED_HEADERS`]), `Accept-Encoding` and `Referer`.
+fn with_headers<B>(mut builder: RequestBuilder<B>, req: &FetchRequest) -> RequestBuilder<B> {
+    for (name, value) in &req.headers {
+        if !IGNORED_HEADERS.iter().any(|h| name.eq_ignore_ascii_case(h)) {
+            builder = builder.header(name.as_str(), value.as_str());
+        }
+    }
+    builder = builder.header("Accept-Encoding", ACCEPT_ENCODING);
+    if let Some(referrer) = &req.referrer {
+        builder = builder.header("Referer", referrer.as_str());
+    }
+    builder
 }
 
 fn map_error(e: UreqError) -> FetchError {
@@ -120,17 +159,41 @@ impl Fetcher for HttpFetcher {
         let _ = url.set_username("");
         let _ = url.set_password(None);
 
-        let mut builder = self.agent.get(url.as_str());
-        for (name, value) in &req.headers {
-            if !IGNORED_HEADERS.iter().any(|h| name.eq_ignore_ascii_case(h)) {
-                builder = builder.header(name.as_str(), value.as_str());
+        // Cookies from the jar (if one is attached) under the third-party policy; a
+        // caller-supplied `Cookie` header is in `IGNORED_HEADERS`.
+        let jar_ctx = self.jar.as_ref().map(|jar| (jar, site_context(req)));
+        let cookie = jar_ctx
+            .as_ref()
+            .and_then(|(jar, ctx)| jar.cookie_header(&url, *ctx));
+        let response = match req.method {
+            Method::Post => {
+                let body = req.body.as_deref().unwrap_or_default();
+                if body.len() > MAX_REQUEST_BODY_BYTES {
+                    return Err(FetchError::TooLarge {
+                        limit: MAX_REQUEST_BODY_BYTES as u64,
+                    });
+                }
+                let mut builder = with_headers(self.agent.post(url.as_str()), req);
+                if let Some(cookie) = &cookie {
+                    builder = builder.header("Cookie", cookie.as_str());
+                }
+                if let Some(ct) = &req.content_type {
+                    builder = builder.header("Content-Type", ct.as_str());
+                }
+                if let Some(origin) = &req.initiator {
+                    // Fetch: a POST carries `Origin` (`null` for an opaque origin).
+                    builder = builder.header("Origin", origin.ascii_serialization());
+                }
+                builder.send(body).map_err(map_error)?
             }
-        }
-        builder = builder.header("Accept-Encoding", ACCEPT_ENCODING);
-        if let Some(referrer) = &req.referrer {
-            builder = builder.header("Referer", referrer.as_str());
-        }
-        let response = builder.call().map_err(map_error)?;
+            _ => {
+                let mut builder = with_headers(self.agent.get(url.as_str()), req);
+                if let Some(cookie) = &cookie {
+                    builder = builder.header("Cookie", cookie.as_str());
+                }
+                builder.call().map_err(map_error)?
+            }
+        };
         if cancel.is_cancelled() {
             return Err(FetchError::Cancelled);
         }
@@ -146,6 +209,16 @@ impl Fetcher for HttpFetcher {
                 )
             })
             .collect();
+        if let Some((jar, ctx)) = &jar_ctx
+            && *ctx != SiteContext::CrossSite
+        {
+            let set: Vec<&str> = headers
+                .iter()
+                .filter(|(n, _)| n.eq_ignore_ascii_case("set-cookie"))
+                .map(|(_, v)| v.as_str())
+                .collect();
+            jar.store_response(&url, &set);
+        }
         let encodings = content_encodings(&headers)?;
         let raw = CancelReader {
             inner: response.into_body().into_reader(),

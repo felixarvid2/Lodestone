@@ -4,7 +4,7 @@
 
 Last updated: 2026-12-06
 
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3368 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3483 passed,
   0 failed, 0 ignored.
   - lode-css 744 (144 unit, 17 in `tests/background_layers.rs`, 8 in `tests/bidi.rs`, 17 in
     `tests/border_image.rs`, 29 in `tests/calc.rs`, 4 in `tests/clear.rs`, 17 in
@@ -16,41 +16,43 @@ Last updated: 2026-12-06
     `tests/logical.rs`, 8 in `tests/marker.rs`, 12 in `tests/multicol.rs`, 18 in
     `tests/nesting.rs`, 5 in `tests/overflow_clip_margin.rs`, 7 in `tests/pointer.rs`, 14 in
     `tests/property_rule.rs`, 10 in `tests/pseudo.rs`, 24 in `tests/scope.rs`, 2 in
-    `tests/sheet_base_url.rs`, 10 in `tests/text_wrap.rs`), lode-dom 35, lode-fuzz 23 (3 unit,
-    20 in `tests/regressions.rs`), lode-html 95 (55 unit, 39 robustness, 1 html5lib conformance
-    harness), lode-layout 860, lode-net 98 (0 unit, 8 in `tests/body.rs`, 9 in
-    `tests/data_url.rs`, 6 in `tests/fetch.rs`, 19 in `tests/http.rs`, 5 in `tests/origin.rs`, 9
-    in `tests/policy.rs`, 24 in `tests/redirect.rs`, 5 in `tests/referrer.rs`, 13 in
-    `tests/sniff.rs`), lode-image 11, lode-paint 376, lode-text 64, lode-shell 22 (11 unit, 11
-    CLI), lodestone 1040 (66 API tests, 6 in `tests/absolute_position.rs`, 5 in
-    `tests/aspect_ratio.rs`, 12 in `tests/async_stylesheets.rs`, 19 in
-    `tests/background_images.rs`, 13 in `tests/background_layers.rs`, 13 in `tests/base_url.rs`,
-    13 in `tests/bidi.rs`, 10 in `tests/blend_modes.rs`, 22 in `tests/border_image.rs`, 12 in
-    `tests/borders.rs`, 8 in `tests/box_shadow.rs`, 9 in `tests/clip_path.rs`, 3 in
-    `tests/color_functions.rs`, 3 in `tests/complex_selectors.rs`, 16 in
-    `tests/container_queries.rs`, 20 in `tests/container_units.rs`, 5 in
-    `tests/counter_style.rs`, 16 in `tests/counters.rs`, 5 in `tests/encoding.rs`, 16 in
-    `tests/filters.rs`, 17 in `tests/first_letter.rs`, 41 in `tests/first_line.rs`, 5 in
-    `tests/float_lines.rs`, 2 in `tests/font_fallback.rs`, 6 in `tests/font_features.rs`, 7 in
-    `tests/font_synthesis.rs`, 3 in `tests/font_units.rs`, 13 in `tests/form_controls.rs`, 18 in
-    `tests/form_editing.rs`, 14 in `tests/fragments.rs`, 7 in `tests/generated_content.rs`, 21
-    in `tests/gradients.rs`, 9 in `tests/grid.rs`, 4 in `tests/grid_baseline.rs`, 6 in
-    `tests/grid_part2.rs`, 2 in `tests/has_selector.rs`, 16 in `tests/hit_test.rs`, 13 in
-    `tests/http_images.rs`, 36 in `tests/images.rs`, 8 in `tests/justify.rs`, 17 in
-    `tests/keyboard.rs`, 3 in `tests/layout_cache.rs`, 16 in `tests/line_clamp.rs`, 5 in
-    `tests/list_inside.rs`, 6 in `tests/logical_properties.rs`, 11 in `tests/marker.rs`, 17 in
-    `tests/mask.rs`, 3 in `tests/math_round.rs`, 3 in `tests/media_features.rs`, 12 in
-    `tests/multicol.rs`, 3 in `tests/nesting.rs`, 11 in `tests/network_nav.rs`, 6 in
+    `tests/sheet_base_url.rs`, 10 in `tests/text_wrap.rs`), lode-dom 42, lode-fuzz 27 (3 unit,
+    24 in `tests/regressions.rs`), lode-html 95 (55 unit, 39 robustness, 1 html5lib conformance
+    harness), lode-layout 860, lode-net 147 (30 unit, 9 in `tests/body.rs`, 6 in
+    `tests/cookies.rs`, 9 in `tests/data_url.rs`, 6 in `tests/fetch.rs`, 25 in `tests/http.rs`,
+    5 in `tests/origin.rs`, 10 in `tests/policy.rs`, 28 in `tests/redirect.rs`, 5 in
+    `tests/referrer.rs`, 14 in `tests/sniff.rs`), lode-image 11, lode-paint 376, lode-text 64,
+    lode-shell 25 (12 unit, 13 CLI), lodestone 1092 (66 API tests, 6 in
+    `tests/absolute_position.rs`, 5 in `tests/aspect_ratio.rs`, 12 in
+    `tests/async_stylesheets.rs`, 19 in `tests/background_images.rs`, 13 in
+    `tests/background_layers.rs`, 13 in `tests/base_url.rs`, 13 in `tests/bidi.rs`, 10 in
+    `tests/blend_modes.rs`, 22 in `tests/border_image.rs`, 12 in `tests/borders.rs`, 8 in
+    `tests/box_shadow.rs`, 9 in `tests/clip_path.rs`, 3 in `tests/color_functions.rs`, 3 in
+    `tests/complex_selectors.rs`, 16 in `tests/container_queries.rs`, 20 in
+    `tests/container_units.rs`, 5 in `tests/counter_style.rs`, 16 in `tests/counters.rs`, 5 in
+    `tests/encoding.rs`, 16 in `tests/filters.rs`, 17 in `tests/first_letter.rs`, 41 in
+    `tests/first_line.rs`, 5 in `tests/float_lines.rs`, 2 in `tests/font_fallback.rs`, 6 in
+    `tests/font_features.rs`, 7 in `tests/font_synthesis.rs`, 3 in `tests/font_units.rs`, 13 in
+    `tests/form_controls.rs`, 18 in `tests/form_editing.rs`, 23 in `tests/form_submission.rs`,
+    14 in `tests/fragments.rs`, 7 in `tests/generated_content.rs`, 21 in `tests/gradients.rs`, 9
+    in `tests/grid.rs`, 4 in `tests/grid_baseline.rs`, 6 in `tests/grid_part2.rs`, 2 in
+    `tests/has_selector.rs`, 16 in `tests/hit_test.rs`, 13 in `tests/http_images.rs`, 36 in
+    `tests/images.rs`, 8 in `tests/justify.rs`, 17 in `tests/keyboard.rs`, 3 in
+    `tests/layout_cache.rs`, 16 in `tests/line_clamp.rs`, 5 in `tests/list_inside.rs`, 6 in
+    `tests/logical_properties.rs`, 11 in `tests/marker.rs`, 17 in `tests/mask.rs`, 3 in
+    `tests/math_round.rs`, 3 in `tests/media_features.rs`, 12 in `tests/multicol.rs`, 3 in
+    `tests/nesting.rs`, 7 in `tests/net_security.rs`, 11 in `tests/network_nav.rs`, 6 in
     `tests/oblique.rs`, 7 in `tests/outline_radius.rs`, 7 in `tests/overflow.rs`, 4 in
     `tests/overflow_clip_margin.rs`, 25 in `tests/pointer.rs`, 4 in `tests/property_rule.rs`, 19
     in `tests/pump_mutation.rs`, 1 in `tests/raster_counters.rs`, 19 in `tests/redirects.rs`, 11
     in `tests/rounded_borders_clip.rs`, 8 in `tests/rtl_layout.rs`, 3 in `tests/scope.rs`, 13 in
-    `tests/scroll_containers.rs`, 23 in `tests/selection.rs`, 6 in `tests/size_keywords.rs`, 5
-    in `tests/small_caps.rs`, 5 in `tests/soft_hyphens.rs`, 7 in `tests/sticky.rs`, 19 in
-    `tests/stylesheets.rs`, 4 in `tests/system_fonts.rs`, 5 in `tests/tab_size.rs`, 19 in
-    `tests/tables.rs`, 12 in `tests/tables_collapse.rs`, 4 in `tests/tables_minmax.rs`, 15 in
-    `tests/tables_part3.rs`, 7 in `tests/text_decoration_style.rs`, 8 in
-    `tests/text_emphasis.rs`, 3 in `tests/text_overflow.rs`, 8 in `tests/text_shadow.rs`, 5 in
+    `tests/scroll_containers.rs`, 17 in `tests/scrollbars.rs`, 23 in `tests/selection.rs`, 6 in
+    `tests/size_keywords.rs`, 5 in `tests/small_caps.rs`, 5 in `tests/soft_hyphens.rs`, 7 in
+    `tests/sticky.rs`, 19 in `tests/stylesheets.rs`, 4 in `tests/system_fonts.rs`, 5 in
+    `tests/tab_size.rs`, 19 in `tests/tables.rs`, 12 in `tests/tables_collapse.rs`, 4 in
+    `tests/tables_minmax.rs`, 15 in `tests/tables_part3.rs`, 7 in
+    `tests/text_decoration_style.rs`, 8 in `tests/text_emphasis.rs`, 3 in
+    `tests/text_overflow.rs`, 8 in `tests/text_shadow.rs`, 5 in
     `tests/text_underline_offset.rs`, 13 in `tests/text_wrap.rs`, 18 in `tests/transforms.rs`, 7
     in `tests/vertical_align.rs`, 11 in `tests/visibility_canvas.rs`, 16 in
     `tests/web_fonts.rs`, 15 in `tests/z_index.rs`, and 1 reftest harness over 5 pages).
@@ -142,13 +144,13 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
 ### Fuzzing
 
 Two layers, both calling the same entry points in `crates/lode-fuzz` (`fuzz_html`, `fuzz_css`,
-`fuzz_style_attr`, `fuzz_pipeline`, `fuzz_decode`, `fuzz_data_url`). None may panic on any input. The pipeline target loads the
+`fuzz_style_attr`, `fuzz_pipeline`, `fuzz_decode`, `fuzz_data_url`, and the later ones below). None may panic on any input. The pipeline target loads the
 bytes at 64x64, applies a byte-chosen resize and scroll, renders, and asserts: frame size equals
 viewport, fully opaque, `document_height()` finite and >= 0, `scroll_y()` within bounds.
 
 - Stable driver (grammar-aware generators plus byte mutation of `tests/fixtures` and
   `tests/reftests`; catches panics; flags inputs slower than 2 s):
-  `cargo run --release -p lode-fuzz -- <html|css|style_attr|pipeline|decode|data_url|image_decode|woff2|all> --iterations 20000 --seed 1`
+  `cargo run --release -p lode-fuzz -- <html|css|style_attr|pipeline|decode|data_url|image_decode|woff2|sniff|redirects|url_policy|http_headers|all> --iterations 20000 --seed 1`
   (also `--max-len`, `--slow-ms`, `--artifacts`). A failing input is written to
   `fuzz/artifacts/<target>/` and the exit code is non-zero. `--replay FILE` (repeatable) runs saved
   inputs once each and prints the time per input, which separates a real slow input from a
@@ -170,6 +172,52 @@ viewport, fully opaque, `document_height()` finite and >= 0, `scroll_y()` within
 Image decoding has the `image_decode` target (`lode_fuzz::fuzz_image_decode`: PNG, JPEG, GIF and WebP
 under small limits, checking that a success matches the probed size and is premultiplied), seeded
 with 1x1 images and signature-prefixed noise. CI's libFuzzer list needs `image_decode` added.
+
+Networking targets (phase 6 M3.12), each with a structure-aware generator in `crates/lode-fuzz/src/generate.rs`
+(inputs use the length-prefixed byte format of `lode_fuzz::wire`, so any byte string is valid) and checks beyond
+"does not panic" (the invariants are listed in the doc comments of `crates/lode-fuzz/src/net.rs`):
+
+- `sniff`: MIME sniffer over arbitrary declared types, `nosniff` and bodies. A declared known type is never changed
+  (nothing is upgraded to HTML or text), sniffing happens only for a missing or unknown type and never under
+  `nosniff`, bytes past 1445 do not matter, images need their signature and a matching type under `nosniff`, the
+  essence is lowercase, token-only and idempotent.
+- `redirects`: `fetch_with_redirects` over a `MockFetcher` scripted from the input (chains, loops, relative, odd
+  scheme and huge `Location` values, a hook that denies a hop, every initiator and destination). At most
+  `max_redirects + 1` requests, every requested URL passes `check_request` as `Allow`, no hop to a non-`http(s)`
+  URL, chain and hook counts agree, `TooManyRedirects` after exactly the limit, `Referer` has no credentials or
+  fragment and never downgrades.
+- `url_policy`: URL parsing, `check_request` for every destination (fonts included), origins, sites and
+  `referrer_for`. `file:` never from a web or opaque document, page-initiated `data:` navigation blocked, mixed
+  content never allowed (image upgrade only changes the scheme), bad ports and unsupported schemes never allowed,
+  origin round trips.
+- `http_headers`: header lookup, `has_nosniff`, `Content-Length` pre-check and bounded body read
+  (`FetchResponse::read_limited`) with arbitrary headers. The HTTP client's own header code (`Content-Encoding`
+  parsing, request header filtering) needs sockets and is covered by `crates/lode-net/tests/http.rs` instead; it is
+  not fuzzed.
+
+CI's libFuzzer list needs `sniff`, `redirects`, `url_policy` and `http_headers` added (`fuzz/Cargo.toml` has the
+entries).
+
+Recorded runs (release build, `target/release/lode-fuzz <target> --iterations N --seed S`, 2026-12-06, after the fixes
+below; every run 0 failures):
+
+| Target | Iterations | Seed | Result |
+|---|---|---|---|
+| `sniff` | 20 000 | 1 | 0 failures |
+| `sniff` | 200 000 | 2612 | 0 failures |
+| `redirects` | 20 000 | 1 | 0 failures |
+| `redirects` | 200 000 | 2612 | 0 failures |
+| `url_policy` | 20 000 | 1 | 0 failures |
+| `url_policy` | 200 000 | 2612 | 0 failures |
+| `http_headers` | 20 000 | 1 | 0 failures |
+| `http_headers` | 200 000 | 2612 | 0 failures |
+| `all` (12 targets) | 20 000 each | 7 | 0 failures |
+
+Findings of the first runs: `sniff` (seed 1, iteration 53) found that `mime_essence` trimmed Unicode whitespace, so a
+`Content-Type` of `\u{a0}text/html` was taken as HTML where browsers sniff it; fixed in `lode_net::sniff`, tests
+`only_http_whitespace_is_trimmed_around_the_type` and `sniff_target_hostile_declared_types`. The `url_policy` and
+`redirects` runs found no engine bug (the failures were three wrong expectations in the checks: `blob:` URLs take the
+origin of their inner URL, and an `http` to `https` upgrade maps the default ports 80 and 443 to each other).
 
 ### WPT (later)
 

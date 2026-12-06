@@ -459,3 +459,252 @@ fn a_self_signed_certificate_fails_verification() {
     assert_eq!(served_rx.recv_timeout(Duration::from_secs(15)), Ok(false));
     server.join().unwrap();
 }
+
+/// Reads the head and the body (by `Content-Length`) of one request.
+fn read_request_with_body(stream: &mut TcpStream) -> (String, Vec<u8>) {
+    let head = read_request(stream);
+    let len = head
+        .lines()
+        .find_map(|l| {
+            l.to_ascii_lowercase()
+                .strip_prefix("content-length:")
+                .and_then(|v| v.trim().parse::<usize>().ok())
+        })
+        .unwrap_or(0);
+    let mut body = vec![0u8; len];
+    let _ = stream.read_exact(&mut body);
+    (head, body)
+}
+
+#[test]
+fn post_sends_body_content_type_and_origin() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let seen = read_request_with_body(&mut stream);
+        let _ = tx.send(seen);
+        respond(
+            &mut stream,
+            "200 OK",
+            &[("Content-Type", "text/plain".into())],
+            b"posted",
+        );
+    });
+    let mut req = FetchRequest::post(
+        u(&format!("http://127.0.0.1:{port}/submit")),
+        Destination::Document,
+        b"a=1&b=%C3%A9".to_vec(),
+        "application/x-www-form-urlencoded",
+    );
+    req.initiator = Some(lode_net::Origin::of(&u("https://example.test/")));
+    // A caller-supplied Content-Type or Origin header does not override the request's.
+    req.headers
+        .push(("Content-Type".into(), "evil/type".into()));
+    req.headers
+        .push(("Origin".into(), "https://evil.test".into()));
+    let mut resp = HttpFetcher::new().fetch(&req, &CancelToken::new()).unwrap();
+    assert_eq!(read_all(&mut resp, 100).unwrap(), b"posted");
+    let (head, body) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    server.join().unwrap();
+    assert!(head.starts_with("POST /submit HTTP/1.1\r\n"), "{head}");
+    let lower = head.to_ascii_lowercase();
+    assert!(
+        lower.contains("content-type: application/x-www-form-urlencoded\r\n"),
+        "{head}"
+    );
+    assert!(!lower.contains("evil"), "{head}");
+    assert!(lower.contains("origin: https://example.test\r\n"), "{head}");
+    assert_eq!(body, b"a=1&b=%C3%A9");
+}
+
+#[test]
+fn an_oversized_post_body_is_refused_before_connecting() {
+    let req = FetchRequest::post(
+        u("http://127.0.0.1:9/never"),
+        Destination::Document,
+        vec![b'a'; lode_net::limits::MAX_REQUEST_BODY_BYTES + 1],
+        "text/plain",
+    );
+    let err = HttpFetcher::new()
+        .fetch(&req, &CancelToken::new())
+        .unwrap_err();
+    assert!(matches!(err, FetchError::TooLarge { .. }), "{err:?}");
+}
+
+#[test]
+fn a_post_redirected_with_303_is_fetched_with_get() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = mpsc::channel();
+    let server = thread::spawn(move || {
+        for i in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let seen = read_request_with_body(&mut stream);
+            let _ = tx.send(seen);
+            if i == 0 {
+                respond(
+                    &mut stream,
+                    "303 See Other",
+                    &[("Location", "/done".into())],
+                    b"",
+                );
+            } else {
+                respond(&mut stream, "200 OK", &[], b"ok");
+            }
+        }
+    });
+    let req = FetchRequest::post(
+        u(&format!("http://127.0.0.1:{port}/submit")),
+        Destination::Document,
+        b"x=1".to_vec(),
+        "application/x-www-form-urlencoded",
+    );
+    let limits = FetchLimits::new(100, CancelToken::new());
+    let mut fin = fetch_with_redirects(
+        &HttpFetcher::new(),
+        req,
+        PolicyContext::new(Initiator::Embedder),
+        &mut |_| HopDecision::Follow,
+        &limits,
+    )
+    .unwrap();
+    assert_eq!(fin.read_body().unwrap(), b"ok");
+    let (h1, b1) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let (h2, b2) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    server.join().unwrap();
+    assert!(h1.starts_with("POST /submit"), "{h1}");
+    assert_eq!(b1, b"x=1");
+    assert!(h2.starts_with("GET /done"), "{h2}");
+    assert!(b2.is_empty());
+    assert!(!h2.to_ascii_lowercase().contains("content-type"), "{h2}");
+}
+
+/// M3.12 review: a header name or value with CR, LF or NUL cannot split the request. The
+/// request is refused before a connection is made.
+#[test]
+fn header_injection_is_refused_before_connecting() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let bad: [(&str, &str); 6] = [
+        ("Accept", "text/html\r\nX-Injected: 1"),
+        ("Accept", "text/html\nX-Injected: 1"),
+        ("Accept", "a\0b"),
+        ("X-A\r\nX-Injected", "1"),
+        ("X A", "1"),
+        ("", "1"),
+    ];
+    for (name, value) in bad {
+        let mut req = FetchRequest::new(
+            u(&format!("http://127.0.0.1:{port}/")),
+            Destination::Document,
+        );
+        req.headers.push((name.into(), value.into()));
+        let result = HttpFetcher::new().fetch(&req, &CancelToken::new());
+        assert!(result.is_err(), "{name:?}: {value:?} was accepted");
+    }
+    assert!(
+        listener.accept().is_err(),
+        "a connection was made for a request with an injected header"
+    );
+}
+
+/// M3.12 review: framing, hop-by-hop and credential headers the caller sets are dropped, and
+/// the request line cannot be changed through the URL (CR/LF in a URL are removed by the URL
+/// parser, so they never reach the wire).
+#[test]
+fn forbidden_request_headers_are_dropped() {
+    let (port, rx, server) = serve(1, |s| respond(s, "200 OK", &[], b""));
+    let mut req = FetchRequest::new(
+        u(&format!(
+            "http://127.0.0.1:{port}/a%0d%0aX-Injected:%201?q=a\r\nb"
+        )),
+        Destination::Document,
+    );
+    for (n, v) in [
+        ("Host", "evil.test"),
+        ("Transfer-Encoding", "chunked"),
+        ("Content-Length", "5"),
+        ("Connection", "upgrade"),
+        ("Upgrade", "websocket"),
+        ("TE", "trailers"),
+        ("Keep-Alive", "9"),
+        ("Proxy-Authorization", "Basic eA=="),
+        ("Accept-Encoding", "identity"),
+        ("Referer", "http://evil.test/"),
+        ("Cookie", "a=b"),
+        ("Authorization", "Bearer x"),
+    ] {
+        req.headers.push((n.into(), v.into()));
+    }
+    let mut resp = HttpFetcher::new().fetch(&req, &CancelToken::new()).unwrap();
+    read_all(&mut resp, 10).unwrap();
+    server.join().unwrap();
+    let head = rx.recv().unwrap().to_ascii_lowercase();
+    for bad in [
+        "evil.test",
+        "transfer-encoding",
+        "content-length",
+        "upgrade",
+        "\r\nte:",
+        "keep-alive",
+        "proxy-authorization",
+        "cookie",
+        "authorization",
+        "\r\nx-injected",
+        "accept-encoding: identity",
+    ] {
+        assert!(!head.contains(bad), "{bad}: {head}");
+    }
+    assert!(
+        head.contains(&format!("host: 127.0.0.1:{port}\r\n")),
+        "{head}"
+    );
+}
+
+/// M3.12 review: a cross-origin redirect never carries credentials from the first URL, and the
+/// `Referer` of the second hop has none either.
+#[test]
+fn credentials_do_not_follow_a_cross_origin_redirect() {
+    let (port_b, rx_b, server_b) = serve(1, |s| respond(s, "200 OK", &[], b"ok"));
+    let (port_a, rx_a, server_a) = serve(1, move |s| {
+        respond(
+            s,
+            "302 Found",
+            &[("Location", format!("http://localhost:{port_b}/next"))],
+            b"",
+        )
+    });
+    let source = u("http://user:secret@127.0.0.1:1/page?token=1#f");
+    let mut req = FetchRequest::new(
+        u(&format!("http://user:secret@127.0.0.1:{port_a}/start")),
+        Destination::Image,
+    );
+    req.headers
+        .push(("Authorization".into(), "Bearer leak".into()));
+    let mut ctx = PolicyContext::new(Initiator::Embedder);
+    ctx.referrer_source = Some(&source);
+    let limits = FetchLimits::new(100, CancelToken::new());
+    let mut fin = fetch_with_redirects(
+        &HttpFetcher::new(),
+        req,
+        ctx,
+        &mut |_| HopDecision::Follow,
+        &limits,
+    )
+    .unwrap();
+    assert_eq!(fin.read_body().unwrap(), b"ok");
+    server_a.join().unwrap();
+    server_b.join().unwrap();
+    for head in [rx_a.recv().unwrap(), rx_b.recv().unwrap()] {
+        let head = head.to_ascii_lowercase();
+        assert!(!head.contains("authorization"), "{head}");
+        assert!(
+            !head.contains("secret") && !head.contains("user:"),
+            "{head}"
+        );
+        assert!(!head.contains("token=1"), "{head}");
+    }
+}
