@@ -43,6 +43,9 @@
 //!   item or a block box, by its `display`. The DOM is untouched: generated text items carry
 //!   their string and the originating element as their node. The box of a block pseudo-element
 //!   has no node.
+//! - `float` is not handled here: the cascade already blockifies the `display` of a floated
+//!   box (CSS 2.1 §9.7), so it generates a block box like any block. A float is not placed
+//!   out of flow yet; it still takes flow space (see `docs/ENGINE_ROADMAP.md`).
 //! - Element nesting deeper than [`MAX_DEPTH`] is not descended into, which keeps
 //!   the recursive passes within a small, fixed stack budget.
 

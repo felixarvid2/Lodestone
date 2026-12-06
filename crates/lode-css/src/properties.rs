@@ -17,10 +17,10 @@ use crate::values::{
 };
 use crate::{
     AlignContent, AlignItems, BackgroundBox, BackgroundRepeat, BlendMode, BorderCollapse,
-    BorderStyle, BoxSizing, CaptionSide, Display, EmptyCells, FlexDirection, FlexWrap, FontStyle,
-    GenericFamily, GridAutoFlow, GridLine, JustifyContent, ListStylePosition, ListStyleType,
-    MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, Overflow,
-    OverflowWrap, Position, TableLayout, TextAlign, TextAlignLast, TextDecorationLine,
+    BorderStyle, BoxSizing, CaptionSide, Display, EmptyCells, FlexDirection, FlexWrap, Float,
+    FontStyle, GenericFamily, GridAutoFlow, GridLine, JustifyContent, ListStylePosition,
+    ListStyleType, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS,
+    Overflow, OverflowWrap, Position, TableLayout, TextAlign, TextAlignLast, TextDecorationLine,
     TextOverflow, TextTransform, VerticalAlign, Visibility, WhiteSpace, WordBreak,
 };
 
@@ -153,9 +153,10 @@ pub(crate) enum Prop {
     Isolation,
     AspectRatio,
     ClipPath,
+    Float,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::ClipPath as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::Float as usize + 1;
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -407,6 +408,7 @@ pub(crate) enum Value {
     Isolation(bool),
     /// `aspect-ratio`: `None` for `auto` (and the degenerate `0 / 0`), else width / height.
     AspectRatio(Option<f32>),
+    Float(Float),
 }
 
 /// A specified grid track breadth.
@@ -641,6 +643,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "isolation" => vec![Prop::Isolation],
         "aspect-ratio" => vec![Prop::AspectRatio],
         "position" => vec![Prop::Position],
+        "float" => vec![Prop::Float],
         "z-index" => vec![Prop::ZIndex],
         "top" => vec![Prop::Top],
         "right" => vec![Prop::Right],
@@ -2211,6 +2214,15 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::Position, Value::Position(v));
+        }
+        "float" => {
+            let f = match kw(one()?)?.as_str() {
+                "none" => Float::None,
+                "left" => Float::Left,
+                "right" => Float::Right,
+                _ => return None,
+            };
+            spec(out, Prop::Float, Value::Float(f));
         }
         "top" | "right" | "bottom" | "left" => {
             let p = longhands_of(name)?[0];

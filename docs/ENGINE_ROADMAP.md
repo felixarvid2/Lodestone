@@ -5,9 +5,9 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1749 passed,
-  0 failed, 0 ignored. Per crate: lode-css 372, lode-dom 9, lode-fuzz 19, lode-html 67,
-  lode-layout 591, lode-paint 328, lode-text 13, lodestone 337, lode-shell 13.
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1753 passed,
+  0 failed, 0 ignored. Per crate: lode-css 374, lode-dom 9, lode-fuzz 19, lode-html 67,
+  lode-layout 591, lode-paint 328, lode-text 13, lodestone 339, lode-shell 13.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -251,10 +251,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   collapsing. `display: flow-root`, `overflow` other than `visible`/`clip` on either axis,
   `inline-block`, flex items and containers, table cells and out-of-flow boxes (and
   the root) do not collapse margins with their in-flow children and are never collapsed
-  through. Limits: there are no floats, so a BFC neither contains nor avoids them (the floats
-  work adds `float` to `establishes_bfc` in `lode-layout`'s `block.rs`); `contain` does not
-  exist yet. `transform` and `filter` do not establish one (they make a stacking context and a
-  containing block), so margins collapse through them as in browsers.
+  through. Limits: floats are not laid out out of flow yet, so a BFC neither contains nor
+  avoids them (floats part 1b adds `float` to `establishes_bfc` in `lode-layout`'s `block.rs`);
+  `contain` does not exist yet. `transform` and `filter` do not establish one (they make a
+  stacking context and a containing block), so margins collapse through them as in browsers.
 - Inline text, greedy line breaking, whitespace processing, `text-align`: **Implemented**
   (minimal scope).
 - Inline element boxes (CSS 2.1 §8, §10.8; `box-decoration-break: slice`): **Implemented**. An
@@ -353,8 +353,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `text-top` / `text-bottom` use the font ascent / descent (the margin box for an inline-block),
   extra height from a `top` / `bottom` box is added below the baseline. In table cells
   `vertical-align` aligns the cell's content (see Tables, part 2).
-- Not supported: floats.
-- Floats: **Planned**
+- `float: left | right | none` (CSS 2.1 §9.5): **Partially implemented**. The property is
+  parsed and computed (not inherited; `inline-start`/`inline-end` invalid), `float` blockifies
+  `display` (§9.7, like an out-of-flow box) and computes to `none` on an absolutely positioned
+  box. A float is not laid out out of flow yet: it takes part in the flow like a block and lines
+  are not shortened around it (floats parts 1b and 1c add placement, line shortening, the
+  `MAX_FLOATS` cap and the paint order). `clear` is not supported.
 - `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
   `right` and `top` over `bottom`): **Implemented**. The box and its descendants are offset after
   layout without affecting siblings. Deviations: only block-level boxes are offset (a relatively
@@ -697,8 +701,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   unbounded) with a clip stack in the display list (rectangular; not clipped to rounded corners). Nested clips intersect; at
   most 256 nested clip entries (`MAX_CLIP_DEPTH`), deeper clips are folded into the innermost entry.
   Deviations: `scroll` and `auto` clip like `hidden` (no scrolling or scrollbars); `overflow` other than
-  `visible` and `clip` establishes a block formatting context (children's margins stay inside; there are
-  no floats to contain), so `hidden` and `clip` also differ there;
+  `visible` and `clip` establishes a block formatting context (children's margins stay inside; floats
+  are not out of flow yet, so there are none to contain), so `hidden` and `clip` also differ there;
   `overflow-clip-margin` is not supported.
 - `text-overflow: clip | ellipsis` (CSS Overflow 3 §5.1): **Implemented** for the end of a line in a
   block with `overflow-x` other than `visible` (also in the anonymous blocks of such a block). Not

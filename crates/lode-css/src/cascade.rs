@@ -27,8 +27,8 @@ use crate::{
     AlignContent, AlignItems, BackgroundBox, BackgroundLayerStyle, BackgroundRepeat,
     BackgroundRepeatStyle, BackgroundSize, BackgroundSizeDim, BlendMode, BorderCollapse,
     BorderStyle, BoxShadow, BoxSizing, Calc, CaptionSide, Color, ComputedStyle, CornerRadius,
-    Display, Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, FontStyle, Gap,
-    Gradient, GradientPoint, GridAutoFlow, GridLine, GridPlacement, JustifyContent,
+    Display, Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, Float,
+    FontStyle, Gap, Gradient, GradientPoint, GridAutoFlow, GridLine, GridPlacement, JustifyContent,
     LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, OverflowWrap,
     Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet, TableLayout, TextDecoration,
     TextDecorationLine, TextOverflow, TextShadow, TextTransform, TrackBreadth, TrackSize,
@@ -631,6 +631,18 @@ fn lighter(w: u16) -> u16 {
     }
 }
 
+/// CSS 2.1 §9.7: the `display` of a floated, out-of-flow or root box is blockified.
+fn blockified(display: Display) -> Display {
+    match display {
+        Display::Inline | Display::InlineBlock => Display::Block,
+        Display::InlineFlex => Display::Flex,
+        Display::InlineGrid => Display::Grid,
+        Display::InlineTable => Display::Table,
+        d if d.is_table_internal() => Display::Block,
+        d => d,
+    }
+}
+
 /// Computes the style of one element from its cascaded declarations and its parent's style.
 fn compute_element(
     cascaded: &[Option<DeclValue>; PROP_COUNT],
@@ -847,16 +859,19 @@ fn compute_element(
         Act::Value(Value::Position(v)) => *v,
         Act::Value(_) => Position::Static,
     };
-    // CSS 2.1 §9.7: an out-of-flow box is blockified.
+    s.float = match act(cascaded, Prop::Float) {
+        Act::Inherit => parent.float,
+        Act::Initial => Float::None,
+        Act::Value(Value::Float(f)) => *f,
+        Act::Value(_) => Float::None,
+    };
+    // CSS 2.1 §9.7: `float` computes to `none` on an absolutely positioned box, and a
+    // floated box is blockified.
     if matches!(s.position, Position::Absolute | Position::Fixed) {
-        match s.display {
-            Display::Inline | Display::InlineBlock => s.display = Display::Block,
-            Display::InlineFlex => s.display = Display::Flex,
-            Display::InlineGrid => s.display = Display::Grid,
-            Display::InlineTable => s.display = Display::Table,
-            d if d.is_table_internal() => s.display = Display::Block,
-            _ => {}
-        }
+        s.float = Float::None;
+    }
+    if s.float != Float::None || matches!(s.position, Position::Absolute | Position::Fixed) {
+        s.display = blockified(s.display);
     }
     s.z_index = match act(cascaded, Prop::ZIndex) {
         Act::Inherit => parent.z_index,
@@ -1611,14 +1626,7 @@ fn run_with_budget(
         };
         let (mut style, extra) = compute_element(&cascaded, parent, pextra, rem, vp);
         if Some(el) == root_el {
-            match style.display {
-                Display::Inline | Display::InlineBlock => style.display = Display::Block,
-                Display::InlineFlex => style.display = Display::Flex,
-                Display::InlineGrid => style.display = Display::Grid,
-                Display::InlineTable => style.display = Display::Table,
-                d if d.is_table_internal() => style.display = Display::Block,
-                _ => {}
-            }
+            style.display = blockified(style.display);
             rem = style.font_size;
         }
         // Generated boxes: `::before` and `::after` inherit from this element's style.

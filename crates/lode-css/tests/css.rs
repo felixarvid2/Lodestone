@@ -1596,6 +1596,75 @@ fn font_properties() {
 }
 
 #[test]
+fn float_values() {
+    assert_eq!(one("float: none").float, Float::None);
+    assert_eq!(one("float: left").float, Float::Left);
+    assert_eq!(one("float: right").float, Float::Right);
+    assert_eq!(one("float: LEFT").float, Float::Left);
+    // The logical values, other keywords and more than one value are invalid.
+    for css in [
+        "float: inline-start",
+        "float: inline-end",
+        "float: center",
+        "float: left right",
+    ] {
+        assert_eq!(one(css).float, Float::None, "{css}");
+    }
+    // A floated box is blockified (CSS 2.1 §9.7).
+    for (css, d) in [
+        ("display: inline", Display::Block),
+        ("display: inline-block", Display::Block),
+        ("display: inline-flex", Display::Flex),
+        ("display: inline-grid", Display::Grid),
+        ("display: inline-table", Display::Table),
+        ("display: table-cell", Display::Block),
+        ("display: table-row", Display::Block),
+        ("display: table-caption", Display::Block),
+        ("display: block", Display::Block),
+        ("display: none", Display::None),
+    ] {
+        assert_eq!(one(&format!("{css}; float: left")).display, d, "{css}");
+        assert_eq!(
+            one(&format!("{css}; float: right")).display,
+            d,
+            "float: right; {css}"
+        );
+    }
+    // `float` computes to `none` on an absolutely positioned box, which is blockified.
+    let s = one("position: absolute; float: left");
+    assert_eq!(s.float, Float::None);
+    assert_eq!(s.display, Display::Block);
+    let s = one("float: right; position: fixed");
+    assert_eq!(s.float, Float::None);
+    assert_eq!(s.display, Display::Block);
+    let s = one("display: inline-block; position: absolute; float: left");
+    assert_eq!(s.float, Float::None);
+    assert_eq!(s.display, Display::Block);
+    // A relatively positioned box still floats.
+    let s = one("position: relative; float: right");
+    assert_eq!(s.float, Float::Right);
+    assert_eq!(s.display, Display::Block);
+}
+
+#[test]
+fn float_is_not_inherited_but_inherit_works() {
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("style", "float: left")]);
+    let inner = el(&mut d, outer, "span", &[]);
+    let inherited = el(&mut d, outer, "span", &[("style", "float: inherit")]);
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(outer).unwrap().float, Float::Left);
+    assert_eq!(st.get(inner).unwrap().float, Float::None);
+    assert_eq!(st.get(inherited).unwrap().float, Float::Left);
+    // `initial` and `unset` are `none`.
+    let initial = el(&mut d, outer, "span", &[("style", "float: initial")]);
+    let unset = el(&mut d, outer, "span", &[("style", "float: unset")]);
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(initial).unwrap().float, Float::None);
+    assert_eq!(st.get(unset).unwrap().float, Float::None);
+}
+
+#[test]
 fn display_values() {
     assert_eq!(one("display: none").display, Display::None);
     assert_eq!(one("display: list-item").display, Display::ListItem);
@@ -3326,6 +3395,10 @@ fn supports_rules_apply_only_when_the_condition_holds() {
     assert!(red("(position: absolute)"));
     assert!(red("(position: fixed)"));
     assert!(red("(position: sticky)"));
+    assert!(red("(float: left)"));
+    assert!(red("(float: right)"));
+    assert!(!red("(float: inline-start)"));
+    assert!(!red("(float: center)"));
     assert!(red("(--custom: whatever)"));
     assert!(red("not (display: masonry)"));
     assert!(red("(color: green) and (margin: 1px 2px)"));

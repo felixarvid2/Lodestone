@@ -1,7 +1,7 @@
 //! Lodestone CSS: tokenizer, parser, selector matching, cascade and computed styles.
 //!
 //! CONTRACT (shared with lode-layout / lode-paint): the public types in this file
-//! (`Color`, `Edges`, `Length*`, `Display`, `ComputedStyle`, `StyledDocument`, `Origin`)
+//! (`Color`, `Edges`, `Length*`, `Display`, `Float`, `ComputedStyle`, `StyledDocument`, `Origin`)
 //! and the signatures of `parse_stylesheet`, `user_agent_stylesheet`,
 //! `author_stylesheets` and `compute_styles` must not change without the architect's
 //! agreement. Everything else in this crate is internal and may be organised freely.
@@ -683,6 +683,17 @@ pub enum Position {
     Fixed,
 }
 
+/// `float` (CSS 2.1 §9.5). Not inherited. A floated box's `display` is blockified
+/// (§9.7), and `float` computes to `none` on an absolutely positioned box (§9.7). `layout`
+/// does not place floats out of flow yet; a floated box still lays out in flow like a block.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum Float {
+    #[default]
+    None,
+    Left,
+    Right,
+}
+
 /// `text-overflow` (CSS Overflow 3 §5.1, CSS UI 3): what a block with `overflow` other than
 /// `visible` shows where a line overflows its content box at the end. Not inherited. The
 /// two-value syntax and `<string>` values are not supported (the declaration is invalid).
@@ -1271,6 +1282,8 @@ pub struct ComputedStyle {
     pub opacity: f32,
     /// `static`, `relative`, `sticky`, `absolute` or `fixed` (not inherited).
     pub position: Position,
+    /// `float: left | right | none` (not inherited); `none` on an absolutely positioned box.
+    pub float: Float,
     /// `z-index`: `None` is `auto`, `Some(n)` an integer (clamped to the `i32` range; not
     /// inherited). It only matters on boxes whose `position` is not `Static`.
     pub z_index: Option<i32>,
@@ -1394,6 +1407,7 @@ impl Default for ComputedStyle {
             empty_cells: EmptyCells::Show,
             text_indent: LengthPercentage::Px(0.0),
             vertical_align: VerticalAlign::Baseline,
+            float: Float::None,
             list_style_type: ListStyleType::Disc,
             list_style_position: ListStylePosition::Outside,
             background_color: Color::TRANSPARENT,

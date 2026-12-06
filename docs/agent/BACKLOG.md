@@ -105,7 +105,23 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 - [x] `display: inline-block` (shrink-to-fit width, baseline alignment). Done: atomic inline with
   memoized intrinsic sizing; inline-grid and inline-table still compute as inline.
 - [x] `position: relative` with `top`, `left`, `right` and `bottom`. Done: offsets applied after layout; absolute/fixed/sticky compute to static.
-- [ ] Floats, part 1: `float: left|right` for block boxes, with lines shortened around floats.
+- [x] Floats, part 1a: the `float` property (`left`, `right`, `none`) in `lode-css`: a longhand,
+  not inherited, `inline-start`/`inline-end` invalid, `display` blockified per CSS 2.1 §9.7, and
+  `none` on an absolutely positioned box. Done: `Float` and `ComputedStyle::float`, parsed as a
+  longhand and computed with a shared `blockified` helper (also used for the root); `float: left`
+  on an inline element now generates a block box, but a float is still laid out in flow like a
+  block (placement and line shortening are parts 1b and 1c). 2 new CSS tests and 2 end-to-end
+  tests in `crates/lodestone/tests/floats.rs`.
+- [ ] Floats, part 1b: block flow: a float is laid out like an inline-block (shrink-to-fit
+  width, its own formatting context, no margin collapsing) out of flow at the flow position,
+  against the left or right content edge, and below earlier floats it does not fit beside. It
+  takes no flow space and does not add to its parent's height. A line shortens around the
+  floats whose margin box contains its top edge (it starts after left floats and ends before
+  right floats), a word that does not fit beside a float moves the line below, and floats
+  shorten the anonymous blocks of their block. At most `MAX_FLOATS` per block.
+- [ ] Floats, part 1c: floats of a block reach its nested blocks that do not establish a block
+  formatting context, so their lines shorten too; floats paint in tree order and are hit-tested;
+  float-heavy fuzzer styles and robustness tests.
 - [ ] Floats, part 2: `clear` and the block formatting context that floats establish.
 - [x] `text-indent` and `letter-spacing`. Done: first-line indent (length, percentage, calc, negative)
   and per-cluster spacing in layout widths and painted advances; `hanging` and `each-line` are invalid.
