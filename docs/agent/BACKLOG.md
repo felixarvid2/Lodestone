@@ -1175,15 +1175,49 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   SECURITY_MODEL. Remaining gaps listed there (userinfo to custom fetchers, `file:` in
   `OpenInNewViewRequested`, sniffer subset, `file:` symlink race).
 
-- [ ] (claimed: claude) Responsive images: `srcset` (`x` and `w` descriptors), `sizes`,
+- [x] Responsive images: `srcset` (`x` and `w` descriptors), `sizes`,
   `<picture>` with `<source media type srcset>`, density-corrected natural size, `alt` text for
   broken images.
-- [ ] (claimed: claude) `<details>` and `<summary>`: closed content hidden, click and keyboard
+  Done: `crates/lodestone/src/responsive.rs` (spec `srcset` tokenizer and selection by device
+  pixel ratio), `lode_css::source_size` for `sizes`, `<picture>` sources by `media` and `type`,
+  density-corrected natural size in layout, re-selection on resize and scale change (old image kept
+  until the new one arrives), alt text box for broken images; caps 64 candidates, sources and
+  `sizes` entries, 1024 alt chars. Not done: `sizes=auto`, `loading=lazy`, `image-set()`, `em` in
+  `sizes` from the cascade (fixed 16px).
+- [x] `<details>` and `<summary>`: closed content hidden, click and keyboard
   toggling of `open`, disclosure marker, exclusive `name` groups.
-- [ ] (claimed: claude) HTTP memory cache for subresources and documents: `Cache-Control`,
+  Done: box generation renders only the first `summary` of a closed `details`; UA
+  `disclosure-open`/`disclosure-closed` markers; default "Details" summary; click, Enter and Space
+  toggle `open` through the DOM (not from links or controls); summaries are focusable; `name`
+  groups close the others (also at load). Not done: the `toggle` event, `::details-content`,
+  `hidden=until-found`, a focusable default summary, exclusivity for `open` set via `View::mutate`.
+- [x] HTTP memory cache for subresources and documents: `Cache-Control`,
   `Expires`, validators (`ETag`, `Last-Modified`) with conditional requests, size caps.
-- [ ] (claimed: claude) Form controls, part 4: caret from the click position, selection inside
+  Done: `lode_net::CachingFetcher` around any `Fetcher` (RFC 9111 private cache): storable
+  statuses, `max-age`/`Expires`/heuristic freshness with `Age`, `ETag`/`Last-Modified`
+  revalidation, `Vary` (`*` and `Cookie` never stored), request directives and `CacheMode`
+  (`View::reload` revalidates the document), POST invalidation, cached 301/308 for the redirect
+  driver; caps 8 MiB per entry, 64 MiB total with LRU, 4096 entries; on in `lode-shell
+  --allow-network` (`--no-cache` turns it off); policy still runs before every fetch. Not done:
+  disk persistence, `stale-while-revalidate`/`stale-if-error`, range requests, reload of
+  subresources.
+- [x] Form controls, part 4: caret from the click position, selection inside
   fields (Shift+arrows, drag, Ctrl+A, copy), horizontal scrolling of long single-line fields.
+  Done: an anchor next to the caret in `FormState`; caret from the click position (grapheme
+  boundaries, textarea lines); Shift+keys, drag, double and triple click, Ctrl/Meta+A/C/X in fields
+  (nothing copied from passwords), paste as `InputEvent::Text`; field highlight with `::selection`
+  colours; exclusive with the document selection; fields and textareas scroll to keep the caret
+  visible. Not done: IME, undo, spellcheck, bidi-aware caret, Shift+click, wrapped-line caret
+  movement, auto-scroll while dragging, drag and drop of text.
+
+- [ ] (claimed: claude) Find in page: `View::find` with match highlighting, next/previous with
+  scrolling into view, case-insensitive matching across inline boundaries, match count.
+- [ ] (claimed: claude) `<meta http-equiv=refresh>` and the `Refresh` header (delayed same-view
+  navigation, policy-checked), and favicon discovery (`<link rel=icon>` as a `ViewEvent`).
+- [ ] (claimed: claude) Form controls, part 5 (rendering): `<progress>`, `<meter>`, `input
+  type=range` (with dragging and keys), `type=color` as a swatch, and `<dialog open>` rendering.
+- [ ] (claimed: claude) Page zoom: `View::set_zoom` scaling CSS px (layout, text, images, hit
+  testing, scroll positions kept proportional), with `@media` resolution and width reflecting it.
 
 ## CSS, layout and paint, part 13
 

@@ -8,8 +8,9 @@
 //! horizontal margins centre it, §10.3.4), a float, a flex or grid item or an out-of-flow box.
 //! The box has no children; its content box shows the image (see [`ReplacedContent`]).
 //!
-//! The natural size is the decoded size in CSS px (one image px is one CSS px: no `srcset`,
-//! no `image-resolution`). The `width` and `height` attributes are presentational hints that
+//! The natural size is the decoded size divided by the image's density (HTML §4.8.4.3: an image
+//! chosen from a `srcset` at `2x`, or by a width descriptor, has density 2 or width / source
+//! size; a plain `src` has density 1), in CSS px. No `image-resolution`. The `width` and `height` attributes are presentational hints that
 //! `lode-css` turns into `width`/`height` declarations below every author rule.
 //!
 //! Used content size ([`used_size`]), with W and H the CSS `width`/`height` (`auto` when a
@@ -23,9 +24,16 @@
 //! - Each given or derived size is clamped by its own `min-*`/`max-*` (the maximum first, then
 //!   the minimum); only the neither-given case uses the proportion-preserving table.
 //!
+//! A broken image (no entry in the [`ImageMap`]: no `src`, or the load failed or was blocked)
+//! with a non-empty `alt` is not a replaced box: it generates the alt text as inline content of
+//! the element's own box (an atomic inline for `display: inline`, so `width`/`height` still
+//! apply and the text wraps inside; a block for `display: block`), at most [`MAX_ALT_CHARS`]
+//! characters. There is no broken-image icon. A broken image with an empty or missing `alt`
+//! keeps the replaced-box sizing above and paints nothing; an image that is still loading
+//! shows neither.
+//!
 //! Not supported: `object-fit` and `object-position` (the image always fills the content box,
-//! stretched), `image-rendering`, `srcset`/`sizes`/`<picture>`, `loading`, `alt` text rendering
-//! (a broken image with `alt` keeps its specified size and shows nothing), `usemap`, and the
+//! stretched), `image-rendering`, `loading`, `usemap`, and the
 //! size keywords (`min-content`, ...) on a replaced element, which act as `auto`.
 
 use std::collections::HashMap;
@@ -38,8 +46,64 @@ use lode_image::DecodedImage;
 use crate::block::{content_size, horizontal_edges, size_limits};
 use crate::text_system::{MAX_COORD, finite, non_negative};
 
-/// The decoded image of each `<img>` element that has one, for [`crate::layout_with_images`].
-pub type ImageMap = HashMap<NodeId, Arc<DecodedImage>>;
+/// What the page knows about the image of one `<img>` element, for [`crate::layout_with_images`].
+///
+/// An element without an entry has no image and is broken (no `src`, a blocked or failed
+/// load): with a non-empty `alt` it shows the alt text (see the module docs). An entry with no
+/// `image` is an image that is still loading: it keeps its specified size and shows nothing.
+#[derive(Clone, Debug)]
+pub struct ImageEntry {
+    /// The decoded image; `None` while it loads.
+    pub image: Option<Arc<DecodedImage>>,
+    /// The density of the chosen source (`srcset` `2x`, or width descriptor over source size;
+    /// 1 for a plain `src`): the natural size is the pixel size divided by it. Used when it is
+    /// finite and positive, clamped to [`MIN_DENSITY`, `MAX_DENSITY`]; otherwise it counts as 1.
+    pub density: f32,
+}
+
+/// Longest alt text that is rendered, in characters; the rest is dropped.
+pub const MAX_ALT_CHARS: usize = 1024;
+
+/// Smallest and largest image density layout uses (a guard against absurd `srcset` values).
+pub const MIN_DENSITY: f32 = 0.01;
+pub const MAX_DENSITY: f32 = 100.0;
+
+impl ImageEntry {
+    /// A loaded image of density `density`.
+    pub fn loaded(image: Arc<DecodedImage>, density: f32) -> ImageEntry {
+        ImageEntry {
+            image: Some(image),
+            density,
+        }
+    }
+
+    /// An image that is still loading.
+    pub fn pending() -> ImageEntry {
+        ImageEntry {
+            image: None,
+            density: 1.0,
+        }
+    }
+}
+
+impl From<Arc<DecodedImage>> for ImageEntry {
+    /// A loaded image of density 1.
+    fn from(image: Arc<DecodedImage>) -> ImageEntry {
+        ImageEntry::loaded(image, 1.0)
+    }
+}
+
+/// The image state of each `<img>` element that has any, for [`crate::layout_with_images`].
+pub type ImageMap = HashMap<NodeId, ImageEntry>;
+
+/// A usable density: finite and positive values clamped to the supported range, else 1.
+pub(crate) fn sane_density(d: f32) -> f32 {
+    if d.is_finite() && d > 0.0 {
+        d.clamp(MIN_DENSITY, MAX_DENSITY)
+    } else {
+        1.0
+    }
+}
 
 /// What a replaced box shows (see [`crate::LayoutBox::replaced`]).
 #[derive(Clone, Debug)]
@@ -48,6 +112,8 @@ pub struct ReplacedContent {
     pub image: Option<Arc<DecodedImage>>,
     /// The mark of a form control that paints itself (see [`ControlMark`]); `None` for an image.
     pub control: Option<ControlMark>,
+    /// The density of the image (see [`ImageEntry::density`]); 1 without `srcset`.
+    pub density: f32,
 }
 
 /// What a form control paints that has no content to lay out: the box of a checkbox or radio
@@ -73,6 +139,7 @@ impl PartialEq for ReplacedContent {
     /// Images compare by identity: they are immutable and shared.
     fn eq(&self, other: &Self) -> bool {
         self.control == other.control
+            && self.density == other.density
             && match (&self.image, &other.image) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
                 (None, None) => true,
@@ -82,11 +149,12 @@ impl PartialEq for ReplacedContent {
 }
 
 impl ReplacedContent {
-    /// The natural size in CSS px, if the image loaded.
+    /// The natural size in CSS px, if the image loaded: the pixel size divided by the density.
     pub(crate) fn natural(&self) -> Option<(f32, f32)> {
+        let d = sane_density(self.density);
         self.image
             .as_ref()
-            .map(|i| (i.width() as f32, i.height() as f32))
+            .map(|i| (i.width() as f32 / d, i.height() as f32 / d))
     }
 }
 

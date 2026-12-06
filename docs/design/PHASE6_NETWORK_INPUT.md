@@ -132,8 +132,8 @@ re-entered"), so its inputs must come from data the delegate owns.
   `View::load_error_page(html, failed_url)`: it commits an entry showing `failed_url` with an opaque
   origin; reload retries the real URL. The engine ships no error page.
 - **History.** `HistoryEntry { url, source, document: DocumentSeq, scroll }`. Back/forward restore
-  scroll (today `go_back` resets it). Traversal within one document only scrolls. No bfcache or
-  HTTP cache: traversal refetches.
+  scroll (today `go_back` resets it). Traversal within one document only scrolls. No bfcache. Traversal
+  refetches unless the embedder's fetcher has an HTTP cache (`lode_net::CachingFetcher`, below).
 - **Fragments.** A URL differing only in fragment: new entry, no fetch, scroll to `id` (else
   `a[name]`), `UrlChanged` with a new `nav`, no `LoadFinished`.
 - **Origins.** URL Standard tuple for http(s). Opaque for `data:`, each `file:` document, and
@@ -166,7 +166,7 @@ re-entered"), so its inputs must come from data the delegate owns.
   part 2 (WOFF2 is done: `lode_text::woff2`, Brotli plus the glyf/loca/hmtx transforms; collections are rejected): `local()`, font collections, variable axes, `font-stretch` matching, metric overrides.
 - **Layout.** `box_gen` emits `InlineItem::Replaced { node, style }` for `<img>`; `layout` gains an
   input `&dyn ReplacedSizes`. Used size: CSS `width`/`height`, else attributes, else intrinsic, else
-  0×0 (no alt text in phase 6). One unbreakable piece on the baseline. Block images: M3.7b.
+  0×0 (alt text and `srcset` / `<picture>` came later, see the roadmap). One unbreakable piece on the baseline. Block images: M3.7b.
 - **Paint.** `DisplayItem::Image { rect, image: ImageKey }`; rasterize takes `&dyn ImageStore` and
   uses tiny-skia `draw_pixmap`, bilinear.
 
@@ -239,7 +239,7 @@ InputEvent::Key { key: Key, modifiers, pressed }        // Tab, Enter, arrows, P
   `scrollbar-gutter`, arrow buttons, auto-hide, RTL placement, `scroll-behavior`, `overscroll-behavior`, scroll snap, `scrollIntoView` options,
   `overflow-anchor`, containers inside transforms keep working only through the untransformed
   extent, the DOM ancestor chain is used instead of the containing-block chain for chaining.
-- **Deferred**: selection in form fields, shift+arrow selection, drag and drop, touch, IME, context menus (the embedder can call
+- **Deferred**: drag and drop, touch, IME, context menus (the embedder can call
   `View::hit_test_link(x, y)`).
 
 ## 6. Display list
@@ -292,6 +292,20 @@ or raw) and br are decoded here with `flate2` (`miniz_oxide`) and `brotli-decomp
 ureq's own features (ureq has no deflate); decoding is streaming, so the caller's body limit counts
 decoded bytes. Tests use local `TcpListener` servers, including a TLS server with a self-signed
 certificate that must fail with `UnknownIssuer`. CI needs `--features http-client` to run them.
+
+**HTTP memory cache (done, `lode_net::CachingFetcher`, `crates/lode-net/src/cache.rs`):** a wrapper
+that is itself a `Fetcher`, so it works with `HttpFetcher` and any embedder fetcher and the engine
+does not know about it. Opt-in (`FetchRequest::cache_mode` is `Default` unless `View::reload` sets
+`NoCache`); `lode-shell --allow-network` enables it, `--no-cache` disables it. RFC 9111 as a private
+cache: GET with status 200, 203, 204, 300, 301, 308, 404, 405, 410, 414 or 501, fresh or
+validatable; `max-age`, `Expires`, 10 percent heuristic capped at a day, `Age`; `no-cache` and
+`no-store` (request and response); `Vary` (`*` and `Cookie` never stored); ETag / Last-Modified
+revalidation with 304 header merge; POST invalidates the URL and its same-origin `Location` and
+`Content-Location`; cached 301/308 reach the redirect driver. Caps: 8 MiB per body (bigger passes
+through unstored), 64 MiB total, 4096 entries, 8 variants per URL, LRU. Not done: disk, shared
+cache, `stale-while-revalidate`, `stale-if-error`, request `max-stale`/`min-fresh`/`only-if-cached`,
+ranges. Tests: unit tests in `cache.rs`, `crates/lode-net/tests/cache.rs` (local servers that count
+requests), `crates/lodestone/tests/http_cache.rs` (reload; policy still applies to cached sheets).
 | M3.5 | **Done**: History scroll restore, fragments, error pages, `load_html` origin (as wired: below) | Fragment nav does not fetch; back restores scroll; error-page reload retries |
 | M3.6 | **Done** (with deviations below); **asynchronous loading done** (part 2). Stylesheets, `ResourcePolicy`, `ResourceBlocked`, blocking timeout | Cascade order under reversed arrival; blocked sheet; timeout (`tests/async_stylesheets.rs`) |
 
@@ -333,6 +347,7 @@ separately from images.
 | M3.10 | **Done** (`crates/lodestone/src/keyboard.rs`): `InputEvent::Key`, `View::focused_id`, focus held in `lode_dom::Document` (`:focus`, `:focus-visible`, `:focus-within` in the selector engine), Tab order with `tabindex`, Enter activation, scroll keys, UA ring `:focus-visible { outline: 2px solid #1A73E8 }` instead of an overlay; no `FocusChanged` event. Shell keys wired. | Tab order and wraparound; ring pixels (`tests/keyboard.rs`) |
 | M3.10b | **Done** (form controls part 2, `crates/lodestone/src/forms.rs`): `InputEvent::Text`, `Key::Backspace` / `Delete`, focusable controls, toggling, text editing with a painted caret, select arrows, `View::form_value` / `set_form_value` / `is_checked` / `set_checked`, `ViewEvent::FormControlChanged`. `InputEvent` lost `Copy` (it carries a `String`). | `tests/form_editing.rs` |
 | M3.10c | **Done** (form controls part 3, `crates/lodestone/src/submit.rs`): form submission with GET and POST (`Method::Post`, `FetchRequest::body` / `content_type`, `lode_net::form` encodings, POST redirect rules in the redirect driver, `HttpFetcher` POST), reset, `<label>` activation, `NavigationCause::FormSubmit`, `ViewEvent::FormSubmissionBlocked`. The body is capped at 1 MiB and never kept in history (reload and traversal use GET). `multipart/form-data` and `<input type=file>` are not supported. | `tests/form_submission.rs`, `lode-net` tests |
+| M3.10d | **Done** (form controls part 4, `crates/lodestone/src/forms.rs`): caret from the click position, selection in fields (Shift + keys, drag, double and triple click, Ctrl/Meta + A / C / X; paste is `InputEvent::Text`), field selection highlight, exclusivity with the document selection, caret-following scroll offsets for fields and textareas. | `tests/form_selection.rs` |
 | M3.11 | **Done**: culling index (kept), seeded property test, raster counters, timing recorded. Identical pixels with/without index (random lists); timing recorded | See "M3.11 as built" below. |
 | M3.12 | **Done**: security review of `lode-net` and the subresource loaders against `docs/SECURITY_MODEL.md` (section "M3.12 review" there: invariants, tests, findings), and fuzz targets `data_url` and `image_decode` (earlier) plus `sniff`, `redirects`, `url_policy` and `http_headers` (new, structure-aware generators in `lode-fuzz`, byte format in `lode_fuzz::wire`). Each new target ran 20 000 iterations (seed 1) and 200 000 (seed 2612) in release without a failure after the fixes; the runs are in `docs/ENGINE_TESTING.md`. Findings fixed: a no-break space around a `Content-Type` was trimmed (`\u{a0}text/html` was HTML); a link click could send a view with `allow_file_urls` from a web page to a `file:` URL; `nosniff` was not applied to network stylesheets without a type or to images; `read_body` panicked on a `Read` that returns more than the buffer length. Tests: `crates/lodestone/tests/net_security.rs`, `crates/lode-net/tests/{http,body,sniff,policy}.rs`, `crates/lode-fuzz/tests/regressions.rs`. | Fuzz runs recorded; SECURITY_MODEL updated |
 

@@ -58,6 +58,9 @@ In place or being built:
 - Keyboard focus (`keyboard.rs`): one Tab press considers at most 10 000 focusable elements
   (`MAX_FOCUSABLE`, later ones are ignored) and walks the layout tree once; ancestor walks are bounded by
   the 512 open-element depth.
+- `<details>` (`details.rs`): the click target walk goes at most 256 ancestors up (`MAX_ANCESTORS`);
+  a toggle and the load-time exclusivity pass walk the document once (O(nodes), no new cap); box
+  generation scans the children of a closed `details` once for its first `summary`.
 - Bounded parsing: open-element stack cap (512), attribute cap (512 per tag), recorded-error cap
   (1000), a stack of template insertion modes bounded by the open-element stack, foreign end tags
   that walk the stack once per token (so at most 512 steps), non-recursive CSS block parsing, and
@@ -599,9 +602,26 @@ documents is not consulted, by design).
 - TLS (`HttpFetcher`, feature `http-client`): rustls with the ring provider and the platform
   verifier (OS trust store). There is no API to disable verification, add roots or accept
   certificates; the test suite includes a self-signed server that must fail. HTTP/1.1 only, no
-  cache, no proxy, no client certificates, URL credentials and caller-supplied `Cookie` and
+  proxy (an opt-in cache wrapper exists, see the next item), no client certificates, URL credentials and caller-supplied `Cookie` and
   `Authorization` request headers are never sent. Cookies are off unless the embedder attaches a
   `CookieJar` (see the next item). Timeouts: connect 30 s, read 30 s, total 120 s.
+- HTTP memory cache (`lode_net::CachingFetcher`, opt-in; `lode-shell --allow-network` turns it
+  on, `--no-cache` off): a private, in-memory RFC 9111 cache around any `Fetcher`, keyed by the
+  URL without fragment, `Vary`-aware, never written to disk, per wrapper (shared between views
+  only if the embedder shares the `Arc<HttpCache>`). **Caps:** 8 MiB per stored body (a bigger
+  response streams through unstored; only the prefix read so far plus one 16 KiB chunk is held
+  while deciding), 64 MiB for all entries together (bodies, headers, keys, 128 bytes overhead
+  each), 4096 entries, 8 `Vary` variants per URL, 64 KiB of response headers per entry; least
+  recently used entries are evicted, and an entry bigger than the total is not stored.
+  Buffering a body checks cancellation per chunk and a 120 s deadline. **Policy still applies:**
+  URL policy, mixed-content upgrade, `ResourcePolicy`, the delegate and every redirect hop run in
+  the engine before `Fetcher::fetch`, and sniffing, status checks and body limits run on the
+  response after it, so a cached response is checked like a network one (tested in
+  `crates/lodestone/tests/http_cache.rs`). The cache is single-user: responses to requests with
+  `Cookie` or `Authorization` are stored (fine for a private cache). The cookie jar adds
+  `Cookie` below the wrapper, so the cache cannot see it: `Vary: Cookie` responses are not
+  stored, and `Set-Cookie` is not kept in entries (a cache hit sets no cookies). A stale entry is
+  never served, also not when validation fails; `Range` and conditional requests bypass it.
 - Cookies (`lode_net::CookieJar`, opt-in through `HttpFetcher::with_cookie_jar`; `lode-shell
   --cookies`): in memory only, never written to disk, gone with the process, `clear()` empties
   it. RFC 6265bis parsing and matching (domain, default-path, path, `Secure`, `__Secure-` and
@@ -835,8 +855,26 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
 - A pointer move while selecting walks the layout once (linear in the fragments); moves without a held
   button do no selection work. Copying is only an event: the engine never reads or writes the OS clipboard.
 
+### Selection and caret in form fields (`lodestone::forms`)
+
+- No new caps: a field's text is at most `MAX_CONTROL_CHARS` (2000 characters), so a press, a drag
+  step, a caret reveal or a highlight walks at most that many chars of one control's fragments. The
+  selection anchor is one index per control and is clamped to the value. Copy and cut are events
+  (`CopyRequested`) and a `password` field never produces one (its text is neither copied nor cut);
+  `selected_text()` is empty for it. Paste is `InputEvent::Text` from the embedder, cleaned and
+  limited like typing (`maxlength`, 2000 chars). The scroll offset of a field is clamped by the
+  scroll container code.
+
 ### Scrollbars (`lodestone`)
 
+- Responsive images: at most 64 `srcset` candidates are read per attribute (`MAX_SRCSET_CANDIDATES`;
+  the parser is linear in the attribute), at most 64 `<source>` elements before an `<img>` are
+  examined (`MAX_PICTURE_SOURCES`), at most 64 `sizes` entries are evaluated
+  (`lode_css::MAX_SIZES_ENTRIES`, each under the `@media` condition caps and the calc term caps),
+  and only the chosen URL is looked up, so the per-page URL / byte / pixel caps count one URL per
+  element. A density is clamped to 0.01 .. 100 in layout. The alt text of a broken image is cut to
+  1024 characters (`lode_layout::MAX_ALT_CHARS`). A resize runs the selection once per `<img>`
+  (linear in the document) and never from layout or from a fetch result, so a choice cannot loop.
 - At most 1024 scroll containers per document get scrollbars (`MAX_SCROLLBAR_BOXES`, tree order); each
   adds at most two bars of at most five display items. The bars are recomputed from the layout on
   every paint rebuild and on viewport scrolls (linear in the bars; a viewport scroll also rebuilds the
