@@ -251,7 +251,7 @@ demo = "layout"
 [[category.feature]]
 name = "Floats and `clear`"
 status = "partial"
-note = "`float: left | right | none` (not inherited; inline-start/inline-end invalid) for block boxes, blockifying display; placed at the flow position against the left/right content edge with the shrink-to-fit width and below the floats it does not fit beside, taking no flow space or parent height and adding nothing to intrinsic widths; at most 128 floats per block (then in flow); floats establish a block formatting context and paint in tree order. No line shortening around floats yet (text paints over them), no clear and no float containment"
+note = "`float: left | right | none` (not inherited; inline-start/inline-end invalid) for block boxes, blockifying display; placed at the flow position against the left/right content edge with the shrink-to-fit width and below the floats it does not fit beside, taking no flow space or parent height and adding nothing to intrinsic widths; at most 128 floats per block (then in flow); floats establish a block formatting context and paint in tree order. Lines are shortened around floats (after left floats, before right floats whose margin box contains the line's top edge; a line that does not fit moves below them) and the floats reach nested blocks that establish no formatting context. No clear and no float containment"
 demo = "layout"
 
 [[category.feature]]

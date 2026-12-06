@@ -11,6 +11,15 @@
 //! - Lines are filled greedily against the available width. A segment that does
 //!   not fit on an empty line is placed alone and overflows. Collapsible spaces
 //!   at the end of a line are removed and do not count towards fitting.
+//! - Lines are shortened around floats (CSS 2.1 §9.5, see [`crate::block`]): a line starts
+//!   after the left floats and ends before the right floats whose margin box contains its top
+//!   edge, and it is filled against that reduced width. A line whose content does not fit
+//!   beside the floats is moved below them ("a shortened line box is too small to contain any
+//!   content, it is shifted downward until either it fits or there are no more floats
+//!   present"), which is how a word that does not fit beside a float moves the line below it.
+//!   Deviation: a float shortens a line only when its margin box contains the line's top edge,
+//!   not when any part of the line would overlap it (the line's height is not known when its
+//!   content is filled).
 //! - Vertical metrics use the half-leading model: every fragment contributes its
 //!   font's ascent and descent plus half the leading of its `line-height`, and so
 //!   does the block's strut.
@@ -74,8 +83,8 @@ use lode_css::{
 use lode_text::{FontId, ShapedGlyph};
 
 use crate::block::{
-    BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Flow, clamp_size, horizontal_edges,
-    resolve_lp, resolve_margin, width_sizes,
+    BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Floats, Flow, clamp_size,
+    horizontal_edges, resolve_lp, resolve_margin, width_sizes,
 };
 use crate::box_gen::{AtomicItem, InlineItem, OpenItem};
 use crate::text_system::{
@@ -108,6 +117,7 @@ pub(crate) fn layout_inline<T: TextSystem>(
     engine: &BlockLayout<'_, T>,
     (x, y, width): (f32, f32, f32),
     cb_height: Option<f32>,
+    floats: Option<&Floats<'_>>,
 ) -> Vec<LineBox> {
     let text = engine.text;
     let paragraphs = process(items, engine.doc);
@@ -131,6 +141,7 @@ pub(crate) fn layout_inline<T: TextSystem>(
         y,
         width,
         indent: resolve_indent(block_style.text_indent, width),
+        floats,
         lines: Vec::new(),
     };
     for p in &paragraphs {
@@ -365,7 +376,7 @@ struct Piece {
     hung: bool,
 }
 
-struct InlineContext<'a, T> {
+struct InlineContext<'a, 'f, T> {
     items: &'a [InlineItem],
     text: &'a T,
     /// Laid-out atomic inlines by item index (empty when there are none);
@@ -386,10 +397,13 @@ struct InlineContext<'a, T> {
     width: f32,
     /// `text-indent`: applies to the first line of the context only (px, may be negative).
     indent: f32,
+    /// The floats that reach this block's lines, when it does not establish a block formatting
+    /// context of its own (see [`crate::block`] and [`Floats`]).
+    floats: Option<&'a Floats<'f>>,
     lines: Vec<LineBox>,
 }
 
-impl<T: TextSystem> InlineContext<'_, T> {
+impl<'f, T: TextSystem> InlineContext<'_, 'f, T> {
     /// The indent of the line being built: `text-indent` on the first line, else 0.
     fn line_indent(&self) -> f32 {
         if self.lines.is_empty() {
@@ -399,14 +413,52 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }
     }
 
+    /// The x range available at `y` (absolute) within this block's content box: narrowed by the
+    /// floats whose margin box contains `y`.
+    fn bounds_at(&self, y: f32) -> (f32, f32) {
+        let right = finite(self.x + self.width);
+        match self.floats {
+            Some(floats) => floats.available(y, self.x, right),
+            None => (finite(self.x), right),
+        }
+    }
+
     /// Available width of the line being built (the indent is taken off the first line).
     fn line_width(&self) -> f32 {
-        non_negative(self.width - self.line_indent())
+        let (left, right) = self.bounds_at(self.y);
+        non_negative(finite(right - left) - self.line_indent())
     }
 
     /// Left edge of the line being built.
     fn line_x(&self) -> f32 {
-        finite(self.x + self.line_indent())
+        let (left, _) = self.bounds_at(self.y);
+        finite(left + self.line_indent())
+    }
+
+    /// With the line about to be laid out at `self.y` holding `content` px of content that
+    /// does not fit beside the floats that reach it, moves the line below the lowest of them
+    /// (CSS 2.1 §9.5: "If a shortened line box is too small to contain any content, it is
+    /// shifted downward until either it fits or there are no more floats present"), so that a
+    /// word that does not fit beside a float moves the line below it. Linear in the number of
+    /// floats that reach the block.
+    fn move_below_floats(&mut self, content: f32) {
+        let Some(floats) = self.floats else {
+            return;
+        };
+        let content = non_negative(content);
+        for _ in 0..=floats.count() {
+            if content <= self.line_width() + FIT_EPSILON {
+                return;
+            }
+            let Some(top) = floats.next_below(self.y) else {
+                // No float contains the line's top edge: it stays where it is.
+                return;
+            };
+            if top <= self.y {
+                return;
+            }
+            self.y = top;
+        }
     }
 
     fn item_style(&self, item: usize) -> Option<&ComputedStyle> {
@@ -1121,6 +1173,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
         if carry && let Some(k) = pieces.iter().rposition(|p| p.edge != Edge::Open) {
             carried = pieces.split_off(k + 1);
         }
+        // A line that does not fit beside the floats that reach it moves below them.
+        let content: f32 = pieces.iter().filter(|p| !p.hang).map(|p| p.width).sum();
+        self.move_below_floats(content);
         let (line_x, avail) = (self.line_x(), self.line_width());
         // Soft-wrapped lines follow `text-align`; the last line of the block and lines before a
         // forced break (the calls without `carry`) follow `text-align-last`.

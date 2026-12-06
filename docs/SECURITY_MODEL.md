@@ -62,9 +62,13 @@ In place or being built:
 - Bounded style and layout:
   - Floats: at most 128 floats laid out per block (`lode_layout::block::MAX_FLOATS`); further
     ones are laid out in flow like a block. Each float is placed by scanning the floats laid out
-    before it in that block, so one block spends at most 128 x 128 placement steps; a move down
-    skips at least one of them, which bounds the retries. Float widths, heights and margins are
-    clamped finite like all layout coordinates.
+    before it in that block and the ones that reach the block from its formatting context, so the
+    placement loop runs at most once per float that reaches the block; a move down skips at least
+    one of them, which bounds the retries. Floats reach the nested blocks that establish no
+    formatting context; the box tree depth is bounded by `MAX_DEPTH` (256), so a line scans at
+    most 128 x 256 floats and the work of one line is linear in the floats laid out. Float
+    widths, heights and margins are clamped finite like all layout coordinates, and the available
+    x range of a line is clamped between the top edge it is shortened at.
   - Flexbox: at most 1024 flex item re-layouts per layout pass (`lode_layout::flex`,
     `MAX_FLEX_RELAYOUTS`); further items keep their first layout with the final size set, so
     nested flex containers cannot make layout exponential. The freeze loop runs at most once per
