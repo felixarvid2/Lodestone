@@ -240,6 +240,10 @@ fn bad_woff_and_fonts_fail_cleanly() {
     assert!(WebFont::parse(corrupt).is_err());
     assert_eq!(
         WebFont::parse(b"wOF2\0\0\0\0".to_vec()).unwrap_err(),
+        WebFontError::BadContainer
+    );
+    assert_eq!(
+        WebFont::parse(b"ttcf\0\0\0\0".to_vec()).unwrap_err(),
         WebFontError::UnsupportedFormat
     );
 }

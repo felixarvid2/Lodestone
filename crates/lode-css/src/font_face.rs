@@ -50,11 +50,10 @@ pub enum FontSource {
 
 impl FontSource {
     /// Whether the engine can use this entry: a `url()` whose `format()` is `truetype`,
-    /// `opentype`, `woff` or `truetype-variations` / `opentype-variations` (or absent: the
+    /// `opentype`, `woff`, `woff2` or `truetype-variations` / `opentype-variations` (or absent: the
     /// bytes are sniffed) and whose `tech()` only names `features-opentype` or `variations`
-    /// (axes are not applied: the default instance is used). WOFF2 is not decoded, so
-    /// `format(woff2)` entries are skipped and a later fallback in the list is used. `local()`
-    /// entries are usable (the loader decides whether the face exists).
+    /// (axes are not applied: the default instance is used). Entries with any other format are
+    /// skipped and a later fallback in the list is used. `local()` entries are usable (the loader decides whether the face exists).
     pub fn is_supported(&self) -> bool {
         match self {
             FontSource::Local(_) => true,
@@ -65,6 +64,7 @@ impl FontSource {
                         "truetype"
                             | "opentype"
                             | "woff"
+                            | "woff2"
                             | "truetype-variations"
                             | "opentype-variations"
                     )
@@ -543,7 +543,16 @@ mod tests {
                 tech: vec!["variations".into()]
             }
         );
-        assert!(!r.sources[1].is_supported());
+        // WOFF2 is decoded; other formats are not.
+        assert!(r.sources[1].is_supported());
+        assert!(
+            !FontSource::Url {
+                url: "a.eot".into(),
+                format: Some("embedded-opentype".into()),
+                tech: vec![]
+            }
+            .is_supported()
+        );
         assert!(r.sources[2].is_supported());
         assert!(r.sources[3].is_supported());
         assert_eq!(r.weight, (300, 600));

@@ -1097,15 +1097,42 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   relayout on arrival; `stop()` and navigation cancel. Not done: WOFF2 (part 2 below), font collections, `local()`
   (parsed and skipped), variable axes, `font-stretch` matching, metric overrides, `font-display`
   timing, synthetic bold and italic for web faces.
-- [ ] (claimed: claude) Form controls, part 2 (editing and toggling): per-page form state over the
+- [x] Form controls, part 2 (editing and toggling): per-page form state over the
   attributes, checkbox and radio toggling (click, Space, radio groups), text editing with a caret in
   inputs and textareas (`maxlength`, `readonly`, `disabled`), `<select>` arrow keys, `View` accessors.
-- [ ] (claimed: claude) Text selection and copy: pointer drag, double-click word and select-all,
+  Done: user state in `lode_dom::forms::FormState` (a map in `Document` that the forms readers
+  prefer over the attributes; writes are logged as attribute mutations, so dirty tracking restyles);
+  focusable controls, checkbox/radio toggling by click and Space with radio groups, text editing
+  (`InputEvent::Text`, Backspace/Delete by grapheme, arrows, Home/End, Enter in textareas,
+  `maxlength`, `readonly`, `number` filtering, 2000-char cap) with a painted caret, select arrows,
+  `View::form_value` / `set_form_value` / `is_checked` / `set_checked`, `FormControlChanged`.
+  Not done: submission, `<label>`, selection in fields, IME, undo, caret from the click position,
+  horizontal field scrolling, caret by wrapped line, caret blink, select pop-up, multi-select.
+- [x] Text selection and copy: pointer drag, double-click word and select-all,
   highlight painting with `::selection`, `View::selected_text()` and a copy event for the embedder.
-- [ ] (claimed: claude) `@font-face`, part 2: WOFF2 (Brotli, transformed `glyf`/`loca`/`hmtx`) with
+  Done: `crates/lodestone/src/selection.rs` (anchor/focus as text node and char offset in the
+  rendered text), press/drag, double-click word (UAX #29) and triple-click block, Ctrl/Meta+A,
+  Ctrl/Meta+C as `ViewEvent::CopyRequested`, `View::selected_text` / `has_selection` /
+  `select_all` / `clear_selection`, highlight `#3390FF` at 0.4 alpha behind the glyphs,
+  `::selection` (`color`, `background-color`), `user-select: auto | none | text`; the shell
+  forwards Ctrl+A and Ctrl+C. Not done: selection in form fields, Shift+arrows, auto-scroll while
+  dragging, drag and drop, `user-select: all`, the OS clipboard in the shell, list markers and
+  generated content in copied text, visual-order highlight across mixed bidi runs.
+- [x] `@font-face`, part 2: WOFF2 (Brotli, transformed `glyf`/`loca`/`hmtx`) with
   caps and a fuzz target.
-- [ ] (claimed: claude) M3.11: display-list bin index for raster (identical pixels with and without)
+  Done: `lode_text::decode_woff2` (header and directory checks, Brotli via `brotli-decompressor`,
+  transformed `glyf`/`loca` with all seven streams and the overlap bitmap, transformed `hmtx`,
+  sfnt rebuilt with checksums); `format(woff2)` and sniffed `wOF2` load; caps of 64 tables, 64 MiB,
+  65535 glyphs and 16384 points per glyph; fuzz target `woff2` (also in the libFuzzer CI job).
+  Not done: WOFF2 collections (`ttcf`, rejected); metadata and private blocks are only bounds-checked.
+- [x] M3.11: display-list bin index for raster (identical pixels with and without)
   and raster timings at 1920x1080.
+  Done: the existing `DisplayIndex` (interval tree over item extents; push/pop items always
+  visited) is kept and verified by a seeded random-list test (byte-identical pixels with and without
+  the index); `rasterize_viewport_counted` and `View` raster counters; timings in
+  `docs/design/PHASE6_NETWORK_INPUT.md` (3501 items over 50 000 px: the index visits 469, raster time
+  is pixel-bound at about 15-24 ms on a loaded VM); decision: no tall backing buffer or wgpu yet.
+  Not done: skipping whole groups outside the viewport.
 - [x] Asynchronous `<link rel=stylesheet>`: render without waiting for sheets that
   arrive after a deadline, restyle on arrival, keep cascade order by document position, and
   `LoadFinished` after pending sheets (no flash of unstyled content inside the first budget).
@@ -1113,6 +1140,16 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   flight), arrivals restyle in document order, the first paint waits at most 2 s for sheets
   pending at the build, `LoadFinished` waits for sheets, `stop()` and navigation cancel.
   `Immediate` mode stays inline with the shared 2 s budget. No `load`/`error` events, no preload.
+
+- [ ] (claimed: claude) Form controls, part 3: submission (GET, POST urlencoded, `formaction` /
+  `formmethod`, implicit submission, POST redirects per fetch, no silent re-POST), reset buttons and
+  `<label>` activation.
+- [ ] (claimed: claude) Cookies: opt-in in-memory `CookieJar` (RFC 6265bis) for the built-in
+  `HttpFetcher`, third-party cookies blocked, caps, shell `--cookies`.
+- [ ] (claimed: claude) Overlay scrollbars for the viewport and scroll containers (thumb drag, track
+  paging, `scrollbar-width`, `scrollbar-color`).
+- [ ] (claimed: claude) M3.12: security review of networking and resource loading, fuzz targets for
+  the sniffer, redirects and URL policy, findings fixed and recorded.
 
 ## CSS, layout and paint, part 13
 

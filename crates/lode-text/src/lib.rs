@@ -43,6 +43,9 @@ mod system_tests;
 mod web;
 #[cfg(test)]
 mod web_tests;
+mod woff2;
+#[cfg(test)]
+mod woff2_tests;
 use system::SystemFonts;
 pub use system::{MAX_FONT_FILE_BYTES, MAX_SYSTEM_FACES};
 pub use web::{
@@ -50,6 +53,7 @@ pub use web::{
     WebStyle,
 };
 use web::{WEB_FONT_ID_BASE, WebFonts};
+pub use woff2::{MAX_WOFF2_GLYPH_POINTS, MAX_WOFF2_GLYPHS, decode_woff2};
 
 /// Generic font family. (Mirrors `lode_css::GenericFamily`; this crate does not depend on CSS.)
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]

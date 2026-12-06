@@ -3,7 +3,7 @@
 //! The embedder sends [`InputEvent::Key`] (only presses act; a release is ignored). Keys with
 //! Ctrl, Alt or Meta held are left to the embedder, except Ctrl or Meta + Enter on a focused link.
 //!
-//! - **Scrolling** (always, since no element takes text input yet): ArrowUp / ArrowDown move by
+//! - **Scrolling** (unless a focused form control consumes the key, see the `forms` module): ArrowUp / ArrowDown move by
 //!   [`LINE_PX`] CSS px; PageDown, PageUp, Space and Shift+Space by the viewport height minus
 //!   10%; Home and End go to the top and bottom. The offset is clamped like wheel scrolling.
 //!   With a focused element inside a user-scrollable container (`overflow: auto | scroll`) the
@@ -23,7 +23,7 @@
 //!
 //! The ring is the user-agent rule `:focus-visible { outline: 2px solid #1A73E8 }`. No
 //! `FocusChanged` event: the design does not name one; [`View::focused_id`] reports the state.
-//! Not done: text input, `accesskey`, `autofocus`, focus following a removed element, `tabindex`
+//! Form controls (`input`, `textarea`, `select`, `button`) are focusable too. Not done: `accesskey`, `autofocus`, focus following a removed element, `tabindex`
 //! on scroll containers (as focus targets), arrow-key navigation between focusable elements.
 
 use std::collections::{HashMap, HashSet};
@@ -56,7 +56,9 @@ pub enum Key {
     Home,
     End,
     Escape,
-    /// A character key (not acted on yet; reserved for text input).
+    Backspace,
+    Delete,
+    /// A character key (not acted on; typed text is sent as [`crate::InputEvent::Text`]).
     Char(char),
 }
 
@@ -70,7 +72,7 @@ fn tabindex(doc: &Document, node: NodeId) -> Option<i32> {
 fn focusable(doc: &Document, node: NodeId) -> bool {
     doc.element(node).is_some_and(|e| {
         (e.name == "a" && e.attr("href").is_some()) || tabindex(doc, node).is_some()
-    })
+    }) || crate::forms::focusable_control(doc, node)
 }
 
 /// The nearest focusable element from `node` up.
@@ -202,8 +204,15 @@ impl View {
         if !pressed || self.page.is_none() {
             return;
         }
+        // A focused form control takes its editing and toggling keys first (`forms` module).
+        if self.forms_key(key, modifiers) {
+            return;
+        }
         if key == Key::Enter {
             self.activate_focused(modifiers);
+            return;
+        }
+        if self.selection_key(key, modifiers) {
             return;
         }
         if modifiers.ctrl || modifiers.alt || modifiers.meta {

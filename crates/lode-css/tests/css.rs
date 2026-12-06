@@ -342,7 +342,7 @@ fn root_and_first_child() {
 fn invalid_selector_drops_whole_rule() {
     for bad in [
         "p, a:visited { color: red }",
-        "p::selection { color: red }",
+        "p::placeholder { color: red }",
         "p + { color: red }",
         "p ~ { color: red }",
         "+ p { color: red }",

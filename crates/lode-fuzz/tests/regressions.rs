@@ -372,3 +372,24 @@ fn image_decode_survives_hostile_inputs() {
         fuzz_image_decode(input);
     }
 }
+
+#[test]
+fn woff2_survives_hostile_inputs() {
+    use lode_fuzz::fuzz_woff2;
+    // Signatures with no or truncated content, a table count and sizes that lie, and a
+    // directory that declares a 4 GiB table.
+    let mut huge = b"wOF2\0\x01\0\0\0\0\0\x30\0\x01\0\0\0\0\0\0\0\0\0\x04".to_vec();
+    huge.extend_from_slice(&[0; 32]);
+    huge.extend_from_slice(&[1, 0x8F, 0xFF, 0xFF, 0xFF, 0x7F, 0x03, 0, 0, 0, 0]);
+    let inputs: [&[u8]; 6] = [
+        b"",
+        b"wOF2",
+        b"wOF2\0\x01\0\0",
+        b"wOF2ttcf\0\0\0\x30\0\x01",
+        &[0xFF; 100],
+        &huge,
+    ];
+    for input in inputs {
+        fuzz_woff2(input);
+    }
+}

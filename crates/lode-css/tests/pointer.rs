@@ -180,3 +180,38 @@ fn stylesheets_report_whether_they_use_the_pointer() {
     };
     assert_eq!(st, Color::rgb(0, 255, 0), "(0,1,1) beats a later (0,0,1)");
 }
+
+#[test]
+fn user_select_inherits_and_rejects_all() {
+    let p = page();
+    let st = styles(&p.doc, "");
+    assert_eq!(st.get(p.div).unwrap().user_select, UserSelect::Auto);
+    let st = styles(
+        &p.doc,
+        "body{user-select:none} a{user-select:text} div{user-select:auto} \
+         span{-webkit-user-select:all}",
+    );
+    assert_eq!(st.get(p.body).unwrap().user_select, UserSelect::None);
+    assert_eq!(st.get(p.anchor).unwrap().user_select, UserSelect::Text);
+    // `auto` under a `none` parent stays `none`.
+    assert_eq!(st.get(p.div).unwrap().user_select, UserSelect::None);
+    // `all` is not supported: the declaration is invalid, so the inherited value stays.
+    assert_eq!(st.get(p.span).unwrap().user_select, UserSelect::Text);
+}
+
+#[test]
+fn selection_pseudo_element_keeps_only_the_declared_colours() {
+    let p = page();
+    let st = styles(
+        &p.doc,
+        "div::selection{background-color:#f00;font-size:40px} \
+         a::selection{color:#0f0} span::selection{color:nonsense}",
+    );
+    let div = st.selection_style(p.div).unwrap();
+    assert_eq!(div.background_color, Some(Color::rgb(255, 0, 0)));
+    assert_eq!(div.color, None);
+    let a = st.selection_style(p.anchor).unwrap();
+    assert_eq!(a.color, Some(Color::rgb(0, 255, 0)));
+    assert_eq!(a.background_color, None);
+    assert_eq!(st.selection_style(p.body), None);
+}

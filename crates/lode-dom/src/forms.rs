@@ -6,12 +6,21 @@
 //! submission algorithms are not modelled (there is no scripting); the content attributes are
 //! the initial value, which is what an unedited control shows.
 //!
+//! User edits are kept apart from the attributes, in [`FormState`] (a map inside the
+//! [`Document`], written with `Document::set_control_*`): the readers below prefer that state
+//! over the attribute, so an edited control keeps its content attributes (`:default` still
+//! follows `checked` / `selected`) and a navigation, which builds a new document, starts clean.
+//! A write is logged in the mutation log as a change of the attribute it shadows (`value`,
+//! `checked`, `selected`), so the usual restyle and relayout apply.
+//!
 //! Every scan is bounded: at most [`MAX_SCAN_NODES`] nodes are visited per query, at most
 //! [`MAX_ANCESTOR_STEPS`] ancestors, and at most [`MAX_CONTROL_CHARS`] characters of text are
 //! produced, so hostile markup (a select with a million options, a million radio buttons) costs
 //! bounded work per query.
 
-use crate::{Document, ElementData, Namespace, NodeData, NodeId};
+use std::collections::HashMap;
+
+use crate::{Document, ElementData, Mutation, Namespace, NodeData, NodeId};
 
 /// Nodes visited by one scan of a subtree (the options of a `select`, the members of a radio
 /// group, the buttons of a form).
@@ -20,6 +29,199 @@ pub const MAX_SCAN_NODES: usize = 512;
 pub const MAX_ANCESTOR_STEPS: usize = 512;
 /// Characters of a control's text (a value, a label, a textarea's content) that are used.
 pub const MAX_CONTROL_CHARS: usize = 2000;
+
+/// The edited state of the form controls of one document: values of text fields and
+/// textareas, checkedness of checkboxes and radios, the chosen option of a `select`, and the
+/// caret (a character index into the value). Entries exist only for controls the user or the
+/// embedder changed; each value holds at most [`MAX_CONTROL_CHARS`] characters.
+#[derive(Clone, Debug, Default)]
+pub struct FormState {
+    values: HashMap<NodeId, String>,
+    checked: HashMap<NodeId, bool>,
+    selected: HashMap<NodeId, NodeId>,
+    carets: HashMap<NodeId, usize>,
+}
+
+impl Document {
+    /// Sets the current value of the text field or textarea `node` (line breaks are removed
+    /// for a field; at most [`MAX_CONTROL_CHARS`] characters are kept) and puts the caret at
+    /// its end. Returns false, changing nothing, for any other node.
+    pub fn set_control_value(&mut self, node: NodeId, value: &str) -> bool {
+        let Some(kind) = text_kind(self, node) else {
+            return false;
+        };
+        let v: String = match kind {
+            TextKind::Area => value.replace("\r\n", "\n").replace('\r', "\n"),
+            TextKind::Field(_) => value.chars().filter(|&c| c != '\n' && c != '\r').collect(),
+        }
+        .chars()
+        .take(MAX_CONTROL_CHARS)
+        .collect();
+        let end = v.chars().count();
+        let changed = current_text(self, node) != v;
+        self.form.values.insert(node, v);
+        self.form.carets.insert(node, end);
+        if changed {
+            self.record(Mutation::Attribute {
+                node,
+                name: "value".to_owned(),
+            });
+        }
+        true
+    }
+
+    /// Sets the checkedness of the checkbox or radio `node`. Checking a radio unchecks the
+    /// other radios of its group. Returns false, changing nothing, for any other node.
+    pub fn set_control_checked(&mut self, node: NodeId, checked: bool) -> bool {
+        let Some(d) = self.element(node) else {
+            return false;
+        };
+        let ty = input_type(d);
+        if !matches!(ty, Some(InputType::Checkbox | InputType::Radio)) {
+            return false;
+        }
+        if ty == Some(InputType::Radio) && checked {
+            for other in radio_group(self, node) {
+                if other != node {
+                    self.write_checked(other, false);
+                }
+            }
+        }
+        self.write_checked(node, checked);
+        true
+    }
+
+    fn write_checked(&mut self, node: NodeId, checked: bool) {
+        if checkedness(self, node) != checked {
+            self.record(Mutation::Attribute {
+                node,
+                name: "checked".to_owned(),
+            });
+        }
+        self.form.checked.insert(node, checked);
+    }
+
+    /// Selects `option` in its drop-down or single-selection list box `select`. Returns false,
+    /// changing nothing, when `select` is not one, or `option` is not one of its options or is
+    /// disabled.
+    pub fn set_control_selected(&mut self, select: NodeId, option: NodeId) -> bool {
+        let Some(sd) = self.element(select) else {
+            return false;
+        };
+        if !html(sd) || sd.name != "select" || has_attr(sd, "multiple") {
+            return false;
+        }
+        if !options(self, select).contains(&option) || is_disabled(self, option) {
+            return false;
+        }
+        let before = selected_options(self, select);
+        self.form.selected.insert(select, option);
+        if before != [option] {
+            for o in before.into_iter().chain([option]) {
+                self.record(Mutation::Attribute {
+                    node: o,
+                    name: "selected".to_owned(),
+                });
+            }
+        }
+        true
+    }
+
+    /// The caret of the text field or textarea `node` as a character index into its value
+    /// (the end of the value if it was never placed).
+    pub fn control_caret(&self, node: NodeId) -> usize {
+        let len = current_text(self, node).chars().count();
+        self.form.carets.get(&node).map_or(len, |&c| c.min(len))
+    }
+
+    /// Places the caret (clamped to the value). The caret is not part of the rendering state
+    /// of the document, so nothing is logged; the caller repaints.
+    pub fn set_control_caret(&mut self, node: NodeId, caret: usize) {
+        if text_kind(self, node).is_some() {
+            let len = current_text(self, node).chars().count();
+            self.form.carets.insert(node, caret.min(len));
+        }
+    }
+}
+
+/// A control that holds editable text.
+#[derive(Copy, Clone)]
+enum TextKind {
+    Field(InputType),
+    Area,
+}
+
+fn text_kind(doc: &Document, node: NodeId) -> Option<TextKind> {
+    let d = doc.element(node)?;
+    if !html(d) {
+        return None;
+    }
+    match d.name.as_str() {
+        "input" => input_type(d)
+            .filter(|t| t.is_text_field())
+            .map(TextKind::Field),
+        "textarea" => Some(TextKind::Area),
+        _ => None,
+    }
+}
+
+/// Whether `node` is a one-line text field (`input` of a text type) or a `textarea`, and
+/// whether it is the latter.
+pub fn text_control(doc: &Document, node: NodeId) -> Option<bool> {
+    text_kind(doc, node).map(|k| matches!(k, TextKind::Area))
+}
+
+/// The current value of a text field or textarea `node`, edited or initial (empty for any
+/// other node). A password's value is the real text, not the bullets it shows.
+pub fn current_text(doc: &Document, node: NodeId) -> String {
+    match (text_kind(doc, node), doc.element(node)) {
+        (Some(TextKind::Field(ty)), Some(d)) => doc
+            .form
+            .values
+            .get(&node)
+            .cloned()
+            .unwrap_or_else(|| input_value(d, ty)),
+        (Some(TextKind::Area), _) => textarea_value(doc, node),
+        _ => String::new(),
+    }
+}
+
+/// The checkedness of a checkbox or radio `node`: edited, else its `checked` attribute.
+pub fn checkedness(doc: &Document, node: NodeId) -> bool {
+    doc.form
+        .checked
+        .get(&node)
+        .copied()
+        .unwrap_or_else(|| doc.element(node).is_some_and(|d| has_attr(d, "checked")))
+}
+
+/// The radio buttons in the group of the radio `node` (same non-empty `name`, same form owner
+/// or none, same tree), `node` included; at most [`MAX_SCAN_NODES`] nodes are scanned. A radio
+/// without a name is a group of its own.
+pub fn radio_group(doc: &Document, node: NodeId) -> Vec<NodeId> {
+    let Some(d) = doc.element(node) else {
+        return Vec::new();
+    };
+    let name = d.attr("name").unwrap_or("");
+    if name.is_empty() {
+        return vec![node];
+    }
+    let form = form_owner(doc, node);
+    let owner = form.unwrap_or_else(|| {
+        doc.ancestors(node)
+            .take(MAX_ANCESTOR_STEPS)
+            .last()
+            .unwrap_or(node)
+    });
+    doc.descendants(owner)
+        .take(MAX_SCAN_NODES)
+        .filter(|&n| {
+            doc.element(n).is_some_and(|e| {
+                input_type(e) == Some(InputType::Radio) && e.attr("name") == Some(name)
+            }) && form_owner(doc, n) == form
+        })
+        .collect()
+}
 
 /// The `type` of an `<input>` (HTML §4.10.5.1), reduced to the types this engine renders.
 /// Every other keyword (`color`, `date`, `file`, `range`, `image`, ...) and a missing or invalid
@@ -227,6 +429,12 @@ pub fn selected_options(doc: &Document, select: NodeId) -> Vec<NodeId> {
     if has_attr(sd, "multiple") {
         return opts.into_iter().filter(marked).collect();
     }
+    // The user's choice, as long as that option is still there.
+    if let Some(&o) = doc.form.selected.get(&select)
+        && opts.contains(&o)
+    {
+        return vec![o];
+    }
     if let Some(&last) = opts.iter().rev().find(|o| marked(o)) {
         return vec![last];
     }
@@ -275,7 +483,7 @@ pub fn is_checked(doc: &Document, node: NodeId) -> bool {
     match d.name.as_str() {
         "input" => {
             matches!(input_type(d), Some(InputType::Checkbox | InputType::Radio))
-                && has_attr(d, "checked")
+                && checkedness(doc, node)
         }
         "option" => option_is_selected(doc, node),
         _ => false,
@@ -337,32 +545,20 @@ pub fn is_indeterminate(doc: &Document, node: NodeId) -> bool {
     if d.name == "progress" {
         return !has_attr(d, "value");
     }
-    if input_type(d) != Some(InputType::Radio) || has_attr(d, "checked") {
+    if input_type(d) != Some(InputType::Radio) || checkedness(doc, node) {
         return false;
     }
-    let name = d.attr("name").unwrap_or("");
-    if name.is_empty() {
-        return true;
-    }
-    let form = form_owner(doc, node);
-    let owner = form.unwrap_or_else(|| {
-        doc.ancestors(node)
-            .take(MAX_ANCESTOR_STEPS)
-            .last()
-            .unwrap_or(node)
-    });
-    !doc.descendants(owner).take(MAX_SCAN_NODES).any(|n| {
-        doc.element(n).is_some_and(|e| {
-            input_type(e) == Some(InputType::Radio)
-                && has_attr(e, "checked")
-                && e.attr("name") == Some(name)
-        }) && form_owner(doc, n) == form
-    })
+    !radio_group(doc, node)
+        .into_iter()
+        .any(|n| checkedness(doc, n))
 }
 
 /// The text of a `textarea` (its child text, the initial value): CRLF and CR become LF, at
 /// most [`MAX_CONTROL_CHARS`] characters.
 pub fn textarea_value(doc: &Document, node: NodeId) -> String {
+    if let Some(v) = doc.form.values.get(&node) {
+        return v.clone();
+    }
     let mut out = String::new();
     let mut n = 0;
     'all: for c in doc.children(node).take(MAX_SCAN_NODES) {
@@ -451,7 +647,7 @@ pub fn control_text(doc: &Document, node: NodeId) -> Option<ControlText> {
         "input" => {
             let ty = input_type(d)?;
             if ty.is_text_field() {
-                let v = input_value(d, ty);
+                let v = current_text(doc, node);
                 if v.is_empty() {
                     let mut p = placeholder(d);
                     p.text.retain(|c| c != '\n');
@@ -540,7 +736,9 @@ pub fn is_placeholder_shown(doc: &Document, node: NodeId) -> bool {
         return false;
     }
     match d.name.as_str() {
-        "input" => input_type(d).is_some_and(|t| t.is_text_field() && input_value(d, t).is_empty()),
+        "input" => {
+            input_type(d).is_some_and(|t| t.is_text_field()) && current_text(doc, node).is_empty()
+        }
         "textarea" => textarea_value(doc, node).is_empty(),
         _ => false,
     }
@@ -798,5 +996,72 @@ mod tests {
         assert!(matches_required(&d, o, false));
         assert!(!matches_required(&d, h, true) && !matches_required(&d, h, false));
         assert!(is_default(&d, s1) && !is_default(&d, s2));
+    }
+
+    #[test]
+    fn edited_state_shadows_attributes_and_is_logged() {
+        let (mut d, r) = root();
+        d.enable_mutation_log();
+        let t = el(&mut d, r, "input", &[("value", "a"), ("placeholder", "p")]);
+        let c = el(&mut d, r, "input", &[("type", "checkbox"), ("checked", "")]);
+        d.take_mutations();
+        assert!(d.set_control_value(t, "xyz"));
+        assert_eq!(current_text(&d, t), "xyz");
+        assert_eq!(d.control_caret(t), 3);
+        assert_eq!(d.element(t).unwrap().attr("value"), Some("a"));
+        assert!(!is_placeholder_shown(&d, t));
+        assert!(d.set_control_value(t, ""));
+        assert!(is_placeholder_shown(&d, t));
+        assert!(d.has_pending_mutations());
+        d.take_mutations();
+        assert!(d.set_control_checked(c, false));
+        assert!(!is_checked(&d, c) && is_default(&d, c));
+        assert!(d.has_pending_mutations());
+        d.take_mutations();
+        assert!(d.set_control_checked(c, false));
+        assert!(!d.has_pending_mutations(), "no change, no record");
+        // Not controls of that kind.
+        assert!(!d.set_control_value(c, "x"));
+        assert!(!d.set_control_checked(t, true));
+    }
+
+    #[test]
+    fn radio_groups_and_select_state() {
+        let (mut d, r) = root();
+        let f1 = el(&mut d, r, "form", &[]);
+        let a = el(
+            &mut d,
+            f1,
+            "input",
+            &[("type", "radio"), ("name", "g"), ("checked", "")],
+        );
+        let b = el(&mut d, f1, "input", &[("type", "radio"), ("name", "g")]);
+        let out = el(&mut d, r, "input", &[("type", "radio"), ("name", "g")]);
+        assert_eq!(radio_group(&d, a), vec![a, b]);
+        assert_eq!(radio_group(&d, out), vec![out]);
+        assert!(d.set_control_checked(b, true));
+        assert!(!is_checked(&d, a) && is_checked(&d, b));
+        assert!(!is_indeterminate(&d, a));
+        let s = el(&mut d, r, "select", &[]);
+        let o1 = el(&mut d, s, "option", &[]);
+        let o2 = el(&mut d, s, "option", &[]);
+        let o3 = el(&mut d, s, "option", &[("disabled", "")]);
+        assert!(d.set_control_selected(s, o2));
+        assert_eq!(selected_options(&d, s), vec![o2]);
+        assert!(is_checked(&d, o2) && !is_checked(&d, o1));
+        assert!(!d.set_control_selected(s, o3), "disabled");
+        assert!(!d.set_control_selected(s, a), "not an option");
+    }
+
+    #[test]
+    fn set_control_value_is_bounded_and_strips_breaks() {
+        let (mut d, r) = root();
+        let t = el(&mut d, r, "input", &[]);
+        let ta = el(&mut d, r, "textarea", &[]);
+        d.set_control_value(t, &"a\n".repeat(5000));
+        assert_eq!(current_text(&d, t).chars().count(), MAX_CONTROL_CHARS);
+        assert!(!current_text(&d, t).contains('\n'));
+        d.set_control_value(ta, "a\r\nb\rc");
+        assert_eq!(textarea_value(&d, ta), "a\nb\nc");
     }
 }

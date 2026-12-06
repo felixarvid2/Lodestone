@@ -1100,3 +1100,106 @@ pub fn mutate(rng: &mut Rng, seed: &[u8], max_len: usize) -> Vec<u8> {
     v.truncate(max_len);
     v
 }
+
+/// A WOFF2 file: a header and directory over a random table set (the glyf/loca and hmtx
+/// transforms, null tables, arbitrary tags, hostile versions and lengths), with the table data
+/// in Brotli uncompressed meta-blocks. Half the time the transformed `glyf` is well formed
+/// (consistent stream sizes), so the reconstruction code runs on random streams.
+pub fn woff2(rng: &mut Rng, max_len: usize) -> Vec<u8> {
+    fn base128(mut v: u32) -> Vec<u8> {
+        let mut g = vec![(v & 0x7F) as u8];
+        v >>= 7;
+        while v > 0 {
+            g.push((v & 0x7F) as u8 | 0x80);
+            v >>= 7;
+        }
+        g.reverse();
+        g
+    }
+    // (known tag index, tag)
+    const TAGS: [(u8, &[u8; 4]); 7] = [
+        (0, b"cmap"),
+        (1, b"head"),
+        (2, b"hhea"),
+        (3, b"hmtx"),
+        (4, b"maxp"),
+        (10, b"glyf"),
+        (11, b"loca"),
+    ];
+    let mut dir = Vec::new();
+    let mut stream = Vec::new();
+    let mut count = 0u16;
+    let data =
+        |rng: &mut Rng, n: usize| -> Vec<u8> { (0..n).map(|_| rng.next_u32() as u8).collect() };
+    for &(idx, tag) in &TAGS {
+        if rng.chance(25) {
+            continue;
+        }
+        count += 1;
+        let size = rng.below(120) as usize;
+        let transformed = (tag == b"glyf" || tag == b"loca") && rng.chance(80);
+        let version: u8 = match (tag, transformed) {
+            (b"glyf" | b"loca", true) => 0,
+            (b"glyf" | b"loca", false) => 3,
+            (b"hmtx", _) if rng.chance(60) => 1,
+            _ if rng.chance(5) => rng.below(4) as u8,
+            _ => 0,
+        };
+        let is_transformed = matches!((tag, version), (b"glyf" | b"loca", 0) | (b"hmtx", 1));
+        dir.push(idx | version << 6);
+        dir.extend(base128(size as u32));
+        if is_transformed {
+            let body = if tag == b"glyf" && rng.chance(50) {
+                // A well formed transform header over random streams.
+                let n = rng.below(6) as usize;
+                let sizes: Vec<usize> = (0..7).map(|_| rng.below(24) as usize).collect();
+                let mut t = vec![0, 0, 0, 0];
+                t.extend_from_slice(&(n as u16).to_be_bytes());
+                t.extend_from_slice(&(rng.below(2) as u16).to_be_bytes());
+                for s in &sizes {
+                    t.extend_from_slice(&(*s as u32).to_be_bytes());
+                }
+                for s in &sizes {
+                    t.extend(data(rng, *s));
+                }
+                t
+            } else if tag == b"loca" && rng.chance(90) {
+                Vec::new()
+            } else {
+                let n = rng.below(80) as usize;
+                data(rng, n)
+            };
+            dir.extend(base128(body.len() as u32));
+            stream.extend(body);
+        } else {
+            let n = if rng.chance(90) {
+                size
+            } else {
+                rng.below(120) as usize
+            };
+            stream.extend(data(rng, n));
+        }
+    }
+    let mut chunks = Vec::new();
+    for (i, c) in stream.chunks(65536).enumerate() {
+        let hdr: u32 = (((c.len() - 1) as u32) << (if i == 0 { 4 } else { 3 }))
+            | (1 << (if i == 0 { 20 } else { 19 }));
+        chunks.extend_from_slice(&hdr.to_le_bytes()[..3]);
+        chunks.extend_from_slice(c);
+    }
+    chunks.push(if stream.is_empty() { 0b110 } else { 0b11 });
+    let mut out = Vec::new();
+    out.extend_from_slice(b"wOF2\0\x01\0\0\0\0\0\0");
+    out.extend_from_slice(&count.to_be_bytes());
+    out.extend_from_slice(&[0; 2]);
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&(chunks.len() as u32).to_be_bytes());
+    out.extend_from_slice(&[0, 1, 0, 0]);
+    out.extend_from_slice(&[0; 20]);
+    out.extend(dir);
+    out.extend(chunks);
+    let len = out.len() as u32;
+    out[8..12].copy_from_slice(&len.to_be_bytes());
+    out.truncate(max_len.max(64));
+    out
+}

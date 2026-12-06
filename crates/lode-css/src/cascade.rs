@@ -41,12 +41,13 @@ use crate::{
     GradientPoint, GridAutoFlow, GridLine, GridPlacement, Hyphens, ImageRendering, JustifyContent,
     LengthPercentage, LengthPercentageAuto, LineBreak, LineHeight, Linear, MaskComposite,
     MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin, Overflow, OverflowClipBox, OverflowWrap,
-    PointerEvents, Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet, TabSize,
-    TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine, TextDecorationStyle,
-    TextDecorationThickness, TextEmphasisPosition, TextEmphasisStyle, TextOverflow, TextShadow,
-    TextTransform, TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle,
-    TrackBreadth, TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, VerticalAlign,
-    Viewport, Visibility, WhiteSpaceCollapse, WordBreak, accumulate_decorations,
+    PointerEvents, Position, PseudoElement, SelectionStyle, SizeKeyword, StyledDocument,
+    Stylesheet, TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine,
+    TextDecorationStyle, TextDecorationThickness, TextEmphasisPosition, TextEmphasisStyle,
+    TextOverflow, TextShadow, TextTransform, TextUnderlineOffset, TextUnderlinePosition,
+    TextWrapMode, TextWrapStyle, TrackBreadth, TrackSize, TransformFunction, TransformOrigin,
+    UnicodeBidi, UserSelect, VerticalAlign, Viewport, Visibility, WhiteSpaceCollapse, WordBreak,
+    accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -118,6 +119,7 @@ struct RuleIndex<'a> {
     marker: Buckets<'a>,
     first_letter: Buckets<'a>,
     first_line: Buckets<'a>,
+    selection: Buckets<'a>,
     /// Whether any `::first-line` rule is indexed (most documents have none).
     has_first_line: bool,
     /// Per sheet, per layer of the sheet: the cascade keys of the layer, or `None` when it was
@@ -248,6 +250,12 @@ struct Buckets<'a> {
 }
 
 impl<'a> Buckets<'a> {
+    fn is_empty(&self) -> bool {
+        self.by_id.is_empty()
+            && self.by_class.is_empty()
+            && self.by_tag.is_empty()
+            && self.universal.is_empty()
+    }
     fn insert(&mut self, c: &'a crate::selector::Compound, e: Entry) {
         if let Some(id) = c.ids.first() {
             self.by_id.entry(id).or_default().push(e);
@@ -272,6 +280,7 @@ impl<'a> RuleIndex<'a> {
             marker: Buckets::default(),
             first_letter: Buckets::default(),
             first_line: Buckets::default(),
+            selection: Buckets::default(),
             has_first_line: false,
             layer_keys: layer_keys(sheets, viewport),
         };
@@ -307,6 +316,7 @@ impl<'a> RuleIndex<'a> {
                         Some(PseudoElement::After) => &mut ix.after,
                         Some(PseudoElement::Marker) => &mut ix.marker,
                         Some(PseudoElement::FirstLetter) => &mut ix.first_letter,
+                        Some(PseudoElement::Selection) => &mut ix.selection,
                         Some(PseudoElement::FirstLine) => {
                             ix.has_first_line = true;
                             &mut ix.first_line
@@ -341,6 +351,7 @@ impl<'a> RuleIndex<'a> {
             Some(PseudoElement::Marker) => &self.marker,
             Some(PseudoElement::FirstLetter) => &self.first_letter,
             Some(PseudoElement::FirstLine) => &self.first_line,
+            Some(PseudoElement::Selection) => &self.selection,
         };
         let Some(el) = path.last() else {
             return Vec::new();
@@ -1152,6 +1163,17 @@ fn compute_element(
         Act::Initial => Cursor::Auto,
         Act::Value(Value::Cursor(v)) => *v,
         Act::Value(_) => parent.cursor,
+    };
+    s.user_select = match act(cascaded, Prop::UserSelect) {
+        Act::Inherit => parent.user_select,
+        Act::Initial => UserSelect::Auto,
+        // `auto` takes the parent's `none` (CSS UI 4 §6.2).
+        Act::Value(Value::UserSelect(UserSelect::Auto)) => match parent.user_select {
+            UserSelect::None => UserSelect::None,
+            _ => UserSelect::Auto,
+        },
+        Act::Value(Value::UserSelect(v)) => *v,
+        Act::Value(_) => parent.user_select,
     };
     s.white_space_collapse = match act(cascaded, Prop::WhiteSpaceCollapse) {
         Act::Inherit => parent.white_space_collapse,
@@ -2899,6 +2921,50 @@ fn run_with_budget(
                     compute_element(&allowed, &f.style, &f.extra, rem, vp, cq.units(vp)).0
                 });
                 out.set_first_letter(el, ps, in_line, declared);
+            }
+        }
+        // `::selection` (CSS Pseudo-Elements 4 §3.2): only `color` and `background-color` apply.
+        // Its colours are stored as declared; the engine inherits them down the tree.
+        if !index.selection.is_empty() {
+            let mut matched = index.matching_rules(
+                &path,
+                &filter,
+                &mut budget,
+                &scopes,
+                Some(PseudoElement::Selection),
+            );
+            cq.filter(sheets, &mut matched, vp, rem);
+            if !matched.is_empty() {
+                let (mut pc, _) = cascade_declarations(
+                    sheets,
+                    &matched,
+                    &index.layer_keys,
+                    (&[], &[]),
+                    &VarEnv {
+                        vars: &vars,
+                        reg: &registry,
+                        parent: &style,
+                        rem,
+                        vp,
+                        cq: cq.units(vp),
+                    },
+                    &hasher,
+                    &mut var_budget,
+                );
+                let mut allowed: [Option<DeclValue>; PROP_COUNT] = std::array::from_fn(|_| None);
+                let color = pc[Prop::Color as usize].take();
+                let background = pc[Prop::BackgroundColor as usize].take();
+                let (has_color, has_background) = (color.is_some(), background.is_some());
+                allowed[Prop::Color as usize] = color;
+                allowed[Prop::BackgroundColor as usize] = background;
+                let (ps, _) = compute_element(&allowed, &style, &extra, rem, vp, cq.units(vp));
+                out.set_selection(
+                    el,
+                    SelectionStyle {
+                        color: has_color.then_some(ps.color),
+                        background_color: has_background.then_some(ps.background_color),
+                    },
+                );
             }
         }
         extras[el.index()] = extra;
