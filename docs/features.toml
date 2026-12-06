@@ -644,6 +644,11 @@ status = "partial"
 note = "A closed details renders only its first summary (box-generation filter), `open` shows everything; disclosure-closed / disclosure-open inside markers on the summary, a generated default \"Details\" summary when there is none; click (not on links or controls), Enter and Space on the focused summary toggle `open` through the DOM mutation path, the summary is a Tab stop; `name` groups are exclusive (at load and on toggle). Not done: the `toggle` event, `::details-content`, `hidden=until-found`, animations; find does not search closed details; the default summary is not keyboard focusable; `open` set through the mutation API does not close the group"
 
 [[category.feature]]
+name = "Meta refresh, Refresh header and favicon discovery"
+status = "partial"
+note = "`<meta http-equiv=refresh>` (first valid one, read at load only) and the `Refresh` response header (wins over the meta) parsed per the HTML shared declarative refresh steps; the timer starts at the first pump after the commit and `PumpStatus::next_wakeup` is its deadline; `NavigationCause::Refresh`, delay 0 or same URL replaces the history entry, no target reloads; link-click policy (no `javascript:`, `file:` only from `file:`), delays over 24 h ignored, 20 delay-0 refreshes in a row stop; a navigation or `stop()` cancels. `ViewEvent::FaviconChanged` reports the `<link rel=icon>` / `shortcut icon` / `apple-touch-icon` pick (sizes 32x32 or any, else first, policy-checked as an image, `None` without a link) at a commit when it differs from the last reported one and when a mutation changes it. Not done: fetching or decoding the icon, `/favicon.ico` fallback, other `http-equiv` values, `theme-color`, later meta mutations"
+
+[[category.feature]]
 name = "JavaScript"
 status = "planned"
 note = "Phase 7 (Boa evaluation, DOM bindings)"

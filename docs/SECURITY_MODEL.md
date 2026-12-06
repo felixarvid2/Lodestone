@@ -61,6 +61,13 @@ In place or being built:
 - `<details>` (`details.rs`): the click target walk goes at most 256 ancestors up (`MAX_ANCESTORS`);
   a toggle and the load-time exclusivity pass walk the document once (O(nodes), no new cap); box
   generation scans the children of a closed `details` once for its first `summary`.
+- Declarative refresh (`refresh.rs`): a delay over 24 h (`MAX_DELAY`, also any digit run that
+  overflows) is ignored; after 20 consecutive delay-0 refreshes (`MAX_INSTANT_REFRESHES`) with no
+  other navigation between them the next is dropped (loop guard); the target is checked like a link
+  click (no `javascript:`, `file:` only from `file:`) and a blocked one does nothing. Favicon
+  discovery (`favicon.rs`) walks the document once per commit and per mutation batch that touches
+  nodes, `rel`, `href` or `sizes` (O(nodes), like the `<base>` scan); candidates go through
+  `check_request` for images and the embedder's resource policy; nothing is fetched.
 - Bounded parsing: open-element stack cap (512), attribute cap (512 per tag), recorded-error cap
   (1000), a stack of template insertion modes bounded by the open-element stack, foreign end tags
   that walk the stack once per token (so at most 512 steps), non-recursive CSS block parsing, and

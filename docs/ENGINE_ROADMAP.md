@@ -1477,6 +1477,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Session history (back, forward, reload): **Implemented**. Each entry remembers its scroll
   position; back and forward restore it (after the re-fetched page is laid out, or between
   fragment entries). Reload and new navigations start at the top or the URL fragment's target.
+- Declarative refresh and favicon discovery: **Implemented, partial**. `<meta http-equiv=refresh>`
+  and the `Refresh` response header (the header wins; else the first valid meta) start a timer at the
+  first `pump(now)` after the commit, `PumpStatus::next_wakeup` is the deadline, and the navigation
+  has cause `NavigationCause::Refresh` (delay 0 or same URL replaces the entry, else adds one; no
+  target reloads). Link-click policy; delay over 24 h ignored; 20 instant refreshes in a row stop.
+  The meta is read at load only (later mutations are ignored), a new navigation, `stop()` (and a
+  fragment-only navigation) cancels the timer. `ViewEvent::FaviconChanged { nav, url }` reports the
+  `<link rel=icon | shortcut icon | apple-touch-icon>` pick (`sizes` 32x32 or `any`, else the first;
+  policy-checked as an image) at a commit when it differs from the last reported one (`None` after an icon page, no event
+  for an icon-less first page; the embedder may then try `/favicon.ico`) and again when a mutation changes it; nothing is fetched or decoded. Not done:
+  other `http-equiv` values, `<meta name=theme-color>`, a `RefreshScheduled` event.
 - Fragment navigation (M3.5): **Implemented**. A URL that only changes the fragment (link click,
   `load_url`, back/forward between such entries) pushes an entry, scrolls to the element with
   that `id`, else the first `<a name>` (percent-decoded; empty, `top` and a missing target go to
