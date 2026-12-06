@@ -1152,8 +1152,14 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   caps 4096 bytes per cookie, 50 per domain, 3000 total, 64 `Set-Cookie` per response, 8 KiB
   header; `lode-shell --cookies`. Not done: persistence, `document.cookie`, CHIPS, a full public
   suffix list (small built-in heuristic), cookie UI, a `lodestone`-level option.
-- [ ] (claimed: claude) Overlay scrollbars for the viewport and scroll containers (thumb drag, track
+- [x] Overlay scrollbars for the viewport and scroll containers (thumb drag, track
   paging, `scrollbar-width`, `scrollbar-color`).
+  Done: `crates/lodestone/src/scrollbar.rs` (8 px overlay bars, 4 px thin, 24 px minimum thumb,
+  painted last and clipped by ancestor clips), `scrollbar-width` and `scrollbar-color` in lode-css,
+  thumb drag and track paging that never reach links, focus or selection, `View::scrollbars()`,
+  opt-in `EngineConfig::show_scrollbars` (the shell turns it on for windows), cap of 1024 boxes.
+  Not done: gutter scrollbars, `scrollbar-gutter`, arrow buttons, hover, auto-hide, RTL placement,
+  bars for containers inside transforms, the root's `overflow` for the viewport bar.
 - [ ] (claimed: claude) M3.12: security review of networking and resource loading, fuzz targets for
   the sniffer, redirects and URL policy, findings fixed and recorded.
 
