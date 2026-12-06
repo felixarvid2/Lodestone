@@ -5,10 +5,10 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3813 passed, 0
-  failed, 0 ignored. Per crate: lode-css 775, lode-dom 53, lode-fuzz 29, lode-html 95,
-  lode-layout 874, lode-net 191, lode-image 11, lode-paint 376, lode-text 64, lodestone 1317,
-  lode-shell 28.
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3899 passed, 0
+  failed, 0 ignored. Per crate: lode-css 802, lode-dom 53, lode-fuzz 30, lode-html 95,
+  lode-layout 881, lode-net 203, lode-image 11, lode-paint 376, lode-text 65, lode-js 21,
+  lodestone 1334, lode-shell 28.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -1613,11 +1613,34 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   embedder `Fetcher` (`create_view_with`, `ViewServices`), `stop()`, a new navigation and dropping
   the view cancel for real; `file:` stays synchronous.
 - Document mutation log, `DirtySet`, one coalesced rendering update per `pump()`/`render()`,
-  `View::mutate`, debug counters: **Implemented** (step 2 of the invalidation design). Any style
-  change still restyles and relays out the whole document (once per flush); text-only changes
-  skip the restyle. Incremental restyle and relayout are **Planned** (steps 6 and 7).
+  `View::mutate`, debug counters: **Implemented** (step 2 of the invalidation design). Since
+  step 6 a flush restyles incrementally (`lode_css::restyle`, change kinds, see
+  [design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md)) and a change that
+  only alters a block's `background-color` skips layout; every other change still relays out the
+  whole document, and sheet changes, `@scope`, container queries, `::first-line` rules, unanchored
+  `:has()` and viewport changes restyle everything. Incremental relayout is **Planned** (step 7).
 
 ### Later phases
+
+- Content Security Policy (phase F, subresources): **Partial**. `lode_net::csp` parses the
+  `Content-Security-Policy` response header (every header field, comma-separated policies, each must
+  allow) and `<meta http-equiv="Content-Security-Policy">` (only as a child of `<head>`, not in a
+  template) and enforces `default-src`, `style-src`, `style-src-elem`, `style-src-attr`, `img-src`
+  and `font-src` with the spec fallbacks for stylesheets (`<link>`, `@import`), images (`<img>`,
+  `srcset`, `<picture>`, CSS `background-image` and the other CSS images the engine loads) and
+  fonts (`@font-face`). Sources: `'none'`, `'self'`, scheme sources, host sources (scheme, `*.`
+  wildcard, port or `*`, path), `*`, `'unsafe-inline'` and `'nonce-...'`; blocked inline `<style>`
+  elements and `style` attributes are not applied. The check runs on the first URL and on every
+  redirect hop (path ignored on hops, per CSP3) through the same hook as the embedder's
+  `ResourcePolicy`; a blocked load makes no request, fails like any failed load and queues
+  `ResourceBlocked`. Favicon URLs offered to the embedder go through `img-src`. Not supported:
+  script directives (Lodestone runs no scripts), `Content-Security-Policy-Report-Only` and
+  reporting (never enforced), hash sources (`'sha256-...'` parse but never match, and they disable
+  `'unsafe-inline'` for `<style>` as in the spec), `nonce` on `<link>`, `'unsafe-hashes'`,
+  `upgrade-insecure-requests` (recognised, URLs are not rewritten), `navigate-to`, `frame-*`,
+  `sandbox`, `Trusted Types`; a `<meta>` policy applies to the whole document, not only to what
+  follows it; a nonce changed after load does not re-check the `<style>`. Caps in
+  [SECURITY_MODEL.md](SECURITY_MODEL.md).
 
 - Images (phase 6, M3.7 part 1): **Implemented** without a network. `lode-image` decodes PNG, JPEG,
   GIF (first frame) and WebP under limits (16384 px per side, 2^25 px, 16 MiB encoded, checked from
@@ -1798,7 +1821,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `novalidate`, target browsing contexts, `dirname`, a "confirm resubmission" prompt, the parser's
   form-element pointer (nearest ancestor `<form>` is the owner), radio groups across the `form`
   attribute.
-- JavaScript (`lode-js`, Boa evaluation, DOM bindings): **Planned** (phase 7)
+- JavaScript (`lode-js`, Boa evaluation, DOM bindings): **Planned** (phase 7). The D11 evaluation gate
+  is **done: pass with caveats** (2026-12-06, `docs/design/JS_GATE.md`): `crates/lode-js` wraps
+  `boa_engine` 0.22.0 with source, nesting, loop, recursion, stack and wall-clock limits and a
+  benchmark example. It is **not** wired into `lodestone` or `lode-shell`, there are no DOM
+  bindings, no event loop and no `<script>` handling: pages still run no JavaScript. Caveats that
+  phase 7 must solve: no interrupt for long native calls, no heap cap (allocation failure aborts), a
+  recursive parser that needs a nesting guard and a large script-thread stack.
 - Ferrite integration: **Planned** (phase 8, explicit approval required)
 
 ## Next steps
@@ -1814,7 +1843,8 @@ Milestone 2 so far:
   iterations, 0 failures).
 - **Done**: dirty-tracking design ([design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md)),
   and its step 2: a bounded mutation log, dirty bits and one coalesced rendering update per
-  `pump()`. Every style change still means a full restyle and relayout (steps 6 and 7).
+  `pump()`. Step 6 (incremental restyle with change kinds, paint-only update of a block's
+  background colour) is done; relayout is still always of the whole document (step 7).
 - **Done**: resize performance, steps 0 and 3 of that design. `lode-shell --timings` prints the
   time per layout stage; shaping was 80 percent of a resize. A `LayoutCache` (shaped text, 64 MiB
   cap, kept by the view across resizes, output identical) takes the resize of a generated 540 KB

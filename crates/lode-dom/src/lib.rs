@@ -322,6 +322,8 @@ pub struct Document {
     /// What the user (or the embedder) changed in form controls, shadowing the content
     /// attributes; see [`forms::FormState`].
     form: forms::FormState,
+    /// A Content Security Policy forbids inline styles: `style` attributes are not applied.
+    inline_styles_blocked: bool,
 }
 
 impl Default for Document {
@@ -341,7 +343,19 @@ impl Document {
             focus: None,
             focus_visible: false,
             form: forms::FormState::default(),
+            inline_styles_blocked: false,
         }
+    }
+
+    /// Whether `style` attributes are ignored by styling (a Content Security Policy without
+    /// `'unsafe-inline'`). Not a DOM mutation: the attributes stay readable.
+    pub fn inline_styles_blocked(&self) -> bool {
+        self.inline_styles_blocked
+    }
+
+    /// Sets [`Document::inline_styles_blocked`]; the caller restyles.
+    pub fn set_inline_styles_blocked(&mut self, blocked: bool) {
+        self.inline_styles_blocked = blocked;
     }
 
     fn raw(data: NodeData) -> Node {

@@ -1,0 +1,650 @@
+//! The JavaScript evaluation gate of decision D11: a bounded Boa context.
+//!
+//! This crate is an **evaluation**, not script support. Nothing in `lodestone` or `lode-shell`
+//! depends on it, pages do not run scripts, and there are no DOM bindings here (the benchmark
+//! binary in `examples/gate.rs` builds a throw-away node class only to measure). Measurements and
+//! the verdict are in `docs/design/JS_GATE.md`.
+//!
+//! # Runaway scripts
+//!
+//! [`JsContext::eval`] stops a script when any of these trips, and returns an error:
+//!
+//! | Limit | Stops | Does not stop |
+//! |---|---|---|
+//! | [`Limits::max_source_bytes`] | oversized source, before parsing | |
+//! | [`Limits::max_nesting`], [`Limits::max_operator_run`] | source that nests brackets or prefix operators far enough to overflow Boa's recursive parser (an abort, not an error), checked lexically before parsing | other recursive constructs (`a?b:a?b:...`, `a=a=...`, `new new ...`), see [`check_nesting`] |
+//! | [`Limits::loop_iteration_limit`] | `while(true){}`, `for(;;){}` and every other bytecode loop, counted per call frame | loops that run inside one native call (see below) |
+//! | [`Limits::recursion_limit`] | unbounded JS recursion | |
+//! | [`Limits::stack_size_limit`] | a JS value stack that grows without recursing (huge argument lists, spread) | |
+//! | [`Limits::deadline`] | any run of bytecode in the script's own frames, checked every [`Limits::budget`] "clock cycles" | a native call that does not return (below) |
+//!
+//! The deadline works through Boa's `evaluate_async_with_budget`: the evaluation yields to this
+//! crate's poll loop every `budget` cycles, and the loop drops the future when the wall clock is
+//! past the deadline. This is cooperative, not preemptive.
+//!
+//! **Not stopped:**
+//! - A single long native call: `new Array(2**32 - 1).fill(0)`, `'a'.repeat(2**29)`,
+//!   `Array.prototype.sort` over a huge array, a catastrophic regular expression, and any callback
+//!   a native function runs on the script's behalf (`[].map(f)`, `JSON.parse` revivers, getters):
+//!   those run on Boa's synchronous path, which neither yields nor counts loop iterations in the
+//!   caller's frame. Only the process (a sandboxed renderer, phase 12 of D12) can stop them.
+//! - Memory: Boa 0.22 has no heap limit and no string-length cap. `s += s` in a loop asks the
+//!   allocator for gigabytes and the Rust allocation-failure handler **aborts the process**; the
+//!   loop limit only helps by bounding the number of doublings. An address-space limit or a
+//!   sandboxed process is the only guard. Measurements: `docs/design/JS_GATE.md`.
+//! - The deadline never fires before the script yields once, so a deadline shorter than one slice
+//!   is only as precise as `budget`.
+//!
+//! After an [`JsError::DeadlineExceeded`] the context is **poisoned**: the abandoned evaluation left
+//! its call frames on Boa's VM stack, so every later call returns [`JsError::Poisoned`] and the
+//! caller must drop the context. All other errors leave the context usable.
+
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context as TaskContext, Poll, Waker};
+use std::time::{Duration, Instant};
+
+use boa_engine::error::{EngineError, RuntimeLimitError};
+use boa_engine::value::JsVariant;
+use boa_engine::{Context, JsError as BoaError, JsValue, Script, Source};
+
+/// Resource limits of one [`JsContext`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Largest accepted source, in bytes. Checked before parsing. Default 1 MiB.
+    pub max_source_bytes: usize,
+    /// Deepest bracket nesting accepted, counted lexically (see [`check_nesting`]). Default 64.
+    pub max_nesting: usize,
+    /// Longest run of prefix-operator characters (`! ~ + -`, whitespace ignored) accepted.
+    /// Default 128.
+    pub max_operator_run: usize,
+    /// Loop iterations allowed per call frame. Default 1,000,000.
+    pub loop_iteration_limit: u64,
+    /// Nested JS calls allowed. Default 256.
+    pub recursion_limit: usize,
+    /// Boa VM value-stack size, in values. Default 10,240 (Boa's own default).
+    pub stack_size_limit: usize,
+    /// Wall-clock budget of one [`JsContext::eval`], or `None`. Default 1 s.
+    pub deadline: Option<Duration>,
+    /// Bytecode "clock cycles" between two deadline checks. Default 256 (Boa's own default).
+    pub budget: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_source_bytes: 1 << 20,
+            max_nesting: 64,
+            max_operator_run: 128,
+            loop_iteration_limit: 1_000_000,
+            recursion_limit: 256,
+            stack_size_limit: 10 * 1024,
+            deadline: Some(Duration::from_secs(1)),
+            budget: 256,
+        }
+    }
+}
+
+/// Which runtime limit stopped a script.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LimitKind {
+    LoopIteration,
+    Recursion,
+    StackSize,
+}
+
+/// Why an evaluation did not produce a value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum JsError {
+    /// The source is larger than [`Limits::max_source_bytes`].
+    SourceTooLarge { len: usize, max: usize },
+    /// The source nests brackets or prefix operators deeper than the limits allow. Boa's parser
+    /// recurses on the native stack and aborts the process on overflow, so this is refused before
+    /// parsing.
+    TooDeeplyNested,
+    /// The source does not parse.
+    Syntax(String),
+    /// The script threw (or a built-in threw, for example a `RangeError`).
+    Thrown(String),
+    /// A runtime limit stopped the script. Not catchable from script.
+    LimitExceeded(LimitKind),
+    /// The wall-clock deadline passed. The context is poisoned afterwards.
+    DeadlineExceeded,
+    /// An earlier evaluation hit the deadline; drop this context.
+    Poisoned,
+}
+
+impl std::fmt::Display for JsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SourceTooLarge { len, max } => {
+                write!(f, "script of {len} bytes exceeds the {max} byte limit")
+            }
+            Self::TooDeeplyNested => write!(f, "script nests too deeply"),
+            Self::Syntax(m) => write!(f, "SyntaxError: {m}"),
+            Self::Thrown(m) => write!(f, "{m}"),
+            Self::LimitExceeded(k) => write!(f, "runtime limit exceeded: {k:?}"),
+            Self::DeadlineExceeded => write!(f, "script deadline exceeded"),
+            Self::Poisoned => write!(f, "context poisoned by an earlier deadline"),
+        }
+    }
+}
+
+impl std::error::Error for JsError {}
+
+/// The result of a script, as plain Rust data (no engine handles escape this crate).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Value {
+    Undefined,
+    Null,
+    Bool(bool),
+    Number(f64),
+    String(String),
+    /// Any other value (objects, symbols, bigints), as its `String(value)` form.
+    Other(String),
+}
+
+/// A Boa context with [`Limits`]. One realm, no host objects, no timers, no I/O.
+pub struct JsContext {
+    ctx: Context,
+    limits: Limits,
+    poisoned: bool,
+}
+
+impl std::fmt::Debug for JsContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JsContext")
+            .field("limits", &self.limits)
+            .field("poisoned", &self.poisoned)
+            .finish_non_exhaustive()
+    }
+}
+
+impl JsContext {
+    /// A fresh context with the given limits.
+    pub fn new(limits: Limits) -> Self {
+        let mut ctx = Context::default();
+        let rt = ctx.runtime_limits_mut();
+        rt.set_loop_iteration_limit(limits.loop_iteration_limit);
+        rt.set_recursion_limit(limits.recursion_limit);
+        rt.set_stack_size_limit(limits.stack_size_limit);
+        Self {
+            ctx,
+            limits,
+            poisoned: false,
+        }
+    }
+
+    /// The limits this context was created with.
+    pub fn limits(&self) -> &Limits {
+        &self.limits
+    }
+
+    /// Whether a deadline abandoned an evaluation (the context is then unusable).
+    pub fn is_poisoned(&self) -> bool {
+        self.poisoned
+    }
+
+    /// Evaluates `source` as a classic script and returns its completion value. Pending promise
+    /// jobs are drained afterwards under the same limits.
+    pub fn eval(&mut self, source: &str) -> Result<Value, JsError> {
+        if self.poisoned {
+            return Err(JsError::Poisoned);
+        }
+        if source.len() > self.limits.max_source_bytes {
+            return Err(JsError::SourceTooLarge {
+                len: source.len(),
+                max: self.limits.max_source_bytes,
+            });
+        }
+        if !check_nesting(
+            source,
+            self.limits.max_nesting,
+            self.limits.max_operator_run,
+        ) {
+            return Err(JsError::TooDeeplyNested);
+        }
+        let script = Script::parse(Source::from_bytes(source.as_bytes()), None, &mut self.ctx)
+            .map_err(|e| JsError::Syntax(e.to_string()))?;
+        let start = Instant::now();
+        let deadline = self.limits.deadline.map(|d| start + d);
+        let budget = self.limits.budget.max(1);
+        let value = {
+            let fut = script.evaluate_async_with_budget(&mut self.ctx, budget);
+            match drive(fut, deadline) {
+                Some(r) => r,
+                None => {
+                    self.poisoned = true;
+                    return Err(JsError::DeadlineExceeded);
+                }
+            }
+        };
+        let value = value.map_err(convert_error)?;
+        // Promise reactions are script too: they run under the loop and recursion limits (the
+        // deadline does not apply to them; see the crate docs).
+        self.ctx.run_jobs().map_err(convert_error)?;
+        self.summarize(&value)
+    }
+
+    fn summarize(&mut self, v: &JsValue) -> Result<Value, JsError> {
+        Ok(match v.variant() {
+            JsVariant::Undefined => Value::Undefined,
+            JsVariant::Null => Value::Null,
+            JsVariant::Boolean(b) => Value::Bool(b),
+            JsVariant::Integer32(i) => Value::Number(f64::from(i)),
+            JsVariant::Float64(r) => Value::Number(r),
+            JsVariant::String(s) => Value::String(s.to_std_string_escaped()),
+            // `display` renders without running script (no getters, no `toString` overrides).
+            _ => Value::Other(v.display().to_string()),
+        })
+    }
+}
+
+/// Cheap lexical guard against parser stack overflow: `false` when `source` may nest deeper than
+/// `max_nesting` brackets (`(`, `[` and `{` count, `)` `]` `}` pop, never below zero) or has a
+/// run of more than `max_operator_run` prefix-operator characters.
+///
+/// It deliberately over-approximates: it does not skip strings, comments or regular expressions
+/// (skipping them correctly needs a full lexer, and a wrong skip would let hostile source hide
+/// nesting from the guard), so a string with many unmatched `(` is refused too. It does **not**
+/// bound every recursive construct of the parser (`a?b:a?b:...`, `a=a=a=...`, `new new ...`,
+/// `**` chains): see `docs/design/JS_GATE.md` for the measured costs. Phase 7 needs a real depth
+/// limit in the parser, or a sandboxed process.
+pub fn check_nesting(source: &str, max_nesting: usize, max_operator_run: usize) -> bool {
+    let mut depth = 0usize;
+    let mut run = 0usize;
+    for b in source.bytes() {
+        match b {
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                if depth > max_nesting {
+                    return false;
+                }
+                run = 0;
+            }
+            b')' | b']' | b'}' => {
+                depth = depth.saturating_sub(1);
+                run = 0;
+            }
+            b'!' | b'~' | b'+' | b'-' => {
+                run += 1;
+                if run > max_operator_run {
+                    return false;
+                }
+            }
+            b' ' | b'\t' | b'\n' | b'\r' => {}
+            _ => run = 0,
+        }
+    }
+    true
+}
+
+/// Polls `fut` to completion; returns `None` when `deadline` passed at a yield point.
+fn drive<F: Future>(fut: F, deadline: Option<Instant>) -> Option<F::Output> {
+    let mut fut = pin!(fut);
+    let mut cx = TaskContext::from_waker(Waker::noop());
+    loop {
+        match fut.as_mut().poll(&mut cx) {
+            Poll::Ready(v) => return Some(v),
+            Poll::Pending => {
+                if deadline.is_some_and(|d| Instant::now() >= d) {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
+fn convert_error(e: BoaError) -> JsError {
+    if let Some(EngineError::RuntimeLimit(l)) = e.as_engine() {
+        return JsError::LimitExceeded(match l {
+            RuntimeLimitError::LoopIteration => LimitKind::LoopIteration,
+            RuntimeLimitError::Recursion => LimitKind::Recursion,
+            RuntimeLimitError::StackSize => LimitKind::StackSize,
+        });
+    }
+    JsError::Thrown(e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread;
+
+    /// Runs `f` on a thread with an explicit stack so a Rust-stack overflow in the engine would
+    /// show up as a test failure of this thread only if it is the engine's fault, not the
+    /// harness's (the default test thread has 2 MiB, the main thread 8 MiB).
+    fn on_big_stack<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
+        thread::Builder::new()
+            .stack_size(8 << 20)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    fn quick() -> JsContext {
+        JsContext::new(Limits::default())
+    }
+
+    #[test]
+    fn evaluates_values() {
+        let mut c = quick();
+        assert_eq!(c.eval("1 + 2"), Ok(Value::Number(3.0)));
+        assert_eq!(c.eval("'a' + 'b'"), Ok(Value::String("ab".into())));
+        assert_eq!(c.eval("1 < 2"), Ok(Value::Bool(true)));
+        assert_eq!(c.eval("null"), Ok(Value::Null));
+        assert_eq!(c.eval("var x = 1"), Ok(Value::Undefined));
+        assert_eq!(c.eval("1.5 * 2"), Ok(Value::Number(3.0)));
+        assert_eq!(
+            c.eval("[1,2,3].map(x => x * 2).join()"),
+            Ok(Value::String("2,4,6".into()))
+        );
+        assert!(matches!(c.eval("({a: 1})"), Ok(Value::Other(_))));
+        assert!(matches!(c.eval("Symbol('s')"), Ok(Value::Other(_))));
+    }
+
+    #[test]
+    fn state_persists_in_a_context() {
+        let mut c = quick();
+        c.eval("var n = 40").unwrap();
+        assert_eq!(c.eval("n + 2"), Ok(Value::Number(42.0)));
+    }
+
+    #[test]
+    fn promise_jobs_run() {
+        let mut c = quick();
+        c.eval("var r = 0; Promise.resolve(5).then(v => { r = v; })")
+            .unwrap();
+        assert_eq!(c.eval("r"), Ok(Value::Number(5.0)));
+    }
+
+    #[test]
+    fn no_host_objects() {
+        let mut c = quick();
+        assert_eq!(
+            c.eval("typeof window + typeof document + typeof setTimeout + typeof fetch"),
+            Ok(Value::String("undefinedundefinedundefinedundefined".into()))
+        );
+    }
+
+    #[test]
+    fn syntax_errors_are_errors() {
+        let mut c = quick();
+        assert!(matches!(c.eval("var = ;"), Err(JsError::Syntax(_))));
+        assert!(matches!(c.eval("function ("), Err(JsError::Syntax(_))));
+        assert_eq!(
+            c.eval("1"),
+            Ok(Value::Number(1.0)),
+            "context usable after a syntax error"
+        );
+    }
+
+    #[test]
+    fn thrown_errors_are_errors() {
+        let mut c = quick();
+        assert!(
+            matches!(c.eval("throw new Error('boom')"), Err(JsError::Thrown(m)) if m.contains("boom"))
+        );
+        assert!(matches!(
+            c.eval("undefinedVariable"),
+            Err(JsError::Thrown(_))
+        ));
+        assert!(matches!(c.eval("null.x"), Err(JsError::Thrown(_))));
+        assert!(matches!(c.eval("throw 7"), Err(JsError::Thrown(_))));
+    }
+
+    #[test]
+    fn source_size_is_capped() {
+        let mut c = JsContext::new(Limits {
+            max_source_bytes: 16,
+            ..Limits::default()
+        });
+        assert_eq!(c.eval("1+1"), Ok(Value::Number(2.0)));
+        assert_eq!(
+            c.eval("1+1+1+1+1+1+1+1+1+1"),
+            Err(JsError::SourceTooLarge { len: 19, max: 16 })
+        );
+        // The cap counts bytes, not chars: 6 chars of 3 bytes each.
+        assert!(matches!(
+            c.eval("'\u{20ac}\u{20ac}\u{20ac}\u{20ac}\u{20ac}\u{20ac}'"),
+            Err(JsError::SourceTooLarge { .. })
+        ));
+        let big = " ".repeat(Limits::default().max_source_bytes + 1);
+        assert!(matches!(
+            quick().eval(&big),
+            Err(JsError::SourceTooLarge { .. })
+        ));
+    }
+
+    #[test]
+    fn infinite_loops_hit_the_loop_limit() {
+        for src in [
+            "while (true) {}",
+            "for (;;) {}",
+            "do {} while (true)",
+            "for (var i = 0; ; i++) {}",
+        ] {
+            let mut c = JsContext::new(Limits {
+                loop_iteration_limit: 10_000,
+                deadline: None,
+                ..Limits::default()
+            });
+            assert_eq!(
+                c.eval(src),
+                Err(JsError::LimitExceeded(LimitKind::LoopIteration)),
+                "{src}"
+            );
+            assert!(!c.is_poisoned());
+            assert_eq!(
+                c.eval("1"),
+                Ok(Value::Number(1.0)),
+                "usable after a limit error: {src}"
+            );
+        }
+    }
+
+    #[test]
+    fn loop_limit_cannot_be_caught_by_script() {
+        let mut c = JsContext::new(Limits {
+            loop_iteration_limit: 1000,
+            deadline: None,
+            ..Limits::default()
+        });
+        let r = c.eval(
+            "var caught = 0; while (true) { try { while (true) {} } catch (e) { caught++; } }",
+        );
+        assert_eq!(r, Err(JsError::LimitExceeded(LimitKind::LoopIteration)));
+    }
+
+    #[test]
+    fn deep_recursion_hits_the_recursion_limit() {
+        on_big_stack(|| {
+            let mut c = quick();
+            assert_eq!(
+                c.eval("function f(n) { return f(n + 1) + 1; } f(0)"),
+                Err(JsError::LimitExceeded(LimitKind::Recursion))
+            );
+            assert_eq!(
+                c.eval("var g = () => g(); g()"),
+                Err(JsError::LimitExceeded(LimitKind::Recursion))
+            );
+            assert_eq!(c.eval("1"), Ok(Value::Number(1.0)));
+        });
+    }
+
+    #[test]
+    fn recursion_through_native_callbacks_is_limited() {
+        on_big_stack(|| {
+            let mut c = quick();
+            let r = c.eval("function f() { return [1].map(f); } f()");
+            assert!(
+                matches!(
+                    r,
+                    Err(JsError::LimitExceeded(LimitKind::Recursion)) | Err(JsError::Thrown(_))
+                ),
+                "{r:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn stack_size_limit_stops_value_stack_growth() {
+        on_big_stack(|| {
+            // Recursion allowed far past the stack limit, so the value stack trips first.
+            let mut c = JsContext::new(Limits {
+                stack_size_limit: 1024,
+                recursion_limit: 100_000,
+                ..Limits::default()
+            });
+            let r = c.eval("function f(a, b, c, d) { return f(a, b, c, d) + 1; } f(1, 2, 3, 4)");
+            assert_eq!(r, Err(JsError::LimitExceeded(LimitKind::StackSize)));
+            assert_eq!(c.eval("2"), Ok(Value::Number(2.0)));
+        });
+    }
+
+    #[test]
+    fn string_growth_is_bounded_by_the_loop_limit() {
+        // Doubling a string 20 times is 8 MiB; the loop limit stops it there. There is no
+        // string-length or heap limit in Boa 0.22: with a high loop limit the same script asks the
+        // allocator for gigabytes and aborts the process (docs/design/JS_GATE.md), so this test
+        // must keep the loop limit low.
+        on_big_stack(|| {
+            let mut c = JsContext::new(Limits {
+                loop_iteration_limit: 20,
+                ..Limits::default()
+            });
+            let r = c.eval("var s = 'abcdefgh'; while (true) { s += s; }");
+            assert_eq!(r, Err(JsError::LimitExceeded(LimitKind::LoopIteration)));
+            assert_eq!(c.eval("s.length"), Ok(Value::Number(8.0 * 2f64.powi(21))));
+        });
+    }
+
+    #[test]
+    fn array_growth_is_bounded_by_the_loop_limit() {
+        on_big_stack(|| {
+            let mut c = JsContext::new(Limits {
+                loop_iteration_limit: 20_000,
+                ..Limits::default()
+            });
+            let r = c.eval("var a = []; while (true) { a.push(a.length); }");
+            assert_eq!(r, Err(JsError::LimitExceeded(LimitKind::LoopIteration)));
+            assert_eq!(c.eval("a.length"), Ok(Value::Number(20_001.0)));
+        });
+    }
+
+    #[test]
+    fn deadline_stops_a_loop_without_a_loop_limit() {
+        let mut c = JsContext::new(Limits {
+            loop_iteration_limit: u64::MAX,
+            deadline: Some(Duration::from_millis(100)),
+            ..Limits::default()
+        });
+        let t = Instant::now();
+        assert_eq!(c.eval("while (true) {}"), Err(JsError::DeadlineExceeded));
+        assert!(
+            t.elapsed() < Duration::from_secs(5),
+            "took {:?}",
+            t.elapsed()
+        );
+        assert!(c.is_poisoned());
+        assert_eq!(c.eval("1"), Err(JsError::Poisoned));
+    }
+
+    #[test]
+    fn deadline_stops_an_expensive_loop_that_is_not_infinite() {
+        let mut c = JsContext::new(Limits {
+            loop_iteration_limit: u64::MAX,
+            deadline: Some(Duration::from_millis(50)),
+            ..Limits::default()
+        });
+        assert_eq!(
+            c.eval("var x = 0; for (var i = 0; i < 4e9; i++) { x += i; }"),
+            Err(JsError::DeadlineExceeded)
+        );
+    }
+
+    #[test]
+    fn deadline_none_with_loop_limit_still_stops() {
+        let mut c = JsContext::new(Limits {
+            loop_iteration_limit: 100,
+            deadline: None,
+            ..Limits::default()
+        });
+        assert!(matches!(
+            c.eval("while(1){}"),
+            Err(JsError::LimitExceeded(LimitKind::LoopIteration))
+        ));
+    }
+
+    #[test]
+    fn a_fast_script_is_not_cut_by_the_deadline() {
+        let mut c = quick();
+        assert_eq!(
+            c.eval("var t = 0; for (var i = 0; i < 1000; i++) t += i; t"),
+            Ok(Value::Number(499_500.0))
+        );
+    }
+
+    #[test]
+    fn deeply_nested_source_is_refused_before_parsing() {
+        // Without the guard Boa's parser overflows the native stack (an abort, not a panic) at a
+        // few dozen levels on a 2 MiB thread, so this is checked on the default test thread.
+        let depth = 20_000;
+        for (open, close) in [
+            ("(", ")"),
+            ("[", "]"),
+            ("({a:", "})"),
+            ("(function(){return ", "})()"),
+        ] {
+            let src = format!("{}1{}", open.repeat(depth), close.repeat(depth));
+            assert_eq!(quick().eval(&src), Err(JsError::TooDeeplyNested), "{open}");
+        }
+        let unary = format!("{}1", "!".repeat(100_000));
+        assert_eq!(quick().eval(&unary), Err(JsError::TooDeeplyNested));
+        let spaced = format!("{}1", "- ".repeat(100_000));
+        assert_eq!(quick().eval(&spaced), Err(JsError::TooDeeplyNested));
+    }
+
+    #[test]
+    fn nesting_guard_allows_ordinary_code() {
+        assert!(check_nesting("f(g(h([1, {a: (2)}])))", 8, 8));
+        assert!(check_nesting("a = -b + -c; x = !!y; i++; j--", 8, 8));
+        assert!(!check_nesting("((((((((((", 8, 8));
+        assert!(!check_nesting("!!!!!!!!!!", 8, 8));
+        // Closers pop, so long sequences of balanced groups are fine.
+        assert!(check_nesting(&"(a)".repeat(10_000), 2, 8));
+    }
+
+    #[test]
+    fn nesting_at_the_limit_evaluates_on_a_big_stack() {
+        // Debug builds of Boa's parser use well over 100 KiB of native stack per level, hence the
+        // explicit 256 MiB (reserved, not committed) stack.
+        thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(|| {
+                let limits = Limits::default();
+                let src = format!(
+                    "{}1{}",
+                    "(".repeat(limits.max_nesting),
+                    ")".repeat(limits.max_nesting)
+                );
+                assert_eq!(JsContext::new(limits).eval(&src), Ok(Value::Number(1.0)));
+                let src = format!(
+                    "{}1{}",
+                    "[".repeat(limits.max_nesting),
+                    "]".repeat(limits.max_nesting)
+                );
+                assert!(matches!(
+                    JsContext::new(limits).eval(&src),
+                    Ok(Value::Other(_))
+                ));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+}

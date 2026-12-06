@@ -2,12 +2,12 @@
 //! coalesced rendering update (`View::flush_rendering`). See
 //! `docs/design/INVALIDATION_AND_NODE_IDS.md`, "Mutation API and invalidation" and "Coalescing".
 //!
-//! There is no incremental restyle yet (step 6), so any style bit means "restyle the whole
-//! document and lay it out again", once per flush however many mutations arrived. The per-node
-//! bits are kept anyway: they are what the incremental restyle will walk, and they already tell
-//! a text-only flush (layout bits only) from a restyle.
+//! The bits tell what kind of work a flush needs (a text-only flush from a restyle, whether
+//! layout must run). Which elements to restyle is described by the [`lode_css::DirtyRoot`]s kept
+//! next to them: `lode_css::restyle` widens them by what the sheets can depend on, and a flush
+//! that cannot restyle incrementally restyles the whole document.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use lode_dom::{Document, Mutation, MutationBatch, NodeData, NodeId};
 
@@ -42,6 +42,8 @@ pub(crate) struct DirtySet {
     sheets: bool,
     /// Arena indices of text nodes whose data changed, for the layout cache.
     text: HashSet<u32>,
+    /// What changed at each element, for the incremental restyle.
+    roots: HashMap<NodeId, lode_css::DirtyRoot>,
 }
 
 impl DirtySet {
@@ -55,6 +57,28 @@ impl DirtySet {
 
     pub(crate) fn sheets_dirty(&self) -> bool {
         self.sheets
+    }
+
+    /// Everything must be restyled: the log overflowed or the sheets changed.
+    pub(crate) fn restyle_everything(&self) -> bool {
+        self.everything || self.sheets
+    }
+
+    /// Boxes must be generated or laid out again whatever the restyle finds: children were
+    /// inserted or removed, or text changed (or an image arrived).
+    pub(crate) fn needs_layout(&self) -> bool {
+        self.everything || self.sheets || self.seen & (BOX_TREE | LAYOUT_SELF) != 0
+    }
+
+    /// Takes the roots of the incremental restyle.
+    pub(crate) fn take_roots(&mut self) -> Vec<lode_css::DirtyRoot> {
+        self.roots.drain().map(|(_, r)| r).collect()
+    }
+
+    fn root(&mut self, node: NodeId) -> &mut lode_css::DirtyRoot {
+        self.roots
+            .entry(node)
+            .or_insert_with(|| lode_css::DirtyRoot::new(node))
     }
 
     /// The bits of `node` (0 for a node never marked).
@@ -74,6 +98,7 @@ impl DirtySet {
         self.everything = false;
         self.sheets = false;
         self.text.clear();
+        self.roots.clear();
     }
 
     /// Marks `node` with `bits` and sets the matching `*_DESCENDANT` bit on its ancestors, stopping
@@ -136,9 +161,19 @@ impl DirtySet {
                         self.everything();
                     } else if name == "style" {
                         self.mark(doc, *node, STYLE_SELF);
+                        self.root(*node).add_attr(name);
                     } else {
                         // `class`, `id` and the rest: a descendant combinator may depend on them.
-                        self.mark(doc, *node, STYLE_SUBTREE);
+                        let bits = if style_only_attribute(name) {
+                            STYLE_SUBTREE
+                        } else {
+                            // Layout and painting read other attributes directly (a form
+                            // control's value, an image's size, a table's spans), so the
+                            // restyle finding no style difference proves nothing for them.
+                            STYLE_SUBTREE | LAYOUT_SELF
+                        };
+                        self.mark(doc, *node, bits);
+                        self.root(*node).add_attr(name);
                     }
                 }
                 Mutation::State { node } => {
@@ -146,6 +181,7 @@ impl DirtySet {
                     // combinator reaches from it.
                     if connected(doc, *node) {
                         self.mark(doc, *node, STYLE_SUBTREE);
+                        self.root(*node).state = true;
                     }
                 }
                 Mutation::Text { node } => {
@@ -164,6 +200,7 @@ impl DirtySet {
                         // The design says "the containing block"; layout reruns for the whole
                         // document anyway, so the parent element is as good a mark.
                         self.mark(doc, parent, LAYOUT_SELF);
+                        self.root(parent).text = true;
                         self.text
                             .insert(u32::try_from(node.index()).unwrap_or(u32::MAX));
                     }
@@ -179,6 +216,7 @@ impl DirtySet {
                     // `:first-child` and friends depend on the siblings, so the parent's whole
                     // subtree is restyled (design table: "STYLE_SUBTREE + BOX_TREE").
                     self.mark(doc, *parent, STYLE_SUBTREE | BOX_TREE);
+                    self.root(*parent).subtree = true;
                     if is_sheet_source(doc, *parent)
                         || added
                             .iter()
@@ -193,6 +231,12 @@ impl DirtySet {
             }
         }
     }
+}
+
+/// Attributes that only reach rendering through selectors and the `style` attribute: a change
+/// that restyles to the same styles needs no layout.
+fn style_only_attribute(name: &str) -> bool {
+    matches!(name, "class" | "id" | "style" | "lang" | "title") || name.starts_with("data-")
 }
 
 /// Whether `node` is in the document tree (its ancestors reach the document node).

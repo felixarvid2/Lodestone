@@ -29,6 +29,7 @@ Non-goals for now: web compatibility, JavaScript, networking, a sandbox, GPU ren
 | `lode-text` | Bundled DejaVu faces, font selection, shaping (harfrust), metrics and glyph outlines (skrifa), UAX #14 line-break opportunities (unicode-linebreak), right-to-left shaping. | **Implemented** (minimal scope) |
 | `lode-layout` | Box generation (anonymous blocks), CSS 2.1 block layout with margin collapsing, inline text with greedy line breaking, whitespace processing, `text-align`. | **Implemented** (minimal scope) |
 | `lode-image` | Bounded image decoding (PNG, JPEG, GIF first frame, WebP) to premultiplied RGBA8 with `image` 0.25 (no default features, D10); size limits checked from the header before allocating. | **Implemented** (phase 6 M3.7 part 1) |
+| `lode-js` | JavaScript evaluation gate (D11): a bounded Boa 0.22 context (`JsContext`, `Limits`), used only by its tests and benchmark examples. **Not a dependency of `lodestone` or `lode-shell`; pages run no script.** See `docs/design/JS_GATE.md`. | **Evaluation only** (phase 7 gate passed with caveats) |
 | `lode-paint` | Display list (solid rectangles, borders, text runs), CPU rasterization with tiny-skia to RGBA, PNG encode/decode, image diff for reftests. | **Implemented** (minimal scope) |
 | `lode-net` | Network policy without transport (phase 6, M3.1): `Origin`/`Site`, URL policy (schemes per destination, bad ports, mixed content, `file:` and `data:` gating), `FetchRequest`/`FetchResponse`/`Fetcher`, `CancelToken`, `MockFetcher`, bounded body reading, `data:` decoding, the `file:` loader, referrer policy, limits. Plus the redirect driver, MIME sniffing and `HttpFetcher` (feature `http-client`, ureq + rustls). `lodestone` uses its `Fetcher` for async navigation (M3.2); the redirect driver and `HttpFetcher` are not wired in yet. | **Implemented** (M3.1–M3.4) |
 | `lodestone` | Public embedding API: `Engine`, `EngineConfig`, `View`, `ViewConfig`, `EmbedderDelegate`, `ViewEvent`, `Frame`. Re-exports `Url`. | **Implemented** (minimal scope) |
@@ -159,13 +160,14 @@ These are open problems. They are not decisions.
 - The tokenizer uses about 12 bytes of memory per input byte.
 - `NodeId` has no generation counter, and arena slots are never reused. A garbage collector that
   reuses slots would invalidate side tables indexed by `NodeId::index()` (phase 7).
-- No dirty tracking: every change means a full restyle and relayout. A resize of a 5.4 MB page
-  measured 6.9 s.
+- Dirty tracking restyles incrementally (step 6) but every layout is a full one. A resize of a
+  5.4 MB page measured 6.9 s.
 - Node data is no longer publicly mutable: `Node.data` is private and all mutation goes through
   `Document` methods (`set_attribute`, `remove_attribute`, `set_text`, ...), which append to a
   bounded mutation log (on after the parse); `lodestone` turns it into dirty bits and runs one
-  coalesced rendering update (step 2 of `design/INVALIDATION_AND_NODE_IDS.md`). The update is
-  still a full restyle and relayout (steps 6 and 7), and `NodeId`s are not generation-checked
+  coalesced rendering update (step 2 of `design/INVALIDATION_AND_NODE_IDS.md`). The restyle is
+  incremental where the sheets allow it (`lode_css::restyle`, step 6); the layout is still a full
+  relayout (step 7) except for a paint-only change, and `NodeId`s are not generation-checked
   (step 4).
 
 ## Future integration with Ferrite

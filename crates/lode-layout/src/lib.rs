@@ -78,6 +78,7 @@ mod intrinsic;
 mod line_clamp;
 mod list;
 mod multicol;
+mod repaint;
 mod replaced;
 mod scroll;
 mod sticky;
@@ -97,6 +98,7 @@ use lode_text::{FontId, ShapedGlyph};
 pub use box_gen::MAX_DEPTH;
 pub use emphasis::{EmphasisMarks, MAX_EMPHASIS_MARKS};
 pub use list::{BulletShape, ListMarker};
+pub use repaint::patch_background;
 pub use replaced::{
     ControlMark, ImageEntry, ImageMap, MAX_ALT_CHARS, MAX_DENSITY, MIN_DENSITY, ReplacedContent,
 };

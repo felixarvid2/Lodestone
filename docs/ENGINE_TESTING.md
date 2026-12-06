@@ -154,7 +154,7 @@ viewport, fully opaque, `document_height()` finite and >= 0, `scroll_y()` within
 
 - Stable driver (grammar-aware generators plus byte mutation of `tests/fixtures` and
   `tests/reftests`; catches panics; flags inputs slower than 2 s):
-  `cargo run --release -p lode-fuzz -- <html|css|style_attr|pipeline|decode|data_url|image_decode|woff2|sniff|redirects|url_policy|http_headers|all> --iterations 20000 --seed 1`
+  `cargo run --release -p lode-fuzz -- <html|css|style_attr|pipeline|decode|data_url|image_decode|woff2|sniff|redirects|url_policy|http_headers|csp|all> --iterations 20000 --seed 1`
   (also `--max-len`, `--slow-ms`, `--artifacts`). A failing input is written to
   `fuzz/artifacts/<target>/` and the exit code is non-zero. `--replay FILE` (repeatable) runs saved
   inputs once each and prints the time per input, which separates a real slow input from a
@@ -199,8 +199,11 @@ Networking targets (phase 6 M3.12), each with a structure-aware generator in `cr
   parsing, request header filtering) needs sockets and is covered by `crates/lode-net/tests/http.rs` instead; it is
   not fuzzed.
 
-CI's libFuzzer list needs `sniff`, `redirects`, `url_policy` and `http_headers` added (`fuzz/Cargo.toml` has the
-entries).
+- `csp`: the Content Security Policy parsers and matcher with arbitrary header and meta values, documents,
+  targets and nonces. Invariants: no panic, the policy count cap, an empty policy allows everything,
+  `'none'` as the first directive never allows (URL or inline), however the rest looks.
+
+CI's `fuzz-libfuzzer` job runs every target in `fuzz/Cargo.toml`, `csp` included.
 
 Recorded runs (release build, `target/release/lode-fuzz <target> --iterations N --seed S`, 2026-12-06, after the fixes
 below; every run 0 failures):
