@@ -567,6 +567,18 @@ Known limits of these controls:
   relayout. The log is off while the parser builds the tree, so a document costs nothing until it
   is edited. A record is two ids and, for an attribute, a name; a `Children` record holds the ids
   of the nodes inserted or removed by that one call.
+- The incremental restyle (`lode_css::restyle`) takes at most `MAX_RESTYLE_ROOTS` (4096) dirty
+  roots, at most 16 attribute names per root (more makes the root a whole-subtree root), and
+  otherwise returns `None` so the caller restyles everything. It reuses the cascade's budgets
+  (rule matching, `:has()`, custom property substitution, generated content, `dir=auto`) with
+  fresh counters per call and gives up (`None`) if any of them runs out, because a spent budget
+  makes results depend on the order of the walk; the generated-content total carries over as an
+  upper bound, so repeated incremental updates cannot exceed the document cap. Per element it
+  stores one `Extra` (24 bytes) and one shared custom property map handle (16 bytes), and the
+  walk recomputes each ancestor of a dirty element once, so one call costs at most the nodes it
+  recomputes plus an O(nodes) sibling index and the rule index. A paint-only update clones no
+  layout; the patch (`lode_layout::patch_background`) refuses anything it cannot prove equal to a
+  fresh layout.
 - Dirty bits are one byte per node, allocated when the first mutation of a flush is absorbed;
   marking a node walks its ancestors and stops at the first one already marked, so a flush costs
   at most the cap times the tree depth.

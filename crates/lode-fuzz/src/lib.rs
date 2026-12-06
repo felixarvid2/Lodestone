@@ -24,6 +24,7 @@ pub const TARGETS: &[(&str, FuzzFn)] = &[
     ("css", fuzz_css),
     ("style_attr", fuzz_style_attr),
     ("pipeline", fuzz_pipeline),
+    ("restyle", fuzz_restyle),
     ("decode", fuzz_decode),
     ("data_url", fuzz_data_url),
     ("image_decode", fuzz_image_decode),
@@ -216,6 +217,83 @@ pub fn fuzz_pipeline(data: &[u8]) {
         sy <= (doc_h - h as f32).max(0.0) + 1.0,
         "scroll_y {sy} beyond document_height {doc_h} (viewport {h})"
     );
+}
+
+/// Incremental restyle against a full one: the first third of the input is a stylesheet, the rest
+/// a document; a seeded sequence of attribute, class, text, insert and remove mutations follows,
+/// and after each batch `lode_css::restyle` must leave the styles `compute_styles` computes (or
+/// decline with `None`). Bounded: 10 batches of at most 4 mutations on at most 128 nodes.
+pub fn fuzz_restyle(data: &[u8]) {
+    let split = data.len() / 3;
+    let css = String::from_utf8_lossy(&data[..split]);
+    let html = String::from_utf8_lossy(&data[split..]);
+    let mut doc = lode_html::parse_document(&html).document;
+    if doc.len() > 128 {
+        return;
+    }
+    doc.enable_mutation_log();
+    let sheet = lode_css::parse_stylesheet(&css, Origin::Author);
+    let sheets = [lode_css::user_agent_stylesheet(), &sheet];
+    let vp = lode_css::Viewport {
+        width: 200.0,
+        height: 100.0,
+        device_pixel_ratio: 1.0,
+    };
+    let sizes = lode_css::ContainerSizes::new();
+    let mut styled = lode_css::compute_styles_with_containers(&doc, &sheets, vp, &sizes);
+    let seed = data.iter().fold(0x5eedu64, |h, &b| {
+        h.wrapping_mul(31).wrapping_add(u64::from(b))
+    });
+    let mut rng = rng::Rng::new(seed);
+    const CLASSES: [&str; 4] = ["a", "b", "c", "a b"];
+    const STYLES: [&str; 4] = ["color:red", "width:30px", "display:none", "font-size:2em"];
+    for _ in 0..10 {
+        for _ in 0..=rng.below(4) {
+            let els: Vec<_> = doc
+                .descendants(doc.root())
+                .filter(|&n| doc.element(n).is_some())
+                .collect();
+            if els.is_empty() {
+                return;
+            }
+            let n = *rng.pick(&els);
+            match rng.below(7) {
+                0 => {
+                    doc.set_attribute(n, "class", *rng.pick(&CLASSES));
+                }
+                1 => {
+                    doc.set_attribute(n, "id", *rng.pick(&["a", "b", ""]));
+                }
+                2 => {
+                    doc.set_attribute(n, "style", *rng.pick(&STYLES));
+                }
+                3 => {
+                    doc.remove_attribute(n, "class");
+                }
+                4 => {
+                    let t = doc.create_text("x");
+                    let _ = doc.append_child(n, t);
+                }
+                5 => {
+                    let e = doc.create_element("div", Vec::new());
+                    let _ = doc.append_child(n, e);
+                }
+                _ => doc.detach(n),
+            }
+        }
+        let batch = doc.take_mutations();
+        let outcome = lode_css::roots_from_mutations(&doc, &batch)
+            .and_then(|roots| lode_css::restyle(&doc, &sheets, vp, &mut styled, &roots));
+        let full = lode_css::compute_styles_with_containers(&doc, &sheets, vp, &sizes);
+        if outcome.is_some() {
+            assert!(
+                styled.same_styles(&full, &doc),
+                "incremental restyle differs from a full one"
+            );
+        } else {
+            styled = full;
+        }
+    }
 }
 
 #[cfg(test)]

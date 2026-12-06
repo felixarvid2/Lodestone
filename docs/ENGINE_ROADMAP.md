@@ -1601,9 +1601,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   embedder `Fetcher` (`create_view_with`, `ViewServices`), `stop()`, a new navigation and dropping
   the view cancel for real; `file:` stays synchronous.
 - Document mutation log, `DirtySet`, one coalesced rendering update per `pump()`/`render()`,
-  `View::mutate`, debug counters: **Implemented** (step 2 of the invalidation design). Any style
-  change still restyles and relays out the whole document (once per flush); text-only changes
-  skip the restyle. Incremental restyle and relayout are **Planned** (steps 6 and 7).
+  `View::mutate`, debug counters: **Implemented** (step 2 of the invalidation design). Since
+  step 6 a flush restyles incrementally (`lode_css::restyle`, change kinds, see
+  [design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md)) and a change that
+  only alters a block's `background-color` skips layout; every other change still relays out the
+  whole document, and sheet changes, `@scope`, container queries, `::first-line` rules, unanchored
+  `:has()` and viewport changes restyle everything. Incremental relayout is **Planned** (step 7).
 
 ### Later phases
 
@@ -1828,7 +1831,8 @@ Milestone 2 so far:
   iterations, 0 failures).
 - **Done**: dirty-tracking design ([design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md)),
   and its step 2: a bounded mutation log, dirty bits and one coalesced rendering update per
-  `pump()`. Every style change still means a full restyle and relayout (steps 6 and 7).
+  `pump()`. Step 6 (incremental restyle with change kinds, paint-only update of a block's
+  background colour) is done; relayout is still always of the whole document (step 7).
 - **Done**: resize performance, steps 0 and 3 of that design. `lode-shell --timings` prints the
   time per layout stage; shaping was 80 percent of a resize. A `LayoutCache` (shaped text, 64 MiB
   cap, kept by the view across resizes, output identical) takes the resize of a generated 540 KB

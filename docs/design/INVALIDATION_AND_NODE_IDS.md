@@ -1,6 +1,6 @@
 # Design: invalidation and node ids (preparing for JavaScript, phase 7)
 
-Status: **Proposal** (2026-12-05); steps 0, 1, 2 and 3 of the migration plan are **implemented**
+Status: **Proposal** (2026-12-05); steps 0, 1, 2, 3 and 6 of the migration plan are **implemented**
 (2026-12-06, see below), the rest is not. It addresses four known design risks in
 [../ENGINE_ARCHITECTURE.md](../ENGINE_ARCHITECTURE.md): no `NodeId` generation, no dirty tracking,
 publicly mutable node data, and (indirectly) absolute layout coordinates. Changes to CONTRACT types
@@ -243,6 +243,68 @@ Targets, to confirm after step 0: resize of the 540 KB page under 100 ms; of the
 - `View::debug_counters()` returns `DebugCounters { restyles, relayouts, display_list_builds }`
   (`#[non_exhaustive]`), counting what the view ran for a load, a resize or a flush.
 
+**As built (step 6).**
+
+- `lode_css::restyle(doc, sheets, viewport, &mut StyledDocument, &[DirtyRoot]) -> Option<RestyleOutcome>`
+  (`crates/lode-css/src/restyle.rs`). The cascade loop became `cascade::Pass` (all the state shared
+  by consecutive elements: ancestor path, Bloom filter, custom property maps, `rem`, budgets) with
+  one method, `visit(element)`, used by the full pass (every element in order) and by the
+  incremental one (a pruned depth-first walk). `StyledDocument` keeps, per element, the extra
+  inherited data and the custom property map, and the walk's state (hash key of the maps, `rem`,
+  generated-content total, the selector features of the sheets).
+- A `DirtyRoot` is what the mutation log says happened at one element: changed attribute names,
+  state, structure (children inserted or removed) or text. `restyle` widens it by what the sheets
+  can depend on (`selector::Features`, scanned once per full restyle): names that occur left of a
+  descendant or child combinator recompute the subtree when the attribute changes; names left of
+  `+` or `~`, or in `:nth-child(.. of S)`, recompute the parent's subtree; a state pseudo-class in
+  those positions makes every attribute and state change count; `:has()` on a tagged anchor
+  recomputes the anchors above a change; `dir=auto` / `<bdi>` elements above a change are
+  recomputed; `:disabled` and friends make `disabled`, `contenteditable` and `readonly` subtree
+  changes. Inserted or removed children recompute the parent's subtree (`:first-child`, `:nth-*`,
+  `+`, `~`). `DirtySet` is unchanged for the bits and keeps one `DirtyRoot` per element beside
+  them.
+- The walk visits a root's ancestors (they come out unchanged; this rebuilds the matching state in
+  O(depth)), the roots, and below a recomputed element only the children when the parent's
+  computed style, extra data or custom properties differ from before (`inherit` can read any
+  property, so all of the style is compared, not only the inherited ones), or everything below a
+  subtree root. Elements below a node that is not an element (template contents) are styled as
+  roots, as the full pass does.
+- Fallback (`None`, then `lodestone` runs the full restyle): `@scope`, container queries (also
+  query units in a `style` attribute that a visit finds), `::first-line` rules, `:has()` that is
+  untagged or has a sibling argument, `:checked`, `:default`, `:indeterminate`, a different
+  viewport, a changed root `font-size` (`rem`), more than 4096 roots, and any spent budget (rule
+  matching, `:has()`, custom properties, generated content, `dir=auto`). Text-only edits keep the
+  old behaviour (layout only) in documents where `restyle` declines.
+- Change kinds (`lode_css::classify`): the old style is cloned, the paint-only properties copied
+  from the new one (`color`, `background-color`, the border colours, `outline-color`,
+  `text-decoration-color`, `text-emphasis-color`, and the background layer list while neither
+  style has a background image), and if that equals the new style the change is **paint**;
+  `display`, `position` or `float` differing, or an element styled for the first time, is **box
+  tree**; the rest is **layout**. A changed pseudo-element style is layout (box tree if a box
+  appeared or vanished), `::selection` colours are paint. `opacity` and `visibility` are
+  deliberately layout.
+- `lodestone`: `flush_rendering` takes the roots, runs `restyle`, and then (a) nothing differs and
+  no layout bit is set: nothing at all (no layout, no display list); (b) only paint changes and no
+  layout bit: `lode_layout::patch_background` replaces the `background-color` (and the background
+  layer bookkeeping) of the changed block boxes in the existing layout after checking that each
+  box's style equals the new one apart from that, then only the display list is rebuilt
+  (`rebuild_paint`); it refuses (and the layout is redone) for inline elements, the root element
+  and `<body>` (canvas propagation) and for any change in a text colour, because fragments carry
+  copies of colours; (c) otherwise the layout runs again on the new styles.
+  `DebugCounters` gained `incremental_restyles` and `paint_only_updates`; `restyles` counts only
+  full restyles.
+- Tests: `crates/lode-css/tests/restyle_diff.rs` (seeded random attribute, class, id, `style`,
+  text, insert, remove, move and hover mutations against sheets with descendant, child, sibling,
+  `:nth-*`, `:has`, attribute and state selectors; incremental equals full after every batch, and
+  disabling the ancestor or sibling widening makes it fail), unit tests of the classification
+  and of the sheet features, `crates/lodestone/tests/incremental_restyle.rs` (counter checks for
+  paint-only, width change, text colour, no-op, sheet change, insertion, root `font-size`,
+  container queries, and a pixel differential between a view that restyles incrementally and one
+  that restyles everything after each step), and the `restyle` target of `lode-fuzz`.
+- Measured (4000 rows, 12000 elements, 600x400, test profile): a class change that only sets a
+  background colour takes 37 ms from mutation to display list, against 700 ms for a full restyle
+  and relayout; one that sets a width takes 238 ms (incremental restyle, full relayout).
+
 ### Coalescing (I8)
 
 Mutations and resource arrivals only mark dirty state. One **rendering update** (restyle, box
@@ -285,7 +347,7 @@ untrusted content.
 | 3 (**done**, shaping only) | `LayoutCache` for shaping and whitespace; resize uses it | Pixel-identical reftests; step 0 timing re-run. Done: `lode_layout::LayoutCache` (64 MiB cap) caches shaped slices, owned by the `View`'s page, kept on resize, dropped on rebuild; 540 KB resize 514 to 175 ms; all 17 demo pages byte-identical with `--png`. White-space processing is not cached: it is 1.5 percent of a resize |
 | 4 | `NodeId { index, gen }`, free list, checked `get`, generation-tagged `StyledDocument`; `Document::collect()` with engine pins | Stale id after free reads `None`; reused slot never shows the old style; collection keeps pinned components |
 | 5 | Parent-relative layout coordinates (contract change) | Reftests byte-identical; layout tests ported |
-| 6 | Incremental restyle with change kinds; paint-only fast path skips layout | Differential test: random mutation sequences, incremental styles equal full restyle |
+| 6 (**done**, relayout still full) | Incremental restyle with change kinds; paint-only fast path skips layout | Differential test: random mutation sequences, incremental styles equal full restyle. Done: `lode_css::restyle` (below, "As built (step 6)"); incremental for attribute, class, id, `style`, state, text and child changes whenever the sheets allow it; a block's `background-color` change skips layout; every other change relays out the whole document, and sheet changes, `@scope`, container queries, `::first-line`, unanchored `:has()` and viewport changes restyle everything |
 | 7 | Box-tree reuse and per-box layout cache | Differential test against full layout (boxes and display list equal) |
 | 8 (phase 7) | `lode-js` on Boa: wrappers, pins, weak map, event loop, forced layout | Evaluation report; GC tests for wrapper identity and detached-tree collection |
 
