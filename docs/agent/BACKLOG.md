@@ -1294,12 +1294,16 @@ DeepSeek agents skip them.
   `layout_grid`) or run layout on a thread with a known stack size, and add a test that lays out
   `MAX_DEPTH` nested tables, grids and flex boxes on a 1.5 MiB stack in a debug build.
 
-- [ ] (claimed: claude) Inline box fragment cap: a line gets one `InlineBoxFragment` per open inline box with a
+- [x] Inline box fragment cap: a line gets one `InlineBoxFragment` per open inline box with a
   background, border or padding, so many lines inside deeply nested such boxes make lines ×
   depth fragments (and as many hit regions in `lode-paint`), with no cap. The fuzz-smoke input
   `slow-seed165-iter8809` (CI run 165: about 150 nested bordered `<span>`s over many lines) takes
   3.3 s in a release build, before and after wave 28. Add a per-pass cap (like the text fragment
   limit), document it in `SECURITY_MODEL.md` and add the input as a `lode-fuzz` timing regression.
+  Done: `MAX_INLINE_BOX_FRAGMENTS` = 100 000 per layout pass (`start_box` stops emitting box
+  fragments when the budget is spent: no background, border or hit region past it, text still
+  lays out); the input replays in 0.53 s instead of 3.7 s; unit test and a generated
+  `lode-fuzz` regression.
 
 ## CSS, layout and paint, part 13
 
