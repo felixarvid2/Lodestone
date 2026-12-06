@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use lode_net::MockFetcher;
 use lodestone::{
-    AllowAll, Cursor, Engine, EngineConfig, Frame, InputEvent, LoadError, Modifiers, PointerButton,
-    View, ViewConfig, ViewEvent, ViewServices,
+    AllowAll, Cursor, Engine, EngineConfig, Frame, InputEvent, Modifiers, PointerButton, View,
+    ViewConfig, ViewEvent, ViewServices,
 };
 
 const DARK: [u8; 4] = [14, 14, 14, 255];
@@ -224,7 +224,7 @@ fn hostile_names_and_urls_cannot_inject_markup() {
 }
 
 #[test]
-fn svg_bmp_and_other_types_stay_not_renderable() {
+fn svg_bmp_and_other_types_are_downloads_not_image_documents() {
     let mock = Arc::new(MockFetcher::new());
     mock.respond(
         "http://a.test/i.svg",
@@ -248,7 +248,7 @@ fn svg_bmp_and_other_types_stay_not_renderable() {
         assert!(
             events.iter().any(|e| matches!(
                 e,
-                ViewEvent::LoadFailed { error: LoadError::NotRenderable { mime: m }, .. } if m == mime
+                ViewEvent::DownloadRequested { mime: Some(m), .. } if m == mime
             )),
             "{url}: {events:?}"
         );

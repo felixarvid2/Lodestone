@@ -25,7 +25,8 @@
 //!
 //! Followable links: `http`, `https` and `file` (the engine configuration and the delegate still
 //! decide whether the navigation runs). `javascript:`, `data:` (design D10: only the embedder may
-//! navigate to a `data:` URL), `about:` and everything else are ignored: no click, no
+//! navigate to a `data:` URL; the exception is a link with a `download` attribute, which starts a
+//! download, see the `download` module), `about:` and everything else are ignored: no click, no
 //! `HoveredLinkChanged`. The `href` is resolved against the document URL (`<base>` is not
 //! supported). Keyboard focus and activation are in the `keyboard` module; a pointer press focuses
 //! the nearest focusable element or clears focus. Not done: `target` names other than
@@ -33,6 +34,7 @@
 //! `scrollbar` module and never reach the content.
 
 use lode_dom::NodeId;
+use lode_net::Origin;
 
 use crate::{HistoryEntry, NavTarget, NavigationCause, Page, Source, Url, View, ViewEvent};
 
@@ -123,8 +125,14 @@ impl Page {
                 && el.name == "a"
                 && let Some(href) = el.attr("href")
             {
-                // The nearest anchor decides, even when its URL cannot be followed.
-                let url = self.base.join(href.trim()).ok().filter(followable)?;
+                // The nearest anchor decides, even when its URL cannot be followed. A `data:`
+                // URL can only be followed as a download (`<a download>`).
+                let download = el.attr("download").is_some();
+                let url = self
+                    .base
+                    .join(href.trim())
+                    .ok()
+                    .filter(|u| followable(u) || (download && u.scheme() == "data"))?;
                 return Some((n, url));
             }
             cur = doc.node(n).parent();
@@ -267,6 +275,12 @@ impl View {
         if button == PointerButton::Secondary {
             return;
         }
+        if let Some(hint) = self.download_hint(node, &url) {
+            let mut entry = HistoryEntry::new(url, Source::Url);
+            entry.download = Some(hint);
+            self.request(NavigationCause::LinkClick, NavTarget::Push(entry));
+            return;
+        }
         let blank = self
             .page
             .as_ref()
@@ -294,6 +308,22 @@ impl View {
             );
         }
         self.request(NavigationCause::LinkClick, NavTarget::Push(entry));
+    }
+
+    /// The file-name hint of an `<a download>` link that may start a download: the link has a
+    /// `download` attribute and `url` is same-origin with the document or a `data:` URL (the
+    /// HTML Standard lets a cross-origin link navigate instead). The hint is the attribute
+    /// value, trimmed (empty when there is none).
+    fn download_hint(&self, node: NodeId, url: &Url) -> Option<String> {
+        let page = self.page.as_ref()?;
+        let el = page.document.element(node)?;
+        let hint = el.attr("download")?;
+        let allowed = match url.scheme() {
+            "data" => true,
+            "http" | "https" => page.origin.same_origin(&Origin::of(url)),
+            _ => false,
+        };
+        allowed.then(|| hint.trim().to_string())
     }
 
     /// Moves `:hover` to `element` (or off the document); restyles only when a rule needs it.

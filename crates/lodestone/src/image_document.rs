@@ -42,7 +42,7 @@ pub(crate) struct ImageDocument {
 }
 
 /// The image types `lode-image` decodes.
-fn decodable_mime(mime: &str) -> bool {
+pub(crate) fn decodable_mime(mime: &str) -> bool {
     matches!(
         mime,
         "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp"

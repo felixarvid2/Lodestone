@@ -15,12 +15,12 @@ use std::sync::{Arc, Mutex};
 
 use crate::referrer::NavReferrer;
 use lode_net::redirect::{FetchLimits, HopDecision, PolicyContext, fetch_with_redirects};
-use lode_net::sniff::{DocumentType, sniff_document};
+use lode_net::sniff::{DocumentType, mime_essence, sniff_document};
 use lode_net::{
     CancelToken, Destination, FetchError, FetchRequest, Fetcher, Initiator, Origin, Url,
 };
 
-use crate::{EmbedderDelegate, Encoding, LoadError, NavigationId, Waker};
+use crate::{EmbedderDelegate, Encoding, LoadError, NavigationId, Waker, download};
 
 /// What an embedder supplies for a view, see [`crate::Engine::create_view_with`].
 pub struct ViewServices {
@@ -216,6 +216,18 @@ pub(crate) struct FetchedDocument {
     /// The `Referrer-Policy` response header, parsed (`Default` if absent or without a
     /// recognised token); the start of the page's policy (see the `referrer` module).
     pub referrer_policy: lode_net::ReferrerPolicy,
+    /// Set when the response is a download instead of a page; `body` is then empty (it was not
+    /// read).
+    pub download: Option<DownloadMeta>,
+}
+
+/// What the embedder is told about a download response.
+#[derive(Debug)]
+pub(crate) struct DownloadMeta {
+    /// The raw `Content-Disposition` header.
+    pub disposition: Option<String>,
+    /// The `Content-Type` essence.
+    pub mime: Option<String>,
 }
 
 /// A worker's answer for navigation `nav`.
@@ -330,7 +342,7 @@ impl NetState {
         nav: NavigationId,
         fetcher: Arc<dyn Fetcher>,
         request: FetchRequest,
-        referrer: Option<NavReferrer>,
+        (referrer, force_download): (Option<NavReferrer>, bool),
         limit: u64,
         cancel: CancelToken,
     ) -> Result<(), LoadError> {
@@ -339,7 +351,14 @@ impl NetState {
         let job: Job = Box::new(move || {
             // A panicking fetcher must not kill the worker or leave the navigation waiting.
             let outcome = catch_unwind(AssertUnwindSafe(|| {
-                fetch_document(&*fetcher, &request, referrer.as_ref(), limit, &cancel)
+                fetch_document(
+                    &*fetcher,
+                    &request,
+                    referrer.as_ref(),
+                    limit,
+                    &cancel,
+                    force_download,
+                )
             }))
             .unwrap_or_else(|_| Err(LoadError::Network("the fetcher panicked".into())));
             // The view may be gone; a failed send is fine.
@@ -365,6 +384,7 @@ pub(crate) fn fetch_document(
     referrer: Option<&NavReferrer>,
     limit: u64,
     cancel: &CancelToken,
+    force_download: bool,
 ) -> Result<FetchedDocument, LoadError> {
     let limits = FetchLimits::new(limit, cancel.clone());
     // A page-caused navigation (link, form, refresh) carries the page as referrer source and
@@ -383,20 +403,72 @@ pub(crate) fn fetch_document(
         &limits,
     )
     .map_err(load_error_of_fetch)?;
-    let body = response.read_body().map_err(load_error_of_fetch)?;
-    let kind = sniff_document(response.content_type(), response.nosniff(), &body);
-    let refresh = response.response.header("refresh").map(str::to_string);
+    let disposition = response
+        .response
+        .header("content-disposition")
+        .map(str::to_string);
+    let mime = response.content_type().and_then(mime_essence);
     let referrer_policy = response.response.header("referrer-policy").map_or(
         lode_net::ReferrerPolicy::Default,
         lode_net::ReferrerPolicy::parse_header,
     );
+    // A download is decided from the headers where possible, so its body is never read: the
+    // response is dropped (the transport closes the connection) and the token stays untouched,
+    // because cancelling it would also drop this result.
+    let download_of = |mime: Option<String>| DownloadMeta {
+        disposition: disposition.clone(),
+        mime,
+    };
+    let declared_unrenderable = mime.as_deref().is_some_and(|m| {
+        !matches!(m, "unknown/unknown" | "application/unknown" | "*/*")
+            && matches!(
+                sniff_document(response.content_type(), response.nosniff(), &[]),
+                DocumentType::Other(ref o) if is_download_type(o)
+            )
+    });
+    if force_download
+        || disposition.as_deref().is_some_and(download::is_attachment)
+        || declared_unrenderable
+    {
+        return Ok(FetchedDocument {
+            url: response.url.clone(),
+            kind: DocumentType::Other(mime.clone().unwrap_or_default()),
+            body: Vec::new(),
+            refresh: None,
+            referrer_policy,
+            download: Some(download_of(mime)),
+        });
+    }
+    let body = response.read_body().map_err(load_error_of_fetch)?;
+    let kind = sniff_document(response.content_type(), response.nosniff(), &body);
+    let refresh = response.response.header("refresh").map(str::to_string);
+    // A type only the body sniff found (no usable declared type) that cannot be rendered.
+    if let DocumentType::Other(m) = &kind
+        && is_download_type(m)
+    {
+        return Ok(FetchedDocument {
+            url: response.url.clone(),
+            body: Vec::new(),
+            refresh: None,
+            referrer_policy,
+            download: Some(download_of(Some(m.clone()))),
+            kind,
+        });
+    }
     Ok(FetchedDocument {
         url: response.url.clone(),
         kind,
         body,
         refresh,
         referrer_policy,
+        download: None,
     })
+}
+
+/// Whether a non-HTML, non-text document type becomes a download (everything the engine cannot
+/// render as a document; the image types of `image_document` render).
+fn is_download_type(mime: &str) -> bool {
+    mime != "application/xhtml+xml" && !crate::image_document::decodable_mime(mime)
 }
 
 pub(crate) fn load_error_of_fetch(e: FetchError) -> LoadError {
@@ -463,8 +535,9 @@ pub(crate) fn error_page_html(failed_url: &str, error: &LoadError) -> String {
 }
 
 /// Decodes a fetched document by its sniffed type: HTML renders as is, plain text becomes a
-/// `<pre>` document, everything else is `NotRenderable` (images are handled before, see `image_document`; SVG
-/// and BMP stay here). The
+/// `<pre>` document, everything else is `NotRenderable` (images are handled before, see
+/// `image_document`; other types are downloads, see `fetch_document`, so in practice they never
+/// get here). The
 /// charset parameter of the header is not used yet: the encoding is sniffed from the bytes (BOM,
 /// then `<meta>` prescan, then UTF-8) as for `file:`.
 pub(crate) fn decode_document(doc: &FetchedDocument) -> Result<(String, Encoding), LoadError> {
