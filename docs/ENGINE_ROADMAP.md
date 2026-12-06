@@ -1607,6 +1607,26 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 ### Later phases
 
+- Content Security Policy (phase F, subresources): **Partial**. `lode_net::csp` parses the
+  `Content-Security-Policy` response header (every header field, comma-separated policies, each must
+  allow) and `<meta http-equiv="Content-Security-Policy">` (only as a child of `<head>`, not in a
+  template) and enforces `default-src`, `style-src`, `style-src-elem`, `style-src-attr`, `img-src`
+  and `font-src` with the spec fallbacks for stylesheets (`<link>`, `@import`), images (`<img>`,
+  `srcset`, `<picture>`, CSS `background-image` and the other CSS images the engine loads) and
+  fonts (`@font-face`). Sources: `'none'`, `'self'`, scheme sources, host sources (scheme, `*.`
+  wildcard, port or `*`, path), `*`, `'unsafe-inline'` and `'nonce-...'`; blocked inline `<style>`
+  elements and `style` attributes are not applied. The check runs on the first URL and on every
+  redirect hop (path ignored on hops, per CSP3) through the same hook as the embedder's
+  `ResourcePolicy`; a blocked load makes no request, fails like any failed load and queues
+  `ResourceBlocked`. Favicon URLs offered to the embedder go through `img-src`. Not supported:
+  script directives (Lodestone runs no scripts), `Content-Security-Policy-Report-Only` and
+  reporting (never enforced), hash sources (`'sha256-...'` parse but never match, and they disable
+  `'unsafe-inline'` for `<style>` as in the spec), `nonce` on `<link>`, `'unsafe-hashes'`,
+  `upgrade-insecure-requests` (recognised, URLs are not rewritten), `navigate-to`, `frame-*`,
+  `sandbox`, `Trusted Types`; a `<meta>` policy applies to the whole document, not only to what
+  follows it; a nonce changed after load does not re-check the `<style>`. Caps in
+  [SECURITY_MODEL.md](SECURITY_MODEL.md).
+
 - Images (phase 6, M3.7 part 1): **Implemented** without a network. `lode-image` decodes PNG, JPEG,
   GIF (first frame) and WebP under limits (16384 px per side, 2^25 px, 16 MiB encoded, checked from
   the header before allocating); `lodestone` loads `<img src>` from `data:` URLs and from `file:`

@@ -62,6 +62,7 @@
 
 mod base_url;
 mod context;
+mod csp;
 mod details;
 mod download;
 mod favicon;
@@ -221,6 +222,7 @@ impl Engine {
             counters: DebugCounters::default(),
             header_refresh: None,
             header_referrer_policy: lode_net::ReferrerPolicy::Default,
+            header_csp: lode_net::Csp::default(),
             image_seed: None,
             refresh_streak: 0,
             shown_favicon: None,
@@ -870,10 +872,16 @@ struct Page {
     refresh: Option<refresh::Scheduled>,
     /// The icon last reported (see the `favicon` module).
     favicon: Option<Url>,
+    /// The page's Content Security Policy (see the `csp` module).
+    csp: Arc<lode_net::Csp>,
+    /// The embedder's resource policy behind the page's CSP: what this page's subresource loads
+    /// ask.
+    policy: Option<Arc<dyn ResourcePolicy>>,
 }
 
 /// The favicon of `page` (see the `favicon` module), under the embedder's resource policy.
-fn pick_favicon(policy: Option<&Arc<dyn ResourcePolicy>>, page: &Page) -> Option<Url> {
+fn pick_favicon(page: &Page) -> Option<Url> {
+    let policy = page.policy.as_ref();
     let allow = |url: &Url| {
         policy.is_none_or(|p| {
             p.resource_request(&ResourceRequest {
@@ -881,6 +889,7 @@ fn pick_favicon(policy: Option<&Arc<dyn ResourcePolicy>>, page: &Page) -> Option
                 destination: Destination::Image,
                 document_url: page.url.clone(),
                 initiator: Origin::of(&page.url),
+                redirected: false,
             }) == ResourceDecision::Allow
         })
     };
@@ -1279,6 +1288,9 @@ pub struct View {
     header_refresh: Option<String>,
     /// The `Referrer-Policy` header of the document being committed, taken by `build_page`.
     header_referrer_policy: lode_net::ReferrerPolicy,
+    /// The `Content-Security-Policy` headers of the document being committed, taken by
+    /// `build_page` (see the `csp` module).
+    header_csp: lode_net::Csp,
     /// The image of the image document being committed, taken by `build_page` (see the
     /// `image_document` module).
     image_seed: Option<(Url, Option<Arc<lode_image::DecodedImage>>)>,
@@ -2430,6 +2442,7 @@ impl View {
             Ok((text, encoding)) => {
                 self.header_refresh = doc.refresh.clone();
                 self.header_referrer_policy = doc.referrer_policy;
+                self.header_csp = doc.csp.clone();
                 self.commit_load(nav, doc.url.clone(), Rc::from(text), encoding);
                 LoadOutcome::Committed(doc.url)
             }
@@ -2528,7 +2541,7 @@ impl View {
             &page.base,
             self.header_refresh.take().as_deref(),
         );
-        let icon = pick_favicon(self.net.policy.as_ref(), &page);
+        let icon = pick_favicon(&page);
         page.favicon = icon.clone();
         let blocked = std::mem::take(&mut page.blocked_at_build);
         // Browsers create about:blank without running the HTML parser, so the
@@ -2600,13 +2613,21 @@ impl View {
         let parsed = lode_html::parse_document(&html);
         let mut document = parsed.document;
         details::ensure_exclusivity(&mut document);
+        let csp = Arc::new(csp::document_csp(
+            &document,
+            std::mem::take(&mut self.header_csp),
+        ));
+        csp::apply_to_document(&csp, &mut document);
+        let policy = csp::wrap(&csp, self.net.policy.clone());
         // The parser built the tree without a log; from here on every change is recorded.
         document.enable_mutation_log();
         let base = base_url::document_base(&document, &url);
         let referrer_policy =
             referrer::document_policy(&document, std::mem::take(&mut self.header_referrer_policy));
         let started = Instant::now();
-        let mut sheet_cache = stylesheets::SheetCache::new(&url, Some(self.net.sheet_net()));
+        let mut sheet_net = self.net.sheet_net();
+        sheet_net.policy = policy.clone();
+        let mut sheet_cache = stylesheets::SheetCache::new(&url, Some(sheet_net));
         let sheet_mode = self.sheet_fetch_mode();
         let loaded = stylesheets::author_sheets(
             &document,
@@ -2615,8 +2636,9 @@ impl View {
                 base_url: &base,
                 allow_file: self.engine_config.allow_file_urls,
                 fetcher: self.net.fetcher.as_ref(),
-                policy: self.net.policy.as_ref(),
+                policy: policy.as_ref(),
                 referrer_policy,
+                csp: &csp,
             },
             &mut sheet_cache,
             sheet_mode,
@@ -2624,13 +2646,15 @@ impl View {
         let author = loaded.sheets;
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());
+        let mut image_net = self.net.image_net();
+        image_net.policy = policy.clone();
         let mut images = images::load_with_policy(
             &document,
             &url,
             &base,
             self.engine_config.allow_file_urls,
             self.viewport.style_viewport(),
-            (Some(self.net.image_net()), referrer_policy),
+            (Some(image_net), referrer_policy),
             self.image_seed.take(),
         );
         let image_doc = images.seeded.then(|| {
@@ -2638,11 +2662,13 @@ impl View {
                 .descendants(document.root())
                 .find(|&n| document.element(n).is_some_and(|e| e.name == "img"))
         });
+        let mut font_net = self.net.font_net();
+        font_net.policy = policy.clone();
         let mut fonts = fonts::PageFonts::new(
             &self.fonts,
             &url,
             self.engine_config.allow_file_urls,
-            (Some(self.net.font_net()), referrer_policy),
+            (Some(font_net), referrer_policy),
         );
         // A new document starts with an empty cache: nothing is kept across a rebuild.
         let mut layout_cache = lode_layout::LayoutCache::new();
@@ -2730,6 +2756,8 @@ impl View {
             scroll_order: Vec::new(),
             refresh: None,
             favicon: None,
+            csp,
+            policy,
             image_doc: image_doc.flatten(),
         };
         page.blocked_at_build = loaded.newly_blocked;
@@ -2790,7 +2818,7 @@ impl View {
                 self.events.push_back(ViewEvent::TitleChanged { title });
             }
             if favicon::affects(&batch) {
-                let icon = pick_favicon(self.net.policy.as_ref(), page);
+                let icon = pick_favicon(page);
                 if icon != page.favicon {
                     page.favicon = icon.clone();
                     self.shown_favicon = icon.clone();
@@ -2820,8 +2848,9 @@ impl View {
                     base_url: &page.base,
                     allow_file: self.engine_config.allow_file_urls,
                     fetcher: self.net.fetcher.as_ref(),
-                    policy: self.net.policy.as_ref(),
+                    policy: page.policy.as_ref(),
                     referrer_policy: page.referrer_policy,
+                    csp: &page.csp,
                 },
                 &mut page.sheet_cache,
                 sheet_mode,

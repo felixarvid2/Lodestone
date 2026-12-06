@@ -3105,8 +3105,21 @@ pub fn author_stylesheets_with(
 pub fn author_stylesheets_with_base(
     doc: &Document,
     base: Option<&url::Url>,
+    link: impl FnMut(NodeId) -> Vec<Stylesheet>,
+    style_imports: impl FnMut(&Stylesheet) -> Vec<Stylesheet>,
+) -> Vec<Stylesheet> {
+    author_stylesheets_gated(doc, base, link, style_imports, |_| true)
+}
+
+/// [`author_stylesheets_with_base`] where `style_allowed` decides for each `<style>` element
+/// whether its sheet (and its `@import`s) is used at all (a Content Security Policy that forbids
+/// inline styles, see `lode_net::csp`).
+pub fn author_stylesheets_gated(
+    doc: &Document,
+    base: Option<&url::Url>,
     mut link: impl FnMut(NodeId) -> Vec<Stylesheet>,
     mut style_imports: impl FnMut(&Stylesheet) -> Vec<Stylesheet>,
+    mut style_allowed: impl FnMut(NodeId) -> bool,
 ) -> Vec<Stylesheet> {
     let mut out = Vec::new();
     for n in doc.descendants(doc.root()) {
@@ -3114,6 +3127,9 @@ pub fn author_stylesheets_with_base(
             continue;
         }
         if doc.is_element(n, "style") {
+            if !style_allowed(n) {
+                continue;
+            }
             let mut sheet =
                 parse_stylesheet_with_base(&doc.text_content(n), Origin::Author, &[], base);
             out.extend(style_imports(&sheet));

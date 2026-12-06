@@ -573,3 +573,40 @@ fn many_lines_in_deeply_nested_bordered_spans() {
         &page("", &nest("span", style, 150, &leaf)),
     );
 }
+
+#[test]
+fn csp_targets_hostile_policies() {
+    use lode_fuzz::fuzz_csp;
+    use lode_fuzz::wire::Writer;
+    let huge = format!("img-src {}", "https://a.test ".repeat(5000));
+    let many = "img-src *,".repeat(100);
+    let dirs: String = (0..200).map(|i| format!("x{i} a;")).collect();
+    for header in [
+        "",
+        ";;;,,,",
+        "img-src",
+        "img-src 'none'",
+        "img-src 'none' *",
+        "default-src 'none'; img-src *",
+        "img-src %zz% ://x https://:99999 *.* [::1] 'nonce-' 'sha256-'",
+        "style-src 'unsafe-inline' 'nonce-abc'",
+        huge.as_str(),
+        many.as_str(),
+        dirs.as_str(),
+    ] {
+        for (doc, target) in [
+            ("https://a.test/", "https://b.test/x"),
+            ("file:///a/b.html", "file:///a/c.png"),
+            ("data:text/html,x", "data:image/png;base64,AAAA"),
+            ("about:blank", "http://[::1]:99/x"),
+        ] {
+            for dest in 0u8..4 {
+                let mut w = Writer::default();
+                w.string(header).string(header).string(doc).string(target);
+                w.string("abc").u8(dest);
+                fuzz_csp(&w.0);
+            }
+        }
+    }
+    fuzz_csp(b"");
+}
