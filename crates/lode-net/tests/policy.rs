@@ -277,3 +277,78 @@ fn block_reasons_display() {
     assert_eq!(BlockReason::MixedContent.to_string(), "mixed content");
     assert!(!BlockReason::BadPort.to_string().is_empty());
 }
+
+/// M3.12 review: web fonts follow the stylesheet rules everywhere (`ALL` above predates fonts).
+#[test]
+fn font_destination_follows_the_stylesheet_rules() {
+    let https_doc = u("https://a.test/");
+    let http_doc = u("http://a.test/");
+    let file_doc = u("file:///tmp/p.html");
+    let font = Destination::Font;
+    assert_eq!(
+        check_request(
+            &u("http://b.test/f.woff2"),
+            font,
+            Initiator::Document(&https_doc)
+        ),
+        Verdict::Block(BlockReason::MixedContent)
+    );
+    assert_eq!(
+        check_request(
+            &u("http://localhost/f.woff2"),
+            font,
+            Initiator::Document(&https_doc)
+        ),
+        Verdict::Allow
+    );
+    assert_eq!(
+        check_request(
+            &u("http://b.test/f.woff2"),
+            font,
+            Initiator::Document(&http_doc)
+        ),
+        Verdict::Allow
+    );
+    for d in [&https_doc, &http_doc] {
+        assert_eq!(
+            check_request(&u("file:///etc/f.ttf"), font, Initiator::Document(d)),
+            Verdict::Block(BlockReason::FileAccess)
+        );
+    }
+    assert_eq!(
+        check_request(
+            &u("file:///etc/f.ttf"),
+            font,
+            Initiator::Document(&file_doc)
+        ),
+        Verdict::Allow
+    );
+    assert_eq!(
+        check_request(
+            &u("data:font/ttf;base64,AAAA"),
+            font,
+            Initiator::Document(&https_doc)
+        ),
+        Verdict::Allow
+    );
+    for bad in [
+        "ftp://a.test/f",
+        "javascript:1",
+        "blob:https://a.test/u",
+        "about:blank",
+    ] {
+        assert_eq!(
+            check_request(&u(bad), font, Initiator::Embedder),
+            Verdict::Block(BlockReason::UnsupportedScheme),
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        check_request(
+            &u("https://a.test:6667/f"),
+            font,
+            Initiator::Document(&https_doc)
+        ),
+        Verdict::Block(BlockReason::BadPort)
+    );
+}

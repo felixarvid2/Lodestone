@@ -1166,8 +1166,14 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   opt-in `EngineConfig::show_scrollbars` (the shell turns it on for windows), cap of 1024 boxes.
   Not done: gutter scrollbars, `scrollbar-gutter`, arrow buttons, hover, auto-hide, RTL placement,
   bars for containers inside transforms, the root's `overflow` for the viewport bar.
-- [ ] (claimed: claude) M3.12: security review of networking and resource loading, fuzz targets for
+- [x] M3.12: security review of networking and resource loading, fuzz targets for
   the sniffer, redirects and URL policy, findings fixed and recorded.
+  Done: fuzz targets `sniff`, `redirects`, `url_policy` and `http_headers` (also in the libFuzzer
+  CI job); four fixes, each with a test: HTTP-whitespace-only `Content-Type` trimming, link clicks
+  to `file:` from web pages blocked, `nosniff` applied to stylesheets and images, `read_body` no
+  longer panics on a broken reader; `tests/net_security.rs`; the "M3.12 review" table in
+  SECURITY_MODEL. Remaining gaps listed there (userinfo to custom fetchers, `file:` in
+  `OpenInNewViewRequested`, sniffer subset, `file:` symlink race).
 
 - [ ] (claimed: claude) Responsive images: `srcset` (`x` and `w` descriptors), `sizes`,
   `<picture>` with `<source media type srcset>`, density-corrected natural size, `alt` text for

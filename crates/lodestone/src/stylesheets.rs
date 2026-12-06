@@ -670,11 +670,9 @@ fn fetch_network_body(
     if !(200..300).contains(&response.response.status) {
         return Err(false);
     }
-    if let Some(ct) = response.content_type() {
-        let essence = ct.split(';').next().unwrap_or("").trim();
-        if !essence.eq_ignore_ascii_case("text/css") {
-            return Err(false);
-        }
+    // `text/css`, or no type at all unless `X-Content-Type-Options: nosniff` is set.
+    if !lode_net::sniff::stylesheet_allowed(response.content_type(), response.nosniff()) {
+        return Err(false);
     }
     response.read_body().map_err(|_| false)
 }
