@@ -203,8 +203,7 @@ Networking targets (phase 6 M3.12), each with a structure-aware generator in `cr
   targets and nonces. Invariants: no panic, the policy count cap, an empty policy allows everything,
   `'none'` as the first directive never allows (URL or inline), however the rest looks.
 
-CI's libFuzzer list needs `sniff`, `redirects`, `url_policy`, `http_headers` and `csp` added (`fuzz/Cargo.toml` has the
-entries).
+CI's `fuzz-libfuzzer` job runs every target in `fuzz/Cargo.toml`, `csp` included.
 
 Recorded runs (release build, `target/release/lode-fuzz <target> --iterations N --seed S`, 2026-12-06, after the fixes
 below; every run 0 failures):
