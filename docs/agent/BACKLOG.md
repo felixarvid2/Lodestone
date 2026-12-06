@@ -1141,6 +1141,16 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   pending at the build, `LoadFinished` waits for sheets, `stop()` and navigation cancel.
   `Immediate` mode stays inline with the shared 2 s budget. No `load`/`error` events, no preload.
 
+- [ ] (claimed: claude) Form controls, part 3: submission (GET, POST urlencoded, `formaction` /
+  `formmethod`, implicit submission, POST redirects per fetch, no silent re-POST), reset buttons and
+  `<label>` activation.
+- [ ] (claimed: claude) Cookies: opt-in in-memory `CookieJar` (RFC 6265bis) for the built-in
+  `HttpFetcher`, third-party cookies blocked, caps, shell `--cookies`.
+- [ ] (claimed: claude) Overlay scrollbars for the viewport and scroll containers (thumb drag, track
+  paging, `scrollbar-width`, `scrollbar-color`).
+- [ ] (claimed: claude) M3.12: security review of networking and resource loading, fuzz targets for
+  the sniffer, redirects and URL policy, findings fixed and recorded.
+
 ## CSS, layout and paint, part 13
 
 - [ ] `scroll-margin-*` and `scroll-padding-*` (with the logical and shorthand forms), used when
