@@ -538,3 +538,15 @@ fn http_headers_target_hostile_headers() {
         }
     }
 }
+
+/// Fuzz input slow-seed165-iter8809 (3.3 s in release): ~150 nested bordered spans over many
+/// lines gave lines x depth inline box fragments (capped by `MAX_INLINE_BOX_FRAGMENTS`).
+#[test]
+fn many_lines_in_deeply_nested_bordered_spans() {
+    let style = "border-radius:50%;border:2px solid red;padding:1px;opacity:0.99";
+    let leaf = "word ".repeat(6000);
+    run_all(
+        "nested bordered spans",
+        &page("", &nest("span", style, 150, &leaf)),
+    );
+}
