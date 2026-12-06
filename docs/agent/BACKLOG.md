@@ -1104,8 +1104,14 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   highlight painting with `::selection`, `View::selected_text()` and a copy event for the embedder.
 - [ ] (claimed: claude) `@font-face`, part 2: WOFF2 (Brotli, transformed `glyf`/`loca`/`hmtx`) with
   caps and a fuzz target.
-- [ ] (claimed: claude) M3.11: display-list bin index for raster (identical pixels with and without)
+- [x] M3.11: display-list bin index for raster (identical pixels with and without)
   and raster timings at 1920x1080.
+  Done: the existing `DisplayIndex` (interval tree over item extents; push/pop items always
+  visited) is kept and verified by a seeded random-list test (byte-identical pixels with and without
+  the index); `rasterize_viewport_counted` and `View` raster counters; timings in
+  `docs/design/PHASE6_NETWORK_INPUT.md` (3501 items over 50 000 px: the index visits 469, raster time
+  is pixel-bound at about 15-24 ms on a loaded VM); decision: no tall backing buffer or wgpu yet.
+  Not done: skipping whole groups outside the viewport.
 - [x] Asynchronous `<link rel=stylesheet>`: render without waiting for sheets that
   arrive after a deadline, restyle on arrival, keep cascade order by document position, and
   `LoadFinished` after pending sheets (no flash of unstyled content inside the first budget).
