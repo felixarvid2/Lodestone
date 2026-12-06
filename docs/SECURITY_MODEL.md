@@ -774,6 +774,17 @@ for M3.2.
   dropped, results of an old page ignored by generation), so a page cannot use up the next page's
   budget. A hostile server can keep an image pending for 120 s, which delays `LoadFinished`
   (it waits for images) but never `pump()`.
+- Image documents (`lodestone::image_document`): a document response whose type is `image/png`,
+  `jpeg`, `gif` or `webp` (declared, or sniffed from the signature when the type is missing or
+  generic) renders as a synthetic document. SVG and BMP stay `NotRenderable`. The body is decoded
+  once, on the embedder thread when the navigation commits (like `data:` and `file:` images), under
+  the same limits as an `<img>` (16 MiB encoded, 16384 px per side, 2^25 px; the document fetch is
+  also bounded by `max_document_bytes`), and handed to the page's image map under the document URL:
+  no second request is made, also when the decode failed (a broken image with its `alt` text). The
+  document is built as escaped HTML text (name and URL escaped as text and attribute values) with
+  no script, no `<link>`, no `@import` and no URL besides the one `<img src>`, so a hostile URL or
+  file name cannot inject markup or cause a request. The click toggle only sets or removes one
+  class on that `<img>` through the DOM mutation API. No new cap was added.
 - Paint: an image is a pattern over the content box, so its work is bounded by the box area,
   clipped to the surface. A replaced element's size comes from its image and the style, clamped
   to the layout coordinate bound like every other length.

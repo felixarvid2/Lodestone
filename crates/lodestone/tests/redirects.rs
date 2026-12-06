@@ -348,14 +348,11 @@ fn a_missing_type_is_sniffed() {
             mime: "application/octet-stream".into()
         })
     );
-    // An image is not a document (images as documents are not implemented).
-    let (_, events) = load_one(&mock, "http://a.test/i");
-    assert_eq!(
-        failure(&events),
-        Some(LoadError::NotRenderable {
-            mime: "image/png".into()
-        })
-    );
+    // A sniffed image is an image document (this body is a truncated PNG: it is broken, the
+    // title is the name only).
+    let (v, events) = load_one(&mock, "http://a.test/i");
+    assert_eq!(failure(&events), None);
+    assert_eq!(v.title().as_deref(), Some("i"));
 }
 
 #[test]

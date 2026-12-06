@@ -91,6 +91,8 @@ pub(crate) struct PointerState {
     pub(crate) control_press: Option<NodeId>,
     /// The `details` a primary press started on the summary of (see the `details` module).
     pub(crate) details_press: Option<NodeId>,
+    /// The element a primary press hit, for the click of an image document.
+    image_press: Option<NodeId>,
     /// The range slider a primary press started on; moving sets its value (see `forms`).
     pub(crate) range_drag: Option<NodeId>,
     /// The text field or textarea a primary press put the caret in; moving selects (see `forms`).
@@ -215,6 +217,7 @@ impl View {
             self.set_active(target.as_ref().map(|t| t.element));
             self.forms_press(target.as_ref().map(|t| t.element), x, y);
             self.details_press(x, y);
+            self.pointer.image_press = target.as_ref().map(|t| t.element);
         }
         self.pointer.press = target
             .as_ref()
@@ -233,6 +236,10 @@ impl View {
             self.set_active(None);
             self.forms_release(target.as_ref().map(|t| t.element));
             self.details_release(x, y);
+            let pressed = self.pointer.image_press.take();
+            if let Some(t) = &target {
+                self.image_document_click(pressed, t.element);
+            }
         }
         let press = match self.pointer.press {
             Some((b, link)) if b == button => {
