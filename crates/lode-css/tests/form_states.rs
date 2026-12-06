@@ -203,3 +203,94 @@ fn ua_styles_of_controls() {
     let st = compute_styles(&d, &[user_agent_stylesheet(), &sheet]);
     assert_eq!(st.get(n).unwrap().width, LengthPercentageAuto::Px(50.0));
 }
+
+fn px(v: LengthPercentageAuto) -> f32 {
+    match v {
+        LengthPercentageAuto::Px(v) => v,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn ua_styles_of_range_color_file_progress_and_meter() {
+    let range = style_of("input", &[("type", "range")]);
+    assert_eq!(range.display, Display::InlineBlock);
+    assert_eq!((px(range.width), px(range.height)), (129.0, 16.0));
+    // `size` does not widen a slider: it is not a text field.
+    assert_eq!(
+        px(style_of("input", &[("type", "RANGE"), ("size", "5")]).width),
+        129.0
+    );
+    let color = style_of("input", &[("type", "color")]);
+    assert_eq!((px(color.width), px(color.height)), (50.0, 27.0));
+    // A file input is a button-like box that looks disabled, not a white text field.
+    let file = style_of("input", &[("type", "file")]);
+    assert_eq!(file.display, Display::InlineBlock);
+    assert_eq!(
+        file.background_color,
+        Color {
+            r: 239,
+            g: 239,
+            b: 239,
+            a: 255
+        }
+    );
+    assert_eq!(
+        file.color,
+        Color {
+            r: 84,
+            g: 84,
+            b: 84,
+            a: 255
+        }
+    );
+    for name in ["progress", "meter"] {
+        let s = style_of(name, &[]);
+        assert_eq!(s.display, Display::InlineBlock, "{name}");
+        // 10em by 1em at the default 16px.
+        assert_eq!((px(s.width), px(s.height)), (160.0, 16.0), "{name}");
+    }
+}
+
+#[test]
+fn ua_dialog_is_hidden_unless_open_and_centred_when_open() {
+    assert_eq!(style_of("dialog", &[]).display, Display::None);
+    let open = style_of("dialog", &[("open", "")]);
+    assert_eq!(open.display, Display::Block);
+    assert_eq!(open.position, Position::Absolute);
+    assert_eq!(
+        open.background_color,
+        Color {
+            r: 255,
+            g: 255,
+            b: 255,
+            a: 255
+        }
+    );
+    assert_eq!(
+        open.color,
+        Color {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255
+        }
+    );
+    // An author rule can still show it.
+    let (mut d, b) = body();
+    let n = el(&mut d, b, "dialog", &[]);
+    let sheet = parse_stylesheet("dialog { display: block }", Origin::Author);
+    let st = compute_styles(&d, &[user_agent_stylesheet(), &sheet]);
+    assert_eq!(st.get(n).unwrap().display, Display::Block);
+}
+
+#[test]
+fn indeterminate_matches_a_progress_without_a_usable_value() {
+    let (mut d, b) = body();
+    let none = el(&mut d, b, "progress", &[]);
+    let junk = el(&mut d, b, "progress", &[("value", "x")]);
+    let some = el(&mut d, b, "progress", &[("value", "0.3")]);
+    assert!(matches(&d, none, ":indeterminate"));
+    assert!(matches(&d, junk, ":indeterminate"));
+    assert!(!matches(&d, some, ":indeterminate"));
+}

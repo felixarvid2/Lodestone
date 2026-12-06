@@ -85,6 +85,8 @@ pub(crate) struct PointerState {
     pub(crate) control_press: Option<NodeId>,
     /// The `details` a primary press started on the summary of (see the `details` module).
     pub(crate) details_press: Option<NodeId>,
+    /// The range slider a primary press started on; moving sets its value (see `forms`).
+    pub(crate) range_drag: Option<NodeId>,
     /// The text field or textarea a primary press put the caret in; moving selects (see `forms`).
     pub(crate) field_drag: Option<NodeId>,
     /// The scrollbar thumb being dragged (see the `scrollbar` module).

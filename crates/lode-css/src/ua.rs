@@ -1,5 +1,7 @@
 //! The built-in user-agent stylesheet, modelled on the HTML standard's "Rendering" section.
 //!
+//! `dialog` is the non-modal one: `showModal`, the top layer and `::backdrop` need script and are not modelled.
+//!
 //! Limitations: `details` / `summary` rendering is partly in box generation (closed details); links use `a[href]` rather than `:any-link` (same match, no `:visited`); `sub`/`sup`
 //! the presentational table attributes (`border`, `cellpadding`, `valign`, ...) are not mapped; `big`/`small` use `larger`/`smaller` (x1.2).
 
@@ -100,6 +102,32 @@ input[type=checkbox i], input[type=radio i] {
   border: 0 none; background: none; cursor: default; overflow: visible
 }
 input[type=hidden i] { display: none }
+/* `input type=range`, `color` and `file`, `progress` and `meter` (HTML §15.5). Range, colour,
+   progress and meter are replaced boxes that paint themselves (lode-paint `controls`); the file
+   input is a button-like box with the generated text "Choose file  No file chosen" that looks
+   disabled (there is no file picker). */
+input[type=range i] {
+  box-sizing: content-box; width: 129px; height: 16px; margin: 2px; padding: 0; border: 0 none;
+  background: none; cursor: default; overflow: visible
+}
+input[type=color i] {
+  box-sizing: border-box; width: 50px; height: 27px; margin: 0; padding: 4px 2px;
+  border: 1px solid #767676; border-radius: 3px; background-color: #efefef; cursor: default;
+  overflow: visible
+}
+input[type=file i] {
+  box-sizing: border-box; background-color: #efefef; border: 2px outset #cfcfcf; border-radius: 3px;
+  padding: 1px 6px; color: #545454; cursor: default; overflow: hidden
+}
+progress, meter {
+  display: inline-block; box-sizing: content-box; width: 10em; height: 1em; margin: 0;
+  padding: 0; border: 0 none; background: none; vertical-align: -0.2em; cursor: default
+}
+dialog:not([open]) { display: none }
+dialog {
+  position: absolute; inset-inline: 0; width: fit-content; height: fit-content; margin: auto;
+  border: solid; padding: 1em; background-color: #fff; color: #000
+}
 option, optgroup { display: none }
 input:disabled, textarea:disabled, select:disabled { color: #545454; background-color: #ebebeb; cursor: default }
 button:disabled, input[type=submit i]:disabled, input[type=reset i]:disabled, input[type=button i]:disabled {
