@@ -114,10 +114,18 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   beside, takes no flow space, does not advance the parent's height, adds nothing to its intrinsic
   widths, does not collapse margins (`MAX_FLOATS` 128 per block, then in flow) and paints in tree
   order; 12 layout tests and 6 CSS tests. Text paints over a float until part 1b shortens lines.
-- [ ] Floats, part 1b: lines shortened around floats: a line starts after the left floats and
-  ends before the right floats whose margin box contains its top edge, floats reach the nested
-  blocks that do not establish a block formatting context, and a word that does not fit beside a
-  float moves the line below it.
+- [x] Floats, part 1b-i: lines shortened around floats: a line starts after the left floats and
+  ends before the right floats whose margin box contains its top edge, and floats reach the nested
+  blocks that do not establish a block formatting context. Done: `Floats` keeps the absolute
+  margin boxes of one formatting context and is handed down to `layout_block_in` / `flow_blocks` /
+  `flow_inline` / `flow_multicol`; a box that establishes a BFC gets a fresh set; the float set
+  lives through the containing block's whole flow, so a float laid out in a nested block is placed
+  beside the outer ones; `InlineContext::line_bounds` shortens the line for fitting,
+  `text-align`, `text-indent`, justification, `text-overflow` and `overflow-wrap`, and
+  `layout_inline` takes a `LineArea` (content box plus floats). 8 new layout tests, 3 end-to-end
+  pixel tests, and a hostile-size robustness test. `MAX_FLOATS` stays 128 per formatting context.
+- [ ] Floats, part 1b-ii: a word that does not fit beside a float moves the line below it (the
+  line's top edge is then recomputed against the floats and the loop skips at least one float).
 - [ ] Floats, part 2: `clear` and the block formatting context that floats establish.
 - [x] `text-indent` and `letter-spacing`. Done: first-line indent (length, percentage, calc, negative)
   and per-cluster spacing in layout widths and painted advances; `hanging` and `each-line` are invalid.

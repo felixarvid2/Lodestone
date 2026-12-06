@@ -112,6 +112,11 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
     threshold. Each `BoxNode` now memoizes its content measure, so the same input takes about
     410 ms in a release fuzz run; `nested_wrapping_flex_measures_each_box_once` is the regression
     test.
+- Floats are bounded per block formatting context: at most 128 are placed per context
+  (`MAX_FLOATS`), and each line scans that set once to find its shortened width, so line breaking
+  stays linear. Float sizes and margins are clamped finite; `hostile_float_sizes_stay_finite` and
+  `hostile_float_sizes_do_not_break_line_shortening` in `lode-layout`'s float tests cover huge and
+  infinite values.
 - Adversarial pages can hit the matching budget. Selectors that still need an ancestor walk then
   stop matching. This is a deliberate deviation that affects only such pages.
 - The `~` combinator scans at most 512 sibling steps per match. `a ~ b` does not match when the
@@ -137,8 +142,8 @@ viewport, fully opaque, `document_height()` finite and >= 0, `scroll_y()` within
 - The generators cover the newer features too: `calc()`/`min()`/`max()`/`clamp()` (including
   division by zero and overflow), `var()` chains and cycles, `@media` queries and nesting,
   `:is()`/`:not()`/`+`/`~` selectors, `border-radius`, `opacity`, `overflow`, `position` offsets,
-  `font` shorthand, list-style types, `<ol start>`/`type`/`reversed`, and 3 to 600 levels of
-  nested boxes with those styles.
+  `float` (huge widths, heights and margins), `font` shorthand, list-style types,
+  `<ol start>`/`type`/`reversed`, and 3 to 600 levels of nested boxes with those styles.
 - Confirmed bugs found this way get a test in `crates/lode-fuzz/tests/regressions.rs` (use
   `#[ignore = "BUG: ..."]` until fixed). The file also holds hand-picked adversarial inputs for
   the features above (deep calc, var() cycles and fallback chains, 3000 nested

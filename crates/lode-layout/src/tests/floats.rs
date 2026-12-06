@@ -1,5 +1,6 @@
-//! Floats, part 1a: the placement of block boxes with `float: left | right` and their effect
-//! on the flow. Lines are not shortened around them yet (part 1b).
+//! Floats, part 1b-i: the placement of block boxes with `float: left | right` and the lines
+//! shortened beside them (CSS 2.1 §9.5). A word that does not fit beside a float does not move
+//! the line below it yet (part 1b-ii).
 //!
 //! Fake metrics at 16px: 8px per character, a line is 19.2px tall.
 
@@ -231,4 +232,167 @@ fn a_float_inside_a_float_is_placed_in_its_parent() {
     // The outer float's margins do not collapse with the inner box's (it is a formatting
     // context root), but it does not contain the inner float yet (part 2).
     assert_eq!(get(&t, outer).dimensions.content.height, 0.0);
+}
+
+// ---------------------------------------------------------------- line shortening (part 1b-i)
+
+#[test]
+fn lines_start_after_a_left_float_and_use_the_remaining_width() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized_float(Float::Left, 100.0, 50.0));
+    let p = d.el(body, "p", block());
+    d.text(p, &"x ".repeat(300));
+    let t = d.layout();
+    let lines = &get(&t, p).lines;
+    // Beside the float: 700px wide (87 characters of 8px), starting at its right edge.
+    assert_eq!(lines[0].rect.x, 100.0);
+    assert_eq!(lines[0].rect.width, 700.0);
+    assert_eq!(lines[0].fragments[0].origin.x, 100.0);
+    assert_eq!(lines[0].fragments[0].text.chars().count(), 87);
+    // Lines whose top edge is below the float use the whole width.
+    let below = lines
+        .iter()
+        .find(|l| l.rect.y >= 50.0)
+        .expect("a line below");
+    assert_eq!(below.rect.x, 0.0);
+    assert_eq!(below.rect.width, 800.0);
+}
+
+#[test]
+fn lines_end_before_a_right_float() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized_float(Float::Right, 100.0, 40.0));
+    let p = d.el(body, "p", block());
+    d.text(p, &"xx ".repeat(100));
+    let t = d.layout();
+    let lines = &get(&t, p).lines;
+    assert_eq!(lines[0].rect.x, 0.0);
+    assert_eq!(lines[0].rect.width, 700.0);
+    assert_eq!(lines[0].fragments[0].origin.x, 0.0);
+}
+
+#[test]
+fn two_floats_shorten_a_line_from_both_sides() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized_float(Float::Left, 100.0, 40.0));
+    d.el(body, "div", sized_float(Float::Right, 150.0, 40.0));
+    let p = d.el(body, "p", block());
+    d.text(p, &"xx ".repeat(100));
+    let t = d.layout();
+    let lines = &get(&t, p).lines;
+    assert_eq!(lines[0].rect.x, 100.0);
+    assert_eq!(lines[0].rect.width, 550.0);
+}
+
+#[test]
+fn floats_reach_the_nested_blocks_of_the_same_formatting_context() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized_float(Float::Left, 120.0, 40.0));
+    let outer = d.el(body, "div", block());
+    let inner = d.el(outer, "div", block());
+    d.text(inner, &"xx ".repeat(100));
+    let t = d.layout();
+    let lines = &get(&t, inner).lines;
+    assert_eq!(lines[0].rect.x, 120.0);
+    assert_eq!(lines[0].rect.width, 680.0);
+    // The nested block is moved to the float's right edge in x only through its lines.
+    assert_eq!(get(&t, inner).dimensions.content.x, 0.0);
+}
+
+#[test]
+fn a_float_inside_a_nested_block_shortens_the_lines_after_it() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let outer = d.el(body, "div", block());
+    d.el(outer, "div", sized_float(Float::Left, 100.0, 40.0));
+    let p = d.el(outer, "p", block());
+    d.text(p, &"xx ".repeat(100));
+    let t = d.layout();
+    let lines = &get(&t, p).lines;
+    assert_eq!(lines[0].rect.x, 100.0);
+    assert_eq!(lines[0].rect.width, 700.0);
+}
+
+#[test]
+fn a_block_formatting_context_is_not_shortened_by_an_outer_float() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized_float(Float::Left, 100.0, 40.0));
+    let scroller = d.el(
+        body,
+        "div",
+        with(block(), |s| {
+            s.overflow_x = Overflow::Hidden;
+            s.overflow_y = Overflow::Hidden;
+        }),
+    );
+    d.text(scroller, &"xx ".repeat(100));
+    let t = d.layout();
+    let lines = &get(&t, scroller).lines;
+    assert_eq!(lines[0].rect.x, 0.0);
+    assert_eq!(lines[0].rect.width, 800.0);
+}
+
+#[test]
+fn a_float_inside_a_nested_block_does_not_reach_an_inline_block() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let outer = d.el(body, "div", block());
+    d.el(outer, "div", sized_float(Float::Left, 100.0, 40.0));
+    let p = d.el(outer, "p", block());
+    let ib = d.el(
+        p,
+        "span",
+        with(inline(), |s| s.display = Display::InlineBlock),
+    );
+    d.text(ib, &"xx ".repeat(100));
+    let t = d.layout();
+    // The inline-block starts after the float like any atomic inline, but its own lines are
+    // not shortened: it is a formatting context of its own.
+    let ib_box = get_any(&t, ib);
+    assert!(ib_box.lines[0].rect.x >= 100.0);
+}
+
+#[test]
+fn text_align_right_and_text_indent_use_the_shortened_width() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized_float(Float::Left, 100.0, 40.0));
+    let p = d.el(
+        body,
+        "p",
+        with(block(), |s| {
+            s.text_align = TextAlign::Right;
+            s.text_indent = lode_css::LengthPercentage::Px(20.0);
+        }),
+    );
+    d.text(p, "aa");
+    let t = d.layout();
+    let line = &get(&t, p).lines[0];
+    // The first line starts at the float's right edge plus the indent; "aa" is 16px and the
+    // right edge is at 800.
+    assert_eq!(line.rect.x, 120.0);
+    assert_eq!(line.rect.width, 680.0);
+    assert_eq!(line.fragments[0].origin.x, 784.0);
+}
+
+#[test]
+fn hostile_float_sizes_do_not_break_line_shortening() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized_float(Float::Left, 1e30, 1e30));
+    d.el(body, "div", sized_float(Float::Right, 1e30, 1e30));
+    let p = d.el(body, "p", block());
+    d.text(p, &"x".repeat(100));
+    let t = d.layout();
+    let line = &get(&t, p).lines[0];
+    assert!(
+        line.rect.x.is_finite() && line.rect.width.is_finite(),
+        "{line:?}"
+    );
+    assert!(line.rect.width >= 0.0);
 }

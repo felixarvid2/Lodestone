@@ -440,9 +440,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `inline-block`, flex items and containers, table cells and out-of-flow boxes (and
   the root) do not collapse margins with their in-flow children and are never collapsed
   through. Floats themselves establish one (`float` other than `none` in
-  `establishes_bfc` in `lode-layout`'s `block.rs`, and `Flow::Float`). Limits: a BFC still
-  neither contains nor avoids floats (float containment is part 2 of the floats work); `contain`
-  does not exist yet. `transform` and `filter` do not establish one (they make a stacking
+  `establishes_bfc` in `lode-layout`'s `block.rs`, and `Flow::Float`), and each such context
+  keeps its own floats, so an outer float does not shorten the lines inside one. Limits: a BFC
+  still neither contains nor avoids floats (float containment is part 2 of the floats work);
+  `contain` does not exist yet. `transform` and `filter` do not establish one (they make a stacking
   context and a containing block), so margins collapse through them as in browsers.
 - Inline text, greedy line breaking, whitespace processing, `text-align`: **Implemented**
   (minimal scope).
@@ -582,18 +583,24 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `text-top` / `text-bottom` use the font ascent / descent (the margin box for an inline-block),
   extra height from a `top` / `bottom` box is added below the baseline. In table cells
   `vertical-align` aligns the cell's content (see Tables, part 2).
-- Floats (`float: left | right`, CSS 2.1 §9.5): **Partial** (part 1a; part 1b shortens lines).
+- Floats (`float: left | right`, CSS 2.1 §9.5): **Partial** (part 1b-i; 1b-ii moves a line below
+  a float, part 2 adds `clear` and containment).
   `float: left | right | none` (not inherited; `inline-start`/`inline-end` invalid) blockifies
   `display` per §9.7 and computes to `none` on absolute/fixed boxes. A float is generated in its
   parent's flow order like a block, with its §10.3.5 width (shrink-to-fit when `auto`, auto
   margins 0), placed at the flow position (the top of the next line box) against the left or right
   content edge and below the floats laid out before it that it does not fit beside. Its margins do
   not collapse, it takes no flow space, it does not advance the parent's height and it adds nothing
-  to the parent's intrinsic widths; at most 128 floats are laid out per block
+  to the parent's intrinsic widths; at most 128 floats are laid out per block formatting context
   (`MAX_FLOATS`), further ones stay in flow. A float is a block formatting context root, paints
-  in tree order with the in-flow content and is not a containing block. Deviations (part 1a): lines
-  are not shortened around floats yet, so text paints over their place in the flow; a float only
-  reaches the block containers laid out directly in its parent's flow; only block-level block boxes
+  in tree order with the in-flow content and is not a containing block. The floats of one
+  formatting context are kept in one absolute-coordinate set that the nested blocks laid out in it
+  share, so a line starts after the left floats and ends before the right floats whose margin box
+  contains its top edge (fitting, `text-align`, `text-indent`, justification, `text-overflow` and
+  `overflow-wrap` all use that width), and a float laid out in a nested block is placed beside the
+  outer ones. Deviations: a line is shortened by the floats at its top edge only (its height is not
+  known while it is filled); a word that does not fit beside a float overflows the shortened line
+  instead of moving the line below the float (part 1b-ii); only block-level block boxes
   float (a floated flex container, grid or table is laid out in flow); float containment and
   `clear` are not implemented (part 2).
 - Not supported: `clear`, float containment, `float` drop caps.
