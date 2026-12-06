@@ -1216,8 +1216,13 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   navigation, policy-checked), and favicon discovery (`<link rel=icon>` as a `ViewEvent`).
 - [ ] (claimed: claude) Form controls, part 5 (rendering): `<progress>`, `<meter>`, `input
   type=range` (with dragging and keys), `type=color` as a swatch, and `<dialog open>` rendering.
-- [ ] (claimed: claude) Page zoom: `View::set_zoom` scaling CSS px (layout, text, images, hit
+- [x] Page zoom: `View::set_zoom` scaling CSS px (layout, text, images, hit
   testing, scroll positions kept proportional), with `@media` resolution and width reflecting it.
+  Done: `View::set_zoom`/`zoom`/`effective_scale` (0.25..=5.0, non-finite ignored); the effective
+  scale is the scale factor times the zoom, so layout, `@media`, `vw`/`vh`, raster, hit testing
+  and `srcset` follow; API coordinates are CSS px of the zoomed layout; the page scroll keeps its
+  fraction of the document height, container offsets keep their CSS px; Ctrl+=/Ctrl+-/Ctrl+0 in
+  `lode-shell`. Not done: text-only zoom, per-site zoom, pinch zoom.
 
 ## CSS, layout and paint, part 13
 
