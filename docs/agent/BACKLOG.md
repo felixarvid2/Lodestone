@@ -1218,8 +1218,16 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   under the selection; recomputed after relayout; the active match scrolls into view through
   nested containers; caps of 1000 matches, 256-char queries and 4M chars searched. Not done:
   regex, diacritic folding, form field values, a Ctrl+F prompt in `lode-shell`.
-- [ ] (claimed: claude) `<meta http-equiv=refresh>` and the `Refresh` header (delayed same-view
+- [x] `<meta http-equiv=refresh>` and the `Refresh` header (delayed same-view
   navigation, policy-checked), and favicon discovery (`<link rel=icon>` as a `ViewEvent`).
+  Done: spec parser for the declarative refresh `content`; the `Refresh` header wins, else the
+  first valid meta at load (later mutations ignored); the timer starts at the first `pump` after
+  the commit and drives `next_wakeup`; `NavigationCause::Refresh`, replace for delay 0 or the same
+  URL; policy-checked at fire time; cancelled by other navigations and `stop()`; delays over 24 h
+  ignored, at most 20 instant refreshes in a row. `ViewEvent::FaviconChanged` with the best
+  `rel=icon`/`apple-touch-icon` candidate (`sizes` any or 32x32, else the first), policy-filtered,
+  sent when the pick changes (also after mutations). Not done: fetching the icon, a
+  `/favicon.ico` fallback, `theme-color`.
 - [ ] (claimed: claude) Form controls, part 5 (rendering): `<progress>`, `<meter>`, `input
   type=range` (with dragging and keys), `type=color` as a swatch, and `<dialog open>` rendering.
 - [x] Page zoom: `View::set_zoom` scaling CSS px (layout, text, images, hit
