@@ -1450,16 +1450,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     .clearance(child.style.clear, hypothetical)
             };
             if floated {
-                let r = match ready.take() {
-                    Some((j, r)) if j == i => *r,
-                    _ => {
-                        let y = finite(st.cursor + st.pending.resolve() + clearance);
-                        self.layout_float(child, child_cb, y)
-                    }
+                let early = match ready.take() {
+                    Some((j, r)) if j == i => Some(r),
+                    _ => None,
                 };
-                st.abs.extend(r.abs);
-                // Floats paint in tree order with the in-flow content (see `lode-paint`).
-                st.children.push(r.layout);
+                self.flow_float(child, child_cb, clearance, early, st);
                 continue;
             }
             // A block that establishes a block formatting context does not overlap the floats
@@ -1499,6 +1494,31 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         if last_range {
             st.record_abs(b, g, usize::MAX, finite(st.cursor + st.pending.resolve()));
         }
+    }
+
+    /// Places the float `child` of [`Self::flow_blocks_range`] (laid out now, or `early` when it
+    /// was laid out ahead of its turn beside the preceding text). A separate function so that its
+    /// `BlockResult` does not enlarge the frame of the recursive block flow: that frame is on the
+    /// stack once per nesting level (up to [`crate::MAX_DEPTH`]).
+    #[inline(never)]
+    fn flow_float<'b>(
+        &self,
+        child: &'b BoxNode,
+        child_cb: ContainingBlock,
+        clearance: f32,
+        early: Option<Box<BlockResult<'b>>>,
+        st: &mut Flowed<'b>,
+    ) {
+        let r = match early {
+            Some(r) => *r,
+            None => {
+                let y = finite(st.cursor + st.pending.resolve() + clearance);
+                self.layout_float(child, child_cb, y)
+            }
+        };
+        st.abs.extend(r.abs);
+        // Floats paint in tree order with the in-flow content (see `lode-paint`).
+        st.children.push(r.layout);
     }
 
     /// When `next`, the float after the anonymous block `child` whose layout is `r`, fits beside

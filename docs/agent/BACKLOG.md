@@ -1266,6 +1266,14 @@ DeepSeek agents skip them.
   a right click (secondary button) emits `ViewEvent::ContextMenuRequested` and does not activate
   links; `lode-shell` gets Alt+Left/Right (back/forward), F5 (reload) and Escape (stop).
 
+- [ ] (claimed: claude) Layout stack budget: in debug builds the recursive block, table, flex
+  and grid layout uses about 7 to 8 KiB of stack per nesting level, so `MAX_DEPTH` (256) levels
+  need close to 2 MiB, the default test-thread stack (`lode-fuzz` generated inputs overflowed it
+  by a few percent before the float placement moved out of `flow_blocks_range`). Shrink the
+  remaining large frames (`layout_block`, `layout_cell`, `layout_table`, `measure_item`,
+  `layout_grid`) or run layout on a thread with a known stack size, and add a test that lays out
+  `MAX_DEPTH` nested tables, grids and flex boxes on a 1.5 MiB stack in a debug build.
+
 ## CSS, layout and paint, part 13
 
 - [ ] `scroll-margin-*` and `scroll-padding-*` (with the logical and shorthand forms), used when
