@@ -12,6 +12,7 @@ mod bidi;
 mod border_image;
 mod calc;
 mod cascade;
+mod change;
 mod clip_path;
 mod color4;
 mod container;
@@ -29,6 +30,7 @@ mod media;
 mod parser;
 mod properties;
 mod registered;
+mod restyle;
 mod scope;
 mod selector;
 mod sizes;
@@ -44,6 +46,7 @@ mod varmap;
 use crate::properties::Prop;
 pub use aspect::{MAX_ASPECT_RATIO, MIN_ASPECT_RATIO};
 pub use bidi::{MAX_AUTO_DIR_VISITS, first_strong};
+pub use change::{ChangeKind, PAINT_ONLY_PROPERTIES, classify, paints_background_image};
 pub use clip_path::MAX_CLIP_PATH_POINTS;
 pub use content::{
     ContentItem, CounterOp, MAX_CONTENT_ITEMS, MAX_COUNTER_ENTRIES, MAX_QUOTE_BYTES,
@@ -69,6 +72,9 @@ pub use font_features::{
 };
 pub use properties::{Declaration, MAX_BOX_SHADOWS, MAX_CONTAINER_NAMES, MAX_CONTENT_BYTES};
 pub use registered::{MAX_INITIAL_TOKENS, MAX_PROPERTY_RULES, MAX_REGISTRATIONS, MAX_SYNTAX_BYTES};
+pub use restyle::{
+    DirtyKind, DirtyRoot, MAX_RESTYLE_ROOTS, RestyleOutcome, restyle, roots_from_mutations,
+};
 pub use sizes::{MAX_SIZES_ENTRIES, source_size};
 pub use transform::MAX_TRANSFORM_FUNCTIONS;
 
@@ -2504,6 +2510,44 @@ pub struct StyledDocument {
     first_line_pseudo: HashMap<(usize, PseudoElement), ComputedStyle>,
     /// The counter styles of the document (`@counter-style` rules over the predefined ones).
     counter_styles: Arc<CounterStyles>,
+    /// Per element (by arena index): what its children inherit besides the computed style, and
+    /// its custom properties. Kept for [`restyle`], which compares them with the new ones.
+    extras: Vec<Option<cascade::Extra>>,
+    vars: Vec<Option<varmap::VarMap>>,
+    /// What the walk that made this document knew, for [`restyle`].
+    inc: Option<cascade::IncState>,
+}
+
+impl PseudoSet {
+    /// What a change from `old` to `new` needs: the boxes change if a generated box appeared or
+    /// vanished, a `::selection`-only change is painted, anything else relays out (the boxes of
+    /// a layout carry copies of their styles).
+    pub(crate) fn change_kind(old: &PseudoSet, new: &PseudoSet) -> ChangeKind {
+        if old.before.is_some() != new.before.is_some()
+            || old.after.is_some() != new.after.is_some()
+            || old.marker.is_some() != new.marker.is_some()
+            || old.first_letter.is_some() != new.first_letter.is_some()
+        {
+            return ChangeKind::BoxTree;
+        }
+        let mut same_selection = old.clone();
+        same_selection.selection = new.selection;
+        if same_selection == *new {
+            ChangeKind::Paint
+        } else {
+            ChangeKind::Layout
+        }
+    }
+}
+
+/// The generated-box styles of one element (see [`StyledDocument::pseudos`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PseudoSet {
+    before: Option<ComputedStyle>,
+    after: Option<ComputedStyle>,
+    marker: Option<ComputedStyle>,
+    first_letter: Option<FirstLetterEntry>,
+    selection: Option<SelectionStyle>,
 }
 
 /// What a `::selection` rule declares (CSS Pseudo-Elements 4 §3.2; only these two properties
@@ -2517,7 +2561,7 @@ pub struct SelectionStyle {
 
 /// The `::first-letter` style of one element: computed against the element, computed against
 /// its first-line style (when it has one), and the longhands the rules declared.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct FirstLetterEntry {
     style: ComputedStyle,
     in_first_line: Option<ComputedStyle>,
@@ -2562,6 +2606,9 @@ impl StyledDocument {
             selection: HashMap::new(),
             first_line_pseudo: HashMap::new(),
             counter_styles: Arc::new(CounterStyles::default()),
+            extras: vec![None; node_count],
+            vars: vec![None; node_count],
+            inc: None,
         }
     }
     /// The lowercase `font-family` names (the named families before the first generic keyword)
@@ -2799,10 +2846,94 @@ impl StyledDocument {
         self.styles.get(id.index()).and_then(|s| s.as_ref())
     }
     pub fn set(&mut self, id: NodeId, style: ComputedStyle) {
+        self.replace(id, style);
+    }
+
+    /// Stores `style` and returns the one it replaces.
+    pub(crate) fn replace(&mut self, id: NodeId, style: ComputedStyle) -> Option<ComputedStyle> {
         if id.index() >= self.styles.len() {
             self.styles.resize(id.index() + 1, None);
         }
-        self.styles[id.index()] = Some(style);
+        self.styles[id.index()].replace(style)
+    }
+
+    /// Stores the extra data and custom properties of `id`; returns the old ones.
+    pub(crate) fn set_state(
+        &mut self,
+        id: NodeId,
+        extra: cascade::Extra,
+        vars: varmap::VarMap,
+    ) -> (Option<cascade::Extra>, Option<varmap::VarMap>) {
+        let i = id.index();
+        if i >= self.extras.len() {
+            self.extras.resize(i + 1, None);
+            self.vars.resize(i + 1, None);
+        }
+        (self.extras[i].replace(extra), self.vars[i].replace(vars))
+    }
+
+    pub(crate) fn set_inc(&mut self, inc: cascade::IncState) {
+        self.inc = Some(inc);
+    }
+
+    pub(crate) fn inc(&self) -> Option<&cascade::IncState> {
+        self.inc.as_ref()
+    }
+
+    pub(crate) fn inc_mut(&mut self) -> Option<&mut cascade::IncState> {
+        self.inc.as_mut()
+    }
+
+    /// Removes and returns the generated-box styles of `id`.
+    pub(crate) fn take_pseudos(&mut self, id: NodeId) -> PseudoSet {
+        let i = id.index();
+        PseudoSet {
+            before: self.pseudo.remove(&(i, PseudoElement::Before)),
+            after: self.pseudo.remove(&(i, PseudoElement::After)),
+            marker: self.pseudo.remove(&(i, PseudoElement::Marker)),
+            first_letter: self.first_letter.remove(&i),
+            selection: self.selection.remove(&i),
+        }
+    }
+
+    /// The generated-box styles of `id`.
+    pub(crate) fn pseudos(&self, id: NodeId) -> PseudoSet {
+        let i = id.index();
+        PseudoSet {
+            before: self.pseudo.get(&(i, PseudoElement::Before)).cloned(),
+            after: self.pseudo.get(&(i, PseudoElement::After)).cloned(),
+            marker: self.pseudo.get(&(i, PseudoElement::Marker)).cloned(),
+            first_letter: self.first_letter.get(&i).cloned(),
+            selection: self.selection.get(&i).copied(),
+        }
+    }
+
+    /// Whether `self` and `other` hold the same styles (element, pseudo-element, `::first-letter`
+    /// and `::selection`) for every element in the tree of `doc`. For tests: the reference
+    /// is a full [`compute_styles`].
+    pub fn same_styles(&self, other: &StyledDocument, doc: &Document) -> bool {
+        self.first_difference(other, doc).is_none()
+    }
+
+    /// The first element of `doc`, in tree order, whose styles differ between `self` and
+    /// `other`, and what differs.
+    pub fn first_difference(
+        &self,
+        other: &StyledDocument,
+        doc: &Document,
+    ) -> Option<(NodeId, &'static str)> {
+        for el in doc.descendants(doc.root()) {
+            if doc.element(el).is_none() {
+                continue;
+            }
+            if self.get(el) != other.get(el) {
+                return Some((el, "style"));
+            }
+            if self.pseudos(el) != other.pseudos(el) {
+                return Some((el, "pseudo-element styles"));
+            }
+        }
+        None
     }
 }
 

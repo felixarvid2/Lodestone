@@ -1,0 +1,356 @@
+//! The incremental restyle and the paint-only update of the rendering update, see
+//! `docs/design/INVALIDATION_AND_NODE_IDS.md` step 6.
+
+use std::time::Instant;
+
+use lodestone::{AllowAll, DebugCounters, Engine, EngineConfig, Frame, Url, View, ViewConfig};
+
+fn engine() -> Engine {
+    Engine::new(EngineConfig::default())
+}
+
+fn view(e: &Engine) -> View {
+    e.create_view(
+        ViewConfig {
+            width: 200,
+            height: 100,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    )
+}
+
+fn url() -> Url {
+    Url::parse("https://example.test/").unwrap()
+}
+
+fn loaded(e: &Engine, html: &str) -> View {
+    let mut v = view(e);
+    v.load_html(html, url());
+    v.drain_events();
+    v
+}
+
+fn fresh(e: &Engine, html: &str) -> Frame {
+    loaded(e, html).render()
+}
+
+fn pixel(f: &Frame, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * f.width + x) * 4) as usize;
+    f.rgba[i..i + 4].try_into().unwrap()
+}
+
+/// The counters that changed since `before`: (full restyles, incremental restyles, relayouts,
+/// paint-only updates, display list builds).
+fn since(v: &View, before: DebugCounters) -> (u64, u64, u64, u64, u64) {
+    let n = v.debug_counters();
+    (
+        n.restyles - before.restyles,
+        n.incremental_restyles - before.incremental_restyles,
+        n.relayouts - before.relayouts,
+        n.paint_only_updates - before.paint_only_updates,
+        n.display_list_builds - before.display_list_builds,
+    )
+}
+
+const PAGE: &str = "<style>.on{background:#00f}.wide{width:120px}.red{color:#f00}.unused{}</style>\
+    <body style='margin:0'><div id=box style='height:50px'></div>\
+    <p id=p style='margin:0;font-size:30px'>ab</p>";
+
+fn apply(v: &mut View, id: &str, name: &str, value: &str) {
+    v.mutate(|d| {
+        let n = d.element_by_id(id).unwrap();
+        assert!(d.set_attribute(n, name, value));
+    });
+    v.pump(Instant::now());
+}
+
+#[test]
+fn a_background_colour_change_is_paint_only_and_equals_a_fresh_load() {
+    let e = engine();
+    let mut v = loaded(&e, PAGE);
+    assert_eq!(pixel(&v.render(), 10, 10), [255, 255, 255, 255]);
+    let before = v.debug_counters();
+    apply(&mut v, "box", "class", "on");
+    assert_eq!(
+        since(&v, before),
+        (0, 1, 0, 1, 1),
+        "one incremental restyle, no relayout, one paint-only update"
+    );
+    let f = v.render();
+    assert_eq!(pixel(&f, 10, 10), [0, 0, 255, 255]);
+    let html = PAGE.replace("<div id=box", "<div id=box class=on");
+    assert_eq!(f, fresh(&e, &html), "pixel-identical to a fresh load");
+    // And back, through the style attribute this time.
+    let before = v.debug_counters();
+    apply(&mut v, "box", "class", "");
+    apply(&mut v, "box", "style", "height:50px;background-color:#0f0");
+    let (full, inc, relayouts, paint, _) = since(&v, before);
+    assert_eq!((full, relayouts), (0, 0));
+    assert_eq!((inc, paint), (2, 2));
+    let html = PAGE.replace(
+        "style='height:50px'",
+        "style='height:50px;background-color:#0f0'",
+    );
+    assert_eq!(v.render(), fresh(&e, &html));
+}
+
+#[test]
+fn a_width_change_relayouts() {
+    let e = engine();
+    let mut v = loaded(
+        &e,
+        "<style>.wide{width:120px}</style><body style='margin:0'><div id=box style='height:50px;background:#00f'></div>",
+    );
+    let before = v.debug_counters();
+    apply(&mut v, "box", "class", "wide");
+    assert_eq!(since(&v, before), (0, 1, 1, 0, 1));
+    let f = v.render();
+    assert_eq!(pixel(&f, 100, 10), [0, 0, 255, 255]);
+    assert_eq!(pixel(&f, 150, 10), [255, 255, 255, 255]);
+    let html = "<style>.wide{width:120px}</style><body style='margin:0'><div id=box class=wide style='height:50px;background:#00f'></div>";
+    assert_eq!(f, fresh(&e, html));
+}
+
+#[test]
+fn a_text_colour_change_relayouts_but_stays_incremental() {
+    let e = engine();
+    let mut v = loaded(&e, PAGE);
+    let before = v.debug_counters();
+    apply(&mut v, "p", "class", "red");
+    // `color` is paint-only in the classification, but text fragments carry their colour, so
+    // the layout is redone (the patch only covers a block's own background).
+    assert_eq!(since(&v, before), (0, 1, 1, 0, 1));
+    let html = PAGE.replace("<p id=p", "<p id=p class=red");
+    assert_eq!(v.render(), fresh(&e, &html));
+}
+
+#[test]
+fn a_change_that_leaves_every_style_alone_does_nothing() {
+    let e = engine();
+    let mut v = loaded(&e, PAGE);
+    let before = v.debug_counters();
+    apply(&mut v, "box", "data-whatever", "1");
+    apply(&mut v, "box", "class", "unused");
+    assert_eq!(since(&v, before), (0, 2, 0, 0, 0));
+}
+
+#[test]
+fn a_stylesheet_change_is_a_full_restyle() {
+    let e = engine();
+    let mut v = loaded(&e, PAGE);
+    let before = v.debug_counters();
+    v.mutate(|d| {
+        let s = d.elements_by_tag("style")[0];
+        let t = d.children(s)[0];
+        assert!(d.set_text(t, ".on{background:#f00}"));
+    });
+    v.pump(Instant::now());
+    let (full, inc, relayouts, paint, _) = since(&v, before);
+    assert_eq!((full, inc, relayouts, paint), (1, 0, 1, 0));
+}
+
+#[test]
+fn inserting_an_element_restyles_incrementally_and_relayouts() {
+    let e = engine();
+    let mut v = loaded(&e, PAGE);
+    let before = v.debug_counters();
+    v.mutate(|d| {
+        let body = d.elements_by_tag("body")[0];
+        let div = d.create_element("div");
+        assert!(d.set_attribute(div, "style", "height:20px;background:#f00"));
+        assert!(d.append_child(body, div));
+    });
+    v.pump(Instant::now());
+    let (full, inc, relayouts, paint, _) = since(&v, before);
+    assert_eq!((full, inc, relayouts, paint), (0, 1, 1, 0));
+    let html = "<style>.on{background:#00f}.wide{width:120px}.red{color:#f00}.unused{}</style>\
+        <body style='margin:0'><div id=box style='height:50px'></div>\
+        <p id=p style='margin:0;font-size:30px'>ab</p><div style='height:20px;background:#f00'></div>";
+    assert_eq!(v.render(), fresh(&e, html));
+}
+
+#[test]
+fn a_font_size_change_on_the_root_is_a_full_restyle_because_of_rem() {
+    let e = engine();
+    let mut v = loaded(
+        &e,
+        "<style>p{font-size:2rem}</style><body style='margin:0'><p id=p>ab</p>",
+    );
+    let before = v.debug_counters();
+    v.mutate(|d| {
+        let html = d.elements_by_tag("html")[0];
+        assert!(d.set_attribute(html, "style", "font-size:10px"));
+    });
+    v.pump(Instant::now());
+    let (full, inc, relayouts, ..) = since(&v, before);
+    assert_eq!((full, inc, relayouts), (1, 0, 1));
+    let html = "<style>p{font-size:2rem}</style><body style='margin:0'><p id=p>ab</p>";
+    let mut f = loaded(&e, html);
+    f.mutate(|d| {
+        let h = d.elements_by_tag("html")[0];
+        d.set_attribute(h, "style", "font-size:10px");
+    });
+    assert_eq!(v.render(), f.render());
+}
+
+#[test]
+fn container_query_documents_keep_restyling_fully() {
+    let e = engine();
+    let html = "<style>.c{container-type:inline-size}@container (min-width:100px){.x{background:#0f0}}</style>\
+        <body style='margin:0'><div class=c><div id=i class=x style='height:20px'></div></div>";
+    let mut v = loaded(&e, html);
+    let before = v.debug_counters();
+    apply(&mut v, "i", "data-a", "1");
+    let (full, inc, ..) = since(&v, before);
+    assert_eq!((full, inc), (1, 0));
+}
+
+// ---- differential: incremental view against a view that restyles everything ----
+
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        (self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) % n as u64) as usize
+    }
+}
+
+const SHEET: &str = "<style id=s>\
+    .a{background:#f00;--k:30px}.b{background-color:#00f;height:var(--k)}.c{width:80px;margin-left:5px}\
+    .a .b{background-color:#0a0}.a + .b{margin-top:4px}.b ~ .c{height:12px}\
+    li:first-child{color:#f00}li:nth-child(2){background:#ff0}[data-x]{background-color:#aaf}\
+    [data-x] > span{padding:3px}#i1{height:20px}p{color:#333}\
+    </style>";
+const TAGS: [&str; 5] = ["div", "span", "p", "ul", "li"];
+const CLASSES: [&str; 3] = ["a", "b", "c"];
+const STYLES: [&str; 5] = [
+    "background-color:#123456",
+    "height:30px",
+    "color:#f0f;background:#0ff",
+    "width:60px;float:left",
+    "",
+];
+
+fn class_list(rng: &mut Rng) -> String {
+    CLASSES
+        .iter()
+        .filter(|_| rng.below(2) == 0)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// One random edit through the public mutation API, applied to every view in `views` in the
+/// same way (same arena, so the same handles).
+fn step(rng: &mut Rng, views: &mut [&mut View]) {
+    let op = rng.below(9);
+    let pick = (rng.below(1000), rng.below(1000), rng.below(1000));
+    let class = class_list(rng);
+    let style = STYLES[rng.below(STYLES.len())];
+    let tag = TAGS[rng.below(TAGS.len())];
+    let on = rng.below(2) == 0;
+    for v in views.iter_mut() {
+        v.mutate(|d| {
+            let mut all = Vec::new();
+            for t in TAGS {
+                all.extend(d.elements_by_tag(t));
+            }
+            all.sort_by_key(|h| h.index());
+            if all.is_empty() {
+                return;
+            }
+            let n = all[pick.0 % all.len()];
+            let other = all[pick.1 % all.len()];
+            match op {
+                0 | 1 => {
+                    d.set_attribute(n, "class", &class);
+                }
+                2 => {
+                    d.set_attribute(n, "id", ["i1", "i2", "i3"][pick.2 % 3]);
+                }
+                3 => {
+                    if on {
+                        d.set_attribute(n, "data-x", "1");
+                    } else {
+                        d.remove_attribute(n, "data-x");
+                    }
+                }
+                4 => {
+                    d.set_attribute(n, "style", style);
+                }
+                5 => {
+                    let kids = d.children(n);
+                    let text = kids.iter().copied().find(|k| !all.contains(k));
+                    match text {
+                        Some(t) => {
+                            d.set_text(t, ["ab", "a longer text", ""][pick.2 % 3]);
+                        }
+                        None => {
+                            let t = d.create_text("xy");
+                            d.insert_before(n, t, kids.first().copied());
+                        }
+                    }
+                }
+                6 | 7 => {
+                    let e = d.create_element(tag);
+                    d.set_attribute(e, "style", style);
+                    let kids = d.children(n);
+                    let before = pick
+                        .2
+                        .is_multiple_of(2)
+                        .then(|| kids.first().copied())
+                        .flatten();
+                    d.insert_before(n, e, before);
+                }
+                _ => {
+                    if pick.2.is_multiple_of(3) {
+                        d.append_child(other, n);
+                    } else if n.index() > 4 {
+                        d.detach(n);
+                    }
+                }
+            }
+        });
+    }
+}
+
+#[test]
+fn views_with_incremental_restyle_render_like_views_that_restyle_everything() {
+    let e = engine();
+    let html = format!(
+        "{SHEET}<body style='margin:0'><div id=i1 class=a style='height:20px'><span class=b>ab</span>\
+         <p class='b c'>cd</p></div><ul><li>1</li><li class=a>2</li><li>3</li></ul>\
+         <div class=c data-x=1><span>x</span></div>"
+    );
+    let mut incremental_total = 0;
+    let mut paint_total = 0;
+    for seed in 1..=12u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let mut a = loaded(&e, &html);
+        let mut b = loaded(&e, &html);
+        for i in 0..30 {
+            step(&mut rng, &mut [&mut a, &mut b]);
+            // `b` restyles everything: its sheet's text changes with every step.
+            b.mutate(|d| {
+                let s = d.elements_by_tag("style")[0];
+                let t = d.children(s)[0];
+                let text = d.text_content(s);
+                d.set_text(t, &format!("{text} "));
+            });
+            a.pump(Instant::now());
+            b.pump(Instant::now());
+            assert_eq!(a.render(), b.render(), "seed {seed}, step {i}");
+        }
+        let c = a.debug_counters();
+        assert_eq!(c.restyles, 1, "only the initial restyle was a full one");
+        incremental_total += c.incremental_restyles;
+        paint_total += c.paint_only_updates;
+        assert_eq!(b.debug_counters().incremental_restyles, 0);
+    }
+    assert!(incremental_total > 100, "{incremental_total}");
+    assert!(paint_total > 0, "no step took the paint-only path");
+}

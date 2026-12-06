@@ -1173,6 +1173,12 @@ pub struct DebugCounters {
     pub restyles: u64,
     /// Layout runs (after a restyle, or alone when only text changed).
     pub relayouts: u64,
+    /// Incremental restyles (see `lode_css::restyle`): only what the mutations can have changed
+    /// was recomputed. A flush that falls back to a full restyle counts in `restyles` instead.
+    pub incremental_restyles: u64,
+    /// Updates that only rebuilt the display list from the existing layout: the restyle found
+    /// nothing but a paint-only change (a block's `background-color`).
+    pub paint_only_updates: u64,
     /// Display list builds.
     pub display_list_builds: u64,
     /// Viewport rasterizations ([`View::render`] with a painted page).
@@ -2852,12 +2858,73 @@ impl View {
             return;
         };
         let restyle = page.dirty.needs_restyle();
+        let everything = page.dirty.restyle_everything();
+        let layout_needed = page.dirty.needs_layout();
+        let roots = page.dirty.take_roots();
         page.dirty.clear();
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(page.author.iter());
-        // Container queries restyle against the sizes of the layout before them, so a layout
-        // alone is only enough for a document without any.
-        if restyle || lode_css::needs_container_pass(&page.document, &sheets) {
+        // Restyle only what the mutations can have changed, when the styles allow it (see
+        // `lode_css::restyle`); `None` means the whole document is restyled below.
+        let outcome = if everything || roots.is_empty() {
+            None
+        } else {
+            lode_css::restyle(
+                &page.document,
+                &sheets,
+                self.viewport.style_viewport(),
+                &mut page.styles,
+                &roots,
+            )
+        };
+        // Whether the whole document is restyled (and laid out) or only laid out again.
+        let mut full = match &outcome {
+            // Container queries restyle against the sizes of the layout before them, so a
+            // layout alone is only enough for a document without any.
+            None => restyle || lode_css::needs_container_pass(&page.document, &sheets),
+            Some(_) => false,
+        };
+        if let Some(o) = &outcome {
+            self.counters.incremental_restyles += 1;
+            if !layout_needed && o.kind < lode_css::ChangeKind::Layout {
+                if o.kind == lode_css::ChangeKind::None {
+                    // The styles came out as they were: nothing to lay out or paint.
+                    return;
+                }
+                let nodes: std::collections::HashSet<lode_dom::NodeId> =
+                    o.changes.iter().map(|(n, _)| *n).collect();
+                if lode_layout::patch_background(
+                    &mut page.layout,
+                    &page.document,
+                    &page.styles,
+                    &nodes,
+                ) {
+                    self.counters.paint_only_updates += 1;
+                    let scroll_y = self.scroll_y;
+                    if let Some(page) = self.page.as_mut() {
+                        page.rebuild_paint(scroll_y);
+                        self.counters.display_list_builds += 1;
+                    }
+                    if notify {
+                        self.invalidate_frame();
+                    }
+                    return;
+                }
+            }
+            // A restyle may start using a family that has a declared `@font-face`: then the
+            // whole document is restyled and laid out with it.
+            if o.kind >= lode_css::ChangeKind::Layout
+                && page.fonts.update(
+                    &sheets,
+                    self.viewport.style_viewport(),
+                    &page.styles.used_font_families(),
+                )
+            {
+                page.layout_cache = lode_layout::LayoutCache::new();
+                full = true;
+            }
+        }
+        if full {
             (page.styles, page.layout, _, _) = style_and_layout(
                 &page.document,
                 &sheets,
