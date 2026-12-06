@@ -11,6 +11,12 @@
 //! - Lines are filled greedily against the available width. A segment that does
 //!   not fit on an empty line is placed alone and overflows. Collapsible spaces
 //!   at the end of a line are removed and do not count towards fitting.
+//! - Floats (CSS 2.1 §9.5) shorten the line: a float whose margin box contains
+//!   the line's top edge takes its width on the side it floated to, so the line
+//!   starts after left floats and ends before right floats and the following
+//!   lines see the next floats. Deviation: only the line's top edge is tested,
+//!   not the whole line box, and a float that is not at the line start only
+//!   counts on its side (space between floats is not reused).
 //! - Vertical metrics use the half-leading model: every fragment contributes its
 //!   font's ascent and descent plus half the leading of its `line-height`, and so
 //!   does the block's strut.
@@ -67,8 +73,8 @@
 use std::ops::Range;
 
 use lode_css::{
-    ComputedStyle, LengthPercentage, LineHeight, Overflow, OverflowWrap, TextAlign, TextAlignLast,
-    TextDecoration, VerticalAlign, WordBreak,
+    ComputedStyle, Float, LengthPercentage, LineHeight, Overflow, OverflowWrap, TextAlign,
+    TextAlignLast, TextDecoration, VerticalAlign, WordBreak,
 };
 use lode_text::{FontId, ShapedGlyph};
 
@@ -87,10 +93,17 @@ use crate::{
 /// Tolerance when testing whether content fits on a line.
 const FIT_EPSILON: f32 = 1e-3;
 
+/// A floated box placed in a block's flow, for line layout: its margin box and side.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct FloatArea {
+    pub side: Float,
+    pub rect: Rect,
+}
+
 /// Lines of an inline formatting context laid out in the content box starting
 /// at (`x`, `y`) with `width` available (the `(x, y, width)` tuple), with `text-overflow:
-/// ellipsis` when `ellipsis`. Kept out of line so its locals do not
-/// grow the frames of the recursive block layout.
+/// ellipsis` when `ellipsis` and shortened by the floats in `floats` (CSS 2.1 §9.5). Kept
+/// out of line so its locals do not grow the frames of the recursive block layout.
 #[inline(never)]
 pub(crate) fn layout_inline<T: TextSystem>(
     items: &[InlineItem],
@@ -99,6 +112,7 @@ pub(crate) fn layout_inline<T: TextSystem>(
     engine: &BlockLayout<'_, T>,
     (x, y, width): (f32, f32, f32),
     cb_height: Option<f32>,
+    floats: &[FloatArea],
 ) -> Vec<LineBox> {
     let text = engine.text;
     let paragraphs = process(items, engine.doc);
@@ -121,6 +135,7 @@ pub(crate) fn layout_inline<T: TextSystem>(
         x,
         y,
         width,
+        floats,
         indent: resolve_indent(block_style.text_indent, width),
         lines: Vec::new(),
     };
@@ -270,6 +285,7 @@ fn layout_atomic<T: TextSystem>(
         0.0,
         CollapsedMargin::default(),
         Flow::Atomic { width },
+        &[],
     );
     let m = r.layout.dimensions.margin_box();
     let height = finite(m.height);
@@ -338,6 +354,8 @@ struct InlineContext<'a, T> {
     x: f32,
     y: f32,
     width: f32,
+    /// The floats of the block's flow whose margin boxes shorten its lines.
+    floats: &'a [FloatArea],
     /// `text-indent`: applies to the first line of the context only (px, may be negative).
     indent: f32,
     lines: Vec<LineBox>,
@@ -353,14 +371,38 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }
     }
 
-    /// Available width of the line being built (the indent is taken off the first line).
-    fn line_width(&self) -> f32 {
-        non_negative(self.width - self.line_indent())
+    /// The side insets of the line being built from the floats whose margin box contains its
+    /// top edge (CSS 2.1 §9.5): how much of the content width they take on each side.
+    /// Deviation: a float shortens the line only while its top edge lies inside the float's
+    /// margin box (not after any intersection), and a float beside the line start only counts
+    /// on its side, so space between floats is not reused.
+    fn insets(&self) -> (f32, f32) {
+        let mut left: f32 = 0.0;
+        let mut right: f32 = 0.0;
+        for f in self.floats {
+            let m = f.rect;
+            if self.y >= m.y && self.y < m.y + m.height {
+                match f.side {
+                    Float::Left => left = left.max(m.x + m.width - self.x),
+                    Float::Right => right = right.max(self.x + self.width - m.x),
+                    Float::None => {}
+                }
+            }
+        }
+        (non_negative(finite(left)), non_negative(finite(right)))
     }
 
-    /// Left edge of the line being built.
+    /// Available width of the line being built (the indent is taken off the first line and
+    /// the floats beside it).
+    fn line_width(&self) -> f32 {
+        let (left, right) = self.insets();
+        non_negative(self.width - self.line_indent() - left - right)
+    }
+
+    /// Left edge of the line being built (behind the indent and the floats at the start).
     fn line_x(&self) -> f32 {
-        finite(self.x + self.line_indent())
+        let (left, _) = self.insets();
+        finite(self.x + self.line_indent() + left)
     }
 
     fn item_style(&self, item: usize) -> Option<&ComputedStyle> {

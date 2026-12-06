@@ -221,7 +221,7 @@ note = "Laid out in flow, moved at the current scroll offset within the viewport
 [[category.feature]]
 name = "`z-index` and stacking contexts"
 status = "partial"
-note = "CSS 2.1 Appendix E paint order for positioned boxes (relative, absolute and fixed) and `opacity < 1` contexts (layer 0); z-index is `auto | <integer>` (clamped to i32), ignored on non-positioned boxes, ties in tree order; `position: fixed`/`sticky` and `transform` always create a stacking context. Not supported: z-index on flex/grid items, other stacking-context triggers (filter, ...), paint order of floats (none exist)"
+note = "CSS 2.1 Appendix E paint order for positioned boxes (relative, absolute and fixed) and `opacity < 1` contexts (layer 0); z-index is `auto | <integer>` (clamped to i32), ignored on non-positioned boxes, ties in tree order; `position: fixed`/`sticky` and `transform` always create a stacking context. Not supported: z-index on flex/grid items, other stacking-context triggers (filter, ...); floats paint in tree order with the in-flow boxes (not per Appendix E)"
 demo = "layout"
 
 [[category.feature]]
@@ -238,7 +238,8 @@ demo = "layout"
 
 [[category.feature]]
 name = "Floats and `clear`"
-status = "planned"
+status = "partial"
+note = "`float: left | right | none` for block boxes: shrink-to-fit width, placement against the left or right content edge (below floats it does not fit beside), lines shortened beside floats, no flow advance or parent height, no intrinsic contribution; `float` blockifies `display` and computes to `none` on an absolutely positioned box; `inline-start` / `inline-end` are invalid; no `clear` or block formatting context, floats on opposite sides do not interact, a nested block's lines are not shortened by an ancestor's float"
 
 [[category.feature]]
 name = "`vertical-align`"

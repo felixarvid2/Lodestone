@@ -13,10 +13,11 @@ use crate::values::{
     parse_length, parse_lp, parse_lpa, parse_single_color,
 };
 use crate::{
-    AlignContent, AlignItems, BorderStyle, BoxSizing, Display, FlexDirection, FlexWrap, FontStyle,
-    GenericFamily, JustifyContent, ListStylePosition, ListStyleType, MAX_BACKGROUND_LAYERS,
-    Overflow, OverflowWrap, Position, TextAlign, TextAlignLast, TextDecorationLine, TextOverflow,
-    TextTransform, VerticalAlign, Visibility, WhiteSpace, WordBreak,
+    AlignContent, AlignItems, BorderStyle, BoxSizing, Display, FlexDirection, FlexWrap, Float,
+    FontStyle, GenericFamily, JustifyContent, ListStylePosition, ListStyleType,
+    MAX_BACKGROUND_LAYERS, Overflow, OverflowWrap, Position, TextAlign, TextAlignLast,
+    TextDecorationLine, TextOverflow, TextTransform, VerticalAlign, Visibility, WhiteSpace,
+    WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -116,9 +117,10 @@ pub(crate) enum Prop {
     Transform,
     TransformOrigin,
     TextOverflow,
+    Float,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::TextOverflow as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::Float as usize + 1;
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -250,6 +252,8 @@ pub(crate) enum Value {
     /// Already clamped to `0..=1`.
     Opacity(f32),
     Position(Position),
+    /// `float` (`none`, `left` or `right`).
+    Float(Float),
     /// `None` is `auto`.
     ZIndex(Option<i32>),
     Overflow(Overflow),
@@ -456,6 +460,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "transform" => vec![Prop::Transform],
         "transform-origin" => vec![Prop::TransformOrigin],
         "position" => vec![Prop::Position],
+        "float" => vec![Prop::Float],
         "z-index" => vec![Prop::ZIndex],
         "top" => vec![Prop::Top],
         "right" => vec![Prop::Right],
@@ -1812,6 +1817,15 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::Position, Value::Position(v));
+        }
+        "float" => {
+            let v = match kw(one()?)?.as_str() {
+                "none" => Float::None,
+                "left" => Float::Left,
+                "right" => Float::Right,
+                _ => return None,
+            };
+            spec(out, Prop::Float, Value::Float(v));
         }
         "top" | "right" | "bottom" | "left" => {
             let p = longhands_of(name)?[0];

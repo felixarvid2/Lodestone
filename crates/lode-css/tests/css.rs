@@ -1234,6 +1234,58 @@ fn display_values() {
     );
 }
 
+#[test]
+fn float_values() {
+    assert_eq!(one("float: none").float, Float::None);
+    assert_eq!(one("float: left").float, Float::Left);
+    assert_eq!(one("float: right").float, Float::Right);
+    // Not supported: the logical keywords make the declaration invalid.
+    assert_eq!(one("float: inline-start").float, Float::None);
+    assert_eq!(one("float: inline-end").float, Float::None);
+    assert_eq!(one("float: left; float: none").float, Float::None);
+}
+
+#[test]
+fn float_blockifies_display() {
+    assert_eq!(one("float: left").display, Display::Block);
+    assert_eq!(
+        one("display: inline-block; float: right").display,
+        Display::Block
+    );
+    assert_eq!(
+        one("display: inline-flex; float: left").display,
+        Display::Flex
+    );
+    assert_eq!(one("display: inline; float: left").display, Display::Block);
+    // Already block-level: unchanged.
+    assert_eq!(
+        one("display: list-item; float: left").display,
+        Display::ListItem
+    );
+    // `display: none` still generates no box, so `float` does not apply.
+    assert_eq!(one("display: none; float: left").display, Display::None);
+}
+
+#[test]
+fn float_computes_to_none_when_absolutely_positioned() {
+    assert_eq!(one("position: absolute; float: left").float, Float::None);
+    assert_eq!(one("position: fixed; float: right").float, Float::None);
+    assert_eq!(
+        one("position: absolute; display: inline; float: left").display,
+        Display::Block
+    );
+}
+
+#[test]
+fn float_is_not_inherited() {
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("style", "float: left")]);
+    let inner = el(&mut d, outer, "div", &[("style", "color: red")]);
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(outer).unwrap().float, Float::Left);
+    assert_eq!(st.get(inner).unwrap().float, Float::None);
+}
+
 // ---------- UA ----------
 
 #[test]

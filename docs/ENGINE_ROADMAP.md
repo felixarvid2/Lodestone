@@ -5,9 +5,9 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1145 passed,
-  0 failed, 0 ignored. Per crate: lode-css 293, lode-dom 9, lode-fuzz 19, lode-html 67,
-  lode-layout 350, lode-paint 190, lode-text 12, lodestone 192, lode-shell 13.
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1161 passed,
+  0 failed, 0 ignored. Per crate: lode-css 297, lode-dom 9, lode-fuzz 19, lode-html 67,
+  lode-layout 359, lode-paint 190, lode-text 12, lodestone 195, lode-shell 13.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -303,8 +303,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `text-top` / `text-bottom` use the font ascent / descent (the margin box for an inline-block),
   extra height from a `top` / `bottom` box is added below the baseline, and table cells are not
   supported (no tables).
-- Not supported: floats.
-- Floats: **Planned**
+- Floats (`float: left | right`, CSS 2.1 §9.5): **Implemented** (part 1). A floated block
+  box leaves the flow of its containing block: it is laid out at the current flow position (the
+  top of the next line box) with its §10.3.5 width (shrink-to-fit when `auto`, clamped by
+  `min-*`/`max-*`), placed against the left or right content edge, and moved below earlier
+  floats it does not fit beside. Its margins do not collapse, it does not advance the flow
+  cursor or the parent's height, and it does not contribute to the parent's intrinsic widths.
+  Lines are shortened to the space beside the floats whose margin box contains the line's top
+  edge, so text after a float wraps beside it. Deviations: only block boxes float (a flex item
+  ignores `float`); `float` blockifies `display` (§9.7) and computes to `none` on an
+  absolutely positioned box; `clear` and the block formatting context of floats are not
+  implemented (part 2); a float only moves below a float it overlaps, so floats on opposite
+  sides do not interact horizontally; a line is shortened only while its top edge lies inside
+  the float; a nested block's lines are not shortened by an ancestor's float; floats paint in
+  tree order with the in-flow boxes (not before their parent's in-flow blocks per Appendix E);
+  at most `block::MAX_FLOATS` (1 000) per block.
 - `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
   `right` and `top` over `bottom`): **Implemented**. The box and its descendants are offset after
   layout without affecting siblings. Deviations: only block-level boxes are offset (a relatively
@@ -342,8 +355,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   relative or absolute box with `z-index: auto` paints in the layer 0 step with its own layered descendants
   joining the enclosing context. Keyed off `position != static`, so out-of-flow positioning slots in.
   `overflow` clips of ancestors apply to the layered descendants. Not supported: `z-index` on flex or
-  grid items, stacking contexts from `transform`, `filter`, `will-change` etc. (not implemented),
-  floats' paint step.
+  grid items, stacking contexts from `transform`, `filter`, `will-change` etc. (not implemented);
+  floats paint in tree order with the in-flow boxes.
 - Tables: **Planned**
 - Replaced elements (images): **Planned**
 
@@ -434,8 +447,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   unbounded) with a clip stack in the display list (rectangular; not clipped to rounded corners). Nested clips intersect; at
   most 256 nested clip entries (`MAX_CLIP_DEPTH`), deeper clips are folded into the innermost entry.
   Deviations: `scroll` and `auto` clip like `hidden` (no scrolling or scrollbars); `overflow` other than
-  `visible` does not establish a block formatting context (layout ignores overflow; there are no floats
-  to contain), so `hidden` and `clip` differ only through the computed-value rule;
+  `visible` does not establish a block formatting context (layout ignores overflow; floats are not
+  contained by one), so `hidden` and `clip` differ only through the computed-value rule;
   `overflow-clip-margin` is not supported.
 - `text-overflow: clip | ellipsis` (CSS Overflow 3 §5.1): **Implemented** for the end of a line in a
   block with `overflow-x` other than `visible` (also in the anonymous blocks of such a block). Not

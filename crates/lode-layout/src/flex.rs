@@ -602,6 +602,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             0.0,
             CollapsedMargin::default(),
             Flow::Flex { width, height },
+            &[],
         );
         Box::new(Measured {
             width,

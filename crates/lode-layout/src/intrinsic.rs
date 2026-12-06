@@ -11,7 +11,8 @@
 //! - An atomic inline contributes its outer min-content width to the
 //!   min-content measure and its outer max-content width to the max-content
 //!   measure.
-//! - Block content: the widest outer contribution of the child boxes. A flex container in a row
+//! - Block content: the widest outer contribution of the child boxes; a float adds nothing
+//!   (it only shortens lines). A flex container in a row
 //!   adds its items' contributions and column gaps instead (flex factors and `flex-basis` are
 //!   not considered); a wrapping one is only as narrow as its widest item.
 //! - Outer contributions add padding, border and margins; a definite `width`
@@ -144,9 +145,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 }
                 Intrinsic::new(non_negative(finite(acc.min)), non_negative(finite(acc.max)))
             }
-            BoxContent::Blocks(children) => children.iter().fold(Intrinsic::default(), |acc, c| {
-                acc.union(outer(&c.style, || self.box_intrinsic(c)))
-            }),
+            // A float does not add to its parent's intrinsic widths; it only shortens lines.
+            BoxContent::Blocks(children) => children
+                .iter()
+                .filter(|c| c.style.float == lode_css::Float::None)
+                .fold(Intrinsic::default(), |acc, c| {
+                    acc.union(outer(&c.style, || self.box_intrinsic(c)))
+                }),
             BoxContent::Inline(items) => self.inline_intrinsic(items, b.style.text_indent),
         }
     }

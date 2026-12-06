@@ -3061,7 +3061,11 @@ fn deeply_nested_inline_blocks_are_bounded() {
 
 /// Nests `MAX_DEPTH` boxes of `display` (each with a text sibling) and lays them out on a thread
 /// with a `stack` byte stack.
-fn layout_nested_on_stack(display: Display, stack: usize) -> std::thread::Result<()> {
+fn layout_nested_on_stack(
+    display: Display,
+    float: lode_css::Float,
+    stack: usize,
+) -> std::thread::Result<()> {
     std::thread::Builder::new()
         .stack_size(stack)
         .spawn(move || {
@@ -3075,6 +3079,7 @@ fn layout_nested_on_stack(display: Display, stack: usize) -> std::thread::Result
                     "div",
                     ComputedStyle {
                         display,
+                        float,
                         padding: Edges::all(LP::Px(1.0)),
                         ..ComputedStyle::default()
                     },
@@ -3091,15 +3096,17 @@ fn layout_nested_on_stack(display: Display, stack: usize) -> std::thread::Result
 fn maximum_nesting_fits_in_a_two_mib_stack() {
     // Library users lay out on ordinary threads (2 MiB by default for spawned ones): a debug
     // build must hold MAX_DEPTH levels of each kind of nesting.
-    for display in [
-        Display::InlineBlock,
-        Display::Flex,
-        Display::InlineFlex,
-        Display::Block,
+    for (display, float) in [
+        (Display::InlineBlock, lode_css::Float::None),
+        (Display::Flex, lode_css::Float::None),
+        (Display::InlineFlex, lode_css::Float::None),
+        (Display::Block, lode_css::Float::None),
+        (Display::Block, lode_css::Float::Left),
     ] {
         let kib = 2048;
-        layout_nested_on_stack(display, kib * 1024)
-            .unwrap_or_else(|_| panic!("{display:?} nesting overflowed a {kib} KiB stack"));
+        layout_nested_on_stack(display, float, kib * 1024).unwrap_or_else(|_| {
+            panic!("{display:?} {float:?} nesting overflowed a {kib} KiB stack")
+        });
     }
 }
 
@@ -8044,5 +8051,190 @@ mod text_overflow {
         d.text(inner, "short");
         let t = d.layout();
         assert_eq!(line_texts(&get(&t, outer).children[0]), [LONG]);
+    }
+}
+
+mod floats {
+    use super::*;
+    use lode_css::Float;
+
+    fn floated(width: LPA, height: LPA) -> ComputedStyle {
+        ComputedStyle {
+            float: Float::Left,
+            width,
+            height,
+            ..block()
+        }
+    }
+
+    fn line_of(b: &LayoutBox) -> &crate::LineBox {
+        b.lines.first().expect("line box")
+    }
+
+    #[test]
+    fn a_left_float_takes_the_content_edge_and_shortens_the_lines_beside_it() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let f = d.el(body, "div", floated(LPA::Px(100.0), LPA::Px(80.0)));
+        d.text(body, "hello");
+        let t = d.layout();
+        let dims = get(&t, f).dimensions;
+        assert_eq!(
+            (dims.content.x, dims.content.y, dims.content.width),
+            (0.0, 0.0, 100.0)
+        );
+        assert_eq!(dims.margin_box().height, 80.0);
+        // The float breaks the inline run: text after it is in an anonymous block beside it.
+        let anon = &get(&t, body).children[1];
+        assert_eq!(anon.kind, crate::BoxKind::AnonymousBlock);
+        let line = line_of(anon);
+        assert_eq!((line.rect.x, line.rect.width), (100.0, 700.0));
+        assert_eq!(line.fragments[0].origin.x, 100.0);
+        assert_eq!(get(&t, body).dimensions.content.height, 19.2);
+    }
+
+    #[test]
+    fn a_right_float_takes_the_right_content_edge() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let f = d.el(
+            body,
+            "div",
+            ComputedStyle {
+                float: Float::Right,
+                width: LPA::Px(100.0),
+                height: LPA::Px(40.0),
+                ..block()
+            },
+        );
+        d.text(body, "hello");
+        let t = d.layout();
+        assert_eq!(get(&t, f).dimensions.content.x, 700.0);
+        let anon = &get(&t, body).children[1];
+        let line = line_of(anon);
+        assert_eq!((line.rect.x, line.rect.width), (0.0, 700.0));
+        assert_eq!(line.fragments[0].origin.x, 0.0);
+    }
+
+    #[test]
+    fn a_float_auto_width_shrinks_to_fit() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let f = d.el(body, "div", floated(LPA::Auto, LPA::Px(40.0)));
+        d.text(f, "ab");
+        d.text(body, "hello");
+        let t = d.layout();
+        let dims = get(&t, f).dimensions;
+        assert_eq!(dims.content.width, 16.0, "two characters of 8 px");
+        let anon = &get(&t, body).children[1];
+        let line = line_of(anon);
+        assert_eq!((line.rect.x, line.rect.width), (16.0, 784.0));
+    }
+
+    #[test]
+    fn floats_do_not_move_the_flow_cursor_or_grow_the_parent() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        d.el(body, "div", floated(LPA::Px(100.0), LPA::Px(300.0)));
+        let next = d.el(body, "div", sized(10.0));
+        let t = d.layout();
+        assert_eq!(get(&t, next).dimensions.content.y, 0.0);
+        assert_eq!(get(&t, body).dimensions.content.height, 10.0);
+    }
+
+    #[test]
+    fn floats_share_a_row_and_move_below_the_ones_they_do_not_fit_beside() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let f: Vec<NodeId> = (0..3)
+            .map(|_| d.el(body, "div", floated(LPA::Px(300.0), LPA::Px(40.0))))
+            .collect();
+        let t = d.layout();
+        let at = |i| {
+            let d = get(&t, f[i]).dimensions.margin_box();
+            (d.x, d.y)
+        };
+        assert_eq!(
+            (at(0), at(1), at(2)),
+            ((0.0, 0.0), (300.0, 0.0), (0.0, 40.0))
+        );
+    }
+
+    #[test]
+    fn float_margins_do_not_collapse_with_the_parent() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let f = d.el(
+            body,
+            "div",
+            ComputedStyle {
+                margin: margins(20.0, 0.0),
+                ..floated(LPA::Px(50.0), LPA::Px(30.0))
+            },
+        );
+        d.text(body, "hello");
+        let t = d.layout();
+        let dims = get(&t, f).dimensions;
+        assert_eq!(dims.margin_box().y, 0.0);
+        assert_eq!(dims.content.y, 20.0);
+    }
+
+    #[test]
+    fn at_most_max_floats_are_laid_out_per_block() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let last = crate::block::MAX_FLOATS + 4;
+        let mut nodes = Vec::new();
+        for _ in 0..=last {
+            nodes.push(d.el(body, "div", floated(LPA::Px(1.0), LPA::Px(1.0))));
+        }
+        let t = d.layout();
+        let root = t.root.as_ref().unwrap();
+        assert!(find(root, nodes[crate::block::MAX_FLOATS - 1]).is_some());
+        assert!(
+            find(root, nodes[crate::block::MAX_FLOATS]).is_none(),
+            "floats past MAX_FLOATS generate no box"
+        );
+        assert!(get(&t, body).children.len() <= crate::block::MAX_FLOATS);
+    }
+
+    #[test]
+    fn floats_that_fill_the_row_leave_no_width_for_the_lines() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        d.el(body, "div", floated(LPA::Px(400.0), LPA::Px(20.0)));
+        d.el(
+            body,
+            "div",
+            ComputedStyle {
+                float: Float::Right,
+                width: LPA::Px(400.0),
+                height: LPA::Px(20.0),
+                ..block()
+            },
+        );
+        d.text(body, "abc");
+        let t = d.layout();
+        let anon = &get(&t, body).children[2];
+        let line = line_of(anon);
+        assert_eq!((line.rect.x, line.rect.width), (400.0, 0.0));
+    }
+
+    #[test]
+    fn a_float_between_text_is_placed_below_the_line_before_it() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        d.text(body, "ab");
+        let f = d.el(body, "div", floated(LPA::Px(100.0), LPA::Px(30.0)));
+        d.text(body, "cd");
+        let t = d.layout();
+        let boxes = &get(&t, body).children;
+        assert_eq!(boxes.len(), 3);
+        assert_eq!(boxes[0].kind, crate::BoxKind::AnonymousBlock);
+        assert_eq!(boxes[1].node, Some(f));
+        assert_eq!(boxes[2].kind, crate::BoxKind::AnonymousBlock);
+        assert!(approx(boxes[1].dimensions.margin_box().y, 19.2));
+        let line = line_of(&boxes[2]);
+        assert_eq!((line.rect.x, line.rect.width), (100.0, 700.0));
     }
 }

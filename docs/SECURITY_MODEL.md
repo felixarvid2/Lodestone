@@ -154,9 +154,14 @@ In place or being built:
   in the box tree (plus one subtree shift for a `bottom`-anchored box with an auto height).
   Recursion depth is bounded by the box tree depth (`MAX_DEPTH`). Non-finite offsets are `auto`
   and results are clamped finite.
+- Floats: at most `MAX_FLOATS` (1 000) floated children are laid out per block's flow (later ones
+  generate no box). Placing a float scans the floats already placed (at most 1 000) and moves down
+  at most once per float, so placement is `O(n²)` with `n <= 1 000` per block; each float is laid
+  out once, so its content stays linear in the box tree. Coordinates are clamped finite.
 
 - Layout stack use: block layout recurses once per nesting level, so the frames of the recursive
-  path (`layout_block`, `flow_content`, `layout_inline`, `layout_atomic`, `layout_flex`) are kept
+  path (`layout_block`, `flow_content`, `layout_inline`, `layout_atomic`, `layout_flex`,
+  `layout_float`) are kept
   small by moving the large parts into `#[inline(never)]` helpers and plain loops. Measured in a
   debug build at `MAX_DEPTH` nesting (minimum thread stack): nested inline-blocks about 1.0 MiB
   (was 1.9), nested flex containers about 1.1 MiB (was 1.8), nested blocks about 0.7 MiB (was

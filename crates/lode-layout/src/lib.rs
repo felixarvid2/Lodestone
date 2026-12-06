@@ -39,13 +39,29 @@
 //! would start after the preceding in-flow siblings (below the lines for inline content);
 //! out-of-flow boxes do not grow `document_height`; at most `block::MAX_ABS_BOXES` per document.
 //!
+//! Floats (`float: left | right`, CSS 2.1 §9.5): a floated block child leaves the flow of its
+//! containing block. It is laid out at the current flow position (the top of the next line box)
+//! with its §10.3.5 width (shrink-to-fit when `width: auto`, clamped by `min-*`/`max-*`),
+//! placed against the left or right content edge, and moved below earlier floats it does not
+//! fit beside. Its margins do not collapse, it does not advance the flow cursor or the
+//! parent's height, and it does not contribute to intrinsic widths. Lines are shortened to the
+//! space beside the floats whose margin box contains the line's top edge (see the `inline`
+//! module). Deviations: only block boxes float (a flex item ignores `float`; `float`
+//! blockifies `display` per §9.7 and computes to `none` on an absolutely positioned box);
+//! `clear` and the block formatting context of floats are not implemented (part 2); a float
+//! only moves below a float it overlaps, so floats on opposite sides do not interact
+//! horizontally; a line is shortened only while its top edge lies inside the float; a nested
+//! block's lines are not shortened by an ancestor's float; floats paint in tree order with the
+//! in-flow boxes (not before their parent's in-flow blocks per Appendix E); at most
+//! `block::MAX_FLOATS` (1 000) per block.
+//!
 //! Overflow: `overflow-x`/`overflow-y` are carried in the computed style and painted as a clip
 //! to the padding box on each clipping axis (see lode-paint); layout itself is unaffected (no
 //! BFC modelling), the root's and (for an HTML root) the `<body>`'s values are reset to
 //! `visible` as they belong to the viewport. There are no
 //! scrollbars: `scroll` and `auto` behave like `hidden`.
 //!
-//! Not supported in milestone 1: floats, `inline-grid` /
+//! Not supported in milestone 1: `inline-grid` /
 //! `inline-table` (they compute to `inline`), tables,
 //! `list-style-position: inside`, list images, scrollable overflow, replaced
 //! elements (`<img>`), painting of
@@ -313,7 +329,14 @@ pub(crate) fn layout_with<T: TextSystem>(
             abs_count: std::cell::Cell::new(0),
             flex_budget: std::cell::Cell::new(flex::MAX_FLEX_RELAYOUTS),
         };
-        let r = engine.layout_block(&root_box, cb, 0.0, CollapsedMargin::default(), Flow::Root);
+        let r = engine.layout_block(
+            &root_box,
+            cb,
+            0.0,
+            CollapsedMargin::default(),
+            Flow::Root,
+            &[],
+        );
         let mut laid_out = r.layout;
         block::apply_relative(&mut laid_out, cb);
         // Out-of-flow boxes without a positioned ancestor, and every `fixed` one, use the

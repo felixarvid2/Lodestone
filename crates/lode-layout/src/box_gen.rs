@@ -20,6 +20,10 @@
 //! - `inline-block` generates a block container (kind
 //!   [`BoxKind::InlineBlock`]) that sits in the inline item list as one atomic
 //!   item; its own contents are grouped like any block container's.
+//! - A floated element (`float: left | right`) generates a block box in the
+//!   containing block's flow order, like a block: it breaks the inline run at its
+//!   position, but layout takes it out of the flow (see `crate::block`). `float`
+//!   has no effect in a flex container (the box is an ordinary flex item).
 //! - Block-in-inline: a block nested in an inline element is hoisted to the
 //!   enclosing block container, splitting the inline run around it. The element's markers then
 //!   land in different inline runs: a `Close` without its `Open` is ignored and an `Open` without
