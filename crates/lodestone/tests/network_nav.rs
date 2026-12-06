@@ -490,8 +490,8 @@ fn content_types_and_transport_errors_fail_with_clear_errors() {
     mock.respond(
         "http://img.test/",
         200,
-        &[("Content-Type", "image/png")],
-        b"\x89PNG",
+        &[("Content-Type", "image/svg+xml")],
+        b"<svg/>",
     );
     mock.respond(
         "http://nf.test/",
@@ -507,7 +507,7 @@ fn content_types_and_transport_errors_fail_with_clear_errors() {
         (
             "http://img.test/",
             LoadError::NotRenderable {
-                mime: "image/png".into(),
+                mime: "image/svg+xml".into(),
             },
         ),
         ("http://down.test/", LoadError::Network("refused".into())),

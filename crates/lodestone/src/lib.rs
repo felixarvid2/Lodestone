@@ -44,7 +44,8 @@
 //! driver of `lode-net` (20 hops, URL policy per hop, a redirect to `file:` or a blocked scheme
 //! fails with [`LoadError::Blocked`]); the final URL becomes the page URL and the history entry.
 //! The response type is sniffed: `text/html` renders, `text/plain` renders as a `<pre>`
-//! document, anything else fails with [`LoadError::NotRenderable`].
+//! document, a PNG, JPEG, GIF or WebP response is an image document (see `image_document`),
+//! anything else fails with [`LoadError::NotRenderable`].
 //!
 //! # Status
 //!
@@ -64,6 +65,7 @@ mod find;
 mod fonts;
 mod forms;
 mod fragment;
+mod image_document;
 mod images;
 mod keyboard;
 mod pointer;
@@ -212,6 +214,7 @@ impl Engine {
             load_finished_waiting: None,
             counters: DebugCounters::default(),
             header_refresh: None,
+            image_seed: None,
             refresh_streak: 0,
             shown_favicon: None,
             pointer: pointer::PointerState::default(),
@@ -747,6 +750,8 @@ impl Frame {
 
 /// A loaded page: the full pipeline output.
 struct Page {
+    /// The `<img>` of an image document (see the `image_document` module).
+    image_doc: Option<lode_dom::NodeId>,
     url: Url,
     /// The document base URL (see [`base_url`]): what relative links, images and sheets resolve
     /// against.
@@ -1224,6 +1229,9 @@ pub struct View {
     counters: DebugCounters,
     /// The `Refresh` header of the document being committed, taken by `commit_page`.
     header_refresh: Option<String>,
+    /// The image of the image document being committed, taken by `build_page` (see the
+    /// `image_document` module).
+    image_seed: Option<(Url, Option<Arc<lode_image::DecodedImage>>)>,
     /// Delay-0 refreshes fired in a row (see the `refresh` module).
     refresh_streak: u32,
     /// The icon the embedder was last told about (none at the start).
@@ -2303,7 +2311,8 @@ impl View {
 
     /// The end of a network load: asks the delegate about the final URL if redirects led
     /// elsewhere (the delegate cannot be asked per hop: the fetch ran on a worker), decodes the
-    /// body (HTML, plain text as a `<pre>` document, else `NotRenderable`) and commits the page
+    /// body (HTML, plain text as a `<pre>` document, an image as an image document, else
+    /// `NotRenderable`) and commits the page
     /// under the final URL.
     fn finish_fetched(
         &mut self,
@@ -2324,6 +2333,17 @@ impl View {
             if self.delegate.navigation_request(&request) == NavigationDecision::Deny {
                 return LoadOutcome::Failed(LoadError::Denied);
             }
+        }
+        // An image response is an image document: the body is the image, not fetched again.
+        if let Some(image_doc) = image_document::build(&doc) {
+            self.image_seed = Some((image_doc.url, image_doc.image));
+            self.commit_load(
+                nav,
+                doc.url.clone(),
+                Rc::from(image_doc.html),
+                Encoding::Utf8,
+            );
+            return LoadOutcome::Committed(doc.url);
         }
         match net::decode_document(&doc) {
             Ok((text, encoding)) => {
@@ -2485,7 +2505,13 @@ impl View {
             self.engine_config.allow_file_urls,
             self.viewport.style_viewport(),
             Some(self.net.image_net()),
+            self.image_seed.take(),
         );
+        let image_doc = images.seeded.then(|| {
+            document
+                .descendants(document.root())
+                .find(|&n| document.element(n).is_some_and(|e| e.name == "img"))
+        });
         let mut fonts = fonts::PageFonts::new(
             &self.fonts,
             &url,
@@ -2577,6 +2603,7 @@ impl View {
             scroll_order: Vec::new(),
             refresh: None,
             favicon: None,
+            image_doc: image_doc.flatten(),
         };
         page.blocked_at_build = loaded.newly_blocked;
         page.refresh_scroll();

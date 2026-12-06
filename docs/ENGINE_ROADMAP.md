@@ -1618,8 +1618,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   to `file:` or another blocked scheme fails with `LoadError::Blocked`, a loop with
   `LoadError::TooManyRedirects`), the final URL becomes the page URL and the history entry, and the
   response type is sniffed (`nosniff`, HTML and image signatures): `text/html` renders, `text/plain`
-  renders as an escaped `<pre>` document, other types (images as documents included) fail with
-  `NotRenderable`. The embedder delegate is asked about the first URL and, if redirects led
+  renders as an escaped `<pre>` document, a PNG, JPEG, GIF or WebP response renders as an image
+  document (centred on a dark page, fit to the window, a click toggles actual size, title `NAME (W×H)`;
+  SVG and BMP are not supported), other types fail with `NotRenderable`. The embedder delegate is asked about the first URL and, if redirects led
   elsewhere, about the final URL after the fetch (it is `!Send`, so not per hop on the worker);
   there is no `Redirected` event yet. M3.4 is **Implemented**: `HttpFetcher` (ureq 3, rustls with
   ring and the platform verifier, gzip/deflate/br) behind the non-default feature `http-client`,

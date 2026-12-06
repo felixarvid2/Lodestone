@@ -444,7 +444,8 @@ pub(crate) fn error_page_html(failed_url: &str, error: &LoadError) -> String {
 }
 
 /// Decodes a fetched document by its sniffed type: HTML renders as is, plain text becomes a
-/// `<pre>` document, everything else (images as documents included) is `NotRenderable`. The
+/// `<pre>` document, everything else is `NotRenderable` (images are handled before, see `image_document`; SVG
+/// and BMP stay here). The
 /// charset parameter of the header is not used yet: the encoding is sniffed from the bytes (BOM,
 /// then `<meta>` prescan, then UTF-8) as for `file:`.
 pub(crate) fn decode_document(doc: &FetchedDocument) -> Result<(String, Encoding), LoadError> {

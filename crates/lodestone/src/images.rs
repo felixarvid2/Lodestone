@@ -179,6 +179,8 @@ pub(crate) struct PageImages {
     in_flight: usize,
     /// URLs the resource policy blocked since the last [`PageImages::take_blocked`].
     blocked: Vec<Url>,
+    /// Whether the page was started with a seeded image (an image document).
+    pub(crate) seeded: bool,
 }
 
 impl std::fmt::Debug for PageImages {
@@ -205,6 +207,7 @@ pub(crate) fn load(
     allow_file: bool,
     viewport: lode_css::Viewport,
     net: Option<ImageNet>,
+    seed: Option<(Url, Option<Arc<DecodedImage>>)>,
 ) -> PageImages {
     let mut out = PageImages {
         by_node: lode_layout::ImageMap::new(),
@@ -224,12 +227,32 @@ pub(crate) fn load(
         queue: VecDeque::new(),
         in_flight: 0,
         blocked: Vec::new(),
+        seeded: false,
     };
+    if let Some((url, image)) = seed {
+        out.seed(url, image);
+    }
     out.sync(document);
     out
 }
 
 impl PageImages {
+    /// Records the result for `url` without any request: the response body of an image document
+    /// (decoded by the caller under [`decode_limits`]; `None` when it did not decode, which is
+    /// remembered like any failure). Counted in the page budgets.
+    fn seed(&mut self, url: Url, image: Option<Arc<DecodedImage>>) {
+        match &image {
+            Some(i) => {
+                self.stats.decoded += 1;
+                self.stats.decoded_bytes += i.byte_len();
+            }
+            None => self.stats.failed += 1,
+        }
+        self.resources.insert(url, image);
+        self.seeded = true;
+        self.refresh_counts();
+    }
+
     /// Changes the base URL `src` values resolve against (a `<base>` changed). The caller
     /// follows with [`PageImages::sync`]. Background images are keyed by the URL as written, so
     /// they are forgotten and looked up again after the next layout.
@@ -522,7 +545,7 @@ impl PageImages {
 
 /// The decode limits for an image started now: what is left of the decoded-pixel budget limits
 /// its pixels.
-fn decode_limits(decoded_bytes: u64) -> ImageLimits {
+pub(crate) fn decode_limits(decoded_bytes: u64) -> ImageLimits {
     let left = limits::MAX_DECODED_IMAGES_TOTAL_BYTES.saturating_sub(decoded_bytes);
     ImageLimits {
         max_encoded_bytes: limits::MAX_IMAGE_BYTES,
@@ -782,6 +805,7 @@ mod tests {
             false,
             lode_css::Viewport::default(),
             None,
+            None,
         );
         let x = img_ids(&doc)[0];
         assert_eq!(imgs.by_node.len(), 1);
@@ -847,6 +871,7 @@ mod tests {
             &base,
             false,
             lode_css::Viewport::default(),
+            None,
             None,
         );
         let body = doc
