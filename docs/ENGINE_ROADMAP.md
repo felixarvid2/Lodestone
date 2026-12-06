@@ -1546,7 +1546,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   elsewhere, about the final URL after the fetch (it is `!Send`, so not per hop on the worker);
   there is no `Redirected` event yet. M3.4 is **Implemented**: `HttpFetcher` (ureq 3, rustls with
   ring and the platform verifier, gzip/deflate/br) behind the non-default feature `http-client`,
-  no way to disable certificate verification; HTTP/1.1 only, no cookies, cache or proxy;
+  no way to disable certificate verification; HTTP/1.1 only, no cache or proxy; cookies are
+  opt-in (`CookieJar`, RFC 6265bis, in memory, third-party cookies blocked, no public suffix list:
+  see `docs/SECURITY_MODEL.md`; `lode-shell --cookies`; no `document.cookie`, persistence or CHIPS);
   `lode-shell --allow-network` gives the shell view an `HttpFetcher` (compiled into the shell
   binary, unused without the flag). M3.5 is **partly Implemented**: `EngineConfig::error_pages`
   (off by default) shows a built-in minimal error page for a failed top-level navigation (failed

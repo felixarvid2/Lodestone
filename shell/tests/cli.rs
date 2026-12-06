@@ -249,3 +249,73 @@ fn allow_network_reports_a_refused_connection() {
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("failed to load"));
 }
+
+/// `/old` sets a cookie and redirects to `/new`. Returns the port and a handle that yields the
+/// `Cookie` header of each request (`None` when absent).
+fn serve_cookie(connections: usize) -> (u16, std::thread::JoinHandle<Vec<Option<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = std::thread::spawn(move || {
+        let mut cookies = Vec::new();
+        for _ in 0..connections {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap();
+            let request = String::from_utf8_lossy(&buf[..n]).to_string();
+            let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
+            cookies.push(request.lines().find_map(|l| {
+                let (name, value) = l.split_once(": ")?;
+                name.eq_ignore_ascii_case("cookie")
+                    .then(|| value.to_string())
+            }));
+            let (status, headers, body) = if path == "/old" {
+                (
+                    "302 Found",
+                    "Location: /new\r\nSet-Cookie: sid=1; Path=/\r\n",
+                    "",
+                )
+            } else {
+                (
+                    "200 OK",
+                    "Content-Type: text/html\r\n",
+                    "<title>Cookie</title>",
+                )
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+        cookies
+    });
+    (port, handle)
+}
+
+#[test]
+fn cookies_flag_sends_a_redirect_cookie_and_is_off_by_default() {
+    for (flag, want) in [(true, Some("sid=1".to_string())), (false, None)] {
+        let (port, server) = serve_cookie(2);
+        let path = temp_png(if flag { "cookies-on" } else { "cookies-off" });
+        let mut args = vec!["--allow-network"];
+        if flag {
+            args.push("--cookies");
+        }
+        let url = format!("http://127.0.0.1:{port}/old");
+        args.extend(["--png", path.to_str().unwrap(), &url]);
+        let out = shell(&args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(server.join().unwrap(), [None, want]);
+    }
+}
+
+#[test]
+fn cookies_flag_needs_allow_network() {
+    let out = shell(&["--cookies", "http://127.0.0.1:9/"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--allow-network"));
+}

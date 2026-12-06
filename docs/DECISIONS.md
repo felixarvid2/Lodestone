@@ -177,7 +177,9 @@ architecture: a `lode-net` crate with the URL policy, origins and limits, and an
 - Images: `image` with no default features and only the `png`, `jpeg` (zune-jpeg), `gif` and
   `webp` decoders (all MIT OR Apache-2.0). Header dimensions are checked before allocation.
 - Cookies, when phase 7 needs them: `cookie_store` with `psl` for the public suffix list,
-  behind an embedder `CookieStore` trait so a browser can keep its own jar.
+  behind an embedder `CookieStore` trait so a browser can keep its own jar. (Update: the built-in
+  `HttpFetcher` got a small hand-written in-memory `CookieJar` first, opt-in, with a public suffix
+  heuristic instead of `psl`; `document.cookie`, persistence and a full list remain for phase 7.)
 - System fonts and web fonts: `fontique` (same Linebender stack as skrifa and harfrust) for
   discovery; WOFF2 decoding is chosen when `@font-face` is built.
   Added (system fonts, opt-in): `fontique` 0.14 (Apache-2.0 OR MIT) with `default-features = false`

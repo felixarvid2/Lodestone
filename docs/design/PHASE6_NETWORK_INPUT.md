@@ -31,7 +31,9 @@ Options:
    says the browser "must not link an async runtime" (Ferrite `docs/ARCHITECTURE.md`, MCP section).
 3. **Embedder fetcher trait with a built-in default** (chosen). The engine owns *policy* (what may
    be requested, by whom, with which limits; redirects; MIME handling). The fetcher owns *transport*
-   (DNS, TLS, connections, cookies, cache, proxy).
+   (DNS, TLS, connections, cookies, cache, proxy). Amendment: the built-in `HttpFetcher` can
+   optionally use a `lode_net::CookieJar` (see "Cookies" below); an embedder with its own
+   cookie store keeps supplying its own `Fetcher`.
 
 `lode-net` owns: scheme allowlist per destination; the Fetch "bad ports" list; mixed-content
 blocking (an https document never loads http subresources, no auto-upgrade); `file:` gating;
@@ -415,7 +417,8 @@ follows. A policy answer can still be changed by the owner.
    Ferrite either enables it or supplies its own `Fetcher`. A library build without it has no
    network code.
 2. HTTP/1.1 only is accepted for phase 6 (D10). HTTP/2 comes later as a second `Fetcher`.
-3. The engine defines an embedder `CookieStore` trait. A built-in implementation on
+3. (Superseded in part by "Cookies" below: the built-in jar is hand-written, not `cookie_store`
+   and `psl`, and needs no trait yet.) The engine defines an embedder `CookieStore` trait. A built-in implementation on
    `cookie_store` and `psl` lands behind a feature when phase 7 needs `document.cookie` (D10).
 4. Mixed-content images on an HTTPS page are **upgraded** to HTTPS, as Mixed Content Level 2
    does for upgradeable content. If the upgraded load fails, the image is not shown. Stylesheets
@@ -474,3 +477,17 @@ follows. A policy answer can still be changed by the owner.
   the push/pop items. A tall backing buffer (scroll by blitting) and wgpu are deferred; revisit if
   a realistic page shows frames over 30 ms or pages with many thousands of group items (then skip
   whole groups that miss the viewport). Not done: GPU raster, tiling or caching of rastered bands.
+
+## Cookies for the built-in fetcher (as built)
+
+`lode_net::CookieJar` is an opt-in, in-memory RFC 6265bis jar (`lode-net/src/cookies.rs`) that
+`HttpFetcher::with_cookie_jar` attaches; without it nothing changes (no `Cookie`, `Set-Cookie`
+ignored, a caller-supplied `Cookie` header always ignored). The fetcher is called once per
+redirect hop, so each hop sends the jar's cookies and stores its `Set-Cookie` headers. The
+fetcher lives in `ViewServices`, so one jar serves every navigation of a view; `lode-shell
+--cookies` (needs `--allow-network`) enables it, `lodestone` itself needs no option because it
+has no HTTP client. Policy: third-party cookies are blocked (a request not same-site with
+`top_level_url`, or the initiator without it, neither sends nor stores; no site context counts as
+a top-level navigation), `SameSite` Strict/Lax/None as in the RFC, no public suffix list (a small
+two-level suffix heuristic, otherwise host-only), caps and details in `docs/SECURITY_MODEL.md`.
+Not built: persistence, `document.cookie`, partitioned cookies, a public suffix list, cookie UI.
