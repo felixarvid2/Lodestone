@@ -41,7 +41,15 @@
 //! (`display: none`) or that says `loading="lazy"` (no lazy loading: there is no
 //! scrolling-driven fetch to defer to).
 //!
-//! After a DOM mutation ([`PageImages::sync`], called from the rendering update) the images of
+//! # Responsive images
+//! Which URL an `<img>` loads is decided by [`crate::responsive::select`] (`srcset`, `sizes`,
+//! `<picture>`): only the chosen URL is looked up, with the density that sets the natural size.
+//! [`PageImages::reselect`] chooses again after a viewport size or scale factor change; an image
+//! whose choice changed keeps its old image until the new one arrives (a failure of the new one
+//! leaves a broken image). A pending image is a replaced box with the specified size; an image
+//! that failed has no entry in [`PageImages::by_node`], and layout renders its `alt` text.
+//!
+//! //! After a DOM mutation ([`PageImages::sync`], called from the rendering update) the images of
 //! inserted or changed `<img src>` are loaded the same way, with the same caps counted over the
 //! whole life of the page: the resource map is never emptied, so removing an image or changing
 //! its `src` does not free budget (no eviction).
@@ -68,6 +76,7 @@ use lode_net::{CancelToken, Destination, FetchRequest, Fetcher, Origin};
 use url::Url;
 
 use crate::net::{Job, WakeHub, WorkerPool};
+use crate::responsive;
 use crate::{ResourceDecision, ResourcePolicy, ResourceRequest};
 
 /// What the page build did about images (see [`crate::View::image_stats`]).
@@ -126,9 +135,17 @@ fn next_generation() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+/// The source chosen for one `<img>`: its URL and density (see [`crate::responsive`]).
+#[derive(Clone, Debug, PartialEq)]
+struct Choice {
+    url: Url,
+    density: f32,
+}
+
 /// The images of one page.
 pub(crate) struct PageImages {
-    /// The decoded image of each `<img>` element that has one.
+    /// What the layout needs to know of each `<img>` element: its decoded image and density (an
+    /// entry without an image is a load in flight). An element without an entry is broken.
     pub by_node: lode_layout::ImageMap,
     pub stats: ImageStats,
     /// The images of `background-image: url()` layers, by the URL as written in the style (see
@@ -143,10 +160,13 @@ pub(crate) struct PageImages {
     /// decoded URL is reused and the page-wide caps keep counting across mutations.
     resources: HashMap<Url, Option<Arc<DecodedImage>>>,
     encoded_total: u64,
-    /// The URL each `<img>` node was last synced to (also for one that failed to load), to see
+    /// The source each `<img>` node was last synced to (also for one that failed to load), to see
     /// which nodes changed. Node ids are never reused inside a document today; the sync
     /// compares against the live document anyway, so a stale entry cannot attach to a new node.
-    node_urls: HashMap<NodeId, Url>,
+    node_choice: HashMap<NodeId, Choice>,
+    /// What responsive source selection looks at: the viewport in CSS px and the device pixel
+    /// ratio.
+    viewport: lode_css::Viewport,
     net: Option<ImageNet>,
     /// Identifies this page's results among those of earlier pages of the view.
     generation: u64,
@@ -174,13 +194,15 @@ impl Drop for PageImages {
     }
 }
 
-/// Loads the images of `document`, whose URL is `document_url` and whose base URL is `base`. `net` is `None` for a page that cannot
-/// use the network pool (unit tests).
+/// Loads the images of `document`, whose URL is `document_url` and whose base URL is `base`.
+/// `viewport` (CSS px and device pixel ratio) selects the `srcset` candidates. `net` is `None`
+/// for a page that cannot use the network pool (unit tests).
 pub(crate) fn load(
     document: &Document,
     document_url: &Url,
     base: &Url,
     allow_file: bool,
+    viewport: lode_css::Viewport,
     net: Option<ImageNet>,
 ) -> PageImages {
     let mut out = PageImages {
@@ -191,7 +213,8 @@ pub(crate) fn load(
         allow_file,
         resources: HashMap::new(),
         encoded_total: 0,
-        node_urls: HashMap::new(),
+        node_choice: HashMap::new(),
+        viewport,
         backgrounds: lode_paint::BackgroundImages::default(),
         net,
         generation: next_generation(),
@@ -216,13 +239,28 @@ impl PageImages {
         }
     }
 
+    /// Selects the sources again for a new viewport size or device pixel ratio (see
+    /// [`crate::responsive`]) and loads those that changed. An image whose choice changed and
+    /// is not there yet keeps showing the old one until the new one arrives. Called by
+    /// `View::resize` and nowhere else, so a choice is never revisited by layout or by an
+    /// arriving image: there is no refetch loop.
+    pub(crate) fn reselect(&mut self, document: &Document, viewport: lode_css::Viewport) {
+        if self.viewport == viewport {
+            return;
+        }
+        self.viewport = viewport;
+        self.sync(document);
+    }
+
     /// Brings the images in line with the document after it changed: every connected `<img>`
-    /// with a `src` has the image of its current URL (loaded under the same policy and the same
-    /// page-wide caps as at page build, a known URL reused; a pending one has none yet), and
-    /// nodes that are gone, are no longer an `<img>` or lost their `src` have no entry.
+    /// with a `src` or a usable `srcset` has the image of its current choice (see
+    /// [`crate::responsive::select`]; loaded under the same policy and the same page-wide caps
+    /// as at page build, a known URL reused; a pending one keeps the image it had, or else is
+    /// marked as loading), and nodes that are gone, are no longer an `<img>` or have nothing to
+    /// load have no entry. Only the chosen URL of an element is looked up.
     /// The walk is linear in the document; a flush restyles the whole document anyway.
     pub(crate) fn sync(&mut self, document: &Document) {
-        let mut live: HashMap<NodeId, Url> = HashMap::new();
+        let mut live: HashMap<NodeId, Choice> = HashMap::new();
         let mut elements = 0;
         for id in document.descendants(document.root()) {
             let Some(el) = document.element(id) else {
@@ -231,28 +269,40 @@ impl PageImages {
             if el.name != "img" {
                 continue;
             }
-            let Some(src) = el.attr("src") else {
+            let chosen = responsive::select(document, id, self.viewport);
+            if el.attr("src").is_some() || chosen.is_some() {
+                elements += 1;
+            }
+            let Some(choice) = chosen.and_then(|c| {
+                Some(Choice {
+                    url: resolve(&self.base, &c.url)?,
+                    density: c.density,
+                })
+            }) else {
                 continue;
             };
-            elements += 1;
-            let Some(url) = resolve(&self.base, src) else {
-                continue;
-            };
-            if self.node_urls.get(&id) != Some(&url) {
-                match self.image_of(&url) {
+            if self.node_choice.get(&id) != Some(&choice) {
+                match self.image_of(&choice.url) {
                     Some(image) => {
-                        self.by_node.insert(id, image);
+                        self.by_node
+                            .insert(id, lode_layout::ImageEntry::loaded(image, choice.density));
+                    }
+                    None if self.loading.contains(&choice.url) => {
+                        // Still the old image (if any) until the new one arrives.
+                        self.by_node
+                            .entry(id)
+                            .or_insert_with(lode_layout::ImageEntry::pending);
                     }
                     None => {
                         self.by_node.remove(&id);
                     }
                 }
             }
-            live.insert(id, url);
+            live.insert(id, choice);
         }
         self.stats.elements = elements;
         self.by_node.retain(|id, _| live.contains_key(id));
-        self.node_urls = live;
+        self.node_choice = live;
         self.refresh_counts();
     }
 
@@ -279,13 +329,18 @@ impl PageImages {
         self.queue.clear();
         self.in_flight = 0;
         for url in std::mem::take(&mut self.loading) {
+            for (node, choice) in &self.node_choice {
+                if choice.url == url {
+                    self.by_node.remove(node);
+                }
+            }
             self.resources.insert(url, None);
             self.stats.failed += 1;
         }
         self.refresh_counts();
     }
 
-    /// Applies a worker's result. Returns whether a new image arrived (the page must be laid out
+    /// Applies a worker's result. Returns whether an `<img>` is affected (the page must be laid out
     /// again). A result of another page or of a URL no longer pending is ignored.
     pub(crate) fn apply(&mut self, result: ImageResult) -> bool {
         if result.generation != self.generation || !self.loading.remove(&result.url) {
@@ -314,16 +369,26 @@ impl PageImages {
             self.stats.failed += 1;
         }
         self.resources.insert(url.clone(), image.clone());
-        if let Some(image) = &image {
-            for (node, node_url) in &self.node_urls {
-                if *node_url == url {
-                    self.by_node.insert(*node, Arc::clone(image));
+        for (node, choice) in &self.node_choice {
+            if choice.url == url {
+                match &image {
+                    Some(image) => {
+                        self.by_node.insert(
+                            *node,
+                            lode_layout::ImageEntry::loaded(Arc::clone(image), choice.density),
+                        );
+                    }
+                    // The chosen source failed: the image is broken, whatever it showed before.
+                    None => {
+                        self.by_node.remove(node);
+                    }
                 }
             }
         }
         self.dispatch();
         self.refresh_counts();
-        image.is_some()
+        // A failure changes the layout too: a broken image may show its alt text.
+        image.is_some() || self.node_choice.values().any(|c| c.url == url)
     }
 
     /// The image of `url`: from the resource map, or loaded now if the request cap allows (an
@@ -593,11 +658,14 @@ pub(crate) fn load_backgrounds(images: &mut PageImages, tree: &lode_layout::Layo
 }
 
 /// Whether the mutations in `batch` can change the page's images: an overflowed log, a child
-/// list change, or an attribute change of `src` (the element is checked by the sync).
+/// list change, or an attribute change of `src`, `srcset`, `sizes` (an `<img>`) or `media` and
+/// `type` (a `<source>`); the element is checked by the sync.
 pub(crate) fn affects(batch: &lode_dom::MutationBatch) -> bool {
     batch.overflowed
         || batch.records.iter().any(|m| match m {
-            lode_dom::Mutation::Attribute { name, .. } => name == "src",
+            lode_dom::Mutation::Attribute { name, .. } => {
+                matches!(name.as_str(), "src" | "srcset" | "sizes" | "media" | "type")
+            }
             lode_dom::Mutation::Text { .. } => false,
             // `Children` and any kind added later.
             _ => true,
@@ -702,22 +770,35 @@ mod tests {
         let a = tiny(255, 0, 0);
         let b = tiny(0, 0, 255);
         let mut doc = lode_html::parse(&format!("<body><img id=x src=\"{a}\">"));
-        let mut imgs = load(&doc, &base, &base, false, None);
+        let mut imgs = load(
+            &doc,
+            &base,
+            &base,
+            false,
+            lode_css::Viewport::default(),
+            None,
+        );
         let x = img_ids(&doc)[0];
         assert_eq!(imgs.by_node.len(), 1);
-        let first = imgs.by_node[&x].clone();
+        let first = imgs.by_node[&x].image.clone().unwrap();
 
         // Changed src: the node gets the new image.
         doc.set_attribute(x, "src", b.clone());
         imgs.sync(&doc);
         assert_eq!(imgs.by_node.len(), 1);
-        assert!(!Arc::ptr_eq(&imgs.by_node[&x], &first));
+        assert!(!Arc::ptr_eq(
+            imgs.by_node[&x].image.as_ref().unwrap(),
+            &first
+        ));
         assert_eq!((imgs.stats.urls, imgs.stats.decoded), (2, 2));
 
         // Back to a known URL: reused, not decoded again.
         doc.set_attribute(x, "src", a.clone());
         imgs.sync(&doc);
-        assert!(Arc::ptr_eq(&imgs.by_node[&x], &first));
+        assert!(Arc::ptr_eq(
+            imgs.by_node[&x].image.as_ref().unwrap(),
+            &first
+        ));
         assert_eq!((imgs.stats.urls, imgs.stats.decoded), (2, 2));
 
         // Inserted: a second image.
@@ -755,7 +836,14 @@ mod tests {
     fn the_request_cap_holds_across_syncs() {
         let base = Url::parse("https://example.test/").unwrap();
         let mut doc = lode_html::parse("<body>");
-        let mut imgs = load(&doc, &base, &base, false, None);
+        let mut imgs = load(
+            &doc,
+            &base,
+            &base,
+            false,
+            lode_css::Viewport::default(),
+            None,
+        );
         let body = doc
             .descendants(doc.root())
             .find(|&n| doc.is_element(n, "body"))

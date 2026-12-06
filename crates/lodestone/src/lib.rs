@@ -64,6 +64,7 @@ mod fragment;
 mod images;
 mod keyboard;
 mod pointer;
+mod responsive;
 mod scroll;
 mod scrollbar;
 mod selection;
@@ -1368,6 +1369,10 @@ impl View {
         if let Some(page) = &mut self.page {
             let size = self.viewport.css_size();
             page.bar_env.viewport = (size.width, size.height);
+            // `srcset` and `sizes` depend on the size and the pixel ratio: choose again (the
+            // layout below uses what the choice gives; a new candidate shows when it arrives).
+            page.images
+                .reselect(&page.document, self.viewport.style_viewport());
             // Viewport units resolve against the new size, so styles are recomputed first.
             let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
             sheets.extend(page.author.iter());
@@ -1407,6 +1412,7 @@ impl View {
             page.rebuild_paint(scroll_y);
             self.counters.display_list_builds += 1;
         }
+        self.queue_blocked_images();
         self.invalidate_frame();
     }
 
@@ -2208,6 +2214,7 @@ impl View {
             &url,
             &base,
             self.engine_config.allow_file_urls,
+            self.viewport.style_viewport(),
             Some(self.net.image_net()),
         );
         let mut fonts = fonts::PageFonts::new(

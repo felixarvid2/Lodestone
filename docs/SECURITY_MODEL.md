@@ -837,6 +837,14 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
 
 ### Scrollbars (`lodestone`)
 
+- Responsive images: at most 64 `srcset` candidates are read per attribute (`MAX_SRCSET_CANDIDATES`;
+  the parser is linear in the attribute), at most 64 `<source>` elements before an `<img>` are
+  examined (`MAX_PICTURE_SOURCES`), at most 64 `sizes` entries are evaluated
+  (`lode_css::MAX_SIZES_ENTRIES`, each under the `@media` condition caps and the calc term caps),
+  and only the chosen URL is looked up, so the per-page URL / byte / pixel caps count one URL per
+  element. A density is clamped to 0.01 .. 100 in layout. The alt text of a broken image is cut to
+  1024 characters (`lode_layout::MAX_ALT_CHARS`). A resize runs the selection once per `<img>`
+  (linear in the document) and never from layout or from a fetch result, so a choice cannot loop.
 - At most 1024 scroll containers per document get scrollbars (`MAX_SCROLLBAR_BOXES`, tree order); each
   adds at most two bars of at most five display items. The bars are recomputed from the layout on
   every paint rebuild and on viewport scrolls (linear in the bars; a viewport scroll also rebuilds the

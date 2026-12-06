@@ -31,6 +31,7 @@ mod properties;
 mod registered;
 mod scope;
 mod selector;
+mod sizes;
 mod supports;
 mod tokenizer;
 mod transform;
@@ -68,6 +69,7 @@ pub use font_features::{
 };
 pub use properties::{Declaration, MAX_BOX_SHADOWS, MAX_CONTAINER_NAMES, MAX_CONTENT_BYTES};
 pub use registered::{MAX_INITIAL_TOKENS, MAX_PROPERTY_RULES, MAX_REGISTRATIONS, MAX_SYNTAX_BYTES};
+pub use sizes::{MAX_SIZES_ENTRIES, source_size};
 pub use transform::MAX_TRANSFORM_FUNCTIONS;
 
 use std::collections::HashMap;
@@ -2971,6 +2973,12 @@ impl MediaCondition {
             media::parse_media_query_list(&tokenizer::tokenize(text))
                 .unwrap_or_else(|_| media::MediaQueryList::never()),
         )
+    }
+
+    /// Whether the list matches `viewport` (the empty list matches). Evaluated like an `@media`
+    /// prelude; used for `<source media>` of `<picture>`.
+    pub fn matches(&self, viewport: Viewport) -> bool {
+        self.0.matches(viewport)
     }
 }
 
