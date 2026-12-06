@@ -1057,6 +1057,27 @@ Known remaining gaps (not fixed, by decision or scope):
 - Time-of-check differences between a `file:` path check and its read (a symlink swapped in between) are not
   addressed: the loader opens the path it checked with `metadata` but does not pin the handle.
 
+### JavaScript evaluation gate (`lode-js`, D11)
+
+`crates/lode-js` is an evaluation crate: nothing in `lodestone` or `lode-shell` depends on it, no
+page script runs, and nothing here changes the status "no JavaScript" above. Its caps, for whoever
+wires it in at phase 7 (measurements in `docs/design/JS_GATE.md`):
+
+- Source size: 1 MiB (`Limits::max_source_bytes`), checked in bytes before parsing.
+- Parser stack: Boa's parser is recursive and aborts the process on native stack overflow, so
+  source is refused before parsing when bracket nesting exceeds 64 (`max_nesting`) or a run of
+  prefix-operator characters exceeds 128 (`max_operator_run`). The scan is lexical and
+  over-approximating; it does not cover every recursive construct (a 100 000-long `a?b:` chain still
+  aborts), so scripts must also run on a thread with a large explicit stack (64 MiB or more).
+- Runtime: 1 000 000 loop iterations per call frame, recursion depth 256, 10 240 VM stack values
+  (Boa `RuntimeLimits`; the first two are not catchable by script).
+- Wall clock: 1 s deadline, cooperative (Boa's budgeted async evaluation, checked every 256 cycles);
+  the context is poisoned afterwards and must be dropped.
+- **Not bounded** (open risks for phase 7): a single long native call (huge `sort`, `fill`,
+  catastrophic regular expression) is never interrupted; Boa 0.22 has no heap limit and no string
+  length cap, so `s += s` makes the allocator fail and the process abort. Both need a sandboxed
+  renderer process or an address-space limit (D12), or upstream changes.
+
 ## Review checklist (planned)
 
 Before a change is merged, a reviewer checks:
