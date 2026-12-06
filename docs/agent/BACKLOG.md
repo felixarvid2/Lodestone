@@ -1210,6 +1210,15 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   visible. Not done: IME, undo, spellcheck, bidi-aware caret, Shift+click, wrapped-line caret
   movement, auto-scroll while dragging, drag and drop of text.
 
+- [ ] (claimed: claude) Find in page: `View::find` with match highlighting, next/previous with
+  scrolling into view, case-insensitive matching across inline boundaries, match count.
+- [ ] (claimed: claude) `<meta http-equiv=refresh>` and the `Refresh` header (delayed same-view
+  navigation, policy-checked), and favicon discovery (`<link rel=icon>` as a `ViewEvent`).
+- [ ] (claimed: claude) Form controls, part 5 (rendering): `<progress>`, `<meter>`, `input
+  type=range` (with dragging and keys), `type=color` as a swatch, and `<dialog open>` rendering.
+- [ ] (claimed: claude) Page zoom: `View::set_zoom` scaling CSS px (layout, text, images, hit
+  testing, scroll positions kept proportional), with `@media` resolution and width reflecting it.
+
 ## CSS, layout and paint, part 13
 
 - [ ] `scroll-margin-*` and `scroll-padding-*` (with the logical and shorthand forms), used when
