@@ -1231,10 +1231,14 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   of the scrollport) and the viewport's (the root element's) by `scroll-padding`, for Tab focus
   and fragment navigation; a negative `scroll-padding` `calc()` is clamped to 0. 12 CSS tests,
   5 `tests/scroll_margin.rs` tests and a fuzz regression test.
-- [ ] `font-kerning: auto | normal | none` (the `kern` OpenType feature through the existing
+- [x] `font-kerning: auto | normal | none` (the `kern` OpenType feature through the existing
   feature list in lode-text) and `font-size-adjust: none | <number> | ex-height <number>` (scale the
   used font size so the x-height ratio matches). Tests: glyph advances with and without kerning
   for a pair the bundled face kerns ("AV"), and used font sizes with `font-size-adjust`.
+  Done: `FontKerning` / `FontSizeAdjust` in lode-css (inherited, reset by `font`, `kern` before
+  `font-feature-settings`); `used_font_size` and `TextSystem::x_height` in lode-layout scale
+  shaping, metrics, ellipsis, list markers and emphasis marks (capped at 10 000 px); CSS, layout
+  and end-to-end tests (real DejaVu "AV" kerning).
 - [ ] `outline-offset` for all outline styles (also negative values, which shrink the ring), with
   `border-radius` growing or shrinking with the offset. Pixel tests.
 - [ ] `box-decoration-break: slice | clone` for inline boxes split across lines (each fragment gets

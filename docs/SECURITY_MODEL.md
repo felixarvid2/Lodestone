@@ -343,6 +343,14 @@ In place or being built:
   features per call (`lode_text::MAX_SHAPE_FEATURES`, the variants add at most 14 to the 32).
   Tags are exactly four printable ASCII characters and values saturate at `u32::MAX`; the feature
   list is cloned per style and per shaped run, so its cost is bounded by those caps.
+- `font-size-adjust`: the aspect value is clamped to `0..=1e3` (`lode_css::MAX_SIZE_ADJUST`); the
+  used font size is the computed `font-size` times the value over the face's x-height ratio,
+  clamped to `0..=MAX_FONT_SIZE` (10 000 px) like `font-size` itself, so layout never gets a
+  larger size than from any other `font-size`. Measuring the x-height shapes one "x" at the
+  computed size and reads its outline (one glyph path, and only when the property is set); a zero
+  or unmeasurable x-height or ratio keeps the computed size.
+- `font-kerning`: adds one `kern` feature to the `font-feature-settings` list (within the same
+  `MAX_SHAPE_FEATURES` cap); no new cost.
 - `text-emphasis-*`: a `<string>` mark is its first grapheme cluster and at most 8 characters
   (`lode_css::MAX_EMPHASIS_MARK_CHARS`; longer makes the declaration invalid). A text fragment
   carries at most 4096 marks (`lode_layout::MAX_EMPHASIS_MARKS`; later characters get none), one

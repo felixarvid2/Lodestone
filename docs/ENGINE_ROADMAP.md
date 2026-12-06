@@ -447,6 +447,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `font-variant` shorthand's ligature and numeric values (it only sets `font-variant-caps`),
   `font-feature-settings` ranges, `font-variation-settings` and `@font-face` feature descriptors.
   Ligatures are not disabled for non-zero `letter-spacing` (see below).
+- `font-kerning` and `font-size-adjust`: **Implemented** (inherited). `font-kerning: auto |
+  normal | none` leaves the font's own kerning alone (`auto`, the initial value), or turns the
+  `kern` feature on (`normal`) or off (`none`) before `font-feature-settings`, so a `kern`
+  setting there still wins. `font-size-adjust: none | <number> | ex-height <number>` scales the
+  used font size so that the chosen face's x-height ratio matches the number
+  (`size * number / (x_height / size)`), measured from the bundled face's own `x` outline
+  (`FontContext::x_height`, 0.5em when it has no such glyph); shaping, metrics and decorations
+  (the ellipsis, list markers, emphasis marks and their 0.7x small capitals) use the scaled
+  size, `em` lengths keep the computed `font-size`, and the used size is capped at 10 000 px.
+  An unmeasurable or zero x-height (or a zero computed size) keeps the computed size. Not
+  supported (invalid): `cap-height`, `ch-width`, `ic-width`, `ic-height`, `from-font` and
+  `calc()`.
 - `font-variant-caps` and `font-variant`: **Partial** (inherited). `font-variant-caps: normal |
   small-caps | all-small-caps`, and the `font-variant` shorthand with exactly those values (it
   resets `font-variant-caps`; `none`, ligature, numeric and other sub-properties are invalid; use the

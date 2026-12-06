@@ -37,17 +37,17 @@ use crate::{
     BorderImage, BorderImageOutset, BorderImageSlice, BorderImageWidth, BorderStyle, BoxShadow,
     BoxSizing, Calc, CaptionSide, Clear, Color, ComputedStyle, CornerRadius, Cursor, Direction,
     Display, Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, Float,
-    FontStyle, FontVariantCaps, FontVariantLigatures, FontVariantNumeric, Gap, Gradient,
-    GradientPoint, GridAutoFlow, GridLine, GridPlacement, Hyphens, ImageRendering, JustifyContent,
-    LengthPercentage, LengthPercentageAuto, LineBreak, LineHeight, Linear, MaskComposite,
-    MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin, Overflow, OverflowClipBox, OverflowWrap,
-    PointerEvents, Position, PseudoElement, ScrollbarColor, ScrollbarWidth, SelectionStyle,
-    SizeKeyword, StyledDocument, Stylesheet, TabSize, TableLayout, TemplateExtra, TextAlign,
-    TextDecoration, TextDecorationLine, TextDecorationStyle, TextDecorationThickness,
-    TextEmphasisPosition, TextEmphasisStyle, TextOverflow, TextShadow, TextTransform,
-    TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle, TrackBreadth,
-    TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, UserSelect, VerticalAlign,
-    Viewport, Visibility, WhiteSpaceCollapse, WordBreak, accumulate_decorations,
+    FontKerning, FontSizeAdjust, FontStyle, FontVariantCaps, FontVariantLigatures,
+    FontVariantNumeric, Gap, Gradient, GradientPoint, GridAutoFlow, GridLine, GridPlacement,
+    Hyphens, ImageRendering, JustifyContent, LengthPercentage, LengthPercentageAuto, LineBreak,
+    LineHeight, Linear, MaskComposite, MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin, Overflow,
+    OverflowClipBox, OverflowWrap, PointerEvents, Position, PseudoElement, ScrollbarColor,
+    ScrollbarWidth, SelectionStyle, SizeKeyword, StyledDocument, Stylesheet, TabSize, TableLayout,
+    TemplateExtra, TextAlign, TextDecoration, TextDecorationLine, TextDecorationStyle,
+    TextDecorationThickness, TextEmphasisPosition, TextEmphasisStyle, TextOverflow, TextShadow,
+    TextTransform, TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle,
+    TrackBreadth, TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, UserSelect,
+    VerticalAlign, Viewport, Visibility, WhiteSpaceCollapse, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -58,7 +58,6 @@ const MEDIUM_BORDER_WIDTH: f32 = 3.0;
 /// `0..=MAX_FONT_SIZE` px, border widths and line heights to `0..=MAX_LENGTH` px; NaN becomes
 /// 0. No non-finite or huge value leaves this crate.
 pub(crate) const MAX_LENGTH: f32 = 1e7;
-pub(crate) const MAX_FONT_SIZE: f32 = 10_000.0;
 
 fn sane_extent(v: f32) -> f32 {
     if v.is_finite() {
@@ -77,7 +76,7 @@ fn clamp_length(v: f32) -> f32 {
 }
 
 fn clamp_font_size(v: f32) -> f32 {
-    clamp_to(v, 0.0, MAX_FONT_SIZE)
+    clamp_to(v, 0.0, crate::MAX_FONT_SIZE)
 }
 
 fn clamp_non_negative(v: f32) -> f32 {
@@ -1104,6 +1103,18 @@ fn compute_element(
         Act::Initial => Vec::new(),
         Act::Value(Value::FontFeatureSettings(v)) => v.clone(),
         Act::Value(_) => parent.font_feature_settings.clone(),
+    };
+    s.font_kerning = match act(cascaded, Prop::FontKerning) {
+        Act::Inherit => parent.font_kerning,
+        Act::Initial => FontKerning::Auto,
+        Act::Value(Value::FontKerning(k)) => *k,
+        Act::Value(_) => parent.font_kerning,
+    };
+    s.font_size_adjust = match act(cascaded, Prop::FontSizeAdjust) {
+        Act::Inherit => parent.font_size_adjust,
+        Act::Initial => FontSizeAdjust::None,
+        Act::Value(Value::FontSizeAdjust(v)) => *v,
+        Act::Value(_) => parent.font_size_adjust,
     };
     s.font_synthesis_weight = match act(cascaded, Prop::FontSynthesisWeight) {
         Act::Inherit => parent.font_synthesis_weight,
@@ -2210,7 +2221,7 @@ fn content_cost(i: &crate::ContentItem) -> usize {
 /// The properties that apply to `::marker` (CSS Pseudo-Elements 4 §4.4, CSS Lists 3 §3.1) among
 /// the supported ones. `direction`, `unicode-bidi` and `text-combine-upright` are not supported
 /// properties. Custom properties always apply.
-const MARKER_PROPS: [Prop; 18] = [
+const MARKER_PROPS: [Prop; 20] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -2219,6 +2230,8 @@ const MARKER_PROPS: [Prop; 18] = [
     Prop::FontVariantLigatures,
     Prop::FontVariantNumeric,
     Prop::FontFeatureSettings,
+    Prop::FontKerning,
+    Prop::FontSizeAdjust,
     Prop::FontSynthesisWeight,
     Prop::FontSynthesisStyle,
     Prop::FontSynthesisSmallCaps,
@@ -2235,7 +2248,7 @@ const MARKER_PROPS: [Prop; 18] = [
 /// ones: the font properties, `color`, the background, margin, padding and border properties,
 /// `text-decoration`, `text-shadow`, `vertical-align`, `text-transform`, `line-height`,
 /// `letter-spacing` and `word-spacing`. (`float` and `initial-letter` are not supported.)
-pub(crate) const FIRST_LETTER_PROPS: [Prop; 56] = [
+pub(crate) const FIRST_LETTER_PROPS: [Prop; 58] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -2244,6 +2257,8 @@ pub(crate) const FIRST_LETTER_PROPS: [Prop; 56] = [
     Prop::FontVariantLigatures,
     Prop::FontVariantNumeric,
     Prop::FontFeatureSettings,
+    Prop::FontKerning,
+    Prop::FontSizeAdjust,
     Prop::FontSynthesisWeight,
     Prop::FontSynthesisStyle,
     Prop::FontSynthesisSmallCaps,
@@ -2299,7 +2314,7 @@ pub(crate) const FIRST_LETTER_PROPS: [Prop; 56] = [
 /// `text-decoration` and its longhands, `text-transform`, `line-height` and `text-shadow`. The
 /// other background properties and `vertical-align` are not supported on the first line
 /// (the first-line wrapper paints a background colour only), so they are ignored there.
-pub(crate) const FIRST_LINE_PROPS: [Prop; 23] = [
+pub(crate) const FIRST_LINE_PROPS: [Prop; 25] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -2308,6 +2323,8 @@ pub(crate) const FIRST_LINE_PROPS: [Prop; 23] = [
     Prop::FontVariantLigatures,
     Prop::FontVariantNumeric,
     Prop::FontFeatureSettings,
+    Prop::FontKerning,
+    Prop::FontSizeAdjust,
     Prop::FontSynthesisWeight,
     Prop::FontSynthesisStyle,
     Prop::FontSynthesisSmallCaps,

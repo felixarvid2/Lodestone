@@ -23,14 +23,15 @@ use crate::values::{
 use crate::{
     AlignContent, AlignItems, BackgroundBox, BackgroundRepeat, BlendMode, BorderCollapse,
     BorderStyle, BoxSizing, CaptionSide, Clear, Cursor, Direction, Display, EmptyCells,
-    FlexDirection, FlexWrap, Float, FontFeatureSetting, FontStyle, FontVariantCaps,
-    FontVariantLigatures, FontVariantNumeric, GenericFamily, GridAutoFlow, GridLine,
-    GridTemplateAreas, Hyphens, JustifyContent, LineBreak, ListStylePosition, ListStyleType,
-    MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES, MAX_GRID_SPAN,
-    MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowClipBox, OverflowWrap, PointerEvents,
-    Position, ScrollbarWidth, TableLayout, TextAlign, TextAlignLast, TextDecorationLine,
-    TextDecorationStyle, TextOverflow, TextTransform, TextWrapMode, TextWrapStyle, UnicodeBidi,
-    UserSelect, VerticalAlign, Visibility, WhiteSpace, WhiteSpaceCollapse, WordBreak,
+    FlexDirection, FlexWrap, Float, FontFeatureSetting, FontKerning, FontSizeAdjust, FontStyle,
+    FontVariantCaps, FontVariantLigatures, FontVariantNumeric, GenericFamily, GridAutoFlow,
+    GridLine, GridTemplateAreas, Hyphens, JustifyContent, LineBreak, ListStylePosition,
+    ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES,
+    MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowClipBox, OverflowWrap,
+    PointerEvents, Position, ScrollbarWidth, TableLayout, TextAlign, TextAlignLast,
+    TextDecorationLine, TextDecorationStyle, TextOverflow, TextTransform, TextWrapMode,
+    TextWrapStyle, UnicodeBidi, UserSelect, VerticalAlign, Visibility, WhiteSpace,
+    WhiteSpaceCollapse, WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -127,6 +128,8 @@ pub(crate) enum Prop {
     FontVariantLigatures,
     FontVariantNumeric,
     FontFeatureSettings,
+    FontKerning,
+    FontSizeAdjust,
     FontSynthesisWeight,
     FontSynthesisStyle,
     FontSynthesisSmallCaps,
@@ -328,6 +331,8 @@ impl Prop {
                 | Prop::FontVariantLigatures
                 | Prop::FontVariantNumeric
                 | Prop::FontFeatureSettings
+                | Prop::FontKerning
+                | Prop::FontSizeAdjust
                 | Prop::FontSynthesisWeight
                 | Prop::FontSynthesisStyle
                 | Prop::FontSynthesisSmallCaps
@@ -521,6 +526,8 @@ pub(crate) enum Value {
     FontVariantLigatures(FontVariantLigatures),
     FontVariantNumeric(FontVariantNumeric),
     FontFeatureSettings(Vec<FontFeatureSetting>),
+    FontKerning(crate::FontKerning),
+    FontSizeAdjust(crate::FontSizeAdjust),
     /// A `font-synthesis-*` longhand: `true` is `auto`, `false` is `none`.
     FontSynthesis(bool),
     FlexDirection(FlexDirection),
@@ -893,6 +900,8 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
             Prop::FontVariantLigatures,
             Prop::FontVariantNumeric,
             Prop::FontFeatureSettings,
+            Prop::FontKerning,
+            Prop::FontSizeAdjust,
         ],
         "min-width" => vec![Prop::MinWidth],
         "max-width" => vec![Prop::MaxWidth],
@@ -906,6 +915,8 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "font-variant-ligatures" => vec![Prop::FontVariantLigatures],
         "font-variant-numeric" => vec![Prop::FontVariantNumeric],
         "font-feature-settings" => vec![Prop::FontFeatureSettings],
+        "font-kerning" => vec![Prop::FontKerning],
+        "font-size-adjust" => vec![Prop::FontSizeAdjust],
         "font-synthesis" => vec![
             Prop::FontSynthesisWeight,
             Prop::FontSynthesisStyle,
@@ -1564,6 +1575,16 @@ fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
         out,
         Prop::FontFeatureSettings,
         Value::FontFeatureSettings(Vec::new()),
+    );
+    spec(
+        out,
+        Prop::FontKerning,
+        Value::FontKerning(FontKerning::Auto),
+    );
+    spec(
+        out,
+        Prop::FontSizeAdjust,
+        Value::FontSizeAdjust(FontSizeAdjust::None),
     );
     Some(())
 }
@@ -3105,6 +3126,16 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             out,
             Prop::FontFeatureSettings,
             Value::FontFeatureSettings(crate::font_features::parse_feature_settings(toks)?),
+        ),
+        "font-kerning" => spec(
+            out,
+            Prop::FontKerning,
+            Value::FontKerning(crate::font_features::parse_kerning(toks)?),
+        ),
+        "font-size-adjust" => spec(
+            out,
+            Prop::FontSizeAdjust,
+            Value::FontSizeAdjust(crate::font_features::parse_size_adjust(toks)?),
         ),
         // `none | [ weight || style || small-caps ]` (no `auto`; `font-synthesis-position` is not
         // supported). Each keyword allows that synthesis, the others are turned off.

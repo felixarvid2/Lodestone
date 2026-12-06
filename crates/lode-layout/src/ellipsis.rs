@@ -4,7 +4,7 @@
 use lode_css::ComputedStyle;
 use lode_dom::NodeId;
 
-use crate::text_system::{TextSystem, finite, font_size, non_negative, select_font};
+use crate::text_system::{TextSystem, finite, non_negative, select_font, used_font_size};
 use crate::{AtomicInline, InlineBoxFragment, Point, TextFragment};
 
 /// Tolerance when testing whether content fits on a line.
@@ -67,7 +67,7 @@ pub(crate) fn apply_ellipsis<T: TextSystem>(
         return;
     };
     let font = select_font(text, style);
-    let size = font_size(style);
+    let size = used_font_size(text, font, style);
     let run = text.shape(font, size, "\u{2026}");
     let budget = finite(limit - non_negative(finite(run.width))).max(left) + FIT_EPSILON;
     // Fragments: keep those that fit, cut the first that does not at a cluster boundary, and
@@ -178,7 +178,7 @@ fn apply_ellipsis_rtl<T: TextSystem>(
         return;
     };
     let font = select_font(text, style);
-    let size = font_size(style);
+    let size = used_font_size(text, font, style);
     let run = text.shape(font, size, "\u{2026}");
     let budget = finite(left + non_negative(finite(run.width))).min(limit) - FIT_EPSILON;
     // Fragments (in order): keep those that start at or right of the budget, cut the one

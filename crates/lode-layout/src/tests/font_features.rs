@@ -34,6 +34,9 @@ impl TextSystem for Recorder {
     fn decoration_metrics(&self, font: FontId, size: f32) -> DecorationMetrics {
         FakeText.decoration_metrics(font, size)
     }
+    fn x_height(&self, font: FontId, size: f32) -> Option<f32> {
+        FakeText.x_height(font, size)
+    }
     fn shape(&self, font: FontId, size: f32, text: &str) -> ShapedRun {
         FakeText.shape(font, size, text)
     }
@@ -117,6 +120,40 @@ fn feature_settings_apply_after_the_variants_and_win() {
             .borrow()
             .iter()
             .all(|c| c == &[(*b"tnum", 1), (*b"tnum", 0)])
+    );
+}
+
+#[test]
+fn kerning_comes_before_the_settings_which_win() {
+    let (d, p) = page(|s| s.font_kerning = lode_css::FontKerning::None);
+    let rec = Recorder::new();
+    assert_eq!(first_width(&d, p, &rec), 8.0 * 8.0);
+    assert!(
+        rec.calls.borrow().iter().all(|c| c == &[(*b"kern", 0)]),
+        "{:?}",
+        rec.calls.borrow()
+    );
+    // `auto` asks for nothing, as `normal` would ask for `kern` 1.
+    let (d, p) = page(|s| s.font_kerning = lode_css::FontKerning::Auto);
+    let rec = Recorder::new();
+    let _ = first_width(&d, p, &rec);
+    assert!(rec.calls.borrow().is_empty());
+    let (d, p) = page(|s| {
+        s.font_kerning = lode_css::FontKerning::Normal;
+        s.font_feature_settings = vec![FontFeatureSetting {
+            tag: *b"kern",
+            value: 0,
+        }];
+    });
+    let rec = Recorder::new();
+    let _ = first_width(&d, p, &rec);
+    assert!(
+        rec.calls
+            .borrow()
+            .iter()
+            .all(|c| c == &[(*b"kern", 1), (*b"kern", 0)]),
+        "{:?}",
+        rec.calls.borrow()
     );
 }
 

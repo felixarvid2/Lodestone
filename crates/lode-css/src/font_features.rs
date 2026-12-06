@@ -1,7 +1,8 @@
-//! `font-feature-settings`, `font-variant-ligatures` and `font-variant-numeric` (CSS Fonts 4
-//! §6.4, §6.7 and §7.1): parsing, and the OpenType feature list they make together.
+//! `font-feature-settings`, `font-variant-ligatures`, `font-variant-numeric` (CSS Fonts 4
+//! §6.4, §6.7 and §7.1), `font-kerning` (CSS Fonts 4 §6) and `font-size-adjust` (CSS Fonts 4
+//! §2.6): parsing, and the OpenType feature list they make together.
 //!
-//! The three are inherited. Layout hands [`ComputedStyle::font_features`] to the shaper, which
+//! They are all inherited. Layout hands [`ComputedStyle::font_features`] to the shaper, which
 //! applies the features to the whole text of a run. A feature the face lacks has no effect, as
 //! in browsers. The other `font-variant-*` longhands (`-position`, `-east-asian`, `-alternates`,
 //! `-emoji`) and the other values of the `font-variant` shorthand are not supported.
@@ -11,6 +12,33 @@ use crate::tokenizer::Token;
 /// Most settings one `font-feature-settings` value may list; more makes the declaration invalid
 /// (documented in `docs/SECURITY_MODEL.md`).
 pub const MAX_FONT_FEATURES: usize = 32;
+
+/// `font-kerning` (CSS Fonts 4 §6): whether the font's kerning applies. `auto` (the initial
+/// value) leaves the font's own setting alone; `normal` turns the `kern` feature on and `none`
+/// off. `font-feature-settings` is applied after it, so a `kern` setting there still wins.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum FontKerning {
+    #[default]
+    Auto,
+    Normal,
+    None,
+}
+
+/// Computed `font-size-adjust` (CSS Fonts 4 §2.6): `none` (the initial value) uses the
+/// specified `font-size` as it is; otherwise the used font size is scaled so that the chosen
+/// face's x-height ratio (x-height / font size) matches the given aspect value.
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub enum FontSizeAdjust {
+    #[default]
+    None,
+    /// `ex-height <number>` (a bare `<number>` too): the x-height as a multiple of the font
+    /// size, non-negative and at most [`MAX_SIZE_ADJUST`].
+    ExHeight(f32),
+}
+
+/// Largest `font-size-adjust` aspect value kept (larger numbers are clamped to it); the used
+/// font size is clamped to [`MAX_FONT_SIZE`](crate::MAX_FONT_SIZE) as well.
+pub const MAX_SIZE_ADJUST: f32 = 1e3;
 
 /// One `<string> [<integer> | on | off]?` entry of `font-feature-settings`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -114,6 +142,45 @@ pub(crate) fn parse_feature_settings(toks: &[Token]) -> Option<Vec<FontFeatureSe
     Some(out)
 }
 
+/// `v` clamped to `0..=MAX_SIZE_ADJUST` (NaN is 0).
+fn clamp_aspect(v: f32) -> f32 {
+    if v.is_nan() {
+        0.0
+    } else {
+        v.clamp(0.0, MAX_SIZE_ADJUST)
+    }
+}
+
+/// `auto | normal | none`.
+pub(crate) fn parse_kerning(toks: &[Token]) -> Option<FontKerning> {
+    let [Token::Ident(k)] = toks else {
+        return None;
+    };
+    Some(match k.to_ascii_lowercase().as_str() {
+        "auto" => FontKerning::Auto,
+        "normal" => FontKerning::Normal,
+        "none" => FontKerning::None,
+        _ => return None,
+    })
+}
+
+/// `none | <number> | ex-height <number>`; the other aspect ratios and `from-font` are not
+/// supported and make the declaration invalid.
+pub(crate) fn parse_size_adjust(toks: &[Token]) -> Option<FontSizeAdjust> {
+    let aspect = |t: &Token| match t {
+        Token::Number { value, .. } if *value >= 0.0 => Some(clamp_aspect(*value as f32)),
+        _ => None,
+    };
+    match toks {
+        [Token::Ident(k)] if k.eq_ignore_ascii_case("none") => Some(FontSizeAdjust::None),
+        [t] => Some(FontSizeAdjust::ExHeight(aspect(t)?)),
+        [Token::Ident(k), t] if k.eq_ignore_ascii_case("ex-height") => {
+            Some(FontSizeAdjust::ExHeight(aspect(t)?))
+        }
+        _ => None,
+    }
+}
+
 /// `normal | none | [ <common-lig-values> || <discretionary-lig-values> || <historical-lig-values>
 /// || <contextual-alt-values> ]`.
 pub(crate) fn parse_variant_ligatures(toks: &[Token]) -> Option<FontVariantLigatures> {
@@ -191,12 +258,17 @@ pub(crate) fn parse_variant_numeric(toks: &[Token]) -> Option<FontVariantNumeric
 
 impl crate::ComputedStyle {
     /// The OpenType features this style asks the shaper for, in the order they apply: the
-    /// `font-variant-ligatures` ones, the `font-variant-numeric` ones, then
-    /// `font-feature-settings` (so it wins over the variants for the same tag). Empty for the
-    /// initial values.
+    /// `font-kerning` `kern`, the `font-variant-ligatures` ones, the `font-variant-numeric`
+    /// ones, then `font-feature-settings` (so it wins over the rest for the same tag). Empty
+    /// for the initial values.
     pub fn font_features(&self) -> Vec<([u8; 4], u32)> {
         let mut out: Vec<([u8; 4], u32)> = Vec::new();
         let mut push = |tag: &[u8; 4], on: bool| out.push((*tag, u32::from(on)));
+        match self.font_kerning {
+            FontKerning::Auto => {}
+            FontKerning::Normal => push(b"kern", true),
+            FontKerning::None => push(b"kern", false),
+        }
         let l = self.font_variant_ligatures;
         if let Some(on) = l.common {
             push(b"liga", on);

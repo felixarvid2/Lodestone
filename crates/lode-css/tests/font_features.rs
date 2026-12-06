@@ -1,5 +1,6 @@
-//! `font-feature-settings`, `font-variant-ligatures` and `font-variant-numeric`: parsing,
-//! inheritance, the `font` shorthand reset and the OpenType feature list of a computed style.
+//! `font-feature-settings`, `font-variant-ligatures`, `font-variant-numeric` and `font-kerning`:
+//! parsing, inheritance, the `font` shorthand reset and the OpenType feature list of a computed
+//! style.
 
 use lode_css::*;
 use lode_dom::{Attribute, Document, NodeId};
@@ -353,4 +354,67 @@ fn author_stylesheet_rules_apply() {
     );
     assert_eq!(sheet.rule_count(), 2);
     assert_eq!(sheet.diagnostics().len(), 1, "{:?}", sheet.diagnostics());
+}
+
+#[test]
+fn kerning_values() {
+    assert_eq!(one("").font_kerning, FontKerning::Auto);
+    assert_eq!(one("font-kerning: auto").font_kerning, FontKerning::Auto);
+    assert_eq!(one("font-kerning: AUTO").font_kerning, FontKerning::Auto);
+    assert_eq!(
+        one("font-kerning: normal").font_kerning,
+        FontKerning::Normal
+    );
+    assert_eq!(one("font-kerning: none").font_kerning, FontKerning::None);
+    // `auto` asks for nothing, `normal` and `none` set the `kern` feature.
+    assert!(features("font-kerning: auto").is_empty());
+    assert_eq!(features("font-kerning: normal"), f(&[("kern", 1)]));
+    assert_eq!(features("font-kerning: NONE"), f(&[("kern", 0)]));
+}
+
+#[test]
+fn kerning_invalid_values_are_dropped() {
+    for bad in [
+        "on",
+        "off",
+        "1",
+        "normal none",
+        "auto normal",
+        "none auto",
+        "kern",
+        "10px",
+        "",
+    ] {
+        assert_eq!(
+            one(&format!("font-kerning: none; font-kerning: {bad}")).font_kerning,
+            FontKerning::None,
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn kerning_comes_before_the_settings_which_win() {
+    let kern = features("font-feature-settings: 'kern' 0; font-kerning: normal");
+    assert_eq!(kern, f(&[("kern", 1), ("kern", 0)]));
+    // The order of the declarations does not matter: the list is built in one order.
+    let kern = features("font-kerning: normal; font-feature-settings: 'kern' 0");
+    assert_eq!(kern, f(&[("kern", 1), ("kern", 0)]));
+    let kern = features("font-kerning: none; font-feature-settings: 'kern' 1");
+    assert_eq!(kern, f(&[("kern", 0), ("kern", 1)]));
+}
+
+#[test]
+fn kerning_inherits_and_the_font_shorthand_resets_it() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let outer = el(&mut d, body, "div", &[("style", "font-kerning: none")]);
+    let inner = el(&mut d, outer, "p", &[]);
+    let reset = el(&mut d, outer, "p", &[("style", "font: 16px serif")]);
+    let st = compute_styles(&d, &[]);
+    assert_eq!(st.get(inner).unwrap().font_kerning, FontKerning::None);
+    assert_eq!(st.get(reset).unwrap().font_kerning, FontKerning::Auto);
+    assert!(st.get(reset).unwrap().font_features().is_empty());
 }

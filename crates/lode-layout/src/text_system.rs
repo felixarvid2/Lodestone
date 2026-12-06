@@ -28,6 +28,12 @@ pub(crate) trait TextSystem {
     }
     fn metrics(&self, font: FontId, size_px: f32) -> FontMetrics;
     fn decoration_metrics(&self, font: FontId, size_px: f32) -> DecorationMetrics;
+    /// The x-height of `font` at `size_px`, in px (for `font-size-adjust`), or `None` when the
+    /// text system cannot measure it (the default; the size is then left alone).
+    fn x_height(&self, font: FontId, size_px: f32) -> Option<f32> {
+        let _ = (font, size_px);
+        None
+    }
     fn shape(&self, font: FontId, size_px: f32, text: &str) -> ShapedRun;
     /// Shapes one bidi run, right to left when `rtl` (glyphs in visual order). The default
     /// ignores the direction (for text systems without bidi support).
@@ -81,6 +87,9 @@ impl TextSystem for FontContext {
     fn decoration_metrics(&self, font: FontId, size_px: f32) -> DecorationMetrics {
         FontContext::decoration_metrics(self, font, size_px)
     }
+    fn x_height(&self, font: FontId, size_px: f32) -> Option<f32> {
+        Some(FontContext::x_height(self, font, size_px))
+    }
     fn shape(&self, font: FontId, size_px: f32, text: &str) -> ShapedRun {
         FontContext::shape(self, font, size_px, text)
     }
@@ -128,6 +137,40 @@ pub(crate) fn font_query(style: &ComputedStyle) -> FontQuery {
 /// A font size safe to hand to the text system (finite, non-negative).
 pub(crate) fn font_size(style: &ComputedStyle) -> f32 {
     non_negative(style.font_size)
+}
+
+/// The used font size of `style` in px for the chosen `font`: the specified `font-size`, scaled
+/// by `font-size-adjust` (CSS Fonts 4 §2.6) so that the face's x-height ratio matches the
+/// specified aspect value, `size * value / (x_height / size)`. The scaled size is clamped to
+/// `MAX_FONT_SIZE` like `font-size` itself; an unmeasurable x-height (or a zero one) keeps the
+/// specified size. `em` lengths are still those of the computed `font-size`.
+pub(crate) fn used_font_size<T: TextSystem + ?Sized>(
+    text: &T,
+    font: FontId,
+    style: &ComputedStyle,
+) -> f32 {
+    let size = font_size(style);
+    let lode_css::FontSizeAdjust::ExHeight(value) = style.font_size_adjust else {
+        return size;
+    };
+    if size <= 0.0 {
+        return size;
+    }
+    if value == 0.0 {
+        return 0.0;
+    }
+    let Some(x) = text.x_height(font, size) else {
+        return size;
+    };
+    if !x.is_finite() || x <= 0.0 {
+        return size;
+    }
+    let ratio = f64::from(x) / f64::from(size);
+    let used = f64::from(size) * f64::from(value) / ratio;
+    if !used.is_finite() {
+        return lode_css::MAX_FONT_SIZE;
+    }
+    (used as f32).clamp(0.0, lode_css::MAX_FONT_SIZE)
 }
 
 /// Largest magnitude any layout coordinate or length may take (px). Keeps sums

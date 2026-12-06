@@ -433,6 +433,12 @@ note = "Inherited; become OpenType features of the run (liga/clig, dlig, hlig, c
 demo = "typography"
 
 [[category.feature]]
+name = "`font-kerning`, `font-size-adjust`"
+status = "supported"
+note = "Both inherited. `font-kerning: auto | normal | none` leaves the font's own kerning (`auto`), turns the `kern` feature on (`normal`) or off (`none`) before `font-feature-settings`, which still wins for `kern`; `font-size-adjust: none | <number> | ex-height <number>` scales the used font size so the chosen face's x-height ratio matches the number (the bundled faces' `x` outline, 0.5em when it has none), shaping, metrics, decorations, the ellipsis, list markers and emphasis marks included, capped at 10 000 px; `em` lengths keep the computed `font-size`; no `cap-height`, `ch-width`, `ic-width`, `ic-height`, `from-font` or `calc()`"
+demo = "typography"
+
+[[category.feature]]
 name = "`text-transform`, `letter-spacing`, `text-indent`"
 status = "supported"
 demo = "text"

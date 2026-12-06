@@ -22,6 +22,7 @@ mod emphasis;
 mod float_lines;
 mod floats;
 mod font_features;
+mod font_size_adjust;
 mod forms;
 mod generated;
 mod grid_baseline;
@@ -63,6 +64,10 @@ impl TextSystem for FakeText {
             strikeout_offset: -0.3 * size,
             strikeout_thickness: 0.1 * size,
         }
+    }
+    /// Half the font size, so `font-size-adjust: ex-height 0.4` at 16px uses 12.8px.
+    fn x_height(&self, _font: FontId, size: f32) -> Option<f32> {
+        Some(0.5 * size)
     }
     fn shape(&self, font: FontId, size: f32, text: &str) -> ShapedRun {
         let glyphs: Vec<ShapedGlyph> = text
