@@ -49,7 +49,9 @@
 //!   Vertically it covers the element's own font ascent and descent around the baseline plus
 //!   vertical padding and border; none of that changes the line height (CSS 2.1 §10.6.1), and an
 //!   element's own font or `line-height` does not enlarge the line either. Deviations:
-//!   `border-radius` is ignored on inline fragments (they stay rectangular).
+//!   `border-radius` is ignored on inline fragments (they stay rectangular). At most
+//!   [`MAX_INLINE_BOX_FRAGMENTS`] fragments exist per layout pass; beyond that elements paint no
+//!   box (background, border, outline), their text is unaffected.
 //! - `::first-line` (see [`crate::first_line`]): when the block has a first-line style, the first
 //!   line is found first. The paragraphs are processed with the first-line styles of the items
 //!   ([`crate::whitespace::Styling::probe`]), laid out until the first line is finished, and the
@@ -112,6 +114,13 @@ use crate::{
 };
 
 /// Largest `text-decoration-thickness` kept, px.
+/// Inline box fragments (one per line per open element with a background, border or outline)
+/// a layout pass creates. A line inside `d` nested such elements gets `d` of them, so many
+/// lines in deep nesting multiply (a fuzz input with 150 nested bordered spans over thousands of
+/// lines cost seconds here and in paint). Past the cap an element paints no box (its text still
+/// lays out and paints); real pages need a few thousand at most.
+pub(crate) const MAX_INLINE_BOX_FRAGMENTS: usize = 100_000;
+
 const MAX_DECORATION_THICKNESS: f32 = 1000.0;
 
 /// Largest distance `text-underline-offset` moves an underline from its base position, px (both ways).
@@ -127,7 +136,9 @@ const BALANCE_STEPS: usize = 12;
 /// Lines of an inline formatting context laid out in the content box starting
 /// at (`x`, `y`) with `width` available (the `(x, y, width)` tuple), with `text-overflow:
 /// ellipsis` when `ellipsis`. Kept out of line so its locals do not
-/// grow the frames of the recursive block layout.
+/// grow the frames of the recursive block layout. Only the atomic inlines are laid out here (the
+/// recursion into nested boxes); the lines are made by [`layout_lines`], whose large context
+/// would otherwise sit on the stack once per nesting level.
 #[inline(never)]
 pub(crate) fn layout_inline<T: TextSystem>(
     items: &[InlineItem],
@@ -139,6 +150,25 @@ pub(crate) fn layout_inline<T: TextSystem>(
     cb_height: Option<f32>,
 ) -> Vec<LineBox> {
     let width = non_negative(width);
+    let atomics = layout_atomics(engine, items, width, cb_height);
+    layout_lines(
+        (items, block_style, first_line),
+        ellipsis,
+        engine,
+        (x, y, width),
+        atomics,
+    )
+}
+
+/// The lines of [`layout_inline`] around the laid-out `atomics`.
+#[inline(never)]
+fn layout_lines<T: TextSystem>(
+    (items, block_style, first_line): (&[InlineItem], &ComputedStyle, Option<&FirstLine>),
+    ellipsis: bool,
+    engine: &BlockLayout<'_, T>,
+    (x, y, width): (f32, f32, f32),
+    atomics: Vec<Option<Box<PlacedAtomic>>>,
+) -> Vec<LineBox> {
     // A first-line style matters only when an item has a style of its own for the first line.
     let first_line = first_line.filter(|_| {
         items.iter().any(|i| match i {
@@ -176,6 +206,7 @@ pub(crate) fn layout_inline<T: TextSystem>(
             width,
             indent: resolve_indent(block_style.text_indent, width),
             lines: Vec::new(),
+            box_budget: &engine.inline_box_budget,
             range: (x, finite(x + width)),
             floats: floats.clone(),
             cap: None,
@@ -184,22 +215,21 @@ pub(crate) fn layout_inline<T: TextSystem>(
         cx.refresh_range();
         cx
     };
-    let mut atomics = None;
+    let mut atomics = atomics;
     let mut styling = Styling::default();
     if first_line.is_some() {
-        let Some((probed, until)) = probe_first_line(&make, items, engine, || {
-            layout_atomics(engine, items, width, cb_height)
-        }) else {
+        let Some((probed, until)) =
+            probe_first_line(&make, items, engine, || std::mem::take(&mut atomics))
+        else {
             return Vec::new();
         };
-        atomics = Some(probed);
+        atomics = probed;
         styling = until;
     }
     let paragraphs = process_with(items, engine.doc, styling);
     if paragraphs.is_empty() {
         return Vec::new();
     }
-    let atomics = atomics.unwrap_or_else(|| layout_atomics(engine, items, width, cb_height));
     let mut cx = make(atomics, false);
     for p in &paragraphs {
         cx.layout_paragraph(p);
@@ -504,7 +534,8 @@ fn atomic_width<T: TextSystem>(
 
 /// The placed atomic inline for the laid-out box `r`.
 #[inline(never)]
-fn place_atomic(style: &ComputedStyle, r: BlockResult<'_>) -> Box<PlacedAtomic> {
+fn place_atomic(style: &ComputedStyle, r: Box<BlockResult<'_>>) -> Box<PlacedAtomic> {
+    let r = *r;
     let m = r.layout.dimensions.margin_box();
     let height = finite(m.height);
     // CSS 2.1 §10.8.1: with `overflow` other than `visible` the baseline is the bottom margin edge.
@@ -602,6 +633,8 @@ struct InlineContext<'a, T> {
     /// `text-indent`: applies to the first line of the context only (px, may be negative).
     indent: f32,
     lines: Vec<LineBox>,
+    /// Inline box fragments the layout pass may still create ([`MAX_INLINE_BOX_FRAGMENTS`]).
+    box_budget: &'a std::cell::Cell<usize>,
     /// The floats of the block formatting context (absolute coordinates).
     floats: Floats,
     /// The horizontal range `(left, right)` of the line being built: the content box minus the
@@ -1319,6 +1352,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
         before_fragment: usize,
         first: bool,
     ) -> Option<InlineBoxFragment> {
+        if self.probe || self.box_budget.get() == 0 {
+            return None;
+        }
         let o = self.open_item(open)?;
         let s = self.open_style(open)?;
         let bw = s.border_width;
@@ -1350,6 +1386,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             0.0
         };
         let top = baseline - ascent - padding.top - border.top;
+        self.box_budget.set(self.box_budget.get() - 1);
         Some(InlineBoxFragment {
             node: o.node,
             before_fragment,
@@ -1735,6 +1772,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 skew: style.synthetic_skew(),
                 emphasis: emphasis.map(Box::new),
                 selection: None,
+                find: Vec::new(),
             });
             pen = finite(pen + width);
         }

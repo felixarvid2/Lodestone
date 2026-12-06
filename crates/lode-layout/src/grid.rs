@@ -1709,6 +1709,25 @@ fn sizing_items(items: impl Iterator<Item = (Area, Contrib)>, columns: bool) -> 
         .collect()
 }
 
+/// What [`BlockLayout::grid_setup`] decides before the items are measured.
+struct GridSetup<'b> {
+    items: Vec<GItem<'b>>,
+    col_sizes: Vec<f32>,
+    col_pos: Vec<f32>,
+    row_defs: Vec<TrackSize>,
+    /// The column and row gaps.
+    gaps: (f32, f32),
+    /// The work spent on the tracks so far.
+    work: usize,
+}
+
+/// The row tracks of a grid.
+struct GridRows {
+    sizes: Vec<f32>,
+    pos: Vec<f32>,
+    height: f32,
+}
+
 impl<T: TextSystem> BlockLayout<'_, T> {
     /// Lays out the grid items `boxes` of `container` in `area` (see the module documentation).
     ///
@@ -1723,6 +1742,43 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         area: FlexArea,
     ) -> FlexOutput<'b> {
         let cs = &container.style;
+        let cbw = area.width;
+        let mut setup = self.grid_setup(boxes, cs, area);
+        self.grid_measure_items(&mut setup.items, &setup.col_sizes, &setup.col_pos);
+        let rows = self.grid_rows(&mut setup, cs, area);
+
+        let child_cb = ContainingBlock {
+            x: area.x,
+            width: cbw,
+            height: area.height,
+        };
+        let mut out = FlexOutput {
+            children: Vec::with_capacity(setup.items.len()),
+            height: non_negative(rows.height),
+            first_baseline: None,
+            abs: Vec::new(),
+        };
+        self.grid_place_pass(
+            &mut setup.items,
+            &mut out,
+            (&setup.col_sizes, &setup.col_pos),
+            (&rows.sizes, &rows.pos),
+            area,
+            (child_cb, cs.direction == lode_css::Direction::Rtl),
+        );
+        out
+    }
+
+    /// The placement, the items and the column sizes of a grid (everything before the items are
+    /// measured). Out of line, and boxed, so that its many temporaries stay off the frame of
+    /// [`Self::layout_grid`], which is on the stack once per nesting level.
+    #[inline(never)]
+    fn grid_setup<'b>(
+        &self,
+        boxes: &'b [BoxNode],
+        cs: &ComputedStyle,
+        area: FlexArea,
+    ) -> Box<GridSetup<'b>> {
         let cbw = area.width;
         let mut ordered: Vec<&'b BoxNode> = boxes.iter().collect();
         ordered.sort_by_key(|b| b.style.order);
@@ -1744,7 +1800,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         };
         let mut work = 0usize;
 
-        let mut items = self.grid_prepare_items(&ordered, &plan, cs, cbw);
+        let items = self.grid_prepare_items(&ordered, &plan, cs, cbw);
         let col_items = sizing_items(items.iter().map(|i| (i.area, i.col)), true);
         let (col_sizes, _) = size_tracks(
             &col_defs,
@@ -1760,43 +1816,57 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             distribute_of_justify(cs.justify_content),
             cbw,
         );
-        self.grid_measure_items(&mut items, &col_sizes, &col_pos);
+        Box::new(GridSetup {
+            items,
+            col_sizes,
+            col_pos,
+            row_defs,
+            gaps: (col_gap, row_gap),
+            work,
+        })
+    }
 
-        let row_items = sizing_items(items.iter().map(|i| (i.area, i.row)), false);
+    /// The row sizes and offsets and the height of a grid whose items are measured. No layout.
+    #[inline(never)]
+    fn grid_rows(&self, setup: &mut GridSetup<'_>, cs: &ComputedStyle, area: FlexArea) -> GridRows {
+        let row_gap = setup.gaps.1;
+        let row_defs = &setup.row_defs;
+        let work = &mut setup.work;
+        let row_items = sizing_items(setup.items.iter().map(|i| (i.area, i.row)), false);
         let stretch_rows = stretches_rows(cs);
-        let (row_sizes, height) = match area.height {
+        let (sizes, height) = match area.height {
             Some(h) => {
                 let h = non_negative(h);
                 let (s, _) = size_tracks(
-                    &row_defs,
+                    row_defs,
                     &row_items,
                     row_gap,
                     Space::Definite(h),
                     stretch_rows,
-                    &mut work,
+                    work,
                 );
                 (s, h)
             }
             None => {
                 let (s, percent) = size_tracks(
-                    &row_defs,
+                    row_defs,
                     &row_items,
                     row_gap,
                     Space::MaxContent,
                     stretch_rows,
-                    &mut work,
+                    work,
                 );
                 let (_, total) = offsets(&s, row_gap);
                 let max = area.max_height.unwrap_or(f32::INFINITY);
                 let h = total.min(max).max(area.min_height);
                 if percent || h != total {
                     let (s, _) = size_tracks(
-                        &row_defs,
+                        row_defs,
                         &row_items,
                         row_gap,
                         Space::Definite(h),
                         stretch_rows,
-                        &mut work,
+                        work,
                     );
                     (s, h)
                 } else {
@@ -1804,33 +1874,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 }
             }
         };
-        let row_pos = distributed_offsets(
-            &row_sizes,
+        let pos = distributed_offsets(
+            &sizes,
             row_gap,
             distribute_of_align(cs.align_content),
             height,
         );
-
-        let child_cb = ContainingBlock {
-            x: area.x,
-            width: cbw,
-            height: area.height,
-        };
-        let mut out = FlexOutput {
-            children: Vec::with_capacity(items.len()),
-            height: non_negative(height),
-            first_baseline: None,
-            abs: Vec::new(),
-        };
-        self.grid_place_pass(
-            &mut items,
-            &mut out,
-            (&col_sizes, &col_pos),
-            (&row_sizes, &row_pos),
-            area,
-            (child_cb, cs.direction == lode_css::Direction::Rtl),
-        );
-        out
+        GridRows { sizes, pos, height }
     }
 
     /// Places the items, charging the tracks to the pass's budget ([`MAX_GRID_TRACK_BUDGET`]),

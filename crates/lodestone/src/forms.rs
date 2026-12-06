@@ -55,6 +55,21 @@
 //!   back) and vertically for a `textarea` that is a scroll container, so the caret is always
 //!   painted in the box. Text outside the content box is clipped by the container. Dragging
 //!   beyond the box does not auto-scroll on its own: each pointer move reveals the caret.
+//! - **Range** (`input type=range`): the value is the sanitized one of
+//!   [`lode_dom::forms::range_value`] (`min` 0, `max` 100, `step` 1 or `any`, default the midpoint,
+//!   snapped to the step). A primary press on the track or the thumb sets the value from the
+//!   pointer's x (the thumb centre runs from one radius in from the left edge of the content box to
+//!   one radius short of the right edge) and a drag with the button held follows it, also outside
+//!   the box. Keys on the focused slider: ArrowRight and ArrowUp add one step, ArrowLeft and
+//!   ArrowDown subtract one (left to right text direction only; for `step=any` a step is 1% of the
+//!   range), PageUp and PageDown move by 10% of the range rounded to whole steps (at least one),
+//!   Home and End go to `min` and `max`; Enter submits the form. Every change emits
+//!   [`ViewEvent::FormControlChanged`]; a disabled slider ignores all of it. Vertical sliders
+//!   (`orient`, `writing-mode`) and tick marks (`list`) are not supported.
+//! - **Color and file inputs**: `input type=color` shows a swatch of its sanitized value
+//!   (`#rrggbb`, default `#000000`) and is submitted, but clicking does nothing: there is no
+//!   colour picker. `input type=file` shows a disabled-looking "Choose file" button with "No file
+//!   chosen", never takes focus and is never submitted: there is no file picker.
 //! - **Select**: ArrowUp and ArrowDown on a focused drop-down or single-selection list box select
 //!   the previous or next option that is not disabled. There is no pop-up.
 //! - The keys above are consumed: they do not scroll the page. Keys that do nothing in the
@@ -85,6 +100,8 @@ enum Control {
     },
     Checkbox,
     Radio,
+    /// A `range` slider.
+    Range,
     Select,
     /// A `button` or an `input` push button (`submit`, `reset`, `button`).
     Button,
@@ -113,7 +130,10 @@ pub(crate) fn focusable_control(doc: &Document, node: NodeId) -> bool {
         return false;
     }
     let ok = match d.name.as_str() {
-        "input" => f::input_type(d) != Some(f::InputType::Hidden),
+        "input" => !matches!(
+            f::input_type(d),
+            Some(f::InputType::Hidden | f::InputType::File)
+        ),
         "textarea" | "select" | "button" => true,
         _ => false,
     };
@@ -136,6 +156,7 @@ fn classify(doc: &Document, node: NodeId) -> Option<Control> {
         "input" => match f::input_type(d)? {
             f::InputType::Checkbox => Some(Control::Checkbox),
             f::InputType::Radio => Some(Control::Radio),
+            f::InputType::Range => Some(Control::Range),
             t if t.is_push_button() => Some(Control::Button),
             t if t.is_text_field() => Some(Control::Text {
                 multiline: false,
@@ -148,6 +169,11 @@ fn classify(doc: &Document, node: NodeId) -> Option<Control> {
 }
 
 /// `maxlength` of a text control (`None`: no limit, or not a non-negative integer).
+/// Whether `node` is an enabled text field or `textarea`.
+pub(crate) fn is_text_control(doc: &Document, node: NodeId) -> bool {
+    matches!(classify(doc, node), Some(Control::Text { .. }))
+}
+
 fn max_length(doc: &Document, node: NodeId) -> Option<usize> {
     doc.element(node)?.attr("maxlength")?.trim().parse().ok()
 }
@@ -268,7 +294,8 @@ impl View {
 
     /// The current value of a form control, `None` for a node that is not one: the text of a
     /// text field or `textarea` (a password's real text), the `value` of the selected option of a
-    /// `select` (else its label), the `value` attribute of a checkbox or radio (default `on`).
+    /// `select` (else its label), the `value` attribute of a checkbox or radio (default `on`), the
+    /// sanitized value of a `range` (a number such as `50`) or `color` input (`#rrggbb`).
     /// Reflects what the user typed; the content attributes are not changed.
     pub fn form_value(&self, node: NodeHandle) -> Option<String> {
         let id = self.handle_id(node)?;
@@ -290,11 +317,12 @@ impl View {
             {
                 Some(d.attr("value").unwrap_or("on").to_owned())
             }
+            "input" => f::control_value(doc, id),
             _ => None,
         }
     }
 
-    /// Sets the value of a text field or `textarea` (the caret goes to the end; `maxlength` is
+    /// Sets the value of a `range` input (sanitized like a value typed by the user) or of a text field or `textarea` (the caret goes to the end; `maxlength` is
     /// not applied, like a script setting `value`; at most [`lode_dom::forms::MAX_CONTROL_CHARS`]
     /// characters are kept), or selects the first option of a `select` whose value is `value`.
     /// Returns false, changing nothing, for another node or a `select` without such an option.
@@ -309,6 +337,11 @@ impl View {
         let doc = &mut page.document;
         let ok = if f::text_control(doc, id).is_some() {
             doc.set_control_value(id, value)
+        } else if doc
+            .element(id)
+            .is_some_and(|d| f::input_type(d) == Some(f::InputType::Range))
+        {
+            doc.set_control_range(id, value)
         } else if doc.is_element(id, "select") {
             let hit = f::options(doc, id)
                 .into_iter()
@@ -420,6 +453,13 @@ impl View {
                 }
                 _ => false,
             },
+            Control::Range => {
+                if key == Key::Enter {
+                    self.implicit_submit(node);
+                    return true;
+                }
+                self.key_range(node, key)
+            }
             Control::Button => {
                 if matches!(key, Key::Enter | Key::Space) {
                     self.activate_button(node);
@@ -624,6 +664,75 @@ impl View {
         }
     }
 
+    /// A key for the focused slider; false for a key it does not use.
+    fn key_range(&mut self, node: NodeId, key: Key) -> bool {
+        let Some(page) = self.page.as_ref() else {
+            return false;
+        };
+        let doc = &page.document;
+        let (Some(d), Some(cur)) = (doc.element(node), f::range_value(doc, node)) else {
+            return false;
+        };
+        let p = f::range_params(d);
+        let span = p.max - p.min;
+        // One step (1% of the range for `any`) and a page (10% of the range in whole steps).
+        let unit = p.step.unwrap_or(span / 100.0);
+        let page_step = match p.step {
+            Some(s) => (span * 0.1 / s).round().max(1.0) * s,
+            None => span / 10.0,
+        };
+        let target = match key {
+            Key::ArrowRight | Key::ArrowUp => cur + unit,
+            Key::ArrowLeft | Key::ArrowDown => cur - unit,
+            Key::PageUp => cur + page_step,
+            Key::PageDown => cur - page_step,
+            Key::Home => p.min,
+            Key::End => p.max,
+            _ => return false,
+        };
+        self.set_range(node, target);
+        true
+    }
+
+    /// Sets the slider `node` to `value` (sanitized); a change emits the event.
+    fn set_range(&mut self, node: NodeId, value: f64) {
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
+        let doc = &mut page.document;
+        let before = f::control_value(doc, node);
+        if doc.set_control_range(node, &f::format_number(value))
+            && f::control_value(doc, node) != before
+        {
+            self.control_changed(node);
+        }
+    }
+
+    /// Sets the slider `node` from the viewport x `x`: the thumb centre follows the pointer.
+    fn set_range_from_x(&mut self, node: NodeId, x: f32) {
+        let scroll_y = self.scroll_y;
+        let Some(page) = self.page.as_ref() else {
+            return;
+        };
+        let Some(d) = page.document.element(node) else {
+            return;
+        };
+        let p = f::range_params(d);
+        let Some(content) = page.with_paint_tree(scroll_y, |t| {
+            find_node_box(t.root.as_ref()?, node).map(|b| b.dimensions.content)
+        }) else {
+            return;
+        };
+        let r = content.height.min(content.width) / 2.0;
+        let track = content.width - 2.0 * r;
+        let frac = if track > 0.0 && x.is_finite() {
+            f64::from(((x - content.x - r) / track).clamp(0.0, 1.0))
+        } else {
+            0.0
+        };
+        self.set_range(node, p.min + frac * (p.max - p.min));
+    }
+
     fn step_select(&mut self, select: NodeId, step: isize) {
         let Some(page) = self.page.as_mut() else {
             return;
@@ -657,6 +766,15 @@ impl View {
             return;
         };
         self.pointer.control_press = click_target(&page.document, t);
+        self.pointer.range_drag = None;
+        if classify(&page.document, t) == Some(Control::Range) {
+            self.pointer.range_drag = Some(t);
+            self.set_range_from_x(t, x);
+            return;
+        }
+        let Some(page) = self.page.as_ref() else {
+            return;
+        };
         if !matches!(classify(&page.document, t), Some(Control::Text { .. }))
             || page.document.focus() != Some(t)
         {
@@ -692,6 +810,10 @@ impl View {
     /// The pointer moved to `(x, y)` while a press that put the caret in a field is held: the
     /// caret follows, the anchor stays where the press was.
     pub(crate) fn forms_drag(&mut self, x: f32, y: f32) {
+        if let Some(r) = self.pointer.range_drag {
+            self.set_range_from_x(r, x);
+            return;
+        }
         let Some(t) = self.pointer.field_drag else {
             return;
         };
@@ -717,6 +839,7 @@ impl View {
     /// control, button or label.
     pub(crate) fn forms_release(&mut self, target: Option<NodeId>) {
         self.pointer.field_drag = None;
+        self.pointer.range_drag = None;
         let Some(pressed) = self.pointer.control_press.take() else {
             return;
         };
@@ -794,6 +917,21 @@ fn find_box(b: &LayoutBox, node: NodeId) -> Option<&LayoutBox> {
         }
     }
     b.children.iter().find_map(|c| find_box(c, node))
+}
+
+/// The layout box generated for `node` (a replaced control has no lines).
+fn find_node_box(b: &LayoutBox, node: NodeId) -> Option<&LayoutBox> {
+    if b.node == Some(node) {
+        return Some(b);
+    }
+    for line in &b.lines {
+        for a in &line.atomics {
+            if let Some(r) = find_node_box(&a.layout, node) {
+                return Some(r);
+            }
+        }
+    }
+    b.children.iter().find_map(|c| find_node_box(c, node))
 }
 
 fn find_box_mut(b: &mut LayoutBox, node: NodeId) -> Option<&mut LayoutBox> {

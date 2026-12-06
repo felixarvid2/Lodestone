@@ -352,3 +352,27 @@ fn font_destination_follows_the_stylesheet_rules() {
         Verdict::Block(BlockReason::BadPort)
     );
 }
+
+#[test]
+fn non_canonical_urls_are_blocked() {
+    // The newlines are stripped while parsing, which leaves `/L:/../*..` unnormalized; a second
+    // parse drops a segment, so this URL's serialization is a different URL (found by fuzzing).
+    let url = u("file://S...ZCL\n/L:\n../*..\n");
+    assert!(!lode_net::policy::is_canonical(&url), "{url}");
+    for d in ALL {
+        assert_eq!(
+            check_request(&url, d, Initiator::Embedder),
+            Verdict::Block(BlockReason::NonCanonicalUrl)
+        );
+    }
+    let again = u(url.as_str());
+    assert!(lode_net::policy::is_canonical(&again), "{again}");
+    for ok in [
+        "http://a.test/b/../c?q#f",
+        "file:///C:/x",
+        "data:,x",
+        "about:blank",
+    ] {
+        assert!(lode_net::policy::is_canonical(&u(ok)), "{ok}");
+    }
+}

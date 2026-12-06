@@ -18,7 +18,7 @@ Last updated: 2026-12-06
   roadmap for what is not included)
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3620 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3813 passed,
   0 failed, 0 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo deny check bans licenses sources` pass.
 - Detailed status and verified results: [docs/ENGINE_ROADMAP.md](docs/ENGINE_ROADMAP.md)
@@ -82,7 +82,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   enabled by the shell) and HTML strings passed in by the embedder are loaded. `http(s)` documents
   load when the embedder supplies a `Fetcher` (`ViewServices`; `lode-shell --allow-network` supplies
   the built-in `HttpFetcher`): redirects are followed (20 hops, URL policy per hop), the type is
-  sniffed, `text/html` renders and `text/plain` renders as preformatted text. Cookies only with the opt-in `--cookies` (in memory, third-party blocked); an in-memory HTTP cache (RFC 9111, private; `--no-cache` turns it off); no
+  sniffed, `text/html` renders and `text/plain` renders as preformatted text, a PNG, JPEG, GIF or WebP response as an image document; attachments and other types (SVG included) are reported as downloads (`ViewEvent::DownloadRequested`, the engine saves nothing). Cookies only with the opt-in `--cookies` (in memory, third-party blocked); an in-memory HTTP cache (RFC 9111, private; `--no-cache` turns it off); no
   proxy; HTTP/1.1 only. Without a fetcher `http(s)` fails with `UnsupportedScheme`; `data` and
   other schemes fail the same way.
 - No JavaScript. There is no scripting engine. The HTML parser's scripting flag is an option
@@ -108,13 +108,16 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   and `<input type=file>`, the `submit` event, `requestSubmit`, constraint validation, `target`
   (always this view), IME, undo, spellcheck, a clipboard API (copy is an event, paste is `InputEvent::Text`),
   `input` / `change` events, bidi-aware caret movement in fields, validation (`:valid` / `:invalid`), list boxes (`multiple`,
-  `size` above 1), the select pop-up, `file` / `color` / `date` / `range` inputs (drawn as text),
-  `<progress>`, `<meter>`, `<datalist>`.
+  `size` above 1), the select pop-up, `date` / `time` pickers (those types are drawn as text),
+  a colour picker and a file picker (`color` shows a swatch and `file` a disabled-looking button; clicking
+  does nothing), vertical sliders and tick marks, `<datalist>`, `<dialog>`'s `showModal`, top layer and
+  `::backdrop`. `<progress>` and `<meter>` are drawn as bars, `input type=range` as a slider (mouse and
+  keys) and `<dialog open>` as a centred box.
 - Subresources: `<img>` images (PNG, JPEG, GIF first frame, WebP) load from `data:` URLs and, next to a
   `file:` document, from `file:` URLs, and are decoded under size limits; `http(s)` images load
   asynchronously through the embedder `Fetcher` on the worker pool (broken until they arrive), `<link rel=stylesheet>` and `@import` load from `data:`, `file:` and an embedder
   `Fetcher` (on the worker pool in deferred mode: the first paint waits at most 2 s for the sheets pending at the build, later arrivals restyle the page; inline with a 2 s budget in the default immediate mode), and a broken image shows its `alt` text (no
-  broken-image icon). `<base href>` is honoured for links, images and sheets, and `url()` in a sheet is relative to the sheet. `srcset`, `sizes` and `<picture>` choose the source (re-chosen on resize). Not supported: animated GIFs
+  broken-image icon). `<base href>` is honoured for links, images and sheets, and `url()` in a sheet is relative to the sheet. `srcset`, `sizes` and `<picture>` choose the source (re-chosen on resize and zoom). Not supported: animated GIFs
   (first frame only), `list-style-image`, `border-image` and `mask`
   image sources, SVG images. `background-image: url()` works (not on inline elements' fragments).
 - HTML: SVG and MathML foreign content is parsed (namespaces, name adjustments, breakout tags,

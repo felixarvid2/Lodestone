@@ -28,7 +28,7 @@ resource use and memory-safety bugs in parsers.
 |---|---|---|
 | Crash or hang on malformed HTML or CSS | Input from the embedder | Parsers are bounded for HTML and CSS parsing (see Controls); fuzzing **Implemented** |
 | Memory corruption | Parser or renderer code | No `unsafe` code: **Implemented** (`unsafe_code = "forbid"`) |
-| Stack overflow on deep nesting | Deep HTML or CSS | Depth caps and iterative traversal: **Implemented** |
+| Stack overflow on deep nesting | Deep HTML or CSS | Depth caps and iterative traversal; the recursive layout is tested on a 1.5 MiB stack in debug builds (see the layout stack budget below): **Implemented** |
 | Unbounded layout or style cost | Adversarial HTML or CSS | Budgets and fixes (see Controls): **Implemented** |
 | Reading unexpected files | `file:` URLs | Gated: **Implemented** (see Controls) |
 | Dependency supply chain | Crates | cargo-deny bans, licences and sources: **Implemented** (CI) |
@@ -61,11 +61,29 @@ In place or being built:
 - `<details>` (`details.rs`): the click target walk goes at most 256 ancestors up (`MAX_ANCESTORS`);
   a toggle and the load-time exclusivity pass walk the document once (O(nodes), no new cap); box
   generation scans the children of a closed `details` once for its first `summary`.
+- Declarative refresh (`refresh.rs`): a delay over 24 h (`MAX_DELAY`, also any digit run that
+  overflows) is ignored; after 20 consecutive delay-0 refreshes (`MAX_INSTANT_REFRESHES`) with no
+  other navigation between them the next is dropped (loop guard); the target is checked like a link
+  click (no `javascript:`, `file:` only from `file:`) and a blocked one does nothing. Favicon
+  discovery (`favicon.rs`) walks the document once per commit and per mutation batch that touches
+  nodes, `rel`, `href` or `sizes` (O(nodes), like the `<base>` scan); candidates go through
+  `check_request` for images and the embedder's resource policy; nothing is fetched.
 - Bounded parsing: open-element stack cap (512), attribute cap (512 per tag), recorded-error cap
   (1000), a stack of template insertion modes bounded by the open-element stack, foreign end tags
   that walk the stack once per token (so at most 512 steps), non-recursive CSS block parsing, and
   iterative DOM traversal. **Implemented**
 - Bounded style and layout:
+  - Layout stack budget: the layout recurses once per nesting level, at most `MAX_DEPTH` (256) levels.
+    A debug build (opt-level 0, default debuginfo, as `cargo test` runs in CI) uses at most about
+    4.7 KiB of stack per level for the worst kind (`inline-table` in `inline-table`, down from
+    8.2 KiB), 4.0 KiB for tables, 3.3 KiB for grids and 2.6 KiB for flex and blocks, so `MAX_DEPTH`
+    levels need under 1.2 MiB. `lode-layout` `tests::stack` lays out `MAX_DEPTH` nested boxes of every
+    kind (block, inline-block, table, inline-table, table cell, grid, flex, multicol) on a 1.5 MiB
+    thread stack (25% below the 2 MiB default of spawned threads), and `lode-fuzz`
+    `targets_survive_generated_inputs` passes with `RUST_MIN_STACK=1200000`. The frames on the recursive path
+    are kept small by moving cold branches and large temporaries into separate `#[inline(never)]`
+    functions and by boxing state that lives across the recursion (`BlockState`, `BlockResult`,
+    the flex and grid state). New code on that path must do the same. **Implemented**
   - Floats: at most 128 floats laid out per block formatting context (`lode_layout::block::MAX_FLOATS`); further
     ones are laid out in flow like a block. Each float is placed by scanning the floats laid out
     before it in that block, so one block spends at most 128 x 128 placement steps; a move down
@@ -467,6 +485,14 @@ In place or being built:
   like every computed length, a non-finite or empty area paints nothing, `url()` and other
   image functions are invalid at parse time and `calc()` takes the usual `calc()` limits.
 
+- Inline box fragments: a line gets one fragment per open inline element with a background,
+  border or outline, so many lines inside deeply nested such elements multiply (lines x depth;
+  a fuzz input with 150 nested bordered spans took 3.3 s). At most `MAX_INLINE_BOX_FRAGMENTS`
+  (100 000) are created per layout pass (the budget is shared by the whole document and is also
+  spent by discarded relayouts). Past it an element paints no background, border or outline on
+  further lines; its text still lays out and paints, and hit regions of those boxes are gone.
+  Real pages need a few thousand at most, so this only degrades hostile input.
+
 - Out-of-flow boxes: at most `MAX_ABS_BOXES` (10 000) `position: absolute | fixed` boxes are laid
   out per document (later ones generate no box); each is laid out once, so the work stays linear
   in the box tree (plus one subtree shift for a `bottom`-anchored box with an auto height).
@@ -572,6 +598,10 @@ documents is not consulted, by design).
   `blob:`, other `about:`) is blocked.
 - Bad ports: `http(s)` URLs to the Fetch Standard "bad ports" list are blocked (default ports
   count, so `http://host:25/` is blocked).
+- Non-canonical URLs: a URL whose serialization parses to a different URL (the `url` crate is
+  not idempotent for a few `file:` paths with a drive-letter segment, found by `fuzz-libfuzzer`)
+  is blocked with `BlockReason::NonCanonicalUrl`, so a request is never made for a URL other
+  than the one the page and the embedder see (`policy::is_canonical`).
 - Mixed content (answered question 4): on an `https` document an `http` image is upgraded to
   `https` (no fallback to `http` if the upgrade fails), an `http` stylesheet is blocked, a
   top-level navigation is not subresource content. Loopback (`localhost`, `*.localhost`,
@@ -581,8 +611,17 @@ documents is not consulted, by design).
   `data:` subresources are allowed from any document.
 - Origins: tuple for `http(s)`, opaque for `data:`, `file:` and `about:blank`. Sites are scheme
   plus full host because there is no public suffix list: stricter than browsers, never looser.
-- Referrer: `strict-origin-when-cross-origin`; none for downgrades and for non-`http(s)` sources;
-  credentials and fragments removed; values over 4096 bytes reduced to the origin.
+- Referrer Policy (`lode_net::referrer`): the default stays `strict-origin-when-cross-origin`. All eight
+  policies are supported, set by the `Referrer-Policy` header, `<meta name=referrer>` (last valid wins,
+  legacy keywords mapped), `referrerpolicy` on `<a>`, `<area>`, `<img>`, `<link rel=stylesheet>` and
+  `rel=noreferrer`. Whatever the policy: only `http(s)` documents send a referrer, only to `http(s)`
+  targets; credentials and fragments are removed; a value over 4096 bytes (`MAX_REFERRER_BYTES`) is reduced
+  to the origin, also under `unsafe-url`. `unsafe-url` and `origin*` may leave an `https` page for an `http`
+  target (a downgrade, as the specification allows); `strict-*` and `no-referrer-when-downgrade` do not.
+  A redirect response's `Referrer-Policy` can only narrow the referrer (the next hop's source is the
+  referrer sent so far). `Referer` is never taken from the caller's headers: it is on
+  `http::IGNORED_HEADERS` and only the computed `FetchRequest::referrer` is sent. Embedder requests
+  (address bar, `load_url`), reload and back / forward send none.
 - `data:` decoding follows the Fetch "data: URL processor" (forgiving base64, percent-decoding,
   MIME type parser) and rejects bodies over `MAX_DATA_URL_BYTES` while decoding (no intermediate
   buffer beyond the input size). Fuzz target `data_url` in `lode-fuzz`.
@@ -758,6 +797,17 @@ for M3.2.
   dropped, results of an old page ignored by generation), so a page cannot use up the next page's
   budget. A hostile server can keep an image pending for 120 s, which delays `LoadFinished`
   (it waits for images) but never `pump()`.
+- Image documents (`lodestone::image_document`): a document response whose type is `image/png`,
+  `jpeg`, `gif` or `webp` (declared, or sniffed from the signature when the type is missing or
+  generic) renders as a synthetic document. SVG and BMP stay `NotRenderable`. The body is decoded
+  once, on the embedder thread when the navigation commits (like `data:` and `file:` images), under
+  the same limits as an `<img>` (16 MiB encoded, 16384 px per side, 2^25 px; the document fetch is
+  also bounded by `max_document_bytes`), and handed to the page's image map under the document URL:
+  no second request is made, also when the decode failed (a broken image with its `alt` text). The
+  document is built as escaped HTML text (name and URL escaped as text and attribute values) with
+  no script, no `<link>`, no `@import` and no URL besides the one `<img src>`, so a hostile URL or
+  file name cannot inject markup or cause a request. The click toggle only sets or removes one
+  class on that `<img>` through the DOM mutation API. No new cap was added.
 - Paint: an image is a pattern over the content box, so its work is bounded by the box area,
   clipped to the surface. A replaced element's size comes from its image and the style, clamped
   to the layout coordinate bound like every other length.
@@ -796,7 +846,25 @@ Planned, for the phases that need them:
   fragment is inherited when `Location` has none.
 - The response type is sniffed from the first 1445 bytes (`nosniff` honoured). `text/plain` is
   rendered by escaping the text into a `<pre>` document (`&`, `<`, `>`, `"`, `'`), so its markup
-  never reaches the parser as markup. Other types, including images, fail with `NotRenderable`.
+  never reaches the parser as markup. Other types, including images, become downloads (next item).
+- Downloads (`lodestone::download`). The engine never writes a file and never reads a download
+  body: a response with `Content-Disposition: attachment`, or of a type it cannot render, ends
+  the navigation with `ViewEvent::DownloadRequested`; the page and history stay. The
+  `suggested_filename` comes from an untrusted server and is only a suggestion: it takes
+  `filename*` (UTF-8 only) over `filename` over the `download` attribute over the URL's last
+  path segment over `"download"`, and is sanitised (only the last path component after `/` or
+  `\`; control, bidi (U+202A..202E, U+2066..2069, U+200E/F, U+061C) and zero-width characters
+  dropped; `< > : " | ? *` replaced by `_`; whitespace collapsed; leading dots and trailing dots
+  and spaces removed; Windows device names such as `CON`, `NUL`, `COM1` get a `_` prefix; never
+  empty). The embedder must still choose the directory, avoid overwriting, treat the file as
+  untrusted (no execution, mark-of-the-web where the platform has it) and ask the user. Caps: a
+  `Content-Disposition` value is parsed up to 8 KiB, a name is at most 200 bytes (cut on a char
+  boundary, a short extension kept). An `<a download>` link only starts a download when its URL
+  is same-origin with the document (opaque origins, such as `load_html` pages, never match) or a
+  `data:` URL; a cross-origin `download` link is an ordinary navigation, so a page cannot make
+  the embedder fetch other origins as downloads. A `data:` download URL is passed whole in the
+  event (bounded by the document size cap). The link-click URL policy still applies and the
+  delegate is asked first.
 - The built-in error page (`EngineConfig::error_pages`) escapes the failed URL and the error text;
   it has no subresources and no script, and uses only the document's own inline style.
 
@@ -848,12 +916,34 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
   (`MAX_FORM_ID_SCAN`); a label's control search at most 512 nodes; click activation walks at most 64
   ancestors.
 
+Part 5 (`progress`, `meter`, `range`, `color`, `file`; `lode_dom::forms`): no new caps are needed.
+Numbers (`value`, `min`, `max`, `step`, `low`, `high`, `optimum`) are parsed by a strict scanner that
+rejects text over 400 bytes and non-finite results; the range sanitization is closed-form `f64`
+arithmetic with no loop whose length depends on the input (a tiny `step` over a huge range gives a huge
+but finite value, never a long computation); a range value is stored as text of at most about 330
+characters (inside the 2000-character `MAX_CONTROL_CHARS` budget). A slider drag reads one layout box
+per pointer move. A file input never reads the file system (there is no picker) and is never submitted.
+
 ### Text selection (`lodestone`)
 
 - At most 250 000 text fragments of a document take part in selection (`selection::MAX_RUNS`); later
   ones cannot be selected, highlighted or copied. A gap of `<br>` elements writes at most 1000 newlines.
 - A pointer move while selecting walks the layout once (linear in the fragments); moves without a held
   button do no selection work. Copying is only an event: the engine never reads or writes the OS clipboard.
+
+- `View::context_info` caps the link text at 1000 chars (`context::MAX_LINK_TEXT`) and the selection it
+  reports at 100 000 chars (`context::MAX_SELECTION`); it walks the layout once per call (linear), and
+  never returns the selection of a password field.
+
+### Find in page (`lodestone::find`)
+
+- A find counts and highlights at most 1000 matches (`find::MAX_MATCHES`; the search stops there). A query
+  of more than 256 chars after white space is collapsed (`find::MAX_QUERY_CHARS`) finds nothing. At most
+  4 000 000 chars of the document are searched (`find::MAX_CELLS`); at most 250 000 text fragments take
+  part (`selection::MAX_RUNS`). The search is linear in the searched text (KMP, no backtracking), so a
+  hostile query or page cannot make it quadratic. It runs once per `find` command and once per relayout
+  while a find is active (recomputing the matches); nothing runs without a find. The find reads no form
+  values and never touches the clipboard.
 
 ### Selection and caret in form fields (`lodestone::forms`)
 
@@ -894,7 +984,7 @@ in `crates/lodestone` (`net.rs`, `images.rs`, `stylesheets.rs`, `fonts.rs`, link
 | Request header injection: CR, LF or NUL in a header name or value, or in a URL, cannot split a request | engine headers are constants; `Referer` is a serialized URL; `HttpFetcher` rejects invalid header names and values (http crate) before connecting; the URL parser removes CR/LF | `lode-net/tests/http.rs` (`header_injection_is_refused_before_connecting`, `forbidden_request_headers_are_dropped`) |
 | Forbidden headers (`Host`, `Cookie`, `Authorization`, framing, hop-by-hop) supplied by the caller are never sent (`Cookie` comes only from an attached `CookieJar`) | `http::IGNORED_HEADERS` | same file |
 | Size caps per response type: document 16 MiB, image 16 MiB, stylesheet 4 MiB, font 16 MiB, `data:` 16 MiB, `file:` per type | `FetchLimits::max_body_bytes`, `read_body` (counts the real body, so a lying or missing `Content-Length` does not help), `decode_data_url` and `read_file` limits per caller | `lode-net/tests/body.rs`, `http_images.rs` (`the_size_caps_apply`), `net_security.rs` (stylesheet and font over the network, lying `Content-Length`), `stylesheets.rs`, `lode-net/tests/data_url.rs` |
-| Credentials: never sent with a request, and never forwarded across a redirect or in `Referer` | `HttpFetcher` strips URL userinfo and ignores `Cookie`/`Authorization`; `referrer_for` strips userinfo and fragment | `http.rs` (`url_credentials_are_not_sent`, `credentials_do_not_follow_a_cross_origin_redirect`), `referrer.rs`, fuzz `url_policy`, `redirects` |
+| Credentials: never sent with a request, and never forwarded across a redirect or in `Referer` | `HttpFetcher` strips URL userinfo and ignores `Cookie`/`Authorization`; `referrer_for_policy` strips userinfo and fragment | `http.rs` (`url_credentials_are_not_sent`, `credentials_do_not_follow_a_cross_origin_redirect`), `referrer.rs`, fuzz `url_policy`, `redirects` |
 | `data:` navigation only from the embedder; `data:` subresources limited to 16 MiB decoded | `policy::data_navigation_allowed`, `decode_data_url` | `policy.rs`, `data_url.rs`, fuzz `data_url` |
 | Sniffing: a declared known type is never upgraded; `nosniff` honoured for documents, stylesheets and images | `sniff.rs`, `stylesheets::fetch_network_body`, `images::fetch_image` (both fixed in M3.12) | `lode-net/tests/sniff.rs`, `net_security.rs`, fuzz `sniff` |
 | Hop and time limits; cancel | `FetchLimits` (20 hops, 120 s), checked per hop and per 16 KiB chunk | `redirect.rs`, `body.rs`, fuzz `redirects` |

@@ -32,6 +32,7 @@ mod replaced;
 mod rtl_layout;
 mod size_keywords;
 mod small_caps;
+mod stack;
 mod table;
 mod table_collapse;
 mod table_minmax;
@@ -1218,7 +1219,10 @@ fn many_inline_elements_lay_out_in_linear_time() {
     assert_eq!(pb.lines.len(), N / 50);
 }
 
-fn assert_finite_box(b: &LayoutBox) {
+/// The checks of one box, out of line: [`assert_finite_box`] recurses `MAX_DEPTH` deep and its
+/// frame must stay small (see `tests::stack`).
+#[inline(never)]
+fn assert_finite_own(b: &LayoutBox) {
     let d = &b.dimensions;
     for r in [d.content, d.padding_box(), d.border_box(), d.margin_box()] {
         for v in [r.x, r.y, r.width, r.height] {
@@ -1239,6 +1243,12 @@ fn assert_finite_box(b: &LayoutBox) {
                 assert!(v.is_finite(), "fragment {f:?}");
             }
         }
+    }
+}
+
+fn assert_finite_box(b: &LayoutBox) {
+    assert_finite_own(b);
+    for l in &b.lines {
         for a in &l.atomics {
             assert_finite_box(&a.layout);
         }
@@ -4394,6 +4404,29 @@ fn inline_box_split_over_three_lines_has_a_plain_middle_fragment() {
     assert!(approx(b[1].rect.width, 40.0), "'bb cc' with no edges");
     assert_eq!((b[2].border.left, b[2].border.right), (0.0, 2.0));
     assert!(approx(b[2].rect.width, 16.0 + 12.0));
+}
+
+#[test]
+fn inline_box_fragments_are_capped_and_text_still_lays_out() {
+    // 100 nested boxed spans over many lines: lines x depth would be far above the cap.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, Some(40.0));
+    let mut parent = p;
+    for _ in 0..100 {
+        parent = d.el(parent, "span", boxed_inline(1.0, 1.0));
+    }
+    d.text(parent, &"ab ".repeat(2500));
+    let t = d.layout();
+    let lines = &get(&t, p).lines;
+    let boxes: usize = lines.iter().map(|l| l.inline_boxes.len()).sum();
+    assert!(lines.len() > 1000, "{} lines", lines.len());
+    assert!(boxes > 0 && boxes <= crate::inline::MAX_INLINE_BOX_FRAGMENTS);
+    // Later lines lost their boxes but keep their text.
+    let last = lines.last().unwrap();
+    assert!(last.inline_boxes.is_empty());
+    assert!(!last.fragments.is_empty());
+    assert!(lines.iter().all(|l| !l.fragments.is_empty()));
 }
 
 #[test]

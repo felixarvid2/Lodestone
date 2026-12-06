@@ -73,6 +73,28 @@ impl Document {
         true
     }
 
+    /// Sets the value of the `range` input `node` to `value` after the value sanitization
+    /// algorithm (clamped to `min..=max`, snapped to the step, see [`sanitize_range`]). Returns
+    /// false, changing nothing, for any other node.
+    pub fn set_control_range(&mut self, node: NodeId, value: &str) -> bool {
+        let Some(d) = self.element(node) else {
+            return false;
+        };
+        if input_type(d) != Some(InputType::Range) {
+            return false;
+        }
+        let v = format_number(sanitize_range(d, Some(value)));
+        let changed = control_value(self, node).as_deref() != Some(v.as_str());
+        self.form.values.insert(node, v);
+        if changed {
+            self.record(Mutation::Attribute {
+                node,
+                name: "value".to_owned(),
+            });
+        }
+        true
+    }
+
     /// Sets the checkedness of the checkbox or radio `node`. Checking a radio unchecks the
     /// other radios of its group. Returns false, changing nothing, for any other node.
     pub fn set_control_checked(&mut self, node: NodeId, checked: bool) -> bool {
@@ -263,8 +285,9 @@ pub fn radio_group(doc: &Document, node: NodeId) -> Vec<NodeId> {
 }
 
 /// The `type` of an `<input>` (HTML §4.10.5.1), reduced to the types this engine renders.
-/// Every other keyword (`color`, `date`, `file`, `range`, `image`, ...) and a missing or invalid
-/// `type` is [`InputType::Text`]: those types are rendered as plain text fields.
+/// Every other keyword (`date`, `time`, `datetime-local`, `month`, `week`, `image`, ...) and a
+/// missing or invalid `type` is [`InputType::Text`]: those types are rendered as plain text
+/// fields (there are no date or time pickers).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum InputType {
     Text,
@@ -280,6 +303,13 @@ pub enum InputType {
     Reset,
     Button,
     Hidden,
+    /// A slider ([`range_value`]); drawn as a track and a thumb.
+    Range,
+    /// A colour well ([`color_value`]); drawn as a swatch, there is no picker.
+    Color,
+    /// A file chooser button; drawn as a disabled-looking button, there is no file picker, and
+    /// it is never submitted.
+    File,
 }
 
 impl InputType {
@@ -289,7 +319,7 @@ impl InputType {
             return InputType::Text;
         };
         let v = v.trim_matches(|c: char| c.is_ascii_whitespace());
-        const TABLE: [(&str, InputType); 11] = [
+        const TABLE: [(&str, InputType); 14] = [
             ("password", InputType::Password),
             ("search", InputType::Search),
             ("email", InputType::Email),
@@ -301,6 +331,9 @@ impl InputType {
             ("submit", InputType::Submit),
             ("reset", InputType::Reset),
             ("hidden", InputType::Hidden),
+            ("range", InputType::Range),
+            ("color", InputType::Color),
+            ("file", InputType::File),
         ];
         if v.eq_ignore_ascii_case("button") {
             return InputType::Button;
@@ -611,7 +644,7 @@ fn is_submit_button(d: &ElementData) -> bool {
 }
 
 /// `:indeterminate`: a radio button whose group has no checked member, or a `progress` without
-/// `value`. (A checkbox's `indeterminate` is a script property and never set here.) The group
+/// a usable `value` ([`progress_fraction`]). (A checkbox's `indeterminate` is a script property and never set here.) The group
 /// is the radios with the same non-empty `name` under the same form (or the same tree root); a
 /// radio without a name is a group of its own.
 pub fn is_indeterminate(doc: &Document, node: NodeId) -> bool {
@@ -622,7 +655,7 @@ pub fn is_indeterminate(doc: &Document, node: NodeId) -> bool {
         return false;
     }
     if d.name == "progress" {
-        return !has_attr(d, "value");
+        return progress_fraction(doc, node).is_none();
     }
     if input_type(d) != Some(InputType::Radio) || checkedness(doc, node) {
         return false;
@@ -688,6 +721,290 @@ pub fn input_value(d: &ElementData, ty: InputType) -> String {
     s
 }
 
+// ---- range, color, progress and meter ----
+
+/// Parses a floating-point number (HTML §2.3.4.3 "valid floating-point number", leading and
+/// trailing ASCII white space allowed): an optional `-`, digits with an optional fraction (`.5`
+/// is valid, `5.` and `+5` are not) and an optional exponent. `None` for anything else and for a
+/// value that is not finite. Unlike the HTML "rules for parsing", a number followed by junk is an
+/// error here.
+pub fn parse_float(s: &str) -> Option<f64> {
+    let t = s.trim_matches(|c: char| c.is_ascii_whitespace());
+    let b = t.as_bytes();
+    if b.is_empty() || b.len() > 400 {
+        return None;
+    }
+    let mut i = usize::from(b[0] == b'-');
+    let digits = |i: &mut usize| {
+        let start = *i;
+        while b.get(*i).is_some_and(u8::is_ascii_digit) {
+            *i += 1;
+        }
+        *i - start
+    };
+    let int = digits(&mut i);
+    let mut frac = 0;
+    if b.get(i) == Some(&b'.') {
+        i += 1;
+        frac = digits(&mut i);
+        if frac == 0 {
+            return None;
+        }
+    }
+    if int + frac == 0 {
+        return None;
+    }
+    if matches!(b.get(i), Some(b'e' | b'E')) {
+        i += 1;
+        if matches!(b.get(i), Some(b'-' | b'+')) {
+            i += 1;
+        }
+        if digits(&mut i) == 0 {
+            return None;
+        }
+    }
+    if i != b.len() {
+        return None;
+    }
+    t.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+/// A number as the shortest text that reads back as the same value at 9 decimals (`50`, `0.3`).
+pub fn format_number(v: f64) -> String {
+    let v = if v.is_finite() { v } else { 0.0 };
+    let v = if v.abs() < 1e15 {
+        (v * 1e9).round() / 1e9
+    } else {
+        v
+    };
+    if v == 0.0 {
+        "0".to_owned()
+    } else {
+        format!("{v}")
+    }
+}
+
+/// The attributes that shape a `range` input (HTML §4.10.5.1.13): `min` (default 0), `max`
+/// (default 100, never below `min`) and `step` (default 1; `None` for `any`; a missing, invalid
+/// or non-positive value is 1).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct RangeParams {
+    pub min: f64,
+    pub max: f64,
+    pub step: Option<f64>,
+}
+
+/// The [`RangeParams`] of `d`.
+pub fn range_params(d: &ElementData) -> RangeParams {
+    let min = d.attr("min").and_then(parse_float).unwrap_or(0.0);
+    let max = d
+        .attr("max")
+        .and_then(parse_float)
+        .unwrap_or(100.0)
+        .max(min);
+    let step = match d
+        .attr("step")
+        .map(|s| s.trim_matches(|c: char| c.is_ascii_whitespace()))
+    {
+        Some(s) if s.eq_ignore_ascii_case("any") => None,
+        Some(s) => Some(parse_float(s).filter(|&v| v > 0.0).unwrap_or(1.0)),
+        None => Some(1.0),
+    };
+    RangeParams { min, max, step }
+}
+
+impl RangeParams {
+    /// The default value: the midpoint of `min` and `max`.
+    pub fn default_value(&self) -> f64 {
+        self.min / 2.0 + self.max / 2.0
+    }
+
+    /// `v` clamped to `min..=max` and, unless the step is `any`, moved to the nearest value
+    /// `min + n * step` that is not above `max` (a tie goes up). There is no loop: `n` comes
+    /// from `f64` arithmetic.
+    pub fn sanitize(&self, v: f64) -> f64 {
+        let v = if v.is_finite() {
+            v
+        } else {
+            self.default_value()
+        };
+        let v = v.clamp(self.min, self.max);
+        let Some(step) = self.step else {
+            return v;
+        };
+        let top = ((self.max - self.min) / step + 1e-9).floor();
+        let n = ((v - self.min) / step + 0.5)
+            .floor()
+            .clamp(0.0, top.max(0.0));
+        let out = self.min + n * step;
+        if out.is_finite() {
+            out.min(self.max)
+        } else {
+            self.min
+        }
+    }
+
+    /// The position of `v` between `min` and `max`, 0 to 1 (0 when they are equal).
+    pub fn fraction(&self, v: f64) -> f64 {
+        let span = self.max - self.min;
+        if span > 0.0 && span.is_finite() {
+            ((v - self.min) / span).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+}
+
+/// The value of a `range` input with the attributes `d` for the raw text `raw` (`None` or text
+/// that is not a number: the default value), sanitized (see [`RangeParams::sanitize`]).
+pub fn sanitize_range(d: &ElementData, raw: Option<&str>) -> f64 {
+    let p = range_params(d);
+    p.sanitize(
+        raw.and_then(parse_float)
+            .unwrap_or_else(|| p.default_value()),
+    )
+}
+
+/// The current value of the `range` input `node`: the edited value, else its `value`
+/// attribute, sanitized. `None` for any other node.
+pub fn range_value(doc: &Document, node: NodeId) -> Option<f64> {
+    let d = doc.element(node)?;
+    (input_type(d) == Some(InputType::Range)).then(|| {
+        let raw = doc
+            .form
+            .values
+            .get(&node)
+            .map(String::as_str)
+            .or_else(|| d.attr("value"));
+        sanitize_range(d, raw)
+    })
+}
+
+/// The value of an `input type=color` `d` after sanitization: its `value` as `#rrggbb` in
+/// lowercase when that is a valid simple colour (`#` and six hex digits), else `#000000`.
+pub fn color_value(d: &ElementData) -> String {
+    let v = d.attr("value").unwrap_or("");
+    let b = v.as_bytes();
+    if b.len() == 7 && b[0] == b'#' && b[1..].iter().all(u8::is_ascii_hexdigit) {
+        v.to_ascii_lowercase()
+    } else {
+        "#000000".to_owned()
+    }
+}
+
+/// The red, green and blue of [`color_value`].
+pub fn color_rgb(d: &ElementData) -> [u8; 3] {
+    let v = color_value(d);
+    let c = |i: usize| u8::from_str_radix(&v[i..i + 2], 16).unwrap_or(0);
+    [c(1), c(3), c(5)]
+}
+
+/// The value of a `range` or `color` input as submitted and read by `View::form_value`: the
+/// sanitized number as text, or `#rrggbb`. `None` for any other node.
+pub fn control_value(doc: &Document, node: NodeId) -> Option<String> {
+    let d = doc.element(node)?;
+    match input_type(d)? {
+        InputType::Range => range_value(doc, node).map(format_number),
+        InputType::Color => Some(color_value(d)),
+        _ => None,
+    }
+}
+
+/// The state of a `progress` element: `Some(fraction)` (0 to 1) when it is determinate, `None`
+/// when it is indeterminate (HTML §4.10.13). `max` is the attribute when it is a number above 0,
+/// else 1; `value` must be a number (a negative one is 0, one above `max` is `max`); without a
+/// usable `value` the bar is indeterminate.
+pub fn progress_fraction(doc: &Document, node: NodeId) -> Option<f64> {
+    let d = doc.element(node)?;
+    let max = d
+        .attr("max")
+        .and_then(parse_float)
+        .filter(|&m| m > 0.0)
+        .unwrap_or(1.0);
+    let v = d.attr("value").and_then(parse_float)?;
+    Some((v.max(0.0).min(max) / max).clamp(0.0, 1.0))
+}
+
+/// Which region of a `meter` the value is in, compared with the optimum (HTML §4.10.14).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum MeterRegion {
+    Optimum,
+    Suboptimal,
+    EvenLessGood,
+}
+
+/// What a `meter` shows: the position of the value (0 to 1) and its region.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct MeterState {
+    pub fraction: f64,
+    pub region: MeterRegion,
+}
+
+/// The state of a meter from its (optional, parsed) attributes, with the clamping rules of HTML
+/// §4.10.14: `min` 0, `max` 1 (not below `min`), `value` 0 clamped to `min..=max`, `low` =
+/// `min`, `high` = `max` (both clamped to `min..=max`, `high` not below `low`), `optimum` =
+/// the midpoint (clamped). The low region is below `low`, the high region above `high`; a value in
+/// the optimum's region is optimum, one in an adjacent region suboptimal and one two regions
+/// away even less good.
+pub fn meter_state_of(
+    value: Option<f64>,
+    min: Option<f64>,
+    max: Option<f64>,
+    low: Option<f64>,
+    high: Option<f64>,
+    optimum: Option<f64>,
+) -> MeterState {
+    let min = min.unwrap_or(0.0);
+    let max = max.unwrap_or(1.0).max(min);
+    let value = value.unwrap_or(0.0).clamp(min, max);
+    let low = low.unwrap_or(min).clamp(min, max);
+    let high = high.unwrap_or(max).clamp(min, max).max(low);
+    let optimum = optimum.unwrap_or(min / 2.0 + max / 2.0).clamp(min, max);
+    // 0: below `low`, 1: between, 2: above `high`.
+    let zone = |x: f64| {
+        if x < low {
+            0i32
+        } else if x > high {
+            2
+        } else {
+            1
+        }
+    };
+    let region = match (zone(optimum) - zone(value)).abs() {
+        0 => MeterRegion::Optimum,
+        1 => MeterRegion::Suboptimal,
+        _ => MeterRegion::EvenLessGood,
+    };
+    let span = max - min;
+    let fraction = if span > 0.0 && span.is_finite() {
+        ((value - min) / span).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    MeterState { fraction, region }
+}
+
+/// The [`MeterState`] of the `meter` element `node`; `None` for any other node.
+pub fn meter_state(doc: &Document, node: NodeId) -> Option<MeterState> {
+    let d = doc.element(node)?;
+    if !html(d) || d.name != "meter" {
+        return None;
+    }
+    let num = |n: &str| d.attr(n).and_then(parse_float);
+    Some(meter_state_of(
+        num("value"),
+        num("min"),
+        num("max"),
+        num("low"),
+        num("high"),
+        num("optimum"),
+    ))
+}
+
+/// What an `input type=file` shows: the button label and the "nothing chosen" text (there is no
+/// file picker, so a file is never chosen).
+pub const FILE_INPUT_TEXT: &str = "Choose file  No file chosen";
+
 /// What a control paints inside itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ControlText {
@@ -749,6 +1066,9 @@ pub fn control_text(doc: &Document, node: NodeId) -> Option<ControlText> {
                         _ => String::new(),
                     }
                 }));
+            }
+            if ty == InputType::File {
+                return Some(shown(FILE_INPUT_TEXT.to_owned()));
             }
             None
         }
@@ -1022,6 +1342,8 @@ fn normalize_newlines(s: &str) -> String {
 /// - the `submitter`, if it is a `button` or `input type=submit` (value: its `value` attribute,
 ///   else the empty string; the localized default label is not submitted).
 ///
+/// - `range` and `color` inputs: their sanitized value ([`range_value`] as text, [`color_value`]).
+///
 /// Left out: other buttons, `input type=file` and `type=image` (not supported: no file
 /// selection, no image buttons), and everything the engine does not model. `limit` is the most
 /// bytes of names and values together.
@@ -1102,7 +1424,10 @@ pub fn entry_list(
                             push(&mut out, name, d.attr("value").unwrap_or(""))?;
                         }
                     }
-                    InputType::Reset | InputType::Button => {}
+                    InputType::Reset | InputType::Button | InputType::File => {}
+                    InputType::Range | InputType::Color => {
+                        push(&mut out, name, &control_value(doc, n).unwrap_or_default())?;
+                    }
                     InputType::Hidden => {
                         if name.eq_ignore_ascii_case("_charset_") {
                             push(&mut out, name, "UTF-8")?;
@@ -1144,7 +1469,7 @@ mod tests {
         assert_eq!(InputType::parse(Some("CheckBox")), InputType::Checkbox);
         assert_eq!(InputType::parse(Some(" radio ")), InputType::Radio);
         assert_eq!(InputType::parse(Some("BUTTON")), InputType::Button);
-        assert_eq!(InputType::parse(Some("color")), InputType::Text);
+        assert_eq!(InputType::parse(Some("datetime-local")), InputType::Text);
         assert_eq!(InputType::parse(Some("")), InputType::Text);
         assert_eq!(InputType::parse(None), InputType::Text);
     }
@@ -1627,5 +1952,296 @@ mod tests {
         assert!(checkedness(&d, c));
         assert_eq!(selected_options(&d, s), vec![o1]);
         assert_eq!(current_text(&d, other), "kept");
+    }
+
+    fn range_el(attrs: &[(&str, &str)]) -> (Document, NodeId) {
+        let (mut d, r) = root();
+        let mut a = vec![("type", "range")];
+        a.extend_from_slice(attrs);
+        let n = el(&mut d, r, "input", &a);
+        (d, n)
+    }
+
+    fn range_text(attrs: &[(&str, &str)]) -> String {
+        let (d, n) = range_el(attrs);
+        control_value(&d, n).unwrap()
+    }
+
+    #[test]
+    fn range_defaults_and_step_snapping() {
+        assert_eq!(range_text(&[]), "50");
+        assert_eq!(range_text(&[("min", "10"), ("max", "20")]), "15");
+        // The default is snapped too: the midpoint of 0..10 is 5, steps are 0, 4, 8.
+        assert_eq!(range_text(&[("max", "10"), ("step", "4")]), "4");
+        // Nearest step, a tie goes up.
+        assert_eq!(
+            range_text(&[("max", "10"), ("step", "3"), ("value", "5")]),
+            "6"
+        );
+        assert_eq!(
+            range_text(&[("max", "10"), ("step", "4"), ("value", "6")]),
+            "8"
+        );
+        assert_eq!(
+            range_text(&[("max", "10"), ("step", "4"), ("value", "5")]),
+            "4"
+        );
+        // Steps count from `min`.
+        assert_eq!(
+            range_text(&[("min", "1"), ("max", "10"), ("step", "3"), ("value", "5")]),
+            "4"
+        );
+        // The value is clamped, and never above `max` when the last step is short of it.
+        assert_eq!(
+            range_text(&[("max", "10"), ("step", "4"), ("value", "99")]),
+            "8"
+        );
+        assert_eq!(range_text(&[("value", "-7")]), "0");
+        // A fractional step does not leave float noise.
+        assert_eq!(
+            range_text(&[
+                ("max", "1"),
+                ("step", "0.1"),
+                ("value", "0.30000000000000004")
+            ]),
+            "0.3"
+        );
+        assert_eq!(
+            range_text(&[("max", "1"), ("step", "0.1"), ("value", "0.7")]),
+            "0.7"
+        );
+    }
+
+    #[test]
+    fn range_with_min_above_max_and_any_step() {
+        // max < min: max becomes min, everything is min.
+        assert_eq!(
+            range_text(&[("min", "20"), ("max", "10"), ("value", "15")]),
+            "20"
+        );
+        assert_eq!(range_text(&[("min", "5"), ("max", "5")]), "5");
+        // `any` keeps the value (clamped) unsnapped; the default is the midpoint.
+        assert_eq!(range_text(&[("step", "any"), ("value", "33.33")]), "33.33");
+        assert_eq!(range_text(&[("step", "ANY"), ("max", "1")]), "0.5");
+        assert_eq!(range_text(&[("step", "any"), ("value", "400")]), "100");
+        // Invalid steps are 1.
+        for step in ["0", "-2", "abc", ""] {
+            assert_eq!(
+                range_text(&[("step", step), ("value", "2.6")]),
+                "3",
+                "{step}"
+            );
+        }
+    }
+
+    #[test]
+    fn range_rejects_invalid_numbers() {
+        for bad in ["", "abc", "1e", "+5", "5.", "0x10", "1 2", "inf", "NaN"] {
+            assert_eq!(range_text(&[("value", bad)]), "50", "{bad:?}");
+        }
+        assert_eq!(range_text(&[("value", " 12 ")]), "12");
+        assert_eq!(range_text(&[("value", ".5e1")]), "5");
+        assert_eq!(range_text(&[("min", "abc"), ("max", "40")]), "20");
+        // Huge numbers neither panic nor overflow.
+        let _ = range_text(&[("min", "-1e308"), ("max", "1e308"), ("value", "1e308")]);
+        let _ = range_text(&[("step", "1e-300"), ("value", "33")]);
+        assert_eq!(parse_float(&"9".repeat(500)), None);
+    }
+
+    #[test]
+    fn range_edits_are_sanitized_logged_and_reset() {
+        let (mut d, n) = range_el(&[("max", "10"), ("step", "2"), ("value", "4")]);
+        d.enable_mutation_log();
+        d.take_mutations();
+        assert!(d.set_control_range(n, "7"));
+        assert_eq!(control_value(&d, n).as_deref(), Some("8"));
+        assert!(!d.take_mutations().records.is_empty());
+        // The same value again is no change.
+        assert!(d.set_control_range(n, "8"));
+        assert!(d.take_mutations().records.is_empty());
+        // Not a range input.
+        let t = el(&mut d, n, "input", &[]);
+        assert!(!d.set_control_range(t, "1"));
+        d.reset_control(n);
+        assert_eq!(control_value(&d, n).as_deref(), Some("4"));
+    }
+
+    #[test]
+    fn range_is_submitted_with_its_sanitized_value() {
+        let (mut d, r) = root();
+        let f = el(&mut d, r, "form", &[]);
+        let a = el(
+            &mut d,
+            f,
+            "input",
+            &[
+                ("type", "range"),
+                ("name", "a"),
+                ("value", "400"),
+                ("max", "10"),
+            ],
+        );
+        el(&mut d, f, "input", &[("type", "range"), ("name", "b")]);
+        el(
+            &mut d,
+            f,
+            "input",
+            &[("type", "color"), ("name", "c"), ("value", "#ABCDEF")],
+        );
+        el(
+            &mut d,
+            f,
+            "input",
+            &[("type", "color"), ("name", "d"), ("value", "blue")],
+        );
+        el(&mut d, f, "input", &[("type", "file"), ("name", "e")]);
+        el(
+            &mut d,
+            f,
+            "input",
+            &[("type", "range"), ("name", "g"), ("disabled", "")],
+        );
+        assert!(d.set_control_range(a, "3.4"));
+        assert_eq!(
+            entry_list(&d, f, None, 1000).unwrap(),
+            vec![
+                ("a".to_owned(), "3".to_owned()),
+                ("b".to_owned(), "50".to_owned()),
+                ("c".to_owned(), "#abcdef".to_owned()),
+                ("d".to_owned(), "#000000".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn color_values_are_lowercase_hex_or_black() {
+        let c = |v: Option<&str>| {
+            let (mut d, r) = root();
+            let a: Vec<(&str, &str)> = [("type", "color")]
+                .into_iter()
+                .chain(v.map(|v| ("value", v)))
+                .collect();
+            let n = el(&mut d, r, "input", &a);
+            let e = d.element(n).unwrap();
+            (color_value(e), color_rgb(e))
+        };
+        assert_eq!(c(None), ("#000000".to_owned(), [0, 0, 0]));
+        assert_eq!(c(Some("#FfA500")), ("#ffa500".to_owned(), [255, 165, 0]));
+        for bad in [
+            "#fff",
+            "red",
+            "#12345g",
+            "#1234567",
+            " #123456",
+            "123456",
+            "#12345\u{e9}",
+        ] {
+            assert_eq!(c(Some(bad)).0, "#000000", "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn input_types_range_color_file() {
+        assert_eq!(InputType::parse(Some("RANGE")), InputType::Range);
+        assert_eq!(InputType::parse(Some(" color")), InputType::Color);
+        assert_eq!(InputType::parse(Some("file")), InputType::File);
+        // Date and time types stay text fields.
+        for t in ["date", "time", "datetime-local", "month", "week"] {
+            assert_eq!(InputType::parse(Some(t)), InputType::Text, "{t}");
+        }
+        assert!(!InputType::Range.is_text_field());
+        let (mut d, r) = root();
+        let f = el(&mut d, r, "input", &[("type", "file")]);
+        assert_eq!(control_text(&d, f).unwrap().text, FILE_INPUT_TEXT);
+        assert!(FILE_INPUT_TEXT.starts_with("Choose file"));
+        assert!(FILE_INPUT_TEXT.ends_with("No file chosen"));
+    }
+
+    #[test]
+    fn progress_fraction_clamps_and_detects_indeterminate() {
+        let p = |attrs: &[(&str, &str)]| {
+            let (mut d, r) = root();
+            let n = el(&mut d, r, "progress", attrs);
+            (progress_fraction(&d, n), is_indeterminate(&d, n))
+        };
+        assert_eq!(p(&[]), (None, true));
+        assert_eq!(p(&[("value", "abc")]), (None, true));
+        assert_eq!(p(&[("value", "0")]), (Some(0.0), false));
+        assert_eq!(p(&[("value", "0.25")]), (Some(0.25), false));
+        assert_eq!(p(&[("value", "2"), ("max", "8")]), (Some(0.25), false));
+        assert_eq!(p(&[("value", "9"), ("max", "8")]), (Some(1.0), false));
+        assert_eq!(p(&[("value", "-1")]), (Some(0.0), false));
+        // `max` that is not above 0 or not a number is 1.
+        assert_eq!(p(&[("value", "0.5"), ("max", "0")]), (Some(0.5), false));
+        assert_eq!(p(&[("value", "0.5"), ("max", "-4")]), (Some(0.5), false));
+        assert_eq!(p(&[("value", "0.5"), ("max", "x")]), (Some(0.5), false));
+    }
+
+    #[test]
+    fn meter_regions_and_clamping() {
+        use MeterRegion::*;
+        let m = |v, min, max, low, high, opt| meter_state_of(Some(v), min, max, low, high, opt);
+        let reg = |s: MeterState| s.region;
+        // Optimum in the middle region.
+        let (lo, hi) = (Some(3.0), Some(7.0));
+        let (z, t) = (Some(0.0), Some(10.0));
+        assert_eq!(reg(m(5.0, z, t, lo, hi, Some(5.0))), Optimum);
+        assert_eq!(reg(m(1.0, z, t, lo, hi, Some(5.0))), Suboptimal);
+        assert_eq!(reg(m(9.0, z, t, lo, hi, Some(5.0))), Suboptimal);
+        // Optimum high: middle suboptimal, low even less good.
+        assert_eq!(reg(m(9.0, z, t, lo, hi, Some(9.0))), Optimum);
+        assert_eq!(reg(m(5.0, z, t, lo, hi, Some(9.0))), Suboptimal);
+        assert_eq!(reg(m(2.0, z, t, lo, hi, Some(9.0))), EvenLessGood);
+        // Optimum low mirrors it.
+        assert_eq!(reg(m(1.0, z, t, lo, hi, Some(1.0))), Optimum);
+        assert_eq!(reg(m(5.0, z, t, lo, hi, Some(1.0))), Suboptimal);
+        assert_eq!(reg(m(8.0, z, t, lo, hi, Some(1.0))), EvenLessGood);
+        // The boundaries belong to the middle region.
+        assert_eq!(reg(m(3.0, z, t, lo, hi, Some(5.0))), Optimum);
+        assert_eq!(reg(m(7.0, z, t, lo, hi, Some(5.0))), Optimum);
+        // Defaults: min 0, max 1, value 0, low = min, high = max, optimum = midpoint.
+        let d = meter_state_of(None, None, None, None, None, None);
+        assert_eq!((d.fraction, d.region), (0.0, Optimum));
+        // Clamping: value into min..max, low and high into min..max, high not below low,
+        // optimum into min..max.
+        let s = meter_state_of(Some(99.0), z, t, Some(-5.0), Some(50.0), Some(99.0));
+        assert_eq!((s.fraction, s.region), (1.0, Optimum));
+        let s = meter_state_of(Some(5.0), z, t, Some(8.0), Some(2.0), Some(0.0));
+        // `high` is raised to `low` (8): 5 is below it, in the low region with the optimum.
+        assert_eq!((s.fraction, s.region), (0.5, Optimum));
+        // max below min becomes min: a flat gauge with fraction 0.
+        let s = meter_state_of(Some(4.0), Some(5.0), Some(1.0), None, None, None);
+        assert_eq!(s.fraction, 0.0);
+        let s = meter_state_of(
+            Some(f64::MAX),
+            Some(-f64::MAX),
+            Some(f64::MAX),
+            None,
+            None,
+            None,
+        );
+        assert!(s.fraction.is_finite());
+    }
+
+    #[test]
+    fn meter_state_reads_the_attributes() {
+        let (mut d, r) = root();
+        let n = el(
+            &mut d,
+            r,
+            "meter",
+            &[
+                ("value", "2"),
+                ("min", "0"),
+                ("max", "10"),
+                ("low", "3"),
+                ("high", "7"),
+                ("optimum", "9"),
+            ],
+        );
+        let s = meter_state(&d, n).unwrap();
+        assert_eq!((s.fraction, s.region), (0.2, MeterRegion::EvenLessGood));
+        let p = el(&mut d, r, "progress", &[]);
+        assert_eq!(meter_state(&d, p), None);
     }
 }

@@ -11,6 +11,7 @@ use url::Url;
 use crate::body::read_body;
 use crate::origin::Origin;
 use crate::policy::BlockReason;
+use crate::referrer::ReferrerPolicy;
 
 /// What a request is for. Policy (schemes, mixed content, size limits) depends on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -74,6 +75,9 @@ pub struct FetchRequest {
     pub top_level_url: Option<Url>,
     /// The already-computed `Referer` value (see [`crate::referrer`]).
     pub referrer: Option<Url>,
+    /// The Referrer Policy of the request: what the redirect driver applies to the referrer at
+    /// every hop (default [`ReferrerPolicy::Default`]).
+    pub referrer_policy: ReferrerPolicy,
     /// Extra headers (`Accept`, `User-Agent`).
     pub headers: Vec<(String, String)>,
     /// The request body (`POST` only; at most [`crate::limits::MAX_REQUEST_BODY_BYTES`]).
@@ -94,6 +98,7 @@ impl FetchRequest {
             initiator: None,
             top_level_url: None,
             referrer: None,
+            referrer_policy: ReferrerPolicy::Default,
             headers: Vec::new(),
             body: None,
             content_type: None,

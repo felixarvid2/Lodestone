@@ -1210,14 +1210,111 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   visible. Not done: IME, undo, spellcheck, bidi-aware caret, Shift+click, wrapped-line caret
   movement, auto-scroll while dragging, drag and drop of text.
 
-- [ ] (claimed: claude) Find in page: `View::find` with match highlighting, next/previous with
+- [x] Find in page: `View::find` with match highlighting, next/previous with
   scrolling into view, case-insensitive matching across inline boundaries, match count.
-- [ ] (claimed: claude) `<meta http-equiv=refresh>` and the `Refresh` header (delayed same-view
+  Done: `View::find`/`find_next`/`find_previous`/`stop_finding` with `FindOptions`
+  (`case_sensitive`, `whole_word`) over the rendered text (`selection.rs` model; inline boundaries
+  yes, blocks no; simple lowercase folding); all matches yellow, the active one orange, painted
+  under the selection; recomputed after relayout; the active match scrolls into view through
+  nested containers; caps of 1000 matches, 256-char queries and 4M chars searched. Not done:
+  regex, diacritic folding, form field values, a Ctrl+F prompt in `lode-shell`.
+- [x] `<meta http-equiv=refresh>` and the `Refresh` header (delayed same-view
   navigation, policy-checked), and favicon discovery (`<link rel=icon>` as a `ViewEvent`).
-- [ ] (claimed: claude) Form controls, part 5 (rendering): `<progress>`, `<meter>`, `input
+  Done: spec parser for the declarative refresh `content`; the `Refresh` header wins, else the
+  first valid meta at load (later mutations ignored); the timer starts at the first `pump` after
+  the commit and drives `next_wakeup`; `NavigationCause::Refresh`, replace for delay 0 or the same
+  URL; policy-checked at fire time; cancelled by other navigations and `stop()`; delays over 24 h
+  ignored, at most 20 instant refreshes in a row. `ViewEvent::FaviconChanged` with the best
+  `rel=icon`/`apple-touch-icon` candidate (`sizes` any or 32x32, else the first), policy-filtered,
+  sent when the pick changes (also after mutations). Not done: fetching the icon, a
+  `/favicon.ico` fallback, `theme-color`.
+- [x] Form controls, part 5 (rendering): `<progress>`, `<meter>`, `input
   type=range` (with dragging and keys), `type=color` as a swatch, and `<dialog open>` rendering.
-- [ ] (claimed: claude) Page zoom: `View::set_zoom` scaling CSS px (layout, text, images, hit
+- [x] Page zoom: `View::set_zoom` scaling CSS px (layout, text, images, hit
   testing, scroll positions kept proportional), with `@media` resolution and width reflecting it.
+  Done: `View::set_zoom`/`zoom`/`effective_scale` (0.25..=5.0, non-finite ignored); the effective
+  scale is the scale factor times the zoom, so layout, `@media`, `vw`/`vh`, raster, hit testing
+  and `srcset` follow; API coordinates are CSS px of the zoomed layout; the page scroll keeps its
+  fraction of the document height, container offsets keep their CSS px; Ctrl+=/Ctrl+-/Ctrl+0 in
+  `lode-shell`. Not done: text-only zoom, per-site zoom, pinch zoom.
+  Done: `<progress>` (determinate fill, static bar when indeterminate) and `<meter>` (green,
+  yellow or red by the optimum region) as 10em x 1em bars; `input type=range` slider with HTML
+  sanitization (`min`, `max`, `step`, `any`), press, drag and arrow/Page/Home/End keys,
+  `FormControlChanged`, submitted; `type=color` swatch (`#rrggbb`, no picker); `type=file` as a
+  disabled-looking button (no picker, never submitted); `<dialog open>` centred, closed hidden.
+  Not done: date/time pickers, `showModal`/`::backdrop`, datalist, vertical sliders, tick marks.
+
+## Interaction and resources, part 14 (Claude sessions)
+
+Embedder-facing work after M3 (toward the Ferrite integration, phase H of
+`docs/LONG_TERM_PLAN.md`). It needs public API changes, so these items are for Claude sessions;
+DeepSeek agents skip them.
+
+- [x] Downloads: a document response with `Content-Disposition: attachment`, a
+  link with the `download` attribute (same origin, else a normal navigation), or a MIME type that
+  cannot be rendered becomes `ViewEvent::DownloadRequested { nav, url, suggested_filename, mime }`
+  instead of `LoadError::NotRenderable`; the filename is sanitised (RFC 6266 `filename*`, path
+  separators and control characters removed, length cap). The engine never writes files.
+  Done: `ViewEvent::DownloadRequested { nav, url, suggested_filename, mime }` then
+  `LoadFinished` (no commit, no history entry); attachment, a declared or sniffed type that cannot
+  be rendered (the body is not read when the headers decide), and same-origin or `data:`
+  `<a download>` (cross-origin navigates); RFC 6266/8187 filename, then the `download` hint, then
+  the URL; sanitised (last path component, control/bidi/zero-width removed, Windows names,
+  200 bytes); `Content-Disposition` parsed up to 8 KiB. Not done: `<area download>` (no image maps).
+- [x] Image documents: navigating to an `image/*` response renders the image
+  centred on a dark background (scaled down to fit, a click toggles the actual size), with the
+  title "name (W×H)".
+  Done: PNG, JPEG, GIF and WebP responses (declared or sniffed) become an escaped synthetic
+  document with the response body seeded into the page's images (no second fetch); fit to the
+  window, a click toggles the `actual` class, zoom cursors only when larger than the viewport.
+  Not done: SVG and BMP (downloads), top-level `file:`/`data:` image navigation.
+- [x] `Referrer-Policy`: the response header, `<meta name=referrer>` and the
+  `referrerpolicy` attribute on `<a>`, `<area>`, `<img>`, `<link>` and forms (`rel=noreferrer` on
+  links), feeding the existing `referrer_for` for navigations and subresources.
+  Done: `lode_net::ReferrerPolicy` (8 policies), `referrer_for_policy` per the spec with the
+  4096-byte cap; the header, the last valid `<meta name=referrer>` (legacy values), `referrerpolicy`
+  on `<a>`, `<area>`, `<img>` and `<link>`, `rel=noreferrer`; applied to link clicks, forms,
+  `Refresh`, images, sheets, `@import` and fonts, per redirect hop (a redirect's own policy only
+  narrows). Not done: CSP `referrer`, workers, iframes, a stylesheet response's own policy.
+- [x] Context menu information: `View::context_info(x, y)` with the link (URL and
+  text), the image (URL and alt), the selected text and whether the point is in an editable field;
+  a right click (secondary button) emits `ViewEvent::ContextMenuRequested` and does not activate
+  links; `lode-shell` gets Alt+Left/Right (back/forward), F5 (reload) and Escape (stop).
+  Done: `View::context_info` (link URL and text, image URL and alt after `srcset`, the selection
+  or field selection under the point, `editable`, `page_url`; caps 1000 and 100 000 chars);
+  secondary press emits `ViewEvent::ContextMenuRequested` and never activates, focuses or
+  changes the selection; the shell's Alt+Left/Right moved into a tested function, a right
+  click prints the info. Not done: `<area>` (no image maps), `contenteditable`.
+
+- [x] Layout stack budget: in debug builds the recursive block, table, flex
+  and grid layout uses about 7 to 8 KiB of stack per nesting level, so `MAX_DEPTH` (256) levels
+  need close to 2 MiB, the default test-thread stack (`lode-fuzz` generated inputs overflowed it
+  by a few percent before the float placement moved out of `flow_blocks_range`). Shrink the
+  remaining large frames (`layout_block`, `layout_cell`, `layout_table`, `measure_item`,
+  `layout_grid`) or run layout on a thread with a known stack size, and add a test that lays out
+  `MAX_DEPTH` nested tables, grids and flex boxes on a 1.5 MiB stack in a debug build.
+  Done: per-level debug stack cut from 8.2 to 4.7 KiB (inline-table), 7.2 to 4.0 (table), 6.9 to
+  3.3 (grid) and 6.7 to 2.6 (flex) by moving state and cold branches out of the recursive frames
+  (boxed `BlockState` and `BlockResult`, split flex/grid/table/intrinsic/box generation
+  functions); `MAX_DEPTH` nesting of every kind is tested on a 1.5 MiB stack
+  (`lode-layout` `tests::stack`); the fuzz test passes down to about `RUST_MIN_STACK=1200000`.
+
+- [x] Inline box fragment cap: a line gets one `InlineBoxFragment` per open inline box with a
+  background, border or padding, so many lines inside deeply nested such boxes make lines ×
+  depth fragments (and as many hit regions in `lode-paint`), with no cap. The fuzz-smoke input
+  `slow-seed165-iter8809` (CI run 165: about 150 nested bordered `<span>`s over many lines) takes
+  3.3 s in a release build, before and after wave 28. Add a per-pass cap (like the text fragment
+  limit), document it in `SECURITY_MODEL.md` and add the input as a `lode-fuzz` timing regression.
+  Done: `MAX_INLINE_BOX_FRAGMENTS` = 100 000 per layout pass (`start_box` stops emitting box
+  fragments when the budget is spent: no background, border or hit region past it, text still
+  lays out); the input replays in 0.53 s instead of 3.7 s; unit test and a generated
+  `lode-fuzz` regression.
+- [x] Non-idempotent URLs: `fuzz-libfuzzer` found a `file:` URL (`file://S...ZCL\n/L:\n../*..`)
+  whose serialization parses to a different URL in the `url` crate (2.5.9), so the `url_policy`
+  target's reparse assertion failed. It was there before wave 28 too.
+  Done: `policy::is_canonical` and `BlockReason::NonCanonicalUrl`; `check_request` blocks such a
+  URL (after the scheme and port checks), so nothing is fetched under an identity other than the
+  serialized one. The fuzz invariant is now "a non-canonical URL is always blocked"; the raw input is a regression in `lode-fuzz` and `lode-net/tests/policy.rs`.
 
 ## CSS, layout and paint, part 13
 

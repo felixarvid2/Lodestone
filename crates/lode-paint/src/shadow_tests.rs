@@ -789,6 +789,7 @@ mod text_shadow {
                 hittable: true,
                 emphasis: None,
                 selection: None,
+                find: Vec::new(),
             }],
             atomics: vec![],
             inline_boxes: vec![],

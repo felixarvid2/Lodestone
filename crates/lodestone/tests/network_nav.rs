@@ -490,8 +490,8 @@ fn content_types_and_transport_errors_fail_with_clear_errors() {
     mock.respond(
         "http://img.test/",
         200,
-        &[("Content-Type", "image/png")],
-        b"\x89PNG",
+        &[("Content-Type", "image/svg+xml")],
+        b"<svg/>",
     );
     mock.respond(
         "http://nf.test/",
@@ -503,13 +503,7 @@ fn content_types_and_transport_errors_fail_with_clear_errors() {
     mock.fail("http://slow.test/", FetchError::TimedOut);
     let engine = Engine::new(EngineConfig::default());
     let mut v = view_with(&engine, Some(Arc::new(mock)));
-    let cases: [(&str, LoadError); 3] = [
-        (
-            "http://img.test/",
-            LoadError::NotRenderable {
-                mime: "image/png".into(),
-            },
-        ),
+    let cases: [(&str, LoadError); 2] = [
         ("http://down.test/", LoadError::Network("refused".into())),
         ("http://slow.test/", LoadError::TimedOut),
     ];
@@ -525,6 +519,18 @@ fn content_types_and_transport_errors_fail_with_clear_errors() {
             "{url}: {ev:?}"
         );
     }
+    assert_eq!(v.url(), None);
+    // SVG is not supported (not an image document either): a download.
+    let nav = v.load_url("http://img.test/");
+    let ev = pump_until(&mut v, finished);
+    assert!(
+        ev.iter().any(
+            |e| matches!(e, ViewEvent::DownloadRequested { nav: n, mime, .. }
+            if *n == nav && mime.as_deref() == Some("image/svg+xml"))
+        ),
+        "{ev:?}"
+    );
+    assert!(!ev.iter().any(|e| matches!(e, ViewEvent::LoadFailed { .. })));
     assert_eq!(v.url(), None);
     // An error status still renders its body, as browsers do.
     v.load_url("http://nf.test/");

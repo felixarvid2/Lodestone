@@ -14,7 +14,7 @@
 //! - The request types and the [`Fetcher`] trait, [`CancelToken`] and a [`MockFetcher`].
 //! - Bounded body reading ([`body`]) with a size limit, a deadline and cancellation.
 //! - `data:` URL decoding ([`data_url`]) and the `file:` loader ([`file`]).
-//! - The `strict-origin-when-cross-origin` referrer computation ([`referrer`]).
+//! - Referrer Policy ([`referrer`], [`ReferrerPolicy`]): the eight policies, parsers and the referrer computation.
 //! - The limits table of `docs/design/PHASE6_NETWORK_INPUT.md` as constants ([`limits`]).
 //!
 //! - [`CachingFetcher`] (`cache`): an opt-in RFC 9111 private memory cache around any
@@ -53,6 +53,7 @@ pub use http::HttpFetcher;
 pub use mock::MockFetcher;
 pub use origin::{Origin, Site};
 pub use policy::{BlockReason, Initiator, Verdict};
+pub use referrer::ReferrerPolicy;
 pub use request::{
     CacheMode, CancelToken, Destination, FetchError, FetchRequest, FetchResponse, Fetcher, Method,
 };

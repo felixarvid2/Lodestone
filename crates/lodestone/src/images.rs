@@ -73,7 +73,7 @@ use lode_net::limits;
 use lode_net::policy::{self, Initiator, Verdict};
 use lode_net::redirect::{FetchLimits, HopDecision, PolicyContext, fetch_with_redirects};
 use lode_net::sniff::sniff_image;
-use lode_net::{CancelToken, Destination, FetchRequest, Fetcher, Origin};
+use lode_net::{CancelToken, Destination, FetchRequest, Fetcher, Origin, ReferrerPolicy};
 use url::Url;
 
 use crate::net::{Job, WakeHub, WorkerPool};
@@ -129,6 +129,8 @@ enum ImageOutcome {
 struct QueuedFetch {
     url: Url,
     fetch_url: Url,
+    /// The Referrer Policy of the request.
+    policy: ReferrerPolicy,
 }
 
 fn next_generation() -> u64 {
@@ -152,6 +154,8 @@ pub(crate) struct PageImages {
     /// The images of `background-image: url()` layers, by the URL as written in the style (see
     /// [`lode_paint::BackgroundImages`]); a URL that gave no image is absent.
     pub backgrounds: lode_paint::BackgroundImages,
+    /// The document's Referrer Policy (see the `referrer` module).
+    referrer_policy: ReferrerPolicy,
     /// The document URL: the initiator of the policy checks.
     document_url: Url,
     /// The document base URL `src` values resolve against.
@@ -179,6 +183,8 @@ pub(crate) struct PageImages {
     in_flight: usize,
     /// URLs the resource policy blocked since the last [`PageImages::take_blocked`].
     blocked: Vec<Url>,
+    /// Whether the page was started with a seeded image (an image document).
+    pub(crate) seeded: bool,
 }
 
 impl std::fmt::Debug for PageImages {
@@ -198,6 +204,7 @@ impl Drop for PageImages {
 /// Loads the images of `document`, whose URL is `document_url` and whose base URL is `base`.
 /// `viewport` (CSS px and device pixel ratio) selects the `srcset` candidates. `net` is `None`
 /// for a page that cannot use the network pool (unit tests).
+#[cfg(test)]
 pub(crate) fn load(
     document: &Document,
     document_url: &Url,
@@ -205,8 +212,33 @@ pub(crate) fn load(
     allow_file: bool,
     viewport: lode_css::Viewport,
     net: Option<ImageNet>,
+    seed: Option<(Url, Option<Arc<DecodedImage>>)>,
+) -> PageImages {
+    load_with_policy(
+        document,
+        document_url,
+        base,
+        allow_file,
+        viewport,
+        (net, ReferrerPolicy::Default),
+        seed,
+    )
+}
+
+/// [`load`] with the document's Referrer Policy: the default of every image request (an
+/// `<img referrerpolicy>` overrides it). Images are keyed by URL, so the policy of the first
+/// request for a URL is the one used.
+pub(crate) fn load_with_policy(
+    document: &Document,
+    document_url: &Url,
+    base: &Url,
+    allow_file: bool,
+    viewport: lode_css::Viewport,
+    (net, referrer_policy): (Option<ImageNet>, ReferrerPolicy),
+    seed: Option<(Url, Option<Arc<DecodedImage>>)>,
 ) -> PageImages {
     let mut out = PageImages {
+        referrer_policy,
         by_node: lode_layout::ImageMap::new(),
         stats: ImageStats::default(),
         document_url: document_url.clone(),
@@ -224,12 +256,32 @@ pub(crate) fn load(
         queue: VecDeque::new(),
         in_flight: 0,
         blocked: Vec::new(),
+        seeded: false,
     };
+    if let Some((url, image)) = seed {
+        out.seed(url, image);
+    }
     out.sync(document);
     out
 }
 
 impl PageImages {
+    /// Records the result for `url` without any request: the response body of an image document
+    /// (decoded by the caller under [`decode_limits`]; `None` when it did not decode, which is
+    /// remembered like any failure). Counted in the page budgets.
+    fn seed(&mut self, url: Url, image: Option<Arc<DecodedImage>>) {
+        match &image {
+            Some(i) => {
+                self.stats.decoded += 1;
+                self.stats.decoded_bytes += i.byte_len();
+            }
+            None => self.stats.failed += 1,
+        }
+        self.resources.insert(url, image);
+        self.seeded = true;
+        self.refresh_counts();
+    }
+
     /// Changes the base URL `src` values resolve against (a `<base>` changed). The caller
     /// follows with [`PageImages::sync`]. Background images are keyed by the URL as written, so
     /// they are forgotten and looked up again after the next layout.
@@ -283,7 +335,10 @@ impl PageImages {
                 continue;
             };
             if self.node_choice.get(&id) != Some(&choice) {
-                match self.image_of(&choice.url) {
+                match self.image_of(
+                    &choice.url,
+                    crate::referrer::element_policy(el, self.referrer_policy),
+                ) {
                     Some(image) => {
                         self.by_node
                             .insert(id, lode_layout::ImageEntry::loaded(image, choice.density));
@@ -305,6 +360,11 @@ impl PageImages {
         self.by_node.retain(|id, _| live.contains_key(id));
         self.node_choice = live;
         self.refresh_counts();
+    }
+
+    /// The URL the `<img>` node is currently synced to (after `srcset` selection), if any.
+    pub(crate) fn chosen_url(&self, node: NodeId) -> Option<&Url> {
+        self.node_choice.get(&node).map(|c| &c.url)
     }
 
     fn refresh_counts(&mut self) {
@@ -394,7 +454,7 @@ impl PageImages {
 
     /// The image of `url`: from the resource map, or loaded now if the request cap allows (an
     /// `http(s)` URL starts a fetch and has no image until [`PageImages::apply`]).
-    fn image_of(&mut self, url: &Url) -> Option<Arc<DecodedImage>> {
+    fn image_of(&mut self, url: &Url, policy: ReferrerPolicy) -> Option<Arc<DecodedImage>> {
         if let Some(known) = self.resources.get(url) {
             return known.clone();
         }
@@ -406,7 +466,7 @@ impl PageImages {
         let loaded = if over_cap {
             None
         } else if matches!(url.scheme(), "http" | "https") {
-            if self.start_fetch(url) {
+            if self.start_fetch(url, policy) {
                 // Pending: not in the resource map, not a failure.
                 self.refresh_counts();
                 return None;
@@ -462,7 +522,7 @@ impl PageImages {
 
     /// Queues the fetch of an `http(s)` URL. `false` when it cannot be loaded at all (URL
     /// policy, no fetcher), in which case the caller records a failure.
-    fn start_fetch(&mut self, url: &Url) -> bool {
+    fn start_fetch(&mut self, url: &Url, policy: ReferrerPolicy) -> bool {
         let fetch_url = match policy::check_request(
             url,
             Destination::Image,
@@ -480,6 +540,7 @@ impl PageImages {
         self.queue.push_back(QueuedFetch {
             url: url.clone(),
             fetch_url,
+            policy,
         });
         self.dispatch();
         true
@@ -503,7 +564,12 @@ impl PageImages {
                 (Arc::clone(&net.hub), net.tx.clone()),
                 self.cancel.clone(),
                 self.generation,
-                (self.document_url.clone(), next.url.clone(), next.fetch_url),
+                (
+                    self.document_url.clone(),
+                    next.url.clone(),
+                    next.fetch_url,
+                    next.policy,
+                ),
                 decode_limits(self.stats.decoded_bytes),
             );
             match net.pool.submit(job) {
@@ -522,7 +588,7 @@ impl PageImages {
 
 /// The decode limits for an image started now: what is left of the decoded-pixel budget limits
 /// its pixels.
-fn decode_limits(decoded_bytes: u64) -> ImageLimits {
+pub(crate) fn decode_limits(decoded_bytes: u64) -> ImageLimits {
     let left = limits::MAX_DECODED_IMAGES_TOTAL_BYTES.saturating_sub(decoded_bytes);
     ImageLimits {
         max_encoded_bytes: limits::MAX_IMAGE_BYTES,
@@ -550,7 +616,7 @@ fn fetch_job(
     (hub, tx): (Arc<WakeHub>, Sender<ImageResult>),
     cancel: CancelToken,
     generation: u64,
-    (document_url, url, fetch_url): (Url, Url, Url),
+    (document_url, url, fetch_url, referrer_policy): (Url, Url, Url, ReferrerPolicy),
     decode: ImageLimits,
 ) -> Job {
     Box::new(move || {
@@ -561,6 +627,7 @@ fn fetch_job(
                 policy.as_deref(),
                 &document_url,
                 &fetch_url,
+                referrer_policy,
                 &cancel,
                 &decode,
             )
@@ -591,6 +658,7 @@ fn fetch_image(
     policy: Option<&dyn ResourcePolicy>,
     document_url: &Url,
     url: &Url,
+    referrer_policy: ReferrerPolicy,
     cancel: &CancelToken,
     decode: &ImageLimits,
 ) -> (u64, ImageOutcome) {
@@ -600,6 +668,7 @@ fn fetch_image(
         return (0, ImageOutcome::Blocked);
     }
     let mut request = FetchRequest::new(url.clone(), Destination::Image);
+    request.referrer_policy = referrer_policy;
     request.initiator = Some(Origin::of(document_url));
     request.top_level_url = Some(document_url.clone());
     request.headers.push((
@@ -656,7 +725,7 @@ pub(crate) fn load_backgrounds(images: &mut PageImages, tree: &lode_layout::Layo
         let Some(url) = resolve(&images.base, &style_url) else {
             continue;
         };
-        if let Some(image) = images.image_of(&url) {
+        if let Some(image) = images.image_of(&url, images.referrer_policy) {
             images.backgrounds.insert(style_url, image);
         }
     }
@@ -782,6 +851,7 @@ mod tests {
             false,
             lode_css::Viewport::default(),
             None,
+            None,
         );
         let x = img_ids(&doc)[0];
         assert_eq!(imgs.by_node.len(), 1);
@@ -847,6 +917,7 @@ mod tests {
             &base,
             false,
             lode_css::Viewport::default(),
+            None,
             None,
         );
         let body = doc

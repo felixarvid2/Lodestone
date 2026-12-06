@@ -141,6 +141,7 @@ pub(crate) fn apply_ellipsis<T: TextSystem>(
         skew: style.synthetic_skew(),
         emphasis: None,
         selection: None,
+        find: Vec::new(),
     });
 }
 
@@ -284,5 +285,6 @@ fn apply_ellipsis_rtl<T: TextSystem>(
         skew: style.font_style.skew(),
         emphasis: None,
         selection: None,
+        find: Vec::new(),
     });
 }

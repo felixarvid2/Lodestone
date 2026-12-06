@@ -516,6 +516,8 @@ fn url_policy_target_edge_cases() {
         "http://a.test:25/",
         "https://u:p@a.test/#f",
         "blob:https://a.test/u",
+        // Not idempotent in the url crate: reparsing drops a segment (fuzz-libfuzzer find).
+        "file://S...ZCL\n/L:\n../*..\n",
     ];
     for dest in 0u8..4 {
         for doc in docs {
@@ -527,6 +529,8 @@ fn url_policy_target_edge_cases() {
         }
     }
     fuzz_url_policy(b"");
+    // The raw libFuzzer input that found the non-idempotent `file:` URL.
+    fuzz_url_policy(b"\x8a\x83\xe5file://S...ZCL\n/L:\n../*..\n");
 }
 
 #[test]
@@ -556,4 +560,16 @@ fn http_headers_target_hostile_headers() {
             }
         }
     }
+}
+
+/// Fuzz input slow-seed165-iter8809 (3.3 s in release): ~150 nested bordered spans over many
+/// lines gave lines x depth inline box fragments (capped by `MAX_INLINE_BOX_FRAGMENTS`).
+#[test]
+fn many_lines_in_deeply_nested_bordered_spans() {
+    let style = "border-radius:50%;border:2px solid red;padding:1px;opacity:0.99";
+    let leaf = "word ".repeat(6000);
+    run_all(
+        "nested bordered spans",
+        &page("", &nest("span", style, 150, &leaf)),
+    );
 }

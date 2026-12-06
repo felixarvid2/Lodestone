@@ -274,8 +274,8 @@ impl Builder<'_> {
     }
 
     fn container(&self, kind: BoxKind, el: NodeId, style: &ComputedStyle, depth: usize) -> BoxNode {
-        // An `<img>` or a checkbox / radio button is a replaced element: no children, no
-        // `::before` / `::after`.
+        // An `<img>`, a checkbox / radio button, `progress`, `meter`, `range` or `color` input
+        // is a replaced element: no children, no `::before` / `::after`.
         let mark = self.check_mark(el);
         if mark.is_some() || self.doc.element(el).is_some_and(|e| e.name == "img") {
             let entry = self.images.get(&el);
@@ -366,9 +366,28 @@ impl Builder<'_> {
         }
     }
 
-    /// The mark of a checkbox or radio button `el` (HTML §15.5.9): drawn in its 13 x 13 box.
+    /// The mark of a checkbox or radio button `el` (HTML §15.5.9): drawn in its 13 x 13 box; of a
+    /// `progress`, `meter`, `range` or `color` control (§15.5.11 to 15.5.14).
     fn check_mark(&self, el: NodeId) -> Option<ControlMark> {
         let d = self.doc.element(el)?;
+        let permille = |f: f64| (f * 1000.0).round().clamp(0.0, 1000.0) as u16;
+        if d.namespace == lode_dom::Namespace::Html {
+            match d.name.as_str() {
+                "progress" => {
+                    return Some(ControlMark::Progress {
+                        permille: lode_dom::forms::progress_fraction(self.doc, el).map(permille),
+                    });
+                }
+                "meter" => {
+                    let m = lode_dom::forms::meter_state(self.doc, el)?;
+                    return Some(ControlMark::Meter {
+                        permille: permille(m.fraction),
+                        region: m.region,
+                    });
+                }
+                _ => {}
+            }
+        }
         let (checked, disabled) = (
             lode_dom::forms::is_checked(self.doc, el),
             lode_dom::forms::is_disabled(self.doc, el),
@@ -378,6 +397,18 @@ impl Builder<'_> {
                 Some(ControlMark::Checkbox { checked, disabled })
             }
             lode_dom::forms::InputType::Radio => Some(ControlMark::Radio { checked, disabled }),
+            lode_dom::forms::InputType::Range => {
+                let p = lode_dom::forms::range_params(d);
+                let v = lode_dom::forms::range_value(self.doc, el)?;
+                Some(ControlMark::Range {
+                    permille: permille(p.fraction(v)),
+                    disabled,
+                })
+            }
+            lode_dom::forms::InputType::Color => Some(ControlMark::Color {
+                rgb: lode_dom::forms::color_rgb(d),
+                disabled,
+            }),
             _ => None,
         }
     }
@@ -762,12 +793,7 @@ impl Builder<'_> {
             .filter(|&c| closed.is_none_or(|s| s == Some(c)))
         {
             match self.doc.data(c) {
-                NodeData::Text(_) => out.push(Child::Inline(InlineItem::Text {
-                    node: c,
-                    style: boxed_text_style(style, alpha),
-                    generated: None,
-                    first_line: self.first_line_text(parent, alpha),
-                })),
+                NodeData::Text(_) => self.push_text(c, parent, style, alpha, out),
                 NodeData::Element(e) => {
                     let Some(cs) = self.styles.get(c) else {
                         continue;
@@ -779,22 +805,10 @@ impl Builder<'_> {
                     match cs.display {
                         Display::None => {}
                         Display::Block | Display::FlowRoot => {
-                            let b = self.block(c, cs, depth + 1);
-                            out.push(if is_out_of_flow(cs) {
-                                Child::Abs(b)
-                            } else {
-                                Child::Block(b)
-                            });
+                            self.push_block(c, cs, depth + 1, None, out);
                         }
                         Display::ListItem => {
-                            let marker = self.marker_for(c, cs, ordinal);
-                            let mut b = self.block(c, cs, depth + 1);
-                            self.attach_marker(&mut b, c, cs, marker);
-                            out.push(if is_out_of_flow(cs) {
-                                Child::Abs(b)
-                            } else {
-                                Child::Block(b)
-                            });
+                            self.push_block(c, cs, depth + 1, Some(ordinal), out);
                         }
                         Display::Inline if e.name == "br" => {
                             out.push(Child::Inline(InlineItem::LineBreak));
@@ -809,18 +823,13 @@ impl Builder<'_> {
                                     )) =>
                         {
                             let wrap = style.wraps();
-                            out.push(Child::Inline(self.atomic(c, cs, wrap, alpha, depth + 1)));
+                            self.push_atomic(c, cs, wrap, alpha, depth + 1, out);
                         }
                         Display::Inline => {
                             let a = alpha * cs.opacity.clamp(0.0, 1.0);
                             let boxed = has_inline_box(cs);
                             if boxed {
-                                out.push(Child::Inline(open_item(
-                                    c,
-                                    cs,
-                                    a,
-                                    self.styles.first_line(c),
-                                )));
+                                self.push_open(c, cs, a, out);
                             }
                             self.collect(c, cs, a, depth + 1, out);
                             if boxed {
@@ -828,12 +837,7 @@ impl Builder<'_> {
                             }
                         }
                         Display::Flex | Display::Grid | Display::Table => {
-                            let b = self.block(c, cs, depth + 1);
-                            out.push(if is_out_of_flow(cs) {
-                                Child::Abs(b)
-                            } else {
-                                Child::Block(b)
-                            });
+                            self.push_block(c, cs, depth + 1, None, out);
                         }
                         Display::TableRowGroup
                         | Display::TableHeaderGroup
@@ -841,7 +845,7 @@ impl Builder<'_> {
                         | Display::TableRow
                         | Display::TableCell
                         | Display::TableCaption => {
-                            out.push(Child::Table(self.block(c, cs, depth + 1)));
+                            self.push_table_part(c, cs, depth + 1, out);
                         }
                         Display::TableColumn | Display::TableColumnGroup => {
                             out.push(Child::Table(self.column_box(c, cs)));
@@ -851,7 +855,7 @@ impl Builder<'_> {
                         | Display::InlineGrid
                         | Display::InlineTable => {
                             let wrap = style.wraps();
-                            out.push(Child::Inline(self.atomic(c, cs, wrap, alpha, depth + 1)));
+                            self.push_atomic(c, cs, wrap, alpha, depth + 1, out);
                         }
                     }
                 }
@@ -860,6 +864,75 @@ impl Builder<'_> {
         }
         self.generated(parent, PseudoElement::After, style, alpha, out);
         self.counters.borrow_mut().exit_frame();
+    }
+
+    /// The `collect` arms below are out of line: the boxes they build would otherwise all be
+    /// part of the frame of `collect`, which is on the stack once per nesting level.
+    #[inline(never)]
+    fn push_text(
+        &self,
+        node: NodeId,
+        parent: NodeId,
+        style: &ComputedStyle,
+        alpha: f32,
+        out: &mut Vec<Child>,
+    ) {
+        out.push(Child::Inline(InlineItem::Text {
+            node,
+            style: boxed_text_style(style, alpha),
+            generated: None,
+            first_line: self.first_line_text(parent, alpha),
+        }));
+    }
+
+    /// A block-level child; `ordinal` is `Some` for a list item (which gets its marker).
+    #[inline(never)]
+    fn push_block(
+        &self,
+        c: NodeId,
+        cs: &ComputedStyle,
+        depth: usize,
+        ordinal: Option<i32>,
+        out: &mut Vec<Child>,
+    ) {
+        let marker = ordinal.map(|o| self.marker_for(c, cs, o));
+        let mut b = self.block(c, cs, depth);
+        if let Some(marker) = marker {
+            self.attach_marker(&mut b, c, cs, marker);
+        }
+        out.push(if is_out_of_flow(cs) {
+            Child::Abs(b)
+        } else {
+            Child::Block(b)
+        });
+    }
+
+    #[inline(never)]
+    fn push_table_part(&self, c: NodeId, cs: &ComputedStyle, depth: usize, out: &mut Vec<Child>) {
+        out.push(Child::Table(self.block(c, cs, depth)));
+    }
+
+    #[inline(never)]
+    fn push_atomic(
+        &self,
+        c: NodeId,
+        cs: &ComputedStyle,
+        wrap: bool,
+        alpha: f32,
+        depth: usize,
+        out: &mut Vec<Child>,
+    ) {
+        out.push(Child::Inline(self.atomic(c, cs, wrap, alpha, depth)));
+    }
+
+    #[inline(never)]
+    fn push_open(&self, c: NodeId, cs: &ComputedStyle, alpha: f32, out: &mut Vec<Child>) {
+        out.push(Child::Inline(open_item(
+            c,
+            cs,
+            alpha,
+            self.styles.first_line(c),
+        )));
     }
 
     /// Appends the box generated by `el`'s `::before` / `::after`, if it has one.

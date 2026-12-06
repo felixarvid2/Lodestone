@@ -14,12 +14,19 @@
 //!   it). Ctrl or Meta + click, a middle click and `target="_blank"` emit
 //!   [`ViewEvent::OpenInNewViewRequested`] instead. A press and release on different links, or a
 //!   release outside the pressed link, does nothing; so does a secondary button.
+//! - A secondary-button press emits [`ViewEvent::ContextMenuRequested`] (on press, once per
+//!   press, only when the point is inside the viewport and not on a scrollbar) and does nothing
+//!   else: it never activates a link, toggles or submits a control, moves focus, or starts,
+//!   extends or clears a text selection (so a right click outside the selection keeps it, which
+//!   is also what browsers do for a right click on the selection). The release is ignored. What
+//!   is under the point is answered by [`View::context_info`] (the `context` module).
 //! - `:hover` and `:active` restyle through the document's mutation log (the same path as a DOM
 //!   edit); a document without a rule that mentions them is not restyled when the pointer moves.
 //!
 //! Followable links: `http`, `https` and `file` (the engine configuration and the delegate still
 //! decide whether the navigation runs). `javascript:`, `data:` (design D10: only the embedder may
-//! navigate to a `data:` URL), `about:` and everything else are ignored: no click, no
+//! navigate to a `data:` URL; the exception is a link with a `download` attribute, which starts a
+//! download, see the `download` module), `about:` and everything else are ignored: no click, no
 //! `HoveredLinkChanged`. The `href` is resolved against the document URL (`<base>` is not
 //! supported). Keyboard focus and activation are in the `keyboard` module; a pointer press focuses
 //! the nearest focusable element or clears focus. Not done: `target` names other than
@@ -27,6 +34,7 @@
 //! `scrollbar` module and never reach the content.
 
 use lode_dom::NodeId;
+use lode_net::Origin;
 
 use crate::{HistoryEntry, NavTarget, NavigationCause, Page, Source, Url, View, ViewEvent};
 
@@ -85,6 +93,10 @@ pub(crate) struct PointerState {
     pub(crate) control_press: Option<NodeId>,
     /// The `details` a primary press started on the summary of (see the `details` module).
     pub(crate) details_press: Option<NodeId>,
+    /// The element a primary press hit, for the click of an image document.
+    image_press: Option<NodeId>,
+    /// The range slider a primary press started on; moving sets its value (see `forms`).
+    pub(crate) range_drag: Option<NodeId>,
     /// The text field or textarea a primary press put the caret in; moving selects (see `forms`).
     pub(crate) field_drag: Option<NodeId>,
     /// The scrollbar thumb being dragged (see the `scrollbar` module).
@@ -113,8 +125,14 @@ impl Page {
                 && el.name == "a"
                 && let Some(href) = el.attr("href")
             {
-                // The nearest anchor decides, even when its URL cannot be followed.
-                let url = self.base.join(href.trim()).ok().filter(followable)?;
+                // The nearest anchor decides, even when its URL cannot be followed. A `data:`
+                // URL can only be followed as a download (`<a download>`).
+                let download = el.attr("download").is_some();
+                let url = self
+                    .base
+                    .join(href.trim())
+                    .ok()
+                    .filter(|u| followable(u) || (download && u.scheme() == "data"))?;
                 return Some((n, url));
             }
             cur = doc.node(n).parent();
@@ -190,12 +208,24 @@ impl View {
         }
         let target = self.pointer_target(x, y);
         self.set_hover(target.as_ref().map(|t| t.element));
+        if button == PointerButton::Secondary {
+            // The context menu is the embedder's: no selection change, focus, `:active`, form or
+            // link handling. Sent on press (the Linux convention); the release does nothing.
+            self.pointer.press = None;
+            if target.is_some() {
+                self.events
+                    .push_back(ViewEvent::ContextMenuRequested { x, y });
+            }
+            self.report_pointer(target.as_ref());
+            return;
+        }
         self.selection_press(x, y, button);
         self.focus_for_press(target.as_ref().map(|t| t.element));
         if button == PointerButton::Primary {
             self.set_active(target.as_ref().map(|t| t.element));
             self.forms_press(target.as_ref().map(|t| t.element), x, y);
             self.details_press(x, y);
+            self.pointer.image_press = target.as_ref().map(|t| t.element);
         }
         self.pointer.press = target
             .as_ref()
@@ -214,6 +244,10 @@ impl View {
             self.set_active(None);
             self.forms_release(target.as_ref().map(|t| t.element));
             self.details_release(x, y);
+            let pressed = self.pointer.image_press.take();
+            if let Some(t) = &target {
+                self.image_document_click(pressed, t.element);
+            }
         }
         let press = match self.pointer.press {
             Some((b, link)) if b == button => {
@@ -241,6 +275,12 @@ impl View {
         if button == PointerButton::Secondary {
             return;
         }
+        if let Some(hint) = self.download_hint(node, &url) {
+            let mut entry = HistoryEntry::new(url, Source::Url);
+            entry.download = Some(hint);
+            self.request(NavigationCause::LinkClick, NavTarget::Push(entry));
+            return;
+        }
         let blank = self
             .page
             .as_ref()
@@ -258,8 +298,32 @@ impl View {
                 .push_back(ViewEvent::OpenInNewViewRequested { url, disposition });
             return;
         }
-        let entry = HistoryEntry::new(url, Source::Url);
+        let mut entry = HistoryEntry::new(url, Source::Url);
+        if let Some(page) = &self.page {
+            entry.referrer = crate::referrer::navigation_referrer(
+                &page.document,
+                node,
+                &page.url,
+                page.referrer_policy,
+            );
+        }
         self.request(NavigationCause::LinkClick, NavTarget::Push(entry));
+    }
+
+    /// The file-name hint of an `<a download>` link that may start a download: the link has a
+    /// `download` attribute and `url` is same-origin with the document or a `data:` URL (the
+    /// HTML Standard lets a cross-origin link navigate instead). The hint is the attribute
+    /// value, trimmed (empty when there is none).
+    fn download_hint(&self, node: NodeId, url: &Url) -> Option<String> {
+        let page = self.page.as_ref()?;
+        let el = page.document.element(node)?;
+        let hint = el.attr("download")?;
+        let allowed = match url.scheme() {
+            "data" => true,
+            "http" | "https" => page.origin.same_origin(&Origin::of(url)),
+            _ => false,
+        };
+        allowed.then(|| hint.trim().to_string())
     }
 
     /// Moves `:hover` to `element` (or off the document); restyles only when a rule needs it.

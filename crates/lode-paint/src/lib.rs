@@ -1378,6 +1378,9 @@ fn build_lists(
                     };
                     out.hit_region(rect, CornerRadii::ZERO, f.node);
                 }
+                if f.visible && !f.find.is_empty() {
+                    push_find_highlights(&mut out, f, line);
+                }
                 match f.selection {
                     Some(sel) if f.visible && !f.glyphs.is_empty() => {
                         push_selected_fragment(&mut out, f, &sel, line);
@@ -2250,6 +2253,47 @@ fn decoration_strokes(
 /// span's interval over the line's height, behind everything the fragment paints; with a
 /// highlight text colour, the glyphs inside the interval are painted with it and the rest of the
 /// fragment keeps its own (each part is the whole fragment clipped to its side of the interval).
+/// Draws the find-in-page highlights of `f` behind its glyphs (and behind the selection).
+fn push_find_highlights(out: &mut ListBuilder, f: &lode_layout::TextFragment, line: Rect) {
+    let opacity = sane_opacity(f.opacity);
+    let width = if f.width.is_finite() {
+        f.width.max(0.0)
+    } else {
+        0.0
+    };
+    if opacity <= 0.0 || line.height <= 0.0 {
+        return;
+    }
+    for m in &f.find {
+        let start = if m.start.is_finite() {
+            m.start.clamp(0.0, width)
+        } else {
+            0.0
+        };
+        let end = if m.end.is_finite() {
+            m.end.clamp(start, width)
+        } else {
+            start
+        };
+        let background = fade(m.background, opacity);
+        if end > start && !background.is_transparent() {
+            let rect = Rect {
+                x: f.origin.x + start,
+                y: line.y,
+                width: end - start,
+                height: line.height,
+            };
+            out.push(
+                DisplayItem::SolidRect {
+                    rect,
+                    color: background,
+                },
+                Extent::of_rect(rect),
+            );
+        }
+    }
+}
+
 fn push_selected_fragment(
     out: &mut ListBuilder,
     f: &lode_layout::TextFragment,
@@ -6087,6 +6131,7 @@ mod tests {
             skew: 0.0,
             emphasis: None,
             selection: None,
+            find: Vec::new(),
         }
     }
 

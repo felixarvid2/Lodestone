@@ -44,7 +44,10 @@
 //! driver of `lode-net` (20 hops, URL policy per hop, a redirect to `file:` or a blocked scheme
 //! fails with [`LoadError::Blocked`]); the final URL becomes the page URL and the history entry.
 //! The response type is sniffed: `text/html` renders, `text/plain` renders as a `<pre>`
-//! document, anything else fails with [`LoadError::NotRenderable`].
+//! document, a PNG, JPEG, GIF or WebP response is an image document (see `image_document`).
+//! Anything else, and every response with `Content-Disposition: attachment`, is a download
+//! ([`ViewEvent::DownloadRequested`]; see the `download` module): the page stays and the engine
+//! never writes a file.
 //!
 //! # Status
 //!
@@ -58,13 +61,20 @@
 //! see `docs/design/PHASE6_NETWORK_INPUT.md` M3.6).
 
 mod base_url;
+mod context;
 mod details;
+mod download;
+mod favicon;
+mod find;
 mod fonts;
 mod forms;
 mod fragment;
+mod image_document;
 mod images;
 mod keyboard;
 mod pointer;
+mod referrer;
+mod refresh;
 mod responsive;
 mod scroll;
 mod scrollbar;
@@ -91,6 +101,8 @@ pub use net::{ResourceDecision, ResourcePolicy, ResourceRequest, ViewServices};
 use lode_layout::Size;
 use lode_text::FontContext;
 
+pub use context::{ContextImage, ContextInfo, ContextLink};
+pub use find::{FindOptions, FindResult};
 pub use fonts::FontStats;
 pub use images::ImageStats;
 pub use keyboard::Key;
@@ -191,6 +203,8 @@ impl Engine {
             fonts: Arc::clone(&self.fonts),
             delegate,
             viewport: config.sanitized(),
+            embedder_viewport: config.sanitized(),
+            zoom: 1.0,
             history: Vec::new(),
             history_index: None,
             next_document: 1,
@@ -205,6 +219,11 @@ impl Engine {
             frame_wanted: false,
             load_finished_waiting: None,
             counters: DebugCounters::default(),
+            header_refresh: None,
+            header_referrer_policy: lode_net::ReferrerPolicy::Default,
+            image_seed: None,
+            refresh_streak: 0,
+            shown_favicon: None,
             pointer: pointer::PointerState::default(),
             sel_input: selection::InputState::default(),
             _not_send: PhantomData,
@@ -393,6 +412,10 @@ impl Engine {
     }
 }
 
+/// Page zoom limits (see [`View::set_zoom`]).
+const MIN_ZOOM: f32 = 0.25;
+const MAX_ZOOM: f32 = 5.0;
+
 /// Viewport of a view, in device pixels, plus the device scale factor
 /// (device pixels per CSS pixel).
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -456,6 +479,10 @@ pub enum NavigationCause {
     /// delegate is asked like for a link, with the action URL (after the query of a `GET`
     /// submission was set); it is not told the method or the body.
     FormSubmit,
+    /// A declarative refresh fired (`<meta http-equiv=refresh>` or the `Refresh` header; see the
+    /// `refresh` module). The delegate is asked with the target URL like for a link; a reload of
+    /// the same document asks with its URL.
+    Refresh,
 }
 
 #[derive(Clone, Debug)]
@@ -584,6 +611,25 @@ pub enum ViewEvent {
         url: String,
         error: LoadError,
     },
+    /// A navigation turned out to be a download, not a page: the response had
+    /// `Content-Disposition: attachment`, its type cannot be rendered, or the user activated an
+    /// `<a download>` link to a same-origin or `data:` URL (a cross-origin `download` link is a
+    /// normal navigation). The page stays as it is: no commit, no `UrlChanged`, no history entry,
+    /// and no `LoadFailed`; the navigation ends with `LoadFinished` (its `url` is `url` below),
+    /// right after this event. The response body was not read and the engine never writes a
+    /// file: the embedder decides whether and where to save, and fetches `url` itself (a
+    /// `data:` URL is carried whole). `suggested_filename` is a sanitised suggestion from an
+    /// untrusted source (never empty, no path separators, at most 200 bytes), see the
+    /// `download` module and `SECURITY_MODEL.md`; the embedder must still confirm it. `mime` is
+    /// the `Content-Type` essence (the media type of a `data:` URL), if there is one. For a
+    /// link, `NavigationStarted` is sent for `nav` only when the URL is `http(s)` (it is
+    /// fetched for its headers).
+    DownloadRequested {
+        nav: NavigationId,
+        url: Url,
+        suggested_filename: String,
+        mime: Option<String>,
+    },
     /// The embedder's [`ResourcePolicy`] blocked a subresource of the page (an external
     /// stylesheet or a sheet it imports), once per URL and page. `nav` is the navigation that
     /// created the page. Sent after `TitleChanged` and before `Diagnostics`, or, for a sheet
@@ -592,6 +638,17 @@ pub enum ViewEvent {
         nav: NavigationId,
         url: Url,
         destination: Destination,
+    },
+    /// The page's icon changed: the URL of the `<link rel=icon>` (or `shortcut icon`,
+    /// `apple-touch-icon`) the engine picked, or `None` when the page has no usable icon link
+    /// (then the embedder may try `/favicon.ico`; the engine fetches nothing). Sent at a commit,
+    /// after `TitleChanged`, when the pick differs from the one last reported (so a view that
+    /// never had an icon gets no event for a page without one, and `None` follows a page that
+    /// had one), and again when a document mutation changes the pick. `nav` is the navigation
+    /// that created the page. See the `favicon` module for the rule.
+    FaviconChanged {
+        nav: NavigationId,
+        url: Option<Url>,
     },
     /// The rendered output changed; call [`View::render`].
     FrameInvalidated,
@@ -609,6 +666,13 @@ pub enum ViewEvent {
     OpenInNewViewRequested {
         url: Url,
         disposition: OpenDisposition,
+    },
+    /// The secondary button went down at the viewport point `(x, y)` (CSS px, like pointer
+    /// input): the embedder may show a context menu, using [`View::context_info`] for what is
+    /// there. Nothing else happens in the view; see the `pointer` module.
+    ContextMenuRequested {
+        x: f32,
+        y: f32,
     },
     /// The user changed a form control (typed in a text field or `textarea`, toggled a checkbox
     /// or radio, moved a `select`'s selection with the keys); see the `forms` module. Not sent
@@ -719,7 +783,12 @@ impl Frame {
 
 /// A loaded page: the full pipeline output.
 struct Page {
+    /// The `<img>` of an image document (see the `image_document` module).
+    image_doc: Option<lode_dom::NodeId>,
     url: Url,
+    /// The document's Referrer Policy: the `Referrer-Policy` header, then `<meta name=referrer>`
+    /// (see the `referrer` module); read when the page is built.
+    referrer_policy: lode_net::ReferrerPolicy,
     /// The document base URL (see [`base_url`]): what relative links, images and sheets resolve
     /// against.
     base: Url,
@@ -779,6 +848,10 @@ struct Page {
     selection: Option<selection::Selection>,
     /// Some fragment of `layout` carries a selection mark that must be cleared.
     selection_marked: bool,
+    /// The find in page in progress (see the `find` module) and whether some fragment of
+    /// `layout` carries a find mark that must be cleared.
+    find: Option<find::FindState>,
+    find_marked: bool,
     /// The form control whose fragments carry a selection highlight (see the `forms` module).
     field_marked: Option<lode_dom::NodeId>,
     /// A control whose caret must be scrolled into view at the next layout (see `forms`).
@@ -793,6 +866,25 @@ struct Page {
     frames: std::collections::HashMap<lode_dom::NodeId, lode_layout::ScrollFrame>,
     /// The scroll containers in tree order.
     scroll_order: Vec<lode_dom::NodeId>,
+    /// The declarative refresh the page asked for at build time, until it fires or is cancelled.
+    refresh: Option<refresh::Scheduled>,
+    /// The icon last reported (see the `favicon` module).
+    favicon: Option<Url>,
+}
+
+/// The favicon of `page` (see the `favicon` module), under the embedder's resource policy.
+fn pick_favicon(policy: Option<&Arc<dyn ResourcePolicy>>, page: &Page) -> Option<Url> {
+    let allow = |url: &Url| {
+        policy.is_none_or(|p| {
+            p.resource_request(&ResourceRequest {
+                url: url.clone(),
+                destination: Destination::Image,
+                document_url: page.url.clone(),
+                initiator: Origin::of(&page.url),
+            }) == ResourceDecision::Allow
+        })
+    };
+    favicon::pick(&page.document, &page.url, &page.base, &allow)
 }
 
 impl Page {
@@ -800,6 +892,7 @@ impl Page {
     /// `scroll_y`.
     fn rebuild_paint(&mut self, scroll_y: f32) {
         self.apply_selection_marks();
+        self.apply_find_marks();
         self.apply_field_marks();
         // Scrolled containers first (their content moves), then the sticky boxes, whose
         // scrollports are the (stationary) padding boxes.
@@ -1006,11 +1099,18 @@ struct HistoryEntry {
     /// history: a committed entry has `None`, so reload and back and forward re-request the
     /// entry's URL with `GET` (see the `submit` module).
     submission: Option<submit::Submission>,
+    /// The referrer source and policy of a navigation the page caused (link, form, refresh);
+    /// dropped when the entry commits (see the `referrer` module).
+    referrer: Option<Box<referrer::NavReferrer>>,
     /// The document this entry shows: entries that only differ in their fragment share it, and
     /// traversing between them does not rebuild the page (see the `fragment` module).
     doc: u64,
     /// The scroll position when the entry was left, restored by back and forward.
     scroll: f32,
+    /// `Some` for the request of an `<a download>` link (the value is the attribute, the
+    /// file-name hint): it never commits and never enters the history, it ends in
+    /// [`ViewEvent::DownloadRequested`] (see the `download` module).
+    download: Option<String>,
 }
 
 impl HistoryEntry {
@@ -1020,8 +1120,10 @@ impl HistoryEntry {
             url,
             source,
             submission: None,
+            referrer: None,
             doc: 0,
             scroll: 0.0,
+            download: None,
         }
     }
 }
@@ -1047,8 +1149,8 @@ pub enum LoadMode {
 #[non_exhaustive]
 pub struct PumpStatus {
     /// When the engine wants to be pumped again even if nothing else happens (a timer), or
-    /// `None`. Today only the end of the first-paint wait for pending stylesheets (see
-    /// [`View::pump`]); there are no other timers until phase 7.
+    /// `None`: the end of the first-paint wait for pending stylesheets and the deadline of a
+    /// declarative refresh (see [`View::pump`]); there are no other timers until phase 7.
     pub next_wakeup: Option<Instant>,
     /// A frame is wanted: the output changed since the last [`View::render`].
     pub wants_frame: bool,
@@ -1107,6 +1209,9 @@ enum LoadOutcome {
     Failed(LoadError),
     /// The document is being fetched on a worker.
     InFlight(CancelToken),
+    /// The response (or the link) became a download: `DownloadRequested` and `LoadFinished` are
+    /// queued, nothing was committed and there is no history entry.
+    Download,
 }
 
 enum NavTarget {
@@ -1114,6 +1219,8 @@ enum NavTarget {
     Push(HistoryEntry),
     /// An existing entry (back, forward, reload).
     Traverse { index: usize, entry: HistoryEntry },
+    /// Replaces the current entry (a declarative refresh with delay 0 or to the same URL).
+    Replace(HistoryEntry),
     /// The request itself was invalid (`load_url` with an unparsable string).
     Invalid { url: String, error: LoadError },
 }
@@ -1121,7 +1228,9 @@ enum NavTarget {
 impl NavTarget {
     fn url(&self) -> String {
         match self {
-            NavTarget::Push(e) | NavTarget::Traverse { entry: e, .. } => e.url.to_string(),
+            NavTarget::Push(e) | NavTarget::Replace(e) | NavTarget::Traverse { entry: e, .. } => {
+                e.url.to_string()
+            }
             NavTarget::Invalid { url, .. } => url.clone(),
         }
     }
@@ -1138,7 +1247,13 @@ pub struct View {
     engine_config: EngineConfig,
     fonts: Arc<FontContext>,
     delegate: Box<dyn EmbedderDelegate>,
+    /// The viewport as layout sees it: `scale_factor` is the effective scale (the embedder's
+    /// scale factor times `zoom`), so every CSS-px computation uses it unchanged.
     viewport: ViewConfig,
+    /// The viewport as the embedder set it (what [`View::viewport`] returns).
+    embedder_viewport: ViewConfig,
+    /// Page zoom, see [`View::set_zoom`].
+    zoom: f32,
     history: Vec<HistoryEntry>,
     history_index: Option<usize>,
     /// Source of `HistoryEntry::doc` numbers.
@@ -1160,6 +1275,17 @@ pub struct View {
     /// (see [`View::pending_subresources`]).
     load_finished_waiting: Option<(NavigationId, Url)>,
     counters: DebugCounters,
+    /// The `Refresh` header of the document being committed, taken by `commit_page`.
+    header_refresh: Option<String>,
+    /// The `Referrer-Policy` header of the document being committed, taken by `build_page`.
+    header_referrer_policy: lode_net::ReferrerPolicy,
+    /// The image of the image document being committed, taken by `build_page` (see the
+    /// `image_document` module).
+    image_seed: Option<(Url, Option<Arc<lode_image::DecodedImage>>)>,
+    /// Delay-0 refreshes fired in a row (see the `refresh` module).
+    refresh_streak: u32,
+    /// The icon the embedder was last told about (none at the start).
+    shown_favicon: Option<Url>,
     /// Hover, press, cursor and hovered link (see the `pointer` module).
     pointer: pointer::PointerState,
     /// Selection drag and click counting (see the `selection` module).
@@ -1250,6 +1376,7 @@ impl View {
     /// navigation is waiting. (Subresources do not exist yet.)
     pub fn stop(&mut self) {
         self.abort_inflight();
+        self.cancel_refresh();
         let mut released = false;
         // The document's pending images are given up and stay broken; the load counts as
         // finished (`LoadFinished` is queued if it was waiting for them).
@@ -1306,6 +1433,11 @@ impl View {
     /// then [`View::render`] returns a blank (white) frame, no `FrameInvalidated` is queued and
     /// `next_wakeup` is that deadline. Sheets that arrive after the deadline restyle the page
     /// then.
+    ///
+    /// Declarative refresh (`<meta http-equiv=refresh>`, the `Refresh` header; see the `refresh`
+    /// module): the clock of a page's refresh starts at the first pump after the page was
+    /// committed, `next_wakeup` is its deadline, and a pump at or after the deadline starts the
+    /// navigation (cause [`NavigationCause::Refresh`]).
     pub fn pump(&mut self, now: Instant) -> PumpStatus {
         self.net.hub.rearm();
         self.apply_net_results();
@@ -1313,9 +1445,9 @@ impl View {
         self.apply_sheet_results();
         self.apply_font_results();
         self.run_pending_navigations();
+        let mut next_wakeup = self.refresh_tick(now);
         self.flush_rendering(true);
         // The first paint of a page waits for its pending sheets, but not past the deadline.
-        let mut next_wakeup = None;
         if let Some(page) = &mut self.page
             && let Some(deadline) = page.render_block
         {
@@ -1323,7 +1455,7 @@ impl View {
                 page.render_block = None;
                 self.invalidate_frame();
             } else {
-                next_wakeup = Some(deadline);
+                next_wakeup = Some(next_wakeup.map_or(deadline, |w: Instant| w.min(deadline)));
             }
         }
         // `LoadFinished` follows the rendering update of the last arrival.
@@ -1334,6 +1466,76 @@ impl View {
             next_wakeup,
             wants_frame: self.frame_wanted,
         }
+    }
+
+    /// Starts the waiting refresh's clock, fires it when due (at most one per call) and returns
+    /// when the engine wants to be pumped for it. See the `refresh` module.
+    fn refresh_tick(&mut self, now: Instant) -> Option<Instant> {
+        let arm = |view: &mut View| {
+            view.page
+                .as_mut()
+                .and_then(|p| p.refresh.as_mut())
+                .map(|r| *r.deadline.get_or_insert(now + r.delay))
+        };
+        let deadline = arm(self)?;
+        if now < deadline {
+            return Some(deadline);
+        }
+        self.fire_refresh();
+        self.run_pending_navigations();
+        arm(self)
+    }
+
+    /// Drops the waiting refresh, if any.
+    fn cancel_refresh(&mut self) {
+        if let Some(page) = &mut self.page {
+            page.refresh = None;
+        }
+    }
+
+    /// Navigates for a due refresh: the target is checked like a link click's and a blocked
+    /// one does nothing; delay 0 or the page's own URL replaces the entry, anything else adds
+    /// one; no target rebuilds the current entry.
+    fn fire_refresh(&mut self) {
+        let Some(page) = &mut self.page else { return };
+        let Some(r) = page.refresh.take() else { return };
+        if r.delay.is_zero() {
+            if self.refresh_streak >= refresh::MAX_INSTANT_REFRESHES {
+                return;
+            }
+            self.refresh_streak += 1;
+        } else {
+            self.refresh_streak = 0;
+        }
+        let Some(url) = r.target else {
+            if let Some(i) = self.history_index {
+                self.request_traverse(i, NavigationCause::Refresh);
+            }
+            return;
+        };
+        if !matches!(
+            lode_net::policy::check_request(
+                &url,
+                Destination::Document,
+                lode_net::Initiator::Document(&page.url),
+            ),
+            lode_net::Verdict::Allow
+        ) {
+            return;
+        }
+        let replace = r.delay.is_zero() || url == page.url;
+        // A `Refresh` navigation carries the page as referrer, under the document policy.
+        let mut entry = HistoryEntry::new(url, Source::Url);
+        entry.referrer = Some(Box::new(referrer::NavReferrer {
+            source: page.url.clone(),
+            policy: page.referrer_policy,
+        }));
+        let target = if replace {
+            NavTarget::Replace(entry)
+        } else {
+            NavTarget::Push(entry)
+        };
+        self.request(NavigationCause::Refresh, target);
     }
 
     /// How often the pipeline ran so far, see [`DebugCounters`].
@@ -1362,16 +1564,72 @@ impl View {
         Some(r)
     }
 
-    /// Changes the viewport (device pixels and scale factor) and re-lays out.
+    /// Changes the viewport (device pixels and scale factor) and re-lays out. The page zoom
+    /// ([`View::set_zoom`]) is kept.
     pub fn resize(&mut self, config: ViewConfig) {
         let config = config.sanitized();
-        if config == self.viewport {
+        if config == self.embedder_viewport {
+            return;
+        }
+        self.embedder_viewport = config;
+        self.apply_viewport(false);
+    }
+
+    /// Sets the page zoom (like Ctrl+Plus / Ctrl+Minus in a browser). The effective device
+    /// pixels per CSS pixel become the scale factor times `zoom`, so the CSS viewport shrinks
+    /// when zooming in and the page reflows; `@media`, `vw`/`vh`, `resolution` and `srcset`
+    /// density selection see the zoomed values. Clamped to `0.25..=5.0`; a non-finite value is
+    /// ignored. Default 1.0.
+    ///
+    /// Coordinates and sizes in the API (pointer and wheel positions, [`View::scroll_y`],
+    /// [`View::document_height`], scrollbar rectangles) are in CSS px of the zoomed layout,
+    /// that is device px divided by [`View::effective_scale`]. The reading position is kept:
+    /// the page scroll stays at the same fraction of the document height (the content at the
+    /// top of the viewport stays roughly the same even though text reflows); a scroll
+    /// container's offset is in CSS px, which a zoom does not change, so it is kept and only
+    /// clamped to the reflowed content. Both are then clamped.
+    pub fn set_zoom(&mut self, zoom: f32) {
+        if !zoom.is_finite() {
+            return;
+        }
+        let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        if zoom == self.zoom {
+            return;
+        }
+        self.zoom = zoom;
+        self.apply_viewport(true);
+    }
+
+    /// The page zoom, see [`View::set_zoom`].
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    /// Device pixels per CSS pixel now: the scale factor times the zoom.
+    pub fn effective_scale(&self) -> f32 {
+        self.viewport.scale_factor
+    }
+
+    /// Recomputes the effective viewport from the embedder's viewport and the zoom, and
+    /// lays the page out again. `keep_reading_position` converts the scroll positions.
+    fn apply_viewport(&mut self, keep_reading_position: bool) {
+        let new = ViewConfig {
+            scale_factor: self.embedder_viewport.scale_factor * self.zoom,
+            ..self.embedder_viewport
+        };
+        if new == self.viewport {
             return;
         }
         // Edits that are still waiting apply at the old size first, so the pass below starts
         // from a document whose sheets, styles and dirty bits are current.
         self.flush_rendering(false);
-        self.viewport = config;
+        let old_height = self.document_height();
+        let scroll_fraction = if old_height > 0.0 {
+            self.scroll_y / old_height
+        } else {
+            0.0
+        };
+        self.viewport = new;
         if let Some(page) = &mut self.page {
             let size = self.viewport.css_size();
             page.bar_env.viewport = (size.width, size.height);
@@ -1411,6 +1669,9 @@ impl View {
             page.refresh_scroll();
             self.counters.restyles += 1;
             self.counters.relayouts += 1;
+        }
+        if keep_reading_position {
+            self.scroll_y = scroll_fraction * self.document_height();
         }
         self.clamp_scroll();
         let scroll_y = self.scroll_y;
@@ -1566,8 +1827,11 @@ impl View {
         self.page.as_ref().map(|p| p.encoding)
     }
 
+    /// The viewport as the embedder set it (device pixels and scale factor, without the zoom).
+    // The field `viewport` is the effective one (with the zoom), by design.
+    #[allow(clippy::misnamed_getters)]
     pub fn viewport(&self) -> ViewConfig {
-        self.viewport
+        self.embedder_viewport
     }
 
     /// Takes all pending events.
@@ -1715,15 +1979,18 @@ impl View {
                 continue;
             };
             let outcome = match &target {
-                NavTarget::Push(e) | NavTarget::Traverse { entry: e, .. } => {
-                    self.finish_fetched(id, &e.url.clone(), cause, result.outcome)
+                NavTarget::Push(e)
+                | NavTarget::Replace(e)
+                | NavTarget::Traverse { entry: e, .. } => {
+                    let hint = e.download.clone();
+                    self.finish_fetched(id, &e.url.clone(), cause, hint.as_deref(), result.outcome)
                 }
                 NavTarget::Invalid { .. } => continue,
             };
             match outcome {
                 LoadOutcome::Committed(url) => self.record_history(target, Some(url), Some(cause)),
                 LoadOutcome::Failed(error) => self.fail_navigation(id, target, error),
-                LoadOutcome::InFlight(_) => {}
+                LoadOutcome::InFlight(_) | LoadOutcome::Download => {}
             }
         }
     }
@@ -1835,6 +2102,7 @@ impl View {
                     entry.url = url;
                 }
                 entry.submission = None;
+                entry.referrer = None;
                 entry.doc = doc;
                 let next = self.history_index.map_or(0, |i| i + 1);
                 self.history.truncate(next);
@@ -1858,6 +2126,22 @@ impl View {
                 (cause == Some(NavigationCause::BackForward))
                     .then(|| self.history.get(index).map_or(0.0, |e| e.scroll))
             }
+            NavTarget::Replace(mut entry) => {
+                if let Some(url) = final_url {
+                    entry.url = url;
+                }
+                entry.submission = None;
+                entry.referrer = None;
+                entry.doc = doc;
+                match self.history_index.filter(|&i| i < self.history.len()) {
+                    Some(i) => self.history[i] = entry,
+                    None => {
+                        self.history.push(entry);
+                        self.history_index = Some(self.history.len() - 1);
+                    }
+                }
+                None
+            }
             NavTarget::Invalid { .. } => return,
         };
         let y = restore.unwrap_or_else(|| self.fragment_scroll_y());
@@ -1875,6 +2159,11 @@ impl View {
         self.next_navigation += 1;
         // A new navigation cancels the one being fetched.
         self.abort_inflight();
+        // ... and a waiting declarative refresh; only a refresh keeps the streak of instant ones.
+        self.cancel_refresh();
+        if cause != NavigationCause::Refresh {
+            self.refresh_streak = 0;
+        }
         self.pending.push(PendingNavigation { id, cause, target });
         match self.load_mode {
             LoadMode::Immediate => self.run_pending_navigations(),
@@ -1905,18 +2194,23 @@ impl View {
                     error,
                 });
             }
-            target @ (NavTarget::Push(_) | NavTarget::Traverse { .. }) => {
-                if self.try_same_document(id, cause, &target) {
-                    return;
-                }
-                let (NavTarget::Push(entry) | NavTarget::Traverse { entry, .. }) = &target else {
+            target @ (NavTarget::Push(_) | NavTarget::Replace(_) | NavTarget::Traverse { .. }) => {
+                let (NavTarget::Push(entry)
+                | NavTarget::Replace(entry)
+                | NavTarget::Traverse { entry, .. }) = &target
+                else {
                     return;
                 };
+                // A download link to the page's own URL plus a fragment is still a download.
+                if entry.download.is_none() && self.try_same_document(id, cause, &target) {
+                    return;
+                }
                 match self.load_entry(id, entry, cause) {
                     LoadOutcome::Committed(url) => {
                         self.record_history(target, Some(url), Some(cause));
                     }
                     LoadOutcome::Failed(error) => self.fail_navigation(id, target, error),
+                    LoadOutcome::Download => {}
                     LoadOutcome::InFlight(cancel) => {
                         self.inflight = Some(InFlight {
                             id,
@@ -1943,10 +2237,13 @@ impl View {
         cause: NavigationCause,
     ) -> LoadOutcome {
         let url = entry.url.clone();
-        // A link click is the page's request, not the embedder's: the same URL policy as for a
+        if let (Some(hint), "data") = (&entry.download, url.scheme()) {
+            return self.download_data_url(nav, cause, url, hint);
+        }
+        // A link click (or a declarative refresh) is the page's request, not the embedder's: the same URL policy as for a
         // page's subresources applies, so a web page cannot send the view to a `file:` URL
         // (the delegate and `allow_file_urls` come on top of this, not instead).
-        if cause == NavigationCause::LinkClick
+        if matches!(cause, NavigationCause::LinkClick | NavigationCause::Refresh)
             && let Some(page) = &self.page
             && let lode_net::Verdict::Block(reason) = lode_net::policy::check_request(
                 &url,
@@ -2043,14 +2340,25 @@ impl View {
             let cancel = CancelToken::new();
             return match self.load_mode {
                 LoadMode::Immediate => {
-                    let outcome = net::fetch_document(&*fetcher, &fetch, limit, &cancel);
-                    self.finish_fetched(nav, &url, cause, outcome)
+                    let outcome = net::fetch_document(
+                        &*fetcher,
+                        &fetch,
+                        entry.referrer.as_deref(),
+                        limit,
+                        &cancel,
+                        entry.download.is_some(),
+                    );
+                    self.finish_fetched(nav, &url, cause, entry.download.as_deref(), outcome)
                 }
                 LoadMode::Deferred => {
-                    match self
-                        .net
-                        .spawn_document_fetch(nav, fetcher, fetch, limit, cancel.clone())
-                    {
+                    match self.net.spawn_document_fetch(
+                        nav,
+                        fetcher,
+                        fetch,
+                        (entry.referrer.as_deref().cloned(), entry.download.is_some()),
+                        limit,
+                        cancel.clone(),
+                    ) {
                         Ok(()) => LoadOutcome::InFlight(cancel),
                         Err(e) => LoadOutcome::Failed(e),
                     }
@@ -2077,13 +2385,15 @@ impl View {
 
     /// The end of a network load: asks the delegate about the final URL if redirects led
     /// elsewhere (the delegate cannot be asked per hop: the fetch ran on a worker), decodes the
-    /// body (HTML, plain text as a `<pre>` document, else `NotRenderable`) and commits the page
+    /// body (HTML, plain text as a `<pre>` document, an image as an image document, else
+    /// `NotRenderable`) and commits the page
     /// under the final URL.
     fn finish_fetched(
         &mut self,
         nav: NavigationId,
         requested: &Url,
         cause: NavigationCause,
+        download_hint: Option<&str>,
         outcome: Result<net::FetchedDocument, LoadError>,
     ) -> LoadOutcome {
         let doc = match outcome {
@@ -2099,13 +2409,73 @@ impl View {
                 return LoadOutcome::Failed(LoadError::Denied);
             }
         }
+        if let Some(meta) = &doc.download {
+            let suggested_filename =
+                download::suggest_filename(meta.disposition.as_deref(), download_hint, &doc.url);
+            self.finish_download(nav, doc.url.clone(), suggested_filename, meta.mime.clone());
+            return LoadOutcome::Download;
+        }
+        // An image response is an image document: the body is the image, not fetched again.
+        if let Some(image_doc) = image_document::build(&doc) {
+            self.image_seed = Some((image_doc.url, image_doc.image));
+            self.commit_load(
+                nav,
+                doc.url.clone(),
+                Rc::from(image_doc.html),
+                Encoding::Utf8,
+            );
+            return LoadOutcome::Committed(doc.url);
+        }
         match net::decode_document(&doc) {
             Ok((text, encoding)) => {
+                self.header_refresh = doc.refresh.clone();
+                self.header_referrer_policy = doc.referrer_policy;
                 self.commit_load(nav, doc.url.clone(), Rc::from(text), encoding);
                 LoadOutcome::Committed(doc.url)
             }
             Err(e) => LoadOutcome::Failed(e),
         }
+    }
+
+    /// Ends a navigation as a download: `DownloadRequested`, then `LoadFinished`. The page,
+    /// the history and the scroll position are untouched.
+    fn finish_download(
+        &mut self,
+        nav: NavigationId,
+        url: Url,
+        suggested_filename: String,
+        mime: Option<String>,
+    ) {
+        self.events.push_back(ViewEvent::DownloadRequested {
+            nav,
+            url: url.clone(),
+            suggested_filename,
+            mime,
+        });
+        self.events.push_back(ViewEvent::LoadFinished { nav, url });
+    }
+
+    /// An `<a download href="data:...">` link: no fetch, the delegate is asked as for any
+    /// navigation, then the download is announced at once.
+    fn download_data_url(
+        &mut self,
+        nav: NavigationId,
+        cause: NavigationCause,
+        url: Url,
+        hint: &str,
+    ) -> LoadOutcome {
+        let request = NavigationRequest {
+            url: url.clone(),
+            cause,
+        };
+        if self.delegate.navigation_request(&request) == NavigationDecision::Deny {
+            return LoadOutcome::Failed(LoadError::Denied);
+        }
+        let hint = Some(hint).filter(|h| !h.is_empty());
+        let name = download::suggest_filename(None, hint, &url);
+        let mime = download::data_url_mime(&url);
+        self.finish_download(nav, url, name, mime);
+        LoadOutcome::Download
     }
 
     /// Reports a failed navigation: queues `LoadFailed`, and with
@@ -2119,7 +2489,10 @@ impl View {
                 error,
                 LoadError::Aborted | LoadError::Denied | LoadError::InvalidUrl(_)
             );
-        if let (true, NavTarget::Push(e) | NavTarget::Traverse { entry: e, .. }) = (shown, &target)
+        if let (
+            true,
+            NavTarget::Push(e) | NavTarget::Replace(e) | NavTarget::Traverse { entry: e, .. },
+        ) = (shown, &target)
         {
             let page_url = e.url.clone();
             let html = net::error_page_html(&url, &error);
@@ -2149,6 +2522,14 @@ impl View {
         self.save_scroll();
         let (mut page, mut html_errors, css_errors) = self.build_page(url.clone(), html, encoding);
         page.nav = Some(nav);
+        page.refresh = refresh::discover(
+            &page.document,
+            &url,
+            &page.base,
+            self.header_refresh.take().as_deref(),
+        );
+        let icon = pick_favicon(self.net.policy.as_ref(), &page);
+        page.favicon = icon.clone();
         let blocked = std::mem::take(&mut page.blocked_at_build);
         // Browsers create about:blank without running the HTML parser, so the
         // parser's missing-doctype error for the empty source is not reported.
@@ -2166,6 +2547,11 @@ impl View {
         let title = self.title();
         if title != old_title {
             self.events.push_back(ViewEvent::TitleChanged { title });
+        }
+        if icon != self.shown_favicon {
+            self.shown_favicon = icon.clone();
+            self.events
+                .push_back(ViewEvent::FaviconChanged { nav, url: icon });
         }
         self.queue_blocked(nav, blocked);
         self.queue_blocked_images();
@@ -2189,6 +2575,7 @@ impl View {
         }
     }
 
+    /// The favicon of `page` (see the `favicon` module), under the embedder's resource policy.
     /// How `http(s)` sheets are fetched: inline in `LoadMode::Immediate`, on the pool otherwise.
     fn sheet_fetch_mode(&self) -> stylesheets::FetchMode {
         match self.load_mode {
@@ -2216,6 +2603,8 @@ impl View {
         // The parser built the tree without a log; from here on every change is recorded.
         document.enable_mutation_log();
         let base = base_url::document_base(&document, &url);
+        let referrer_policy =
+            referrer::document_policy(&document, std::mem::take(&mut self.header_referrer_policy));
         let started = Instant::now();
         let mut sheet_cache = stylesheets::SheetCache::new(&url, Some(self.net.sheet_net()));
         let sheet_mode = self.sheet_fetch_mode();
@@ -2227,6 +2616,7 @@ impl View {
                 allow_file: self.engine_config.allow_file_urls,
                 fetcher: self.net.fetcher.as_ref(),
                 policy: self.net.policy.as_ref(),
+                referrer_policy,
             },
             &mut sheet_cache,
             sheet_mode,
@@ -2234,19 +2624,25 @@ impl View {
         let author = loaded.sheets;
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());
-        let mut images = images::load(
+        let mut images = images::load_with_policy(
             &document,
             &url,
             &base,
             self.engine_config.allow_file_urls,
             self.viewport.style_viewport(),
-            Some(self.net.image_net()),
+            (Some(self.net.image_net()), referrer_policy),
+            self.image_seed.take(),
         );
+        let image_doc = images.seeded.then(|| {
+            document
+                .descendants(document.root())
+                .find(|&n| document.element(n).is_some_and(|e| e.name == "img"))
+        });
         let mut fonts = fonts::PageFonts::new(
             &self.fonts,
             &url,
             self.engine_config.allow_file_urls,
-            Some(self.net.font_net()),
+            (Some(self.net.font_net()), referrer_policy),
         );
         // A new document starts with an empty cache: nothing is kept across a rebuild.
         let mut layout_cache = lode_layout::LayoutCache::new();
@@ -2286,6 +2682,7 @@ impl View {
         let origin = Origin::of(&url);
         let mut page = Page {
             url,
+            referrer_policy,
             base,
             html,
             encoding,
@@ -2316,6 +2713,8 @@ impl View {
             origin,
             selection: None,
             selection_marked: false,
+            find: None,
+            find_marked: false,
             field_marked: None,
             reveal: None,
             bar_env: scrollbar::BarEnv {
@@ -2329,6 +2728,9 @@ impl View {
             bar_items: 0,
             frames: Default::default(),
             scroll_order: Vec::new(),
+            refresh: None,
+            favicon: None,
+            image_doc: image_doc.flatten(),
         };
         page.blocked_at_build = loaded.newly_blocked;
         page.refresh_scroll();
@@ -2387,6 +2789,17 @@ impl View {
                 page.title = title.clone();
                 self.events.push_back(ViewEvent::TitleChanged { title });
             }
+            if favicon::affects(&batch) {
+                let icon = pick_favicon(self.net.policy.as_ref(), page);
+                if icon != page.favicon {
+                    page.favicon = icon.clone();
+                    self.shown_favicon = icon.clone();
+                    if let Some(nav) = page.nav {
+                        self.events
+                            .push_back(ViewEvent::FaviconChanged { nav, url: icon });
+                    }
+                }
+            }
         }
         if page.dirty.is_clean() {
             return;
@@ -2408,6 +2821,7 @@ impl View {
                     allow_file: self.engine_config.allow_file_urls,
                     fetcher: self.net.fetcher.as_ref(),
                     policy: self.net.policy.as_ref(),
+                    referrer_policy: page.referrer_policy,
                 },
                 &mut page.sheet_cache,
                 sheet_mode,
