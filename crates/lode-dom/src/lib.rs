@@ -319,6 +319,9 @@ pub struct Document {
     focus: Option<NodeId>,
     /// Focus came from the keyboard, so the focused element matches `:focus-visible`.
     focus_visible: bool,
+    /// What the user (or the embedder) changed in form controls, shadowing the content
+    /// attributes; see [`forms::FormState`].
+    form: forms::FormState,
 }
 
 impl Default for Document {
@@ -337,6 +340,7 @@ impl Document {
             active: None,
             focus: None,
             focus_visible: false,
+            form: forms::FormState::default(),
         }
     }
 

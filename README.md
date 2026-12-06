@@ -90,13 +90,17 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - No sandbox. The engine runs in a single process.
 - Loads are synchronous. Input: wheel scrolling and pointer events (hover, `:hover` / `:active`,
   cursor, link clicks, new-view requests); keyboard scrolling, Tab / Shift+Tab focus over links and `tabindex` elements with
-  `:focus` / `:focus-visible` / `:focus-within` and a focus ring, and Enter on a focused link; there is no text input
-  and no event dispatch to scripts. `View::hit_test` finds the topmost element under a point, including inline
+  `:focus` / `:focus-visible` / `:focus-within` and a focus ring, and Enter on a focused link, and typing into a focused form control (see below); there is
+  no event dispatch to scripts. `View::hit_test` finds the topmost element under a point, including inline
   elements and links, and honours `pointer-events` (no `opacity: 0` targets).
-- Form controls only render: `<input>` (text-like types, checkbox, radio, buttons, hidden), `<textarea>`,
+- Form controls: `<input>` (text-like types, checkbox, radio, buttons, hidden), `<textarea>`,
   `<button>` and `<select>` (closed state) are drawn from their attributes, and `:checked`, `:disabled`,
-  `:required` and the other form pseudo-classes match. Not supported: typing, a caret, toggling,
-  focusing controls, form submission, validation (`:valid` / `:invalid`), list boxes (`multiple`,
+  `:required` and the other form pseudo-classes match. Controls take focus (click, Tab) and can be
+  edited: typing, Backspace / Delete, arrows, Home / End, a caret, `maxlength`, `readonly`, a
+  textarea's Enter; a click or Space toggles a checkbox and checks a radio (its group unchecks);
+  the arrow keys change a select's option (no pop-up). Not supported: form submission, `<label>`
+  activation, selection inside fields, IME, undo, clipboard, `input` / `change` events,
+  horizontal scrolling of a long field, validation (`:valid` / `:invalid`), list boxes (`multiple`,
   `size` above 1), the select pop-up, `file` / `color` / `date` / `range` inputs (drawn as text),
   `<progress>`, `<meter>`, `<datalist>`.
 - Subresources: `<img>` images (PNG, JPEG, GIF first frame, WebP) load from `data:` URLs and, next to a
