@@ -423,9 +423,13 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `name`, `name N`, `span name [N]` references. Not done: `span <name>` with no definite opposite
   side counts plain tracks. Caps: 1000 line names, 1000 area rows / columns / names, 10 000
   expanded names; see SECURITY_MODEL.md.
-- [ ] Grid baseline alignment (`align-items: baseline` / `align-self: baseline` and
+- [x] Grid baseline alignment (`align-items: baseline` / `align-self: baseline` and
   `justify-*` where it applies, first-baseline sharing groups per row): it still behaves as
-  `start`.
+  `start`. Done: `align-items` / `align-self: baseline` aligns the first baselines of the
+  baseline-aligned items that share a row area (the group's extent above plus below sizes the
+  row), flushed to the row end when the group overflows; auto margins disable it, an item without
+  a line box uses its bottom border edge. In the inline axis `justify-items` / `justify-self:
+  baseline` stay invalid, as in flexbox (7 new layout tests).
 - [x] `radial-gradient()`, `repeating-linear-gradient()`,
   `repeating-radial-gradient()` and `conic-gradient()` backgrounds (CSS Images 3/4), with the same
   colour-stop rules as `linear-gradient()`. Done: also `repeating-conic-gradient()`. Radial: `circle |

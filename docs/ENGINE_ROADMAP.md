@@ -5,9 +5,9 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1815 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1822 passed,
   0 failed, 0 ignored. Per crate: lode-css 392, lode-dom 9, lode-fuzz 19, lode-html 79,
-  lode-layout 613, lode-paint 328, lode-text 13, lodestone 349, lode-shell 13.
+  lode-layout 620, lode-paint 328, lode-text 13, lodestone 349, lode-shell 13.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -410,11 +410,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   names, `<area>-start` / `-end`, `name`, `name N`, `span name`), auto-placement with `grid-auto-flow: row | column`
   and `dense`, `grid-auto-rows/columns`, `gap`, `justify-content` / `align-content` (`start`, `end`, `center`,
   `space-between | around | evenly`; `normal` / `stretch` stretch `auto` tracks), `justify-items/self` and
-  `align-items/self`, `order`. Track sizing
+  `align-items/self` (the first baselines of a baseline-sharing group per row are lined up and the row
+  is at least as tall as the group), `order`. Track sizing
   follows CSS Grid 1 §11 (spanning items by span, flexible tracks, fr expansion, stretch of `auto`
   tracks); percentage tracks of an indefinite size behave as `auto`. Simplifications are listed in the
-  module doc (baseline alignment acts as start, overflow alignment is unsafe, no `fit-content()`, no `grid` /
-  `grid-template` shorthands, subgrid or masonry; auto repeats need fixed sizes and count once without a definite size;
+  module doc (baseline alignment in the row axis only, per row area, overflow alignment is unsafe,
+  no `fit-content()`, no `grid` / `grid-template` shorthands, subgrid or masonry; auto repeats need
+  fixed sizes and count once without a definite size;
   `span <name>` without a definite other side counts plain tracks). Caps: 1000 template tracks and line names,
   1000 area rows / columns / names, line numbers clamped to ±10 000, 10 000 tracks per axis, 4 000 000 work units,
   see SECURITY_MODEL.md.

@@ -222,6 +222,7 @@ fn gen_nested(rng: &mut Rng, out: &mut String) {
         "display:grid;grid-template-columns:repeat(2147483647,1fr);gap:1e30px;width:1e30px",
         "display:inline-grid;grid-template-columns:minmax(1e30px,1fr) auto min-content;grid-template-rows:repeat(99999999999,1px 2px)",
         "display:grid;grid-template-columns:50% 1fr;justify-items:center;align-items:end;height:1e7px",
+        "display:grid;grid-template-columns:auto auto;grid-template-rows:auto 1e7px;align-items:baseline;gap:1e30px",
         "display:grid;grid-column:99999999999 / span 99999999;grid-row:-99999999999;grid-auto-rows:1e30px",
         "display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-columns:auto;grid-auto-flow:row;gap:5%",
         "grid-column:span 1000;grid-row:2 / -2;justify-self:end;align-self:stretch;order:-5",

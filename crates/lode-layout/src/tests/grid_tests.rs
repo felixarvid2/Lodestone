@@ -132,6 +132,25 @@ pub(super) fn grid_of(
     (d, c, items)
 }
 
+/// A grid container in the body with one item per style, each holding the given text.
+pub(super) fn grid_with_text(
+    container: ComputedStyle,
+    items: Vec<(ComputedStyle, &str)>,
+) -> (Doc, NodeId, Vec<NodeId>) {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(body, "div", container);
+    let nodes = items
+        .into_iter()
+        .map(|(s, text)| {
+            let item = d.el(c, "div", s);
+            d.text(item, text);
+            item
+        })
+        .collect();
+    (d, c, nodes)
+}
+
 pub(super) fn tracks(v: Vec<TrackSize>) -> impl FnOnce(&mut ComputedStyle) {
     move |s| s.grid_template_columns = v
 }
@@ -881,7 +900,8 @@ fn justify_items_and_align_items_position_items() {
         (AlignItems::FlexEnd, (150.0, 80.0)),
         (AlignItems::Center, (75.0, 40.0)),
         (AlignItems::Stretch, (0.0, 0.0)),
-        // Baseline alignment is not implemented: it behaves as start.
+        // The box has no line box: its baseline is the bottom of its border box, so the one
+        // item of the group starts at the row's top.
         (AlignItems::Baseline, (0.0, 0.0)),
     ];
     for (a, (x, y)) in cases {
@@ -925,6 +945,170 @@ fn align_self_and_justify_self_override_the_container() {
     );
     let t = d.layout();
     near(rect(&t, n[0]), (0.0, 40.0, 50.0, 20.0));
+}
+
+#[test]
+fn baseline_alignment_lines_up_first_baselines() {
+    let (d, c, n) = grid_with_text(
+        gd(|s| {
+            s.grid_template_columns = vec![px(200.0), px(200.0)];
+            s.align_items = AlignItems::Baseline;
+        }),
+        vec![(it(|_| {}), "a"), (it(|s| s.font_size = 32.0), "b")],
+    );
+    let t = d.layout();
+    let (ba, bbx) = (get(&t, n[0]), get(&t, n[1]));
+    assert!(approx(ba.lines[0].baseline, bbx.lines[0].baseline));
+    // Baselines are 14.4 (16 px) and 28.8 (32 px) below the margin box's top.
+    assert!(approx(bb(&t, n[0]).y, 14.4));
+    assert!(approx(bb(&t, n[1]).y, 0.0));
+    // The row is as tall as the group: 28.8 above plus 9.6 below.
+    assert!(approx(get(&t, c).dimensions.content.height, 38.4));
+    // Baseline alignment does not stretch.
+    assert!(approx(bb(&t, n[0]).height, 19.2));
+    assert!(approx(bb(&t, n[1]).height, 38.4));
+}
+
+#[test]
+fn baseline_alignment_shares_a_group_per_row() {
+    let (d, _, n) = grid_with_text(
+        gd(|s| {
+            s.grid_template_columns = vec![px(200.0), px(200.0)];
+            s.grid_template_rows = vec![fr(1.0), fr(1.0)];
+            s.align_items = AlignItems::Baseline;
+        }),
+        vec![
+            (it(|_| {}), "a"),
+            (it(|s| s.font_size = 32.0), "b"),
+            (it(|_| {}), "c"),
+            (it(|s| s.font_size = 32.0), "d"),
+        ],
+    );
+    let t = d.layout();
+    // Each row is 38.4 tall (28.8 above plus 9.6 below its own group).
+    assert!(approx(bb(&t, n[0]).y, 14.4));
+    assert!(approx(bb(&t, n[1]).y, 0.0));
+    assert!(approx(bb(&t, n[2]).y, 38.4 + 14.4));
+    assert!(approx(bb(&t, n[3]).y, 38.4));
+}
+
+#[test]
+fn a_baseline_group_that_overflows_flushes_to_the_row_end() {
+    let (d, _, n) = grid_with_text(
+        gd(|s| {
+            s.grid_template_columns = vec![px(200.0), px(200.0)];
+            s.grid_template_rows = vec![px(20.0)];
+            s.align_items = AlignItems::Baseline;
+        }),
+        vec![(it(|_| {}), "a"), (it(|s| s.font_size = 32.0), "b")],
+    );
+    let t = d.layout();
+    // 38.4 above plus below does not fit 20: the group's end sits at the row's end.
+    assert!(approx(bb(&t, n[0]).y, 20.0 - 9.6 - 14.4));
+    assert!(approx(bb(&t, n[1]).y, 20.0 - 38.4));
+}
+
+#[test]
+fn align_self_baseline_overrides_the_container() {
+    let (d, _, n) = grid_with_text(
+        gd(|s| {
+            s.grid_template_columns = vec![px(200.0), px(200.0)];
+            s.grid_template_rows = vec![px(100.0)];
+            s.align_items = AlignItems::End;
+        }),
+        vec![
+            (
+                it(|s| {
+                    s.align_self = Some(AlignItems::Baseline);
+                }),
+                "a",
+            ),
+            (it(|s| s.font_size = 32.0), "b"),
+        ],
+    );
+    let t = d.layout();
+    // The 16 px item is alone in its baseline group, so it starts at the row's top
+    // instead of being end-aligned; the 32 px item keeps the container's `end`.
+    assert!(approx(bb(&t, n[0]).y, 0.0));
+    assert!(approx(bb(&t, n[1]).y, 100.0 - 38.4));
+}
+
+#[test]
+fn the_baseline_of_an_item_without_text_is_its_bottom_edge() {
+    let (mut d, c, n) = grid_with_text(
+        gd(|s| {
+            s.grid_template_columns = vec![px(200.0), px(200.0)];
+            s.align_items = AlignItems::Baseline;
+        }),
+        vec![(
+            it(|s| {
+                s.width = LPA::Px(10.0);
+                s.height = LPA::Px(40.0);
+            }),
+            "",
+        )],
+    );
+    // The empty text makes no line box, so the box's baseline is the bottom of its border
+    // box. A 16 px run is added beside it.
+    let text = d.el(c, "div", it(|_| {}));
+    d.text(text, "t");
+    let t = d.layout();
+    assert!(approx(bb(&t, n[0]).y, 0.0));
+    assert!(approx(bb(&t, text).y, 40.0 - 14.4));
+    // The row is 40 above the baseline plus 4.8 below.
+    assert!(approx(get(&t, c).dimensions.content.height, 44.8));
+}
+
+#[test]
+fn auto_margins_disable_baseline_alignment() {
+    let (mut d, c, n) = grid_with_text(
+        gd(|s| {
+            s.grid_template_columns = vec![px(200.0), px(200.0)];
+            s.grid_template_rows = vec![px(100.0)];
+            s.align_items = AlignItems::Baseline;
+        }),
+        vec![(it(|s| s.margin.top = LPA::Auto), "a")],
+    );
+    let b = d.el(c, "div", it(|s| s.font_size = 32.0));
+    d.text(b, "b");
+    let t = d.layout();
+    // The auto top margin takes the free space (100 - 19.2), so the item joins no group.
+    assert!(approx(bb(&t, n[0]).y, 80.8));
+    assert!(approx(bb(&t, b).y, 0.0));
+}
+
+#[test]
+fn a_spanning_baseline_item_joins_no_single_row_group() {
+    let (mut d, c, n) = grid_with_text(
+        gd(|s| {
+            s.grid_template_columns = vec![px(200.0), px(200.0)];
+            s.grid_template_rows = vec![px(100.0), px(100.0)];
+            s.align_items = AlignItems::Baseline;
+        }),
+        vec![(it(|_| {}), "a"), (it(|_| {}), "c")],
+    );
+    let b = d.el(
+        c,
+        "div",
+        it(|s| {
+            s.font_size = 32.0;
+            s.grid_column = GridPlacement {
+                start: line(2),
+                end: span(1),
+            };
+            s.grid_row = GridPlacement {
+                start: line(1),
+                end: span(2),
+            };
+        }),
+    );
+    d.text(b, "b");
+    let t = d.layout();
+    // The spanning item and the single-row items have different row areas, so each is
+    // alone in its group and starts at the top of its area.
+    assert!(approx(bb(&t, n[0]).y, 0.0));
+    assert!(approx(bb(&t, b).y, 0.0));
+    assert!(approx(bb(&t, n[1]).y, 100.0));
 }
 
 #[test]

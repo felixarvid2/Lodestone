@@ -9,8 +9,9 @@
 //! `<area>-start` / `<area>-end` lines and `grid-area: <area>`), `span <n>` and `auto`
 //! (`grid-column`, `grid-row`, `grid-area` and the longhands), `row-gap` / `column-gap`,
 //! `justify-content` / `align-content`, `justify-items` / `align-items` / `justify-self` /
-//! `align-self`, auto margins on items, `order`, anonymous grid items for text, out-of-flow
-//! children, and the §11 track sizing algorithm.
+//! `align-self` (including first-baseline sharing groups per row, Box Alignment 3 §9), auto
+//! margins on items, `order`, anonymous grid items for text, out-of-flow children, and the §11
+//! track sizing algorithm.
 //!
 //! The steps, as in the spec:
 //! 0. The explicit grid ([`axis_template`]): an `auto-fill` / `auto-fit` repeat is expanded to
@@ -30,19 +31,28 @@
 //!    with items spanning one track first, then spanning items by growing span and the items
 //!    crossing flexible tracks last; free space maximizes the tracks (§11.6), flexible tracks
 //!    expand with the find-the-size-of-an-fr loop (§11.7), and `auto` tracks stretch (§11.8).
+//!    A row that holds baseline-aligned items is at least as tall as their baseline group
+//!    ([`baseline_groups`]).
 //! 3. `justify-content` / `align-content` distribute the free space of the container (Box
 //!    Alignment 3 §5) between the tracks, on top of the gaps ([`distributed_offsets`]); `normal`
 //!    and `stretch` stretch the `auto` tracks instead (§11.8). §6 alignment inside the grid
-//!    area, then the item gets its final layout.
+//!    area (the first baselines of a baseline group are lined up), then the item gets its final
+//!    layout.
 //!
 //! Deviations (each deliberate and bounded):
 //! - `justify-content` / `align-content`: `left` / `right` and the `safe` / `unsafe` keywords
 //!   are invalid at parse time. `flex-start` / `flex-end` act as `start` / `end`. `center` and
 //!   `end` overflow on the start side ("unsafe"); `space-between` with one track and every
 //!   `space-*` value without positive free space behave as `start`.
-//! - Baseline alignment (`align-items: baseline`) is not implemented: it behaves as `start`.
-//!   `justify-items` / `justify-self` do not accept it. `flex-start` / `flex-end` act as `start`
-//!   / `end`. Overflowing items are aligned "unsafe" (they may overflow on the start side).
+//! - Baseline alignment applies in the row axis only (`align-items` / `align-self`), as in
+//!   flexbox: `justify-items` / `justify-self: baseline` are invalid at parse time. A
+//!   baseline-sharing group holds the baseline-aligned items with the same row area, so an item
+//!   spanning several rows does not share a baseline with items that span only one of them. An
+//!   item without a line box uses the bottom of its border box as its baseline, and auto margins
+//!   disable baseline alignment. A group that does not fit in its row overflows on the start
+//!   side and is flushed against the row's end ("unsafe"). `flex-start` / `flex-end` act as
+//!   `start` / `end`. Overflowing items are aligned "unsafe" (they may overflow on the start
+//!   side).
 //! - `grid-template` / `grid` shorthands, `fit-content()`, subgrid and masonry are invalid at
 //!   parse time, so they never reach layout. The tracks of an auto repeat (and every other
 //!   track of the same list) must be fixed sizes, as in the grammar. In the intrinsic sizing of
@@ -1568,6 +1578,12 @@ struct GItem<'b> {
     row: Contrib,
     justify: AlignItems,
     align: AlignItems,
+    /// `align-self: baseline` with definite vertical margins: it joins its row's baseline group.
+    baseline_aligned: bool,
+    /// First baseline from the top of the margin box (see [`item_baseline`]).
+    baseline: f32,
+    /// The height of the margin box.
+    outer_h: f32,
     /// Used content width.
     width: f32,
     /// A percentage `height` / `min-height` / `max-height`: it needs its area's height.
@@ -1586,6 +1602,45 @@ fn is_pct(v: LengthPercentageAuto) -> bool {
         v,
         LengthPercentageAuto::Percent(_) | LengthPercentageAuto::Calc(_)
     )
+}
+
+/// A measured item's first baseline from the top of its margin box (the bottom of its border
+/// box when it has none; the item is measured with its margin box at the origin).
+fn item_baseline(m: &Measured<'_>) -> f32 {
+    m.baseline.unwrap_or_else(|| {
+        let bb = m.layout.dimensions.border_box();
+        finite(bb.y + bb.height)
+    })
+}
+
+/// The key of the baseline-sharing group of an item: the baseline-aligned items with the same
+/// row area share one (Box Alignment 3 §9).
+fn baseline_key(a: Area) -> (usize, usize) {
+    (a.row, a.rows)
+}
+
+/// Box Alignment 3 §9: the largest extents above and below the shared first baseline of each
+/// baseline-sharing group.
+fn baseline_groups(items: &[GItem<'_>]) -> HashMap<(usize, usize), (f32, f32)> {
+    let mut out: HashMap<(usize, usize), (f32, f32)> = HashMap::new();
+    for it in items.iter().filter(|i| i.baseline_aligned) {
+        let e = out.entry(baseline_key(it.area)).or_insert((0.0, 0.0));
+        e.0 = e.0.max(it.baseline);
+        e.1 = e.1.max(non_negative(it.outer_h - it.baseline));
+    }
+    out
+}
+
+/// The contribution of a baseline group to its row: its extent above plus its extent below.
+fn baseline_contribution(total: f32) -> Contrib {
+    let total = finite(non_negative(total));
+    Contrib {
+        min_content: total,
+        max_content: total,
+        minimum_auto: total,
+        minimum_other: total,
+        auto_min: false,
+    }
 }
 
 /// §6: where an item goes along one axis of its area: (offset of the margin box, start margin,
@@ -1898,6 +1953,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let pv = vertical_edges(st, cbw);
         let intr = self.content_intrinsic(node);
         let m = margins[1].unwrap_or(0.0) + margins[3].unwrap_or(0.0);
+        let align = st.align_self.unwrap_or(cs.align_items);
         GItem {
             node,
             area,
@@ -1908,7 +1964,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             col: column_contribution(st, intr, ph, m),
             row: Contrib::default(),
             justify: st.justify_self.unwrap_or(cs.justify_items),
-            align: st.align_self.unwrap_or(cs.align_items),
+            align,
+            // Auto margins take the free space, so they disable baseline alignment (§6).
+            baseline_aligned: align == AlignItems::Baseline
+                && margins[0].is_some()
+                && margins[2].is_some(),
+            baseline: 0.0,
+            outer_h: 0.0,
             width: 0.0,
             pct_height: is_pct(st.height) || is_pct(st.min_height) || is_pct(st.max_height),
             measured: None,
@@ -1916,15 +1978,26 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     }
 
     /// Lays every item out at its used width (auto height) and records its row contributions.
+    /// The row contributions of the baseline groups are known once every item is measured.
     #[inline(never)]
     fn grid_measure_items(&self, items: &mut [GItem<'_>], col_sizes: &[f32], col_pos: &[f32]) {
         for it in items.iter_mut() {
             let (_, area_w) = extent(col_sizes, col_pos, it.area.col, it.area.cols);
             it.width = used_width(it, area_w);
             let m = self.measure_item(it.node, it.width, None, area_w, None);
+            if it.baseline_aligned {
+                it.baseline = item_baseline(&m);
+                it.outer_h = finite(non_negative(m.layout.dimensions.margin_box().height));
+            }
             let natural = non_negative(m.layout.dimensions.content.height);
             it.row = row_contribution(&it.node.style, natural, it.pv, it.margin_sum(0, 2));
             it.measured = Some(m);
+        }
+        let groups = baseline_groups(items);
+        for it in items.iter_mut().filter(|i| i.baseline_aligned) {
+            if let Some(&(before, after)) = groups.get(&baseline_key(it.area)) {
+                it.row = baseline_contribution(before + after);
+            }
         }
     }
 
@@ -1939,6 +2012,20 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         area: FlexArea,
         child_cb: ContainingBlock,
     ) {
+        // The final layouts come first: where a baseline group's shared baseline goes follows
+        // from every item of the group.
+        for it in items.iter_mut() {
+            let (_, aw) = extent(col_sizes, col_pos, it.area.col, it.area.cols);
+            let (_, ah) = extent(row_sizes, row_pos, it.area.row, it.area.rows);
+            let forced = stretched_height(it, ah);
+            let m = self.grid_final_item(it, forced, aw, ah);
+            if it.baseline_aligned {
+                it.baseline = item_baseline(&m);
+                it.outer_h = finite(non_negative(m.layout.dimensions.margin_box().height));
+            }
+            it.measured = Some(m);
+        }
+        let groups = baseline_groups(items);
         let mut first: Option<((usize, usize), f32)> = None;
         for it in items.iter_mut() {
             let (cx, aw) = extent(col_sizes, col_pos, it.area.col, it.area.cols);
@@ -1955,13 +2042,32 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 .as_ref()
                 .map_or(0.0, |m| non_negative(m.layout.dimensions.content.height));
             let content_h = forced.unwrap_or(natural);
-            let (oy, mt, mb) = align_axis(
-                it.align,
-                ah - (content_h + it.pv + it.margin_sum(0, 2)),
-                it.margins[0],
-                it.margins[2],
-            );
-            let mut m = self.grid_final_item(it, forced, aw, ah);
+            let (oy, mt, mb) = match groups.get(&baseline_key(it.area)) {
+                Some(&(before, after)) if it.baseline_aligned => {
+                    // "Unsafe": a group that does not fit overflows on the start side and
+                    // is flushed against the row's end.
+                    let base = if before + after > ah {
+                        finite(ah - after)
+                    } else {
+                        before
+                    };
+                    (
+                        finite(base - it.baseline),
+                        it.margins[0].unwrap_or(0.0),
+                        it.margins[2].unwrap_or(0.0),
+                    )
+                }
+                _ => align_axis(
+                    it.align,
+                    ah - (content_h + it.pv + it.margin_sum(0, 2)),
+                    it.margins[0],
+                    it.margins[2],
+                ),
+            };
+            let mut m = match it.measured.take() {
+                Some(m) => m,
+                None => self.grid_final_item(it, forced, aw, ah),
+            };
             let margin = crate::EdgeSizes {
                 top: mt,
                 right: mr,
