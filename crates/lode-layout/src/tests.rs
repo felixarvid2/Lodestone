@@ -4,7 +4,7 @@
 //! `1.2 * size`), and lines may break after spaces.
 
 use lode_css::{
-    BoxSizing, Color, ComputedStyle, Display, Edges, LengthPercentage as LP,
+    BoxSizing, Color, ComputedStyle, Display, Edges, Float, LengthPercentage as LP,
     LengthPercentageAuto as LPA, LineHeight, Overflow, Position, StyledDocument, TextAlign,
     TextAlignLast, TextTransform, WhiteSpace,
 };
@@ -802,6 +802,119 @@ fn whitespace_only_block_has_no_lines() {
     assert!(get(&t, p).lines.is_empty());
     assert_eq!(get(&t, p).dimensions.content.height, 0.0);
     assert!(get(&t, empty).lines.is_empty());
+}
+
+/// A block with `float` and an explicit width.
+fn floated(side: Float, width: f32, height: f32) -> ComputedStyle {
+    ComputedStyle {
+        float: side,
+        width: LPA::Px(width),
+        height: LPA::Px(height),
+        ..block()
+    }
+}
+
+#[test]
+fn a_left_float_sits_at_the_left_edge_and_shortens_the_lines_after_it() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            width: LPA::Px(200.0),
+            ..block()
+        },
+    );
+    let f = d.el(p, "div", floated(Float::Left, 60.0, 19.2));
+    d.text(p, "aaa bbb ccc ddd eee fff ggg hhh iii jjj kkk");
+    let t = d.layout();
+    let fb = get(&t, f);
+    let r = fb.dimensions.border_box();
+    assert_eq!((r.x, r.y, r.width, r.height), (0.0, 0.0, 60.0, 19.2));
+    // The float splits the inline content into an anonymous block after it.
+    let pb = &get(&t, p).children[1];
+    // The first line starts beside the float, 140px wide (17 characters).
+    assert_eq!(
+        line_texts(pb),
+        ["aaa bbb ccc ddd", "eee fff ggg hhh iii jjj", "kkk"]
+    );
+    assert_eq!(pb.lines[0].rect.x, 60.0);
+    assert_eq!(pb.lines[0].rect.width, 140.0);
+    assert_eq!(pb.lines[0].fragments[0].origin.x, 60.0);
+    // The float ends at 19.2: the second line runs under it.
+    assert_eq!(pb.lines[1].rect.x, 0.0);
+    assert_eq!(pb.lines[1].rect.width, 200.0);
+    // The float does not add to the block's height (CSS 2.1 §10.6.7).
+    let content = get(&t, p).dimensions.content;
+    assert!(approx(content.height, 3.0 * 19.2));
+}
+
+#[test]
+fn a_right_float_sits_at_the_right_edge_and_shortens_the_lines() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            width: LPA::Px(200.0),
+            ..block()
+        },
+    );
+    let f = d.el(p, "div", floated(Float::Right, 60.0, 19.2));
+    d.text(p, "aaa bbb ccc ddd eee fff ggg hhh iii jjj kkk");
+    let t = d.layout();
+    let r = get(&t, f).dimensions.border_box();
+    assert_eq!((r.x, r.y, r.width, r.height), (140.0, 0.0, 60.0, 19.2));
+    let pb = &get(&t, p).children[1];
+    assert_eq!(
+        line_texts(pb),
+        ["aaa bbb ccc ddd", "eee fff ggg hhh iii jjj", "kkk"]
+    );
+    assert_eq!(pb.lines[0].rect.x, 0.0);
+    assert_eq!(pb.lines[0].rect.width, 140.0);
+    assert_eq!(pb.lines[1].rect.width, 200.0);
+}
+
+#[test]
+fn two_floats_shorten_the_line_from_both_edges() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            width: LPA::Px(200.0),
+            ..block()
+        },
+    );
+    d.el(p, "div", floated(Float::Left, 40.0, 19.2));
+    d.el(p, "div", floated(Float::Right, 40.0, 19.2));
+    d.text(p, "aaa bbb ccc ddd eee fff");
+    let t = d.layout();
+    let pb = &get(&t, p).children[2];
+    // 120px are left between them.
+    assert_eq!(pb.lines[0].rect.x, 40.0);
+    assert_eq!(pb.lines[0].rect.width, 120.0);
+    assert_eq!(line_texts(pb)[0], "aaa bbb ccc ddd");
+}
+
+#[test]
+fn a_float_between_blocks_keeps_them_in_flow() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let a = d.el(body, "p", block());
+    d.text(a, "one");
+    let f = d.el(body, "div", floated(Float::Left, 20.0, 40.0));
+    let b = d.el(body, "p", block());
+    d.text(b, "two");
+    let t = d.layout();
+    // Both blocks stay in flow; the float sits between them without moving them.
+    assert_eq!(get(&t, b).dimensions.border_box().y, 19.2);
+    let r = get(&t, f).dimensions.border_box();
+    assert_eq!((r.x, r.y, r.width, r.height), (0.0, 19.2, 20.0, 40.0));
+    assert_eq!(get(&t, a).dimensions.border_box().y, 0.0);
 }
 
 #[test]

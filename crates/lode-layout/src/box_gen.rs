@@ -39,7 +39,7 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use lode_css::{
-    ComputedStyle, Display, LengthPercentage, LengthPercentageAuto, Position, PseudoElement,
+    ComputedStyle, Display, Float, LengthPercentage, LengthPercentageAuto, Position, PseudoElement,
     StyledDocument, VerticalAlign, WhiteSpace,
 };
 use lode_dom::{Document, NodeData, NodeId};
@@ -65,6 +65,12 @@ pub(crate) struct BoxNode {
     /// Out-of-flow (`position: absolute | fixed`) child boxes, in tree order. They take no part
     /// in `content`, so normal flow and intrinsic sizing never see them.
     pub abs: Vec<AbsChild>,
+    /// Whether this block box floats (`float: left | right`): it is laid out beside the flow
+    /// instead of in it.
+    pub float: bool,
+    /// The memoized min-/max-content widths of the content box (see
+    /// [`crate::intrinsic`]): they depend only on the style and content of the box.
+    pub intrinsic: std::cell::Cell<Option<crate::intrinsic::Intrinsic>>,
 }
 
 /// An out-of-flow box and where it would have been in flow (its static position).
@@ -132,8 +138,15 @@ pub(crate) struct AtomicItem {
 enum Child {
     Inline(InlineItem),
     Block(BoxNode),
+    /// A floating block box (`float: left | right`): it breaks the inline run at its
+    /// position, like a block, but is laid out beside the flow instead of in it.
+    Float(BoxNode),
     /// An out-of-flow box (`position: absolute | fixed`).
     Abs(BoxNode),
+}
+
+fn is_float(s: &ComputedStyle) -> bool {
+    s.float != Float::None
 }
 
 fn is_out_of_flow(s: &ComputedStyle) -> bool {
@@ -176,6 +189,8 @@ impl Builder<'_> {
             content,
             marker: None,
             abs,
+            float: style.float != Float::None,
+            intrinsic: Cell::new(None),
         }
     }
 
@@ -235,6 +250,8 @@ impl Builder<'_> {
             content: BoxContent::Blocks(items),
             marker: None,
             abs,
+            float: false,
+            intrinsic: Cell::new(None),
         }
     }
 
@@ -269,7 +286,8 @@ impl Builder<'_> {
                     };
                     items.push(node);
                 }
-                Child::Block(b) | Child::Abs(b) => items.push(b),
+                // `float` has no effect on a flex item (CSS Flexbox 1 §3).
+                Child::Block(b) | Child::Abs(b) | Child::Float(b) => items.push(b),
                 Child::Inline(_) => {}
             }
         }
@@ -358,7 +376,9 @@ impl Builder<'_> {
                         Display::None => {}
                         Display::Block => {
                             let b = self.block(c, cs, depth + 1);
-                            out.push(if is_out_of_flow(cs) {
+                            out.push(if is_float(cs) {
+                                Child::Float(b)
+                            } else if is_out_of_flow(cs) {
                                 Child::Abs(b)
                             } else {
                                 Child::Block(b)
@@ -371,7 +391,9 @@ impl Builder<'_> {
                             let n = counter.next_value(value);
                             let mut b = self.block(c, cs, depth + 1);
                             b.marker = marker_spec(cs.list_style_type, n);
-                            out.push(if is_out_of_flow(cs) {
+                            out.push(if is_float(cs) {
+                                Child::Float(b)
+                            } else if is_out_of_flow(cs) {
                                 Child::Abs(b)
                             } else {
                                 Child::Block(b)
@@ -393,7 +415,9 @@ impl Builder<'_> {
                         }
                         Display::Flex => {
                             let b = self.block(c, cs, depth + 1);
-                            out.push(if is_out_of_flow(cs) {
+                            out.push(if is_float(cs) {
+                                Child::Float(b)
+                            } else if is_out_of_flow(cs) {
                                 Child::Abs(b)
                             } else {
                                 Child::Block(b)
@@ -453,6 +477,8 @@ impl Builder<'_> {
                     content,
                     abs,
                     marker: None,
+                    float: false,
+                    intrinsic: Cell::new(None),
                 }));
             }
             Display::InlineBlock => {
@@ -464,6 +490,8 @@ impl Builder<'_> {
                     content,
                     abs,
                     marker: None,
+                    float: false,
+                    intrinsic: Cell::new(None),
                 };
                 // The opacity of the inline elements around the box applies to it as a whole.
                 node.style.opacity = ps.opacity.clamp(0.0, 1.0) * alpha;
@@ -491,6 +519,8 @@ impl Builder<'_> {
                     content: BoxContent::Blocks(items),
                     abs: Vec::new(),
                     marker: None,
+                    float: false,
+                    intrinsic: Cell::new(None),
                 };
                 if ps.display == Display::Flex {
                     out.push(Child::Block(node));
@@ -594,7 +624,10 @@ fn group(
     doc: &Document,
 ) -> (BoxContent, Vec<AbsChild>) {
     let mut abs: Vec<AbsChild> = Vec::new();
-    if !children.iter().any(|c| matches!(c, Child::Block(_))) {
+    if !children
+        .iter()
+        .any(|c| matches!(c, Child::Block(_) | Child::Float(_)))
+    {
         let mut items = Vec::new();
         for c in children {
             match c {
@@ -603,7 +636,7 @@ fn group(
                     anchor: usize::from(!items.is_empty()),
                     node,
                 }),
-                Child::Block(_) => {}
+                Child::Block(_) | Child::Float(_) => {}
             }
         }
         return (BoxContent::Inline(items), abs);
@@ -632,6 +665,8 @@ fn group(
             content: BoxContent::Inline(items),
             marker: None,
             abs: Vec::new(),
+            float: false,
+            intrinsic: Cell::new(None),
         });
         for i in pending {
             if let Some(a) = abs.get_mut(i) {
@@ -642,7 +677,7 @@ fn group(
     for c in children {
         match c {
             Child::Inline(i) => run.push(i),
-            Child::Block(b) => {
+            Child::Block(b) | Child::Float(b) => {
                 flush(&mut run, &mut blocks, &mut abs, &mut after_run);
                 blocks.push(b);
             }
@@ -683,6 +718,8 @@ fn flush_anonymous(
         content: BoxContent::Inline(taken),
         marker: None,
         abs: Vec::new(),
+        float: false,
+        intrinsic: Cell::new(None),
     });
 }
 

@@ -2203,6 +2203,60 @@ fn absolute_and_fixed_compute_and_blockify() {
 }
 
 #[test]
+fn float_values_compute_blockify_and_reject_invalid() {
+    assert_eq!(
+        one_div_style("div { position: relative }").float,
+        Float::None
+    );
+    for (v, want) in [
+        ("left", Float::Left),
+        ("right", Float::Right),
+        ("none", Float::None),
+    ] {
+        let css = format!("div {{ float: {v} }}");
+        assert!(author(&css).diagnostics().is_empty(), "{v}");
+        assert_eq!(one_div_style(&css).float, want, "{v}");
+    }
+    // CSS 2.1 §9.7: a floated box is blockified.
+    for (d, want) in [
+        ("inline", Display::Block),
+        ("inline-block", Display::Block),
+        ("block", Display::Block),
+        ("list-item", Display::ListItem),
+    ] {
+        let css = format!("div {{ float: left; display: {d} }}");
+        assert_eq!(one_div_style(&css).display, want, "{d}");
+    }
+    // An absolutely positioned box does not float (§9.7).
+    for p in ["absolute", "fixed"] {
+        let css = format!("div {{ float: left; position: {p} }}");
+        assert_eq!(one_div_style(&css).float, Float::None, "{p}");
+    }
+    // The `inline-start` / `inline-end` values are not supported.
+    for v in ["inline-start", "inline-end", "bogus"] {
+        assert!(
+            !author(&format!("div {{ float: {v} }}"))
+                .diagnostics()
+                .is_empty(),
+            "{v}"
+        );
+    }
+}
+
+#[test]
+fn float_is_not_inherited_but_can_be_inherited() {
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[]);
+    let inner = el(&mut d, outer, "span", &[]);
+    let st = only(&d, "div { float: left }");
+    assert_eq!(st.get(inner).unwrap().float, Float::None);
+    let st = only(&d, "div { float: left } span { float: inherit }");
+    assert_eq!(st.get(inner).unwrap().float, Float::Left);
+    let st = only(&d, "div { float: left } span { float: initial }");
+    assert_eq!(st.get(inner).unwrap().float, Float::None);
+}
+
+#[test]
 fn position_and_offsets_are_not_inherited_but_can_be_forced() {
     let (mut d, _, _, body) = skeleton("");
     let outer = el(&mut d, body, "div", &[]);

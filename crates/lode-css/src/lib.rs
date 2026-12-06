@@ -411,6 +411,19 @@ pub enum Position {
     Fixed,
 }
 
+/// `float` (CSS 2.1 §9.5.1). Not inherited. A floated box is out of normal flow: it is laid
+/// out at the current position and the lines of the block that contains it are shortened
+/// around it. Its `display` is blockified (§9.7), and an absolutely positioned box does not
+/// float (§9.7). The `inline-start` / `inline-end` values are not supported (the declaration
+/// is invalid); floats are only laid out for block boxes.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum Float {
+    #[default]
+    None,
+    Left,
+    Right,
+}
+
 /// `text-overflow` (CSS Overflow 3 §5.1, CSS UI 3): what a block with `overflow` other than
 /// `visible` shows where a line overflows its content box at the end. Not inherited. The
 /// two-value syntax and `<string>` values are not supported (the declaration is invalid).
@@ -763,6 +776,9 @@ pub struct ComputedStyle {
     pub opacity: f32,
     /// `static`, `relative`, `sticky`, `absolute` or `fixed` (not inherited).
     pub position: Position,
+    /// `left`, `right` or `none` (not inherited). It is `None` on an absolutely positioned
+    /// box (§9.7).
+    pub float: Float,
     /// `z-index`: `None` is `auto`, `Some(n)` an integer (clamped to the `i32` range; not
     /// inherited). It only matters on boxes whose `position` is not `Static`.
     pub z_index: Option<i32>,
@@ -871,6 +887,7 @@ impl Default for ComputedStyle {
             text_decorations: Vec::new(),
             opacity: 1.0,
             position: Position::Static,
+            float: Float::None,
             z_index: None,
             inset: Edges::all(LengthPercentageAuto::Auto),
             flex_direction: FlexDirection::Row,

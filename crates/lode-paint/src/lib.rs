@@ -1049,16 +1049,22 @@ fn overflow_clip_rect_of(padding_box: Rect, clip_x: bool, clip_y: bool) -> Rect 
     r
 }
 
-/// Queues the in-flow content of `b`, in painting order: the list marker, the lines (text,
-/// inline element fragments and atomic inline boxes) then the children. Layered boxes are left
-/// out: the stacking context paints them in z-order.
+/// Whether `b` is a float (`float: left | right`) laid out beside the flow of its parent.
+fn is_float(b: &lode_layout::LayoutBox) -> bool {
+    b.style.float != lode_css::Float::None
+}
+
+/// Queues the in-flow content of `b`, in painting order: the floats, the list marker and the
+/// lines (text, inline element fragments and atomic inline boxes), then the children. Floats are
+/// painted before the in-flow content (CSS 2.1 Appendix E §E.2 steps 4 and 5). Layered boxes are
+/// left out: the stacking context paints them in z-order.
 fn push_content<'a>(stack: &mut Vec<Work<'a>>, b: &'a lode_layout::LayoutBox) {
-    // Pushed in reverse: children last, lines first.
+    // Pushed in reverse: children last, lines first, floats first of all.
     stack.extend(
         b.children
             .iter()
             .rev()
-            .filter(|c| !is_layered(c))
+            .filter(|c| !is_layered(c) && !is_float(c))
             .map(Work::Box),
     );
     for line in b.lines.iter().rev() {
@@ -1080,6 +1086,15 @@ fn push_content<'a>(stack: &mut Vec<Work<'a>>, b: &'a lode_layout::LayoutBox) {
         stack.extend(boxes.map(Work::InlineBox));
     }
     stack.push(Work::Marker(b));
+    // Floats are painted before the lines and the other children (pushed last, so they are
+    // popped first), in tree order.
+    stack.extend(
+        b.children
+            .iter()
+            .rev()
+            .filter(|c| !is_layered(c) && is_float(c))
+            .map(Work::Box),
+    );
 }
 
 /// Emits the outer (`inset == false`) or inset `box-shadow` layers of `b`, last layer first

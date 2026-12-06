@@ -45,7 +45,9 @@
 //! `visible` as they belong to the viewport. There are no
 //! scrollbars: `scroll` and `auto` behave like `hidden`.
 //!
-//! Not supported in milestone 1: floats, `inline-grid` /
+//! `float: left | right` is supported for block boxes (part 1: no `clear`).
+//!
+//! Not supported in milestone 1: `clear`, `inline-grid` /
 //! `inline-table` (they compute to `inline`), tables,
 //! `list-style-position: inside`, list images, scrollable overflow, replaced
 //! elements (`<img>`), painting of
@@ -262,6 +264,18 @@ pub struct LayoutBox {
     pub marker: Option<ListMarker>,
 }
 
+/// A float laid out in the flow of a block: the side it floats on and its margin box, in
+/// document px. The lines of the block are shortened around floats their top edge lies in
+/// (CSS 2.1 §9.5).
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct PlacedFloat {
+    pub side: lode_css::Float,
+    pub left: f32,
+    pub right: f32,
+    pub top: f32,
+    pub bottom: f32,
+}
+
 /// The result of laying out a document.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayoutTree {
@@ -313,7 +327,14 @@ pub(crate) fn layout_with<T: TextSystem>(
             abs_count: std::cell::Cell::new(0),
             flex_budget: std::cell::Cell::new(flex::MAX_FLEX_RELAYOUTS),
         };
-        let r = engine.layout_block(&root_box, cb, 0.0, CollapsedMargin::default(), Flow::Root);
+        let r = engine.layout_block(
+            &root_box,
+            cb,
+            0.0,
+            CollapsedMargin::default(),
+            Flow::Root,
+            &[],
+        );
         let mut laid_out = r.layout;
         block::apply_relative(&mut laid_out, cb);
         // Out-of-flow boxes without a positioned ancestor, and every `fixed` one, use the

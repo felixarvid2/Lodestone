@@ -21,12 +21,10 @@
 //!   act as `auto`, percentage limits are ignored and percentage padding and
 //!   margins resolve against 0.
 //!
-//! Cost: each `inline-block` memoizes its content measure in its
-//! [`AtomicItem`], and boxes that are not atomic are measured only as part of
-//! their nearest atomic ancestor, which happens once. Every box and text run is
-//! therefore measured at most once per layout, so nesting cannot make this
-//! super-linear, and recursion depth is bounded by the box tree depth (at most
-//! [`crate::MAX_DEPTH`]).
+//! Cost: every box memoizes its content measure in its `intrinsic` cell and each
+//! `inline-block` in its [`AtomicItem`], so each box and text run is measured at
+//! most once per layout: nesting cannot make this super-linear, and recursion
+//! depth is bounded by the box tree depth (at most [`crate::MAX_DEPTH`]).
 
 use lode_text::FontId;
 
@@ -108,9 +106,20 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         self.content_intrinsic(b)
     }
 
-    /// Min-/max-content widths of the content box of `b`.
+    /// Min-/max-content widths of the content box of `b`, memoized in `b`: they depend only
+    /// on the box's style and content, so nested flex containers measure each subtree once.
     #[inline(never)]
     pub(crate) fn content_intrinsic(&self, b: &BoxNode) -> Intrinsic {
+        if let Some(i) = b.intrinsic.get() {
+            return i;
+        }
+        let i = self.measure(b);
+        b.intrinsic.set(Some(i));
+        i
+    }
+
+    #[inline(never)]
+    fn measure(&self, b: &BoxNode) -> Intrinsic {
         match &b.content {
             // A single-line flex container in a row is as wide as its items side by side (the
             // sum of their contributions, CSS Flexbox 1 §9.9.1 simplified: flex factors and
@@ -138,9 +147,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 }
                 Intrinsic::new(non_negative(finite(acc.min)), non_negative(finite(acc.max)))
             }
-            BoxContent::Blocks(children) => children.iter().fold(Intrinsic::default(), |acc, c| {
-                acc.union(outer(&c.style, || self.content_intrinsic(c)))
-            }),
+            // A float is out of flow: it does not add to its parent's intrinsic widths.
+            BoxContent::Blocks(children) => children
+                .iter()
+                .filter(|c| !c.float)
+                .fold(Intrinsic::default(), |acc, c| {
+                    acc.union(outer(&c.style, || self.content_intrinsic(c)))
+                }),
             BoxContent::Inline(items) => self.inline_intrinsic(items, b.style.text_indent),
         }
     }

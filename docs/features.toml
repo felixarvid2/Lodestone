@@ -238,7 +238,8 @@ demo = "layout"
 
 [[category.feature]]
 name = "Floats and `clear`"
-status = "planned"
+status = "partial"
+note = "`float: left | right | none` on block boxes (blockified, `none` on absolutely positioned boxes) with shrink-to-fit widths against the left/right content edge, margins that do not collapse, no effect on the flow position or the parent's height, and lines shortened around the float's margin box when their top edge lies in it; floats paint before the parent's lines and children. At most 1000 floats per block. Not supported: `clear`, floated flex items (no effect), `inline-start`/`inline-end`"
 
 [[category.feature]]
 name = "`vertical-align`"

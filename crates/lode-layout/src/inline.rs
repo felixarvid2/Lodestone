@@ -81,7 +81,7 @@ use crate::text_system::{TextSystem, finite, font_query, font_size, non_negative
 use crate::whitespace::{OBJECT_REPLACEMENT, Paragraph, process};
 use crate::{
     AtomicInline, DecorationKind, DecorationLine, EdgeSizes, InlineBoxFragment, LayoutBox, LineBox,
-    Point, Rect, TextFragment, translate,
+    PlacedFloat, Point, Rect, TextFragment, translate,
 };
 
 /// Tolerance when testing whether content fits on a line.
@@ -99,6 +99,7 @@ pub(crate) fn layout_inline<T: TextSystem>(
     engine: &BlockLayout<'_, T>,
     (x, y, width): (f32, f32, f32),
     cb_height: Option<f32>,
+    floats: &[PlacedFloat],
 ) -> Vec<LineBox> {
     let text = engine.text;
     let paragraphs = process(items, engine.doc);
@@ -122,6 +123,7 @@ pub(crate) fn layout_inline<T: TextSystem>(
         y,
         width,
         indent: resolve_indent(block_style.text_indent, width),
+        floats,
         lines: Vec::new(),
     };
     for p in &paragraphs {
@@ -270,6 +272,7 @@ fn layout_atomic<T: TextSystem>(
         0.0,
         CollapsedMargin::default(),
         Flow::Atomic { width },
+        &[],
     );
     let m = r.layout.dimensions.margin_box();
     let height = finite(m.height);
@@ -340,6 +343,9 @@ struct InlineContext<'a, T> {
     width: f32,
     /// `text-indent`: applies to the first line of the context only (px, may be negative).
     indent: f32,
+    /// The floats of the containing block's flow: the lines whose top edge lies in their
+    /// vertical extent are shortened around them (CSS 2.1 §9.5).
+    floats: &'a [PlacedFloat],
     lines: Vec<LineBox>,
 }
 
@@ -353,14 +359,36 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }
     }
 
-    /// Available width of the line being built (the indent is taken off the first line).
-    fn line_width(&self) -> f32 {
-        non_negative(self.width - self.line_indent())
+    /// How far the floats that the line being built runs into take off its left and right
+    /// edges: a line is shortened by the floats its top edge lies in. Left floats move the left
+    /// edge, right floats the right one.
+    fn exclusion(&self) -> (f32, f32) {
+        let (x, width) = (self.x + self.line_indent(), self.width - self.line_indent());
+        let (mut left, mut right) = (0.0f32, 0.0f32);
+        for f in self.floats {
+            if f.top > self.y || self.y >= f.bottom {
+                continue;
+            }
+            match f.side {
+                lode_css::Float::Left => left = left.max(finite(f.right - x)),
+                lode_css::Float::Right => right = right.max(finite(x + width - f.left)),
+                lode_css::Float::None => {}
+            }
+        }
+        (non_negative(left), non_negative(right))
     }
 
-    /// Left edge of the line being built.
+    /// Available width of the line being built (the indent and the floats it runs into are
+    /// taken off it).
+    fn line_width(&self) -> f32 {
+        let (left, right) = self.exclusion();
+        non_negative(self.width - self.line_indent() - left - right)
+    }
+
+    /// Left edge of the line being built (beside a left float, when there is one).
     fn line_x(&self) -> f32 {
-        finite(self.x + self.line_indent())
+        let (left, _) = self.exclusion();
+        finite(self.x + self.line_indent() + left)
     }
 
     fn item_style(&self, item: usize) -> Option<&ComputedStyle> {

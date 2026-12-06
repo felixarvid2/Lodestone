@@ -288,8 +288,20 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `text-top` / `text-bottom` use the font ascent / descent (the margin box for an inline-block),
   extra height from a `top` / `bottom` box is added below the baseline, and table cells are not
   supported (no tables).
-- Not supported: floats.
-- Floats: **Planned**
+- Floats: **Implemented** (part 1). `float: left | right | none` (not inherited; `inline-start` /
+  `inline-end` are invalid) on block boxes: the `display` is blockified and an absolutely
+  positioned box does not float (CSS 2.1 §9.7). The box is laid out at the current flow position
+  (the top of the next line box) with the §10.3.5 width (shrink-to-fit when `auto`, clamped by
+  `min-*` / `max-*`) against the left or right content edge of its containing block; auto margins
+  are 0, its margins do not collapse with anything, it does not advance the flow or the parent's
+  height, and it establishes a block formatting context. The lines of the block whose top edge
+  lies in a float's margin box are shortened around it and its left edge moves beside a left float
+  (lines of anonymous blocks included). Floats paint before their parent's lines and children.
+  Deviations: only block boxes float (a floated flex container is laid out in flow, `float` has
+  no effect on flex items), a line is shortened when its top edge is inside the float (not when
+  any part of the line overlaps it), the lines of a nested block are not shortened by an
+  ancestor's float, and at most 1 000 floats are laid out per block. `clear` and the block
+  formatting context that floats establish for the flow around them are part 2.
 - `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
   `right` and `top` over `bottom`): **Implemented**. The box and its descendants are offset after
   layout without affecting siblings. Deviations: only block-level boxes are offset (a relatively

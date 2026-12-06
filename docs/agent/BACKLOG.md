@@ -88,7 +88,18 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 - [x] `display: inline-block` (shrink-to-fit width, baseline alignment). Done: atomic inline with
   memoized intrinsic sizing; inline-grid and inline-table still compute as inline.
 - [x] `position: relative` with `top`, `left`, `right` and `bottom`. Done: offsets applied after layout; absolute/fixed/sticky compute to static.
-- [ ] Floats, part 1: `float: left|right` for block boxes, with lines shortened around floats.
+- [x] Floats, part 1: `float: left|right` for block boxes, with lines shortened around floats.
+  Done: `float` parses and computes (`Float`, blockified per CSS 2.1 §9.7, `none` on absolutely
+  positioned boxes); a float is laid out at the current flow position with a shrink-to-fit width
+  against the left/right content edge, its margins do not collapse, it does not advance the flow
+  or the parent's height, and the lines whose top edge lies in its margin box are shortened
+  (at most 1 000 floats per block). Floats paint before their parent's lines and children.
+  Deviations: only block boxes float (no effect on flex items or inline content), no `clear`
+  (part 2), and a line is shortened when its top edge is inside the float, not when any part of
+  it overlaps. Also fixed the slow `fuzz-smoke` input the check reported (nested wrapping flex
+  containers: intrinsic sizing repeated per level) by memoizing each box's content measure. Tests:
+  2 in `lode-css`, 4 in `lode-layout`, 3 end-to-end in `crates/lodestone/tests/floats.rs`, and a
+  regression test in `lode-fuzz/tests/regressions.rs`.
 - [ ] Floats, part 2: `clear` and the block formatting context that floats establish.
 - [x] `text-indent` and `letter-spacing`. Done: first-line indent (length, percentage, calc, negative)
   and per-cluster spacing in layout widths and painted advances; `hanging` and `each-line` are invalid.

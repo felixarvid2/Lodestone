@@ -2,16 +2,16 @@
 
 ## Status
 
-Last updated: 2026-12-05
+Last updated: 2026-12-06
 
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1135 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1145 passed,
   0 failed, 0 ignored.
-  - lode-css 293 (75 unit, 133 in `tests/css.rs`, 22 in `tests/calc.rs`, 40 in
+  - lode-css 295 (75 unit, 135 in `tests/css.rs`, 22 in `tests/calc.rs`, 40 in
     `tests/custom_properties.rs`, 13 in `tests/layer.rs`, 10 in `tests/pseudo.rs`), lode-dom 8,
-    lode-fuzz 18 (3 unit, 15 in `tests/regressions.rs`), lode-html 59 (24 unit, 34 robustness, 1
-    html5lib conformance harness), lode-layout 350, lode-paint 190, lode-text 12, lode-shell 13 (6
-    unit, 7 CLI), lodestone 192 (64 API tests, 6 in `tests/absolute_position.rs`, 12 in
-    `tests/borders.rs`, 8 in `tests/box_shadow.rs`, 3 in `tests/font_units.rs`, 7 in
+    lode-fuzz 19 (3 unit, 16 in `tests/regressions.rs`), lode-html 59 (24 unit, 34 robustness, 1
+    html5lib conformance harness), lode-layout 354, lode-paint 190, lode-text 12, lode-shell 13 (6
+    unit, 7 CLI), lodestone 195 (64 API tests, 6 in `tests/absolute_position.rs`, 12 in
+    `tests/borders.rs`, 8 in `tests/box_shadow.rs`, 3 in `tests/floats.rs`, 3 in `tests/font_units.rs`, 7 in
     `tests/generated_content.rs`, 14 in `tests/gradients.rs`, 15 in `tests/hit_test.rs`, 3 in
     `tests/justify.rs`, 6 in `tests/overflow.rs`, 7 in `tests/sticky.rs`, 3 in
     `tests/text_overflow.rs`, 18 in `tests/transforms.rs`, 7 in `tests/vertical_align.rs`, 11 in
@@ -81,6 +81,9 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
   - Duplicate classes made selector matching quadratic: 80 KB took 2.9 s; now 0.02 s.
   - Selector matching cost rules times depth per element: 241 KB took 47 s; now 0.51 s, using an
     ancestor counting Bloom filter and budgets (see [SECURITY_MODEL.md](SECURITY_MODEL.md)).
+  - Intrinsic sizing was repeated for every nested flex container: a 62 KB input (fuzzer pipeline,
+    seed 1, iteration 4427; 150 nested wrapping flex containers) took 1.8 s to lay out. Each box
+    now memoizes its content measure, and it takes 27 ms (release, in-crate measurement).
   - Each frame cost as much as the whole document. Rendering now translates and culls; it is still
     linear in the number of display items per frame.
 - Adversarial pages can hit the matching budget. Selectors that still need an ancestor walk then

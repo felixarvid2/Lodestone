@@ -1,8 +1,8 @@
 //! Reproducers and adversarial inputs for the engine, run through the same entry points the
-//! fuzzer uses. No crash or hang was found by `lode-fuzz` so far (see docs/agent/BACKLOG.md),
-//! so these are hand-picked inputs for the newer features (calc, var(), @media, selectors,
-//! opacity layers, overflow clipping, border-radius, relative offsets, list markers). When
-//! the fuzzer finds a failure, add its minimized input here.
+//! fuzzer uses: hand-picked inputs for the newer features (calc, var(), @media, selectors,
+//! opacity layers, overflow clipping, border-radius, relative offsets, list markers) and the
+//! inputs `lode-fuzz` found slow (nested flex containers). When the fuzzer finds a failure,
+//! add its minimized input here.
 //!
 //! Each test asserts "no panic" (any panic fails the test) and completion within a budget.
 
@@ -262,4 +262,38 @@ fn nested_flex_containers() {
             &page("", &nest("li", style, 400, "x y z")),
         );
     }
+}
+
+/// Found by `lode-fuzz` (pipeline, seed 1, iteration 4427, 62 KB): 150 nested wrapping flex
+/// containers holding flex items that are flex containers again. Intrinsic sizing measured
+/// every subtree once per level, so layout took 1.8 s; each box now memoizes its measure.
+#[test]
+fn nested_flex_containers_are_measured_once() {
+    let mut body = String::new();
+    for _ in 0..150 {
+        body.push_str(
+            "<div style=\"display:flex;flex-wrap:wrap;gap:1e30px 5%;\
+             align-content:space-evenly;height:1e7px\">",
+        );
+    }
+    for _ in 0..600 {
+        body.push_str(
+            "<span style=\"display:flex;flex:1 1 0%;align-items:baseline;margin:auto\">x</span>",
+        );
+    }
+    for _ in 0..150 {
+        body.push_str("</div>");
+    }
+    let html = format!("<!DOCTYPE html><body style=margin:0>{body}");
+    let t = Instant::now();
+    for ctl in [[0u8; 6], [1, 100, 100, 200, 255, 0]] {
+        let mut v = ctl.to_vec();
+        v.extend_from_slice(html.as_bytes());
+        fuzz_pipeline(&v);
+    }
+    let elapsed = t.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "nested flex: took {elapsed:?}"
+    );
 }

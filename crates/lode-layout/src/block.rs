@@ -42,7 +42,7 @@ use crate::inline::{layout_inline, vertical_metrics};
 use crate::intrinsic::Intrinsic;
 use crate::list::place_marker;
 use crate::text_system::{MAX_COORD, TextSystem, finite, non_negative};
-use crate::{Dimensions, EdgeSizes, LayoutBox, LineBox, ListMarker, Rect, translate};
+use crate::{Dimensions, EdgeSizes, LayoutBox, LineBox, ListMarker, PlacedFloat, Rect, translate};
 
 /// A set of adjoining margins being collapsed: the largest positive and the
 /// most negative margin seen so far.
@@ -89,6 +89,10 @@ pub(crate) struct ContainingBlock {
 /// out once, so this bounds the work they cause (see docs/SECURITY_MODEL.md).
 pub(crate) const MAX_ABS_BOXES: usize = 10_000;
 
+/// Most floats laid out in the flow of one block; further ones generate no box. Bounds the
+/// work an adversarial document can cause while shrinking lines.
+pub(crate) const MAX_FLOATS: usize = 1_000;
+
 /// An out-of-flow box waiting for its containing block, with its static position (the margin
 /// box's top-left corner where it would have been in flow, absolute px).
 pub(crate) struct PendingAbs<'b> {
@@ -132,6 +136,10 @@ pub(crate) enum Flow {
     /// used content height (the main size or the stretched cross size decided by the flex
     /// algorithm; `min-height` / `max-height` were applied there).
     Flex { width: f32, height: Option<f32> },
+    /// A float (`float: left | right`): its used content width is already decided (shrink-to-
+    /// fit when `width` is `auto`), auto margins are 0 and it takes no part in margin
+    /// collapsing; it establishes a block formatting context.
+    Float { width: f32 },
     /// An out-of-flow box with its geometry decided; it establishes a block formatting context.
     Abs(AbsFlow),
 }
@@ -213,15 +221,16 @@ fn geometry(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Geometry 
     };
     // A flex container establishes an independent formatting context: its margins do not
     // collapse with its children's.
-    g.separated_top = is_root || g.is_flex || pt > 0.0 || bt > 0.0;
-    g.separated_bottom = is_root || g.is_flex || pb > 0.0 || bb > 0.0;
+    let float = matches!(flow, Flow::Float { .. });
+    g.separated_top = is_root || g.is_flex || float || pt > 0.0 || bt > 0.0;
+    g.separated_bottom = is_root || g.is_flex || float || pb > 0.0 || bb > 0.0;
     let transformed = !style.transform.is_empty();
     g.claims = match flow {
         Flow::Root => false,
         Flow::Normal | Flow::Flex { .. } => {
             matches!(style.position, Position::Relative | Position::Sticky) || transformed
         }
-        Flow::Atomic { .. } | Flow::Abs(_) => true,
+        Flow::Atomic { .. } | Flow::Abs(_) | Flow::Float { .. } => true,
     };
     g.takes_fixed = transformed && !matches!(flow, Flow::Root);
     g
@@ -243,6 +252,11 @@ struct Flowed<'b> {
     first_baseline: Option<f32>,
     /// Index of the next out-of-flow child of the box to record.
     next_abs: usize,
+    /// The floats of an enclosing block's flow: an anonymous block (an inline run of its
+    /// parent) is shortened by them (CSS 2.1 §9.5).
+    inherited: Vec<PlacedFloat>,
+    /// The floats laid out in this box's flow so far, in tree order.
+    floats: Vec<PlacedFloat>,
 }
 
 impl<'b> Flowed<'b> {
@@ -265,6 +279,8 @@ impl<'b> Flowed<'b> {
             baseline: None,
             first_baseline: None,
             next_abs: 0,
+            floats: Vec::new(),
+            inherited: Vec::new(),
         }
     }
 
@@ -471,7 +487,7 @@ fn solve_width(
 /// with `width: min-width` (so `min-width` wins over `max-width`).
 fn horizontal(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Horizontal {
     let cbw = cb.width;
-    if let Flow::Atomic { width } | Flow::Flex { width, .. } = flow {
+    if let Flow::Atomic { width } | Flow::Flex { width, .. } | Flow::Float { width } = flow {
         let pl = resolve_lp(style.padding.left, cbw);
         let bl = non_negative(style.border_width.left);
         let ml = resolve_margin(style.margin.left, cbw).unwrap_or(0.0);
@@ -538,10 +554,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         y: f32,
         incoming: CollapsedMargin,
         flow: Flow,
+        inherited: &[PlacedFloat],
     ) -> BlockResult<'b> {
         let g = geometry(&b.style, cb, flow);
         let top_set = incoming.join(g.mt);
         let mut st = Flowed::new(&g, y, top_set);
+        st.inherited = inherited.to_vec();
         self.flow_content(b, &g, y, top_set, &mut st);
         self.close_block(b, &g, y, top_set, st)
     }
@@ -589,8 +607,27 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
             BoxContent::Blocks(boxes) => {
                 for (i, child) in boxes.iter().enumerate() {
-                    st.record_abs(b, g, i, finite(st.cursor + st.pending.resolve()));
-                    let r = self.layout_block(child, child_cb, st.cursor, st.pending, Flow::Normal);
+                    let y = finite(st.cursor + st.pending.resolve());
+                    st.record_abs(b, g, i, y);
+                    if child.float {
+                        // A float is placed beside the flow at the current position; it does
+                        // not move the cursor and its margins do not collapse with anything.
+                        self.place_float(st, g, child, y, child_cb);
+                        continue;
+                    }
+                    let floats: &[PlacedFloat] = if child.kind == crate::BoxKind::AnonymousBlock {
+                        &st.floats
+                    } else {
+                        &[]
+                    };
+                    let r = self.layout_block(
+                        child,
+                        child_cb,
+                        st.cursor,
+                        st.pending,
+                        Flow::Normal,
+                        floats,
+                    );
                     st.absorb(r, child_cb);
                 }
                 st.record_abs(b, g, usize::MAX, finite(st.cursor + st.pending.resolve()));
@@ -606,6 +643,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 let ellipsis = style.text_overflow == lode_css::TextOverflow::Ellipsis
                     && (style.overflow_x != lode_css::Overflow::Visible
                         || b.kind == crate::BoxKind::AnonymousBlock);
+                let floats: &[PlacedFloat] = if st.floats.is_empty() {
+                    &st.inherited
+                } else {
+                    &st.floats
+                };
                 st.lines = layout_inline(
                     items,
                     style,
@@ -613,6 +655,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     self,
                     (g.h.content_x, start, g.h.width),
                     g.specified_height,
+                    floats,
                 );
                 st.first_baseline = st.lines.first().map(|l| l.baseline);
                 if let Some(last) = st.lines.last() {
@@ -625,6 +668,75 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 st.record_abs(b, g, usize::MAX, finite(st.cursor.max(start)));
             }
         }
+    }
+
+    /// The used content width of a float (CSS 2.1 §10.3.5): `width` when it is not `auto`,
+    /// else shrink-to-fit (`min(max(min-content, available), max-content)`), clamped by
+    /// `min-width` / `max-width`. Auto margins are 0, so only the content width is decided
+    /// here.
+    fn float_width(&self, node: &BoxNode, available: f32) -> f32 {
+        let style = &node.style;
+        let cbw = non_negative(available);
+        let hedges = resolve_lp(style.padding.left, cbw)
+            + resolve_lp(style.padding.right, cbw)
+            + non_negative(style.border_width.left)
+            + non_negative(style.border_width.right);
+        let size = |v| content_size(v, Some(cbw), hedges, style.box_sizing);
+        let intrinsic = self.box_intrinsic(node);
+        let used = match size(style.width) {
+            Some(w) => w,
+            None => {
+                let a = non_negative(finite(cbw - hedges));
+                intrinsic.min.max(a).min(intrinsic.max)
+            }
+        };
+        let max = size(style.max_width).map_or(used, |m| used.min(m));
+        finite(max.max(size(style.min_width).unwrap_or(0.0)))
+    }
+
+    /// Lays out the float `child` with its margin box at `y`, against the left or right
+    /// content edge of `g`, and records it in `st` (CSS 2.1 §9.5.1). The lines that follow
+    /// are shortened around its margin box by [`crate::inline`].
+    fn place_float<'b>(
+        &self,
+        st: &mut Flowed<'b>,
+        g: &Geometry,
+        child: &'b BoxNode,
+        y: f32,
+        cb: ContainingBlock,
+    ) {
+        if st.floats.len() >= MAX_FLOATS {
+            return;
+        }
+        let width = self.float_width(child, g.h.width);
+        let r = self.layout_block(
+            child,
+            cb,
+            y,
+            CollapsedMargin::default(),
+            Flow::Float { width },
+            &[],
+        );
+        let mut layout = r.layout;
+        // Laid out against the left content edge: a right float moves to the opposite one.
+        let dx = match child.style.float {
+            lode_css::Float::Right => {
+                let m = layout.dimensions.margin_box();
+                finite(g.h.content_x + g.h.width - (m.x + m.width))
+            }
+            _ => 0.0,
+        };
+        translate(&mut layout, dx, 0.0);
+        st.abs.extend(r.abs);
+        let m = layout.dimensions.margin_box();
+        st.floats.push(PlacedFloat {
+            side: child.style.float,
+            left: finite(m.x),
+            right: finite(m.x + m.width),
+            top: finite(m.y),
+            bottom: finite(m.y + m.height),
+        });
+        st.children.push(layout);
     }
 
     /// Resolves the height and margins of `b` once its content is laid out in `st` and builds the
@@ -884,6 +996,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             known_y.unwrap_or(0.0),
             CollapsedMargin::default(),
             flow,
+            &[],
         );
         if known_y.is_none() {
             // `bottom` with an auto height: the height is known only now.
