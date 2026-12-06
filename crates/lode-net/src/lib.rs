@@ -12,6 +12,7 @@
 //!   mixed content (upgrade or block), `file:` gating and top-level `data:` gating.
 //! - [`CookieJar`] (`cookies`): RFC 6265bis cookies, in memory, third-party cookies blocked.
 //! - The request types and the [`Fetcher`] trait, [`CancelToken`] and a [`MockFetcher`].
+//! - Fetch request modes and the CORS check ([`cors`], [`RequestMode`], [`CredentialsMode`]).
 //! - Bounded body reading ([`body`]) with a size limit, a deadline and cancellation.
 //! - `data:` URL decoding ([`data_url`]) and the `file:` loader ([`file`]).
 //! - Content Security Policy ([`csp`], [`Csp`]): the header and `<meta>` parsers and the matching for stylesheets, images and fonts.
@@ -33,6 +34,7 @@
 pub mod body;
 mod cache;
 pub mod cookies;
+pub mod cors;
 pub mod csp;
 pub mod data_url;
 pub mod file;
@@ -58,6 +60,7 @@ pub use origin::{Origin, Site};
 pub use policy::{BlockReason, Initiator, Verdict};
 pub use referrer::ReferrerPolicy;
 pub use request::{
-    CacheMode, CancelToken, Destination, FetchError, FetchRequest, FetchResponse, Fetcher, Method,
+    CacheMode, CancelToken, CredentialsMode, Destination, FetchError, FetchRequest, FetchResponse,
+    Fetcher, Method, RequestMode,
 };
 pub use url::Url;

@@ -62,6 +62,7 @@
 
 mod base_url;
 mod context;
+mod crossorigin;
 mod csp;
 mod details;
 mod download;
@@ -94,7 +95,8 @@ mod dirty;
 mod net;
 use dirty::DirtySet;
 pub use lode_net::{
-    CancelToken, Destination, FetchError, FetchRequest, FetchResponse, Fetcher, Origin,
+    CancelToken, CredentialsMode, Destination, FetchError, FetchRequest, FetchResponse, Fetcher,
+    Origin, RequestMode,
 };
 use net::{NetState, WorkerPool};
 pub use net::{ResourceDecision, ResourcePolicy, ResourceRequest, ViewServices};
@@ -893,6 +895,7 @@ fn pick_favicon(page: &Page) -> Option<Url> {
                 document_url: page.url.clone(),
                 initiator: Origin::of(&page.url),
                 redirected: false,
+                mode: lode_net::RequestMode::NoCors,
             }) == ResourceDecision::Allow
         })
     };

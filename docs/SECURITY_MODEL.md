@@ -639,6 +639,19 @@ documents is not consulted, by design).
   `data:` subresources are allowed from any document.
 - Origins: tuple for `http(s)`, opaque for `data:`, `file:` and `about:blank`. Sites are scheme
   plus full host because there is no public suffix list: stricter than browsers, never looser.
+- CORS (`lode_net::cors`, enforced by the redirect driver for every `Fetcher`): a `cors`-mode request
+  (`@font-face`, `<img crossorigin>`, `<link rel=stylesheet crossorigin>`) that is or becomes cross-origin sends
+  `Origin` and its response, redirect responses included, must pass the Fetch CORS check (exactly one
+  `Access-Control-Allow-Origin`, `*` only without credentials, else the byte-equal origin; with credentials
+  `include` also `Access-Control-Allow-Credentials: true`), otherwise the load fails. A cross-origin redirect
+  from a cross-origin URL makes later hops send `Origin: null`; a redirect to a URL with credentials fails;
+  `same-origin` mode fails cross-origin URLs and hops; a `cors` request without an initiator fails. Credentials
+  mode `omit` (and `same-origin` towards another origin) sends and stores no cookies, on top of the cookie
+  jar's own third-party policy. Bounds: only two response headers are read and each value is capped at
+  `lode_net::cors::MAX_CORS_VALUE_BYTES` (1024 bytes, longer fails the check); no new request is made for a
+  check (no preflight: Lodestone sends only simple `GET` requests with headers it sets itself). A `file:`
+  response never passes a CORS-enabled request. Fuzzed by `fuzz_redirects` (mode, credentials and random
+  `Access-Control-Allow-*` headers).
 - Referrer Policy (`lode_net::referrer`): the default stays `strict-origin-when-cross-origin`. All eight
   policies are supported, set by the `Referrer-Policy` header, `<meta name=referrer>` (last valid wins,
   legacy keywords mapped), `referrerpolicy` on `<a>`, `<area>`, `<img>`, `<link rel=stylesheet>` and

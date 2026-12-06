@@ -437,6 +437,9 @@ fn request_value(req: &FetchRequest, name: &str) -> Option<String> {
     if name == "referer" {
         return req.referrer.as_ref().map(|u| u.as_str().to_owned());
     }
+    if name == "origin" {
+        return req.origin_header();
+    }
     joined(&req.headers, name)
 }
 

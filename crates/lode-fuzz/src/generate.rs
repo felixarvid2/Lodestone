@@ -1572,6 +1572,9 @@ pub fn redirects(rng: &mut Rng) -> Vec<u8> {
     let entries = 1 + rng.below(8) as usize;
     // The target reads `1 + (byte % 8)` entries.
     w.u8((entries - 1) as u8);
+    // Request mode (no-cors, cors, same-origin) and credentials mode.
+    w.u8(rng.below(3) as u8);
+    w.u8(rng.below(3) as u8);
     let pool: Vec<String> = (0..entries)
         .map(|i| {
             if rng.chance(75) {
@@ -1599,6 +1602,18 @@ pub fn redirects(rng: &mut Rng) -> Vec<u8> {
             _ => String::from_utf8_lossy(&noise(rng, 60)).into_owned(),
         };
         w.string(&location);
+        // The CORS headers of the response: a kind and an `Access-Control-Allow-Origin` value.
+        w.u8(rng.below(6) as u8);
+        w.string(pick_str(
+            rng,
+            &[
+                "https://a.test",
+                "http://a.test",
+                "null",
+                "",
+                "https://a.test, https://b.test",
+            ],
+        ));
     }
     w.0
 }
