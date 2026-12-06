@@ -108,8 +108,11 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   and `<input type=file>`, the `submit` event, `requestSubmit`, constraint validation, `target`
   (always this view), IME, undo, spellcheck, a clipboard API (copy is an event, paste is `InputEvent::Text`),
   `input` / `change` events, bidi-aware caret movement in fields, validation (`:valid` / `:invalid`), list boxes (`multiple`,
-  `size` above 1), the select pop-up, `file` / `color` / `date` / `range` inputs (drawn as text),
-  `<progress>`, `<meter>`, `<datalist>`.
+  `size` above 1), the select pop-up, `date` / `time` pickers (those types are drawn as text),
+  a colour picker and a file picker (`color` shows a swatch and `file` a disabled-looking button; clicking
+  does nothing), vertical sliders and tick marks, `<datalist>`, `<dialog>`'s `showModal`, top layer and
+  `::backdrop`. `<progress>` and `<meter>` are drawn as bars, `input type=range` as a slider (mouse and
+  keys) and `<dialog open>` as a centred box.
 - Subresources: `<img>` images (PNG, JPEG, GIF first frame, WebP) load from `data:` URLs and, next to a
   `file:` document, from `file:` URLs, and are decoded under size limits; `http(s)` images load
   asynchronously through the embedder `Fetcher` on the worker pool (broken until they arrive), `<link rel=stylesheet>` and `@import` load from `data:`, `file:` and an embedder

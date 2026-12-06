@@ -133,6 +133,26 @@ pub enum ControlMark {
     SelectArrow {
         disabled: bool,
     },
+    /// A `progress` bar: the fill in thousandths of the track, `None` when indeterminate (a
+    /// static partial bar, no animation).
+    Progress {
+        permille: Option<u16>,
+    },
+    /// A `meter` gauge: the fill in thousandths and the region that picks its colour.
+    Meter {
+        permille: u16,
+        region: lode_dom::forms::MeterRegion,
+    },
+    /// A `range` slider: the thumb position in thousandths of the track.
+    Range {
+        permille: u16,
+        disabled: bool,
+    },
+    /// The swatch of an `input type=color` (the sanitized value's red, green and blue).
+    Color {
+        rgb: [u8; 3],
+        disabled: bool,
+    },
 }
 
 impl PartialEq for ReplacedContent {

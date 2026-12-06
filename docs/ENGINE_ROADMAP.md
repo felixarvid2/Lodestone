@@ -1641,7 +1641,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Form controls, phase C part 1 (rendering only, `lode-dom::forms`, UA sheet, `box_gen`, `lode-paint::controls`):
   **Done** (partial; editing, toggling and submission are part 2). `<input>` types text, password,
   search, email, url, tel, number, checkbox, radio, submit, reset, button, hidden (`display: none`);
-  every other `type` (including `file`, `color`, `date`, `range`, `image`) acts as text. `<textarea>`,
+  every other `type` (including `date`, `image`) acts as text (`file`, `color` and `range` since part 5). `<textarea>`,
   `<button>` (lays out its children), `<select>` are inline-block boxes with UA styles (13.333px
   sans-serif, `2px inset` borders, `1px 2px` padding, a grey button face, the font not inherited).
   Intrinsic sizes: a text field is `size` characters wide (default 20, as `width: <n>ch`, a
@@ -1661,9 +1661,32 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   attributes. Hit testing reports the controls like any element. Caps: see "Form controls" in
   SECURITY_MODEL.md. Not done: list boxes (`multiple` / `size` above 1 show one line and no arrow), the
   drop-down pop-up, `<option>` styling, `<optgroup>` labels, `<label>`, `<fieldset>` / `<legend>`
-  borders beyond the generic block UA style, `<progress>`, `<meter>`, `<datalist>`, `appearance`
+  borders beyond the generic block UA style, `<datalist>`, `appearance`
   (an author background or border on a checkbox is drawn around the mark, not instead of it), the
   `form` attribute, `:valid` / `:invalid` / `:in-range`, `:user-valid`.
+- Form controls, phase C part 5 (`progress`, `meter`, `range`, `color`, `file`, `<dialog open>`;
+  `lode-dom::forms`, UA sheet, `box_gen`, `lode-paint::controls`, `crates/lodestone/src/forms.rs`):
+  **Done** (partial). `<progress>` and `<meter>` are inline-block replaced boxes, 10em x 1em, a pill
+  track with a rounded fill: progress is blue (#1A73E8), determinate when `value` parses (clamped to
+  0..`max`, `max` default 1 and above 0), else indeterminate, drawn as a static partial bar (the middle
+  40%, no animation; `:indeterminate` matches it). Meter follows HTML §4.10.14 (`min` 0, `max` 1, `low`,
+  `high`, `optimum` clamped) and colours the fill green (optimum region), yellow (suboptimal) or red
+  (even less good). `input type=range` is a 129 x 16 slider (4 px track, accent part up to a round
+  16 px thumb) whose value is sanitized (`min` 0, `max` 100, `step` 1 or `any`, default the midpoint,
+  snapped to the step from `min`, ties up, `max < min` gives `min`) and kept in `FormState`; a primary
+  press or drag sets it from x, ArrowRight / Up and ArrowLeft / Down move one step (1% for `any`),
+  PageUp / PageDown 10% of the range in whole steps (at least one), Home / End go to `min` / `max`,
+  Enter submits; each change queues `FormControlChanged`; disabled ignores all. `input type=color` shows
+  a 50 x 27 button-like box with a swatch of its value (`#rrggbb` lower-cased, default `#000000`);
+  clicking does nothing (no picker) and the value is submitted. `input type=file` shows a
+  disabled-looking "Choose file  No file chosen" button, never takes focus and is never submitted (no
+  file picker). `View::form_value` returns the range number and the colour string; `set_form_value`
+  sets a range. `<dialog>`: UA styles of the HTML rendering section, `dialog:not([open])` is
+  `display: none`, an open one is absolutely positioned, centred horizontally (`inset-inline: 0`,
+  `margin: auto`, `width: fit-content`), white with a black border and 1em padding. Not done:
+  `showModal`, the top layer and `::backdrop` (no script), `form method=dialog` (still refused),
+  date / time pickers (`date`, `time`, `datetime-local`, `month`, `week` stay text fields), `datalist`,
+  vertical sliders, tick marks, animation of the indeterminate bar, right-to-left key direction.
 - Form controls, phase C part 2 (editing and toggling, `lode-dom::forms::FormState`,
   `crates/lodestone/src/forms.rs`): **Done** (partial). User state lives in a map inside the
   `Document` that the forms readers prefer over the attributes (value, checkedness, selected

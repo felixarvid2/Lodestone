@@ -855,6 +855,14 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
   (`MAX_FORM_ID_SCAN`); a label's control search at most 512 nodes; click activation walks at most 64
   ancestors.
 
+Part 5 (`progress`, `meter`, `range`, `color`, `file`; `lode_dom::forms`): no new caps are needed.
+Numbers (`value`, `min`, `max`, `step`, `low`, `high`, `optimum`) are parsed by a strict scanner that
+rejects text over 400 bytes and non-finite results; the range sanitization is closed-form `f64`
+arithmetic with no loop whose length depends on the input (a tiny `step` over a huge range gives a huge
+but finite value, never a long computation); a range value is stored as text of at most about 330
+characters (inside the 2000-character `MAX_CONTROL_CHARS` budget). A slider drag reads one layout box
+per pointer move. A file input never reads the file system (there is no picker) and is never submitted.
+
 ### Text selection (`lodestone`)
 
 - At most 250 000 text fragments of a document take part in selection (`selection::MAX_RUNS`); later
