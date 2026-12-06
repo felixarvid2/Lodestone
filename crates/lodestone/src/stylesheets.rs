@@ -329,6 +329,9 @@ pub(crate) struct SheetServices<'a> {
     /// that of an `@import` inside a fetched sheet is that sheet's URL. Sheets are cached by
     /// URL, so the first request for a URL decides its referrer.
     pub referrer_policy: ReferrerPolicy,
+    /// The page's Content Security Policy: filters the `<style>` elements (the URL loads are
+    /// checked by `policy`, which the page wraps).
+    pub csp: &'a lode_net::Csp,
 }
 
 /// The author sheets of a page, in cascade order.
@@ -361,11 +364,12 @@ pub(crate) fn author_sheets(
     let base = services.base_url;
     // The loader is used by both callbacks, one after the other, never at the same time.
     let loader = std::cell::RefCell::new(loader);
-    let sheets = lode_css::author_stylesheets_with_base(
+    let sheets = lode_css::author_stylesheets_gated(
         document,
         Some(base),
         |node| loader.borrow_mut().link(document, node),
         |sheet| loader.borrow_mut().style_imports(sheet),
+        |node| crate::csp::style_element_allowed(services.csp, document, node),
     );
     let mut loader = loader.into_inner();
     loader.stats.bytes = loader.cache.bytes;
@@ -553,7 +557,7 @@ impl Loader<'_, '_> {
             return self.cache.start(url, fetch_url, referrer);
         }
         let policy = self.services.policy.map(|p| &**p);
-        if !policy_allows(policy, doc, &fetch_url) {
+        if !policy_allows(policy, doc, &fetch_url, false) {
             return Fetched::Blocked;
         }
         let bytes = match fetch_url.scheme() {
@@ -599,7 +603,12 @@ impl Loader<'_, '_> {
 }
 
 /// Whether the embedder's resource policy lets the page load `url`.
-fn policy_allows(policy: Option<&dyn ResourcePolicy>, document_url: &Url, url: &Url) -> bool {
+fn policy_allows(
+    policy: Option<&dyn ResourcePolicy>,
+    document_url: &Url,
+    url: &Url,
+    redirected: bool,
+) -> bool {
     let Some(policy) = policy else {
         return true;
     };
@@ -608,6 +617,7 @@ fn policy_allows(policy: Option<&dyn ResourcePolicy>, document_url: &Url, url: &
         destination: Destination::Style,
         document_url: document_url.clone(),
         initiator: lode_net::Origin::of(document_url),
+        redirected,
     };
     policy.resource_request(&request) == ResourceDecision::Allow
 }
@@ -625,7 +635,7 @@ fn sheet_job(
     Box::new(move || {
         // A panicking fetcher or policy must not kill the worker or leave the sheet pending.
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            if !policy_allows(policy.as_deref(), &document_url, &fetch_url) {
+            if !policy_allows(policy.as_deref(), &document_url, &fetch_url, false) {
                 return SheetOutcome::Blocked;
             }
             match fetch_network_body(
@@ -683,7 +693,7 @@ fn fetch_network_body(
     ctx.referrer_source = Some(&referrer.source);
     let mut hop_blocked = false;
     let mut hook = |hop: &lode_net::redirect::RedirectHop<'_>| {
-        if policy_allows(policy, doc, hop.to) {
+        if policy_allows(policy, doc, hop.to, true) {
             HopDecision::Follow
         } else {
             hop_blocked = true;
@@ -765,6 +775,7 @@ mod tests {
         let document = lode_html::parse_document(html).document;
         let doc_url = Url::parse("http://a.test/").unwrap();
         let fetcher: Arc<dyn Fetcher> = Arc::new(Slow(Duration::from_millis(150)));
+        let csp = lode_net::Csp::default();
         let services = SheetServices {
             document_url: &doc_url,
             base_url: &doc_url,
@@ -772,6 +783,7 @@ mod tests {
             fetcher: Some(&fetcher),
             policy: None,
             referrer_policy: ReferrerPolicy::Default,
+            csp: &csp,
         };
         // The budget covers the first fetch and is gone for the second.
         let page = author_sheets(

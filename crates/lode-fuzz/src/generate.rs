@@ -1602,3 +1602,58 @@ pub fn redirects(rng: &mut Rng) -> Vec<u8> {
     }
     w.0
 }
+
+const CSP_TOKENS: &[&str] = &[
+    "default-src",
+    "img-src",
+    "font-src",
+    "style-src",
+    "style-src-elem",
+    "style-src-attr",
+    "script-src",
+    "upgrade-insecure-requests",
+    "'none'",
+    "'self'",
+    "'unsafe-inline'",
+    "'nonce-abc'",
+    "'nonce-'",
+    "'sha256-AAAA'",
+    "'strict-dynamic'",
+    "*",
+    "https:",
+    "data:",
+    "http:",
+    "https://a.test",
+    "http://*.b.test:*",
+    "*.b.test",
+    "b.test:8080/p/",
+    "https://a.test/dir/file.png",
+    "%41%zz",
+    "[::1]",
+    ";",
+    ";",
+    ",",
+    "\u{e9}",
+];
+
+fn csp_text(rng: &mut Rng) -> String {
+    let mut s = String::new();
+    for _ in 0..rng.below(40) {
+        s.push_str(pick_str(rng, CSP_TOKENS));
+        s.push(if rng.chance(85) { ' ' } else { '\t' });
+    }
+    s
+}
+
+/// `csp` input: a header value, a meta value, a document URL, a target URL, a nonce and a
+/// destination, built from policy tokens.
+pub fn csp(rng: &mut Rng) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.string(&csp_text(rng));
+    w.string(&csp_text(rng));
+    w.string(&url_text(rng));
+    w.string(&url_text(rng));
+    w.string(pick_str(rng, &["abc", "", "ABC", "a b"]));
+    w.u8(rng.below(4) as u8);
+    w.0
+}

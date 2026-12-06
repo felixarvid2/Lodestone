@@ -1,0 +1,921 @@
+//! Content Security Policy Level 3, the subset that applies to what Lodestone loads: the
+//! `Content-Security-Policy` header and `<meta http-equiv>` parsers and the source-list
+//! matching for stylesheets, images and fonts, plus the inline-style checks.
+//!
+//! Lodestone runs no scripts, so the script directives are not parsed (they are unknown
+//! directives and ignored, as the spec says for unknown names).
+//!
+//! Directives: `default-src`, `style-src`, `style-src-elem`, `style-src-attr`, `img-src`,
+//! `font-src` with the fallback chains of the spec (`style-src-elem` -> `style-src` ->
+//! `default-src`, and so on); a directive missing from a chain allows. Source expressions:
+//! `'none'` (an empty list), `'self'`, scheme sources (`https:`), host sources (optional scheme,
+//! `*.` wildcard, `*` or numeric port, path) and `*`; `'unsafe-inline'` and `'nonce-...'` for
+//! inline `<style>` elements and `style` attributes. Hash sources (`'sha256-...'`) are parsed
+//! but never match (no hash function in the tree): they still count as present, so a policy
+//! with a hash source does not fall back to `'unsafe-inline'` for `<style>` elements (fail
+//! closed). `upgrade-insecure-requests` is recognised ([`Csp::upgrade_insecure_requests`]); the
+//! engine does not rewrite URLs for it.
+//!
+//! Policies come from any number of header values (a value may hold several comma-separated
+//! policies); every policy must allow. All sizes are capped ([`MAX_HEADER_BYTES`] and the
+//! other `MAX_*` constants); a value or policy over a cap is replaced by a policy that blocks
+//! everything the parser knows about (`default-src 'none'`), never by a truncated, weaker one.
+
+use url::Url;
+
+use crate::request::Destination;
+
+/// Longest header or `<meta content>` value that is parsed; a longer one is a block-all policy.
+pub const MAX_HEADER_BYTES: usize = 16 * 1024;
+/// Policies kept per document (headers and meta together); the policy that exceeds it, and
+/// every later one, becomes a single block-all policy.
+pub const MAX_POLICIES: usize = 16;
+/// Directives per policy; a policy with more is a block-all policy.
+pub const MAX_DIRECTIVES: usize = 32;
+/// Source expressions per directive; a directive with more is `'none'`.
+pub const MAX_SOURCES: usize = 64;
+/// Longest single token (source expression, nonce); a directive containing a longer one is
+/// `'none'`.
+pub const MAX_TOKEN_BYTES: usize = 1024;
+
+/// One source expression.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Source {
+    /// `*`
+    Star,
+    /// `https:`
+    Scheme(String),
+    /// `'self'`
+    SelfOrigin,
+    Host(HostSource),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HostSource {
+    scheme: Option<String>,
+    host: HostPattern,
+    port: PortPattern,
+    /// Percent-decoded; empty for no path.
+    path: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum HostPattern {
+    /// `*`
+    Any,
+    /// `*.example.com`: the stored suffix is `.example.com`.
+    Suffix(String),
+    Exact(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PortPattern {
+    /// No port: the default port of the URL's scheme.
+    Default,
+    Any,
+    Port(u16),
+}
+
+/// A parsed source list (the value of one directive).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct SourceList {
+    sources: Vec<Source>,
+    unsafe_inline: bool,
+    nonces: Vec<String>,
+    /// A `'sha256-...'`, `'sha384-...'` or `'sha512-...'` token was present.
+    hashes: bool,
+}
+
+impl SourceList {
+    fn none() -> SourceList {
+        SourceList::default()
+    }
+
+    fn parse(tokens: &[&str]) -> SourceList {
+        if tokens.len() > MAX_SOURCES || tokens.iter().any(|t| t.len() > MAX_TOKEN_BYTES) {
+            return SourceList::none();
+        }
+        let mut list = SourceList::default();
+        for token in tokens {
+            list.add(token);
+        }
+        list
+    }
+
+    fn add(&mut self, token: &str) {
+        if token == "*" {
+            self.sources.push(Source::Star);
+            return;
+        }
+        if let Some(inner) = token.strip_prefix('\'').and_then(|t| t.strip_suffix('\'')) {
+            let lower = inner.to_ascii_lowercase();
+            match lower.as_str() {
+                "none" => {}
+                "self" => self.sources.push(Source::SelfOrigin),
+                "unsafe-inline" => self.unsafe_inline = true,
+                // Script-only or unsupported keywords have no effect on style, image or font
+                // loads.
+                "unsafe-eval"
+                | "wasm-unsafe-eval"
+                | "strict-dynamic"
+                | "unsafe-hashes"
+                | "report-sample"
+                | "unsafe-allow-redirects" => {}
+                _ => {
+                    if lower.starts_with("nonce-") {
+                        // Case-sensitive value; base64 / base64url characters only.
+                        let value = &inner["nonce-".len()..];
+                        if is_base64(value) {
+                            self.nonces.push(value.to_string());
+                        }
+                    } else if ["sha256-", "sha384-", "sha512-"]
+                        .iter()
+                        .any(|p| lower.starts_with(p))
+                        && is_base64(&inner[7..])
+                    {
+                        self.hashes = true;
+                    }
+                }
+            }
+            return;
+        }
+        if let Some(scheme) = token.strip_suffix(':')
+            && is_scheme(scheme)
+        {
+            self.sources
+                .push(Source::Scheme(scheme.to_ascii_lowercase()));
+            return;
+        }
+        if let Some(host) = parse_host_source(token) {
+            self.sources.push(Source::Host(host));
+        }
+        // Anything else is an invalid token and is ignored.
+    }
+
+    /// "Does url match source list in origin with redirect count".
+    fn matches(&self, url: &Url, document: &Url, redirected: bool) -> bool {
+        self.sources
+            .iter()
+            .any(|s| source_matches(s, url, document, redirected))
+    }
+}
+
+fn is_base64(s: &str) -> bool {
+    let body = s.trim_end_matches('=');
+    !body.is_empty()
+        && s.len() - body.len() <= 2
+        && body
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'-' | b'_'))
+}
+
+fn is_scheme(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+fn parse_host_source(token: &str) -> Option<HostSource> {
+    let (scheme, rest) = match token.split_once("://") {
+        Some((s, rest)) => {
+            if !is_scheme(s) {
+                return None;
+            }
+            (Some(s.to_ascii_lowercase()), rest)
+        }
+        None => (None, token),
+    };
+    if rest.contains(['?', '#']) {
+        return None;
+    }
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, ""),
+    };
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    let host = host.to_ascii_lowercase();
+    let host = if host == "*" {
+        HostPattern::Any
+    } else if let Some(suffix) = host.strip_prefix("*.") {
+        if !valid_host(suffix) {
+            return None;
+        }
+        HostPattern::Suffix(format!(".{suffix}"))
+    } else {
+        if !valid_host(&host) {
+            return None;
+        }
+        HostPattern::Exact(host)
+    };
+    let port = match port {
+        None => PortPattern::Default,
+        Some("*") => PortPattern::Any,
+        Some(p) if !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()) => {
+            PortPattern::Port(p.parse().ok()?)
+        }
+        Some(_) => return None,
+    };
+    Some(HostSource {
+        scheme,
+        host,
+        port,
+        path: percent_decode(path),
+    })
+}
+
+/// `1*host-char *( "." 1*host-char )`.
+fn valid_host(h: &str) -> bool {
+    !h.is_empty()
+        && h.split('.').all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
+        {
+            out.push(h * 16 + l);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex(b: u8) -> Option<u8> {
+    (b as char).to_digit(16).map(|d| d as u8)
+}
+
+/// Scheme-part matching: equal, or an `http` source with an `https` URL (the upgrade).
+fn scheme_matches(source: &str, url_scheme: &str) -> bool {
+    source == url_scheme || (source == "http" && url_scheme == "https")
+}
+
+fn source_matches(source: &Source, url: &Url, document: &Url, redirected: bool) -> bool {
+    match source {
+        Source::Star => {
+            matches!(url.scheme(), "http" | "https")
+                || (url.scheme() == document.scheme() && url.scheme() != "data")
+        }
+        Source::Scheme(s) => scheme_matches(s, url.scheme()),
+        Source::SelfOrigin => self_matches(url, document),
+        Source::Host(h) => host_source_matches(h, url, document, redirected),
+    }
+}
+
+/// `'self'`: the document's origin (an `http` document also admits the `https` URL of the same
+/// host). A `file:` document matches `file:` URLs; the origin of `data:` and `about:` documents
+/// is opaque and matches nothing.
+fn self_matches(url: &Url, document: &Url) -> bool {
+    match document.scheme() {
+        "http" | "https" => {
+            let (Some(a), Some(b)) = (document.host_str(), url.host_str()) else {
+                return false;
+            };
+            if !a.eq_ignore_ascii_case(b) {
+                return false;
+            }
+            let (ap, bp) = (
+                document.port_or_known_default(),
+                url.port_or_known_default(),
+            );
+            (document.scheme() == url.scheme() && ap == bp)
+                || (document.scheme() == "http"
+                    && url.scheme() == "https"
+                    && (ap == bp || (ap == Some(80) && bp == Some(443))))
+        }
+        "file" => url.scheme() == "file",
+        _ => false,
+    }
+}
+
+fn host_source_matches(h: &HostSource, url: &Url, document: &Url, redirected: bool) -> bool {
+    // Without a scheme the source takes the document's scheme (with the http -> https upgrade).
+    let source_scheme = h.scheme.as_deref().unwrap_or(document.scheme());
+    if !scheme_matches(source_scheme, url.scheme()) {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let host_ok = match &h.host {
+        HostPattern::Any => true,
+        HostPattern::Suffix(s) => host.len() > s.len() && host.ends_with(s.as_str()),
+        HostPattern::Exact(e) => host == *e,
+    };
+    if !host_ok {
+        return false;
+    }
+    let url_port = url.port_or_known_default();
+    let port_ok = match h.port {
+        PortPattern::Any => true,
+        PortPattern::Default => url.port().is_none(),
+        PortPattern::Port(p) => {
+            url_port == Some(p) || (p == 80 && url_port == Some(443) && url.scheme() == "https")
+        }
+    };
+    if !port_ok {
+        return false;
+    }
+    if h.path.is_empty() || redirected {
+        return true;
+    }
+    let path = percent_decode(url.path());
+    if h.path.ends_with('/') {
+        path.starts_with(&h.path)
+    } else {
+        path == h.path
+    }
+}
+
+/// Which source list a request is checked against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Directive {
+    Default,
+    Style,
+    StyleElem,
+    StyleAttr,
+    Img,
+    Font,
+}
+
+/// An inline style the engine is about to apply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum InlineStyle<'a> {
+    /// A `<style>` element, with the value of its `nonce` attribute.
+    Element { nonce: Option<&'a str> },
+    /// A `style` attribute.
+    Attribute,
+}
+
+/// One policy: the directives this engine enforces.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Policy {
+    directives: Vec<(Directive, SourceList)>,
+    upgrade_insecure_requests: bool,
+}
+
+impl Policy {
+    fn block_all() -> Policy {
+        Policy {
+            directives: vec![(Directive::Default, SourceList::none())],
+            upgrade_insecure_requests: false,
+        }
+    }
+
+    fn parse(text: &str) -> Policy {
+        let mut policy = Policy::default();
+        let mut seen = 0usize;
+        for part in text.split(';') {
+            let mut tokens = part
+                .split(|c: char| c.is_ascii_whitespace())
+                .filter(|t| !t.is_empty());
+            let Some(name) = tokens.next() else {
+                continue;
+            };
+            seen += 1;
+            if seen > MAX_DIRECTIVES {
+                return Policy::block_all();
+            }
+            let name = name.to_ascii_lowercase();
+            let directive = match name.as_str() {
+                "default-src" => Directive::Default,
+                "style-src" => Directive::Style,
+                "style-src-elem" => Directive::StyleElem,
+                "style-src-attr" => Directive::StyleAttr,
+                "img-src" => Directive::Img,
+                "font-src" => Directive::Font,
+                "upgrade-insecure-requests" => {
+                    policy.upgrade_insecure_requests = true;
+                    continue;
+                }
+                // Unknown directives (including script ones, `frame-ancestors`, `sandbox`,
+                // `report-uri`) are ignored.
+                _ => continue,
+            };
+            // A duplicate directive is ignored: the first one counts.
+            if policy.directives.iter().any(|(d, _)| *d == directive) {
+                continue;
+            }
+            let tokens: Vec<&str> = tokens.collect();
+            policy
+                .directives
+                .push((directive, SourceList::parse(&tokens)));
+        }
+        policy
+    }
+
+    fn list(&self, chain: &[Directive]) -> Option<&SourceList> {
+        chain
+            .iter()
+            .find_map(|d| self.directives.iter().find(|(n, _)| n == d).map(|(_, l)| l))
+    }
+
+    fn allows_url(
+        &self,
+        destination: Destination,
+        url: &Url,
+        document: &Url,
+        redirected: bool,
+    ) -> bool {
+        let chain: &[Directive] = match destination {
+            Destination::Style => &[Directive::StyleElem, Directive::Style, Directive::Default],
+            Destination::Image => &[Directive::Img, Directive::Default],
+            Destination::Font => &[Directive::Font, Directive::Default],
+            _ => return true,
+        };
+        self.list(chain)
+            .is_none_or(|l| l.matches(url, document, redirected))
+    }
+
+    fn allows_inline(&self, inline: InlineStyle<'_>) -> bool {
+        let (chain, element): (&[Directive], Option<Option<&str>>) = match inline {
+            InlineStyle::Element { nonce } => (
+                &[Directive::StyleElem, Directive::Style, Directive::Default],
+                Some(nonce),
+            ),
+            InlineStyle::Attribute => (
+                &[Directive::StyleAttr, Directive::Style, Directive::Default],
+                None,
+            ),
+        };
+        let Some(list) = self.list(chain) else {
+            return true;
+        };
+        if let Some(Some(nonce)) = element
+            && list.nonces.iter().any(|n| n == nonce)
+        {
+            return true;
+        }
+        // For elements a nonce or hash source makes `'unsafe-inline'` ineffective.
+        let overridden = element.is_some() && (!list.nonces.is_empty() || list.hashes);
+        list.unsafe_inline && !overridden
+    }
+}
+
+/// The policies of one document: every one must allow.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Csp {
+    policies: Vec<Policy>,
+}
+
+impl Csp {
+    /// The policies of the `Content-Security-Policy` header values of a response (one string per
+    /// header field; each may hold several comma-separated policies). A policy without any
+    /// directive is dropped. Pass the `-Report-Only` header to nothing: it is not enforced.
+    pub fn parse_headers<'a>(values: impl IntoIterator<Item = &'a str>) -> Csp {
+        let mut csp = Csp::default();
+        for value in values {
+            csp.add_value(value);
+        }
+        csp
+    }
+
+    /// The policies of a `<meta http-equiv="Content-Security-Policy" content>` value. Directives
+    /// a meta policy must ignore (`frame-ancestors`, `report-uri`, `sandbox`) are not enforced
+    /// by this engine in any form, so the parse is the header parse.
+    pub fn parse_meta(content: &str) -> Csp {
+        Csp::parse_headers([content])
+    }
+
+    fn add_value(&mut self, value: &str) {
+        if value.len() > MAX_HEADER_BYTES {
+            self.push(Policy::block_all());
+            return;
+        }
+        for text in value.split(',') {
+            if text.trim().is_empty() {
+                continue;
+            }
+            let policy = Policy::parse(text);
+            if policy.directives.is_empty() && !policy.upgrade_insecure_requests {
+                continue;
+            }
+            self.push(policy);
+        }
+    }
+
+    fn push(&mut self, policy: Policy) {
+        match self.policies.len() {
+            n if n < MAX_POLICIES => self.policies.push(policy),
+            MAX_POLICIES => self.policies.push(Policy::block_all()),
+            _ => {}
+        }
+    }
+
+    /// Adds the policies of `other` (a meta policy after the header ones), within the cap.
+    pub fn extend(&mut self, other: Csp) {
+        for p in other.policies {
+            self.push(p);
+        }
+    }
+
+    /// No policy: nothing is restricted.
+    pub fn is_empty(&self) -> bool {
+        self.policies.is_empty()
+    }
+
+    /// Number of policies kept.
+    pub fn len(&self) -> usize {
+        self.policies.len()
+    }
+
+    /// Whether some policy has `upgrade-insecure-requests` (recognised, not enforced).
+    pub fn upgrade_insecure_requests(&self) -> bool {
+        self.policies.iter().any(|p| p.upgrade_insecure_requests)
+    }
+
+    /// Whether every policy allows a load of `url` for `destination` by `document`. `redirected`
+    /// is true for a redirect hop: the path of a source expression is then ignored (CSP3).
+    /// `Document` destinations are not restricted.
+    pub fn allows_url(
+        &self,
+        destination: Destination,
+        url: &Url,
+        document: &Url,
+        redirected: bool,
+    ) -> bool {
+        self.policies
+            .iter()
+            .all(|p| p.allows_url(destination, url, document, redirected))
+    }
+
+    /// Whether every policy allows `inline`.
+    pub fn allows_inline(&self, inline: InlineStyle<'_>) -> bool {
+        self.policies.iter().all(|p| p.allows_inline(inline))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn u(s: &str) -> Url {
+        Url::parse(s).unwrap()
+    }
+
+    fn csp(s: &str) -> Csp {
+        Csp::parse_headers([s])
+    }
+
+    fn img(c: &Csp, url: &str) -> bool {
+        c.allows_url(
+            Destination::Image,
+            &u(url),
+            &u("https://a.test/page"),
+            false,
+        )
+    }
+
+    #[test]
+    fn empty_and_unknown_directives_restrict_nothing() {
+        assert!(Csp::parse_headers(["", "  ", ";;"]).is_empty());
+        let c = csp("script-src 'none'; frame-ancestors 'none'; sandbox; report-uri /r");
+        assert!(c.is_empty());
+        assert!(img(&c, "https://evil.test/x.png"));
+    }
+
+    #[test]
+    fn none_blocks_and_fallback_chain() {
+        let c = csp("default-src 'none'");
+        assert!(!img(&c, "https://a.test/x.png"));
+        assert!(!c.allows_url(
+            Destination::Style,
+            &u("https://a.test/s.css"),
+            &u("https://a.test/"),
+            false
+        ));
+        assert!(!c.allows_url(
+            Destination::Font,
+            &u("https://a.test/f.woff2"),
+            &u("https://a.test/"),
+            false
+        ));
+        // img-src overrides default-src for images only.
+        let c = csp("default-src 'none'; img-src 'self'");
+        assert!(img(&c, "https://a.test/x.png"));
+        assert!(!c.allows_url(
+            Destination::Font,
+            &u("https://a.test/f"),
+            &u("https://a.test/"),
+            false
+        ));
+        // style-src-elem beats style-src beats default-src.
+        let c = csp("default-src 'self'; style-src 'none'; style-src-elem https://b.test");
+        let d = u("https://a.test/");
+        assert!(c.allows_url(Destination::Style, &u("https://b.test/s.css"), &d, false));
+        assert!(!c.allows_url(Destination::Style, &u("https://a.test/s.css"), &d, false));
+        // 'none' alongside other tokens is ignored, an empty directive is 'none'.
+        assert!(img(
+            &csp("img-src 'none' https://a.test"),
+            "https://a.test/x"
+        ));
+        assert!(!img(&csp("img-src"), "https://a.test/x"));
+        assert!(!img(&csp("img-src 'none'"), "https://a.test/x"));
+        // The first duplicate wins; names are case-insensitive.
+        assert!(!img(&csp("IMG-SRC 'none'; img-src *"), "https://a.test/x"));
+        // Documents are never restricted.
+        assert!(csp("default-src 'none'").allows_url(
+            Destination::Document,
+            &u("https://x.test/"),
+            &u("https://a.test/"),
+            false
+        ));
+    }
+
+    #[test]
+    fn self_matching() {
+        let c = csp("img-src 'self'");
+        assert!(img(&c, "https://a.test/x.png"));
+        assert!(!img(&c, "https://b.test/x.png"));
+        assert!(!img(&c, "https://a.test:8443/x.png"));
+        assert!(!img(&c, "http://a.test/x.png"));
+        assert!(!img(&c, "data:image/png;base64,AAAA"));
+        // An http document admits https of the same host.
+        let c = csp("img-src 'self'");
+        assert!(c.allows_url(
+            Destination::Image,
+            &u("https://a.test/x"),
+            &u("http://a.test/"),
+            false
+        ));
+        assert!(c.allows_url(
+            Destination::Image,
+            &u("http://127.0.0.1:81/x"),
+            &u("http://127.0.0.1:81/p"),
+            false
+        ));
+        assert!(!c.allows_url(
+            Destination::Image,
+            &u("http://127.0.0.1:82/x"),
+            &u("http://127.0.0.1:81/p"),
+            false
+        ));
+        // file: documents match file: URLs; opaque documents match nothing.
+        assert!(c.allows_url(
+            Destination::Image,
+            &u("file:///a/b.png"),
+            &u("file:///a/index.html"),
+            false
+        ));
+        assert!(!c.allows_url(
+            Destination::Image,
+            &u("file:///a/b.png"),
+            &u("data:text/html,x"),
+            false
+        ));
+        assert!(!c.allows_url(
+            Destination::Image,
+            &u("https://a.test/x"),
+            &u("about:blank"),
+            false
+        ));
+    }
+
+    #[test]
+    fn scheme_and_star_sources() {
+        let c = csp("img-src data: https:");
+        assert!(img(&c, "data:image/png;base64,AAAA"));
+        assert!(img(&c, "https://z.test/x"));
+        assert!(!img(&c, "http://z.test/x"));
+        let c = csp("img-src http:");
+        assert!(img(&c, "http://z.test/x"));
+        assert!(img(&c, "https://z.test/x"));
+        let c = csp("img-src *");
+        assert!(img(&c, "https://z.test/x"));
+        assert!(img(&c, "http://z.test:81/x"));
+        assert!(!img(&c, "data:image/png;base64,AAAA"));
+        assert!(c.allows_url(
+            Destination::Image,
+            &u("file:///x.png"),
+            &u("file:///i.html"),
+            false
+        ));
+        assert!(!c.allows_url(
+            Destination::Image,
+            &u("file:///x.png"),
+            &u("https://a.test/"),
+            false
+        ));
+        // Scheme sources are case-insensitive.
+        assert!(img(&csp("img-src HTTPS:"), "https://z.test/x"));
+    }
+
+    #[test]
+    fn host_sources() {
+        let c = csp("img-src cdn.test");
+        assert!(img(&c, "https://cdn.test/x"));
+        assert!(img(&c, "https://CDN.test./x"));
+        assert!(!img(&c, "https://sub.cdn.test/x"));
+        assert!(!img(&c, "https://cdn.test:8443/x"));
+        // No scheme: the document's scheme (and the upgrade), so http is not matched from https.
+        assert!(!img(&c, "http://cdn.test/x"));
+        let c = csp("img-src https://cdn.test:8443 http://old.test:*");
+        assert!(img(&c, "https://cdn.test:8443/x"));
+        assert!(!img(&c, "https://cdn.test/x"));
+        assert!(img(&c, "http://old.test:1234/x"));
+        assert!(img(&c, "http://old.test/x"));
+        // Wildcard host: subdomains only, not the bare domain.
+        let c = csp("img-src *.cdn.test");
+        assert!(img(&c, "https://a.cdn.test/x"));
+        assert!(img(&c, "https://a.b.cdn.test/x"));
+        assert!(!img(&c, "https://cdn.test/x"));
+        assert!(!img(&c, "https://evilcdn.test/x"));
+        // Port wildcard and numeric port; default port matches the default only.
+        assert!(img(&csp("img-src cdn.test:*"), "https://cdn.test:9/x"));
+        assert!(img(&csp("img-src cdn.test:443"), "https://cdn.test/x"));
+        assert!(!img(&csp("img-src cdn.test"), "https://cdn.test:444/x"));
+        // `*` as a host with a scheme.
+        assert!(img(&csp("img-src https://*"), "https://q.test/x"));
+        assert!(!img(&csp("img-src https://*"), "http://q.test/x"));
+    }
+
+    #[test]
+    fn path_matching_and_redirects() {
+        let c = csp("img-src https://cdn.test/assets/ https://cdn.test/one.png");
+        assert!(img(&c, "https://cdn.test/assets/a/b.png"));
+        assert!(img(&c, "https://cdn.test/one.png"));
+        assert!(!img(&c, "https://cdn.test/one.png2"));
+        assert!(!img(&c, "https://cdn.test/other/x.png"));
+        assert!(!img(&c, "https://cdn.test/assets"));
+        // Percent-encoding is decoded on both sides.
+        assert!(img(
+            &csp("img-src https://cdn.test/a%20b.png"),
+            "https://cdn.test/a b.png"
+        ));
+        assert!(img(
+            &csp("img-src https://cdn.test/a%20b/"),
+            "https://cdn.test/a b/x"
+        ));
+        // A redirect ignores the path but still checks scheme, host and port.
+        let d = u("https://a.test/");
+        assert!(c.allows_url(
+            Destination::Image,
+            &u("https://cdn.test/elsewhere"),
+            &d,
+            true
+        ));
+        assert!(!c.allows_url(
+            Destination::Image,
+            &u("https://evil.test/assets/x"),
+            &d,
+            true
+        ));
+    }
+
+    #[test]
+    fn invalid_tokens_are_ignored() {
+        // Only `ok.test` is valid; every other token is dropped, not turned into a wildcard.
+        let c = csp(
+            "img-src https://a.test:x /path ://x https://b.test/p?q 'bogus' %%% *.*.x [::1] https://c.test#f ok.test",
+        );
+        assert!(img(&c, "https://ok.test/x"));
+        for url in [
+            "https://a.test/x",
+            "https://b.test/p",
+            "https://c.test/x",
+            "https://q.test/x",
+        ] {
+            assert!(!img(&c, url), "{url}");
+        }
+        assert_eq!(c.policies[0].directives[0].1.sources.len(), 1);
+        // An invalid-only list is an empty list: it blocks.
+        assert!(!img(&csp("img-src 'bogus'"), "https://a.test/x"));
+    }
+
+    #[test]
+    fn multiple_policies_must_all_allow() {
+        let c = Csp::parse_headers([
+            "img-src https://a.test, img-src https://b.test",
+            "default-src *",
+        ]);
+        assert_eq!(c.len(), 3);
+        assert!(!img(&c, "https://a.test/x"));
+        assert!(!img(&c, "https://b.test/x"));
+        let c = Csp::parse_headers(["img-src https://a.test", "img-src *"]);
+        assert!(img(&c, "https://a.test/x"));
+        assert!(!img(&c, "https://z.test/x"));
+        let mut c = csp("img-src https://a.test");
+        c.extend(Csp::parse_meta("img-src https://b.test"));
+        assert!(!img(&c, "https://a.test/x"));
+    }
+
+    #[test]
+    fn inline_styles() {
+        let none = csp("style-src 'self'");
+        assert!(!none.allows_inline(InlineStyle::Element { nonce: None }));
+        assert!(!none.allows_inline(InlineStyle::Attribute));
+        let inline = csp("style-src 'unsafe-inline'");
+        assert!(inline.allows_inline(InlineStyle::Element { nonce: None }));
+        assert!(inline.allows_inline(InlineStyle::Attribute));
+        let nonce = csp("style-src 'nonce-abc123'");
+        assert!(nonce.allows_inline(InlineStyle::Element {
+            nonce: Some("abc123")
+        }));
+        assert!(!nonce.allows_inline(InlineStyle::Element {
+            nonce: Some("ABC123")
+        }));
+        assert!(!nonce.allows_inline(InlineStyle::Element { nonce: None }));
+        assert!(!nonce.allows_inline(InlineStyle::Attribute));
+        // A nonce disables 'unsafe-inline' for elements, not for attributes.
+        let both = csp("style-src 'unsafe-inline' 'nonce-abc'");
+        assert!(!both.allows_inline(InlineStyle::Element { nonce: None }));
+        assert!(both.allows_inline(InlineStyle::Element { nonce: Some("abc") }));
+        assert!(both.allows_inline(InlineStyle::Attribute));
+        // A hash source never matches and also disables 'unsafe-inline' for elements.
+        let hash = csp("style-src 'unsafe-inline' 'sha256-abcdefg='");
+        assert!(!hash.allows_inline(InlineStyle::Element { nonce: None }));
+        // Fallbacks: style-src-attr, style-src, default-src; absent = allowed.
+        assert!(csp("img-src 'none'").allows_inline(InlineStyle::Attribute));
+        assert!(!csp("default-src 'self'").allows_inline(InlineStyle::Attribute));
+        let split =
+            csp("style-src 'none'; style-src-attr 'unsafe-inline'; style-src-elem 'unsafe-inline'");
+        assert!(split.allows_inline(InlineStyle::Attribute));
+        assert!(split.allows_inline(InlineStyle::Element { nonce: None }));
+        // Invalid nonce values are dropped.
+        assert!(
+            !csp("style-src 'nonce-a b'").allows_inline(InlineStyle::Element { nonce: Some("a") })
+        );
+        assert!(!csp("style-src 'nonce-'").allows_inline(InlineStyle::Element { nonce: Some("") }));
+    }
+
+    #[test]
+    fn upgrade_insecure_requests_is_recognised() {
+        assert!(csp("upgrade-insecure-requests").upgrade_insecure_requests());
+        assert!(!csp("img-src *").upgrade_insecure_requests());
+    }
+
+    #[test]
+    fn caps_fail_closed() {
+        // Header too long.
+        let long = format!("img-src {}", "a".repeat(MAX_HEADER_BYTES));
+        assert!(!img(&csp(&long), "https://a.test/x"));
+        // Too many policies: the 17th and later become one block-all policy.
+        let many = vec!["img-src *"; MAX_POLICIES + 5].join(",");
+        let c = csp(&many);
+        assert_eq!(c.len(), MAX_POLICIES + 1);
+        assert!(!img(&c, "https://a.test/x"));
+        // Too many directives.
+        let dirs: String = (0..=MAX_DIRECTIVES)
+            .map(|i| format!("x{i} a;"))
+            .collect::<String>()
+            + "img-src *";
+        assert!(!img(&csp(&dirs), "https://a.test/x"));
+        // Too many sources, an over-long token.
+        let srcs = format!(
+            "img-src {}",
+            vec!["https://a.test"; MAX_SOURCES + 1].join(" ")
+        );
+        assert!(!img(&csp(&srcs), "https://a.test/x"));
+        let tok = format!(
+            "img-src https://a.test https://{}.test",
+            "b".repeat(MAX_TOKEN_BYTES)
+        );
+        assert!(!img(&csp(&tok), "https://a.test/x"));
+        // At the caps it still works.
+        let ok = format!("img-src {}", vec!["https://a.test"; MAX_SOURCES].join(" "));
+        assert!(img(&csp(&ok), "https://a.test/x"));
+    }
+
+    #[test]
+    fn hostile_input_does_not_panic() {
+        for s in [
+            "img-src %",
+            "img-src %zz%",
+            "img-src a:%:",
+            "img-src ://",
+            "img-src https://:",
+            "img-src *:*",
+            "img-src https://a.test:99999",
+            "img-src 'nonce-",
+            "img-src '",
+            "img-src ''",
+            ";;;",
+            ",,,",
+            "img-src \u{0}\u{ff}é",
+            "img-src https://é.test",
+            "img-src https://a.test/%",
+            "img-src 'sha256-'",
+        ] {
+            let c = csp(s);
+            let _ = img(&c, "https://a.test/x");
+            let _ = c.allows_inline(InlineStyle::Attribute);
+        }
+    }
+}

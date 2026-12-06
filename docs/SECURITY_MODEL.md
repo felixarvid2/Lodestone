@@ -822,6 +822,37 @@ Planned, for the phases that need them:
 - Script isolation (phase 7)
 - Process isolation, evaluated in phases 6 to 8
 
+### Content Security Policy (`lode-net::csp`, `lodestone::csp`)
+
+The page's policy is the `Content-Security-Policy` header fields of its response plus its
+`<meta http-equiv="Content-Security-Policy">` elements (a child of `<head>`, not inside a
+`<template>`); `file:` and embedder-loaded (`load_html`) pages have no header policy, the meta one
+applies. Every policy must allow. Enforced: `default-src`, `style-src`, `style-src-elem`,
+`style-src-attr`, `img-src`, `font-src` for stylesheets, images (including CSS images and the
+favicon URLs offered to the embedder) and fonts, and inline styles (`'unsafe-inline'`,
+`'nonce-...'` for `<style>`; a blocked `<style>` is not parsed, blocked `style` attributes are
+ignored by the cascade). Lodestone runs no scripts, so script directives are not parsed (they are
+unknown directives, which are ignored). The check wraps the embedder's `ResourcePolicy`, so it runs
+before every request, for `data:` and `file:` loads too, and on every redirect hop (the final URL
+is the last hop); a blocked load makes no request. Not enforced: `-Report-Only` headers and any
+reporting, hash sources (they never match; their presence still disables `'unsafe-inline'` for
+`<style>`, so the failure is closed), `nonce` on `<link>`, `upgrade-insecure-requests`
+(recognised, not applied). A `<meta>` policy applies to the whole document.
+
+Caps (an input over a cap is replaced by a policy that blocks everything the parser knows, never
+by a truncated, weaker one):
+
+- 16 KiB per header field or `<meta content>` value.
+- 16 policies per document (headers and meta together); the 17th and later become one block-all
+  policy.
+- 32 directive names per policy (unknown ones count).
+- 64 source expressions per directive, 1 KiB per token.
+- Matching is linear in the source count; no regular expressions, no recursion. Nonce and path
+  comparisons are exact after percent-decoding.
+
+`lode-fuzz csp` checks that any input parses and matches without a panic and that `'none'` as the
+first directive never allows.
+
 ### Network workers and cancellation (`lodestone`, phase 6 M3.2)
 
 - A fixed pool of 4 threads per `Engine` (`lode-net-0` to `lode-net-3`), started on the first

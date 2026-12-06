@@ -2697,6 +2697,7 @@ fn run_with_budget(
         path.push(ElementInfo::new(doc, el, data, &sibling_index));
         scopes.enter(sheets, &path, &filter, &mut budget);
         let attr_decls = match data.attr("style") {
+            _ if doc.inline_styles_blocked() => Vec::new(),
             Some(attr) => parse_declarations(&tokenize(attr), &mut Vec::new()),
             None => Vec::new(),
         };

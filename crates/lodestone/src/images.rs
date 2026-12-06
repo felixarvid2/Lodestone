@@ -494,7 +494,7 @@ impl PageImages {
             _ => return None,
         }
         if let Some(policy) = self.net.as_ref().and_then(|n| n.policy.as_ref())
-            && !policy_allows(policy.as_ref(), &self.document_url, url)
+            && !policy_allows(policy.as_ref(), &self.document_url, url, false)
         {
             self.blocked.push(url.clone());
             return None;
@@ -598,12 +598,18 @@ pub(crate) fn decode_limits(decoded_bytes: u64) -> ImageLimits {
     }
 }
 
-fn policy_allows(policy: &dyn ResourcePolicy, document_url: &Url, url: &Url) -> bool {
+fn policy_allows(
+    policy: &dyn ResourcePolicy,
+    document_url: &Url,
+    url: &Url,
+    redirected: bool,
+) -> bool {
     let request = ResourceRequest {
         url: url.clone(),
         destination: Destination::Image,
         document_url: document_url.clone(),
         initiator: Origin::of(document_url),
+        redirected,
     };
     policy.resource_request(&request) == ResourceDecision::Allow
 }
@@ -663,7 +669,7 @@ fn fetch_image(
     decode: &ImageLimits,
 ) -> (u64, ImageOutcome) {
     if let Some(policy) = policy
-        && !policy_allows(policy, document_url, url)
+        && !policy_allows(policy, document_url, url, false)
     {
         return (0, ImageOutcome::Blocked);
     }
@@ -680,7 +686,7 @@ fn fetch_image(
     ctx.referrer_source = Some(document_url);
     let mut hop_blocked = false;
     let mut hook = |hop: &lode_net::redirect::RedirectHop<'_>| match policy {
-        Some(p) if !policy_allows(p, document_url, hop.to) => {
+        Some(p) if !policy_allows(p, document_url, hop.to, true) => {
             hop_blocked = true;
             HopDecision::Deny
         }

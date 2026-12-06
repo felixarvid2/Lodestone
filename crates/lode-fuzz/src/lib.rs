@@ -3,11 +3,13 @@
 //!
 //! Each `fuzz_*` function must never panic, whatever the input.
 
+mod csp;
 pub mod generate;
 mod net;
 pub mod rng;
 pub mod wire;
 
+pub use csp::fuzz_csp;
 pub use net::{fuzz_http_headers, fuzz_redirects, fuzz_sniff, fuzz_url_policy};
 
 use lode_css::Origin;
@@ -30,6 +32,7 @@ pub const TARGETS: &[(&str, FuzzFn)] = &[
     ("redirects", fuzz_redirects),
     ("url_policy", fuzz_url_policy),
     ("http_headers", fuzz_http_headers),
+    ("csp", fuzz_csp),
 ];
 
 /// Looks a target up by name.
