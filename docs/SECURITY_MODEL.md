@@ -58,6 +58,9 @@ In place or being built:
 - Keyboard focus (`keyboard.rs`): one Tab press considers at most 10 000 focusable elements
   (`MAX_FOCUSABLE`, later ones are ignored) and walks the layout tree once; ancestor walks are bounded by
   the 512 open-element depth.
+- `<details>` (`details.rs`): the click target walk goes at most 256 ancestors up (`MAX_ANCESTORS`);
+  a toggle and the load-time exclusivity pass walk the document once (O(nodes), no new cap); box
+  generation scans the children of a closed `details` once for its first `summary`.
 - Bounded parsing: open-element stack cap (512), attribute cap (512 per tag), recorded-error cap
   (1000), a stack of template insertion modes bounded by the open-element stack, foreign end tags
   that walk the stack once per token (so at most 512 steps), non-recursive CSS block parsing, and

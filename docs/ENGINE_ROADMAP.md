@@ -667,6 +667,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   Tabs in `pre` advance to multiples of 8 characters.
 - Min and max sizes (`min-width`, `max-width`, `min-height`, `max-height`; CSS 2.1 §10.4, §10.7)
   and `box-sizing: content-box | border-box`, for block boxes: **Implemented**.
+- `<details>` and `<summary>` (HTML §4.11.1, §15.5.4): **Implemented** (partial). The UA sheet makes the
+  first `summary` child of a `details` a `display: list-item` with `list-style: disclosure-closed inside`
+  (`disclosure-open` under `details[open]`; both are predefined counter styles, drawn as the glyphs
+  U+25B8 / U+25BE) and `counter-increment: none`. A closed `details` renders only that summary: box
+  generation (`lode-layout` `box_gen`, the slot model in spirit) skips all other children including text,
+  as if `display: none` applied to them; a box-tree filter rather than a cascade rule because text nodes
+  have no style and "first summary" is a sibling condition. Without a `summary` child a generated
+  "Details" block (`::before`, glyph in its text) is the default summary. A primary press and release
+  on the summary or a non-interactive descendant (not links, controls, `label`, ...) flips `open`
+  through the DOM mutation API (restyle and relayout by the dirty tracking, `FrameInvalidated`); the
+  first summary is focusable (Tab like a link) and Enter / Space toggle it. `name` groups are exclusive:
+  opening one closes the others, and at load only the first open one of a group stays open. Not done:
+  the `toggle` event, `::details-content`, `hidden=until-found` and find-in-page, animations; the default
+  summary is not focusable (no keyboard toggle); an `open` set through `View::mutate` does not close the
+  others of its group.
 - List markers for `display: list-item`: **Implemented**. `list-style-type` none, any counter
   style (see "CSS Counter Styles 3" below: every predefined style of §6 and `@counter-style`
   rules) or a string; the `list-style` shorthand; `ol start`, `li value`, `ol reversed`. `list-style-position: outside` draws

@@ -1,6 +1,6 @@
 //! The built-in user-agent stylesheet, modelled on the HTML standard's "Rendering" section.
 //!
-//! Limitations: links use `a[href]` rather than `:any-link` (same match, no `:visited`); `sub`/`sup`
+//! Limitations: `details` / `summary` rendering is partly in box generation (closed details); links use `a[href]` rather than `:any-link` (same match, no `:visited`); `sub`/`sup`
 //! the presentational table attributes (`border`, `cellpadding`, `valign`, ...) are not mapped; `big`/`small` use `larger`/`smaller` (x1.2).
 
 pub(crate) const UA_CSS: &str = r#"
@@ -11,6 +11,16 @@ figure, figcaption, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, ma
 ol, p, pre, section, summary, ul, legend, fieldset { display: block }
 
 li { display: list-item }
+
+/* `details` / `summary` (HTML §15.5.4). The first `summary` child is the disclosure widget; the
+   rest of a closed `details` is not rendered (box generation, see lode-layout `box_gen`). A
+   `details` without a `summary` child gets the default summary "Details" as generated content
+   (the ::before block), with the disclosure glyph spelled in the text because a ::before box has
+   no marker. */
+details > summary:first-of-type { display: list-item; counter-increment: none; list-style: disclosure-closed inside }
+details[open] > summary:first-of-type { list-style-type: disclosure-open }
+details:not(:has(> summary))::before { content: "\25B8  Details"; display: block }
+details[open]:not(:has(> summary))::before { content: "\25BE  Details" }
 
 table { display: table; box-sizing: border-box; border-spacing: 2px }
 caption { display: table-caption; text-align: center }

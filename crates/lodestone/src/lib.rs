@@ -58,6 +58,7 @@
 //! see `docs/design/PHASE6_NETWORK_INPUT.md` M3.6).
 
 mod base_url;
+mod details;
 mod fonts;
 mod forms;
 mod fragment;
@@ -2195,6 +2196,7 @@ impl View {
     fn build_page(&mut self, url: Url, html: Rc<str>, encoding: Encoding) -> (Page, usize, usize) {
         let parsed = lode_html::parse_document(&html);
         let mut document = parsed.document;
+        details::ensure_exclusivity(&mut document);
         // The parser built the tree without a log; from here on every change is recorded.
         document.enable_mutation_log();
         let base = base_url::document_base(&document, &url);
