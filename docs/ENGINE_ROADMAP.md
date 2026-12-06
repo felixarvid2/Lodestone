@@ -1575,6 +1575,24 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   borders beyond the generic block UA style, `<progress>`, `<meter>`, `<datalist>`, `appearance`
   (an author background or border on a checkbox is drawn around the mark, not instead of it), the
   `form` attribute, `:valid` / `:invalid` / `:in-range`, `:user-valid`.
+- Form controls, phase C part 2 (editing and toggling, `lode-dom::forms::FormState`,
+  `crates/lodestone/src/forms.rs`): **Done** (partial). User state lives in a map inside the
+  `Document` that the forms readers prefer over the attributes (value, checkedness, selected
+  option); the attributes stay as parsed, so `:default` is right and a navigation starts clean. A
+  write is logged as the attribute it shadows, so restyle and relayout use the existing dirty
+  tracking. Enabled controls are focusable (click, Tab). Click (press and release on the same
+  control) or Space toggles a checkbox and checks a radio (same non-empty `name` and form owner
+  unchecked); disabled controls ignore input. `InputEvent::Text` and `Key::Backspace`, `Delete`,
+  arrows, `Home`, `End`, `Space`, `Enter` (textarea) edit a focused text field or textarea:
+  Backspace, Delete and the arrows work on extended grapheme clusters; `maxlength` counts chars;
+  `readonly` blocks edits; `number` fields take only `0-9+-.eE`; ArrowUp / Down in a select pick
+  the previous / next enabled option. The edit keys do not scroll. A 1 px caret in the text
+  colour is appended to the display list. API: `View::form_value`, `set_form_value`,
+  `is_checked`, `set_checked`, `ViewEvent::FormControlChanged`. Not done: form submission,
+  `<label>` activation, selection inside fields, IME, undo, clipboard, spellcheck, `input` /
+  `change` events, caret placement from the click position, horizontal scrolling of a long field
+  (a caret past the content box is not painted), visual-line caret movement in a wrapped
+  textarea, caret blink, a pop-up for select, multiple selection.
 - JavaScript (`lode-js`, Boa evaluation, DOM bindings): **Planned** (phase 7)
 - Ferrite integration: **Planned** (phase 8, explicit approval required)
 

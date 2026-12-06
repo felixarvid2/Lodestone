@@ -1097,9 +1097,17 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   relayout on arrival; `stop()` and navigation cancel. Not done: WOFF2 (part 2 below), font collections, `local()`
   (parsed and skipped), variable axes, `font-stretch` matching, metric overrides, `font-display`
   timing, synthetic bold and italic for web faces.
-- [ ] (claimed: claude) Form controls, part 2 (editing and toggling): per-page form state over the
+- [x] Form controls, part 2 (editing and toggling): per-page form state over the
   attributes, checkbox and radio toggling (click, Space, radio groups), text editing with a caret in
   inputs and textareas (`maxlength`, `readonly`, `disabled`), `<select>` arrow keys, `View` accessors.
+  Done: user state in `lode_dom::forms::FormState` (a map in `Document` that the forms readers
+  prefer over the attributes; writes are logged as attribute mutations, so dirty tracking restyles);
+  focusable controls, checkbox/radio toggling by click and Space with radio groups, text editing
+  (`InputEvent::Text`, Backspace/Delete by grapheme, arrows, Home/End, Enter in textareas,
+  `maxlength`, `readonly`, `number` filtering, 2000-char cap) with a painted caret, select arrows,
+  `View::form_value` / `set_form_value` / `is_checked` / `set_checked`, `FormControlChanged`.
+  Not done: submission, `<label>`, selection in fields, IME, undo, caret from the click position,
+  horizontal field scrolling, caret by wrapped line, caret blink, select pop-up, multi-select.
 - [ ] (claimed: claude) Text selection and copy: pointer drag, double-click word and select-all,
   highlight painting with `::selection`, `View::selected_text()` and a copy event for the embedder.
 - [ ] (claimed: claude) `@font-face`, part 2: WOFF2 (Brotli, transformed `glyf`/`loca`/`hmtx`) with

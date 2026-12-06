@@ -768,6 +768,14 @@ Planned, for the phases that need them:
   `lode-css`); zero, negative and non-numeric values use the defaults. A control is one box with one line
   or a wrapped text: no new layout recursion.
 
+Part 2 (editing and toggling): the user's state is a per-document map (`FormState`) with an entry
+only for a control the user or embedder changed; a text value holds at most `MAX_CONTROL_CHARS`
+(2000) characters (typed text beyond it, `InputEvent::Text` payloads of any size and
+`View::set_form_value` are cut; one `Text` event is cut to 2000 chars before it is processed), so
+the map is bounded by the number of nodes times 2000 characters. Radio group and option lookups use
+the same scan caps as above. Grapheme-aware editing runs over at most 2000 characters per key press.
+The state is dropped with the document on navigation. Nothing is submitted.
+
 ## Review checklist (planned)
 
 Before a change is merged, a reviewer checks:

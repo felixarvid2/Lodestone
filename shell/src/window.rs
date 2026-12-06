@@ -208,8 +208,15 @@ impl App {
                 self.view.go_forward();
                 self.sync_events();
             }
+            Key::Character(c) if !ctrl && !alt => {
+                self.pointer_input(InputEvent::Text {
+                    text: c.to_string(),
+                });
+            }
             Key::Named(named) => {
                 let key = match named {
+                    NamedKey::Backspace => EngineKey::Backspace,
+                    NamedKey::Delete => EngineKey::Delete,
                     NamedKey::Tab => EngineKey::Tab,
                     NamedKey::Enter => EngineKey::Enter,
                     NamedKey::Space => EngineKey::Space,
