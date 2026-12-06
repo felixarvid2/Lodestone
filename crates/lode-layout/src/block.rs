@@ -707,6 +707,7 @@ pub(crate) fn resolve_lp(v: LengthPercentage, base: f32) -> f32 {
         LengthPercentage::Px(px) => non_negative(px),
         LengthPercentage::Percent(p) => non_negative(p / 100.0 * base),
         LengthPercentage::Calc(c) => non_negative(c.resolve(base)),
+        LengthPercentage::Math(m) => non_negative(m.resolve(base)),
     }
 }
 
@@ -717,6 +718,7 @@ pub(crate) fn resolve_margin(v: LengthPercentageAuto, base: f32) -> Option<f32> 
         LengthPercentageAuto::Px(px) => Some(finite(px)),
         LengthPercentageAuto::Percent(p) => Some(finite(p / 100.0 * base)),
         LengthPercentageAuto::Calc(c) => Some(finite(c.resolve(base))),
+        LengthPercentageAuto::Math(m) => Some(finite(m.resolve(base))),
         LengthPercentageAuto::Auto => None,
     }
 }
@@ -727,6 +729,7 @@ pub(crate) fn resolve_size(v: LengthPercentageAuto, base: Option<f32>) -> Option
         LengthPercentageAuto::Percent(p) => base.map(|b| non_negative(p / 100.0 * b)),
         // Like a percentage, a calc() with one is `auto` when the basis is unknown.
         LengthPercentageAuto::Calc(c) => base.map(|b| non_negative(c.resolve(b))),
+        LengthPercentageAuto::Math(m) => base.map(|b| non_negative(m.resolve(b))),
         LengthPercentageAuto::Auto => None,
     }
 }
@@ -764,6 +767,7 @@ pub(crate) fn lp_to_lpa(v: LengthPercentage) -> LengthPercentageAuto {
         LengthPercentage::Px(p) => LengthPercentageAuto::Px(p),
         LengthPercentage::Percent(p) => LengthPercentageAuto::Percent(p),
         LengthPercentage::Calc(c) => LengthPercentageAuto::Calc(c),
+        LengthPercentage::Math(m) => LengthPercentageAuto::Math(m),
     }
 }
 
@@ -1949,6 +1953,7 @@ pub(crate) fn resolve_inset(v: LengthPercentageAuto, base: Option<f32>) -> Optio
         LengthPercentageAuto::Px(px) => Some(finite(px)),
         LengthPercentageAuto::Percent(p) => base.map(|b| finite(p / 100.0 * b)),
         LengthPercentageAuto::Calc(c) => base.map(|b| finite(c.resolve(b))),
+        LengthPercentageAuto::Math(m) => base.map(|b| finite(m.resolve(b))),
         LengthPercentageAuto::Auto => None,
     }
 }

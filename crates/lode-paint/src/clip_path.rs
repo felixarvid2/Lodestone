@@ -40,6 +40,7 @@ fn lp(v: LengthPercentage, basis: f32) -> f32 {
         LengthPercentage::Px(p) => p,
         LengthPercentage::Percent(p) => p / 100.0 * basis,
         LengthPercentage::Calc(c) => c.resolve(basis),
+        LengthPercentage::Math(m) => m.resolve(basis),
     })
 }
 

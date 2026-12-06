@@ -196,6 +196,7 @@ impl CornerRadii {
                 LengthPercentage::Px(p) => p,
                 LengthPercentage::Percent(p) => p / 100.0 * basis,
                 LengthPercentage::Calc(c) => c.resolve(basis),
+                LengthPercentage::Math(m) => m.resolve(basis),
             };
             if px.is_nan() {
                 0.0

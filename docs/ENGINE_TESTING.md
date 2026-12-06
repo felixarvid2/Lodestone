@@ -150,8 +150,9 @@ viewport, fully opaque, `document_height()` finite and >= 0, `scroll_y()` within
   `rust-toolchain.toml` pins stable, so name nightly explicitly:
   `cd fuzz && cargo +nightly fuzz run html -- -max_total_time=60` (targets: `html`, `css`,
   `style_attr`, `pipeline`). CI runs this as `fuzz-libfuzzer`.
-- The generators cover the newer features too: `calc()`/`min()`/`max()`/`clamp()` (including
-  division by zero and overflow), `var()` chains and cycles, `@media` queries and nesting,
+- The generators cover the newer features too: `calc()`/`min()`/`max()`/`clamp()`/`round()`/
+  `mod()`/`rem()`/`abs()`/`sign()` and the math constants (including division by zero, NaN and
+  overflow), `var()` chains and cycles, `@media` queries and nesting,
   `:is()`/`:not()`/`+`/`~` selectors, `border-radius`, `opacity`, `overflow`, `position` offsets,
   `font` shorthand, list-style types, `<ol start>`/`type`/`reversed`, and 3 to 600 levels of
   nested boxes with those styles.

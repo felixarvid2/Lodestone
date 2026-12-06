@@ -8,7 +8,7 @@ use std::hash::RandomState;
 use std::sync::Arc;
 
 use crate::border_image::{SpecOutset, SpecWidth};
-use crate::calc::{Lin, SCalc};
+use crate::calc::{Lin, MAX_MATH_INSTRUCTIONS, MAX_MATH_LEAVES, Node, OP_BASE, SCalc};
 use crate::clip_path::{SpecClipPath, SpecRadius, SpecShape};
 use crate::custom::{
     Budget, CustomValue, PendingCache, RegCtx, compute_element_vars, reset_non_inherited,
@@ -39,7 +39,7 @@ use crate::{
     Display, Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, Float,
     FontStyle, FontVariantCaps, Gap, Gradient, GradientPoint, GridAutoFlow, GridLine,
     GridPlacement, Hyphens, ImageRendering, JustifyContent, LengthPercentage, LengthPercentageAuto,
-    LineHeight, Linear, MaskComposite, MaskLayerStyle, MaskMode, ObjectFit, Origin, Overflow,
+    LineHeight, Linear, MaskComposite, MaskLayerStyle, MaskMode, Math, ObjectFit, Origin, Overflow,
     OverflowWrap, PointerEvents, Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet,
     TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine,
     TextDecorationStyle, TextDecorationThickness, TextOverflow, TextShadow, TextTransform,
@@ -620,6 +620,8 @@ pub(crate) enum Resolved {
     Px(f32),
     Percent(f32),
     Calc(Calc),
+    /// A non-linear expression that still depends on the percentage basis.
+    Math(Math),
 }
 
 fn linear(l: &Lin, ctx: &Ctx) -> Linear {
@@ -659,6 +661,12 @@ fn reduce(items: &[Lin], ctx: &Ctx, keep_small: bool) -> Vec<Linear> {
 }
 
 pub(crate) fn resolve_calc(c: &SCalc, ctx: &Ctx) -> Resolved {
+    let c = match c {
+        SCalc::Lin(c) => c,
+        // A non-linear expression: its leaves are resolved, and a percentage among them keeps
+        // the whole program for layout time.
+        SCalc::Deferred(n) => return resolve_math(n, ctx),
+    };
     let lo = reduce(&c.lo, ctx, false);
     let hi = reduce(&c.hi, ctx, true);
     let value = linear(&c.value, ctx);
@@ -678,12 +686,95 @@ pub(crate) fn resolve_calc(c: &SCalc, ctx: &Ctx) -> Resolved {
     }
 }
 
+/// Encodes a deferred non-linear expression (see [`crate::calc`]) as a [`Math`] program: the
+/// units of every leaf are resolved, and a leaf that still holds a percentage makes the whole
+/// program resolve at layout time.
+fn resolve_math(n: &Node, ctx: &Ctx) -> Resolved {
+    let mut values = [Linear::default(); MAX_MATH_LEAVES];
+    let mut program = [0u8; MAX_MATH_INSTRUCTIONS];
+    let mut n_values = 0usize;
+    let mut n_program = 0usize;
+    if !encode(
+        n,
+        ctx,
+        &mut values,
+        &mut n_values,
+        &mut program,
+        &mut n_program,
+    ) {
+        // The parse-time caps guarantee that the program fits; a broken program paints
+        // nothing rather than a wrong value.
+        return Resolved::Px(0.0);
+    }
+    let math = Math::new(values, program, n_program as u8);
+    if values[..n_values].iter().all(|l| l.percent == 0.0) {
+        Resolved::Px(math.resolve(0.0))
+    } else {
+        Resolved::Math(math)
+    }
+}
+
+/// Emits the postfix program of a deferred expression: each value pushes one leaf.
+fn encode(
+    n: &Node,
+    ctx: &Ctx,
+    values: &mut [Linear; MAX_MATH_LEAVES],
+    n_values: &mut usize,
+    program: &mut [u8; MAX_MATH_INSTRUCTIONS],
+    n_program: &mut usize,
+) -> bool {
+    match n {
+        Node::Number(v) => push_leaf(
+            Linear {
+                px: clamp_length(*v as f32),
+                percent: 0.0,
+            },
+            values,
+            n_values,
+            program,
+            n_program,
+        ),
+        Node::Dim(l) => push_leaf(linear(l, ctx), values, n_values, program, n_program),
+        Node::Op(op, args) => {
+            for a in args {
+                if !encode(a, ctx, values, n_values, program, n_program) {
+                    return false;
+                }
+            }
+            if *n_program >= MAX_MATH_INSTRUCTIONS {
+                return false;
+            }
+            program[*n_program] = OP_BASE + op.code();
+            *n_program += 1;
+            true
+        }
+    }
+}
+
+fn push_leaf(
+    leaf: Linear,
+    values: &mut [Linear; MAX_MATH_LEAVES],
+    n_values: &mut usize,
+    program: &mut [u8; MAX_MATH_INSTRUCTIONS],
+    n_program: &mut usize,
+) -> bool {
+    if *n_values >= MAX_MATH_LEAVES || *n_program >= MAX_MATH_INSTRUCTIONS {
+        return false;
+    }
+    values[*n_values] = leaf;
+    program[*n_program] = *n_values as u8;
+    *n_values += 1;
+    *n_program += 1;
+    true
+}
+
 /// A computed `calc()` against a known basis (font-size and line-height percentages).
 fn calc_px(c: &SCalc, ctx: &Ctx, base: f32) -> f32 {
     match resolve_calc(c, ctx) {
         Resolved::Px(p) => p,
         Resolved::Percent(p) => p / 100.0 * base,
         Resolved::Calc(c) => c.resolve(base),
+        Resolved::Math(m) => m.resolve(base),
     }
 }
 
@@ -695,6 +786,7 @@ fn resolve_lp(v: &Lp, ctx: &Ctx) -> LengthPercentage {
             Resolved::Px(p) => LengthPercentage::Px(p),
             Resolved::Percent(p) => LengthPercentage::Percent(p),
             Resolved::Calc(c) => LengthPercentage::Calc(c),
+            Resolved::Math(m) => LengthPercentage::Math(m),
         },
     }
 }
@@ -831,7 +923,7 @@ fn resolve_radius(v: &Lp, ctx: &Ctx) -> LengthPercentage {
     match resolve_lp(v, ctx) {
         LengthPercentage::Px(p) => LengthPercentage::Px(clamp_non_negative(p)),
         LengthPercentage::Percent(p) => LengthPercentage::Percent(clamp_non_negative(p)),
-        c @ LengthPercentage::Calc(_) => c,
+        c @ (LengthPercentage::Calc(_) | LengthPercentage::Math(_)) => c,
     }
 }
 
@@ -926,6 +1018,7 @@ fn resolve_lpa(v: &Lpa, ctx: &Ctx) -> LengthPercentageAuto {
             Resolved::Px(p) => LengthPercentageAuto::Px(p),
             Resolved::Percent(p) => LengthPercentageAuto::Percent(p),
             Resolved::Calc(c) => LengthPercentageAuto::Calc(c),
+            Resolved::Math(m) => LengthPercentageAuto::Math(m),
         },
         Lpa::Auto => LengthPercentageAuto::Auto,
     }
@@ -1406,6 +1499,7 @@ fn compute_element(
             LengthPercentageAuto::Px(px) => FlexBasis::Size(LengthPercentage::Px(px)),
             LengthPercentageAuto::Percent(p) => FlexBasis::Size(LengthPercentage::Percent(p)),
             LengthPercentageAuto::Calc(c) => FlexBasis::Size(LengthPercentage::Calc(c)),
+            LengthPercentageAuto::Math(m) => FlexBasis::Size(LengthPercentage::Math(m)),
         },
         Act::Value(_) => FlexBasis::Auto,
     };

@@ -94,6 +94,7 @@ pub(crate) fn geometry(
             BorderImageWidth::Length(LengthPercentage::Px(p)) => p,
             BorderImageWidth::Length(LengthPercentage::Percent(p)) => p / 100.0 * dim(i),
             BorderImageWidth::Length(LengthPercentage::Calc(c)) => c.resolve(dim(i)),
+            BorderImageWidth::Length(LengthPercentage::Math(m)) => m.resolve(dim(i)),
             // A gradient has no intrinsic size: `border-width`.
             BorderImageWidth::Auto => bw[i],
         })

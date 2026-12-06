@@ -193,6 +193,7 @@ fn resolve(lp: LengthPercentage, base: f32) -> f64 {
         LengthPercentage::Px(v) => v,
         LengthPercentage::Percent(p) => p / 100.0 * base,
         LengthPercentage::Calc(c) => c.resolve(base),
+        LengthPercentage::Math(m) => m.resolve(base),
     })
 }
 

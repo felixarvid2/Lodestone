@@ -989,12 +989,23 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## CSS, layout and paint, part 11
 
-- [ ] CSS math functions, part 2: `round()` (with `nearest | up | down | to-zero`), `mod()`,
+- [x] CSS math functions, part 2: `round()` (with `nearest | up | down | to-zero`), `mod()`,
   `rem()`, `abs()`, `sign()` and the constants `e`, `pi`, `infinity`, `-infinity`, `NaN` inside
   `calc()`, in every context that takes `calc()` today. Mixed units must resolve at the same stage
   as the existing `calc()` (percentages at layout). Results that are NaN or infinite are clamped as
   css-values-4 says (NaN becomes 0, infinity the largest value). Tests in lode-css for parsing and
   evaluation, plus one layout test through `lodestone`.
+  Done: the parser builds and type-checks a tree (css-values-4 types); linear expressions reduce
+  as before, and a non-linear function on a dimension value is kept as `SCalc::Deferred`, encoded
+  by the cascade into the new `lode_css::Math` (a postfix program of at most 6 values and 12
+  instructions over `Linear` values) that resolves at layout time when a percentage is involved
+  and at computed-value time otherwise; `Math` is a new `LengthPercentage` /
+  `LengthPercentageAuto` variant, and every layout and paint consumer resolves it like a `Calc`.
+  Constants fold as numbers (`infinity` becomes the largest value, `NaN` 0); division by a
+  constant zero stays invalid, a divisor that only becomes 0 at layout time is clamped. Not
+  supported: a number that depends on dimension values (`sign()` of a length). Tests:
+  `lode-css/tests/calc.rs` (constants, strategies, type errors, deferred resolution, caps) and
+  `crates/lodestone/tests/math_functions.rs`; fuzz values.
 - [ ] `column-span: none | all` in multi-column layout: a spanning block splits the column
   content into a part before and a part after it, each balanced on its own, and the spanner takes
   the full width of the multicol container. Tests for heights and positions with one and two

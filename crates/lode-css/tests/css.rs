@@ -2229,7 +2229,7 @@ fn border_radius_huge_values_stay_finite() {
                 LengthPercentage::Px(p) | LengthPercentage::Percent(p) => {
                     assert!(p.is_finite() && p >= 0.0, "{p}");
                 }
-                LengthPercentage::Calc(_) => {}
+                LengthPercentage::Calc(_) | LengthPercentage::Math(_) => {}
             }
         }
     }

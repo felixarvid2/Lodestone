@@ -108,6 +108,13 @@ impl SizeSpec {
                     SizeSpec::Auto
                 }
             }
+            LengthPercentageAuto::Math(m) => {
+                if m.resolve(0.0) == m.resolve(100.0) {
+                    SizeSpec::Px(pos(m.resolve(0.0)))
+                } else {
+                    SizeSpec::Auto
+                }
+            }
         }
     }
 }

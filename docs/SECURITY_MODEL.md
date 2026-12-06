@@ -161,8 +161,13 @@ In place or being built:
   - Ancestor tests: 2^25 + 256 × node-count per document. After this budget, selectors that still
     need an ancestor walk stop matching. This is a deliberate deviation that affects only
     adversarial pages.
-  - Math functions: nesting 16 and 64 operands per `calc()`, `min()`, `max()` or `clamp()`.
-    Division by zero is invalid.
+  - Math functions: nesting 16 and 64 operands per `calc()`, `min()`, `max()`, `clamp()`,
+    `round()`, `mod()`, `rem()`, `abs()` or `sign()`. Division by a constant zero is invalid
+    (a divisor that only becomes zero once the percentage basis is known is clamped, like every
+    other infinite result). A non-linear function on dimension values is deferred to layout time
+    as a postfix program of at most 6 values and 12 instructions; a larger one makes the
+    declaration invalid. All arithmetic saturates (`NaN` becomes 0, infinity the largest value),
+    so a hostile input cannot make an infinite or NaN length reach layout.
   - Custom properties and `var()`:
     - 65 536 tokens per substituted value;
     - `var()` nested in fallbacks: 32;

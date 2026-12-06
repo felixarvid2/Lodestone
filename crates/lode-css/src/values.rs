@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use crate::calc::{CalcValue, Lin, SCalc, parse_math};
+use crate::calc::{CalcValue, Lin, SCalc, Ty, node_ty, parse_math};
 use crate::color4::{Raw, parse_raw};
 use crate::parser::skip_block;
 use crate::tokenizer::Token;
@@ -298,6 +298,15 @@ fn lp_from_calc(c: SCalc) -> Lp {
 pub(crate) fn parse_calc_lp(toks: &[Token], allow_percent: bool) -> Option<Lp> {
     match parse_math(toks)? {
         CalcValue::Dim(c) if allow_percent || !c.has_percent() => Some(lp_from_calc(c)),
+        // A non-linear expression whose result is a length-percentage.
+        CalcValue::Deferred(n) if matches!(node_ty(&n), Ty::Dimension) => {
+            let c = SCalc::Deferred(n);
+            if allow_percent || !c.has_percent() {
+                Some(Lp::Calc(Arc::new(c)))
+            } else {
+                None
+            }
+        }
         _ => None,
     }
 }
@@ -306,7 +315,9 @@ pub(crate) fn parse_calc_lp(toks: &[Token], allow_percent: bool) -> Option<Lp> {
 pub(crate) fn parse_calc_number(toks: &[Token]) -> Option<f32> {
     match parse_math(toks)? {
         CalcValue::Number(n) => Some(finite(n as f32)),
-        CalcValue::Dim(_) => None,
+        // A number that depends on dimension values (`sign()` of a length) has no computed
+        // number form (see `crate::calc`).
+        _ => None,
     }
 }
 

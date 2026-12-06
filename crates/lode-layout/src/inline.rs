@@ -337,6 +337,7 @@ pub(crate) fn resolve_indent(v: LengthPercentage, base: f32) -> f32 {
         LengthPercentage::Px(px) => px,
         LengthPercentage::Percent(p) => p / 100.0 * base,
         LengthPercentage::Calc(c) => c.resolve(base),
+        LengthPercentage::Math(m) => m.resolve(base),
     })
 }
 
@@ -1935,6 +1936,7 @@ fn place_box(va: VerticalAlign, own: &ItemFont, parent: &(ItemFont, usize, f32))
             LengthPercentage::Px(px) => px,
             LengthPercentage::Percent(p) => p / 100.0 * own.line_height,
             LengthPercentage::Calc(c) => c.resolve(own.line_height),
+            LengthPercentage::Math(m) => m.resolve(own.line_height),
         },
     };
     Place::Shift(*frame, finite(pdy + finite(shift)))

@@ -125,6 +125,8 @@ pub enum LengthPercentage {
     Percent(f32),
     /// A `calc()` / `min()` / `max()` / `clamp()` mixing px and percentages.
     Calc(Calc),
+    /// A non-linear math function that still depends on the percentage basis (see [`Math`]).
+    Math(Math),
 }
 
 /// The computed radii of one corner (CSS Backgrounds 3 §5.1). Percentages are of the border
@@ -166,6 +168,8 @@ pub enum LengthPercentageAuto {
     Percent(f32),
     /// See [`LengthPercentage::Calc`].
     Calc(Calc),
+    /// See [`LengthPercentage::Math`].
+    Math(Math),
     Auto,
 }
 
@@ -243,6 +247,71 @@ impl Calc {
             0.0
         } else {
             v.clamp(-cascade::MAX_LENGTH, cascade::MAX_LENGTH)
+        }
+    }
+}
+
+/// A computed math expression that is not linear in its percentage basis: a math function such
+/// as `round()`, `mod()`, `rem()`, `abs()` or `sign()` applied to a dimension value (see the
+/// `calc` module). Unlike [`Calc`] it cannot be reduced to `px + percent%`, so it is kept as a
+/// small postfix program over [`Linear`] values, which only resolves when the percentage basis
+/// is known (layout time). The cascade builds it; use [`Math::resolve`].
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Math {
+    /// The linear values the program pushes (at most `MAX_MATH_LEAVES` of the `calc` module).
+    values: [Linear; calc::MAX_MATH_LEAVES],
+    /// Postfix instructions: an index below `OP_BASE` pushes that value, the others run the
+    /// operation with that code.
+    program: [u8; calc::MAX_MATH_INSTRUCTIONS],
+    len: u8,
+}
+
+impl Math {
+    pub(crate) fn new(
+        values: [Linear; calc::MAX_MATH_LEAVES],
+        program: [u8; calc::MAX_MATH_INSTRUCTIONS],
+        len: u8,
+    ) -> Math {
+        Math {
+            values,
+            program,
+            len,
+        }
+    }
+
+    /// The value in px for a percentage basis of `base` px, clamped to `±1e7`; never NaN.
+    pub fn resolve(&self, base: f32) -> f32 {
+        let mut stack = [0f64; calc::MAX_MATH_LEAVES];
+        let mut sp = 0usize;
+        for &instruction in &self.program[..(self.len as usize).min(self.program.len())] {
+            let i = instruction as usize;
+            if i < calc::MAX_MATH_LEAVES {
+                if sp >= stack.len() {
+                    return 0.0;
+                }
+                stack[sp] = f64::from(self.values[i].at(base));
+                sp += 1;
+                continue;
+            }
+            let Some(op) = calc::Op::from_code(instruction - calc::OP_BASE) else {
+                return 0.0;
+            };
+            let arity = op.arity();
+            if sp < arity {
+                return 0.0;
+            }
+            sp -= arity;
+            stack[sp] = calc::eval(op, &stack[sp..sp + arity]);
+            sp += 1;
+        }
+        if sp != 1 {
+            return 0.0;
+        }
+        let v = stack[0];
+        if v.is_nan() {
+            0.0
+        } else {
+            (v as f32).clamp(-cascade::MAX_LENGTH, cascade::MAX_LENGTH)
         }
     }
 }

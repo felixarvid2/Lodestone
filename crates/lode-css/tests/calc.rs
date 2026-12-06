@@ -353,6 +353,193 @@ fn calc_on_percentages_in_heights_keeps_the_percentage() {
     assert_eq!(c.resolve(1000.0), 200.0);
 }
 
+// ---------- math functions ----------
+
+/// The value of a width and its resolution against a 1000px basis.
+fn resolved(decl: &str) -> (LengthPercentageAuto, Option<f32>) {
+    let v = w(decl);
+    let r = match v {
+        LengthPercentageAuto::Math(m) => Some(m.resolve(1000.0)),
+        LengthPercentageAuto::Calc(c) => Some(c.resolve(1000.0)),
+        LengthPercentageAuto::Px(p) => Some(p),
+        LengthPercentageAuto::Percent(p) => Some(p * 10.0),
+        other => panic!("{other:?}"),
+    };
+    (v, r)
+}
+
+fn math(decl: &str) -> Math {
+    match w(decl) {
+        LengthPercentageAuto::Math(m) => m,
+        other => panic!("expected a Math for {decl}, got {other:?}"),
+    }
+}
+
+/// The px value of a width that has no percentage.
+fn px_value(decl: &str) -> f32 {
+    match w(decl) {
+        LengthPercentageAuto::Px(p) => p,
+        other => panic!("expected px for {decl}, got {other:?}"),
+    }
+}
+
+#[test]
+fn math_constants() {
+    let near = |v: f32, want: f32| assert!((v - want).abs() < 1e-5, "{v} != {want}");
+    near(px_value("calc(pi * 1px)"), std::f32::consts::PI);
+    near(px_value("calc(e * 1px)"), std::f32::consts::E);
+    near(px_value("calc(PI * 1px)"), std::f32::consts::PI);
+    // `infinity` is the largest value, `NaN` becomes 0 (css-values-4 §10.8).
+    assert_eq!(w("calc(infinity * 1px)"), px(1e7));
+    assert_eq!(w("calc(-infinity * 1px)"), px(-1e7));
+    assert_eq!(w("calc(NaN * 1px)"), px(0.0));
+    assert_eq!(w("calc(infinity + infinity)"), LengthPercentageAuto::Auto);
+    // They are only values inside a math function.
+    assert_eq!(w("pi"), LengthPercentageAuto::Auto);
+    assert_eq!(w("calc(pi + e)"), LengthPercentageAuto::Auto);
+}
+
+#[test]
+fn round_and_the_other_functions_fold_when_they_are_numbers_or_px() {
+    // `round(nearest, A, B)` rounds to the nearest multiple, the midway point up.
+    assert_eq!(w("round(up, 10px, 3px)"), px(12.0));
+    assert_eq!(w("round(down, 10px, 3px)"), px(9.0));
+    assert_eq!(w("round(to-zero, -10px, 3px)"), px(-9.0));
+    assert_eq!(w("round(-10px, 3px)"), px(-9.0));
+    assert_eq!(w("round(nearest, 4.5px, 3px)"), px(6.0));
+    assert_eq!(w("round(nearest, 4px, 3px)"), px(3.0));
+    // Unit conversion happens before the function.
+    assert_eq!(w("round(up, 1in, 2pc)"), px(96.0));
+    assert_eq!(w("round(up, 1em, 5px)"), px(20.0));
+    assert_eq!(w("abs(-10px)"), px(10.0));
+    assert_eq!(w("abs(10px - 1em)"), px(6.0));
+    // `mod()` takes the sign of B, `rem()` the sign of A.
+    assert_eq!(w("mod(10px, 3px)"), px(1.0));
+    assert_eq!(w("mod(-10px, 3px)"), px(2.0));
+    assert_eq!(w("mod(10px, -3px)"), px(-2.0));
+    assert_eq!(w("rem(-10px, 3px)"), px(-1.0));
+    assert_eq!(w("rem(10px, -3px)"), px(1.0));
+    // A number result in a number property.
+    assert_eq!(
+        one("line-height: round(up, 1.6, 0.5)").line_height,
+        LineHeight::Px(32.0)
+    );
+    assert_eq!(
+        one("line-height: calc(sign(-3) + 4)").line_height,
+        LineHeight::Px(48.0)
+    );
+    assert_eq!(w("sign(10px)"), LengthPercentageAuto::Auto);
+    assert_eq!(w("calc(sign(2) * 10px)"), px(10.0));
+}
+
+#[test]
+fn non_linear_functions_on_percentages_resolve_at_layout_time() {
+    let (v, r) = resolved("round(up, 10%, 3px)");
+    assert!(matches!(v, LengthPercentageAuto::Math(_)));
+    assert_eq!(r, Some(102.0));
+    let (_, r) = resolved("round(nearest, 10%, 3px)");
+    assert_eq!(r, Some(99.0));
+    let (_, r) = resolved("round(down, 10%, 3px)");
+    assert_eq!(r, Some(99.0));
+    let (_, r) = resolved("round(to-zero, -10%, 3px)");
+    assert_eq!(r, Some(-99.0));
+    // Every unit including em resolves at computed-value time; the percentage stays.
+    let (_, r) = resolved("round(up, 10% + 1em, 3px)");
+    assert_eq!(r, Some(117.0));
+    let (_, r) = resolved("abs(-10px + 5%)");
+    assert_eq!(r, Some(40.0));
+    let (_, r) = resolved("mod(10%, 30px)");
+    assert_eq!(r, Some(10.0));
+    let (_, r) = resolved("rem(10%, 30px)");
+    assert_eq!(r, Some(10.0));
+    let (_, r) = resolved("calc(2 * round(up, 10%, 3px) + 5px)");
+    assert_eq!(r, Some(209.0));
+    let (_, r) = resolved("calc(sign(10% - 5px) * 10px)");
+    assert_eq!(r, Some(10.0));
+    let (_, r) = resolved("min(round(up, 10%, 3px), 50px)");
+    assert_eq!(r, Some(50.0));
+    let (_, r) = resolved("clamp(10px, abs(-10%), 30px)");
+    assert_eq!(r, Some(30.0));
+    let (_, r) = resolved("clamp(30px, abs(-10%), 20px)");
+    assert_eq!(r, Some(30.0));
+    let (_, r) = resolved("max(round(up, 10%, 3px), 10%)");
+    assert_eq!(r, Some(102.0));
+    let (_, r) = resolved("min(abs(-10%), 5px)");
+    assert_eq!(r, Some(5.0));
+    // A program resolves against another basis.
+    let m = math("round(up, 10%, 3px)");
+    assert_eq!(m.resolve(300.0), 30.0);
+    assert_eq!(m.resolve(0.0), 0.0);
+    // It is a `Math`, not a `Calc`.
+    assert!(matches!(
+        w("calc(50% + 1ch)"),
+        LengthPercentageAuto::Calc(_)
+    ));
+}
+
+#[test]
+fn math_functions_in_every_length_context() {
+    let s = one(
+        "font-size: calc(10px + 1em); line-height: calc(round(up, 1.6, 0.5) * 1); \
+         padding: round(up, 10%, 3px) abs(-1px) 2px 3px; border: 1px solid; \
+         width: round(up, 50%, 1px); height: mod(100%, 7px)",
+    );
+    assert_eq!(s.font_size, 26.0);
+    // A number result times the 26px font size.
+    assert_eq!(s.line_height, LineHeight::Px(52.0));
+    assert!(matches!(s.padding.top, LengthPercentage::Math(_)));
+    assert_eq!(s.padding.right, LengthPercentage::Px(1.0));
+    assert!(matches!(s.width, LengthPercentageAuto::Math(_)));
+    assert!(matches!(s.height, LengthPercentageAuto::Math(_)));
+    // A border width takes a `round()` without a percentage.
+    let s = one("border: round(up, 4px, 3px) solid");
+    assert_eq!(s.border_width, Edges::all(6.0));
+    // A font-size percentage is of the parent font (50% is 8px, rounded up to 14px).
+    assert_eq!(one("font-size: round(up, 50%, 7px)").font_size, 14.0);
+    // A number-valued function on a dimension has no number form: invalid.
+    assert_eq!(
+        one("line-height: sign(10px)").line_height,
+        LineHeight::Normal
+    );
+    // A percentage in a length-only context is invalid; the initial width stays.
+    let s = one("border-style: solid; border-width: round(up, 10%, 30px)");
+    assert_eq!(s.border_width, Edges::all(3.0));
+}
+
+#[test]
+fn math_functions_are_bounded() {
+    // At most 6 linear values and 12 instructions in a deferred program.
+    let leaf = "round(up, 10%, 3px)";
+    let six = format!("calc({leaf} + {leaf} + 1px + 1px)");
+    assert!(matches!(w(&six), LengthPercentageAuto::Math(_)));
+    let seven = format!("calc({six} + 1px)");
+    assert_eq!(w(&seven), LengthPercentageAuto::Auto);
+    // Deeply nested round() is rejected by the depth cap, not by a panic.
+    for depth in [1, 8, 40, 100_000] {
+        let v = format!("{}10%{}", "abs(".repeat(depth), ")".repeat(depth));
+        let _ = w(&format!("calc({v})"));
+    }
+    // A huge argument list is rejected by the term cap.
+    let sum = format!("round(up, 10%, 3px + {})", vec!["1px"; 5000].join(" + "));
+    assert_eq!(w(&format!("calc({sum})")), LengthPercentageAuto::Auto);
+    // Division by a constant zero stays invalid; a divisor that only becomes 0 at layout
+    // time is clamped like any other infinite result.
+    assert_eq!(w("calc(1px / abs(0))"), LengthPercentageAuto::Auto);
+    assert_eq!(
+        w("calc(round(up, 10%, 3px) / abs(0))"),
+        LengthPercentageAuto::Auto
+    );
+    let m = math("calc(1px / sign(1%))");
+    assert_eq!(m.resolve(0.0), 1e7);
+    assert_eq!(m.resolve(100.0), 1.0);
+    assert_eq!(math("round(up, 10%, 3px)").resolve(f32::NAN), 0.0);
+    assert!(
+        math("round(up, 10%, 3px)")
+            .resolve(f32::INFINITY)
+            .is_finite()
+    );
+}
+
 // ---------- invalid ----------
 
 #[test]
@@ -388,7 +575,25 @@ fn invalid_expressions_drop_the_declaration() {
         "min(1%, 2%+1px, 3%+2px, 4%+3px)",
         "calc(1px + [2px])",
         "calc(1px + {2px})",
-        "calc(infinity * 1px)",
+        // Math functions and constants (see the tests below).
+        "round(up, 1px)",
+        "round(up 1px, 3px)",
+        "round(up, 1px, 3px, 2px)",
+        "round(1, 3px)",
+        "round(1px, 3)",
+        "round(sideways, 1px, 3px)",
+        "mod(1px)",
+        "mod(1px, 3)",
+        "rem(1, 3px)",
+        "abs(1px, 3px)",
+        "abs()",
+        "sign(1px, 3px)",
+        "sign()",
+        "calc(infinity + 1px)",
+        "calc(NaN + 1px)",
+        "calc(e 1px)",
+        "calc(pi)",
+        "calc(-infinity + 1px)",
     ] {
         assert_eq!(w(bad), LengthPercentageAuto::Auto, "{bad}");
     }

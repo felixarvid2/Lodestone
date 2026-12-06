@@ -132,9 +132,9 @@ note = "Registered custom properties: `syntax` (`*`, or `<length>`, `<number>`, 
 demo = "queries"
 
 [[category.feature]]
-name = "`calc()`, `min()`, `max()`, `clamp()`"
+name = "`calc()`, `min()`, `max()`, `clamp()`, `round()`, `mod()`, `rem()`, `abs()`, `sign()`"
 status = "partial"
-note = "Lengths, percentages and numbers in sizes, margins, padding, borders, font-size, line-height, radius; no constants or calc in non-length properties"
+note = "Lengths, percentages and numbers in sizes, margins, padding, borders, font-size, line-height, radius; also `round()` (all four strategies), `mod()`, `rem()`, `abs()`, `sign()` and the constants `e`, `pi`, `infinity`, `-infinity`, `NaN`, with a non-linear function on a percentage resolving at layout time; nesting 16, 64 operands, a deferred program of 6 values and 12 instructions; no calc in non-length properties"
 demo = "boxmodel"
 
 [[category.feature]]

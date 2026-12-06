@@ -281,10 +281,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the real fonts by a test; the metrics of a synthesized bold serif or monospace are the regular face's); in `font-size`
   they use the parent's font, in media queries the initial font (16px sans-serif).
   **Implemented**.
-- `calc()`, `min()`, `max()` and `clamp()` for lengths, percentages and numbers, in width, height,
-  min/max sizes, margin, padding, border widths, font-size, line-height and border-radius.
-  **Implemented**. Caps: nesting 16, 64 operands; division by zero is invalid. Not supported: adding
-  two min/max results, nested bounded functions as arguments, constants (`pi`, `infinity`), and
+- `calc()`, `min()`, `max()`, `clamp()`, `round()`, `mod()`, `rem()`, `abs()` and `sign()` and the
+  constants `e`, `pi`, `infinity`, `-infinity` and `NaN`, for lengths, percentages and numbers, in
+  width, height, min/max sizes, margin, padding, border widths, font-size, line-height and
+  border-radius. **Implemented**. Caps: nesting 16, 64 operands; division by a constant zero is
+  invalid. A non-linear function on dimension values is a deferred program of at most 6 values and
+  12 instructions, resolved at layout time when a percentage is involved. Not supported: adding
+  two min/max results, a number that depends on dimension values (`sign()` of a dimension), and
   calc in non-length properties.
 - Custom properties and `var()`: **Implemented**. Cascade and inheritance, fallback, cycle detection
   (Tarjan; every property in a cycle is guaranteed-invalid), invalid at computed-value time,
