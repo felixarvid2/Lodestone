@@ -4,20 +4,20 @@
 
 Last updated: 2026-12-06
 
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2037 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2051 passed,
   0 failed, 0 ignored.
   - lode-css 434 (100 unit, 13 in `tests/background_layers.rs`, 22 in `tests/calc.rs`, 11 in
     `tests/counters.rs`, 204 in `tests/css.rs`, 40 in `tests/custom_properties.rs`, 6 in
     `tests/float.rs`, 7 in `tests/has.rs`, 13 in `tests/layer.rs`, 8 in `tests/marker.rs`, 10 in
-    `tests/pseudo.rs`), lode-dom 9, lode-fuzz 19 (3 unit, 16 in `tests/regressions.rs`), lode-html
-    84 (44 unit, 39 robustness, 1 html5lib conformance harness), lode-layout 698, lode-paint 329,
-    lode-text 13, lode-shell 13 (6 unit, 7 CLI), lodestone 438 (64 API tests, 6 in
+    `tests/pseudo.rs`), lode-dom 9, lode-fuzz 20 (3 unit, 17 in `tests/regressions.rs`), lode-html
+    84 (44 unit, 39 robustness, 1 html5lib conformance harness), lode-layout 708, lode-paint 329,
+    lode-text 13, lode-shell 13 (6 unit, 7 CLI), lodestone 441 (64 API tests, 6 in
     `tests/absolute_position.rs`, 5 in `tests/aspect_ratio.rs`, 13 in `tests/background_layers.rs`,
     10 in `tests/blend_modes.rs`, 12 in `tests/borders.rs`, 8 in `tests/box_shadow.rs`, 9 in
     `tests/clip_path.rs`, 3 in `tests/complex_selectors.rs`, 16 in `tests/counters.rs`, 4 in
     `tests/encoding.rs`, 16 in `tests/filters.rs`, 17 in `tests/first_letter.rs`, 3 in
-    `tests/font_units.rs`, 7 in `tests/generated_content.rs`, 21 in `tests/gradients.rs`, 9 in
-    `tests/grid.rs`, 4 in `tests/grid_baseline.rs`, 6 in `tests/grid_part2.rs`, 2 in
+    `tests/floats.rs`, 3 in `tests/font_units.rs`, 7 in `tests/generated_content.rs`, 21 in
+    `tests/gradients.rs`, 9 in `tests/grid.rs`, 4 in `tests/grid_baseline.rs`, 6 in `tests/grid_part2.rs`, 2 in
     `tests/has_selector.rs`, 16 in `tests/hit_test.rs`, 5 in `tests/justify.rs`, 5 in
     `tests/list_inside.rs`, 11 in `tests/marker.rs`, 6 in `tests/oblique.rs`, 7 in
     `tests/overflow.rs`, 6 in `tests/size_keywords.rs`, 5 in `tests/small_caps.rs`, 5 in
@@ -131,12 +131,13 @@ viewport, fully opaque, `document_height()` finite and >= 0, `scroll_y()` within
 - The generators cover the newer features too: `calc()`/`min()`/`max()`/`clamp()` (including
   division by zero and overflow), `var()` chains and cycles, `@media` queries and nesting,
   `:is()`/`:not()`/`+`/`~` selectors, `border-radius`, `opacity`, `overflow`, `position` offsets,
-  `font` shorthand, list-style types, `<ol start>`/`type`/`reversed`, and 3 to 600 levels of
-  nested boxes with those styles.
+  `font` shorthand, list-style types, `<ol start>`/`type`/`reversed`, floats with text beside
+  them, and 3 to 600 levels of nested boxes with those styles.
 - Confirmed bugs found this way get a test in `crates/lode-fuzz/tests/regressions.rs` (use
   `#[ignore = "BUG: ..."]` until fixed). The file also holds hand-picked adversarial inputs for
   the features above (deep calc, var() cycles and fallback chains, 3000 nested
-  overflow/opacity boxes, huge radii and offsets, huge `<ol start>`).
+  overflow/opacity boxes, huge radii and offsets, huge `<ol start>`, floats with hostile sizes
+  beside text).
 
 The image decoder path does not exist yet, because there is no image input.
 

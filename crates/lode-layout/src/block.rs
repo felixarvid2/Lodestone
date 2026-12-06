@@ -30,11 +30,16 @@
 //! next line box) against the left or right content edge, with its §10.3.5 width (shrink-to-fit
 //! when `auto`, auto margins 0), and moved below the floats laid out before it that it does not
 //! fit beside. Its margins do not collapse, it does not advance the flow cursor or the parent's
-//! height, and it adds nothing to the parent's intrinsic widths. At most [`MAX_FLOATS`] per block
-//! are laid out; further ones stay in flow. A float paints in tree order with the in-flow content
-//! and is not a containing block. Lines are not shortened around floats yet (part 1b), so text
-//! paints over their place in the flow; a float reaches only the block containers that are
-//! laid out directly in its parent's flow.
+//! height, and it adds nothing to the parent's intrinsic widths. At most [`MAX_FLOATS`] per
+//! formatting context are laid out; further ones stay in flow. A float paints in tree order with
+//! the in-flow content and is not a containing block.
+//!
+//! A float shortens the lines beside it (see [`crate::inline`]): [`Floats`] keeps the absolute
+//! margin boxes of the floats of a formatting context and is handed down to the blocks laid out in
+//! it, so the lines of a nested block are shortened by the floats of its ancestors, and a float
+//! laid out in a nested block is placed beside theirs. A line starts after the left floats and
+//! ends before the right floats whose margin box contains its top edge, and a line too narrow for
+//! its content moves below them.
 //!
 //! Boxes that establish a block formatting context (the root, `inline-block` boxes, flex
 //! items, table cells, out-of-flow boxes, floats, `overflow` other than `visible`/`clip`, `flow-root`
@@ -108,13 +113,13 @@ pub(crate) struct ContainingBlock {
 /// out once, so this bounds the work they cause (see docs/SECURITY_MODEL.md).
 pub(crate) const MAX_ABS_BOXES: usize = 10_000;
 
-/// Most floats laid out in one block's flow. A float is placed by scanning the floats laid out
-/// before it, so the further ones are laid out in flow like a block instead (see
-/// docs/SECURITY_MODEL.md).
+/// Most floats laid out in one formatting context. A float is placed by scanning the floats laid
+/// out before it and a line by scanning those beside it, so the further ones are laid out in flow
+/// like a block instead (see docs/SECURITY_MODEL.md).
 pub(crate) const MAX_FLOATS: usize = 128;
 
-/// The margin box of a float laid out in a block's flow, with its left edge relative to the
-/// containing block's content box left edge and its top and bottom in absolute px.
+/// The margin box of a float laid out in a block's flow, with its left, top and bottom edges in
+/// absolute px.
 #[derive(Copy, Clone, Debug)]
 struct FloatRect {
     side: Float,
@@ -124,28 +129,27 @@ struct FloatRect {
     bottom: f32,
 }
 
-/// The floats laid out so far in a block's flow, in tree order (CSS 2.1 §9.5.1).
+/// The floats laid out so far in a formatting context, in tree order (CSS 2.1 §9.5.1).
 #[derive(Default)]
-struct Floats {
+pub(crate) struct Floats {
     rects: Vec<FloatRect>,
 }
 
 impl Floats {
     /// Places a `side` float with a `w` x `h` margin box at the flow position `y` (the top of
-    /// the next line box) against the left or right edge of a `cbw` wide containing block,
-    /// below the floats it does not fit beside (CSS 2.1 §9.5.1). Returns the x and y of its
-    /// margin box (x relative to the content box's left edge, y absolute).
+    /// the next line box) against the left or right edge of `cb`, below the floats it does not
+    /// fit beside (CSS 2.1 §9.5.1). Returns the absolute x and y of its margin box.
     ///
     /// Each move down skips at least one float, so the loop runs at most once per float laid
     /// out so far. A float wider than the space beside the floats is placed at its edge and
     /// overflows (CSS 2.1: "it is shifted downward until either it fits or there are no more
     /// floats present").
-    fn place(&mut self, side: Float, w: f32, h: f32, y: f32, cbw: f32) -> (f32, f32) {
+    fn place(&mut self, side: Float, w: f32, h: f32, y: f32, cb: ContainingBlock) -> (f32, f32) {
         let (w, h) = (non_negative(w), non_negative(h));
         let mut top = finite(y);
         for _ in 0..=self.rects.len() {
-            let mut left = 0.0f32;
-            let mut right = finite(cbw);
+            let mut left = finite(cb.x);
+            let mut right = finite(cb.x + cb.width);
             let mut lowest: Option<f32> = None;
             for f in &self.rects {
                 if f.bottom <= top || f.top >= top + h {
@@ -159,7 +163,7 @@ impl Floats {
             }
             let Some(bottom) = lowest else {
                 // Nothing beside it: it goes against its edge, overflowing if it is wider.
-                return self.record(side, w, h, top, cbw);
+                return self.record(side, w, h, top, cb);
             };
             if w <= right - left + FIT_EPSILON {
                 let x = match side {
@@ -174,16 +178,51 @@ impl Floats {
             top = bottom;
         }
         // No room beside the floats: it overflows on its side.
-        self.record(side, w, h, top, cbw)
+        self.record(side, w, h, top, cb)
     }
 
     /// Records a float of margin box width `w` and height `h` at y `top`, against its edge.
-    fn record(&mut self, side: Float, w: f32, h: f32, top: f32, cbw: f32) -> (f32, f32) {
+    fn record(&mut self, side: Float, w: f32, h: f32, top: f32, cb: ContainingBlock) -> (f32, f32) {
         let x = match side {
-            Float::Right => finite(finite(cbw) - w),
-            _ => 0.0,
+            Float::Right => finite(finite(cb.x + cb.width) - w),
+            _ => finite(cb.x),
         };
         self.record_at(side, x, w, h, top)
+    }
+
+    /// The absolute left and right edges available to a line whose top edge is `y`: unbounded,
+    /// shortened by the floats whose margin box contains `y` (CSS 2.1 §9.5).
+    ///
+    /// Documented deviation: a line is shortened only by the floats that contain its top edge,
+    /// because its height is not known while its content is filled (part 1a used the same rule
+    /// when it was not shortened at all).
+    pub(crate) fn bounds_at(&self, y: f32) -> (f32, f32) {
+        let (mut left, mut right) = (-MAX_COORD, MAX_COORD);
+        for f in &self.rects {
+            if f.bottom <= y || f.top > y {
+                continue;
+            }
+            match f.side {
+                Float::Right => right = right.min(f.x),
+                _ => left = left.max(finite(f.x + f.width)),
+            }
+        }
+        (finite(left), finite(right))
+    }
+
+    /// The lowest bottom edge of the floats whose margin box contains the top edge `y` of a line,
+    /// or `None` when no float shortens a line there: below it the line is no longer shortened
+    /// by those floats (CSS 2.1 §9.5, "it is shifted downward until either it fits or there are
+    /// no more floats present").
+    pub(crate) fn below(&self, y: f32) -> Option<f32> {
+        let mut lowest: Option<f32> = None;
+        for f in &self.rects {
+            if f.bottom <= y || f.top > y {
+                continue;
+            }
+            lowest = Some(lowest.map_or(f.bottom, |b: f32| b.max(f.bottom)));
+        }
+        lowest
     }
 
     /// Records a float of margin box width `w` and height `h` at `x` and `top`.
@@ -908,6 +947,24 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         incoming: CollapsedMargin,
         flow: Flow,
     ) -> BlockResult<'b> {
+        // A box laid out on its own (the root, an atomic inline, a flex item, a table cell or
+        // an out-of-flow box) establishes a block formatting context: no float outside it
+        // shortens its lines or is placed beside its floats.
+        self.layout_block_in(b, cb, y, incoming, flow, &mut Floats::default())
+    }
+
+    /// Lays out `b` in the formatting context of `floats`: the floats laid out before it reach
+    /// its lines and its floats are placed beside them (unless it establishes a block formatting
+    /// context itself, see [`Self::flow_content`]).
+    fn layout_block_in<'b>(
+        &self,
+        b: &'b BoxNode,
+        cb: ContainingBlock,
+        y: f32,
+        incoming: CollapsedMargin,
+        flow: Flow,
+        floats: &mut Floats,
+    ) -> BlockResult<'b> {
         self.block_layouts.set(self.block_layouts.get() + 1);
         // Only block-level boxes in normal flow take their width from the style, so only they
         // need the content measure for a keyword (memoized, see `content_intrinsic`).
@@ -920,7 +977,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             BoxContent::Blocks(boxes) if g.is_table => {
                 self.flow_table(b, boxes, &mut g, y, &mut st)
             }
-            _ => self.flow_content(b, &g, y, top_set, &mut st),
+            _ => self.flow_content(b, &g, y, top_set, &mut st, floats),
         }
         self.close_block(b, &g, y, top_set, st)
     }
@@ -971,12 +1028,25 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         y: f32,
         top_set: CollapsedMargin,
         st: &mut Flowed<'b>,
+        floats: &mut Floats,
     ) {
+        // A box that establishes a block formatting context neither sees the floats outside it
+        // nor adds to them (CSS 2.1 §9.5): its lines and floats start afresh.
+        let mut own = Floats::default();
+        let floats = if establishes_bfc(&b.style) {
+            &mut own
+        } else {
+            floats
+        };
         match &b.content {
             BoxContent::Blocks(boxes) if g.is_grid => self.flow_grid(b, boxes, g, y, st),
             BoxContent::Blocks(boxes) if g.is_flex => self.flow_flex(b, boxes, g, y, st),
-            BoxContent::Blocks(boxes) => self.flow_blocks(b, boxes, g, st),
-            BoxContent::Inline(items) => self.flow_inline(b, items, g, y, top_set, st),
+            BoxContent::Blocks(boxes) => self.flow_blocks(b, boxes, g, st, floats),
+            BoxContent::Inline(items) => {
+                // The content starts after the box's top margins (unless a child resolved
+                // them first, see `flow_inline`).
+                self.flow_inline(b, items, g, finite(y + top_set.resolve()), st, floats)
+            }
         }
     }
 
@@ -1057,27 +1127,25 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         boxes: &'b [BoxNode],
         g: &Geometry,
         st: &mut Flowed<'b>,
+        floats: &mut Floats,
     ) {
         let child_cb = ContainingBlock {
             x: g.h.content_x,
             width: g.h.width,
             height: g.specified_height,
         };
-        // The floats laid out in this flow so far (CSS 2.1 §9.5.1). Lines are not shortened
-        // around them yet (part 1b), so text paints over their place in the flow.
-        let mut floats = Floats::default();
         for (i, child) in boxes.iter().enumerate() {
             st.record_abs(b, g, i, finite(st.cursor + st.pending.resolve()));
             if is_float(child) && floats.rects.len() < MAX_FLOATS {
                 let y = finite(st.cursor + st.pending.resolve());
-                let r = self.layout_float(child, child_cb, y, &mut floats);
+                let r = self.layout_float(child, child_cb, y, floats);
                 st.abs.extend(r.abs);
                 // Floats paint in tree order with the in-flow content (see `lode-paint`).
                 st.children.push(r.layout);
                 continue;
             }
             let flow = self.child_flow(child, child_cb);
-            let r = self.layout_block(child, child_cb, st.cursor, st.pending, flow);
+            let r = self.layout_block_in(child, child_cb, st.cursor, st.pending, flow, floats);
             st.absorb(r, child_cb);
         }
         st.record_abs(b, g, usize::MAX, finite(st.cursor + st.pending.resolve()));
@@ -1104,8 +1172,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             Flow::Float { width },
         );
         let m = r.layout.dimensions.margin_box();
-        let (x, top) = floats.place(child.style.float, m.width, m.height, y, cb.width);
-        let (dx, dy) = (finite(cb.x + x - m.x), finite(top - m.y));
+        let (x, top) = floats.place(child.style.float, m.width, m.height, y, cb);
+        let (dx, dy) = (finite(x - m.x), finite(top - m.y));
         if dx != 0.0 || dy != 0.0 {
             translate(&mut r.layout, dx, dy);
             for a in &mut r.abs {
@@ -1124,12 +1192,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         items: &'b [crate::box_gen::InlineItem],
         g: &Geometry,
         y: f32,
-        top_set: CollapsedMargin,
         st: &mut Flowed<'b>,
+        floats: &Floats,
     ) {
-        let start = st
-            .content_y
-            .unwrap_or_else(|| finite(y + top_set.resolve()));
+        let start = st.content_y.unwrap_or(y);
         st.record_abs(b, g, 0, start);
         // `text-overflow: ellipsis` needs a clipping block; the anonymous blocks of a
         // clipping block carry its value (see `box_gen`).
@@ -1144,6 +1210,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             self,
             (g.h.content_x, start, g.h.width),
             g.specified_height,
+            floats,
         );
         let text_work: usize = st
             .lines

@@ -114,10 +114,16 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   beside, takes no flow space, does not advance the parent's height, adds nothing to its intrinsic
   widths, does not collapse margins (`MAX_FLOATS` 128 per block, then in flow) and paints in tree
   order; 12 layout tests and 6 CSS tests. Text paints over a float until part 1b shortens lines.
-- [ ] Floats, part 1b: lines shortened around floats: a line starts after the left floats and
+- [x] Floats, part 1b: lines shortened around floats: a line starts after the left floats and
   ends before the right floats whose margin box contains its top edge, floats reach the nested
   blocks that do not establish a block formatting context, and a word that does not fit beside a
-  float moves the line below it.
+  float moves the line below it. Done: `Floats` keeps the absolute margin boxes of a formatting
+  context and is handed to the blocks laid out in it (`layout_block_in`, `flow_blocks`) unless they
+  establish a BFC; `InlineContext::line_bounds` shortens each line and `move_below_floats` moves a
+  line that does not fit beside them (both use `Floats::bounds_at` / `below`, at most 128 floats
+  per step); 10 layout tests in `floats.rs`, 3 e2e tests (`crates/lodestone/tests/floats.rs`);
+  a float's width is not shrink-to-fit beside earlier floats and an emergency `overflow-wrap` break
+  fills the full width (documented).
 - [ ] Floats, part 2: `clear` and the block formatting context that floats establish.
 - [x] `text-indent` and `letter-spacing`. Done: first-line indent (length, percentage, calc, negative)
   and per-cluster spacing in layout widths and painted advances; `hanging` and `each-line` are invalid.

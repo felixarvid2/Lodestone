@@ -119,6 +119,27 @@ fn nested_relative_float_inline_block() {
 }
 
 #[test]
+fn floats_shorten_lines_beside_them() {
+    // Floats on both sides of runs of text: every line scans the floats beside it, and a word
+    // that does not fit moves the line below them (each move skips at least one float).
+    let mut body = String::new();
+    for _ in 0..200 {
+        body.push_str("<div style=\"float:left;width:1e30px;height:1e9px;margin:1e9px\"></div>");
+        body.push_str("text beside a float ");
+        body.push_str("<div style=\"float:right;width:0;height:1e30px\"></div>");
+        body.push_str("more text ");
+    }
+    run_all("floats beside text", &page("", &body));
+
+    // Text that fits no line beside a float moves below it, again and again.
+    let floats = "<div style=\"float:left;width:99%;height:30px\"></div>".repeat(50);
+    run_all(
+        "a word below the floats",
+        &page("", &format!("{floats}{}", "x".repeat(2000))),
+    );
+}
+
+#[test]
 fn nested_wrapping_flex_measures_each_box_once() {
     // 150 nested wrapping flex containers around 600 nested flex spans: intrinsic sizing
     // re-measured every subtree once per nesting level before, so this page (179 DOM

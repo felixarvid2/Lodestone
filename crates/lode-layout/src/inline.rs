@@ -11,6 +11,15 @@
 //! - Lines are filled greedily against the available width. A segment that does
 //!   not fit on an empty line is placed alone and overflows. Collapsible spaces
 //!   at the end of a line are removed and do not count towards fitting.
+//! - A line is shortened by the floats of its formatting context whose margin
+//!   box contains its top edge (CSS 2.1 §9.5): it starts after the left floats
+//!   and ends before the right floats, and `text-align`, `text-indent`,
+//!   justification, `text-overflow: ellipsis` and `overflow-wrap` use the
+//!   shortened width. A line whose content does not fit beside a float is moved
+//!   below it. Deviation: a line is shortened only by floats that contain its
+//!   top edge, because its height is not known while its content is filled, and
+//!   the chunks of a word broken by `overflow-wrap` are filled against the full
+//!   width after the first one.
 //! - Vertical metrics use the half-leading model: every fragment contributes its
 //!   font's ascent and descent plus half the leading of its `line-height`, and so
 //!   does the block's strut.
@@ -74,8 +83,8 @@ use lode_css::{
 use lode_text::{FontId, ShapedGlyph};
 
 use crate::block::{
-    BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Flow, clamp_size, horizontal_edges,
-    resolve_lp, resolve_margin, width_sizes,
+    BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Floats, Flow, clamp_size,
+    horizontal_edges, resolve_lp, resolve_margin, width_sizes,
 };
 use crate::box_gen::{AtomicItem, InlineItem, OpenItem};
 use crate::text_system::{
@@ -108,6 +117,7 @@ pub(crate) fn layout_inline<T: TextSystem>(
     engine: &BlockLayout<'_, T>,
     (x, y, width): (f32, f32, f32),
     cb_height: Option<f32>,
+    floats: &Floats,
 ) -> Vec<LineBox> {
     let text = engine.text;
     let paragraphs = process(items, engine.doc);
@@ -125,6 +135,7 @@ pub(crate) fn layout_inline<T: TextSystem>(
         open: Vec::new(),
         strut: vertical_metrics(text, block_style),
         ellipsis: ellipsis.then_some(block_style),
+        floats,
         align: block_style.text_align,
         align_last: block_style.text_align_last,
         x,
@@ -381,6 +392,8 @@ struct InlineContext<'a, T> {
     strut: ItemFont,
     /// The block's style when `text-overflow: ellipsis` is in effect (see [`Self::apply_ellipsis`]).
     ellipsis: Option<&'a ComputedStyle>,
+    /// The floats of the formatting context that shorten the lines (CSS 2.1 §9.5).
+    floats: &'a Floats,
     align: TextAlign,
     align_last: TextAlignLast,
     x: f32,
@@ -401,14 +414,43 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }
     }
 
-    /// Available width of the line being built (the indent is taken off the first line).
+    /// The left edge and the available width of the line being built: its content edge,
+    /// shortened by the floats whose margin box contains its top edge (CSS 2.1 §9.5). The
+    /// indent is taken off the first line and moves it right of a left float.
+    fn line_bounds(&self) -> (f32, f32) {
+        let (left, right) = self.floats.bounds_at(self.y);
+        let x = finite(self.x + self.line_indent().max(finite(left - self.x)));
+        (
+            x,
+            non_negative(finite(right.min(finite(self.x + self.width)) - x)),
+        )
+    }
+
+    /// Available width of the line being built.
     fn line_width(&self) -> f32 {
-        non_negative(self.width - self.line_indent())
+        self.line_bounds().1
     }
 
     /// Left edge of the line being built.
     fn line_x(&self) -> f32 {
-        finite(self.x + self.line_indent())
+        self.line_bounds().0
+    }
+
+    /// CSS 2.1 §9.5: a line shortened beside floats that is too narrow for its content is
+    /// moved below them ("it is shifted downward until either it fits or there are no more
+    /// floats present"). Returns whether the line moved. Each move goes to the lowest bottom of
+    /// the floats beside the line, so it skips at least one of them and the caller's loop runs
+    /// at most [`crate::block::MAX_FLOATS`] times.
+    fn move_below_floats(&mut self) -> bool {
+        let Some(bottom) = self.floats.below(self.y) else {
+            return false;
+        };
+        let y = finite(bottom);
+        if y <= self.y {
+            return false;
+        }
+        self.y = y;
+        true
     }
 
     fn item_style(&self, item: usize) -> Option<&ComputedStyle> {
@@ -549,6 +591,21 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     segment = self.shape_segment(p, start..end, origin);
                     body = segment.iter().filter(|s| !s.hang).map(|s| s.width).sum();
                 }
+            }
+            // A line that does not fit beside the floats moves below them (CSS 2.1 §9.5).
+            let mut moved = false;
+            while body > self.line_width() + FIT_EPSILON && self.move_below_floats() {
+                moved = true;
+            }
+            if moved
+                && tabs
+                && let Some(before) = open_before.clone()
+            {
+                // Tabs are laid out against the line's start, which has moved.
+                self.shaping_open = before;
+                let origin = finite(self.line_indent() + line_width);
+                segment = self.shape_segment(p, start..end, origin);
+                body = segment.iter().filter(|s| !s.hang).map(|s| s.width).sum();
             }
             if emergency
                 && let Some(open_before) = open_before

@@ -276,6 +276,41 @@ fn gen_nested(rng: &mut Rng, out: &mut String) {
     }
 }
 
+/// A block whose children float beside runs of text: floats on both sides with hostile sizes
+/// and margins, and text between them, so the lines are shortened beside them and a word that
+/// does not fit beside one moves the line below it.
+fn gen_floats(rng: &mut Rng, out: &mut String) {
+    let style = *rng.pick(&[
+        "float:left;width:50%;height:30px",
+        "float:right;width:1e30px;height:1e9px",
+        "float:left;width:0;height:1e30px;margin:1e9px",
+        "float:right;width:20px;height:0;padding:1e9px",
+        "float:left;width:calc(100% - 5px);height:300px",
+        "float:left",
+        "float:right;margin:-1e9px;height:50px",
+    ]);
+    let tag = *rng.pick(&["div", "p", "blockquote"]);
+    let depth = *rng.pick(&[1u32, 3, 40]);
+    out.push('<');
+    out.push_str(tag);
+    out.push_str(" style=\"width:100%\">");
+    for _ in 0..depth {
+        out.push('<');
+        out.push_str(tag);
+        out.push_str(" style=\"");
+        out.push_str(style);
+        out.push_str("\">");
+        gen_text(rng, out);
+        out.push_str("</");
+        out.push_str(tag);
+        out.push('>');
+        gen_text(rng, out);
+    }
+    out.push_str("</");
+    out.push_str(tag);
+    out.push('>');
+}
+
 /// A table with hostile geometry: row and column counts around the layout caps (cells are
 /// empty, so the document stays small), spacing, widths and heights at the extremes, stray
 /// cells and rows outside groups, captions and header / footer groups in any order.
@@ -475,7 +510,8 @@ pub fn html(rng: &mut Rng, max_len: usize) -> Vec<u8> {
                     ]));
                 }
             }
-            94..=95 => gen_nested(rng, &mut s),
+            94 => gen_nested(rng, &mut s),
+            95 => gen_floats(rng, &mut s),
             96..=97 => gen_table(rng, &mut s),
             _ => s.push(*rng.pick(&['\0', '\r', '\u{FFFD}', '<', '>', '&', '"', '\u{0B}'])),
         }

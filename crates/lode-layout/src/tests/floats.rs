@@ -1,9 +1,12 @@
-//! Floats, part 1a: the placement of block boxes with `float: left | right` and their effect
-//! on the flow. Lines are not shortened around them yet (part 1b).
+//! Floats: the placement of block boxes with `float: left | right`, their effect on the flow,
+//! and the lines shortened beside them (CSS 2.1 §9.5).
 //!
 //! Fake metrics at 16px: 8px per character, a line is 19.2px tall.
 
-use lode_css::{ComputedStyle, Display, Float, LengthPercentageAuto as LPA, SizeKeyword as K};
+use lode_css::{
+    ComputedStyle, Display, Float, LengthPercentage as LP, LengthPercentageAuto as LPA, Overflow,
+    SizeKeyword as K, TextAlign,
+};
 
 use super::*;
 
@@ -231,4 +234,205 @@ fn a_float_inside_a_float_is_placed_in_its_parent() {
     // The outer float's margins do not collapse with the inner box's (it is a formatting
     // context root), but it does not contain the inner float yet (part 2).
     assert_eq!(get(&t, outer).dimensions.content.height, 0.0);
+}
+
+// ------------------------------------------------- lines shortened beside floats
+
+/// The anonymous block holding the text of `b` (a float and the text after it are separate
+/// block-level children, so the text gets an anonymous block of its own).
+fn text_block(b: &LayoutBox) -> &LayoutBox {
+    b.children
+        .iter()
+        .find(|c| c.kind == BoxKind::AnonymousBlock)
+        .expect("an anonymous block holds the text")
+}
+
+/// The (x, y, width) of each line box of `b`.
+fn line_rects(b: &LayoutBox) -> Vec<(f32, f32, f32)> {
+    b.lines
+        .iter()
+        .map(|l| (l.rect.x, l.rect.y, l.rect.width))
+        .collect()
+}
+
+#[test]
+fn a_line_starts_after_a_left_float_and_is_shortened() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", block());
+    let f = d.el(p, "div", sized_float(Float::Left, 700.0, 38.4));
+    d.text(p, "aa bb cc dd ee ff gg hh ii jj kk");
+    let t = d.layout();
+    assert_eq!(rect(get(&t, f)), (0.0, 0.0, 700.0, 38.4));
+    let b = text_block(get(&t, p));
+    // Beside the float: 100px wide (12 characters) from its right edge; below it: the full
+    // width from the content edge.
+    assert_eq!(
+        line_texts(b),
+        vec!["aa bb cc dd", "ee ff gg hh", "ii jj kk"]
+    );
+    assert_eq!(
+        line_rects(b),
+        vec![
+            (700.0, 0.0, 100.0),
+            (700.0, 19.2, 100.0),
+            (0.0, 38.4, 800.0),
+        ]
+    );
+    assert_eq!(b.lines[0].fragments[0].origin.x, 700.0);
+    assert_eq!(b.lines[2].fragments[0].origin.x, 0.0);
+}
+
+#[test]
+fn a_line_ends_before_a_right_float() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", block());
+    let f = d.el(p, "div", sized_float(Float::Right, 700.0, 38.4));
+    d.text(p, "aa bb cc dd ee");
+    let t = d.layout();
+    assert_eq!(rect(get(&t, f)), (100.0, 0.0, 700.0, 38.4));
+    let b = text_block(get(&t, p));
+    // Beside the float: 100px wide from the content edge.
+    assert_eq!(line_texts(b), vec!["aa bb cc dd", "ee"]);
+    assert_eq!(line_rects(b), vec![(0.0, 0.0, 100.0), (0.0, 19.2, 100.0)]);
+    assert_eq!(b.lines[0].fragments[0].origin.x, 0.0);
+}
+
+#[test]
+fn a_line_between_a_left_and_a_right_float_is_shortened_on_both_sides() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", block());
+    let left = d.el(p, "div", sized_float(Float::Left, 300.0, 38.4));
+    let right = d.el(p, "div", sized_float(Float::Right, 300.0, 38.4));
+    d.text(p, "aa bb cc dd ee");
+    let t = d.layout();
+    assert_eq!(rect(get(&t, left)), (0.0, 0.0, 300.0, 38.4));
+    // Beside the left float, against the right edge.
+    assert_eq!(rect(get(&t, right)), (500.0, 0.0, 300.0, 38.4));
+    let b = text_block(get(&t, p));
+    // 200px wide between the floats: "aa bb cc dd ee" fits (112px).
+    assert_eq!(line_texts(b), vec!["aa bb cc dd ee"]);
+    assert_eq!(line_rects(b), vec![(300.0, 0.0, 200.0)]);
+    assert_eq!(b.lines[0].fragments[0].origin.x, 300.0);
+}
+
+#[test]
+fn a_word_that_does_not_fit_beside_a_float_moves_the_line_below_it() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", block());
+    // One line tall: below it the whole width is available.
+    let f = d.el(p, "div", sized_float(Float::Left, 700.0, 19.2));
+    // 120px, wider than the 100px beside the float.
+    d.text(p, "aaaaaaaaaaaaaaa");
+    let t = d.layout();
+    assert_eq!(rect(get(&t, f)), (0.0, 0.0, 700.0, 19.2));
+    let b = text_block(get(&t, p));
+    assert_eq!(line_texts(b), vec!["aaaaaaaaaaaaaaa"]);
+    assert_eq!(line_rects(b), vec![(0.0, 19.2, 800.0)]);
+    assert_eq!(b.lines[0].fragments[0].origin.x, 0.0);
+}
+
+#[test]
+fn a_float_shortens_the_lines_of_a_nested_block() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let outer = d.el(body, "div", block());
+    d.el(outer, "div", sized_float(Float::Left, 700.0, 38.4));
+    let p = d.el(outer, "p", block());
+    d.text(p, "aa bb cc dd ee");
+    let t = d.layout();
+    // The nested block does not establish a formatting context: the float reaches its lines.
+    let b = get(&t, p);
+    assert_eq!(line_texts(b), vec!["aa bb cc dd", "ee"]);
+    assert_eq!(
+        line_rects(b),
+        vec![(700.0, 0.0, 100.0), (700.0, 19.2, 100.0)]
+    );
+}
+
+#[test]
+fn a_float_reaches_the_lines_of_blocks_two_levels_down() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let outer = d.el(body, "div", block());
+    d.el(outer, "div", sized_float(Float::Left, 700.0, 38.4));
+    let mid = d.el(outer, "div", block());
+    let p = d.el(mid, "p", block());
+    d.text(p, "aa bb cc dd ee");
+    let t = d.layout();
+    let b = get(&t, p);
+    assert_eq!(
+        line_rects(b),
+        vec![(700.0, 0.0, 100.0), (700.0, 19.2, 100.0)]
+    );
+}
+
+#[test]
+fn a_block_that_establishes_a_bfc_sees_no_outside_float() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let f = d.el(body, "div", sized_float(Float::Left, 700.0, 38.4));
+    let p = d.el(
+        body,
+        "p",
+        with(block(), |s| s.overflow_x = Overflow::Hidden),
+    );
+    d.text(p, "aa bb cc dd ee");
+    let t = d.layout();
+    assert_eq!(rect(get(&t, f)), (0.0, 0.0, 700.0, 38.4));
+    // The lines of a block formatting context are not shortened by an outside float.
+    let b = get(&t, p);
+    assert_eq!(line_texts(b), vec!["aa bb cc dd ee"]);
+    assert_eq!(line_rects(b), vec![(0.0, 0.0, 800.0)]);
+}
+
+#[test]
+fn a_float_in_a_nested_block_is_placed_beside_the_outer_ones() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let outer = d.el(body, "div", block());
+    let a = d.el(outer, "div", sized_float(Float::Left, 100.0, 40.0));
+    let p = d.el(outer, "p", block());
+    let b = d.el(p, "div", sized_float(Float::Left, 100.0, 20.0));
+    let t = d.layout();
+    assert_eq!(rect(get(&t, a)), (0.0, 0.0, 100.0, 40.0));
+    // Beside the float laid out in the outer block.
+    assert_eq!(rect(get(&t, b)), (100.0, 0.0, 100.0, 20.0));
+}
+
+#[test]
+fn text_align_uses_the_width_beside_a_float() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(
+        body,
+        "p",
+        with(block(), |s| s.text_align = TextAlign::Center),
+    );
+    let f = d.el(p, "div", sized_float(Float::Left, 100.0, 19.2));
+    d.text(p, "aa");
+    let t = d.layout();
+    assert_eq!(rect(get(&t, f)), (0.0, 0.0, 100.0, 19.2));
+    // Centred in the 700px from the float's right edge: (700 - 16) / 2 = 342.
+    let b = text_block(get(&t, p));
+    assert_eq!(b.lines[0].fragments[0].origin.x, 442.0);
+    assert_eq!(line_rects(b), vec![(100.0, 0.0, 700.0)]);
+}
+
+#[test]
+fn text_indent_starts_right_of_a_left_float() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", with(block(), |s| s.text_indent = LP::Px(200.0)));
+    let f = d.el(p, "div", sized_float(Float::Left, 100.0, 19.2));
+    d.text(p, "aa bb cc dd ee");
+    let t = d.layout();
+    assert_eq!(rect(get(&t, f)), (0.0, 0.0, 100.0, 19.2));
+    // The indent (200px) wins over the float's right edge (100px).
+    let b = text_block(get(&t, p));
+    assert_eq!(line_rects(b), vec![(200.0, 0.0, 600.0)]);
+    assert_eq!(b.lines[0].fragments[0].origin.x, 200.0);
 }
