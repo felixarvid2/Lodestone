@@ -1187,8 +1187,14 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   `hidden=until-found`, a focusable default summary, exclusivity for `open` set via `View::mutate`.
 - [ ] (claimed: claude) HTTP memory cache for subresources and documents: `Cache-Control`,
   `Expires`, validators (`ETag`, `Last-Modified`) with conditional requests, size caps.
-- [ ] (claimed: claude) Form controls, part 4: caret from the click position, selection inside
+- [x] Form controls, part 4: caret from the click position, selection inside
   fields (Shift+arrows, drag, Ctrl+A, copy), horizontal scrolling of long single-line fields.
+  Done: an anchor next to the caret in `FormState`; caret from the click position (grapheme
+  boundaries, textarea lines); Shift+keys, drag, double and triple click, Ctrl/Meta+A/C/X in fields
+  (nothing copied from passwords), paste as `InputEvent::Text`; field highlight with `::selection`
+  colours; exclusive with the document selection; fields and textareas scroll to keep the caret
+  visible. Not done: IME, undo, spellcheck, bidi-aware caret, Shift+click, wrapped-line caret
+  movement, auto-scroll while dragging, drag and drop of text.
 
 ## CSS, layout and paint, part 13
 

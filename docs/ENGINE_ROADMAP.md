@@ -1499,8 +1499,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `ViewEvent::CopyRequested` (no clipboard access); `View::selected_text()` (blocks and `<br>` are `\n`, soft
   wraps a space, collapsed white space stays collapsed). Painted as a translucent `#3390FF` highlight behind
   the glyphs (text colour unchanged); `::selection { color; background-color }`; `user-select: auto | none |
-  text` (`all` is invalid). Offsets are chars of a node's rendered text. Not done: selection in form fields,
-  shift+arrow, auto-scroll while dragging, drag and drop, list markers and generated content in the copy,
+  text` (`all` is invalid). Offsets are chars of a node's rendered text. Selection inside form fields is separate
+  (form controls part 4, below) and exclusive with it. Not done: auto-scroll while dragging, drag and drop, list markers and generated content in the copy,
   paragraph spacing in the copy, bidi-aware visual selection across runs of a mixed line.
   `<base href>`: **Implemented** (`crates/lodestone/src/base_url.rs`). The base is the first `<base>` with an `href`
   in tree order (not inside `<template>`), resolved against the document URL; a value that does not parse or whose
@@ -1628,10 +1628,26 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `readonly` blocks edits; `number` fields take only `0-9+-.eE`; ArrowUp / Down in a select pick
   the previous / next enabled option. The edit keys do not scroll. A 1 px caret in the text
   colour is appended to the display list. API: `View::form_value`, `set_form_value`,
-  `is_checked`, `set_checked`, `ViewEvent::FormControlChanged`. Not done: selection inside fields, IME, undo, clipboard, spellcheck, `input` /
-  `change` events, caret placement from the click position, horizontal scrolling of a long field
-  (a caret past the content box is not painted), visual-line caret movement in a wrapped
-  textarea, caret blink, a pop-up for select, multiple selection.
+  `is_checked`, `set_checked`, `ViewEvent::FormControlChanged`. Not done: IME, undo, spellcheck, `input` /
+  `change` events, visual-line caret movement in a wrapped
+  textarea, caret blink, a pop-up for select, multiple selection (caret placement, selection and
+  scrolling of fields: part 4, below).
+- Form controls, phase C part 4 (caret from the pointer, selection in fields and field scrolling,
+  `crates/lodestone/src/forms.rs`, `FormState` anchor in `lode_dom::forms`): **Done** (partial). A primary
+  press in a focused text field or textarea puts the caret at the nearest grapheme cluster boundary of the
+  laid-out text (the line under the pointer in a textarea). The field has a selection anchor (the caret is
+  the focus): Shift + ArrowLeft / Right / Home / End (and Up / Down in a textarea) extend it, a drag selects,
+  a double click selects a word, a triple click a textarea line or the whole field, Ctrl or Meta + A selects
+  the field's text, typing, Backspace and Delete replace or remove it. It is painted with the document
+  highlight (`::selection` applies) without a caret and is exclusive with the document selection
+  (`View::selected_text` / `has_selection` report the focused field's). Ctrl or Meta + C queues
+  `CopyRequested` with the selection (nothing for `password`), + X also deletes, + V is taken and does
+  nothing: the embedder pastes by sending `InputEvent::Text` (no clipboard API). A field is a scroll
+  container (UA `overflow: hidden`): its offset in the page's scroll offsets follows the caret (horizontal
+  for a field, vertical for a textarea), clamped, so the caret is always painted inside the content box.
+  Not done: IME, undo and redo, spellcheck, drag and drop of text, bidi-aware caret movement and selection
+  in fields (logical order), Shift + click, wrapped-line caret movement, auto-scroll while dragging outside
+  the box (each pointer move reveals the caret instead), caret blink.
 - Form controls, phase C part 3 (submission, reset and `<label>`, `crates/lodestone/src/submit.rs`,
   `lode_dom::forms::entry_list`, `lode_net::form`): **Done** (partial). A submit button (click, Enter
   or Space when focused; `<button>` without `type`, `type=submit`, `<input type=submit>`) or Enter in

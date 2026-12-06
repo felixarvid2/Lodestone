@@ -21,25 +21,59 @@
 //!   between newline-separated lines and a field's caret to its start and end. Enter inserts a
 //!   newline in a `textarea` only. Space is sent as [`Key::Space`] (not as text) and inserts a
 //!   space. `maxlength` counts characters (not UTF-16 units) and cuts what is typed, not a value
-//!   set with [`View::set_form_value`]. A `number` field accepts only `0-9 + - . e E`. A press
-//!   in a field puts the caret at its end.
+//!   set with [`View::set_form_value`]. A `number` field accepts only `0-9 + - . e E`.
+//! - **Caret from the pointer**: a primary press in a focused field puts the caret at the
+//!   extended grapheme cluster boundary nearest the pointer, found in the control's laid-out
+//!   text fragments (the line under the pointer in a `textarea`; a press below the last line
+//!   goes to the last, past the end of a line to its end), as `selection` maps x to offsets.
+//! - **Selection in a field**: the control has an anchor next to the caret (the caret is the
+//!   focus, [`lode_dom::Document::control_selection`]). Shift + ArrowLeft, ArrowRight, Home and
+//!   End extend it, and Shift + ArrowUp / ArrowDown in a `textarea` (between newline-separated
+//!   lines, like the unshifted keys; Left or Right without Shift collapses a selection to its
+//!   start or end); a drag with the primary button selects; a double click selects the word
+//!   (UAX #29), a triple click the line of a `textarea` or the whole field; Ctrl or Meta + A
+//!   selects the text of the focused field (not the document). Typing, Backspace and Delete
+//!   replace or remove the selection. The selection is painted in the field with the
+//!   highlight of document selection (`::selection` applies) and no caret, while the field has
+//!   focus. A field selection and the document selection exclude each other: starting one
+//!   clears the other ([`View::selected_text`] and [`View::has_selection`] report the
+//!   focused field's selection). A read-only field can select (Shift + keys, drag, double
+//!   click, Ctrl + A) and copy.
+//! - **Clipboard**: Ctrl or Meta + C in a focused field with a selection queues
+//!   [`ViewEvent::CopyRequested`] with its text (nothing for a `password` field, in which
+//!   nothing is copied or cut); without a field selection the key falls through to the document
+//!   selection. Ctrl or Meta + X copies like C and deletes the selection (editable fields only).
+//!   The engine cannot read the clipboard: Ctrl or Meta + V is taken and does nothing, and the
+//!   embedder pastes by sending the clipboard's text as [`crate::InputEvent::Text`], which
+//!   replaces the selection like typing (so `maxlength`, `number` filtering and line-break
+//!   cleaning apply). There is no clipboard API.
+//! - **Scrolling**: a field is a scroll container (`overflow: hidden`, the user-agent default,
+//!   or `auto` / `scroll`) and its offset is the one of the `scroll` module (clamped to the
+//!   text's extent, kept across relayouts): after an edit, a caret move or a press the offset
+//!   changes by the least that puts the caret inside the content box, horizontally for a field
+//!   (a caret at the end of a long value is at the right edge of the content box; Home goes
+//!   back) and vertically for a `textarea` that is a scroll container, so the caret is always
+//!   painted in the box. Text outside the content box is clipped by the container. Dragging
+//!   beyond the box does not auto-scroll on its own: each pointer move reveals the caret.
 //! - **Select**: ArrowUp and ArrowDown on a focused drop-down or single-selection list box select
 //!   the previous or next option that is not disabled. There is no pop-up.
 //! - The keys above are consumed: they do not scroll the page. Keys that do nothing in the
 //!   focused control (PageUp, PageDown, ...) still scroll.
 //! - **Caret**: a 1 CSS px wide line in the text colour, as high as the line, painted over the
-//!   focused editable control at the caret (it does not blink). Not done: horizontal scrolling
-//!   of a field (a caret past the content box is not painted), caret placement from the click
-//!   position, wrapped-line (visual) caret movement in a `textarea`, selection, IME, undo,
-//!   clipboard, `input` / `change` events for scripts.
+//!   focused editable control at the caret (it does not blink), not while a selection exists.
+//!   Not done: wrapped-line (visual) caret movement in a `textarea` (ArrowUp / ArrowDown move
+//!   between newline-separated lines), Shift + click, bidi-aware caret movement and selection
+//!   (arrows move in logical order, a mixed-direction value highlights in logical order), IME,
+//!   undo and redo, spellcheck, drag and drop of text, `input` / `change` events for scripts.
 
 use lode_dom::{Document, NodeId, forms as f};
-use lode_layout::{LayoutBox, LayoutTree, Rect};
+use lode_layout::{LayoutBox, LayoutTree, Rect, TextFragment, TextSelection};
 use lode_paint::DisplayItem;
 
 use crate::keyboard::Key;
 use crate::pointer::Modifiers;
-use crate::{NodeHandle, View, ViewEvent};
+use crate::selection::{boundaries, char_at, nearest_boundary, word_range};
+use crate::{NodeHandle, Page, View, ViewEvent};
 
 /// What a focused control does with input.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -135,6 +169,22 @@ fn line_around(s: &str, b: usize) -> (usize, usize) {
     let start = s[..b].rfind('\n').map_or(0, |i| i + 1);
     let end = s[b..].find('\n').map_or(s.len(), |i| b + i);
     (start, end)
+}
+
+/// `value` without the chars `from..to`.
+fn remove_chars(value: &str, from: usize, to: usize) -> String {
+    let (a, b) = (byte_of(value, from), byte_of(value, to));
+    format!("{}{}", &value[..a], &value[b..])
+}
+
+/// The grapheme cluster boundary (char index) nearest to char index `at`, earlier on a tie.
+fn snap_to_cluster(s: &str, at: usize) -> usize {
+    let b = byte_of(s, at);
+    let inner = lode_text::grapheme_boundaries(s);
+    let prev = inner.iter().copied().rfind(|&x| x <= b).unwrap_or(0);
+    let next = inner.iter().copied().find(|&x| x >= b).unwrap_or(s.len());
+    let to = if b - prev <= next - b { prev } else { next };
+    s[..to].chars().count()
 }
 
 /// Applies `edit` to `value` with the caret at char index `caret`: the new value and caret.
@@ -268,6 +318,7 @@ impl View {
             false
         };
         if ok {
+            page.reveal = Some(id);
             self.state_changed();
         }
         ok
@@ -321,6 +372,7 @@ impl View {
         self.flush_rendering(false);
         let scroll_y = self.scroll_y;
         if let Some(page) = self.page.as_mut() {
+            page.apply_reveal();
             page.rebuild_paint(scroll_y);
             self.counters.display_list_builds += 1;
         }
@@ -344,12 +396,18 @@ impl View {
     /// A key press for the focused form control. Returns whether it was consumed (the page then
     /// does not scroll for it).
     pub(crate) fn forms_key(&mut self, key: Key, modifiers: Modifiers) -> bool {
-        if modifiers.ctrl || modifiers.alt || modifiers.meta {
+        if modifiers.alt {
             return false;
         }
         let Some((node, control)) = self.focused_control() else {
             return false;
         };
+        if modifiers.ctrl || modifiers.meta {
+            return match control {
+                Control::Text { .. } => self.field_command(node, key, modifiers),
+                _ => false,
+            };
+        }
         match control {
             Control::Checkbox | Control::Radio => match key {
                 Key::Space => {
@@ -384,9 +442,6 @@ impl View {
                     self.implicit_submit(node);
                     return true;
                 }
-                if !self.editable(node) {
-                    return false;
-                }
                 let edit = match key {
                     Key::Backspace => Edit::Backspace,
                     Key::Delete => Edit::Delete,
@@ -400,7 +455,13 @@ impl View {
                     Key::Enter if multiline => Edit::Insert("\n".to_owned()),
                     _ => return false,
                 };
-                self.edit_text(node, &edit);
+                // Moving (and selecting with Shift) is allowed in a read-only field.
+                let moves = !matches!(edit, Edit::Insert(_) | Edit::Backspace | Edit::Delete);
+                let extend = modifiers.shift && moves;
+                if !self.editable(node) && !extend {
+                    return false;
+                }
+                self.edit_text(node, &edit, extend);
                 true
             }
         }
@@ -416,29 +477,138 @@ impl View {
         }
         let ins = clean_insert(text, multiline, number);
         if !ins.is_empty() {
-            self.edit_text(node, &Edit::Insert(ins));
+            self.edit_text(node, &Edit::Insert(ins), false);
         }
     }
 
-    fn edit_text(&mut self, node: NodeId, edit: &Edit) {
+    /// Applies `edit` to the control. `extend` (Shift) keeps the anchor, so the move selects;
+    /// otherwise a selection is replaced by an insertion, removed by Backspace or Delete,
+    /// collapsed by Left and Right, and dropped by the other moves.
+    fn edit_text(&mut self, node: NodeId, edit: &Edit, extend: bool) {
         let Some(page) = self.page.as_mut() else {
             return;
         };
         let doc = &mut page.document;
         let value = f::current_text(doc, node);
         let caret = doc.control_caret(node);
+        let anchor = doc.control_anchor(node);
+        let sel = doc.control_selection(node);
         let limit = max_length(doc, node)
             .unwrap_or(f::MAX_CONTROL_CHARS)
             .min(f::MAX_CONTROL_CHARS);
-        let (new, new_caret) = apply_edit(&value, caret, edit, limit);
+        let changes = matches!(edit, Edit::Insert(_) | Edit::Backspace | Edit::Delete);
+        let (new, new_caret) = match sel {
+            Some((s, e)) if changes => {
+                let base = remove_chars(&value, s, e);
+                if matches!(edit, Edit::Insert(_)) {
+                    apply_edit(&base, s, edit, limit)
+                } else {
+                    (base, s)
+                }
+            }
+            Some((s, _)) if !extend && *edit == Edit::Left => (value.clone(), s),
+            Some((_, e)) if !extend && *edit == Edit::Right => (value.clone(), e),
+            _ => apply_edit(&value, caret, edit, limit),
+        };
+        let new_anchor = extend.then_some(anchor);
         if new != value {
             doc.set_control_value(node, &new);
             doc.set_control_caret(node, new_caret);
+            page.reveal = Some(node);
             self.control_changed(node);
-        } else if new_caret != caret {
+        } else if new_caret != caret || new_anchor.unwrap_or(new_caret) != anchor {
             doc.set_control_caret(node, new_caret);
+            doc.set_control_anchor(node, new_anchor);
+            page.reveal = Some(node);
+            if extend {
+                self.clear_selection();
+            }
             self.caret_moved();
         }
+    }
+
+    /// Ctrl or Meta + A, C, X, V in a focused text control. Returns whether the key was taken.
+    fn field_command(&mut self, node: NodeId, key: Key, modifiers: Modifiers) -> bool {
+        let Key::Char(c) = key else {
+            return false;
+        };
+        if modifiers.shift {
+            return false;
+        }
+        let Some(page) = self.page.as_mut() else {
+            return false;
+        };
+        let doc = &mut page.document;
+        let value = f::current_text(doc, node);
+        let sel = doc.control_selection(node);
+        let password = doc
+            .element(node)
+            .is_some_and(|d| f::input_type(d) == Some(f::InputType::Password));
+        let cut = c.eq_ignore_ascii_case(&'x');
+        match c.to_ascii_lowercase() {
+            'a' => {
+                let all = (0, value.chars().count());
+                doc.set_control_anchor(node, Some(0));
+                doc.set_control_caret(node, all.1);
+                if sel != Some(all) {
+                    page.reveal = Some(node);
+                    self.clear_selection();
+                    self.caret_moved();
+                }
+                true
+            }
+            'c' | 'x' => {
+                // Without a selection of its own the field leaves a copy to the document.
+                let Some((s, e)) = sel else {
+                    return cut;
+                };
+                if password {
+                    return true;
+                }
+                let text: String = value.chars().skip(s).take(e - s).collect();
+                self.events.push_back(ViewEvent::CopyRequested { text });
+                if cut && self.editable(node) {
+                    self.edit_text(node, &Edit::Backspace, false);
+                }
+                true
+            }
+            // The embedder pastes with `InputEvent::Text`.
+            'v' => true,
+            _ => false,
+        }
+    }
+
+    /// The text of the selection in the focused text field, if it has one (empty for a
+    /// password, which is never copied).
+    pub(crate) fn field_selected_text(&self) -> Option<String> {
+        let (node, Control::Text { .. }) = self.focused_control()? else {
+            return None;
+        };
+        let doc = &self.page.as_ref()?.document;
+        let (s, e) = doc.control_selection(node)?;
+        if doc
+            .element(node)
+            .is_some_and(|d| f::input_type(d) == Some(f::InputType::Password))
+        {
+            return Some(String::new());
+        }
+        Some(
+            f::current_text(doc, node)
+                .chars()
+                .skip(s)
+                .take(e - s)
+                .collect(),
+        )
+    }
+
+    /// Whether a press at the viewport point is on an enabled text field or textarea.
+    pub(crate) fn press_in_text_field(&self, x: f32, y: f32) -> bool {
+        let Some(page) = self.page.as_ref() else {
+            return false;
+        };
+        self.locate(x, y).is_some_and(|(el, _, _)| {
+            matches!(classify(&page.document, el), Some(Control::Text { .. }))
+        })
     }
 
     /// Toggles a checkbox, or checks a radio.
@@ -476,28 +646,77 @@ impl View {
         }
     }
 
-    /// A primary press at the element `target` (after focus moved): remembers the control, button
-    /// or label the click will activate and puts the caret of a pressed text control at its end.
-    pub(crate) fn forms_press(&mut self, target: Option<NodeId>) {
+    /// A primary press at the element `target` (after focus moved) at the viewport point
+    /// `(x, y)`: remembers the control, button or label the click will activate and, in a
+    /// focused text control, puts the caret at the pointer (a double click selects the word, a
+    /// triple click the line) and starts a drag selection.
+    pub(crate) fn forms_press(&mut self, target: Option<NodeId>, x: f32, y: f32) {
         self.pointer.control_press = None;
-        let (Some(page), Some(t)) = (self.page.as_mut(), target) else {
+        self.pointer.field_drag = None;
+        let (Some(page), Some(t)) = (self.page.as_ref(), target) else {
             return;
         };
         self.pointer.control_press = click_target(&page.document, t);
-        if let Some(Control::Text { .. }) = classify(&page.document, t)
-            && page.document.focus() == Some(t)
+        if !matches!(classify(&page.document, t), Some(Control::Text { .. }))
+            || page.document.focus() != Some(t)
         {
-            let end = f::current_text(&page.document, t).chars().count();
-            if page.document.control_caret(t) != end {
-                page.document.set_control_caret(t, end);
-                self.caret_moved();
+            return;
+        }
+        let clicks = self.click_count();
+        let doc = &page.document;
+        let text = f::current_text(doc, t);
+        let len = text.chars().count();
+        let (boundary, cell) = page.caret_at(self.scroll_y, t, x, y).unwrap_or((len, len));
+        let (anchor, caret) = match clicks {
+            2 => word_range(&text, cell),
+            3 if f::text_control(doc, t) == Some(true) => {
+                let (s, e) = line_around(&text, byte_of(&text, cell));
+                (text[..s].chars().count(), text[..e].chars().count())
             }
+            3 => (0, len),
+            _ => (boundary, boundary),
+        };
+        if clicks == 1 {
+            self.pointer.field_drag = Some(t);
+        }
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
+        page.document.set_control_anchor(t, Some(anchor));
+        page.document.set_control_caret(t, caret);
+        page.reveal = Some(t);
+        self.clear_selection();
+        self.caret_moved();
+    }
+
+    /// The pointer moved to `(x, y)` while a press that put the caret in a field is held: the
+    /// caret follows, the anchor stays where the press was.
+    pub(crate) fn forms_drag(&mut self, x: f32, y: f32) {
+        let Some(t) = self.pointer.field_drag else {
+            return;
+        };
+        let scroll_y = self.scroll_y;
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
+        if page.document.focus() != Some(t) {
+            return;
+        }
+        let Some((boundary, _)) = page.caret_at(scroll_y, t, x, y) else {
+            return;
+        };
+        if page.document.control_caret(t) != boundary {
+            page.document.set_control_caret(t, boundary);
+            page.reveal = Some(t);
+            self.clear_selection();
+            self.caret_moved();
         }
     }
 
     /// A primary release at the element `target`: a click if the press began on the same
     /// control, button or label.
     pub(crate) fn forms_release(&mut self, target: Option<NodeId>) {
+        self.pointer.field_drag = None;
         let Some(pressed) = self.pointer.control_press.take() else {
             return;
         };
@@ -561,7 +780,7 @@ fn option_value(doc: &Document, option: NodeId) -> String {
     f::option_value(doc, option)
 }
 
-// ---- the caret ----
+// ---- the caret, selection highlight and scrolling ----
 
 fn find_box(b: &LayoutBox, node: NodeId) -> Option<&LayoutBox> {
     if b.node == Some(node) && !b.lines.is_empty() {
@@ -577,9 +796,160 @@ fn find_box(b: &LayoutBox, node: NodeId) -> Option<&LayoutBox> {
     b.children.iter().find_map(|c| find_box(c, node))
 }
 
+fn find_box_mut(b: &mut LayoutBox, node: NodeId) -> Option<&mut LayoutBox> {
+    if b.node == Some(node) && !b.lines.is_empty() {
+        return Some(b);
+    }
+    let LayoutBox {
+        children, lines, ..
+    } = b;
+    for line in lines.iter_mut() {
+        for a in &mut line.atomics {
+            if let Some(r) = find_box_mut(&mut a.layout, node) {
+                return Some(r);
+            }
+        }
+    }
+    children.iter_mut().find_map(|c| find_box_mut(c, node))
+}
+
+/// What a control shows for its value: a password's bullets.
+fn shown_text(doc: &Document, node: NodeId) -> String {
+    let value = f::current_text(doc, node);
+    let password = doc
+        .element(node)
+        .is_some_and(|d| f::input_type(d) == Some(f::InputType::Password));
+    if password {
+        value.chars().map(|_| '\u{2022}').collect()
+    } else {
+        value
+    }
+}
+
+/// One text fragment of a control (or a line without text, an empty line of a `textarea`) and
+/// the bytes of the shown text it holds.
+struct Span {
+    /// The line's rectangle.
+    line: Rect,
+    /// Indices of the line and of the fragment in it; `None` for a line without text.
+    at: Option<(usize, usize)>,
+    start: usize,
+    end: usize,
+}
+
+/// The fragments of `node`'s box matched to `shown` in order (a fragment's text is looked up
+/// after the previous one, which skips a dropped wrap space or a line break) and the lines
+/// without fragments between them.
+fn spans(shown: &str, bx: &LayoutBox, node: NodeId) -> Vec<Span> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    for (li, line) in bx.lines.iter().enumerate() {
+        let mut any = false;
+        for (fi, fr) in line.fragments.iter().enumerate() {
+            if fr.node != node {
+                continue;
+            }
+            let Some(rel) = shown[pos..].find(&fr.text) else {
+                continue;
+            };
+            any = true;
+            let (start, end) = (pos + rel, pos + rel + fr.text.len());
+            pos = end;
+            out.push(Span {
+                line: line.rect,
+                at: Some((li, fi)),
+                start,
+                end,
+            });
+        }
+        if !any {
+            // An empty line: past the break that ended the line before.
+            if li > 0 && shown[pos..].starts_with('\n') {
+                pos += 1;
+            }
+            out.push(Span {
+                line: line.rect,
+                at: None,
+                start: pos,
+                end: pos,
+            });
+        }
+    }
+    out
+}
+
+/// Where the caret of a control is in a layout.
+struct CaretPos {
+    x: f32,
+    y: f32,
+    height: f32,
+    content: Rect,
+}
+
+/// The caret of the text control `node` (`None` without a box).
+fn caret_geometry(doc: &Document, tree: &LayoutTree, node: NodeId) -> Option<CaretPos> {
+    let shown = shown_text(doc, node);
+    let b = byte_of(&shown, doc.control_caret(node));
+    let bx = find_box(tree.root.as_ref()?, node)?;
+    let content = bx.dimensions.content;
+    let first = bx.lines.first()?;
+    let first_x = first
+        .fragments
+        .iter()
+        .find(|fr| fr.node == node)
+        .map_or(content.x, |fr| fr.origin.x);
+    if shown.is_empty() {
+        return Some(CaretPos {
+            x: first_x,
+            y: first.rect.y,
+            height: first.rect.height,
+            content,
+        });
+    }
+    let list = spans(&shown, bx, node);
+    let mut at = None;
+    for sp in &list {
+        if b < sp.start || b > sp.end {
+            continue;
+        }
+        let x = match sp.at {
+            Some((li, fi)) => {
+                let fr = &bx.lines[li].fragments[fi];
+                let k = shown[sp.start..b].chars().count();
+                let bounds = boundaries(fr);
+                fr.origin.x + bounds[k.min(bounds.len() - 1)]
+            }
+            None => first_x,
+        };
+        at = Some((x, sp.line.y, sp.line.height));
+        if b < sp.end {
+            break;
+        }
+    }
+    let (x, y, height) = match at {
+        Some(a) => a,
+        None => {
+            // Past the last fragment: after trailing line breaks, on a line without text.
+            let last = list.last()?;
+            let breaks = shown[last.end.min(b)..b].matches('\n').count() as f32;
+            (
+                first_x,
+                last.line.y + last.line.height * breaks.max(1.0),
+                last.line.height,
+            )
+        }
+    };
+    Some(CaretPos {
+        x,
+        y,
+        height,
+        content,
+    })
+}
+
 /// The caret of the focused editable text control as a display item (a 1 px wide
 /// [`DisplayItem::SolidRect`] in the text colour), `None` when nothing is focused, the control
-/// is not editable, has no box, or the caret lies outside its content box.
+/// is not editable, has a selection, has no box, or the caret lies outside its content box.
 pub(crate) fn caret_item(
     doc: &Document,
     styles: &lode_css::StyledDocument,
@@ -589,90 +959,196 @@ pub(crate) fn caret_item(
     let Some(Control::Text { .. }) = classify(doc, node) else {
         return None;
     };
-    if !f::is_read_write(doc, node) {
+    if !f::is_read_write(doc, node) || doc.control_selection(node).is_some() {
         return None;
     }
-    let value = f::current_text(doc, node);
-    let password = doc
-        .element(node)
-        .is_some_and(|d| f::input_type(d) == Some(f::InputType::Password));
-    let shown: String = if password {
-        value.chars().map(|_| '\u{2022}').collect()
-    } else {
-        value
-    };
-    let caret = doc.control_caret(node);
-    let b = byte_of(&shown, caret);
-    let bx = find_box(tree.root.as_ref()?, node)?;
-    let content = bx.dimensions.content;
-
-    let frags: Vec<_> = bx
-        .lines
-        .iter()
-        .flat_map(|l| l.fragments.iter().map(move |fr| (l, fr)))
-        .filter(|(_, fr)| fr.node == node)
-        .collect();
-    let (first_line, first_frag) = *frags.first()?;
-    let (x, line_y, line_h);
-    if shown.is_empty() {
-        (x, line_y, line_h) = (
-            first_frag.origin.x,
-            first_line.rect.y,
-            first_line.rect.height,
-        );
-    } else {
-        let mut pos = 0;
-        let mut at: Option<(f32, f32, f32)> = None;
-        let mut last_line = (first_line.rect.y, first_line.rect.height);
-        for (line, fr) in &frags {
-            let Some(rel) = shown[pos..].find(&fr.text) else {
-                continue;
-            };
-            let (start, end) = (pos + rel, pos + rel + fr.text.len());
-            pos = end;
-            last_line = (line.rect.y, line.rect.height);
-            if b >= start && b <= end {
-                let off = b - start;
-                let base = fr.glyphs.iter().map(|g| g.cluster).min().unwrap_or(0) as usize;
-                let adv: f32 = fr
-                    .glyphs
-                    .iter()
-                    .filter(|g| (g.cluster as usize).saturating_sub(base) < off)
-                    .map(|g| g.x_advance)
-                    .sum();
-                at = Some((fr.origin.x + adv, line.rect.y, line.rect.height));
-                if b < end {
-                    break;
-                }
-            }
-        }
-        (x, line_y, line_h) = match at {
-            Some(a) => a,
-            None => {
-                // Past the last fragment: after trailing line breaks, on a line without text.
-                let breaks = shown[pos.min(b)..b].matches('\n').count() as f32;
-                (
-                    content.x,
-                    last_line.0 + last_line.1 * breaks.max(1.0),
-                    last_line.1,
-                )
-            }
-        };
-    }
-    let x = x.round();
-    if x < content.x || x > content.x + content.width {
+    let g = caret_geometry(doc, tree, node)?;
+    let x = g.x.round();
+    if x < g.content.x || x > g.content.x + g.content.width {
         return None;
     }
     let color = styles.get(node)?.color;
     Some(DisplayItem::SolidRect {
         rect: Rect {
             x,
-            y: line_y,
+            y: g.y,
             width: 1.0,
-            height: line_h,
+            height: g.height,
         },
         color,
     })
+}
+
+impl Page {
+    /// The char offsets (nearest cluster boundary, and start of the cluster under the point) of
+    /// the viewport point `(x, y)` in the text control `node`, from the layout as painted.
+    pub(crate) fn caret_at(
+        &self,
+        scroll_y: f32,
+        node: NodeId,
+        x: f32,
+        y: f32,
+    ) -> Option<(usize, usize)> {
+        let shown = shown_text(&self.document, node);
+        if shown.is_empty() {
+            return Some((0, 0));
+        }
+        let (dx, dy) = (x, y + scroll_y);
+        if !(dx.is_finite() && dy.is_finite()) {
+            return None;
+        }
+        self.with_paint_tree(scroll_y, |tree| {
+            let bx = find_box(tree.root.as_ref()?, node)?;
+            let list = spans(&shown, bx, node);
+            // The line under the point (else the nearest), then the nearest fragment of it.
+            let dist = |sp: &Span| {
+                let (top, bottom) = (sp.line.y, sp.line.y + sp.line.height);
+                let v = if dy < top {
+                    top - dy
+                } else if dy > bottom {
+                    dy - bottom
+                } else {
+                    0.0
+                };
+                let h = sp.at.map_or(0.0, |(li, fi)| {
+                    let fr = &bx.lines[li].fragments[fi];
+                    let (l, r) = (fr.origin.x, fr.origin.x + fr.width);
+                    if dx < l {
+                        l - dx
+                    } else if dx > r {
+                        dx - r
+                    } else {
+                        0.0
+                    }
+                });
+                (v, h)
+            };
+            let sp = list.iter().min_by(|a, b| {
+                dist(a)
+                    .partial_cmp(&dist(b))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })?;
+            let before = shown[..sp.start].chars().count();
+            let (near, cell) = match sp.at {
+                Some((li, fi)) => {
+                    let fr = &bx.lines[li].fragments[fi];
+                    let bounds = boundaries(fr);
+                    let local = dx - fr.origin.x;
+                    let len = fr.text.chars().count();
+                    (
+                        before + nearest_boundary(&bounds, local).min(len),
+                        before + char_at(&bounds, local).min(len.saturating_sub(1)),
+                    )
+                }
+                None => (before, before),
+            };
+            let n = shown.chars().count();
+            let near = snap_to_cluster(&shown, near.min(n));
+            // The cluster under the point starts at the boundary at or before it.
+            let b = byte_of(&shown, cell.min(n));
+            let start = lode_text::grapheme_boundaries(&shown)
+                .into_iter()
+                .rfind(|&x| x <= b)
+                .unwrap_or(0);
+            Some((near, shown[..start].chars().count()))
+        })
+    }
+
+    /// Scrolls the control in `reveal` (the unscrolled layout is fresh) by the least that puts
+    /// its caret inside the content box: horizontally, and vertically for a `textarea`.
+    pub(crate) fn apply_reveal(&mut self) {
+        let Some(node) = self.reveal.take() else {
+            return;
+        };
+        if self.document.focus() != Some(node) {
+            return;
+        }
+        let Some(g) = caret_geometry(&self.document, &self.layout, node) else {
+            return;
+        };
+        let (ox, oy) = self.offset(node);
+        let c = g.content;
+        let x = g.x.round();
+        let nx = if x - ox < c.x {
+            x - c.x
+        } else if x - ox > c.x + c.width - 1.0 {
+            x - (c.x + c.width - 1.0)
+        } else {
+            ox
+        };
+        let area = f::text_control(&self.document, node) == Some(true);
+        let ny = if !area {
+            oy
+        } else if g.y - oy < c.y {
+            g.y - c.y
+        } else if g.y + g.height - oy > c.y + c.height {
+            g.y + g.height - (c.y + c.height)
+        } else {
+            oy
+        };
+        if (nx, ny) != (ox, oy) {
+            self.set_offset(node, (nx, ny));
+        }
+    }
+
+    /// Marks the fragments of the focused field's selected chars for the painter (the
+    /// highlight of document selection) and clears the marks of the last call.
+    pub(crate) fn apply_field_marks(&mut self) {
+        let doc = &self.document;
+        let want = doc
+            .focus()
+            .filter(|&n| matches!(classify(doc, n), Some(Control::Text { .. })))
+            .and_then(|n| doc.control_selection(n).map(|s| (n, s)));
+        if want.is_none() && self.field_marked.is_none() {
+            return;
+        }
+        if let Some(old) = self.field_marked.take()
+            && let Some(bx) = self.layout.root.as_mut().and_then(|r| find_box_mut(r, old))
+        {
+            for fr in bx.lines.iter_mut().flat_map(|l| l.fragments.iter_mut()) {
+                fr.selection = None;
+            }
+        }
+        let Some((node, (s, e))) = want else {
+            return;
+        };
+        let shown = shown_text(&self.document, node);
+        let (sb, eb) = (byte_of(&shown, s), byte_of(&shown, e));
+        let (background, color) = self.highlight_from(Some(node));
+        let Some(bx) = self
+            .layout
+            .root
+            .as_mut()
+            .and_then(|r| find_box_mut(r, node))
+        else {
+            return;
+        };
+        let mut marked = false;
+        for sp in spans(&shown, bx, node) {
+            let (lo, hi) = (sb.max(sp.start), eb.min(sp.end));
+            let Some((li, fi)) = sp.at else { continue };
+            if lo >= hi {
+                continue;
+            }
+            let fr: &mut TextFragment = &mut bx.lines[li].fragments[fi];
+            let bounds = boundaries(fr);
+            let at = |b: usize| {
+                let k = shown[sp.start..b].chars().count();
+                bounds[k.min(bounds.len() - 1)]
+            };
+            let (p, q) = (at(lo), at(hi));
+            fr.selection = Some(TextSelection {
+                start: p.min(q),
+                end: p.max(q),
+                background,
+                color,
+            });
+            marked = true;
+        }
+        if marked {
+            self.field_marked = Some(node);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -722,6 +1198,25 @@ mod tests {
         assert_eq!(ed(v, 8, Edit::Down).1, 8);
         // A shorter target line clamps the column.
         assert_eq!(ed(v, 6, Edit::Up).1, 2);
+    }
+
+    #[test]
+    fn removing_chars_and_snapping_to_clusters() {
+        assert_eq!(remove_chars("h\u{e9}llo", 1, 3), "hlo");
+        assert_eq!(remove_chars("abc", 0, 0), "abc");
+        assert_eq!(remove_chars("abc", 2, 99), "ab");
+        // `e` + combining acute (chars 1 and 2) is one cluster: boundaries 0, 1, 3.
+        let s = "ae\u{301}b";
+        assert_eq!(snap_to_cluster(s, 0), 0);
+        assert_eq!(snap_to_cluster(s, 1), 1);
+        assert_eq!(
+            snap_to_cluster(s, 2),
+            1,
+            "a tie goes to the earlier boundary"
+        );
+        assert_eq!(snap_to_cluster(s, 3), 3);
+        assert_eq!(snap_to_cluster(s, 99), 4);
+        assert_eq!(snap_to_cluster("", 0), 0);
     }
 
     #[test]

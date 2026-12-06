@@ -96,7 +96,8 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - Form controls: `<input>` (text-like types, checkbox, radio, buttons, hidden), `<textarea>`,
   `<button>` and `<select>` (closed state) are drawn from their attributes, and `:checked`, `:disabled`,
   `:required` and the other form pseudo-classes match. Controls take focus (click, Tab) and can be
-  edited: typing, Backspace / Delete, arrows, Home / End, a caret, `maxlength`, `readonly`, a
+  edited: typing, Backspace / Delete, arrows, Home / End, a caret placed by click, selection inside
+  fields (Shift + keys, drag, double click, Ctrl + A / C / X), long values scrolling, `maxlength`, `readonly`, a
   textarea's Enter; a click or Space toggles a checkbox and checks a radio (its group unchecks);
   the arrow keys change a select's option (no pop-up). Forms submit: a submit button (click, Enter,
   Space) or Enter in a field sends the form with `GET` (query replaced) or `POST`
@@ -105,8 +106,8 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   followed by 301, 302 or 303 becomes a GET), reset buttons, and `<label>` clicks that toggle or focus
   the labelled control; reload and back / forward never re-submit. Not supported: `multipart/form-data`
   and `<input type=file>`, the `submit` event, `requestSubmit`, constraint validation, `target`
-  (always this view), selection inside fields, IME, undo, clipboard, `input` / `change` events,
-  horizontal scrolling of a long field, validation (`:valid` / `:invalid`), list boxes (`multiple`,
+  (always this view), IME, undo, spellcheck, a clipboard API (copy is an event, paste is `InputEvent::Text`),
+  `input` / `change` events, bidi-aware caret movement in fields, validation (`:valid` / `:invalid`), list boxes (`multiple`,
   `size` above 1), the select pop-up, `file` / `color` / `date` / `range` inputs (drawn as text),
   `<progress>`, `<meter>`, `<datalist>`.
 - Subresources: `<img>` images (PNG, JPEG, GIF first frame, WebP) load from `data:` URLs and, next to a

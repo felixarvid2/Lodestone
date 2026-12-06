@@ -838,6 +838,16 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
 - A pointer move while selecting walks the layout once (linear in the fragments); moves without a held
   button do no selection work. Copying is only an event: the engine never reads or writes the OS clipboard.
 
+### Selection and caret in form fields (`lodestone::forms`)
+
+- No new caps: a field's text is at most `MAX_CONTROL_CHARS` (2000 characters), so a press, a drag
+  step, a caret reveal or a highlight walks at most that many chars of one control's fragments. The
+  selection anchor is one index per control and is clamped to the value. Copy and cut are events
+  (`CopyRequested`) and a `password` field never produces one (its text is neither copied nor cut);
+  `selected_text()` is empty for it. Paste is `InputEvent::Text` from the embedder, cleaned and
+  limited like typing (`maxlength`, 2000 chars). The scroll offset of a field is clamped by the
+  scroll container code.
+
 ### Scrollbars (`lodestone`)
 
 - At most 1024 scroll containers per document get scrollbars (`MAX_SCROLLBAR_BOXES`, tree order); each

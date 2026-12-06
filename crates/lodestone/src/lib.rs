@@ -778,6 +778,10 @@ struct Page {
     selection: Option<selection::Selection>,
     /// Some fragment of `layout` carries a selection mark that must be cleared.
     selection_marked: bool,
+    /// The form control whose fragments carry a selection highlight (see the `forms` module).
+    field_marked: Option<lode_dom::NodeId>,
+    /// A control whose caret must be scrolled into view at the next layout (see `forms`).
+    reveal: Option<lode_dom::NodeId>,
     /// Whether scrollbars are on and the viewport's size (see [`scrollbar`]).
     bar_env: scrollbar::BarEnv,
     /// The scrollbars painted now, document coordinates; their items are the last `bar_items`
@@ -795,6 +799,7 @@ impl Page {
     /// `scroll_y`.
     fn rebuild_paint(&mut self, scroll_y: f32) {
         self.apply_selection_marks();
+        self.apply_field_marks();
         // Scrolled containers first (their content moves), then the sticky boxes, whose
         // scrollports are the (stationary) padding boxes.
         let scrolled = (!self.offsets.is_empty())
@@ -2299,6 +2304,8 @@ impl View {
             origin,
             selection: None,
             selection_marked: false,
+            field_marked: None,
+            reveal: None,
             bar_env: scrollbar::BarEnv {
                 on: self.engine_config.show_scrollbars,
                 viewport: {

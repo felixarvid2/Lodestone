@@ -42,8 +42,8 @@
 //! several runs of a mixed line covers them in logical order, which can be visually discontiguous
 //! (as in other browsers); a fragment of a single glyph is assumed left-to-right when its
 //! direction is asked; ligature clusters split their chars evenly. The text of a `text-overflow:
-//! ellipsis` line counts the ellipsis as part of its node. No selection inside form fields, no
-//! shift+arrow extension, no auto-scroll while dragging outside the viewport, no drag and drop,
+//! ellipsis` line counts the ellipsis as part of its node. Form fields have their own
+//! selection (see the `forms` module, exclusive with this one), no auto-scroll while dragging outside the viewport, no drag and drop,
 //! no `user-select: all`. Work is bounded: at most [`MAX_RUNS`] text fragments take part per
 //! document (later ones cannot be selected), and a pointer move while selecting walks the layout
 //! once.
@@ -72,7 +72,7 @@ const MULTI_CLICK_TIME: Duration = Duration::from_millis(500);
 const MULTI_CLICK_SLOP: f32 = 4.0;
 
 /// The default highlight: `#3390FF` at alpha 0.4.
-const DEFAULT_BACKGROUND: Color = Color {
+pub(crate) const DEFAULT_BACKGROUND: Color = Color {
     r: 0x33,
     g: 0x90,
     b: 0xFF,
@@ -423,7 +423,7 @@ fn is_white(c: char) -> bool {
 impl Page {
     /// Calls `f` with the layout the display list is built from (scrolled containers and sticky
     /// boxes applied), so positions match what was painted and hit tested.
-    fn with_paint_tree<R>(&self, scroll_y: f32, f: impl FnOnce(&LayoutTree) -> R) -> R {
+    pub(crate) fn with_paint_tree<R>(&self, scroll_y: f32, f: impl FnOnce(&LayoutTree) -> R) -> R {
         let scrolled = (!self.offsets.is_empty())
             .then(|| lode_layout::apply_scroll(&self.layout, &self.offsets));
         let tree = scrolled.as_ref().unwrap_or(&self.layout);
@@ -440,9 +440,14 @@ impl Page {
 
     /// The colours of the highlight of text inside `node`'s parent element.
     fn highlight_colors(&self, node: NodeId) -> (Color, Option<Color>) {
+        self.highlight_from(self.document.node(node).parent())
+    }
+
+    /// The highlight colours of `::selection` rules on `start` and its ancestors.
+    pub(crate) fn highlight_from(&self, start: Option<NodeId>) -> (Color, Option<Color>) {
         let mut background = None;
         let mut color = None;
-        let mut cur = self.document.node(node).parent();
+        let mut cur = start;
         while let Some(el) = cur {
             if let Some(s) = self.styles.selection_style(el) {
                 background = background.or(s.background_color);
@@ -747,6 +752,9 @@ impl View {
     /// The selected text, as the user would copy it (see the `selection` module documentation
     /// for how blocks, line breaks and white space are written); empty without a selection.
     pub fn selected_text(&self) -> String {
+        if let Some(text) = self.field_selected_text() {
+            return text;
+        }
         self.page
             .as_ref()
             .map(Page::selection_text)
@@ -755,10 +763,12 @@ impl View {
 
     /// Whether some text is selected (a collapsed selection is not).
     pub fn has_selection(&self) -> bool {
-        self.page
-            .as_ref()
-            .and_then(|p| p.selection)
-            .is_some_and(|s| !s.is_collapsed())
+        self.field_selected_text().is_some()
+            || self
+                .page
+                .as_ref()
+                .and_then(|p| p.selection)
+                .is_some_and(|s| !s.is_collapsed())
     }
 
     /// Selects all selectable text of the document.
@@ -784,6 +794,10 @@ impl View {
         }
         page.selection = new;
         let shown = |s: Option<Selection>| s.is_some_and(|s| !s.is_collapsed());
+        if shown(new) {
+            // One selection at a time: the document's replaces a form field's.
+            page.document.clear_control_anchors();
+        }
         if shown(old) || shown(new) {
             page.apply_selection_marks();
             page.rebuild_paint(scroll_y);
@@ -818,10 +832,12 @@ impl View {
             && y >= 0.0
             && x < size.width
             && y < size.height;
+        // A press in a text field belongs to the field (see the `forms` module).
+        let in_field = self.press_in_text_field(x, y);
         let picked = self
             .page
             .as_ref()
-            .filter(|_| inside)
+            .filter(|_| inside && !in_field)
             .and_then(|p| p.pick_selection(scroll_y, x, y, true, clicks));
         self.sel_input.dragging = picked.is_some();
         self.set_selection(picked);
@@ -846,6 +862,11 @@ impl View {
             anchor: current.anchor,
             focus: to.focus,
         }));
+    }
+
+    /// The number of presses in a row the last primary press made (1 when there was none).
+    pub(crate) fn click_count(&self) -> u32 {
+        self.sel_input.last_press.map_or(1, |p| p.3)
     }
 
     /// A button went up.
