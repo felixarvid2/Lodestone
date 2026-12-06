@@ -3781,3 +3781,83 @@ fn text_overflow_supports_query() {
     assert!(!red("(text-overflow: \"x\")"));
     assert!(!red("(text-overflow: clip clip)"));
 }
+
+// ---------- float ----------
+
+#[test]
+fn float_parses_and_blockifies() {
+    for (v, want) in [
+        ("left", Float::Left),
+        ("right", Float::Right),
+        ("none", Float::None),
+    ] {
+        let css = format!("div {{ float: {v} }}");
+        let sheet = author(&css);
+        assert!(sheet.diagnostics().is_empty(), "{v}");
+        assert_eq!(one_div_style(&css).float, want, "{v}");
+    }
+    // CSS 2.1 §9.7: a floated box is blockified.
+    for (d, want) in [
+        ("inline", Display::Block),
+        ("inline-block", Display::Block),
+        ("inline-flex", Display::Flex),
+        ("block", Display::Block),
+        ("list-item", Display::ListItem),
+        ("flex", Display::Flex),
+        ("none", Display::None),
+    ] {
+        let css = format!("div {{ display: {d}; float: left }}");
+        assert_eq!(one_div_style(&css).display, want, "{d}");
+    }
+}
+
+#[test]
+fn float_is_not_inherited_and_computes_none_out_of_flow() {
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[]);
+    let inner = el(&mut d, outer, "span", &[]);
+    let forced = el(&mut d, outer, "p", &[]);
+    let s = only(&d, "div { float: right } p { float: inherit }");
+    assert_eq!(s.get(outer).unwrap().float, Float::Right);
+    assert_eq!(s.get(inner).unwrap().float, Float::None);
+    assert_eq!(s.get(forced).unwrap().float, Float::Right);
+    // A float computes to none on an absolutely positioned box (§9.7).
+    for p in ["absolute", "fixed"] {
+        let css = format!("div {{ float: left; position: {p} }}");
+        assert_eq!(one_div_style(&css).float, Float::None, "{p}");
+    }
+}
+
+#[test]
+fn float_invalid_values_and_supports() {
+    for v in [
+        "inline-start",
+        "inline-end",
+        "bogus",
+        "left right",
+        "none left",
+    ] {
+        assert!(
+            !author(&format!("div {{ float: {v} }}"))
+                .diagnostics()
+                .is_empty(),
+            "{v}"
+        );
+    }
+    let v = vp(800.0, 600.0);
+    let red = |q: &str| {
+        p_color(
+            &format!("p {{ color: blue }} @supports {q} {{ p {{ color: red }} }}"),
+            v,
+        ) == RED
+    };
+    assert!(red("(float: left)"));
+    assert!(red("(float: none)"));
+    assert!(!red("(float: inline-start)"));
+    assert!(!red("(float: 1px)"));
+    // Hostile input: a long value and a long list of keywords stay invalid, without a panic.
+    let long = format!("div {{ float: {} }}", "left ".repeat(10_000));
+    assert!(!author(&long).diagnostics().is_empty());
+    let many = format!("div {{ float: {} }}", "bogus,".repeat(10_000));
+    assert!(!author(&many).diagnostics().is_empty());
+}

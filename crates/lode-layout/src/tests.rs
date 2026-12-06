@@ -4,7 +4,7 @@
 //! `1.2 * size`), and lines may break after spaces.
 
 use lode_css::{
-    BoxSizing, Color, ComputedStyle, Display, Edges, LengthPercentage as LP,
+    BoxSizing, Color, ComputedStyle, Display, Edges, Float, LengthPercentage as LP,
     LengthPercentageAuto as LPA, LineHeight, Overflow, Position, StyledDocument, TextAlign,
     TextAlignLast, TextTransform, WhiteSpace,
 };
@@ -8044,5 +8044,368 @@ mod text_overflow {
         d.text(inner, "short");
         let t = d.layout();
         assert_eq!(line_texts(&get(&t, outer).children[0]), [LONG]);
+    }
+}
+
+mod floats {
+    use super::*;
+
+    /// A block-level float `f` with the given size.
+    fn floated(f: Float, width: Option<f32>, height: f32) -> ComputedStyle {
+        ComputedStyle {
+            float: f,
+            width: width.map_or(LPA::Auto, LPA::Px),
+            height: LPA::Px(height),
+            ..block()
+        }
+    }
+
+    #[test]
+    fn floats_are_placed_against_the_edges_and_take_no_flow_space() {
+        let mut d = Doc::new();
+        let (html, body) = d.html_body();
+        let left = d.el(body, "div", floated(Float::Left, Some(100.0), 20.0));
+        let right = d.el(body, "div", floated(Float::Right, Some(50.0), 10.0));
+        let next = d.el(body, "div", sized(30.0));
+        let t = d.layout();
+        let m = get(&t, left).dimensions.margin_box();
+        assert_eq!((m.x, m.y, m.width, m.height), (0.0, 0.0, 100.0, 20.0));
+        // The right float's margin box ends at the containing block's right edge.
+        let m = get(&t, right).dimensions.margin_box();
+        assert_eq!((m.x, m.y, m.width), (750.0, 0.0, 50.0));
+        // The block after them starts at the top: a float takes no flow space.
+        assert_eq!(get(&t, next).dimensions.content.y, 0.0);
+        assert_eq!(get(&t, body).dimensions.content.height, 30.0);
+        assert_eq!(get(&t, html).dimensions.content.height, 30.0);
+        assert_eq!(t.document_height, 600.0);
+        // Only floats: the containers have no in-flow content, so their height stays 0.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        d.el(body, "div", floated(Float::Left, Some(10.0), 5.0));
+        let t = d.layout();
+        assert_eq!(get(&t, body).dimensions.content.height, 0.0);
+    }
+
+    #[test]
+    fn floats_move_below_the_floats_they_overlap() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let a = d.el(body, "div", floated(Float::Left, Some(600.0), 10.0));
+        let b = d.el(body, "div", floated(Float::Left, Some(100.0), 10.0));
+        let c = d.el(body, "div", floated(Float::Right, Some(100.0), 10.0));
+        let far = d.el(body, "div", floated(Float::Right, Some(300.0), 10.0));
+        let e = d.el(body, "div", floated(Float::Left, Some(200.0), 5.0));
+        let t = d.layout();
+        let y = |n| get(&t, n).dimensions.margin_box().y;
+        // The next left float goes below the first one (they share the left edge).
+        assert_eq!(y(a), 0.0);
+        assert_eq!(y(b), 10.0);
+        // A right float fits beside them at the top, unless it overlaps one.
+        assert_eq!(y(c), 0.0);
+        assert_eq!(y(far), 10.0);
+        // Below the first left float and the second one it overlaps (at y 10..20).
+        assert_eq!(y(e), 20.0);
+        let x = |n| get(&t, n).dimensions.margin_box().x;
+        assert_eq!((x(a), x(b), x(e)), (0.0, 0.0, 0.0));
+        assert_eq!((x(c), x(far)), (700.0, 500.0));
+    }
+
+    #[test]
+    fn float_margins_padding_and_border_are_inside_its_placement() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let f = d.el(
+            body,
+            "div",
+            ComputedStyle {
+                margin: Edges::all(LPA::Px(10.0)),
+                padding: Edges::all(LP::Px(2.0)),
+                border_width: Edges::all(5.0),
+                ..floated(Float::Right, Some(100.0), 10.0)
+            },
+        );
+        let t = d.layout();
+        let d_ = get(&t, f).dimensions;
+        assert_eq!((d_.content.x, d_.content.y), (683.0, 17.0));
+        assert_eq!(
+            d_.margin_box(),
+            crate::Rect {
+                x: 666.0,
+                y: 0.0,
+                width: 134.0,
+                height: 44.0
+            }
+        );
+    }
+
+    #[test]
+    fn auto_width_floats_shrink_to_fit_their_content() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let container = d.el(
+            body,
+            "div",
+            ComputedStyle {
+                width: LPA::Px(50.0),
+                ..block()
+            },
+        );
+        let f = d.el(container, "div", floated(Float::Left, None, 0.0));
+        d.text(f, "aa bbbb");
+        let t = d.layout();
+        let b = get(&t, f);
+        // available 50, min-content "bbbb" 32, max-content 56.
+        assert_eq!(b.dimensions.content.width, 50.0);
+        assert_eq!(line_texts(b), ["aa", "bbbb"]);
+        // Without a narrow container the max-content width is used.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let f = d.el(body, "div", floated(Float::Left, None, 0.0));
+        d.text(f, "aa bbbb");
+        let t = d.layout();
+        assert_eq!(get(&t, f).dimensions.content.width, 56.0);
+        // `min-width` clamps a float that is narrower than its content.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let f = d.el(
+            body,
+            "div",
+            ComputedStyle {
+                width: LPA::Px(10.0),
+                min_width: LPA::Px(40.0),
+                ..floated(Float::Left, None, 0.0)
+            },
+        );
+        let t = d.layout();
+        assert_eq!(get(&t, f).dimensions.content.width, 40.0);
+    }
+
+    #[test]
+    fn float_margins_do_not_collapse_with_siblings_or_children() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let before = d.el(
+            body,
+            "div",
+            ComputedStyle {
+                margin: margins(0.0, 20.0),
+                ..sized(10.0)
+            },
+        );
+        let f = d.el(
+            body,
+            "div",
+            ComputedStyle {
+                margin: margins(5.0, 0.0),
+                height: LPA::Auto,
+                ..floated(Float::Left, Some(10.0), 0.0)
+            },
+        );
+        let child = d.el(
+            f,
+            "div",
+            ComputedStyle {
+                margin: margins(15.0, 0.0),
+                ..sized(3.0)
+            },
+        );
+        let t = d.layout();
+        // The float starts where the next block would start, without collapsing.
+        assert_eq!(get(&t, f).dimensions.margin_box().y, 30.0);
+        assert_eq!(get(&t, f).dimensions.content.y, 35.0);
+        // Its own formatting context: the child's top margin stays inside it.
+        assert_eq!(get(&t, child).dimensions.content.y, 50.0);
+        assert_eq!(get(&t, f).dimensions.content.height, 18.0);
+        assert_eq!(get(&t, before).dimensions.content.y, 0.0);
+    }
+
+    #[test]
+    fn floats_do_not_widen_an_inline_blocks_intrinsic_width() {
+        // An inline-block holding a 300px-wide float and "hi": the float takes no space, so the
+        // box is as wide as its text (two characters, 16px).
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", block());
+        let span = d.el(
+            p,
+            "span",
+            ComputedStyle {
+                display: Display::InlineBlock,
+                ..block()
+            },
+        );
+        d.el(
+            span,
+            "div",
+            ComputedStyle {
+                float: Float::Left,
+                width: LPA::Px(300.0),
+                height: LPA::Px(10.0),
+                ..block()
+            },
+        );
+        d.text(span, "hi");
+        let t = d.layout();
+        let l = &get(&t, p).lines[0];
+        let ibox = &l.atomics[0].layout;
+        assert_eq!(ibox.dimensions.content.width, 16.0);
+        // The float is a child of the inline-block, and the text an anonymous block.
+        assert_eq!(ibox.children.len(), 2);
+        assert_eq!(ibox.children[0].style.float, Float::Left);
+        assert_eq!(line_texts(&ibox.children[1]), ["hi"]);
+    }
+
+    #[test]
+    fn a_float_breaks_the_inline_run_around_it() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let div = d.el(body, "div", block());
+        d.text(div, "one ");
+        let f = d.el(div, "span", floated(Float::Left, Some(10.0), 10.0));
+        d.text(div, " two");
+        let t = d.layout();
+        let b = get(&t, div);
+        let kinds: Vec<_> = b.children.iter().map(|c| c.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                BoxKind::AnonymousBlock,
+                BoxKind::Block,
+                BoxKind::AnonymousBlock
+            ]
+        );
+        assert_eq!(b.children[1].node, Some(f));
+        assert_eq!(line_texts(&b.children[0]), ["one"]);
+        assert_eq!(line_texts(&b.children[2]), ["two"]);
+        // Lines are not shortened yet: the second anonymous block is full width.
+        assert_eq!(b.children[2].dimensions.content.x, 0.0);
+        assert_eq!(b.children[2].dimensions.content.width, 800.0);
+    }
+
+    #[test]
+    fn floats_are_hoisted_out_of_inline_elements() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let span = d.el(body, "span", inline());
+        d.text(span, "one");
+        let f = d.el(span, "div", floated(Float::Left, Some(10.0), 10.0));
+        d.text(span, "two");
+        let t = d.layout();
+        let b = get(&t, body);
+        assert_eq!(b.children.len(), 3);
+        assert_eq!(b.children[0].kind, BoxKind::AnonymousBlock);
+        assert_eq!(b.children[1].node, Some(f));
+        assert_eq!(b.children[2].kind, BoxKind::AnonymousBlock);
+    }
+
+    #[test]
+    fn a_float_is_an_ordinary_flex_item() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let flex = d.el(
+            body,
+            "div",
+            ComputedStyle {
+                display: Display::Flex,
+                ..block()
+            },
+        );
+        let f = d.el(
+            flex,
+            "div",
+            ComputedStyle {
+                width: LPA::Px(20.0),
+                height: LPA::Px(10.0),
+                ..floated(Float::Left, None, 0.0)
+            },
+        );
+        let t = d.layout();
+        let item = &get(&t, flex).children[0];
+        assert_eq!(item.node, Some(f));
+        assert_eq!(
+            item.style.float,
+            Float::None,
+            "float has no effect on items"
+        );
+        assert_eq!(item.dimensions.content.x, 0.0);
+        assert_eq!(item.dimensions.content.width, 20.0);
+    }
+
+    #[test]
+    fn floats_past_the_cap_are_laid_out_in_flow() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let mut nodes = Vec::new();
+        for _ in 0..=crate::block::MAX_FLOATS {
+            nodes.push(d.el(body, "div", floated(Float::Left, Some(10.0), 1.0)));
+        }
+        let t = d.layout();
+        let b = get(&t, body);
+        assert_eq!(b.children.len(), crate::block::MAX_FLOATS + 1);
+        // Each left float moves below the previous one.
+        for (i, &n) in nodes[..crate::block::MAX_FLOATS].iter().enumerate() {
+            let y = get(&t, n).dimensions.margin_box().y;
+            assert_eq!(y, i as f32, "{i}");
+        }
+        // The last one is in flow: at the flow position, it grows the body.
+        let last = get(&t, nodes[crate::block::MAX_FLOATS]).dimensions;
+        assert_eq!((last.content.x, last.content.y), (0.0, 0.0));
+        assert_eq!(last.content.width, 10.0);
+        assert_eq!(b.dimensions.content.height, 1.0);
+    }
+
+    #[test]
+    fn hostile_float_sizes_stay_finite() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let f = d.el(
+            body,
+            "div",
+            ComputedStyle {
+                margin: Edges {
+                    top: LPA::Px(-1e30),
+                    right: LPA::Px(1e30),
+                    bottom: LPA::Px(1e30),
+                    left: LPA::Px(-1e30),
+                },
+                padding: Edges::all(LP::Px(1e30)),
+                border_width: Edges::all(1e30),
+                // `width: auto`: shrink-to-fit from the content, which overflows.
+                height: LPA::Px(1e30),
+                ..floated(Float::Left, None, 0.0)
+            },
+        );
+        d.text(f, &"a ".repeat(100));
+        let t = d.layout();
+        let b = get(&t, f);
+        for v in [b.dimensions.margin_box().x, b.dimensions.margin_box().y] {
+            assert!(v.is_finite(), "{v}");
+        }
+        for v in [
+            b.dimensions.content.x,
+            b.dimensions.content.y,
+            b.dimensions.content.width,
+            b.dimensions.content.height,
+        ] {
+            assert!(v.is_finite(), "{v}");
+        }
+        assert!(t.document_height.is_finite());
+    }
+
+    #[test]
+    fn deeply_nested_floats_do_not_overflow_the_stack() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let mut last = d.el(body, "div", floated(Float::Left, Some(5.0), 0.0));
+        for _ in 0..200 {
+            last = d.el(last, "div", floated(Float::Left, Some(5.0), 0.0));
+        }
+        let t = d.layout();
+        let mut b = get(&t, body);
+        for _ in 0..201 {
+            b = &b.children[0];
+        }
+        assert_eq!(b.node, Some(last));
+        assert_eq!(b.dimensions.content.width, 5.0);
     }
 }

@@ -13,10 +13,11 @@ use crate::values::{
     parse_length, parse_lp, parse_lpa, parse_single_color,
 };
 use crate::{
-    AlignContent, AlignItems, BorderStyle, BoxSizing, Display, FlexDirection, FlexWrap, FontStyle,
-    GenericFamily, JustifyContent, ListStylePosition, ListStyleType, MAX_BACKGROUND_LAYERS,
-    Overflow, OverflowWrap, Position, TextAlign, TextAlignLast, TextDecorationLine, TextOverflow,
-    TextTransform, VerticalAlign, Visibility, WhiteSpace, WordBreak,
+    AlignContent, AlignItems, BorderStyle, BoxSizing, Display, FlexDirection, FlexWrap, Float,
+    FontStyle, GenericFamily, JustifyContent, ListStylePosition, ListStyleType,
+    MAX_BACKGROUND_LAYERS, Overflow, OverflowWrap, Position, TextAlign, TextAlignLast,
+    TextDecorationLine, TextOverflow, TextTransform, VerticalAlign, Visibility, WhiteSpace,
+    WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -116,9 +117,10 @@ pub(crate) enum Prop {
     Transform,
     TransformOrigin,
     TextOverflow,
+    Float,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::TextOverflow as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::Float as usize + 1;
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -276,6 +278,7 @@ pub(crate) enum Value {
     BackgroundImage(Vec<SpecGradient>),
     /// A `vertical-align` keyword; a length or percentage is a [`Value::Lp`].
     VerticalAlign(VerticalAlign),
+    Float(Float),
     /// `content`: `None` for `normal` and `none`, else the concatenated strings (at most
     /// [`MAX_CONTENT_BYTES`]).
     Content(Option<Arc<str>>),
@@ -363,6 +366,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "background-color" => vec![Prop::BackgroundColor],
         "content" => vec![Prop::Content],
         "text-overflow" => vec![Prop::TextOverflow],
+        "float" => vec![Prop::Float],
         "background-image" => vec![Prop::BackgroundImage],
         "background" => vec![Prop::BackgroundColor, Prop::BackgroundImage],
         "margin" => all(Prop::margin),
@@ -1802,6 +1806,15 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
         }
         "opacity" => spec(out, Prop::Opacity, Value::Opacity(parse_opacity(one()?)?)),
         "z-index" => spec(out, Prop::ZIndex, Value::ZIndex(parse_z_index(one()?)?)),
+        "float" => {
+            let v = match kw(one()?)?.as_str() {
+                "none" => Float::None,
+                "left" => Float::Left,
+                "right" => Float::Right,
+                _ => return None,
+            };
+            spec(out, Prop::Float, Value::Float(v));
+        }
         "position" => {
             let v = match kw(one()?)?.as_str() {
                 "static" => Position::Static,

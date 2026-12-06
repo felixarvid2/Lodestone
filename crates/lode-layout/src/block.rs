@@ -24,13 +24,22 @@
 //! claims (and every `fixed` box) are laid out by the caller against the initial containing
 //! block. The count of such boxes is capped at [`MAX_ABS_BOXES`].
 //!
+//! Floats (`float: left | right`, CSS 2.1 §9.5) leave the flow: each one is laid out where the
+//! next block would start with its §10.3.5 width (shrink-to-fit when `width: auto`, auto margins
+//! 0) against the left or right content edge, then below the earlier floats of the block whose
+//! margin box it overlaps. A float takes no flow space: it does not advance the cursor, add to
+//! the parent's height or collapse margins with siblings, and at most [`MAX_FLOATS`] floats are
+//! laid out per block (later ones stay in flow). It is laid out as a formatting context root
+//! (its children's margins do not collapse with it), but it only avoids the earlier floats of
+//! its own block and never reaches nested blocks or lines (backlog part 1b).
+//!
 //! Boxes that establish a block formatting context (the root, `inline-block` boxes and flex
 //! items, see [`Flow`]) and flex containers (see [`crate::flex`]) never collapse margins with
 //! their children. An `inline-block` gets its used width from the inline layout
 //! (shrink-to-fit, CSS 2.1 §10.3.9) and its auto margins are 0.
 
 use lode_css::{
-    BoxSizing, ComputedStyle, Display, LengthPercentage, LengthPercentageAuto, Position,
+    BoxSizing, ComputedStyle, Display, Float, LengthPercentage, LengthPercentageAuto, Position,
 };
 use lode_dom::Document;
 use std::cell::Cell;
@@ -89,6 +98,28 @@ pub(crate) struct ContainingBlock {
 /// out once, so this bounds the work they cause (see docs/SECURITY_MODEL.md).
 pub(crate) const MAX_ABS_BOXES: usize = 10_000;
 
+/// Most floats laid out per block; further floats are laid out in flow. Every float is compared
+/// with the earlier floats of its block once, so this bounds that work (§9.5).
+pub(crate) const MAX_FLOATS: usize = 128;
+
+/// The side of its containing block a float is placed against (CSS 2.1 §9.5).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FloatSide {
+    Left,
+    Right,
+}
+
+impl FloatSide {
+    /// The side `f` floats to, or `None` for `float: none`.
+    fn of(f: Float) -> Option<FloatSide> {
+        match f {
+            Float::Left => Some(FloatSide::Left),
+            Float::Right => Some(FloatSide::Right),
+            Float::None => None,
+        }
+    }
+}
+
 /// An out-of-flow box waiting for its containing block, with its static position (the margin
 /// box's top-left corner where it would have been in flow, absolute px).
 pub(crate) struct PendingAbs<'b> {
@@ -132,6 +163,9 @@ pub(crate) enum Flow {
     /// used content height (the main size or the stretched cross size decided by the flex
     /// algorithm; `min-height` / `max-height` were applied there).
     Flex { width: f32, height: Option<f32> },
+    /// A float (CSS 2.1 §9.5) with its used content width (shrink-to-fit when `width` is
+    /// `auto`, §10.3.5) and the side it floats to. It establishes a block formatting context.
+    Float { width: f32, side: FloatSide },
     /// An out-of-flow box with its geometry decided; it establishes a block formatting context.
     Abs(AbsFlow),
 }
@@ -222,6 +256,7 @@ fn geometry(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Geometry 
             matches!(style.position, Position::Relative | Position::Sticky) || transformed
         }
         Flow::Atomic { .. } | Flow::Abs(_) => true,
+        Flow::Float { .. } => false,
     };
     g.takes_fixed = transformed && !matches!(flow, Flow::Root);
     g
@@ -471,6 +506,27 @@ fn solve_width(
 /// with `width: min-width` (so `min-width` wins over `max-width`).
 fn horizontal(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Horizontal {
     let cbw = cb.width;
+    if let Flow::Float { width, side } = flow {
+        let pl = resolve_lp(style.padding.left, cbw);
+        let pr = resolve_lp(style.padding.right, cbw);
+        let bl = non_negative(style.border_width.left);
+        let br = non_negative(style.border_width.right);
+        // A float's auto margins are 0 (§10.3.5).
+        let ml = resolve_margin(style.margin.left, cbw).unwrap_or(0.0);
+        let mr = resolve_margin(style.margin.right, cbw).unwrap_or(0.0);
+        let content_x = match side {
+            FloatSide::Left => finite(cb.x + ml + bl + pl),
+            // The margin box's right edge is the content edge's.
+            FloatSide::Right => finite(cb.x + cbw - mr - br - pr - width),
+        };
+        return Horizontal {
+            content_x,
+            width,
+            padding: (pl, pr),
+            border: (bl, br),
+            margin: (ml, mr),
+        };
+    }
     if let Flow::Atomic { width } | Flow::Flex { width, .. } = flow {
         let pl = resolve_lp(style.padding.left, cbw);
         let bl = non_negative(style.border_width.left);
@@ -588,10 +644,23 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 st.has_content = true;
             }
             BoxContent::Blocks(boxes) => {
+                // The margin boxes of the floats laid out so far in this block, in flow order.
+                let mut floats: Vec<Rect> = Vec::new();
                 for (i, child) in boxes.iter().enumerate() {
                     st.record_abs(b, g, i, finite(st.cursor + st.pending.resolve()));
-                    let r = self.layout_block(child, child_cb, st.cursor, st.pending, Flow::Normal);
-                    st.absorb(r, child_cb);
+                    match FloatSide::of(child.float) {
+                        Some(side) => self.layout_float(child, child_cb, st, side, &mut floats),
+                        None => {
+                            let r = self.layout_block(
+                                child,
+                                child_cb,
+                                st.cursor,
+                                st.pending,
+                                Flow::Normal,
+                            );
+                            st.absorb(r, child_cb);
+                        }
+                    }
                 }
                 st.record_abs(b, g, usize::MAX, finite(st.cursor + st.pending.resolve()));
             }
@@ -713,6 +782,78 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             first_baseline: st.first_baseline,
             abs,
         }
+    }
+
+    /// Lays out the float `b` (CSS 2.1 §9.5) into `st`, against the left or right edge of
+    /// the containing block, and records its margin box in `floats` for the later floats of the
+    /// block to move below. A float takes no flow space: the cursor, the pending margins and the
+    /// parent's height ignore it.
+    ///
+    /// Deviations: only the earlier floats of the same block are considered (`floats` starts
+    /// empty in each block), so floats of nested and enclosing blocks never push each other
+    /// down, and lines are not shortened yet (backlog part 1b). Past [`MAX_FLOATS`] in one
+    /// block, a float is laid out in flow, like a block.
+    #[inline(never)]
+    fn layout_float<'b>(
+        &self,
+        b: &'b BoxNode,
+        cb: ContainingBlock,
+        st: &mut Flowed<'b>,
+        side: FloatSide,
+        floats: &mut Vec<Rect>,
+    ) {
+        if floats.len() >= MAX_FLOATS {
+            let r = self.layout_block(b, cb, st.cursor, st.pending, Flow::Normal);
+            st.absorb(r, cb);
+            return;
+        }
+        // A float starts where the next line box would start: it does not collapse margins.
+        let y = finite(st.cursor + st.pending.resolve());
+        let width = self.float_width(b, cb.width);
+        let mut r = self.layout_block(
+            b,
+            cb,
+            y,
+            CollapsedMargin::default(),
+            Flow::Float { width, side },
+        );
+        let rect = r.layout.dimensions.margin_box();
+        let top = float_top(rect, floats);
+        let dy = finite(top - rect.y);
+        if dy != 0.0 {
+            translate(&mut r.layout, 0.0, dy);
+            for q in &mut r.abs {
+                q.y = finite(q.y + dy);
+            }
+        }
+        floats.push(Rect {
+            y: finite(rect.y + dy),
+            ..rect
+        });
+        st.abs.extend(r.abs);
+        let mut child_box = r.layout;
+        apply_relative(&mut child_box, cb);
+        st.children.push(child_box);
+    }
+
+    /// The used content width of the float `b` (CSS 2.1 §10.3.5): a definite `width`, else
+    /// shrink-to-fit `min(max(min-content, available), max-content)`, clamped by `min-width` /
+    /// `max-width`. Auto margins are 0 and count against the available width.
+    fn float_width(&self, b: &BoxNode, cbw: f32) -> f32 {
+        let style = &b.style;
+        let edges = horizontal_edges(style, cbw);
+        let margins = resolve_margin(style.margin.left, cbw).unwrap_or(0.0)
+            + resolve_margin(style.margin.right, cbw).unwrap_or(0.0);
+        let limits = size_limits(style, style.min_width, style.max_width, Some(cbw), edges);
+        let inner = match content_size(style.width, Some(cbw), edges, style.box_sizing) {
+            Some(w) => w,
+            None => {
+                let available = non_negative(cbw - edges - margins);
+                let i = self.box_intrinsic(b);
+                finite(i.max.min(finite(available).max(i.min)))
+            }
+        };
+        non_negative(clamp_size(finite(inner), limits))
     }
 
     /// Lays out the pending out-of-flow boxes whose containing block is `cb` (a padding box) and
@@ -943,6 +1084,23 @@ fn relative_offset(style: &ComputedStyle, cb: ContainingBlock) -> (f32, f32) {
         axis(style.inset.left, style.inset.right, Some(cb.width)),
         axis(style.inset.top, style.inset.bottom, cb.height),
     )
+}
+
+/// The top of the margin box of a float whose margin box would start at `rect`, once moved
+/// below the earlier floats it overlaps (CSS 2.1 §9.5: a float moves down until it fits beside
+/// them). One pass suffices: `top` only grows, so a float already passed ends above it.
+fn float_top(rect: Rect, floats: &[Rect]) -> f32 {
+    let (left, right) = (rect.x, finite(rect.x + rect.width));
+    let mut top = rect.y;
+    for f in floats {
+        if f.x < right && left < finite(f.x + f.width) {
+            let bottom = finite(f.y + f.height);
+            if top < bottom && f.y < finite(top + rect.height) {
+                top = bottom;
+            }
+        }
+    }
+    finite(top)
 }
 
 /// Moves a `position: relative` box with its whole subtree by its offset. A no-op otherwise.

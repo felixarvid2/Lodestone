@@ -200,6 +200,26 @@ pub enum Display {
     None,
 }
 
+/// `float` (CSS 2.1 §9.5): the side of its containing block's content box a
+/// block-level box floats to, out of the normal flow.
+///
+/// The logical values `inline-start` / `inline-end` are not supported (invalid).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum Float {
+    /// The box is in normal flow.
+    #[default]
+    None,
+    Left,
+    Right,
+}
+
+impl Float {
+    /// Whether the box floats (`float` is `left` or `right`).
+    pub fn is_floated(self) -> bool {
+        matches!(self, Float::Left | Float::Right)
+    }
+}
+
 /// `flex-direction` (CSS Flexbox 1 §5.1).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum FlexDirection {
@@ -687,6 +707,9 @@ pub struct LinearGradient {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ComputedStyle {
     pub display: Display,
+    /// `float` (not inherited). A floated box's `display` is blockified, and a float computes
+    /// to `none` on an absolutely positioned box.
+    pub float: Float,
     // Inherited
     pub color: Color,
     pub font_family: GenericFamily,
@@ -828,6 +851,7 @@ impl Default for ComputedStyle {
     fn default() -> Self {
         ComputedStyle {
             display: Display::Inline,
+            float: Float::None,
             color: Color::BLACK,
             font_family: GenericFamily::SansSerif,
             font_size: 16.0,

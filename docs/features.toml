@@ -221,7 +221,7 @@ note = "Laid out in flow, moved at the current scroll offset within the viewport
 [[category.feature]]
 name = "`z-index` and stacking contexts"
 status = "partial"
-note = "CSS 2.1 Appendix E paint order for positioned boxes (relative, absolute and fixed) and `opacity < 1` contexts (layer 0); z-index is `auto | <integer>` (clamped to i32), ignored on non-positioned boxes, ties in tree order; `position: fixed`/`sticky` and `transform` always create a stacking context. Not supported: z-index on flex/grid items, other stacking-context triggers (filter, ...), paint order of floats (none exist)"
+note = "CSS 2.1 Appendix E paint order for positioned boxes (relative, absolute and fixed) and `opacity < 1` contexts (layer 0); z-index is `auto | <integer>` (clamped to i32), ignored on non-positioned boxes, ties in tree order; `position: fixed`/`sticky` and `transform` always create a stacking context. Not supported: z-index on flex/grid items, other stacking-context triggers (filter, ...); floats paint in tree order with the in-flow blocks (not after all block-level content)"
 demo = "layout"
 
 [[category.feature]]
@@ -238,7 +238,9 @@ demo = "layout"
 
 [[category.feature]]
 name = "Floats and `clear`"
-status = "planned"
+status = "partial"
+note = "`float: left | right | none` on block-level boxes: blockified display, shrink-to-fit width, placed against the left/right content edge below the earlier floats of its block, own formatting context, no flow space; not supported: lines shortened around floats, floats reaching nested blocks, `clear`; at most 128 floats per block"
+demo = "layout"
 
 [[category.feature]]
 name = "`vertical-align`"

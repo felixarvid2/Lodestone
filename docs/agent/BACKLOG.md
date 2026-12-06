@@ -105,8 +105,17 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 - [x] `display: inline-block` (shrink-to-fit width, baseline alignment). Done: atomic inline with
   memoized intrinsic sizing; inline-grid and inline-table still compute as inline.
 - [x] `position: relative` with `top`, `left`, `right` and `bottom`. Done: offsets applied after layout; absolute/fixed/sticky compute to static.
-- [ ] Floats, part 1: `float: left|right` for block boxes, with lines shortened around floats.
-- [ ] Floats, part 2: `clear` and the block formatting context that floats establish.
+- [x] Floats, part 1a: `float: left|right` for block boxes: parsing and computed value,
+  blockification, box generation and placement in block flow (shrink-to-fit width, against the
+  left or right edge, below the earlier floats of its block), without line shortening.
+  Done: `Float` in `lode-css`; a float is a block-level box in flow order, out of the flow,
+  with its own formatting context; lines are not shortened yet (part 1b) and floats beyond
+  `MAX_FLOATS` (128) per block stay in flow.
+- [ ] Floats, part 1b: lines shortened around floats (a line starts after the left floats and
+  ends before the right floats whose margin box contains its top edge), floats reaching nested
+  blocks and a word moving below a float it does not fit beside.
+- [ ] Floats, part 2: `clear` and float containment (a formatting context root's height and
+  scrollable overflow include its floats; the containing block's height ignores them in part 1).
 - [x] `text-indent` and `letter-spacing`. Done: first-line indent (length, percentage, calc, negative)
   and per-cluster spacing in layout widths and painted advances; `hanging` and `each-line` are invalid.
 

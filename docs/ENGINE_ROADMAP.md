@@ -303,8 +303,20 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `text-top` / `text-bottom` use the font ascent / descent (the margin box for an inline-block),
   extra height from a `top` / `bottom` box is added below the baseline, and table cells are not
   supported (no tables).
-- Not supported: floats.
-- Floats: **Planned**
+- Floats: **Implemented** (part 1a). `float: left | right | none` (not inherited; the
+  logical `inline-start` / `inline-end` are invalid). A floated box's `display` is blockified
+  (CSS 2.1 §9.7) and `float` computes to `none` on an absolutely positioned box. A float is a
+  block-level box in its containing block's flow order, out of the flow: it is laid out like a
+  block with its §10.3.5 width (shrink-to-fit when `width: auto`, auto margins 0, clamped by
+  `min-*` / `max-*`) against the left or right content edge, then below the earlier floats of
+  its block whose margin box it overlaps. It establishes a block formatting context (its
+  children's margins do not collapse with it) and takes no flow space: the cursor, the parent's
+  height, its intrinsic widths and `document_height` ignore it. `float` has no effect on a flex
+  item and the root element's `float` is ignored. At most 128 floats are laid out per block
+  (`block::MAX_FLOATS`); later ones stay in flow. Deviations (part 1a): lines are not shortened
+  next to floats yet (part 1b), a float only avoids the earlier floats of its own block (not
+  those of the blocks around it) and paints in tree order.
+- Not supported: `clear` (part 2).
 - `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
   `right` and `top` over `bottom`): **Implemented**. The box and its descendants are offset after
   layout without affecting siblings. Deviations: only block-level boxes are offset (a relatively
@@ -342,8 +354,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   relative or absolute box with `z-index: auto` paints in the layer 0 step with its own layered descendants
   joining the enclosing context. Keyed off `position != static`, so out-of-flow positioning slots in.
   `overflow` clips of ancestors apply to the layered descendants. Not supported: `z-index` on flex or
-  grid items, stacking contexts from `transform`, `filter`, `will-change` etc. (not implemented),
-  floats' paint step.
+  grid items, stacking contexts from `transform`, `filter`, `will-change` etc. (not implemented).
+  Deviations: floats paint in tree order with the in-flow blocks (Appendix E paints them after
+  all block-level in-flow content).
 - Tables: **Planned**
 - Replaced elements (images): **Planned**
 
@@ -434,8 +447,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   unbounded) with a clip stack in the display list (rectangular; not clipped to rounded corners). Nested clips intersect; at
   most 256 nested clip entries (`MAX_CLIP_DEPTH`), deeper clips are folded into the innermost entry.
   Deviations: `scroll` and `auto` clip like `hidden` (no scrolling or scrollbars); `overflow` other than
-  `visible` does not establish a block formatting context (layout ignores overflow; there are no floats
-  to contain), so `hidden` and `clip` differ only through the computed-value rule;
+  `visible` does not establish a block formatting context (layout ignores overflow, so it does not
+  contain floats either), so `hidden` and `clip` differ only through the computed-value rule;
   `overflow-clip-margin` is not supported.
 - `text-overflow: clip | ellipsis` (CSS Overflow 3 §5.1): **Implemented** for the end of a line in a
   block with `overflow-x` other than `visible` (also in the anonymous blocks of such a block). Not

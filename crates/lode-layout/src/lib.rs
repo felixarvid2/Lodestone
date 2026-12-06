@@ -45,7 +45,17 @@
 //! `visible` as they belong to the viewport. There are no
 //! scrollbars: `scroll` and `auto` behave like `hidden`.
 //!
-//! Not supported in milestone 1: floats, `inline-grid` /
+//! Floats: `float: left | right` (CSS 2.1 §9.5) on block-level boxes. A float is a
+//! block-level box in its containing block's flow order that leaves the flow: it is laid out
+//! like a block box with its §10.3.5 width (shrink-to-fit when `width: auto`) against the
+//! left or right content edge, and moved below the earlier floats of the block that it does
+//! not fit beside. It establishes a block formatting context, and it takes no flow space: the
+//! cursor, the parent's height and the parent's intrinsic widths ignore it. Deviations (part
+//! 1a): lines are not shortened next to floats yet, floats only avoid the earlier floats of
+//! their own block, floats do not extend `document_height`, and past `block::MAX_FLOATS` (128)
+//! per block a float is laid out in flow.
+//!
+//! Not supported in milestone 1: `inline-grid` /
 //! `inline-table` (they compute to `inline`), tables,
 //! `list-style-position: inside`, list images, scrollable overflow, replaced
 //! elements (`<img>`), painting of
