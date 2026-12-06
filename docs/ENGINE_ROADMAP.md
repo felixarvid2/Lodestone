@@ -1468,6 +1468,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 ### Embedding and shell
 
 - `Engine`, `View`, `load_url`, `load_html`, `resize`, `render`, `drain_events`: **Implemented**
+- Page zoom (`View::set_zoom` / `zoom` / `effective_scale`): **Implemented**. Zoom 0.25 to 5.0 (non-finite ignored) multiplies the
+  scale factor, so layout, `@media` (`width`, `resolution`), `vw`/`vh`, `srcset` density, raster and hit testing all use the effective scale and text is laid
+  out again, not scaled. API coordinates are CSS px of the zoomed layout. The page scroll keeps its fraction of the document height; container
+  offsets keep their CSS px and are clamped. The shell maps Ctrl+= / Ctrl++ / Ctrl+- (steps of 1.1) and Ctrl+0. Not supported: text-only zoom,
+  per-site memory, pinch zoom, animation.
   (minimal scope; see [ENGINE_ARCHITECTURE.md](ENGINE_ARCHITECTURE.md))
 - Session history (back, forward, reload): **Implemented**. Each entry remembers its scroll
   position; back and forward restore it (after the re-fetched page is laid out, or between

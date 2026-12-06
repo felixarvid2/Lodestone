@@ -191,6 +191,8 @@ impl Engine {
             fonts: Arc::clone(&self.fonts),
             delegate,
             viewport: config.sanitized(),
+            embedder_viewport: config.sanitized(),
+            zoom: 1.0,
             history: Vec::new(),
             history_index: None,
             next_document: 1,
@@ -392,6 +394,10 @@ impl Engine {
         }
     }
 }
+
+/// Page zoom limits (see [`View::set_zoom`]).
+const MIN_ZOOM: f32 = 0.25;
+const MAX_ZOOM: f32 = 5.0;
 
 /// Viewport of a view, in device pixels, plus the device scale factor
 /// (device pixels per CSS pixel).
@@ -1138,7 +1144,13 @@ pub struct View {
     engine_config: EngineConfig,
     fonts: Arc<FontContext>,
     delegate: Box<dyn EmbedderDelegate>,
+    /// The viewport as layout sees it: `scale_factor` is the effective scale (the embedder's
+    /// scale factor times `zoom`), so every CSS-px computation uses it unchanged.
     viewport: ViewConfig,
+    /// The viewport as the embedder set it (what [`View::viewport`] returns).
+    embedder_viewport: ViewConfig,
+    /// Page zoom, see [`View::set_zoom`].
+    zoom: f32,
     history: Vec<HistoryEntry>,
     history_index: Option<usize>,
     /// Source of `HistoryEntry::doc` numbers.
@@ -1362,16 +1374,72 @@ impl View {
         Some(r)
     }
 
-    /// Changes the viewport (device pixels and scale factor) and re-lays out.
+    /// Changes the viewport (device pixels and scale factor) and re-lays out. The page zoom
+    /// ([`View::set_zoom`]) is kept.
     pub fn resize(&mut self, config: ViewConfig) {
         let config = config.sanitized();
-        if config == self.viewport {
+        if config == self.embedder_viewport {
+            return;
+        }
+        self.embedder_viewport = config;
+        self.apply_viewport(false);
+    }
+
+    /// Sets the page zoom (like Ctrl+Plus / Ctrl+Minus in a browser). The effective device
+    /// pixels per CSS pixel become the scale factor times `zoom`, so the CSS viewport shrinks
+    /// when zooming in and the page reflows; `@media`, `vw`/`vh`, `resolution` and `srcset`
+    /// density selection see the zoomed values. Clamped to `0.25..=5.0`; a non-finite value is
+    /// ignored. Default 1.0.
+    ///
+    /// Coordinates and sizes in the API (pointer and wheel positions, [`View::scroll_y`],
+    /// [`View::document_height`], scrollbar rectangles) are in CSS px of the zoomed layout,
+    /// that is device px divided by [`View::effective_scale`]. The reading position is kept:
+    /// the page scroll stays at the same fraction of the document height (the content at the
+    /// top of the viewport stays roughly the same even though text reflows); a scroll
+    /// container's offset is in CSS px, which a zoom does not change, so it is kept and only
+    /// clamped to the reflowed content. Both are then clamped.
+    pub fn set_zoom(&mut self, zoom: f32) {
+        if !zoom.is_finite() {
+            return;
+        }
+        let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        if zoom == self.zoom {
+            return;
+        }
+        self.zoom = zoom;
+        self.apply_viewport(true);
+    }
+
+    /// The page zoom, see [`View::set_zoom`].
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    /// Device pixels per CSS pixel now: the scale factor times the zoom.
+    pub fn effective_scale(&self) -> f32 {
+        self.viewport.scale_factor
+    }
+
+    /// Recomputes the effective viewport from the embedder's viewport and the zoom, and
+    /// lays the page out again. `keep_reading_position` converts the scroll positions.
+    fn apply_viewport(&mut self, keep_reading_position: bool) {
+        let new = ViewConfig {
+            scale_factor: self.embedder_viewport.scale_factor * self.zoom,
+            ..self.embedder_viewport
+        };
+        if new == self.viewport {
             return;
         }
         // Edits that are still waiting apply at the old size first, so the pass below starts
         // from a document whose sheets, styles and dirty bits are current.
         self.flush_rendering(false);
-        self.viewport = config;
+        let old_height = self.document_height();
+        let scroll_fraction = if old_height > 0.0 {
+            self.scroll_y / old_height
+        } else {
+            0.0
+        };
+        self.viewport = new;
         if let Some(page) = &mut self.page {
             let size = self.viewport.css_size();
             page.bar_env.viewport = (size.width, size.height);
@@ -1411,6 +1479,9 @@ impl View {
             page.refresh_scroll();
             self.counters.restyles += 1;
             self.counters.relayouts += 1;
+        }
+        if keep_reading_position {
+            self.scroll_y = scroll_fraction * self.document_height();
         }
         self.clamp_scroll();
         let scroll_y = self.scroll_y;
@@ -1566,8 +1637,11 @@ impl View {
         self.page.as_ref().map(|p| p.encoding)
     }
 
+    /// The viewport as the embedder set it (device pixels and scale factor, without the zoom).
+    // The field `viewport` is the effective one (with the zoom), by design.
+    #[allow(clippy::misnamed_getters)]
     pub fn viewport(&self) -> ViewConfig {
-        self.viewport
+        self.embedder_viewport
     }
 
     /// Takes all pending events.
