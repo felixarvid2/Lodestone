@@ -598,6 +598,10 @@ documents is not consulted, by design).
   `blob:`, other `about:`) is blocked.
 - Bad ports: `http(s)` URLs to the Fetch Standard "bad ports" list are blocked (default ports
   count, so `http://host:25/` is blocked).
+- Non-canonical URLs: a URL whose serialization parses to a different URL (the `url` crate is
+  not idempotent for a few `file:` paths with a drive-letter segment, found by `fuzz-libfuzzer`)
+  is blocked with `BlockReason::NonCanonicalUrl`, so a request is never made for a URL other
+  than the one the page and the embedder see (`policy::is_canonical`).
 - Mixed content (answered question 4): on an `https` document an `http` image is upgraded to
   `https` (no fallback to `http` if the upgrade fails), an `http` stylesheet is blocked, a
   top-level navigation is not subresource content. Loopback (`localhost`, `*.localhost`,

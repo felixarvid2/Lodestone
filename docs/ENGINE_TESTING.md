@@ -18,9 +18,9 @@ Last updated: 2026-12-06
     `tests/pointer.rs`, 14 in `tests/property_rule.rs`, 10 in `tests/pseudo.rs`, 24 in
     `tests/scope.rs`, 2 in `tests/sheet_base_url.rs`, 10 in `tests/text_wrap.rs`), lode-dom 53,
     lode-fuzz 27 (3 unit, 24 in `tests/regressions.rs`), lode-html 95 (55 unit, 39 robustness, 1
-    html5lib conformance harness), lode-layout 872, lode-net 180 (52 unit, 9 in `tests/body.rs`,
+    html5lib conformance harness), lode-layout 872, lode-net 181 (52 unit, 9 in `tests/body.rs`,
     11 in `tests/cache.rs`, 6 in `tests/cookies.rs`, 9 in `tests/data_url.rs`, 6 in
-    `tests/fetch.rs`, 25 in `tests/http.rs`, 5 in `tests/origin.rs`, 10 in `tests/policy.rs`, 28
+    `tests/fetch.rs`, 25 in `tests/http.rs`, 5 in `tests/origin.rs`, 11 in `tests/policy.rs`, 28
     in `tests/redirect.rs`, 5 in `tests/referrer.rs`, 14 in `tests/sniff.rs`), lode-image 11,
     lode-paint 376, lode-text 64, lode-shell 27 (14 unit, 13 CLI), lodestone 1254 (66 API tests,
     6 in `tests/absolute_position.rs`, 5 in `tests/aspect_ratio.rs`, 12 in

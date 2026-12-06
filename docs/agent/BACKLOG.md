@@ -1309,6 +1309,12 @@ DeepSeek agents skip them.
   fragments when the budget is spent: no background, border or hit region past it, text still
   lays out); the input replays in 0.53 s instead of 3.7 s; unit test and a generated
   `lode-fuzz` regression.
+- [x] Non-idempotent URLs: `fuzz-libfuzzer` found a `file:` URL (`file://S...ZCL\n/L:\n../*..`)
+  whose serialization parses to a different URL in the `url` crate (2.5.9), so the `url_policy`
+  target's reparse assertion failed. It was there before wave 28 too.
+  Done: `policy::is_canonical` and `BlockReason::NonCanonicalUrl`; `check_request` blocks such a
+  URL (after the scheme and port checks), so nothing is fetched under an identity other than the
+  serialized one. The fuzz invariant is now "a non-canonical URL is always blocked"; the raw input is a regression in `lode-fuzz` and `lode-net/tests/policy.rs`.
 
 ## CSS, layout and paint, part 13
 

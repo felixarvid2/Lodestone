@@ -334,7 +334,8 @@ pub fn fuzz_redirects(data: &[u8]) {
 /// URL parsing, URL policy, origins and referrers. Input: destination, initiator kind, the
 /// document URL, the target URL and a relative reference to resolve against the document.
 ///
-/// Invariants (for every destination, `Font` included): URLs reparse to themselves;
+/// Invariants (for every destination, `Font` included): a URL that does not reparse to itself is
+/// always blocked (`NonCanonicalUrl` unless an earlier scheme or port check refused it);
 /// unsupported schemes and bad ports are never allowed; `file:` is never allowed or upgraded
 /// for a document that is not `file:`; a page-initiated `data:` navigation is blocked; on an
 /// `https` document a non-trustworthy `http` URL is never `Allow` for a subresource (an image
@@ -353,10 +354,23 @@ pub fn fuzz_url_policy(data: &[u8]) {
         .ok()
         .or_else(|| doc.as_ref().and_then(|d| d.join(&relative).ok()));
     let Some(target) = target else { return };
-    assert_eq!(Url::parse(target.as_str()).as_ref(), Ok(&target), "reparse");
 
     let initiator = initiator_of(init_kind, &doc);
     let verdict = check_request(&target, destination, initiator);
+    if !lode_net::policy::is_canonical(&target) {
+        assert!(
+            matches!(
+                verdict,
+                Verdict::Block(
+                    BlockReason::NonCanonicalUrl
+                        | BlockReason::UnsupportedScheme
+                        | BlockReason::BadPort
+                )
+            ),
+            "non-canonical {target} got {verdict:?}"
+        );
+        return;
+    }
     let scheme = target.scheme();
     let doc_scheme = match initiator {
         Initiator::Document(d) => Some(d.scheme()),

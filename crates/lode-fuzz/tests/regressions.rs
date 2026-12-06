@@ -516,6 +516,8 @@ fn url_policy_target_edge_cases() {
         "http://a.test:25/",
         "https://u:p@a.test/#f",
         "blob:https://a.test/u",
+        // Not idempotent in the url crate: reparsing drops a segment (fuzz-libfuzzer find).
+        "file://S...ZCL\n/L:\n../*..\n",
     ];
     for dest in 0u8..4 {
         for doc in docs {
@@ -527,6 +529,8 @@ fn url_policy_target_edge_cases() {
         }
     }
     fuzz_url_policy(b"");
+    // The raw libFuzzer input that found the non-idempotent `file:` URL.
+    fuzz_url_policy(b"\x8a\x83\xe5file://S...ZCL\n/L:\n../*..\n");
 }
 
 #[test]

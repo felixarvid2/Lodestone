@@ -27,6 +27,10 @@ pub enum BlockReason {
     MixedContent,
     /// The embedder vetoed a redirect hop (the `navigation_request` / `ResourcePolicy` stand-in).
     Embedder,
+    /// The URL's serialization parses to a different URL (a `url` crate non-idempotence, such
+    /// as a `file:` path whose drive-letter segment is normalized again on the second parse).
+    /// The request would not be for the URL the page and the embedder see, so it is refused.
+    NonCanonicalUrl,
 }
 
 impl fmt::Display for BlockReason {
@@ -38,6 +42,7 @@ impl fmt::Display for BlockReason {
             BlockReason::DataNavigation => "data: navigation from page content is not allowed",
             BlockReason::MixedContent => "mixed content",
             BlockReason::Embedder => "blocked by the embedder",
+            BlockReason::NonCanonicalUrl => "URL does not reparse to itself",
         })
     }
 }
@@ -167,6 +172,13 @@ pub fn data_navigation_allowed(
     matches!(initiator, Initiator::Embedder)
 }
 
+/// Whether the URL's serialization parses back to the same URL. The `url` crate is not
+/// idempotent for a few inputs (for example `file://host/L:/../x`, whose path loses a segment on
+/// the second parse); such a URL is refused rather than fetched under two different identities.
+pub fn is_canonical(url: &Url) -> bool {
+    Url::parse(url.as_str()).as_ref() == Ok(url)
+}
+
 /// The full policy for one request (or one redirect hop).
 pub fn check_request(url: &Url, destination: Destination, initiator: Initiator<'_>) -> Verdict {
     if !scheme_allowed(url, destination) {
@@ -174,6 +186,9 @@ pub fn check_request(url: &Url, destination: Destination, initiator: Initiator<'
     }
     if has_bad_port(url) {
         return Verdict::Block(BlockReason::BadPort);
+    }
+    if !is_canonical(url) {
+        return Verdict::Block(BlockReason::NonCanonicalUrl);
     }
     if !file_access_allowed(url, initiator) {
         return Verdict::Block(BlockReason::FileAccess);
