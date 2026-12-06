@@ -1,7 +1,13 @@
 //! `HttpFetcher`: the built-in [`Fetcher`] (cargo feature `http-client`, M3.4).
 //!
-//! - Transport: ureq 3, HTTP/1.1 only, no cookies, no cache, no proxy (the embedder that needs
-//!   them supplies its own [`Fetcher`]; environment proxies are deliberately ignored).
+//! - Transport: ureq 3, HTTP/1.1 only, no cache, no proxy (the embedder that needs them supplies
+//!   its own [`Fetcher`]; environment proxies are deliberately ignored).
+//! - Cookies are off unless a [`CookieJar`] is attached ([`HttpFetcher::with_cookie_jar`]). With
+//!   a jar, every request (redirect hops included, the engine's redirect driver calls `fetch` per
+//!   hop) gets a `Cookie` header and every response's `Set-Cookie` headers are stored, under the
+//!   "third-party cookies blocked" policy of [`site_context`]: a request that is not same-site
+//!   with the top-level document neither sends nor stores cookies. A caller-supplied `Cookie`
+//!   header is always ignored.
 //! - TLS: rustls 0.23 with the `ring` provider (no aws-lc-rs) and `rustls-platform-verifier`
 //!   for certificates (the operating system's trust store; no bundled `webpki-roots`). There
 //!   is no API to turn verification off or to add roots, and none is planned (decision N3).
@@ -13,7 +19,8 @@
 //!   `Content-Encoding` and `Content-Length` are removed from the returned headers once the
 //!   body is decoded. Unknown encodings are an error rather than undecoded bytes.
 //! - Request headers come from [`FetchRequest::headers`] (`Accept`, `User-Agent`) plus
-//!   `Referer`; hop-by-hop, framing and credential headers are ignored, and URL credentials
+//!   `Referer` (and `Cookie` from the jar, if one is attached); hop-by-hop, framing and credential
+//!   headers are ignored, and URL credentials
 //!   are never sent.
 
 use std::io::{self, Cursor, Read};
@@ -22,6 +29,7 @@ use std::sync::Arc;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::{Agent, Error as UreqError};
 
+use crate::cookies::{CookieJar, SiteContext, site_context};
 use crate::limits::{CONNECT_TIMEOUT, READ_TIMEOUT, TOTAL_TIMEOUT};
 use crate::request::{CancelToken, FetchError, FetchRequest, FetchResponse, Fetcher};
 
@@ -56,6 +64,7 @@ const IGNORED_HEADERS: &[&str] = &[
 #[derive(Clone)]
 pub struct HttpFetcher {
     agent: Agent,
+    jar: Option<CookieJar>,
 }
 
 impl std::fmt::Debug for HttpFetcher {
@@ -92,7 +101,19 @@ impl HttpFetcher {
             .timeout_global(Some(TOTAL_TIMEOUT))
             .build()
             .into();
-        HttpFetcher { agent }
+        HttpFetcher { agent, jar: None }
+    }
+
+    /// Enables cookies with `jar` (opt-in; the default is no cookies). The jar is shared with
+    /// every clone of this fetcher and with every other holder of the same [`CookieJar`].
+    pub fn with_cookie_jar(mut self, jar: CookieJar) -> HttpFetcher {
+        self.jar = Some(jar);
+        self
+    }
+
+    /// The attached cookie jar, if any.
+    pub fn cookie_jar(&self) -> Option<&CookieJar> {
+        self.jar.as_ref()
     }
 }
 
@@ -127,6 +148,12 @@ impl Fetcher for HttpFetcher {
             }
         }
         builder = builder.header("Accept-Encoding", ACCEPT_ENCODING);
+        let jar_ctx = self.jar.as_ref().map(|jar| (jar, site_context(req)));
+        if let Some((jar, ctx)) = &jar_ctx
+            && let Some(cookie) = jar.cookie_header(&url, *ctx)
+        {
+            builder = builder.header("Cookie", cookie.as_str());
+        }
         if let Some(referrer) = &req.referrer {
             builder = builder.header("Referer", referrer.as_str());
         }
@@ -146,6 +173,16 @@ impl Fetcher for HttpFetcher {
                 )
             })
             .collect();
+        if let Some((jar, ctx)) = &jar_ctx
+            && *ctx != SiteContext::CrossSite
+        {
+            let set: Vec<&str> = headers
+                .iter()
+                .filter(|(n, _)| n.eq_ignore_ascii_case("set-cookie"))
+                .map(|(_, v)| v.as_str())
+                .collect();
+            jar.store_response(&url, &set);
+        }
         let encodings = content_encodings(&headers)?;
         let raw = CancelReader {
             inner: response.into_body().into_reader(),

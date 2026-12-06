@@ -599,8 +599,32 @@ documents is not consulted, by design).
 - TLS (`HttpFetcher`, feature `http-client`): rustls with the ring provider and the platform
   verifier (OS trust store). There is no API to disable verification, add roots or accept
   certificates; the test suite includes a self-signed server that must fail. HTTP/1.1 only, no
-  cookies, no cache, no proxy, no client certificates, URL credentials and `Cookie` and
-  `Authorization` request headers are never sent. Timeouts: connect 30 s, read 30 s, total 120 s.
+  cache, no proxy, no client certificates, URL credentials and caller-supplied `Cookie` and
+  `Authorization` request headers are never sent. Cookies are off unless the embedder attaches a
+  `CookieJar` (see the next item). Timeouts: connect 30 s, read 30 s, total 120 s.
+- Cookies (`lode_net::CookieJar`, opt-in through `HttpFetcher::with_cookie_jar`; `lode-shell
+  --cookies`): in memory only, never written to disk, gone with the process, `clear()` empties
+  it. RFC 6265bis parsing and matching (domain, default-path, path, `Secure`, `__Secure-` and
+  `__Host-` prefixes, `SameSite`; `HttpOnly` is stored but there is no script, so it has no
+  effect; no `document.cookie`, no CHIPS). **Third-party cookies are blocked**: a request sends
+  and stores cookies only if it is same-site with the top-level document (`top_level_url`, or
+  the initiator when that is missing; no context at all counts as a top-level navigation).
+  Sites are scheme plus full host (no public suffix list), so subdomains of one registrable
+  domain count as different sites: this blocks more than a browser, never less. A top-level
+  navigation started from another site (`Request::initiator`) withholds `SameSite=Strict`
+  cookies. Redirect hops are evaluated one by one, so a cross-site hop of a subresource gets
+  and sets nothing. `SameSite=None` is accepted only with `Secure` and is also blocked as a
+  third-party cookie; a missing `SameSite` is `Lax`. A `Secure` cookie is neither set from nor
+  sent over `http:`, and an `http:` response cannot overwrite one. **Public suffixes**: no list
+  is bundled. A `Domain` attribute is refused if it is an IP address, has a single label, is a
+  known two-level suffix (`cookies::KNOWN_SUFFIXES`: co.uk, com.au, github.io and similar; an
+  incomplete heuristic) or does not domain-match the host; a `Domain` equal to the host is
+  stored host-only, which is always safe. Caps: 4096 bytes per `Set-Cookie` field value (name,
+  value and attributes; larger is ignored), 50 cookies per domain and 3000 in total (the oldest
+  are evicted), 64 `Set-Cookie` headers looked at per response (the rest ignored), an 8 KiB
+  `Cookie` request header (cookies that do not fit are left out), lifetimes capped at 400 days.
+  Tests: unit tests in `lode-net/src/cookies.rs`, local-socket tests in
+  `lode-net/tests/cookies.rs`, `lode-shell/tests/cli.rs`.
 - Decompression (`HttpFetcher`): `gzip`, `deflate` and `br`, streaming, at most 4 stacked layers,
   unknown codings are an error. The decoded size counts against the body limit, so a compression
   bomb stops at the limit (read in 16 KiB chunks, never fully expanded). The brotli window is

@@ -22,6 +22,8 @@ Options:
   --allow-network Allow http(s) URLs (built-in HTTP client with TLS certificate
                   verification, redirects, no cookies, no cache); without it the shell
                   makes no network access and an http(s) URL is refused
+  --cookies       With --allow-network: keep cookies in memory for this run (RFC 6265bis;
+                  third-party cookies are blocked; nothing is written to disk)
   --system-fonts  Match font-family names against the system's fonts (output then
                   depends on the machine; the default uses only the bundled fonts)
   --bench [N]     Time parse/style/layout/paint/raster on a generated page of N
@@ -56,6 +58,8 @@ pub struct Options {
     pub system_fonts: bool,
     /// `--allow-network`: give the view an `HttpFetcher`.
     pub allow_network: bool,
+    /// `--cookies`: the `HttpFetcher` gets an in-memory cookie jar (needs `--allow-network`).
+    pub cookies: bool,
     /// `--bench`: element count of the generated page.
     pub bench: Option<usize>,
     pub bench_iterations: usize,
@@ -88,6 +92,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     let (mut full_page, mut events, mut window) = (false, false, false);
     let mut system_fonts = false;
     let mut allow_network = false;
+    let mut cookies = false;
     let mut bench = None;
     let mut bench_iterations = None;
     let mut timings = None;
@@ -107,6 +112,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             "--events" => events = true,
             "--system-fonts" => system_fonts = true,
             "--allow-network" => allow_network = true,
+            "--cookies" => cookies = true,
             "--bench" => {
                 // The count is optional: only a purely numeric next argument is taken.
                 let n = match it.next_if(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_digit()))
@@ -180,6 +186,9 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     } else if bench_iterations.is_some() {
         return Err("--bench-iterations needs --bench".into());
     }
+    if cookies && !allow_network {
+        return Err("--cookies needs --allow-network".into());
+    }
     if allow_network && (bench.is_some() || timings.is_some()) {
         return Err("--allow-network cannot be combined with --bench or --timings".into());
     }
@@ -223,6 +232,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         events,
         system_fonts,
         allow_network,
+        cookies,
         bench,
         bench_iterations: bench_iterations.unwrap_or(bench::DEFAULT_ITERATIONS),
         timings,
@@ -286,6 +296,21 @@ mod tests {
         assert_eq!(o.target, "http://a.test/");
         assert!(parse(&args(&["--allow-network", "--bench"])).is_err());
         assert!(parse(&args(&["--allow-network", "--timings"])).is_err());
+    }
+
+    #[test]
+    fn cookies_flag_needs_allow_network() {
+        let Command::Run(o) =
+            parse(&args(&["--allow-network", "--cookies", "http://a.test/"])).unwrap()
+        else {
+            panic!()
+        };
+        assert!(o.cookies);
+        let Command::Run(o) = parse(&args(&["--allow-network", "http://a.test/"])).unwrap() else {
+            panic!()
+        };
+        assert!(!o.cookies);
+        assert!(parse(&args(&["--cookies", "http://a.test/"])).is_err());
     }
 
     #[test]
