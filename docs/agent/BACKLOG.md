@@ -1321,16 +1321,36 @@ DeepSeek agents skip them.
 Work from phases A, D and F of `docs/LONG_TERM_PLAN.md`. It changes engine-wide contracts or adds
 large dependencies, so these items are for Claude sessions; DeepSeek agents skip them.
 
-- [ ] (claimed: claude) Incremental restyle, step 6 of `docs/design/INVALIDATION_AND_NODE_IDS.md`:
+- [x] Incremental restyle, step 6 of `docs/design/INVALIDATION_AND_NODE_IDS.md`:
   restyle only dirty subtrees, classify changes (paint, box tree, layout), and a paint-only fast
   path that rebuilds the display list without relayout. A differential test checks that
   incremental styles equal a full restyle.
-- [ ] (claimed: claude) The JavaScript evaluation gate of D11: a `lode-js` crate on Boa, not wired
+  Done: `lode_css::restyle` (roots from the mutation log, widened by sheet features for
+  descendant, child and sibling combinators, `:nth-child(of S)`, `:has` anchors and state
+  pseudo-classes) returns None, Paint, Layout or BoxTree; `lodestone` patches background colours
+  and repaints without relayout on Paint and skips work on None. Full restyle remains for sheet,
+  base, viewport and media changes, `@scope`, container queries, `::first-line`, untagged or
+  sibling `:has()`, `:checked`/`:default`/`:indeterminate`, root font-size changes, more than
+  4096 roots and spent budgets. Seeded differential test, `restyle` fuzz target, new
+  `DebugCounters` fields.
+- [x] The JavaScript evaluation gate of D11: a `lode-js` crate on Boa, not wired
   into pages, with startup, DOM micro-benchmark, memory-per-wrapper and runaway-script numbers in
   `docs/design/JS_GATE.md`.
-- [ ] (claimed: claude) Content-Security-Policy for subresources: header and `<meta>` policies,
+  Done: Boa 0.22.0 without default features; verdict "pass with caveats". Startup about 0.1 ms
+  and about 106 KiB per context, about 155 bytes per native wrapper; loops and recursion stop,
+  but long native calls (`sort`, `fill`, catastrophic regexes) are not interrupted and huge
+  allocations or deep parser nesting abort the process, so Boa is not an in-process security
+  boundary. Phase 7 needs a large-stack script thread, a sandboxed process or address-space
+  limit, and upstream limits (see the doc).
+- [x] Content-Security-Policy for subresources: header and `<meta>` policies,
   `default-src`, `style-src`, `img-src`, `font-src`, inline style rules with nonces; blocked loads
   are never requested.
+  Done: `lode_net::csp` plus a CSP layer in front of the embedder's `ResourcePolicy` (first
+  request, every redirect hop, `data:` and `file:` loads); `style-src-elem`/`-attr`, nonces,
+  `'unsafe-inline'`; blocked loads emit `ResourceBlocked`. Not enforced: Report-Only, hash
+  sources (parse but never match), `nonce` on `<link>`, `upgrade-insecure-requests`; a meta
+  policy applies to the whole document. Caps in SECURITY_MODEL; `csp` fuzz target (also in CI's
+  libFuzzer job).
 
 ## CSS, layout and paint, part 13
 
