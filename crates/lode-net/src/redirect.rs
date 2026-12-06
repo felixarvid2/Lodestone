@@ -11,7 +11,10 @@
 //! 4. runs [`check_request`] (scheme, bad ports, `file:`/`data:` gating, mixed content: an
 //!    `Upgrade` verdict replaces the URL, a `Block` verdict fails the fetch),
 //! 5. asks the embedder's hook, which can veto the hop ([`BlockReason::Embedder`]),
-//! 6. recomputes `Referer` from the original referrer source ([`referrer_for`]).
+//! 6. recomputes `Referer` from the original referrer source under the request's
+//!    `referrer_policy` ([`referrer_for_policy`]); a `Referrer-Policy` header on a redirect
+//!    response replaces the policy for the following hops, and the source of those hops is then
+//!    the referrer sent so far (so a redirect can tighten the referrer, never widen it).
 //!
 //! Method (Fetch Standard, "HTTP-redirect fetch"): after 301 or 302 a `POST` becomes `GET`, and
 //! after 303 every method except `GET` does; the body and its `Content-Type` are dropped with
@@ -27,7 +30,7 @@ use url::Url;
 
 use crate::limits;
 use crate::policy::{BlockReason, Initiator, Verdict, check_request};
-use crate::referrer::referrer_for;
+use crate::referrer::{ReferrerPolicy, referrer_for_policy};
 use crate::request::{
     CancelToken, Destination, FetchError, FetchRequest, FetchResponse, Fetcher, Method,
 };
@@ -181,16 +184,17 @@ pub fn fetch_with_redirects(
 ) -> Result<FinalResponse, FetchError> {
     let deadline = Instant::now() + limits.timeout;
     let destination = request.destination;
-    let referrer_source = policy_ctx
+    let mut referrer_source = policy_ctx
         .referrer_source
         .or(request.referrer.as_ref())
         .cloned();
+    let mut policy: ReferrerPolicy = request.referrer_policy;
     let mut req = request;
     let mut chain: Vec<Url> = Vec::new();
 
     req.url = apply_policy(req.url.clone(), destination, policy_ctx.initiator)?;
     if let Some(src) = policy_ctx.referrer_source {
-        req.referrer = referrer_for(src, &req.url);
+        req.referrer = referrer_for_policy(src, &req.url, policy);
     }
 
     if req
@@ -223,6 +227,10 @@ pub fn fetch_with_redirects(
             });
         }
         let status = response.status;
+        let redirect_policy = response
+            .header("referrer-policy")
+            .map(ReferrerPolicy::parse_header)
+            .filter(|p| *p != ReferrerPolicy::Default);
         let location = response
             .header("location")
             .map(|v| v.trim().to_string())
@@ -267,9 +275,16 @@ pub fn fetch_with_redirects(
         if hooks(&hop) == HopDecision::Deny {
             return Err(FetchError::Blocked(BlockReason::Embedder));
         }
+        if let Some(p) = redirect_policy {
+            // Fetch: the redirect response's policy replaces the request's. The new policy
+            // applies to the referrer sent so far, not to the original source (no widening).
+            policy = p;
+            referrer_source = req.referrer.clone();
+        }
         req.referrer = referrer_source
             .as_ref()
-            .and_then(|src| referrer_for(src, &next));
+            .and_then(|src| referrer_for_policy(src, &next, policy));
+        req.referrer_policy = policy;
         chain.push(std::mem::replace(&mut req.url, next));
     }
 }

@@ -277,7 +277,15 @@ impl View {
                 .push_back(ViewEvent::OpenInNewViewRequested { url, disposition });
             return;
         }
-        let entry = HistoryEntry::new(url, Source::Url);
+        let mut entry = HistoryEntry::new(url, Source::Url);
+        if let Some(page) = &self.page {
+            entry.referrer = crate::referrer::navigation_referrer(
+                &page.document,
+                node,
+                &page.url,
+                page.referrer_policy,
+            );
+        }
         self.request(NavigationCause::LinkClick, NavTarget::Push(entry));
     }
 

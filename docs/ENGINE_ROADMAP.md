@@ -1477,6 +1477,20 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Session history (back, forward, reload): **Implemented**. Each entry remembers its scroll
   position; back and forward restore it (after the re-fetched page is laid out, or between
   fragment entries). Reload and new navigations start at the top or the URL fragment's target.
+- Referrer Policy: **Implemented, partial**. `lode_net::ReferrerPolicy` (the eight policies and an empty
+  default that behaves as `strict-origin-when-cross-origin`) and `referrer_for_policy` (the spec's "determine
+  request's referrer": credentials and fragment removed, origin-only where required, 4096-byte cap falls back
+  to the origin, `strict-*` and `no-referrer-when-downgrade` strip on a downgrade, `unsafe-url` keeps it;
+  `referrer_for` is the default-policy wrapper). The document policy is the `Referrer-Policy` header (comma
+  list, last recognised token wins), replaced by each valid `<meta name=referrer>` (the last wins; legacy
+  `never`, `default`, `always`, `origin-when-crossorigin` accepted; read at load only). `referrerpolicy` on
+  `<a>`, `<area>`, `<img>` and `<link rel=stylesheet>` overrides it; `rel=noreferrer` on `<a>`, `<area>` and
+  `<form>` sends none (`noopener` has nothing to do without `window.opener`). Applied to link clicks, form
+  submissions, URL `Refresh`, images, stylesheets, `@import` (referrer is the importing sheet, document policy)
+  and fonts (referrer is the document); `FetchRequest::referrer_policy` is kept per hop by the redirect driver
+  and a `Referrer-Policy` on a redirect response replaces it for later hops, narrowing only. Address bar,
+  `load_url`, reload and back / forward send none. Not done: CSP `referrer`, workers, iframes, per-element
+  policy for CSS `url()` images, a stylesheet response's own policy, later DOM changes of the policy.
 - Declarative refresh and favicon discovery: **Implemented, partial**. `<meta http-equiv=refresh>`
   and the `Refresh` response header (the header wins; else the first valid meta) start a timer at the
   first `pump(now)` after the commit, `PumpStatus::next_wakeup` is the deadline, and the navigation

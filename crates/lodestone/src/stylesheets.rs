@@ -61,12 +61,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
+use crate::referrer::NavReferrer;
 use lode_css::{MediaCondition, Origin, Stylesheet};
 use lode_dom::{Document, NodeId};
 use lode_net::limits;
 use lode_net::policy::{self, Initiator, Verdict};
 use lode_net::redirect::{FetchLimits, HopDecision, PolicyContext, fetch_with_redirects};
-use lode_net::{CancelToken, Destination, FetchRequest, Fetcher};
+use lode_net::{CancelToken, Destination, FetchRequest, Fetcher, ReferrerPolicy};
 use url::Url;
 
 use crate::net::{Job, ResourceDecision, ResourcePolicy, ResourceRequest, WakeHub, WorkerPool};
@@ -152,6 +153,7 @@ enum SheetOutcome {
 struct QueuedFetch {
     url: Url,
     fetch_url: Url,
+    referrer: NavReferrer,
 }
 
 fn next_generation() -> u64 {
@@ -259,7 +261,7 @@ impl SheetCache {
     }
 
     /// Queues the fetch of an `http(s)` URL; `Failed` when it cannot be loaded at all.
-    fn start(&mut self, url: &Url, fetch_url: Url) -> Fetched {
+    fn start(&mut self, url: &Url, fetch_url: Url, referrer: &NavReferrer) -> Fetched {
         if self.net.as_ref().is_none_or(|n| n.fetcher.is_none()) {
             return Fetched::Failed;
         }
@@ -268,6 +270,7 @@ impl SheetCache {
         self.queue.push_back(QueuedFetch {
             url: url.clone(),
             fetch_url,
+            referrer: referrer.clone(),
         });
         self.dispatch();
         // A full or stopped pool settles the URL as failed right away.
@@ -292,7 +295,12 @@ impl SheetCache {
                 (Arc::clone(&net.hub), net.tx.clone()),
                 self.cancel.clone(),
                 self.generation,
-                (self.document_url.clone(), next.url.clone(), next.fetch_url),
+                (
+                    self.document_url.clone(),
+                    next.url.clone(),
+                    next.fetch_url,
+                    next.referrer,
+                ),
             );
             match net.pool.submit(job) {
                 Ok(()) => self.in_flight += 1,
@@ -316,6 +324,11 @@ pub(crate) struct SheetServices<'a> {
     pub allow_file: bool,
     pub fetcher: Option<&'a Arc<dyn Fetcher>>,
     pub policy: Option<&'a Arc<dyn ResourcePolicy>>,
+    /// The document's Referrer Policy (a `<link referrerpolicy>` overrides it for its sheet).
+    /// The referrer source of a `<link>` and of the `@import` of a `<style>` is the document;
+    /// that of an `@import` inside a fetched sheet is that sheet's URL. Sheets are cached by
+    /// URL, so the first request for a URL decides its referrer.
+    pub referrer_policy: ReferrerPolicy,
 }
 
 /// The author sheets of a page, in cascade order.
@@ -421,8 +434,12 @@ impl Loader<'_, '_> {
         };
         self.stats.links += 1;
         let gates = vec![MediaCondition::parse(el.attr("media").unwrap_or(""))];
+        let referrer = NavReferrer {
+            source: self.services.document_url.clone(),
+            policy: crate::referrer::element_policy(el, self.services.referrer_policy),
+        };
         let mut out = Vec::new();
-        self.load_sheet(&url, &gates, 0, &mut Vec::new(), &mut out);
+        self.load_sheet(&url, &gates, 0, (&mut Vec::new(), &referrer), &mut out);
         out
     }
 
@@ -431,12 +448,16 @@ impl Loader<'_, '_> {
     fn style_imports(&mut self, sheet: &Stylesheet) -> Vec<Stylesheet> {
         let mut out = Vec::new();
         let mut stack = Vec::new();
+        let referrer = NavReferrer {
+            source: self.services.document_url.clone(),
+            policy: self.services.referrer_policy,
+        };
         for import in sheet.imports() {
             let Some(target) = resolve(self.services.base_url, &import.href) else {
                 continue;
             };
             let gates = [import.media.clone()];
-            self.load_sheet(&target, &gates, 1, &mut stack, &mut out);
+            self.load_sheet(&target, &gates, 1, (&mut stack, &referrer), &mut out);
         }
         out
     }
@@ -449,14 +470,14 @@ impl Loader<'_, '_> {
         url: &Url,
         gates: &[MediaCondition],
         depth: usize,
-        stack: &mut Vec<Url>,
+        (stack, referrer): (&mut Vec<Url>, &NavReferrer),
         out: &mut Vec<Stylesheet>,
     ) {
         if stack.contains(url) || self.stats.applied + self.pending_uses >= MAX_SHEETS_PER_PAGE {
             self.stats.imports_skipped += 1;
             return;
         }
-        let text = match self.fetch(url) {
+        let text = match self.fetch(url, referrer) {
             Fetched::Text(t) => t,
             Fetched::Failed => {
                 self.stats.failed += 1;
@@ -486,20 +507,25 @@ impl Loader<'_, '_> {
             }
             let mut nested = gates.to_vec();
             nested.push(import.media.clone());
-            self.load_sheet(&target, &nested, depth + 1, stack, out);
+            // The referrer of an import is the importing sheet, under the document policy.
+            let from_sheet = NavReferrer {
+                source: url.clone(),
+                policy: self.services.referrer_policy,
+            };
+            self.load_sheet(&target, &nested, depth + 1, (stack, &from_sheet), out);
         }
         stack.pop();
         out.push(sheet);
     }
 
-    fn fetch(&mut self, url: &Url) -> Fetched {
+    fn fetch(&mut self, url: &Url, referrer: &NavReferrer) -> Fetched {
         if let Some(known) = self.cache.results.get(url) {
             return known.clone();
         }
         if self.cache.pending.contains(url) {
             return Fetched::Pending;
         }
-        let result = self.fetch_uncached(url);
+        let result = self.fetch_uncached(url, referrer);
         match &result {
             Fetched::Text(t) => self.cache.bytes += t.len() as u64,
             Fetched::Blocked => self.cache.blocked.push(url.clone()),
@@ -511,7 +537,7 @@ impl Loader<'_, '_> {
         result
     }
 
-    fn fetch_uncached(&mut self, url: &Url) -> Fetched {
+    fn fetch_uncached(&mut self, url: &Url, referrer: &NavReferrer) -> Fetched {
         let doc = self.services.document_url;
         let fetch_url =
             match policy::check_request(url, Destination::Style, Initiator::Document(doc)) {
@@ -524,7 +550,7 @@ impl Loader<'_, '_> {
         // pool, where the resource policy is asked too.
         let inline_end = self.deadline.filter(|d| Instant::now() < *d);
         if network && inline_end.is_none() {
-            return self.cache.start(url, fetch_url);
+            return self.cache.start(url, fetch_url, referrer);
         }
         let policy = self.services.policy.map(|p| &**p);
         if !policy_allows(policy, doc, &fetch_url) {
@@ -555,7 +581,7 @@ impl Loader<'_, '_> {
                     doc,
                     &fetch_url,
                     Some(remaining),
-                    CancelToken::new(),
+                    (CancelToken::new(), referrer),
                 ) {
                     Ok(b) => b,
                     Err(true) => return Fetched::Blocked,
@@ -594,7 +620,7 @@ fn sheet_job(
     (hub, tx): (Arc<WakeHub>, Sender<SheetResult>),
     cancel: CancelToken,
     generation: u64,
-    (document_url, url, fetch_url): (Url, Url, Url),
+    (document_url, url, fetch_url, referrer): (Url, Url, Url, NavReferrer),
 ) -> Job {
     Box::new(move || {
         // A panicking fetcher or policy must not kill the worker or leave the sheet pending.
@@ -608,7 +634,7 @@ fn sheet_job(
                 &document_url,
                 &fetch_url,
                 None,
-                cancel.clone(),
+                (cancel.clone(), &referrer),
             ) {
                 Ok(bytes) => SheetOutcome::Bytes(bytes),
                 Err(true) => SheetOutcome::Blocked,
@@ -637,12 +663,13 @@ fn fetch_network_body(
     doc: &Url,
     url: &Url,
     timeout: Option<Duration>,
-    cancel: CancelToken,
+    (cancel, referrer): (CancelToken, &NavReferrer),
 ) -> Result<Vec<u8>, bool> {
     if timeout.is_some_and(|t| t.is_zero()) {
         return Err(false);
     }
     let mut request = FetchRequest::new(url.clone(), Destination::Style);
+    request.referrer_policy = referrer.policy;
     request.initiator = Some(lode_net::Origin::of(doc));
     request.top_level_url = Some(doc.clone());
     request
@@ -653,7 +680,7 @@ fn fetch_network_body(
         limits.timeout = t;
     }
     let mut ctx = PolicyContext::new(Initiator::Document(doc));
-    ctx.referrer_source = Some(doc);
+    ctx.referrer_source = Some(&referrer.source);
     let mut hop_blocked = false;
     let mut hook = |hop: &lode_net::redirect::RedirectHop<'_>| {
         if policy_allows(policy, doc, hop.to) {
@@ -744,6 +771,7 @@ mod tests {
             allow_file: false,
             fetcher: Some(&fetcher),
             policy: None,
+            referrer_policy: ReferrerPolicy::Default,
         };
         // The budget covers the first fetch and is gone for the second.
         let page = author_sheets(
