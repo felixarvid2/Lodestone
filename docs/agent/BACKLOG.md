@@ -1316,6 +1316,22 @@ DeepSeek agents skip them.
   URL (after the scheme and port checks), so nothing is fetched under an identity other than the
   serialized one. The fuzz invariant is now "a non-canonical URL is always blocked"; the raw input is a regression in `lode-fuzz` and `lode-net/tests/policy.rs`.
 
+## Engine phases, part 15 (Claude sessions)
+
+Work from phases A, D and F of `docs/LONG_TERM_PLAN.md`. It changes engine-wide contracts or adds
+large dependencies, so these items are for Claude sessions; DeepSeek agents skip them.
+
+- [ ] (claimed: claude) Incremental restyle, step 6 of `docs/design/INVALIDATION_AND_NODE_IDS.md`:
+  restyle only dirty subtrees, classify changes (paint, box tree, layout), and a paint-only fast
+  path that rebuilds the display list without relayout. A differential test checks that
+  incremental styles equal a full restyle.
+- [ ] (claimed: claude) The JavaScript evaluation gate of D11: a `lode-js` crate on Boa, not wired
+  into pages, with startup, DOM micro-benchmark, memory-per-wrapper and runaway-script numbers in
+  `docs/design/JS_GATE.md`.
+- [ ] (claimed: claude) Content-Security-Policy for subresources: header and `<meta>` policies,
+  `default-src`, `style-src`, `img-src`, `font-src`, inline style rules with nonces; blocked loads
+  are never requested.
+
 ## CSS, layout and paint, part 13
 
 - [x] `scroll-margin-*` and `scroll-padding-*` (with the logical and shorthand forms), used when
