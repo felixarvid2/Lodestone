@@ -264,7 +264,7 @@ demo = "effects"
 [[category.feature]]
 name = "`position: absolute`, `fixed`"
 status = "partial"
-note = "Containing block, CSS 2.1 10.3.7/10.6.4 equations, static position, out of flow, painted in z-index order; `fixed` scrolls with the page; an inline element is not a containing block"
+note = "Containing block, CSS 2.1 10.3.7/10.6.4 equations, static position, out of flow, painted in z-index order; `fixed` boxes stay in the viewport at any scroll offset and scale (painting, hit testing, links, selection and find highlights; one display list for every offset), except inside a `transform`/`filter` ancestor, which scrolls them with it; a fixed box in an `<iframe>` document scrolls with the frame's document; an inline element is not a containing block"
 demo = "layout"
 
 [[category.feature]]
