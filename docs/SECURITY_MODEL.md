@@ -235,6 +235,12 @@ In place or being built:
     level, at most 16 deep).
   - `@supports`: 4096 prelude tokens (longer drops the rule), 32 parenthesis levels (deeper blocks
     evaluate to false); nested `@supports` / `@media` share the 16-level nesting cap.
+  - `revert` / `revert-layer`: the cascade of one element keeps a per-longhand history only when
+    a declaration uses them, and each rollback scans it backwards; all rollbacks of one element
+    together look at most 131072 entries (`MAX_ROLLBACK_STEPS`), later ones resolve as `unset`.
+    `all` expands to the 184 longhands at parse time (no new cap). `color()` and the gamut
+    mapping are constant work per colour (a binary search of at most ~1100 steps even for a 1e308 chroma; non-finite
+    components are handled). `@import supports()` shares the `@supports` condition caps.
   - `@layer`: nesting shares the 16-level cap; 1024 layers per stylesheet and, merged over the
     sheets of one origin, per document (rules of layers past the cap are dropped with a
     diagnostic); 4096 `@layer` rules (statements and blocks) per sheet; layer names up to 256 bytes

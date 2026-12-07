@@ -1120,7 +1120,7 @@ impl RuleParser<'_> {
     }
 
     /// `body` is what follows `@import` up to and including the `;`: `<url> [<media list>]`.
-    /// `layer(...)` and `supports(...)` are not supported and drop the rule.
+    /// `supports(...)` is evaluated at parse time; `layer(...)` is not supported and drops the rule.
     fn parse_import(&mut self, body: &[Token]) {
         let mut body: Vec<Token> = body.to_vec();
         if body.last() == Some(&Token::Semicolon) {
@@ -1143,7 +1143,46 @@ impl RuleParser<'_> {
                 return;
             }
         };
-        let rest = &body[rest.min(body.len())..];
+        let mut rest = &body[rest.min(body.len())..];
+        // `supports( <condition> | <declaration> )` (Cascade 5 §2.3) sits before the media list;
+        // an import whose condition is false or invalid is dropped.
+        let mut at = 0;
+        while rest.get(at) == Some(&Token::Whitespace) {
+            at += 1;
+        }
+        if matches!(rest.get(at), Some(Token::Function(f)) if f.eq_ignore_ascii_case("supports")) {
+            let Some(close) = skip_block(rest, at).1.then(|| skip_block(rest, at).0 - 1) else {
+                self.diags
+                    .push("@import dropped: unclosed supports()".into());
+                return;
+            };
+            let inner = &rest[at + 1..close];
+            let first = inner.iter().find(|t| **t != Token::Whitespace);
+            let colon = inner.iter().filter(|t| **t != Token::Whitespace).nth(1);
+            let is_decl = matches!(first, Some(Token::Ident(n)) if !n.eq_ignore_ascii_case("not"))
+                && colon == Some(&Token::Colon);
+            let cond: Vec<Token> = if is_decl {
+                let mut c = vec![Token::LParen];
+                c.extend_from_slice(inner);
+                c.push(Token::RParen);
+                c
+            } else {
+                inner.to_vec()
+            };
+            match evaluate_supports(&cond) {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.diags
+                        .push("@import dropped: its supports() condition is false".into());
+                    return;
+                }
+                Err(e) => {
+                    self.diags.push(format!("@import dropped: supports(): {e}"));
+                    return;
+                }
+            }
+            rest = &rest[close + 1..];
+        }
         if rest.iter().any(|t| {
             matches!(t, Token::LBrace)
                 || matches!(t, Token::Function(f)
@@ -1151,7 +1190,7 @@ impl RuleParser<'_> {
                 || matches!(t, Token::Ident(n) if n.eq_ignore_ascii_case("layer"))
         }) {
             self.diags
-                .push("@import dropped: layer() and supports() are not supported".into());
+                .push("@import dropped: layer() is not supported".into());
             return;
         }
         if self.imports.len() >= MAX_IMPORTS_PER_SHEET {

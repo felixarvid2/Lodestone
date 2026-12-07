@@ -122,7 +122,7 @@ note = "`<link rel=stylesheet>` (rel token matched case-insensitively, `alternat
 [[category.feature]]
 name = "`inherit`, `initial`, `unset`"
 status = "supported"
-note = "`revert` and `revert-layer` act as `unset`"
+note = "`revert` and `revert-layer` roll back the cascade (UA sheet / earlier layers) on longhands and `all`; as `unset` in custom properties; not in keyframes. `all` takes a CSS-wide keyword and skips `direction` and `unicode-bidi`"
 
 [[category.feature]]
 name = "Custom properties and `var()`"
@@ -160,7 +160,7 @@ status = "supported"
 [[category.feature]]
 name = "Colors: `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color-mix()`"
 status = "partial"
-note = "Modern syntax only (none, percentages, hue units, / alpha); color-mix in srgb, srgb-linear, lab, lch, oklab, oklch, hsl, hwb with hue methods. Out-of-gamut is clipped per channel (no CSS gamut mapping); `currentcolor` in color-mix, `color()`, relative colour syntax and legacy commas are invalid"
+note = "Modern syntax only (none, percentages, hue units, / alpha); color-mix in srgb, srgb-linear, lab, lch, oklab, oklch, hsl, hwb with hue methods. `color()` with srgb, srgb-linear, display-p3(-linear), a98-rgb, prophoto-rgb, rec2020, xyz, xyz-d50, xyz-d65; out-of-gamut colours use the CSS gamut mapping algorithm; system colours (fixed light scheme); `currentcolor` in color-mix, relative colour syntax and legacy commas are invalid"
 demo = "color"
 
 [[category.feature]]
@@ -177,7 +177,7 @@ note = "Declarations, `not`/`and`/`or`, `selector()`; evaluated against what the
 [[category.feature]]
 name = "`@layer`"
 status = "supported"
-note = "Named, anonymous, nested and dotted layers with Cascade 5 order (`!important` reverses it) across `<style>` elements, `@media` and `@supports`; no `@import layer()` and no `revert-layer`"
+note = "Named, anonymous, nested and dotted layers with Cascade 5 order (`!important` reverses it) across `<style>` elements, `@media` and `@supports`; `revert-layer` and `revert`; no `@import layer()`"
 demo = "layout"
 
 [[category.feature]]

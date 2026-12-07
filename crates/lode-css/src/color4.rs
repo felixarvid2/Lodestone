@@ -5,14 +5,16 @@
 //! converted to sRGB for painting. Matrices and transfer functions are the CSS Color 4 sample
 //! code (Lab/LCH are D50 and adapted to D65 with Bradford; OKLab goes through LMS).
 //!
-//! **Deviations:** an out-of-gamut result is clipped per channel to [0, 1] after conversion (the
-//! spec's CSS gamut-mapping algorithm is not implemented). In `color-mix()` a `none` component
+//! `color()` takes the predefined spaces srgb, srgb-linear, display-p3, display-p3-linear,
+//! a98-rgb, prophoto-rgb, rec2020, xyz, xyz-d50 and xyz-d65. A colour outside the sRGB gamut is
+//! mapped into it with the CSS gamut mapping algorithm (Color 4 §13.2, OKLCH chroma reduction).
+//!
+//! **Deviations:** In `color-mix()` a `none` component
 //! is carried over only when the operand is already in the mixing space; an operand in another
 //! space converts with `none` read as 0. `hsl()`/`hwb()` mixing clips an out-of-gamut colour to
 //! sRGB first. `currentcolor` inside `color-mix()` is invalid, since the colour value cannot
-//! defer it. The `color()` function, relative colour syntax (`from`), legacy comma syntax for
-//! the new functions and mixing spaces other than srgb, srgb-linear, lab, lch, oklab, oklch,
-//! hsl and hwb are invalid.
+//! defer it. Relative colour syntax (`from`), legacy comma syntax for the new functions and
+//! mixing spaces other than srgb, srgb-linear, lab, lch, oklab, oklch, hsl and hwb are invalid.
 
 #![allow(clippy::excessive_precision)] // CSS Color 4 sample-code constants, kept verbatim
 
@@ -32,6 +34,14 @@ pub(crate) enum Space {
     Oklch,
     Hsl,
     Hwb,
+    /// The predefined spaces of `color()`.
+    DisplayP3,
+    DisplayP3Linear,
+    A98Rgb,
+    ProphotoRgb,
+    Rec2020,
+    XyzD50,
+    XyzD65,
 }
 
 impl Space {
@@ -70,7 +80,7 @@ impl Raw {
 
     /// Converts to a clipped, rounded sRGB `[r, g, b, a]`.
     pub(crate) fn to_rgba8(self) -> [u8; 4] {
-        let lin = to_linear(&self);
+        let lin = gamut_map(to_linear(&self));
         let q = |v: f64| (encode(v).clamp(0.0, 1.0) * 255.0).round() as u8;
         let a = (self.a.unwrap_or(0.0).clamp(0.0, 1.0) * 255.0).round() as u8;
         [q(lin[0]), q(lin[1]), q(lin[2]), a]
@@ -78,6 +88,62 @@ impl Raw {
 }
 
 type M3 = [[f64; 3]; 3];
+
+/// Maps linear-light sRGB `lin` into the sRGB gamut with the CSS gamut mapping algorithm
+/// (Color 4 §13.2): lightness 1 or above is white and 0 or below black, otherwise the OKLCH
+/// chroma is reduced until the clipped colour is within a just noticeable difference.
+fn gamut_map(lin: [f64; 3]) -> [f64; 3] {
+    const JND: f64 = 0.02;
+    const EPSILON: f64 = 0.0001;
+    let in_gamut = |c: [f64; 3]| c.iter().all(|v| (-1e-6..=1.0 + 1e-6).contains(v));
+    let clip = |c: [f64; 3]| c.map(|v| v.clamp(0.0, 1.0));
+    if lin.iter().any(|v| !v.is_finite()) {
+        return clip(lin.map(|v| if v.is_nan() { 0.0 } else { v }));
+    }
+    if in_gamut(lin) {
+        return clip(lin);
+    }
+    let [l, a, b] = linear_to_oklab(lin);
+    if l >= 1.0 {
+        return [1.0; 3];
+    }
+    if l <= 0.0 {
+        return [0.0; 3];
+    }
+    let (chroma, hue) = (a.hypot(b), b.atan2(a));
+    let at = |c: f64| oklab_to_linear(l, c * hue.cos(), c * hue.sin());
+    let delta = |clipped: [f64; 3], cur: [f64; 3]| {
+        let (x, y) = (linear_to_oklab(clipped), linear_to_oklab(cur));
+        ((x[0] - y[0]).powi(2) + (x[1] - y[1]).powi(2) + (x[2] - y[2]).powi(2)).sqrt()
+    };
+    let clipped = clip(lin);
+    if delta(clipped, lin) < JND {
+        return clipped;
+    }
+    let (mut min, mut max, mut min_in_gamut) = (0.0, chroma, true);
+    let mut best = clipped;
+    while max - min > EPSILON {
+        let c = (min + max) / 2.0;
+        let cur = at(c);
+        if min_in_gamut && in_gamut(cur) {
+            min = c;
+            continue;
+        }
+        let clipped = clip(cur);
+        let e = delta(clipped, cur);
+        if e < JND {
+            best = clipped;
+            if JND - e < EPSILON {
+                return clipped;
+            }
+            min_in_gamut = false;
+            min = c;
+        } else {
+            max = c;
+        }
+    }
+    best
+}
 
 fn mul(m: &M3, v: [f64; 3]) -> [f64; 3] {
     [
@@ -276,7 +342,137 @@ fn to_linear(r: &Raw) -> [f64; 3] {
             let (a, b) = polar_to_rect(c[1], c[2]);
             oklab_to_linear(c[0], a, b)
         }
+        Space::XyzD65 => mul(&XYZ_TO_LIN, c),
+        Space::XyzD50 => mul(&XYZ_TO_LIN, mul(&D50_TO_D65, c)),
+        Space::DisplayP3
+        | Space::DisplayP3Linear
+        | Space::A98Rgb
+        | Space::ProphotoRgb
+        | Space::Rec2020 => {
+            let p = predefined(r.space);
+            let lin = c.map(|v| (p.decode)(v));
+            let xyz = mul(&p.to_xyz, lin);
+            mul(&XYZ_TO_LIN, if p.d50 { mul(&D50_TO_D65, xyz) } else { xyz })
+        }
     }
+}
+
+/// A predefined RGB space of `color()`: its linear-light matrix to XYZ (D65, or D50 for
+/// ProPhoto) and its transfer function.
+struct Predefined {
+    to_xyz: M3,
+    d50: bool,
+    decode: fn(f64) -> f64,
+    encode: fn(f64) -> f64,
+}
+
+fn same(v: f64) -> f64 {
+    v
+}
+
+fn a98_decode(v: f64) -> f64 {
+    v.abs().powf(563.0 / 256.0).copysign(v)
+}
+fn a98_encode(v: f64) -> f64 {
+    v.abs().powf(256.0 / 563.0).copysign(v)
+}
+fn prophoto_decode(v: f64) -> f64 {
+    let a = v.abs();
+    (if a <= 16.0 / 512.0 {
+        a / 16.0
+    } else {
+        a.powf(1.8)
+    })
+    .copysign(v)
+}
+fn prophoto_encode(v: f64) -> f64 {
+    let a = v.abs();
+    (if a < 1.0 / 512.0 {
+        a * 16.0
+    } else {
+        a.powf(1.0 / 1.8)
+    })
+    .copysign(v)
+}
+/// CSS Color 4 gives `rec2020` a pure 2.4 power transfer function (not the BT.2020 curve).
+fn rec2020_decode(v: f64) -> f64 {
+    v.abs().powf(2.4).copysign(v)
+}
+fn rec2020_encode(v: f64) -> f64 {
+    v.abs().powf(1.0 / 2.4).copysign(v)
+}
+
+/// The parameters of a predefined RGB `space` (CSS Color 4 §10, sample code constants).
+fn predefined(space: Space) -> Predefined {
+    match space {
+        Space::DisplayP3 | Space::DisplayP3Linear => Predefined {
+            to_xyz: [
+                [0.4865709486482162, 0.26566769316909306, 0.1982172852343625],
+                [0.2289745640697488, 0.6917385218365064, 0.079286914093745],
+                [0.0, 0.04511338185890264, 1.043944368900976],
+            ],
+            d50: false,
+            decode: if space == Space::DisplayP3 {
+                decode
+            } else {
+                same
+            },
+            encode: if space == Space::DisplayP3 {
+                encode
+            } else {
+                same
+            },
+        },
+        Space::A98Rgb => Predefined {
+            to_xyz: [
+                [0.5766690429101305, 0.1855582379065463, 0.1882286462349947],
+                [0.29734497525053605, 0.6273635662554661, 0.0752914584939978],
+                [0.02703136138641234, 0.07068885253582723, 0.9913375368376388],
+            ],
+            d50: false,
+            decode: a98_decode,
+            encode: a98_encode,
+        },
+        Space::ProphotoRgb => Predefined {
+            to_xyz: [
+                [0.7977604896723027, 0.13518583717574031, 0.0313493495815248],
+                [
+                    0.2880711282292934,
+                    0.7118432178101014,
+                    0.00008565396060525902,
+                ],
+                [0.0, 0.0, 0.8251046025104601],
+            ],
+            d50: true,
+            decode: prophoto_decode,
+            encode: prophoto_encode,
+        },
+        _ => Predefined {
+            to_xyz: [
+                [0.6369580483012914, 0.14461690358620832, 0.1688809751641721],
+                [0.2627002120112671, 0.6779980715188708, 0.05930171646986196],
+                [0.0, 0.028072693049087428, 1.0609850577107909],
+            ],
+            d50: false,
+            decode: rec2020_decode,
+            encode: rec2020_encode,
+        },
+    }
+}
+
+fn inverse(m: &M3) -> M3 {
+    let c = |r: usize, k: usize| {
+        let (r1, r2, k1, k2) = ((r + 1) % 3, (r + 2) % 3, (k + 1) % 3, (k + 2) % 3);
+        m[r1][k1] * m[r2][k2] - m[r1][k2] * m[r2][k1]
+    };
+    let det = m[0][0] * c(0, 0) + m[0][1] * c(0, 1) + m[0][2] * c(0, 2);
+    let mut out = [[0.0; 3]; 3];
+    for (i, row) in out.iter_mut().enumerate() {
+        for (j, v) in row.iter_mut().enumerate() {
+            *v = c(j, i) / det;
+        }
+    }
+    out
 }
 
 /// Native components of `r` in `space`; a hue that is powerless after conversion is `None`.
@@ -303,6 +499,18 @@ fn to_space(r: &Raw, space: Space) -> [Option<f64>; 3] {
         Space::Oklch => {
             let [l, a, b] = linear_to_oklab(lin);
             polar(l, a, b, 0.000004)
+        }
+        Space::XyzD65 => some(mul(&LIN_TO_XYZ, lin)),
+        Space::XyzD50 => some(mul(&D65_TO_D50, mul(&LIN_TO_XYZ, lin))),
+        Space::DisplayP3
+        | Space::DisplayP3Linear
+        | Space::A98Rgb
+        | Space::ProphotoRgb
+        | Space::Rec2020 => {
+            let p = predefined(space);
+            let xyz = mul(&LIN_TO_XYZ, lin);
+            let xyz = if p.d50 { mul(&D65_TO_D50, xyz) } else { xyz };
+            some(mul(&inverse(&p.to_xyz), xyz).map(p.encode))
         }
         Space::Hsl | Space::Hwb => {
             let [r, g, b] = lin.map(|v| encode(v).clamp(0.0, 1.0));
@@ -431,6 +639,54 @@ fn parse_modern(name: &str, inner: &[Token]) -> Option<Raw> {
     Some(Raw { space, c, a })
 }
 
+/// `color(<space> c1 c2 c3 [/ alpha]?)` with a predefined space (Color 4 §10). Numbers are
+/// taken as they are and 100% is 1; values are not clamped (out-of-gamut colours are mapped
+/// when painted). The `from` relative syntax is not supported.
+fn parse_color_function(inner: &[Token]) -> Option<Raw> {
+    let Token::Ident(name) = inner.first()? else {
+        return None;
+    };
+    let space = match name.to_ascii_lowercase().as_str() {
+        "srgb" => Space::Srgb,
+        "srgb-linear" => Space::SrgbLinear,
+        "display-p3" => Space::DisplayP3,
+        "display-p3-linear" => Space::DisplayP3Linear,
+        "a98-rgb" => Space::A98Rgb,
+        "prophoto-rgb" => Space::ProphotoRgb,
+        "rec2020" => Space::Rec2020,
+        "xyz" | "xyz-d65" => Space::XyzD65,
+        "xyz-d50" => Space::XyzD50,
+        _ => return None,
+    };
+    let rest = &inner[1..];
+    if rest
+        .iter()
+        .any(|t| matches!(t, Token::Comma | Token::Function(_)))
+    {
+        return None;
+    }
+    let (ch, alpha): (&[Token], Option<&Token>) =
+        match rest.iter().position(|t| matches!(t, Token::Delim('/'))) {
+            Some(s) if rest.len() == s + 2 => (&rest[..s], rest.get(s + 1)),
+            Some(_) => return None,
+            None => (rest, None),
+        };
+    if ch.len() != 3 {
+        return None;
+    }
+    let a = match alpha {
+        None => Some(1.0),
+        Some(t) => scaled(t, 1.0, 0.0, 1.0)?,
+    };
+    let big = f64::MAX;
+    let c = [
+        scaled(&ch[0], 1.0, -big, big)?,
+        scaled(&ch[1], 1.0, -big, big)?,
+        scaled(&ch[2], 1.0, -big, big)?,
+    ];
+    Some(Raw { space, c, a })
+}
+
 /// Index of the `RParen` matching the `Function` token at `toks[0]`.
 fn matching_rparen(toks: &[Token]) -> Option<usize> {
     let mut depth = 0usize;
@@ -461,6 +717,7 @@ pub(crate) fn parse_raw(toks: &[Token], depth: usize) -> Option<(Raw, usize)> {
     let raw = match name.as_str() {
         "color-mix" => parse_color_mix(inner, depth)?,
         "hwb" | "lab" | "lch" | "oklab" | "oklch" => parse_modern(&name, inner)?,
+        "color" => parse_color_function(inner)?,
         _ => return parse_legacy_or_named(&toks[..=end]),
     };
     Some((raw, end + 1))
@@ -701,6 +958,69 @@ mod tests {
     }
 
     #[test]
+    fn color_function_spaces() {
+        near("color(srgb 1 0 0)", [255, 0, 0, 255], 0);
+        near("color(srgb 100% 0% 0% / 50%)", [255, 0, 0, 128], 0);
+        near("color(srgb none 1 0 / none)", [0, 255, 0, 0], 0);
+        near("color(srgb-linear 1 1 1)", [255, 255, 255, 255], 0);
+        near("color(srgb-linear 0.5 0.5 0.5)", [188, 188, 188, 255], 1);
+        near("color(display-p3 1 1 1)", [255, 255, 255, 255], 1);
+        near("color(display-p3-linear 1 1 1)", [255, 255, 255, 255], 1);
+        near("color(a98-rgb 1 1 1)", [255, 255, 255, 255], 1);
+        near("color(prophoto-rgb 1 1 1)", [255, 255, 255, 255], 1);
+        near("color(rec2020 1 1 1)", [255, 255, 255, 255], 1);
+        near("color(xyz 0.9505 1 1.089)", [255, 255, 255, 255], 1);
+        near("color(xyz-d65 0.9505 1 1.089)", [255, 255, 255, 255], 1);
+        near("color(xyz-d50 0.9642 1 0.8251)", [255, 255, 255, 255], 1);
+        // Mid grays: sRGB-transfer spaces agree, rec2020 is pure gamma 2.4.
+        near("color(display-p3 0.5 0.5 0.5)", [128, 128, 128, 255], 1);
+        near(
+            "color(rec2020 0.8104265 0.8104265 0.8104265)",
+            [204, 204, 204, 255],
+            1,
+        );
+        // A mix with a `color()` operand converts it to the mixing space.
+        near(
+            "color-mix(in srgb, color(srgb 1 0 0), blue)",
+            [128, 0, 128, 255],
+            1,
+        );
+        // Display P3 green in the sRGB gamut (CSS Color 4 §10.2).
+        near(
+            "color(display-p3 26.374% 59.085% 16.434%)",
+            [0, 153, 0, 255],
+            1,
+        );
+        assert_eq!(col("COLOR(SRGB 0 1 0)"), col("color(srgb 0 1 0)"));
+        // Inverse conversions (used when mixing) round-trip.
+        let m = super::predefined(super::Space::Rec2020).to_xyz;
+        let i = super::inverse(&m);
+        let v = super::mul(&i, super::mul(&m, [0.2, 0.5, 0.9]));
+        assert!(
+            (v[0] - 0.2).abs() < 1e-9 && (v[1] - 0.5).abs() < 1e-9 && (v[2] - 0.9).abs() < 1e-9
+        );
+    }
+
+    #[test]
+    fn out_of_gamut_is_mapped_not_clipped() {
+        // Lightness 100% is white and 0% black whatever the chroma (Color 4 §13.2).
+        near("lch(100% 110 60)", [255, 255, 255, 255], 0);
+        near("oklch(1 0.4 30)", [255, 255, 255, 255], 0);
+        near("oklch(0 0.4 30)", [0, 0, 0, 255], 0);
+        // A saturated P3 green maps to a green, not a channel-wise clip.
+        let c = col("color(display-p3 0 1 0)").unwrap();
+        assert!(c[1] > 200 && c[0] < 120 && c[2] < 120, "{c:?}");
+        // Huge and non-finite components cannot panic.
+        for s in [
+            "color(srgb 1e300 -1e300 1e308)",
+            "lab(50% 1e308 -1e308)",
+            "color(xyz 1e308 1e308 1e308)",
+        ] {
+            assert!(col(s).is_some(), "{s}");
+        }
+    }
+
+    #[test]
     fn invalid_forms() {
         for bad in [
             "hwb(120, 0%, 0%)",
@@ -716,8 +1036,15 @@ mod tests {
             "oklab(from red l a b)",
             "oklch(from #fff l c h)",
             "hwb(from red h w b)",
-            "color(srgb 1 0 0)",
-            "color(display-p3 1 0 0)",
+            "color(from red srgb r g b)",
+            "color(srgb 1 0)",
+            "color(srgb 1 0 0 0)",
+            "color(srgb, 1, 0, 0)",
+            "color(foo 1 0 0)",
+            "color(srgb 1 0 0deg)",
+            "color(srgb 1 0 0 /)",
+            "color(display-p3)",
+            "color()",
             "lab(calc(50) 0 0)",
             "hwb()",
         ] {
@@ -867,7 +1194,7 @@ mod tests {
             "color-mix(in srgb, notacolor, blue)",
             "color-mix(in srgb, red, blue",
             "color-mix(in srgb red, blue)",
-            "color-mix(in srgb, color(srgb 1 0 0), blue)",
+            "color-mix(in srgb, color(from red srgb r g b), blue)",
             "color-mix(in srgb, oklab(from red l a b), blue)",
             "color-mix(in srgb, lab(50%, 0, 0), blue)",
             "color-mix(in srgb,, red, blue)",

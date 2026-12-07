@@ -6375,7 +6375,14 @@ fn modern_colour_functions_work_wherever_colours_do() {
         lime
     );
     assert_eq!(one("color: lime; color: lab(50%, 0, 0)").color, lime);
-    assert_eq!(one("color: lime; color: color(srgb 1 0 0)").color, lime);
+    assert_eq!(
+        one("color: lime; color: color(from red srgb r g b)").color,
+        lime
+    );
+    assert_eq!(
+        one("color: lime; color: color(srgb 1 0 0)").color,
+        Color::rgb(255, 0, 0)
+    );
 }
 
 // ---------- mask-image and the mask properties ----------
@@ -6778,8 +6785,25 @@ fn imports_are_recorded_in_order_with_their_media() {
     let hrefs: Vec<&str> = s.imports().iter().map(|i| i.href.as_str()).collect();
     assert_eq!(hrefs, ["a.css", "b.css"]);
     assert_eq!(s.rule_count(), 1);
-    // layer(), supports(), a missing URL and a late @import are diagnostics.
+    // layer(), a misplaced supports(), a missing URL and a late @import are diagnostics.
     assert!(s.diagnostics().len() >= 4, "{:?}", s.diagnostics());
+}
+
+#[test]
+fn import_supports_condition_gates_the_import() {
+    let s = author(
+        "@import 'a.css' supports(display: block); @import 'b.css' supports(foo: bar);\n\
+         @import url(c.css) supports(not (foo: bar)) screen; @import 'd.css' supports((display: grid) and (color: red));\n\
+         @import 'e.css' supports(display);\n\
+         @import 'g.css' supports(display: block) (min-width: 1px); @import 'f.css' supports(;",
+    );
+    let hrefs: Vec<&str> = s.imports().iter().map(|i| i.href.as_str()).collect();
+    assert_eq!(
+        hrefs,
+        ["a.css", "c.css", "d.css", "g.css"],
+        "{:?}",
+        s.diagnostics()
+    );
 }
 
 #[test]
