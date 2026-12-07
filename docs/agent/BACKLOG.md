@@ -1410,7 +1410,7 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   collapsed-border table box holds the outer border halves (captions outside it), anonymous
   tables inside inlines are inline-tables, tables move below floats they do not fit beside,
   percentage widths of fixed-layout cells are content widths. WPT 405 -> 420 with XHTML.
-- [ ] Paint order of absolutely positioned boxes: they are appended after their in-flow siblings
+- [ ] (claimed: claude) Paint order of absolutely positioned boxes: they are appended after their in-flow siblings
   in the layout tree, so an absolute box paints after later `position: relative` siblings at the
   same z-index (CSS 2.1 Appendix E needs tree order). Breaks the `position-relative-table-*` WPT
   tests and plain divs alike.
@@ -1424,6 +1424,8 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   root is `display: none` (`root-box-003`), `background: inherit` with `currentColor`
   (`t44-currentcolor-inherited-c`), `background-position` on several element types
   (`background-position-applies-to-*`), `rgba()` with alpha on backgrounds (`t422-rgba-a0.6-a`).
+- [ ] (claimed: claude) WPT-driven fixes, margin collapsing and clearance (`css/CSS2/margin-padding-clear`,
+  `floats-clear` and `normal-flow` in the WPT subset).
 - [ ] WPT-driven fixes: pick a failing group from `LODE_WPT_VERBOSE=1` output (tables and
   `border-spacing`, absolute positioning, floats and clearance, `line-height` with Ahem, vertical
   writing modes, images and backgrounds), fix the cause, and raise `BASELINE` and the pass list.
