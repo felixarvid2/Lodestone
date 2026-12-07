@@ -13,11 +13,16 @@
 //! is carried over only when the operand is already in the mixing space; an operand in another
 //! space converts with `none` read as 0. `hsl()`/`hwb()` mixing clips an out-of-gamut colour to
 //! sRGB first. `currentcolor` inside `color-mix()` is invalid, since the colour value cannot
-//! defer it. Relative colour syntax (`from`), legacy comma syntax for the new functions and
-//! mixing spaces other than srgb, srgb-linear, lab, lch, oklab, oklch, hsl and hwb are invalid.
+//! defer it. Relative colour syntax (`rgb()`, `hsl()`, `hwb()`, `lab()`, `lch()`, `oklab()`,
+//! `oklch()` and `color()` with `from`) takes the channel keywords as numbers, also inside
+//! math functions; angles inside those functions are not supported. A relative colour with
+//! `currentcolor` as origin is kept as tokens and resolved against the element's `color` at
+//! used-value time (background and border colours inherit it unresolved). Legacy comma syntax
+//! for the new functions and mixing spaces other than srgb, srgb-linear, lab, lch, oklab, oklch, hsl and hwb are invalid.
 
 #![allow(clippy::excessive_precision)] // CSS Color 4 sample-code constants, kept verbatim
 
+use crate::calc::{CalcValue, parse_math};
 use crate::tokenizer::Token;
 use crate::values::{parse_hue, parse_legacy_or_named};
 
@@ -708,12 +713,20 @@ fn matching_rparen(toks: &[Token]) -> Option<usize> {
 /// Parses any colour except `currentcolor` at the start of `toks`; returns it and the tokens
 /// consumed.
 pub(crate) fn parse_raw(toks: &[Token], depth: usize) -> Option<(Raw, usize)> {
+    parse_raw_with(toks, depth, None)
+}
+
+/// Like [`parse_raw`]; `current` is what `currentcolor` means as the origin of a relative colour.
+fn parse_raw_with(toks: &[Token], depth: usize, current: Option<Raw>) -> Option<(Raw, usize)> {
     let Token::Function(name) = toks.first()? else {
         return parse_legacy_or_named(toks);
     };
     let end = matching_rparen(toks)?;
     let inner = &toks[1..end];
     let name = name.to_ascii_lowercase();
+    if is_relative(&name, inner) {
+        return Some((parse_relative(&name, &inner[1..], depth, current)?, end + 1));
+    }
     let raw = match name.as_str() {
         "color-mix" => parse_color_mix(inner, depth)?,
         "hwb" | "lab" | "lch" | "oklab" | "oklch" => parse_modern(&name, inner)?,
@@ -721,6 +734,243 @@ pub(crate) fn parse_raw(toks: &[Token], depth: usize) -> Option<(Raw, usize)> {
         _ => return parse_legacy_or_named(&toks[..=end]),
     };
     Some((raw, end + 1))
+}
+
+/// Most tokens of a relative colour kept for `currentcolor` resolution.
+const MAX_RELATIVE_TOKENS: usize = 256;
+/// Most nested relative colours (the origin of one is another).
+const MAX_RELATIVE_DEPTH: usize = 8;
+/// Index of `pct` in the linear-combination coefficients (see `calc::Lin`).
+const PCT_INDEX: usize = 7;
+
+fn is_relative(name: &str, inner: &[Token]) -> bool {
+    matches!(
+        name,
+        "rgb" | "rgba" | "hsl" | "hsla" | "hwb" | "lab" | "lch" | "oklab" | "oklch" | "color"
+    ) && matches!(inner.first(), Some(Token::Ident(i)) if i.eq_ignore_ascii_case("from"))
+}
+
+/// If `toks` is a relative colour whose origin is `currentcolor` (so its value depends on the
+/// element), returns the tokens of the whole function and their count. It is checked to be
+/// valid by resolving it against black.
+#[inline(never)]
+pub(crate) fn deferred_relative(toks: &[Token]) -> Option<(Vec<Token>, usize)> {
+    let Token::Function(name) = toks.first()? else {
+        return None;
+    };
+    let end = matching_rparen(toks)?;
+    if end + 1 > MAX_RELATIVE_TOKENS
+        || !is_relative(&name.to_ascii_lowercase(), &toks[1..end])
+        || !matches!(toks.get(2), Some(Token::Ident(i)) if i.eq_ignore_ascii_case("currentcolor"))
+    {
+        return None;
+    }
+    let all = toks[..=end].to_vec();
+    resolve_relative(&all, [0, 0, 0, 255])?;
+    Some((all, end + 1))
+}
+
+/// The colour of a relative colour from [`deferred_relative`] for the element colour `current`.
+#[inline(never)]
+pub(crate) fn resolve_relative(toks: &[Token], current: [u8; 4]) -> Option<[u8; 4]> {
+    let [r, g, b, a] = current;
+    let (raw, _) = parse_raw_with(toks, 0, Some(Raw::srgb8(r, g, b, a)))?;
+    Some(raw.to_rgba8())
+}
+
+/// Splits `toks` into top-level items: a function call with its arguments is one item.
+fn split_items(toks: &[Token]) -> Option<Vec<&[Token]>> {
+    let mut items = Vec::new();
+    let mut i = 0;
+    while i < toks.len() {
+        let n = match &toks[i] {
+            Token::Function(_) | Token::LParen => matching_rparen(&toks[i..])? + 1,
+            Token::Comma | Token::RParen => return None,
+            _ => 1,
+        };
+        items.push(&toks[i..i + n]);
+        i += n;
+    }
+    Some(items)
+}
+
+/// A component of a relative colour: `none`, a keyword, a number or percentage (a hue may be an
+/// angle), or a math function over numbers, percentages and the keywords. `pct_ref` is the
+/// value of 100%.
+struct Channel<'a> {
+    keywords: &'a [(&'static str, f64)],
+    pct_ref: f64,
+    lo: f64,
+    hi: f64,
+    hue: bool,
+}
+
+impl Channel<'_> {
+    #[inline(never)]
+    fn eval(&self, item: &[Token]) -> Option<Option<f64>> {
+        let keyword = |t: &Token| match t {
+            Token::Ident(i) => self
+                .keywords
+                .iter()
+                .find(|(k, _)| i.eq_ignore_ascii_case(k))
+                .map(|(_, v)| *v),
+            _ => None,
+        };
+        let v = match item {
+            [t] if is_none(t) => return Some(None),
+            [t] if keyword(t).is_some() => keyword(t)?,
+            [Token::Number { value, .. }] => *value,
+            [Token::Percentage(p)] if !self.hue => p / 100.0 * self.pct_ref,
+            [t @ Token::Dimension { .. }] if self.hue => parse_hue(t)?,
+            [Token::Function(_), ..] => {
+                let subst: Vec<Token> = item
+                    .iter()
+                    .map(|t| match keyword(t) {
+                        Some(v) => Token::Number {
+                            value: v,
+                            is_int: false,
+                        },
+                        None => t.clone(),
+                    })
+                    .collect();
+                match parse_math(&subst)? {
+                    CalcValue::Number(n) => n,
+                    CalcValue::Dim(c) => match c.single_unit()? {
+                        (PCT_INDEX, p) if !self.hue => p / 100.0 * self.pct_ref,
+                        _ => return None,
+                    },
+                }
+            }
+            _ => return None,
+        };
+        if v.is_nan() {
+            return Some(Some(0.0));
+        }
+        Some(Some(if self.hue && v.is_finite() {
+            v.rem_euclid(360.0)
+        } else {
+            v.clamp(self.lo, self.hi)
+        }))
+    }
+}
+
+/// `<fn>(from <color> c1 c2 c3 [/ alpha]?)` (Color 5 §4): the origin colour is converted to the
+/// function's space and its channels are available as keywords (`r g b`, `h s l`, `h w b`,
+/// `l a b`, `l c h`, `x y z`, and `alpha` everywhere) in each component, also inside math
+/// functions. `inner` is what follows `from`. A `none` origin channel reads as 0. Angles inside
+/// math functions are not supported (hue arithmetic uses plain numbers).
+#[inline(never)]
+fn parse_relative(name: &str, inner: &[Token], depth: usize, current: Option<Raw>) -> Option<Raw> {
+    if depth >= MAX_RELATIVE_DEPTH {
+        return None;
+    }
+    let (origin, n) = match inner.first()? {
+        Token::Ident(i) if i.eq_ignore_ascii_case("currentcolor") => (current?, 1),
+        _ => parse_raw_with(inner, depth + 1, current)?,
+    };
+    let items = split_items(&inner[n..])?;
+    let (ch, alpha): (&[&[Token]], Option<&[Token]>) =
+        match items.iter().position(|i| matches!(i, [Token::Delim('/')])) {
+            Some(s) if items.len() == s + 2 => (&items[..s], Some(items[s + 1])),
+            Some(_) => return None,
+            None => (&items[..], None),
+        };
+    let (space, names): (Space, [&'static str; 3]) = match name {
+        "rgb" | "rgba" => (Space::Srgb, ["r", "g", "b"]),
+        "hsl" | "hsla" => (Space::Hsl, ["h", "s", "l"]),
+        "hwb" => (Space::Hwb, ["h", "w", "b"]),
+        "lab" => (Space::Lab, ["l", "a", "b"]),
+        "lch" => (Space::Lch, ["l", "c", "h"]),
+        "oklab" => (Space::Oklab, ["l", "a", "b"]),
+        "oklch" => (Space::Oklch, ["l", "c", "h"]),
+        "color" => {
+            let [Token::Ident(sp)] = *ch.first()? else {
+                return None;
+            };
+            match sp.to_ascii_lowercase().as_str() {
+                "srgb" => (Space::Srgb, ["r", "g", "b"]),
+                "srgb-linear" => (Space::SrgbLinear, ["r", "g", "b"]),
+                "display-p3" => (Space::DisplayP3, ["r", "g", "b"]),
+                "display-p3-linear" => (Space::DisplayP3Linear, ["r", "g", "b"]),
+                "a98-rgb" => (Space::A98Rgb, ["r", "g", "b"]),
+                "prophoto-rgb" => (Space::ProphotoRgb, ["r", "g", "b"]),
+                "rec2020" => (Space::Rec2020, ["r", "g", "b"]),
+                "xyz" | "xyz-d65" => (Space::XyzD65, ["x", "y", "z"]),
+                "xyz-d50" => (Space::XyzD50, ["x", "y", "z"]),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    let ch = if name == "color" { &ch[1..] } else { ch };
+    if ch.len() != 3 {
+        return None;
+    }
+    let o = to_space(&origin, space).map(|v| v.unwrap_or(0.0));
+    let oa = origin.a.unwrap_or(0.0).clamp(0.0, 1.0);
+    // `rgb()` components are 0..255; everything else uses the unit of its `Raw` components.
+    let k = if matches!(name, "rgb" | "rgba") {
+        255.0
+    } else {
+        1.0
+    };
+    let big = f64::MAX;
+    let mut keywords: Vec<(&'static str, f64)> = (0..3).map(|i| (names[i], o[i] * k)).collect();
+    keywords.push(("alpha", oa));
+    // (percentage reference, lo, hi, is a hue) per component.
+    let spec: [(f64, f64, f64, bool); 3] = match name {
+        "rgb" | "rgba" => [(255.0, 0.0, 255.0, false); 3],
+        "hsl" | "hsla" | "hwb" => [
+            (360.0, 0.0, 360.0, true),
+            (100.0, 0.0, 100.0, false),
+            (100.0, 0.0, 100.0, false),
+        ],
+        "lab" => [
+            (100.0, 0.0, 100.0, false),
+            (125.0, -big, big, false),
+            (125.0, -big, big, false),
+        ],
+        "lch" => [
+            (100.0, 0.0, 100.0, false),
+            (150.0, 0.0, big, false),
+            (360.0, 0.0, 360.0, true),
+        ],
+        "oklab" => [
+            (1.0, 0.0, 1.0, false),
+            (0.4, -big, big, false),
+            (0.4, -big, big, false),
+        ],
+        "oklch" => [
+            (1.0, 0.0, 1.0, false),
+            (0.4, 0.0, big, false),
+            (360.0, 0.0, 360.0, true),
+        ],
+        _ => [(1.0, -big, big, false); 3],
+    };
+    let mut c = [None; 3];
+    for i in 0..3 {
+        let (pct_ref, lo, hi, hue) = spec[i];
+        let chan = Channel {
+            keywords: &keywords,
+            pct_ref,
+            lo,
+            hi,
+            hue,
+        };
+        c[i] = chan.eval(ch[i])?.map(|v| v / k);
+    }
+    let a = match alpha {
+        None => Some(oa),
+        Some(item) => Channel {
+            keywords: &keywords,
+            pct_ref: 1.0,
+            lo: 0.0,
+            hi: 1.0,
+            hue: false,
+        }
+        .eval(item)?,
+    };
+    Some(Raw { space, c, a })
 }
 
 fn parse_color_mix(inner: &[Token], depth: usize) -> Option<Raw> {
@@ -1021,6 +1271,120 @@ mod tests {
     }
 
     #[test]
+    fn relative_colours() {
+        near("rgb(from red r g b)", [255, 0, 0, 255], 0);
+        near("rgb(from #102030 b g r)", [0x30, 0x20, 0x10, 255], 0);
+        near("rgb(from #102030 r g b / 50%)", [0x10, 0x20, 0x30, 128], 0);
+        near(
+            "rgb(from rgb(10 20 30 / 0.5) r g b / alpha)",
+            [10, 20, 30, 128],
+            0,
+        );
+        near("rgb(from red 0 g calc(r / 2))", [0, 0, 128, 255], 1);
+        near("rgb(from red r calc(g + 100) 0)", [255, 100, 0, 255], 0);
+        near("rgb(from red 300 -5 b)", [255, 0, 0, 255], 0);
+        near("rgb(from white calc(r * 2) 0 0)", [255, 0, 0, 255], 0);
+        near("rgb(from red 50% 0 0)", [128, 0, 0, 255], 0);
+        near("rgb(from blue none g b)", [0, 0, 255, 255], 0);
+        near("hsl(from red h s l)", [255, 0, 0, 255], 1);
+        near("hsl(from red calc(h + 120) s l)", [0, 255, 0, 255], 1);
+        near("hsl(from red h s calc(l / 2))", [128, 0, 0, 255], 1);
+        near("hwb(from red h w b)", [255, 0, 0, 255], 1);
+        near("hwb(from red h 50% b)", [255, 128, 128, 255], 1);
+        near("lab(from red l a b)", [255, 0, 0, 255], 2);
+        near("lch(from #0000ff l c calc(h + 0))", [0, 0, 255, 255], 3);
+        near("oklab(from #00ff00 l a b)", [0, 255, 0, 255], 2);
+        near("oklch(from #336699 l c h)", [0x33, 0x66, 0x99, 255], 2);
+        near("oklch(from #336699 calc(l * 0) c h)", [0, 0, 0, 255], 0);
+        near("color(from red srgb r g b)", [255, 0, 0, 255], 0);
+        near("color(from red srgb g r b)", [0, 255, 0, 255], 0);
+        near("color(from red xyz x y z)", [255, 0, 0, 255], 2);
+        near(
+            "color(from #123456 display-p3 r g b)",
+            [0x12, 0x34, 0x56, 255],
+            2,
+        );
+        // The origin may itself be relative; a keyword is case-insensitive.
+        near("rgb(from rgb(from red b g r) R G B)", [0, 0, 255, 255], 0);
+        near(
+            "rgb(from color-mix(in srgb, red, blue) r g b)",
+            [128, 0, 128, 255],
+            1,
+        );
+    }
+
+    #[test]
+    fn relative_currentcolor_is_deferred() {
+        let toks: Vec<_> = tokenize("rgb(from currentcolor b g r)")
+            .into_iter()
+            .filter(|t| !matches!(t, Token::Whitespace))
+            .collect();
+        let (c, n) = parse_color(&toks).unwrap();
+        assert_eq!(n, toks.len());
+        let got = c.resolve(Color {
+            r: 1,
+            g: 2,
+            b: 3,
+            a: 255,
+        });
+        assert_eq!((got.r, got.g, got.b), (3, 2, 1));
+        let got = c.resolve(Color {
+            r: 9,
+            g: 8,
+            b: 7,
+            a: 255,
+        });
+        assert_eq!((got.r, got.g, got.b), (7, 8, 9));
+        // It cannot be mixed, since the mix would have to defer it too.
+        assert_eq!(
+            col("color-mix(in srgb, rgb(from currentcolor r g b), blue)"),
+            None
+        );
+        assert_eq!(col("rgb(from currentcolor r g b)"), None);
+    }
+
+    #[test]
+    fn invalid_relative_forms() {
+        for bad in [
+            "rgb(from r g b)",
+            "rgb(from red r g)",
+            "rgb(from red r g b b)",
+            "rgb(from red r g b /)",
+            "rgb(from red r g b / alpha alpha)",
+            "rgb(from red, r, g, b)",
+            "rgb(from red x g b)",
+            "rgb(from red h g b)",
+            "hsl(from red r g b)",
+            "lab(from red l a)",
+            "lab(from red l a b c)",
+            "lch(from red l c 50%)",
+            "color(from red r g b)",
+            "color(from red foo r g b)",
+            "color(from red xyz r g b)",
+            "rgb(from red r g calc(b + 1deg))",
+            "rgb(from red r g calc(x))",
+            "rgb(from notacolour r g b)",
+            "rgb(from from r g b)",
+        ] {
+            assert_eq!(col(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn relative_nesting_is_capped() {
+        let mut s = String::from("red");
+        for _ in 0..30 {
+            s = format!("rgb(from {s} r g b)");
+        }
+        assert_eq!(col(&s), None);
+        let mut s = String::from("currentcolor");
+        for _ in 0..30 {
+            s = format!("rgb(from {s} r g b)");
+        }
+        assert_eq!(col(&s), None);
+    }
+
+    #[test]
     fn invalid_forms() {
         for bad in [
             "hwb(120, 0%, 0%)",
@@ -1033,10 +1397,6 @@ mod tests {
             "lab(50% 0 0deg)",
             "lch(50% 0 50%)",
             "oklch(0.5 0.1)",
-            "oklab(from red l a b)",
-            "oklch(from #fff l c h)",
-            "hwb(from red h w b)",
-            "color(from red srgb r g b)",
             "color(srgb 1 0)",
             "color(srgb 1 0 0 0)",
             "color(srgb, 1, 0, 0)",
@@ -1194,8 +1554,8 @@ mod tests {
             "color-mix(in srgb, notacolor, blue)",
             "color-mix(in srgb, red, blue",
             "color-mix(in srgb red, blue)",
-            "color-mix(in srgb, color(from red srgb r g b), blue)",
-            "color-mix(in srgb, oklab(from red l a b), blue)",
+            "color-mix(in srgb, color(from currentcolor srgb r g b), blue)",
+            "color-mix(in srgb, oklab(from currentcolor l a b), blue)",
             "color-mix(in srgb, lab(50%, 0, 0), blue)",
             "color-mix(in srgb,, red, blue)",
             "color-mix()",

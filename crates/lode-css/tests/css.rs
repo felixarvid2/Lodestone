@@ -6415,7 +6415,11 @@ fn modern_colour_functions_work_wherever_colours_do() {
     );
     assert_eq!(one("color: lime; color: lab(50%, 0, 0)").color, lime);
     assert_eq!(
-        one("color: lime; color: color(from red srgb r g b)").color,
+        one("color: lime; color: color(from red srgb r g)").color,
+        lime
+    );
+    assert_eq!(
+        one("color: lime; color: color(from red srgb g r b)").color,
         lime
     );
     assert_eq!(
@@ -6911,4 +6915,97 @@ fn author_stylesheets_with_visits_links_in_tree_order() {
     assert_eq!(counts, [1, 3, 2]);
     // Without a callback links add nothing.
     assert_eq!(author_stylesheets(&d).len(), 2);
+}
+
+// ---------- relative colours with currentcolor as origin ----------
+
+#[test]
+fn relative_currentcolor_resolves_per_element() {
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("id", "o")]);
+    let inner = el(&mut d, outer, "div", &[("id", "i")]);
+    let st = only(
+        &d,
+        "#o { color: rgb(255 0 0); background-color: rgb(from currentcolor b g r); \
+         border: 2px solid lab(from currentcolor l a b); \
+         box-shadow: 1px 1px rgb(from currentcolor r g b) } \
+         #i { color: rgb(0 128 0); background-color: inherit; border-color: inherit; \
+         border-style: solid }",
+    );
+    let (o, i) = (st.get(outer).unwrap(), st.get(inner).unwrap());
+    assert_eq!(o.background_color, Color::rgb(0, 0, 255));
+    // The inherited value is the relative colour itself, resolved against the child's colour.
+    assert_eq!(i.background_color, Color::rgb(0, 128, 0));
+    let near = |a: Color, b: Color| {
+        [(a.r, b.r), (a.g, b.g), (a.b, b.b)]
+            .iter()
+            .all(|(x, y)| x.abs_diff(*y) <= 2)
+    };
+    assert!(
+        near(o.border_color.top, Color::rgb(255, 0, 0)),
+        "{:?}",
+        o.border_color
+    );
+    assert!(
+        near(i.border_color.top, Color::rgb(0, 128, 0)),
+        "{:?}",
+        i.border_color
+    );
+    assert_eq!(o.box_shadow[0].color, Some(Color::rgb(255, 0, 0)));
+    // `color` itself resolves against the inherited colour.
+    let st = only(
+        &d,
+        "#o { color: rgb(10 20 30) } #i { color: rgb(from currentcolor b g r) }",
+    );
+    assert_eq!(st.get(inner).unwrap().color, Color::rgb(30, 20, 10));
+}
+
+// ---------- calc() in positions, and percentages that cancel ----------
+
+#[test]
+fn calc_in_gradient_positions() {
+    let g = gradients(
+        "background-image: radial-gradient(circle 10px at calc(50px + 50%) calc(100% - 30px), red, blue)",
+    );
+    let GradientKind::Radial { center, .. } = &g[0].kind else {
+        panic!("{:?}", g[0].kind);
+    };
+    assert_eq!(
+        *center,
+        GradientPoint {
+            x_percent: 50.0,
+            x_px: 50.0,
+            y_percent: 100.0,
+            y_px: -30.0,
+        }
+    );
+    // Only the one- and two-value forms take calc(); a calc() with a number is invalid.
+    for bad in [
+        "radial-gradient(circle at right calc(10px) top, red, blue)",
+        "radial-gradient(circle at calc(1) 10px, red, blue)",
+        "radial-gradient(circle at calc(1px +) 10px, red, blue)",
+    ] {
+        assert!(
+            gradients(&format!("background-image: {bad}")).is_empty(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn percentages_that_cancel_still_depend_on_the_basis() {
+    // `10% - 10%` is 0 only when the basis is known: against an indefinite one the height is auto.
+    let s = one("height: calc(40px + 10% - 10%)");
+    assert!(
+        matches!(s.height, LengthPercentageAuto::Calc(_)),
+        "{:?}",
+        s.height
+    );
+    let s = one("height: calc(40px)");
+    assert_eq!(s.height, px(40.0));
+    // Not a length where percentages are not allowed.
+    assert_eq!(
+        one("color: lime; outline-offset: calc(1px + 5% - 5%)").color,
+        Color::rgb(0, 255, 0)
+    );
 }

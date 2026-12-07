@@ -139,7 +139,7 @@ demo = "queries"
 [[category.feature]]
 name = "`calc()`, `min()`, `max()`, `clamp()`"
 status = "partial"
-note = "Lengths, percentages and numbers in sizes, margins, padding, borders, font-size, line-height, radius; also round(), mod(), rem(), abs(), sign() and the constants e, pi, infinity, NaN (no nesting of non-linear terms in lengths, no trig/pow/sqrt/log); no calc in non-length properties"
+note = "Lengths, percentages and numbers in sizes, margins, padding, borders, font-size, line-height, radius; also round(), mod(), rem(), abs(), sign() and the constants e, pi, infinity, NaN (no nesting of non-linear terms in lengths, no trig/pow/sqrt/log); no calc in non-length properties; a percentage that cancels (`10% - 10%`) still counts as a percentage (auto against an indefinite basis); calc() of lengths in media-query width/height features (negative clamps to 0) and in gradient/background `<position>` values (at most two units besides the percentage; not in the edge-offset forms); no attr()"
 demo = "boxmodel"
 
 [[category.feature]]
@@ -160,7 +160,7 @@ status = "supported"
 [[category.feature]]
 name = "Colors: `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color-mix()`"
 status = "partial"
-note = "Modern syntax only (none, percentages, hue units, / alpha); color-mix in srgb, srgb-linear, lab, lch, oklab, oklch, hsl, hwb with hue methods. `color()` with srgb, srgb-linear, display-p3(-linear), a98-rgb, prophoto-rgb, rec2020, xyz, xyz-d50, xyz-d65; out-of-gamut colours use the CSS gamut mapping algorithm; system colours (fixed light scheme); `currentcolor` in color-mix, relative colour syntax and legacy commas are invalid"
+note = "Modern syntax only (none, percentages, hue units, / alpha); color-mix in srgb, srgb-linear, lab, lch, oklab, oklch, hsl, hwb with hue methods. `color()` with srgb, srgb-linear, display-p3(-linear), a98-rgb, prophoto-rgb, rec2020, xyz, xyz-d50, xyz-d65; out-of-gamut colours use the CSS gamut mapping algorithm; system colours (fixed light scheme); `currentcolor` in color-mix and legacy commas are invalid. Relative colour syntax (`rgb|hsl|hwb|lab|lch|oklab|oklch(from <color> ...)` and `color(from <color> <space> ...)`) with channel keywords, also inside calc(); `currentcolor` as origin resolves against the element's own color (inherited unresolved by background and border colours); no angle units inside calc() there"
 demo = "color"
 
 [[category.feature]]

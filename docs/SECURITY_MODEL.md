@@ -296,6 +296,11 @@ In place or being built:
   - Colour functions: `color-mix()` nests at most 8 levels (`MAX_MIX_DEPTH`; deeper is invalid) and
     takes exactly two operands, so parsing stays linear per level; all components are checked finite
     or clamped before conversion, which is a fixed number of matrix products with no loops.
+  - Relative colours (`rgb(from ...)` etc.): at most 8 nested origins (`MAX_RELATIVE_DEPTH`) and 256
+    tokens for one whose origin is `currentcolor` (`MAX_RELATIVE_TOKENS`, kept per declaration and
+    per inherited background/border colour); the `calc()` inside them keeps the usual 16-level and
+    64-term caps. `calc()` in media-query length features is the same parser (no extra loops); a
+    `calc()` gradient position keeps at most two distinct units besides the percentage.
   - `clip-path`: a `polygon()` with more than 1024 points (`lode_css::MAX_CLIP_PATH_POINTS`) makes
     the declaration invalid; `url()`, `path()` and the SVG boxes are invalid. Resolved coordinates
     and radii are clamped to ±1e7 px and non-finite values to 0. A clip-path group is one offscreen

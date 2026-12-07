@@ -3355,7 +3355,11 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
         "border-color" => {
             let v = box_values(toks, color_one)?;
             for s in SIDES {
-                spec(out, Prop::border_color(s), Value::Color(v[s as usize]));
+                spec(
+                    out,
+                    Prop::border_color(s),
+                    Value::Color(v[s as usize].clone()),
+                );
             }
         }
         "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width" => {
@@ -3435,7 +3439,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             for &side in sides {
                 spec(out, Prop::border_width(side), Value::BorderWidth(w.clone()));
                 spec(out, Prop::border_style(side), Value::BorderStyle(s));
-                spec(out, Prop::border_color(side), Value::Color(c));
+                spec(out, Prop::border_color(side), Value::Color(c.clone()));
             }
             if name == "border" {
                 // The `border` shorthand also resets `border-image` (CSS Backgrounds 3 §4.4).
