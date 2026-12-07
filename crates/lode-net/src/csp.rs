@@ -5,6 +5,10 @@
 //! Lodestone runs no scripts, so the script directives are not parsed (they are unknown
 //! directives and ignored, as the spec says for unknown names).
 //!
+//! `frame-ancestors` is parsed for header policies only ([`Csp::allows_ancestors`]; a `<meta>`
+//! policy never carries one, CSP 3 §3.3). It is kept apart from the load checks, so a policy that
+//! only has it is [empty](Csp::is_empty) for them.
+//!
 //! Directives: `default-src`, `style-src`, `style-src-elem`, `style-src-attr`, `img-src`,
 //! `font-src`, `frame-src`, `child-src` with the fallback chains of the spec (`style-src-elem` ->
 //! `style-src` -> `default-src`, and so on; `frame-src` -> `child-src` -> `default-src`); a directive missing from a chain allows. Source expressions:
@@ -260,6 +264,20 @@ fn hex(b: u8) -> Option<u8> {
     (b as char).to_digit(16).map(|d| d as u8)
 }
 
+/// The URL's origin as a URL (`https://a.test:8443/`) for `http(s)`; other schemes as they are.
+fn origin_of_url(url: &Url) -> Url {
+    if matches!(url.scheme(), "http" | "https") {
+        let mut o = url.clone();
+        let _ = o.set_username("");
+        let _ = o.set_password(None);
+        o.set_path("/");
+        o.set_query(None);
+        o.set_fragment(None);
+        return o;
+    }
+    url.clone()
+}
+
 /// Scheme-part matching: equal, or an `http` source with an `https` URL (the upgrade).
 fn scheme_matches(source: &str, url_scheme: &str) -> bool {
     source == url_scheme || (source == "http" && url_scheme == "https")
@@ -371,6 +389,9 @@ pub enum InlineStyle<'a> {
 struct Policy {
     directives: Vec<(Directive, SourceList)>,
     upgrade_insecure_requests: bool,
+    /// `frame-ancestors`: not a load check, so kept apart from `directives` ([`Csp`] moves it to
+    /// its own list when the policy is added).
+    frame_ancestors: Option<SourceList>,
 }
 
 impl Policy {
@@ -378,6 +399,8 @@ impl Policy {
         Policy {
             directives: vec![(Directive::Default, SourceList::none())],
             upgrade_insecure_requests: false,
+            // Fail closed: a policy that was too big to read forbids being framed too.
+            frame_ancestors: Some(SourceList::none()),
         }
     }
 
@@ -409,8 +432,16 @@ impl Policy {
                     policy.upgrade_insecure_requests = true;
                     continue;
                 }
-                // Unknown directives (including script ones, `frame-ancestors`, `sandbox`,
-                // `report-uri`) are ignored.
+                "frame-ancestors" => {
+                    // The first duplicate counts.
+                    if policy.frame_ancestors.is_none() {
+                        let tokens: Vec<&str> = tokens.collect();
+                        policy.frame_ancestors = Some(SourceList::parse(&tokens));
+                    }
+                    continue;
+                }
+                // Unknown directives (including script ones, `sandbox`, `report-uri`) are
+                // ignored.
                 _ => continue,
             };
             // A duplicate directive is ignored: the first one counts.
@@ -479,6 +510,9 @@ impl Policy {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Csp {
     policies: Vec<Policy>,
+    /// The `frame-ancestors` source list of each header policy that has the directive (see
+    /// [`Csp::allows_ancestors`]); a `<meta>` policy never adds one.
+    ancestors: Vec<SourceList>,
 }
 
 impl Csp {
@@ -494,14 +528,17 @@ impl Csp {
     }
 
     /// The policies of a `<meta http-equiv="Content-Security-Policy" content>` value. Directives
-    /// a meta policy must ignore (`frame-ancestors`, `report-uri`, `sandbox`) are not enforced
-    /// by this engine in any form, so the parse is the header parse.
+    /// a meta policy must ignore (`frame-ancestors`, CSP 3 §3.3) are dropped; `report-uri` and
+    /// `sandbox` are not enforced by this engine in any form.
     pub fn parse_meta(content: &str) -> Csp {
-        Csp::parse_headers([content])
+        let mut csp = Csp::parse_headers([content]);
+        csp.ancestors.clear();
+        csp
     }
 
     fn add_value(&mut self, value: &str) {
         if value.len() > MAX_HEADER_BYTES {
+            self.push_ancestors(Some(SourceList::none()));
             self.push(Policy::block_all());
             return;
         }
@@ -509,11 +546,23 @@ impl Csp {
             if text.trim().is_empty() {
                 continue;
             }
-            let policy = Policy::parse(text);
+            let mut policy = Policy::parse(text);
+            self.push_ancestors(policy.frame_ancestors.take());
             if policy.directives.is_empty() && !policy.upgrade_insecure_requests {
                 continue;
             }
             self.push(policy);
+        }
+    }
+
+    /// Keeps a policy's `frame-ancestors` list; past [`MAX_POLICIES`] one `'none'` list stands
+    /// for all the rest.
+    fn push_ancestors(&mut self, list: Option<SourceList>) {
+        let Some(list) = list else { return };
+        match self.ancestors.len() {
+            n if n < MAX_POLICIES => self.ancestors.push(list),
+            MAX_POLICIES => self.ancestors.push(SourceList::none()),
+            _ => {}
         }
     }
 
@@ -525,11 +574,34 @@ impl Csp {
         }
     }
 
-    /// Adds the policies of `other` (a meta policy after the header ones), within the cap.
+    /// Adds the policies of `other` (a meta policy after the header ones), within the cap. Its
+    /// `frame-ancestors` lists are not taken: only a header can set them.
     pub fn extend(&mut self, other: Csp) {
         for p in other.policies {
             self.push(p);
         }
+    }
+
+    /// Whether a header policy has a `frame-ancestors` directive. Then `X-Frame-Options` is
+    /// ignored (CSP 3 §6.4.2).
+    pub fn has_frame_ancestors(&self) -> bool {
+        !self.ancestors.is_empty()
+    }
+
+    /// CSP 3 §6.4.2 "Does frame-ancestors allow navigation": whether every `frame-ancestors`
+    /// list allows every URL of `ancestors` (the embedding documents, the parent first or last,
+    /// the order does not matter) to embed `document`, the framed document's own URL (what
+    /// `'self'` and scheme-less sources are relative to). An ancestor is matched by its origin,
+    /// so the path of a source expression only matches an ancestor whose origin has that path
+    /// (never, for `http(s)`); an ancestor that is not `http(s)` (`data:`, `about:`) matches
+    /// only a `*` of the same scheme or an explicit scheme source. No list: always allowed.
+    /// Bounded by the caps: at most [`MAX_POLICIES`] + 1 lists of [`MAX_SOURCES`] sources.
+    pub fn allows_ancestors(&self, document: &Url, ancestors: &[Url]) -> bool {
+        self.ancestors.iter().all(|list| {
+            ancestors
+                .iter()
+                .all(|a| list.matches(&origin_of_url(a), document, false))
+        })
     }
 
     /// No policy: nothing is restricted.
@@ -948,5 +1020,112 @@ mod tests {
             let _ = img(&c, "https://a.test/x");
             let _ = c.allows_inline(InlineStyle::Attribute);
         }
+    }
+
+    fn ancestors(c: &Csp, doc: &str, chain: &[&str]) -> bool {
+        let chain: Vec<Url> = chain.iter().map(|s| u(s)).collect();
+        c.allows_ancestors(&u(doc), &chain)
+    }
+
+    #[test]
+    fn frame_ancestors_match_every_ancestor_by_origin() {
+        let doc = "https://b.test/f";
+        let page = "https://a.test/dir/page?q#x";
+        assert!(ancestors(&csp("img-src *"), doc, &[page]));
+        assert!(!csp("img-src *").has_frame_ancestors());
+        let c = csp("frame-ancestors 'none'");
+        assert!(c.has_frame_ancestors());
+        assert!(!ancestors(&c, doc, &[page]));
+        // No ancestors (a top-level document): nothing to check.
+        assert!(ancestors(&c, doc, &[]));
+        // `'self'` is the framed document's origin.
+        let c = csp("frame-ancestors 'self'");
+        assert!(!ancestors(&c, doc, &[page]));
+        assert!(ancestors(&c, "https://a.test/f", &[page]));
+        // Hosts, wildcards and ports; the ancestor's path is not part of the match.
+        let c = csp("frame-ancestors https://a.test");
+        assert!(ancestors(&c, doc, &[page]));
+        assert!(!ancestors(&c, doc, &["https://a.test:8443/"]));
+        assert!(!ancestors(&c, doc, &["http://a.test/"]));
+        assert!(ancestors(
+            &csp("frame-ancestors *.a.test a.test"),
+            doc,
+            &["https://x.a.test/"]
+        ));
+        assert!(ancestors(&csp("frame-ancestors *"), doc, &[page]));
+        assert!(ancestors(&csp("frame-ancestors https:"), doc, &[page]));
+        // Every ancestor of the chain must match, not only the parent.
+        let c = csp("frame-ancestors https://a.test");
+        assert!(ancestors(&c, doc, &["https://a.test/", "https://a.test/x"]));
+        assert!(!ancestors(
+            &c,
+            doc,
+            &["https://evil.test/", "https://a.test/x"]
+        ));
+        assert!(!ancestors(
+            &c,
+            doc,
+            &["https://a.test/", "https://evil.test/"]
+        ));
+        // A source with a path never matches an origin.
+        assert!(!ancestors(
+            &csp("frame-ancestors https://a.test/dir/"),
+            doc,
+            &[page]
+        ));
+        // Opaque ancestors only match `data:` or nothing else.
+        assert!(!ancestors(
+            &csp("frame-ancestors *"),
+            doc,
+            &["data:text/html,x"]
+        ));
+        assert!(ancestors(
+            &csp("frame-ancestors data:"),
+            doc,
+            &["data:text/html,x"]
+        ));
+        // Every policy must allow; the first duplicate directive counts.
+        let c = Csp::parse_headers([
+            "frame-ancestors https://a.test",
+            "frame-ancestors https://c.test",
+        ]);
+        assert!(!ancestors(&c, doc, &[page]));
+        let c = csp("frame-ancestors 'none'; frame-ancestors *");
+        assert!(!ancestors(&c, doc, &[page]));
+        let c = csp("frame-ancestors https://a.test, frame-ancestors 'self'");
+        assert!(!ancestors(&c, doc, &[page]));
+    }
+
+    #[test]
+    fn frame_ancestors_is_ignored_in_meta_and_fails_closed_over_the_caps() {
+        let m = Csp::parse_meta("frame-ancestors 'none'; img-src 'none'");
+        assert!(!m.has_frame_ancestors());
+        assert!(ancestors(&m, "https://b.test/", &["https://a.test/"]));
+        let mut c = Csp::default();
+        c.extend(m);
+        assert!(!c.has_frame_ancestors());
+        // Over a size or count cap the policy blocks framing.
+        let huge = format!(
+            "frame-ancestors *; img-src {}",
+            "a".repeat(MAX_HEADER_BYTES)
+        );
+        assert!(!ancestors(
+            &csp(&huge),
+            "https://b.test/",
+            &["https://a.test/"]
+        ));
+        let many: Vec<String> = (0..70).map(|i| format!("h{i}.test")).collect();
+        let c = csp(&format!("frame-ancestors {}", many.join(" ")));
+        assert!(!ancestors(&c, "https://b.test/", &["https://h0.test/"]));
+        let dirs: Vec<String> = (0..40).map(|i| format!("x{i} y")).collect();
+        let c = csp(&format!("frame-ancestors *; {}", dirs.join("; ")));
+        assert!(!ancestors(&c, "https://b.test/", &["https://a.test/"]));
+        // Many policies: past the cap a `'none'` list stands for the rest.
+        let all: Vec<&str> = std::iter::repeat_n("frame-ancestors *", 40).collect();
+        let c = Csp::parse_headers([all.join(",").as_str()]);
+        assert!(!ancestors(&c, "https://b.test/", &["https://a.test/"]));
+        let sixteen: Vec<&str> = std::iter::repeat_n("frame-ancestors *", MAX_POLICIES).collect();
+        let c = Csp::parse_headers([sixteen.join(",").as_str()]);
+        assert!(ancestors(&c, "https://b.test/", &["https://a.test/"]));
     }
 }

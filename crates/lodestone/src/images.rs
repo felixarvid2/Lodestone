@@ -112,6 +112,9 @@ pub(crate) struct ImageNet {
     pub(crate) policy: Option<Arc<dyn ResourcePolicy>>,
     pub(crate) hub: Arc<WakeHub>,
     pub(crate) tx: Sender<ImageResult>,
+    /// The top-level document of the requests when it is not the loader's own (a frame's
+    /// document loads for the page that holds it); `None`: the loader's document.
+    pub(crate) top_url: Option<Url>,
 }
 
 /// A worker's answer for one image URL.
@@ -123,6 +126,13 @@ pub(crate) struct ImageResult {
     /// Bytes of the encoded body that were read (0 when the fetch failed first).
     encoded: u64,
     outcome: ImageOutcome,
+}
+
+impl ImageResult {
+    /// The loader (page or frame document) that started the fetch.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
 }
 
 enum ImageOutcome {
@@ -388,6 +398,11 @@ impl PageImages {
         self.stats.pending = self.loading.len();
     }
 
+    /// Identifies this loader's results ([`ImageResult::generation`]).
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// URLs whose fetch is queued or running.
     pub(crate) fn pending(&self) -> usize {
         self.loading.len()
@@ -595,6 +610,7 @@ impl PageImages {
                 self.generation,
                 (
                     self.document_url.clone(),
+                    net.top_url.clone(),
                     (next.url.clone(), next.cors),
                     next.fetch_url,
                     next.policy,
@@ -653,7 +669,13 @@ fn fetch_job(
     (hub, tx): (Arc<WakeHub>, Sender<ImageResult>),
     cancel: CancelToken,
     generation: u64,
-    (document_url, (url, cors), fetch_url, referrer_policy): (Url, Key, Url, ReferrerPolicy),
+    (document_url, top_url, (url, cors), fetch_url, referrer_policy): (
+        Url,
+        Option<Url>,
+        Key,
+        Url,
+        ReferrerPolicy,
+    ),
     decode: ImageLimits,
 ) -> Job {
     Box::new(move || {
@@ -662,7 +684,7 @@ fn fetch_job(
             fetch_image(
                 &*fetcher,
                 policy.as_deref(),
-                &document_url,
+                (&document_url, top_url.as_ref()),
                 (&fetch_url, cors),
                 referrer_policy,
                 &cancel,
@@ -694,7 +716,7 @@ fn fetch_job(
 fn fetch_image(
     fetcher: &dyn Fetcher,
     policy: Option<&dyn ResourcePolicy>,
-    document_url: &Url,
+    (document_url, top_url): (&Url, Option<&Url>),
     (url, cors): (&Url, CrossOrigin),
     referrer_policy: ReferrerPolicy,
     cancel: &CancelToken,
@@ -710,7 +732,7 @@ fn fetch_image(
     request.initiator = Some(Origin::of(document_url));
     // `<img crossorigin>`: `cors` mode (after the initiator is set).
     let mut request = cors.apply(request);
-    request.top_level_url = Some(document_url.clone());
+    request.top_level_url = Some(top_url.unwrap_or(document_url).clone());
     request.headers.push((
         "Accept".into(),
         "image/png,image/jpeg,image/gif,image/webp,image/*;q=0.8,*/*;q=0.5".into(),

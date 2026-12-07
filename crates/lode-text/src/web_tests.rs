@@ -265,3 +265,70 @@ fn the_face_cap_holds() {
     );
     assert_eq!(ctx.web_faces_loaded(), MAX_WEB_FACES);
 }
+
+#[test]
+fn linked_forks_get_their_own_id_ranges_and_the_page_context_finds_their_faces() {
+    let page = FontContext::with_bundled_fonts().fork();
+    page.add_web_face(
+        desc("Webby", (400, 400), WebStyle::Normal, &[]),
+        &font(MONO),
+    )
+    .unwrap();
+    let frame = page.fork_linked();
+    frame
+        .add_web_face(
+            desc("Webby", (400, 400), WebStyle::Normal, &[]),
+            &font(SERIF),
+        )
+        .unwrap();
+    let q = q(400, false);
+    let page_id = page.select_named(&q, &["Webby"]);
+    let frame_id = frame.select_named(&q, &["Webby"]);
+    // Same family name, different documents, different ids.
+    assert_ne!(page_id, frame_id);
+    assert!(frame.is_web(frame_id));
+    // The page paints the frame's text: it finds the frame's face by id, not its own.
+    let w = |ctx: &FontContext, id: FontId| ctx.shape(id, 20.0, "Hamburgefonstiv").width;
+    assert_eq!(w(&page, frame_id), w(&frame, frame_id));
+    assert_ne!(w(&page, page_id), w(&page, frame_id));
+    assert_eq!(page.metrics(frame_id, 20.0), frame.metrics(frame_id, 20.0));
+    // The frame's faces never match the page's families.
+    assert_eq!(page.web_faces_loaded(), 1);
+    assert_eq!(frame.web_faces_loaded(), 1);
+}
+
+#[test]
+fn id_ranges_are_reused_and_run_out_without_panicking() {
+    let page = FontContext::with_bundled_fonts().fork();
+    let f = font(SERIF);
+    let mut alive = Vec::new();
+    let mut ids = std::collections::HashSet::new();
+    // 191 ranges besides the page's; the rest of the forks accept no web face.
+    for i in 0..200 {
+        let frame = page.fork_linked();
+        let added = frame.add_web_face(desc("w", (400, 400), WebStyle::Normal, &[]), &f);
+        if i < 191 {
+            assert!(added.is_ok(), "fork {i}");
+            assert!(ids.insert(frame.select_named(&q(400, false), &["w"])));
+        } else {
+            assert_eq!(added, Err(WebFontError::TooMany), "fork {i}");
+        }
+        alive.push(frame);
+    }
+    // A dropped context gives its range back.
+    alive.truncate(100);
+    let again = page.fork_linked();
+    assert!(
+        again
+            .add_web_face(desc("w", (400, 400), WebStyle::Normal, &[]), &f)
+            .is_ok()
+    );
+    // An id of a dropped context finds no face; it never panics.
+    drop(alive);
+    drop(again);
+    assert!(
+        page.shape(FontId(0x4000 + 256 * 150), 12.0, "x")
+            .width
+            .is_finite()
+    );
+}

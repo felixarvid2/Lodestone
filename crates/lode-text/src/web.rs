@@ -30,6 +30,35 @@ pub const MAX_WOFF_TABLES: usize = 64;
 pub const MAX_WEB_FACES: usize = 256;
 /// The first [`FontId`](crate::FontId) of the web faces.
 pub(crate) const WEB_FONT_ID_BASE: u16 = 0x4000;
+/// Id ranges of [`MAX_WEB_FACES`] ids each that fit above [`WEB_FONT_ID_BASE`]: range 0 is the
+/// page's context, the others go to the contexts of its frames' documents
+/// ([`FontContext::fork_linked`](crate::FontContext::fork_linked)).
+pub(crate) const ID_RANGES: usize = (0x1_0000 - WEB_FONT_ID_BASE as usize) / MAX_WEB_FACES;
+
+/// What the contexts of one page (the page's and its frames') share: which id ranges are taken
+/// and the frames' contexts, so that the page's context can find the face behind any id of the
+/// display list it paints.
+pub(crate) struct Linked {
+    pub(crate) used: std::sync::Mutex<[bool; ID_RANGES]>,
+    pub(crate) children: std::sync::RwLock<Vec<std::sync::Weak<crate::FontContext>>>,
+}
+
+impl std::fmt::Debug for Linked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Linked").finish_non_exhaustive()
+    }
+}
+
+impl Linked {
+    pub(crate) fn new() -> Linked {
+        let mut used = [false; ID_RANGES];
+        used[0] = true;
+        Linked {
+            used: std::sync::Mutex::new(used),
+            children: std::sync::RwLock::default(),
+        }
+    }
+}
 
 /// Why a web font was refused.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -233,18 +262,39 @@ impl WebFace {
     }
 }
 
-/// The faces registered with one context, in declaration order.
-#[derive(Default)]
+/// The faces registered with one context, in declaration order. Their ids are `base` plus the
+/// index, at most `cap` of them (0 for a context that got no id range).
 pub(crate) struct WebFonts {
     pub(crate) faces: Vec<WebFace>,
+    pub(crate) base: u16,
+    cap: usize,
+}
+
+impl Default for WebFonts {
+    fn default() -> WebFonts {
+        WebFonts::with_range(WEB_FONT_ID_BASE, MAX_WEB_FACES)
+    }
 }
 
 impl WebFonts {
+    pub(crate) fn with_range(base: u16, cap: usize) -> WebFonts {
+        WebFonts {
+            faces: Vec::new(),
+            base,
+            cap,
+        }
+    }
+
+    /// The id of the face at index `i`.
+    pub(crate) fn id_of(&self, i: usize) -> Option<u16> {
+        self.base.checked_add(u16::try_from(i).ok()?)
+    }
+
     pub(crate) fn add(&mut self, desc: WebFaceDesc, font: &WebFont) -> Result<u16, WebFontError> {
-        if self.faces.len() >= MAX_WEB_FACES {
+        if self.faces.len() >= self.cap.min(MAX_WEB_FACES) {
             return Err(WebFontError::TooMany);
         }
-        let id = WEB_FONT_ID_BASE + self.faces.len() as u16;
+        let id = self.id_of(self.faces.len()).ok_or(WebFontError::TooMany)?;
         self.faces.push(WebFace {
             family: desc.family.to_ascii_lowercase(),
             weight: (desc.weight.0.clamp(1, 1000), desc.weight.1.clamp(1, 1000)),
@@ -257,8 +307,7 @@ impl WebFonts {
     }
 
     pub(crate) fn get(&self, id: u16) -> Option<&WebFace> {
-        self.faces
-            .get(usize::from(id.checked_sub(WEB_FONT_ID_BASE)?))
+        self.faces.get(usize::from(id.checked_sub(self.base)?))
     }
 
     pub(crate) fn has_family(&self, name: &str) -> bool {
