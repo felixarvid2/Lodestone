@@ -4433,6 +4433,220 @@ fn inline_box_split_over_three_lines_has_a_plain_middle_fragment() {
     assert!(approx(b[2].rect.width, 16.0 + 12.0));
 }
 
+/// [`wide_edges`] with `box-decoration-break: clone`.
+fn cloned(pad: f32) -> ComputedStyle {
+    ComputedStyle {
+        box_decoration_break: lode_css::BoxDecorationBreak::Clone,
+        ..wide_edges(pad)
+    }
+}
+
+#[test]
+fn inline_box_clone_puts_both_edges_on_every_line() {
+    // Edges are 10 padding + 2 border = 12 px each side, on both lines.
+    let (d, p, _) = span_in_p(80.0, cloned(10.0), "aa bb cc");
+    let t = d.layout();
+    let lines = &get(&t, p).lines;
+    assert_eq!(lines.len(), 2, "{:?}", line_texts(get(&t, p)));
+    let (a, b) = (&lines[0].inline_boxes[0], &lines[1].inline_boxes[0]);
+    // Line 1: "aa bb" with both edges.
+    assert!(approx(a.rect.x, 0.0) && approx(a.rect.width, 12.0 + 40.0 + 12.0));
+    assert_eq!((a.border.left, a.border.right), (2.0, 2.0));
+    // Line 2: the start edge pushes "cc" right, and the end edge follows it.
+    assert!(approx(b.rect.x, 0.0) && approx(b.rect.width, 12.0 + 16.0 + 12.0));
+    assert_eq!((b.border.left, b.border.right), (2.0, 2.0));
+    assert!(approx(lines[0].fragments[0].origin.x, 12.0));
+    assert!(approx(lines[1].fragments[0].origin.x, 12.0));
+}
+
+#[test]
+fn inline_box_clone_end_edge_makes_the_line_break_earlier() {
+    // 60 px fits "aa bb" after one start edge (slice, 12 + 40) but not after both edges
+    // (clone: 24 px of edges leave 36 px, so only "aa" fits).
+    let (d, p, _) = span_in_p(60.0, wide_edges(10.0), "aa bb cc");
+    let t = d.layout();
+    assert_eq!(line_texts(get(&t, p)), ["aa bb", "cc"]);
+
+    let (d, p, _) = span_in_p(60.0, cloned(10.0), "aa bb cc");
+    let t = d.layout();
+    let lines = &get(&t, p).lines;
+    assert_eq!(line_texts(get(&t, p)), ["aa", "bb", "cc"]);
+    // Every line, including the middle one, has both edges.
+    for line in lines {
+        let b = &line.inline_boxes[0];
+        assert_eq!((b.border.left, b.border.right), (2.0, 2.0), "{:?}", b.rect);
+        assert!(approx(b.rect.width, 12.0 + 16.0 + 12.0), "{:?}", b.rect);
+    }
+}
+
+#[test]
+fn inline_box_clone_margin_is_on_every_fragment_but_outside_the_painting() {
+    // Start and end edges are 4 margin + 12 padding and border = 16 px each.
+    let mut style = cloned(10.0);
+    style.margin = Edges {
+        top: LPA::Px(0.0),
+        right: LPA::Px(4.0),
+        bottom: LPA::Px(0.0),
+        left: LPA::Px(4.0),
+    };
+    let (mut d, p, _) = span_in_p(100.0, style, "ab");
+    d.text(p, "c");
+    let t = d.layout();
+    let line = &get(&t, p).lines[0];
+    let b = &line.inline_boxes[0];
+    // The background and border start after the margin and end before the other one.
+    assert!(approx(b.rect.x, 4.0) && approx(b.rect.width, 12.0 + 16.0 + 12.0));
+    let frag = |text: &str| line.fragments.iter().find(|f| f.text == text).unwrap();
+    assert!(approx(frag("ab").origin.x, 16.0));
+    assert!(approx(frag("c").origin.x, 48.0));
+}
+
+#[test]
+fn inline_box_clone_across_a_forced_break_has_both_edges_on_each_line() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, None);
+    let s = d.el(p, "span", cloned(10.0));
+    d.text(s, "aa");
+    d.el(s, "br", inline());
+    d.text(s, "bb");
+    let t = d.layout();
+    let lines = &get(&t, p).lines;
+    assert_eq!(line_texts(get(&t, p)), ["aa", "bb"]);
+    for line in lines {
+        let b = &line.inline_boxes[0];
+        assert!(approx(b.rect.x, 0.0) && approx(b.rect.width, 12.0 + 16.0 + 12.0));
+        assert_eq!((b.border.left, b.border.right), (2.0, 2.0));
+        assert!(approx(line.fragments[0].origin.x, 12.0));
+    }
+}
+
+#[test]
+fn nested_inline_boxes_clone_their_own_edges() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, None);
+    let outer = d.el(
+        p,
+        "span",
+        ComputedStyle {
+            box_decoration_break: lode_css::BoxDecorationBreak::Clone,
+            ..boxed_inline(3.0, 0.0)
+        },
+    );
+    let inner = d.el(
+        outer,
+        "b",
+        ComputedStyle {
+            box_decoration_break: lode_css::BoxDecorationBreak::Clone,
+            ..boxed_inline(5.0, 0.0)
+        },
+    );
+    d.text(inner, "x");
+    let t = d.layout();
+    let line = &get(&t, p).lines[0];
+    assert_eq!(line.inline_boxes.len(), 2);
+    // Outer: 3 + 5 + "x" (8) + 5 + 3; inner: 5 + 8 + 5.
+    assert!(approx(line.inline_boxes[0].rect.x, 0.0));
+    assert!(approx(
+        line.inline_boxes[0].rect.width,
+        3.0 + 5.0 + 8.0 + 5.0 + 3.0
+    ));
+    assert!(approx(line.inline_boxes[1].rect.x, 3.0));
+    assert!(approx(line.inline_boxes[1].rect.width, 5.0 + 8.0 + 5.0));
+    assert!(approx(line.fragments[0].origin.x, 8.0));
+}
+
+#[test]
+fn inline_box_clone_edges_are_aligned() {
+    // Centred: 12 + 8 + 12 px of box in a 100 px line leaves 30 px on the left.
+    let mut style = cloned(10.0);
+    style.padding = Edges {
+        top: LP::Px(0.0),
+        right: LP::Px(10.0),
+        bottom: LP::Px(0.0),
+        left: LP::Px(10.0),
+    };
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(
+        body,
+        "p",
+        ComputedStyle {
+            width: LPA::Px(100.0),
+            text_align: TextAlign::Center,
+            ..block()
+        },
+    );
+    let s = d.el(p, "span", style);
+    d.text(s, "ab");
+    let t = d.layout();
+    let line = &get(&t, p).lines[0];
+    let b = &line.inline_boxes[0];
+    assert!(approx(b.rect.x, 30.0) && approx(b.rect.width, 12.0 + 16.0 + 12.0));
+    assert!(approx(line.fragments[0].origin.x, 42.0));
+}
+
+#[test]
+fn inline_box_clone_falls_back_to_slice_in_a_bidi_paragraph() {
+    // A right-to-left block: the fragment's edges would have to follow the visual order of its
+    // content, so `clone` slices the box there (a documented deviation).
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(
+        body,
+        "p",
+        ComputedStyle {
+            width: LPA::Px(60.0),
+            direction: lode_css::Direction::Rtl,
+            ..block()
+        },
+    );
+    let s = d.el(p, "span", cloned(10.0));
+    d.text(s, "aa bb cc");
+    let t = d.layout();
+    let lines = &get(&t, p).lines;
+    // Sliced: the start edge is on the right of the first line and the end edge on the left
+    // of the last.
+    assert_eq!(
+        (
+            lines[0].inline_boxes[0].border.left,
+            lines[0].inline_boxes[0].border.right
+        ),
+        (0.0, 2.0)
+    );
+    assert_eq!(
+        (
+            lines[1].inline_boxes[0].border.left,
+            lines[1].inline_boxes[0].border.right
+        ),
+        (2.0, 0.0)
+    );
+}
+
+#[test]
+fn inline_box_slice_does_not_reserve_the_end_edge() {
+    // The same page as the clone test keeps "aa bb" on the first line when sliced.
+    let (d, p, _) = span_in_p(60.0, wide_edges(10.0), "aa bb cc");
+    let t = d.layout();
+    assert_eq!(line_texts(get(&t, p)), ["aa bb", "cc"]);
+    let lines = &get(&t, p).lines;
+    assert_eq!(
+        (
+            lines[0].inline_boxes[0].border.left,
+            lines[0].inline_boxes[0].border.right
+        ),
+        (2.0, 0.0)
+    );
+    assert_eq!(
+        (
+            lines[1].inline_boxes[0].border.left,
+            lines[1].inline_boxes[0].border.right
+        ),
+        (0.0, 2.0)
+    );
+}
+
 #[test]
 fn inline_box_fragments_are_capped_and_text_still_lays_out() {
     // 100 nested boxed spans over many lines: lines x depth would be far above the cap.

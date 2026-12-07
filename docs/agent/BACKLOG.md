@@ -1414,9 +1414,16 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   inline fragments; `crates/lodestone/tests/outline_radius.rs` now pins all eight styles at offsets
   +10 and -20 (the unshifted ring empty, dashed/dotted gaps kept, double at its shifted thirds) and
   an inline fragment at -2 (ring 1px outside to 2px inside).
-- [ ] `box-decoration-break: slice | clone` for inline boxes split across lines (each fragment gets
+- [x] `box-decoration-break: slice | clone` for inline boxes split across lines (each fragment gets
   its own borders, padding and background with `clone`) and for multicol column fragments if those
   are painted per column. Pixel tests.
+  Done: `BoxDecorationBreak` (parsed, computed, not inherited), used by `lode-layout`'s inline
+  layout: with `clone` every line fragment of an element gets its own start and end edge (padding,
+  border and margin) and the line reserves the end edges where it breaks, so the break moves
+  earlier; a start edge left dangling at a line end still moves to the next line. Not applied to
+  multicol columns (there is no fragmentation engine) and, a documented deviation, a bidi
+  paragraph slices the box (`overflow-wrap` and `text-overflow` also ignore clone edges). 6 CSS
+  tests, 8 layout tests and 3 `crates/lodestone/tests/box_decoration_break.rs` pixel tests.
 - [ ] `accent-color` and `caret-color` (parsed, inherited, `auto` or a colour; used later by form
   controls) and `appearance: none | auto | <compat keywords>` (parsed; `none` turns off UA control
   styling once form controls exist). Parse and computed-value tests only; document what uses them.

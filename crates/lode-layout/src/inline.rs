@@ -43,9 +43,15 @@
 //!   width, count when fitting, and stick to the text next to them (a start edge to the following
 //!   text, an end edge to the preceding one), so a break never separates an edge from its content.
 //!   When the element is split over lines, the start edge exists on the first fragment only and the
-//!   end edge on the last (`box-decoration-break: slice`). Every line gets one
-//!   [`InlineBoxFragment`] per element with a background or border that is open on it (outer
-//!   first), spanning from the start edge (or the line start) to the end edge (or the line end).
+//!   end edge on the last (`box-decoration-break: slice`). With `box-decoration-break: clone`
+//!   every fragment gets both edges (and both margins), and a soft break reserves the end edges
+//!   of the elements it ends, so the line breaks where both fit. A start edge left dangling at
+//!   the end of a line still moves to the next one (no empty fragment is made for it). Every
+//!   line gets one [`InlineBoxFragment`] per element with a background or border that is open on
+//!   it (outer first), spanning from the start edge (or the line start) to the end edge (or the
+//!   line end). Deviations for `clone`: `overflow-wrap` does not count the clone edges when it
+//!   breaks a word, `text-overflow` cuts fragments like `slice`, and a bidi paragraph slices
+//!   the box instead (the edges would have to follow the visual order of the content).
 //!   Vertically it covers the element's own font ascent and descent around the baseline plus
 //!   vertical padding and border; none of that changes the line height (CSS 2.1 §10.6.1), and an
 //!   element's own font or `line-height` does not enlarge the line either. Deviations:
@@ -902,7 +908,12 @@ impl<T: TextSystem> InlineContext<'_, T> {
         };
         let cuts = break_cuts(self.text, p);
         let mut line: Vec<Piece> = std::mem::take(&mut self.carry);
-        let mut line_width = line.iter().map(|p| p.width).sum::<f32>();
+        // The open elements after `line` (held outermost first): those of `self.open` and the
+        // carried start edges at its start (which `self.open` does not have yet), and their end
+        // edges (`clone_end`), which `box-decoration-break: clone` reserves at a soft break.
+        let (mut stack, mut clone_end) = self.line_open(&line);
+        let mut line_width = line.iter().map(|p| p.width).sum::<f32>() + self.clone_start_edges();
+        let mut extra: Vec<usize> = Vec::new();
         let mut start = 0;
         // The item of a soft hyphen the line built so far ends at: shown when the line breaks.
         let mut pending_hyphen: Option<usize> = None;
@@ -928,7 +939,11 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 .then(|| p.run_at(end - 1).map(|r| r.item))
                 .flatten();
             let hyphen = shy_item.map_or(0.0, |item| self.hyphen_piece(item).width);
-            if !line.is_empty() && line_width + body + hyphen > self.line_width() + FIT_EPSILON {
+            // `box-decoration-break: clone`: a break here ends the fragments of the elements
+            // still open, which then get their own end edges.
+            let reserve = self.clone_end_edges(&stack, clone_end, &segment, &mut extra);
+            let fits = line_width + body + hyphen + reserve <= self.line_width() + FIT_EPSILON;
+            if !line.is_empty() && !fits {
                 if let Some(item) = pending_hyphen.take() {
                     let h = self.hyphen_piece(item);
                     insert_hyphen(&mut line, h);
@@ -938,7 +953,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 if self.probe_hit(start) {
                     return;
                 }
-                line_width = line.iter().map(|p| p.width).sum();
+                (stack, clone_end) = self.line_open(&line);
+                line_width = line.iter().map(|p| p.width).sum::<f32>() + self.clone_start_edges();
                 if tabs && let Some(before) = open_before.clone() {
                     self.shaping_open = before;
                     let origin = finite(self.line_indent() + line_width);
@@ -948,7 +964,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             }
             // A first piece that does not fit beside the floats moves the line below them.
             if !self.floats.is_empty() && line.iter().all(|p| p.edge != Edge::None) {
-                self.move_below_floats(line_width + body + hyphen);
+                self.move_below_floats(line_width + body + hyphen + reserve);
             }
             if emergency
                 && let Some(open_before) = open_before
@@ -966,6 +982,20 @@ impl<T: TextSystem> InlineContext<'_, T> {
             }
             start = end;
             let full: f32 = segment.iter().map(|s| s.width).sum();
+            for p in &segment {
+                match p.edge {
+                    Edge::Open => {
+                        stack.push(p.item);
+                        clone_end = finite(clone_end + self.clone_edge(p.item, false));
+                    }
+                    Edge::Close => {
+                        if let Some(item) = stack.pop() {
+                            clone_end = finite(clone_end - self.clone_edge(item, false));
+                        }
+                    }
+                    Edge::None => {}
+                }
+            }
             line.extend(segment);
             line_width += full;
             pending_hyphen = shy_item;
@@ -974,7 +1004,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 if self.probe_hit(end) {
                     return;
                 }
-                line_width = 0.0;
+                (stack, clone_end) = self.line_open(&[]);
+                line_width = self.clone_start_edges();
             }
         }
         if !line.is_empty() || p.forced_end {
@@ -1341,6 +1372,83 @@ impl<T: TextSystem> InlineContext<'_, T> {
         })
     }
 
+    /// Whether the element opened by `item` clones its box on every line
+    /// (`box-decoration-break: clone`) instead of slicing one box. Not in a bidi paragraph:
+    /// the edges of a fragment would have to follow the visual order of its content, so the
+    /// box is sliced there (a documented deviation).
+    fn clones(&self, item: usize) -> bool {
+        self.bidi.is_none()
+            && self
+                .open_style(item)
+                .is_some_and(|s| s.box_decoration_break == lode_css::BoxDecorationBreak::Clone)
+    }
+
+    /// The width of the start (`start`) or end edge (padding + border + margin on that side)
+    /// of the element opened by `item`, 0 when it slices its box (its edges exist on its first
+    /// and last fragment only).
+    fn clone_edge(&self, item: usize, start: bool) -> f32 {
+        if !self.clones(item) {
+            return 0.0;
+        }
+        self.open_style(item).map_or(0.0, |s| {
+            let (a, b) = edge_widths(s, self.width, false);
+            if start { a } else { b }
+        })
+    }
+
+    /// The start edges of the elements open at the start of the line being built
+    /// (`box-decoration-break: clone` gives every fragment its own start edge).
+    fn clone_start_edges(&self) -> f32 {
+        finite(self.open.iter().map(|&i| self.clone_edge(i, true)).sum())
+    }
+
+    /// The open elements after `line`, which starts with the carried start edges of the line
+    /// before it, and their end edges (`box-decoration-break: clone`).
+    fn line_open(&self, line: &[Piece]) -> (Vec<usize>, f32) {
+        let mut stack = self.open.clone();
+        for p in line {
+            if p.edge == Edge::Open {
+                stack.push(p.item);
+            }
+        }
+        let end = finite(stack.iter().map(|&i| self.clone_edge(i, false)).sum());
+        (stack, end)
+    }
+
+    /// The end edges of the elements that are still open after `pieces`, which follow the open
+    /// elements `stack` (held in nesting order) of `base` (their end edges). With
+    /// `box-decoration-break: clone` a line must reserve them before it can break there.
+    /// `extra` is scratch space for the opens within `pieces`. Linear in `pieces`.
+    fn clone_end_edges(
+        &self,
+        stack: &[usize],
+        base: f32,
+        pieces: &[Piece],
+        extra: &mut Vec<usize>,
+    ) -> f32 {
+        let mut total = base;
+        let mut depth = stack.len();
+        extra.clear();
+        for p in pieces {
+            match p.edge {
+                Edge::Open => {
+                    extra.push(p.item);
+                    total = finite(total + self.clone_edge(p.item, false));
+                }
+                Edge::Close => {
+                    if let Some(item) = extra.pop() {
+                        total = finite(total - self.clone_edge(item, false));
+                    } else if depth > 0 {
+                        depth -= 1;
+                        total = finite(total - self.clone_edge(stack[depth], false));
+                    }
+                }
+                Edge::None => {}
+            }
+        }
+        total
+    }
+
     /// The fragment of the element opened by item `open` on the line being finished, if it
     /// paints. `x` is the left of its margin box when `first` (it starts on this line) and the
     /// line's pen start otherwise.
@@ -1548,6 +1656,14 @@ impl<T: TextSystem> InlineContext<'_, T> {
         if carry && let Some(k) = pieces.iter().rposition(|p| p.edge != Edge::Open) {
             carried = pieces.split_off(k + 1);
         }
+        // `box-decoration-break: clone`: elements continuing from an earlier line get their own
+        // start and end edges on this one, which take part in alignment and justification.
+        let clone_start = self.clone_start_edges();
+        let clone_end = {
+            let mut extra = Vec::new();
+            let (stack, base) = self.line_open(&[]);
+            self.clone_end_edges(&stack, base, &pieces, &mut extra)
+        };
         let (line_x, avail) = (self.line_x(), self.full_line_width());
         // Soft-wrapped lines follow `text-align`; the last line of the block and lines before a
         // forced break (the calls without `carry`) follow `text-align-last`.
@@ -1595,7 +1711,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             }
         }
         if align == TextAlign::Justify {
-            justify(&mut pieces, avail);
+            justify(&mut pieces, non_negative(avail - clone_start - clone_end));
         }
         // (item, text, glyphs, width, small capitals, bidi level). Pieces at an odd level are not
         // merged: their glyphs are in visual order, so joining two would swap them.
@@ -1627,7 +1743,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 )),
             }
         }
-        let content_width = non_negative(finite(runs.iter().map(|r| r.3).sum::<f32>() - hanging));
+        let content_width = non_negative(finite(
+            runs.iter().map(|r| r.3).sum::<f32>() + clone_start + clone_end - hanging,
+        ));
         let slack = non_negative(avail - content_width);
         let shift = match align {
             // A justified line is already full; one that could not be stretches from the start.
@@ -1646,6 +1764,15 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let height = align.height;
         let baseline = align.root_baseline;
         let mut pen = finite(line_x + shift);
+        // Elements continuing from an earlier line add their start edge here
+        // (`box-decoration-break: clone`; elements opened on this line get theirs from their
+        // `Open` edge).
+        let mut first_pen = pen;
+        let mut start_at: Vec<f32> = Vec::with_capacity(self.open.len());
+        for &open in &self.open {
+            start_at.push(pen);
+            pen = finite(pen + self.clone_edge(open, true));
+        }
         // Bidi lines: the left edge of every run after the visual reordering (L2), and the
         // extent of the line's content. Runs stay in logical order below, so the bookkeeping of
         // open elements is unchanged; only their positions come from here.
@@ -1671,14 +1798,14 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let mut active: Vec<Option<usize>> = Vec::new();
         for i in 0..self.open.len() {
             let open = self.open[i];
+            let x = start_at.get(i).copied().unwrap_or(pen);
             let own = align.baseline(align.start.get(i).copied());
-            active.push(self.start_box(open, pen, own, 0, false).map(|b| {
+            active.push(self.start_box(open, x, own, 0, self.clones(open)).map(|b| {
                 boxes.push(b);
                 spans.push(BoxSpan::new(open, self.open_levels.get(open)));
                 boxes.len() - 1
             }));
         }
-        let mut first_pen = pen;
         for (run_index, (item, text, glyphs, width, small, _)) in runs.into_iter().enumerate() {
             let base = align.baseline(align.runs.get(run_index).copied());
             if let Some(xs) = &xs {
@@ -1777,10 +1904,27 @@ impl<T: TextSystem> InlineContext<'_, T> {
             pen = finite(pen + width);
         }
         // Elements still open continue on the next line: their fragment ends here, without an
-        // end edge.
-        for slot in active.into_iter().flatten() {
+        // end edge (`box-decoration-break: slice`), or after their own end edge (`clone`,
+        // innermost first).
+        for i in (0..self.open.len()).rev() {
+            let open = self.open[i];
+            let end = pen;
+            pen = finite(pen + self.clone_edge(open, false));
+            let Some(slot) = active.get(i).copied().flatten() else {
+                continue;
+            };
             if let Some(b) = boxes.get_mut(slot) {
                 b.rect.width = finite(pen - b.rect.x);
+            }
+            if let Some(os) = self.open_style(open)
+                && self.clones(open)
+            {
+                if let Some(b) = boxes.get_mut(slot) {
+                    b.border.right = non_negative(os.border_width.right);
+                }
+                if let Some(sp) = spans.get_mut(slot) {
+                    sp.closed = Some((end, finite(pen - end)));
+                }
             }
         }
         // Bidi lines: the inline boxes span their own edges (and the line's content where an

@@ -276,9 +276,10 @@ pub struct LineBox {
     pub inline_boxes: Vec<InlineBoxFragment>,
 }
 
-/// The part of an inline element's box on one line (CSS 2.1 §10.8; `box-decoration-break:
-/// slice`): its start edge (left padding, border) exists only on the element's first fragment and
-/// its end edge only on the last. Only elements that paint a background or border get one.
+/// The part of an inline element's box on one line (CSS 2.1 §10.8). With `box-decoration-break:
+/// slice` its start edge (left padding, border) exists only on the element's first fragment and
+/// its end edge only on the last; with `clone` every fragment has both. Only elements that paint
+/// a background or border get one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct InlineBoxFragment {
     /// The element.

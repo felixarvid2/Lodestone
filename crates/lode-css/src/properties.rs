@@ -88,6 +88,7 @@ pub(crate) enum Prop {
     MinHeight,
     MaxHeight,
     BoxSizing,
+    BoxDecorationBreak,
     FontSize,
     FontWeight,
     FontStyle,
@@ -479,6 +480,7 @@ pub(crate) enum Value {
     ListStyleType(ListStyleType),
     ListStylePosition(ListStylePosition),
     BoxSizing(BoxSizing),
+    BoxDecorationBreak(crate::BoxDecorationBreak),
     TextOverflow(TextOverflow),
     ScrollbarWidth(ScrollbarWidth),
     /// `None` is `auto`.
@@ -908,6 +910,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "min-height" => vec![Prop::MinHeight],
         "max-height" => vec![Prop::MaxHeight],
         "box-sizing" => vec![Prop::BoxSizing],
+        "box-decoration-break" => vec![Prop::BoxDecorationBreak],
         "font-size" => vec![Prop::FontSize],
         "font-weight" => vec![Prop::FontWeight],
         "font-style" => vec![Prop::FontStyle],
@@ -3098,6 +3101,14 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::BoxSizing, Value::BoxSizing(b));
+        }
+        "box-decoration-break" => {
+            let b = match kw(one()?)?.as_str() {
+                "slice" => crate::BoxDecorationBreak::Slice,
+                "clone" => crate::BoxDecorationBreak::Clone,
+                _ => return None,
+            };
+            spec(out, Prop::BoxDecorationBreak, Value::BoxDecorationBreak(b));
         }
         "font" => parse_font_shorthand(toks, out)?,
         // `font-variant` only takes the caps keywords the engine implements; its other

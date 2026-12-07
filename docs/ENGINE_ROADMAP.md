@@ -663,12 +663,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   context and a containing block), so margins collapse through them as in browsers.
 - Inline text, greedy line breaking, whitespace processing, `text-align`: **Implemented**
   (minimal scope).
-- Inline element boxes (CSS 2.1 §8, §10.8; `box-decoration-break: slice`): **Implemented**. An
-  inline element with a background, border, horizontal padding or horizontal margin is bracketed by
-  `Open` / `Close` markers in the inline items. Its start and end edges (padding + border + margin)
-  take width in the line, count when fitting and in min-/max-content widths, and never separate
-  from their text at a line break; when the element is split over lines the start edge exists on
-  the first fragment only and the end edge on the last. Each line gets one fragment per element
+- Inline element boxes (CSS 2.1 §8, §10.8; `box-decoration-break: slice | clone`):
+  **Implemented**. An inline element with a background, border, horizontal padding or horizontal
+  margin is bracketed by `Open` / `Close` markers in the inline items. Its start and end edges
+  (padding + border + margin) take width in the line, count when fitting and in
+  min-/max-content widths, and never separate from their text at a line break; when the element
+  is split over lines the start edge exists on the first fragment only and the end edge on the
+  last (`slice`), or every fragment gets both (`clone`, whose end edges are reserved where a line
+  breaks, so the break moves earlier; a start edge left dangling at a line end still moves to the
+  next line). Each line gets one fragment per element
   that paints a background or border (`LineBox::inline_boxes`), covering the element's own font
   ascent above to descent below the baseline plus vertical padding and border, painted outer
   first, before the element's text (background, then solid borders with per-side colours; the
