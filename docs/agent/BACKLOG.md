@@ -1425,17 +1425,26 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   frame's containers and its own scroll; Enter activates the focused frame's link (same
   `target` rules); Tab and Shift+Tab visit the page's and every frame's focusables in tree
   order, scrolling each into view through its frame and the page.
-- [ ] `<iframe>` part 3d: scrollbars inside a frame: the frame's own overlay scrollbars,
+- [ ] (claimed: claude) `<iframe>` part 3d: scrollbars inside a frame: the frame's own overlay scrollbars,
   painted and hit (press, drag, `overflow: scroll | auto`), per frame.
 - [ ] `<iframe>` part 3e: selection and find inside a frame: a selection in a frame's document
   (drag and keyboard) and find searching the frames in tree order.
-- [ ] (claimed: claude) `<iframe>` part 3f: a frame's own `@font-face` web fonts, loaded for the frame's document
+- [x] `<iframe>` part 3f: a frame's own `@font-face` web fonts, loaded for the frame's document
   and waited for like the page's.
-- [ ] (claimed: claude) `<iframe>` part 3g: `http(s)` images inside a frame (through the frame's policy,
+  Done (wave 42, I3): a frame's faces load on the worker pool through the frame's policy, base
+  URL, CSP and referrer, in a font context linked to the page's, under the page's face caps. Not
+  done: a frame's own `<link>` style sheets on the worker pool, font and image stats per frame.
+- [x] `<iframe>` part 3g: `http(s)` images inside a frame (through the frame's policy,
   referrer and CSP; today `data:` and `file:` images load only).
-- [ ] (claimed: claude) `<iframe>` part 3h: `CSP frame-ancestors` on a frame document, checked against the URL
+  Done (wave 42, I3): `<img>`, `srcset` and `background-image` in a frame load through the page's
+  async loader with the frame's CSP and policy. Not done: `data:`, `file:` and `srcdoc` frames
+  keep their earlier loading.
+- [x] `<iframe>` part 3h: `CSP frame-ancestors` on a frame document, checked against the URL
   chain (a blocked frame stays empty and is reported).
-- [ ] `<iframe>` part 3i: horizontal scrolling of a frame: its own `scroll_x` (paint, hit
+  Done (wave 42, I3): header-only `frame-ancestors` is checked against every embedding
+  document's origin (`'self'` is the framed document's origin) and supersedes `X-Frame-Options`;
+  a blocked frame stays empty and is reported.
+- [ ] (claimed: claude) `<iframe>` part 3i: horizontal scrolling of a frame: its own `scroll_x` (paint, hit
   testing, wheel and keys) instead of the frame only scrolling vertically.
 - [x] WPT CSS reftest harness.
   Done: `crates/lodestone/tests/wpt_css.rs` renders a vendored 1000-test subset of WPT CSS
@@ -1507,8 +1516,12 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   clip group; the root takes `border-box`; decorations, shadows and transformed descendants are
   not part of the clip) and `calc()` in gradient and background positions (V1). Not done:
   `calc()` and `round()` with percentages in `background-size`.
-- [ ] (claimed: claude) Flex and grid items paint atomically (Flexbox 1 §4.2, like inline-blocks), keeping
+- [ ] Flex and grid items paint atomically (Flexbox 1 §4.2, like inline-blocks), keeping
   contained flex/grid containers' overflowing items under later blocks (`container_units` tests).
+  Tried in wave 42 (X1): painting items at step 7 breaks the two `container_units` size
+  containment tests, which expect overflowing items under later blocks; painting them in the
+  block-background step regresses WPT `flexbox_flex-formatting-interop`. Needs a decision on
+  those two tests before it is done.
 - [x] WPT-driven fixes, margin collapsing and clearance.
   Done: floats count in their parent's min/max-content widths, block-level replaced elements
   avoid floats like BFC roots, the over-constrained width solves with the margin at the end of the
@@ -1592,10 +1605,19 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   percentages, unknown-basis percentage `min-*` as 0, `calc()` in media query lengths and
   positions. css-values 15 -> 21, css-color 33 -> 35 of 37. Remaining: `attr()`, `ic` and
   vertical `ch`, `calc-size()`. WPT 759 -> 780 for the wave.
-- [ ] (claimed: claude) WPT-driven fixes, flexbox: the failing `css/css-flexbox` tests (with
+- [x] WPT-driven fixes, flexbox: the failing `css/css-flexbox` tests (with
   flex and grid items painting atomically above).
-- [ ] (claimed: claude) WPT-driven fixes, text: the failing `css/css-text` and `css/CSS2/text`
+  Done (wave 42, X1): css-flexbox 23 -> 32 of 37; negative free space in `justify-content` follows
+  the spec values, percentage walks are capped (`PCT_WALK_BUDGET` = 64). Remaining: `last
+  baseline`, vertical writing modes, SVG items, a 1px rtl dotted border.
+- [x] WPT-driven fixes, text: the failing `css/css-text` and `css/CSS2/text`
   tests.
+  Done (wave 42, T1): css-text 18 -> 28 of 37. Remaining: Ahem antialiasing, CJK, `line-break:
+  loose | strict`, `text-wrap: balance` beside floats, `wrap-inside`, `letter-spacing` trimming.
+- [ ] (claimed: claude) WPT-driven fixes, transforms and stacking: the failing `css/css-transforms` and
+  `css/CSS2/stacking-context` tests.
+- [ ] (claimed: claude) WPT-driven fixes, selectors and display: the failing `css/selectors` tests and the
+  rest of `css/css-display`.
 - [ ] WPT-driven fixes: pick a failing group from `LODE_WPT_VERBOSE=1` output (tables and
   `border-spacing`, absolute positioning, floats and clearance, `line-height` with Ahem, vertical
   writing modes, images and backgrounds), fix the cause, and raise `BASELINE` and the pass list.
