@@ -597,7 +597,9 @@ enum Act<'a> {
 
 fn act<'a>(cascaded: &'a [Option<DeclValue>; PROP_COUNT], p: Prop) -> Act<'a> {
     match &cascaded[p as usize] {
-        None | Some(DeclValue::Unset) => {
+        // `revert` / `revert-layer` are resolved in `cascade_declarations`; one that is left
+        // (it cannot be) would count as `unset`.
+        None | Some(DeclValue::Unset | DeclValue::Revert | DeclValue::RevertLayer) => {
             if p.is_inherited() {
                 Act::Inherit
             } else {
@@ -2548,6 +2550,64 @@ fn html_dimension(value: &str) -> Option<String> {
     })
 }
 
+/// Where a declaration sits for `revert` / `revert-layer`.
+#[derive(Copy, Clone)]
+struct HistoryPos {
+    /// Whether the declaration is in the user agent origin (presentational hints are author).
+    ua: bool,
+    /// Layer order within the origin, regardless of importance: hints lowest, layers by
+    /// creation order, unlayered styles above them and element-attached styles highest.
+    layer: i64,
+}
+/// A longhand's declarations in cascade order, each with the declaration that wins for it at
+/// that point (`None`: no value, so the property is unset).
+type HistoryEntry<'a> = (HistoryPos, Option<&'a DeclKind>);
+
+/// Most history entries one element's `revert` / `revert-layer` declarations look at together;
+/// past it they resolve as `unset`. Bounds the work of hostile sheets.
+const MAX_ROLLBACK_STEPS: usize = 1 << 17;
+
+fn has_rollback(kind: &DeclKind) -> bool {
+    match kind {
+        DeclKind::Longhand(_, v) => matches!(v, DeclValue::Revert | DeclValue::RevertLayer),
+        DeclKind::Logical(pair) => has_rollback(&pair.0) || has_rollback(&pair.1),
+        _ => false,
+    }
+}
+
+fn history_pos(key: &CascadeKey, layer: i64) -> HistoryPos {
+    HistoryPos {
+        ua: !key.1 && (key.0 == 0 || key.0 == 3),
+        layer,
+    }
+}
+
+/// The declaration a `revert` (Cascade 5 §7.3: the user agent's declarations, as there is no
+/// user origin) or `revert-layer` (§7.3.2: those of earlier layers of the same origin, and of
+/// the user agent) at `pos` rolls back to, whatever their importance: the highest priority
+/// one among the declarations before it in `hist` (cascade order). A later layer's important
+/// declaration does not count, as the layers from the current one on are ignored.
+fn roll_back<'a>(
+    hist: &[HistoryEntry<'a>],
+    pos: HistoryPos,
+    to_origin: bool,
+    steps: &mut usize,
+) -> Option<&'a DeclKind> {
+    if pos.ua {
+        return None;
+    }
+    for (p, d) in hist.iter().rev() {
+        if *steps == 0 {
+            return None;
+        }
+        *steps -= 1;
+        if p.ua || (!to_origin && p.layer < pos.layer) {
+            return *d;
+        }
+    }
+    None
+}
+
 /// Sorts the declarations that apply to one element (or generated box) by cascade order and
 /// returns the winning value of every longhand plus the computed custom properties.
 /// `(hints, attr_decls)` are the presentational hints and the `style` attribute of the element.
@@ -2561,7 +2621,7 @@ fn cascade_declarations(
     var_budget: &mut Budget,
 ) -> ([Option<DeclValue>; PROP_COUNT], VarMap) {
     // (level, specificity, sheet, rule, declaration index) -> declaration
-    let mut applicable: Vec<(CascadeKey, &Declaration)> = Vec::new();
+    let mut applicable: Vec<(CascadeKey, &Declaration, i64)> = Vec::new();
     for &(si, ri, spec, prox) in matched {
         let sheet = sheets[si];
         for (di, d) in sheet.rules[ri].declarations.iter().enumerate() {
@@ -2575,7 +2635,11 @@ fn cascade_declarations(
                 None => UNLAYERED,
             };
             let layer = if d.important { key.1 } else { key.0 };
-            applicable.push(((level, false, layer, spec, u32::MAX - prox, si, ri, di), d));
+            applicable.push((
+                (level, false, layer, spec, u32::MAX - prox, si, ri, di),
+                d,
+                i64::from(key.0),
+            ));
         }
     }
     // Presentational hints (HTML §15.3.3 and §15.4.3: `<img width height>`): author level with
@@ -2586,6 +2650,7 @@ fn cascade_declarations(
         applicable.push((
             (0, true, 0, (0, 0, 0), u32::MAX, usize::MAX, usize::MAX, di),
             d,
+            -1,
         ));
     }
     for (di, d) in attr_decls.iter().enumerate() {
@@ -2594,6 +2659,7 @@ fn cascade_declarations(
         applicable.push((
             (level, true, 0, max, u32::MAX, usize::MAX, usize::MAX, di),
             d,
+            i64::MAX,
         ));
     }
     applicable.sort_by_key(|a| a.0);
@@ -2608,12 +2674,12 @@ fn cascade_declarations(
     // logical properties see the direction the element would have without it.
     let rtl = if applicable
         .iter()
-        .any(|(_, d)| matches!(d.kind, DeclKind::Logical(_)))
+        .any(|(_, d, _)| matches!(d.kind, DeclKind::Logical(_)))
     {
         let dir = applicable
             .iter()
             .rev()
-            .find_map(|(_, d)| match &d.kind {
+            .find_map(|(_, d, _)| match &d.kind {
                 DeclKind::Longhand(Prop::Direction, v) => Some(match v {
                     DeclValue::Specified(Value::Direction(d)) => *d,
                     DeclValue::Initial => Direction::Ltr,
@@ -2627,7 +2693,16 @@ fn cascade_declarations(
     } else {
         false
     };
-    for (_, d) in &applicable {
+    // `revert` / `revert-layer` need the declarations that lost, so a per-longhand history is
+    // kept (in cascade order) only when some declaration uses them.
+    let any_revert = applicable.iter().any(|(_, d, _)| has_rollback(&d.kind));
+    let mut history: Vec<Vec<HistoryEntry<'_>>> = if any_revert {
+        vec![Vec::new(); PROP_COUNT]
+    } else {
+        Vec::new()
+    };
+    let mut steps = MAX_ROLLBACK_STEPS;
+    for (key, d, lo) in &applicable {
         let kind = match &d.kind {
             DeclKind::Logical(pair) => {
                 if rtl {
@@ -2640,7 +2715,18 @@ fn cascade_declarations(
         };
         match kind {
             DeclKind::Longhand(p, _) | DeclKind::Pending(p, _) => {
-                winners[*p as usize] = Some(kind);
+                let mut won = Some(kind);
+                if any_revert {
+                    let pos = history_pos(key, *lo);
+                    let hist = &mut history[*p as usize];
+                    if let DeclKind::Longhand(_, v @ (DeclValue::Revert | DeclValue::RevertLayer)) =
+                        kind
+                    {
+                        won = roll_back(hist, pos, matches!(v, DeclValue::Revert), &mut steps);
+                    }
+                    hist.push((pos, won));
+                }
+                winners[*p as usize] = won;
             }
             DeclKind::Custom(name, v) => custom.push((name, v)),
             DeclKind::Logical(_) => {}

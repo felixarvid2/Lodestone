@@ -331,8 +331,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `exp()`.
 - Custom properties and `var()`: **Implemented**. Cascade and inheritance, fallback, cycle detection
   (Tarjan; every property in a cycle is guaranteed-invalid), invalid at computed-value time,
-  `initial`, `inherit`, `unset`, and `var()` inside calc and shorthands. `revert` and `revert-layer`
-  act as `unset`. The security caps are listed in [SECURITY_MODEL.md](SECURITY_MODEL.md).
+  `initial`, `inherit`, `unset`, and `var()` inside calc and shorthands. In custom properties `revert`
+  and `revert-layer` act as `unset`. The security caps are listed in [SECURITY_MODEL.md](SECURITY_MODEL.md).
 - `@property`: **Implemented** (Properties and Values API 1 §2 and §3, no script). `syntax` is `*` or
   `|`-separated `<length>`, `<number>`, `<percentage>`, `<length-percentage>`, `<color>`, `<integer>`,
   `<angle>` and `<custom-ident>` with `+` and `#`; any other syntax string, a missing `syntax` or
@@ -367,9 +367,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   layers, later layers beat earlier ones, a layer's own rules beat its sublayers, `!important`
   reverses it (earlier layers win, layered important beats unlayered important), `style`
   attributes beat layers. Order is by first appearance over all author `<style>` sheets; layer
-  statements in a non-matching `@media` establish nothing. Not supported: `@import ... layer()` (the import is dropped),
-  `revert-layer` (the declaration is invalid; for custom properties it acts as `unset`). Capped
-  at 1024 layers (see `SECURITY_MODEL.md`).
+  statements in a non-matching `@media` establish nothing. `revert-layer` and `revert` (Cascade 5 §7.3) on
+  longhands and `all`: the declaration rolls back to the winning declaration of the earlier layers
+  of its origin (layers from the current one on are ignored whatever their importance; the style
+  attribute counts as above the unlayered rules; `revert` goes to the user agent sheet), `unset`
+  when there is none; for a custom property they act as `unset`. In keyframes they are not
+  supported. `all` takes a CSS-wide keyword and sets every longhand except `direction` and
+  `unicode-bidi`. Not supported: `@import ... layer()` (the import is dropped; `@import ...
+  supports()` is evaluated at parse time). Capped at 1024 layers and at 131072 history entries
+  looked at per element's rollbacks (see `SECURITY_MODEL.md`).
 - `@scope` (CSS Cascade 6 §2.5): **Implemented** (partial: no `&`). `@scope [(<scope-start>)] [to
   (<scope-end>)] { rules }` with selector lists in both preludes (no pseudo-elements), the
   prelude-less form (scoping root = parent element of the `<style>` element, or the document
@@ -1269,12 +1275,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   premultiplication, `shorter|longer|increasing|decreasing hue`, nesting up to 8 levels). They go
   through the shared colour parser, so they work in every colour property, gradient stops and
   shadows. Lab/LCH use D50 with Bradford adaptation, OKLab goes through LMS (CSS Color 4 sample code).
-  **Deviations:** an out-of-gamut colour is simply clipped per channel to [0, 1] (the spec's CSS gamut
-  mapping is not implemented); colours are stored as 8-bit sRGB after parsing; in `color-mix()` a
+  `color(<space> c1 c2 c3 [/ alpha])` for srgb, srgb-linear, display-p3, display-p3-linear, a98-rgb,
+  prophoto-rgb, rec2020 (pure 2.4 gamma, as CSS Color 4 now says), xyz (= xyz-d65) and xyz-d50.
+  Out-of-gamut colours are mapped into sRGB with the CSS gamut mapping algorithm (Color 4 §13.2,
+  OKLCH chroma reduction with clipping, lightness >= 1 white and <= 0 black). The system colours
+  (`Canvas`, `ButtonBorder`, ... and the deprecated aliases such as `ThreeDShadow`) are fixed
+  light-scheme values; there is no platform theme or `color-scheme` switch.
+  **Deviations:** colours are stored as 8-bit sRGB after parsing; in `color-mix()` a
   `none` component carries over only when the operand is already in the mixing space (otherwise it
   reads as 0). **Not supported (invalid):** `currentcolor` inside `color-mix()` (the colour value
-  cannot defer it), the `color()` function, relative colour syntax (`from`), the legacy comma syntax
-  for the new functions, `color-mix()` in other spaces (xyz, display-p3, ...), `calc()` inside them.
+  cannot defer it), relative colour syntax (`from`; so `currentcolor` cannot be inherited through
+  one), the legacy comma syntax for the new functions, `color-mix()` in other spaces (xyz,
+  display-p3, ...), `calc()` inside them, ICC profiles of images.
 - `box-shadow` (`none | <shadow>#`: offsets, optional blur and spread, `inset`, colour defaulting to
   `currentcolor`, several layers, `calc()` and all supported units): **Implemented**. Outer shadows
   paint below the background (last layer first) and are clipped to outside the border box; inset
