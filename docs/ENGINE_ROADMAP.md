@@ -113,7 +113,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - WPT CSS reftest harness: a vendored, script-free subset (1000 tests, pinned commit, `tests/wpt/`)
   is rendered through the public API and compared with its `rel=match` reference (exact, or
   `<meta name=fuzzy>`), with a checked-in pass list and a pass-count floor
-  (`crates/lodestone/tests/wpt_css.rs`). 420 pass today. A measuring tool, not a compliance claim;
+  (`crates/lodestone/tests/wpt_css.rs`). 625 pass today. A measuring tool, not a compliance claim;
   no script, `reftest-wait`, `rel=mismatch` or server tests. **Done**.
 - Foreign-content html5lib cases: **Done** (SVG and MathML insertion, adjustments, breakout,
   integration points, CDATA and fragment contexts all run).
@@ -243,6 +243,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     (`auto`, `content`, lengths, percentages), `flex`, `justify-content`, `align-items` and
     `align-self` are computed (see Layout, Flexbox), as are `flex-wrap` (also in `flex-flow`),
     `align-content`, `order`, `gap`, `row-gap` and `column-gap`.
+  - Font metrics in layout: a face's ascent, descent and line gap are rounded to whole px at the
+    used font size, as browsers do, so `line-height: normal` lines (19 px for 16 px DejaVu Sans)
+    and the boxes under them sit on whole pixels.
   - `white-space` supports `normal`, `nowrap`, `pre`, `pre-wrap`, `pre-line` and `break-spaces`
     (CSS Text 3 §3, §4): `pre-wrap` preserves spaces, tabs (`tab-size`, see below) and line
     feeds but wraps after spaces, and preserved spaces at the end of a line hang (they do not

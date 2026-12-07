@@ -1479,11 +1479,21 @@ mod real_fonts {
             joined,
             "The quick brown fox jumps over the lazy dog. Pneumonoultramicroscopic words overflow."
         );
-        let m = fonts.metrics(
+        // The metrics layout uses: the font's, rounded to whole px (as browsers do).
+        let m = crate::text_system::TextSystem::metrics(
+            &fonts,
             fonts.select(&crate::text_system::font_query(&pb.style)),
             16.0,
         );
+        let raw = fonts.metrics(
+            fonts.select(&crate::text_system::font_query(&pb.style)),
+            16.0,
+        );
+        assert_eq!(m.ascent, raw.ascent.round());
+        assert_eq!(m.descent, raw.descent.round());
+        assert_eq!(m.line_gap, raw.line_gap.round());
         let line_height = m.ascent + m.descent + m.line_gap;
+        assert_eq!(line_height.fract(), 0.0);
         for (i, line) in pb.lines.iter().enumerate() {
             let w: f32 = line.fragments.iter().map(|f| f.width).sum();
             let text: String = line.fragments.iter().map(|f| f.text.as_str()).collect();
