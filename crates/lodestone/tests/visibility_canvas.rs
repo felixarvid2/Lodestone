@@ -209,3 +209,54 @@ fn no_background_leaves_the_canvas_white() {
     let f = render("<!DOCTYPE html><body style='margin:0'>x", 40, 40);
     assert_eq!(px(&f, 39, 39), WHITE);
 }
+
+#[test]
+fn a_display_none_root_still_colours_the_canvas() {
+    let f = render(
+        "<!DOCTYPE html><style>html{display:none;background:#0f0}body{background:red}</style>x",
+        40,
+        40,
+    );
+    assert_eq!(px(&f, 20, 20), [0, 255, 0, 255]);
+    // Without a background of its own the canvas stays white, whatever the body says.
+    let f = render(
+        "<!DOCTYPE html><style>html{display:none}body{background:red}</style>x",
+        40,
+        40,
+    );
+    assert!(all_white(&f));
+}
+
+#[test]
+fn a_body_image_propagates_to_the_canvas_and_repeats_over_all_of_it() {
+    let f = render(
+        "<!DOCTYPE html><style>body{margin:0;height:10px;\
+         background:linear-gradient(red,red) 0 0/10px 10px repeat-y}</style>",
+        60,
+        60,
+    );
+    assert_eq!(px(&f, 5, 5), RED);
+    assert_eq!(
+        px(&f, 5, 55),
+        RED,
+        "repeated below the body, over the canvas"
+    );
+    assert_eq!(px(&f, 15, 55), WHITE);
+}
+
+#[test]
+fn a_root_image_stops_the_body_background_from_propagating() {
+    let f = render(
+        "<!DOCTYPE html><style>html{background:linear-gradient(red,red) no-repeat 0 0/10px 10px}\
+         body{margin:0;height:20px;background:#00f}</style>",
+        60,
+        60,
+    );
+    assert_eq!(
+        px(&f, 5, 5),
+        BLUE,
+        "the body paints its own box over the root image"
+    );
+    assert_eq!(px(&f, 30, 10), BLUE);
+    assert_eq!(px(&f, 30, 50), WHITE, "the canvas is not blue");
+}

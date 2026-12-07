@@ -236,3 +236,29 @@ fn hostile_columns_render() {
     );
     assert_eq!(f.width, 300);
 }
+
+#[test]
+fn a_colgroup_image_is_positioned_in_the_whole_group_not_per_column() {
+    // A 50 x 20 red tile at the bottom right of a two column, two row group: only the cell at
+    // the right of the second row shows it (a per column area would show it in the first
+    // column too).
+    let f = render(
+        "<table><colgroup style='background:linear-gradient(red,red) no-repeat right bottom \
+         / 50px 20px'><col><col></colgroup>\
+         <tr><td></td><td></td></tr><tr><td></td><td></td></tr></table>",
+    );
+    assert_eq!(px(&f, 75, 30), RED, "bottom right of the group");
+    assert_eq!(px(&f, 25, 30), WHITE, "bottom of the first column");
+    assert_eq!(px(&f, 75, 10), WHITE, "top of the second column");
+    assert_eq!(px(&f, 25, 10), WHITE);
+}
+
+#[test]
+fn a_col_image_is_positioned_in_the_whole_column() {
+    let f = render(
+        "<table><col style='background:linear-gradient(red,red) no-repeat 0 100% / 50px 20px'>\
+         <tr><td></td></tr><tr><td></td></tr></table>",
+    );
+    assert_eq!(px(&f, 25, 30), RED, "bottom of the column");
+    assert_eq!(px(&f, 25, 10), WHITE, "top of the column");
+}
