@@ -30,8 +30,8 @@ use crate::{
     MAX_GRID_LINE_NAMES, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow,
     OverflowClipBox, OverflowWrap, PointerEvents, Position, ScrollbarWidth, TableLayout, TextAlign,
     TextAlignLast, TextDecorationLine, TextDecorationStyle, TextOverflow, TextTransform,
-    TextWrapMode, TextWrapStyle, UnicodeBidi, UserSelect, VerticalAlign, Visibility, WhiteSpace,
-    WhiteSpaceCollapse, WordBreak,
+    TextTransformExtra, TextWrapMode, TextWrapStyle, UnicodeBidi, UserSelect, VerticalAlign,
+    Visibility, WhiteSpace, WhiteSpaceCollapse, WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -699,7 +699,7 @@ pub(crate) enum Value {
     Overflow(Overflow),
     /// `overflow-clip-margin`: the visual box and a non-negative length.
     OverflowClipMargin(OverflowClipBox, Length),
-    TextTransform(TextTransform),
+    TextTransform(TextTransform, TextTransformExtra),
     /// `box-shadow`: empty for `none`, at most [`MAX_BOX_SHADOWS`] entries.
     BoxShadow(Vec<ShadowSpec>),
     /// `text-shadow`: empty for `none`, at most [`MAX_BOX_SHADOWS`] entries (spread and inset
@@ -4063,14 +4063,26 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             spec(out, Prop::Cursor, Value::Cursor(v));
         }
         "text-transform" => {
-            let t = match kw(one()?)?.as_str() {
-                "none" => TextTransform::None,
-                "uppercase" => TextTransform::Uppercase,
-                "lowercase" => TextTransform::Lowercase,
-                "capitalize" => TextTransform::Capitalize,
-                _ => return None,
-            };
-            spec(out, Prop::TextTransform, Value::TextTransform(t));
+            // `none | [capitalize | uppercase | lowercase] || full-width || full-size-kana`:
+            // each part at most once, `none` alone.
+            let (mut case, mut extra) = (None, TextTransformExtra::default());
+            let mut none = false;
+            for t in toks {
+                match kw(t)?.as_str() {
+                    "none" if !none => none = true,
+                    "uppercase" if case.is_none() => case = Some(TextTransform::Uppercase),
+                    "lowercase" if case.is_none() => case = Some(TextTransform::Lowercase),
+                    "capitalize" if case.is_none() => case = Some(TextTransform::Capitalize),
+                    "full-width" if !extra.full_width => extra.full_width = true,
+                    "full-size-kana" if !extra.full_size_kana => extra.full_size_kana = true,
+                    _ => return None,
+                }
+            }
+            if none && toks.len() != 1 || toks.is_empty() {
+                return None;
+            }
+            let t = case.unwrap_or(TextTransform::None);
+            spec(out, Prop::TextTransform, Value::TextTransform(t, extra));
         }
         "letter-spacing" => {
             let v = match toks {

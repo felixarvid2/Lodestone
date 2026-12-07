@@ -46,9 +46,9 @@ use crate::{
     SizeKeyword, StyledDocument, Stylesheet, TabSize, TableLayout, TemplateExtra, TextAlign,
     TextDecoration, TextDecorationLine, TextDecorationStyle, TextDecorationThickness,
     TextEmphasisPosition, TextEmphasisStyle, TextOverflow, TextShadow, TextTransform,
-    TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle, TrackBreadth,
-    TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, UserSelect, VerticalAlign,
-    Viewport, Visibility, WhiteSpaceCollapse, WordBreak, accumulate_decorations,
+    TextTransformExtra, TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle,
+    TrackBreadth, TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, UserSelect,
+    VerticalAlign, Viewport, Visibility, WhiteSpaceCollapse, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -1281,11 +1281,11 @@ fn compute_element(
         Act::Value(Value::Hyphens(v)) => *v,
         Act::Value(_) => parent.hyphens,
     };
-    s.text_transform = match act(cascaded, Prop::TextTransform) {
-        Act::Inherit => parent.text_transform,
-        Act::Initial => TextTransform::None,
-        Act::Value(Value::TextTransform(v)) => *v,
-        Act::Value(_) => parent.text_transform,
+    (s.text_transform, s.text_transform_extra) = match act(cascaded, Prop::TextTransform) {
+        Act::Inherit => (parent.text_transform, parent.text_transform_extra),
+        Act::Initial => (TextTransform::None, TextTransformExtra::default()),
+        Act::Value(Value::TextTransform(v, e)) => (*v, *e),
+        Act::Value(_) => (parent.text_transform, parent.text_transform_extra),
     };
     s.letter_spacing = match act(cascaded, Prop::LetterSpacing) {
         Act::Inherit => parent.letter_spacing,

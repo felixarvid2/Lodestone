@@ -1052,7 +1052,13 @@ impl<T: TextSystem> InlineContext<'_, T> {
             } else {
                 self.line_width()
             };
-            if !line.is_empty() && line_width + body + hyphen > avail + FIT_EPSILON {
+            // A segment of nothing but hanging spaces and tabs (a tab ends its segment, so a run
+            // of spaces and tabs is several) hangs past the end of the line instead of wrapping.
+            let all_hang = segment.iter().any(|s| s.hang)
+                && segment
+                    .iter()
+                    .all(|s| s.hang || (s.edge != Edge::None && s.width == 0.0));
+            if !line.is_empty() && !all_hang && line_width + body + hyphen > avail + FIT_EPSILON {
                 if let Some(item) = pending_hyphen.take() {
                     let h = self.hyphen_piece(item);
                     insert_hyphen(&mut line, h);
@@ -1258,6 +1264,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
             if part.is_empty() {
                 continue;
             }
+            // A hanging sequence with an other space separator is preserved, not removed.
+            let sep_keep = hang && p.has_space_separator(part.clone());
             // Runs are sorted and disjoint: start at the first one reaching `part`.
             let first = p.runs.partition_point(|r| r.range.end <= part.start);
             for run in p.runs[first..]
@@ -1346,7 +1354,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                                 width,
                                 small: run.small,
                                 hang,
-                                keep: !run.collapsible,
+                                keep: !run.collapsible || sep_keep,
                                 hung: false,
                                 level,
                             });
@@ -1362,7 +1370,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                                 width,
                                 small: false,
                                 hang,
-                                keep: !run.collapsible,
+                                keep: !run.collapsible || sep_keep,
                                 hung: false,
                                 level,
                             });
@@ -1889,7 +1897,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let align = self.align_line(&runs);
         let height = align.height;
         let baseline = align.root_baseline;
-        let mut pen = finite(line_x + shift);
+        // Preserved spaces hanging at the end of a right-to-left line are at its left (L1 gives
+        // them the paragraph level): they stick out past the start of the content.
+        let hang_left = if self.rtl { hanging } else { 0.0 };
+        let mut pen = finite(line_x + shift - hang_left);
         // Bidi lines: the left edge of every run after the visual reordering (L2), and the
         // extent of the line's content. Runs stay in logical order below, so the bookkeeping of
         // open elements is unchanged; only their positions come from here.
@@ -2668,10 +2679,20 @@ pub(crate) fn break_cuts<T: TextSystem>(text: &T, p: &Paragraph) -> Vec<(usize, 
     // inline. Not before a space that follows it: the opportunity after that
     // space serves, and a line never starts with a collapsible space.
     let bytes = p.text.as_bytes();
+    // Not next to no-break glue other than U+00A0 (U+0F12, U+202F, ...), a word joiner or a
+    // zero-width joiner.
     for r in p.runs.iter().filter(|r| r.atomic) {
-        for o in [r.range.start, r.range.end] {
+        for (o, before) in [(r.range.start, true), (r.range.end, false)] {
             if o > 0 && o < len && bytes.get(o) != Some(&b' ') && wrap_allowed(p, o) {
-                cuts.push((o, false));
+                let (prev, next) = (p.text[..o].chars().next_back(), p.text[o..].chars().next());
+                let forbidden = if before {
+                    lode_text::object_break_forbidden(prev, None)
+                } else {
+                    lode_text::object_break_forbidden(None, next)
+                };
+                if !forbidden {
+                    cuts.push((o, false));
+                }
             }
         }
     }

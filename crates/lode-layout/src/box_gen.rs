@@ -1660,6 +1660,22 @@ fn is_collapsible_whitespace_item(item: &InlineItem, doc: &Document) -> bool {
     }
 }
 
+/// As [`is_collapsible_whitespace_item`] for the children of a table-internal box: text of white
+/// space only is treated as `display: none` there whatever its `white-space` (CSS 2.1 §17.2.1
+/// step 1, so also under `pre`, `pre-wrap` and `break-spaces`).
+fn is_table_blank_item(item: &InlineItem, doc: &Document) -> bool {
+    match item {
+        InlineItem::Text {
+            node, generated, ..
+        } => match (generated, doc.data(*node)) {
+            (Some(t), _) => t.chars().all(is_collapsible_ws),
+            (None, NodeData::Text(t)) => t.chars().all(is_collapsible_ws),
+            _ => true,
+        },
+        i => is_collapsible_whitespace_item(i, doc),
+    }
+}
+
 /// Which table-internal box's children [`fix_children`] is fixing up.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Level {
@@ -1736,7 +1752,7 @@ fn fix_children(
                 anchor: out.len(),
                 node,
             }),
-            Child::Inline(i) if run.is_empty() && is_collapsible_whitespace_item(&i, doc) => {}
+            Child::Inline(i) if run.is_empty() && is_table_blank_item(&i, doc) => {}
             other => run.push(other),
         }
     }
@@ -1755,7 +1771,7 @@ fn wrap_run(
 ) {
     let all_blank = run
         .iter()
-        .all(|c| matches!(c, Child::Inline(i) if is_collapsible_whitespace_item(i, doc)));
+        .all(|c| matches!(c, Child::Inline(i) if is_table_blank_item(i, doc)));
     if run.is_empty() || all_blank {
         run.clear();
         return;
@@ -1849,7 +1865,7 @@ fn wrap_in_tables(children: Vec<Child>, style: &ComputedStyle, doc: &Document) -
                 run.push(c);
             }
             Child::Abs(_) => run.push(c),
-            Child::Inline(ref i) if is_collapsible_whitespace_item(i, doc) => run.push(c),
+            Child::Inline(ref i) if is_table_blank_item(i, doc) => run.push(c),
             c => {
                 flush(&mut run, &mut seen_internal, &mut out, run_inline);
                 out.push(c);

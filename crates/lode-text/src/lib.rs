@@ -1153,6 +1153,23 @@ pub fn break_opportunities(text: &str) -> Vec<BreakOpportunity> {
         .collect()
 }
 
+/// Whether there is no soft wrap opportunity between an atomic inline and the adjacent character
+/// (CSS Text 3 §5.1): an atomic inline has opportunities on both sides even next to characters
+/// that normally suppress them, including U+00A0, except next to a character of the UAX #14
+/// classes GL (glue, such as U+0F12 or U+202F), WJ (word joiner) or ZWJ. Pass `None` for the
+/// side that is the atomic inline.
+pub fn object_break_forbidden(before: Option<char>, after: Option<char>) -> bool {
+    use unicode_linebreak::BreakClass as C;
+    let glued = |c: char| {
+        c != '\u{A0}'
+            && matches!(
+                unicode_linebreak::break_property(c as u32),
+                C::WordJoiner | C::NonBreakingGlue | C::ZeroWidthJoiner
+            )
+    };
+    before.is_some_and(glued) || after.is_some_and(glued)
+}
+
 /// Line-break opportunities for `word-break: break-all` (CSS Text 3 §5.2): every letter or digit
 /// is treated as an ideograph (UAX #14 class ID), so a break is allowed between any two of them
 /// but still not before closing punctuation, inside a combining sequence or around no-break
@@ -1906,5 +1923,20 @@ mod tests {
         // The cap drops the entries past it; the result is still a valid shaping.
         assert!(glyph_count(&many, "fi") >= 1);
         assert_eq!(glyph_count(&[(*b"liga", u32::MAX)], "fi"), 1);
+    }
+
+    #[test]
+    fn atomic_inlines_wrap_next_to_everything_but_glue() {
+        // Tibetan gru gram shad (GL), narrow no-break space (GL), word joiner and ZWJ stick.
+        for c in ['\u{F12}', '\u{202F}', '\u{2060}', '\u{200D}'] {
+            assert!(object_break_forbidden(None, Some(c)), "{c:?} after");
+            assert!(object_break_forbidden(Some(c), None), "{c:?} before");
+        }
+        // U+00A0 is the exception; others (closing punctuation, hyphens, letters) allow it.
+        for c in ['\u{A0}', ')', '-', 'a', ' ', '\u{3001}'] {
+            assert!(!object_break_forbidden(None, Some(c)), "{c:?} after");
+            assert!(!object_break_forbidden(Some(c), None), "{c:?} before");
+        }
+        assert!(!object_break_forbidden(None, None));
     }
 }
