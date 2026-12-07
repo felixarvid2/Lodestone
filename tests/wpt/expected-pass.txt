@@ -509,8 +509,10 @@ css/CSS2/values/units-006.xht
 css/CSS2/values/units-008.xht
 css/CSS2/values/units-009.xht
 css/css-backgrounds/animations/invalidation/background-color-animation-with-zero-alpha.html
+css/css-backgrounds/background-attachment-local-hidden.html
 css/css-backgrounds/background-clip-007.html
 css/css-backgrounds/background-clip-padding-box-with-border-radius-003.html
+css/css-backgrounds/background-clip/clip-text-on-body-not-propagated-to-root.html
 css/css-backgrounds/background-color-body-propagation-004.html
 css/css-backgrounds/background-image-no-repeat-does-not-wrap.html
 css/css-backgrounds/background-origin-006.html

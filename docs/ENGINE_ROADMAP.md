@@ -1556,10 +1556,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `<iframe>`'s document, whose scroll is a translation) it behaves like `scroll`. `local` in a
   scroll container positions the layer in the scrollable overflow area, which moves with the
   content (`background-origin` `border-box` / `content-box` grow / shrink that area by the border
-  / padding), while the painting area stays the box; in any other box it is `scroll`. A scrolled
-  container rebuilds the display list (as for its content), a page scroll does not. Not done:
-  `background-blend-mode`
-  and `background-clip: text` are not supported; `url()` images are described under Images. A size that would need more
+  / padding), while the painting area of a `local` layer of a scroll container is cut to the padding
+  box (not under the border, CSS Backgrounds 3 §3.10; the colour follows the last layer); in any
+  other box it is `scroll`. A scrolled
+  container rebuilds the display list (as for its content), a page scroll does not.
+  `background-clip: text` (CSS Backgrounds 4 §3.8; in the longhand and the shorthand, where a lone
+  `text` leaves the origin at `padding-box` and `text` is only valid as the last box) paints the layer
+  and the colour only inside the glyphs of the box's text and its descendants' text (one
+  `ClipShape::Text` group per layer, the glyphs filled one by one so touching glyphs combine like
+  painted text; at most 65 536 glyphs from 16 384 boxes are collected). The painting area is the
+  border box grown to the text, with square corners. Deviations: decorations, shadows and emphasis
+  marks are not part of the area, the text of transformed descendants stays at its laid-out place, and
+  on the root box (a background propagated to the canvas) `text` is `border-box`. Not done:
+  `background-blend-mode`; `url()` images are described under Images. A size that would need more
   than 64 tiles paints only the first tile. Painted for block-level boxes and `inline-block`s,
   not for inline elements' own fragments; `currentcolor` in stops is resolved against the element's
   own colour (also through `inherit`, using the parent's resolved colour).

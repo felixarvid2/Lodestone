@@ -7008,4 +7008,46 @@ fn percentages_that_cancel_still_depend_on_the_basis() {
         one("color: lime; outline-offset: calc(1px + 5% - 5%)").color,
         Color::rgb(0, 255, 0)
     );
+
+#[test]
+fn background_clip_text_parses_for_clip_only() {
+    let layers = |decl: &str| one(decl).background_layers;
+    // `background-clip: text`, per layer, and the colour's clip follows the last layer.
+    let s = one(&format!(
+        "background-image: {G1}, {G2}; background-clip: text, padding-box"
+    ));
+    assert_eq!(s.background_layers[0].clip, BackgroundBox::Text);
+    assert_eq!(s.background_layers[1].clip, BackgroundBox::PaddingBox);
+    assert_eq!(s.background_color_clip, BackgroundBox::PaddingBox);
+    let s = one("background-clip: text; background-color: red");
+    assert_eq!(s.background_color_clip, BackgroundBox::Text);
+    // The shorthand: a lone `text` is the clip (the origin keeps its initial value); after a
+    // box it is the clip of the pair; before one, or twice, it is invalid.
+    let l = layers(&format!("background: {G1} text"));
+    assert_eq!(l[0].clip, BackgroundBox::Text);
+    assert_eq!(l[0].origin, BackgroundBox::PaddingBox);
+    let l = layers(&format!("background: {G1} content-box text"));
+    assert_eq!(l[0].origin, BackgroundBox::ContentBox);
+    assert_eq!(l[0].clip, BackgroundBox::Text);
+    for bad in [
+        format!("background: {G1} text content-box"),
+        format!("background: {G1} text text"),
+        format!("background: {G1} border-box padding-box text"),
+    ] {
+        // The declaration is dropped: no image, the initial clip.
+        let l = layers(&bad);
+        assert!(
+            l.iter()
+                .all(|l| !l.has_image && l.clip == BackgroundBox::BorderBox),
+            "{bad} is invalid"
+        );
+    }
+    // `text` is not an origin, a mask clip or a mask origin.
+    let s = one(&format!("background-image: {G1}; background-origin: text"));
+    assert_eq!(s.background_layers[0].origin, BackgroundBox::PaddingBox);
+    let s = one(&format!(
+        "mask-image: {G1}; mask-clip: text; mask-origin: text"
+    ));
+    assert_eq!(s.mask[0].clip, Some(BackgroundBox::BorderBox));
+    assert_eq!(s.mask[0].origin, BackgroundBox::BorderBox);
 }

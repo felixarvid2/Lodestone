@@ -494,6 +494,12 @@ In place or being built:
   computed image size is capped at `lode_paint::MAX_TILE_SIZE` (10^7 px), a zero or non-finite
   size paints no image, and `round` / `space` only compute a tile count with floating-point
   arithmetic (no allocation per tile), so a tiny size under them hits the same 64-tile cap.
+  `background-clip: text` collects at most `MAX_TEXT_CLIP_GLYPHS` (65 536) glyphs from at most
+  `MAX_TEXT_CLIP_BOXES` (16 384) boxes of the element's subtree (iteratively, no recursion); text
+  past either cap is not part of the clip. The group is a clip-path group, so it is bounded by the
+  layer pixel and depth caps like any other. A scaled `url()` image whose tiles all start on device
+  pixels is painted tile by tile when there are at most 64 tiles per axis (else as one repeating
+  pattern).
   `background-image: url()` layers: a `url()` longer than 8192 bytes is invalid; the images load
   through the `<img>` loader with its policy and page caps (1024 distinct URLs, 128 MiB encoded,
   512 MiB decoded, one decode per URL, the `url()`s collected from the layout tree after each

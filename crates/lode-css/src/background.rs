@@ -145,7 +145,26 @@ pub(crate) fn box_keyword(t: &Token) -> Option<BackgroundBox> {
     })
 }
 
-/// `background-origin` / `background-clip`.
+/// A `<bg-clip>` keyword: a box or `text` (CSS Backgrounds 4 §3.8).
+pub(crate) fn clip_keyword(t: &Token) -> Option<BackgroundBox> {
+    match ident_lc(t)?.as_str() {
+        "text" => Some(BackgroundBox::Text),
+        _ => box_keyword(t),
+    }
+}
+
+/// `background-clip`: `[<visual-box> | border-area | text]#` (`border-area` is not supported).
+pub(crate) fn parse_clip(toks: &[Token]) -> Option<Vec<BackgroundBox>> {
+    layers_of(toks)?
+        .into_iter()
+        .map(|l| match l {
+            [t] => clip_keyword(t),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `background-origin`.
 pub(crate) fn parse_box(toks: &[Token]) -> Option<Vec<BackgroundBox>> {
     layers_of(toks)?
         .into_iter()
@@ -354,11 +373,12 @@ fn parse_layer(toks: &[Token], want_color: bool) -> Option<(Layer, Option<ColorV
                 repeat = Some(parse_repeat_layer(&toks[i..end])?);
                 i = end;
             }
-            _ if box_keyword(t).is_some() => {
-                if boxes.len() == 2 {
+            _ if clip_keyword(t).is_some() => {
+                // `text` is only a clip, so only the last box may be `text`.
+                if boxes.len() == 2 || boxes.contains(&BackgroundBox::Text) {
                     return None;
                 }
-                boxes.extend(box_keyword(t));
+                boxes.extend(clip_keyword(t));
                 i += 1;
             }
             _ if is_position_token(t) => {
@@ -393,6 +413,8 @@ fn parse_layer(toks: &[Token], want_color: bool) -> Option<(Layer, Option<ColorV
     }
     let (origin, clip) = match boxes[..] {
         [] => (BackgroundBox::PaddingBox, BackgroundBox::BorderBox),
+        // A lone `text` is the clip; the origin keeps its initial value.
+        [BackgroundBox::Text] => (BackgroundBox::PaddingBox, BackgroundBox::Text),
         [b] => (b, b),
         [o, c] => (o, c),
         _ => return None,
