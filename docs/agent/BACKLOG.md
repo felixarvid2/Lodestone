@@ -1398,10 +1398,34 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   and compares test and reference pixels, honouring `<meta name=fuzzy>`. `expected-pass.txt` lists
   the passing tests (a listed test that fails is a regression) and `BASELINE` only goes up:
   336/1000 at the start. `LODE_WPT_UPDATE=1` rewrites the list, `LODE_WPT_VERBOSE=1` prints failures.
-- [ ] (claimed: claude) XHTML documents: parse `application/xhtml+xml` responses and `.xht`/`.xhtml`
-  files with an XML parser (well-formedness errors show the error, not a guess), CDATA sections,
-  namespaces for the XHTML, SVG and MathML elements, and the same DOM as the HTML parser builds.
-  538 of the 1000 vendored WPT tests are `.xht`; 389 put their CSS in CDATA and fail today.
+- [x] XHTML documents.
+  Done: `crates/lode-html/src/xhtml.rs` (roxmltree) builds the same DOM as the HTML parser for
+  `application/xhtml+xml`, `.xht`/`.xhtml` files and `application/xml`/`text/xml` with an XHTML
+  root, in pages and iframes: CDATA, namespaces (XHTML, SVG, MathML), predefined, numeric, internal
+  DTD and HTML named references, BOM/UTF-16/`encoding=` decoding, no external entities; a
+  well-formedness error shows an "XML Parsing Error" page. Caps: 1,000,000 nodes, 512 levels.
+  Fuzz target `xhtml`. Not done: `<?xml-stylesheet?>`, rendering non-XHTML XML.
+- [x] WPT-driven fixes, tables.
+  Done: `cellspacing`/`cellpadding`/`width`/`height` presentational hints on tables and cells, the
+  collapsed-border table box holds the outer border halves (captions outside it), anonymous
+  tables inside inlines are inline-tables, tables move below floats they do not fit beside,
+  percentage widths of fixed-layout cells are content widths. WPT 405 -> 420 with XHTML.
+- [ ] (claimed: claude) Paint order of absolutely positioned boxes: they are appended after their in-flow siblings
+  in the layout tree, so an absolute box paints after later `position: relative` siblings at the
+  same z-index (CSS 2.1 Appendix E needs tree order). Breaks the `position-relative-table-*` WPT
+  tests and plain divs alike.
+- [ ] Paint edge coverage: a border box and a background rect at the same fractional position get
+  different anti-aliasing, and overlapping fractional rects leave a fringe (WPT
+  `collapsing-border-model-*`, `border-collapse-offset-002`, `box-shadow-table-border-collapse-001`).
+  Decide on pixel snapping for box edges.
+- [ ] Fixed table layout: clamp a cell whose padding and border exceed its column width to the
+  column (WPT `fixed-table-layout-025`).
+- [ ] Backgrounds the WPT subset shows wrong since XHTML parsing: the root background when the
+  root is `display: none` (`root-box-003`), `background: inherit` with `currentColor`
+  (`t44-currentcolor-inherited-c`), `background-position` on several element types
+  (`background-position-applies-to-*`), `rgba()` with alpha on backgrounds (`t422-rgba-a0.6-a`).
+- [ ] (claimed: claude) WPT-driven fixes, margin collapsing and clearance (`css/CSS2/margin-padding-clear`,
+  `floats-clear` and `normal-flow` in the WPT subset).
 - [ ] WPT-driven fixes: pick a failing group from `LODE_WPT_VERBOSE=1` output (tables and
   `border-spacing`, absolute positioning, floats and clearance, `line-height` with Ahem, vertical
   writing modes, images and backgrounds), fix the cause, and raise `BASELINE` and the pass list.

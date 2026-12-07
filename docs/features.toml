@@ -35,6 +35,11 @@ status = "supported"
 note = "`parse_fragment(context, html)` for HTML and foreign context elements (an optional `svg`/`math` prefix and optional start-tag attributes): the context sets the tokenizer state and the insertion mode; a template context keeps nested forms; a `select` context ignores `input` and `select`; an `annotation-xml` context with an `encoding` attribute is an HTML integration point"
 
 [[category.feature]]
+name = "XHTML documents (XML parsing)"
+status = "partial"
+note = "`application/xhtml+xml`, `.xht`/`.xhtml` files and iframes, and `application/xml`/`text/xml` with an XHTML root are parsed as XML (`roxmltree`) into the same DOM as HTML: XHTML elements are HTML elements, SVG/MathML namespaces, unknown namespaces give unknown elements, CDATA as text, numeric/predefined references, HTML named references (`&nbsp;`) under an XHTML DOCTYPE or none, BOM/XML-declaration encoding. A malformed document shows an `XML Parsing Error` page with line and column. Caps: 1M nodes, 512 nesting levels, entity depth 10. `<?xml-stylesheet?>`, external DTDs/entities and other XML document types are not supported"
+
+[[category.feature]]
 name = "SVG and MathML (foreign content)"
 status = "partial"
 note = "Parsed per WHATWG HTML 13.2.6.5: namespaces in the DOM, SVG/MathML name adjustments, breakout tags, integration points, `<![CDATA[` and NULL handling; laid out and painted as ordinary boxes (no SVG or MathML rendering)"
@@ -328,7 +333,7 @@ demo = "columns"
 [[category.feature]]
 name = "Tables (CSS table layout)"
 status = "partial"
-note = "`display: table | table-*`, anonymous table objects, automatic column widths, `colspan` / `rowspan`, `border-spacing`, `border-collapse: collapse` (conflict resolution, painted on the grid lines), `caption-side`, `vertical-align` in cells, `empty-cells`, header / footer groups, `table-layout: fixed`, percentage column widths, `<col>` / `<colgroup>` (`width`, `span`, backgrounds, collapsed borders), background layers (column, row group, row); `min-width` / `max-width` (px) on cells and columns in the auto and fixed algorithms (percentages act as `auto`); `direction: rtl` puts the first column at the right; no table wrapper box"
+note = "`display: table | table-*`, anonymous table objects, automatic column widths, `colspan` / `rowspan`, `border-spacing`, `border-collapse: collapse` (conflict resolution, painted on the grid lines), `caption-side`, `vertical-align` in cells, `empty-cells`, header / footer groups, `table-layout: fixed`, percentage column widths, `<col>` / `<colgroup>` (`width`, `span`, backgrounds, collapsed borders), background layers (column, row group, row); `min-width` / `max-width` (px) on cells and columns in the auto and fixed algorithms (percentages act as `auto`); `direction: rtl` puts the first column at the right; the presentational attributes `cellspacing`, `cellpadding`, `width`, `height` (not `border`, `align`, `valign`, `bgcolor`); collapsed tables have the outer half of their border in the table box, with the captions outside it; cells in an inline element form an `inline-table`; a table that does not fit beside floats moves below them; no table wrapper box"
 demo = "tables"
 
 [[category]]
@@ -712,4 +717,4 @@ note = "The layout tree stores every position relative to the content-box origin
 [[category.feature]]
 name = "WPT CSS reftests (conformance measurement)"
 status = "partial"
-note = "A vendored, script-free subset of web-platform-tests CSS reftests (1000 tests from 30 directories, pinned WPT commit in `tests/wpt/COMMIT`) is rendered at 800x600 and compared with the `rel=match` reference, exactly or within `<meta name=fuzzy>`. 336 of 1000 pass today; the passing list and a pass-count floor are checked in so the number can only go up. A measuring tool, not a compliance claim: `.xht` files are parsed as HTML (no XML parser), so many CSS2 tests fail on that alone. No script, `reftest-wait`, `rel=mismatch` or server-side tests"
+note = "A vendored, script-free subset of web-platform-tests CSS reftests (1000 tests from 30 directories, pinned WPT commit in `tests/wpt/COMMIT`) is rendered at 800x600 and compared with the `rel=match` reference, exactly or within `<meta name=fuzzy>`. 420 of 1000 pass today; the passing list and a pass-count floor are checked in so the number can only go up. A measuring tool, not a compliance claim: `.xht` files are parsed as XML; the remaining failures are layout and style gaps. No script, `reftest-wait`, `rel=mismatch` or server-side tests"

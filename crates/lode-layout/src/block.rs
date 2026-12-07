@@ -1632,7 +1632,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// all of them). Only the floats at the top edge are avoided (the height is not known before
     /// the box is laid out), and a percentage `margin` resolves against the narrowed width.
     /// Widths from an intrinsic keyword count as `auto`; an `auto` width fills the space beside
-    /// the floats, and does not go beside a float that leaves it no room.
+    /// the floats, and does not go beside a float that leaves it no room (for a table, one that
+    /// leaves it less than its minimum content width).
     #[inline(never)]
     fn avoid_floats(
         &self,
@@ -1647,8 +1648,16 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             + resolve_margin(style.margin.right, cb.width).unwrap_or(0.0);
         let sizes = width_sizes(style, Some(cb.width), edges, None, None);
         let limits = (sizes.min.unwrap_or(0.0), sizes.max.unwrap_or(MAX_COORD));
-        let fixed = sizes.width.map(|w| clamp_size(w, limits));
-        let need = finite(fixed.unwrap_or(limits.0) + edges + margins);
+        let mut fixed = sizes.width.map(|w| clamp_size(w, limits));
+        let mut min = limits.0;
+        if style.display == Display::Table {
+            // A table is never narrower than its minimum content width (CSS 2.1 §17.5.2): when
+            // that does not fit beside the floats it goes below them.
+            let table_min = self.table_intrinsic(child).min;
+            fixed = fixed.map(|w| w.max(table_min));
+            min = min.max(table_min);
+        }
+        let need = finite(fixed.unwrap_or(min) + edges + margins);
         let (cb_left, cb_right) = (cb.x, finite(cb.x + cb.width));
         let mut y = edge;
         for _ in 0..=floats.len() {

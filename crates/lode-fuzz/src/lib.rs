@@ -21,6 +21,7 @@ pub type FuzzFn = fn(&[u8]);
 /// The fuzz targets, by name.
 pub const TARGETS: &[(&str, FuzzFn)] = &[
     ("html", fuzz_html),
+    ("xhtml", fuzz_xhtml),
     ("css", fuzz_css),
     ("style_attr", fuzz_style_attr),
     ("pipeline", fuzz_pipeline),
@@ -47,6 +48,52 @@ pub fn fuzz_html(data: &[u8]) {
     // The scripting flag changes how `noscript` is parsed: fuzz that path too.
     let _ =
         lode_html::parse_document_with_options(&text, lode_html::ParserOptions { scripting: true });
+}
+
+/// The XML path: the encoding of an XML document, the parse (raw, and inside an XHTML skeleton
+/// so that the conversion and the later stages see more than error pages), the XHTML root test,
+/// and the whole pipeline on an `application/xhtml+xml` response. The first byte selects how
+/// the rest is wrapped.
+pub fn fuzz_xhtml(data: &[u8]) {
+    let (&mode, rest) = data.split_first().unwrap_or((&0, &[]));
+    let (text, _) = lode_html::decode_xml(rest);
+    let _ = lode_html::is_xhtml_document(&text);
+    let wrapped = match mode % 3 {
+        0 => text.to_string(),
+        1 => format!("<html xmlns=\"http://www.w3.org/1999/xhtml\"><body>{text}</body></html>"),
+        _ => format!(
+            "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\" \"x.dtd\">\
+             <html xmlns=\"http://www.w3.org/1999/xhtml\"><head><style><![CDATA[{text}]]></style>\
+             </head><body>{text}</body></html>"
+        ),
+    };
+    let parsed = lode_html::parse_xhtml(&wrapped);
+    if let Ok(out) = &parsed {
+        assert!(out.errors.is_empty());
+    }
+    let mock = std::sync::Arc::new(lode_net::MockFetcher::new());
+    mock.respond(
+        "http://fuzz.test/x",
+        200,
+        &[("Content-Type", "application/xhtml+xml")],
+        wrapped.as_bytes(),
+    );
+    let engine = Engine::new(EngineConfig::default());
+    let mut view = engine.create_view_with(
+        ViewConfig {
+            width: 64,
+            height: 64,
+            scale_factor: 1.0,
+        },
+        lodestone::ViewServices {
+            delegate: Box::new(AllowAll),
+            fetcher: Some(mock),
+            policy: None,
+        },
+    );
+    view.load_url("http://fuzz.test/x");
+    let _ = view.drain_events();
+    let _ = view.render();
 }
 
 /// Encoding sniffing and decoding: arbitrary bytes, with the prescan and the three decoders

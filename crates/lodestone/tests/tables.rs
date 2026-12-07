@@ -265,24 +265,28 @@ fn collapsed_borders_are_painted_on_the_grid_lines() {
     );
     let f = v.render();
     // Cells are 50px wide plus half of the 2px lines on each side; the spacing is ignored.
-    // The middle line is x 51..53, the left one x -1..1, the right one x 103..105.
+    // The table's border box holds the outer halves (1px) of the outer lines: the left line is
+    // x 0..2, the middle one x 52..54, the right one x 104..106.
     assert_eq!(px(&f, 0, 10), RED);
-    assert_eq!(px(&f, 1, 10), WHITE);
-    assert_eq!(px(&f, 50, 10), WHITE);
-    assert_eq!(px(&f, 51, 10), RED);
+    assert_eq!(px(&f, 1, 10), RED);
+    assert_eq!(px(&f, 2, 10), WHITE);
+    assert_eq!(px(&f, 51, 10), WHITE);
     assert_eq!(px(&f, 52, 10), RED);
-    assert_eq!(px(&f, 53, 10), WHITE);
-    assert_eq!(px(&f, 103, 10), RED);
+    assert_eq!(px(&f, 53, 10), RED);
+    assert_eq!(px(&f, 54, 10), WHITE);
     assert_eq!(px(&f, 104, 10), RED);
-    assert_eq!(px(&f, 105, 10), WHITE);
-    // The top line is y -1..1, the bottom one y 21..23 (a cell is 20px tall plus 1px each side).
+    assert_eq!(px(&f, 105, 10), RED);
+    assert_eq!(px(&f, 106, 10), WHITE);
+    // The top line is y 0..2, the bottom one y 22..24 (a cell is 20px tall plus 1px each side).
     assert_eq!(px(&f, 20, 0), RED);
+    assert_eq!(px(&f, 20, 1), RED);
     assert_eq!(px(&f, 20, 2), WHITE);
-    assert_eq!(px(&f, 20, 21), RED);
+    assert_eq!(px(&f, 20, 21), WHITE);
     assert_eq!(px(&f, 20, 22), RED);
-    assert_eq!(px(&f, 20, 23), WHITE);
+    assert_eq!(px(&f, 20, 23), RED);
+    assert_eq!(px(&f, 20, 24), WHITE);
     // The corner is filled.
-    assert_eq!(px(&f, 52, 22), RED);
+    assert_eq!(px(&f, 53, 23), RED);
 }
 
 #[test]
@@ -298,21 +302,21 @@ fn the_wider_collapsed_border_wins_and_hidden_removes_it() {
         100,
     );
     let f = v.render();
-    // Table 1: the 6px blue line beats the 2px red one, centred on x 54 (the first cell is
-    // 1px + 50px + 3px wide): x 51..57.
-    assert_eq!(px(&f, 50, 10), WHITE);
-    assert_eq!(px(&f, 51, 10), BLUE);
-    assert_eq!(px(&f, 56, 10), BLUE);
-    assert_eq!(px(&f, 57, 10), WHITE);
+    // Table 1: the 6px blue line beats the 2px red one, centred on x 55 (the table's 1px of
+    // border, then the first cell, 1px + 50px + 3px wide): x 52..58.
+    assert_eq!(px(&f, 51, 10), WHITE);
+    assert_eq!(px(&f, 52, 10), BLUE);
+    assert_eq!(px(&f, 57, 10), BLUE);
+    assert_eq!(px(&f, 58, 10), WHITE);
     assert_eq!(px(&f, 0, 10), RED, "the outer lines stay red");
-    // Table 2 starts below the first (22px tall + 40px margin): no line between its cells.
+    // Table 2 starts below the first (24px tall + 40px margin): no line between its cells.
     assert_eq!(px(&f, 0, 70), RED);
     assert_eq!(px(&f, 51, 70), WHITE);
     assert_eq!(px(&f, 52, 70), WHITE);
 }
 
 #[test]
-fn the_collapsed_table_border_is_half_outside_the_table() {
+fn the_collapsed_table_border_is_centred_on_the_edge_of_the_cells() {
     let mut v = view(
         &format!(
             "{BASE}<style>table{{border-collapse:collapse;margin:10px;border:4px solid blue}}\
@@ -322,13 +326,14 @@ fn the_collapsed_table_border_is_half_outside_the_table() {
         100,
     );
     let f = v.render();
-    // The cell starts at x 10; the 4px line is centred on it: x 8..12.
-    assert_eq!(px(&f, 7, 20), WHITE);
-    assert_eq!(px(&f, 8, 20), BLUE);
-    assert_eq!(px(&f, 11, 20), BLUE);
-    assert_eq!(px(&f, 12, 20), WHITE);
-    assert_eq!(px(&f, 20, 9), BLUE);
-    assert_eq!(px(&f, 20, 7), WHITE);
+    // The table box starts at the margin (x 10) with half of the 4px line (2px) as its border:
+    // the cell starts at x 12 and the line, centred on it, is x 10..14 (inside the table box).
+    assert_eq!(px(&f, 9, 20), WHITE);
+    assert_eq!(px(&f, 10, 20), BLUE);
+    assert_eq!(px(&f, 13, 20), BLUE);
+    assert_eq!(px(&f, 14, 20), WHITE);
+    assert_eq!(px(&f, 20, 11), BLUE);
+    assert_eq!(px(&f, 20, 9), WHITE);
 }
 
 #[test]
@@ -420,8 +425,8 @@ fn hit_testing_follows_spans_and_collapsed_borders() {
     );
     let hit = |x: f32, y: f32| v.hit_test(x, y).map(|r| r.id.unwrap_or(r.tag));
     // The border lines are not boxes of their own: a point on one hits the cell it is in.
-    assert_eq!(hit(51.0, 10.0).as_deref(), Some("a"));
-    assert_eq!(hit(52.0, 10.0).as_deref(), Some("b"));
+    assert_eq!(hit(52.0, 10.0).as_deref(), Some("a"));
+    assert_eq!(hit(53.0, 10.0).as_deref(), Some("b"));
     assert_eq!(hit(60.0, 10.0).as_deref(), Some("b"));
 }
 

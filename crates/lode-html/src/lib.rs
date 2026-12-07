@@ -36,6 +36,8 @@
 //!   point checks (a MathML `annotation-xml` with an `encoding` attribute).
 //!   The result is the root `html` element's children.
 //!
+//! * XHTML (XML syntax) documents: see [`parse_xhtml`] and [`decode_xml`].
+//!
 //! # Not supported (yet)
 //! * SVG and MathML layout and rendering (the elements are parsed but laid out
 //!   as ordinary boxes).
@@ -67,12 +69,16 @@ mod serialize;
 mod single_byte_tables;
 mod tokenizer;
 mod tree_builder;
+mod xhtml;
 
 pub use encoding::{Encoding, decode};
 pub use lode_dom::Document;
 pub use serialize::{serialize_html5lib, serialize_html5lib_fragment};
 pub use tokenizer::{TextState, Token, Tokenizer};
 pub use tree_builder::{MAX_ACTIVE_FORMATTING, MAX_OPEN_ELEMENTS};
+pub use xhtml::{
+    MAX_XML_DEPTH, MAX_XML_NODES, XmlError, decode_xml, is_xhtml_document, parse_xhtml,
+};
 
 use std::fmt;
 

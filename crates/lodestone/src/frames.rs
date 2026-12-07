@@ -152,6 +152,8 @@ enum Source {
 struct Loaded {
     url: Url,
     html: String,
+    /// The text is an XHTML document, parsed as XML (see `lode_html::parse_xhtml`).
+    xml: bool,
     /// The `Content-Security-Policy` headers of the response.
     csp: Csp,
     referrer_policy: ReferrerPolicy,
@@ -391,11 +393,11 @@ fn source_of(el: &lode_dom::ElementData, owner: &Owner<'_>, limit: u64) -> Sourc
     if src.is_empty() {
         return Source::Blank;
     }
-    match owner.base.join(src) {
-        Ok(url) if url.scheme() == "about" => Source::Blank,
-        Ok(url) => Source::Url(without_fragment(&url)),
+    match lode_net::join_url(owner.base, src) {
+        Some(url) if url.scheme() == "about" => Source::Blank,
+        Some(url) => Source::Url(without_fragment(&url)),
         // An unparsable URL fails to load: an empty frame.
-        Err(_) => Source::Blank,
+        None => Source::Blank,
     }
 }
 
@@ -410,12 +412,14 @@ fn load(
         Source::Blank => Some(Loaded {
             url: blank_url(),
             html: String::new(),
+            xml: false,
             csp: Csp::default(),
             referrer_policy: owner.referrer_policy,
         }),
         Source::Srcdoc { text, .. } => Some(Loaded {
             url: srcdoc_url(),
             html: text.clone(),
+            xml: false,
             csp: Csp::default(),
             referrer_policy: owner.referrer_policy,
         }),
@@ -472,19 +476,26 @@ fn load_url(
         "data" => {
             let data = lode_net::data_url::decode_data_url(&url, limit).ok()?;
             let kind = sniff_document(Some(&data.mime.essence()), false, &data.body);
-            let html = document_text(&kind, &data.body)?;
+            let (html, xml) = document_text(&kind, &data.body)?;
             Loaded {
                 url: url.clone(),
                 html,
+                xml,
                 csp: Csp::default(),
                 referrer_policy: ReferrerPolicy::Default,
             }
         }
         "file" if env.allow_file => {
             let bytes = lode_net::file::read_file(&url, limit).ok()?;
+            let xml = crate::net::is_xhtml_path(&url);
             Loaded {
                 url: url.clone(),
-                html: lode_html::decode(&bytes).0,
+                html: if xml {
+                    lode_html::decode_xml(&bytes).0
+                } else {
+                    lode_html::decode(&bytes).0
+                },
+                xml,
                 csp: Csp::default(),
                 referrer_policy: ReferrerPolicy::Default,
             }
@@ -496,15 +507,18 @@ fn load_url(
     (!owner.chain.contains(&without_fragment(&loaded.url))).then_some(loaded)
 }
 
-/// The text of a document body of kind `kind`: HTML as is, plain text as a `<pre>` document.
-fn document_text(kind: &DocumentType, body: &[u8]) -> Option<String> {
+/// The text of a document body of kind `kind` and whether it is XML: HTML as is, plain text as a
+/// `<pre>` document, XHTML decoded by its XML declaration.
+fn document_text(kind: &DocumentType, body: &[u8]) -> Option<(String, bool)> {
     match kind {
-        DocumentType::Html => Some(lode_html::decode(body).0),
-        DocumentType::PlainText => {
-            Some(crate::net::plain_text_document(&lode_html::decode(body).0))
-        }
-        DocumentType::Other(mime) if mime == "application/xhtml+xml" => {
-            Some(lode_html::decode(body).0)
+        DocumentType::Html => Some((lode_html::decode(body).0, false)),
+        DocumentType::PlainText => Some((
+            crate::net::plain_text_document(&lode_html::decode(body).0),
+            false,
+        )),
+        DocumentType::Other(mime) if crate::net::is_xml_mime(mime) => {
+            (!crate::net::xml_is_not_xhtml(mime, body))
+                .then(|| (lode_html::decode_xml(body).0, true))
         }
         _ => None,
     }
@@ -564,9 +578,11 @@ fn fetch_network(
     );
     let body = response.read_body().ok()?;
     let kind = sniff_document(response.content_type(), response.nosniff(), &body);
+    let (html, xml) = document_text(&kind, &body)?;
     Some(Loaded {
         url: final_url,
-        html: document_text(&kind, &body)?,
+        html,
+        xml,
         csp,
         referrer_policy,
     })
@@ -594,7 +610,7 @@ impl FrameDoc {
         } else {
             loaded.url.clone()
         };
-        let mut document = lode_html::parse_document(&loaded.html).document;
+        let mut document = crate::net::parse_source(&loaded.html, loaded.xml, &loaded.url).document;
         details::ensure_exclusivity(&mut document);
         // `about:blank` and `about:srcdoc` documents keep the policies of their parent.
         let header_csp = if inherits {
@@ -782,10 +798,7 @@ impl FrameDoc {
                 && el.name == "a"
                 && let Some(href) = el.attr("href")
             {
-                return self
-                    .base
-                    .join(href.trim())
-                    .ok()
+                return lode_net::join_url(&self.base, href.trim())
                     .filter(|u| matches!(u.scheme(), "http" | "https" | "file"));
             }
             cur = doc.node(n).parent();

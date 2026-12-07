@@ -5,10 +5,10 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4053 passed, 0
-  failed, 0 ignored. Per crate: lode-css 807, lode-dom 64, lode-fuzz 31, lode-html 95,
-  lode-layout 889, lode-net 230, lode-image 11, lode-paint 377, lode-text 65, lode-js 66,
-  lodestone 1390, lode-shell 28.
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4096 passed, 0
+  failed, 0 ignored. Per crate: lode-css 807, lode-dom 64, lode-fuzz 31, lode-html 111,
+  lode-layout 889, lode-net 232, lode-image 11, lode-paint 377, lode-text 65, lode-js 66,
+  lodestone 1415, lode-shell 28.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -54,6 +54,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   processing instructions (`<?target data?>`, with the `xml`/`xml-stylesheet` targets turned into
   bogus comments) and `<![CDATA[` sections when the adjusted current node is not an HTML element
   (a bogus comment otherwise).
+- XHTML (`lode_html::parse_xhtml`, XML syntax via `roxmltree`): **Implemented**, partial. Documents served as
+  `application/xhtml+xml`, `.xht`/`.xhtml` files, and `application/xml` / `text/xml` with an XHTML root
+  (other roots stay downloads) are parsed as XML into the same DOM shape as HTML: XHTML-namespace elements
+  are HTML elements, SVG/MathML get their namespaces, other namespaces give unknown elements, CDATA
+  sections are text, numeric and predefined references work, and the HTML named references (`&nbsp;`)
+  work under an XHTML DOCTYPE or none (no DTD is ever fetched). Encoding: BOM, XML declaration
+  `encoding=`, else UTF-8. A well-formedness error shows an "XML Parsing Error" page (message, line,
+  column), never a partial page. Caps: 1 000 000 nodes, 512 nesting levels, entity depth 10 and 255
+  references (`roxmltree`). **Not supported:** `<?xml-stylesheet?>` and other processing instructions
+  (ignored), external DTDs and entities, the tree corrections of the HTML builder (no implied
+  `head`/`body`/`tbody`, as in browsers), XML rendering of non-XHTML documents (they are downloads),
+  and column numbers after a rewritten named reference on the same line can be off. Used by iframes too.
 - Tree builder: WHATWG tree construction. **Implemented**. Caps: 512 open elements (deeper elements are appended but not pushed), 512 attributes per tag, 1000 recorded errors,
   64 entries in the active formatting list.
 - Quirks and limited-quirks mode: **Implemented** from the spec's doctype name, public and
@@ -101,7 +113,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - WPT CSS reftest harness: a vendored, script-free subset (1000 tests, pinned commit, `tests/wpt/`)
   is rendered through the public API and compared with its `rel=match` reference (exact, or
   `<meta name=fuzzy>`), with a checked-in pass list and a pass-count floor
-  (`crates/lodestone/tests/wpt_css.rs`). 336 pass today. A measuring tool, not a compliance claim;
+  (`crates/lodestone/tests/wpt_css.rs`). 420 pass today. A measuring tool, not a compliance claim;
   no script, `reftest-wait`, `rel=mismatch` or server tests. **Done**.
 - Foreign-content html5lib cases: **Done** (SVG and MathML insertion, adjustments, breakout,
   integration points, CDATA and fragment contexts all run).
@@ -969,6 +981,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     cell taller than the rows it spans (and the spacing between them) adds the difference to
     those rows in proportion to their heights (equally when 0), fewest rows first. A cell that
     spans rows is a child of the last row it spans, so that it paints over the rows above.
+  - Presentational hints (found with the WPT reftests): `<table cellspacing>` is `border-spacing`,
+    `<table cellpadding>` is the padding of the `td` / `th` of that table (the nearest `table`
+    ancestor; author CSS wins), `width` / `height` on `table`, `td`, `th` and `width` on `col` are
+    dimensions as on `<img>`; `cellspacing` / `cellpadding` are non-negative integers capped at
+    10 000 px. Not mapped: `border`, `align`, `valign`, `bgcolor`, `rules`, `frame`.
+  - Anonymous tables: the table wrapped around table parts whose parent is an inline element is an
+    `inline-table` (an atomic inline in the line, CSS 2.1 §17.2.1), not a block that splits it. A
+    table in a block formatting context next to floats goes below them when its minimum content
+    width does not fit beside them. In `table-layout: fixed` a percentage `width` on a first-row
+    cell is the content width: the cell's padding and border add to the column.
   - `border-collapse: collapse` (inherited; §17.6.2): `border-spacing` is ignored, the table has
     no padding of its own, and every grid line segment gets one border by §17.6.2.1: `hidden`
     removes it, then the widest wins, then style (`double`, `solid`, `dashed`, `dotted`,
@@ -978,14 +1000,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     table's edges / their own edges; a column's or column group's border counts at the grid lines
     along its own edges, once for a `span`, and only where a cell is next to the line). A cell gets the half of each line inside it (the later cell
     `ceil(w / 2)`, the earlier one `floor(w / 2)`, so whole-pixel widths stay whole pixels; at the
-    table's outer edges the part outside spills into the margin without taking space) and its own
+    table's outer edges the other half is the table's own border width, so its border box
+    includes the outer halves of the border and nothing spills into the margin) and its own
     border is not painted: the table paints each run of equal segments along a grid line as one
     box (so dashed, dotted and double lines are drawn by the normal border code), horizontal
     lines over vertical ones, line ends reaching over the crossing line's half width. Limits:
     the table's `width` with
     `box-sizing: content-box` does not add the outer halves of the border; corners take the
-    horizontal line's colour; the border box of the table is the grid (the half-borders are
-    inside the cells), so a table `border` does not add space around it.
+    horizontal line's colour; the captions of a collapsed table start above the table's
+    border and span its border box; the table's own `border` (as opposed to the collapsed lines)
+    adds no space of its own.
   - `caption-side: top | bottom` (inherited): bottom captions are laid out below the grid, inside
     the table box (the table wrapper box is not modelled), after the extra table `height`.
   - `vertical-align` in cells: `top`, `middle`, `bottom` and `baseline`; every other value acts as

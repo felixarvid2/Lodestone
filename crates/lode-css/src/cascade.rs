@@ -2383,9 +2383,19 @@ fn is_block_container(d: Display) -> bool {
 /// `width: <cols>ch` and `height: <rows * 1.2>em` (the UA `line-height` of a textarea is 1.2).
 /// Browsers use the font's average character width; `ch` (the advance of `0`) is the engine's
 /// approximation. Values are positive integers (zero and garbage fall back to the default) and
-/// are capped at [`MAX_CONTROL_COLS`] / [`MAX_CONTROL_ROWS`]. Not mapped: `border`, `align`,
-/// `hspace`/`vspace` and the table attributes.
-fn presentational_hints(data: &lode_dom::ElementData) -> Vec<Declaration> {
+/// are capped at [`MAX_CONTROL_COLS`] / [`MAX_CONTROL_ROWS`].
+///
+/// Table attributes (HTML §15.3.8): `<table cellspacing>` is `border-spacing`, `<table cellpadding>`
+/// is the padding of the `td`/`th` cells whose nearest `table` ancestor it is (read by walking up
+/// from the cell), and `width`/`height` of `table`, `td` and `th` (and `width` of `col`) are
+/// dimensions like those of `<img>`. `cellspacing` and `cellpadding` are non-negative integers
+/// (leading digits, at most [`MAX_TABLE_ATTR`] px). Not mapped: `border`, `align`, `valign`,
+/// `bgcolor`, `hspace`/`vspace`, `rules`/`frame`.
+fn presentational_hints(
+    doc: &lode_dom::Document,
+    el: lode_dom::NodeId,
+    data: &lode_dom::ElementData,
+) -> Vec<Declaration> {
     let mut css = String::new();
     let html = data.namespace == lode_dom::Namespace::Html;
     match data.name.as_str() {
@@ -2394,6 +2404,27 @@ fn presentational_hints(data: &lode_dom::ElementData) -> Vec<Declaration> {
                 if let Some(v) = data.attr(name).and_then(html_dimension) {
                     css.push_str(&format!("{name}:{v};"));
                 }
+            }
+        }
+        "table" | "td" | "th" | "col" if html => {
+            let name = data.name.as_str();
+            let dims: &[&str] = match name {
+                "col" => &["width"],
+                _ => &["width", "height"],
+            };
+            for dim in dims {
+                if let Some(v) = data.attr(dim).and_then(html_dimension) {
+                    css.push_str(&format!("{dim}:{v};"));
+                }
+            }
+            if name == "table" {
+                if let Some(n) = data.attr("cellspacing").and_then(table_length) {
+                    css.push_str(&format!("border-spacing:{n}px;"));
+                }
+            } else if name != "col"
+                && let Some(n) = cell_padding(doc, el)
+            {
+                css.push_str(&format!("padding:{n}px;"));
             }
         }
         "input" if html => {
@@ -2416,6 +2447,36 @@ fn presentational_hints(data: &lode_dom::ElementData) -> Vec<Declaration> {
         return Vec::new();
     }
     parse_declarations(&tokenize(&css), &mut Vec::new())
+}
+
+/// The largest `cellspacing` / `cellpadding` (px) that is used (larger ones are clamped).
+pub const MAX_TABLE_ATTR: u32 = 10_000;
+
+/// A `cellspacing` / `cellpadding` value: leading ASCII digits (a non-negative integer), clamped
+/// to [`MAX_TABLE_ATTR`]; `None` when it does not start with a digit.
+fn table_length(v: &str) -> Option<u32> {
+    let digits: String = v
+        .trim_matches(|c: char| c.is_ascii_whitespace())
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .take(9)
+        .collect();
+    digits.parse::<u32>().ok().map(|n| n.min(MAX_TABLE_ATTR))
+}
+
+/// The `cellpadding` of the nearest `table` ancestor of the cell `el`, if it has a valid one.
+fn cell_padding(doc: &lode_dom::Document, el: lode_dom::NodeId) -> Option<u32> {
+    let mut at = doc.node(el).parent();
+    while let Some(id) = at {
+        if let Some(t) = doc.element(id)
+            && t.name == "table"
+            && t.namespace == lode_dom::Namespace::Html
+        {
+            return t.attr("cellpadding").and_then(table_length);
+        }
+        at = doc.node(id).parent();
+    }
+    None
 }
 
 /// The largest `size` / `cols` of a form control that is used (larger ones are clamped).
@@ -2844,7 +2905,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             Some(attr) => parse_declarations(&tokenize(attr), &mut Vec::new()),
             None => Vec::new(),
         };
-        let hints = presentational_hints(data);
+        let hints = presentational_hints(doc, el, data);
         // (level, specificity, sheet, rule, declaration index) -> declaration
         let mut matched = index.matching_rules(path, filter, &mut *budget, scopes, None);
         cq.filter(sheets, &mut matched, vp, rem);

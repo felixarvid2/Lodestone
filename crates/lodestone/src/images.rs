@@ -797,7 +797,7 @@ fn resolve(base: &Url, src: &str) -> Option<Url> {
     if src.is_empty() {
         return None;
     }
-    let mut url = base.join(src).ok()?;
+    let mut url = lode_net::join_url(base, src)?;
     url.set_fragment(None);
     Some(url)
 }

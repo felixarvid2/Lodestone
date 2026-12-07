@@ -31,8 +31,8 @@ pub(crate) fn document_base(doc: &Document, document_url: &Url) -> Url {
         };
         // The first `<base href>` decides, whatever its value.
         let href = href.trim_matches(|c: char| c.is_ascii_whitespace());
-        return match document_url.join(href) {
-            Ok(url) if !matches!(url.scheme(), "data" | "javascript") => url,
+        return match lode_net::join_url(document_url, href) {
+            Some(url) if !matches!(url.scheme(), "data" | "javascript") => url,
             _ => document_url.clone(),
         };
     }
