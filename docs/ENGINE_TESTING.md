@@ -69,7 +69,7 @@ Last updated: 2026-12-06
   `lode-html`, including fragment parsing and foreign content; see Robustness below)
 - Fuzzing: **Implemented**. cargo-fuzz targets in `fuzz/`; `lode-fuzz` grammar-aware fuzzer
   (1M+ iterations, 0 failures). CI jobs `fuzz-smoke` and `fuzz-libfuzzer`.
-- WPT CSS reftests (vendored subset, pass-count floor): **Implemented** (1000 tests, 336 pass; see
+- WPT CSS reftests (vendored subset, pass-count floor): **Implemented** (1000 tests, 420 pass; see
   WPT below)
 - CI workflow (`.github/workflows/ci.yml`: fmt, clippy, test, deny, independence check):
   **Implemented**
@@ -249,44 +249,45 @@ compliance is claimed.
   (`maxDifference` and `totalPixels` upper bounds are honoured, lower bounds are not). Four worker
   threads, one engine each; a panic in the engine fails that test only.
 - Gate: `tests/wpt/expected-pass.txt` lists the passing tests. The test fails if a listed test
-  fails, or if fewer than `BASELINE` (336) pass; newly passing tests are printed. After a fix run
+  fails, or if fewer than `BASELINE` (420) pass; newly passing tests are printed. After a fix run
   `LODE_WPT_UPDATE=1 cargo test -p lodestone --test wpt_css -- --nocapture` and raise `BASELINE`
   (never lower it). `LODE_WPT_VERBOSE=1` lists every failure with its pixel difference.
 - Run time: about 40 to 50 s in the debug profile on a loaded 4-core machine (slow tests are listed).
-- Result (2026-12-07): 336 of 1000 pass.
+- Result (2026-12-07): 420 of 1000 pass (336 when the harness landed; XHTML parsing and the
+  table fixes of wave 35 raised it).
 
   | Directory | Pass / total |
   |---|---|
   | css/CSS2/abspos | 8 / 15 |
-  | css/CSS2/backgrounds | 9 / 37 |
-  | css/CSS2/borders | 12 / 37 |
-  | css/CSS2/box | 6 / 16 |
-  | css/CSS2/box-display | 21 / 37 |
-  | css/CSS2/colors | 2 / 19 |
-  | css/CSS2/floats | 13 / 37 |
+  | css/CSS2/backgrounds | 6 / 37 |
+  | css/CSS2/borders | 18 / 37 |
+  | css/CSS2/box | 8 / 16 |
+  | css/CSS2/box-display | 26 / 37 |
+  | css/CSS2/colors | 17 / 19 |
+  | css/CSS2/floats | 20 / 37 |
   | css/CSS2/floats-clear | 3 / 37 |
-  | css/CSS2/generated-content | 29 / 37 |
-  | css/CSS2/linebox | 0 / 37 |
+  | css/CSS2/generated-content | 33 / 37 |
+  | css/CSS2/linebox | 7 / 37 |
   | css/CSS2/lists | 32 / 37 |
-  | css/CSS2/margin-padding-clear | 0 / 37 |
-  | css/CSS2/normal-flow | 17 / 37 |
-  | css/CSS2/positioning | 2 / 37 |
+  | css/CSS2/margin-padding-clear | 3 / 37 |
+  | css/CSS2/normal-flow | 19 / 37 |
+  | css/CSS2/positioning | 8 / 37 |
   | css/CSS2/stacking-context | 0 / 3 |
-  | css/CSS2/tables | 8 / 37 |
-  | css/CSS2/text | 24 / 37 |
+  | css/CSS2/tables | 21 / 37 |
+  | css/CSS2/text | 28 / 37 |
   | css/CSS2/values | 5 / 24 |
   | css/css-backgrounds | 12 / 37 |
-  | css/css-cascade | 14 / 35 |
-  | css/css-color | 10 / 37 |
-  | css/css-display | 9 / 37 |
-  | css/css-flexbox | 14 / 37 |
-  | css/css-grid | 8 / 37 |
+  | css/css-cascade | 17 / 35 |
+  | css/css-color | 9 / 37 |
+  | css/css-display | 12 / 37 |
+  | css/css-flexbox | 17 / 37 |
+  | css/css-grid | 10 / 37 |
   | css/css-position | 6 / 37 |
-  | css/css-sizing | 5 / 37 |
+  | css/css-sizing | 6 / 37 |
   | css/css-text | 10 / 37 |
-  | css/css-transforms | 24 / 37 |
-  | css/css-values | 13 / 37 |
-  | css/selectors | 20 / 37 |
+  | css/css-transforms | 23 / 37 |
+  | css/css-values | 15 / 37 |
+  | css/selectors | 21 / 37 |
 
 ### Performance
 

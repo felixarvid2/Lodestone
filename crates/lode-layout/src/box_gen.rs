@@ -206,8 +206,8 @@ enum Child {
     Inline(InlineItem),
     Block(BoxNode),
     /// A table-internal box (caption, row group, row or cell) that is not yet known to have a
-    /// proper parent.
-    Table(BoxNode),
+    /// proper parent; the flag says its parent element is an inline box (`display: inline`).
+    Table(BoxNode, bool),
     /// An out-of-flow box (`position: absolute | fixed`).
     Abs(BoxNode),
 }
@@ -618,7 +618,7 @@ impl Builder<'_> {
                     items.push(node);
                 }
                 Child::Block(b) | Child::Abs(b) => items.push(b),
-                Child::Table(mut b) => {
+                Child::Table(mut b, _) => {
                     b.style.display = Display::Block;
                     items.push(b);
                 }
@@ -846,10 +846,16 @@ impl Builder<'_> {
                         | Display::TableRow
                         | Display::TableCell
                         | Display::TableCaption => {
-                            self.push_table_part(c, cs, depth + 1, out);
+                            self.push_table_part(
+                                c,
+                                cs,
+                                style.display == Display::Inline,
+                                depth + 1,
+                                out,
+                            );
                         }
                         Display::TableColumn | Display::TableColumnGroup => {
-                            out.push(Child::Table(self.column_box(c, cs)));
+                            out.push(Child::Table(self.column_box(c, cs), false));
                         }
                         Display::InlineBlock
                         | Display::InlineFlex
@@ -909,8 +915,15 @@ impl Builder<'_> {
     }
 
     #[inline(never)]
-    fn push_table_part(&self, c: NodeId, cs: &ComputedStyle, depth: usize, out: &mut Vec<Child>) {
-        out.push(Child::Table(self.block(c, cs, depth)));
+    fn push_table_part(
+        &self,
+        c: NodeId,
+        cs: &ComputedStyle,
+        in_inline: bool,
+        depth: usize,
+        out: &mut Vec<Child>,
+    ) {
+        out.push(Child::Table(self.block(c, cs, depth), in_inline));
     }
 
     #[inline(never)]
@@ -1018,7 +1031,7 @@ impl Builder<'_> {
                     extra: None,
                 };
                 out.push(if internal {
-                    Child::Table(b)
+                    Child::Table(b, false)
                 } else {
                     Child::Block(b)
                 });
@@ -1268,7 +1281,7 @@ fn group(
     doc: &Document,
 ) -> (BoxContent, Vec<AbsChild>) {
     let mut abs: Vec<AbsChild> = Vec::new();
-    let children = if children.iter().any(|c| matches!(c, Child::Table(_))) {
+    let children = if children.iter().any(|c| matches!(c, Child::Table(..))) {
         wrap_in_tables(children, style, doc)
     } else {
         children
@@ -1282,7 +1295,7 @@ fn group(
                     anchor: usize::from(!items.is_empty()),
                     node,
                 }),
-                Child::Block(_) | Child::Table(_) => {}
+                Child::Block(_) | Child::Table(..) => {}
             }
         }
         return (BoxContent::Inline(items), abs);
@@ -1337,7 +1350,7 @@ fn group(
                 }
             }
             // Wrapped before (see `wrap_in_tables`).
-            Child::Table(_) => {}
+            Child::Table(..) => {}
         }
     }
     flush(&mut run, &mut blocks, &mut abs, &mut after_run);
@@ -1456,8 +1469,8 @@ fn fix_children(
     for c in children {
         match c {
             // Columns only belong directly in a table; elsewhere they generate nothing.
-            Child::Table(b) if level != Level::Table && is_column(b.style.display) => {}
-            Child::Table(b) if is_proper(level, b.style.display) => {
+            Child::Table(b, _) if level != Level::Table && is_column(b.style.display) => {}
+            Child::Table(b, _) if is_proper(level, b.style.display) => {
                 wrap_run(level, &mut run, &mut out, style, doc);
                 out.push(b);
             }
@@ -1511,13 +1524,16 @@ fn wrap_run(
 /// CSS 2.1 §17.2.1 stage 3 ("missing parents"): every maximal run of table-internal boxes among
 /// the children of a non-table box becomes the content of one anonymous table. White-space-only
 /// text between them is dropped with the run; out-of-flow boxes do not split it (they are
-/// emitted after the table).
+/// emitted after the table). When the first box of the run is a child of an inline element
+/// (its parent is an inline box) the table is an `inline-table`, an atomic inline in the line,
+/// instead of a block that would split the line.
 #[inline(never)]
 fn wrap_in_tables(children: Vec<Child>, style: &ComputedStyle, doc: &Document) -> Vec<Child> {
     let mut out: Vec<Child> = Vec::with_capacity(children.len());
     let mut run: Vec<Child> = Vec::new();
     let mut seen_internal = false;
-    let flush = |run: &mut Vec<Child>, seen: &mut bool, out: &mut Vec<Child>| {
+    let mut run_inline = false;
+    let flush = |run: &mut Vec<Child>, seen: &mut bool, out: &mut Vec<Child>, inline: bool| {
         if !*seen {
             // Only white space (and out-of-flow boxes) so far: nothing to wrap, keep it.
             out.append(run);
@@ -1527,16 +1543,20 @@ fn wrap_in_tables(children: Vec<Child>, style: &ComputedStyle, doc: &Document) -
         let mut kept: Vec<Child> = Vec::new();
         let mut content: Vec<Child> = Vec::new();
         let mut trailing = 0;
+        // In a line the white space before the table stays outside it, like the white space after.
+        let mut before: Vec<Child> = Vec::new();
         for c in std::mem::take(run) {
             match c {
                 Child::Abs(_) => kept.push(c),
-                Child::Table(_) => {
+                Child::Table(..) => {
                     content.push(c);
                     trailing = content.len();
                 }
+                c if inline && trailing == 0 => before.push(c),
                 c => content.push(c),
             }
         }
+        out.extend(before);
         // White space after the last internal box stays outside the table.
         let after = content.split_off(trailing);
         let (mut boxes, abs) = fix_children(Level::Table, content, style, doc);
@@ -1545,27 +1565,40 @@ fn wrap_in_tables(children: Vec<Child>, style: &ComputedStyle, doc: &Document) -
         if style.border_collapse == BorderCollapse::Collapse {
             collapse_table(&mut table, doc);
         }
-        out.push(Child::Block(table));
+        if inline {
+            table.kind = BoxKind::InlineBlock;
+            table.style.display = Display::InlineTable;
+            out.push(Child::Inline(InlineItem::Atomic(Box::new(AtomicItem {
+                node: table,
+                wrap: style.wraps(),
+                intrinsic: Cell::new(None),
+            }))));
+        } else {
+            out.push(Child::Block(table));
+        }
         out.extend(kept);
         out.extend(after);
     };
     for c in children {
         match c {
             // A column outside a table generates nothing.
-            Child::Table(ref b) if is_column(b.style.display) => {}
-            Child::Table(_) => {
+            Child::Table(ref b, _) if is_column(b.style.display) => {}
+            Child::Table(_, inline) => {
+                if !seen_internal {
+                    run_inline = inline;
+                }
                 seen_internal = true;
                 run.push(c);
             }
             Child::Abs(_) => run.push(c),
             Child::Inline(ref i) if is_collapsible_whitespace_item(i, doc) => run.push(c),
             c => {
-                flush(&mut run, &mut seen_internal, &mut out);
+                flush(&mut run, &mut seen_internal, &mut out, run_inline);
                 out.push(c);
             }
         }
     }
-    flush(&mut run, &mut seen_internal, &mut out);
+    flush(&mut run, &mut seen_internal, &mut out, run_inline);
     out
 }
 

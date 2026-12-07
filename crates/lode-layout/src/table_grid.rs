@@ -11,11 +11,12 @@
 //! §17.6.2): it resolves the border at every grid line segment with the conflict rules of
 //! §17.6.2.1 and rewrites the styles so that the rest of layout needs no special cases: a cell
 //! gets half of each resolved border as its own border width (its border style is cleared, the
-//! table paints the lines), and the table, its row groups and rows get no border and the table no
-//! padding. Which half a cell gets: of a line `w` px wide, the cell after the line (right of /
-//! below it) gets `ceil(w / 2)` and the cell before it `floor(w / 2)`, so whole-pixel widths stay
-//! whole pixels; at the table's outer edges the part that would lie outside the table box spills
-//! into the margin (it is painted but takes no space).
+//! table paints the lines), and its row groups and rows get no border and the table no padding.
+//! Which half a cell gets: of a line `w` px wide, the cell after the line (right of / below it)
+//! gets `ceil(w / 2)` and the cell before it `floor(w / 2)`, so whole-pixel widths stay whole
+//! pixels; at the table's outer edges the other half is the table's own border width (its border
+//! style is cleared too, the lines are painted by the table), so the table's border box includes
+//! the outer halves of the border and nothing spills into the margin.
 //!
 //! `<col>` and `<colgroup>` (`display: table-column(-group)`) are modelled by [`ColDef`]: one
 //! entry per grid column, naming the column element and the column group that cover it. A `col`'s
@@ -671,6 +672,15 @@ pub(crate) fn collapse_table(b: &mut BoxNode, doc: &Document) {
             },
         );
     }
+    // The table's own border width: the half of each outer line that lies outside the cells
+    // (CSS 2.1 §17.6.2: the table's border box includes half of the outer borders).
+    let outer = |it: &mut dyn Iterator<Item = f32>| it.fold(0.0f32, f32::max);
+    let table_border = Edges {
+        top: outer(&mut (0..cols).map(|x| half_before(horizontal[x].width))),
+        bottom: outer(&mut (0..cols).map(|x| half_after(horizontal[rows * cols + x].width))),
+        left: outer(&mut (0..rows).map(|r| half_before(vertical[r].width))),
+        right: outer(&mut (0..rows).map(|r| half_after(vertical[cols * rows + r].width))),
+    };
     drop(cells);
     drop(row_node);
     drop(g);
@@ -703,6 +713,7 @@ pub(crate) fn collapse_table(b: &mut BoxNode, doc: &Document) {
         }
     }
     clear_border(&mut b.style);
+    b.style.border_width = table_border;
     b.style.padding = Edges::all(LengthPercentage::Px(0.0));
     b.extra = Some(Box::new(BoxExtra::Collapsed(CollapsedBorders {
         rows,
