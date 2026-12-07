@@ -2827,13 +2827,48 @@ fn text_transform_values_and_invalid() {
         one("text-transform: capitalize").text_transform,
         TextTransform::Capitalize
     );
-    // Out of scope values are invalid: the declaration is dropped, the earlier one stays.
+    // `full-width` and `full-size-kana` combine with a case keyword, in any order.
+    let s = one("text-transform: full-width");
+    assert_eq!(s.text_transform, TextTransform::None);
+    assert_eq!(
+        s.text_transform_extra,
+        TextTransformExtra {
+            full_width: true,
+            full_size_kana: false
+        }
+    );
+    let s = one("text-transform: full-size-kana lowercase full-width");
+    assert_eq!(s.text_transform, TextTransform::Lowercase);
+    assert_eq!(
+        s.text_transform_extra,
+        TextTransformExtra {
+            full_width: true,
+            full_size_kana: true
+        }
+    );
+    let s = one("text-transform: capitalize full-size-kana");
+    assert_eq!(s.text_transform, TextTransform::Capitalize);
+    assert!(!s.text_transform_extra.full_width && s.text_transform_extra.full_size_kana);
+    assert_eq!(
+        one("text-transform: none").text_transform_extra,
+        TextTransformExtra::default()
+    );
+    // The extra parts inherit with the case part.
+    let s = one("text-transform: uppercase full-width; text-transform: uppercase");
+    assert!(!s.text_transform_extra.full_width);
+    // Repeated or conflicting parts, `none` with others and other values are invalid: the
+    // declaration is dropped, the earlier one stays.
     for bad in [
-        "full-width",
-        "full-size-kana",
-        "uppercase full-width",
         "capitalize lowercase",
         "none none",
+        "none full-width",
+        "uppercase none",
+        "full-width full-width",
+        "full-size-kana full-size-kana",
+        "uppercase uppercase",
+        "full-width 10px",
+        "full-width, uppercase",
+        "",
         "10px",
     ] {
         assert_eq!(
@@ -7008,6 +7043,7 @@ fn percentages_that_cancel_still_depend_on_the_basis() {
         one("color: lime; outline-offset: calc(1px + 5% - 5%)").color,
         Color::rgb(0, 255, 0)
     );
+}
 
 #[test]
 fn background_clip_text_parses_for_clip_only() {

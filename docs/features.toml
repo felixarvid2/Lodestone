@@ -386,7 +386,7 @@ demo = "paint"
 [[category.feature]]
 name = "`white-space`"
 status = "supported"
-note = "`normal`, `pre`, `nowrap`, `pre-wrap` (hanging trailing spaces), `pre-line`, `break-spaces`; hanging before a forced break is unconditional; as in CSS Text 4 it also sets `text-wrap-mode` (`pre` and `nowrap` give `nowrap`), which alone decides soft wrapping; `white-space-collapse: collapse | preserve | preserve-breaks | preserve-spaces | break-spaces` (inherited longhand, `preserve-spaces` turns line feeds into preserved spaces) and the combined `<'white-space-collapse'> || <'text-wrap-mode'>` shorthand syntax in either order (`nowrap preserve`); `white-space-trim` is not supported"
+note = "`normal`, `pre`, `nowrap`, `pre-wrap` (hanging trailing spaces and tabs, also across segments; in a right-to-left line they hang at the left), `pre-line`, `break-spaces`; hanging before a forced break is unconditional; as in CSS Text 4 it also sets `text-wrap-mode` (`pre` and `nowrap` give `nowrap`), which alone decides soft wrapping; `white-space-collapse: collapse | preserve | preserve-breaks | preserve-spaces | break-spaces` (inherited longhand, `preserve-spaces` turns line feeds into preserved spaces) and the combined `<'white-space-collapse'> || <'text-wrap-mode'>` shorthand syntax in either order (`nowrap preserve`); `white-space-trim` is not supported"
 demo = "text"
 
 [[category.feature]]
@@ -446,6 +446,7 @@ demo = "typography"
 [[category.feature]]
 name = "`text-transform`, `letter-spacing`, `text-indent`"
 status = "supported"
+note = "`text-transform: none | [capitalize | uppercase | lowercase] || full-width || full-size-kana` (capitalize titlecases ligatures and digraphs; Greek `uppercase` drops the tonos for `lang=el`); no final-sigma rule and no other language rules; `letter-spacing` is also added after the last character of a line (not trimmed); `text-indent` without `hanging` / `each-line`"
 demo = "text"
 
 [[category.feature]]

@@ -252,8 +252,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     cause a wrap, count in neither fitting, alignment nor min-content, and also hang before a
     forced break); `pre-line` collapses spaces and tabs like `normal`, removes the spaces around a
     line feed and breaks lines at line feeds; `break-spaces` is `pre-wrap` without hanging, with a
-    wrap opportunity after every preserved space. Deviations: hanging before a forced break is
-    unconditional (spec: conditional).
+    wrap opportunity after every preserved space. A run of spaces and tabs that overflows the line
+    hangs as a whole (a tab ends its soft wrap segment, so such a run is several segments, and none
+    of them wraps to a line of its own); in a right-to-left line the hung spaces stick out at the
+    left. The other space separators (U+1680, U+2000..U+200A, U+202F, U+205F, U+3000) hang at the
+    end of a line in wrapping text that is not `break-spaces`, also with collapsing `white-space`
+    (they are never removed; not in `pre`, where they count, and not U+00A0). Deviations: hanging
+    before a forced break is unconditional (spec: conditional). Whitespace-only text between
+    table boxes (a table, row group or row) is dropped whatever `white-space` says.
   - `tab-size` (CSS Text 3 §4.2; `<number>` or `<length>`, non-negative, inherited, initial 8)
     applies to every mode that preserves tabs (`pre`, `pre-wrap`, `break-spaces`). A tab stays a
     tab character in the text and is laid out as a piece of its own: a number is that many
@@ -268,6 +274,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     other values are invalid. Partial: `anywhere` adds a soft wrap opportunity between every two
     grapheme clusters (UAX #29), also around punctuation and spaces, unlike `break-all`, and
     counts in min-content (the widest cluster, not the widest word); never under `nowrap`/`pre`.
+    `loose`, `normal` and `strict` are accepted but behave like `auto` (the UAX #14 default): the
+    CJK tailorings (small kana, prolonged sound mark, hyphens, iteration marks) are not
+    implemented. Soft wrap opportunities before and after an atomic inline are kept except next to
+    no-break glue other than U+00A0 (U+0F12, U+202F, ...), a word joiner or a zero-width joiner.
     `auto`, `loose`, `normal` and `strict` are parsed and inherited but all break like `auto`
     (plain UAX #14, no per-strictness tailoring of small kana, iteration marks or punctuation).
   - `word-break` (`normal`, `break-all`, `keep-all`, `break-word`) and `overflow-wrap` /
@@ -502,13 +512,22 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   Not supported: `petite-caps`, `all-petite-caps`, `unicase`, `titling-caps` (invalid), real
   small-cap glyphs, and an outside `::marker` (inside markers
   and `::first-letter` take it).
-- `text-transform`: **Implemented** (inherited). `none`, `uppercase`, `lowercase` and `capitalize`,
-  applied after white-space processing and before shaping with Rust's full Unicode case mappings
-  (the text may change length: `ß` becomes `SS`). `capitalize` uppercases the first letter or digit
-  of each word (a word starts at the paragraph start, after white space or after an atomic inline,
-  also across inline element boundaries; leading punctuation is skipped). Deviations: no titlecase
-  mapping (`ǆ` becomes `Ǆ`), no final-sigma rule, no language-specific rules. `full-width` and
-  `full-size-kana` are invalid.
+- `text-transform`: **Implemented** (inherited). `none | [capitalize | uppercase | lowercase] ||
+  full-width || full-size-kana` (each part once, `none` alone), applied after white-space
+  processing and before shaping with Rust's full Unicode case mappings (the text may change length:
+  `ß` becomes `SS`). `capitalize` titlecases the first letter or digit of each word (a word starts
+  at the paragraph start, after white space or after an atomic inline, also across inline element
+  boundaries; leading punctuation is skipped): the digraph letters (`ǆ` becomes `ǅ`), the Latin and
+  Armenian ligatures (`ﬁ` becomes `Fi`) and `ß` (`Ss`) have their titlecase forms, other letters
+  their uppercase one. `full-width` maps ASCII `!`..`~` to U+FF01..U+FF5E, U+0020 to U+3000, the
+  cent, pound, not, macron, broken bar and yen signs, and the halfwidth katakana, Hangul and symbol
+  forms (U+FF61..U+FFEE) to their wide counterparts; `full-size-kana` maps small kana (hiragana,
+  katakana, katakana phonetic extensions, halfwidth katakana) to full-size ones, before
+  `full-width`. In Greek text (`lang` of the nearest ancestor that has one is `el` or `el-*`)
+  `uppercase` removes the tonos (`ά` becomes `Α`, `ΐ` becomes `Ϊ`; precomposed letters only, no
+  disjunctive-eta exception). Deviations: no final-sigma rule, no other language-specific rules
+  (Turkish, Lithuanian, Dutch `ij`, Irish), a composed-with-tonos sequence of base letter and U+0301
+  is not rewritten.
 - `letter-spacing`: **Implemented** (inherited). `normal` (0) or a length, also in `calc()`
   without percentages; computed as an absolute px length; negative values are allowed. The spacing
   is added after every cluster (including the last one of a run) in layout widths, intrinsic

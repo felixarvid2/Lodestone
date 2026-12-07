@@ -320,7 +320,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 } else {
                     finite(s.body_min + hyphen)
                 };
-                out = out.union(Intrinsic::new(min, finite(line + s.body_max)));
+                // A segment of hanging spaces only extends no line: its width is not counted.
+                if s.body_max > 0.0 || s.full_max <= 0.0 {
+                    out = out.union(Intrinsic::new(min, finite(line + s.body_max)));
+                }
                 first = false;
                 line = finite(line + s.full_max);
                 if mandatory {
