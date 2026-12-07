@@ -636,10 +636,15 @@ documents is not consulted, by design).
   than the one the page and the embedder see (`policy::is_canonical`).
 - Reference resolution: every reference taken from page content (links, `<base href>`, images,
   stylesheets, fonts, iframes, form actions, `Refresh`, favicons, redirect `Location`, cache
-  invalidation, CSS `url()`) is resolved through `lode_net::join_url`, which turns a panic inside
-  `Url::join` into an unparsable reference. `url` 2.5.9 fails a `debug_assert!` for some `file:`
-  bases whose last segment looks like a drive letter joined with `..` (base `file::/s:`, reference
-  `..`; a fuzz-libfuzzer find); release builds do not panic there.
+  invalidation, CSS `url()`) is resolved through `lode_net::join_url` (CSS through a copy in
+  `lode-css`). `url` 2.5.9 fails a `debug_assert!` in `Url::join` for a `file:` base with two or
+  more path segments whose last segment is a drive letter (`file:///a/M:`, `file::/s:`) and a
+  reference starting with `..` (fuzz-libfuzzer finds); release builds do not panic, but builds with
+  debug assertions do, and libFuzzer aborts even on a caught panic. `join_url` therefore never
+  calls `Url::join` with such a base for a reference that uses the base path: it resolves against
+  the base without its last segment, which is the URL Standard's result (the url crate's own
+  answers there keep the drive letter, `x` giving `file:///a/M:x`). Any other panic inside
+  `Url::join` is caught and the reference is unparsable.
 - Mixed content (answered question 4): on an `https` document an `http` image is upgraded to
   `https` (no fallback to `http` if the upgrade fails), an `http` stylesheet is blocked, a
   top-level navigation is not subresource content. Loopback (`localhost`, `*.localhost`,
