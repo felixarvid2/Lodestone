@@ -634,6 +634,32 @@ impl FontContext {
         self.select_with(query, synthesize_bold)
     }
 
+    /// The first available font of `names` for a web or system face (CSS Fonts 3 §5.1): the
+    /// first listed family with a web face whose `unicode-range` includes the space character
+    /// (a face limited to other ranges is not usable as the basis of `ex` and `ch`), else the
+    /// system face `names` select. `None` when no such face exists (the generic family's bundled
+    /// face is then the first available font).
+    pub fn first_available_face<S: AsRef<str>>(
+        &self,
+        query: &FontQuery,
+        names: &[S],
+    ) -> Option<FontId> {
+        if let Ok(web) = self.web.read() {
+            for name in names {
+                let family = name.as_ref().to_ascii_lowercase();
+                for i in web.ordered(&family, query.weight, query.italic) {
+                    if web.faces[i].range_has(' ') {
+                        return Some(FontId(WEB_FONT_ID_BASE + u16::try_from(i).ok()?));
+                    }
+                }
+            }
+        }
+        self.system
+            .as_ref()
+            .filter(|_| !names.is_empty())
+            .and_then(|s| s.select_named(query, names))
+    }
+
     /// The best web face of the first listed family that has one.
     fn select_web<S: AsRef<str>>(&self, query: &FontQuery, names: &[S]) -> Option<FontId> {
         let web = self.web.read().ok()?;

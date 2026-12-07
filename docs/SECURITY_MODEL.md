@@ -302,6 +302,10 @@ In place or being built:
     ±1e9. `font-size-adjust` ratios are clamped to 0..=1000 (`lode_css::MAX_SIZE_ADJUST`) and the
     used size it scales `font-size` to is capped at 10 000 px too, so it cannot make a font
     larger than any other `font-size`.
+  - `ch` / `ex` from web fonts: measured once per distinct (`font-family` names, generic family,
+    weight, style) per style pass at a fixed 1000 px size (no document-controlled size); the
+    per-pass cache holds at most 4096 entries (more are measured again, never stored). A face
+    without an `x` or `0` glyph gives 0.5em; the lengths then fall under the usual ±1e7 px clamp.
   - `tab-size`: the computed value (a number of spaces or a length) is clamped to 0..=1e7 and a
     non-finite value is 0; a tab stop distance in px (count times the advance of a space, or the
     length) is clamped to 0..=1e7 again at layout. Placing a tab is one division and remainder

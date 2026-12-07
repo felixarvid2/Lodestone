@@ -1009,6 +1009,22 @@ fn font_size_value(v: &FontSizeValue, parent_size: f32, parent_ctx: &Ctx) -> f32
     }
 }
 
+/// `ch` and `ex` of the first available face of `style`'s `font-family`: what `fonts` measures
+/// (web fonts), else the bundled-face constants of [`crate::font_unit_ratios`].
+fn unit_ratios(
+    fonts: &dyn crate::FontMetricsSource,
+    style: &ComputedStyle,
+) -> crate::FontUnitRatios {
+    fonts
+        .unit_ratios(
+            style.font_family,
+            &style.font_family_names,
+            style.font_weight,
+            style.font_style != crate::FontStyle::Normal,
+        )
+        .unwrap_or_else(|| crate::font_unit_ratios(style.font_family, style.font_weight))
+}
+
 /// What the custom properties of an element resolve against: the parent's, the
 /// registrations, the style of the parent and the root font size and viewport.
 struct VarEnv<'a> {
@@ -1019,6 +1035,7 @@ struct VarEnv<'a> {
     rem: f32,
     vp: Viewport,
     cq: crate::container::CqUnits,
+    fonts: &'a dyn crate::FontMetricsSource,
 }
 
 /// Computes the style of one element from its cascaded declarations and its parent's style.
@@ -1029,19 +1046,14 @@ fn compute_element(
     rem: f32,
     vp: Viewport,
     cq: crate::container::CqUnits,
+    fonts: &dyn crate::FontMetricsSource,
 ) -> (ComputedStyle, Extra) {
     let mut s = ComputedStyle::default();
     let mut x = Extra::default();
 
     // font-size first: every other length may depend on it. `ch`/`ex` in it use the parent's font.
-    let parent_ctx = Ctx::with_font(
-        parent.font_size,
-        rem,
-        vp,
-        parent.font_family,
-        parent.font_weight,
-    )
-    .with_cq(cq);
+    let parent_ctx =
+        Ctx::with_ratios(parent.font_size, rem, vp, unit_ratios(fonts, parent)).with_cq(cq);
     let fs = match act(cascaded, Prop::FontSize) {
         Act::Inherit => parent.font_size,
         Act::Initial => MEDIUM_FONT_SIZE,
@@ -1144,7 +1156,7 @@ fn compute_element(
         Act::Value(Value::FontFamily(v, names)) => (*v, names.clone()),
         Act::Value(_) => (parent.font_family, parent.font_family_names.clone()),
     };
-    let ctx = Ctx::with_font(fs, rem, vp, s.font_family, s.font_weight).with_cq(cq);
+    let ctx = Ctx::with_ratios(fs, rem, vp, unit_ratios(fonts, &s)).with_cq(cq);
     s.direction = match act(cascaded, Prop::Direction) {
         Act::Inherit => parent.direction,
         Act::Initial => Direction::Ltr,
@@ -2641,7 +2653,7 @@ fn cascade_declarations(
         if !env.reg.is_empty() {
             let p = env.parent;
             let parent_ctx =
-                Ctx::with_font(p.font_size, env.rem, env.vp, p.font_family, p.font_weight)
+                Ctx::with_ratios(p.font_size, env.rem, env.vp, unit_ratios(env.fonts, p))
                     .with_cq(env.cq);
             // A `font-size` set with `var()` is not known yet: its em is the parent's.
             let fs = match winners[Prop::FontSize as usize] {
@@ -2652,7 +2664,7 @@ fn cascade_declarations(
                 _ => p.font_size,
             };
             rc.ctx = Some(
-                Ctx::with_font(fs, env.rem, env.vp, p.font_family, p.font_weight).with_cq(env.cq),
+                Ctx::with_ratios(fs, env.rem, env.vp, unit_ratios(env.fonts, p)).with_cq(env.cq),
             );
         }
         compute_element_vars(parent_vars, &base, &custom, &rc, hasher, var_budget)
@@ -2691,8 +2703,9 @@ pub(crate) fn run(
     sheets: &[&Stylesheet],
     vp: Viewport,
     containers: &crate::ContainerSizes,
+    fonts: &dyn crate::FontMetricsSource,
 ) -> StyledDocument {
-    run_with_budget(doc, sheets, vp, containers).0
+    run_with_budget(doc, sheets, vp, containers, fonts).0
 }
 
 /// [`run`], also returning the custom property substitution counters (time and memory
@@ -2703,7 +2716,13 @@ pub(crate) fn run_with_stats(
     sheets: &[&Stylesheet],
     vp: Viewport,
 ) -> (StyledDocument, Budget) {
-    run_with_budget(doc, sheets, vp, &crate::ContainerSizes::default())
+    run_with_budget(
+        doc,
+        sheets,
+        vp,
+        &crate::ContainerSizes::default(),
+        &crate::NoFontMetrics,
+    )
 }
 
 /// The result of visiting one element (see [`Pass::visit`]).
@@ -2741,6 +2760,7 @@ pub(crate) struct Pass<'a, 'o> {
     doc: &'a Document,
     sheets: &'a [&'a Stylesheet],
     vp: Viewport,
+    fonts: &'a dyn crate::FontMetricsSource,
     registry: Registry,
     index: RuleIndex<'a>,
     sibling_index: &'a SiblingIndex,
@@ -2780,6 +2800,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         doc: &'a Document,
         sheets: &'a [&'a Stylesheet],
         vp: Viewport,
+        fonts: &'a dyn crate::FontMetricsSource,
         containers: &'a crate::ContainerSizes,
         out: &'o mut StyledDocument,
         sibling_index: &'a SiblingIndex,
@@ -2790,6 +2811,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             doc,
             sheets,
             vp,
+            fonts,
             registry: Registry::from_sheets(sheets, vp),
             index,
             sibling_index,
@@ -2853,6 +2875,7 @@ impl<'a, 'o> Pass<'a, 'o> {
     /// output (replacing what it had). `None` if `el` is not an element.
     pub(crate) fn visit(&mut self, el: lode_dom::NodeId) -> Option<Visit> {
         let vp = self.vp;
+        let fonts = self.fonts;
         let mut rem = self.rem;
         let mut generated_bytes = self.generated_bytes;
         let mut auto_dir_budget = self.auto_dir_budget;
@@ -2928,11 +2951,13 @@ impl<'a, 'o> Pass<'a, 'o> {
                 rem,
                 vp,
                 cq: cq.units(vp),
+                fonts,
             },
             &*hasher,
             &mut *var_budget,
         );
-        let (mut style, extra) = compute_element(&cascaded, parent, pextra, rem, vp, cq.units(vp));
+        let (mut style, extra) =
+            compute_element(&cascaded, parent, pextra, rem, vp, cq.units(vp), fonts);
         // `dir=auto` and `<bdi>` take their direction from their text (see `bidi.rs`); a
         // `direction` declared by the author wins.
         if crate::bidi::is_auto(data) && cascaded[Prop::Direction as usize].is_none() {
@@ -2981,6 +3006,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                         rem,
                         vp,
                         cq: cq.units(vp),
+                        fonts,
                     },
                     &*hasher,
                     &mut *var_budget,
@@ -2999,7 +3025,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                 fl_total += 1;
                 fl_used.push(1);
                 is_first_line_root = true;
-                let (fs, fx) = compute_element(&allowed, &style, &extra, rem, vp, cq.units(vp));
+                let (fs, fx) =
+                    compute_element(&allowed, &style, &extra, rem, vp, cq.units(vp), fonts);
                 Some(FirstLineFrame {
                     style: fs,
                     extra: fx,
@@ -3021,9 +3048,17 @@ impl<'a, 'o> Pass<'a, 'o> {
                 fl_total += 1;
                 fl_used[pf.root] += 1;
                 let (fs, fx) = if inline {
-                    compute_element(&cascaded, &pf.style, &pf.extra, rem, vp, cq.units(vp))
+                    compute_element(
+                        &cascaded,
+                        &pf.style,
+                        &pf.extra,
+                        rem,
+                        vp,
+                        cq.units(vp),
+                        fonts,
+                    )
                 } else {
-                    compute_element(&pf.decls, &style, &extra, rem, vp, cq.units(vp))
+                    compute_element(&pf.decls, &style, &extra, rem, vp, cq.units(vp), fonts)
                 };
                 Some(FirstLineFrame {
                     style: fs,
@@ -3059,11 +3094,12 @@ impl<'a, 'o> Pass<'a, 'o> {
                     rem,
                     vp,
                     cq: cq.units(vp),
+                    fonts,
                 },
                 &*hasher,
                 &mut *var_budget,
             );
-            let (ps, _) = compute_element(&pc, &style, &extra, rem, vp, cq.units(vp));
+            let (ps, _) = compute_element(&pc, &style, &extra, rem, vp, cq.units(vp), fonts);
             // `content: none` (an empty list) generates no box either.
             let Some(items) = ps.content.as_ref().filter(|i| !i.is_empty()) else {
                 continue;
@@ -3081,7 +3117,8 @@ impl<'a, 'o> Pass<'a, 'o> {
             }
             generated_bytes += cost;
             if let Some(f) = &frame {
-                let (fps, _) = compute_element(&pc, &f.style, &f.extra, rem, vp, cq.units(vp));
+                let (fps, _) =
+                    compute_element(&pc, &f.style, &f.extra, rem, vp, cq.units(vp), fonts);
                 out.set_first_line_pseudo(el, which, fps);
             }
             out.set_pseudo(el, which, ps);
@@ -3110,6 +3147,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                         rem,
                         vp,
                         cq: cq.units(vp),
+                        fonts,
                     },
                     &*hasher,
                     &mut *var_budget,
@@ -3118,7 +3156,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                 for p in MARKER_PROPS {
                     allowed[p as usize] = pc[p as usize].take();
                 }
-                let (mut ps, _) = compute_element(&allowed, &style, &extra, rem, vp, cq.units(vp));
+                let (mut ps, _) =
+                    compute_element(&allowed, &style, &extra, rem, vp, cq.units(vp), fonts);
                 let cost: usize = ps
                     .content
                     .iter()
@@ -3168,6 +3207,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                         rem,
                         vp,
                         cq: cq.units(vp),
+                        fonts,
                     },
                     &*hasher,
                     &mut *var_budget,
@@ -3180,10 +3220,11 @@ impl<'a, 'o> Pass<'a, 'o> {
                         declared.push(*p);
                     }
                 }
-                let (ps, _) = compute_element(&allowed, &style, &extra, rem, vp, cq.units(vp));
+                let (ps, _) =
+                    compute_element(&allowed, &style, &extra, rem, vp, cq.units(vp), fonts);
                 // On the first line the letter inherits from the first-line style.
                 let in_line = frame.as_ref().map(|f| {
-                    compute_element(&allowed, &f.style, &f.extra, rem, vp, cq.units(vp)).0
+                    compute_element(&allowed, &f.style, &f.extra, rem, vp, cq.units(vp), fonts).0
                 });
                 out.set_first_letter(el, ps, in_line, declared);
             }
@@ -3212,6 +3253,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                         rem,
                         vp,
                         cq: cq.units(vp),
+                        fonts,
                     },
                     &*hasher,
                     &mut *var_budget,
@@ -3222,7 +3264,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                 let (has_color, has_background) = (color.is_some(), background.is_some());
                 allowed[Prop::Color as usize] = color;
                 allowed[Prop::BackgroundColor as usize] = background;
-                let (ps, _) = compute_element(&allowed, &style, &extra, rem, vp, cq.units(vp));
+                let (ps, _) =
+                    compute_element(&allowed, &style, &extra, rem, vp, cq.units(vp), fonts);
                 out.set_selection(
                     el,
                     SelectionStyle {
@@ -3273,6 +3316,7 @@ fn run_with_budget(
     sheets: &[&Stylesheet],
     vp: Viewport,
     containers: &crate::ContainerSizes,
+    fonts: &dyn crate::FontMetricsSource,
 ) -> (StyledDocument, Budget) {
     let vp = sane_viewport(vp);
     let mut out = StyledDocument::new(doc.len());
@@ -3285,6 +3329,7 @@ fn run_with_budget(
         doc,
         sheets,
         vp,
+        fonts,
         containers,
         &mut out,
         &sibling_index,

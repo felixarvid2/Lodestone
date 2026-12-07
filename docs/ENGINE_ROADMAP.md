@@ -304,10 +304,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     bytes) for system fonts, see Text.
 - UA stylesheet from the HTML Rendering section. **Implemented** (minimal scope)
 - Units: `vw`, `vh`, `vmin`, `vmax` against the viewport; styles are recomputed on `View::resize`.
-  `ch` is the advance of "0" and `ex` the x-height of the bundled
-  face that `font-family` and `font-weight` select (constants in `lode_css::font_unit_ratios`, checked against
+  `ch` is the advance of "0" and `ex` the x-height of the first available font of `font-family`: a web face (or, with
+  system fonts on, a system face) whose `unicode-range` includes the space character is measured at style time
+  through `lode_css::FontMetricsSource` (x-height from the `x` outline, `ch` from the `0` advance, 0.5em for a
+  face lacking either; a web font that arrives restyles the page); otherwise the bundled face that `font-family` and
+  `font-weight` select (constants in `lode_css::font_unit_ratios`, checked against
   the real fonts by a test; the metrics of a synthesized bold serif or monospace are the regular face's); in `font-size`
-  they use the parent's font, in media queries the initial font (16px sans-serif).
+  they use the parent's font, in media queries and container queries the initial font (16px sans-serif). The OS/2
+  `sxHeight` field is not read.
   **Implemented**.
 - `calc()`, `min()`, `max()` and `clamp()` for lengths, percentages and numbers, in width, height,
   min/max sizes, margin, padding, border widths, font-size, line-height and border-radius.
@@ -902,7 +906,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   and §10.6.4 equations: every auto combination of `top`/`right`/`bottom`/`left`, size and margins,
   shrink-to-fit width, `min-*`/`max-*`, percentages of the containing block. Deviations: the static
   position is the block position after the preceding in-flow siblings (below the lines for inline
-  content), not the inline position; `fixed` is absolute against the initial containing block and
+  content), not the inline position (before the parent's first in-flow content it is where that
+  content starts, after the margins that collapse through the parent are resolved); `fixed` is absolute against the initial containing block and
   scrolls with the page (the display list is scroll-independent); an `inline-block` is treated as
   a containing block for its out-of-flow descendants; a positioned inline element is not a
   containing block (only block-level boxes are); the box is appended to its containing block's
@@ -1004,7 +1009,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `inline-table` (an atomic inline in the line, CSS 2.1 §17.2.1), not a block that splits it. A
     table in a block formatting context next to floats goes below them when its minimum content
     width does not fit beside them. In `table-layout: fixed` a percentage `width` on a first-row
-    cell is the content width: the cell's padding and border add to the column.
+    cell is the content width: the cell's padding and border add to the column. A cell whose padding and
+    border exceed its column (a fixed column given less than the cells need) keeps its border box at the
+    column's width: the content box is 0, the borders shrink only when they alone exceed it, the padding
+    takes what is left (proportionally).
   - `border-collapse: collapse` (inherited; §17.6.2): `border-spacing` is ignored, the table has
     no padding of its own, and every grid line segment gets one border by §17.6.2.1: `hidden`
     removes it, then the widest wins, then style (`double`, `solid`, `dashed`, `dotted`,

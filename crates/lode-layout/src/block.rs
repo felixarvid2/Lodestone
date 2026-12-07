@@ -574,6 +574,10 @@ struct Flowed<'b> {
     first_baseline: Option<f32>,
     /// Index of the next out-of-flow child of the box to record.
     next_abs: usize,
+    /// Indices into `abs` of the boxes recorded before the content top was resolved: margins
+    /// that follow may still collapse into the margin above this box, so their static position
+    /// is the content top once it is final (see [`BlockLayout::close_block`]).
+    early_abs: Vec<usize>,
 }
 
 impl<'b> Flowed<'b> {
@@ -596,6 +600,7 @@ impl<'b> Flowed<'b> {
             baseline: None,
             first_baseline: None,
             next_abs: 0,
+            early_abs: Vec::new(),
         }
     }
 
@@ -603,6 +608,9 @@ impl<'b> Flowed<'b> {
     /// content box's left edge, and `at_y`).
     fn record_abs(&mut self, b: &'b BoxNode, g: &Geometry, upto: usize, at_y: f32) {
         while let Some(a) = b.abs.get(self.next_abs).filter(|a| a.anchor <= upto) {
+            if self.content_y.is_none() {
+                self.early_abs.push(self.abs.len());
+            }
             self.abs.push(PendingAbs {
                 node: &a.node,
                 x: g.h.content_x,
@@ -940,6 +948,22 @@ fn horizontal(
         let pr = resolve_lp(style.padding.right, cbw);
         let bl = non_negative(style.border_width.left);
         let br = non_negative(style.border_width.right);
+        // A column narrower than the cell's padding and border (a `table-layout: fixed` column
+        // given less than the first-row cells need): the border box stays the column's width and
+        // the content box is 0. The padding gives way first, then the borders, each side by the
+        // same factor.
+        let width = non_negative(width);
+        let fit = |room: f32, a: f32, b: f32| {
+            let total = a + b;
+            if total > room && total > 0.0 {
+                let k = non_negative(room) / total;
+                (finite(a * k), finite(b * k))
+            } else {
+                (a, b)
+            }
+        };
+        let (bl, br) = fit(width, bl, br);
+        let (pl, pr) = fit(non_negative(width - bl - br), pl, pr);
         return Horizontal {
             content_x: finite(cb.x + bl + pl),
             width: non_negative(width - pl - pr - bl - br),
@@ -1830,6 +1854,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 cy
             }
         };
+        // An out-of-flow box before the first in-flow content sits where that content starts
+        // (CSS 2.1 §10.6.4: where the box would be in flow), after the margins that collapse
+        // through this box and any that followed it were resolved.
+        for &i in &st.early_abs {
+            if let Some(a) = st.abs.get_mut(i) {
+                a.y = content_y;
+            }
+        }
         let (cursor, pending) = (st.cursor, st.pending);
         // Size containment (`container-type: size`, CSS Containment 2 §3): an `auto` height
         // ignores the contents, which overflow.

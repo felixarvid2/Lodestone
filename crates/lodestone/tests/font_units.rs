@@ -87,3 +87,67 @@ fn ex_sizes_a_box_by_the_x_height() {
     let rows = (0..g.height).filter(|&y| is_red(&g, 5, y)).count();
     assert_eq!(rows, 51);
 }
+
+const AHEM: &[u8] = include_bytes!("../../../tests/wpt/fonts/Ahem.ttf");
+
+fn base64(data: &[u8]) -> String {
+    let t = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in data.chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        for k in 0..4 {
+            out.push(if k <= c.len() {
+                t[(n >> (18 - 6 * k) & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}
+
+/// A page whose `@font-face` Ahem (x-height 0.8em, `0` advance 1em) is a `data:` URL.
+fn ahem_page(css: &str, body: &str) -> String {
+    format!(
+        "<!DOCTYPE html><style>@font-face{{font-family:Ahem;src:url(data:font/ttf;base64,{})}}\
+         body{{margin:0;font:20px Ahem}}{css}</style>{body}",
+        base64(AHEM)
+    )
+}
+
+fn red_height(f: &Frame, x: u32) -> u32 {
+    (0..f.height).filter(|&y| is_red(f, x, y)).count() as u32
+}
+
+#[test]
+fn ex_and_ch_come_from_a_web_font() {
+    // Ahem at 20px: 1ex = 16px, 1ch = 20px (the view is 60px high).
+    let g = render(&ahem_page(
+        "div{width:5ch;height:3ex;background:#f00}",
+        "<div></div>",
+    ));
+    assert_eq!(red_width(&g, 5), 100);
+    assert_eq!(red_height(&g, 5), 48);
+}
+
+#[test]
+fn font_size_uses_the_parents_font_and_the_element_its_own() {
+    // `ex` in `font-size` uses the parent's font (Ahem), the element's own `ch` its own.
+    let g = render(&ahem_page(
+        "p{margin:0;font-family:sans-serif;font-size:2ex}\
+         i{display:block;width:1ch;height:10px;background:#f00;font:10px sans-serif}",
+        "<p><i></i></p>",
+    ));
+    assert_eq!(red_width(&g, 2), 6);
+}
+
+#[test]
+fn a_family_without_a_web_face_keeps_the_bundled_ratios() {
+    let g = render(&ahem_page(
+        "div{font-family:NoSuchFont,sans-serif;width:10ch;height:10px;background:#f00}",
+        "<div></div>",
+    ));
+    assert_eq!(red_width(&g, 5), 127);
+}
