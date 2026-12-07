@@ -393,7 +393,7 @@ fn source_of(el: &lode_dom::ElementData, owner: &Owner<'_>, limit: u64) -> Sourc
     if src.is_empty() {
         return Source::Blank;
     }
-    match lode_net::join_url(&owner.base, src) {
+    match lode_net::join_url(owner.base, src) {
         Some(url) if url.scheme() == "about" => Source::Blank,
         Some(url) => Source::Url(without_fragment(&url)),
         // An unparsable URL fails to load: an empty frame.
