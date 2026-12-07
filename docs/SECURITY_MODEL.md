@@ -925,6 +925,12 @@ subresources are checked against the frame's CSP and the same embedder policy as
 `sandbox` is parsed by nothing: no script runs anywhere, so there is nothing to restrict (forms
 inside a frame are not handled).
 
+A frame's scroll containers and sticky boxes add no unbounded work: `scroll_containers` and
+`has_sticky` are one linear pass over the frame's layout tree, each offset is clamped to its
+scrollable overflow area, and a wheel descends at most the 8 nesting levels and walks each
+document's ancestor chain once (at most 64 frames per page), so its cost is bounded by the
+layout and depth caps above.
+
 Frame navigation (part 2). A click on an `<a href>` inside a frame follows only `http`, `https` and
 `file` URLs (so `javascript:` is never run, and `data:`, `about:` and `mailto:` links do nothing,
 as on the page). The `target` picks what navigates: none, `_self` or an unknown name the frame
