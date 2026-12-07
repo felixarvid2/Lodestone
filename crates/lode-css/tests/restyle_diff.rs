@@ -279,6 +279,11 @@ fn run(seed: u64, css: &str, size: usize, steps: usize) -> (usize, usize) {
                 styled = full;
             }
         }
+        // Free the detached nodes every other step: the slots are reused by later insertions, and
+        // the styles must stay equal to a full restyle (no style follows a slot to a new node).
+        if step % 2 == 1 && doc.collect() > 0 {
+            styled.forget_dead(&doc);
+        }
     }
     (incremental, fallback)
 }

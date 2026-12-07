@@ -5,10 +5,10 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3899 passed, 0
-  failed, 0 ignored. Per crate: lode-css 802, lode-dom 53, lode-fuzz 30, lode-html 95,
-  lode-layout 881, lode-net 203, lode-image 11, lode-paint 376, lode-text 65, lode-js 21,
-  lodestone 1334, lode-shell 28.
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3966 passed, 0
+  failed, 0 ignored. Per crate: lode-css 807, lode-dom 64, lode-fuzz 31, lode-html 95,
+  lode-layout 881, lode-net 229, lode-image 11, lode-paint 376, lode-text 65, lode-js 21,
+  lodestone 1358, lode-shell 28.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -520,7 +520,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `url()` resolves against the URL of the sheet it is written in (an imported sheet: its own URL; `<style>`: the
   document base) because the sheet parser makes it absolute (`parse_stylesheet_with_base`); a `url()` produced by
   `var()` substitution is not resolved that way; a redirected sheet resolves against its requested URL; no
-  `@import layer()` / `supports()`; no `<link>` `integrity` / `crossorigin` / `blocking`; no alternate style sets.
+  `@import layer()` / `supports()`; `<link crossorigin>` selects CORS mode (see the CORS entry); no `<link>` `integrity` / `blocking`; no alternate style sets.
 - Further selectors and properties: **Planned**
 
 ### Text
@@ -564,6 +564,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   oblique for web families, `@font-face` in `@container`, `FontFace` API, `font-display` timing. Caps: 256
   rules per sheet and per page, 16 `src` entries, 256 `unicode-range` ranges, 256 faces per page, 16 MiB per
   font and 64 MiB of font data per page, 64 MiB decoded WOFF / WOFF2, 16384 points per WOFF2 glyph (`docs/SECURITY_MODEL.md`).
+  Fonts are fetched in CORS mode with same-origin credentials (CSS Fonts 4 section 4.9): a cross-origin `http(s)`
+  font needs `Access-Control-Allow-Origin` (`*` or the page origin), else that `src` entry fails (see the CORS entry).
 - Shaping (harfrust), metrics and outlines (skrifa): **Implemented** (minimal scope)
 - Line-break opportunities (UAX #14, unicode-linebreak): **Implemented** (minimal scope). Kerning
   is lost across break points.
@@ -1083,8 +1085,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     loads a newly inserted or changed `<img src>` with the same policy, the same page-wide caps
     and the per-page URL map (a known URL is reused), drops the entry of a removed node or of an
     `<img>` whose `src` was removed, and relayouts. Removing images frees no budget (no eviction).
-    Node ids are not reused inside a document, and the sync compares with the live document, so
-    a stale entry cannot reach another node.
+    Node ids carry a generation and the sync compares with the live document, so an entry of a
+    freed node cannot reach the node that reuses its slot.
+  - `<img crossorigin>` (`anonymous`, empty or invalid, `use-credentials`) fetches in CORS mode; a failed CORS check
+    is a failed load (see the CORS entry). The same URL with and without the attribute is two loads. There is
+    no canvas, so there is no tainting to observe beyond the failure.
   - Every `<img src>` loads, also under `display: none` and with `loading="lazy"` (loading is
     synchronous, there is nothing to defer to).
   - Not supported: `usemap`, EXIF-independent
@@ -1496,6 +1501,32 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Session history (back, forward, reload): **Implemented**. Each entry remembers its scroll
   position; back and forward restore it (after the re-fetched page is laid out, or between
   fragment entries). Reload and new navigations start at the top or the URL fragment's target.
+- CORS (Fetch Standard request modes and the CORS check, phase F / security): **Implemented, partial**.
+  `lode_net::FetchRequest` has a `mode` (`RequestMode`: `NoCors`, `Cors`, `SameOrigin`, `Navigate`; documents
+  default to `Navigate`, subresources to `NoCors`) and a `credentials` mode (`CredentialsMode`: `Omit`,
+  `SameOrigin`, `Include`; default `Include`, so nothing changes for existing callers). The redirect driver
+  enforces them for every `Fetcher` (`lode_net::cors`): in `cors` mode a cross-origin response (redirect
+  responses too) must carry exactly one `Access-Control-Allow-Origin` that is `*` (not with credentials mode
+  `include`) or the byte-equal serialized request origin (`null` for opaque origins), and with `include` also
+  `Access-Control-Allow-Credentials: true`; a redirect to a URL with credentials fails, a cross-origin redirect
+  from a cross-origin URL taints the origin so later hops send `Origin: null`, and cors tainting is sticky
+  across hops; `same-origin` mode fails a cross-origin URL or hop; a `cors` request without an initiator fails.
+  `FetchRequest::origin_header` is the `Origin` value (only with cors tainting, and for `POST`) and
+  `include_credentials` the cookie decision; `HttpFetcher` sends `Origin` and, under credentials `omit` (or
+  `same-origin` for a cross-origin URL), neither sends nor stores cookies; the HTTP cache varies on `Origin`.
+  `lodestone`: `@font-face` loads use `cors` + `same-origin` credentials (CSS Fonts 4 section 4.9: a
+  cross-origin font without a passing check fails, the next `src` entry or the fallback face is used; `data:`
+  and same-origin fonts are unaffected); `<img crossorigin>` and `<link rel=stylesheet crossorigin>`
+  (`anonymous`, empty or invalid = same-origin credentials, `use-credentials` = include) use `cors` mode, and
+  a failed check is a failed load (broken image, sheet not applied); an `@import` of such a sheet inherits the
+  mode; without the attribute the load stays `no-cors`. A `file:` URL with `crossorigin` fails; `data:` passes.
+  Loads of one URL in different modes are separate loads. `ResourceRequest::mode` tells the embedder the mode.
+  No preflight is needed: Lodestone sends only simple `GET` requests with headers it sets itself, and there
+  is no script to send anything else. There is no canvas, so tainting is not observable beyond the load
+  failure. Not done: `Access-Control-Expose-Headers` and the other response-header rules (no script reads
+  headers), `Timing-Allow-Origin`, `crossorigin` on `<link rel=icon>`, `<video>` / `<audio>` / `<script>`
+  (not supported), `Cross-Origin-Resource-Policy` and the `Cross-Origin-*-Policy` headers, Private Network
+  Access, a `crossorigin` change after load for stylesheets of an already collected page beyond the normal re-collection.
 - Referrer Policy: **Implemented, partial**. `lode_net::ReferrerPolicy` (the eight policies and an empty
   default that behaves as `strict-origin-when-cross-origin`) and `referrer_for_policy` (the spec's "determine
   request's referrer": credentials and fragment removed, origin-only where required, 4096-byte cap falls back
@@ -1851,6 +1882,8 @@ Milestone 2 so far:
   page from 514 to 175 ms; a 5.4 MB page only from 5.0 to 4.1 s because of the cap. White-space
   processing is not cached (1.5 percent). See ENGINE_TESTING "Resize timings".
 
-Next: phase A of the long-term plan (node ids with generations, parent-relative layout, incremental
-restyle, text), then phase 6 from M3.2 (async navigation and cancellation, networking and input,
+Node ids with generations (step 4 of the invalidation design) are done: `NodeId { index, generation }`,
+a free list, `Document::get`, generation-tagged styles and `Document::collect` (see
+[design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md)). Next: phase A of the
+long-term plan (parent-relative layout, incremental relayout, text), then phase 6 from M3.2 (async navigation and cancellation, networking and input,
 [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md); M3.0 and M3.1 are done).

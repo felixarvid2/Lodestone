@@ -63,9 +63,10 @@ reason about and to traverse without recursion.
 indices. There is no `Rc` or `RefCell`. Detached nodes stay in the arena.
 
 **Consequences.** Ownership is simple, side tables (style, layout) are cheap to key by `NodeId`,
-and iterative traversal is straightforward. Detached nodes are not freed until the document is
-dropped. Slots are never reused, so `NodeId` has no generation counter. A future garbage collector
-that reuses slots would invalidate side tables, which is a known risk (phase 7).
+and iterative traversal is straightforward. Update (2026-12-06, invalidation design step 4):
+`NodeId` is `{ index, generation }`; detached subtrees are freed by `Document::collect` and their
+slots reused with a new generation, and side tables store the generation, so a stale id reads as
+absent.
 
 ## D4: CPU rasterization first, wgpu later
 

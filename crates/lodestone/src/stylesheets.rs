@@ -38,6 +38,9 @@
 //! an arrival (each collection parses every sheet again: bounded by [`MAX_SHEETS_PER_PAGE`] and
 //! the byte budget, and arrivals of one pump are coalesced into one collection).
 //!
+//! `<link rel=stylesheet crossorigin>` fetches the sheet, and what it imports, in CORS mode (see
+//! [`crate::crossorigin`]); a failed CORS check fails the sheet. Results are keyed by URL and mode.
+//!
 //! Per URL, for destination `Style`: `lode_net::policy::check_request` (schemes, bad ports,
 //! `file:` only from a `file:` document, an `http:` sheet on an `https:` page is blocked), then
 //! the embedder's [`ResourcePolicy`] if any (on the embedder thread here, and once per redirect
@@ -70,7 +73,11 @@ use lode_net::redirect::{FetchLimits, HopDecision, PolicyContext, fetch_with_red
 use lode_net::{CancelToken, Destination, FetchRequest, Fetcher, ReferrerPolicy};
 use url::Url;
 
+use crate::crossorigin::CrossOrigin;
 use crate::net::{Job, ResourceDecision, ResourcePolicy, ResourceRequest, WakeHub, WorkerPool};
+
+/// What a sheet load is keyed by: the same URL with and without CORS are two loads.
+type Key = (Url, CrossOrigin);
 
 /// Deepest `@import` nesting loaded: a `<link>` sheet is level 0, what it imports level 1.
 pub const MAX_IMPORT_DEPTH: usize = 8;
@@ -139,6 +146,7 @@ pub(crate) struct SheetResult {
     generation: u64,
     /// The URL as the page looked it up (before a mixed-content upgrade).
     url: Url,
+    cors: CrossOrigin,
     outcome: SheetOutcome,
 }
 
@@ -152,6 +160,7 @@ enum SheetOutcome {
 /// A fetch waiting for a free slot.
 struct QueuedFetch {
     url: Url,
+    cors: CrossOrigin,
     fetch_url: Url,
     referrer: NavReferrer,
 }
@@ -164,7 +173,7 @@ fn next_generation() -> u64 {
 /// Fetch results of one page by URL (fragment removed), kept across rebuilds of its sheets, and
 /// the sheets still being fetched.
 pub(crate) struct SheetCache {
-    results: HashMap<Url, Fetched>,
+    results: HashMap<Key, Fetched>,
     bytes: u64,
     /// URLs the resource policy blocked and that [`author_sheets`] has not reported yet.
     blocked: Vec<Url>,
@@ -176,7 +185,7 @@ pub(crate) struct SheetCache {
     /// Cancels the running fetches; cancelled when the page is dropped.
     cancel: CancelToken,
     /// URLs queued or running (not yet in `results`).
-    pending: HashSet<Url>,
+    pending: HashSet<Key>,
     queue: VecDeque<QueuedFetch>,
     in_flight: usize,
 }
@@ -227,8 +236,8 @@ impl SheetCache {
         self.cancel = CancelToken::new();
         self.queue.clear();
         self.in_flight = 0;
-        for url in std::mem::take(&mut self.pending) {
-            self.results.insert(url, Fetched::Failed);
+        for key in std::mem::take(&mut self.pending) {
+            self.results.insert(key, Fetched::Failed);
         }
         any
     }
@@ -236,7 +245,8 @@ impl SheetCache {
     /// Applies a worker's result. Returns whether it settled a pending URL (the sheets must be
     /// collected again); a result of another page, or of a URL no longer pending, is ignored.
     pub(crate) fn apply(&mut self, result: SheetResult) -> bool {
-        if result.generation != self.generation || !self.pending.remove(&result.url) {
+        let key = (result.url.clone(), result.cors);
+        if result.generation != self.generation || !self.pending.remove(&key) {
             return false;
         }
         self.in_flight = self.in_flight.saturating_sub(1);
@@ -255,26 +265,35 @@ impl SheetCache {
                 Fetched::Blocked
             }
         };
-        self.results.insert(result.url, fetched);
+        self.results.insert(key, fetched);
         self.dispatch();
         true
     }
 
     /// Queues the fetch of an `http(s)` URL; `Failed` when it cannot be loaded at all.
-    fn start(&mut self, url: &Url, fetch_url: Url, referrer: &NavReferrer) -> Fetched {
+    fn start(
+        &mut self,
+        (url, cors): (&Url, CrossOrigin),
+        fetch_url: Url,
+        referrer: &NavReferrer,
+    ) -> Fetched {
         if self.net.as_ref().is_none_or(|n| n.fetcher.is_none()) {
             return Fetched::Failed;
         }
         // The resource policy runs on the worker, where it may be slow.
-        self.pending.insert(url.clone());
+        self.pending.insert((url.clone(), cors));
         self.queue.push_back(QueuedFetch {
             url: url.clone(),
+            cors,
             fetch_url,
             referrer: referrer.clone(),
         });
         self.dispatch();
         // A full or stopped pool settles the URL as failed right away.
-        self.results.get(url).cloned().unwrap_or(Fetched::Pending)
+        self.results
+            .get(&(url.clone(), cors))
+            .cloned()
+            .unwrap_or(Fetched::Pending)
     }
 
     /// Submits queued fetches while fewer than `MAX_CONCURRENT_FETCHES_PER_VIEW` run.
@@ -297,7 +316,7 @@ impl SheetCache {
                 self.generation,
                 (
                     self.document_url.clone(),
-                    next.url.clone(),
+                    (next.url.clone(), next.cors),
                     next.fetch_url,
                     next.referrer,
                 ),
@@ -306,8 +325,8 @@ impl SheetCache {
                 Ok(()) => self.in_flight += 1,
                 Err(_) => {
                     // The pool is full or gone: the sheet fails.
-                    self.pending.remove(&next.url);
-                    self.results.insert(next.url, Fetched::Failed);
+                    self.pending.remove(&(next.url.clone(), next.cors));
+                    self.results.insert((next.url, next.cors), Fetched::Failed);
                 }
             }
         }
@@ -442,8 +461,17 @@ impl Loader<'_, '_> {
             source: self.services.document_url.clone(),
             policy: crate::referrer::element_policy(el, self.services.referrer_policy),
         };
+        // `<link crossorigin>`: the sheet (and what it imports) is fetched in `cors` mode.
+        let cors = CrossOrigin::from_attr(el.attr("crossorigin"));
         let mut out = Vec::new();
-        self.load_sheet(&url, &gates, 0, (&mut Vec::new(), &referrer), &mut out);
+        self.load_sheet(
+            &url,
+            &gates,
+            0,
+            (&mut Vec::new(), &referrer),
+            cors,
+            &mut out,
+        );
         out
     }
 
@@ -461,7 +489,8 @@ impl Loader<'_, '_> {
                 continue;
             };
             let gates = [import.media.clone()];
-            self.load_sheet(&target, &gates, 1, (&mut stack, &referrer), &mut out);
+            let none = CrossOrigin::None;
+            self.load_sheet(&target, &gates, 1, (&mut stack, &referrer), none, &mut out);
         }
         out
     }
@@ -475,13 +504,14 @@ impl Loader<'_, '_> {
         gates: &[MediaCondition],
         depth: usize,
         (stack, referrer): (&mut Vec<Url>, &NavReferrer),
+        cors: CrossOrigin,
         out: &mut Vec<Stylesheet>,
     ) {
         if stack.contains(url) || self.stats.applied + self.pending_uses >= MAX_SHEETS_PER_PAGE {
             self.stats.imports_skipped += 1;
             return;
         }
-        let text = match self.fetch(url, referrer) {
+        let text = match self.fetch(url, cors, referrer) {
             Fetched::Text(t) => t,
             Fetched::Failed => {
                 self.stats.failed += 1;
@@ -516,20 +546,22 @@ impl Loader<'_, '_> {
                 source: url.clone(),
                 policy: self.services.referrer_policy,
             };
-            self.load_sheet(&target, &nested, depth + 1, (stack, &from_sheet), out);
+            // An import of a CORS-enabled sheet is fetched in the same mode.
+            self.load_sheet(&target, &nested, depth + 1, (stack, &from_sheet), cors, out);
         }
         stack.pop();
         out.push(sheet);
     }
 
-    fn fetch(&mut self, url: &Url, referrer: &NavReferrer) -> Fetched {
-        if let Some(known) = self.cache.results.get(url) {
+    fn fetch(&mut self, url: &Url, cors: CrossOrigin, referrer: &NavReferrer) -> Fetched {
+        let key = (url.clone(), cors);
+        if let Some(known) = self.cache.results.get(&key) {
             return known.clone();
         }
-        if self.cache.pending.contains(url) {
+        if self.cache.pending.contains(&key) {
             return Fetched::Pending;
         }
-        let result = self.fetch_uncached(url, referrer);
+        let result = self.fetch_uncached(url, cors, referrer);
         match &result {
             Fetched::Text(t) => self.cache.bytes += t.len() as u64,
             Fetched::Blocked => self.cache.blocked.push(url.clone()),
@@ -537,11 +569,11 @@ impl Loader<'_, '_> {
             // Recorded in `pending`, not in the results.
             Fetched::Pending => return result,
         }
-        self.cache.results.insert(url.clone(), result.clone());
+        self.cache.results.insert(key, result.clone());
         result
     }
 
-    fn fetch_uncached(&mut self, url: &Url, referrer: &NavReferrer) -> Fetched {
+    fn fetch_uncached(&mut self, url: &Url, cors: CrossOrigin, referrer: &NavReferrer) -> Fetched {
         let doc = self.services.document_url;
         let fetch_url =
             match policy::check_request(url, Destination::Style, Initiator::Document(doc)) {
@@ -554,10 +586,10 @@ impl Loader<'_, '_> {
         // pool, where the resource policy is asked too.
         let inline_end = self.deadline.filter(|d| Instant::now() < *d);
         if network && inline_end.is_none() {
-            return self.cache.start(url, fetch_url, referrer);
+            return self.cache.start((url, cors), fetch_url, referrer);
         }
         let policy = self.services.policy.map(|p| &**p);
-        if !policy_allows(policy, doc, &fetch_url, false) {
+        if !policy_allows(policy, doc, &fetch_url, false, cors) {
             return Fetched::Blocked;
         }
         let bytes = match fetch_url.scheme() {
@@ -568,7 +600,8 @@ impl Loader<'_, '_> {
                     Err(_) => return Fetched::Failed,
                 }
             }
-            "file" if self.services.allow_file => {
+            // A `file:` response has no CORS headers: a CORS-enabled request for it fails.
+            "file" if self.services.allow_file && !cors.is_cors() => {
                 match lode_net::file::read_file(&fetch_url, limits::MAX_STYLESHEET_BYTES) {
                     Ok(b) => b,
                     Err(_) => return Fetched::Failed,
@@ -585,7 +618,7 @@ impl Loader<'_, '_> {
                     doc,
                     &fetch_url,
                     Some(remaining),
-                    (CancelToken::new(), referrer),
+                    (CancelToken::new(), referrer, cors),
                 ) {
                     Ok(b) => b,
                     Err(true) => return Fetched::Blocked,
@@ -608,6 +641,7 @@ fn policy_allows(
     document_url: &Url,
     url: &Url,
     redirected: bool,
+    cors: CrossOrigin,
 ) -> bool {
     let Some(policy) = policy else {
         return true;
@@ -618,6 +652,7 @@ fn policy_allows(
         document_url: document_url.clone(),
         initiator: lode_net::Origin::of(document_url),
         redirected,
+        mode: cors.request_mode(),
     };
     policy.resource_request(&request) == ResourceDecision::Allow
 }
@@ -630,12 +665,12 @@ fn sheet_job(
     (hub, tx): (Arc<WakeHub>, Sender<SheetResult>),
     cancel: CancelToken,
     generation: u64,
-    (document_url, url, fetch_url, referrer): (Url, Url, Url, NavReferrer),
+    (document_url, (url, cors), fetch_url, referrer): (Url, Key, Url, NavReferrer),
 ) -> Job {
     Box::new(move || {
         // A panicking fetcher or policy must not kill the worker or leave the sheet pending.
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            if !policy_allows(policy.as_deref(), &document_url, &fetch_url, false) {
+            if !policy_allows(policy.as_deref(), &document_url, &fetch_url, false, cors) {
                 return SheetOutcome::Blocked;
             }
             match fetch_network_body(
@@ -644,7 +679,7 @@ fn sheet_job(
                 &document_url,
                 &fetch_url,
                 None,
-                (cancel.clone(), &referrer),
+                (cancel.clone(), &referrer, cors),
             ) {
                 Ok(bytes) => SheetOutcome::Bytes(bytes),
                 Err(true) => SheetOutcome::Blocked,
@@ -656,6 +691,7 @@ fn sheet_job(
         let result = SheetResult {
             generation,
             url,
+            cors,
             outcome,
         };
         if !cancel.is_cancelled() && tx.send(result).is_ok() {
@@ -673,7 +709,7 @@ fn fetch_network_body(
     doc: &Url,
     url: &Url,
     timeout: Option<Duration>,
-    (cancel, referrer): (CancelToken, &NavReferrer),
+    (cancel, referrer, cors): (CancelToken, &NavReferrer, CrossOrigin),
 ) -> Result<Vec<u8>, bool> {
     if timeout.is_some_and(|t| t.is_zero()) {
         return Err(false);
@@ -682,6 +718,8 @@ fn fetch_network_body(
     request.referrer_policy = referrer.policy;
     request.initiator = Some(lode_net::Origin::of(doc));
     request.top_level_url = Some(doc.clone());
+    // `<link crossorigin>`: `cors` mode (after the initiator is set).
+    let mut request = cors.apply(request);
     request
         .headers
         .push(("Accept".into(), "text/css,*/*;q=0.1".into()));
@@ -693,7 +731,7 @@ fn fetch_network_body(
     ctx.referrer_source = Some(&referrer.source);
     let mut hop_blocked = false;
     let mut hook = |hop: &lode_net::redirect::RedirectHop<'_>| {
-        if policy_allows(policy, doc, hop.to, true) {
+        if policy_allows(policy, doc, hop.to, true, cors) {
             HopDecision::Follow
         } else {
             hop_blocked = true;

@@ -110,6 +110,13 @@ pub(crate) struct FindState {
     active: Option<usize>,
 }
 
+impl FindState {
+    /// The text nodes the matches are in (the engine keeps them alive, see `View::collect_garbage`).
+    pub(crate) fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.matches.iter().flatten().map(|p| p.node)
+    }
+}
+
 /// One searched char: the (comparison form of the) char and where it came from; `off` is
 /// `VIRTUAL` for the space that stands for a soft wrap.
 #[derive(Clone, Copy)]

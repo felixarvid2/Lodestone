@@ -2501,28 +2501,30 @@ pub enum Origin {
 /// Non-element nodes and elements outside the tree have no entry.
 #[derive(Clone, Debug, Default)]
 pub struct StyledDocument {
-    styles: Vec<Option<ComputedStyle>>,
-    /// Styles of generated boxes by `(element index, which)`; only pseudo-elements that
+    /// Per element (by arena slot), tagged with the generation of the node it was computed for:
+    /// a reused slot never shows the old owner's style.
+    styles: Vec<Option<(u32, ComputedStyle)>>,
+    /// Styles of generated boxes by `(element, which)`; only pseudo-elements that
     /// generate a box (`content` is a string and `display` is not `none`) are present.
-    pseudo: HashMap<(usize, PseudoElement), ComputedStyle>,
-    /// `::first-letter` styles by element index: the style computed against the element, and the
+    pseudo: HashMap<(NodeId, PseudoElement), ComputedStyle>,
+    /// `::first-letter` styles by element: the style computed against the element, and the
     /// longhands the `::first-letter` rules declared (see [`StyledDocument::first_letter_style`]).
-    first_letter: HashMap<usize, FirstLetterEntry>,
-    /// `::first-line` styles by element index (see [`StyledDocument::first_line`]).
-    first_line: HashMap<usize, ComputedStyle>,
+    first_letter: HashMap<NodeId, FirstLetterEntry>,
+    /// `::first-line` styles by element (see [`StyledDocument::first_line`]).
+    first_line: HashMap<NodeId, ComputedStyle>,
     /// Elements with a matching `::first-line` rule that got a first-line style.
-    first_line_roots: std::collections::HashSet<usize>,
-    /// `::selection` colours by element index (see [`StyledDocument::selection_style`]).
-    selection: HashMap<usize, SelectionStyle>,
+    first_line_roots: std::collections::HashSet<NodeId>,
+    /// `::selection` colours by element (see [`StyledDocument::selection_style`]).
+    selection: HashMap<NodeId, SelectionStyle>,
     /// The first-line styles of `::before` / `::after` boxes (see
     /// [`StyledDocument::first_line_pseudo`]).
-    first_line_pseudo: HashMap<(usize, PseudoElement), ComputedStyle>,
+    first_line_pseudo: HashMap<(NodeId, PseudoElement), ComputedStyle>,
     /// The counter styles of the document (`@counter-style` rules over the predefined ones).
     counter_styles: Arc<CounterStyles>,
     /// Per element (by arena index): what its children inherit besides the computed style, and
     /// its custom properties. Kept for [`restyle`], which compares them with the new ones.
-    extras: Vec<Option<cascade::Extra>>,
-    vars: Vec<Option<varmap::VarMap>>,
+    extras: Vec<Option<(u32, cascade::Extra)>>,
+    vars: Vec<Option<(u32, varmap::VarMap)>>,
     /// What the walk that made this document knew, for [`restyle`].
     inc: Option<cascade::IncState>,
 }
@@ -2632,7 +2634,7 @@ impl StyledDocument {
                 }
             }
         };
-        self.styles.iter().flatten().for_each(&mut add);
+        self.styles.iter().flatten().for_each(|(_, s)| add(s));
         self.pseudo.values().for_each(&mut add);
         self.first_letter.values().for_each(|e| add(&e.style));
         self.first_line.values().for_each(&mut add);
@@ -2645,13 +2647,13 @@ impl StyledDocument {
         &self.counter_styles
     }
     pub(crate) fn set_selection(&mut self, id: NodeId, style: SelectionStyle) {
-        self.selection.insert(id.index(), style);
+        self.selection.insert(id, style);
     }
     /// The colours the `::selection` rules that match the element `id` itself declare (not
     /// inherited: the caller walks up the ancestors, as the highlight pseudo-element inherits
     /// from its parent's). `None` when no rule matched.
     pub fn selection_style(&self, id: NodeId) -> Option<SelectionStyle> {
-        self.selection.get(&id.index()).copied()
+        self.selection.get(&id).copied()
     }
     pub(crate) fn set_counter_styles(&mut self, styles: CounterStyles) {
         self.counter_styles = Arc::new(styles);
@@ -2664,7 +2666,7 @@ impl StyledDocument {
         declared: Vec<Prop>,
     ) {
         self.first_letter.insert(
-            id.index(),
+            id,
             FirstLetterEntry {
                 style,
                 in_first_line,
@@ -2674,9 +2676,9 @@ impl StyledDocument {
     }
     pub(crate) fn set_first_line(&mut self, id: NodeId, style: ComputedStyle, root: bool) {
         if root {
-            self.first_line_roots.insert(id.index());
+            self.first_line_roots.insert(id);
         }
-        self.first_line.insert(id.index(), style);
+        self.first_line.insert(id, style);
     }
     pub(crate) fn set_first_line_pseudo(
         &mut self,
@@ -2684,12 +2686,12 @@ impl StyledDocument {
         which: PseudoElement,
         style: ComputedStyle,
     ) {
-        self.first_line_pseudo.insert((id.index(), which), style);
+        self.first_line_pseudo.insert((id, which), style);
     }
     /// Whether a `::first-line` rule matched the block container `id` and its first-line style
     /// exists (the cascade caps the number of first-line styles; see `docs/SECURITY_MODEL.md`).
     pub fn has_first_line(&self, id: NodeId) -> bool {
-        self.first_line_roots.contains(&id.index())
+        self.first_line_roots.contains(&id)
     }
     /// The style of the first-line wrapper for text directly inside the element `id`: for an
     /// element with `::first-line` rules (or the block that inherits them as the first in-flow
@@ -2699,12 +2701,12 @@ impl StyledDocument {
     /// inherited properties (and `background-color` of the block's own entry) matter to layout.
     /// `None` outside those subtrees.
     pub fn first_line(&self, id: NodeId) -> Option<&ComputedStyle> {
-        self.first_line.get(&id.index())
+        self.first_line.get(&id)
     }
     /// The first-line style of the `::before` / `::after` box of `id`, if it generates one and
     /// `id` has a first-line style.
     pub fn first_line_pseudo(&self, id: NodeId, which: PseudoElement) -> Option<&ComputedStyle> {
-        self.first_line_pseudo.get(&(id.index(), which))
+        self.first_line_pseudo.get(&(id, which))
     }
     /// Whether any first-line style exists (a cheap test for documents that use none).
     pub fn any_first_line(&self) -> bool {
@@ -2712,7 +2714,7 @@ impl StyledDocument {
     }
     /// Whether a `::first-letter` rule matched the block container `id`.
     pub fn has_first_letter(&self, id: NodeId) -> bool {
-        self.first_letter.contains_key(&id.index())
+        self.first_letter.contains_key(&id)
     }
     /// The style of the `::first-letter` box of the block container `id` for a letter whose
     /// innermost inline ancestor has the inherited style `base` (the style of the text item;
@@ -2738,7 +2740,7 @@ impl StyledDocument {
         base: &ComputedStyle,
         in_line: bool,
     ) -> Option<ComputedStyle> {
-        let entry = self.first_letter.get(&id.index())?;
+        let entry = self.first_letter.get(&id)?;
         let declared = &entry.declared;
         let (fl, reference) = match (&entry.in_first_line, in_line) {
             (Some(f), true) => (f, self.first_line(id)),
@@ -2848,13 +2850,18 @@ impl StyledDocument {
     }
     /// The style of the generated box of `which` on element `id`, if it generates one.
     pub fn pseudo(&self, id: NodeId, which: PseudoElement) -> Option<&ComputedStyle> {
-        self.pseudo.get(&(id.index(), which))
+        self.pseudo.get(&(id, which))
     }
     pub fn set_pseudo(&mut self, id: NodeId, which: PseudoElement, style: ComputedStyle) {
-        self.pseudo.insert((id.index(), which), style);
+        self.pseudo.insert((id, which), style);
     }
+    /// The computed style of the element `id`. `None` for a node without a style and for a stale
+    /// id: the entry of a reused slot belongs to another generation.
     pub fn get(&self, id: NodeId) -> Option<&ComputedStyle> {
-        self.styles.get(id.index()).and_then(|s| s.as_ref())
+        match self.styles.get(id.index()) {
+            Some(Some((g, s))) if *g == id.generation() => Some(s),
+            _ => None,
+        }
     }
     pub fn set(&mut self, id: NodeId, style: ComputedStyle) {
         self.replace(id, style);
@@ -2865,7 +2872,10 @@ impl StyledDocument {
         if id.index() >= self.styles.len() {
             self.styles.resize(id.index() + 1, None);
         }
-        self.styles[id.index()].replace(style)
+        match self.styles[id.index()].replace((id.generation(), style)) {
+            Some((g, old)) if g == id.generation() => Some(old),
+            _ => None,
+        }
     }
 
     /// Stores the extra data and custom properties of `id`; returns the old ones.
@@ -2880,7 +2890,42 @@ impl StyledDocument {
             self.extras.resize(i + 1, None);
             self.vars.resize(i + 1, None);
         }
-        (self.extras[i].replace(extra), self.vars[i].replace(vars))
+        let g = id.generation();
+        let old_extra = self.extras[i].replace((g, extra));
+        let old_vars = self.vars[i].replace((g, vars));
+        (
+            old_extra.filter(|(og, _)| *og == g).map(|(_, e)| e),
+            old_vars.filter(|(og, _)| *og == g).map(|(_, v)| v),
+        )
+    }
+
+    /// Drops everything stored for nodes that no longer exist in `doc` (freed by
+    /// `Document::collect`). Lookups never return such entries anyway (they are keyed by or
+    /// tagged with the generation); this releases their memory.
+    pub fn forget_dead(&mut self, doc: &Document) {
+        let live = |id: &NodeId| doc.contains(*id);
+        self.pseudo.retain(|(id, _), _| live(id));
+        self.first_letter.retain(|id, _| live(id));
+        self.first_line.retain(|id, _| live(id));
+        self.first_line_roots.retain(live);
+        self.selection.retain(|id, _| live(id));
+        self.first_line_pseudo.retain(|(id, _), _| live(id));
+        let stale = |i: usize, g: u32| doc.id_at(i).is_none_or(|id| id.generation() != g);
+        for (i, e) in self.styles.iter_mut().enumerate() {
+            if e.as_ref().is_some_and(|(g, _)| stale(i, *g)) {
+                *e = None;
+            }
+        }
+        for (i, e) in self.extras.iter_mut().enumerate() {
+            if e.as_ref().is_some_and(|(g, _)| stale(i, *g)) {
+                *e = None;
+            }
+        }
+        for (i, e) in self.vars.iter_mut().enumerate() {
+            if e.as_ref().is_some_and(|(g, _)| stale(i, *g)) {
+                *e = None;
+            }
+        }
     }
 
     pub(crate) fn set_inc(&mut self, inc: cascade::IncState) {
@@ -2897,7 +2942,7 @@ impl StyledDocument {
 
     /// Removes and returns the generated-box styles of `id`.
     pub(crate) fn take_pseudos(&mut self, id: NodeId) -> PseudoSet {
-        let i = id.index();
+        let i = id;
         PseudoSet {
             before: self.pseudo.remove(&(i, PseudoElement::Before)),
             after: self.pseudo.remove(&(i, PseudoElement::After)),
@@ -2909,7 +2954,7 @@ impl StyledDocument {
 
     /// The generated-box styles of `id`.
     pub(crate) fn pseudos(&self, id: NodeId) -> PseudoSet {
-        let i = id.index();
+        let i = id;
         PseudoSet {
             before: self.pseudo.get(&(i, PseudoElement::Before)).cloned(),
             after: self.pseudo.get(&(i, PseudoElement::After)).cloned(),

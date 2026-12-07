@@ -289,7 +289,7 @@ fn clean_insert(text: &str, multiline: bool, number: bool) -> String {
 
 impl View {
     fn handle_id(&self, node: NodeHandle) -> Option<NodeId> {
-        self.page.as_ref()?.document.id_at(node.index())
+        node.resolve(&self.page.as_ref()?.document)
     }
 
     /// The current value of a form control, `None` for a node that is not one: the text of a

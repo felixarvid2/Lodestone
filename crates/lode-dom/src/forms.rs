@@ -44,6 +44,19 @@ pub struct FormState {
     anchors: HashMap<NodeId, usize>,
 }
 
+impl FormState {
+    /// Drops the entries of freed nodes (see `Document::collect`).
+    pub(crate) fn forget(&mut self, ids: &[NodeId]) {
+        let gone: std::collections::HashSet<NodeId> = ids.iter().copied().collect();
+        self.values.retain(|k, _| !gone.contains(k));
+        self.checked.retain(|k, _| !gone.contains(k));
+        self.selected
+            .retain(|k, v| !gone.contains(k) && !gone.contains(v));
+        self.carets.retain(|k, _| !gone.contains(k));
+        self.anchors.retain(|k, _| !gone.contains(k));
+    }
+}
+
 impl Document {
     /// Sets the current value of the text field or textarea `node` (line breaks are removed
     /// for a field; at most [`MAX_CONTROL_CHARS`] characters are kept) and puts the caret at
