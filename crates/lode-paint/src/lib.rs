@@ -3406,6 +3406,33 @@ fn draw_border(
         }
         // Allocation failure: fall through to the straight-sided drawing.
     }
+    // Square corners, every side that has a width solid in one colour: one ring, so that the
+    // mitres do not leave an antialiasing seam where the sides meet.
+    if clip.is_none()
+        && let Some(first) = sides
+            .iter()
+            .find(|(wd, c, st, _)| drawn(*wd, *c, *st))
+            .map(|s| s.1)
+        && sides.iter().all(|(wd, c, st, _)| {
+            // Styles painted as plain fills (a `double` under 3px and the 3D styles are).
+            let plain = !matches!(st, BorderStyle::Dashed | BorderStyle::Dotted)
+                && !(*st == BorderStyle::Double && *wd >= 3.0);
+            *wd <= 0.0 || (drawn(*wd, *c, *st) && *c == first && plain)
+        })
+    {
+        let mut pb = PathBuilder::new();
+        for (x0, y0, x1, y1) in [(ox0, oy0, ox1, oy1), (ix0, iy0, ix1, iy1)] {
+            pb.move_to(x0, y0);
+            pb.line_to(x1, y0);
+            pb.line_to(x1, y1);
+            pb.line_to(x0, y1);
+            pb.close();
+        }
+        if let Some(ring) = pb.finish() {
+            pm.fill_path(&ring, &paint_for(first), FillRule::EvenOdd, ts, None);
+            return;
+        }
+    }
     let sides_info: Vec<(f32, Color, BorderStyle)> =
         sides.iter().map(|s| (s.0, s.1, s.2)).collect();
     for (idx, (width, color, style, pts)) in sides.into_iter().enumerate() {

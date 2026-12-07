@@ -5,10 +5,10 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4267 passed, 0
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4300 passed, 0
   failed, 0 ignored. Per crate: lode-css 820, lode-dom 64, lode-fuzz 31, lode-html 111,
   lode-layout 907, lode-net 234, lode-image 11, lode-paint 406, lode-text 65, lode-js 66,
-  lodestone 1524, lode-shell 28.
+  lodestone 1557, lode-shell 28.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -113,7 +113,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - WPT CSS reftest harness: a vendored, script-free subset (1000 tests, pinned commit, `tests/wpt/`)
   is rendered through the public API and compared with its `rel=match` reference (exact, or
   `<meta name=fuzzy>`), with a checked-in pass list and a pass-count floor
-  (`crates/lodestone/tests/wpt_css.rs`). 705 pass today. A measuring tool, not a compliance claim;
+  (`crates/lodestone/tests/wpt_css.rs`). 759 pass today. A measuring tool, not a compliance claim;
   no script, `reftest-wait`, `rel=mismatch` or server tests. **Done**.
 - Foreign-content html5lib cases: **Done** (SVG and MathML insertion, adjustments, breakout,
   integration points, CDATA and fragment contexts all run).
@@ -232,7 +232,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   border, width, height, font-size, font-weight, font-style, font-family, line-height,
   text-align, white-space. **Implemented** (minimal scope).
   - Lengths are clamped to ±1e7 px; font-size is limited to 0..=10 000 px.
-  - `display: grid | inline-grid` lay out as grid containers (Layout, "Grid"); `display: flow-root` is a block that establishes a block formatting context; `inline-block`, `inline-flex`, `inline-grid` and `inline-table` are atomic
+  - `display: grid | inline-grid` lay out as grid containers (Layout, "Grid"); `display: flow-root` is a block that establishes a block formatting context; `display: contents` generates no box (the children and the `::before` / `::after` text take part in the parent's layout; computes to `none` behaviour on `br`, `img`, form controls, `iframe`, media, `canvas`, `meter`, `progress`, `hr`, `wbr`; on the root it is `block`); multi-keyword `display` (`block flow`, `inline flex`, `flow-root list-item`, ...) maps to the legacy values, while `run-in`, `ruby` and `inline list-item` are invalid (not supported); `inline-block`, `inline-flex`, `inline-grid` and `inline-table` are atomic
     inlines (see Layout). `table`, `inline-table` and the
     `table-*` values (row groups, header / footer groups, row, column (group), cell, caption) are
     their own computed values (Layout, Tables); `border-spacing` (one or two non-negative lengths,
@@ -920,13 +920,27 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   leave normal flow and are laid out against the padding box of the nearest positioned ancestor
   (or the initial containing block, the viewport at the canvas origin) with the CSS 2.1 §10.3.7
   and §10.6.4 equations: every auto combination of `top`/`right`/`bottom`/`left`, size and margins,
-  shrink-to-fit width, `min-*`/`max-*`, percentages of the containing block. Deviations: the static
-  position is the block position after the preceding in-flow siblings (below the lines for inline
-  content), not the inline position (before the parent's first in-flow content it is where that
-  content starts, after the margins that collapse through the parent are resolved); `fixed` is laid out against the initial containing block
+  shrink-to-fit width, `min-*`/`max-*`, percentages of the containing block. Static position: among
+  blocks it is the block position after the preceding in-flow siblings (before the parent's first
+  in-flow content it is where that content starts, after the margins that collapse through the
+  parent are resolved); among inline content a zero-width marker in the line records the pen
+  position and line top, so a box whose `display` as specified was inline-level stays on the line
+  and a block-level one is at the container's content edge below the line it follows (or at the
+  line's top when nothing precedes it on the line); a flex container's out-of-flow child is
+  aligned as the sole flex item (Flexbox §4.1: `justify-content`, `align-self` / `align-items`,
+  reversal, with the shrink-to-fit width limited to the room on the aligned side; `direction` is
+  taken as `ltr`). The root element may itself be `absolute` / `fixed` (laid out against the
+  initial containing block) and a `relative` root is a containing block. A `position: relative`
+  inline element is the containing block of the out-of-flow boxes in its own inline content
+  (CSS 2.1 §10.1): from the start edge and top of its first line fragment's padding box to the end
+  edge and bottom of its last. Deviations: the marker belongs to the anonymous block or block
+  container whose inline content holds it, so an out-of-flow box inside a block child of a
+  positioned inline does not see that inline as its containing block; fragmentation by multicol
+  does not split an inline containing block; `text-wrap: balance` positions are those of the
+  unbalanced lines; vertical writing modes are not supported; `fixed` is laid out against the initial containing block
   (the viewport at the canvas origin) and stays in the viewport when the page scrolls (see below); an `inline-block` is treated as
-  a containing block for its out-of-flow descendants; a positioned inline element is not a
-  containing block (only block-level boxes are); the box is appended to its containing block's
+  a containing block for its out-of-flow descendants (so are block-level boxes and `position:
+  relative` inline elements, see above); the box is appended to its containing block's
   children, so it paints in its containing block's stacking order (z-index applies) and is clipped by that
   box's `overflow` and its ancestors' (§11.1.1) (a `fixed` box is a child of the root box, or of a `transform`ed or `filter`ed
   ancestor, so no other ancestor's `overflow`, `opacity`, `clip-path` or `mask` reaches it); out-of-flow boxes do not extend the scrollable
@@ -979,11 +993,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   names, `<area>-start` / `-end`, `name`, `name N`, `span name`), auto-placement with `grid-auto-flow: row | column`
   and `dense`, `grid-auto-rows/columns`, `gap`, `justify-content` / `align-content` (`start`, `end`, `center`,
   `space-between | around | evenly`; `normal` / `stretch` stretch `auto` tracks), `justify-items/self` and
-  `align-items/self`, `order`. Track sizing
+  `align-items/self`, `order`, the `grid` and `grid-template` shorthands (`<rows> / <columns>`, the areas form with
+  row sizes and line names, `auto-flow` forms; the `grid` forms reset the auto longhands) and the legacy `grid-gap`,
+  `grid-row-gap`, `grid-column-gap` aliases. A percentage row gap in an auto-height grid is 0 while the rows are
+  sized and then resolves against the content height. Out-of-flow children of a grid container: when the container is
+  positioned their containing block is the grid area their `grid-row` / `grid-column` lines name (`auto`, a missing
+  line and `auto-fit` grids use the padding edges; a line between tracks is in the middle of the gutter), and their static position is aligned in the content box by
+  `justify-self` / `align-self` (`normal`, `stretch`, `baseline` act as `start`; no horizontal alignment in an `rtl`
+  grid). Track sizing
   follows CSS Grid 1 §11 (spanning items by span, flexible tracks, fr expansion, stretch of `auto`
   tracks); percentage tracks of an indefinite size behave as `auto`. Simplifications are listed in the
-  module doc (`align-items: baseline` shares first baselines per start row, `last baseline` and `justify-*: baseline` are invalid, overflow alignment is unsafe, no `fit-content()`, no `grid` /
-  `grid-template` shorthands, subgrid or masonry; auto repeats need fixed sizes and count once without a definite size;
+  module doc (`align-items: baseline` shares first baselines per start row, `last baseline` and `justify-*: baseline` are invalid, overflow alignment is unsafe, no `fit-content()`, no subgrid or masonry
+  (`grid-lanes`), `aspect-ratio` is ignored on grid items (`css/css-sizing/aspect-ratio/grid-aspect-ratio-*`); auto repeats need fixed sizes and count once without a definite size;
   `span <name>` without a definite other side counts plain tracks). Caps: 1000 template tracks and line names,
   1000 area rows / columns / names, line numbers clamped to ±10 000, 10 000 tracks per axis, 4 000 000 work units,
   see SECURITY_MODEL.md.
@@ -1436,13 +1457,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `width / ratio` (the width being definite, stretched or shrink-to-fit), clamped by `min-` / `max-height`;
   an `inline-block` with `width: auto` and a definite (or definite percentage) height gets
   `height * ratio`, clamped by `min-` / `max-width`, and that width also feeds shrink-to-fit
-  contributions; a block-level box keeps its stretched width. `box-sizing` selects the box the ratio applies
-  to. When the height came from the ratio, `min-height: auto` is the automatic minimum size: the box grows
+  contributions; a block-level box in normal flow with an auto width and a definite height takes its width
+  from the ratio too (also as an intrinsic contribution). Out-of-flow boxes derive an auto width from a definite
+  height and an auto height from the used width. `box-sizing` selects the box the ratio applies
+  to, except for `auto && <ratio>`, which applies to the content box. When the height came from the ratio, `min-height: auto` is the automatic minimum size: the box grows
   to fit taller content unless `overflow-y` is not `visible`, and never beyond `max-height`.
   **Simplifications:** the transferred min/max constraints of §7.2 are implied (the width is already
   clamped, so the derived height respects `min-` / `max-width`; a clamped height does not re-derive the
-  width), there is no content-based minimum width, and `auto && <ratio>` behaves as `<ratio>` because no
-  replaced element has a natural ratio yet. Flex and grid items, tables, cells and out-of-flow boxes
+  width), there is no content-based minimum width, and no `min-height: auto` growth for out-of-flow boxes. Flex and grid items, tables and cells
   ignore the property.
 - `width` / `min-width` / `max-width` keywords `min-content`, `max-content`, `fit-content` and
   `fit-content(<length-percentage>)` (CSS Box Sizing 3 §2.1, Box Sizing 4): **Implemented for block and

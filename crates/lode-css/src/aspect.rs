@@ -7,7 +7,9 @@
 //! accepted, as `auto`, and every other zero part is invalid), `calc()` is not accepted, and the
 //! computed ratio is clamped to [`MIN_ASPECT_RATIO`]..=[`MAX_ASPECT_RATIO`] so that hostile
 //! values like `1e30 / 1e-30` cannot overflow later arithmetic. `auto` next to a ratio is kept
-//! only as the ratio: it prefers the natural ratio of a replaced element, and there is none yet.
+//! as a flag ([`crate::ComputedStyle::aspect_ratio_auto`]): the ratio then applies to the content
+//! box (as a natural ratio does) whatever `box-sizing` is, and a replaced element prefers its
+//! natural ratio.
 
 use crate::tokenizer::Token;
 
@@ -43,15 +45,16 @@ fn parse_ratio(toks: &[&Token]) -> Option<Option<f32>> {
     Some(Some(r as f32))
 }
 
-/// The specified `aspect-ratio`: the outer `None` is invalid, the inner one is `auto`.
-pub(crate) fn parse_aspect_ratio(toks: &[Token]) -> Option<Option<f32>> {
+/// The specified `aspect-ratio`: the outer `None` is invalid, the inner one is `auto`; the flag
+/// says that `auto` came with a ratio (`auto && <ratio>`).
+pub(crate) fn parse_aspect_ratio(toks: &[Token]) -> Option<(Option<f32>, bool)> {
     let toks: Vec<&Token> = toks.iter().filter(|t| **t != Token::Whitespace).collect();
     let is_auto = |t: &Token| matches!(t, Token::Ident(s) if s.eq_ignore_ascii_case("auto"));
     match toks.as_slice() {
         [] => None,
-        [a] if is_auto(a) => Some(None),
-        [a, rest @ ..] if is_auto(a) => parse_ratio(rest),
-        [rest @ .., a] if is_auto(a) => parse_ratio(rest),
-        all => parse_ratio(all),
+        [a] if is_auto(a) => Some((None, false)),
+        [a, rest @ ..] if is_auto(a) => parse_ratio(rest).map(|r| (r, r.is_some())),
+        [rest @ .., a] if is_auto(a) => parse_ratio(rest).map(|r| (r, r.is_some())),
+        all => parse_ratio(all).map(|r| (r, false)),
     }
 }

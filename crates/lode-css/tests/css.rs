@@ -1652,10 +1652,49 @@ fn display_values() {
     assert_eq!(one("display: inline-flex").display, Display::InlineFlex);
     assert_eq!(one("display: grid").display, Display::Grid);
     assert_eq!(one("display: inline-grid").display, Display::InlineGrid);
-    assert_eq!(
-        one("display: block; display: contents").display,
-        Display::Block
-    );
+    // `contents` generates no box (CSS Display 3 §2.5).
+    assert_eq!(one("display: contents").display, Display::Contents);
+    // Multi-keyword values map to the legacy ones (§2.1); the rest is invalid and ignored.
+    for (css, d) in [
+        ("block flow", Display::Block),
+        ("flow block", Display::Block),
+        ("inline flow", Display::Inline),
+        ("block flow-root", Display::FlowRoot),
+        ("inline flow-root", Display::InlineBlock),
+        ("block flex", Display::Flex),
+        ("inline flex", Display::InlineFlex),
+        ("block grid", Display::Grid),
+        ("inline grid", Display::InlineGrid),
+        ("block table", Display::Table),
+        ("inline table", Display::InlineTable),
+        ("list-item block flow", Display::ListItem),
+        ("flow list-item", Display::ListItem),
+        ("flow-root list-item", Display::FlowRootListItem),
+        ("block flow-root list-item", Display::FlowRootListItem),
+    ] {
+        assert_eq!(one(&format!("display: {css}")).display, d, "{css}");
+    }
+    for bad in [
+        "block block",
+        "flex flex",
+        "inline list-item",
+        "run-in",
+        "block run-in",
+        "block ruby",
+        "block flow flex",
+        "block flow list-item list-item",
+        "block none",
+        "contents block",
+        "block table-cell",
+        "list-item flex",
+        "block flow flow-root list-item",
+    ] {
+        assert_eq!(
+            one(&format!("display: block; display: {bad}")).display,
+            Display::Block,
+            "{bad}"
+        );
+    }
 }
 
 // ---------- UA ----------

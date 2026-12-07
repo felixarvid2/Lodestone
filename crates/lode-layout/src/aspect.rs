@@ -29,6 +29,17 @@ use lode_css::{BoxSizing, ComputedStyle};
 use crate::block::{clamp_size, content_size, horizontal_edges, resolve_lp, size_limits};
 use crate::text_system::{finite, non_negative};
 
+/// The box that the ratio of `style` applies to: the one `box-sizing` selects, or the content box
+/// for `auto && <ratio>` (CSS Box Sizing 4 §7: the ratio stands in for a natural ratio, which
+/// always refers to the content box).
+pub(crate) fn ratio_box(style: &ComputedStyle) -> BoxSizing {
+    if style.aspect_ratio_auto {
+        BoxSizing::ContentBox
+    } else {
+        style.box_sizing
+    }
+}
+
 /// Content height for a content width `content_w` and `ratio` (width / height).
 pub(crate) fn height_from_width(
     ratio: f32,
@@ -73,6 +84,47 @@ pub(crate) fn vertical_edges(style: &ComputedStyle, cbw: f32) -> f32 {
         + non_negative(style.border_width.bottom)
 }
 
+/// The content width of an out-of-flow box with an auto `width` from its `aspect-ratio` and
+/// definite `height` (clamped by `min-` / `max-height`); `cbh` is the containing block's height.
+/// Out of line: it is called from the recursive out-of-flow layout, whose frames stay small.
+#[inline(never)]
+pub(crate) fn abs_width_from_height(
+    style: &ComputedStyle,
+    hedges: f32,
+    vedges: f32,
+    cbh: f32,
+) -> Option<f32> {
+    let r = style.aspect_ratio.filter(|_| !style.display.is_table())?;
+    let h = content_size(style.height, Some(cbh), vedges, style.box_sizing)?;
+    let limits = size_limits(style, style.min_height, style.max_height, Some(cbh), vedges);
+    Some(width_from_height(
+        r,
+        clamp_size(h, limits),
+        hedges,
+        vedges,
+        ratio_box(style),
+    ))
+}
+
+/// The content height of an out-of-flow box with an auto `height` from its `aspect-ratio` and its
+/// used content width (not yet clamped by `min-` / `max-height`).
+#[inline(never)]
+pub(crate) fn abs_height_from_width(
+    style: &ComputedStyle,
+    width: f32,
+    hedges: f32,
+    vedges: f32,
+) -> Option<f32> {
+    let r = style.aspect_ratio.filter(|_| !style.display.is_table())?;
+    Some(height_from_width(
+        r,
+        width,
+        hedges,
+        vedges,
+        ratio_box(style),
+    ))
+}
+
 /// The content width of an `inline-block` whose `width` is `auto` but whose `height` is
 /// definite, from its `aspect-ratio`; `None` when the ratio does not apply (no ratio, a
 /// definite width is the caller's business, an indefinite height, tables). `cbh` is the
@@ -96,7 +148,7 @@ pub(crate) fn atomic_width_from_height(
         h,
         horizontal_edges(style, cbw),
         vedges,
-        style.box_sizing,
+        ratio_box(style),
     ))
 }
 

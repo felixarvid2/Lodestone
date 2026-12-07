@@ -138,7 +138,10 @@ In place or being built:
     (`MAX_GRID_RELAYOUT_WORK`; afterwards only the item's height is set). Stretched-item
     re-layouts also count against the flex budget (1024 per pass). Content intrinsic widths are
     memoized per box, so nested grids are measured once. Lengths, `fr` factors and gaps are clamped and
-    NaN-guarded like other lengths. Part 2: `repeat(auto-fill | auto-fit)` repeats at most as often as
+    NaN-guarded like other lengths. The `grid` / `grid-template` shorthands reuse the track,
+    line-name and area caps above (a row of `grid-template` counts as a row track, at most
+    1000); the grid areas of a container's out-of-flow children are computed per child and
+    bounded by the abs-box cap (`MAX_ABS_BOXES`). Part 2: `repeat(auto-fill | auto-fit)` repeats at most as often as
     the 1000-track cap allows (at least once; an indefinite size or a zero-size repetition counts as
     described in the module doc), `grid-template-columns/rows` keep at most 1000 line names
     (`MAX_GRID_LINE_NAMES`, also per auto repeat) and the expansion of an auto repeat's names is
@@ -504,6 +507,13 @@ In place or being built:
   overflow the area are scaled down together (§6.4), outsets and widths are clamped to 10^7 px
   like every computed length, a non-finite or empty area paints nothing, `url()` and other
   image functions are invalid at parse time and `calc()` takes the usual `calc()` limits.
+
+- Out-of-flow boxes in inline content: each box is one zero-width marker item in its block's line
+  items; the work is linear in the markers and lines. The `position: relative` inline elements
+  that contain such boxes are tracked through their line fragments, which are charged against the
+  same `MAX_INLINE_BOX_FRAGMENTS` budget (past it the box falls back to the containing block of the
+  block container). No new cap: the number of boxes is bounded by `MAX_ABS_BOXES` (10 000 per
+  document). Tested with 3000 markers and positioned spans on one line.
 
 - Inline box fragments: a line gets one fragment per open inline element with a background,
   border or outline, so many lines inside deeply nested such elements multiply (lines x depth;

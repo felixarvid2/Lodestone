@@ -189,6 +189,10 @@ pub(crate) struct OpenItem {
     pub alpha: f32,
     /// The element's style on the first line of a block with `::first-line` rules.
     pub first_line: Option<Box<ComputedStyle>>,
+    /// For the zero-width marker of an out-of-flow box: its index in the `abs` list of the box
+    /// whose inline content this is (the marker records where the box would have been, see
+    /// [`crate::inline`]). `None` for an element.
+    pub abs: Option<usize>,
 }
 
 /// An `inline-block` in an inline item list.
@@ -214,7 +218,7 @@ enum Child {
     Abs(BoxNode),
 }
 
-fn is_out_of_flow(s: &ComputedStyle) -> bool {
+pub(crate) fn is_out_of_flow(s: &ComputedStyle) -> bool {
     matches!(s.position, Position::Absolute | Position::Fixed)
 }
 
@@ -653,48 +657,9 @@ impl Builder<'_> {
         let mut items = Vec::new();
         let mut abs: Vec<AbsChild> = Vec::new();
         if depth < MAX_DEPTH {
-            self.counters.borrow_mut().enter_frame();
             let mut run: Vec<InlineItem> = Vec::new();
-            self.flex_generated(el, PseudoElement::Before, style, &mut run, &mut items);
-            let closed = self.closed_details(el);
-            for c in self
-                .doc
-                .children(el)
-                .filter(|&c| closed.is_none_or(|s| s == Some(c)))
-            {
-                match self.doc.data(c) {
-                    NodeData::Text(_) => run.push(InlineItem::Text {
-                        node: c,
-                        style: boxed_text_style(style, 1.0),
-                        generated: None,
-                        first_line: None,
-                    }),
-                    NodeData::Element(e) => {
-                        let Some(cs) = self.styles.get(c) else {
-                            continue;
-                        };
-                        if cs.display == Display::None
-                            || (e.name == "br" && cs.display == Display::Inline)
-                        {
-                            continue;
-                        }
-                        let n = self.enter(c, cs);
-                        let b = self.flex_item(c, cs, n, depth + 1);
-                        if is_out_of_flow(cs) {
-                            // CSS Flexbox §4.1: not a flex item. Its static position is the
-                            // start of the container's content box (anchor 0).
-                            abs.push(AbsChild { anchor: 0, node: b });
-                        } else {
-                            flush_anonymous(&mut run, &mut items, style, self.doc);
-                            items.push(b);
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            self.flex_children(el, style, style, depth, &mut run, &mut items, &mut abs);
             flush_anonymous(&mut run, &mut items, style, self.doc);
-            self.flex_generated(el, PseudoElement::After, style, &mut run, &mut items);
-            self.counters.borrow_mut().exit_frame();
         }
         reorder_items(&mut items);
         BoxNode {
@@ -706,6 +671,98 @@ impl Builder<'_> {
             content: BoxContent::Blocks(items),
             extra: None,
             abs,
+        }
+    }
+
+    /// The flex items of the container (style `container`) that come from `el`'s children, with
+    /// `el`'s own `::before` / `::after`: `el` is the container or, recursively, a
+    /// `display: contents` child whose children are items in its place (CSS Display 3 §2.5);
+    /// `text` is the style of `el`, which the text runs inherit.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    fn flex_children(
+        &self,
+        el: NodeId,
+        container: &ComputedStyle,
+        text: &ComputedStyle,
+        depth: usize,
+        run: &mut Vec<InlineItem>,
+        items: &mut Vec<BoxNode>,
+        abs: &mut Vec<AbsChild>,
+    ) {
+        self.counters.borrow_mut().enter_frame();
+        self.flex_generated(el, PseudoElement::Before, container, run, items);
+        let closed = self.closed_details(el);
+        for c in self
+            .doc
+            .children(el)
+            .filter(|&c| closed.is_none_or(|s| s == Some(c)))
+        {
+            match self.doc.data(c) {
+                NodeData::Text(_) => run.push(InlineItem::Text {
+                    node: c,
+                    style: boxed_text_style(text, 1.0),
+                    generated: None,
+                    first_line: None,
+                }),
+                NodeData::Element(e) => {
+                    let Some(cs) = self.styles.get(c) else {
+                        continue;
+                    };
+                    if !self.generates_boxes(e, cs)
+                        || (e.name == "br" && cs.display == Display::Inline)
+                    {
+                        continue;
+                    }
+                    let n = self.enter(c, cs);
+                    if cs.display == Display::Contents {
+                        if depth + 1 < MAX_DEPTH {
+                            self.flex_children(c, container, cs, depth + 1, run, items, abs);
+                        }
+                        continue;
+                    }
+                    let b = self.flex_item(c, cs, n, depth + 1);
+                    if is_out_of_flow(cs) {
+                        // CSS Flexbox §4.1: not a flex item. Its static position is the
+                        // start of the container's content box (anchor 0).
+                        abs.push(AbsChild { anchor: 0, node: b });
+                    } else {
+                        flush_anonymous(run, items, container, self.doc);
+                        items.push(b);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.flex_generated(el, PseudoElement::After, container, run, items);
+        self.counters.borrow_mut().exit_frame();
+    }
+
+    /// Whether the element `e` with style `cs` takes part in box generation: not `display: none`,
+    /// and not `display: contents` on an element that has no children to promote (a replaced
+    /// element, a form control or `<br>` computes to `none`, CSS Display 3 §2.5).
+    fn generates_boxes(&self, e: &lode_dom::ElementData, cs: &ComputedStyle) -> bool {
+        match cs.display {
+            Display::None => false,
+            Display::Contents => {
+                e.namespace != lode_dom::Namespace::Html
+                    || !matches!(
+                        e.name.as_str(),
+                        "br" | "img"
+                            | "input"
+                            | "textarea"
+                            | "select"
+                            | "iframe"
+                            | "video"
+                            | "audio"
+                            | "canvas"
+                            | "meter"
+                            | "progress"
+                            | "hr"
+                            | "wbr"
+                    )
+            }
+            _ => true,
         }
     }
 
@@ -726,8 +783,16 @@ impl Builder<'_> {
         if out.is_empty() {
             return;
         }
-        flush_anonymous(run, items, style, self.doc);
         let ps = self.styles.pseudo(el, which);
+        // `display: contents`: its text joins the neighbouring text run (CSS Display 3 §2.5).
+        if ps.is_some_and(|ps| ps.display == Display::Contents) {
+            run.extend(out.into_iter().filter_map(|c| match c {
+                Child::Inline(i @ InlineItem::Text { .. }) => Some(i),
+                _ => None,
+            }));
+            return;
+        }
+        flush_anonymous(run, items, style, self.doc);
         let ps_order = ps.map_or(0, |ps| ps.order);
         let ps_place = ps.map(|ps| (ps.grid_column.clone(), ps.grid_row.clone()));
         for c in out {
@@ -783,11 +848,13 @@ impl Builder<'_> {
             | Display::TableCaption => Display::Block,
             d => d,
         };
-        let marker = (cs.display == Display::ListItem)
+        let marker = cs
+            .display
+            .is_list_item()
             .then(|| self.marker_for(c, cs, ordinal))
             .flatten();
         let mut b = self.container(BoxKind::Block, c, &item_style, depth);
-        if cs.display == Display::ListItem {
+        if cs.display.is_list_item() {
             self.attach_marker(&mut b, c, cs, marker);
         }
         b
@@ -925,16 +992,19 @@ impl Builder<'_> {
                     let Some(cs) = self.styles.get(c) else {
                         continue;
                     };
-                    if cs.display == Display::None {
+                    if !self.generates_boxes(e, cs) {
                         continue;
                     }
                     let ordinal = self.enter(c, cs);
                     match cs.display {
                         Display::None => {}
+                        // No box: the children (and `::before` / `::after`) are laid out as
+                        // children of `parent`, with the contents element's inherited style.
+                        Display::Contents => self.collect(c, cs, alpha, depth + 1, out),
                         Display::Block | Display::FlowRoot => {
                             self.push_block(c, cs, depth + 1, None, out);
                         }
-                        Display::ListItem => {
+                        Display::ListItem | Display::FlowRootListItem => {
                             self.push_block(c, cs, depth + 1, Some(ordinal), out);
                         }
                         Display::Inline if e.name == "br" => {
@@ -1106,7 +1176,7 @@ impl Builder<'_> {
         let text: Arc<str> = {
             let mut state = self.counters.borrow_mut();
             let info = crate::counters::ListInfo {
-                item: ps.display == Display::ListItem,
+                item: ps.display.is_list_item(),
                 ..Default::default()
             };
             state.apply(
@@ -1133,9 +1203,12 @@ impl Builder<'_> {
         };
         match ps.display {
             Display::None => {}
+            // The generated content is a text run in the parent (CSS Display 3 §2.5).
+            Display::Contents => out.extend(run(alpha)),
             Display::Block
             | Display::FlowRoot
             | Display::ListItem
+            | Display::FlowRootListItem
             | Display::Table
             | Display::TableRowGroup
             | Display::TableHeaderGroup
@@ -1149,7 +1222,12 @@ impl Builder<'_> {
                 let (content, abs) = group(run(1.0), ps, self.doc);
                 let mut style = boxed_clone(ps);
                 let internal = matches!(ps.display, Display::TableCell | Display::TableCaption);
-                if !internal && !matches!(ps.display, Display::ListItem | Display::FlowRoot) {
+                if !internal
+                    && !matches!(
+                        ps.display,
+                        Display::ListItem | Display::FlowRootListItem | Display::FlowRoot
+                    )
+                {
                     style.display = Display::Block;
                 }
                 let b = BoxNode {
@@ -1283,13 +1361,10 @@ pub(crate) fn has_inline_box(s: &ComputedStyle) -> bool {
             || matches!(v, LengthPercentageAuto::Px(p) if p == 0.0)
     };
     let b = s.border_width;
-    let auto_inset = |v: LengthPercentageAuto| matches!(v, LengthPercentageAuto::Auto);
     s.vertical_align != VerticalAlign::Baseline
-        || (s.position == Position::Relative
-            && !(auto_inset(s.inset.left)
-                && auto_inset(s.inset.right)
-                && auto_inset(s.inset.top)
-                && auto_inset(s.inset.bottom)))
+        // A relatively positioned element is the containing block of the out-of-flow boxes
+        // in it (CSS 2.1 §10.1), whose fragments are found through its `Open` item.
+        || s.position == Position::Relative
         // An embedding, isolate or override is a bidi boundary inside the paragraph.
         || s.unicode_bidi != lode_css::UnicodeBidi::Normal
         || !s.background_color.is_transparent()
@@ -1319,6 +1394,7 @@ pub(crate) fn open_item(
         style: boxed_clone(style),
         alpha,
         first_line: first_line.map(boxed_clone),
+        abs: None,
     }))
 }
 
@@ -1348,6 +1424,18 @@ fn boxed_anonymous(style: &ComputedStyle) -> Box<ComputedStyle> {
         s.unicode_bidi = style.unicode_bidi;
     }
     Box::new(s)
+}
+
+/// The marker `Open` item of the out-of-flow box number `abs` of a block with style `style`.
+#[inline(never)]
+fn marker_open(node: NodeId, style: &ComputedStyle, abs: usize) -> InlineItem {
+    InlineItem::Open(Box::new(OpenItem {
+        node,
+        style: boxed_inherit(style),
+        alpha: 1.0,
+        first_line: None,
+        abs: Some(abs),
+    }))
 }
 
 #[inline(never)]
@@ -1441,10 +1529,15 @@ fn group(
         for c in children {
             match c {
                 Child::Inline(i) => items.push(i),
-                Child::Abs(node) => abs.push(AbsChild {
-                    anchor: usize::from(!items.is_empty()),
-                    node,
-                }),
+                Child::Abs(node) => {
+                    // A zero-width marker in the line records where the box would have been
+                    // (the box's own static position, CSS 2.1 §10.6.4).
+                    if let Some(el) = node.node {
+                        items.push(marker_open(el, style, abs.len()));
+                        items.push(InlineItem::Close);
+                    }
+                    abs.push(AbsChild { anchor: 0, node });
+                }
                 Child::Block(_) | Child::Table(..) => {}
             }
         }
@@ -1452,19 +1545,31 @@ fn group(
     }
     let mut blocks = Vec::new();
     let mut run: Vec<InlineItem> = Vec::new();
-    // Out-of-flow boxes recorded while an inline run was pending: they sit after the
-    // anonymous block that run becomes (if it becomes one).
-    let mut after_run: Vec<usize> = Vec::new();
+    // Out-of-flow boxes met while an inline run was pending: each has a marker in the run, and
+    // belongs to the anonymous block the run becomes (its static position is on the line).
+    let mut run_abs: Vec<BoxNode> = Vec::new();
     let flush = |run: &mut Vec<InlineItem>,
                  blocks: &mut Vec<BoxNode>,
                  abs: &mut Vec<AbsChild>,
-                 after_run: &mut Vec<usize>| {
-        let pending = std::mem::take(after_run);
+                 run_abs: &mut Vec<BoxNode>| {
+        let moved = std::mem::take(run_abs);
         if run.is_empty() {
             return;
         }
         let items = std::mem::take(run);
-        if items.iter().all(|i| is_collapsible_whitespace_item(i, doc)) {
+        let blank = |i: &InlineItem| match i {
+            InlineItem::Open(o) => o.abs.is_some(),
+            InlineItem::Close => true,
+            i => is_collapsible_whitespace_item(i, doc),
+        };
+        if items.iter().all(blank) {
+            // No anonymous block: the boxes sit where the next block would start.
+            for node in moved {
+                abs.push(AbsChild {
+                    anchor: blocks.len(),
+                    node,
+                });
+            }
             return;
         }
         blocks.push(BoxNode {
@@ -1475,36 +1580,36 @@ fn group(
             style: boxed_anonymous(style),
             content: BoxContent::Inline(items),
             extra: None,
-            abs: Vec::new(),
+            abs: moved
+                .into_iter()
+                .map(|node| AbsChild { anchor: 0, node })
+                .collect(),
         });
-        for i in pending {
-            if let Some(a) = abs.get_mut(i) {
-                a.anchor += 1;
-            }
-        }
     };
     for c in children {
         match c {
             Child::Inline(i) => run.push(i),
             Child::Block(b) => {
-                flush(&mut run, &mut blocks, &mut abs, &mut after_run);
+                flush(&mut run, &mut blocks, &mut abs, &mut run_abs);
                 blocks.push(b);
             }
-            Child::Abs(node) => {
+            Child::Abs(node) => match node.node {
                 // Does not split the inline run.
-                abs.push(AbsChild {
+                Some(el) if !run.is_empty() => {
+                    run.push(marker_open(el, style, run_abs.len()));
+                    run.push(InlineItem::Close);
+                    run_abs.push(node);
+                }
+                _ => abs.push(AbsChild {
                     anchor: blocks.len(),
                     node,
-                });
-                if !run.is_empty() {
-                    after_run.push(abs.len() - 1);
-                }
-            }
+                }),
+            },
             // Wrapped before (see `wrap_in_tables`).
             Child::Table(..) => {}
         }
     }
-    flush(&mut run, &mut blocks, &mut abs, &mut after_run);
+    flush(&mut run, &mut blocks, &mut abs, &mut run_abs);
     (BoxContent::Blocks(blocks), abs)
 }
 
