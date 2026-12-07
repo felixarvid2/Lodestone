@@ -81,29 +81,34 @@ fn indicated_element(page: &Page, fragment: &str) -> Option<NodeId> {
         .or_else(|| by_name(&decoded))
 }
 
-/// Smallest y of every node that has a box, a line, a text run or an inline fragment.
-fn collect_positions(b: &LayoutBox, out: &mut HashMap<NodeId, f32>) {
+/// Smallest y of every node that has a box, a line, a text run or an inline fragment, in
+/// document px. Layout coordinates are parent-relative, so the walk accumulates the offsets of
+/// the boxes above on an explicit stack.
+fn collect_positions(root: &LayoutBox, out: &mut HashMap<NodeId, f32>) {
     let mut put = |n: NodeId, y: f32| {
         let e = out.entry(n).or_insert(y);
         *e = e.min(y);
     };
-    if let Some(n) = b.node {
-        put(n, b.dimensions.border_box().y);
-    }
-    for line in &b.lines {
-        for f in &line.fragments {
-            put(f.node, line.rect.y);
+    // (box, document position of its parent's content-box origin)
+    let mut stack: Vec<(&LayoutBox, lode_layout::Point)> =
+        vec![(root, lode_layout::Point::default())];
+    while let Some((b, frame)) = stack.pop() {
+        let own = lode_layout::content_origin(b, frame);
+        if let Some(n) = b.node {
+            put(n, lode_layout::placed_border_box(b, frame).y);
         }
-        for ib in &line.inline_boxes {
-            put(ib.node, ib.rect.y);
+        for line in &b.lines {
+            for f in &line.fragments {
+                put(f.node, own.y + line.rect.y);
+            }
+            for ib in &line.inline_boxes {
+                put(ib.node, own.y + ib.rect.y);
+            }
         }
-    }
-    for c in &b.children {
-        collect_positions(c, out);
-    }
-    for line in &b.lines {
-        for a in &line.atomics {
-            collect_positions(&a.layout, out);
+        // The order does not matter: the minimum is taken.
+        stack.extend(b.children.iter().map(|c| (c, own)));
+        for line in &b.lines {
+            stack.extend(line.atomics.iter().map(|a| (&a.layout, own)));
         }
     }
 }

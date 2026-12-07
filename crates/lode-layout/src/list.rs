@@ -44,7 +44,7 @@ pub enum BulletShape {
 /// The outside marker of a list item.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ListMarker {
-    /// A bullet inside `rect` (absolute px), in `color`.
+    /// A bullet inside `rect` (relative to the content-box origin of the item's box), in `color`.
     Bullet {
         shape: BulletShape,
         rect: Rect,

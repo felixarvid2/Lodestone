@@ -189,6 +189,45 @@ size)` with text-change invalidation from the log. Kerning is already lost acros
 (roadmap, Text), so caching per segment changes no output. Step 0 confirmed it: shaping is 80
 percent of a resize.
 
+**As built (step 5).** The contract is documented in `crates/lode-layout/src/coords.rs`:
+
+- Every position a `LayoutTree` holds is relative to the **content-box origin of the box that holds
+  it** (its *frame*). The root box is in document px (its frame is the origin). For every other box
+  `dimensions.content.{x, y}` is the offset of its content-box origin from the frame of its parent:
+  the parent `LayoutBox` for `children` (out-of-flow boxes included: they sit in `children` of the
+  box that holds them in the tree), the box that owns the line for an atomic inline in
+  `LineBox::atomics`. The border, padding and margin boxes derive from the content rectangle, so
+  `border_box()` is in the same frame. Line rects, the baseline, text fragment `origin`, decoration
+  `y`, emphasis mark `origin`, inline element fragment rects and the list marker are relative to
+  the content-box origin of the box whose `lines` / `marker` they are in. Sizes are unchanged.
+  (This differs from the proposal's "border-box origin relative to the parent's content box" only
+  in which corner of the box is stored: the content origin; the border box is one subtraction away
+  and shares the frame.)
+- Moving a box rewrites its own offset only. `apply_sticky` changes one offset per sticky box;
+  `apply_scroll` shifts the direct children, lines and atomic inlines of a container (O(direct
+  content), not O(subtree)). `translate` is now only an internal helper of the layout algorithms.
+- Layout itself still computes in document coordinates (flex, grid, table and multicol move
+  finished subtrees with `translate`), and `coords::make_relative` converts the finished tree in
+  one iterative O(boxes) pass at the end of `layout`. Making the algorithms relative themselves,
+  so that a box can be re-placed without that pass, belongs to step 7 (it needs the per-box
+  cache anyway). The emphasis mark origin used to stay behind when a box was translated; it now
+  moves with its text.
+- Consumers accumulate on their own explicit stacks: `build_display_list` carries the frame in
+  every `Work` item and `Entry` (z-ordered layered boxes are painted out of tree order), so the
+  display list, the hit map and the DOM-facing geometry are unchanged and still in document px;
+  `scroll_containers`, `scroll_frames`, `apply_scroll`, `apply_sticky`; in `lodestone`: text runs
+  (`Run::line`, `Run::origin_x`, used by find, selection and caret placement), form-control caret
+  and range geometry, `<details>` hit area, fragment navigation and `element_rects` (focus and
+  scroll into view). Helpers: `lode_layout::content_origin(box, frame)` and `placed(box, frame)`
+  (the box model in document px), `LayoutTree::for_each_box` (every box with its frame, one
+  addition per box), `LayoutTree::absolute_border_box(node)` (the absolute rectangle of one box:
+  it searches the tree, O(boxes) per call, for one-off questions only) and
+  `LayoutTree::into_absolute()` (the whole tree in document coordinates, O(boxes), in place: the
+  layout tests and diagnostics use it). All walks are iterative (the stack tests are unchanged).
+- Numbers: a document coordinate is now `frame + offset`, summed from the root. For integral and
+  dyadic layouts this is exact; for fractional ones it can differ from the old stored value by an
+  ulp, which did not change a single pixel of the demo pages or reftests.
+
 **As built (step 3).** The key is `(node index, offset of the slice in its paragraph, font, size,
 letter-spacing, word-spacing, direction)` and an entry is used only when its stored text equals the
 text being shaped, so correctness does not depend on invalidation (there is no `gen` and no
@@ -377,7 +416,7 @@ untrusted content.
 | 2 (**done**) | Mutation log (off during parse, bounded); `DirtySet` in `lodestone`; one coalesced rendering update per `pump()`; phase 6 sheet/image arrivals use it | Two arrivals in one pump → one restyle (debug counters). Done, see "As built (step 2)" below; the sheet and image arrivals will use it when M3.6 and M3.7 land |
 | 3 (**done**, shaping only) | `LayoutCache` for shaping and whitespace; resize uses it | Pixel-identical reftests; step 0 timing re-run. Done: `lode_layout::LayoutCache` (64 MiB cap) caches shaped slices, owned by the `View`'s page, kept on resize, dropped on rebuild; 540 KB resize 514 to 175 ms; all 17 demo pages byte-identical with `--png`. White-space processing is not cached: it is 1.5 percent of a resize |
 | 4 (**done**) | `NodeId { index, gen }`, free list, checked `get`, generation-tagged `StyledDocument`; `Document::collect()` with engine pins | Stale id after free reads `None`; reused slot never shows the old style; collection keeps pinned components. Done, see "As built (step 4)" below |
-| 5 | Parent-relative layout coordinates (contract change) | Reftests byte-identical; layout tests ported |
+| 5 (**done**) | Parent-relative layout coordinates (contract change) | Reftests byte-identical; layout tests ported. Done, see "As built (step 5)" below: all 21 demo pages in `lode-shell/.github/pages/demo` byte-identical with `--png` (three renderings each, base commit against this change), reftests and pixel tests unchanged, layout tests assert the same geometry through `LayoutTree::into_absolute`, `lode-fuzz pipeline` clean |
 | 6 (**done**, relayout still full) | Incremental restyle with change kinds; paint-only fast path skips layout | Differential test: random mutation sequences, incremental styles equal full restyle. Done: `lode_css::restyle` (below, "As built (step 6)"); incremental for attribute, class, id, `style`, state, text and child changes whenever the sheets allow it; a block's `background-color` change skips layout; every other change relays out the whole document, and sheet changes, `@scope`, container queries, `::first-line`, unanchored `:has()` and viewport changes restyle everything |
 | 7 | Box-tree reuse and per-box layout cache | Differential test against full layout (boxes and display list equal) |
 | 8 (phase 7) | `lode-js` on Boa: wrappers, pins, weak map, event loop, forced layout | Evaluation report; GC tests for wrapper identity and detached-tree collection |

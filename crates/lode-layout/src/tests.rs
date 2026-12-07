@@ -14,10 +14,36 @@ use lode_text::{
 };
 
 use crate::text_system::TextSystem;
-use crate::{BoxKind, LayoutBox, LayoutTree, Size, layout_with};
+use crate::{BoxKind, LayoutBox, LayoutTree, Size};
+
+// The layout functions of the tests return the tree in document coordinates
+// ([`LayoutTree::into_absolute`]): the tests assert absolute geometry, and the converted tree
+// carries exactly the same geometry as the parent-relative one (`tests::coords` checks the
+// relative contract itself and the round trip).
+fn layout_with<T: TextSystem>(
+    doc: &Document,
+    styles: &lode_css::StyledDocument,
+    text: &T,
+    viewport: Size,
+    cache: Option<&crate::LayoutCache>,
+) -> LayoutTree {
+    crate::layout_with(doc, styles, text, viewport, cache).into_absolute()
+}
+
+fn layout_images<T: TextSystem>(
+    doc: &Document,
+    styles: &lode_css::StyledDocument,
+    text: &T,
+    viewport: Size,
+    cache: Option<&crate::LayoutCache>,
+    images: &crate::replaced::ImageMap,
+) -> LayoutTree {
+    crate::layout_images(doc, styles, text, viewport, cache, images).into_absolute()
+}
 
 mod aspect;
 mod bfc;
+mod coords;
 mod emphasis;
 mod float_lines;
 mod floats;
@@ -1425,7 +1451,7 @@ mod real_fonts {
     use lode_text::FontContext;
 
     fn layout_real(d: &Doc, fonts: &FontContext, viewport: Size) -> LayoutTree {
-        crate::layout(&d.doc, &d.styles, fonts, viewport)
+        crate::layout(&d.doc, &d.styles, fonts, viewport).into_absolute()
     }
 
     #[test]

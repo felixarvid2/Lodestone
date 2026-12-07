@@ -26,7 +26,8 @@ pub const MAX_EMPHASIS_MARKS: usize = 4096;
 /// glyph of a mark carries the pen to the next mark).
 #[derive(Clone, Debug, PartialEq)]
 pub struct EmphasisMarks {
-    /// Pen start of the first mark on the mark baseline, absolute px.
+    /// Pen start of the first mark on the mark baseline, relative to the content-box origin of
+    /// the box that holds the line (like [`crate::TextFragment::origin`]).
     pub origin: Point,
     pub font: FontId,
     /// Half the fragment's font size.

@@ -117,7 +117,11 @@ impl InputState {
 /// One text fragment of the layout with its place in the node's rendered text.
 pub(crate) struct Run<'a> {
     pub frag: &'a TextFragment,
+    /// The line box, in document px (layout coordinates are parent-relative: the walk adds the
+    /// offsets of the boxes above, see `lode_layout::content_origin`).
     pub line: Rect,
+    /// The x of the fragment's pen start, in document px.
+    pub origin_x: f32,
     /// The text node, when the fragment came from one.
     pub node: NodeId,
     /// Chars of the node's text before this fragment.
@@ -139,7 +143,9 @@ struct Collector<'a> {
 }
 
 impl<'a> Collector<'a> {
-    fn walk(&mut self, b: &'a LayoutBox) {
+    /// `frame` is the document position of the content-box origin of `b`'s parent.
+    fn walk(&mut self, b: &'a LayoutBox, frame: lode_layout::Point) {
+        let own = lode_layout::content_origin(b, frame);
         let block = if b.lines.is_empty() {
             0
         } else {
@@ -169,7 +175,12 @@ impl<'a> Collector<'a> {
                     .is_none_or(|s| s.user_select != UserSelect::None);
                 self.runs.push(Run {
                     frag: f,
-                    line: line.rect,
+                    line: Rect {
+                        x: own.x + line.rect.x,
+                        y: own.y + line.rect.y,
+                        ..line.rect
+                    },
+                    origin_x: own.x + f.origin.x,
                     node: f.node,
                     start,
                     len: if is_text { len } else { 0 },
@@ -179,11 +190,11 @@ impl<'a> Collector<'a> {
                 });
             }
             for a in &line.atomics {
-                self.walk(&a.layout);
+                self.walk(&a.layout, own);
             }
         }
         for c in &b.children {
-            self.walk(c);
+            self.walk(c, own);
         }
     }
 }
@@ -202,7 +213,7 @@ pub(crate) fn collect_runs<'a>(
         blocks: 0,
     };
     if let Some(root) = &tree.root {
-        c.walk(root);
+        c.walk(root, lode_layout::Point::default());
     }
     c.runs
 }
@@ -629,7 +640,7 @@ impl Page {
                     r.selectable
                         && r.len > 0
                         && r.node == region.node
-                        && (r.frag.origin.x - region.rect.x).abs() < 0.01
+                        && (r.origin_x - region.rect.x).abs() < 0.01
                         && (r.line.y - region.rect.y).abs() < 0.01
                 })?
             } else {
@@ -637,7 +648,7 @@ impl Page {
             };
             let r = &runs[hit];
             let bx = boundaries(r.frag);
-            let local = dx - r.frag.origin.x;
+            let local = dx - r.origin_x;
             let pos = TextPos {
                 node: r.node,
                 offset: r.start + nearest_boundary(&bx, local).min(r.len),
@@ -750,7 +761,7 @@ fn nearest_run(runs: &[Run<'_>], x: f32, y: f32) -> Option<usize> {
         } else {
             0.0
         };
-        let (left, right) = (r.frag.origin.x, r.frag.origin.x + r.frag.width);
+        let (left, right) = (r.origin_x, r.origin_x + r.frag.width);
         let dx = if x < left {
             left - x
         } else if x > right {
