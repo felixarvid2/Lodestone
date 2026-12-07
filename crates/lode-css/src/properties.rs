@@ -1159,9 +1159,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "flex-flow" => vec![Prop::FlexDirection, Prop::FlexWrap],
         "flex-wrap" => vec![Prop::FlexWrap],
         "align-content" => vec![Prop::AlignContent],
-        "gap" => vec![Prop::RowGap, Prop::ColumnGap],
-        "row-gap" => vec![Prop::RowGap],
-        "column-gap" => vec![Prop::ColumnGap],
+        "gap" | "grid-gap" => vec![Prop::RowGap, Prop::ColumnGap],
+        "row-gap" | "grid-row-gap" => vec![Prop::RowGap],
+        "column-gap" | "grid-column-gap" => vec![Prop::ColumnGap],
         "order" => vec![Prop::Order],
         "flex-grow" => vec![Prop::FlexGrow],
         "flex-shrink" => vec![Prop::FlexShrink],
@@ -1175,6 +1175,19 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "grid-template-columns" => vec![Prop::GridTemplateColumns],
         "grid-template-rows" => vec![Prop::GridTemplateRows],
         "grid-template-areas" => vec![Prop::GridTemplateAreas],
+        "grid-template" => vec![
+            Prop::GridTemplateRows,
+            Prop::GridTemplateColumns,
+            Prop::GridTemplateAreas,
+        ],
+        "grid" => vec![
+            Prop::GridTemplateRows,
+            Prop::GridTemplateColumns,
+            Prop::GridTemplateAreas,
+            Prop::GridAutoRows,
+            Prop::GridAutoColumns,
+            Prop::GridAutoFlow,
+        ],
         "grid-area" => vec![
             Prop::GridRowStart,
             Prop::GridColumnStart,
@@ -2422,6 +2435,174 @@ fn parse_grid_area(toks: &[Token]) -> Option<[GridLine; 4]> {
     let row_end = it.next().unwrap_or_else(|| omitted_line(&row_start));
     let col_end = it.next().unwrap_or_else(|| omitted_line(&col_start));
     Some([row_start, col_start, row_end, col_end])
+}
+
+/// `none` or an explicit track list (no auto repeat), the columns of `grid-template` / `grid`.
+fn parse_explicit_tracks(toks: &[Token]) -> Option<SpecTemplate> {
+    parse_template(toks, MAX_GRID_TEMPLATE_TRACKS).filter(|t| t.repeat.is_none())
+}
+
+/// `grid-template`: `none`, `<'grid-template-rows'> / <'grid-template-columns'>`, or one or more
+/// rows of `[<line-names>? <string> <track-size>? <line-names>?]` (the strings form the areas,
+/// the sizes the rows, `auto` when omitted) optionally followed by `/ <explicit-track-list>`.
+fn parse_grid_template(
+    toks: &[Token],
+) -> Option<(SpecTemplate, SpecTemplate, Option<GridTemplateAreas>)> {
+    if let [t] = toks
+        && kw(t).as_deref() == Some("none")
+    {
+        return Some((SpecTemplate::default(), SpecTemplate::default(), None));
+    }
+    let mut parts = toks.split(|t| *t == Token::Delim('/'));
+    let first = parts.next()?;
+    let second = parts.next();
+    if parts.next().is_some() {
+        return None;
+    }
+    if !first.iter().any(|t| matches!(t, Token::String(_))) {
+        // `<rows> / <columns>`: both are needed.
+        let rows = parse_template(first, MAX_GRID_TEMPLATE_TRACKS)?;
+        return Some((rows, parse_explicit_tracks(second?)?, None));
+    }
+    let cols = match second {
+        Some(c) => parse_explicit_tracks(c)?,
+        None => SpecTemplate::default(),
+    };
+    let mut rows = SpecTemplate::default();
+    let mut strings = Vec::new();
+    let mut i = 0;
+    while i < first.len() {
+        match &first[i] {
+            Token::LBracket => {
+                let (names, next) = parse_line_names(first, i)?;
+                for n in names {
+                    if rows.names.len() < MAX_GRID_LINE_NAMES {
+                        // The line before the next row (the line after the last string so far).
+                        rows.names.push((strings.len(), n, false));
+                    }
+                }
+                i = next;
+            }
+            Token::String(_) => {
+                if strings.len() >= MAX_GRID_TEMPLATE_TRACKS {
+                    return None;
+                }
+                strings.push(first[i].clone());
+                i += 1;
+                // The row's own size: one token or function, unless a name list or the next
+                // string follows.
+                let end = match first.get(i) {
+                    Some(Token::Function(_)) => {
+                        let (e, closed) = skip_block(first, i);
+                        if !closed {
+                            return None;
+                        }
+                        e
+                    }
+                    Some(Token::LBracket | Token::String(_)) | None => i,
+                    Some(_) => i + 1,
+                };
+                rows.tracks.push(if end > i {
+                    parse_track_size(&first[i..end])?
+                } else {
+                    auto_track()
+                });
+                i = end;
+            }
+            _ => return None,
+        }
+    }
+    let areas = parse_template_areas(&strings)??;
+    Some((rows, cols, Some(areas)))
+}
+
+fn auto_track() -> SpecTrack {
+    SpecTrack {
+        min: SpecBreadth::Auto,
+        max: SpecBreadth::Auto,
+    }
+}
+
+/// The longhands of a `grid` shorthand.
+struct GridShorthand {
+    rows: SpecTemplate,
+    cols: SpecTemplate,
+    areas: Option<GridTemplateAreas>,
+    auto_rows: Vec<SpecTrack>,
+    auto_cols: Vec<SpecTrack>,
+    flow: GridAutoFlow,
+}
+
+/// `[ auto-flow && dense? ] <track-size>*`: whether `dense` is given and the auto tracks (one
+/// `auto` track when none are written); `None` when `toks` do not start with `auto-flow`.
+fn parse_auto_flow_part(toks: &[Token]) -> Option<Option<(bool, Vec<SpecTrack>)>> {
+    let (mut auto_flow, mut dense) = (false, false);
+    let mut i = 0;
+    while let Some(k) = toks.get(i).and_then(kw) {
+        match k.as_str() {
+            "auto-flow" if !auto_flow => auto_flow = true,
+            "dense" if !dense => dense = true,
+            _ => break,
+        }
+        i += 1;
+    }
+    if !auto_flow {
+        return Some(None);
+    }
+    let rest = &toks[i..];
+    let tracks = if rest.is_empty() {
+        vec![auto_track()]
+    } else {
+        parse_track_list(rest, MAX_GRID_AUTO_TRACKS)?
+    };
+    Some(Some((dense, tracks)))
+}
+
+/// `grid`: a `grid-template` value (the auto longhands reset), or
+/// `<'grid-template-rows'> / auto-flow && dense? <'grid-auto-columns'>?`, or
+/// `auto-flow && dense? <'grid-auto-rows'>? / <'grid-template-columns'>`.
+fn parse_grid_shorthand(toks: &[Token]) -> Option<GridShorthand> {
+    let mut parts = toks.split(|t| *t == Token::Delim('/'));
+    let first = parts.next()?;
+    if let (Some(second), None) = (parts.next(), parts.next()) {
+        if let Some((dense, auto_rows)) = parse_auto_flow_part(first)? {
+            return Some(GridShorthand {
+                rows: SpecTemplate::default(),
+                cols: parse_explicit_tracks(second)?,
+                areas: None,
+                auto_rows,
+                auto_cols: vec![auto_track()],
+                flow: if dense {
+                    GridAutoFlow::RowDense
+                } else {
+                    GridAutoFlow::Row
+                },
+            });
+        }
+        if let Some((dense, auto_cols)) = parse_auto_flow_part(second)? {
+            return Some(GridShorthand {
+                rows: parse_explicit_tracks(first)?,
+                cols: SpecTemplate::default(),
+                areas: None,
+                auto_rows: vec![auto_track()],
+                auto_cols,
+                flow: if dense {
+                    GridAutoFlow::ColumnDense
+                } else {
+                    GridAutoFlow::Column
+                },
+            });
+        }
+    }
+    let (rows, cols, areas) = parse_grid_template(toks)?;
+    Some(GridShorthand {
+        rows,
+        cols,
+        areas,
+        auto_rows: vec![auto_track()],
+        auto_cols: vec![auto_track()],
+        flow: GridAutoFlow::Row,
+    })
 }
 
 /// `grid-auto-flow`: `[ row | column ] || dense`.
@@ -4173,7 +4354,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             };
             spec(out, Prop::AlignContent, Value::AlignContent(a));
         }
-        "gap" => {
+        "gap" | "grid-gap" => {
             // `<row-gap> <column-gap>?`; one value sets both.
             let parts = components(toks)?;
             let (row, col) = match parts.as_slice() {
@@ -4184,8 +4365,10 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             spec(out, Prop::RowGap, Value::Gap(row));
             spec(out, Prop::ColumnGap, Value::Gap(col));
         }
-        "row-gap" => spec(out, Prop::RowGap, Value::Gap(parse_gap(toks)?)),
-        "column-gap" => spec(out, Prop::ColumnGap, Value::Gap(parse_gap(toks)?)),
+        "row-gap" | "grid-row-gap" => spec(out, Prop::RowGap, Value::Gap(parse_gap(toks)?)),
+        "column-gap" | "grid-column-gap" => {
+            spec(out, Prop::ColumnGap, Value::Gap(parse_gap(toks)?))
+        }
         "order" => {
             let Token::Number { value, is_int } = one()? else {
                 return None;
@@ -4263,6 +4446,21 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 Prop::GridTemplateAreas,
                 Value::GridAreas(parse_template_areas(toks)?),
             );
+        }
+        "grid-template" => {
+            let (rows, cols, areas) = parse_grid_template(toks)?;
+            spec(out, Prop::GridTemplateRows, Value::GridTemplate(rows));
+            spec(out, Prop::GridTemplateColumns, Value::GridTemplate(cols));
+            spec(out, Prop::GridTemplateAreas, Value::GridAreas(areas));
+        }
+        "grid" => {
+            let g = parse_grid_shorthand(toks)?;
+            spec(out, Prop::GridTemplateRows, Value::GridTemplate(g.rows));
+            spec(out, Prop::GridTemplateColumns, Value::GridTemplate(g.cols));
+            spec(out, Prop::GridTemplateAreas, Value::GridAreas(g.areas));
+            spec(out, Prop::GridAutoRows, Value::GridTracks(g.auto_rows));
+            spec(out, Prop::GridAutoColumns, Value::GridTracks(g.auto_cols));
+            spec(out, Prop::GridAutoFlow, Value::GridAutoFlow(g.flow));
         }
         "grid-auto-flow" => {
             spec(

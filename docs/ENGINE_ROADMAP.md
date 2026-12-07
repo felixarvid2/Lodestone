@@ -979,11 +979,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   names, `<area>-start` / `-end`, `name`, `name N`, `span name`), auto-placement with `grid-auto-flow: row | column`
   and `dense`, `grid-auto-rows/columns`, `gap`, `justify-content` / `align-content` (`start`, `end`, `center`,
   `space-between | around | evenly`; `normal` / `stretch` stretch `auto` tracks), `justify-items/self` and
-  `align-items/self`, `order`. Track sizing
+  `align-items/self`, `order`, the `grid` and `grid-template` shorthands (`<rows> / <columns>`, the areas form with
+  row sizes and line names, `auto-flow` forms; the `grid` forms reset the auto longhands) and the legacy `grid-gap`,
+  `grid-row-gap`, `grid-column-gap` aliases. A percentage row gap in an auto-height grid is 0 while the rows are
+  sized and then resolves against the content height. Out-of-flow children of a grid container: when the container is
+  positioned their containing block is the grid area their `grid-row` / `grid-column` lines name (`auto`, a missing
+  line and `auto-fit` grids use the padding edges; a line between tracks is in the middle of the gutter), and their static position is aligned in the content box by
+  `justify-self` / `align-self` (`normal`, `stretch`, `baseline` act as `start`; no horizontal alignment in an `rtl`
+  grid). Track sizing
   follows CSS Grid 1 §11 (spanning items by span, flexible tracks, fr expansion, stretch of `auto`
   tracks); percentage tracks of an indefinite size behave as `auto`. Simplifications are listed in the
-  module doc (`align-items: baseline` shares first baselines per start row, `last baseline` and `justify-*: baseline` are invalid, overflow alignment is unsafe, no `fit-content()`, no `grid` /
-  `grid-template` shorthands, subgrid or masonry; auto repeats need fixed sizes and count once without a definite size;
+  module doc (`align-items: baseline` shares first baselines per start row, `last baseline` and `justify-*: baseline` are invalid, overflow alignment is unsafe, no `fit-content()`, no subgrid or masonry
+  (`grid-lanes`), `aspect-ratio` is ignored on grid items (`css/css-sizing/aspect-ratio/grid-aspect-ratio-*`); auto repeats need fixed sizes and count once without a definite size;
   `span <name>` without a definite other side counts plain tracks). Caps: 1000 template tracks and line names,
   1000 area rows / columns / names, line numbers clamped to ±10 000, 10 000 tracks per axis, 4 000 000 work units,
   see SECURITY_MODEL.md.

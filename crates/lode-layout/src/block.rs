@@ -321,12 +321,58 @@ pub(crate) struct PendingAbs<'b> {
     node: &'b BoxNode,
     x: f32,
     y: f32,
+    /// A grid container's own out-of-flow child: the grid area edges (left, right, top, bottom,
+    /// absolute px; `None`: the edge of the padding box) that replace those of the containing
+    /// block when the grid container is it (CSS Grid 1 §9.2).
+    area: [Option<f32>; 4],
+    /// A grid container's own out-of-flow child: the static position rectangle (the content box)
+    /// and the `justify-self` / `align-self` that place the box in it (CSS Box Alignment 3 §6.4).
+    static_align: Option<StaticAlign>,
+}
+
+/// See [`PendingAbs`]: where an out-of-flow child of a grid container sits in the content box.
+#[derive(Copy, Clone)]
+pub(crate) struct StaticAlign {
+    pub rect: Rect,
+    /// `None` in a right-to-left container (the static position stays at the left edge).
+    pub justify: Option<lode_css::AlignItems>,
+    pub align: lode_css::AlignItems,
+}
+
+impl StaticAlign {
+    /// The offset of a box taking `size` of the `free` px that `align` leaves, along one axis.
+    /// `normal` / `stretch` and `baseline` act as `start` here.
+    fn offset(align: lode_css::AlignItems, free: f32) -> f32 {
+        use lode_css::AlignItems as A;
+        match align {
+            A::Center => free / 2.0,
+            A::End | A::FlexEnd => free,
+            A::Stretch | A::FlexStart | A::Start | A::Baseline => 0.0,
+        }
+    }
 }
 
 impl<'b> PendingAbs<'b> {
     /// An out-of-flow box whose static position is (`x`, `y`).
     pub(crate) fn new(node: &'b BoxNode, x: f32, y: f32) -> Self {
-        PendingAbs { node, x, y }
+        PendingAbs {
+            node,
+            x,
+            y,
+            area: [None; 4],
+            static_align: None,
+        }
+    }
+
+    /// Sets how a grid container's out-of-flow child is aligned in its static position
+    /// rectangle.
+    pub(crate) fn set_static_align(&mut self, a: StaticAlign) {
+        self.static_align = Some(a);
+    }
+
+    /// Sets the grid area edges of the containing block (see the field).
+    pub(crate) fn set_area(&mut self, area: [Option<f32>; 4]) {
+        self.area = area;
     }
 }
 
@@ -335,6 +381,10 @@ impl PendingAbs<'_> {
     pub(crate) fn shift(&mut self, dx: f32, dy: f32) {
         self.x = finite(self.x + dx);
         self.y = finite(self.y + dy);
+        if let Some(a) = &mut self.static_align {
+            a.rect.x = finite(a.rect.x + dx);
+            a.rect.y = finite(a.rect.y + dy);
+        }
     }
 }
 
@@ -611,11 +661,7 @@ impl<'b> Flowed<'b> {
             if self.content_y.is_none() {
                 self.early_abs.push(self.abs.len());
             }
-            self.abs.push(PendingAbs {
-                node: &a.node,
-                x: g.h.content_x,
-                y: at_y,
-            });
+            self.abs.push(PendingAbs::new(&a.node, g.h.content_x, at_y));
             self.next_abs += 1;
         }
     }
@@ -1288,6 +1334,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         st: &mut Flowed<'b>,
     ) {
         let start = st.content_y.unwrap_or(y);
+        let first_abs = st.abs.len();
         st.record_abs(b, g, usize::MAX, start);
         let out = self.layout_grid(
             b,
@@ -1301,6 +1348,28 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 max_height: g.max_h,
             },
         );
+        let content = Rect {
+            x: g.h.content_x,
+            y: start,
+            width: g.h.width,
+            height: out.height,
+        };
+        for (i, a) in st.abs[first_abs..].iter_mut().enumerate() {
+            let s = &b.abs[i].node.style;
+            a.set_static_align(StaticAlign {
+                rect: content,
+                justify: (b.style.direction != lode_css::Direction::Rtl)
+                    .then(|| s.justify_self.unwrap_or(b.style.justify_items)),
+                align: s.align_self.unwrap_or(b.style.align_items),
+            });
+            if g.claims {
+                // The grid container is the containing block of its own out-of-flow children,
+                // which sit in the grid area their placement names.
+                if let Some(area) = out.abs_areas.get(i) {
+                    a.set_area(*area);
+                }
+            }
+        }
         st.abs.extend(out.abs);
         st.children = out.children;
         st.first_baseline = out.first_baseline;
@@ -1955,6 +2024,18 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 rest.push(p);
                 continue;
             }
+            let [l, r, t, b] = p.area;
+            let cb = if p.area == [None; 4] {
+                cb
+            } else {
+                let (left, top) = (l.unwrap_or(cb.x), t.unwrap_or(cb.y));
+                Rect {
+                    x: left,
+                    y: top,
+                    width: finite(r.unwrap_or(cb.x + cb.width) - left),
+                    height: finite(b.unwrap_or(cb.y + cb.height) - top),
+                }
+            };
             if let Some((laid_out, more)) = self.resolve_abs(p, cb) {
                 children.push(laid_out);
                 work.extend(more);
@@ -2004,11 +2085,20 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let intrinsic: Option<Intrinsic> = (wsz(style.width).is_none()
             && !(left.is_some() && right.is_some()))
         .then(|| self.box_intrinsic(node));
-        // Static left edge, relative to the containing block.
+        // Static left edge, relative to the containing block, and the room the static position
+        // rectangle gives a grid container's child (`None`: up to the containing block's edge).
         let static_left = finite(p.x - cb.x);
+        let h_align = p
+            .static_align
+            .and_then(|a| a.justify.map(|j| (j, non_negative(a.rect.width))));
+        let static_room = h_align.map(|(_, w)| w);
         let shrink = |available: f32| {
             let a = non_negative(available);
             intrinsic.map_or(a, |c| c.min.max(a).min(c.max))
+        };
+        // The shift of the margin box of `outer` px in the static position rectangle.
+        let static_shift = |outer: f32| -> f32 {
+            h_align.map_or(0.0, |(j, room)| StaticAlign::offset(j, room - outer))
         };
         // (left, width, margin-left, margin-right) for a tentative width.
         let solve_h = |width: Option<f32>| -> (f32, f32, f32, f32) {
@@ -2030,13 +2120,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             match (left, width, right) {
                 (None, None, None) => {
                     let l = static_left;
-                    (l, shrink(cbw - l - rest), ml, mr)
+                    let w = shrink(static_room.unwrap_or(cbw - l) - rest);
+                    (l + static_shift(w + rest), w, ml, mr)
                 }
                 (None, None, Some(r)) => {
                     let w = shrink(cbw - r - rest);
                     (cbw - r - w - rest, w, ml, mr)
                 }
-                (None, Some(w), None) => (static_left, w, ml, mr),
+                (None, Some(w), None) => (static_left + static_shift(w + rest), w, ml, mr),
                 (Some(l), None, None) => (l, shrink(cbw - l - rest), ml, mr),
                 (None, Some(w), Some(r)) => (cbw - r - w - rest, w, ml, mr),
                 (Some(l), None, Some(r)) => (l, non_negative(cbw - l - r - rest), ml, mr),
@@ -2084,9 +2175,24 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let margin_top = |h: f32| match (top, bottom) {
             (Some(t), _) => t,
             (None, Some(bt)) => cbh - bt - (mt + vedges + h + mb),
-            (None, None) => finite(p.y - cb.y),
+            (None, None) => {
+                let shift = p.static_align.map_or(0.0, |a| {
+                    StaticAlign::offset(a.align, a.rect.height - (mt + vedges + h + mb))
+                });
+                finite(p.y - cb.y + shift)
+            }
         };
-        let known_y = (top.is_some() || bottom.is_none() || height.is_some())
+        // Centering or end alignment in the static rectangle needs the height.
+        let needs_height = p.static_align.is_some_and(|a| {
+            !matches!(
+                a.align,
+                lode_css::AlignItems::Stretch
+                    | lode_css::AlignItems::FlexStart
+                    | lode_css::AlignItems::Start
+                    | lode_css::AlignItems::Baseline
+            )
+        });
+        let known_y = (top.is_some() || height.is_some() || (bottom.is_none() && !needs_height))
             .then(|| finite(cb.y + margin_top(height.unwrap_or(0.0))));
         let flow = Flow::Abs(AbsFlow {
             x: finite(cb.x + left),

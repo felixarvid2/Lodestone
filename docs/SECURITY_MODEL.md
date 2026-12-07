@@ -138,7 +138,10 @@ In place or being built:
     (`MAX_GRID_RELAYOUT_WORK`; afterwards only the item's height is set). Stretched-item
     re-layouts also count against the flex budget (1024 per pass). Content intrinsic widths are
     memoized per box, so nested grids are measured once. Lengths, `fr` factors and gaps are clamped and
-    NaN-guarded like other lengths. Part 2: `repeat(auto-fill | auto-fit)` repeats at most as often as
+    NaN-guarded like other lengths. The `grid` / `grid-template` shorthands reuse the track,
+    line-name and area caps above (a row of `grid-template` counts as a row track, at most
+    1000); the grid areas of a container's out-of-flow children are computed per child and
+    bounded by the abs-box cap (`MAX_ABS_BOXES`). Part 2: `repeat(auto-fill | auto-fit)` repeats at most as often as
     the 1000-track cap allows (at least once; an indefinite size or a zero-size repetition counts as
     described in the module doc), `grid-template-columns/rows` keep at most 1000 line names
     (`MAX_GRID_LINE_NAMES`, also per auto repeat) and the expansion of an auto repeat's names is
