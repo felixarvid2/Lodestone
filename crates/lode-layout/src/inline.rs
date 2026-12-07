@@ -215,6 +215,7 @@ fn layout_lines<T: TextSystem>(
             lines: Vec::new(),
             box_budget: &engine.inline_box_budget,
             range: (x, finite(x + width)),
+            line_ext: 0.0,
             floats: floats.clone(),
             cap: None,
             abort_after: usize::MAX,
@@ -648,6 +649,9 @@ struct InlineContext<'a, T> {
     /// The horizontal range `(left, right)` of the line being built: the content box minus the
     /// margin boxes of the floats beside the line (see [`Self::refresh_range`]).
     range: (f32, f32),
+    /// The height of the tallest atomic inline on the line being built, once it exceeds the
+    /// strut: the floats beside the line are those that intersect this extent (0 when none).
+    line_ext: f32,
     /// `text-wrap: balance` trial: lines break as if the line were this wide (px) but are aligned
     /// within the full range.
     cap: Option<f32>,
@@ -668,9 +672,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         self.range = if self.floats.is_empty() {
             (self.x, right)
         } else {
-            let strut = self.cur_strut();
-            self.floats
-                .range(self.y, finite(strut.above + strut.below), self.x, right)
+            self.floats.range(self.y, self.line_extent(), self.x, right)
         };
     }
 
@@ -685,6 +687,30 @@ impl<T: TextSystem> InlineContext<'_, T> {
         non_negative(r - l)
     }
 
+    /// The vertical extent the floats are matched against for the line being built: the height
+    /// of its strut, or of the tallest atomic inline on it so far when that is taller.
+    fn line_extent(&self) -> f32 {
+        let strut = self.cur_strut();
+        finite((strut.above + strut.below).max(self.line_ext))
+    }
+
+    /// The margin box height of the tallest atomic inline among `pieces` (0 without one).
+    fn atomic_extent(&self, pieces: &[Piece]) -> f32 {
+        pieces
+            .iter()
+            .filter_map(|p| self.atomics.get(p.item).and_then(|a| a.as_deref()))
+            .map(|a| finite(a.above + a.below))
+            .fold(0.0, f32::max)
+    }
+
+    /// The width of the line being built if its extent were `ext` (see [`Self::line_extent`]).
+    fn width_for_extent(&self, ext: f32) -> f32 {
+        let right = finite(self.x + self.width);
+        let (l, r) = self.floats.range(self.y, ext, self.x, right);
+        let full = non_negative(r - l - self.line_indent());
+        self.cap.map_or(full, |c| full.min(c))
+    }
+
     /// Moves the line being built, which holds no content yet, down to the next float bottom
     /// until `need` (the width of its first unbreakable piece, with the indent not counted)
     /// fits beside the floats, or no float is beside it any more (CSS 2.1 §9.5: "If a shortened
@@ -696,11 +722,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             if need <= self.line_width() + FIT_EPSILON {
                 return;
             }
-            let strut = self.cur_strut();
-            let Some(bottom) = self
-                .floats
-                .next_bottom(self.y, finite(strut.above + strut.below))
-            else {
+            let Some(bottom) = self.floats.next_bottom(self.y, self.line_extent()) else {
                 return;
             };
             self.y = finite(bottom);
@@ -936,7 +958,19 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 .then(|| p.run_at(end - 1).map(|r| r.item))
                 .flatten();
             let hyphen = shy_item.map_or(0.0, |item| self.hyphen_piece(item).width);
-            if !line.is_empty() && line_width + body + hyphen > self.line_width() + FIT_EPSILON {
+            // An atomic inline taller than the line so far narrows the range to the floats
+            // beside its taller extent: it must fit there (CSS 2.1 §9.5), else it starts a line.
+            let seg_ext = if self.floats.is_empty() {
+                0.0
+            } else {
+                self.atomic_extent(&segment)
+            };
+            let avail = if seg_ext > self.line_extent() {
+                self.width_for_extent(seg_ext)
+            } else {
+                self.line_width()
+            };
+            if !line.is_empty() && line_width + body + hyphen > avail + FIT_EPSILON {
                 if let Some(item) = pending_hyphen.take() {
                     let h = self.hyphen_piece(item);
                     insert_hyphen(&mut line, h);
@@ -953,6 +987,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     segment = self.shape_segment(p, start..end, origin);
                     body = segment.iter().filter(|s| !s.hang).map(|s| s.width).sum();
                 }
+            }
+            if seg_ext > self.line_extent() {
+                self.line_ext = seg_ext;
+                self.refresh_range();
             }
             // A first piece that does not fit beside the floats moves the line below them.
             if !self.floats.is_empty() && line.iter().all(|p| p.edge != Edge::None) {
@@ -1978,6 +2016,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             inline_boxes: boxes,
         });
         self.y = finite(self.y + height);
+        self.line_ext = 0.0;
         self.refresh_range();
         carried
     }
