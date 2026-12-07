@@ -1498,10 +1498,27 @@ fn background_box(style: &ComputedStyle, rect: Rect) -> LayoutBox {
     }
 }
 
+/// A box painting `style`'s background over `rect` (the cells it shows on) while positioning
+/// its images in `area`, the whole column or column group (CSS 2.1 §17.5.1, CSS Backgrounds 3
+/// §3.6: the positioning area is the column (group) box, the cells are only where it shows).
+/// A wider `area` is a box with `overflow: hidden` over `rect` holding the background box of
+/// `area`.
+fn column_background_box(style: &ComputedStyle, rect: Rect, area: Rect) -> LayoutBox {
+    if area == rect {
+        return background_box(style, rect);
+    }
+    let mut clip = background_box(&ComputedStyle::default(), rect);
+    clip.style.overflow_x = lode_css::Overflow::Hidden;
+    clip.style.overflow_y = lode_css::Overflow::Hidden;
+    clip.children.push(background_box(style, area));
+    clip
+}
+
 /// Boxes for the backgrounds of the column groups and columns (CSS 2.1 §17.5.1: above the table,
 /// below the row groups), pushed to `out`: for each column its group's, then its own, over the
 /// cells of the column. A run is the rows of one cell that spans them, or any run of rows with
-/// cells in this column when there is no spacing between rows. At most
+/// cells in this column when there is no spacing between rows. Images are positioned in the
+/// whole column or column group, over all the rows. At most
 /// [`MAX_COLUMN_BACKGROUND_BOXES`] boxes.
 #[inline(never)]
 fn column_backgrounds(ctx: &TableCtx<'_>, tops: &[f32], rh: &[f32], out: &mut Vec<LayoutBox>) {
@@ -1529,12 +1546,29 @@ fn column_backgrounds(ctx: &TableCtx<'_>, tops: &[f32], rh: &[f32], out: &mut Ve
         }
     }
     let mut made = 0usize;
+    // The horizontal extent of the columns an element (its id) covers.
+    let (top, bottom) = (tops[0], finite(tops[n - 1] + rh[n - 1]));
+    let area_of = |id: usize, group: bool| {
+        let covered =
+            |d: &ColDef<'_>| if group { d.group } else { d.col }.is_some_and(|(_, i)| i == id);
+        let ids = (0..cols).filter(|&c| defs.get(c).is_some_and(covered));
+        let (mut left, mut right) = (f32::INFINITY, f32::NEG_INFINITY);
+        for c in ids {
+            left = left.min(ctx.col_x[c]);
+            right = right.max(ctx.col_x[c] + ctx.col_w[c]);
+        }
+        Rect {
+            x: left,
+            y: top,
+            width: finite(right - left),
+            height: finite(bottom - top),
+        }
+    };
     for (ci, def) in defs.iter().enumerate().take(cols) {
-        let layers: Vec<&ComputedStyle> = [def.group, def.col]
+        let layers: Vec<(&ComputedStyle, Rect)> = [(def.group, true), (def.col, false)]
             .into_iter()
-            .flatten()
-            .map(|(b, _)| &*b.style)
-            .filter(|s| paints_background(s))
+            .filter_map(|(d, group)| d.map(|(b, id)| (&*b.style, area_of(id, group))))
+            .filter(|(s, _)| paints_background(s))
             .collect();
         if layers.is_empty() || ctx.colc[ci] {
             continue;
@@ -1560,12 +1594,12 @@ fn column_backgrounds(ctx: &TableCtx<'_>, tops: &[f32], rh: &[f32], out: &mut Ve
                 width: ctx.col_w[ci],
                 height: finite(tops[e] + rh[e] - tops[r]),
             };
-            for style in &layers {
+            for (style, area) in &layers {
                 if made >= MAX_COLUMN_BACKGROUND_BOXES {
                     return;
                 }
                 made += 1;
-                out.push(background_box(style, rect));
+                out.push(column_background_box(style, rect, *area));
             }
             r = e + 1;
         }

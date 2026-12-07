@@ -1133,6 +1133,36 @@ fn canvas_background_propagates() {
         },
     );
     assert_eq!(d.layout().canvas_background, blue, "root wins");
+    // A `display: none` root has no box but still colours the canvas; its body is ignored.
+    d.styles.set(
+        html,
+        ComputedStyle {
+            display: Display::None,
+            background_color: blue,
+            ..block()
+        },
+    );
+    assert!(d.layout().root.is_none());
+    assert_eq!(d.layout().canvas_background, blue, "display: none root");
+    d.styles.set(
+        html,
+        ComputedStyle {
+            display: Display::None,
+            ..block()
+        },
+    );
+    assert_eq!(
+        d.layout().canvas_background,
+        Color::WHITE,
+        "transparent display: none root"
+    );
+    d.styles.set(
+        html,
+        ComputedStyle {
+            background_color: blue,
+            ..block()
+        },
+    );
 
     let mut svg = Doc::new();
     let root = svg.doc.root();

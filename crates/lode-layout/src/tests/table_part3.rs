@@ -669,13 +669,24 @@ fn only_col_children_make_columns_of_a_colgroup() {
 
 // ------------------------------------------------------------------ background layers
 
+/// The column background a child box of a table paints: (rect it shows in, colour). A box
+/// whose images are positioned in a larger area (the whole column or group) is a clipping box
+/// over the cells holding the background box of that area.
+fn column_box(b: &LayoutBox) -> Option<(Rect, Color)> {
+    if b.node.is_some() {
+        return None;
+    }
+    let inner = b.children.first().filter(|_| b.children.len() == 1);
+    let colour = inner.map_or(b.style.background_color, |c| c.style.background_color);
+    (!colour.is_transparent()).then_some((b.dimensions.content, colour))
+}
+
 /// The background boxes of columns in the table `t`: (rect, colour), in paint order.
 fn column_boxes(tree: &LayoutTree, t: NodeId) -> Vec<(Rect, Color)> {
     get(tree, t)
         .children
         .iter()
-        .filter(|b| b.node.is_none() && !b.style.background_color.is_transparent())
-        .map(|b| (b.dimensions.content, b.style.background_color))
+        .filter_map(column_box)
         .collect()
 }
 
@@ -784,6 +795,46 @@ fn colgroup_backgrounds_paint_below_column_backgrounds() {
 }
 
 #[test]
+fn a_column_group_background_is_positioned_in_the_whole_group() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let t = d.el(
+        body,
+        "table",
+        with(px_table(100.0, false), |s| s.border_spacing = (0.0, 0.0)),
+    );
+    let cg = colgroup(&mut d, t, &[], col_bg(GREEN));
+    col(&mut d, cg, &[], disp(Display::TableColumn));
+    col(&mut d, cg, &[], disp(Display::TableColumn));
+    for _ in 0..2 {
+        let r = tr(&mut d, t);
+        td(&mut d, r, "a", disp(Display::TableCell));
+        td(&mut d, r, "b", disp(Display::TableCell));
+    }
+    let tree = d.layout();
+    let boxes: Vec<&LayoutBox> = get(&tree, t)
+        .children
+        .iter()
+        .filter(|b| column_box(b).is_some())
+        .collect();
+    assert_eq!(boxes.len(), 2, "one clipping box per column");
+    for (i, b) in boxes.iter().enumerate() {
+        // The box shows over its own column ...
+        assert_close(b.dimensions.content.x, 50.0 * i as f32);
+        assert_close(b.dimensions.content.width, 50.0);
+        assert!(b.style.overflow_x.clips() && b.style.overflow_y.clips());
+        // ... and holds the background box of the whole group over both rows.
+        let [area] = &b.children[..] else {
+            panic!("one background box");
+        };
+        assert_close(area.dimensions.content.x, 0.0);
+        assert_close(area.dimensions.content.width, 100.0);
+        assert_close(area.dimensions.content.height, 2.0 * 19.2);
+        assert_eq!(area.style.background_color, GREEN);
+    }
+}
+
+#[test]
 fn column_boxes_come_before_row_groups_and_the_boxes_are_capped() {
     let mut d = Doc::new();
     let (_, body) = d.html_body();
@@ -800,10 +851,7 @@ fn column_boxes_come_before_row_groups_and_the_boxes_are_capped() {
     }
     let tree = d.layout();
     let children = &get(&tree, t).children;
-    let boxes = children
-        .iter()
-        .filter(|b| b.node.is_none() && !b.style.background_color.is_transparent())
-        .count();
+    let boxes = children.iter().filter_map(column_box).count();
     assert_eq!(boxes, crate::table::MAX_COLUMN_BACKGROUND_BOXES);
     // They are first, the group is last.
     assert!(children[0].node.is_none());
