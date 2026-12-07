@@ -138,7 +138,7 @@ fn float_margins_do_not_collapse_nor_move_the_flow() {
 }
 
 #[test]
-fn a_float_does_not_add_to_the_intrinsic_widths_of_its_parent() {
+fn a_float_counts_in_the_intrinsic_widths_of_its_parent() {
     let mut d = Doc::new();
     let (_, body) = d.html_body();
     let p = d.el(body, "p", block());
@@ -154,8 +154,125 @@ fn a_float_does_not_add_to_the_intrinsic_widths_of_its_parent() {
     d.el(ib, "div", sized_float(Float::Left, 500.0, 10.0));
     d.text(ib, "aa");
     let t = d.layout();
-    // The float is 500px wide but takes no space: only "aa" counts (16px).
-    assert_eq!(get_any(&t, ib).dimensions.content.width, 16.0);
+    // The float is 500px wide: a box that shrinks to fit its content is as wide as the float
+    // (browsers do the same), not only as wide as the text "aa" (16px).
+    assert_eq!(get_any(&t, ib).dimensions.content.width, 500.0);
+}
+
+#[test]
+fn a_float_that_holds_only_floats_is_as_wide_as_they_sit_side_by_side() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    // A shrink-to-fit float whose only content is two floats: as wide as both of them, and as
+    // tall as both (it is a block formatting context).
+    let outer = d.el(body, "div", floater(Float::Left));
+    d.el(outer, "div", sized_float(Float::Left, 100.0, 30.0));
+    d.el(outer, "div", sized_float(Float::Left, 60.0, 50.0));
+    let t = d.layout();
+    assert_eq!(rect(get(&t, outer)), (0.0, 0.0, 160.0, 50.0));
+}
+
+#[test]
+fn floats_separated_by_clear_do_not_add_up_in_the_intrinsic_width() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let outer = d.el(body, "div", floater(Float::Left));
+    d.el(outer, "div", sized_float(Float::Left, 100.0, 30.0));
+    d.el(
+        outer,
+        "div",
+        with(sized_float(Float::Left, 60.0, 50.0), |s| {
+            s.clear = Clear::Left;
+        }),
+    );
+    let t = d.layout();
+    // The second float sits below the first: the widest one decides.
+    assert_eq!(rect(get(&t, outer)), (0.0, 0.0, 100.0, 80.0));
+}
+
+#[test]
+fn floats_that_do_not_fit_one_row_shrink_to_the_available_width() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let outer = d.el(body, "div", floater(Float::Left));
+    d.el(outer, "div", sized_float(Float::Left, 500.0, 10.0));
+    d.el(outer, "div", sized_float(Float::Left, 400.0, 10.0));
+    let t = d.layout();
+    // 900px side by side do not fit the 800px viewport: shrink-to-fit takes the available
+    // width, and the second float wraps below the first.
+    assert_eq!(rect(get(&t, outer)), (0.0, 0.0, 800.0, 20.0));
+}
+
+/// A block-level `<img>` `w` x `h` after the left float `fw` x `fh`; returns (float, img).
+fn float_then_image(fw: f32, fh: f32, (w, h): (f32, f32)) -> (LayoutBox, LayoutBox) {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let f = d.el(body, "div", sized_float(Float::Left, fw, fh));
+    let img = d.el(
+        body,
+        "img",
+        with(block(), |s| {
+            s.width = LPA::Px(w);
+            s.height = LPA::Px(h);
+        }),
+    );
+    let mut images = crate::ImageMap::new();
+    let pixels = lode_image::DecodedImage::from_premultiplied(4, 4, vec![255; 64]).unwrap();
+    images.insert(img, std::sync::Arc::new(pixels).into());
+    let t = layout_images(&d.doc, &d.styles, &FakeText, VIEWPORT, None, &images);
+    (get(&t, f).clone(), get(&t, img).clone())
+}
+
+#[test]
+fn a_block_level_replaced_box_does_not_overlap_a_float_beside_it() {
+    // CSS 2.1 §9.5: the border box of a block-level replaced element does not overlap the
+    // margin box of a float: it starts at the float's right margin edge.
+    let (f, img) = float_then_image(48.0, 48.0, (40.0, 40.0));
+    assert_eq!(rect(&f), (0.0, 0.0, 48.0, 48.0));
+    assert_eq!(rect(&img), (48.0, 0.0, 40.0, 40.0));
+}
+
+#[test]
+fn a_block_level_replaced_box_too_wide_for_the_space_beside_a_float_moves_below_it() {
+    // 400 does not fit in the 300px left beside the 500px float: below it.
+    let (_, img) = float_then_image(500.0, 48.0, (400.0, 40.0));
+    assert_eq!(rect(&img), (0.0, 48.0, 400.0, 40.0));
+}
+
+#[test]
+fn an_over_constrained_block_gives_way_on_the_end_side_of_the_containing_block() {
+    // CSS 2.1 §10.3.3: the width is over-constrained: with an `rtl` containing block the left
+    // margin absorbs the difference (the box is flush right), with `ltr` the right one.
+    let place = |rtl: bool| {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let outer = d.el(
+            body,
+            "div",
+            with(block(), |s| {
+                s.width = LPA::Px(100.0);
+                if rtl {
+                    s.direction = lode_css::Direction::Rtl;
+                }
+            }),
+        );
+        // The box's own direction is `ltr` either way: the containing block's decides.
+        let inner = d.el(
+            outer,
+            "div",
+            with(block(), |s| {
+                s.width = LPA::Px(60.0);
+                s.margin.left = LPA::Px(10.0);
+                s.margin.right = LPA::Px(10.0);
+            }),
+        );
+        let t = d.layout();
+        let b = get(&t, inner).dimensions;
+        (b.content.x, b.margin.left, b.margin.right)
+    };
+    // 60 + 10 + 10 = 80 < 100: not over-constrained (margin-right absorbs 20 more).
+    assert_eq!(place(false), (10.0, 10.0, 30.0));
+    assert_eq!(place(true), (30.0, 30.0, 10.0));
 }
 
 #[test]

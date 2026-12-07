@@ -1112,6 +1112,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             x: area.x,
             width: area.width,
             height: None,
+            rtl: false,
         };
         let top: Vec<&BoxNode> = g
             .captions
@@ -1199,6 +1200,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             x: column.0,
             width: column.1,
             height: None,
+            rtl: false,
         };
         let r = self.layout_block(
             cell.node,
@@ -1397,6 +1399,7 @@ fn table_assemble<'b>(
         x: ctx.grid_x,
         width: grid_w,
         height: None,
+        rtl: false,
     };
     column_backgrounds(ctx, &tops, &rh, &mut out.children);
     for group in &ctx.g.groups {

@@ -182,6 +182,7 @@ css/CSS2/margin-padding-clear/margin-right-applies-to-012.xht
 css/CSS2/margin-padding-clear/padding-applies-to-009.xht
 css/CSS2/margin-padding-clear/padding-right-applies-to-014.xht
 css/CSS2/normal-flow/block-in-inline-margins-001b.xht
+css/CSS2/normal-flow/block-in-inline-margins-002b.xht
 css/CSS2/normal-flow/block-replaced-height-001.xht
 css/CSS2/normal-flow/height-015.xht
 css/CSS2/normal-flow/inline-table-002a.xht

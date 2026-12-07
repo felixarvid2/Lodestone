@@ -667,7 +667,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 - Box generation with anonymous blocks: **Implemented** (minimal scope). Block-in-inline hoists
   the block. Boxes deeper than 256 levels are dropped.
-- CSS 2.1 block layout with margin collapsing: **Implemented** (minimal scope)
+- CSS 2.1 block layout with margin collapsing: **Implemented** (minimal scope). An
+  over-constrained in-flow block width (§10.3.3) gives way on the end side of the containing
+  block's `direction`: the right margin for `ltr`, the left one for `rtl` (block flow only; flex,
+  grid, table and inline-block contexts keep the left-to-right resolution).
 - Block formatting contexts (CSS 2.1 §8.3.1, CSS Display 3 §2.7): **Implemented** for margin
   collapsing. `display: flow-root`, `overflow` other than `visible`/`clip` on either axis,
   `inline-block`, flex items and containers, table cells and out-of-flow boxes (and
@@ -837,8 +840,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   parent's flow order like a block, with its §10.3.5 width (shrink-to-fit when `auto`, auto
   margins 0), placed at the flow position (the top of the next line box) against the left or right
   content edge and below the floats laid out before it that it does not fit beside. Its margins do
-  not collapse, it takes no flow space, it does not advance the parent's height and it adds nothing
-  to the parent's intrinsic widths; at most 128 floats are laid out per block formatting context
+  not collapse, it takes no flow space and it does not advance the parent's height; it counts in
+  the parent's intrinsic widths (its min-content width in the minimum; floats that can sit side by
+  side, not separated by an in-flow block or a `clear`, add up in the maximum), so a shrink-to-fit
+  box holding only floats is as wide as they are; at most 128 floats are laid out per block formatting context
   (`MAX_FLOATS`), further ones stay in flow. A float is a block formatting context root, paints
   in tree order with the in-flow content and is not a containing block. `clear: none | left | right |
   both` (not inherited; `inline-start`/`inline-end` invalid) moves a block-level box or a float so
@@ -862,7 +867,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   text in the same paragraph is placed beside the last line of that text when it fits next to the
   text on it (the text is laid out again around it, at most 256 times per layout pass), otherwise
   below it at the flow position. An in-flow block that establishes a block formatting context
-  (and a flex, grid or table container) is narrowed to the space beside the floats at its top edge
+  (and a flex, grid or table container, and a block-level replaced element) is narrowed to the space beside the floats at its top edge
   (its margin box does not overlap them), or moved below them to the next float bottom where
   its definite width (plus margins) fits; an `auto` width fills the space beside the floats and
   does not go beside a float that leaves none. Deviations: only the floats at the top edge
