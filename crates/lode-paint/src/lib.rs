@@ -53,8 +53,12 @@
 //!
 //! Painting order: CSS 2.1 Appendix E. Positioned boxes and stacking contexts with the same
 //! `z-index` paint in document tree order ([`lode_layout::LayoutBox::order`]), although layout puts
-//! out-of-flow boxes after the in-flow children of their containing block. Floats paint in tree
-//! order with the in-flow blocks (a deviation from Appendix E step 5).
+//! out-of-flow boxes after the in-flow children of their containing block. Within a stacking
+//! context (or any box that paints atomically: a float, an `inline-block` or other atomic inline,
+//! a positioned box) the in-flow block-level boxes paint their backgrounds
+//! and borders first (step 4), then the floats of the context in tree order (step 5, each as if
+//! it were a stacking context of its own), then the inline content (text, list markers, atomic
+//! inline boxes, outlines; step 7). Hit testing follows the same order.
 
 mod background;
 mod background_image;
@@ -1053,11 +1057,19 @@ struct Entry<'a> {
 
 /// Painting work still to do, in reverse order on a stack.
 enum Work<'a> {
-    /// A box that is not a stacking context: its own items, then its in-flow content. The point
+    /// A box that paints atomically without being a stacking context (a float, an atomic inline,
+    /// a positioned box): its own items, then its block backgrounds, floats
+    /// and inline content in that order. The point
     /// is the document position of its parent's content-box origin (its `frame`, see
     /// `lode_layout::coords`); every `Point` below is the position of the content-box origin of
     /// the box that holds the item, which the item's own relative coordinates are added to.
-    Box(&'a lode_layout::LayoutBox, Point),
+    Pseudo(&'a lode_layout::LayoutBox, Point),
+    /// An in-flow block-level descendant in the block background step (4) of the box that
+    /// paints it: its own items and its in-flow block children, no content.
+    Block(&'a lode_layout::LayoutBox, Point),
+    /// The same box in the inline content step (7): its list marker, lines and in-flow
+    /// children's content, and its outline.
+    Inline(&'a lode_layout::LayoutBox, Point),
     /// A stacking context: its own items, negative layers, in-flow content, then layers 0 and up.
     Context(&'a lode_layout::LayoutBox, Point),
     /// A layered box of the context being painted: its ancestors' clips, then the box.
@@ -1157,38 +1169,115 @@ fn z_layer(b: &lode_layout::LayoutBox) -> i32 {
     }
 }
 
-/// The boxes painted inside `b`, in painting order: the atomic inline boxes of its lines, then
-/// its children.
-fn content_boxes(b: &lode_layout::LayoutBox) -> impl Iterator<Item = &lode_layout::LayoutBox> {
+/// The boxes painted inside `b`, in painting order: the atomic inline boxes of its lines (true),
+/// then its children (false).
+fn content_boxes(
+    b: &lode_layout::LayoutBox,
+) -> impl Iterator<Item = (&lode_layout::LayoutBox, bool)> {
     b.lines
         .iter()
-        .flat_map(|l| l.atomics.iter().map(|a| &a.layout))
-        .chain(b.children.iter())
+        .flat_map(|l| l.atomics.iter().map(|a| (&a.layout, true)))
+        .chain(b.children.iter().map(|c| (c, false)))
+}
+
+/// How the box `c` inside `parent` is painted by the box that paints `parent`'s content.
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Placement {
+    /// Positioned boxes, stacking contexts and flex / grid items with a `z-index`: the z-order
+    /// steps of the stacking context.
+    Layered,
+    /// An atomic inline box: painted whole in the inline content step.
+    Atomic,
+    /// A float: painted whole in the float step.
+    Float,
+    /// Anything else: its items in the block step, its content in the inline step.
+    Flow,
+}
+
+/// `inline` is whether `c` is an atomic inline box of a line of `parent` rather than a child.
+/// Deviation: flex and grid items are ordinary in-flow children here (their backgrounds paint in
+/// the block step, not atomically in the inline step as Flexbox 1 §4.2 has it).
+fn placement(
+    parent: &lode_layout::LayoutBox,
+    c: &lode_layout::LayoutBox,
+    inline: bool,
+) -> Placement {
+    if is_layered_in(parent, c) {
+        Placement::Layered
+    } else if inline {
+        Placement::Atomic
+    } else if c.style.float != lode_css::Float::None {
+        Placement::Float
+    } else {
+        Placement::Flow
+    }
+}
+
+/// A box [`collect_entries`] still has to look at.
+struct Visit<'a> {
+    b: &'a lode_layout::LayoutBox,
+    /// The overflow clips met on the way down (an index into the clip arena).
+    chain: Option<usize>,
+    parent: &'a lode_layout::LayoutBox,
+    /// The document position of the parent's content-box origin.
+    frame: Point,
+    /// Whether `b` is an atomic inline box of a line of `parent`.
+    inline: bool,
+    /// Whether `b` is inside a box that paints its own floats.
+    nested: bool,
+}
+
+/// What [`collect_entries`] found: the layered boxes of a stacking context and the floats it
+/// paints.
+struct Collected<'a> {
+    layered: Vec<Entry<'a>>,
+    floats: Vec<Entry<'a>>,
 }
 
 /// Finds the layered descendants that `root`'s stacking context paints in z-order, in tree
-/// order. A stacking context is one entry (its subtree is its own); a positioned box with
+/// order, and the floats that `root` paints in the float step (CSS 2.1 Appendix E, step 5). A
+/// stacking context is one entry (its subtree is its own); a positioned box with
 /// `z-index: auto` is an entry and its subtree is searched too, since its layered descendants
-/// belong to this context (CSS 2.1 Appendix E, step 8). Iterative; each box is visited once.
-fn collect_entries(root: &lode_layout::LayoutBox, root_frame: Point) -> Vec<Entry<'_>> {
+/// belong to this context (step 8). The floats of `root` are the ones that are not inside
+/// another float, an atomic inline box or a layered box (those paint their
+/// own floats). With `want_layered` false (for a box that paints atomically: its layered
+/// descendants belong to an outer context) only the floats are collected and the search does not
+/// enter the boxes that paint their own content. Iterative; each box is visited once.
+fn collect_entries(
+    root: &lode_layout::LayoutBox,
+    root_frame: Point,
+    want_layered: bool,
+) -> Collected<'_> {
     // The `overflow` clips met on the way down as a tree in an arena (no recursive drop):
     // (padding box, parent index).
     let mut arena: Vec<(OverflowClip, Option<usize>)> = Vec::new();
-    let mut entries = Vec::new();
-    // (box, clip chain, parent box, document position of the parent's content-box origin)
+    let mut out = Collected {
+        layered: Vec::new(),
+        floats: Vec::new(),
+    };
     let root_own = lode_layout::content_origin(root, root_frame);
-    let mut stack: Vec<(
-        &lode_layout::LayoutBox,
-        Option<usize>,
-        &lode_layout::LayoutBox,
-        Point,
-    )> = content_boxes(root)
-        .map(|c| (c, None, root, root_own))
+    let mut stack: Vec<Visit> = content_boxes(root)
+        .map(|(b, inline)| Visit {
+            b,
+            chain: None,
+            parent: root,
+            frame: root_own,
+            inline,
+            nested: false,
+        })
         .collect();
     stack.reverse();
-    while let Some((b, chain, parent, frame)) = stack.pop() {
-        let item = is_item_context(parent, b);
-        if item || is_layered(b) {
+    while let Some(Visit {
+        b,
+        chain,
+        parent,
+        frame,
+        inline,
+        nested,
+    }) = stack.pop()
+    {
+        let mut nested = nested;
+        let clips_of = |arena: &[(OverflowClip, Option<usize>)]| {
             let mut clips = Vec::new();
             let mut at = chain;
             while let Some(i) = at {
@@ -1196,20 +1285,53 @@ fn collect_entries(root: &lode_layout::LayoutBox, root_frame: Point) -> Vec<Entr
                 at = arena[i].1;
             }
             clips.reverse();
-            entries.push(Entry {
-                b,
-                frame,
-                z: if item {
-                    b.style.z_index.unwrap_or(0)
-                } else {
-                    z_layer(b)
-                },
-                stacking: item || is_stacking_context(b),
-                clips,
-            });
-            if item || is_stacking_context(b) {
-                continue;
+            clips
+        };
+        match placement(parent, b, inline) {
+            Placement::Layered => {
+                if !want_layered {
+                    continue;
+                }
+                let item = is_item_context(parent, b);
+                let stacking = item || is_stacking_context(b);
+                out.layered.push(Entry {
+                    b,
+                    frame,
+                    z: if item {
+                        b.style.z_index.unwrap_or(0)
+                    } else {
+                        z_layer(b)
+                    },
+                    stacking,
+                    clips: clips_of(&arena),
+                });
+                if stacking {
+                    continue;
+                }
+                nested = true;
             }
+            Placement::Float => {
+                if !nested {
+                    out.floats.push(Entry {
+                        b,
+                        frame,
+                        z: 0,
+                        stacking: false,
+                        clips: clips_of(&arena),
+                    });
+                }
+                if !want_layered {
+                    continue;
+                }
+                nested = true;
+            }
+            Placement::Atomic => {
+                if !want_layered {
+                    continue;
+                }
+                nested = true;
+            }
+            Placement::Flow => {}
         }
         let mut below = chain;
         if b.style.overflow_x.clips() || b.style.overflow_y.clips() {
@@ -1218,10 +1340,17 @@ fn collect_entries(root: &lode_layout::LayoutBox, root_frame: Point) -> Vec<Entr
         }
         let at = stack.len();
         let own = lode_layout::content_origin(b, frame);
-        stack.extend(content_boxes(b).map(|c| (c, below, b, own)));
+        stack.extend(content_boxes(b).map(|(c, inline)| Visit {
+            b: c,
+            chain: below,
+            parent: b,
+            frame: own,
+            inline,
+            nested,
+        }));
         stack[at..].reverse();
     }
-    entries
+    out
 }
 
 /// Builds the display list from a layout tree in CSS 2.1 Appendix E order. Within a stacking
@@ -1234,6 +1363,12 @@ fn collect_entries(root: &lode_layout::LayoutBox, root_frame: Point) -> Vec<Entr
 /// with `z-index: auto` paints like a context in the layer 0 step, but its own layered
 /// descendants belong to the enclosing context. Each context paints atomically, and the
 /// clips of `overflow` ancestors still apply to layered descendants.
+/// In-flow content paints in three steps (also inside each float, atomic inline box and
+/// positioned box, which paint atomically): the backgrounds and borders of the
+/// in-flow blocks in tree order (step 4), then the floats of the context in tree order (step 5,
+/// each painted like a stacking context except that its positioned and layered descendants belong
+/// to the enclosing context), then the list markers, lines and atomic inline boxes (step 7). A
+/// float inside an `overflow` clip is still clipped by it.
 /// On a line, text fragments and `inline-block` boxes paint in tree order, and each
 /// `inline-block` paints atomically (background, border, then its own contents, inside its
 /// own opacity layer) where it sits.
@@ -1359,16 +1494,42 @@ fn build_lists(
     };
     while let Some(work) = stack.pop() {
         match work {
-            Work::Box(b, frame) => {
+            Work::Pseudo(b, frame) => {
                 paint_head(
                     &mut out,
                     &mut stack,
                     b,
                     frame,
+                    Phase::Full,
                     (images, frames),
                     canvas_of(b),
                 );
-                push_content(&mut stack, b, frame);
+                let floats = collect_entries(b, frame, false).floats;
+                push_flow(&mut stack, b, frame, floats);
+            }
+            Work::Block(b, frame) => {
+                paint_head(
+                    &mut out,
+                    &mut stack,
+                    b,
+                    frame,
+                    Phase::Block,
+                    (images, frames),
+                    canvas_of(b),
+                );
+                push_content(&mut stack, b, frame, Phase::Block);
+            }
+            Work::Inline(b, frame) => {
+                paint_head(
+                    &mut out,
+                    &mut stack,
+                    b,
+                    frame,
+                    Phase::Inline,
+                    (images, frames),
+                    canvas_of(b),
+                );
+                push_content(&mut stack, b, frame, Phase::Inline);
             }
             Work::Context(b, frame) => {
                 let d = lode_layout::placed(b, frame);
@@ -1448,10 +1609,14 @@ fn build_lists(
                     &mut stack,
                     b,
                     frame,
+                    Phase::Full,
                     (images, frames),
                     canvas_of(b),
                 );
-                let mut entries = collect_entries(b, frame);
+                let Collected {
+                    layered: mut entries,
+                    floats,
+                } = collect_entries(b, frame, true);
                 // By layer, then by tree order (`LayoutBox::order`): layout puts out-of-flow
                 // boxes after the in-flow siblings, so the order of the tree is not the document
                 // order. One sort per context; stable for boxes without a key.
@@ -1464,7 +1629,7 @@ fn build_lists(
                 // Pushed in reverse of the painting order.
                 stack.extend(above.drain(..).rev().map(Work::Entry));
                 stack.extend(zero.drain(..).rev().map(Work::Entry));
-                push_content(&mut stack, b, frame);
+                push_flow(&mut stack, b, frame, floats);
                 stack.extend(below.drain(..).rev().map(Work::Entry));
             }
             Work::Entry(e) => {
@@ -1475,7 +1640,7 @@ fn build_lists(
                 stack.push(if e.stacking {
                     Work::Context(e.b, e.frame)
                 } else {
-                    Work::Box(e.b, e.frame)
+                    Work::Pseudo(e.b, e.frame)
                 });
             }
             Work::Marker(b, at) => {
@@ -1565,6 +1730,7 @@ fn paint_head<'a>(
     stack: &mut Vec<Work<'a>>,
     b: &'a lode_layout::LayoutBox,
     frame: Point,
+    phase: Phase,
     (images, frames): (&BackgroundImages, &FrameMap),
     canvas: Option<Rect>,
 ) {
@@ -1574,7 +1740,10 @@ fn paint_head<'a>(
     // `visibility: hidden` skips the box's own items (background, border, outline, marker)
     // but keeps its layers and clips, so visible descendants still paint inside them.
     let visible = b.style.visibility == lode_css::Visibility::Visible;
-    let has_area = visible && rect.width > 0.0 && rect.height > 0.0;
+    let area = visible && rect.width > 0.0 && rect.height > 0.0;
+    // The inline content step paints no background, border or replaced content of the box.
+    let paints = phase != Phase::Inline;
+    let has_area = area && paints;
     let hittable = b.style.pointer_events == lode_css::PointerEvents::Auto;
     let radii = if has_area {
         CornerRadii::resolve(&b.style.border_radius, rect.width, rect.height)
@@ -1686,6 +1855,7 @@ fn paint_head<'a>(
     }
     // A replaced element's image fills the content box, above the background and border.
     if visible
+        && paints
         && let Some(lode_layout::ReplacedContent {
             image: Some(image), ..
         }) = &b.replaced
@@ -1717,20 +1887,27 @@ fn paint_head<'a>(
     }
     // The nested document of an `<iframe>` fills its content box.
     if visible
+        && paints
         && b.replaced.as_ref().and_then(|r| r.control) == Some(lode_layout::ControlMark::Frame)
         && let Some(content) = b.node.and_then(|n| frames.get(&n))
     {
         out.push_frame(dims.content, content);
     }
     // The mark of a checkbox, radio button or select arrow paints over the box.
-    if visible && let Some(mark) = b.replaced.as_ref().and_then(|r| r.control) {
+    if visible
+        && paints
+        && let Some(mark) = b.replaced.as_ref().and_then(|r| r.control)
+    {
         for (item, area) in controls::items(mark, rect, dims.content) {
             out.push(item, Extent::of_rect(area));
         }
     }
     // The outline paints after everything else of the box (own content and descendants),
     // outside its overflow clip; it follows the rounded border edge.
-    if has_area && let Some(item) = outline_item(&b.style, rect) {
+    if area
+        && phase != Phase::Block
+        && let Some(item) = outline_item(&b.style, rect)
+    {
         stack.push(Work::Outline(item));
     }
     if b.style.overflow_x.clips() || b.style.overflow_y.clips() {
@@ -1874,20 +2051,61 @@ fn overflow_clip_rect_of(padding_box: Rect, clip_x: bool, clip_y: bool) -> Rect 
     r
 }
 
-/// Queues the in-flow content of `b`, in painting order: the list marker, the lines (text,
-/// inline element fragments and atomic inline boxes) then the children. Layered boxes are left
-/// out: the stacking context paints them in z-order.
-fn push_content<'a>(stack: &mut Vec<Work<'a>>, b: &'a lode_layout::LayoutBox, frame: Point) {
+/// What [`paint_head`] paints of a box.
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Phase {
+    /// Everything: the box paints atomically.
+    Full,
+    /// The items of the box (shadows, background, border, replaced content), its overflow clip
+    /// and no outline: the block background step.
+    Block,
+    /// Only its overflow clip and outline: the inline content step.
+    Inline,
+}
+
+/// Queues the content that the box `b` paints atomically (see [`Work::Pseudo`]), in painting
+/// order: the block backgrounds of its in-flow descendants, then `floats` (its own floats, found
+/// by [`collect_entries`]), then its inline content.
+fn push_flow<'a>(
+    stack: &mut Vec<Work<'a>>,
+    b: &'a lode_layout::LayoutBox,
+    frame: Point,
+    floats: Vec<Entry<'a>>,
+) {
+    // Pushed in reverse of the painting order.
+    push_content(stack, b, frame, Phase::Inline);
+    stack.extend(floats.into_iter().rev().map(Work::Entry));
+    push_content(stack, b, frame, Phase::Block);
+}
+
+/// Queues the content of `b` for one step of the order it paints in: for [`Phase::Block`] the
+/// in-flow block-level children (their items, recursively); for [`Phase::Inline`] the list marker,
+/// the lines (text, inline element fragments and atomic inline boxes) then the children's inline
+/// content. Layered boxes and floats are left out: the stacking
+/// context paints them in z-order or in the float step.
+fn push_content<'a>(
+    stack: &mut Vec<Work<'a>>,
+    b: &'a lode_layout::LayoutBox,
+    frame: Point,
+    phase: Phase,
+) {
     // What `b` holds is relative to its own content-box origin.
     let own = lode_layout::content_origin(b, frame);
+    let children = b
+        .children
+        .iter()
+        .rev()
+        .filter_map(|c| match (placement(b, c, false), phase) {
+            (Placement::Flow, Phase::Block) => Some(Work::Block(c, own)),
+            (Placement::Flow, _) => Some(Work::Inline(c, own)),
+            _ => None,
+        });
+    if phase == Phase::Block {
+        stack.extend(children);
+        return;
+    }
     // Pushed in reverse: children last, lines first.
-    stack.extend(
-        b.children
-            .iter()
-            .rev()
-            .filter(|c| !is_layered_in(b, c))
-            .map(|c| Work::Box(c, own)),
-    );
+    stack.extend(children);
     for line in b.lines.iter().rev() {
         // Outline rings of the line's inline elements paint after everything on the line.
         stack.extend(
@@ -1900,7 +2118,7 @@ fn push_content<'a>(stack: &mut Vec<Work<'a>>, b: &'a lode_layout::LayoutBox, fr
         let mut atomics = line.atomics.iter().rev().peekable();
         let mut boxes = line.inline_boxes.iter().rev().peekable();
         let flow = |a: &'a lode_layout::AtomicInline| {
-            (!is_layered(&a.layout)).then_some(Work::Box(&a.layout, own))
+            (!is_layered(&a.layout)).then_some(Work::Pseudo(&a.layout, own))
         };
         for (i, f) in line.fragments.iter().enumerate().rev() {
             while let Some(a) = atomics.next_if(|a| a.before_fragment > i) {
@@ -3413,6 +3631,16 @@ impl DRect {
             y0: f(y0, scroll.1),
             x1: f(x1, scroll.0),
             y1: f(y1, scroll.1),
+        }
+    }
+
+    /// The edges rounded to whole device pixels.
+    fn rounded(self) -> DRect {
+        DRect {
+            x0: self.x0.round(),
+            y0: self.y0.round(),
+            x1: self.x1.round(),
+            y1: self.y1.round(),
         }
     }
 
@@ -5708,6 +5936,21 @@ fn rasterize_inner(
                     continue;
                 }
                 match clip {
+                    None if matches!(item, DisplayItem::SolidRect { .. }) => {
+                        // A background rectangle snaps to device pixels (like a clip edge), so
+                        // that boxes that abut at a fractional edge do not blend into each
+                        // other, whatever order they paint in.
+                        let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height)
+                            .rounded();
+                        if let Some(r) = tiny_skia::Rect::from_ltrb(
+                            d.x0 - ox as f32,
+                            d.y0 - oy as f32,
+                            d.x1 - ox as f32,
+                            d.y1 - oy as f32,
+                        ) {
+                            target.fill_rect(r, &paint_for(color), Transform::identity(), None);
+                        }
+                    }
                     None => {
                         if let Some(r) =
                             tiny_skia::Rect::from_xywh(rect.x, rect.y, rect.width, rect.height)
@@ -5717,7 +5960,11 @@ fn rasterize_inner(
                     }
                     Some(c) => {
                         // Rectangles are clipped exactly by intersecting them with the clip.
-                        let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+                        let mut d =
+                            to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+                        if matches!(item, DisplayItem::SolidRect { .. }) {
+                            d = d.rounded();
+                        }
                         if let Some(d) = d.clipped(c)
                             && let Some(r) = tiny_skia::Rect::from_ltrb(
                                 d.x0 - ox as f32,
@@ -6351,7 +6598,8 @@ mod tests {
             .collect();
         assert_eq!(
             kinds,
-            ["rect1", "border", "text", "rect2", "rect3", "rect4"]
+            // Block backgrounds first (CSS 2.1 Appendix E step 4), then the inline content.
+            ["rect1", "border", "rect2", "rect3", "rect4", "text"]
         );
         assert_eq!(list.background, Color::WHITE);
     }
@@ -6409,7 +6657,9 @@ mod tests {
         assert_eq!(
             kinds,
             [
-                "rect1", "text10", "rect5", "text12", "rect6", "text11", "rect8", "push", "rect7",
+                // The block child rect8 paints before any text; inside the inline-block the child
+                // block rect6 paints before its text12 (step 4 before step 7).
+                "rect1", "rect8", "text10", "rect5", "rect6", "text12", "text11", "push", "rect7",
                 "pop"
             ]
         );
@@ -8781,14 +9031,17 @@ mod tests {
         root.children = vec![b];
         let l = build_display_list(&tree(root));
         let padding_box = rect(17.0, 17.0, 46.0, 46.0);
-        assert_eq!(l.items.len(), 6, "{:?}", l.items);
-        // Own background and border sit outside the clip; text and the child inside it.
+        assert_eq!(l.items.len(), 8, "{:?}", l.items);
+        // Own background and border sit outside the clip; the child (block step) and the text
+        // (inline step) are inside it, each step in its own clip group.
         assert!(matches!(l.items[0], DisplayItem::SolidRect { .. }));
         assert!(matches!(l.items[1], DisplayItem::Border { .. }));
         assert_eq!(l.items[2], push_clip(padding_box));
-        assert!(matches!(l.items[3], DisplayItem::Text { .. }));
-        assert!(matches!(l.items[4], DisplayItem::SolidRect { .. }));
-        assert_eq!(l.items[5], DisplayItem::PopClip);
+        assert!(matches!(l.items[3], DisplayItem::SolidRect { .. }));
+        assert_eq!(l.items[4], DisplayItem::PopClip);
+        assert_eq!(l.items[5], push_clip(padding_box));
+        assert!(matches!(l.items[6], DisplayItem::Text { .. }));
+        assert_eq!(l.items[7], DisplayItem::PopClip);
     }
 
     /// A clipping 60x60 box with `border` px borders and `radius` px corners at (10, 10), with a

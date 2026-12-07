@@ -848,7 +848,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   side, not separated by an in-flow block or a `clear`, add up in the maximum), so a shrink-to-fit
   box holding only floats is as wide as they are; at most 128 floats are laid out per block formatting context
   (`MAX_FLOATS`), further ones stay in flow. A float is a block formatting context root, paints
-  in tree order with the in-flow content and is not a containing block. `clear: none | left | right |
+  in the float step of its stacking context (above the in-flow blocks' backgrounds, below the inline
+  content) and is not a containing block. `clear: none | left | right |
   both` (not inherited; `inline-start`/`inline-end` invalid) moves a block-level box or a float so
   that its top border edge is below the bottom margin edge of the floats it clears, computed from
   its hypothetical position (where it would be with `clear: none`, after its top margin collapsed
@@ -918,8 +919,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `::after`; layout appends out-of-flow boxes after the in-flow ones of their containing block, so
   painting sorts each context's layered boxes by `(z-index, order)`, once per context, and hit testing
   follows the same list). Positioned `::before` / `::after` are out of flow. Flex and grid items reordered
-  by `order` have their keys renumbered into the order-modified order. Limit: floats paint in tree
-  order with the in-flow content (not Appendix E step 5). A positioned box with
+  by `order` have their keys renumbered into the order-modified order. Floats paint per Appendix E
+  steps 4, 5 and 7: in each context (and in each box that paints atomically: a float, an atomic
+  inline, a positioned box) the in-flow blocks' backgrounds and borders first,
+  then its floats in tree order (each as if it were a stacking context, so a float's own nested floats
+  and blocks paint inside it while its positioned descendants go to the enclosing context), then the
+  inline content (text, markers, atomic inlines, outlines); hit testing follows. A float inside a
+  clipping block stays clipped. Rectangle backgrounds snap to device pixels (as clip edges do).
+  Limit: flex and grid items paint like in-flow blocks (their backgrounds in step 4), not atomically as in Flexbox 1 §4.2; a float that is a stacking context (opacity, transform, ...) or positioned paints with the
+  layer 0 boxes, as the spec says; outlines paint with the inline content of their box, not above
+  everything (step 10). A positioned box with
   an integer `z-index`, every `position: fixed` or `sticky` box (CSS Positioned Layout 3) and any box
   with `opacity < 1` start a context (an opacity box that is not
   positioned counts as layer 0; its `z-index` is ignored, like on any non-positioned box). A
