@@ -954,7 +954,12 @@ impl Builder<'_> {
                         }
                         Display::Inline => {
                             let a = alpha * cs.opacity.clamp(0.0, 1.0);
-                            let boxed = has_inline_box(cs);
+                            // An empty element with its own line height or font size still
+                            // influences the line it is in (CSS 2.1 §10.8.1).
+                            let boxed = has_inline_box(cs)
+                                || (self.doc.children(c).next().is_none()
+                                    && (cs.line_height != style.line_height
+                                        || cs.font_size != style.font_size));
                             if boxed {
                                 self.push_open(c, cs, a, out);
                             }
@@ -1267,8 +1272,10 @@ fn is_column(display: Display) -> bool {
 /// Whether an inline element needs its own box in the item list: it paints a background or
 /// border, takes horizontal space with padding or margin (vertical padding and margin alone
 /// have no effect on an inline box), has a `vertical-align` other than `baseline` (the
-/// content in it is shifted relative to the element's baseline), or sets up a bidi embedding,
-/// isolate or override (`unicode-bidi` other than `normal`).
+/// content in it is shifted relative to the element's baseline), is positioned relatively with an
+/// offset (`position: relative` and a `top`, `right`, `bottom` or `left` other than `auto`: its
+/// content is moved by the offset on each line), or sets up a bidi embedding, isolate or override
+/// (`unicode-bidi` other than `normal`).
 pub(crate) fn has_inline_box(s: &ComputedStyle) -> bool {
     let zero_lp = |v: LengthPercentage| matches!(v, LengthPercentage::Px(p) if p == 0.0);
     let zero_m = |v: LengthPercentageAuto| {
@@ -1276,7 +1283,13 @@ pub(crate) fn has_inline_box(s: &ComputedStyle) -> bool {
             || matches!(v, LengthPercentageAuto::Px(p) if p == 0.0)
     };
     let b = s.border_width;
+    let auto_inset = |v: LengthPercentageAuto| matches!(v, LengthPercentageAuto::Auto);
     s.vertical_align != VerticalAlign::Baseline
+        || (s.position == Position::Relative
+            && !(auto_inset(s.inset.left)
+                && auto_inset(s.inset.right)
+                && auto_inset(s.inset.top)
+                && auto_inset(s.inset.bottom)))
         // An embedding, isolate or override is a bidi boundary inside the paragraph.
         || s.unicode_bidi != lode_css::UnicodeBidi::Normal
         || !s.background_color.is_transparent()

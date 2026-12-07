@@ -9300,3 +9300,247 @@ fn edited_text_and_restyled_fonts_never_use_stale_entries() {
         );
     }
 }
+
+// ---------------------------------------------------------------- inline-level relative offsets
+//
+// Fake metrics at 16px: 8px per character, a line is 19.2px tall with its baseline 14.4px below
+// its top.
+
+mod inline_relative {
+    use super::*;
+
+    fn rel(top: LPA, right: LPA, bottom: LPA, left: LPA, mut s: ComputedStyle) -> ComputedStyle {
+        s.position = Position::Relative;
+        s.inset = Edges {
+            top,
+            right,
+            bottom,
+            left,
+        };
+        s
+    }
+
+    const AUTO: LPA = LPA::Auto;
+
+    /// `<p>ab<span style>cd</span>ef</p>`; returns the tree and p.
+    fn spanned(style: ComputedStyle) -> (LayoutTree, NodeId) {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = para(&mut d, body, None);
+        d.text(p, "ab");
+        let s = d.el(p, "span", style);
+        d.text(s, "cd");
+        d.text(p, "ef");
+        (d.layout(), p)
+    }
+
+    /// The origins of the fragments of the line.
+    fn origins(t: &LayoutTree, p: NodeId) -> Vec<(f32, f32)> {
+        let l = &get(t, p).lines[0];
+        l.fragments
+            .iter()
+            .map(|f| (f.origin.x, f.origin.y))
+            .collect()
+    }
+
+    #[test]
+    fn a_relative_inline_moves_its_text_only() {
+        let (t0, p) = spanned(inline());
+        let (t1, p1) = spanned(rel(LPA::Px(5.0), AUTO, AUTO, LPA::Px(10.0), inline()));
+        let (a, b) = (origins(&t0, p), origins(&t1, p1));
+        assert_eq!(a.len(), 3);
+        assert_eq!(b.len(), 3);
+        assert_eq!(a[0], b[0], "text before is not moved");
+        assert_eq!(a[2], b[2], "text after is not moved");
+        assert!(
+            approx(b[1].0, a[1].0 + 10.0) && approx(b[1].1, a[1].1 + 5.0),
+            "{a:?} {b:?}"
+        );
+        let (la, lb) = (&get(&t0, p).lines[0], &get(&t1, p1).lines[0]);
+        assert!(approx(la.rect.height, lb.rect.height) && approx(la.baseline, lb.baseline));
+    }
+
+    #[test]
+    fn right_and_bottom_move_the_other_way_and_left_wins() {
+        let (t0, p) = spanned(inline());
+        let (t1, p1) = spanned(rel(AUTO, LPA::Px(7.0), LPA::Px(3.0), AUTO, inline()));
+        let (a, b) = (origins(&t0, p), origins(&t1, p1));
+        assert!(
+            approx(b[1].0, a[1].0 - 7.0) && approx(b[1].1, a[1].1 - 3.0),
+            "{a:?} {b:?}"
+        );
+        let (t2, p2) = spanned(rel(
+            LPA::Px(2.0),
+            LPA::Px(7.0),
+            LPA::Px(3.0),
+            LPA::Px(4.0),
+            inline(),
+        ));
+        let c = origins(&t2, p2);
+        assert!(
+            approx(c[1].0, a[1].0 + 4.0) && approx(c[1].1, a[1].1 + 2.0),
+            "{a:?} {c:?}"
+        );
+    }
+
+    #[test]
+    fn auto_insets_and_static_elements_are_not_moved() {
+        let (t0, p) = spanned(inline());
+        let (t1, p1) = spanned(rel(AUTO, AUTO, AUTO, AUTO, inline()));
+        assert_eq!(origins(&t0, p), origins(&t1, p1));
+        let mut s = inline();
+        s.inset.left = LPA::Px(10.0);
+        let (t2, p2) = spanned(s);
+        assert_eq!(origins(&t0, p), origins(&t2, p2), "`left` needs a position");
+    }
+
+    #[test]
+    fn nested_offsets_add_up_and_the_box_moves_with_the_text() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = para(&mut d, body, None);
+        let bg = |mut s: ComputedStyle| {
+            s.background_color = lode_css::Color::rgb(255, 0, 0);
+            s
+        };
+        let outer = d.el(
+            p,
+            "span",
+            bg(rel(LPA::Px(1.0), AUTO, AUTO, LPA::Px(10.0), inline())),
+        );
+        let inner = d.el(
+            outer,
+            "span",
+            rel(LPA::Px(2.0), AUTO, AUTO, LPA::Px(20.0), inline()),
+        );
+        d.text(inner, "xy");
+        d.text(outer, "z");
+        let t = d.layout();
+        let l = &get(&t, p).lines[0];
+        assert_eq!(l.fragments.len(), 2);
+        let x = l.fragments[0].origin;
+        assert!(approx(x.x, 30.0), "{}", x.x);
+        assert!(approx(x.y, l.baseline + 3.0));
+        // `z` follows `xy` in layout, and only the outer offset applies to it.
+        let z = l.fragments[1].origin;
+        assert!(approx(z.x, 10.0 + 16.0), "{}", z.x);
+        assert!(approx(z.y, l.baseline + 1.0));
+        let b = &l.inline_boxes[0];
+        assert!(
+            approx(b.rect.x, 10.0) && approx(b.rect.width, 24.0),
+            "{:?}",
+            b.rect
+        );
+    }
+
+    #[test]
+    fn a_relative_atomic_inline_is_moved_without_moving_the_line() {
+        let build = |style: ComputedStyle| {
+            let mut d = Doc::new();
+            let (_, body) = d.html_body();
+            let p = para(&mut d, body, None);
+            d.text(p, "a ");
+            let b = d.el(p, "span", style);
+            d.text(b, "hello");
+            d.text(p, " z");
+            let t = d.layout();
+            let l = &get(&t, p).lines[0];
+            let c = l.atomics[0].layout.dimensions.content;
+            let after = l.fragments.last().unwrap().origin;
+            (c.x, c.y, after.x, l.rect.height)
+        };
+        let plain = build(ib());
+        let moved = build(rel(LPA::Px(6.0), AUTO, AUTO, LPA::Px(9.0), ib()));
+        assert!(approx(moved.0, plain.0 + 9.0) && approx(moved.1, plain.1 + 6.0));
+        assert_eq!(
+            (moved.2, moved.3),
+            (plain.2, plain.3),
+            "siblings and the line stay"
+        );
+    }
+}
+
+// ---------------------------------------------------------------- empty inline boxes
+
+mod empty_inline {
+    use super::*;
+
+    fn lh(px: f32) -> ComputedStyle {
+        ComputedStyle {
+            line_height: LineHeight::Px(px),
+            ..inline()
+        }
+    }
+
+    fn p_lh(px: f32) -> ComputedStyle {
+        ComputedStyle {
+            line_height: LineHeight::Px(px),
+            ..block()
+        }
+    }
+
+    /// `<p>[<span style></span>]x</p>` with the paragraph's own style; the line height.
+    fn height(p_style: ComputedStyle, span: Option<ComputedStyle>) -> f32 {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", p_style);
+        if let Some(s) = span {
+            d.el(p, "span", s);
+        }
+        d.text(p, "x");
+        let t = d.layout();
+        let b = get(&t, p);
+        assert_eq!(b.lines.len(), 1);
+        b.lines[0].rect.height
+    }
+
+    #[test]
+    fn an_empty_inline_with_a_taller_line_height_grows_the_line() {
+        assert!(approx(height(p_lh(16.0), None), 16.0));
+        assert!(approx(height(p_lh(16.0), Some(lh(48.0))), 48.0));
+    }
+
+    #[test]
+    fn an_empty_inline_with_a_smaller_line_height_does_not_shrink_it() {
+        assert!(approx(height(p_lh(40.0), Some(lh(10.0))), 40.0));
+    }
+
+    #[test]
+    fn an_empty_inline_with_a_bigger_font_grows_the_line() {
+        let big = ComputedStyle {
+            font_size: 48.0,
+            ..lh(48.0)
+        };
+        assert!(approx(height(p_lh(16.0), Some(big)), 48.0));
+    }
+
+    #[test]
+    fn an_empty_inline_on_an_otherwise_empty_line_makes_no_taller_line() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", p_lh(16.0));
+        d.el(p, "span", lh(48.0));
+        let t = d.layout();
+        assert!(get(&t, p).lines.iter().all(|l| l.rect.height <= 16.0));
+    }
+
+    #[test]
+    fn a_boxed_inline_counts_even_when_its_text_has_a_smaller_line_height() {
+        // `<p lh16><span bg lh40><span lh8>x</span></span></p>`: the outer inline box is 40 tall.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", p_lh(16.0));
+        let outer = d.el(
+            p,
+            "span",
+            ComputedStyle {
+                background_color: lode_css::Color::rgb(0, 0, 255),
+                ..lh(40.0)
+            },
+        );
+        let inner = d.el(outer, "span", lh(8.0));
+        d.text(inner, "x");
+        let t = d.layout();
+        assert!(approx(get(&t, p).lines[0].rect.height, 40.0));
+    }
+}
