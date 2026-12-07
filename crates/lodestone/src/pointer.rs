@@ -128,10 +128,7 @@ impl Page {
                 // The nearest anchor decides, even when its URL cannot be followed. A `data:`
                 // URL can only be followed as a download (`<a download>`).
                 let download = el.attr("download").is_some();
-                let url = self
-                    .base
-                    .join(href.trim())
-                    .ok()
+                let url = lode_net::join_url(&self.base, href.trim())
                     .filter(|u| followable(u) || (download && u.scheme() == "data"))?;
                 return Some((n, url));
             }

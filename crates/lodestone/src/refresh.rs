@@ -136,7 +136,7 @@ pub(crate) fn parse_content(input: &str) -> Option<Parsed> {
 pub(crate) fn schedule(parsed: &Parsed, base: &Url) -> Option<Scheduled> {
     let target = match &parsed.target {
         None => None,
-        Some(t) => Some(base.join(t).ok()?),
+        Some(t) => Some(lode_net::join_url(base, t)?),
     };
     Some(Scheduled {
         delay: parsed.delay,

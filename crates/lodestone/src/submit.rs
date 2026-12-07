@@ -255,9 +255,9 @@ fn plan(
     let mut url = if action.is_empty() {
         document_url.clone()
     } else {
-        match base.join(action) {
-            Ok(u) => u,
-            Err(_) => return Plan::Blocked(SubmissionBlocked::InvalidAction),
+        match lode_net::join_url(base, action) {
+            Some(u) => u,
+            None => return Plan::Blocked(SubmissionBlocked::InvalidAction),
         }
     };
     let scheme = url.scheme().to_owned();

@@ -393,11 +393,11 @@ fn source_of(el: &lode_dom::ElementData, owner: &Owner<'_>, limit: u64) -> Sourc
     if src.is_empty() {
         return Source::Blank;
     }
-    match owner.base.join(src) {
-        Ok(url) if url.scheme() == "about" => Source::Blank,
-        Ok(url) => Source::Url(without_fragment(&url)),
+    match lode_net::join_url(&owner.base, src) {
+        Some(url) if url.scheme() == "about" => Source::Blank,
+        Some(url) => Source::Url(without_fragment(&url)),
         // An unparsable URL fails to load: an empty frame.
-        Err(_) => Source::Blank,
+        None => Source::Blank,
     }
 }
 
@@ -798,10 +798,7 @@ impl FrameDoc {
                 && el.name == "a"
                 && let Some(href) = el.attr("href")
             {
-                return self
-                    .base
-                    .join(href.trim())
-                    .ok()
+                return lode_net::join_url(&self.base, href.trim())
                     .filter(|u| matches!(u.scheme(), "http" | "https" | "file"));
             }
             cur = doc.node(n).parent();

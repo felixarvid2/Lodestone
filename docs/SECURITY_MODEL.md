@@ -630,6 +630,12 @@ documents is not consulted, by design).
   not idempotent for a few `file:` paths with a drive-letter segment, found by `fuzz-libfuzzer`)
   is blocked with `BlockReason::NonCanonicalUrl`, so a request is never made for a URL other
   than the one the page and the embedder see (`policy::is_canonical`).
+- Reference resolution: every reference taken from page content (links, `<base href>`, images,
+  stylesheets, fonts, iframes, form actions, `Refresh`, favicons, redirect `Location`, cache
+  invalidation, CSS `url()`) is resolved through `lode_net::join_url`, which turns a panic inside
+  `Url::join` into an unparsable reference. `url` 2.5.9 fails a `debug_assert!` for some `file:`
+  bases whose last segment looks like a drive letter joined with `..` (base `file::/s:`, reference
+  `..`; a fuzz-libfuzzer find); release builds do not panic there.
 - Mixed content (answered question 4): on an `https` document an `http` image is upgraded to
   `https` (no fallback to `http` if the upgrade fails), an `http` stylesheet is blocked, a
   top-level navigation is not subresource content. Loopback (`localhost`, `*.localhost`,

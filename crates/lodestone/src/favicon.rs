@@ -48,7 +48,7 @@ pub(crate) fn pick(
             continue;
         };
         let href = href.trim_matches(|c: char| c.is_ascii_whitespace());
-        let Ok(mut url) = base.join(href) else {
+        let Some(mut url) = lode_net::join_url(base, href) else {
             continue;
         };
         url.set_fragment(None);
