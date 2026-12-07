@@ -1425,7 +1425,7 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   frame's containers and its own scroll; Enter activates the focused frame's link (same
   `target` rules); Tab and Shift+Tab visit the page's and every frame's focusables in tree
   order, scrolling each into view through its frame and the page.
-- [ ] (claimed: claude) `<iframe>` part 3d: scrollbars inside a frame: the frame's own overlay scrollbars,
+- [ ] `<iframe>` part 3d: scrollbars inside a frame: the frame's own overlay scrollbars,
   painted and hit (press, drag, `overflow: scroll | auto`), per frame.
 - [ ] `<iframe>` part 3e: selection and find inside a frame: a selection in a frame's document
   (drag and keyboard) and find searching the frames in tree order.
@@ -1444,7 +1444,7 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   Done (wave 42, I3): header-only `frame-ancestors` is checked against every embedding
   document's origin (`'self'` is the framed document's origin) and supersedes `X-Frame-Options`;
   a blocked frame stays empty and is reported.
-- [ ] (claimed: claude) `<iframe>` part 3i: horizontal scrolling of a frame: its own `scroll_x` (paint, hit
+- [ ] `<iframe>` part 3i: horizontal scrolling of a frame: its own `scroll_x` (paint, hit
   testing, wheel and keys) instead of the frame only scrolling vertically.
 - [x] WPT CSS reftest harness.
   Done: `crates/lodestone/tests/wpt_css.rs` renders a vendored 1000-test subset of WPT CSS
@@ -1614,9 +1614,9 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   tests.
   Done (wave 42, T1): css-text 18 -> 28 of 37. Remaining: Ahem antialiasing, CJK, `line-break:
   loose | strict`, `text-wrap: balance` beside floats, `wrap-inside`, `letter-spacing` trimming.
-- [ ] (claimed: claude) WPT-driven fixes, transforms and stacking: the failing `css/css-transforms` and
+- [ ] WPT-driven fixes, transforms and stacking: the failing `css/css-transforms` and
   `css/CSS2/stacking-context` tests.
-- [ ] (claimed: claude) WPT-driven fixes, selectors and display: the failing `css/selectors` tests and the
+- [ ] WPT-driven fixes, selectors and display: the failing `css/selectors` tests and the
   rest of `css/css-display`.
 - [ ] WPT-driven fixes: pick a failing group from `LODE_WPT_VERBOSE=1` output (tables and
   `border-spacing`, absolute positioning, floats and clearance, `line-height` with Ahem, vertical
