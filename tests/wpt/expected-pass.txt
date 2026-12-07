@@ -1,13 +1,20 @@
 # WPT CSS reftests that pass (see crates/lodestone/tests/wpt_css.rs). Regenerate with
 # LODE_WPT_UPDATE=1 cargo test -p lodestone --test wpt_css -- --nocapture
+css/CSS2/abspos/abspos-containing-block-initial-004a.xht
+css/CSS2/abspos/abspos-containing-block-initial-004b.xht
+css/CSS2/abspos/abspos-containing-block-initial-004c.xht
+css/CSS2/abspos/abspos-containing-block-initial-004d.xht
 css/CSS2/abspos/abspos-containing-block-initial-004e.xht
 css/CSS2/abspos/abspos-containing-block-initial-004f.xht
 css/CSS2/abspos/abspos-containing-block-initial-005a.xht
 css/CSS2/abspos/abspos-containing-block-initial-005b.xht
 css/CSS2/abspos/abspos-containing-block-initial-005c.xht
 css/CSS2/abspos/abspos-containing-block-initial-005d.xht
+css/CSS2/abspos/abspos-containing-block-initial-007.xht
 css/CSS2/abspos/abspos-containing-block-initial-009a.xht
+css/CSS2/abspos/abspos-containing-block-initial-009b.xht
 css/CSS2/abspos/abspos-containing-block-initial-009e.xht
+css/CSS2/abspos/abspos-containing-block-initial-009f.xht
 css/CSS2/backgrounds/background-031.xht
 css/CSS2/backgrounds/background-041.xht
 css/CSS2/backgrounds/background-050.xht
@@ -25,6 +32,7 @@ css/CSS2/backgrounds/background-color-applies-to-006.xht
 css/CSS2/backgrounds/background-image-005.xht
 css/CSS2/backgrounds/background-image-applies-to-001.xht
 css/CSS2/backgrounds/background-image-applies-to-015.xht
+css/CSS2/backgrounds/background-image-cover-attachment-001.xht
 css/CSS2/backgrounds/background-position-001.xht
 css/CSS2/backgrounds/background-position-052.xht
 css/CSS2/backgrounds/background-position-114.xht
@@ -160,12 +168,20 @@ css/CSS2/floats-clear/floats-002.xht
 css/CSS2/floats-clear/floats-015.xht
 css/CSS2/floats-clear/floats-027.xht
 css/CSS2/floats-clear/floats-031.xht
+css/CSS2/floats-clear/floats-039.xht
+css/CSS2/floats-clear/floats-040.xht
+css/CSS2/floats-clear/floats-111.xht
+css/CSS2/floats-clear/floats-112.xht
+css/CSS2/floats-clear/floats-113.xht
 css/CSS2/floats-clear/floats-116.xht
 css/CSS2/floats-clear/floats-145.xht
+css/CSS2/floats-clear/floats-149.xht
 css/CSS2/floats-clear/floats-bfc-001.xht
 css/CSS2/floats-clear/floats-bfc-002.xht
 css/CSS2/floats-clear/floats-clear-multicol-002.html
 css/CSS2/floats-clear/floats-clear-multicol-003.html
+css/CSS2/floats-clear/margin-collapse-135.xht
+css/CSS2/floats-clear/margin-collapse-158.xht
 css/CSS2/floats-clear/margin-collapse-clear-003.xht
 css/CSS2/floats-clear/margin-collapse-clear-016.xht
 css/CSS2/floats/float-after-wrapped-out-of-flow-box.html
@@ -366,7 +382,9 @@ css/CSS2/positioning/absolute-non-replaced-width-025.xht
 css/CSS2/positioning/absolute-replaced-width-003a.xht
 css/CSS2/positioning/absolute-replaced-width-029.xht
 css/CSS2/positioning/absolute-replaced-width-055.xht
+css/CSS2/positioning/abspos-002.xht
 css/CSS2/positioning/abspos-width-003.xht
+css/CSS2/positioning/abspos-width-004.xht
 css/CSS2/positioning/bottom-006.xht
 css/CSS2/positioning/bottom-018.xht
 css/CSS2/positioning/bottom-042.xht
@@ -393,6 +411,8 @@ css/CSS2/positioning/top-065.xht
 css/CSS2/positioning/top-applies-to-003.xht
 css/CSS2/positioning/top-applies-to-014.xht
 css/CSS2/positioning/top-offset-003.xht
+css/CSS2/stacking-context/root-element-creates-stacking-context.html
+css/CSS2/tables/border-collapse-offset-002.xht
 css/CSS2/tables/caption-side-applies-to-003.xht
 css/CSS2/tables/collapsing-border-model-001.xht
 css/CSS2/tables/collapsing-border-model-003.xht
@@ -448,7 +468,9 @@ css/CSS2/text/text-indent-overflow-002.xht
 css/CSS2/text/text-indent-overflow-003.xht
 css/CSS2/text/text-transform-001.xht
 css/CSS2/text/white-space-collapsing-002.xht
+css/CSS2/text/white-space-collapsing-004.xht
 css/CSS2/text/white-space-collapsing-breaks-001.xht
+css/CSS2/text/white-space-mixed-003.xht
 css/CSS2/text/word-spacing-006.xht
 css/CSS2/text/word-spacing-008.xht
 css/CSS2/text/word-spacing-016.xht
@@ -492,7 +514,9 @@ css/css-backgrounds/background-size-017.html
 css/css-backgrounds/background-size/vector/zero-height-ratio-auto-5px.html
 css/css-backgrounds/background-size/vector/zero-height-ratio-cover.html
 css/css-backgrounds/background-size/vector/zero-ratio-no-dimensions-auto-auto.html
+css/css-backgrounds/box-shadow-table-border-collapse-001.html
 css/css-cascade/all-prop-001.html
+css/css-cascade/all-prop-002.html
 css/css-cascade/all-prop-inherit-color.html
 css/css-cascade/all-prop-initial-color.html
 css/css-cascade/all-prop-revert-color.html
@@ -621,6 +645,11 @@ css/css-grid/placement/grid-placement-using-named-grid-lines-005.html
 css/css-grid/subgrid/standalone-axis-size-003.html
 css/css-grid/subgrid/writing-directions-002.html
 css/css-position/overlay/backdrop-outside-top-layer.html
+css/css-position/position-absolute-center-001.html
+css/css-position/position-absolute-center-003.html
+css/css-position/position-absolute-in-inline-004.html
+css/css-position/position-absolute-in-inline-005.html
+css/css-position/position-absolute-in-inline-006.html
 css/css-position/position-absolute-semi-replaced-stretch-input.html
 css/css-position/position-absolute-semi-replaced-stretch-other.html
 css/css-position/position-relative-table-tbody-top.html

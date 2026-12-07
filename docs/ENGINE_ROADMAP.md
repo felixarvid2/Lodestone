@@ -920,13 +920,27 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   leave normal flow and are laid out against the padding box of the nearest positioned ancestor
   (or the initial containing block, the viewport at the canvas origin) with the CSS 2.1 §10.3.7
   and §10.6.4 equations: every auto combination of `top`/`right`/`bottom`/`left`, size and margins,
-  shrink-to-fit width, `min-*`/`max-*`, percentages of the containing block. Deviations: the static
-  position is the block position after the preceding in-flow siblings (below the lines for inline
-  content), not the inline position (before the parent's first in-flow content it is where that
-  content starts, after the margins that collapse through the parent are resolved); `fixed` is laid out against the initial containing block
+  shrink-to-fit width, `min-*`/`max-*`, percentages of the containing block. Static position: among
+  blocks it is the block position after the preceding in-flow siblings (before the parent's first
+  in-flow content it is where that content starts, after the margins that collapse through the
+  parent are resolved); among inline content a zero-width marker in the line records the pen
+  position and line top, so a box whose `display` as specified was inline-level stays on the line
+  and a block-level one is at the container's content edge below the line it follows (or at the
+  line's top when nothing precedes it on the line); a flex container's out-of-flow child is
+  aligned as the sole flex item (Flexbox §4.1: `justify-content`, `align-self` / `align-items`,
+  reversal, with the shrink-to-fit width limited to the room on the aligned side; `direction` is
+  taken as `ltr`). The root element may itself be `absolute` / `fixed` (laid out against the
+  initial containing block) and a `relative` root is a containing block. A `position: relative`
+  inline element is the containing block of the out-of-flow boxes in its own inline content
+  (CSS 2.1 §10.1): from the start edge and top of its first line fragment's padding box to the end
+  edge and bottom of its last. Deviations: the marker belongs to the anonymous block or block
+  container whose inline content holds it, so an out-of-flow box inside a block child of a
+  positioned inline does not see that inline as its containing block; fragmentation by multicol
+  does not split an inline containing block; `text-wrap: balance` positions are those of the
+  unbalanced lines; vertical writing modes are not supported; `fixed` is laid out against the initial containing block
   (the viewport at the canvas origin) and stays in the viewport when the page scrolls (see below); an `inline-block` is treated as
-  a containing block for its out-of-flow descendants; a positioned inline element is not a
-  containing block (only block-level boxes are); the box is appended to its containing block's
+  a containing block for its out-of-flow descendants (so are block-level boxes and `position:
+  relative` inline elements, see above); the box is appended to its containing block's
   children, so it paints in its containing block's stacking order (z-index applies) and is clipped by that
   box's `overflow` and its ancestors' (§11.1.1) (a `fixed` box is a child of the root box, or of a `transform`ed or `filter`ed
   ancestor, so no other ancestor's `overflow`, `opacity`, `clip-path` or `mask` reaches it); out-of-flow boxes do not extend the scrollable

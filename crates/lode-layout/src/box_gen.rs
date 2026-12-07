@@ -189,6 +189,10 @@ pub(crate) struct OpenItem {
     pub alpha: f32,
     /// The element's style on the first line of a block with `::first-line` rules.
     pub first_line: Option<Box<ComputedStyle>>,
+    /// For the zero-width marker of an out-of-flow box: its index in the `abs` list of the box
+    /// whose inline content this is (the marker records where the box would have been, see
+    /// [`crate::inline`]). `None` for an element.
+    pub abs: Option<usize>,
 }
 
 /// An `inline-block` in an inline item list.
@@ -214,7 +218,7 @@ enum Child {
     Abs(BoxNode),
 }
 
-fn is_out_of_flow(s: &ComputedStyle) -> bool {
+pub(crate) fn is_out_of_flow(s: &ComputedStyle) -> bool {
     matches!(s.position, Position::Absolute | Position::Fixed)
 }
 
@@ -1357,13 +1361,10 @@ pub(crate) fn has_inline_box(s: &ComputedStyle) -> bool {
             || matches!(v, LengthPercentageAuto::Px(p) if p == 0.0)
     };
     let b = s.border_width;
-    let auto_inset = |v: LengthPercentageAuto| matches!(v, LengthPercentageAuto::Auto);
     s.vertical_align != VerticalAlign::Baseline
-        || (s.position == Position::Relative
-            && !(auto_inset(s.inset.left)
-                && auto_inset(s.inset.right)
-                && auto_inset(s.inset.top)
-                && auto_inset(s.inset.bottom)))
+        // A relatively positioned element is the containing block of the out-of-flow boxes
+        // in it (CSS 2.1 §10.1), whose fragments are found through its `Open` item.
+        || s.position == Position::Relative
         // An embedding, isolate or override is a bidi boundary inside the paragraph.
         || s.unicode_bidi != lode_css::UnicodeBidi::Normal
         || !s.background_color.is_transparent()
@@ -1393,6 +1394,7 @@ pub(crate) fn open_item(
         style: boxed_clone(style),
         alpha,
         first_line: first_line.map(boxed_clone),
+        abs: None,
     }))
 }
 
@@ -1422,6 +1424,18 @@ fn boxed_anonymous(style: &ComputedStyle) -> Box<ComputedStyle> {
         s.unicode_bidi = style.unicode_bidi;
     }
     Box::new(s)
+}
+
+/// The marker `Open` item of the out-of-flow box number `abs` of a block with style `style`.
+#[inline(never)]
+fn marker_open(node: NodeId, style: &ComputedStyle, abs: usize) -> InlineItem {
+    InlineItem::Open(Box::new(OpenItem {
+        node,
+        style: boxed_inherit(style),
+        alpha: 1.0,
+        first_line: None,
+        abs: Some(abs),
+    }))
 }
 
 #[inline(never)]
@@ -1515,10 +1529,15 @@ fn group(
         for c in children {
             match c {
                 Child::Inline(i) => items.push(i),
-                Child::Abs(node) => abs.push(AbsChild {
-                    anchor: usize::from(!items.is_empty()),
-                    node,
-                }),
+                Child::Abs(node) => {
+                    // A zero-width marker in the line records where the box would have been
+                    // (the box's own static position, CSS 2.1 §10.6.4).
+                    if let Some(el) = node.node {
+                        items.push(marker_open(el, style, abs.len()));
+                        items.push(InlineItem::Close);
+                    }
+                    abs.push(AbsChild { anchor: 0, node });
+                }
                 Child::Block(_) | Child::Table(..) => {}
             }
         }
@@ -1526,19 +1545,31 @@ fn group(
     }
     let mut blocks = Vec::new();
     let mut run: Vec<InlineItem> = Vec::new();
-    // Out-of-flow boxes recorded while an inline run was pending: they sit after the
-    // anonymous block that run becomes (if it becomes one).
-    let mut after_run: Vec<usize> = Vec::new();
+    // Out-of-flow boxes met while an inline run was pending: each has a marker in the run, and
+    // belongs to the anonymous block the run becomes (its static position is on the line).
+    let mut run_abs: Vec<BoxNode> = Vec::new();
     let flush = |run: &mut Vec<InlineItem>,
                  blocks: &mut Vec<BoxNode>,
                  abs: &mut Vec<AbsChild>,
-                 after_run: &mut Vec<usize>| {
-        let pending = std::mem::take(after_run);
+                 run_abs: &mut Vec<BoxNode>| {
+        let moved = std::mem::take(run_abs);
         if run.is_empty() {
             return;
         }
         let items = std::mem::take(run);
-        if items.iter().all(|i| is_collapsible_whitespace_item(i, doc)) {
+        let blank = |i: &InlineItem| match i {
+            InlineItem::Open(o) => o.abs.is_some(),
+            InlineItem::Close => true,
+            i => is_collapsible_whitespace_item(i, doc),
+        };
+        if items.iter().all(blank) {
+            // No anonymous block: the boxes sit where the next block would start.
+            for node in moved {
+                abs.push(AbsChild {
+                    anchor: blocks.len(),
+                    node,
+                });
+            }
             return;
         }
         blocks.push(BoxNode {
@@ -1549,38 +1580,36 @@ fn group(
             style: boxed_anonymous(style),
             content: BoxContent::Inline(items),
             extra: None,
-            abs: Vec::new(),
+            abs: moved
+                .into_iter()
+                .map(|node| AbsChild { anchor: 0, node })
+                .collect(),
         });
-        for i in pending {
-            if let Some(a) = abs.get_mut(i) {
-                a.anchor += 1;
-            }
-        }
     };
     for c in children {
         match c {
             Child::Inline(i) => run.push(i),
             Child::Block(b) => {
-                flush(&mut run, &mut blocks, &mut abs, &mut after_run);
+                flush(&mut run, &mut blocks, &mut abs, &mut run_abs);
                 blocks.push(b);
             }
-            Child::Abs(node) => {
+            Child::Abs(node) => match node.node {
                 // Does not split the inline run.
-                abs.push(AbsChild {
+                Some(el) if !run.is_empty() => {
+                    run.push(marker_open(el, style, run_abs.len()));
+                    run.push(InlineItem::Close);
+                    run_abs.push(node);
+                }
+                _ => abs.push(AbsChild {
                     anchor: blocks.len(),
                     node,
-                });
-                // A run of only collapsible white space has no line of its own: the box stays
-                // before the anonymous block the following inline content becomes.
-                if run.iter().any(|i| !is_collapsible_whitespace_item(i, doc)) {
-                    after_run.push(abs.len() - 1);
-                }
-            }
+                }),
+            },
             // Wrapped before (see `wrap_in_tables`).
             Child::Table(..) => {}
         }
     }
-    flush(&mut run, &mut blocks, &mut abs, &mut after_run);
+    flush(&mut run, &mut blocks, &mut abs, &mut run_abs);
     (BoxContent::Blocks(blocks), abs)
 }
 
