@@ -1182,14 +1182,20 @@ fn avoids_floats(child: &BoxNode) -> bool {
             ))
 }
 
-/// Whether `child` is laid out as a float: a block-level block box with `float` other than
-/// `none`. A flex container's items and the other block-level boxes (flex containers, grids,
-/// tables) do not float (CSS 2.1 §9.5, documented deviation).
+/// Whether `child` is laid out as a float: a block-level block, flex or grid container with
+/// `float` other than `none` (a flex or grid container floats with its shrink-to-fit width,
+/// CSS 2.1 §10.3.5). A flex container's items and tables do not float (CSS 2.1 §9.5, documented
+/// deviation).
 fn is_float(child: &BoxNode) -> bool {
     child.style.float != Float::None
         && matches!(
             child.style.display,
-            Display::Block | Display::FlowRoot | Display::ListItem | Display::FlowRootListItem
+            Display::Block
+                | Display::FlowRoot
+                | Display::ListItem
+                | Display::FlowRootListItem
+                | Display::Flex
+                | Display::Grid
         )
 }
 

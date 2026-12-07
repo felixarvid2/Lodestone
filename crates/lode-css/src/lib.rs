@@ -1030,6 +1030,12 @@ impl Overflow {
         self != Overflow::Visible
     }
 
+    /// Whether this axis makes a scroll container (`hidden`, `scroll` or `auto`; not `visible`
+    /// and not `clip`, which does not establish one).
+    pub fn is_scrollable(self) -> bool {
+        matches!(self, Overflow::Hidden | Overflow::Scroll | Overflow::Auto)
+    }
+
     /// The computed `(overflow-x, overflow-y)` for specified values (CSS Overflow 3 §3.1): if
     /// one axis is `visible` or `clip` and the other is `hidden`, `scroll` or `auto`, `visible`
     /// computes to `auto` and `clip` to `hidden`. `visible`/`clip` pairs are left alone.

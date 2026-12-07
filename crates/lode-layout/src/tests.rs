@@ -7415,10 +7415,11 @@ mod flex_tests {
         near_all(&justified(FlexStart, Row, 150.0), &[0.0, 100.0]);
         near_all(&justified(FlexEnd, Row, 150.0), &[-50.0, 50.0]);
         near_all(&justified(Center, Row, 150.0), &[-25.0, 75.0]);
-        // Fallbacks: space-between -> flex-start; space-around / -evenly -> center.
+        // Fallbacks (CSS Box Alignment 3 §5.3): space-between -> flex-start; space-around /
+        // -evenly -> `safe center`, which overflows on the end side only.
         near_all(&justified(SpaceBetween, Row, 150.0), &[0.0, 100.0]);
-        near_all(&justified(SpaceAround, Row, 150.0), &[-25.0, 75.0]);
-        near_all(&justified(SpaceEvenly, Row, 150.0), &[-25.0, 75.0]);
+        near_all(&justified(SpaceAround, Row, 150.0), &[0.0, 100.0]);
+        near_all(&justified(SpaceEvenly, Row, 150.0), &[0.0, 100.0]);
     }
 
     #[test]

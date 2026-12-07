@@ -839,18 +839,31 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   column is measured at its fit-content width first, then laid out again at the line's width (the
   same re-layout cap); `align-content: space-*` with negative free space start-aligns the lines;
   `align-content: baseline | left | right` are invalid; a generated `::before` / `::after` that is
-  plain text takes only the pseudo-element's `order` (not its other flex properties); baseline alignment in rows only (a column falls back
+  plain text takes only the pseudo-element's `order` (not its other flex properties), while an
+  `inline` one is blockified into a box of its own with its background and flex properties;
+  baseline alignment in rows only (a column falls back
   to `flex-start`); an item's min-/max-content contribution ignores flex factors; a stretched or
   grown item is laid out a second time at its final size, at most 1024 such re-layouts per layout
   pass (then only the box's content height is set, so descendants with percentage heights do not
-  see it); `space-around` / `space-evenly` act as `center` and `space-between` as `flex-start`
+  see it, except that a stretched item re-lays out when a block-level descendant, among its first
+  64 boxes, has a percentage `height` / `min-height` / `max-height`); `space-around` /
+  `space-evenly` act as `safe center` (`flex-start`) and `space-between` as `flex-start`
   when the free space is negative (`justify-content: stretch` / `normal` act as `flex-start`); `justify-content: left | right` and
   `align-items: self-start | self-end | last baseline` are invalid.
   `position: absolute | fixed` children of a flex container are not items (§4.1): they use the
   absolute machinery with the start of the container's content box as static position;
   `::before` / `::after` generate items (generated text an anonymous one); `vertical-align` has
   no effect on items. A flex item with a `z-index` other than `auto` creates a stacking context
-  even when it is `position: static` (§4.3; see the `z-index` entry below).
+  even when it is `position: static` (§4.3; see the `z-index` entry below). Items do not paint
+  atomically yet (§4.2; see the paint-order entry). `overflow: clip` items keep their content-based minimum size
+  (only `hidden`, `scroll` and `auto` make it 0). A wrapping column container with a `height`
+  length and items with length heights has the sum of its lines' widths as max-content width
+  (otherwise the widest item); a flex or grid container floats (shrink-to-fit width). Not
+  supported: `align-items: last baseline` (also `self-start` / `self-end`), vertical writing
+  modes. Remaining WPT failures of `css/css-flexbox`: `flexbox-align-self-baseline-horiz-001b` and
+  `-006` (`last baseline`, `writing-mode`), `flexbox-writing-mode-002` (`writing-mode`),
+  `intrinsic-size/auto-min-size-001` (an SVG `data:` image: no SVG decoding),
+  `flexbox-mbp-horiz-001-rtl` (a 1-pixel sub-pixel difference of a dotted border in an `rtl` row).
 - `ComputedStyle` is boxed in the layout tree, so recursion frames stay small. **Implemented**.
 - Intrinsic sizing memoizes each box's content measure for the layout pass (`content_intrinsic`,
   by box address), so nested flex containers and inline-blocks are measured once per layout
@@ -920,7 +933,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (rule 3). Deviations: percentage margins resolve
   against the narrowed width; the relayout of a box beside floats is skipped once the budget is spent; text after a float in the same paragraph starts a new line (box
   generation splits the paragraph into anonymous blocks around the float); only
-  block-level block boxes float (a floated flex container, grid or table is laid out in flow).
+  block-level block, flex and grid boxes float (a floated table is laid out in flow).
   A box that establishes a block formatting context is as tall as the floats laid out in its own
   flow (CSS 2.1 §10.6.7): an auto content height grows to the bottom margin edge of the lowest
   one, unless it has a definite height or size containment (the floats then overflow it), and
@@ -1005,7 +1018,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   and blocks paint inside it while its positioned descendants go to the enclosing context), then the
   inline content (text, markers, atomic inlines, outlines); hit testing follows. A float inside a
   clipping block stays clipped. Rectangle backgrounds snap to device pixels (as clip edges do).
-  Limit: flex and grid items paint like in-flow blocks (their backgrounds in step 4), not atomically as in Flexbox 1 §4.2; a float that is a stacking context (opacity, transform, ...) or positioned paints with the
+  Limit: flex and grid items paint like in-flow blocks (backgrounds in step 4), not atomically as in Flexbox 1 §4.2 (atomic painting at step 7 breaks the `container_units` size-containment tests and at step 4 breaks WPT `flexbox_flex-formatting-interop`); a float that is a stacking context (opacity, transform, ...) or positioned paints with the
   layer 0 boxes, as the spec says; outlines paint with the inline content of their box, not above
   everything (step 10). A positioned box with
   an integer `z-index`, every `position: fixed` or `sticky` box (CSS Positioned Layout 3) and any box
