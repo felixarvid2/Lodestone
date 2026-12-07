@@ -1410,10 +1410,15 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   collapsed-border table box holds the outer border halves (captions outside it), anonymous
   tables inside inlines are inline-tables, tables move below floats they do not fit beside,
   percentage widths of fixed-layout cells are content widths. WPT 405 -> 420 with XHTML.
-- [ ] (claimed: claude) Paint order of absolutely positioned boxes: they are appended after their in-flow siblings
-  in the layout tree, so an absolute box paints after later `position: relative` siblings at the
-  same z-index (CSS 2.1 Appendix E needs tree order). Breaks the `position-relative-table-*` WPT
-  tests and plain divs alike.
+- [x] Paint order of positioned boxes.
+  Done: `LayoutBox::order`, a document tree-order key (element, then `::before`, then `::after`
+  after its descendants) set in one walk during box generation; each stacking context sorts its
+  layered entries by `(z-index, order)`, so absolute boxes no longer paint over later relative
+  siblings; hit testing follows. Positioned block/flex/grid `::before`/`::after` are out of flow.
+  Flex/grid `order` renumbers the keys of moved items.
+- [ ] Float paint order: floats paint in tree order with the in-flow blocks instead of after the
+  in-flow block backgrounds (CSS 2.1 Appendix E step 5), so a later block's background covers an
+  earlier float (WPT `clear-initial-001`, `clear-default-inheritance-001`, `margin-collapse-033`).
 - [ ] Paint edge coverage: a border box and a background rect at the same fractional position get
   different anti-aliasing, and overlapping fractional rects leave a fringe (WPT
   `collapsing-border-model-*`, `border-collapse-offset-002`, `box-shadow-table-border-collapse-001`).
@@ -1424,8 +1429,16 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   root is `display: none` (`root-box-003`), `background: inherit` with `currentColor`
   (`t44-currentcolor-inherited-c`), `background-position` on several element types
   (`background-position-applies-to-*`), `rgba()` with alpha on backgrounds (`t422-rgba-a0.6-a`).
-- [ ] (claimed: claude) WPT-driven fixes, margin collapsing and clearance (`css/CSS2/margin-padding-clear`,
-  `floats-clear` and `normal-flow` in the WPT subset).
+- [x] WPT-driven fixes, margin collapsing and clearance.
+  Done: floats count in their parent's min/max-content widths, block-level replaced elements
+  avoid floats like BFC roots, the over-constrained width solves with the margin at the end of the
+  containing block's `direction`, and (adopted by the lead) font ascent, descent and line gap are
+  rounded to whole px as in browsers. WPT 424 -> 625 of 1000; `margin-padding-clear` 3 -> 34/37.
+- [ ] The static position of an absolutely positioned first child includes a pending top margin
+  that later collapses through the parent (WPT `margin-bottom-104`).
+- [ ] `ex` and `ch` use the bundled DejaVu ratios even when a web font (Ahem) is used; they need
+  the used font's metrics at layout time (WPT `padding-bottom-083`, `padding-right-084`,
+  `height-083`).
 - [ ] WPT-driven fixes: pick a failing group from `LODE_WPT_VERBOSE=1` output (tables and
   `border-spacing`, absolute positioning, floats and clearance, `line-height` with Ahem, vertical
   writing modes, images and backgrounds), fix the cause, and raise `BASELINE` and the pass list.
