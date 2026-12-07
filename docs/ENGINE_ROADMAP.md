@@ -1165,7 +1165,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
       padding and also contains the captions; anonymous tables inherit `border-spacing` and
       `border-collapse` from their parent).
 - Replaced elements: `<img>` is **Implemented** (phase 6, M3.7, `http(s)` images asynchronous);
-  `<iframe>` is **Implemented, partial** (parts 1 and 2, see below); other replaced elements (`video`,
+  `<iframe>` is **Implemented, partial** (parts 1 to 3b, see below); other replaced elements (`video`,
   `canvas`, `svg`) are **Planned**.
   - An `<img>` generates one replaced box without children or `::before` / `::after`, whatever its
     `display`: atomic inline by default (baseline on the bottom margin edge, laid out by the
@@ -1220,7 +1220,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - Not supported: `usemap`, EXIF-independent
     `image-orientation` (the EXIF orientation is always applied), the size keywords (`min-content`
     ...) on an image.
-  - `<iframe>` (`lodestone::frames`, parts 1 to 3a, **Implemented, partial**): a replaced box
+  - `<iframe>` (`lodestone::frames`, parts 1 to 3b, **Implemented, partial**): a replaced box
     (`ControlMark::Frame`, `display: inline` is atomic inline) with the natural size 300 x 150
     px and no natural ratio (a lone `width` leaves the height 150), the UA border `2px inset`,
     `width` / `height` attributes as presentational hints and CSS sizing as for `<img>`, no
@@ -1260,10 +1260,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     cancelled by `stop`) and laid out when they arrive; `LoadMode::Immediate` keeps the inline
     fetch with its 2 s budget. Blocked frames (policy, CSP, `X-Frame-Options`, recursion guard,
     depth and count caps) are reported with `ViewEvent::ResourceBlocked` (`Destination::Frame`).
+    Part 3b: the pointer's `:hover` and `:active` apply in the innermost frame under it (on the
+    element under the point and on the `<iframe>` element in each document on the way, the page
+    included), a frame without such rules stores nothing, and a change restyles and lays out that
+    frame at the next rendering update. A primary press focuses the nearest focusable element of
+    that frame and clears the page's and every other frame's focus; only one document has focus,
+    so `focused_id` and `has_focus` report the frame's too.
   - `<iframe>` not supported: scripts and `sandbox` (parsed, no effect: no script runs
     anywhere), `allow`, frame history, form submission, `<area>` and downloads from a frame's
     link, keyboard activation of a frame's link, a fragment on a navigated frame's URL (dropped),
-    `loading`, hover styles, focus, selection, find, keyboard input (no key scrolling of a frame
+    `loading`, selection, find, keyboard input (no key scrolling of a frame
     or its containers, no Tab into a frame), scrollbars inside a frame, a frame's own web fonts
     and `http(s)` images, the horizontal offset of a frame (its own containers do scroll
     horizontally), `frame-ancestors`, a `display: none` iframe (no box, no load), and a

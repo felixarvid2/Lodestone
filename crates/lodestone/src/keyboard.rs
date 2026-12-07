@@ -11,7 +11,9 @@
 //!   ancestors and the page for the relative keys), see the `scroll` module.
 //! - **Focus**: `a[href]` and elements with a `tabindex` attribute holding an integer are
 //!   focusable by a pointer press (the nearest focusable ancestor-or-self of the target gets
-//!   focus, a press elsewhere clears it). Tab and Shift+Tab visit those whose `tabindex` is not
+//!   focus, a press elsewhere clears it; a press inside an `<iframe>`'s document focuses the
+//!   nearest focusable element there and clears the page's and the other frames' focus, see the
+//!   `frames` module). Tab and Shift+Tab visit those whose `tabindex` is not
 //!   negative: positive values first (ascending, ties in tree order), then `0` and links without
 //!   `tabindex` in tree order, wrapping around. Elements with `display: none`, a `visibility`
 //!   other than `visible` (on the element itself) or no box with an area are skipped. Tab from a
@@ -26,7 +28,9 @@
 //! The ring is the user-agent rule `:focus-visible { outline: 2px solid #1A73E8 }`. No
 //! `FocusChanged` event: the design does not name one; [`View::focused_id`] reports the state.
 //! Form controls (`input`, `textarea`, `select`, `button`) are focusable too. Not done: `accesskey`, `autofocus`, focus following a removed element, `tabindex`
-//! on scroll containers (as focus targets), arrow-key navigation between focusable elements.
+//! on scroll containers (as focus targets), arrow-key navigation between focusable elements,
+//! Tab and keyboard activation inside a frame (its focusables are not in the page's sequence
+//! yet, see part 3c).
 
 use std::collections::{HashMap, HashSet};
 
@@ -79,7 +83,7 @@ fn focusable(doc: &Document, node: NodeId) -> bool {
 }
 
 /// The nearest focusable element from `node` up.
-fn focus_target(doc: &Document, node: NodeId) -> Option<NodeId> {
+pub(crate) fn focus_target(doc: &Document, node: NodeId) -> Option<NodeId> {
     let mut cur = Some(node);
     while let Some(n) = cur {
         if focusable(doc, n) {
@@ -326,37 +330,69 @@ impl View {
         }
     }
 
-    /// A pointer press at the element `target`: focuses the nearest focusable ancestor-or-self
-    /// (without `:focus-visible`) or clears focus.
-    pub(crate) fn focus_for_press(&mut self, target: Option<NodeId>) {
-        let node = self
-            .page
-            .as_ref()
-            .zip(target)
-            .and_then(|(p, t)| focus_target(&p.document, t));
-        self.set_focus(node, false);
+    /// A pointer press at the page element `target` or inside the frame at `frame`: focuses the
+    /// nearest focusable ancestor-or-self there (without `:focus-visible`) or clears focus, and
+    /// clears the focus of the page or the other frames (only one document has focus).
+    pub(crate) fn focus_for_press(
+        &mut self,
+        target: Option<NodeId>,
+        frame: Option<&crate::frames::FramePoint>,
+    ) {
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
+        // A press in a frame's document never focuses that frame's `<iframe>` element.
+        let node = match frame {
+            Some(_) => None,
+            None => target.and_then(|t| focus_target(&page.document, t)),
+        };
+        let page_changed = page.document.set_focus(node, false);
+        let mut set = std::mem::take(&mut page.subframes);
+        let frame_changed = match frame {
+            Some(p) => set.focus_in(&p.path, p.node),
+            None => set.clear_focus(),
+        };
+        page.subframes = set;
+        if frame_changed {
+            page.frames_stale = true;
+        }
+        if page_changed || frame_changed {
+            self.invalidate_frame();
+        }
     }
 
     pub(crate) fn set_focus(&mut self, node: Option<NodeId>, visible: bool) {
         let Some(page) = self.page.as_mut() else {
             return;
         };
-        if page.document.set_focus(node, visible) {
+        let mut changed = page.document.set_focus(node, visible);
+        // Only one document has focus: focus on the page clears every frame's.
+        let mut set = std::mem::take(&mut page.subframes);
+        let frames_changed = set.clear_focus();
+        page.subframes = set;
+        if frames_changed {
+            page.frames_stale = true;
+        }
+        changed |= frames_changed;
+        if changed {
             self.invalidate_frame();
         }
     }
 
-    /// The `id` attribute of the focused element (`None` without focus or without an `id`).
+    /// The `id` attribute of the focused element (`None` without focus or without an `id`), in
+    /// the page or in a frame's document.
     pub fn focused_id(&self) -> Option<String> {
         let page = self.page.as_ref()?;
-        let n = page.document.focus()?;
-        page.document.element(n)?.id().map(str::to_owned)
+        if let Some(n) = page.document.focus() {
+            return page.document.element(n)?.id().map(str::to_owned);
+        }
+        page.subframes.focused_id()
     }
 
-    /// Whether an element has focus.
+    /// Whether an element has focus, in the page or in a frame's document.
     pub fn has_focus(&self) -> bool {
         self.page
             .as_ref()
-            .is_some_and(|p| p.document.focus().is_some())
+            .is_some_and(|p| p.document.focus().is_some() || p.subframes.has_focus())
     }
 }

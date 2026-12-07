@@ -847,6 +847,9 @@ struct Page {
     /// An author sheet has a rule that mentions `:hover` or `:active`: only then is the pointer's
     /// position stored in the document (and restyles the page).
     pointer_rules: bool,
+    /// The pointer or focus state of a frame's document changed: the next rendering update
+    /// restyles and lays out that frame (see the `frames` module).
+    frames_stale: bool,
     /// Changes since the last rendering update, from the document's mutation log.
     dirty: DirtySet,
     /// The title last reported (or loaded), to emit `TitleChanged` when a mutation changes it.
@@ -2884,6 +2887,7 @@ impl View {
             scrollers: Default::default(),
             offsets: Default::default(),
             pointer_rules,
+            frames_stale: false,
             dirty: DirtySet::default(),
             title,
             origin,
@@ -2990,6 +2994,19 @@ impl View {
     }
 
     fn flush_rendering_inner(&mut self, notify: bool) {
+        // A frame's `:hover`, `:active` or focus changed: restyle and lay out that frame and
+        // rebuild the page's display list around it, even when the page's own tree is clean.
+        if self.page.as_ref().is_some_and(|p| p.frames_stale) {
+            let scroll_y = self.scroll_y;
+            if let Some(page) = self.page.as_mut() {
+                page.frames_stale = false;
+                page.rebuild_paint(scroll_y);
+            }
+            self.counters.display_list_builds += 1;
+            if notify {
+                self.invalidate_frame();
+            }
+        }
         let Some(page) = self.page.as_mut() else {
             return;
         };
