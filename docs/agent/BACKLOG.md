@@ -1378,8 +1378,12 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   `em` lengths keep the computed `font-size`. 4 CSS kerning tests, 7 `tests/font_size_adjust.rs`
   CSS tests, 2 layout kerning tests, 5 layout `font_size_adjust` tests and a `lode-text` test
   that the bundled sans kerns "AV" (wider with `kern` off).
-- [ ] `outline-offset` for all outline styles (also negative values, which shrink the ring), with
-  `border-radius` growing or shrinking with the offset. Pixel tests.
+- [x] `outline-offset` for all outline styles (also negative values, which shrink the ring), with
+  `border-radius` growing or shrinking with the offset. Pixel tests. Done: the ring already grows or
+  shrinks by the offset for every style (solid, dashed, dotted, double and the 3D styles) and for
+  inline fragments; `crates/lodestone/tests/outline_radius.rs` now pins all eight styles at offsets
+  +10 and -20 (the unshifted ring empty, dashed/dotted gaps kept, double at its shifted thirds) and
+  an inline fragment at -2 (ring 1px outside to 2px inside).
 - [ ] `box-decoration-break: slice | clone` for inline boxes split across lines (each fragment gets
   its own borders, padding and background with `clone`) and for multicol column fragments if those
   are painted per column. Pixel tests.

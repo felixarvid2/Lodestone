@@ -182,6 +182,88 @@ fn every_outline_style_follows_the_curve() {
     }
 }
 
+/// Samples of `r` on the ring around (90, 90) that look red (the 3D outline styles paint
+/// shades, so they are not the pure colour of the outline).
+fn reddish(f: &Frame, r: f32) -> Vec<bool> {
+    (0..360)
+        .map(|d| {
+            let c = on_ring(f, 90.0, 90.0, r, d as f32);
+            let (r, g, b) = (i32::from(c[0]), i32::from(c[1]), i32::from(c[2]));
+            r > 100 && r > g + 40 && r > b + 40
+        })
+        .collect()
+}
+
+fn share(v: &[bool]) -> f32 {
+    v.iter().filter(|&&b| b).count() as f32 / v.len() as f32
+}
+
+#[test]
+fn every_outline_style_follows_a_positive_and_a_negative_offset() {
+    let circle = |style: &str, offset: i32| {
+        render(
+            &page(&format!(
+                "border-radius:50px;outline:6px {style} #f00;outline-offset:{offset}px"
+            )),
+            200,
+            200,
+        )
+    };
+    // Offset +10: the ring runs from radius 60 to 66. Offset -20: from 30 to 36, inside the
+    // border box (the ring's centre is at 50 + offset + 3).
+    for (offset, centre) in [(10, 63.0), (-20, 33.0)] {
+        for style in [
+            "solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset",
+        ] {
+            let f = circle(style, offset);
+            // The unshifted ring (radius 50 + 3) is empty, as are the 6 px either side of
+            // the ring at its new radius.
+            assert!(
+                ring_samples(&f, 53.0).iter().all(|&b| !b),
+                "{style} {offset} unshifted"
+            );
+            assert!(
+                ring_samples(&f, centre - 6.0).iter().all(|&b| !b),
+                "{style} {offset} inner"
+            );
+            assert!(
+                ring_samples(&f, centre + 6.0).iter().all(|&b| !b),
+                "{style} {offset} outer"
+            );
+            let ring = reddish(&f, centre);
+            match style {
+                // Solid and the 3D styles paint the whole ring (solid exactly, the others
+                // with shades).
+                "solid" => assert_eq!(ring_samples(&f, centre), vec![true; 360], "solid {offset}"),
+                "groove" | "ridge" | "inset" | "outset" => {
+                    assert!(share(&ring) > 0.95, "{style} {offset} {}", share(&ring));
+                }
+                // Dashed and dotted keep their gaps along the curve, dotted in more pieces.
+                "dashed" | "dotted" => {
+                    assert!(
+                        ring.iter().any(|&b| b) && ring.iter().any(|&b| !b),
+                        "{style}"
+                    );
+                    assert!((4..=40).contains(&runs(&ring)), "{style} {offset}");
+                }
+                // Double is two rings at the thirds of the width with a gap between them.
+                "double" => {
+                    assert!(
+                        share(&reddish(&f, centre - 2.0)) > 0.6,
+                        "double {offset} inner"
+                    );
+                    assert!(share(&reddish(&f, centre)) < 0.3, "double {offset} middle");
+                    assert!(
+                        share(&reddish(&f, centre + 2.0)) > 0.6,
+                        "double {offset} outer"
+                    );
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+}
+
 // ---- inline elements ----
 
 fn inline_boxes(html: &str) -> Vec<Rect> {
@@ -269,6 +351,23 @@ fn inline_outline_has_rounded_corners_and_follows_offset_and_style() {
         .map(|x| px(&f, x, y) == BLUE)
         .collect();
     assert!(row.iter().any(|&p| p) && row.iter().any(|&p| !p), "{row:?}");
+}
+
+#[test]
+fn an_inline_outline_negative_offset_shrinks_its_ring() {
+    let html = INLINE.replace("XX", "outline-offset:-2px");
+    let boxes = inline_boxes(&html);
+    assert_eq!(boxes.len(), 2, "{boxes:?}");
+    let f = render(&html, 400, 300);
+    for r in &boxes {
+        let cy = (r.y + r.height / 2.0) as i32;
+        // Offset -2 and width 3: the ring runs from 1px outside the edge to 2px inside it.
+        assert_eq!(px(&f, r.x as i32, cy), BLUE, "{r:?} left");
+        assert_eq!(px(&f, r.x as i32 + 1, r.y as i32 + 1), BLUE, "{r:?} top");
+        assert_eq!(px(&f, (r.x + r.width) as i32, cy), BLUE, "{r:?} right");
+        // Outside the ring, the white page.
+        assert_eq!(px(&f, r.x as i32 - 4, cy), WHITE, "{r:?} left outside");
+    }
 }
 
 #[test]
