@@ -72,6 +72,8 @@ fn order(list: &DisplayList) -> String {
             DisplayItem::PopLayer => s.push_str("] "),
             DisplayItem::PushClip { .. } => s.push_str("{ "),
             DisplayItem::PopClip => s.push_str("} "),
+            DisplayItem::PushFixed => s.push_str("( "),
+            DisplayItem::PopFixed => s.push_str(") "),
             other => panic!("unexpected {other:?}"),
         }
     }
@@ -161,7 +163,7 @@ fn fixed_is_always_a_context_even_with_z_auto() {
     a.style.position = Position::Fixed;
     let a = with(a, vec![rel(at(3), Some(-1))]);
     let root = with(at(1), vec![a, at(4)]);
-    assert_eq!(order(&list(root)), "1 4 2 3");
+    assert_eq!(order(&list(root)), "1 4 ( 2 3 )");
 }
 
 #[test]

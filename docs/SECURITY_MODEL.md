@@ -72,6 +72,14 @@ In place or being built:
   (1000), a stack of template insertion modes bounded by the open-element stack, foreign end tags
   that walk the stack once per token (so at most 512 steps), non-recursive CSS block parsing, and
   iterative DOM traversal. **Implemented**
+- Fixed groups (`position: fixed`): one `PushFixed` / `PopFixed` pair per fixed box outside every
+  transform, filter and other fixed group, so the display list grows by at most two items per box
+  (boxes are capped by layout). The rasteriser keeps one saved state per open group (bounded by the
+  list's nesting, which the builder keeps at one level), and a fixed group adds a constant
+  `FIXED_REACH` (1e7 px, no allocation) to the bounds of the opacity or blend layer around it, so
+  that layer still covers the group at any scroll; layer surfaces stay limited to the visible
+  region and `MAX_LAYER_PIXELS`. Hit testing a fixed group costs the same query as any other group
+  (its items are always in the index's visit list). **Implemented**
 - Bounded style and layout:
   - Layout stack budget: the layout recurses once per nesting level, at most `MAX_DEPTH` (256) levels.
     A debug build (opt-level 0, default debuginfo, as `cargo test` runs in CI) uses at most about

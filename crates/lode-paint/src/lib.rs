@@ -475,6 +475,20 @@ pub enum DisplayItem {
     /// Ends the innermost open [`DisplayItem::PushTransform`] (or layer: groups share one
     /// stack, and lists built by [`build_display_list`] nest them properly).
     PopTransform,
+    /// Starts a `position: fixed` group: everything painted until the matching
+    /// [`DisplayItem::PopFixed`] is positioned relative to the viewport, not the page (CSS
+    /// Positioned Layout 3 §3.4). Its items are in the viewport coordinates the layout used (the
+    /// document at scroll (0, 0)); the rasterizer moves them by the scroll offset it paints
+    /// with, so one list is right at any scroll offset (horizontal and vertical) and scale, the
+    /// way `fixed` background layers are. Clips opened before the group do not apply to it (the
+    /// containing block of a `fixed` box is the viewport, so no `overflow` ancestor clips it).
+    /// Lists built by [`build_display_list`] never put one inside a transform or filter group (a
+    /// box inside those is positioned relative to its ancestor and scrolls with it, CSS
+    /// Transforms 1 §2) or inside another fixed group. A fixed group in a nested
+    /// document is flattened into the nested document's page (it scrolls with the frame).
+    PushFixed,
+    /// Ends the innermost open [`DisplayItem::PushFixed`]. An unmatched pop is ignored.
+    PopFixed,
     /// Starts a filter group: everything painted until the matching
     /// [`DisplayItem::PopFilter`] (in the same coordinates as the items around it) is painted
     /// into an offscreen surface, run through `filters` in order (Filter Effects 1) and
@@ -673,6 +687,12 @@ struct ListBuilder {
     /// Open stacking contexts with a `transform` or `filter` (the box and its descendants are
     /// inside): a `fixed` background layer is a `scroll` one there.
     no_fixed: usize,
+    /// Open boxes that stop a `position: fixed` descendant from being fixed to the viewport:
+    /// transformed and filtered contexts, and a fixed group itself. (Layout makes only those the
+    /// containing block of a fixed box; a fixed box under any other ancestor is a child of the
+    /// root box in the layout tree, so no `opacity`, `clip-path`, `mask` or `overflow` of an
+    /// ancestor reaches it.)
+    fixed_blocked: usize,
 }
 
 /// Most outline rings painted for inline element fragments (one per line fragment of an inline
@@ -790,17 +810,23 @@ impl ListBuilder {
         if let Some(top) = self.open.last_mut() {
             top.1 = Extent::of_rect(visible);
         }
-        // The frame's `fixed` background layers are relative to its own viewport, which is the
-        // top of its document here: they scroll with it.
-        self.items
-            .extend(frame.items.iter().cloned().map(|mut item| {
-                if let DisplayItem::Gradient { fixed, .. }
-                | DisplayItem::BackgroundImage { fixed, .. } = &mut item
-                {
-                    *fixed = false;
-                }
-                item
-            }));
+        // The frame's `fixed` background layers and fixed boxes are relative to its own
+        // viewport, which is the top of its document here: they scroll with it.
+        self.items.extend(
+            frame
+                .items
+                .iter()
+                .filter(|item| !matches!(item, DisplayItem::PushFixed | DisplayItem::PopFixed))
+                .cloned()
+                .map(|mut item| {
+                    if let DisplayItem::Gradient { fixed, .. }
+                    | DisplayItem::BackgroundImage { fixed, .. } = &mut item
+                    {
+                        *fixed = false;
+                    }
+                    item
+                }),
+        );
         self.pop_group();
         self.pop_clip();
     }
@@ -865,6 +891,19 @@ impl ListBuilder {
         });
     }
 
+    /// Opens a fixed group (see [`DisplayItem::PushFixed`]). The outer clips do not apply to
+    /// it, in the hit list either.
+    fn push_fixed(&mut self) {
+        self.saved_clips.push(std::mem::take(&mut self.clips));
+        if self.record_hits {
+            self.hit_open.push((self.hits.len(), None));
+            self.hits.push(DisplayItem::PushFixed);
+            self.hit_owners.push(None);
+        }
+        self.open.push((self.items.len(), None));
+        self.items.push(DisplayItem::PushFixed);
+    }
+
     /// Opens a filter group. Like a transform group it hides the outer clips from the items
     /// inside (they may blur into the clip from outside it); the clip applies to the result.
     /// Hit testing is unaffected (filters do not move content), so nothing is recorded.
@@ -918,6 +957,36 @@ impl ListBuilder {
         let Some((idx, extent)) = self.open.pop() else {
             return;
         };
+        if matches!(self.items.get(idx), Some(DisplayItem::PushFixed)) {
+            self.clips = self.saved_clips.pop().unwrap_or_default();
+            let hit_group = if self.record_hits {
+                self.hit_open.pop()
+            } else {
+                None
+            };
+            if extent.is_none() {
+                self.items.truncate(idx);
+                self.drop_hit_group(hit_group);
+                return;
+            }
+            self.items.push(DisplayItem::PopFixed);
+            if self.record_hits {
+                self.hits.push(DisplayItem::PopFixed);
+                self.hit_owners.push(None);
+            }
+            // The group paints anywhere the scroll can move it to, so the layers around it
+            // (the only groups a fixed box can be inside) must not cut it off.
+            if let Some(parent) = self.open.last_mut() {
+                let any = Extent {
+                    x0: -FIXED_REACH,
+                    y0: -FIXED_REACH,
+                    x1: FIXED_REACH,
+                    y1: FIXED_REACH,
+                };
+                parent.1 = Some(parent.1.map_or(any, |t| t.union(any)));
+            }
+            return;
+        }
         let transform = matches!(self.items.get(idx), Some(DisplayItem::PushTransform { .. }));
         let filter = matches!(self.items.get(idx), Some(DisplayItem::PushFilter { .. }));
         if matches!(self.items.get(idx), Some(DisplayItem::PushClipPath { .. })) {
@@ -1054,6 +1123,10 @@ impl ListBuilder {
     }
 }
 
+/// How far (document px, both ways) a fixed group is taken to reach for the bounds of the
+/// layers around it: the scroll offset can put it anywhere.
+const FIXED_REACH: f32 = 1.0e7;
+
 /// `r` (relative to the content-box origin `at` of the box that holds it) in document px.
 fn moved(r: Rect, at: Point) -> Rect {
     Rect {
@@ -1109,6 +1182,8 @@ enum Work<'a> {
     Outline(DisplayItem),
     /// Ends a transformed or filtered context (see `ListBuilder::no_fixed`).
     EndNoFixed,
+    /// Ends a fixed group.
+    PopFixed,
     PopLayer,
     PopTransform,
     PopFilter,
@@ -1506,6 +1581,7 @@ fn build_lists(
         },
         scrolled: tree.scroll_offsets.clone(),
         no_fixed: 0,
+        fixed_blocked: 0,
     };
     let mut stack: Vec<Work> = tree
         .root
@@ -1607,8 +1683,21 @@ fn build_lists(
                     || !b.style.filter.is_empty()
                     || clip_shape.is_some()
                     || mask.is_some();
+                // A fixed box is placed relative to the viewport: its whole subtree, outside every
+                // other group, is moved by the scroll at raster time. Inside a transformed or
+                // filtered ancestor (or another fixed box) it is placed relative to that
+                // ancestor and scrolls with it.
+                if b.style.position == lode_css::Position::Fixed
+                    && out.fixed_blocked == 0
+                    && canvas_of(b).is_none()
+                {
+                    out.push_fixed();
+                    out.fixed_blocked += 1;
+                    stack.push(Work::PopFixed);
+                }
                 if !b.style.transform.is_empty() || !b.style.filter.is_empty() {
                     out.no_fixed += 1;
+                    out.fixed_blocked += 1;
                     stack.push(Work::EndNoFixed);
                 }
                 let mode = b.style.mix_blend_mode;
@@ -1733,7 +1822,14 @@ fn build_lists(
                 };
                 out.push(item, extent);
             }
-            Work::EndNoFixed => out.no_fixed -= 1,
+            Work::EndNoFixed => {
+                out.no_fixed -= 1;
+                out.fixed_blocked -= 1;
+            }
+            Work::PopFixed => {
+                out.pop_group();
+                out.fixed_blocked -= 1;
+            }
             Work::PopLayer
             | Work::PopTransform
             | Work::PopFilter
@@ -5388,9 +5484,20 @@ impl HitMap {
     /// belong to a box, the bottom and right edge do not. A rounded corner excludes the points
     /// outside its ellipse. Clips are rectangular, as when painting.
     pub fn hit(&self, x: f32, y: f32) -> Option<HitRegion> {
+        self.hit_scrolled(x, y, Point::default())
+    }
+
+    /// [`HitMap::hit`] for a page scrolled by `scroll` (CSS px): `(x, y)` is still the document
+    /// point (the viewport point plus the scroll), and the targets of `position: fixed` boxes,
+    /// which sit at their viewport positions, are tested at `(x, y)` minus the scroll. A
+    /// non-finite scroll component counts as 0, as when rasterizing. The returned `rect` and
+    /// `point` of such a target are in the box's own (unscrolled layout) coordinates.
+    pub fn hit_scrolled(&self, x: f32, y: f32, scroll: Point) -> Option<HitRegion> {
         if !(x.is_finite() && y.is_finite()) {
             return None;
         }
+        let sx = if scroll.x.is_finite() { scroll.x } else { 0.0 };
+        let sy = if scroll.y.is_finite() { scroll.y } else { 0.0 };
         let q = self.index.query(y, y);
         let mut found = None;
         // Query points, innermost last: the document point, then one per open transform group
@@ -5398,10 +5505,25 @@ impl HitMap {
         let mut points: Vec<Option<(f32, f32)>> = vec![Some((x, y))];
         // Clips we are inside of (`depth`) and clips whose rectangle misses the point (`out`).
         let (mut depth, mut out) = (0usize, 0usize);
+        // The clip state outside each open fixed group, which the group does not see.
+        let mut fixed: Vec<(usize, usize)> = Vec::new();
         for &i in &q.items {
             let i = i as usize;
             let point = points.last().copied().flatten();
             match &self.list.items[i] {
+                DisplayItem::PushFixed => {
+                    fixed.push((depth, out));
+                    (depth, out) = (0, 0);
+                    points.push(point.map(|(px, py)| (px - sx, py - sy)));
+                }
+                DisplayItem::PopFixed => {
+                    if let Some(outer) = fixed.pop() {
+                        (depth, out) = outer;
+                        if points.len() > 1 {
+                            points.pop();
+                        }
+                    }
+                }
                 DisplayItem::PushClip { rect } => {
                     if out > 0 || !point.is_some_and(|(px, py)| rect_contains(*rect, px, py)) {
                         out += 1;
@@ -5561,6 +5683,8 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
         | DisplayItem::PopLayer
         | DisplayItem::PushTransform { .. }
         | DisplayItem::PopTransform
+        | DisplayItem::PushFixed
+        | DisplayItem::PopFixed
         | DisplayItem::PushFilter { .. }
         | DisplayItem::PopFilter
         | DisplayItem::PushBlend { .. }
@@ -5611,7 +5735,7 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
     }
 }
 
-/// An outermost transform group of a list: the items `start..=end` and the vertical extent of
+/// An outermost transform, filter or fixed group of a list: the items `start..=end` and the vertical extent of
 /// the group's bounds after the transform (NaN when unknown, which makes its items always
 /// visited).
 struct TransformGroup {
@@ -5643,7 +5767,18 @@ fn transform_groups(items: &[DisplayItem]) -> Vec<TransformGroup> {
                 }
                 depth += 1;
             }
-            DisplayItem::PopTransform | DisplayItem::PopFilter if depth > 0 => {
+            // A fixed group sits at its place in the viewport, wherever the page is scrolled to:
+            // its items are always visited (the rasterizer culls them against the viewport).
+            DisplayItem::PushFixed => {
+                if depth == 0 {
+                    start = i;
+                    extent = (f32::NAN, f32::NAN);
+                }
+                depth += 1;
+            }
+            DisplayItem::PopTransform | DisplayItem::PopFilter | DisplayItem::PopFixed
+                if depth > 0 =>
+            {
                 depth -= 1;
                 if depth == 0 {
                     out.push(TransformGroup {
@@ -5832,6 +5967,14 @@ pub fn rasterize_viewport_counted(
     rasterize_inner(list, index, fonts, width, height, scale, scroll)
 }
 
+/// What a fixed group of [`rasterize_inner`] hides while it is open.
+struct FixedOuter {
+    scroll: (f32, f32),
+    ts: Transform,
+    view: [f32; 4],
+    clips: Vec<ClipEntry>,
+}
+
 fn rasterize_inner(
     list: &DisplayList,
     index: Option<&DisplayIndex>,
@@ -5869,8 +6012,8 @@ fn rasterize_inner(
     } else {
         1.0
     };
-    let sx = if scroll.x.is_finite() { scroll.x } else { 0.0 };
-    let sy = if scroll.y.is_finite() { scroll.y } else { 0.0 };
+    let mut sx = if scroll.x.is_finite() { scroll.x } else { 0.0 };
+    let mut sy = if scroll.y.is_finite() { scroll.y } else { 0.0 };
     let ts = Transform::from_scale(scale, scale).pre_translate(-sx, -sy);
     // Visible region in document CSS px.
     let (mut vx0, mut vy0) = (sx, sy);
@@ -5882,9 +6025,11 @@ fn rasterize_inner(
     // region is that of the group's own surface).
     let (qy0, qy1) = (vy0, vy1);
     let mut cache = GlyphCache::new();
-    let base_ts = ts;
+    let mut base_ts = ts;
     let mut layers = LayerStack::default();
     let mut clips = ClipStack::default();
+    // The scroll, transform, visible region and clips outside each open fixed group.
+    let mut fixed: Vec<FixedOuter> = Vec::new();
 
     let visible = index.map(|ix| ix.query(qy0, qy1).items);
     let items: Box<dyn Iterator<Item = &DisplayItem>> = match &visible {
@@ -5917,6 +6062,29 @@ fn rasterize_inner(
             } => {
                 let clip = clips.current(layers.surfaces.len());
                 layers.push_mask(&pm, *bounds, mask, scale, (sx, sy), clip);
+                continue;
+            }
+            DisplayItem::PushFixed => {
+                // Inside the group the page is not scrolled: its items are at their viewport
+                // positions, as `fixed` background layers are.
+                fixed.push(FixedOuter {
+                    scroll: (sx, sy),
+                    ts: base_ts,
+                    view: [vx0, vy0, vx1, vy1],
+                    clips: std::mem::take(&mut clips.entries),
+                });
+                (vx0, vy0, vx1, vy1) = (vx0 - sx, vy0 - sy, vx1 - sx, vy1 - sy);
+                (sx, sy) = (0.0, 0.0);
+                base_ts = Transform::from_scale(scale, scale);
+                continue;
+            }
+            DisplayItem::PopFixed => {
+                if let Some(outer) = fixed.pop() {
+                    (sx, sy) = outer.scroll;
+                    base_ts = outer.ts;
+                    [vx0, vy0, vx1, vy1] = outer.view;
+                    clips.entries = outer.clips;
+                }
                 continue;
             }
             DisplayItem::PopLayer
@@ -6003,6 +6171,8 @@ fn rasterize_inner(
             | DisplayItem::PopLayer
             | DisplayItem::PushTransform { .. }
             | DisplayItem::PopTransform
+            | DisplayItem::PushFixed
+            | DisplayItem::PopFixed
             | DisplayItem::PushFilter { .. }
             | DisplayItem::PopFilter
             | DisplayItem::PushBlend { .. }
@@ -6689,6 +6859,8 @@ mod tests {
                 DisplayItem::BorderImage { .. } => "border-image".into(),
                 DisplayItem::PushTransform { .. } => "pushtransform".into(),
                 DisplayItem::PopTransform => "poptransform".into(),
+                DisplayItem::PushFixed => "pushfixed".into(),
+                DisplayItem::PopFixed => "popfixed".into(),
                 DisplayItem::PushFilter { .. } => "pushfilter".into(),
                 DisplayItem::PopFilter => "popfilter".into(),
                 DisplayItem::PushBlend { .. } => "pushblend".into(),
@@ -10659,6 +10831,9 @@ mod oblique_tests;
 
 #[cfg(test)]
 mod background_tests;
+
+#[cfg(test)]
+mod fixed_tests;
 
 #[cfg(test)]
 mod clip_path_tests;

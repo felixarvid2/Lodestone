@@ -908,13 +908,31 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   shrink-to-fit width, `min-*`/`max-*`, percentages of the containing block. Deviations: the static
   position is the block position after the preceding in-flow siblings (below the lines for inline
   content), not the inline position (before the parent's first in-flow content it is where that
-  content starts, after the margins that collapse through the parent are resolved); `fixed` is absolute against the initial containing block and
-  scrolls with the page (the display list is scroll-independent); an `inline-block` is treated as
+  content starts, after the margins that collapse through the parent are resolved); `fixed` is laid out against the initial containing block
+  (the viewport at the canvas origin) and stays in the viewport when the page scrolls (see below); an `inline-block` is treated as
   a containing block for its out-of-flow descendants; a positioned inline element is not a
   containing block (only block-level boxes are); the box is appended to its containing block's
   children, so it paints in its containing block's stacking order (z-index applies) and is clipped by that
-  box's `overflow` and its ancestors' (§11.1.1); out-of-flow boxes do not extend the scrollable
+  box's `overflow` and its ancestors' (§11.1.1) (a `fixed` box is a child of the root box, or of a `transform`ed or `filter`ed
+  ancestor, so no other ancestor's `overflow`, `opacity`, `clip-path` or `mask` reaches it); out-of-flow boxes do not extend the scrollable
   document height; at most 10 000 per document.
+- `position: fixed` stays in the viewport: **Implemented** (part 2). The display list stays
+  scroll-independent: a fixed box and its whole subtree (its stacking context content, with its own
+  transform, opacity, filter and so on inside) sit in a `PushFixed` / `PopFixed` group in the
+  viewport coordinates layout used; the rasteriser paints the group with the page scroll taken off
+  (horizontal and vertical, at any scale), outside the clips opened around it, and the
+  `DisplayIndex` always visits its items (the rasteriser culls them against the viewport).
+  `HitMap::hit_scrolled` tests a fixed group's targets at the point minus the scroll, so
+  `View::hit_test`, the pointer (hover, links, clicks) and selection by pointer agree with what is
+  painted at any `View::scroll_y`; selection and find highlights are display items inside the
+  group and follow it. A fixed box inside a `transform`ed or `filter`ed ancestor (its containing
+  block, CSS Transforms 1 §2) scrolls with that ancestor and is not grouped, as is a fixed box
+  inside another fixed box (one group). Deviations: a fixed box inside an `<iframe>` document
+  scrolls with that frame's document, not with the frame's viewport; `will-change` and
+  `contain: paint` are not parsed, so they do not make a containing block; pointer selection that is
+  not over text (nearest-fragment mode) and scrolling a find match into view use document
+  coordinates and are wrong for text in a fixed box; the rasteriser has no horizontal page scroll in
+  `View` (the group handles an x scroll when a caller rasterises with one).
 - `z-index` and stacking contexts: **Implemented** (partial). `z-index: auto | <integer>` (not
   inherited; integers beyond the `i32` range clamp to it; fractions are invalid). Paint order per CSS 2.1
   Appendix E inside each stacking context: own background and border, negative layers (lowest
@@ -1472,7 +1490,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   content (`background-origin` `border-box` / `content-box` grow / shrink that area by the border
   / padding), while the painting area stays the box; in any other box it is `scroll`. A scrolled
   container rebuilds the display list (as for its content), a page scroll does not. Not done:
-  `position: fixed` boxes still scroll with the page (only fixed backgrounds stay). `background-blend-mode`
+  `background-blend-mode`
   and `background-clip: text` are not supported; `url()` images are described under Images. A size that would need more
   than 64 tiles paints only the first tile. Painted for block-level boxes and `inline-block`s,
   not for inline elements' own fragments; `currentcolor` in stops is resolved against the element's
