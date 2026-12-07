@@ -12,8 +12,8 @@ use crate::gradient::{
 use crate::tokenizer::Token;
 use crate::values::{ColorValue, Ctx, Length, finite, parse_color};
 use crate::{
-    BackgroundBox, BackgroundRepeat, BackgroundRepeatStyle, BackgroundSize, BackgroundSizeDim,
-    MAX_BACKGROUND_LAYERS,
+    BackgroundAttachment, BackgroundBox, BackgroundRepeat, BackgroundRepeatStyle, BackgroundSize,
+    BackgroundSizeDim, MAX_BACKGROUND_LAYERS,
 };
 
 /// One dimension of a specified `background-size`.
@@ -156,6 +156,26 @@ pub(crate) fn parse_box(toks: &[Token]) -> Option<Vec<BackgroundBox>> {
         .collect()
 }
 
+pub(crate) fn attachment_keyword(t: &Token) -> Option<BackgroundAttachment> {
+    Some(match ident_lc(t)?.as_str() {
+        "scroll" => BackgroundAttachment::Scroll,
+        "fixed" => BackgroundAttachment::Fixed,
+        "local" => BackgroundAttachment::Local,
+        _ => return None,
+    })
+}
+
+/// `background-attachment`: `[scroll | fixed | local]#`.
+pub(crate) fn parse_attachment(toks: &[Token]) -> Option<Vec<BackgroundAttachment>> {
+    layers_of(toks)?
+        .into_iter()
+        .map(|l| match l {
+            [t] => attachment_keyword(t),
+            _ => None,
+        })
+        .collect()
+}
+
 /// `background-position`: the full `<position>` syntax per layer.
 pub(crate) fn parse_position_list(toks: &[Token]) -> Option<Vec<SpecPoint>> {
     layers_of(toks)?.into_iter().map(parse_position).collect()
@@ -254,6 +274,7 @@ pub(crate) struct Layer {
     pub(crate) repeat: BackgroundRepeat,
     pub(crate) origin: BackgroundBox,
     pub(crate) clip: BackgroundBox,
+    pub(crate) attachment: BackgroundAttachment,
 }
 
 /// The parsed `background` shorthand: the colour and one [`Layer`] per comma-separated layer.
@@ -270,7 +291,7 @@ pub(crate) fn is_position_token(t: &Token) -> bool {
     position_keyword(t).is_some() || parse_pos(t).is_some()
 }
 
-/// `<bg-layer>` parts in any order: an image (`none`, a gradient or a `url()`), `<position> [ / <size> ]?`, `<repeat-style>`, an attachment keyword (ignored) and
+/// `<bg-layer>` parts in any order: an image (`none`, a gradient or a `url()`), `<position> [ / <size> ]?`, `<repeat-style>`, an attachment keyword and
 /// one or two box keywords (one sets origin and clip, two set origin then clip). The final
 /// layer may also carry the colour. Each part at most once.
 fn parse_layer(toks: &[Token], want_color: bool) -> Option<(Layer, Option<ColorValue>)> {
@@ -278,7 +299,7 @@ fn parse_layer(toks: &[Token], want_color: bool) -> Option<(Layer, Option<ColorV
     let mut position: Option<SpecPoint> = None;
     let mut size: Option<SpecBgSize> = None;
     let mut repeat: Option<BackgroundRepeat> = None;
-    let mut attachment = false;
+    let mut attachment: Option<BackgroundAttachment> = None;
     let mut boxes: Vec<BackgroundBox> = Vec::new();
     let mut color: Option<ColorValue> = None;
     let mut i = 0;
@@ -309,11 +330,11 @@ fn parse_layer(toks: &[Token], want_color: bool) -> Option<(Layer, Option<ColorV
                 image = Some(None);
                 i += 1;
             }
-            _ if matches!(word.as_deref(), Some("scroll" | "fixed" | "local")) => {
-                if attachment {
+            _ if attachment_keyword(t).is_some() => {
+                if attachment.is_some() {
                     return None;
                 }
-                attachment = true;
+                attachment = attachment_keyword(t);
                 i += 1;
             }
             _ if matches!(
@@ -391,6 +412,7 @@ fn parse_layer(toks: &[Token], want_color: bool) -> Option<(Layer, Option<ColorV
             }),
             origin,
             clip,
+            attachment: attachment.unwrap_or(BackgroundAttachment::Scroll),
         },
         color,
     ))

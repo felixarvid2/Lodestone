@@ -343,6 +343,10 @@ pub enum DisplayItem {
     /// in by subdividing the stops). With `repeat` the linear or radial shape repeats the
     /// stops outward instead of padding with the end colours (the stops are one period; a
     /// conic shape carries its period itself). At most [`MAX_GRADIENT_TILES`] tiles paint.
+    /// With `fixed` (`background-attachment: fixed`) `tile` and `shape` are in viewport
+    /// coordinates (the positioning area is the viewport) and the rasterizer moves them by the
+    /// scroll offset, so the image stays put while the page scrolls; `rect` stays in document
+    /// coordinates.
     Gradient {
         rect: Rect,
         tile: Rect,
@@ -351,6 +355,7 @@ pub enum DisplayItem {
         shape: GradientShape,
         repeat: bool,
         stops: Vec<ColorStop>,
+        fixed: bool,
     },
     /// A `background-image: url()` layer: the decoded `image` stretched to `tile` (the size and
     /// place from `background-size` and `-position` in the positioning area), repeated per
@@ -363,6 +368,8 @@ pub enum DisplayItem {
         tiling: Tiling,
         radii: CornerRadii,
         image: std::sync::Arc<lode_image::DecodedImage>,
+        /// As for [`DisplayItem::Gradient`]: `tile` is in viewport coordinates.
+        fixed: bool,
     },
     /// A `border-image` with a gradient source (CSS Backgrounds 3 §6). `rect` is the border
     /// image area (the border box grown by `border-image-outset`), the size of the gradient
@@ -659,6 +666,13 @@ struct ListBuilder {
     hit_open: Vec<(usize, Option<Extent>)>,
     /// Outline rings emitted so far for inline fragments (see [`MAX_INLINE_OUTLINES`]).
     inline_outlines: usize,
+    /// The viewport at the origin, the positioning area of `background-attachment: fixed`.
+    viewport: Rect,
+    /// The scroll offsets of the scrolled containers ([`lode_layout::LayoutTree::scroll_offsets`]).
+    scrolled: HashMap<lode_dom::NodeId, (f32, f32)>,
+    /// Open stacking contexts with a `transform` or `filter` (the box and its descendants are
+    /// inside): a `fixed` background layer is a `scroll` one there.
+    no_fixed: usize,
 }
 
 /// Most outline rings painted for inline element fragments (one per line fragment of an inline
@@ -776,7 +790,17 @@ impl ListBuilder {
         if let Some(top) = self.open.last_mut() {
             top.1 = Extent::of_rect(visible);
         }
-        self.items.extend(frame.items.iter().cloned());
+        // The frame's `fixed` background layers are relative to its own viewport, which is the
+        // top of its document here: they scroll with it.
+        self.items
+            .extend(frame.items.iter().cloned().map(|mut item| {
+                if let DisplayItem::Gradient { fixed, .. }
+                | DisplayItem::BackgroundImage { fixed, .. } = &mut item
+                {
+                    *fixed = false;
+                }
+                item
+            }));
         self.pop_group();
         self.pop_clip();
     }
@@ -1083,6 +1107,8 @@ enum Work<'a> {
     Marker(&'a lode_layout::LayoutBox, Point),
     /// A box's outline, painted after its content (and outside its overflow clip).
     Outline(DisplayItem),
+    /// Ends a transformed or filtered context (see `ListBuilder::no_fixed`).
+    EndNoFixed,
     PopLayer,
     PopTransform,
     PopFilter,
@@ -1472,6 +1498,14 @@ fn build_lists(
         saved_clips: Vec::new(),
         hit_open: Vec::new(),
         inline_outlines: 0,
+        viewport: Rect {
+            x: 0.0,
+            y: 0.0,
+            width: tree.viewport.width,
+            height: tree.viewport.height,
+        },
+        scrolled: tree.scroll_offsets.clone(),
+        no_fixed: 0,
     };
     let mut stack: Vec<Work> = tree
         .root
@@ -1573,6 +1607,10 @@ fn build_lists(
                     || !b.style.filter.is_empty()
                     || clip_shape.is_some()
                     || mask.is_some();
+                if !b.style.transform.is_empty() || !b.style.filter.is_empty() {
+                    out.no_fixed += 1;
+                    stack.push(Work::EndNoFixed);
+                }
                 let mode = b.style.mix_blend_mode;
                 if mode != lode_css::BlendMode::Normal || (b.style.isolate && !grouped) {
                     out.push_blend(mode);
@@ -1695,6 +1733,7 @@ fn build_lists(
                 };
                 out.push(item, extent);
             }
+            Work::EndNoFixed => out.no_fixed -= 1,
             Work::PopLayer
             | Work::PopTransform
             | Work::PopFilter
@@ -1795,10 +1834,35 @@ fn paint_head<'a>(
                 Some(c) => (c, CornerRadii::ZERO),
                 None => boxes.get(layer.clip),
             };
-            let (origin, _) = boxes.get(layer.origin);
+            let (mut origin, _) = boxes.get(layer.origin);
+            let mut fixed = false;
+            match layer.attachment {
+                lode_css::BackgroundAttachment::Scroll => {}
+                // The positioning area is the viewport (the initial containing block), whatever
+                // `background-origin` says; the rasterizer follows the page scroll. Inside a
+                // transformed or filtered ancestor the layer behaves like `scroll`.
+                lode_css::BackgroundAttachment::Fixed => {
+                    if out.no_fixed == 0 {
+                        origin = out.viewport;
+                        fixed = true;
+                    }
+                }
+                // The scrollable overflow area of a scroll container, which moved with the
+                // content; any other box behaves like `scroll`.
+                lode_css::BackgroundAttachment::Local => {
+                    let offset = b
+                        .node
+                        .and_then(|n| out.scrolled.get(&n))
+                        .copied()
+                        .unwrap_or((0.0, 0.0));
+                    if let Some(area) = lode_layout::scrollable_area(b, frame, offset) {
+                        origin = local_origin(layer.origin, area, &dims);
+                    }
+                }
+            }
             let item = match (gradient, image) {
-                (Some(g), _) => gradient_layer_item(g, layer, origin, clip, clip_radii),
-                (None, Some(img)) => image_layer_item(img, layer, origin, clip, clip_radii),
+                (Some(g), _) => gradient_layer_item(g, layer, origin, clip, clip_radii, fixed),
+                (None, Some(img)) => image_layer_item(img, layer, origin, clip, clip_radii, fixed),
                 (None, None) => None,
             };
             if let Some(item) = item {
@@ -2213,6 +2277,24 @@ impl BackgroundBoxes {
     }
 }
 
+/// The positioning area of a `background-attachment: local` layer: the scrollable overflow
+/// area `area` (which is the padding box extended to the content) for `background-origin:
+/// padding-box`, grown by the border for `border-box` and shrunk by the padding for
+/// `content-box`, so that the origin box keeps its relation to the padding box.
+fn local_origin(origin: lode_css::BackgroundBox, area: Rect, d: &lode_layout::Dimensions) -> Rect {
+    let neg = |e: EdgeSizes| EdgeSizes {
+        top: -e.top,
+        right: -e.right,
+        bottom: -e.bottom,
+        left: -e.left,
+    };
+    match origin {
+        lode_css::BackgroundBox::PaddingBox => area,
+        lode_css::BackgroundBox::BorderBox => area.expanded_by(d.border),
+        lode_css::BackgroundBox::ContentBox => area.expanded_by(neg(d.padding)),
+    }
+}
+
 /// A gradient layer painted in `clip` (rounded by `radii`), placed in the positioning area
 /// `origin` per the layer's size, position and repeat. `None` when the image or an area has
 /// no size.
@@ -2222,6 +2304,7 @@ fn gradient_layer_item(
     origin: Rect,
     clip: Rect,
     radii: CornerRadii,
+    fixed: bool,
 ) -> Option<DisplayItem> {
     if !(clip.width > 0.0 && clip.height > 0.0) {
         return None;
@@ -2236,6 +2319,7 @@ fn gradient_layer_item(
         shape: r.shape.translated(p.tile.x, p.tile.y),
         repeat: r.repeat,
         stops: r.stops,
+        fixed,
     })
 }
 
@@ -2248,6 +2332,7 @@ fn image_layer_item(
     origin: Rect,
     clip: Rect,
     radii: CornerRadii,
+    fixed: bool,
 ) -> Option<DisplayItem> {
     if !(clip.width > 0.0 && clip.height > 0.0) {
         return None;
@@ -2266,6 +2351,7 @@ fn image_layer_item(
         tiling: p.tiling,
         radii,
         image: std::sync::Arc::clone(image),
+        fixed,
     })
 }
 
@@ -2366,7 +2452,7 @@ fn gradient_item(
     tile: Rect,
     radii: CornerRadii,
 ) -> Option<DisplayItem> {
-    gradient_layer_item(g, &default_layer(), tile, rect, radii)
+    gradient_layer_item(g, &default_layer(), tile, rect, radii, false)
 }
 
 #[cfg(test)]
@@ -2387,6 +2473,7 @@ fn default_layer() -> lode_css::BackgroundLayerStyle {
         },
         origin: lode_css::BackgroundBox::PaddingBox,
         clip: lode_css::BackgroundBox::BorderBox,
+        attachment: lode_css::BackgroundAttachment::Scroll,
     }
 }
 
@@ -6085,6 +6172,7 @@ fn rasterize_inner(
                 tiling,
                 radii,
                 image: img,
+                fixed,
             } => {
                 if !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
                     || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
@@ -6092,8 +6180,15 @@ fn rasterize_inner(
                     continue;
                 }
                 let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+                // A fixed layer's tile is in viewport coordinates: the page scroll moves it back
+                // to the viewport.
+                let tile = if *fixed {
+                    moved(*tile, Point { x: sx, y: sy })
+                } else {
+                    *tile
+                };
                 let draw = |pm: &mut Pixmap, ts: Transform| {
-                    background_image::draw(pm, ts, *rect, *tile, *tiling, img, radii, flat);
+                    background_image::draw(pm, ts, *rect, tile, *tiling, img, radii, flat);
                 };
                 match place(clip, d, surface) {
                     Place::Skip => {}
@@ -6212,18 +6307,27 @@ fn rasterize_inner(
                 shape,
                 repeat,
                 stops,
+                fixed,
             } => {
                 if !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
                     || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
                 {
                     continue;
                 }
+                let (tile, shape) = if *fixed {
+                    (
+                        moved(*tile, Point { x: sx, y: sy }),
+                        shape.translated(sx, sy),
+                    )
+                } else {
+                    (*tile, *shape)
+                };
                 let g = GradientDraw {
                     rect: *rect,
-                    tile: *tile,
+                    tile,
                     tiling: *tiling,
                     radii,
-                    shape: *shape,
+                    shape,
                     repeat: *repeat,
                     stops,
                     flat,
@@ -6499,6 +6603,7 @@ mod tests {
             },
             document_height: 100.0,
             canvas_background: Color::WHITE,
+            scroll_offsets: Default::default(),
         }
     }
 
@@ -7312,6 +7417,7 @@ mod tests {
                 stop(0.0, Color::rgb(255, 0, 0)),
                 stop(1.0, Color::rgb(0, 0, 255)),
             ],
+            fixed: false,
         }
     }
 

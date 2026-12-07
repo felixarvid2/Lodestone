@@ -1410,7 +1410,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   element that supplied them does not paint them again. A `display: none` root generates no box
   but its `background-color` still colours the canvas (an image on it paints nothing; its `<body>`
   is not consulted). Not done: `background-clip` of the root does not apply to the canvas images
-  (they always cover it), `background-attachment` (see below).
+  (they always cover it). `background-attachment: fixed` on the root works (see below).
 - Gradient backgrounds (`background-image` and the `background` shorthand): `linear-gradient()`, `radial-gradient()`,
   `conic-gradient()` and the three `repeating-` forms: **Partial**.
   CSS Images 3 §3.1: `<angle>` (deg, grad, rad, turn, unitless 0) or `to <side-or-corner>` (default
@@ -1441,9 +1441,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the clip also clips `background-color`, with the matching inner `border-radius` radii) are
   per layer, and the `background` shorthand takes `<position> / <size>` and one or two box keywords
   (CSS Backgrounds 3 §3, lists repeat or truncate to the image count). Sizes and positions take
-  lengths and percentages only (no `calc()`). `background-attachment`, `background-blend-mode`
-  and `background-clip: text` are not supported (`scroll | fixed | local` parse in the shorthand and are
-  ignored); `url()` images are described under Images. A size that would need more
+  lengths and percentages only (no `calc()`). `background-attachment: scroll | fixed | local`
+  (CSS Backgrounds 3 §3.4) per layer, also in the shorthand: `fixed` positions the layer in the
+  viewport (the initial containing block, whatever `background-origin` says) and the rasteriser
+  moves it by the page scroll (`DisplayItem::Gradient` / `BackgroundImage` carry a `fixed` flag, so
+  one display list is right at every scroll offset and the index culls by the painting area), still
+  clipped to `background-clip`; inside an ancestor with `transform` or `filter` (and in an
+  `<iframe>`'s document, whose scroll is a translation) it behaves like `scroll`. `local` in a
+  scroll container positions the layer in the scrollable overflow area, which moves with the
+  content (`background-origin` `border-box` / `content-box` grow / shrink that area by the border
+  / padding), while the painting area stays the box; in any other box it is `scroll`. A scrolled
+  container rebuilds the display list (as for its content), a page scroll does not. Not done:
+  `position: fixed` boxes still scroll with the page (only fixed backgrounds stay). `background-blend-mode`
+  and `background-clip: text` are not supported; `url()` images are described under Images. A size that would need more
   than 64 tiles paints only the first tile. Painted for block-level boxes and `inline-block`s,
   not for inline elements' own fragments; `currentcolor` in stops is resolved against the element's
   own colour (also through `inherit`, using the parent's resolved colour).
@@ -1805,7 +1815,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (`MAX_BACKGROUND_IMAGE_TILES`; a layer needing more paints only its first tile). A broken or unloaded image
   paints nothing for its layer; the other layers and the colour still paint. Not supported: `url()` in
   `list-style-image`, `border-image-source`, `mask-image` and `content` (invalid, as before), image
-  sets, `background-attachment`, background images on inline elements' own fragments. Still to do: asynchronous loading with relayout on arrival.
+  sets, background images on inline elements' own fragments. Still to do: asynchronous loading with relayout on arrival.
   `object-fit`, `object-position`, `image-rendering` and images inserted or changed by DOM mutation
   are done for `<img>` (see Replaced elements).
 - Resource loading and networking (`lode-net`): **In progress** (phase 6). M3.1 is **Implemented**:

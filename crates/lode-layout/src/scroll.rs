@@ -151,36 +151,7 @@ fn content_extent(root: &LayoutBox, own: Point) -> Option<(f32, f32, f32, f32)> 
 /// The container `b` is, if it is one; `frame` is the document position of the content-box
 /// origin of its parent.
 fn container_of(b: &LayoutBox, frame: Point) -> Option<ScrollContainer> {
-    let node = b.node?;
-    if !is_container(b) {
-        return None;
-    }
-    let d = placed(b, frame);
-    let port = d.padding_box();
-    let (mut x0, mut y0) = (port.x, port.y);
-    let (mut x1, mut y1) = (port.x + port.width, port.y + port.height);
-    if let Some((_, _, cx1, cy1)) = content_extent(b, content_origin(b, frame)) {
-        x1 = x1.max(cx1 + d.padding.right);
-        y1 = y1.max(cy1 + d.padding.bottom);
-    }
-    x0 = finite(x0);
-    y0 = finite(y0);
-    Some(ScrollContainer {
-        node,
-        port,
-        area: Rect {
-            x: x0,
-            y: y0,
-            width: finite(x1 - x0),
-            height: finite(y1 - y0),
-        },
-        scrolls_x: scrolls(b.style.overflow_x),
-        scrolls_y: scrolls(b.style.overflow_y),
-        user_x: user_scrolls(b.style.overflow_x),
-        user_y: user_scrolls(b.style.overflow_y),
-        always_x: b.style.overflow_x == Overflow::Scroll,
-        always_y: b.style.overflow_y == Overflow::Scroll,
-    })
+    container_of_shifted(b, frame, (0.0, 0.0))
 }
 
 /// Where a scroll container is in a (possibly scrolled or sticky-shifted) tree, for painting
@@ -284,6 +255,59 @@ pub fn scroll_containers(tree: &LayoutTree) -> Vec<ScrollContainer> {
     out
 }
 
+/// The scrollable overflow area of `b` if it is a scroll container, in the coordinates of the
+/// (scrolled) tree `b` is in: `frame` is the document position of its parent's content-box
+/// origin as for [`placed`], and `offset` the scroll offset the tree was scrolled by
+/// ([`LayoutTree::scroll_offsets`]; `(0, 0)` for an unscrolled tree). The area moves with the
+/// content, so for a scrolled container it starts above and left of the padding box. `None` for a
+/// box that is not a scroll container.
+pub fn scrollable_area(b: &LayoutBox, frame: Point, offset: (f32, f32)) -> Option<Rect> {
+    // The extent is measured on the shifted content: add the offset back, then move the whole
+    // area by it again.
+    let (dx, dy) = (finite(offset.0), finite(offset.1));
+    let mut c = container_of_shifted(b, frame, (dx, dy))?;
+    c.area.x -= dx;
+    c.area.y -= dy;
+    Some(c.area)
+}
+
+/// Like `container_of` for a box whose content was moved by `-offset`: the area is the one of the
+/// unscrolled box.
+fn container_of_shifted(
+    b: &LayoutBox,
+    frame: Point,
+    offset: (f32, f32),
+) -> Option<ScrollContainer> {
+    let node = b.node?;
+    if !is_container(b) {
+        return None;
+    }
+    let d = placed(b, frame);
+    let port = d.padding_box();
+    let (x0, y0) = (port.x, port.y);
+    let (mut x1, mut y1) = (port.x + port.width, port.y + port.height);
+    if let Some((_, _, cx1, cy1)) = content_extent(b, content_origin(b, frame)) {
+        x1 = x1.max(cx1 + offset.0 + d.padding.right);
+        y1 = y1.max(cy1 + offset.1 + d.padding.bottom);
+    }
+    Some(ScrollContainer {
+        node,
+        port,
+        area: Rect {
+            x: finite(x0),
+            y: finite(y0),
+            width: finite(x1 - x0),
+            height: finite(y1 - y0),
+        },
+        scrolls_x: scrolls(b.style.overflow_x),
+        scrolls_y: scrolls(b.style.overflow_y),
+        user_x: user_scrolls(b.style.overflow_x),
+        user_y: user_scrolls(b.style.overflow_y),
+        always_x: b.style.overflow_x == Overflow::Scroll,
+        always_y: b.style.overflow_y == Overflow::Scroll,
+    })
+}
+
 /// A copy of `tree` with the content of every container in `offsets` moved up and left by its
 /// offset (CSS px, used as given after clamping to `0..=max` of the container; unknown nodes
 /// are ignored). The container's own box, border, background and clip stay where they are.
@@ -303,6 +327,7 @@ pub fn apply_scroll(tree: &LayoutTree, offsets: &HashMap<NodeId, (f32, f32)>) ->
         {
             let (dx, dy) = c.clamp(off);
             if dx != 0.0 || dy != 0.0 {
+                out.scroll_offsets.insert(node, (dx, dy));
                 // The content moves by changing the offsets of the direct content: the
                 // descendants follow. The box itself and its list marker stay.
                 shift_own_content(b, -dx, -dy, false);
