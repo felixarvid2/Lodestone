@@ -1482,6 +1482,7 @@ fn background_box(style: &ComputedStyle, rect: Rect) -> LayoutBox {
     LayoutBox {
         kind: BoxKind::AnonymousBlock,
         node: None,
+        order: 0,
         style: s,
         dimensions: Dimensions {
             content: rect,
@@ -1715,6 +1716,7 @@ fn line_box(vertical: bool, line: Line, pos: f32, start: f32, len: f32) -> Layou
     LayoutBox {
         kind: BoxKind::AnonymousBlock,
         node: None,
+        order: 0,
         style,
         dimensions,
         children: Vec::new(),
@@ -1737,6 +1739,7 @@ fn internal_box(
     let mut b = LayoutBox {
         kind: node.kind,
         node: node.node,
+        order: node.order,
         style: internal_style(node),
         dimensions: Dimensions {
             content: Rect {

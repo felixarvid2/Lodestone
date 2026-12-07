@@ -1869,6 +1869,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             layout: LayoutBox {
                 kind: b.kind,
                 node: b.node,
+                order: b.order,
                 style: b.style.clone(),
                 dimensions: dims,
                 children: st.children,

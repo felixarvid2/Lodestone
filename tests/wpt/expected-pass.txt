@@ -342,6 +342,9 @@ css/css-grid/subgrid/writing-directions-002.html
 css/css-position/overlay/backdrop-outside-top-layer.html
 css/css-position/position-absolute-semi-replaced-stretch-input.html
 css/css-position/position-absolute-semi-replaced-stretch-other.html
+css/css-position/position-relative-table-tbody-top.html
+css/css-position/position-relative-table-td-left.html
+css/css-position/position-relative-table-thead-left.html
 css/css-position/sticky/position-sticky-fixed-ancestor-003.html
 css/css-position/sticky/position-sticky-in-fixed-container.html
 css/css-position/sticky/position-sticky-rtl.html

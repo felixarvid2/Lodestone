@@ -408,6 +408,7 @@ fn pattern_segments_are_capped() {
 
 fn outline_box(style: ComputedStyle, rect: Rect) -> LayoutBox {
     LayoutBox {
+        order: 0,
         kind: BoxKind::Block,
         node: None,
         style: Box::new(style),
