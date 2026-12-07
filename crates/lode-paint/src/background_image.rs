@@ -5,7 +5,9 @@
 //! only inside the painting area `rect`, through its rounded edge when `border-radius` applies
 //! (an anti-aliased mask, like gradient layers).
 //! - `repeat` and `round` (the tiles touch) are one `SpreadMode::Repeat` pattern over the whole
-//!   area, so the number of tiles does not matter; an axis with `no-repeat` limits the painted
+//!   area, so the number of tiles does not matter; a scaled image whose tiles all start on device
+//!   pixels (and that has at most 64 per axis) is painted tile by tile instead, so that
+//!   filtering does not blend the opposite edge of the image into the tile's edge pixels; an axis with `no-repeat` limits the painted
 //!   region to that one tile on that axis (so, with a fractional tile edge, bilinear filtering
 //!   blends a half pixel of the opposite edge there: a known, tiny deviation).
 //! - `space` leaves gaps, so the tiles are painted one by one, each a clamped pattern, at most
@@ -54,6 +56,45 @@ pub(crate) fn draw(
     let Some(src) = PixmapRef::from_bytes(image.rgba(), image.width(), image.height()) else {
         return;
     };
+    // A scaled, repeating image sampled as one `Repeat` pattern blends the opposite edge into the
+    // first and last pixels of every tile (bilinear filtering wraps around); painted tile by tile
+    // with padded edges it does not. The tiles are separate fills, so this is only done when
+    // their edges fall on device pixels (no seams) and there are few enough of them.
+    let on_pixel = |v: f32, k: f32| ((v * k) - (v * k).round()).abs() < 1e-3;
+    let (kx, ky) = (ts.sx.abs(), ts.sy.abs());
+    let scaled = (tile.width - image.width() as f32).abs() > 1e-3
+        || (tile.height - image.height() as f32).abs() > 1e-3;
+    let by_tile = scaled
+        && (tiling.repeat_x || tiling.repeat_y)
+        && ts.kx == 0.0
+        && ts.ky == 0.0
+        && [
+            tile.x,
+            tile.y,
+            tile.width,
+            tile.height,
+            tiling.step_x,
+            tiling.step_y,
+        ]
+        .iter()
+        .zip([kx, ky, kx, ky, kx, ky])
+        .all(|(&v, k)| on_pixel(v, k))
+        && (!tiling.repeat_x || (rect.width / tiling.step_x).ceil() + 1.0 <= 64.0)
+        && (!tiling.repeat_y || (rect.height / tiling.step_y).ceil() + 1.0 <= 64.0);
+    // Values that are on device pixels up to float noise are made exact: the sampled colours
+    // then do not depend on the noise.
+    let snap = |v: f32, k: f32| if by_tile { (v * k).round() / k } else { v };
+    let tile = Rect {
+        x: snap(tile.x, kx),
+        y: snap(tile.y, ky),
+        width: snap(tile.width, kx),
+        height: snap(tile.height, ky),
+    };
+    let tiling = Tiling {
+        step_x: snap(tiling.step_x, kx),
+        step_y: snap(tiling.step_y, ky),
+        ..tiling
+    };
     let mask = if radii.is_zero() {
         None
     } else {
@@ -92,7 +133,8 @@ pub(crate) fn draw(
     let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
     // `space` is the only mode where the step exceeds the tile.
     let gap = |step: f32, size: f32, repeat: bool| repeat && step > size * (1.0 + 1e-6);
-    if !gap(tiling.step_x, tile.width, tiling.repeat_x)
+    if !by_tile
+        && !gap(tiling.step_x, tile.width, tiling.repeat_x)
         && !gap(tiling.step_y, tile.height, tiling.repeat_y)
     {
         let (x0, x1) = if tiling.repeat_x {

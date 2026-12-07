@@ -105,7 +105,12 @@ In place or being built:
     with one scan each. The work is therefore bounded by 128 x lines (plus 128 x 128 per
     placed block). A float after text is laid out ahead and the text laid out a second time to
     put the float beside its last line, at most `MAX_FLOAT_RELAYOUTS` (256) times per layout
-    pass; further floats go below the text. Heights, widths and negative margins of floats are
+    pass; further floats go below the text. The same budget bounds the second layout of a block
+    that establishes a formatting context beside floats (done when the floats starting below its
+    top edge leave it less room once its height is known; a block is laid out at most twice and
+    nested ones draw on the shared per-pass budget, so nesting cannot multiply the work). A line
+    with an atomic inline re-matches the floats once per atomic piece (a scan of at most 128).
+    Heights, widths and negative margins of floats are
     finite and non-negative in the rectangles used, so a huge float only moves lines to a huge
     but finite y. Pathological tests: 128 floats with 10 000 lines, huge heights, negative margins.
   - `clear`: a cleared box scans the floats of its block formatting context once (at most 128) for the lowest
@@ -291,6 +296,11 @@ In place or being built:
   - Colour functions: `color-mix()` nests at most 8 levels (`MAX_MIX_DEPTH`; deeper is invalid) and
     takes exactly two operands, so parsing stays linear per level; all components are checked finite
     or clamped before conversion, which is a fixed number of matrix products with no loops.
+  - Relative colours (`rgb(from ...)` etc.): at most 8 nested origins (`MAX_RELATIVE_DEPTH`) and 256
+    tokens for one whose origin is `currentcolor` (`MAX_RELATIVE_TOKENS`, kept per declaration and
+    per inherited background/border colour); the `calc()` inside them keeps the usual 16-level and
+    64-term caps. `calc()` in media-query length features is the same parser (no extra loops); a
+    `calc()` gradient position keeps at most two distinct units besides the percentage.
   - `clip-path`: a `polygon()` with more than 1024 points (`lode_css::MAX_CLIP_PATH_POINTS`) makes
     the declaration invalid; `url()`, `path()` and the SVG boxes are invalid. Resolved coordinates
     and radii are clamped to ±1e7 px and non-finite values to 0. A clip-path group is one offscreen
@@ -484,6 +494,12 @@ In place or being built:
   computed image size is capped at `lode_paint::MAX_TILE_SIZE` (10^7 px), a zero or non-finite
   size paints no image, and `round` / `space` only compute a tile count with floating-point
   arithmetic (no allocation per tile), so a tiny size under them hits the same 64-tile cap.
+  `background-clip: text` collects at most `MAX_TEXT_CLIP_GLYPHS` (65 536) glyphs from at most
+  `MAX_TEXT_CLIP_BOXES` (16 384) boxes of the element's subtree (iteratively, no recursion); text
+  past either cap is not part of the clip. The group is a clip-path group, so it is bounded by the
+  layer pixel and depth caps like any other. A scaled `url()` image whose tiles all start on device
+  pixels is painted tile by tile when there are at most 64 tiles per axis (else as one repeating
+  pattern).
   `background-image: url()` layers: a `url()` longer than 8192 bytes is invalid; the images load
   through the `<img>` loader with its policy and page caps (1024 distinct URLs, 128 MiB encoded,
   512 MiB decoded, one decode per URL, the `url()`s collected from the layout tree after each

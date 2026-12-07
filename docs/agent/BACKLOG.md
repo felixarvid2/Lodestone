@@ -1503,12 +1503,18 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   ancestor's opacity/clip-path/mask/overflow does not apply to a fixed box (layout tree);
   nearest-fragment selection and find scroll-into-view use document coordinates for fixed text;
   `will-change` and `contain: paint` are not parsed.
-- [ ] (claimed: claude) `background-image-cover-attachment-001` (12 pixels differ) and
+- [x] `background-image-cover-attachment-001` (12 pixels differ) and
   `background-attachment-local-hidden` (translucent border with `border-radius`, 3992 pixels).
-- [ ] (claimed: claude) `background-clip: text`, `calc()` in gradient positions and `round()` with percentages in
+  Done (wave 41, B1): both pass (the `local` layer of a scroll container is painted in its padding
+  box; equal solid borders are one ring).
+- [x] `background-clip: text`, `calc()` in gradient positions and `round()` with percentages in
   `background-size` (WPT `clip-text-on-body-not-propagated-to-root`,
   `calc-background-image-gradient-1`, `calc-background-size-round-percentage`).
-- [ ] Flex and grid items paint atomically (Flexbox 1 §4.2, like inline-blocks), keeping
+  Done (wave 41): `background-clip: text` (B1: the glyphs of the box and its descendants as one
+  clip group; the root takes `border-box`; decorations, shadows and transformed descendants are
+  not part of the clip) and `calc()` in gradient and background positions (V1). Not done:
+  `calc()` and `round()` with percentages in `background-size`.
+- [ ] (claimed: claude) Flex and grid items paint atomically (Flexbox 1 §4.2, like inline-blocks), keeping
   contained flex/grid containers' overflowing items under later blocks (`container_units` tests).
 - [x] WPT-driven fixes, margin collapsing and clearance.
   Done: floats count in their parent's min/max-content widths, block-level replaced elements
@@ -1537,8 +1543,12 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   with `currentcolor` resolved late), `:visited`, animations and `@keyframes` (`important-prop`,
   `revert-layer-010`/`011`), ICC profiles in PNGs (`tagged-images-001`), `@import layer()`; the
   important style attribute is its own layer for `revert-layer`.
-- [ ] (claimed: claude) Relative colour syntax (`rgb(from ...)`, `lab(from ...)`, ...) with `currentcolor` resolved
+- [x] Relative colour syntax (`rgb(from ...)`, `lab(from ...)`, ...) with `currentcolor` resolved
   at used-value time (WPT `relative-currentcolor-lab-01`, `relative-currentcolor-rgb-01`).
+  Done (wave 41, V1): `from <color>` in every colour function, channel keywords in `calc()`,
+  nested origins (8 deep), `currentcolor` origins resolved per element (inherited unresolved by
+  `background-color` and the border colours). Not done: angle units in hue `calc()`,
+  `currentcolor` inside `color-mix()`.
 - [x] WPT `css-cascade/all-prop-002`: the cascade is right but an absolutely positioned block
   lands below the preceding inline content instead of where the reference has it; find the
   layout cause (static position of out-of-flow boxes among inline content).
@@ -1569,12 +1579,30 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   `position: sticky` left/right/margins tests; static positions with `text-wrap: balance` and in
   right-to-left flex containers; subgrid and `grid-lanes` (`column-subgrid-auto-fill-007` passed
   only while `inline grid` was invalid).
-- [ ] (claimed: claude) WPT-driven fixes, floats: the failing `css/CSS2/floats` and
+- [x] WPT-driven fixes, floats: the failing `css/CSS2/floats` and
   `css/CSS2/floats-clear` tests.
-- [ ] (claimed: claude) WPT-driven fixes, backgrounds: the failing `css/css-backgrounds` tests
+  Done (wave 41, F1 and the lead): lines with atomics taller than their strut matched against the
+  floats over their height, zero-height and empty-margin-box floats, BFC boxes avoiding floats
+  by their border box and relaid out for floats beside their height, floats wider than their
+  block (rule 3), float rule 5. css/CSS2/floats 23 -> 33 of 37. Remaining: floats inside inline
+  flow (`floats-placement-vertical-001a/b`, `floats-149`), clearance-like separation of a BFC
+  margin from a float (`new-fc-separates-from-float-3`, `margin-collapse-033`),
+  `floats-wrap-bfc-004`, the multicol float tests.
+- [x] WPT-driven fixes, backgrounds: the failing `css/css-backgrounds` tests
   (with the two background items above).
-- [ ] (claimed: claude) WPT-driven fixes, values and colour: the failing `css/css-values` and
+  Done (wave 41, B1): see the two background items above; scaled repeating `url()` tiles painted
+  tile by tile (up to 64 per axis). css-backgrounds 16 -> 19 of 37; the SVG `background-size`
+  tests need SVG images.
+- [x] WPT-driven fixes, values and colour: the failing `css/css-values` and
   `css/css-color` tests (with relative colour syntax above).
+  Done (wave 41, V1): relative colours, percentages that cancel in `calc()` still count as
+  percentages, unknown-basis percentage `min-*` as 0, `calc()` in media query lengths and
+  positions. css-values 15 -> 21, css-color 33 -> 35 of 37. Remaining: `attr()`, `ic` and
+  vertical `ch`, `calc-size()`. WPT 759 -> 780 for the wave.
+- [ ] (claimed: claude) WPT-driven fixes, flexbox: the failing `css/css-flexbox` tests (with
+  flex and grid items painting atomically above).
+- [ ] (claimed: claude) WPT-driven fixes, text: the failing `css/css-text` and `css/CSS2/text`
+  tests.
 - [ ] WPT-driven fixes: pick a failing group from `LODE_WPT_VERBOSE=1` output (tables and
   `border-spacing`, absolute positioning, floats and clearance, `line-height` with Ahem, vertical
   writing modes, images and backgrounds), fix the cause, and raise `BASELINE` and the pass list.

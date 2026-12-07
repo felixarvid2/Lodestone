@@ -27,6 +27,7 @@
 use std::sync::Arc;
 
 use crate::Viewport;
+use crate::calc::{CalcValue, Lin, parse_math};
 use crate::parser::skip_block;
 use crate::tokenizer::Token;
 use crate::values::{Ctx, Length, parse_length};
@@ -316,6 +317,8 @@ impl Cmp {
 #[derive(Copy, Clone, Debug, PartialEq)]
 enum Operand {
     Dim(Length),
+    /// A `calc()` of lengths, resolved like a length and clamped to be non-negative.
+    Calc(Lin),
     Ratio(f64, f64),
     /// A non-negative `<integer>` (`color`, `color-index`, `monochrome`).
     Int(f64),
@@ -368,6 +371,17 @@ fn eval_compare(f: Feature, op: Cmp, o: Operand, env: Env) -> Tri {
             // Lengths resolve through the cascade's own unit logic (against the initial font
             // in media queries, the container's font in container queries).
             Tri::of(op.holds(f64::from(side), f64::from(l.resolve(&env.ctx()))))
+        }
+        (
+            Feature::Width | Feature::Height | Feature::InlineSize | Feature::BlockSize,
+            Operand::Calc(l),
+        ) => {
+            let Some(side) = env.size(f) else {
+                return Tri::Unknown;
+            };
+            // A negative `calc()` is clamped to 0 (CSS Values 4 §10.1, range clamping).
+            let v = crate::cascade::lin_px(&l, &env.ctx()).max(0.0);
+            Tri::of(op.holds(f64::from(side), f64::from(v)))
         }
         (Feature::AspectRatio, Operand::Ratio(n, d)) => {
             // w/h against n/d by cross-multiplication, so a zero part needs no special case
@@ -685,6 +699,12 @@ fn parse_in_parens(toks: &[Token], depth: usize) -> Option<(Cond, usize)> {
 fn parse_operand(feature: Feature, t: &[Token]) -> Option<Operand> {
     match feature {
         Feature::Width | Feature::Height | Feature::InlineSize | Feature::BlockSize => match t {
+            [Token::Function(_), ..] => match parse_math(t)? {
+                CalcValue::Dim(c) if c.is_plain() && !c.has_percent() => {
+                    Some(Operand::Calc(c.value))
+                }
+                _ => None,
+            },
             [tok] => parse_length(tok).map(Operand::Dim),
             _ => None,
         },
@@ -1115,6 +1135,23 @@ mod tests {
         assert!(m("screen and, screen", d()));
         assert!(!m("screen and,", d()));
         assert!(!m(",", d()));
+    }
+
+    #[test]
+    fn calc_in_length_features() {
+        // A negative calc() is clamped to 0, where a negative length is invalid.
+        assert!(m("(min-width: calc(-100px))", d()));
+        assert!(!m("(max-width: calc(-100px))", d()));
+        assert!(m("(max-width: calc(0px - 5px)) or (min-width: 0px)", d()));
+        assert!(!m("(min-width: -100px)", d()));
+        assert!(m("(width: calc(100px * 8))", d()));
+        assert!(m("(width >= calc(50vw + 1em))", d()));
+        assert!(m("(min-width: calc(2 * 3em + 100px))", d()));
+        assert!(!m("(min-width: calc(1000px - 100px))", d()));
+        // Percentages and non-lengths are invalid, so the query is false.
+        assert!(!m("(min-width: calc(10% + 1px))", d()));
+        assert!(!m("(min-width: calc(1))", d()));
+        assert!(!m("(min-width: calc(1px + ))", d()));
     }
 
     #[test]

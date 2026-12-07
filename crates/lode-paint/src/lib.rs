@@ -73,7 +73,7 @@ pub mod transform;
 
 pub use background::MAX_TILE_SIZE;
 pub use border_image::MAX_BORDER_IMAGE_TILES;
-pub use clip_path::ClipShape;
+pub use clip_path::{ClipShape, TextRun};
 pub use filter::{
     MAX_FILTER_BLUR, MAX_FILTER_BLURS, MAX_FILTER_OFFSET, MAX_FILTER_PIXELS, MAX_FILTER_WORK,
     filter_bounds, filter_growth,
@@ -849,7 +849,8 @@ impl ListBuilder {
 
     /// Opens a clip-path group. Hit testing sees the shape as a clip around the group.
     fn push_clip_path(&mut self, shape: ClipShape) {
-        if self.record_hits {
+        // A text clip (`background-clip: text`) only cuts a background; the box's hit area stays.
+        if self.record_hits && !matches!(shape, ClipShape::Text { .. }) {
             self.hits.push(DisplayItem::PushClipPath {
                 bounds: Rect::default(),
                 shape: Box::new(shape.clone()),
@@ -990,7 +991,12 @@ impl ListBuilder {
         let transform = matches!(self.items.get(idx), Some(DisplayItem::PushTransform { .. }));
         let filter = matches!(self.items.get(idx), Some(DisplayItem::PushFilter { .. }));
         if matches!(self.items.get(idx), Some(DisplayItem::PushClipPath { .. })) {
-            self.hit_clip(DisplayItem::PopClipPath);
+            if !matches!(
+                self.items.get(idx),
+                Some(DisplayItem::PushClipPath { shape, .. }) if matches!(**shape, ClipShape::Text { .. })
+            ) {
+                self.hit_clip(DisplayItem::PopClipPath);
+            }
             let bounds = match self.items.get(idx) {
                 Some(DisplayItem::PushClipPath { shape, .. }) => shape.bounds(),
                 _ => None,
@@ -1896,75 +1902,7 @@ fn paint_head<'a>(
         push_shadows(out, b, rect, radii, false);
     }
     if has_area {
-        let boxes = BackgroundBoxes::of(&dims, rect, radii);
-        // The colour is clipped to the last layer's `background-clip`.
-        let (crect, cradii) = boxes.get(b.style.background_color_clip);
-        if !b.style.background_color.is_transparent() && crect.width > 0.0 && crect.height > 0.0 {
-            let color = b.style.background_color;
-            out.push(
-                if cradii.is_zero() {
-                    DisplayItem::SolidRect { rect: crect, color }
-                } else {
-                    DisplayItem::RoundedRect {
-                        rect: crect,
-                        color,
-                        radii: cradii,
-                    }
-                },
-                Extent::of_rect(crect),
-            );
-        }
-        // Image layers (gradients and `url()` images) paint over the colour, the last layer
-        // lowest. A `url()` whose image is not loaded paints nothing.
-        let mut gradients = b.style.background_image.iter();
-        let mut layers = Vec::with_capacity(b.style.background_layers.len());
-        for (i, layer) in b.style.background_layers.iter().enumerate() {
-            if layer.has_image {
-                layers.extend(gradients.next().map(|g| (layer, Some(g), None)));
-            } else if let Some(url) = b.style.background_urls.get(i).and_then(Option::as_ref) {
-                layers.push((layer, None, images.get(url)));
-            }
-        }
-        for (layer, gradient, image) in layers.into_iter().rev() {
-            let (clip, clip_radii) = match canvas {
-                Some(c) => (c, CornerRadii::ZERO),
-                None => boxes.get(layer.clip),
-            };
-            let (mut origin, _) = boxes.get(layer.origin);
-            let mut fixed = false;
-            match layer.attachment {
-                lode_css::BackgroundAttachment::Scroll => {}
-                // The positioning area is the viewport (the initial containing block), whatever
-                // `background-origin` says; the rasterizer follows the page scroll. Inside a
-                // transformed or filtered ancestor the layer behaves like `scroll`.
-                lode_css::BackgroundAttachment::Fixed => {
-                    if out.no_fixed == 0 {
-                        origin = out.viewport;
-                        fixed = true;
-                    }
-                }
-                // The scrollable overflow area of a scroll container, which moved with the
-                // content; any other box behaves like `scroll`.
-                lode_css::BackgroundAttachment::Local => {
-                    let offset = b
-                        .node
-                        .and_then(|n| out.scrolled.get(&n))
-                        .copied()
-                        .unwrap_or((0.0, 0.0));
-                    if let Some(area) = lode_layout::scrollable_area(b, frame, offset) {
-                        origin = local_origin(layer.origin, area, &dims);
-                    }
-                }
-            }
-            let item = match (gradient, image) {
-                (Some(g), _) => gradient_layer_item(g, layer, origin, clip, clip_radii, fixed),
-                (None, Some(img)) => image_layer_item(img, layer, origin, clip, clip_radii, fixed),
-                (None, None) => None,
-            };
-            if let Some(item) = item {
-                out.push(item, Extent::of_rect(clip));
-            }
-        }
+        paint_backgrounds(out, b, frame, canvas, images, (&dims, rect, radii));
     }
     if has_area {
         // Inset shadows paint above the background and below the border.
@@ -2333,6 +2271,219 @@ fn push_shadows(
     }
 }
 
+/// The background colour and image layers of `b` (see [`paint_head`]). Kept out of
+/// `paint_head` so its locals do not grow that frame.
+#[inline(never)]
+fn paint_backgrounds(
+    out: &mut ListBuilder,
+    b: &lode_layout::LayoutBox,
+    frame: Point,
+    canvas: Option<Rect>,
+    images: &BackgroundImages,
+    (dims, rect, radii): (&lode_layout::Dimensions, Rect, CornerRadii),
+) {
+    let boxes = BackgroundBoxes::of(dims, rect, radii);
+    // A `local` layer of a scroll container is painted in the scrollable area, not under
+    // the border (CSS Backgrounds 3 §3.10): its painting area is cut to the padding box.
+    let scroller = b.node.is_some() && lode_layout::scrollable_area(b, frame, (0.0, 0.0)).is_some();
+    let area_of = |layer_clip: lode_css::BackgroundBox, a: lode_css::BackgroundAttachment| {
+        if scroller
+            && a == lode_css::BackgroundAttachment::Local
+            && layer_clip == lode_css::BackgroundBox::BorderBox
+        {
+            lode_css::BackgroundBox::PaddingBox
+        } else {
+            layer_clip
+        }
+    };
+    // The colour is clipped to the last layer's `background-clip`, and follows its
+    // attachment.
+    let color_clip = b
+        .style
+        .background_layers
+        .last()
+        .map_or(b.style.background_color_clip, |l| {
+            area_of(b.style.background_color_clip, l.attachment)
+        });
+    // `background-clip: text` of a layer: the glyphs of the box's text and its
+    // descendants' (found only when a layer needs them). The root box's backgrounds are the
+    // canvas', where `text` is the border box.
+    let text_layers = canvas.is_none()
+        && (color_clip == lode_css::BackgroundBox::Text
+            || b.style
+                .background_layers
+                .iter()
+                .any(|l| l.clip == lode_css::BackgroundBox::Text));
+    let runs = if text_layers {
+        text_runs(b, frame)
+    } else {
+        Vec::new()
+    };
+    // The painting area of a text clip is the text, wherever it overflows the box: the border
+    // box grown to the text (square corners).
+    let text_box = clip_path::runs_bounds(&runs);
+    let area = |which: lode_css::BackgroundBox| {
+        let (r, radii) = boxes.get(which);
+        match (which, text_box) {
+            (lode_css::BackgroundBox::Text, Some(t)) if canvas.is_none() => {
+                let (x0, y0) = (r.x.min(t.x), r.y.min(t.y));
+                let (x1, y1) = (
+                    (r.x + r.width).max(t.x + t.width),
+                    (r.y + r.height).max(t.y + t.height),
+                );
+                (
+                    Rect {
+                        x: x0,
+                        y: y0,
+                        width: x1 - x0,
+                        height: y1 - y0,
+                    },
+                    CornerRadii::ZERO,
+                )
+            }
+            _ => (r, radii),
+        }
+    };
+    let (crect, cradii) = area(color_clip);
+    if !b.style.background_color.is_transparent() && crect.width > 0.0 && crect.height > 0.0 {
+        let color = b.style.background_color;
+        let text = color_clip == lode_css::BackgroundBox::Text && canvas.is_none();
+        if !text || open_text_clip(out, &runs) {
+            out.push(
+                if cradii.is_zero() {
+                    DisplayItem::SolidRect { rect: crect, color }
+                } else {
+                    DisplayItem::RoundedRect {
+                        rect: crect,
+                        color,
+                        radii: cradii,
+                    }
+                },
+                Extent::of_rect(crect),
+            );
+            if text {
+                out.pop_group();
+            }
+        }
+    }
+    // Image layers (gradients and `url()` images) paint over the colour, the last layer
+    // lowest. A `url()` whose image is not loaded paints nothing.
+    let mut gradients = b.style.background_image.iter();
+    let mut layers = Vec::with_capacity(b.style.background_layers.len());
+    for (i, layer) in b.style.background_layers.iter().enumerate() {
+        if layer.has_image {
+            layers.extend(gradients.next().map(|g| (layer, Some(g), None)));
+        } else if let Some(url) = b.style.background_urls.get(i).and_then(Option::as_ref) {
+            layers.push((layer, None, images.get(url)));
+        }
+    }
+    for (layer, gradient, image) in layers.into_iter().rev() {
+        let (clip, clip_radii) = match canvas {
+            Some(c) => (c, CornerRadii::ZERO),
+            None => area(area_of(layer.clip, layer.attachment)),
+        };
+        let (mut origin, _) = boxes.get(layer.origin);
+        let mut fixed = false;
+        match layer.attachment {
+            lode_css::BackgroundAttachment::Scroll => {}
+            // The positioning area is the viewport (the initial containing block), whatever
+            // `background-origin` says; the rasterizer follows the page scroll. Inside a
+            // transformed or filtered ancestor the layer behaves like `scroll`.
+            lode_css::BackgroundAttachment::Fixed => {
+                if out.no_fixed == 0 {
+                    origin = out.viewport;
+                    fixed = true;
+                }
+            }
+            // The scrollable overflow area of a scroll container, which moved with the
+            // content; any other box behaves like `scroll`.
+            lode_css::BackgroundAttachment::Local => {
+                let offset = b
+                    .node
+                    .and_then(|n| out.scrolled.get(&n))
+                    .copied()
+                    .unwrap_or((0.0, 0.0));
+                if let Some(area) = lode_layout::scrollable_area(b, frame, offset) {
+                    origin = local_origin(layer.origin, area, dims);
+                }
+            }
+        }
+        let item = match (gradient, image) {
+            (Some(g), _) => gradient_layer_item(g, layer, origin, clip, clip_radii, fixed),
+            (None, Some(img)) => image_layer_item(img, layer, origin, clip, clip_radii, fixed),
+            (None, None) => None,
+        };
+        if let Some(item) = item {
+            let text = layer.clip == lode_css::BackgroundBox::Text && canvas.is_none();
+            if !text || open_text_clip(out, &runs) {
+                out.push(item, Extent::of_rect(clip));
+                if text {
+                    out.pop_group();
+                }
+            }
+        }
+    }
+}
+
+/// Most glyphs one `background-clip: text` box collects; further text is not part of the clip.
+const MAX_TEXT_CLIP_GLYPHS: usize = 1 << 16;
+/// Most boxes one `background-clip: text` box visits when it looks for its text.
+const MAX_TEXT_CLIP_BOXES: usize = 1 << 14;
+
+/// The text of `b` and of all its descendants as glyph runs in document px (`frame` is the
+/// content-box origin of `b`'s parent): the area `background-clip: text` paints in. Text of
+/// `visibility: hidden` boxes and fully transparent (`opacity: 0`) inline text is left out; text
+/// decorations, emphasis marks and shadows are not part of the area, and neither are the effects of
+/// transforms of descendants (their text stays where it was laid out).
+fn text_runs(b: &lode_layout::LayoutBox, frame: Point) -> Vec<TextRun> {
+    let mut runs = Vec::new();
+    let (mut glyphs, mut boxes) = (0usize, 0usize);
+    let mut stack = vec![(b, frame)];
+    while let Some((b, frame)) = stack.pop() {
+        boxes += 1;
+        if boxes > MAX_TEXT_CLIP_BOXES {
+            break;
+        }
+        let own = lode_layout::content_origin(b, frame);
+        // Pushed in reverse so that the runs come out in tree order.
+        stack.extend(b.children.iter().rev().map(|c| (c, own)));
+        for line in b.lines.iter().rev() {
+            stack.extend(line.atomics.iter().rev().map(|a| (&a.layout, own)));
+        }
+        for f in b.lines.iter().flat_map(|l| &l.fragments) {
+            if !f.visible || f.glyphs.is_empty() || sane_opacity(f.opacity) <= 0.0 {
+                continue;
+            }
+            if glyphs + f.glyphs.len() > MAX_TEXT_CLIP_GLYPHS {
+                return runs;
+            }
+            glyphs += f.glyphs.len();
+            runs.push(TextRun {
+                origin: Point {
+                    x: own.x + f.origin.x,
+                    y: own.y + f.origin.y,
+                },
+                font_size: f.font_size,
+                glyphs: f.glyphs.clone(),
+                skew: f.skew,
+            });
+        }
+    }
+    runs
+}
+
+/// Opens a group that is cut to the glyphs `runs` (the caller closes it with `pop_group`).
+/// `false` (nothing opened) when there is no text: the layer paints nowhere.
+fn open_text_clip(out: &mut ListBuilder, runs: &[TextRun]) -> bool {
+    if runs.is_empty() {
+        return false;
+    }
+    out.push_clip_path(ClipShape::Text {
+        runs: runs.to_vec(),
+    });
+    true
+}
+
 /// The border, padding and content boxes of a box with the rounded corners each has
 /// (CSS Backgrounds 3 §5.2: the inner radii are the outer ones minus the border and padding).
 struct BackgroundBoxes {
@@ -2366,9 +2517,10 @@ impl BackgroundBoxes {
 
     fn get(&self, which: lode_css::BackgroundBox) -> (Rect, CornerRadii) {
         match which {
-            lode_css::BackgroundBox::BorderBox => self.border,
             lode_css::BackgroundBox::PaddingBox => self.padding,
             lode_css::BackgroundBox::ContentBox => self.content,
+            // The text clip is cut out of the border box.
+            lode_css::BackgroundBox::BorderBox | lode_css::BackgroundBox::Text => self.border,
         }
     }
 }
@@ -2385,7 +2537,8 @@ fn local_origin(origin: lode_css::BackgroundBox, area: Rect, d: &lode_layout::Di
         left: -e.left,
     };
     match origin {
-        lode_css::BackgroundBox::PaddingBox => area,
+        // `text` is not an origin; the parser never produces it there.
+        lode_css::BackgroundBox::PaddingBox | lode_css::BackgroundBox::Text => area,
         lode_css::BackgroundBox::BorderBox => area.expanded_by(d.border),
         lode_css::BackgroundBox::ContentBox => area.expanded_by(neg(d.padding)),
     }
@@ -3945,6 +4098,9 @@ impl ClipStack {
     }
 }
 
+/// A clip-path shape and, for a text shape, its glyph outlines in document px.
+type ClipCut = (ClipShape, Vec<Path>);
+
 /// An offscreen layer: `ox`, `oy` are its top-left in main-frame device px.
 struct Surface {
     pm: Pixmap,
@@ -3960,7 +4116,7 @@ struct Surface {
     blend: tiny_skia::BlendMode,
     /// Set for the surface of a clip-path group: the shape (document px) its content is cut to
     /// before compositing, and the device px per CSS px and scroll it is placed with.
-    clip_path: Option<(ClipShape, f32, (f32, f32))>,
+    clip_path: Option<(ClipCut, f32, (f32, f32))>,
     /// Set for the surface of a mask group: the layers, the device px per CSS px and the scroll
     /// it is placed with.
     mask: Option<(Vec<MaskLayer>, f32, (f32, f32))>,
@@ -4185,7 +4341,7 @@ impl LayerStack {
         &mut self,
         main: &Pixmap,
         bounds: Rect,
-        shape: &ClipShape,
+        (shape, outline): (&ClipShape, Vec<Path>),
         scale: f32,
         scroll: (f32, f32),
         clip: Option<IRect>,
@@ -4243,7 +4399,7 @@ impl LayerStack {
             composite: None,
             filter: None,
             blend: tiny_skia::BlendMode::SourceOver,
-            clip_path: Some((shape.clone(), scale, scroll)),
+            clip_path: Some(((shape.clone(), outline), scale, scroll)),
             mask: None,
         });
         self.groups.push(Group::Layer);
@@ -4549,12 +4705,12 @@ impl LayerStack {
                     if let Some((filters, scale)) = layer.filter.take() {
                         filter::apply(&mut layer.pm, &filters, scale);
                     }
-                    if let Some((shape, scale, (sx, sy))) = layer.clip_path.take() {
+                    if let Some(((shape, outline), scale, (sx, sy))) = layer.clip_path.take() {
                         // Document px to the surface's pixels.
                         let ts = Transform::from_scale(scale, scale)
                             .pre_translate(-sx, -sy)
                             .post_translate(-(layer.ox as f32), -(layer.oy as f32));
-                        shape.apply(&mut layer.pm, ts);
+                        shape.apply(&mut layer.pm, ts, &outline);
                     }
                     if let Some((layers, scale, (sx, sy))) = layer.mask.take() {
                         let ts = Transform::from_scale(scale, scale)
@@ -6079,7 +6235,17 @@ fn rasterize_inner(
             }
             DisplayItem::PushClipPath { bounds, shape } => {
                 let clip = clips.current(layers.surfaces.len());
-                layers.push_clip_path(&pm, *bounds, shape, scale, (sx, sy), clip);
+                // The glyph outlines of a text clip need the fonts: built here.
+                let outline = match &**shape {
+                    ClipShape::Text { runs } => clip_path::outline(runs, |g, size, skew| {
+                        cache
+                            .entry((g.font, g.glyph_id, size.to_bits(), skew.to_bits()))
+                            .or_insert_with(|| glyph_path(fonts, g.font, g.glyph_id, size, skew))
+                            .clone()
+                    }),
+                    _ => Vec::new(),
+                };
+                layers.push_clip_path(&pm, *bounds, (shape, outline), scale, (sx, sy), clip);
                 continue;
             }
             DisplayItem::PushMask {

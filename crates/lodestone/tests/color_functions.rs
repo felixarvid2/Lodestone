@@ -124,13 +124,34 @@ fn revert_layer_and_all_paint() {
 
 #[test]
 fn unsupported_colour_syntaxes_are_invalid() {
-    // Relative colours and unknown predefined spaces are dropped, not guessed at.
+    // Malformed relative colours and unknown predefined spaces are dropped, not guessed at.
     let f = blocks(
-        "color(from red srgb r g b)",
+        "color(from red srgb r g)",
         "color(unknown 1 0 0)",
-        "rgb(from red r g b)",
+        "rgb(from red r g b b)",
     );
     for x in [20, 60, 100] {
         assert_eq!(px(&f, x, 20), [255, 255, 255, 255]);
     }
+}
+
+#[test]
+fn relative_colours_paint() {
+    let f = blocks(
+        "rgb(from #336699 b g r)",
+        "oklch(from red calc(l + 0.2) c h / 0.5)",
+        "color(from lime srgb r calc(g / 2) b)",
+    );
+    assert_eq!(px(&f, 20, 20), [0x99, 0x66, 0x33, 255]);
+    // Half-transparent over the white canvas: the red is lighter, not pure.
+    let p = px(&f, 60, 20);
+    assert!(
+        p[0] > 200 && p[1] > 100 && p[2] > 100 && p[3] == 255,
+        "{p:?}"
+    );
+    assert!(
+        close(px(&f, 100, 20), [0, 128, 0, 255], 1),
+        "{:?}",
+        px(&f, 100, 20)
+    );
 }

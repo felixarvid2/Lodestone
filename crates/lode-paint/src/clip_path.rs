@@ -25,6 +25,20 @@ pub enum ClipShape {
     Ellipse { cx: f32, cy: f32, rx: f32, ry: f32 },
     /// A polygon with the nonzero or the even-odd fill rule.
     Polygon { points: Vec<Point>, evenodd: bool },
+    /// The glyphs of text runs (`background-clip: text`, CSS Backgrounds 4 §3.8). Never part of
+    /// hit testing: the box keeps its whole border box as hit area.
+    Text { runs: Vec<TextRun> },
+}
+
+/// One shaped run of a [`ClipShape::Text`]: the glyph outlines placed like those of a
+/// [`crate::DisplayItem::Text`] (`origin` is the baseline pen start in document px).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextRun {
+    pub origin: Point,
+    pub font_size: f32,
+    pub glyphs: Vec<crate::ShapedGlyph>,
+    /// The synthetic oblique of the text (see [`crate::DisplayItem::Text`]).
+    pub skew: f32,
 }
 
 fn clamp(v: f32) -> f32 {
@@ -169,6 +183,7 @@ impl ClipShape {
                 (f32::MAX, f32::MAX, f32::MIN, f32::MIN),
                 |(a, b, c, d), p| (a.min(p.x), b.min(p.y), c.max(p.x), d.max(p.y)),
             ),
+            ClipShape::Text { runs } => return runs_bounds(runs),
         };
         (x1 > x0 && y1 > y0 && [x0, y0, x1, y1].iter().all(|v| v.is_finite())).then_some(Rect {
             x: x0,
@@ -185,9 +200,11 @@ impl ClipShape {
         }
     }
 
-    /// The outline as a path in document px.
+    /// The outline as a path in document px. A text shape has none here: its glyph outlines
+    /// need the fonts, so the rasterizer builds them (see [`outline`]).
     fn path(&self) -> Option<Path> {
         match self {
+            ClipShape::Text { .. } => None,
             ClipShape::Rect { rect, radii } => {
                 if radii.is_zero() {
                     Some(PathBuilder::from_rect(tiny_skia::Rect::from_xywh(
@@ -227,30 +244,44 @@ impl ClipShape {
                 dx * dx + dy * dy <= 1.0
             }
             ClipShape::Polygon { points, evenodd } => polygon_contains(points, *evenodd, x, y),
+            ClipShape::Text { .. } => self.bounds().is_some_and(|b| rect_contains(b, x, y)),
         }
     }
 
     /// Multiplies every pixel of `pm` by the shape's anti-aliased coverage. `ts` maps document
     /// px to the pixels of `pm`. A shape that cannot be rasterized clears the pixmap (nothing
     /// is painted outside the shape).
-    pub(crate) fn apply(&self, pm: &mut Pixmap, ts: Transform) {
-        let mask = self.path().and_then(|path| {
-            let mut mask = Mask::new(pm.width(), pm.height())?;
-            mask.fill_path(&path, self.fill_rule(), true, ts);
+    /// `outline` are the glyph outlines of a text shape (see [`outline`]).
+    pub(crate) fn apply(&self, pm: &mut Pixmap, ts: Transform, outline: &[Path]) {
+        let mask = Mask::new(pm.width(), pm.height()).and_then(|mut mask| {
+            if matches!(self, ClipShape::Text { .. }) {
+                for path in outline {
+                    mask.fill_path(path, FillRule::Winding, true, ts);
+                }
+            } else {
+                mask.fill_path(&self.path()?, self.fill_rule(), true, ts);
+            }
             Some(mask)
         });
         let Some(mask) = mask else {
             pm.fill(tiny_skia::Color::TRANSPARENT);
             return;
         };
+        // Premultiplied channels scale together, rounded to nearest. Glyph edges are floored,
+        // which is what filling the glyphs with the same colour gives (so text painted over its
+        // own clipped background does not change a pixel).
+        let bias = if matches!(self, ClipShape::Text { .. }) {
+            0
+        } else {
+            127
+        };
         for (px, &m) in pm.data_mut().chunks_exact_mut(4).zip(mask.data()) {
             match m {
                 255 => {}
                 0 => px.copy_from_slice(&[0; 4]),
                 m => {
-                    // Premultiplied channels scale together, rounded to nearest.
                     for c in px.iter_mut() {
-                        *c = ((u32::from(*c) * u32::from(m) + 127) / 255) as u8;
+                        *c = ((u32::from(*c) * u32::from(m) + bias) / 255) as u8;
                     }
                 }
             }
@@ -287,4 +318,53 @@ fn polygon_contains(points: &[Point], evenodd: bool, x: f32, y: f32) -> bool {
     } else {
         winding != 0
     }
+}
+
+/// The glyph outlines of `runs`, one path per glyph in document px. `glyph` gives the outline
+/// of one glyph of a run (at the origin; it is cached by the caller). They are filled one by one
+/// (glyphs that touch combine like painted ones, not as a union).
+pub(crate) fn outline(
+    runs: &[TextRun],
+    mut glyph: impl FnMut(&crate::ShapedGlyph, f32, f32) -> Option<Path>,
+) -> Vec<Path> {
+    let mut paths = Vec::new();
+    for r in runs {
+        let mut pen = 0.0f32;
+        for g in &r.glyphs {
+            if let Some(path) = glyph(g, r.font_size, r.skew)
+                && let Some(moved) = path.transform(Transform::from_translate(
+                    r.origin.x + pen + g.x_offset,
+                    r.origin.y - g.y_offset,
+                ))
+            {
+                paths.push(moved);
+            }
+            pen += g.x_advance;
+        }
+    }
+    paths
+}
+
+/// The bounding box of `runs` in document px: the generous extent a [`crate::DisplayItem::Text`]
+/// of each run has. `None` for no runs.
+pub(crate) fn runs_bounds(runs: &[TextRun]) -> Option<Rect> {
+    let (x0, y0, x1, y1) = runs.iter().fold(
+        (f32::MAX, f32::MAX, f32::MIN, f32::MIN),
+        |(a, b, c, d), r| {
+            let advance: f32 = r.glyphs.iter().map(|g| g.x_advance).sum();
+            let lean = crate::skew_reach(r.skew, r.font_size);
+            (
+                a.min(r.origin.x - 0.5 * r.font_size - lean),
+                b.min(r.origin.y - 1.5 * r.font_size),
+                c.max(r.origin.x + advance + 0.5 * r.font_size + lean),
+                d.max(r.origin.y + 0.75 * r.font_size),
+            )
+        },
+    );
+    (x1 > x0 && y1 > y0 && [x0, y0, x1, y1].iter().all(|v| v.is_finite())).then_some(Rect {
+        x: x0,
+        y: y0,
+        width: x1 - x0,
+        height: y1 - y0,
+    })
 }
