@@ -1396,9 +1396,39 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   with `Destination::Frame`, once per URL. Not done: frame history, forms, `<area>` links,
   downloads and keyboard activation inside frames; a frame's `<link>` sheets still load on the
   embedder thread.
-- [ ] `<iframe>` part 3: hover, focus, keyboard, selection, find, scrollbars, scroll containers and
-  sticky boxes inside frames; a frame's own `@font-face` and `http(s)` images; CSP
-  `frame-ancestors`; horizontal frame scrolling.
+- [x] `<iframe>` part 3 (split into parts 3a to 3i below).
+- [x] `<iframe>` part 3a: scroll containers and sticky boxes inside a frame: the frame's
+  document keeps its own `overflow` scroll containers and offsets (wheel scrolling, clamped) and
+  its `position: sticky` boxes follow the frame's own scroll offset. The wheel at a point inside
+  a frame scrolls the innermost frame, then that frame's containers around the element under
+  the point (both axes), then the frame itself (vertically), and hands the rest to the page.
+  Done: `FrameDoc` `has_sticky` / `scrollers` / `offsets` (recomputed after a resize,
+  `apply_scroll` then `apply_sticky` in `rebuild_paint`, so paint and hit testing agree);
+  `FrameSet::wheel` / `FrameDoc::wheel_at` return the part of `(dx, dy)` nobody took and
+  `Page::wheel_at` chains it on; 7 new `crates/lodestone/tests/iframes.rs` tests (a container
+  before the frame, the horizontal wheel, sticky at the frame viewport and inside a scrolled
+  container, a nested frame's container, a resize re-clamping, and a hostile document of 200
+  nested containers). No new caps.
+- [ ] `<iframe>` part 3b: `:hover`, `:active`, `:focus`, `:focus-visible` and `:focus-within`
+  inside a frame: a pointer move restyles the frame's document, a press focuses the nearest
+  focusable element there (clearing the page's and the other frames' focus), and
+  `View::focused_id` / `has_focus` report it.
+- [ ] `<iframe>` part 3c: keyboard input inside a frame: scrolling keys act on the focused
+  frame's containers and its own scroll; Enter activates the focused frame's link (same
+  `target` rules); Tab and Shift+Tab visit the page's and every frame's focusables in tree
+  order, scrolling each into view through its frame and the page.
+- [ ] `<iframe>` part 3d: scrollbars inside a frame: the frame's own overlay scrollbars,
+  painted and hit (press, drag, `overflow: scroll | auto`), per frame.
+- [ ] `<iframe>` part 3e: selection and find inside a frame: a selection in a frame's document
+  (drag and keyboard) and find searching the frames in tree order.
+- [ ] (claimed: claude) `<iframe>` part 3f: a frame's own `@font-face` web fonts, loaded for the frame's document
+  and waited for like the page's.
+- [ ] (claimed: claude) `<iframe>` part 3g: `http(s)` images inside a frame (through the frame's policy,
+  referrer and CSP; today `data:` and `file:` images load only).
+- [ ] (claimed: claude) `<iframe>` part 3h: `CSP frame-ancestors` on a frame document, checked against the URL
+  chain (a blocked frame stays empty and is reported).
+- [ ] `<iframe>` part 3i: horizontal scrolling of a frame: its own `scroll_x` (paint, hit
+  testing, wheel and keys) instead of the frame only scrolling vertically.
 - [x] WPT CSS reftest harness.
   Done: `crates/lodestone/tests/wpt_css.rs` renders a vendored 1000-test subset of WPT CSS
   reftests (`tests/wpt/`, WPT commit 5897dd7e, BSD-3-Clause, refresh with `tests/wpt/vendor.py`)

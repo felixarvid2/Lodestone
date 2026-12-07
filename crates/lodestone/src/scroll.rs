@@ -12,7 +12,9 @@
 //!   container (`overflow` of `auto` or `scroll`) among the ancestors-or-self of the element
 //!   under the pointer that can still move in the direction of the delta takes the whole delta
 //!   (clamped); if none can, the page scrolls (vertically). `overflow: hidden` boxes are never
-//!   scrolled by the user. The DOM ancestor chain stands in for the containing-block chain, so
+//!   scrolled by the user. Inside an `<iframe>` the same applies to the frame's document first
+//!   (its own containers, then its own vertical scroll), and what nobody there takes comes back
+//!   here (see the `frames` module). The DOM ancestor chain stands in for the containing-block chain, so
 //!   an absolutely positioned box that escapes its DOM parent's clip still chains through that
 //!   parent.
 //! - **Keys**: ArrowUp/Down, PageUp/Down and Space scroll the innermost user-scrollable
@@ -145,7 +147,7 @@ impl Page {
     }
 }
 
-fn moves(off: f32, max: f32, delta: f32) -> bool {
+pub(crate) fn moves(off: f32, max: f32, delta: f32) -> bool {
     (delta > 0.0 && off < max) || (delta < 0.0 && off > 0.0)
 }
 
@@ -203,19 +205,27 @@ impl View {
             return;
         }
         let located = self.locate(x, y);
-        // A frame under the pointer scrolls first (the innermost one that can move).
-        if dy != 0.0
+        let mut rest = (dx, dy);
+        // A frame under the pointer scrolls first (the innermost one that can move, its own
+        // containers before itself); what it does not take chains on here.
+        if rest != (0.0, 0.0)
             && let Some((node, local, _)) = &located
             && let Some(page) = self.page.as_mut()
-            && page.subframes.wheel(*node, *local, dy)
         {
-            self.offsets_changed();
-            return;
+            let (fx, fy) = page.subframes.wheel(*node, *local, dx, dy);
+            if (fx, fy) != (dx, dy) {
+                // The frames' display lists changed (the page's holds a copy).
+                self.offsets_changed();
+                rest = (fx, fy);
+                if rest == (0.0, 0.0) {
+                    return;
+                }
+            }
         }
         let chain = located
             .and_then(|(node, _, _)| self.page.as_ref().map(|p| p.container_chain(node, false)))
             .unwrap_or_default();
-        let (_, rest_y) = self.scroll_chain(&chain, dx, dy);
+        let (_, rest_y) = self.scroll_chain(&chain, rest.0, rest.1);
         if rest_y != 0.0 {
             self.scroll_page_by(rest_y);
         }
