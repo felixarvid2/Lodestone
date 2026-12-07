@@ -238,6 +238,8 @@ pub(crate) fn items(mark: ControlMark, border: Rect, content: Rect) -> Vec<(Disp
             rounded(rect, frame, 1.0);
             rounded(inset(rect, 1.0), rgb(r, g, b), 0.0);
         }
+        // The nested document of an `<iframe>` is painted by the display list builder.
+        ControlMark::Frame => {}
         ControlMark::SelectArrow { disabled } => {
             let color = if disabled { ARROW_OFF } else { ARROW };
             // A down-pointing triangle of four rows, 8 px from the right edge.

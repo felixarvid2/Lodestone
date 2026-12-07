@@ -367,7 +367,7 @@ impl Builder<'_> {
     }
 
     /// The mark of a checkbox or radio button `el` (HTML §15.5.9): drawn in its 13 x 13 box; of a
-    /// `progress`, `meter`, `range` or `color` control (§15.5.11 to 15.5.14).
+    /// `progress`, `meter`, `range` or `color` control (§15.5.11 to 15.5.14); of an `<iframe>`.
     fn check_mark(&self, el: NodeId) -> Option<ControlMark> {
         let d = self.doc.element(el)?;
         let permille = |f: f64| (f * 1000.0).round().clamp(0.0, 1000.0) as u16;
@@ -385,6 +385,7 @@ impl Builder<'_> {
                         region: m.region,
                     });
                 }
+                "iframe" => return Some(ControlMark::Frame),
                 _ => {}
             }
         }
@@ -819,7 +820,7 @@ impl Builder<'_> {
                                 || (e.namespace == lode_dom::Namespace::Html
                                     && matches!(
                                         e.name.as_str(),
-                                        "input" | "textarea" | "select" | "button"
+                                        "input" | "textarea" | "select" | "button" | "iframe"
                                     )) =>
                         {
                             let wrap = style.wraps();

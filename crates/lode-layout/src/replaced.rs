@@ -153,6 +153,23 @@ pub enum ControlMark {
         rgb: [u8; 3],
         disabled: bool,
     },
+    /// An `<iframe>` (HTML §4.8.5): a replaced box with the natural size 300 x 150 px and no
+    /// natural ratio. It paints nothing itself: the embedder paints the nested document into
+    /// its content box (see `lode_paint::FrameMap`).
+    Frame,
+}
+
+/// The natural size of an `<iframe>` (HTML §15.4.1: 300 x 150 CSS px).
+pub const FRAME_WIDTH: f32 = 300.0;
+pub const FRAME_HEIGHT: f32 = 150.0;
+
+/// The natural size of a replaced box in CSS px, and whether it also gives a natural ratio (an
+/// image does; an `<iframe>` has a natural size but no ratio, so a lone `width` does not change
+/// its height).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct Natural {
+    pub size: (f32, f32),
+    pub has_ratio: bool,
 }
 
 impl PartialEq for ReplacedContent {
@@ -169,21 +186,30 @@ impl PartialEq for ReplacedContent {
 }
 
 impl ReplacedContent {
-    /// The natural size in CSS px, if the image loaded: the pixel size divided by the density.
-    pub(crate) fn natural(&self) -> Option<(f32, f32)> {
+    /// The natural size in CSS px, if the image loaded: the pixel size divided by the density;
+    /// 300 x 150 for a frame.
+    pub(crate) fn natural(&self) -> Option<Natural> {
+        if self.control == Some(ControlMark::Frame) {
+            return Some(Natural {
+                size: (FRAME_WIDTH, FRAME_HEIGHT),
+                has_ratio: false,
+            });
+        }
         let d = sane_density(self.density);
-        self.image
-            .as_ref()
-            .map(|i| (i.width() as f32 / d, i.height() as f32 / d))
+        self.image.as_ref().map(|i| Natural {
+            size: (i.width() as f32 / d, i.height() as f32 / d),
+            has_ratio: true,
+        })
     }
 }
 
 /// The ratio (width / height) used for sizing: `aspect-ratio` if set, else the natural one.
-fn ratio_of(style: &ComputedStyle, natural: Option<(f32, f32)>) -> Option<f32> {
+fn ratio_of(style: &ComputedStyle, natural: Option<Natural>) -> Option<f32> {
     let ok = |r: f32| (r.is_finite() && r > 0.0).then_some(r);
     style.aspect_ratio.and_then(ok).or_else(|| {
         natural
-            .and_then(|(w, h)| (h > 0.0).then(|| w / h))
+            .filter(|n| n.has_ratio)
+            .and_then(|n| (n.size.1 > 0.0).then(|| n.size.0 / n.size.1))
             .and_then(ok)
     })
 }
@@ -193,10 +219,11 @@ fn ratio_of(style: &ComputedStyle, natural: Option<(f32, f32)>) -> Option<f32> {
 /// percentage is `auto`).
 pub(crate) fn used_size(
     style: &ComputedStyle,
-    natural: Option<(f32, f32)>,
+    nat: Option<Natural>,
     cbw: Option<f32>,
     cbh: Option<f32>,
 ) -> (f32, f32) {
+    let natural = nat.map(|n| n.size);
     let pct_base = cbw.unwrap_or(0.0);
     let hedges = horizontal_edges(style, pct_base);
     let vedges = crate::aspect::vertical_edges(style, pct_base);
@@ -205,7 +232,7 @@ pub(crate) fn used_size(
     let wl = size_limits(style, style.min_width, style.max_width, cbw, hedges);
     let hl = size_limits(style, style.min_height, style.max_height, cbh, vedges);
     let clamp = |v: f32, (lo, hi): (f32, f32)| non_negative(finite(v.min(hi).max(lo)));
-    let ratio = ratio_of(style, natural);
+    let ratio = ratio_of(style, nat);
     let (w, h) = match (w_spec, h_spec) {
         (Some(w), Some(h)) => (clamp(w, wl), clamp(h, hl)),
         (Some(w), None) => {
@@ -295,7 +322,7 @@ fn constrain(w: f32, h: f32, wl: (f32, f32), hl: (f32, f32)) -> (f32, f32) {
 /// the used height of [`used_size`] when there is no ratio or the height is specified.
 pub(crate) fn height_for_width(
     style: &ComputedStyle,
-    natural: Option<(f32, f32)>,
+    natural: Option<Natural>,
     width: f32,
     cbw: Option<f32>,
     cbh: Option<f32>,

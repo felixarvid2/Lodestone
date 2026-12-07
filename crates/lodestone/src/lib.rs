@@ -71,6 +71,7 @@ mod find;
 mod fonts;
 mod forms;
 mod fragment;
+mod frames;
 mod image_document;
 mod images;
 mod keyboard;
@@ -107,6 +108,7 @@ use lode_text::FontContext;
 pub use context::{ContextImage, ContextInfo, ContextLink};
 pub use find::{FindOptions, FindResult};
 pub use fonts::FontStats;
+pub use frames::FrameHit;
 pub use images::ImageStats;
 pub use keyboard::Key;
 pub use lode_html::Encoding;
@@ -879,6 +881,9 @@ struct Page {
     favicon: Option<Url>,
     /// The page's Content Security Policy (see the `csp` module).
     csp: Arc<lode_net::Csp>,
+    /// The nested documents of the page's `<iframe>`s (see the `frames` module).
+    subframes: frames::FrameSet,
+    frame_env: frames::FrameEnv,
     /// The embedder's resource policy behind the page's CSP: what this page's subresource loads
     /// ask.
     policy: Option<Arc<dyn ResourcePolicy>>,
@@ -903,9 +908,31 @@ fn pick_favicon(page: &Page) -> Option<Url> {
 }
 
 impl Page {
+    /// Brings the nested documents of the `<iframe>`s in line with the layout (see the `frames`
+    /// module).
+    fn sync_frames(&mut self) {
+        let mut set = std::mem::take(&mut self.subframes);
+        if !set.is_empty() || self.layout.root.is_some() {
+            let chain = [frames::without_fragment(&self.url)];
+            let owner = frames::Owner {
+                origin_url: &self.url,
+                base: &self.base,
+                csp: &self.csp,
+                policy: self.policy.as_ref(),
+                referrer_policy: self.referrer_policy,
+                chain: &chain,
+                depth: 0,
+            };
+            let mut cx = frames::SyncCx::new(&self.frame_env, &self.fonts.ctx);
+            set.sync(&self.layout, &self.document, &owner, &mut cx);
+        }
+        self.subframes = set;
+    }
+
     /// Rebuilds the display list, its index and the hit map for the viewport scrolled to
     /// `scroll_y`.
     fn rebuild_paint(&mut self, scroll_y: f32) {
+        self.sync_frames();
         self.apply_selection_marks();
         self.apply_find_marks();
         self.apply_field_marks();
@@ -927,8 +954,11 @@ impl Page {
         } else {
             self.frames.clear();
         }
-        (self.display_list, self.hit_map) =
-            lode_paint::build_display_list_with_images(tree, &self.images.backgrounds);
+        (self.display_list, self.hit_map) = lode_paint::build_display_list_with_frames(
+            tree,
+            &self.images.backgrounds,
+            &self.subframes.paint_map(),
+        );
         if let Some(item) = forms::caret_item(&self.document, &self.styles, tree) {
             self.display_list.items.push(item);
         }
@@ -1125,6 +1155,11 @@ pub struct HitTestResult {
     /// The nearest `<a href>` ancestor-or-self of `node`, resolved against the document URL, if
     /// it is a link the engine follows (`http`, `https`, `file`; see [`InputEvent`]).
     pub link: Option<Url>,
+    /// Set when the point is inside the content box of an `<iframe>` that shows a document: the
+    /// element under the point in the innermost frame. The fields above then describe the
+    /// outermost `<iframe>` element in this document (`node` is a handle of this document; a
+    /// frame's elements have none).
+    pub frame: Option<FrameHit>,
 }
 
 /// Where a history entry's content comes from.
@@ -1687,6 +1722,7 @@ impl View {
         if let Some(page) = &mut self.page {
             let size = self.viewport.css_size();
             page.bar_env.viewport = (size.width, size.height);
+            page.frame_env.dpr = self.viewport.scale_factor;
             // `srcset` and `sizes` depend on the size and the pixel ratio: choose again (the
             // layout below uses what the choice gives; a new candidate shows when it arrives).
             page.images
@@ -1819,6 +1855,7 @@ impl View {
             id: el.id().map(str::to_owned),
             x: local.0,
             y: local.1,
+            frame: page.subframes.hit(node, local, 1),
         })
     }
 
@@ -2749,6 +2786,17 @@ impl View {
         let html_errors = parsed.errors.len();
         let title = document.title();
         let origin = Origin::of(&url);
+        let frame_env = frames::FrameEnv {
+            fetcher: self.net.fetcher.clone(),
+            policy: self.net.policy.clone(),
+            image_net: images::ImageNet {
+                fetcher: None,
+                ..self.net.image_net()
+            },
+            allow_file: self.engine_config.allow_file_urls,
+            max_document_bytes: self.engine_config.max_document_bytes,
+            dpr: self.viewport.scale_factor,
+        };
         let mut page = Page {
             url,
             referrer_policy,
@@ -2801,6 +2849,8 @@ impl View {
             favicon: None,
             csp,
             policy,
+            subframes: frames::FrameSet::default(),
+            frame_env,
             editor_keep: std::collections::VecDeque::new(),
             image_doc: image_doc.flatten(),
         };
