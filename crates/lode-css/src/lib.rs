@@ -74,7 +74,8 @@ pub use font_features::{
 pub use properties::{Declaration, MAX_BOX_SHADOWS, MAX_CONTAINER_NAMES, MAX_CONTENT_BYTES};
 pub use registered::{MAX_INITIAL_TOKENS, MAX_PROPERTY_RULES, MAX_REGISTRATIONS, MAX_SYNTAX_BYTES};
 pub use restyle::{
-    DirtyKind, DirtyRoot, MAX_RESTYLE_ROOTS, RestyleOutcome, restyle, roots_from_mutations,
+    DirtyKind, DirtyRoot, MAX_RESTYLE_ROOTS, RestyleOutcome, restyle, restyle_with_fonts,
+    roots_from_mutations,
 };
 pub use sizes::{MAX_SIZES_ENTRIES, source_size};
 pub use transform::MAX_TRANSFORM_FUNCTIONS;
@@ -1698,6 +1699,18 @@ impl GradientPoint {
     };
 }
 
+/// A `background-attachment` keyword (CSS Backgrounds 3 §3.4): what a background layer is fixed
+/// to.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BackgroundAttachment {
+    /// Fixed to the element's box (initial).
+    Scroll,
+    /// Fixed to the viewport.
+    Fixed,
+    /// Fixed to the element's contents: scrolls with them in a scroll container.
+    Local,
+}
+
 /// A `background-origin` / `background-clip` box (CSS Backgrounds 3 §3.7, §3.8).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum BackgroundBox {
@@ -1820,6 +1833,7 @@ pub struct BackgroundLayerStyle {
     pub repeat: BackgroundRepeat,
     pub origin: BackgroundBox,
     pub clip: BackgroundBox,
+    pub attachment: BackgroundAttachment,
 }
 
 /// `mask-mode` of one layer (CSS Masking 1 §6.2). For a gradient image `match-source` is the
@@ -2792,6 +2806,7 @@ impl StyledDocument {
                 | Prop::BackgroundRepeat
                 | Prop::BackgroundOrigin
                 | Prop::BackgroundClip
+                | Prop::BackgroundAttachment
                 | Prop::BackgroundPositionX
                 | Prop::BackgroundPositionY => background = true,
                 Prop::MarginTop => s.margin.top = fl.margin.top,
@@ -3338,7 +3353,13 @@ pub fn author_stylesheets_gated(
 /// [`Viewport::default`]; use [`compute_styles_with_viewport`] to pass the real size (and
 /// recompute when it changes).
 pub fn compute_styles(doc: &Document, sheets: &[&Stylesheet]) -> StyledDocument {
-    cascade::run(doc, sheets, Viewport::default(), &ContainerSizes::default())
+    cascade::run(
+        doc,
+        sheets,
+        Viewport::default(),
+        &ContainerSizes::default(),
+        &NoFontMetrics,
+    )
 }
 
 /// [`compute_styles`] with the viewport that `vw`, `vh`, `vmin`, `vmax` and `@media` queries
@@ -3348,7 +3369,13 @@ pub fn compute_styles_with_viewport(
     sheets: &[&Stylesheet],
     viewport: Viewport,
 ) -> StyledDocument {
-    cascade::run(doc, sheets, viewport, &ContainerSizes::default())
+    cascade::run(
+        doc,
+        sheets,
+        viewport,
+        &ContainerSizes::default(),
+        &NoFontMetrics,
+    )
 }
 
 /// [`compute_styles_with_viewport`] that also evaluates `@container` rules against `containers`,
@@ -3362,7 +3389,54 @@ pub fn compute_styles_with_containers(
     viewport: Viewport,
     containers: &ContainerSizes,
 ) -> StyledDocument {
-    cascade::run(doc, sheets, viewport, containers)
+    cascade::run(doc, sheets, viewport, containers, &NoFontMetrics)
+}
+
+/// [`compute_styles_with_containers`] resolving the `ch` and `ex` units of every element
+/// against the first available face of its `font-family` as `fonts` reports it (CSS Values 4
+/// §6.1.1), so a web font's own x-height and `0` advance apply. Media queries and container
+/// queries keep the initial font. `fonts` answering `None` keeps the bundled-face constants of
+/// [`font_unit_ratios`].
+pub fn compute_styles_with_fonts(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    viewport: Viewport,
+    containers: &ContainerSizes,
+    fonts: &dyn FontMetricsSource,
+) -> StyledDocument {
+    cascade::run(doc, sheets, viewport, containers, fonts)
+}
+
+/// Where the cascade gets the metrics behind `ch` and `ex` (this crate has no font code; the
+/// embedder implements this on its text system).
+pub trait FontMetricsSource {
+    /// `ch` (advance of "0") and `ex` (x-height) as parts of the font size, for the face the
+    /// text system picks for these named families (before the first generic keyword), the
+    /// generic family, weight and style. `None` when it has no better answer than the bundled
+    /// constants of [`font_unit_ratios`]. Called for every element: implementations cache.
+    fn unit_ratios(
+        &self,
+        family: GenericFamily,
+        names: &[String],
+        weight: u16,
+        italic: bool,
+    ) -> Option<FontUnitRatios>;
+}
+
+/// The [`FontMetricsSource`] that knows nothing: the bundled-face constants apply.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct NoFontMetrics;
+
+impl FontMetricsSource for NoFontMetrics {
+    fn unit_ratios(
+        &self,
+        _: GenericFamily,
+        _: &[String],
+        _: u16,
+        _: bool,
+    ) -> Option<FontUnitRatios> {
+        None
+    }
 }
 
 /// The size in CSS px that viewport units resolve against. Non-finite or negative components

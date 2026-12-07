@@ -277,6 +277,19 @@ pub fn restyle(
     styled: &mut StyledDocument,
     roots: &[DirtyRoot],
 ) -> Option<RestyleOutcome> {
+    restyle_with_fonts(doc, sheets, viewport, styled, roots, &crate::NoFontMetrics)
+}
+
+/// [`restyle`] resolving `ch` and `ex` with `fonts` (see [`crate::compute_styles_with_fonts`]);
+/// it must be the source `styled` was computed with.
+pub fn restyle_with_fonts(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    viewport: Viewport,
+    styled: &mut StyledDocument,
+    roots: &[DirtyRoot],
+    fonts: &dyn crate::FontMetricsSource,
+) -> Option<RestyleOutcome> {
     if roots.len() > MAX_RESTYLE_ROOTS {
         return None;
     }
@@ -367,6 +380,7 @@ pub fn restyle(
             doc,
             sheets,
             vp,
+            fonts,
             &containers,
             styled,
             &sibling_index,

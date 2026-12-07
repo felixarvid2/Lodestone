@@ -98,6 +98,7 @@ mod tests;
 use lode_css::{Color, ComputedStyle, Overflow};
 use lode_dom::NodeId;
 use lode_text::{FontId, ShapedGlyph};
+use std::collections::HashMap;
 
 pub use box_gen::MAX_DEPTH;
 pub use coords::{content_origin, placed, placed_border_box};
@@ -108,7 +109,9 @@ pub use replaced::{
     ControlMark, FRAME_HEIGHT, FRAME_WIDTH, ImageEntry, ImageMap, MAX_ALT_CHARS, MAX_DENSITY,
     MIN_DENSITY, ReplacedContent,
 };
-pub use scroll::{ScrollContainer, ScrollFrame, apply_scroll, scroll_containers, scroll_frames};
+pub use scroll::{
+    ScrollContainer, ScrollFrame, apply_scroll, scroll_containers, scroll_frames, scrollable_area,
+};
 pub use sticky::{apply_sticky, has_sticky};
 
 use block::{BlockLayout, CollapsedMargin, ContainingBlock, Flow};
@@ -386,6 +389,10 @@ pub struct LayoutTree {
     /// `style.background_color` set to transparent in this tree, so painting
     /// the canvas and then the boxes never paints that colour twice.
     pub canvas_background: Color,
+    /// The scroll offsets [`apply_scroll`] moved the content of containers by (clamped, non-zero
+    /// ones only; empty for an unscrolled layout). Painting needs them to place
+    /// `background-attachment: local` layers (see [`scrollable_area`]).
+    pub scroll_offsets: HashMap<NodeId, (f32, f32)>,
 }
 
 /// Lays out the document for a viewport. Never panics on any DOM/style input.
@@ -537,6 +544,7 @@ pub(crate) fn layout_images<T: TextSystem>(
         viewport,
         document_height,
         canvas_background,
+        scroll_offsets: HashMap::new(),
     }
 }
 

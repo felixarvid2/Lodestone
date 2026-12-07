@@ -219,6 +219,12 @@ pub(crate) struct WebFace {
 }
 
 impl WebFace {
+    /// Whether `c` is inside the face's `unicode-range` (any character without one).
+    pub(crate) fn range_has(&self, c: char) -> bool {
+        let u = c as u32;
+        self.ranges.is_empty() || self.ranges.iter().any(|&(lo, hi)| lo <= u && u <= hi)
+    }
+
     /// Whether the face is used for `c`: inside its `unicode-range` and mapped by the font.
     pub(crate) fn covers(&self, c: char) -> bool {
         let u = c as u32;

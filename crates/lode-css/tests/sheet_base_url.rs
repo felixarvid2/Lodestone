@@ -72,3 +72,17 @@ fn without_a_base_urls_stay_as_written_and_empty_stays_invalid() {
         Vec::<Option<String>>::new()
     );
 }
+
+#[test]
+fn a_drive_letter_last_segment_of_a_file_base_resolves() {
+    // `Url::join` fails a `debug_assert!` here (url 2.5.9); the sheet resolves the reference
+    // against the base without its last segment, which is the same URL.
+    assert_eq!(
+        urls(".a{background-image:url(../p.png)}", Some("file:///a/b/M:")),
+        vec![a("file:///a/p.png")]
+    );
+    assert_eq!(
+        urls(".a{background-image:url(p.png)}", Some("file:///a/b/M:")),
+        vec![a("file:///a/b/p.png")]
+    );
+}

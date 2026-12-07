@@ -150,7 +150,7 @@ demo = "variables"
 [[category.feature]]
 name = "Units: `ch`, `ex`"
 status = "supported"
-note = "From the bundled face's \"0\" advance and x-height (per generic family and bold); in media queries the initial font"
+note = "From the first available font's \"0\" advance and x-height: a web (or system) face when its unicode-range includes the space, else the bundled face per generic family and bold; in media and container queries the initial font. `sxHeight` is not read (the `x` outline is measured)"
 demo = "layout"
 
 [[category.feature]]
@@ -551,7 +551,7 @@ demo = "color"
 [[category.feature]]
 name = "Canvas background propagation"
 status = "supported"
-note = "Root (or, when the root has no background, body) colour fills the whole frame at any scroll position and its gradient/url() layers cover the canvas, positioned in the root box; a display:none root still colours the canvas. No background-attachment, root background-clip is ignored for the canvas"
+note = "Root (or, when the root has no background, body) colour fills the whole frame at any scroll position and its gradient/url() layers cover the canvas, positioned in the root box; a display:none root still colours the canvas. `background-attachment: fixed` on the root keeps the layer in the viewport at any scroll; root background-clip is ignored for the canvas"
 
 [[category.feature]]
 name = "`outline` (width, style, color, offset)"
@@ -573,7 +573,7 @@ demo = "tables"
 [[category.feature]]
 name = "`linear-gradient()` backgrounds"
 status = "partial"
-note = "Angles and to-side/corner, stops with positions, hints, premultiplied interpolation, several layers, background-size/position/repeat (space, round)/origin/clip per layer (the clip also applies to background-color, with border-radius inner radii) and the background shorthand with position / size and box keywords; max 256 stops and 16 layers, 64 tiles per layer. url() images: see the Images entry. No background-attachment or calc() in sizes; not painted on inline elements"
+note = "Angles and to-side/corner, stops with positions, hints, premultiplied interpolation, several layers, background-size/position/repeat (space, round)/origin/clip per layer (the clip also applies to background-color, with border-radius inner radii) and the background shorthand with position / size and box keywords; max 256 stops and 16 layers, 64 tiles per layer. url() images: see the Images entry. background-attachment scroll/fixed/local per layer (fixed: positioned in the viewport and kept there while the page scrolls, like scroll inside a transformed or filtered ancestor; local: scrolls with the content of a scroll container, scroll elsewhere); no calc() in sizes; not painted on inline elements"
 demo = "paint"
 
 [[category.feature]]
@@ -597,7 +597,7 @@ demo = "images"
 [[category.feature]]
 name = "Nested documents (`<iframe>`)"
 status = "partial"
-note = "`<iframe>` is a replaced box (300 x 150 px natural size and no ratio, UA border `2px inset`, `width` / `height` attributes and CSS sizing as for `<img>`) holding a nested document in the same process: own DOM, `<style>` / `<link>` cascade, layout, scroll offset and display list, viewport = the iframe's content box (`@media` and `vw` use the frame size), painted clipped to the content box. Source: `srcdoc` (wins; parent's base URL, CSP and Referrer Policy), else `src` (none / `about:blank` is empty; `data:` HTML or plain text; `file:` from a `file:` page; `http(s)` through the view's fetcher with redirects, the embedder `ResourcePolicy` per hop, `referrerpolicy`, `X-Frame-Options`), checked by URL policy (`Destination::Frame`) and CSP `frame-src` (then `child-src`, `default-src`); a blocked or failed load leaves the frame empty. Caps: 8 nesting levels, 64 frames per page, a frame with an ancestor's URL stays empty, 2 s network time per synchronisation. `hit_test` reports the element in the innermost frame (`HitTestResult::frame`); the wheel scrolls the innermost frame first. Not done: scripts and `sandbox` (parsed, no effect), `allow`, `name` / `target` navigation (link clicks in a frame are not followed), hover, focus, selection, find, keys, scrollbars, scroll containers and sticky boxes inside a frame, a frame's web fonts and `http(s)` images, `frame-ancestors`, asynchronous frame loads (fetched on the embedder thread), `ResourceBlocked` events for frames"
+note = "`<iframe>` is a replaced box (300 x 150 px natural size and no ratio, UA border `2px inset`, `width` / `height` attributes and CSS sizing as for `<img>`) holding a nested document in the same process: own DOM, `<style>` / `<link>` cascade, layout, scroll offset and display list, viewport = the iframe's content box (`@media` and `vw` use the frame size), painted clipped to the content box. Source: `srcdoc` (wins; parent's base URL, CSP and Referrer Policy), else `src` (none / `about:blank` is empty; `data:` HTML or plain text; `file:` from a `file:` page; `http(s)` through the view's fetcher with redirects, the embedder `ResourcePolicy` per hop, `referrerpolicy`, `X-Frame-Options`), checked by URL policy (`Destination::Frame`) and CSP `frame-src` (then `child-src`, `default-src`); a blocked or failed load leaves the frame empty. Caps: 8 nesting levels, 64 frames per page, a frame with an ancestor's URL stays empty, 2 s inline network time per synchronisation, 4 frame fetches in flight. `hit_test` reports the element in the innermost frame (`HitTestResult::frame`); the wheel scrolls the innermost frame first. Link clicks inside a frame navigate by `target` (none / `_self` / unknown: the frame; `_parent`; `_top` as a page link; `_blank` asks for a new view; an `<iframe name>` of the page), through the same checks as the first load; `#fragment` links scroll the frame; no frame history. `http(s)` frames load on the worker pool in `LoadMode::Deferred` and are laid out on arrival (inline with a 2 s budget in `Immediate`). Blocked frames (policy, CSP, `X-Frame-Options`, recursion, caps) are reported through `ViewEvent::ResourceBlocked`. Not done: scripts and `sandbox` (parsed, no effect), `allow`, frame history, forms and `<area>` in a frame, hover, focus, selection, find, keys, scrollbars, scroll containers and sticky boxes inside a frame, a frame's web fonts and `http(s)` images, `frame-ancestors`"
 
 [[category.feature]]
 name = "CPU rendering (tiny-skia) and PNG output"
@@ -717,4 +717,4 @@ note = "The layout tree stores every position relative to the content-box origin
 [[category.feature]]
 name = "WPT CSS reftests (conformance measurement)"
 status = "partial"
-note = "A vendored, script-free subset of web-platform-tests CSS reftests (1000 tests from 30 directories, pinned WPT commit in `tests/wpt/COMMIT`) is rendered at 800x600 and compared with the `rel=match` reference, exactly or within `<meta name=fuzzy>`. 636 of 1000 pass today; the passing list and a pass-count floor are checked in so the number can only go up. A measuring tool, not a compliance claim: `.xht` files are parsed as XML; the remaining failures are layout and style gaps. No script, `reftest-wait`, `rel=mismatch` or server-side tests"
+note = "A vendored, script-free subset of web-platform-tests CSS reftests (1000 tests from 30 directories, pinned WPT commit in `tests/wpt/COMMIT`) is rendered at 800x600 and compared with the `rel=match` reference, exactly or within `<meta name=fuzzy>`. 660 of 1000 pass today; the passing list and a pass-count floor are checked in so the number can only go up. A measuring tool, not a compliance claim: `.xht` files are parsed as XML; the remaining failures are layout and style gaps. No script, `reftest-wait`, `rel=mismatch` or server-side tests"

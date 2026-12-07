@@ -33,7 +33,8 @@ pub struct ViewServices {
     /// (`http(s)`, every redirect hop) or on the embedder thread (`data:` and `file:`); external
     /// stylesheets the same ([`crate::LoadMode::Immediate`] fetches `http(s)` sheets on the
     /// embedder thread). `<iframe>` documents ask it with [`Destination::Frame`] on the embedder
-    /// thread (and once per redirect hop). Top-level documents never go through it.
+    /// thread, or on a pool worker for the redirect hops of an `http(s)` frame in
+    /// [`crate::LoadMode::Deferred`]. Top-level documents never go through it.
     pub policy: Option<Arc<dyn ResourcePolicy>>,
 }
 
@@ -258,6 +259,10 @@ pub(crate) struct NetState {
     sheet_rx: Receiver<crate::stylesheets::SheetResult>,
     font_tx: Sender<crate::fonts::FontResult>,
     font_rx: Receiver<crate::fonts::FontResult>,
+    frame_tx: Sender<crate::frames::FrameResult>,
+    frame_rx: Receiver<crate::frames::FrameResult>,
+    /// Frame fetches queued or running on the pool, across the view's pages.
+    frame_in_flight: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl NetState {
@@ -270,6 +275,7 @@ impl NetState {
         let (image_tx, image_rx) = mpsc::channel();
         let (sheet_tx, sheet_rx) = mpsc::channel();
         let (font_tx, font_rx) = mpsc::channel();
+        let (frame_tx, frame_rx) = mpsc::channel();
         NetState {
             pool,
             fetcher,
@@ -283,7 +289,25 @@ impl NetState {
             sheet_rx,
             font_tx,
             font_rx,
+            frame_tx,
+            frame_rx,
+            frame_in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
+    }
+
+    /// The handle a page's `<iframe>` loader uses to fetch on the pool.
+    pub(crate) fn frame_net(&self) -> crate::frames::FrameNet {
+        crate::frames::FrameNet {
+            pool: Arc::clone(&self.pool),
+            hub: Arc::clone(&self.hub),
+            tx: self.frame_tx.clone(),
+            in_flight: Arc::clone(&self.frame_in_flight),
+        }
+    }
+
+    /// The next frame document result a worker queued, if any.
+    pub(crate) fn try_recv_frame(&self) -> Option<crate::frames::FrameResult> {
+        self.frame_rx.try_recv().ok()
     }
 
     /// The handle a page's image loader uses to fetch on the pool.

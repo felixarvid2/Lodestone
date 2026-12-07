@@ -302,6 +302,10 @@ In place or being built:
     ±1e9. `font-size-adjust` ratios are clamped to 0..=1000 (`lode_css::MAX_SIZE_ADJUST`) and the
     used size it scales `font-size` to is capped at 10 000 px too, so it cannot make a font
     larger than any other `font-size`.
+  - `ch` / `ex` from web fonts: measured once per distinct (`font-family` names, generic family,
+    weight, style) per style pass at a fixed 1000 px size (no document-controlled size); the
+    per-pass cache holds at most 4096 entries (more are measured again, never stored). A face
+    without an `x` or `0` glyph gives 0.5em; the lengths then fall under the usual ±1e7 px clamp.
   - `tab-size`: the computed value (a number of spaces or a length) is clamped to 0..=1e7 and a
     non-finite value is 0; a tab stop distance in px (count times the advance of a space, or the
     length) is clamped to 0..=1e7 again at layout. Placing a tab is one division and remainder
@@ -632,10 +636,15 @@ documents is not consulted, by design).
   than the one the page and the embedder see (`policy::is_canonical`).
 - Reference resolution: every reference taken from page content (links, `<base href>`, images,
   stylesheets, fonts, iframes, form actions, `Refresh`, favicons, redirect `Location`, cache
-  invalidation, CSS `url()`) is resolved through `lode_net::join_url`, which turns a panic inside
-  `Url::join` into an unparsable reference. `url` 2.5.9 fails a `debug_assert!` for some `file:`
-  bases whose last segment looks like a drive letter joined with `..` (base `file::/s:`, reference
-  `..`; a fuzz-libfuzzer find); release builds do not panic there.
+  invalidation, CSS `url()`) is resolved through `lode_net::join_url` (CSS through a copy in
+  `lode-css`). `url` 2.5.9 fails a `debug_assert!` in `Url::join` for a `file:` base with two or
+  more path segments whose last segment is a drive letter (`file:///a/M:`, `file::/s:`) and a
+  reference starting with `..` (fuzz-libfuzzer finds); release builds do not panic, but builds with
+  debug assertions do, and libFuzzer aborts even on a caught panic. `join_url` therefore never
+  calls `Url::join` with such a base for a reference that uses the base path: it resolves against
+  the base without its last segment, which is the URL Standard's result (the url crate's own
+  answers there keep the drive letter, `x` giving `file:///a/M:x`). Any other panic inside
+  `Url::join` is caught and the reference is unparsable.
 - Mixed content (answered question 4): on an `https` document an `http` image is upgraded to
   `https` (no fallback to `http` if the upgrade fails), an `http` stylesheet is blocked, a
   top-level navigation is not subresource content. Loopback (`localhost`, `*.localhost`,
@@ -913,8 +922,30 @@ its CSP and its Referrer Policy (it cannot widen them; its own `<meta>` policies
 `srcdoc` cannot reach `file:` from an `https:` page. `X-Frame-Options` `DENY` and `SAMEORIGIN` are
 honoured; CSP `frame-ancestors` is not (no support in the CSP parser). The frame's own
 subresources are checked against the frame's CSP and the same embedder policy as the page's.
-`sandbox` is parsed by nothing: no script runs anywhere, so there is nothing to restrict (forms and
-navigation inside a frame are not handled either).
+`sandbox` is parsed by nothing: no script runs anywhere, so there is nothing to restrict (forms
+inside a frame are not handled).
+
+Frame navigation (part 2). A click on an `<a href>` inside a frame follows only `http`, `https` and
+`file` URLs (so `javascript:` is never run, and `data:`, `about:` and `mailto:` links do nothing,
+as on the page). The `target` picks what navigates: none, `_self` or an unknown name the frame
+itself; `_parent` the enclosing frame (the view for a frame of the page); `_top` the view, through
+the same path as a click on the page's own link (the delegate decides, history and referrer as for
+the page); `_blank`, Ctrl, Meta and a middle click only emit `OpenInNewViewRequested`; another name
+an `<iframe name>` of the same page (searched in tree order inside this page's frame tree only: a
+link can never reach a frame of another view, and an unknown name never opens a window). A frame
+navigation sets the iframe's source and loads it through exactly the code of a first load: URL
+policy, CSP `frame-src` / `child-src` of the document that embeds the frame, the embedder's
+policy on the URL and every hop, `X-Frame-Options` against the embedding document's origin, the
+recursion guard, the depth and count caps, the size limit. It never asks the delegate and never
+changes the view's URL or history (frame history is not supported). The referrer is the link's
+document and its `referrerpolicy` (none for `rel=noreferrer`). A blocked navigation leaves the
+frame empty. A fragment link scrolls the frame without a request.
+
+Blocked frames (URL policy, CSP, the embedder's policy, `X-Frame-Options`, the recursion guard, the
+depth and count caps) are reported to the embedder with `ViewEvent::ResourceBlocked` (destination
+`Frame`, the requested URL), once per URL and page, so the set of reported URLs is at most the 64
+frames of a page plus their navigations; the event carries nothing the page's own markup did not
+already name.
 
 Caps (a frame over a cap stays empty; no request is made for it):
 
@@ -926,9 +957,15 @@ Caps (a frame over a cap stays empty; no request is made for it):
   `srcdoc` and `about:blank` frames are finite text and are bounded by the two caps above.
 - A frame document is at most `EngineConfig::max_document_bytes` (16 MiB by default; a `srcdoc`
   attribute over it is an empty document), read under the redirect driver's limits and 20 redirects.
-- All network fetches of one synchronisation of the frames (frame documents and the stylesheets
-  of the frames built in it) share `frames::FETCH_BUDGET` (2 s); a frame that finds it used up
-  stays empty. Network frames are fetched on the embedder thread (in `LoadMode::Deferred` too).
+- In `LoadMode::Immediate` all network fetches of one synchronisation of the frames (frame
+  documents and the stylesheets of the frames built in it) share `frames::FETCH_BUDGET` (2 s); a
+  frame that finds it used up stays empty. In `LoadMode::Deferred` `http(s)` frame documents are
+  fetched on the worker pool: at most `frames::MAX_FRAME_FETCHES_IN_FLIGHT` (4) frame fetches per
+  view run at the same time (the others wait for a slot, counted in `pending_subresources`), each
+  under the redirect driver's 120 s and 20-hop limits and the document size limit; a worker's
+  answer is only applied to the frame and navigation it was started for (a unique fetch id), and a
+  page that goes away, a frame that navigates again or `View::stop` cancels the fetch. The frame
+  sub-sheets of a frame still load on the embedder thread under the 2 s budget.
 - The nested display list is one offscreen translation group per frame, bounded by the existing
   `MAX_TRANSFORM_PIXELS` and `MAX_LAYER_DEPTH` of the rasterizer; a frame's viewport is its
   content box, so a huge frame is bounded by the layout's own coordinate caps.

@@ -21,16 +21,16 @@ use crate::values::{
     parse_length, parse_length_only, parse_lp, parse_lpa, parse_single_color,
 };
 use crate::{
-    AlignContent, AlignItems, BackgroundBox, BackgroundRepeat, BlendMode, BorderCollapse,
-    BorderStyle, BoxSizing, CaptionSide, Clear, Cursor, Direction, Display, EmptyCells,
-    FlexDirection, FlexWrap, Float, FontFeatureSetting, FontKerning, FontSizeAdjust, FontStyle,
-    FontVariantCaps, FontVariantLigatures, FontVariantNumeric, GenericFamily, GridAutoFlow,
-    GridLine, GridTemplateAreas, Hyphens, JustifyContent, LineBreak, ListStylePosition,
-    ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES,
-    MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowClipBox, OverflowWrap,
-    PointerEvents, Position, ScrollbarWidth, TableLayout, TextAlign, TextAlignLast,
-    TextDecorationLine, TextDecorationStyle, TextOverflow, TextTransform, TextWrapMode,
-    TextWrapStyle, UnicodeBidi, UserSelect, VerticalAlign, Visibility, WhiteSpace,
+    AlignContent, AlignItems, BackgroundAttachment, BackgroundBox, BackgroundRepeat, BlendMode,
+    BorderCollapse, BorderStyle, BoxSizing, CaptionSide, Clear, Cursor, Direction, Display,
+    EmptyCells, FlexDirection, FlexWrap, Float, FontFeatureSetting, FontKerning, FontSizeAdjust,
+    FontStyle, FontVariantCaps, FontVariantLigatures, FontVariantNumeric, GenericFamily,
+    GridAutoFlow, GridLine, GridTemplateAreas, Hyphens, JustifyContent, LineBreak,
+    ListStylePosition, ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE,
+    MAX_GRID_LINE_NAMES, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow,
+    OverflowClipBox, OverflowWrap, PointerEvents, Position, ScrollbarWidth, TableLayout, TextAlign,
+    TextAlignLast, TextDecorationLine, TextDecorationStyle, TextOverflow, TextTransform,
+    TextWrapMode, TextWrapStyle, UnicodeBidi, UserSelect, VerticalAlign, Visibility, WhiteSpace,
     WhiteSpaceCollapse, WordBreak,
 };
 
@@ -192,6 +192,7 @@ pub(crate) enum Prop {
     BackgroundRepeat,
     BackgroundOrigin,
     BackgroundClip,
+    BackgroundAttachment,
     BackgroundPositionX,
     BackgroundPositionY,
     Filter,
@@ -570,6 +571,8 @@ pub(crate) enum Value {
     BgRepeat(Vec<BackgroundRepeat>),
     /// `background-origin` / `background-clip` layers.
     BgBox(Vec<BackgroundBox>),
+    /// `background-attachment` layers.
+    BgAttachment(Vec<BackgroundAttachment>),
     /// One axis of `background-position`, per layer.
     BgPosAxis(Vec<SpecAxis>),
     /// A `vertical-align` keyword; a length or percentage is a [`Value::Lp`].
@@ -806,6 +809,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "background-repeat" => vec![Prop::BackgroundRepeat],
         "background-origin" => vec![Prop::BackgroundOrigin],
         "background-clip" => vec![Prop::BackgroundClip],
+        "background-attachment" => vec![Prop::BackgroundAttachment],
         "background-position-x" => vec![Prop::BackgroundPositionX],
         "background-position-y" => vec![Prop::BackgroundPositionY],
         "background-position" => vec![Prop::BackgroundPositionX, Prop::BackgroundPositionY],
@@ -816,6 +820,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
             Prop::BackgroundRepeat,
             Prop::BackgroundOrigin,
             Prop::BackgroundClip,
+            Prop::BackgroundAttachment,
             Prop::BackgroundPositionX,
             Prop::BackgroundPositionY,
         ],
@@ -2691,6 +2696,11 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             Prop::BackgroundClip,
             Value::BgBox(background::parse_box(toks)?),
         ),
+        "background-attachment" => spec(
+            out,
+            Prop::BackgroundAttachment,
+            Value::BgAttachment(background::parse_attachment(toks)?),
+        ),
         "background-position-x" => spec(
             out,
             Prop::BackgroundPositionX,
@@ -2742,6 +2752,11 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 out,
                 Prop::BackgroundClip,
                 Value::BgBox(l.iter().map(|x| x.clip).collect()),
+            );
+            spec(
+                out,
+                Prop::BackgroundAttachment,
+                Value::BgAttachment(l.iter().map(|x| x.attachment).collect()),
             );
             spec(
                 out,

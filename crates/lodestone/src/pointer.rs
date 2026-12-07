@@ -29,13 +29,17 @@
 //! download, see the `download` module), `about:` and everything else are ignored: no click, no
 //! `HoveredLinkChanged`. The `href` is resolved against the document URL (`<base>` is not
 //! supported). Keyboard focus and activation are in the `keyboard` module; a pointer press focuses
-//! the nearest focusable element or clears focus. Not done: `target` names other than
-//! `_blank`, `rel`, downloads, drag, touch. Presses on overlay scrollbars belong to the
+//! the nearest focusable element or clears focus. A link inside an `<iframe>`'s document is
+//! followed the same way (hover, cursor and click; the `frames` module has the `target` rules);
+//! a `target` on a link of the page that names an `<iframe>` navigates that frame. Not done:
+//! `target` names other than `_blank` and the names of the page's frames, `rel`, downloads,
+//! drag, touch. Presses on overlay scrollbars belong to the
 //! `scrollbar` module and never reach the content.
 
 use lode_dom::NodeId;
 use lode_net::Origin;
 
+use crate::frames::{FrameLink, FrameNavigation};
 use crate::{HistoryEntry, NavTarget, NavigationCause, Page, Source, Url, View, ViewEvent};
 
 /// Keyboard modifiers held during a pointer event.
@@ -75,6 +79,9 @@ struct Target {
     element: NodeId,
     /// The nearest `a[href]` ancestor-or-self whose URL may be followed.
     link: Option<(NodeId, Url)>,
+    /// The point is inside an `<iframe>`'s document: the link there, if any (the page's own
+    /// `link` is then `None`).
+    frame_link: Option<FrameLink>,
     cursor: Cursor,
 }
 
@@ -89,6 +96,8 @@ pub(crate) struct PointerState {
     link: Option<Url>,
     /// The press in progress: button and the link it started on.
     pub(crate) press: Option<(PointerButton, Option<NodeId>)>,
+    /// The link inside a frame the press started on: the iframes down to its frame, and the `<a>`.
+    frame_press: Option<(Vec<NodeId>, NodeId)>,
     /// The checkbox or radio a primary press started on (see the `forms` module).
     pub(crate) control_press: Option<NodeId>,
     /// The `details` a primary press started on the summary of (see the `details` module).
@@ -143,9 +152,15 @@ impl View {
     /// document.
     fn pointer_target(&self, x: f32, y: f32) -> Option<Target> {
         let page = self.page.as_ref()?;
-        let (element, _, text) = self.locate(x, y)?;
-        let link = page.link_of(element);
+        let (element, local, text) = self.locate(x, y)?;
+        // A point in a frame belongs to the frame's document, never to a link around the iframe.
+        let inside = page.subframes.inside(element, local);
+        let link = if inside { None } else { page.link_of(element) };
+        let frame_link = inside
+            .then(|| page.subframes.link_at(element, local, &mut Vec::new()))
+            .flatten();
         let cursor = match page.styles.get(element).map_or(Cursor::Auto, |s| s.cursor) {
+            _ if frame_link.is_some() => Cursor::Pointer,
             Cursor::Auto if text => Cursor::Text,
             Cursor::Auto => Cursor::Default,
             c => c,
@@ -153,6 +168,7 @@ impl View {
         Some(Target {
             element,
             link,
+            frame_link,
             cursor,
         })
     }
@@ -200,6 +216,7 @@ impl View {
         // A scrollbar is above the content: the press is its own, whatever is under it.
         if self.scrollbar_press(x, y, button == PointerButton::Primary) {
             self.pointer.press = None;
+            self.pointer.frame_press = None;
             self.report_pointer(None);
             return;
         }
@@ -209,6 +226,7 @@ impl View {
             // The context menu is the embedder's: no selection change, focus, `:active`, form or
             // link handling. Sent on press (the Linux convention); the release does nothing.
             self.pointer.press = None;
+            self.pointer.frame_press = None;
             if target.is_some() {
                 self.events
                     .push_back(ViewEvent::ContextMenuRequested { x, y });
@@ -227,6 +245,10 @@ impl View {
         self.pointer.press = target
             .as_ref()
             .map(|t| (button, t.link.as_ref().map(|(n, _)| *n)));
+        self.pointer.frame_press = target
+            .as_ref()
+            .and_then(|t| t.frame_link.as_ref())
+            .map(|l| (l.path.clone(), l.node));
         self.report_pointer(target.as_ref());
     }
 
@@ -246,19 +268,24 @@ impl View {
                 self.image_document_click(pressed, t.element);
             }
         }
-        let press = match self.pointer.press {
+        let (press, frame_press) = match self.pointer.press {
             Some((b, link)) if b == button => {
                 self.pointer.press = None;
-                link
+                (link, self.pointer.frame_press.take())
             }
-            _ => None,
+            _ => (None, None),
         };
         self.report_pointer(target.as_ref());
+        let (link, frame_link) = target.map_or((None, None), |t| (t.link, t.frame_link));
         // Released over the link it was pressed on: a click.
-        if let (Some(pressed), Some((node, url))) = (press, target.and_then(|t| t.link))
+        if let (Some(pressed), Some((node, url))) = (press, link)
             && pressed == node
         {
             self.activate_link(node, url, button, modifiers);
+        } else if let (Some(pressed), Some(link)) = (frame_press, frame_link)
+            && pressed == (link.path.clone(), link.node)
+        {
+            self.activate_frame_link(link, button, modifiers);
         }
     }
 
@@ -278,12 +305,15 @@ impl View {
             self.request(NavigationCause::LinkClick, NavTarget::Push(entry));
             return;
         }
-        let blank = self
+        let target = self
             .page
             .as_ref()
             .and_then(|p| p.document.element(node))
             .and_then(|e| e.attr("target"))
-            .is_some_and(|t| t.trim().eq_ignore_ascii_case("_blank"));
+            .map(|t| t.trim_matches(|c: char| c.is_ascii_whitespace()).to_owned());
+        let blank = target
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case("_blank"));
         let background = button == PointerButton::Middle || mods.ctrl || mods.meta;
         if background || blank {
             let disposition = if background {
@@ -295,6 +325,23 @@ impl View {
                 .push_back(ViewEvent::OpenInNewViewRequested { url, disposition });
             return;
         }
+        // A `target` that names an `<iframe>` of the page navigates that frame.
+        if let Some(name) = target.as_deref()
+            && let Some(page) = self.page.as_mut()
+        {
+            let mut path = Vec::new();
+            if page.subframes.find_named(&page.document, name, &mut path) {
+                let referrer = crate::referrer::navigation_referrer(
+                    &page.document,
+                    node,
+                    &page.url,
+                    page.referrer_policy,
+                )
+                .map(|b| *b);
+                self.navigate_frame(&path, url, referrer, false);
+                return;
+            }
+        }
         let mut entry = HistoryEntry::new(url, Source::Url);
         if let Some(page) = &self.page {
             entry.referrer = crate::referrer::navigation_referrer(
@@ -305,6 +352,84 @@ impl View {
             );
         }
         self.request(NavigationCause::LinkClick, NavTarget::Push(entry));
+    }
+
+    /// A click on a link inside an `<iframe>`'s document. `target` picks what navigates (see the
+    /// `frames` module): the frame itself (none, `_self`, an unknown name), the frame that holds
+    /// it (`_parent`), the view (`_top`, or `_parent` of a frame of the page), a frame named by
+    /// an `<iframe name>` of the page, or a new view (`_blank`, Ctrl, Meta or a middle click).
+    /// Navigating the view goes through the same path as a click on the page's own link.
+    fn activate_frame_link(&mut self, link: FrameLink, button: PointerButton, mods: Modifiers) {
+        if button == PointerButton::Secondary {
+            return;
+        }
+        let FrameLink {
+            path,
+            url,
+            target,
+            referrer,
+            fragment_only,
+            ..
+        } = link;
+        let keyword = target.as_deref().map(str::to_ascii_lowercase);
+        let background = button == PointerButton::Middle || mods.ctrl || mods.meta;
+        if background || keyword.as_deref() == Some("_blank") {
+            let disposition = if background {
+                OpenDisposition::NewBackgroundView
+            } else {
+                OpenDisposition::NewForegroundView
+            };
+            self.events
+                .push_back(ViewEvent::OpenInNewViewRequested { url, disposition });
+            return;
+        }
+        // `None`: the view itself.
+        let dest: Option<Vec<NodeId>> = match keyword.as_deref() {
+            Some("_top") => None,
+            Some("_parent") if path.len() <= 1 => None,
+            Some("_parent") => Some(path[..path.len() - 1].to_vec()),
+            Some("_self" | "") | None => Some(path.clone()),
+            Some(_) => {
+                let mut found = Vec::new();
+                let named = target.as_deref().unwrap_or("");
+                let hit = self
+                    .page
+                    .as_ref()
+                    .is_some_and(|p| p.subframes.find_named(&p.document, named, &mut found));
+                Some(if hit { found } else { path.clone() })
+            }
+        };
+        match dest {
+            Some(dest) => {
+                let in_document = fragment_only && dest == path;
+                self.navigate_frame(&dest, url, referrer, in_document);
+            }
+            None => {
+                let mut entry = HistoryEntry::new(url, Source::Url);
+                entry.referrer = referrer.map(Box::new);
+                self.request(NavigationCause::LinkClick, NavTarget::Push(entry));
+            }
+        }
+    }
+
+    /// Navigates the iframe at `path` and schedules the rendering update that loads it.
+    fn navigate_frame(
+        &mut self,
+        path: &[NodeId],
+        url: Url,
+        referrer: Option<crate::referrer::NavReferrer>,
+        in_document: bool,
+    ) {
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
+        if page.subframes.navigate(path, url, referrer, in_document) == FrameNavigation::Missing {
+            return;
+        }
+        // The frames are synchronised with the layout: ask for one.
+        page.dirty.relayout(&page.document);
+        self.frame_wanted = true;
+        self.events.push_back(ViewEvent::FrameInvalidated);
     }
 
     /// The file-name hint of an `<a download>` link that may start a download: the link has a
@@ -349,7 +474,12 @@ impl View {
     /// Emits `CursorChanged` and `HoveredLinkChanged` for what the pointer is over now.
     fn report_pointer(&mut self, target: Option<&Target>) {
         let cursor = target.map_or(Cursor::Default, |t| t.cursor);
-        let link = target.and_then(|t| t.link.as_ref().map(|(_, u)| u.clone()));
+        let link = target.and_then(|t| {
+            t.link
+                .as_ref()
+                .map(|(_, u)| u.clone())
+                .or_else(|| t.frame_link.as_ref().map(|l| l.url.clone()))
+        });
         if self.pointer.link != link {
             self.pointer.link = link.clone();
             self.events

@@ -5,10 +5,10 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4150 passed, 0
-  failed, 0 ignored. Per crate: lode-css 807, lode-dom 64, lode-fuzz 31, lode-html 111,
-  lode-layout 897, lode-net 232, lode-image 11, lode-paint 387, lode-text 65, lode-js 66,
-  lodestone 1451, lode-shell 28.
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4207 passed, 0
+  failed, 0 ignored. Per crate: lode-css 809, lode-dom 64, lode-fuzz 31, lode-html 111,
+  lode-layout 897, lode-net 234, lode-image 11, lode-paint 390, lode-text 65, lode-js 66,
+  lodestone 1501, lode-shell 28.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -113,7 +113,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - WPT CSS reftest harness: a vendored, script-free subset (1000 tests, pinned commit, `tests/wpt/`)
   is rendered through the public API and compared with its `rel=match` reference (exact, or
   `<meta name=fuzzy>`), with a checked-in pass list and a pass-count floor
-  (`crates/lodestone/tests/wpt_css.rs`). 636 pass today. A measuring tool, not a compliance claim;
+  (`crates/lodestone/tests/wpt_css.rs`). 660 pass today. A measuring tool, not a compliance claim;
   no script, `reftest-wait`, `rel=mismatch` or server tests. **Done**.
 - Foreign-content html5lib cases: **Done** (SVG and MathML insertion, adjustments, breakout,
   integration points, CDATA and fragment contexts all run).
@@ -304,10 +304,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     bytes) for system fonts, see Text.
 - UA stylesheet from the HTML Rendering section. **Implemented** (minimal scope)
 - Units: `vw`, `vh`, `vmin`, `vmax` against the viewport; styles are recomputed on `View::resize`.
-  `ch` is the advance of "0" and `ex` the x-height of the bundled
-  face that `font-family` and `font-weight` select (constants in `lode_css::font_unit_ratios`, checked against
+  `ch` is the advance of "0" and `ex` the x-height of the first available font of `font-family`: a web face (or, with
+  system fonts on, a system face) whose `unicode-range` includes the space character is measured at style time
+  through `lode_css::FontMetricsSource` (x-height from the `x` outline, `ch` from the `0` advance, 0.5em for a
+  face lacking either; a web font that arrives restyles the page); otherwise the bundled face that `font-family` and
+  `font-weight` select (constants in `lode_css::font_unit_ratios`, checked against
   the real fonts by a test; the metrics of a synthesized bold serif or monospace are the regular face's); in `font-size`
-  they use the parent's font, in media queries the initial font (16px sans-serif).
+  they use the parent's font, in media queries and container queries the initial font (16px sans-serif). The OS/2
+  `sxHeight` field is not read.
   **Implemented**.
 - `calc()`, `min()`, `max()` and `clamp()` for lengths, percentages and numbers, in width, height,
   min/max sizes, margin, padding, border widths, font-size, line-height and border-radius.
@@ -903,7 +907,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   and §10.6.4 equations: every auto combination of `top`/`right`/`bottom`/`left`, size and margins,
   shrink-to-fit width, `min-*`/`max-*`, percentages of the containing block. Deviations: the static
   position is the block position after the preceding in-flow siblings (below the lines for inline
-  content), not the inline position; `fixed` is absolute against the initial containing block and
+  content), not the inline position (before the parent's first in-flow content it is where that
+  content starts, after the margins that collapse through the parent are resolved); `fixed` is absolute against the initial containing block and
   scrolls with the page (the display list is scroll-independent); an `inline-block` is treated as
   a containing block for its out-of-flow descendants; a positioned inline element is not a
   containing block (only block-level boxes are); the box is appended to its containing block's
@@ -1013,7 +1018,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `inline-table` (an atomic inline in the line, CSS 2.1 §17.2.1), not a block that splits it. A
     table in a block formatting context next to floats goes below them when its minimum content
     width does not fit beside them. In `table-layout: fixed` a percentage `width` on a first-row
-    cell is the content width: the cell's padding and border add to the column.
+    cell is the content width: the cell's padding and border add to the column. A cell whose padding and
+    border exceed its column (a fixed column given less than the cells need) keeps its border box at the
+    column's width: the content box is 0, the borders shrink only when they alone exceed it, the padding
+    takes what is left (proportionally).
   - `border-collapse: collapse` (inherited; §17.6.2): `border-spacing` is ignored, the table has
     no padding of its own, and every grid line segment gets one border by §17.6.2.1: `hidden`
     removes it, then the widest wins, then style (`double`, `solid`, `dashed`, `dotted`,
@@ -1095,7 +1103,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
       padding and also contains the captions; anonymous tables inherit `border-spacing` and
       `border-collapse` from their parent).
 - Replaced elements: `<img>` is **Implemented** (phase 6, M3.7, `http(s)` images asynchronous);
-  `<iframe>` is **Implemented, partial** (part 1, see below); other replaced elements (`video`,
+  `<iframe>` is **Implemented, partial** (parts 1 and 2, see below); other replaced elements (`video`,
   `canvas`, `svg`) are **Planned**.
   - An `<img>` generates one replaced box without children or `::before` / `::after`, whatever its
     `display`: atomic inline by default (baseline on the bottom margin edge, laid out by the
@@ -1150,7 +1158,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - Not supported: `usemap`, EXIF-independent
     `image-orientation` (the EXIF orientation is always applied), the size keywords (`min-content`
     ...) on an image.
-  - `<iframe>` (`lodestone::frames`, part 1, **Implemented, partial**): a replaced box
+  - `<iframe>` (`lodestone::frames`, parts 1 and 2, **Implemented, partial**): a replaced box
     (`ControlMark::Frame`, `display: inline` is atomic inline) with the natural size 300 x 150
     px and no natural ratio (a lone `width` leaves the height 150), the UA border `2px inset`,
     `width` / `height` attributes as presentational hints and CSS sizing as for `<img>`, no
@@ -1173,14 +1181,26 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     synchronisation (see `docs/SECURITY_MODEL.md`). Input: `hit_test` reports the iframe element
     and, in `HitTestResult::frame`, the element in the innermost frame; the wheel scrolls the
     innermost frame that can move before the page.
+    Part 2: a click on an `<a href>` in a frame navigates by `target` (none, `_self` or an unknown
+    name: that frame; `_parent`: the enclosing frame, the view for a frame of the page; `_top`:
+    the view, as a click on the page's own link; `_blank`, Ctrl, Meta, middle click:
+    `OpenInNewViewRequested`; an `<iframe name>` of the page: that frame), also for a link of the
+    page that names an iframe. A frame navigation loads through the same checks as the first load
+    (URL policy, CSP, embedder policy, `X-Frame-Options`, recursion guard, caps, referrer of the
+    link), keeps the old document until the new one is ready and leaves the frame empty when it
+    is blocked; `#fragment` links scroll the frame. Frame history is not supported: frame
+    navigations never touch the view's URL or history. In `LoadMode::Deferred` `http(s)` frames
+    are fetched on the worker pool (at most 4 at once, counted in `pending_subresources`,
+    cancelled by `stop`) and laid out when they arrive; `LoadMode::Immediate` keeps the inline
+    fetch with its 2 s budget. Blocked frames (policy, CSP, `X-Frame-Options`, recursion guard,
+    depth and count caps) are reported with `ViewEvent::ResourceBlocked` (`Destination::Frame`).
   - `<iframe>` not supported: scripts and `sandbox` (parsed, no effect: no script runs
-    anywhere), `allow`, `name` / `target` navigation, link clicks inside a frame (reported by
-    `hit_test`, never followed: neither the frame nor the page navigates), `loading`, hover,
-    focus, selection, find, keyboard input, scroll containers, sticky boxes and scrollbars
-    inside a frame, a frame's own web fonts and `http(s)` images, the horizontal offset,
-    `frame-ancestors`, a `display: none` iframe (no box, no load), `ViewEvent::ResourceBlocked`
-    for frames, and asynchronous frame loads (an `http(s)` frame is fetched on the embedder
-    thread while the layout is synchronised, in `LoadMode::Deferred` too).
+    anywhere), `allow`, frame history, form submission, `<area>` and downloads from a frame's
+    link, keyboard activation of a frame's link, a fragment on a navigated frame's URL (dropped),
+    `loading`, hover styles, focus, selection, find, keyboard input, scroll containers, sticky
+    boxes and scrollbars inside a frame, a frame's own web fonts and `http(s)` images, the
+    horizontal offset, `frame-ancestors`, a `display: none` iframe (no box, no load), and a
+    frame's own `<link>` sheets on the worker pool (they load on the embedder thread).
 
 ### Paint
 
@@ -1410,7 +1430,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   element that supplied them does not paint them again. A `display: none` root generates no box
   but its `background-color` still colours the canvas (an image on it paints nothing; its `<body>`
   is not consulted). Not done: `background-clip` of the root does not apply to the canvas images
-  (they always cover it), `background-attachment` (see below).
+  (they always cover it). `background-attachment: fixed` on the root works (see below).
 - Gradient backgrounds (`background-image` and the `background` shorthand): `linear-gradient()`, `radial-gradient()`,
   `conic-gradient()` and the three `repeating-` forms: **Partial**.
   CSS Images 3 §3.1: `<angle>` (deg, grad, rad, turn, unitless 0) or `to <side-or-corner>` (default
@@ -1441,9 +1461,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the clip also clips `background-color`, with the matching inner `border-radius` radii) are
   per layer, and the `background` shorthand takes `<position> / <size>` and one or two box keywords
   (CSS Backgrounds 3 §3, lists repeat or truncate to the image count). Sizes and positions take
-  lengths and percentages only (no `calc()`). `background-attachment`, `background-blend-mode`
-  and `background-clip: text` are not supported (`scroll | fixed | local` parse in the shorthand and are
-  ignored); `url()` images are described under Images. A size that would need more
+  lengths and percentages only (no `calc()`). `background-attachment: scroll | fixed | local`
+  (CSS Backgrounds 3 §3.4) per layer, also in the shorthand: `fixed` positions the layer in the
+  viewport (the initial containing block, whatever `background-origin` says) and the rasteriser
+  moves it by the page scroll (`DisplayItem::Gradient` / `BackgroundImage` carry a `fixed` flag, so
+  one display list is right at every scroll offset and the index culls by the painting area), still
+  clipped to `background-clip`; inside an ancestor with `transform` or `filter` (and in an
+  `<iframe>`'s document, whose scroll is a translation) it behaves like `scroll`. `local` in a
+  scroll container positions the layer in the scrollable overflow area, which moves with the
+  content (`background-origin` `border-box` / `content-box` grow / shrink that area by the border
+  / padding), while the painting area stays the box; in any other box it is `scroll`. A scrolled
+  container rebuilds the display list (as for its content), a page scroll does not. Not done:
+  `position: fixed` boxes still scroll with the page (only fixed backgrounds stay). `background-blend-mode`
+  and `background-clip: text` are not supported; `url()` images are described under Images. A size that would need more
   than 64 tiles paints only the first tile. Painted for block-level boxes and `inline-block`s,
   not for inline elements' own fragments; `currentcolor` in stops is resolved against the element's
   own colour (also through `inherit`, using the parent's resolved colour).
@@ -1805,7 +1835,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (`MAX_BACKGROUND_IMAGE_TILES`; a layer needing more paints only its first tile). A broken or unloaded image
   paints nothing for its layer; the other layers and the colour still paint. Not supported: `url()` in
   `list-style-image`, `border-image-source`, `mask-image` and `content` (invalid, as before), image
-  sets, `background-attachment`, background images on inline elements' own fragments. Still to do: asynchronous loading with relayout on arrival.
+  sets, background images on inline elements' own fragments. Still to do: asynchronous loading with relayout on arrival.
   `object-fit`, `object-position`, `image-rendering` and images inserted or changed by DOM mutation
   are done for `<img>` (see Replaced elements).
 - Resource loading and networking (`lode-net`): **In progress** (phase 6). M3.1 is **Implemented**:

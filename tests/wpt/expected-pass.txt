@@ -18,11 +18,14 @@ css/CSS2/backgrounds/background-184.xht
 css/CSS2/backgrounds/background-201.xht
 css/CSS2/backgrounds/background-329.xht
 css/CSS2/backgrounds/background-applies-to-004.xht
+css/CSS2/backgrounds/background-attachment-applies-to-006.xht
+css/CSS2/backgrounds/background-attachment-applies-to-007.xht
 css/CSS2/backgrounds/background-color-applies-to-001.xht
 css/CSS2/backgrounds/background-color-applies-to-006.xht
 css/CSS2/backgrounds/background-image-005.xht
 css/CSS2/backgrounds/background-image-applies-to-001.xht
 css/CSS2/backgrounds/background-image-applies-to-015.xht
+css/CSS2/backgrounds/background-position-001.xht
 css/CSS2/backgrounds/background-position-052.xht
 css/CSS2/backgrounds/background-position-114.xht
 css/CSS2/backgrounds/background-position-116.xht
@@ -57,6 +60,7 @@ css/CSS2/borders/border-left-width-015.xht
 css/CSS2/borders/border-left-width-018.xht
 css/CSS2/borders/border-left-width-026.xht
 css/CSS2/borders/border-left-width-045.xht
+css/CSS2/borders/border-left-width-080.xht
 css/CSS2/borders/border-left-width-082.xht
 css/CSS2/borders/border-left-width-applies-to-009.xht
 css/CSS2/borders/border-right-applies-to-002.xht
@@ -71,6 +75,7 @@ css/CSS2/borders/border-right-width-035.xht
 css/CSS2/borders/border-right-width-038.xht
 css/CSS2/borders/border-right-width-061.xht
 css/CSS2/borders/border-right-width-069.xht
+css/CSS2/borders/border-right-width-083.xht
 css/CSS2/borders/border-top-applies-to-003.xht
 css/CSS2/borders/border-top-applies-to-012.xht
 css/CSS2/borders/border-top-width-004.xht
@@ -268,6 +273,7 @@ css/CSS2/lists/list-style-position-applies-to-010.xht
 css/CSS2/lists/list-style-position-applies-to-013.xht
 css/CSS2/lists/list-style-type-applies-to-007.xht
 css/CSS2/lists/list-style-type-applies-to-016.html
+css/CSS2/margin-padding-clear/margin-bottom-104.xht
 css/CSS2/margin-padding-clear/margin-collapse-014.xht
 css/CSS2/margin-padding-clear/margin-collapse-022.xht
 css/CSS2/margin-padding-clear/margin-collapse-min-height-002.xht
@@ -281,6 +287,7 @@ css/CSS2/margin-padding-clear/margin-top-100.xht
 css/CSS2/margin-padding-clear/padding-applies-to-009.xht
 css/CSS2/margin-padding-clear/padding-bottom-014.xht
 css/CSS2/margin-padding-clear/padding-bottom-024.xht
+css/CSS2/margin-padding-clear/padding-bottom-083.xht
 css/CSS2/margin-padding-clear/padding-bottom-100.xht
 css/CSS2/margin-padding-clear/padding-left-018.xht
 css/CSS2/margin-padding-clear/padding-left-079.xht
@@ -292,6 +299,7 @@ css/CSS2/margin-padding-clear/padding-right-046.xht
 css/CSS2/margin-padding-clear/padding-right-060.xht
 css/CSS2/margin-padding-clear/padding-right-069.xht
 css/CSS2/margin-padding-clear/padding-right-070.xht
+css/CSS2/margin-padding-clear/padding-right-084.xht
 css/CSS2/margin-padding-clear/padding-right-102.xht
 css/CSS2/margin-padding-clear/padding-right-applies-to-006.xht
 css/CSS2/margin-padding-clear/padding-right-applies-to-014.xht
@@ -310,6 +318,7 @@ css/CSS2/normal-flow/block-replaced-height-001.xht
 css/CSS2/normal-flow/blocks-026.xht
 css/CSS2/normal-flow/height-015.xht
 css/CSS2/normal-flow/height-029.xht
+css/CSS2/normal-flow/height-083.xht
 css/CSS2/normal-flow/height-applies-to-004.xht
 css/CSS2/normal-flow/inline-table-002a.xht
 css/CSS2/normal-flow/margin-collapse-min-height-003.html
@@ -344,6 +353,8 @@ css/CSS2/positioning/bottom-006.xht
 css/CSS2/positioning/bottom-018.xht
 css/CSS2/positioning/bottom-042.xht
 css/CSS2/positioning/bottom-079.xht
+css/CSS2/positioning/bottom-091.xht
+css/CSS2/positioning/bottom-092.xht
 css/CSS2/positioning/bottom-110.xht
 css/CSS2/positioning/bottom-applies-to-006.xht
 css/CSS2/positioning/bottom-applies-to-013.xht
@@ -384,6 +395,7 @@ css/CSS2/tables/fixed-table-layout-003e10.xht
 css/CSS2/tables/fixed-table-layout-019.xht
 css/CSS2/tables/fixed-table-layout-021.xht
 css/CSS2/tables/fixed-table-layout-022.xht
+css/CSS2/tables/fixed-table-layout-025.xht
 css/CSS2/tables/height-width-table-001b.xht
 css/CSS2/tables/separated-border-model-004c.xht
 css/CSS2/tables/separated-border-model-004e.xht
@@ -435,6 +447,12 @@ css/CSS2/values/numbers-units-006.xht
 css/CSS2/values/numbers-units-013.xht
 css/CSS2/values/numbers-units-016.xht
 css/CSS2/values/numbers-units-017.xht
+css/CSS2/values/numbers-units-018.xht
+css/CSS2/values/numbers-units-019.xht
+css/CSS2/values/units-001.xht
+css/CSS2/values/units-002.xht
+css/CSS2/values/units-003.xht
+css/CSS2/values/units-004.xht
 css/CSS2/values/units-006.xht
 css/CSS2/values/units-008.xht
 css/CSS2/values/units-009.xht
@@ -443,6 +461,7 @@ css/css-backgrounds/background-clip-007.html
 css/css-backgrounds/background-clip-padding-box-with-border-radius-003.html
 css/css-backgrounds/background-color-body-propagation-004.html
 css/css-backgrounds/background-image-no-repeat-does-not-wrap.html
+css/css-backgrounds/background-origin-006.html
 css/css-backgrounds/background-repeat-round-1a.html
 css/css-backgrounds/background-repeat-space-1c.html
 css/css-backgrounds/background-repeat-space-3.html
@@ -563,12 +582,17 @@ css/css-sizing/fit-content-length-percentage-001.html
 css/css-sizing/fit-content-length-percentage-003.html
 css/css-text/hyphens/hyphens-auto-control.html
 css/css-text/line-break/line-break-anywhere-and-white-space-002.html
+css/css-text/line-break/line-break-anywhere-overrides-uax-behavior-004.html
+css/css-text/line-break/line-break-anywhere-overrides-uax-behavior-008.html
+css/css-text/line-break/line-break-anywhere-overrides-uax-behavior-012.html
 css/css-text/line-break/line-break-quotation-double-001.html
 css/css-text/line-breaking/line-breaking-atomic-002.html
 css/css-text/overflow-wrap/overflow-wrap-min-content-size-008.html
 css/css-text/text-align/text-align-justify-shy-001.html
 css/css-text/text-encoding/shaping-no-join-003.html
 css/css-text/text-transform/text-transform-letter-spacing-001.html
+css/css-text/white-space/break-spaces-before-first-char-002.html
+css/css-text/white-space/break-spaces-before-first-ideographic-char-007.html
 css/css-text/white-space/text-wrap-balance-line-clamp-006.html
 css/css-text/white-space/white-space-pre-wrap-justify-005.html
 css/css-text/word-break/word-break-keep-all-u002d.html

@@ -1,4 +1,4 @@
-//! `<iframe>`: nested documents in the same process (HTML §4.8.5, part 1).
+//! `<iframe>`: nested documents in the same process (HTML §4.8.5, parts 1 and 2).
 //!
 //! An `<iframe>` is a replaced box ([`lode_layout::ControlMark::Frame`], natural size 300 x 150
 //! px, `width`/`height` attributes and CSS sizing as for `<img>`, UA border `2px inset`). Each
@@ -25,18 +25,55 @@
 //! that is not HTML or plain text, too large) or forbidden (`X-Frame-Options: DENY`, or
 //! `SAMEORIGIN` from another origin) load leaves the frame empty: nothing is painted
 //! inside its border (the page shows through, unlike `about:blank`, whose document has a white
-//! canvas) and it has no frame hits; no error page is invented. The outcome is remembered per iframe and source, so a
-//! rebuild of the display list never fetches again.
+//! canvas) and it has no frame hits; no error page is invented. The outcome is remembered per
+//! iframe and source, so a rebuild of the display list never fetches again.
+//!
+//! Blocked frames are reported: a frame the URL policy, the CSP, the embedder's policy (on the
+//! first URL or a redirect hop), `X-Frame-Options`, the recursion guard or a cap kept from
+//! loading queues `ViewEvent::ResourceBlocked` with [`Destination::Frame`] and the requested
+//! URL, once per URL and page (`srcdoc` and `about:blank` frames have no URL to report). A
+//! network error, a non-2xx status or a wrong type is a failure, not a block: no event.
 //!
 //! Limits ([`MAX_FRAME_DEPTH`], [`MAX_FRAMES_PER_PAGE`], [`FETCH_BUDGET`]): a frame nested deeper
 //! than [`MAX_FRAME_DEPTH`], or past the page's frame count, stays empty; a frame whose URL (after
 //! redirects) equals the URL of one of its ancestors (the page included) stays empty.
 //!
-//! Network frames are fetched on the embedder thread while the page's layout is synchronised
-//! (inside `pump`, `render` or a load), whatever the [`crate::LoadMode`], with [`FETCH_BUDGET`]
-//! as the time budget of all fetches of one synchronisation together (a frame that finds the
-//! budget gone stays empty). The frame's own `<link rel=stylesheet>` sheets and `@import`s load
-//! the same way (`data:`, `file:` and, within the budget, `http(s)`).
+//! Network frames: in [`crate::LoadMode::Immediate`] they are fetched on the embedder thread
+//! while the page's layout is synchronised (inside `pump`, `render` or a load), with
+//! [`FETCH_BUDGET`] as the time budget of all fetches of one synchronisation together (a frame
+//! that finds the budget gone stays empty). In [`crate::LoadMode::Deferred`] (the mode is read
+//! when the page is built) they are fetched on the worker pool: the checks that need no network
+//! (URL policy, recursion guard, CSP and embedder policy for the first URL) run at once, the
+//! fetch (redirect hops asked of the policy on the worker, `X-Frame-Options`, type and size)
+//! runs on a worker, the answer is queued for `pump()`, which lays the page out again; that
+//! synchronisation parses and lays out the frame. At most [`MAX_FRAME_FETCHES_IN_FLIGHT`] frame
+//! fetches of a view run at once (the rest wait for a free slot and start when one finishes),
+//! the fetch has the default 120 s limit and 20 hops, pending frames count in
+//! [`crate::View::pending_subresources`] and `View::stop` gives them up (the frame keeps what it
+//! shows). A page that goes away cancels its fetches. The frame's own `<link rel=stylesheet>`
+//! sheets and `@import`s load on the embedder thread (`data:`, `file:` and, within the budget,
+//! `http(s)`) in both modes.
+//!
+//! Navigation (part 2): a click on an `<a href>` inside a frame (see [`FrameLink`], and
+//! `View::activate_frame_link` for the rules) navigates by its `target`: none, `_self` or an
+//! unknown name the frame itself; `_parent` the frame that holds it, or the view when that is
+//! the page; `_top` the view, through the same path as a click on the page's own link (delegate,
+//! history, referrer); `_blank` (and Ctrl, Meta or a middle click) asks for a new view
+//! (`OpenInNewViewRequested`); another name the first `<iframe name>` of the page in tree order,
+//! frames inside a frame searched before its next sibling, and only frames of this page (an
+//! unknown name is not a new window, as for links of the page). The same applies to a link of
+//! the page itself whose `target` names an iframe. Navigating a frame sets its source to the
+//! link's URL (fragment dropped) until the iframe's own `src`/`srcdoc` changes; the next
+//! synchronisation loads it exactly like a first load (every check above, the caps, the
+//! recursion guard; the referrer is the link's: its document's URL and `referrerpolicy`, none
+//! for `rel=noreferrer`). The old document stays until the new one is ready; a blocked or
+//! failed navigation leaves the frame empty (no error page). A link to the same URL reloads.
+//! A link to a fragment of the document the frame shows (in `about:srcdoc` and `about:blank`
+//! documents, any `#fragment` link) scrolls the frame, as the page does, without loading. Frame
+//! navigations do not touch the view's history or URL and do not ask the delegate: frame
+//! history is not supported (back and forward act on the page's entries only). `javascript:`,
+//! `data:` (except as the frame's own source), `about:` and `mailto:` links are not followable,
+//! as for the page: nothing happens.
 //!
 //! Input: [`crate::View::hit_test`] reports a point inside a frame's content box as a hit on the
 //! `<iframe>` element, with the element inside the innermost frame in
@@ -44,17 +81,21 @@
 //! innermost frame under the pointer that can move in the wheel's direction, before the page.
 //!
 //! Not supported (documented, not hidden): scripts and `sandbox` (the attribute is read by
-//! nothing: no script runs anywhere, so there is nothing to restrict), `allow`, `name`/`target`
-//! navigation (a link click inside a frame is not handled: it neither navigates the frame nor
-//! the page), `loading`, `<iframe>` content (fallback text) rendering, hover, focus, selection,
-//! find and keyboard input inside a frame, scroll containers, sticky boxes, scrollbars and web
-//! fonts of a frame's own `@font-face` (the page's fonts are used), `http(s)` images in a frame
-//! (`data:` and `file:` images load), the horizontal scroll offset, `CSP frame-ancestors`, a
-//! frame that is `display: none` (no box, so no load), and `ViewEvent::ResourceBlocked` for
-//! frames.
+//! nothing: no script runs anywhere, so there is nothing to restrict), `allow`, `loading`,
+//! `<iframe>` content (fallback text) rendering, hover styles, focus, selection, find and
+//! keyboard input inside a frame (so no keyboard activation of a frame's link), frame history
+//! (back and forward), form submission inside a frame, `<area>` links, downloads from a frame's
+//! link, a navigation to a URL's fragment after loading (the fragment is dropped), scroll
+//! containers, sticky boxes, scrollbars and web fonts of a frame's own `@font-face` (the page's
+//! fonts are used), `http(s)` images in a frame (`data:` and `file:` images load), the
+//! horizontal scroll offset, `CSP frame-ancestors`, and a frame that is `display: none` (no
+//! box, so no load).
 
 use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use lode_css::Stylesheet;
@@ -67,7 +108,8 @@ use lode_net::{CancelToken, Csp, Destination, FetchRequest, Fetcher, ReferrerPol
 use lode_text::FontContext;
 use url::Url;
 
-use crate::net::{ResourceDecision, ResourcePolicy, ResourceRequest};
+use crate::net::{ResourceDecision, ResourcePolicy, ResourceRequest, WakeHub, WorkerPool};
+use crate::referrer::NavReferrer;
 use crate::{base_url, csp, details, images, referrer, stylesheets};
 
 /// Deepest nesting of frames: the page's frames are level 1, their frames level 2, and so on.
@@ -79,6 +121,9 @@ pub const MAX_FRAMES_PER_PAGE: usize = 64;
 /// The time all network fetches (frame documents, and the sheets of the frames built in the
 /// same synchronisation) may take together.
 pub const FETCH_BUDGET: Duration = Duration::from_secs(2);
+/// Most frame document fetches of a view that run on the worker pool at the same time
+/// ([`crate::LoadMode::Deferred`]); further frames wait for a slot.
+pub const MAX_FRAME_FETCHES_IN_FLIGHT: usize = 4;
 
 /// What the page's frames need from the view, fixed for a page.
 #[derive(Clone)]
@@ -91,6 +136,32 @@ pub(crate) struct FrameEnv {
     pub max_document_bytes: u64,
     /// Device pixels per CSS px, for the media queries of frames.
     pub dpr: f32,
+    /// Where `http(s)` frames are fetched: the worker pool in `LoadMode::Deferred`, `None` for
+    /// the embedder thread (`LoadMode::Immediate`, with the [`FETCH_BUDGET`]).
+    pub net: Option<FrameNet>,
+}
+
+/// What a worker needs to fetch frame documents, cloned from the view's network state.
+#[derive(Clone)]
+pub(crate) struct FrameNet {
+    pub pool: Arc<WorkerPool>,
+    pub hub: Arc<WakeHub>,
+    pub tx: Sender<FrameResult>,
+    /// Fetches of this view that are queued or running on the pool.
+    pub in_flight: Arc<AtomicUsize>,
+}
+
+/// A worker's answer for one frame fetch.
+pub(crate) struct FrameResult {
+    /// The iframes from the page down to the one that asked (see [`Owner::path`]).
+    path: Vec<NodeId>,
+    id: u64,
+    outcome: Outcome,
+}
+
+fn next_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// What the owner of a set of frames (the page or a frame) gives its iframes.
@@ -108,6 +179,9 @@ pub(crate) struct Owner<'a> {
     pub chain: &'a [Url],
     /// 0 for the page, 1 for a frame of the page, ...
     pub depth: usize,
+    /// The iframe elements from the page down to the owner: empty for the page; each element is
+    /// in the document of the one before it.
+    pub path: &'a [NodeId],
 }
 
 /// What one synchronisation shares between all frames of a page.
@@ -116,6 +190,9 @@ pub(crate) struct SyncCx<'a> {
     pub fonts: &'a Arc<FontContext>,
     /// Frames considered so far (see [`MAX_FRAMES_PER_PAGE`]).
     pub count: usize,
+    /// URLs of frames blocked during this synchronisation (policy, CSP, `X-Frame-Options`, the
+    /// depth and count caps), for `ViewEvent::ResourceBlocked`.
+    pub blocked: Vec<Url>,
     deadline: Instant,
 }
 
@@ -125,6 +202,7 @@ impl<'a> SyncCx<'a> {
             env,
             fonts,
             count: 0,
+            blocked: Vec::new(),
             deadline: Instant::now() + FETCH_BUDGET,
         }
     }
@@ -166,11 +244,79 @@ pub(crate) struct FrameSet {
 }
 
 struct Slot {
-    source: Source,
+    /// What `doc` was loaded from and the serial of the navigation that asked for it (0: the
+    /// attributes); `None` until the first load settles.
+    loaded: Option<(Source, u64)>,
     /// `None`: the frame stays empty (blocked, failed, over a cap).
     doc: Option<Box<FrameDoc>>,
     /// The offset of the content box from the top-left of the border box (border + padding).
     inset: (f32, f32),
+    /// A link click navigated this frame: the source replaces the attributes' until they change.
+    nav: Option<Nav>,
+    /// The `src`/`srcdoc` of the iframe as the last synchronisation saw them.
+    attr_seen: Option<Source>,
+    /// A load that has not settled yet (queued, or running on the worker pool). The document
+    /// shown until it settles stays.
+    pending: Option<Pending>,
+    /// The worker's answer (fetch id and outcome), applied by the next synchronisation.
+    arrived: Option<(u64, Outcome)>,
+}
+
+impl Slot {
+    fn new(inset: (f32, f32)) -> Slot {
+        Slot {
+            loaded: None,
+            doc: None,
+            inset,
+            nav: None,
+            attr_seen: None,
+            pending: None,
+            arrived: None,
+        }
+    }
+}
+
+/// A navigation of an iframe by a link click ([`FrameSet::navigate`]).
+struct Nav {
+    url: Url,
+    /// The link's referrer; `None` for `rel=noreferrer`.
+    referrer: Option<NavReferrer>,
+    /// Distinguishes two navigations to the same URL (the second reloads).
+    serial: u64,
+}
+
+struct Pending {
+    id: u64,
+    source: Source,
+    serial: u64,
+    /// Set once submitted to the pool; `None` while waiting for a slot.
+    running: Option<CancelToken>,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if let Some(c) = &self.running {
+            c.cancel();
+        }
+    }
+}
+
+/// What loading one frame document came to.
+enum Outcome {
+    Doc(Box<Loaded>),
+    /// A network error, a non-2xx status, a type that is not a document, too large.
+    Failed,
+    /// The URL policy, the CSP, the embedder's policy or `X-Frame-Options` refused it.
+    Blocked,
+}
+
+/// What a start of a load did.
+enum Step {
+    Done(Outcome),
+    /// Running on the worker pool (its cancel token and fetch id).
+    Running(CancelToken, u64),
+    /// No fetch slot free: try again at the next synchronisation.
+    Wait,
 }
 
 /// One nested document with everything its rendering needs.
@@ -198,6 +344,8 @@ struct FrameDoc {
     frames: FrameSet,
     chain: Vec<Url>,
     depth: usize,
+    /// The iframes from the page down to the one this document is in.
+    path: Vec<NodeId>,
     /// The display list must be rebuilt (new size, scroll or changed frames).
     stale: bool,
 }
@@ -220,11 +368,38 @@ pub struct FrameHit {
     /// The point is over text (the element is then the text's parent).
     pub text: bool,
     /// The nearest `<a href>` of the element, resolved against the frame's base URL, if it is a
-    /// link the engine follows (`http`, `https`, `file`). Clicking it does nothing (see the
-    /// module documentation).
+    /// link the engine follows (`http`, `https`, `file`). Clicking it navigates a frame or the
+    /// view by its `target` (see the module documentation).
     pub link: Option<Url>,
     /// The frame's vertical scroll offset in CSS px.
     pub scroll_y: f32,
+}
+
+/// A link a click inside a frame follows, see [`FrameSet::link_at`].
+#[derive(Clone, Debug)]
+pub(crate) struct FrameLink {
+    /// The iframes from the page down to the frame the link is in.
+    pub path: Vec<NodeId>,
+    /// The `<a>` element, in that frame's document.
+    pub node: NodeId,
+    pub url: Url,
+    /// The `target` attribute, trimmed.
+    pub target: Option<String>,
+    /// The referrer the navigation sends; `None` for `rel=noreferrer`.
+    pub referrer: Option<NavReferrer>,
+    /// The `href` is only a fragment (`#x`).
+    pub fragment_only: bool,
+}
+
+/// What [`FrameSet::navigate`] did.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FrameNavigation {
+    /// The frame will load the URL at the next synchronisation.
+    Started,
+    /// A fragment of the frame's own document: it scrolled.
+    Scrolled,
+    /// There is no such frame (it went away).
+    Missing,
 }
 
 pub(crate) fn without_fragment(url: &Url) -> Url {
@@ -290,40 +465,235 @@ impl FrameSet {
             };
             cx.count += 1;
             let over_cap = cx.count > MAX_FRAMES_PER_PAGE || owner.depth >= MAX_FRAME_DEPTH;
-            let source = if over_cap {
-                Source::Blank
-            } else {
-                source_of(el, owner, cx.env.max_document_bytes)
+            let slot = self.slots.entry(node).or_insert_with(|| {
+                changed = true;
+                Slot::new(inset)
+            });
+            slot.inset = inset;
+            if over_cap {
+                // A frame past a cap stays empty; it is reported once.
+                if slot.loaded.is_none() {
+                    if let Source::Url(url) = source_of(el, owner, cx.env.max_document_bytes) {
+                        cx.blocked.push(url);
+                    }
+                    slot.loaded = Some((Source::Blank, 0));
+                    changed = true;
+                }
+                continue;
+            }
+            let attr = source_of(el, owner, cx.env.max_document_bytes);
+            if slot.attr_seen.as_ref().is_some_and(|seen| *seen != attr) {
+                // The iframe's own `src` or `srcdoc` changed: it wins over an earlier click.
+                slot.nav = None;
+            }
+            slot.attr_seen = Some(attr.clone());
+            let (desired, serial) = match &slot.nav {
+                Some(n) => (Source::Url(n.url.clone()), n.serial),
+                None => (attr, 0),
             };
-            let fresh = match self.slots.get(&node) {
-                Some(s) => s.source != source,
-                None => true,
-            };
-            if fresh {
-                let built = if over_cap {
-                    None
-                } else {
-                    load(el, &source, owner, cx)
-                        .map(|loaded| Box::new(FrameDoc::build(&source, loaded, owner, size, cx)))
+            let mut path = owner.path.to_vec();
+            path.push(node);
+            // The worker's answer, if it is for what the frame wants now.
+            let mut outcome = None;
+            if let Some((id, o)) = slot.arrived.take()
+                && slot.pending.as_ref().is_some_and(|p| p.id == id)
+            {
+                let p = slot.pending.take();
+                if p.is_some_and(|p| p.source == desired && p.serial == serial) {
+                    outcome = Some(o);
+                }
+            }
+            let settled = slot
+                .loaded
+                .as_ref()
+                .is_some_and(|(s, n)| *s == desired && *n == serial);
+            if outcome.is_none() && !settled {
+                let waiting = slot.pending.as_ref().is_some_and(|p| {
+                    p.source == desired && p.serial == serial && p.running.is_some()
+                });
+                if !waiting {
+                    let referrer = slot.nav.as_ref().map(|n| n.referrer.as_ref());
+                    match load(el, &desired, referrer, owner, &path, cx) {
+                        Step::Done(o) => {
+                            slot.pending = None;
+                            outcome = Some(o);
+                        }
+                        Step::Running(token, id) => {
+                            slot.pending = Some(Pending {
+                                id,
+                                source: desired.clone(),
+                                serial,
+                                running: Some(token),
+                            });
+                        }
+                        Step::Wait => {
+                            // The old document, if any, stays until a slot frees.
+                            slot.pending = Some(Pending {
+                                id: 0,
+                                source: desired.clone(),
+                                serial,
+                                running: None,
+                            });
+                        }
+                    }
+                }
+            }
+            if let Some(o) = outcome {
+                slot.doc = match o {
+                    Outcome::Doc(loaded) => Some(Box::new(FrameDoc::build(
+                        &desired, *loaded, owner, path, size, cx,
+                    ))),
+                    Outcome::Blocked => {
+                        if let Source::Url(url) = &desired {
+                            cx.blocked.push(url.clone());
+                        }
+                        None
+                    }
+                    Outcome::Failed => None,
                 };
-                self.slots.insert(
-                    node,
-                    Slot {
-                        source,
-                        doc: built,
-                        inset,
-                    },
-                );
+                slot.loaded = Some((desired, serial));
                 changed = true;
             }
-            if let Some(slot) = self.slots.get_mut(&node) {
-                slot.inset = inset;
-                if let Some(frame) = slot.doc.as_mut() {
-                    changed |= frame.refresh(size, cx);
-                }
+            if let Some(frame) = slot.doc.as_mut() {
+                changed |= frame.refresh(size, cx);
             }
         }
         changed
+    }
+
+    /// Queues the navigation of the iframe at `path` (the iframes from the page down, see
+    /// [`Owner::path`]) to `url`: the next [`FrameSet::sync`] loads it through the same checks as
+    /// the iframe's first load. A link to a fragment of the document the frame shows (or, with
+    /// `in_document`, any fragment of an `about:` document) only scrolls it.
+    pub(crate) fn navigate(
+        &mut self,
+        path: &[NodeId],
+        url: Url,
+        referrer: Option<NavReferrer>,
+        in_document: bool,
+    ) -> FrameNavigation {
+        let Some(slot) = self.slot_mut(path) else {
+            return FrameNavigation::Missing;
+        };
+        if let Some(frame) = slot.doc.as_mut()
+            && let Some(fragment) = url.fragment()
+            && (without_fragment(&frame.url) == without_fragment(&url)
+                || (in_document && frame.url.scheme() == "about"))
+        {
+            frame.scroll_to_fragment(fragment);
+            return FrameNavigation::Scrolled;
+        }
+        slot.nav = Some(Nav {
+            url: without_fragment(&url),
+            referrer,
+            serial: next_id(),
+        });
+        FrameNavigation::Started
+    }
+
+    fn slot_mut(&mut self, path: &[NodeId]) -> Option<&mut Slot> {
+        let (first, rest) = path.split_first()?;
+        let slot = self.slots.get_mut(first)?;
+        if rest.is_empty() {
+            Some(slot)
+        } else {
+            slot.doc.as_mut()?.frames.slot_mut(rest)
+        }
+    }
+
+    /// Stores a worker's answer in the slot it was started for. Returns whether a slot was
+    /// waiting for it.
+    pub(crate) fn deliver(&mut self, result: FrameResult) -> bool {
+        let FrameResult { path, id, outcome } = result;
+        let Some(slot) = self.slot_mut(&path) else {
+            return false;
+        };
+        if slot.pending.as_ref().is_some_and(|p| p.id == id) {
+            slot.arrived = Some((id, outcome));
+            return true;
+        }
+        false
+    }
+
+    /// Loads still waiting or running (frames whose document has not arrived).
+    pub(crate) fn pending_count(&self) -> usize {
+        self.slots
+            .values()
+            .map(|s| {
+                usize::from(s.pending.is_some() || s.arrived.is_some())
+                    + s.doc.as_ref().map_or(0, |d| d.frames.pending_count())
+            })
+            .sum()
+    }
+
+    /// Gives up every load that is not finished (`View::stop`): the frame keeps what it shows.
+    /// Returns whether there were any.
+    pub(crate) fn cancel_pending(&mut self) -> bool {
+        let mut any = false;
+        for slot in self.slots.values_mut() {
+            if let Some(p) = slot.pending.take() {
+                slot.loaded = Some((p.source.clone(), p.serial));
+                any = true;
+            }
+            slot.arrived = None;
+            if let Some(d) = slot.doc.as_mut() {
+                any |= d.frames.cancel_pending();
+            }
+        }
+        any
+    }
+
+    /// The iframe whose `name` is `name`, searching the frames of this document in tree order
+    /// and the frames inside each before the next sibling (HTML "choose a navigable", restricted
+    /// to the page's own frames). `path` receives the iframes down to it.
+    pub(crate) fn find_named(&self, doc: &Document, name: &str, path: &mut Vec<NodeId>) -> bool {
+        for node in doc.descendants(doc.root()) {
+            let Some(slot) = self.slots.get(&node) else {
+                continue;
+            };
+            path.push(node);
+            if doc.element(node).and_then(|e| e.attr("name")) == Some(name) {
+                return true;
+            }
+            if let Some(d) = &slot.doc
+                && d.frames.find_named(&d.document, name, path)
+            {
+                return true;
+            }
+            path.pop();
+        }
+        false
+    }
+
+    /// Whether the point `local` (relative to the border box of the iframe `node`) is inside the
+    /// content box of a frame that has a document.
+    pub(crate) fn inside(&self, node: NodeId, local: (f32, f32)) -> bool {
+        let Some(slot) = self.slots.get(&node) else {
+            return false;
+        };
+        let Some(frame) = slot.doc.as_ref() else {
+            return false;
+        };
+        let (x, y) = (local.0 - slot.inset.0, local.1 - slot.inset.1);
+        x >= 0.0 && y >= 0.0 && x < frame.size.width && y < frame.size.height
+    }
+
+    /// The followable link under `local` (see [`FrameSet::inside`]) in the innermost frame, with
+    /// what a click needs. `path` collects the iframes down to that frame.
+    pub(crate) fn link_at(
+        &self,
+        node: NodeId,
+        local: (f32, f32),
+        path: &mut Vec<NodeId>,
+    ) -> Option<FrameLink> {
+        if !self.inside(node, local) {
+            return None;
+        }
+        let slot = self.slots.get(&node)?;
+        let frame = slot.doc.as_ref()?;
+        path.push(node);
+        let (x, y) = (local.0 - slot.inset.0, local.1 - slot.inset.1);
+        frame.link_at(x, y + frame.scroll_y, path)
     }
 
     /// The nested documents to paint, by iframe element.
@@ -401,29 +771,30 @@ fn source_of(el: &lode_dom::ElementData, owner: &Owner<'_>, limit: u64) -> Sourc
     }
 }
 
-/// The document of the iframe `el` for `source`; `None` when it stays empty.
+/// Starts loading the document of the iframe `el` for `source`. `referrer` is `Some` for a
+/// frame a link click navigated (the link's referrer, `None` inside for `rel=noreferrer`);
+/// `path` identifies the iframe for a worker's answer.
 fn load(
     el: &lode_dom::ElementData,
     source: &Source,
+    referrer: Option<Option<&NavReferrer>>,
     owner: &Owner<'_>,
+    path: &[NodeId],
     cx: &SyncCx<'_>,
-) -> Option<Loaded> {
+) -> Step {
+    let loaded = |url: Url, html: String| {
+        Step::Done(Outcome::Doc(Box::new(Loaded {
+            url,
+            html,
+            xml: false,
+            csp: Csp::default(),
+            referrer_policy: owner.referrer_policy,
+        })))
+    };
     match source {
-        Source::Blank => Some(Loaded {
-            url: blank_url(),
-            html: String::new(),
-            xml: false,
-            csp: Csp::default(),
-            referrer_policy: owner.referrer_policy,
-        }),
-        Source::Srcdoc { text, .. } => Some(Loaded {
-            url: srcdoc_url(),
-            html: text.clone(),
-            xml: false,
-            csp: Csp::default(),
-            referrer_policy: owner.referrer_policy,
-        }),
-        Source::Url(url) => load_url(el, url, owner, cx),
+        Source::Blank => loaded(blank_url(), String::new()),
+        Source::Srcdoc { text, .. } => loaded(srcdoc_url(), text.clone()),
+        Source::Url(url) => load_url(el, url, referrer, owner, path, cx),
     }
 }
 
@@ -451,9 +822,13 @@ fn policy_allows(
 fn load_url(
     el: &lode_dom::ElementData,
     url: &Url,
+    referrer: Option<Option<&NavReferrer>>,
     owner: &Owner<'_>,
+    path: &[NodeId],
     cx: &SyncCx<'_>,
-) -> Option<Loaded> {
+) -> Step {
+    let blocked = Step::Done(Outcome::Blocked);
+    let failed = Step::Done(Outcome::Failed);
     let url = match policy::check_request(
         url,
         Destination::Frame,
@@ -461,22 +836,26 @@ fn load_url(
     ) {
         Verdict::Allow => url.clone(),
         Verdict::Upgrade(upgraded) => upgraded,
-        _ => return None,
+        _ => return blocked,
     };
     if owner.chain.contains(&without_fragment(&url)) {
-        return None;
+        return blocked;
     }
     // The page's CSP (`frame-src`) and the embedder's policy.
     if !policy_allows(owner.policy, owner.origin_url, &url, false) {
-        return None;
+        return blocked;
     }
     let env = cx.env;
     let limit = env.max_document_bytes;
     let loaded = match url.scheme() {
         "data" => {
-            let data = lode_net::data_url::decode_data_url(&url, limit).ok()?;
+            let Ok(data) = lode_net::data_url::decode_data_url(&url, limit) else {
+                return failed;
+            };
             let kind = sniff_document(Some(&data.mime.essence()), false, &data.body);
-            let (html, xml) = document_text(&kind, &data.body)?;
+            let Some((html, xml)) = document_text(&kind, &data.body) else {
+                return failed;
+            };
             Loaded {
                 url: url.clone(),
                 html,
@@ -486,7 +865,9 @@ fn load_url(
             }
         }
         "file" if env.allow_file => {
-            let bytes = lode_net::file::read_file(&url, limit).ok()?;
+            let Ok(bytes) = lode_net::file::read_file(&url, limit) else {
+                return failed;
+            };
             let xml = crate::net::is_xhtml_path(&url);
             Loaded {
                 url: url.clone(),
@@ -500,11 +881,51 @@ fn load_url(
                 referrer_policy: ReferrerPolicy::Default,
             }
         }
-        "http" | "https" => fetch_network(el, &url, owner, cx)?,
-        _ => return None,
+        "http" | "https" => {
+            let Some(fetcher) = env.fetcher.as_ref() else {
+                return failed;
+            };
+            let (referrer_source, referrer_policy) = match referrer {
+                Some(Some(r)) => (r.source.clone(), r.policy),
+                Some(None) => (owner.origin_url.clone(), ReferrerPolicy::NoReferrer),
+                None => (
+                    owner.origin_url.clone(),
+                    referrer::element_policy(el, owner.referrer_policy),
+                ),
+            };
+            let job = FetchJob {
+                url,
+                owner_url: owner.origin_url.clone(),
+                policy: owner.policy.cloned(),
+                top_url: owner.chain.first().cloned(),
+                referrer_source,
+                referrer_policy,
+                max_bytes: limit,
+            };
+            if let Some(net) = &env.net {
+                return spawn_fetch(net, fetcher, job, path, owner.chain);
+            }
+            // On the embedder thread, within the budget all frames of a synchronisation share.
+            let Some(timeout) = cx.remaining() else {
+                return failed;
+            };
+            return match run_fetch(&**fetcher, &job, &CancelToken::new(), Some(timeout)) {
+                Outcome::Doc(loaded) => Step::Done(chain_checked(*loaded, owner.chain)),
+                other => Step::Done(other),
+            };
+        }
+        _ => return failed,
     };
-    // A frame that the redirects led back to an ancestor stays empty too.
-    (!owner.chain.contains(&without_fragment(&loaded.url))).then_some(loaded)
+    Step::Done(chain_checked(loaded, owner.chain))
+}
+
+/// A frame that the redirects led back to an ancestor stays empty too.
+fn chain_checked(loaded: Loaded, chain: &[Url]) -> Outcome {
+    if chain.contains(&without_fragment(&loaded.url)) {
+        Outcome::Blocked
+    } else {
+        Outcome::Doc(Box::new(loaded))
+    }
 }
 
 /// The text of a document body of kind `kind` and whether it is XML: HTML as is, plain text as a
@@ -524,43 +945,118 @@ fn document_text(kind: &DocumentType, body: &[u8]) -> Option<(String, bool)> {
     }
 }
 
-fn fetch_network(
-    el: &lode_dom::ElementData,
-    url: &Url,
-    owner: &Owner<'_>,
-    cx: &SyncCx<'_>,
-) -> Option<Loaded> {
-    let fetcher = cx.env.fetcher.as_ref()?;
-    let remaining = cx.remaining()?;
-    let mut request = FetchRequest::new(url.clone(), Destination::Frame);
-    request.referrer_policy = referrer::element_policy(el, owner.referrer_policy);
-    request.initiator = Some(lode_net::Origin::of(owner.origin_url));
-    request.top_level_url = owner.chain.first().cloned();
+/// Everything a frame document fetch needs, owned so that it can run on a worker.
+struct FetchJob {
+    url: Url,
+    /// The document that embeds the frame: initiator, policy context and `X-Frame-Options` origin.
+    owner_url: Url,
+    policy: Option<Arc<dyn ResourcePolicy>>,
+    top_url: Option<Url>,
+    referrer_source: Url,
+    referrer_policy: ReferrerPolicy,
+    max_bytes: u64,
+}
+
+/// Queues `job` on the worker pool; at most [`MAX_FRAME_FETCHES_IN_FLIGHT`] run at once.
+fn spawn_fetch(
+    net: &FrameNet,
+    fetcher: &Arc<dyn Fetcher>,
+    job: FetchJob,
+    path: &[NodeId],
+    chain: &[Url],
+) -> Step {
+    if net.in_flight.fetch_add(1, Ordering::AcqRel) >= MAX_FRAME_FETCHES_IN_FLIGHT {
+        net.in_flight.fetch_sub(1, Ordering::AcqRel);
+        return Step::Wait;
+    }
+    let cancel = CancelToken::new();
+    let id = next_id();
+    let (fetcher, token) = (Arc::clone(fetcher), cancel.clone());
+    let (tx, hub, count) = (
+        net.tx.clone(),
+        Arc::clone(&net.hub),
+        Arc::clone(&net.in_flight),
+    );
+    let (path, chain) = (path.to_vec(), chain.to_vec());
+    let work: crate::net::Job = Box::new(move || {
+        // A panicking fetcher must not kill the worker.
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            run_fetch(&*fetcher, &job, &token, None)
+        }))
+        .unwrap_or(Outcome::Failed);
+        let outcome = match outcome {
+            Outcome::Doc(loaded) => chain_checked(*loaded, &chain),
+            other => other,
+        };
+        count.fetch_sub(1, Ordering::AcqRel);
+        // The view may be gone; a failed send is fine. A cancelled fetch still answers, so that
+        // frames waiting for a slot are tried again.
+        let outcome = if token.is_cancelled() {
+            Outcome::Failed
+        } else {
+            outcome
+        };
+        if tx.send(FrameResult { path, id, outcome }).is_ok() {
+            hub.wake();
+        }
+    });
+    match net.pool.submit(work) {
+        Ok(()) => Step::Running(cancel, id),
+        Err(_) => {
+            net.in_flight.fetch_sub(1, Ordering::AcqRel);
+            Step::Done(Outcome::Failed)
+        }
+    }
+}
+
+/// Fetches and reads the document of `job` through the redirect driver, with the policy asked
+/// for every hop. `timeout` is the inline budget; workers use the fetch default.
+fn run_fetch(
+    fetcher: &dyn Fetcher,
+    job: &FetchJob,
+    cancel: &CancelToken,
+    timeout: Option<Duration>,
+) -> Outcome {
+    let mut request = FetchRequest::new(job.url.clone(), Destination::Frame);
+    request.referrer_policy = job.referrer_policy;
+    request.initiator = Some(lode_net::Origin::of(&job.owner_url));
+    request.top_level_url = job.top_url.clone();
     request.headers.push((
         "Accept".into(),
         "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8".into(),
     ));
-    let mut limits = FetchLimits::new(cx.env.max_document_bytes, CancelToken::new());
-    limits.timeout = remaining;
-    let mut ctx = PolicyContext::new(Initiator::Document(owner.origin_url));
-    ctx.referrer_source = Some(owner.origin_url);
+    let mut limits = FetchLimits::new(job.max_bytes, cancel.clone());
+    if let Some(t) = timeout {
+        limits.timeout = t;
+    }
+    let mut ctx = PolicyContext::new(Initiator::Document(&job.owner_url));
+    ctx.referrer_source = Some(&job.referrer_source);
+    let denied = std::cell::Cell::new(false);
     let mut hook = |hop: &lode_net::redirect::RedirectHop<'_>| {
-        if policy_allows(owner.policy, owner.origin_url, hop.to, true) {
+        if policy_allows(job.policy.as_ref(), &job.owner_url, hop.to, true) {
             HopDecision::Follow
         } else {
+            denied.set(true);
             HopDecision::Deny
         }
     };
-    let mut response = fetch_with_redirects(&**fetcher, request, ctx, &mut hook, &limits).ok()?;
+    let response = fetch_with_redirects(fetcher, request, ctx, &mut hook, &limits);
+    let Ok(mut response) = response else {
+        return if denied.get() {
+            Outcome::Blocked
+        } else {
+            Outcome::Failed
+        };
+    };
     if !(200..300).contains(&response.response.status) {
-        return None;
+        return Outcome::Failed;
     }
     // `X-Frame-Options`: DENY forbids framing, SAMEORIGIN allows the same origin only.
     if let Some(xfo) = response.response.header("x-frame-options") {
         let xfo = xfo.trim().to_ascii_lowercase();
-        let same = lode_net::Origin::of(&response.url) == lode_net::Origin::of(owner.origin_url);
+        let same = lode_net::Origin::of(&response.url) == lode_net::Origin::of(&job.owner_url);
         if xfo == "deny" || (xfo == "sameorigin" && !same) {
-            return None;
+            return Outcome::Blocked;
         }
     }
     let final_url = response.url.clone();
@@ -576,16 +1072,20 @@ fn fetch_network(
             .filter(|(n, _)| n.eq_ignore_ascii_case("content-security-policy"))
             .map(|(_, v)| v.as_str()),
     );
-    let body = response.read_body().ok()?;
+    let Ok(body) = response.read_body() else {
+        return Outcome::Failed;
+    };
     let kind = sniff_document(response.content_type(), response.nosniff(), &body);
-    let (html, xml) = document_text(&kind, &body)?;
-    Some(Loaded {
+    let Some((html, xml)) = document_text(&kind, &body) else {
+        return Outcome::Failed;
+    };
+    Outcome::Doc(Box::new(Loaded {
         url: final_url,
         html,
         xml,
         csp,
         referrer_policy,
-    })
+    }))
 }
 
 impl FrameDoc {
@@ -595,6 +1095,7 @@ impl FrameDoc {
         source: &Source,
         loaded: Loaded,
         owner: &Owner<'_>,
+        path: Vec<NodeId>,
         size: Size,
         cx: &mut SyncCx<'_>,
     ) -> FrameDoc {
@@ -690,6 +1191,7 @@ impl FrameDoc {
             frames: FrameSet::default(),
             chain,
             depth: owner.depth + 1,
+            path,
             stale: true,
         }
     }
@@ -729,6 +1231,7 @@ impl FrameDoc {
             referrer_policy: self.referrer_policy,
             chain: &self.chain,
             depth: self.depth,
+            path: &self.path,
         };
         self.stale |= frames.sync(&self.layout, &self.document, &owner, cx);
         self.frames = frames;
@@ -784,13 +1287,13 @@ impl FrameDoc {
             x: local.0,
             y: local.1,
             text,
-            link: self.link_of(node),
+            link: self.link_node(node).map(|(_, url)| url),
             scroll_y: self.scroll_y,
         })
     }
 
-    /// The followable URL of the nearest `<a href>` from `node` up.
-    fn link_of(&self, node: NodeId) -> Option<Url> {
+    /// The nearest `<a href>` from `node` up and its followable URL.
+    fn link_node(&self, node: NodeId) -> Option<(NodeId, Url)> {
         let doc = &self.document;
         let mut cur = Some(node);
         while let Some(n) = cur {
@@ -799,11 +1302,56 @@ impl FrameDoc {
                 && let Some(href) = el.attr("href")
             {
                 return lode_net::join_url(&self.base, href.trim())
-                    .filter(|u| matches!(u.scheme(), "http" | "https" | "file"));
+                    .filter(|u| matches!(u.scheme(), "http" | "https" | "file"))
+                    .map(|u| (n, u));
             }
             cur = doc.node(n).parent();
         }
         None
+    }
+
+    /// The link under the document point `(x, y)` of this frame: that of a nested frame when the
+    /// point is inside one (`path` already ends with this frame's iframe).
+    fn link_at(&self, x: f32, y: f32, path: &mut Vec<NodeId>) -> Option<FrameLink> {
+        let (node, local) = self.hit_node(x, y)?;
+        if self.frames.inside(node, local) {
+            return self.frames.link_at(node, local, path);
+        }
+        let (a, url) = self.link_node(node)?;
+        let el = self.document.element(a)?;
+        let href = el.attr("href").unwrap_or("").trim();
+        Some(FrameLink {
+            path: path.clone(),
+            node: a,
+            target: el
+                .attr("target")
+                .map(|t| t.trim_matches(|c: char| c.is_ascii_whitespace()).to_owned()),
+            referrer: referrer::navigation_referrer(
+                &self.document,
+                a,
+                &self.origin_url,
+                self.referrer_policy,
+            )
+            .map(|b| *b),
+            fragment_only: href.starts_with('#'),
+            url,
+        })
+    }
+
+    /// Scrolls to the element a fragment names (the top for an empty, `top` or unknown one, as
+    /// for the page; see the `fragment` module).
+    fn scroll_to_fragment(&mut self, fragment: &str) {
+        let y = crate::fragment::fragment_target(&self.document, &self.layout, fragment)
+            .map_or(0.0, |(_, y)| y);
+        let to = if y.is_finite() {
+            y.clamp(0.0, self.max_scroll())
+        } else {
+            0.0
+        };
+        if to != self.scroll_y {
+            self.scroll_y = to;
+            self.rebuild_paint();
+        }
     }
 
     /// The wheel at the document point `(x, y)`: a frame under the point first, then this one.
