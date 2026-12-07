@@ -1378,9 +1378,20 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   on a caller-supplied clock) and a DOM wrapper layer over `lode_dom::Document` (identity map
   through `WeakGc`, one pin per wrapper released by finalizer plus sweep, nine bindings, freed
   nodes throw). Caps in SECURITY_MODEL; what Boa 0.22 could not do is in `JS_GATE.md`.
-- [ ] (claimed: claude) `<iframe>`: `srcdoc` and `src` documents rendered as replaced elements in
-  the same process, with their own styles, layout, scrolling and navigation, a nesting cap, and
-  the existing URL policy, CSP (`frame-src`/`child-src`) and referrer rules.
+- [x] `<iframe>` part 1.
+  Done: `srcdoc`, `about:blank`, `data:`, `file:` (from `file:` pages) and `http(s)` frames as
+  nested documents in the same process (`crates/lodestone/src/frames.rs`): own cascade, layout,
+  vertical scrolling and clipped painting, `@media`/viewport units from the frame size, URL policy,
+  CSP `frame-src`/`child-src`, embedder policy per hop, referrer rules, `X-Frame-Options`; hit
+  testing reports `HitTestResult::frame`, the wheel scrolls the innermost frame first. Caps: 8
+  levels, 64 frames per page, ancestor-URL recursion guard, 2 s network budget per sync.
+- [ ] `<iframe>` part 2: follow link clicks inside a frame (navigate the frame for `_self`/no
+  target, `name`/`target` for named frames), fetch `http(s)` frames on the worker pool in
+  `LoadMode::Deferred` instead of the embedder thread, and report blocked frames through
+  `ViewEvent::ResourceBlocked`.
+- [ ] `<iframe>` part 3: hover, focus, keyboard, selection, find, scrollbars, scroll containers and
+  sticky boxes inside frames; a frame's own `@font-face` and `http(s)` images; CSP
+  `frame-ancestors`; horizontal frame scrolling.
 
 ## CSS, layout and paint, part 13
 
