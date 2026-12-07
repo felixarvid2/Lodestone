@@ -98,6 +98,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - html5lib-tests with a pass-count floor: the upstream tree-construction files (55 `.dat` files from
   web-platform-tests) are vendored in `crates/lode-html/tests/html5lib/`, alongside 48 hand-written
   cases in `crates/lode-html/tests/conformance/`. Result: 1877 passed, 0 failed, 0 skipped. **Done**.
+- WPT CSS reftest harness: a vendored, script-free subset (1000 tests, pinned commit, `tests/wpt/`)
+  is rendered through the public API and compared with its `rel=match` reference (exact, or
+  `<meta name=fuzzy>`), with a checked-in pass list and a pass-count floor
+  (`crates/lodestone/tests/wpt_css.rs`). 336 pass today. A measuring tool, not a compliance claim;
+  no script, `reftest-wait`, `rel=mismatch` or server tests. **Done**.
 - Foreign-content html5lib cases: **Done** (SVG and MathML insertion, adjustments, breakout,
   integration points, CDATA and fragment contexts all run).
 
