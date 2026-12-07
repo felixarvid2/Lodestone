@@ -328,7 +328,7 @@ demo = "columns"
 [[category.feature]]
 name = "Tables (CSS table layout)"
 status = "partial"
-note = "`display: table | table-*`, anonymous table objects, automatic column widths, `colspan` / `rowspan`, `border-spacing`, `border-collapse: collapse` (conflict resolution, painted on the grid lines), `caption-side`, `vertical-align` in cells, `empty-cells`, header / footer groups, `table-layout: fixed`, percentage column widths, `<col>` / `<colgroup>` (`width`, `span`, backgrounds, collapsed borders), background layers (column, row group, row); `min-width` / `max-width` (px) on cells and columns in the auto and fixed algorithms (percentages act as `auto`); `direction: rtl` puts the first column at the right; no table wrapper box"
+note = "`display: table | table-*`, anonymous table objects, automatic column widths, `colspan` / `rowspan`, `border-spacing`, `border-collapse: collapse` (conflict resolution, painted on the grid lines), `caption-side`, `vertical-align` in cells, `empty-cells`, header / footer groups, `table-layout: fixed`, percentage column widths, `<col>` / `<colgroup>` (`width`, `span`, backgrounds, collapsed borders), background layers (column, row group, row); `min-width` / `max-width` (px) on cells and columns in the auto and fixed algorithms (percentages act as `auto`); `direction: rtl` puts the first column at the right; the presentational attributes `cellspacing`, `cellpadding`, `width`, `height` (not `border`, `align`, `valign`, `bgcolor`); collapsed tables have the outer half of their border in the table box, with the captions outside it; cells in an inline element form an `inline-table`; a table that does not fit beside floats moves below them; no table wrapper box"
 demo = "tables"
 
 [[category]]

@@ -3,7 +3,7 @@
 //! `dialog` is the non-modal one: `showModal`, the top layer and `::backdrop` need script and are not modelled.
 //!
 //! Limitations: `details` / `summary` rendering is partly in box generation (closed details); links use `a[href]` rather than `:any-link` (same match, no `:visited`); `sub`/`sup`
-//! the presentational table attributes (`border`, `cellpadding`, `valign`, ...) are not mapped; `big`/`small` use `larger`/`smaller` (x1.2).
+//! the presentational table attributes `border`, `align`, `valign` and `bgcolor` are not mapped (`cellspacing`, `cellpadding`, `width`, `height` are, in `cascade.rs`); `big`/`small` use `larger`/`smaller` (x1.2).
 
 pub(crate) const UA_CSS: &str = r#"
 head, script, style, title, meta, link, base, template, noscript, [hidden] { display: none }

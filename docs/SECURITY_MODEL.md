@@ -995,6 +995,10 @@ Hit tests and wheel scrolling descend at most 8 levels (the nesting cap).
 - `size` and `cols` are clamped to 1000 and `rows` to 1000 (`MAX_CONTROL_COLS`, `MAX_CONTROL_ROWS` in
   `lode-css`); zero, negative and non-numeric values use the defaults. A control is one box with one line
   or a wrapped text: no new layout recursion.
+- Table attributes as presentational hints: `cellspacing` and `cellpadding` read at most 9 digits and are
+  clamped to 10 000 px (`MAX_TABLE_ATTR` in `lode-css`); `width` / `height` on `table`, `td`, `th`, `col` use
+  the `<img>` dimension rules. A `td` / `th` looks for its `cellpadding` by walking up to the nearest `table`
+  ancestor, bounded by the document depth (the box tree is depth-capped), so the cost is linear in depth per cell.
 
 Part 2 (editing and toggling): the user's state is a per-document map (`FormState`) with an entry
 only for a control the user or embedder changed; a text value holds at most `MAX_CONTROL_CHARS`

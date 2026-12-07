@@ -590,20 +590,28 @@ fn collapsed_borders_ignore_spacing_and_share_the_line() {
     assert_close(ba.right, 1.0);
     assert_close(ba.top, 1.0);
     assert_close(ba.bottom, 1.0);
-    assert_close(border_box(&t, ca).x, 0.0);
+    // The table's border box starts one px (the outer half of the 2px line) before the cells.
+    assert_close(border_box(&t, ca).x, 1.0);
     assert_close(border_box(&t, ca).width, 18.0);
-    assert_close(border_box(&t, cb).x, 18.0);
+    assert_close(border_box(&t, cb).x, 19.0);
     assert_close(content(&t, table).width, 36.0);
     assert_close(content(&t, table).height, 19.2 + 2.0);
     let (v, h) = segments(&t, table);
     assert_eq!(v.len(), 3, "left, middle and right lines");
     assert_eq!(h.len(), 2, "top and bottom lines");
     // The middle line is centred on the shared edge.
-    let mid = vline_at(&v, 18.0).unwrap();
-    assert_close(mid.0.x, 17.0);
+    let mid = vline_at(&v, 19.0).unwrap();
+    assert_close(mid.0.x, 18.0);
     assert_close(mid.1, 2.0);
-    // The table itself has no border or padding of its own any more.
-    assert_close(get(&t, table).dimensions.border.left, 0.0);
+    // The table's border is the outer half of the outer lines (its own style is not painted),
+    // and it has no padding.
+    let tb = get(&t, table).dimensions;
+    assert_close(tb.border.left, 1.0);
+    assert_close(tb.border.right, 1.0);
+    assert_close(tb.border.top, 1.0);
+    assert_close(tb.border.bottom, 1.0);
+    assert_close(tb.padding.left, 0.0);
+    assert_close(tb.border_box().width, 38.0);
 }
 
 #[test]
@@ -797,7 +805,7 @@ fn a_wider_row_border_beats_a_cell_border() {
 }
 
 #[test]
-fn the_table_border_is_half_inside_and_half_outside() {
+fn the_table_border_is_the_outer_half_of_the_outer_lines() {
     let mut d = Doc::new();
     let (_, body) = d.html_body();
     let style = with(bordered(collapsed(), 6.0, BorderStyle::Solid, RED), |s| {
@@ -807,16 +815,20 @@ fn the_table_border_is_half_inside_and_half_outside() {
     let r0 = tr(&mut d, table);
     let a = td(&mut d, r0, &[], "ab", cell_style());
     let t = d.layout();
-    // Table padding does not apply; the border box is the cell's, which has the inner halves
-    // (3px on every side) as its border.
+    // Table padding does not apply; the cell has the inner halves (3px on every side) as its
+    // border and the table the outer halves, so the table's border box (6px wider and taller
+    // than its content, which is the cell) contains the whole line.
     assert_close(content(&t, table).width, 16.0 + 6.0);
-    assert_close(border_box(&t, a).x, 0.0);
+    assert_close(get(&t, table).dimensions.border.left, 3.0);
+    assert_close(get(&t, table).dimensions.border.bottom, 3.0);
+    assert_close(border_box(&t, table).width, 16.0 + 6.0 + 6.0);
+    assert_close(border_box(&t, a).x, 3.0);
     assert_close(get(&t, a).dimensions.border.left, 3.0);
     let (v, h) = segments(&t, table);
     let left = vline_at(&v, 1.0).unwrap();
-    assert_close(left.0.x, -3.0);
+    assert_close(left.0.x, 0.0);
     assert_close(left.1, 6.0);
-    assert_close(h.iter().map(|s| s.0.y).fold(f32::MAX, f32::min), -3.0);
+    assert_close(h.iter().map(|s| s.0.y).fold(f32::MAX, f32::min), 0.0);
 }
 
 #[test]

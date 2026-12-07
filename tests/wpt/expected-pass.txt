@@ -29,6 +29,7 @@ css/CSS2/borders/border-right-width-027.xht
 css/CSS2/borders/border-right-width-035.xht
 css/CSS2/borders/border-right-width-038.xht
 css/CSS2/borders/border-top-width-004.xht
+css/CSS2/borders/border-top-width-applies-to-005.xht
 css/CSS2/box-display/anonymous-inline-whitespace-001.xht
 css/CSS2/box-display/block-in-inline-at-start-with-margin-top-collapses-with-parent.html
 css/CSS2/box-display/block-in-inline-followed-by-empty-span.html
@@ -72,6 +73,13 @@ css/CSS2/floats/float-nowrap-6.html
 css/CSS2/floats/floats-placement-vertical-003.xht
 css/CSS2/floats/floats-rule3-outside-right-002.xht
 css/CSS2/floats/floats-rule7-outside-right-001.xht
+css/CSS2/floats/floats-wrap-bfc-001-left-overflow.xht
+css/CSS2/floats/floats-wrap-bfc-001-right-table.xht
+css/CSS2/floats/floats-wrap-bfc-002-left-table.xht
+css/CSS2/floats/floats-wrap-bfc-002-right-overflow.xht
+css/CSS2/floats/floats-wrap-bfc-003-left-overflow.xht
+css/CSS2/floats/floats-wrap-bfc-003-left-table.xht
+css/CSS2/floats/floats-wrap-bfc-007.xht
 css/CSS2/floats/non-overhanging-float-paint-order.html
 css/CSS2/floats/overflow-scroll-float-paint-order.html
 css/CSS2/generated-content/after-content-display-012.xht
@@ -160,7 +168,14 @@ css/CSS2/tables/height-width-inline-table-001b.xht
 css/CSS2/tables/height-width-inline-table-001c.xht
 css/CSS2/tables/height-width-table-001b.xht
 css/CSS2/tables/separated-border-model-004e.xht
+css/CSS2/tables/table-anonymous-objects-065.xht
+css/CSS2/tables/table-anonymous-objects-072.xht
+css/CSS2/tables/table-anonymous-objects-089.xht
+css/CSS2/tables/table-anonymous-objects-091.xht
+css/CSS2/tables/table-anonymous-objects-093.xht
+css/CSS2/tables/table-anonymous-objects-167.xht
 css/CSS2/tables/table-anonymous-objects-212.xht
+css/CSS2/tables/table-backgrounds-bc-table-001.xht
 css/CSS2/tables/table-visual-layout-026c.xht
 css/CSS2/text/letter-spacing-020.xht
 css/CSS2/text/letter-spacing-067.xht
