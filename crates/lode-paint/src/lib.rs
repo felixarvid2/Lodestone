@@ -1233,6 +1233,15 @@ fn is_item_context(parent: &lode_layout::LayoutBox, c: &lode_layout::LayoutBox) 
         )
 }
 
+/// Whether `b` lays out its in-flow children as flex or grid items.
+fn is_item_container(b: &lode_layout::LayoutBox) -> bool {
+    use lode_css::Display;
+    matches!(
+        b.style.display,
+        Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid
+    )
+}
+
 /// [`is_layered`], also true for a flex or grid item of `parent` with a `z-index`.
 fn is_layered_in(parent: &lode_layout::LayoutBox, c: &lode_layout::LayoutBox) -> bool {
     is_layered(c) || is_item_context(parent, c)
@@ -1295,6 +1304,9 @@ enum Placement {
     Layered,
     /// An atomic inline box: painted whole in the inline content step.
     Atomic,
+    /// A flex or grid item that is not layered: painted whole in the inline content step, in
+    /// tree (order-modified) order, like an `inline-block` (Flexbox 1 §4.2, Grid 1 §5.4).
+    Item,
     /// A float: painted whole in the float step.
     Float,
     /// Anything else: its items in the block step, its content in the inline step.
@@ -1302,8 +1314,8 @@ enum Placement {
 }
 
 /// `inline` is whether `c` is an atomic inline box of a line of `parent` rather than a child.
-/// Deviation: flex and grid items are ordinary in-flow children here (their backgrounds paint in
-/// the block step, not atomically in the inline step as Flexbox 1 §4.2 has it).
+/// Flex and grid items (Flexbox 1 §4.2, Grid 1 §5.4) paint atomically in the inline step like
+/// inline blocks; the layout tree already holds them in `order`-modified order.
 fn placement(
     parent: &lode_layout::LayoutBox,
     c: &lode_layout::LayoutBox,
@@ -1313,6 +1325,8 @@ fn placement(
         Placement::Layered
     } else if inline {
         Placement::Atomic
+    } else if is_item_container(parent) {
+        Placement::Item
     } else if c.style.float != lode_css::Float::None {
         Placement::Float
     } else {
@@ -1432,7 +1446,7 @@ fn collect_entries(
                 }
                 nested = true;
             }
-            Placement::Atomic => {
+            Placement::Atomic | Placement::Item => {
                 if !want_layered {
                     continue;
                 }
@@ -2195,6 +2209,7 @@ fn push_content<'a>(
         .rev()
         .filter_map(|c| match (placement(b, c, false), phase) {
             (Placement::Flow, Phase::Block) => Some(Work::Block(c, own)),
+            (Placement::Item, Phase::Inline) => Some(Work::Pseudo(c, own)),
             (Placement::Flow, _) => Some(Work::Inline(c, own)),
             _ => None,
         });

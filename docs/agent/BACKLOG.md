@@ -1524,12 +1524,15 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   clip group; the root takes `border-box`; decorations, shadows and transformed descendants are
   not part of the clip) and `calc()` in gradient and background positions (V1). Not done:
   `calc()` and `round()` with percentages in `background-size`.
-- [ ] (claimed: claude) Flex and grid items paint atomically (Flexbox 1 §4.2, like inline-blocks), keeping
+- [x] Flex and grid items paint atomically (Flexbox 1 §4.2, like inline-blocks), keeping
   contained flex/grid containers' overflowing items under later blocks (`container_units` tests).
-  Tried in wave 42 (X1): painting items at step 7 breaks the two `container_units` size
-  containment tests, which expect overflowing items under later blocks; painting them in the
-  block-background step regresses WPT `flexbox_flex-formatting-interop`. Needs a decision on
-  those two tests before it is done.
+  Done (P2): flex and grid items that are not layered paint whole in the inline-content step of
+  their stacking context, in order-modified document order (`Placement::Item` in `lode-paint`,
+  the inline-block path); items with a `z-index` keep their own stacking context. Hit testing
+  follows through the display list. With the owner's approval three tests that expected the old
+  order now follow the spec (an overflowing item paints over a later block's background):
+  `flex_paint::an_overflowing_flex_item_paints_over_the_later_blocks` and the two size-contained
+  container tests in `container_units.rs`, which still check the 0px container height.
 - [x] WPT-driven fixes, margin collapsing and clearance.
   Done: floats count in their parent's min/max-content widths, block-level replaced elements
   avoid floats like BFC roots, the over-constrained width solves with the margin at the end of the
