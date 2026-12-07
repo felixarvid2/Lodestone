@@ -1458,9 +1458,9 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   ancestor's opacity/clip-path/mask/overflow does not apply to a fixed box (layout tree);
   nearest-fragment selection and find scroll-into-view use document coordinates for fixed text;
   `will-change` and `contain: paint` are not parsed.
-- [ ] `background-image-cover-attachment-001` (12 pixels differ) and
+- [ ] (claimed: claude) `background-image-cover-attachment-001` (12 pixels differ) and
   `background-attachment-local-hidden` (translucent border with `border-radius`, 3992 pixels).
-- [ ] `background-clip: text`, `calc()` in gradient positions and `round()` with percentages in
+- [ ] (claimed: claude) `background-clip: text`, `calc()` in gradient positions and `round()` with percentages in
   `background-size` (WPT `clip-text-on-body-not-propagated-to-root`,
   `calc-background-image-gradient-1`, `calc-background-size-round-percentage`).
 - [ ] Flex and grid items paint atomically (Flexbox 1 §4.2, like inline-blocks), keeping
@@ -1492,7 +1492,7 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   with `currentcolor` resolved late), `:visited`, animations and `@keyframes` (`important-prop`,
   `revert-layer-010`/`011`), ICC profiles in PNGs (`tagged-images-001`), `@import layer()`; the
   important style attribute is its own layer for `revert-layer`.
-- [ ] Relative colour syntax (`rgb(from ...)`, `lab(from ...)`, ...) with `currentcolor` resolved
+- [ ] (claimed: claude) Relative colour syntax (`rgb(from ...)`, `lab(from ...)`, ...) with `currentcolor` resolved
   at used-value time (WPT `relative-currentcolor-lab-01`, `relative-currentcolor-rgb-01`).
 - [ ] (claimed: claude) WPT `css-cascade/all-prop-002`: the cascade is right but an absolutely positioned block
   lands below the preceding inline content instead of where the reference has it; find the
@@ -1502,6 +1502,12 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   `css/css-display` tests.
 - [ ] (claimed: claude) WPT-driven fixes, positioning: the failing `css/css-position` and
   `css/CSS2/abspos` tests, and `css-cascade/all-prop-002`.
+- [ ] (claimed: claude) WPT-driven fixes, floats: the failing `css/CSS2/floats` and
+  `css/CSS2/floats-clear` tests.
+- [ ] (claimed: claude) WPT-driven fixes, backgrounds: the failing `css/css-backgrounds` tests
+  (with the two background items above).
+- [ ] (claimed: claude) WPT-driven fixes, values and colour: the failing `css/css-values` and
+  `css/css-color` tests (with relative colour syntax above).
 - [ ] WPT-driven fixes: pick a failing group from `LODE_WPT_VERBOSE=1` output (tables and
   `border-spacing`, absolute positioning, floats and clearance, `line-height` with Ahem, vertical
   writing modes, images and backgrounds), fix the cause, and raise `BASELINE` and the pass list.
