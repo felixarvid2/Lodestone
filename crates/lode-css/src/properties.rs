@@ -237,6 +237,196 @@ pub(crate) enum Prop {
 
 pub(crate) const PROP_COUNT: usize = Prop::ScrollPaddingLeft as usize + 1;
 
+/// Every longhand, in declaration order (`ALL_PROPS[p as usize] == p`, checked by a test).
+pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
+    Prop::Display,
+    Prop::Color,
+    Prop::BackgroundColor,
+    Prop::MarginTop,
+    Prop::MarginRight,
+    Prop::MarginBottom,
+    Prop::MarginLeft,
+    Prop::PaddingTop,
+    Prop::PaddingRight,
+    Prop::PaddingBottom,
+    Prop::PaddingLeft,
+    Prop::BorderTopWidth,
+    Prop::BorderRightWidth,
+    Prop::BorderBottomWidth,
+    Prop::BorderLeftWidth,
+    Prop::BorderTopStyle,
+    Prop::BorderRightStyle,
+    Prop::BorderBottomStyle,
+    Prop::BorderLeftStyle,
+    Prop::BorderTopColor,
+    Prop::BorderRightColor,
+    Prop::BorderBottomColor,
+    Prop::BorderLeftColor,
+    Prop::OutlineWidth,
+    Prop::OutlineStyle,
+    Prop::OutlineColor,
+    Prop::OutlineOffset,
+    Prop::ColumnCount,
+    Prop::ColumnWidth,
+    Prop::ColumnRuleWidth,
+    Prop::ColumnRuleStyle,
+    Prop::ColumnRuleColor,
+    Prop::ColumnFill,
+    Prop::ColumnSpan,
+    Prop::Width,
+    Prop::Height,
+    Prop::MinWidth,
+    Prop::MaxWidth,
+    Prop::MinHeight,
+    Prop::MaxHeight,
+    Prop::BoxSizing,
+    Prop::FontSize,
+    Prop::FontWeight,
+    Prop::FontStyle,
+    Prop::FontFamily,
+    Prop::LineHeight,
+    Prop::TextAlign,
+    Prop::TextAlignLast,
+    Prop::WhiteSpaceCollapse,
+    Prop::TextWrapMode,
+    Prop::TextWrapStyle,
+    Prop::LineClamp,
+    Prop::WebkitBox,
+    Prop::WebkitBoxOrient,
+    Prop::ListStyleType,
+    Prop::ListStylePosition,
+    Prop::TextDecorationLine,
+    Prop::TextDecorationColor,
+    Prop::TextDecorationStyle,
+    Prop::TextDecorationThickness,
+    Prop::Opacity,
+    Prop::BorderTopLeftRadius,
+    Prop::BorderTopRightRadius,
+    Prop::BorderBottomRightRadius,
+    Prop::BorderBottomLeftRadius,
+    Prop::Position,
+    Prop::Float,
+    Prop::Clear,
+    Prop::ZIndex,
+    Prop::Top,
+    Prop::Right,
+    Prop::Bottom,
+    Prop::Left,
+    Prop::OverflowX,
+    Prop::OverflowClipMargin,
+    Prop::OverflowY,
+    Prop::TextTransform,
+    Prop::FontVariantCaps,
+    Prop::FontVariantLigatures,
+    Prop::FontVariantNumeric,
+    Prop::FontFeatureSettings,
+    Prop::FontKerning,
+    Prop::FontSizeAdjust,
+    Prop::FontSynthesisWeight,
+    Prop::FontSynthesisStyle,
+    Prop::FontSynthesisSmallCaps,
+    Prop::LetterSpacing,
+    Prop::WordSpacing,
+    Prop::TabSize,
+    Prop::TextIndent,
+    Prop::Visibility,
+    Prop::PointerEvents,
+    Prop::Cursor,
+    Prop::UserSelect,
+    Prop::BoxShadow,
+    Prop::WordBreak,
+    Prop::OverflowWrap,
+    Prop::LineBreak,
+    Prop::Hyphens,
+    Prop::BackgroundImage,
+    Prop::VerticalAlign,
+    Prop::Content,
+    Prop::FlexDirection,
+    Prop::FlexGrow,
+    Prop::FlexShrink,
+    Prop::FlexBasis,
+    Prop::FlexWrap,
+    Prop::AlignContent,
+    Prop::RowGap,
+    Prop::ColumnGap,
+    Prop::Order,
+    Prop::JustifyContent,
+    Prop::AlignItems,
+    Prop::AlignSelf,
+    Prop::GridTemplateColumns,
+    Prop::GridTemplateRows,
+    Prop::GridTemplateAreas,
+    Prop::GridAutoColumns,
+    Prop::GridAutoRows,
+    Prop::GridAutoFlow,
+    Prop::GridColumnStart,
+    Prop::GridColumnEnd,
+    Prop::GridRowStart,
+    Prop::GridRowEnd,
+    Prop::JustifyItems,
+    Prop::JustifySelf,
+    Prop::Transform,
+    Prop::TransformOrigin,
+    Prop::TextOverflow,
+    Prop::ScrollbarWidth,
+    Prop::ScrollbarColor,
+    Prop::TextShadow,
+    Prop::BorderSpacing,
+    Prop::BorderCollapse,
+    Prop::CaptionSide,
+    Prop::TableLayout,
+    Prop::EmptyCells,
+    Prop::CounterReset,
+    Prop::CounterIncrement,
+    Prop::CounterSet,
+    Prop::Quotes,
+    Prop::BackgroundSize,
+    Prop::BackgroundRepeat,
+    Prop::BackgroundOrigin,
+    Prop::BackgroundClip,
+    Prop::BackgroundAttachment,
+    Prop::BackgroundPositionX,
+    Prop::BackgroundPositionY,
+    Prop::Filter,
+    Prop::MixBlendMode,
+    Prop::Isolation,
+    Prop::AspectRatio,
+    Prop::ClipPath,
+    Prop::TextUnderlineOffset,
+    Prop::TextUnderlinePosition,
+    Prop::TextEmphasisStyle,
+    Prop::TextEmphasisColor,
+    Prop::TextEmphasisPosition,
+    Prop::MaskImage,
+    Prop::MaskMode,
+    Prop::MaskRepeat,
+    Prop::MaskPosition,
+    Prop::MaskSize,
+    Prop::MaskOrigin,
+    Prop::MaskClip,
+    Prop::MaskComposite,
+    Prop::BorderImageSource,
+    Prop::BorderImageSlice,
+    Prop::BorderImageWidth,
+    Prop::BorderImageOutset,
+    Prop::BorderImageRepeat,
+    Prop::ContainerType,
+    Prop::ContainerName,
+    Prop::Direction,
+    Prop::UnicodeBidi,
+    Prop::ObjectFit,
+    Prop::ObjectPosition,
+    Prop::ImageRendering,
+    Prop::ScrollMarginTop,
+    Prop::ScrollMarginRight,
+    Prop::ScrollMarginBottom,
+    Prop::ScrollMarginLeft,
+    Prop::ScrollPaddingTop,
+    Prop::ScrollPaddingRight,
+    Prop::ScrollPaddingBottom,
+    Prop::ScrollPaddingLeft,
+];
+
 /// The `border-image` longhands.
 pub(crate) const BORDER_IMAGE_PROPS: [Prop; 5] = [
     Prop::BorderImageSource,
@@ -705,6 +895,10 @@ pub(crate) enum DeclValue {
     Inherit,
     Initial,
     Unset,
+    /// `revert` / `revert-layer`: resolved while sorting the cascade (Cascade 5 §7.3), so
+    /// they never reach the computed-value step.
+    Revert,
+    RevertLayer,
     Specified(Value),
 }
 
@@ -2604,7 +2798,37 @@ pub(crate) fn is_unimplemented_value(name: &str, value: &[Token]) -> bool {
         .any(|(n, ks)| *n == name && ks.contains(&k.as_str()))
 }
 
+/// A CSS-wide keyword (`inherit`, `initial`, `unset`, `revert`, `revert-layer`).
+fn wide_keyword(t: &Token) -> Option<DeclValue> {
+    match kw(t).as_deref() {
+        Some("inherit") => Some(DeclValue::Inherit),
+        Some("initial") => Some(DeclValue::Initial),
+        Some("unset") => Some(DeclValue::Unset),
+        Some("revert") => Some(DeclValue::Revert),
+        Some("revert-layer") => Some(DeclValue::RevertLayer),
+        _ => None,
+    }
+}
+
 pub(crate) fn parse_property(name: &str, toks: &[Token], out: &mut Out) -> Result<(), String> {
+    if name == "all" {
+        // Cascade 5 §3.2: `all` takes only a CSS-wide keyword and sets every longhand except
+        // `direction` and `unicode-bidi` (and custom properties, which are not longhands here).
+        let wide = match toks {
+            [t] => wide_keyword(t),
+            _ => None,
+        };
+        let Some(w) = wide else {
+            return Err("invalid value for `all`".into());
+        };
+        out.extend(
+            ALL_PROPS
+                .iter()
+                .filter(|p| !matches!(p, Prop::Direction | Prop::UnicodeBidi))
+                .map(|&p| (p, w.clone())),
+        );
+        return Ok(());
+    }
     let Some(longhands) = longhands_of(name) else {
         return Err(format!("unsupported property `{name}`"));
     };
@@ -2612,12 +2836,7 @@ pub(crate) fn parse_property(name: &str, toks: &[Token], out: &mut Out) -> Resul
         return Err(format!("empty value for `{name}`"));
     }
     if let [t] = toks {
-        let wide = match kw(t).as_deref() {
-            Some("inherit") => Some(DeclValue::Inherit),
-            Some("initial") => Some(DeclValue::Initial),
-            Some("unset") => Some(DeclValue::Unset),
-            _ => None,
-        };
+        let wide = wide_keyword(t);
         if let Some(w) = wide {
             out.extend(longhands.into_iter().map(|p| (p, w.clone())));
             return Ok(());
@@ -4115,4 +4334,17 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
         _ => return None,
     }
     Some(())
+}
+
+#[cfg(test)]
+mod all_props_tests {
+    use super::*;
+
+    #[test]
+    fn all_props_lists_every_longhand_in_order() {
+        assert_eq!(ALL_PROPS.len(), PROP_COUNT);
+        for (i, p) in ALL_PROPS.iter().enumerate() {
+            assert_eq!(*p as usize, i);
+        }
+    }
 }

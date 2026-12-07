@@ -122,7 +122,7 @@ note = "`<link rel=stylesheet>` (rel token matched case-insensitively, `alternat
 [[category.feature]]
 name = "`inherit`, `initial`, `unset`"
 status = "supported"
-note = "`revert` and `revert-layer` act as `unset`"
+note = "`revert` and `revert-layer` roll back the cascade (UA sheet / earlier layers) on longhands and `all`; as `unset` in custom properties; not in keyframes. `all` takes a CSS-wide keyword and skips `direction` and `unicode-bidi`"
 
 [[category.feature]]
 name = "Custom properties and `var()`"
@@ -160,7 +160,7 @@ status = "supported"
 [[category.feature]]
 name = "Colors: `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color-mix()`"
 status = "partial"
-note = "Modern syntax only (none, percentages, hue units, / alpha); color-mix in srgb, srgb-linear, lab, lch, oklab, oklch, hsl, hwb with hue methods. Out-of-gamut is clipped per channel (no CSS gamut mapping); `currentcolor` in color-mix, `color()`, relative colour syntax and legacy commas are invalid"
+note = "Modern syntax only (none, percentages, hue units, / alpha); color-mix in srgb, srgb-linear, lab, lch, oklab, oklch, hsl, hwb with hue methods. `color()` with srgb, srgb-linear, display-p3(-linear), a98-rgb, prophoto-rgb, rec2020, xyz, xyz-d50, xyz-d65; out-of-gamut colours use the CSS gamut mapping algorithm; system colours (fixed light scheme); `currentcolor` in color-mix, relative colour syntax and legacy commas are invalid"
 demo = "color"
 
 [[category.feature]]
@@ -177,7 +177,7 @@ note = "Declarations, `not`/`and`/`or`, `selector()`; evaluated against what the
 [[category.feature]]
 name = "`@layer`"
 status = "supported"
-note = "Named, anonymous, nested and dotted layers with Cascade 5 order (`!important` reverses it) across `<style>` elements, `@media` and `@supports`; no `@import layer()` and no `revert-layer`"
+note = "Named, anonymous, nested and dotted layers with Cascade 5 order (`!important` reverses it) across `<style>` elements, `@media` and `@supports`; `revert-layer` and `revert`; no `@import layer()`"
 demo = "layout"
 
 [[category.feature]]
@@ -258,13 +258,13 @@ demo = "tables"
 [[category.feature]]
 name = "`position: relative`"
 status = "supported"
-note = "Block-level boxes only; relatively positioned inline elements and `inline-block`s are not offset themselves"
+note = "Block-level boxes, inline elements (text, background and border moved on each line; nested offsets add up), `inline-block`s and replaced inlines; the line box and siblings stay in place; an inline element forms no paint layer of its own"
 demo = "effects"
 
 [[category.feature]]
 name = "`position: absolute`, `fixed`"
 status = "partial"
-note = "Containing block, CSS 2.1 10.3.7/10.6.4 equations, static position, out of flow, painted in z-index order; `fixed` scrolls with the page; an inline element is not a containing block"
+note = "Containing block, CSS 2.1 10.3.7/10.6.4 equations, static position, out of flow, painted in z-index order; `fixed` boxes stay in the viewport at any scroll offset and scale (painting, hit testing, links, selection and find highlights; one display list for every offset), except inside a `transform`/`filter` ancestor, which scrolls them with it; a fixed box in an `<iframe>` document scrolls with the frame's document; an inline element is not a containing block"
 demo = "layout"
 
 [[category.feature]]
@@ -717,4 +717,4 @@ note = "The layout tree stores every position relative to the content-box origin
 [[category.feature]]
 name = "WPT CSS reftests (conformance measurement)"
 status = "partial"
-note = "A vendored, script-free subset of web-platform-tests CSS reftests (1000 tests from 30 directories, pinned WPT commit in `tests/wpt/COMMIT`) is rendered at 800x600 and compared with the `rel=match` reference, exactly or within `<meta name=fuzzy>`. 660 of 1000 pass today; the passing list and a pass-count floor are checked in so the number can only go up. A measuring tool, not a compliance claim: `.xht` files are parsed as XML; the remaining failures are layout and style gaps. No script, `reftest-wait`, `rel=mismatch` or server-side tests"
+note = "A vendored, script-free subset of web-platform-tests CSS reftests (1000 tests from 30 directories, pinned WPT commit in `tests/wpt/COMMIT`) is rendered at 800x600 and compared with the `rel=match` reference, exactly or within `<meta name=fuzzy>`. 705 of 1000 pass today; the passing list and a pass-count floor are checked in so the number can only go up. A measuring tool, not a compliance claim: `.xht` files are parsed as XML; the remaining failures are layout and style gaps. No script, `reftest-wait`, `rel=mismatch` or server-side tests"

@@ -2171,7 +2171,7 @@ pub(crate) fn resolve_inset(v: LengthPercentageAuto, base: Option<f32>) -> Optio
 /// against the containing block's width, `top` and `bottom` against its height (`auto` when
 /// that is indefinite). Both set: `left` wins (`direction` is always `ltr`) and `top` wins.
 /// Only one set: `right` moves the box by `-right`, `bottom` by `-bottom`.
-fn relative_offset(style: &ComputedStyle, cb: ContainingBlock) -> (f32, f32) {
+pub(crate) fn relative_offset(style: &ComputedStyle, cb: ContainingBlock) -> (f32, f32) {
     let axis = |start: LengthPercentageAuto, end: LengthPercentageAuto, base: Option<f32>| match (
         resolve_inset(start, base),
         resolve_inset(end, base),

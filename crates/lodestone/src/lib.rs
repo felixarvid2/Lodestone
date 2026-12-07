@@ -1858,6 +1858,9 @@ impl View {
     /// transforms, nested ones included; a clip outside the element applies in the outer space,
     /// a clip inside it in the element's own space). A box whose transform is not invertible
     /// paints nothing and is not hit.
+    ///
+    /// `position: fixed` boxes are hit where they are painted, at their viewport position at the
+    /// current scroll (not at `y + scroll_y` of the document); the returned point is in the box.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<HitTestResult> {
         let (node, local, text) = self.locate(x, y)?;
         let page = self.page.as_ref()?;
@@ -1889,7 +1892,14 @@ impl View {
         }
         let (dx, dy) = (x, y + self.scroll_y);
         let doc = &page.document;
-        let (mut node, mut local) = match page.hit_map.hit(dx, dy) {
+        let (mut node, mut local) = match page.hit_map.hit_scrolled(
+            dx,
+            dy,
+            lode_layout::Point {
+                x: 0.0,
+                y: self.scroll_y,
+            },
+        ) {
             Some(r) => (Some(r.node), (r.point.x - r.rect.x, r.point.y - r.rect.y)),
             None => (None, (0.0, 0.0)),
         };

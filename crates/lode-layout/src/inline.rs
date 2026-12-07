@@ -26,8 +26,15 @@
 //!   the line box first fits all other boxes, then grows to the tallest top / bottom aligned
 //!   box (the extra is added below the baseline), and those boxes are placed against the line
 //!   box's top / bottom edge. A nested top / bottom element is aligned on its own, not with its
-//!   ancestor. An element's own empty box (no text, no atomic inside) never changes the line
-//!   height. An element with `vertical-align` always gets `Open` / `Close` items.
+//!   ancestor. An element with an `Open` item contributes its own `line-height` box (font
+//!   ascent and descent plus half-leading) to the line even when nothing is in it (CSS 2.1
+//!   §10.8.1), when the line has other content; box generation gives an empty element an `Open`
+//!   when its `line-height` or `font-size` differs from its parent's. An element with
+//!   `vertical-align` always gets `Open` / `Close` items.
+//! - `position: relative` (CSS 2.1 §9.4.3) on inline elements and atomic inlines: an element with
+//!   an offset gets `Open` / `Close` items; when a line is finished its text fragments, inline box
+//!   fragments and atomics are moved by the sum of the offsets of the open elements (and the
+//!   atomic's own). The line box, the pen and the siblings are unchanged.
 //! - `text-align` shifts each line; overflowing lines are start-aligned. `justify` (CSS Text 3
 //!   §6.4) adds the line's free space equally to its word separators (U+0020 and U+00A0, including
 //!   preserved spaces of `pre-wrap`) by widening their glyph advances, so painting and inline
@@ -98,7 +105,7 @@ use lode_text::{FontId, ShapedGlyph};
 use crate::bidi::{self, MAX_BIDI_RUNS_PER_LINE, ParaBidi};
 use crate::block::{
     BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Floats, Flow, clamp_size,
-    horizontal_edges, resolve_lp, resolve_margin, width_sizes,
+    horizontal_edges, relative_offset, resolve_lp, resolve_margin, width_sizes,
 };
 use crate::box_gen::FirstLine;
 use crate::box_gen::{AtomicItem, InlineItem, OpenItem};
@@ -1424,9 +1431,25 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }];
         let mut stack: Vec<(ItemFont, usize, f32)> = Vec::new();
         let mut start = Vec::new();
+        // The box of an inline element (CSS 2.1 §10.8.1: its `line-height` and font, even with
+        // nothing in it) counts on a line that has content; one with only edges is left to the
+        // strut.
+        let has_content = runs.iter().any(|r| {
+            !matches!(
+                self.items.get(self.real(r.0)),
+                Some(InlineItem::Open(_) | InlineItem::Close)
+            ) || r.3 > 0.0
+        });
+        let grow = |frames: &mut Vec<Frame>, (own, frame, dy): (ItemFont, usize, f32)| {
+            if has_content && let Some(f) = frames.get_mut(frame) {
+                let (a, b) = (own.above - dy, own.below + dy);
+                f.extent = Some(f.extent.map_or((a, b), |(x, y)| (x.max(a), y.max(b))));
+            }
+        };
         for i in 0..self.open.len() {
             let item = self.open[i];
             let placed = self.enter_element(item, &stack, &mut frames);
+            grow(&mut frames, placed);
             start.push((placed.1, placed.2));
             stack.push(placed);
         }
@@ -1435,6 +1458,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             let (frame, dy) = match self.items.get(self.real(*item)) {
                 Some(InlineItem::Open(_)) => {
                     let placed = self.enter_element(*item, &stack, &mut frames);
+                    grow(&mut frames, placed);
                     stack.push(placed);
                     (placed.1, placed.2)
                 }
@@ -1679,6 +1703,35 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 boxes.len() - 1
             }));
         }
+        // `position: relative` offsets (CSS 2.1 §9.4.3), accumulated over the open elements
+        // (innermost last, like `self.open`): what the content on the line is moved by. An
+        // atomic inline adds its own. The offsets are applied to boxes at the end of the line.
+        let cb = ContainingBlock {
+            x: 0.0,
+            width: self.width,
+            height: None,
+            rtl: false,
+        };
+        let mut rel: Vec<(f32, f32)> = Vec::new();
+        for &open in &self.open {
+            let own = self.open_style(open).map_or((0.0, 0.0), |s| {
+                if s.position == lode_css::Position::Relative {
+                    relative_offset(s, cb)
+                } else {
+                    (0.0, 0.0)
+                }
+            });
+            let top = rel.last().copied().unwrap_or((0.0, 0.0));
+            rel.push((finite(top.0 + own.0), finite(top.1 + own.1)));
+        }
+        let mut box_offsets: Vec<(f32, f32)> = boxes
+            .iter()
+            .enumerate()
+            .map(|(i, _)| {
+                let k = active.iter().position(|a| *a == Some(i));
+                k.and_then(|k| rel.get(k).copied()).unwrap_or((0.0, 0.0))
+            })
+            .collect();
         let mut first_pen = pen;
         for (run_index, (item, text, glyphs, width, small, _)) in runs.into_iter().enumerate() {
             let base = align.baseline(align.runs.get(run_index).copied());
@@ -1688,10 +1741,21 @@ impl<T: TextSystem> InlineContext<'_, T> {
             match self.items.get(self.real(item)) {
                 Some(InlineItem::Open(_)) => {
                     self.open.push(item);
+                    let own = self.open_style(item).map_or((0.0, 0.0), |s| {
+                        if s.position == lode_css::Position::Relative {
+                            relative_offset(s, cb)
+                        } else {
+                            (0.0, 0.0)
+                        }
+                    });
+                    let top = rel.last().copied().unwrap_or((0.0, 0.0));
+                    let cumulative = (finite(top.0 + own.0), finite(top.1 + own.1));
+                    rel.push(cumulative);
                     active.push(
                         self.start_box(item, pen, base, fragments.len(), true)
                             .map(|b| {
                                 boxes.push(b);
+                                box_offsets.push(cumulative);
                                 let mut span = BoxSpan::new(item, self.open_levels.get(item));
                                 span.opened = Some((pen, width));
                                 spans.push(span);
@@ -1706,6 +1770,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
                         && let Some(span) = spans.get_mut(*slot)
                     {
                         span.closed = Some((pen, width));
+                    }
+                    if !self.open.is_empty() {
+                        rel.pop();
                     }
                     if let (Some(open), Some(slot)) = (self.open.pop(), active.pop())
                         && let Some(b) = slot.and_then(|i| boxes.get_mut(i))
@@ -1726,7 +1793,16 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     continue;
                 }
                 if let Some(mut placed) = self.atomics.get_mut(item).and_then(Option::take) {
-                    translate(&mut placed.layout, pen, finite(base - placed.above));
+                    let (mut dx, mut dy) = rel.last().copied().unwrap_or((0.0, 0.0));
+                    if placed.layout.style.position == lode_css::Position::Relative {
+                        let own = relative_offset(&placed.layout.style, cb);
+                        (dx, dy) = (finite(dx + own.0), finite(dy + own.1));
+                    }
+                    translate(
+                        &mut placed.layout,
+                        finite(pen + dx),
+                        finite(base - placed.above + dy),
+                    );
                     atomics.push(AtomicInline {
                         before_fragment: fragments.len(),
                         layout: placed.layout,
@@ -1752,7 +1828,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 Point { x: pen, y: base },
                 (f.size, f.ascent, f.descent),
             );
-            fragments.push(TextFragment {
+            let mut fragment = TextFragment {
                 node: *node,
                 text,
                 font: f.font,
@@ -1774,7 +1850,13 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 emphasis: emphasis.map(Box::new),
                 selection: None,
                 find: Vec::new(),
-            });
+            };
+            if let Some(&(dx, dy)) = rel.last()
+                && (dx != 0.0 || dy != 0.0)
+            {
+                crate::coords::shift_fragment(&mut fragment, dx, dy);
+            }
+            fragments.push(fragment);
             pen = finite(pen + width);
         }
         // Elements still open continue on the next line: their fragment ends here, without an
@@ -1828,6 +1910,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
             }
             first_pen = lo;
             pen = hi;
+        }
+        for (b, &(dx, dy)) in boxes.iter_mut().zip(&box_offsets) {
+            b.rect.x = finite(b.rect.x + dx);
+            b.rect.y = finite(b.rect.y + dy);
         }
         // The background of the `::first-line` wrapper: an inline box around the whole line.
         if self.lines.is_empty()

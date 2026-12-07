@@ -5,10 +5,10 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4207 passed, 0
-  failed, 0 ignored. Per crate: lode-css 809, lode-dom 64, lode-fuzz 31, lode-html 111,
-  lode-layout 897, lode-net 234, lode-image 11, lode-paint 390, lode-text 65, lode-js 66,
-  lodestone 1501, lode-shell 28.
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4267 passed, 0
+  failed, 0 ignored. Per crate: lode-css 820, lode-dom 64, lode-fuzz 31, lode-html 111,
+  lode-layout 907, lode-net 234, lode-image 11, lode-paint 406, lode-text 65, lode-js 66,
+  lodestone 1524, lode-shell 28.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -113,7 +113,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - WPT CSS reftest harness: a vendored, script-free subset (1000 tests, pinned commit, `tests/wpt/`)
   is rendered through the public API and compared with its `rel=match` reference (exact, or
   `<meta name=fuzzy>`), with a checked-in pass list and a pass-count floor
-  (`crates/lodestone/tests/wpt_css.rs`). 660 pass today. A measuring tool, not a compliance claim;
+  (`crates/lodestone/tests/wpt_css.rs`). 705 pass today. A measuring tool, not a compliance claim;
   no script, `reftest-wait`, `rel=mismatch` or server tests. **Done**.
 - Foreign-content html5lib cases: **Done** (SVG and MathML insertion, adjustments, breakout,
   integration points, CDATA and fragment contexts all run).
@@ -331,8 +331,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `exp()`.
 - Custom properties and `var()`: **Implemented**. Cascade and inheritance, fallback, cycle detection
   (Tarjan; every property in a cycle is guaranteed-invalid), invalid at computed-value time,
-  `initial`, `inherit`, `unset`, and `var()` inside calc and shorthands. `revert` and `revert-layer`
-  act as `unset`. The security caps are listed in [SECURITY_MODEL.md](SECURITY_MODEL.md).
+  `initial`, `inherit`, `unset`, and `var()` inside calc and shorthands. In custom properties `revert`
+  and `revert-layer` act as `unset`. The security caps are listed in [SECURITY_MODEL.md](SECURITY_MODEL.md).
 - `@property`: **Implemented** (Properties and Values API 1 §2 and §3, no script). `syntax` is `*` or
   `|`-separated `<length>`, `<number>`, `<percentage>`, `<length-percentage>`, `<color>`, `<integer>`,
   `<angle>` and `<custom-ident>` with `+` and `#`; any other syntax string, a missing `syntax` or
@@ -367,9 +367,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   layers, later layers beat earlier ones, a layer's own rules beat its sublayers, `!important`
   reverses it (earlier layers win, layered important beats unlayered important), `style`
   attributes beat layers. Order is by first appearance over all author `<style>` sheets; layer
-  statements in a non-matching `@media` establish nothing. Not supported: `@import ... layer()` (the import is dropped),
-  `revert-layer` (the declaration is invalid; for custom properties it acts as `unset`). Capped
-  at 1024 layers (see `SECURITY_MODEL.md`).
+  statements in a non-matching `@media` establish nothing. `revert-layer` and `revert` (Cascade 5 §7.3) on
+  longhands and `all`: the declaration rolls back to the winning declaration of the earlier layers
+  of its origin (layers from the current one on are ignored whatever their importance; the style
+  attribute counts as above the unlayered rules; `revert` goes to the user agent sheet), `unset`
+  when there is none; for a custom property they act as `unset`. In keyframes they are not
+  supported. `all` takes a CSS-wide keyword and sets every longhand except `direction` and
+  `unicode-bidi`. Not supported: `@import ... layer()` (the import is dropped; `@import ...
+  supports()` is evaluated at parse time). Capped at 1024 layers and at 131072 history entries
+  looked at per element's rollbacks (see `SECURITY_MODEL.md`).
 - `@scope` (CSS Cascade 6 §2.5): **Implemented** (partial: no `&`). `@scope [(<scope-start>)] [to
   (<scope-end>)] { rules }` with selector lists in both preludes (no pseudo-elements), the
   prelude-less form (scoping root = parent element of the `<style>` element, or the document
@@ -836,7 +842,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `baseline`, `sub`, `super`, `text-top`, `text-bottom`, `middle`, `top`, `bottom`, `<length>` and
   `<percentage>` (of the element's own `line-height`); not inherited; nested elements are relative
   to their parent inline box. The line box grows to fit the aligned boxes, then to the tallest
-  `top` / `bottom` box. Deviations: `sub` / `super` are fixed offsets of 0.2em / 0.34em of the
+  `top` / `bottom` box. Every inline element that has a box in the line (background, border,
+  horizontal padding or margin, `vertical-align`, a `position: relative` offset, or an empty
+  element whose `line-height` or `font-size` differs from its parent's) contributes its own
+  `line-height` box to the line, so an empty `<span style="line-height: 5">` grows the line it is
+  in (a line with nothing but such edges is left to the strut). Other elements contribute through
+  their text. Deviations: `sub` / `super` are fixed offsets of 0.2em / 0.34em of the
   parent's font size (no font subscript metrics), `middle` uses the x-height of the parent's font (its `ex`),
   `text-top` / `text-bottom` use the font ascent / descent (the margin box for an inline-block),
   extra height from a `top` / `bottom` box is added below the baseline. In table cells
@@ -890,9 +901,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Not supported: `float` drop caps.
 - `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
   `right` and `top` over `bottom`): **Implemented**. The box and its descendants are offset after
-  layout without affecting siblings. Deviations: only block-level boxes are offset (a relatively
-  positioned inline element or `inline-block` is not offset itself; it moves with a relatively
-  positioned block ancestor).
+  layout without affecting siblings. Inline elements (their text, background and border on every
+  line, offsets of nested elements add up), `inline-block`s and replaced inlines such as `<img>`
+  are offset too, after the line is laid out (the line box and the siblings stay). Deviations: the
+  offset of an inline element resolves its percentages against the width of the line's block
+  (`top` / `bottom` percentages against an indefinite height are `auto`), and a relatively
+  positioned inline element does not form its own paint layer (it paints with the inline content
+  of its block).
 - `position: sticky`: **Implemented**. In flow like `relative` (a containing block and always a
   stacking context); `lode_layout::apply_sticky` moves it for a scroll offset inside the sticky
   view rectangle (viewport, or an `overflow: hidden | scroll | auto` ancestor's padding box (the
@@ -908,13 +923,31 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   shrink-to-fit width, `min-*`/`max-*`, percentages of the containing block. Deviations: the static
   position is the block position after the preceding in-flow siblings (below the lines for inline
   content), not the inline position (before the parent's first in-flow content it is where that
-  content starts, after the margins that collapse through the parent are resolved); `fixed` is absolute against the initial containing block and
-  scrolls with the page (the display list is scroll-independent); an `inline-block` is treated as
+  content starts, after the margins that collapse through the parent are resolved); `fixed` is laid out against the initial containing block
+  (the viewport at the canvas origin) and stays in the viewport when the page scrolls (see below); an `inline-block` is treated as
   a containing block for its out-of-flow descendants; a positioned inline element is not a
   containing block (only block-level boxes are); the box is appended to its containing block's
   children, so it paints in its containing block's stacking order (z-index applies) and is clipped by that
-  box's `overflow` and its ancestors' (§11.1.1); out-of-flow boxes do not extend the scrollable
+  box's `overflow` and its ancestors' (§11.1.1) (a `fixed` box is a child of the root box, or of a `transform`ed or `filter`ed
+  ancestor, so no other ancestor's `overflow`, `opacity`, `clip-path` or `mask` reaches it); out-of-flow boxes do not extend the scrollable
   document height; at most 10 000 per document.
+- `position: fixed` stays in the viewport: **Implemented** (part 2). The display list stays
+  scroll-independent: a fixed box and its whole subtree (its stacking context content, with its own
+  transform, opacity, filter and so on inside) sit in a `PushFixed` / `PopFixed` group in the
+  viewport coordinates layout used; the rasteriser paints the group with the page scroll taken off
+  (horizontal and vertical, at any scale), outside the clips opened around it, and the
+  `DisplayIndex` always visits its items (the rasteriser culls them against the viewport).
+  `HitMap::hit_scrolled` tests a fixed group's targets at the point minus the scroll, so
+  `View::hit_test`, the pointer (hover, links, clicks) and selection by pointer agree with what is
+  painted at any `View::scroll_y`; selection and find highlights are display items inside the
+  group and follow it. A fixed box inside a `transform`ed or `filter`ed ancestor (its containing
+  block, CSS Transforms 1 §2) scrolls with that ancestor and is not grouped, as is a fixed box
+  inside another fixed box (one group). Deviations: a fixed box inside an `<iframe>` document
+  scrolls with that frame's document, not with the frame's viewport; `will-change` and
+  `contain: paint` are not parsed, so they do not make a containing block; pointer selection that is
+  not over text (nearest-fragment mode) and scrolling a find match into view use document
+  coordinates and are wrong for text in a fixed box; the rasteriser has no horizontal page scroll in
+  `View` (the group handles an x scroll when a caller rasterises with one).
 - `z-index` and stacking contexts: **Implemented** (partial). `z-index: auto | <integer>` (not
   inherited; integers beyond the `i32` range clamp to it; fractions are invalid). Paint order per CSS 2.1
   Appendix E inside each stacking context: own background and border, negative layers (lowest
@@ -1242,12 +1275,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   premultiplication, `shorter|longer|increasing|decreasing hue`, nesting up to 8 levels). They go
   through the shared colour parser, so they work in every colour property, gradient stops and
   shadows. Lab/LCH use D50 with Bradford adaptation, OKLab goes through LMS (CSS Color 4 sample code).
-  **Deviations:** an out-of-gamut colour is simply clipped per channel to [0, 1] (the spec's CSS gamut
-  mapping is not implemented); colours are stored as 8-bit sRGB after parsing; in `color-mix()` a
+  `color(<space> c1 c2 c3 [/ alpha])` for srgb, srgb-linear, display-p3, display-p3-linear, a98-rgb,
+  prophoto-rgb, rec2020 (pure 2.4 gamma, as CSS Color 4 now says), xyz (= xyz-d65) and xyz-d50.
+  Out-of-gamut colours are mapped into sRGB with the CSS gamut mapping algorithm (Color 4 §13.2,
+  OKLCH chroma reduction with clipping, lightness >= 1 white and <= 0 black). The system colours
+  (`Canvas`, `ButtonBorder`, ... and the deprecated aliases such as `ThreeDShadow`) are fixed
+  light-scheme values; there is no platform theme or `color-scheme` switch.
+  **Deviations:** colours are stored as 8-bit sRGB after parsing; in `color-mix()` a
   `none` component carries over only when the operand is already in the mixing space (otherwise it
   reads as 0). **Not supported (invalid):** `currentcolor` inside `color-mix()` (the colour value
-  cannot defer it), the `color()` function, relative colour syntax (`from`), the legacy comma syntax
-  for the new functions, `color-mix()` in other spaces (xyz, display-p3, ...), `calc()` inside them.
+  cannot defer it), relative colour syntax (`from`; so `currentcolor` cannot be inherited through
+  one), the legacy comma syntax for the new functions, `color-mix()` in other spaces (xyz,
+  display-p3, ...), `calc()` inside them, ICC profiles of images.
 - `box-shadow` (`none | <shadow>#`: offsets, optional blur and spread, `inset`, colour defaulting to
   `currentcolor`, several layers, `calc()` and all supported units): **Implemented**. Outer shadows
   paint below the background (last layer first) and are clipped to outside the border box; inset
@@ -1472,7 +1511,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   content (`background-origin` `border-box` / `content-box` grow / shrink that area by the border
   / padding), while the painting area stays the box; in any other box it is `scroll`. A scrolled
   container rebuilds the display list (as for its content), a page scroll does not. Not done:
-  `position: fixed` boxes still scroll with the page (only fixed backgrounds stay). `background-blend-mode`
+  `background-blend-mode`
   and `background-clip: text` are not supported; `url()` images are described under Images. A size that would need more
   than 64 tiles paints only the first tile. Painted for block-level boxes and `inline-block`s,
   not for inline elements' own fragments; `currentcolor` in stops is resolved against the element's

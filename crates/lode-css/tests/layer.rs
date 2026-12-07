@@ -323,12 +323,141 @@ fn invalid_layer_rules_are_dropped() {
 }
 
 #[test]
-fn revert_layer_is_not_supported() {
+fn revert_layer_rolls_back_to_the_previous_layer() {
+    // Explicit layer to explicit layer.
     assert_eq!(
-        w("p { width: 1px } @layer a { p { width: revert-layer } }"),
+        w("@layer a { p { width: 1px } } @layer b { p { width: 2px; width: revert-layer } }"),
         1.0
     );
-    assert!(!diags("@layer a { p { width: revert-layer } }").is_empty());
+    // Unlayered to layered.
+    assert_eq!(
+        w("@layer a { p { width: 1px } } p { width: 2px; width: revert-layer }"),
+        1.0
+    );
+    // Rolling back onto another revert-layer keeps rolling back.
+    assert_eq!(
+        w(
+            "@layer a { p { width: 1px } } @layer b { p { width: revert-layer } } \
+           @layer c { p { width: revert-layer } }"
+        ),
+        1.0
+    );
+    // Within the same layer only the layer of the declaration is skipped.
+    assert_eq!(
+        w("@layer a { p { width: 1px } } @layer b { p { width: 2px } p { width: revert-layer } }"),
+        1.0
+    );
+    // Important: the current and later layers' declarations are ignored, whatever their
+    // importance; the earlier layer's normal value is used.
+    assert_eq!(
+        w(
+            "@layer a { p { width: 1px } } @layer b { p { width: 2px !important; \
+           width: revert-layer !important } } @layer c { p { width: 3px !important } }"
+        ),
+        1.0
+    );
+    // The style attribute is above the unlayered rules.
+    assert_eq!(
+        width_of(
+            &["p { width: 1px }"],
+            &[("style", "width: 2px; width: revert-layer")]
+        ),
+        1.0
+    );
+}
+
+fn style_of(sheets: &[(&str, Origin)]) -> ComputedStyle {
+    let (d, p) = doc_with(&[]);
+    let parsed: Vec<Stylesheet> = sheets
+        .iter()
+        .map(|(s, o)| parse_stylesheet(s, *o))
+        .collect();
+    let refs: Vec<&Stylesheet> = parsed.iter().collect();
+    let st = compute_styles_with_viewport(
+        &d,
+        &refs,
+        Viewport {
+            width: 800.0,
+            height: 600.0,
+            device_pixel_ratio: 1.0,
+        },
+    );
+    st.get(p).unwrap().clone()
+}
+
+#[test]
+fn revert_layer_with_nothing_below_is_unset() {
+    let c = style_of(&[(
+        "@layer a { p { width: revert-layer; color: revert-layer } }",
+        Origin::Author,
+    )]);
+    assert_eq!(c.width, LengthPercentageAuto::Auto);
+    assert_eq!(c.color, Color::BLACK);
+}
+
+#[test]
+fn revert_rolls_back_to_the_user_agent_sheet() {
+    let c = style_of(&[
+        ("p { display: inline-block }", Origin::UserAgent),
+        (
+            "p { display: flex; display: revert } @layer a { p { display: block } }",
+            Origin::Author,
+        ),
+    ]);
+    assert_eq!(c.display, Display::InlineBlock);
+    // Without a user agent declaration it is unset.
+    let c = style_of(&[("p { width: 5px; width: revert }", Origin::Author)]);
+    assert_eq!(c.width, LengthPercentageAuto::Auto);
+}
+
+#[test]
+fn all_shorthand_takes_only_css_wide_keywords() {
+    assert_eq!(w("p { all: initial; width: 5px }"), 5.0);
+    assert_eq!(
+        style_of(&[("p { width: 5px; all: initial }", Origin::Author)]).width,
+        LengthPercentageAuto::Auto
+    );
+    // Anything else is invalid, and so is a `var()` value.
+    for bad in [
+        "p { width: 5px; all: 1px }",
+        "p { width: 5px; all: none }",
+        "p { width: 5px; all: initial initial }",
+        "p { width: 5px; all: var(--x) }",
+        "p { width: 5px; all: }",
+    ] {
+        assert_eq!(w(bad), 5.0, "{bad}");
+    }
+}
+
+#[test]
+fn all_keeps_direction_and_unicode_bidi() {
+    let c = style_of(&[(
+        "p { direction: rtl; unicode-bidi: bidi-override; color: red; all: initial }",
+        Origin::Author,
+    )]);
+    assert_eq!(c.direction, Direction::Rtl);
+    assert_eq!(c.unicode_bidi, UnicodeBidi::BidiOverride);
+    assert_eq!(c.color, Color::BLACK);
+}
+
+#[test]
+fn all_revert_layer_rolls_every_property_back() {
+    assert_eq!(
+        w("@layer a { p { width: 1px } } @layer b { p { width: 2px } p { all: revert-layer } }"),
+        1.0
+    );
+}
+
+#[test]
+fn rollback_work_is_bounded() {
+    // Many rolled-back declarations resolve without panicking (past the step cap they are
+    // unset).
+    let mut css = String::from("@layer a { p { width: 1px } } @layer b {");
+    for _ in 0..20_000 {
+        css.push_str("p { width: 2px; width: revert-layer }");
+    }
+    css.push('}');
+    let _ = style_of(&[(&css, Origin::Author)]);
 }
 
 #[test]
