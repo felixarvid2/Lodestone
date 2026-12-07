@@ -551,7 +551,7 @@ demo = "color"
 [[category.feature]]
 name = "Canvas background propagation"
 status = "supported"
-note = "Root (or, when the root has no background, body) colour fills the whole frame at any scroll position and its gradient/url() layers cover the canvas, positioned in the root box; a display:none root still colours the canvas. `background-attachment: fixed` on the root keeps the layer in the viewport at any scroll; root background-clip is ignored for the canvas"
+note = "Root (or, when the root has no background, body) colour fills the whole frame at any scroll position and its gradient/url() layers cover the canvas, positioned in the root box; a display:none root still colours the canvas. `background-attachment: fixed` on the root keeps the layer in the viewport at any scroll; root background-clip is ignored for the canvas (`text` is `border-box` there)"
 
 [[category.feature]]
 name = "`outline` (width, style, color, offset)"
@@ -573,7 +573,7 @@ demo = "tables"
 [[category.feature]]
 name = "`linear-gradient()` backgrounds"
 status = "partial"
-note = "Angles and to-side/corner, stops with positions, hints, premultiplied interpolation, several layers, background-size/position/repeat (space, round)/origin/clip per layer (the clip also applies to background-color, with border-radius inner radii) and the background shorthand with position / size and box keywords; max 256 stops and 16 layers, 64 tiles per layer. url() images: see the Images entry. background-attachment scroll/fixed/local per layer (fixed: positioned in the viewport and kept there while the page scrolls, like scroll inside a transformed or filtered ancestor; local: scrolls with the content of a scroll container, scroll elsewhere); no calc() in sizes; not painted on inline elements"
+note = "Angles and to-side/corner, stops with positions, hints, premultiplied interpolation, several layers, background-size/position/repeat (space, round)/origin/clip per layer (the clip also applies to background-color, with border-radius inner radii; `background-clip: text` cuts the layer and colour to the glyphs of the box and its descendants) and the background shorthand with position / size and box keywords; max 256 stops and 16 layers, 64 tiles per layer. url() images: see the Images entry. background-attachment scroll/fixed/local per layer (fixed: positioned in the viewport and kept there while the page scrolls, like scroll inside a transformed or filtered ancestor; local: scrolls with the content of a scroll container and is painted inside its border, scroll elsewhere); no calc() in sizes; not painted on inline elements"
 demo = "paint"
 
 [[category.feature]]

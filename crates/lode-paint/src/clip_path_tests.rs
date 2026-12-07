@@ -945,3 +945,35 @@ fn many_clipped_siblings_render() {
     let img = render(kids);
     assert_eq!(img.pixel(59, 59), WHITE_PX);
 }
+
+#[test]
+fn text_shape_without_glyph_outlines_clips_everything() {
+    // A text clip whose runs have no glyphs (or only glyphs without outlines) cuts the group
+    // down to nothing: never the unclipped content.
+    let run = TextRun {
+        origin: Point { x: 10.0, y: 30.0 },
+        font_size: 20.0,
+        glyphs: Vec::new(),
+        skew: 0.0,
+    };
+    let shape = ClipShape::Text { runs: vec![run] };
+    let bounds = shape.bounds().expect("a run has an extent");
+    assert!(bounds.width > 0.0 && bounds.height > 0.0);
+    let l = DisplayList {
+        background: Color::WHITE,
+        items: vec![
+            DisplayItem::PushClipPath {
+                bounds,
+                shape: Box::new(shape),
+            },
+            DisplayItem::SolidRect {
+                rect: r(0.0, 0.0, 60.0, 60.0),
+                color: RED,
+            },
+            DisplayItem::PopClipPath,
+        ],
+    };
+    let img = render_list(&l);
+    assert!(img.rgba.chunks_exact(4).all(|p| p == WHITE_PX));
+    assert_eq!(ClipShape::Text { runs: Vec::new() }.bounds(), None);
+}

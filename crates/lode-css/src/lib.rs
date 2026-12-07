@@ -1727,6 +1727,10 @@ pub enum BackgroundBox {
     BorderBox,
     PaddingBox,
     ContentBox,
+    /// `background-clip: text` (CSS Backgrounds 4 §3.8): the layer paints only where the glyphs
+    /// of the element's text, and of its descendants' text, are. Never a `background-origin`
+    /// or a mask box.
+    Text,
 }
 
 /// One `border-image-slice` offset (CSS Backgrounds 3 §6.2): image px (a gradient image is

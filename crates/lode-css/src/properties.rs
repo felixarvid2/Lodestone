@@ -3158,7 +3158,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
         "background-clip" => spec(
             out,
             Prop::BackgroundClip,
-            Value::BgBox(background::parse_box(toks)?),
+            Value::BgBox(background::parse_clip(toks)?),
         ),
         "background-attachment" => spec(
             out,

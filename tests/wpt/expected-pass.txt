@@ -25,6 +25,7 @@ css/CSS2/backgrounds/background-color-applies-to-006.xht
 css/CSS2/backgrounds/background-image-005.xht
 css/CSS2/backgrounds/background-image-applies-to-001.xht
 css/CSS2/backgrounds/background-image-applies-to-015.xht
+css/CSS2/backgrounds/background-image-cover-attachment-001.xht
 css/CSS2/backgrounds/background-position-001.xht
 css/CSS2/backgrounds/background-position-052.xht
 css/CSS2/backgrounds/background-position-114.xht
@@ -160,12 +161,19 @@ css/CSS2/floats-clear/floats-002.xht
 css/CSS2/floats-clear/floats-015.xht
 css/CSS2/floats-clear/floats-027.xht
 css/CSS2/floats-clear/floats-031.xht
+css/CSS2/floats-clear/floats-039.xht
+css/CSS2/floats-clear/floats-040.xht
+css/CSS2/floats-clear/floats-111.xht
+css/CSS2/floats-clear/floats-112.xht
+css/CSS2/floats-clear/floats-113.xht
 css/CSS2/floats-clear/floats-116.xht
 css/CSS2/floats-clear/floats-145.xht
 css/CSS2/floats-clear/floats-bfc-001.xht
 css/CSS2/floats-clear/floats-bfc-002.xht
 css/CSS2/floats-clear/floats-clear-multicol-002.html
 css/CSS2/floats-clear/floats-clear-multicol-003.html
+css/CSS2/floats-clear/margin-collapse-135.xht
+css/CSS2/floats-clear/margin-collapse-158.xht
 css/CSS2/floats-clear/margin-collapse-clear-003.xht
 css/CSS2/floats-clear/margin-collapse-clear-016.xht
 css/CSS2/floats/float-after-wrapped-out-of-flow-box.html
@@ -366,7 +374,9 @@ css/CSS2/positioning/absolute-non-replaced-width-025.xht
 css/CSS2/positioning/absolute-replaced-width-003a.xht
 css/CSS2/positioning/absolute-replaced-width-029.xht
 css/CSS2/positioning/absolute-replaced-width-055.xht
+css/CSS2/positioning/abspos-002.xht
 css/CSS2/positioning/abspos-width-003.xht
+css/CSS2/positioning/abspos-width-004.xht
 css/CSS2/positioning/bottom-006.xht
 css/CSS2/positioning/bottom-018.xht
 css/CSS2/positioning/bottom-042.xht
@@ -393,6 +403,8 @@ css/CSS2/positioning/top-065.xht
 css/CSS2/positioning/top-applies-to-003.xht
 css/CSS2/positioning/top-applies-to-014.xht
 css/CSS2/positioning/top-offset-003.xht
+css/CSS2/stacking-context/root-element-creates-stacking-context.html
+css/CSS2/tables/border-collapse-offset-002.xht
 css/CSS2/tables/caption-side-applies-to-003.xht
 css/CSS2/tables/collapsing-border-model-001.xht
 css/CSS2/tables/collapsing-border-model-003.xht
@@ -448,7 +460,9 @@ css/CSS2/text/text-indent-overflow-002.xht
 css/CSS2/text/text-indent-overflow-003.xht
 css/CSS2/text/text-transform-001.xht
 css/CSS2/text/white-space-collapsing-002.xht
+css/CSS2/text/white-space-collapsing-004.xht
 css/CSS2/text/white-space-collapsing-breaks-001.xht
+css/CSS2/text/white-space-mixed-003.xht
 css/CSS2/text/word-spacing-006.xht
 css/CSS2/text/word-spacing-008.xht
 css/CSS2/text/word-spacing-016.xht
@@ -477,8 +491,10 @@ css/CSS2/values/units-006.xht
 css/CSS2/values/units-008.xht
 css/CSS2/values/units-009.xht
 css/css-backgrounds/animations/invalidation/background-color-animation-with-zero-alpha.html
+css/css-backgrounds/background-attachment-local-hidden.html
 css/css-backgrounds/background-clip-007.html
 css/css-backgrounds/background-clip-padding-box-with-border-radius-003.html
+css/css-backgrounds/background-clip/clip-text-on-body-not-propagated-to-root.html
 css/css-backgrounds/background-color-body-propagation-004.html
 css/css-backgrounds/background-image-no-repeat-does-not-wrap.html
 css/css-backgrounds/background-origin-006.html
@@ -492,6 +508,7 @@ css/css-backgrounds/background-size-017.html
 css/css-backgrounds/background-size/vector/zero-height-ratio-auto-5px.html
 css/css-backgrounds/background-size/vector/zero-height-ratio-cover.html
 css/css-backgrounds/background-size/vector/zero-ratio-no-dimensions-auto-auto.html
+css/css-backgrounds/box-shadow-table-border-collapse-001.html
 css/css-cascade/all-prop-001.html
 css/css-cascade/all-prop-inherit-color.html
 css/css-cascade/all-prop-initial-color.html
