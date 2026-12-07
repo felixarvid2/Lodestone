@@ -217,7 +217,8 @@ impl Floats {
     /// Places a `side` float with a `w` x `h` margin box at the flow position `y` (the top of
     /// the next line box) against the left or right edge of the containing block spanning
     /// `cb_x ..= cb_x + cbw`, below the floats it does not fit beside (CSS 2.1 §9.5.1). Returns
-    /// the absolute x and y of its margin box.
+    /// the absolute x and y of its margin box. Its top is never above an earlier float's top
+    /// (rule 5).
     ///
     /// Each move down skips at least one float, so the loop runs at most once per float laid
     /// out so far. A float wider than the space beside the floats is placed at its edge and
@@ -231,7 +232,14 @@ impl Floats {
         (cb_x, cbw): (f32, f32),
     ) -> (f32, f32) {
         let (w, h) = (non_negative(w), non_negative(h));
-        let mut top = finite(y);
+        // Rule 5: not above the top of an earlier float (every float of the context precedes
+        // this one in the source).
+        let earlier = self
+            .rects
+            .iter()
+            .map(|f| f.top)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let mut top = finite(y).max(earlier);
         for _ in 0..=self.rects.len() {
             let mut left = finite(cb_x);
             let mut right = finite(cb_x + cbw);

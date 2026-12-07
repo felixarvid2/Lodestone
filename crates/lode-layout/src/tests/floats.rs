@@ -87,12 +87,13 @@ fn a_float_moves_below_the_floats_it_does_not_fit_beside() {
     let (_, body) = d.html_body();
     let a = d.el(body, "div", sized_float(Float::Left, 500.0, 100.0));
     let b = d.el(body, "div", sized_float(Float::Left, 400.0, 20.0));
-    // It fits beside the first float, above the second one's bottom.
+    // It would fit beside the first float at the top, but its top may not be above the
+    // second float's (CSS 2.1 §9.5.1 rule 5): it goes beside the second float instead.
     let c = d.el(body, "div", sized_float(Float::Left, 100.0, 5.0));
     let t = d.layout();
     assert_eq!(rect(get(&t, a)), (0.0, 0.0, 500.0, 100.0));
     assert_eq!(rect(get(&t, b)), (0.0, 100.0, 400.0, 20.0));
-    assert_eq!(rect(get(&t, c)), (500.0, 0.0, 100.0, 5.0));
+    assert_eq!(rect(get(&t, c)), (400.0, 100.0, 100.0, 5.0));
 }
 
 #[test]

@@ -195,6 +195,7 @@ css/CSS2/floats/float-avoids-float-with-margin-012.html
 css/CSS2/floats/float-in-block-inside-inline-paint-order.html
 css/CSS2/floats/float-in-inline-anonymous-block-with-overflow-hidden.html
 css/CSS2/floats/float-nowrap-6.html
+css/CSS2/floats/floats-placement-003.html
 css/CSS2/floats/floats-placement-006.html
 css/CSS2/floats/floats-placement-vertical-003.xht
 css/CSS2/floats/floats-rule3-outside-right-001.xht
