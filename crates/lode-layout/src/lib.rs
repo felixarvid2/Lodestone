@@ -481,7 +481,8 @@ pub(crate) fn layout_images<T: TextSystem>(
         let _t = timing::scope(timing::Stage::BoxGen);
         box_gen::build_root(doc, styles, images)
     };
-    let mut root = built.and_then(|root_box| {
+    let mut root = built.and_then(|mut root_box| {
+        propagate_overflow_boxes(doc, styles, &mut root_box);
         let cb = ContainingBlock {
             x: 0.0,
             width: viewport.width,
@@ -531,10 +532,7 @@ pub(crate) fn layout_images<T: TextSystem>(
         Some(laid_out)
     });
     let canvas_background = match root.as_mut() {
-        Some(r) => {
-            propagate_overflow(doc, styles, r);
-            propagate_background(doc, styles, r)
-        }
+        Some(r) => propagate_background(doc, styles, r),
         // A `display: none` root generates no box, but its background still colours the canvas
         // (the WPT `root-box-003` behaviour; the `<body>` is not consulted: it has no box).
         None => doc
@@ -604,11 +602,13 @@ pub fn background_urls(tree: &LayoutTree, max: usize) -> Vec<std::sync::Arc<str>
 
 /// CSS Overflow 3 §3.3: the root's `overflow` (else, for an HTML root, the `<body>`'s) belongs
 /// to the viewport, which is the only thing that scrolls here, so the box that supplied it
-/// computes to `visible` in this tree and does not clip.
-fn propagate_overflow(
+/// computes to `visible` in this tree and does not clip. Done on the box tree before layout:
+/// that box must not lay out as a scroll container either (a `<body>` with `overflow: hidden`
+/// would otherwise establish a block formatting context and stop its margins from collapsing).
+fn propagate_overflow_boxes(
     doc: &lode_dom::Document,
     styles: &lode_css::StyledDocument,
-    root_box: &mut LayoutBox,
+    root_box: &mut box_gen::BoxNode,
 ) {
     if root_box.style.overflow_x.clips() || root_box.style.overflow_y.clips() {
         root_box.style.overflow_x = Overflow::Visible;
@@ -621,7 +621,8 @@ fn propagate_overflow(
         && styles
             .get(body)
             .is_some_and(|s| s.overflow_x.clips() || s.overflow_y.clips())
-        && let Some(b) = root_box.children.iter_mut().find(|b| b.node == Some(body))
+        && let box_gen::BoxContent::Blocks(children) = &mut root_box.content
+        && let Some(b) = children.iter_mut().find(|b| b.node == Some(body))
     {
         b.style.overflow_x = Overflow::Visible;
         b.style.overflow_y = Overflow::Visible;

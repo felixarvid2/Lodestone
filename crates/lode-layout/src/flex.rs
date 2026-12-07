@@ -17,7 +17,7 @@
 //!    at its cross size in a column. The hypothetical main size clamps it by the item's `min-*`
 //!    and `max-*`; `min-width: auto` is the content-based minimum (the smaller of the item's
 //!    definite main size and its min-content size, clamped by `max-*`; `0` when the item's
-//!    `overflow` is not `visible`).
+//!    `overflow` is `hidden`, `scroll` or `auto`).
 //! 3. The container's main size is its definite `width` / `height`; an auto-height column uses
 //!    the sum of the items' outer hypothetical main sizes (clamped by `min-height` /
 //!    `max-height`).
@@ -29,7 +29,7 @@
 //!    size (with baseline-aligned items taken together), clamped by `min-height` /
 //!    `max-height`.
 //! 6. Main-axis alignment (auto margins, then `justify-content`; `space-around` and
-//!    `space-evenly` act as `center` and `space-between` as `flex-start` when the free space is
+//!    `space-evenly` act as `safe center` (flex-start) and `space-between` as `flex-start` when the free space is
 //!    negative), then cross-axis alignment. The reverse directions place the items from the
 //!    other end of the main axis; `start` / `end` stay on the same physical side.
 //!
@@ -70,6 +70,10 @@
 //!   ([`BlockLayout::measure_auto`]), so a container that is laid out again does not lay its
 //!   items out again only to measure them: nested stretched items cost each level about two
 //!   layouts, not one per ancestor.
+//! - `overflow: clip` does not make an item's automatic minimum size 0 (only a scroll container
+//!   does). A stretched item (§9.8: its used height is definite for its descendants) is laid
+//!   out again when a block-level descendant among its first [`PCT_WALK_BUDGET`] boxes has a
+//!   percentage height, so that the percentage resolves against it.
 //! - Baseline alignment applies in rows only (a column falls back to `flex-start`); an item
 //!   without a baseline of its own uses the bottom of its border box. `last baseline` does not
 //!   exist.
@@ -87,7 +91,7 @@ use crate::block::{
     content_size, horizontal_edges, lp_to_lpa, resolve_lp, resolve_margin, size_limits,
     width_sizes,
 };
-use crate::box_gen::BoxNode;
+use crate::box_gen::{BoxContent, BoxNode};
 use crate::intrinsic::Intrinsic;
 use crate::text_system::{MAX_COORD, TextSystem, finite, non_negative};
 use crate::translate;
@@ -143,6 +147,38 @@ pub(crate) const MAX_FLEX_RELAYOUTS: usize = 1024;
 /// boxes, and a re-layout of an item that holds nested flex containers re-measures them all.
 /// Once spent, items keep their first layout as when the count runs out.
 pub(crate) const MAX_FLEX_RELAYOUT_WORK: usize = 200_000;
+
+/// The number of descendant boxes [`percent_height_below`] looks at per stretched item.
+const PCT_WALK_BUDGET: usize = 64;
+
+/// Whether a block-level descendant of `node` (at most `budget` boxes are looked at, so a huge
+/// subtree is judged by its first boxes) has a percentage `height`, `min-height` or
+/// `max-height`.
+fn percent_height_below(node: &BoxNode, budget: &mut usize) -> bool {
+    let BoxContent::Blocks(children) = &node.content else {
+        return false;
+    };
+    for child in children {
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        let st = &child.style;
+        let pct = |v: LengthPercentageAuto| {
+            matches!(
+                v,
+                LengthPercentageAuto::Percent(_) | LengthPercentageAuto::Calc(_)
+            )
+        };
+        if pct(st.height) || pct(st.min_height) || pct(st.max_height) {
+            return true;
+        }
+        if percent_height_below(child, budget) {
+            return true;
+        }
+    }
+    false
+}
 
 /// The content box of a flex container.
 #[derive(Copy, Clone, Debug)]
@@ -319,14 +355,16 @@ fn justify(j: JustifyContent, axis: Axis, free: f32, n: usize) -> (f32, f32) {
             if free > 0.0 && n > 1.0 {
                 (free / n / 2.0, free / n)
             } else {
-                (free / 2.0, 0.0)
+                // `safe center`: a negative free space overflows on the end side only.
+                (free.max(0.0) / 2.0, 0.0)
             }
         }
         JustifyContent::SpaceEvenly => {
             if free > 0.0 && n > 1.0 {
                 (free / (n + 1.0), free / (n + 1.0))
             } else {
-                (free / 2.0, 0.0)
+                // `safe center`: a negative free space overflows on the end side only.
+                (free.max(0.0) / 2.0, 0.0)
             }
         }
     }
@@ -821,7 +859,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
         };
         let width_differs = (it.measured_width - p.width).abs() > 0.01;
-        let height_differs = p.forced.is_some_and(|h| (size.height - h).abs() > 0.01);
+        // A stretched item's height is definite for its descendants (§9.8), so percentage
+        // heights below it resolve even when the measured height already equals the final one.
+        let height_differs = p.forced.is_some_and(|h| {
+            (size.height - h).abs() > 0.01
+                || percent_height_below(it.node, &mut { PCT_WALK_BUDGET })
+        });
         if width_differs || height_differs {
             let budget = self.flex_budget.get();
             let work = self.flex_relayout_work.get();
@@ -1226,8 +1269,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         );
         let min_auto = matches!(min_prop, LengthPercentageAuto::Auto)
             && (!axis.row || st.size_keywords.min_width == SizeKeyword::None);
-        let wants_content =
-            basis.is_none() || (min_auto && !st.overflow_x.clips() && !st.overflow_y.clips());
+        let wants_content = basis.is_none()
+            || (min_auto && !st.overflow_x.is_scrollable() && !st.overflow_y.is_scrollable());
         if it.natural.is_none() && it.intrinsic.is_none() && wants_content {
             it.intrinsic = Some(self.content_intrinsic(it.node));
         }
@@ -1236,7 +1279,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let content_min = it.natural.or(it.intrinsic.map(|i| i.min)).unwrap_or(0.0);
         let base = non_negative(finite(basis.unwrap_or(content_max)));
         let min = if min_auto {
-            if !st.overflow_x.clips() && !st.overflow_y.clips() {
+            if !st.overflow_x.is_scrollable() && !st.overflow_y.is_scrollable() {
                 // Content-based minimum (§4.5).
                 let suggestion = main_size.map_or(content_min, |s| s.min(content_min));
                 suggestion.min(max)

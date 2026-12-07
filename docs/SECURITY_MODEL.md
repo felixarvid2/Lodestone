@@ -128,7 +128,9 @@ In place or being built:
     may also spend at most 200 000 units of layout work together (`MAX_FLEX_RELAYOUT_WORK`: one per
     box laid out plus about one per four glyphs), because each re-layout costs the item's whole
     subtree. Content intrinsic widths are memoized per box for the layout pass, so nested
-    `inline-flex` boxes and inline-blocks measure each subtree once.
+    `inline-flex` boxes and inline-blocks measure each subtree once. The test whether a stretched
+    item needs a re-layout for a percentage height below it looks at no more than 64 descendant
+    boxes (`PCT_WALK_BUDGET`, `lode_layout::flex`) per item and layout.
   - Grid (`lode_css`, `lode_layout::grid`): at most 1000 tracks in `grid-template-columns/rows`
     (`MAX_GRID_TEMPLATE_TRACKS`, also after `repeat()` expansion) and in `grid-auto-*`
     (`MAX_GRID_AUTO_TRACKS`); line numbers clamp to ±10 000 (`MAX_GRID_LINE`) and spans to 1000

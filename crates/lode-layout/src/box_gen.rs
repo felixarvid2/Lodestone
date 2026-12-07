@@ -793,6 +793,30 @@ impl Builder<'_> {
             return;
         }
         flush_anonymous(run, items, style, self.doc);
+        // An `inline` pseudo-element is blockified (CSS Flexbox 1 §4): its own box is the item,
+        // with its background, padding and flex properties.
+        if let Some(ps) = ps.filter(|ps| ps.display == Display::Inline) {
+            let texts: Vec<Child> = out
+                .into_iter()
+                .filter(|c| matches!(c, Child::Inline(InlineItem::Text { .. })))
+                .collect();
+            if !texts.is_empty() {
+                let (content, abs) = group(texts, ps, self.doc);
+                let mut style = boxed_clone(ps);
+                style.display = Display::Block;
+                items.push(BoxNode {
+                    first_line: None,
+                    kind: BoxKind::Block,
+                    node: None,
+                    order: self.pseudo_order(el, which),
+                    style,
+                    content,
+                    abs,
+                    extra: None,
+                });
+            }
+            return;
+        }
         let ps_order = ps.map_or(0, |ps| ps.order);
         let ps_place = ps.map(|ps| (ps.grid_column.clone(), ps.grid_row.clone()));
         for c in out {

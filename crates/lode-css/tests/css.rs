@@ -7008,6 +7008,7 @@ fn percentages_that_cancel_still_depend_on_the_basis() {
         one("color: lime; outline-offset: calc(1px + 5% - 5%)").color,
         Color::rgb(0, 255, 0)
     );
+}
 
 #[test]
 fn background_clip_text_parses_for_clip_only() {
