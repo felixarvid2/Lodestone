@@ -102,10 +102,10 @@ fn definite_height_and_auto_width() {
     d.text(b, "hello");
     let t = d.layout();
     assert_eq!(get_any(&t, b).dimensions.content.width, 30.0);
-    // Block-level: an auto width stretches, the ratio only supplies a missing size.
+    // Block-level: an auto width with a definite height follows from the ratio too.
     assert_eq!(
         block_size(ratio_block(2.0, |s| s.height = LPA::Px(100.0))),
-        (800.0, 100.0)
+        (200.0, 100.0)
     );
 }
 
@@ -360,7 +360,7 @@ fn hostile_values_stay_finite() {
 }
 
 #[test]
-fn flex_items_tables_and_out_of_flow_boxes_ignore_the_ratio() {
+fn flex_items_and_tables_ignore_the_ratio_and_out_of_flow_boxes_use_it() {
     // A flex item keeps its content height (aspect-ratio is not applied to flex items).
     let mut d = Doc::new();
     let (_, body) = d.html_body();
@@ -376,7 +376,7 @@ fn flex_items_tables_and_out_of_flow_boxes_ignore_the_ratio() {
     let item = d.el(flex, "div", ratio_block(2.0, |s| s.width = LPA::Px(100.0)));
     let t = d.layout();
     assert_eq!(get(&t, item).dimensions.content.height, 0.0);
-    // An absolutely positioned box too.
+    // An absolutely positioned box does use it: height from the width.
     let mut d = Doc::new();
     let (_, body) = d.html_body();
     let abs = d.el(
@@ -388,5 +388,5 @@ fn flex_items_tables_and_out_of_flow_boxes_ignore_the_ratio() {
         }),
     );
     let t = d.layout();
-    assert_eq!(get(&t, abs).dimensions.content.height, 0.0);
+    assert_eq!(get(&t, abs).dimensions.content.height, 50.0);
 }
