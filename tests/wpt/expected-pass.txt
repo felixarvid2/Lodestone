@@ -23,6 +23,7 @@ css/CSS2/backgrounds/background-color-applies-to-006.xht
 css/CSS2/backgrounds/background-image-005.xht
 css/CSS2/backgrounds/background-image-applies-to-001.xht
 css/CSS2/backgrounds/background-image-applies-to-015.xht
+css/CSS2/backgrounds/background-position-001.xht
 css/CSS2/backgrounds/background-position-052.xht
 css/CSS2/backgrounds/background-position-114.xht
 css/CSS2/backgrounds/background-position-116.xht
