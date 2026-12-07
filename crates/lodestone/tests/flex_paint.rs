@@ -34,14 +34,17 @@ fn page(css: &str, body: &str) -> String {
 }
 
 #[test]
-fn an_overflowing_flex_item_stays_under_the_later_blocks() {
+fn an_overflowing_flex_item_paints_over_the_later_blocks() {
     let css = ".f{display:flex;height:0} .f>div{width:50px;height:30px;background:blue} \
          .after{height:10px;background:red}";
     let f = render(&page(
         css,
         "<div class=f><div></div></div><div class=after></div>",
     ));
-    assert_eq!(px(&f, 5, 5), RED);
+    // Flexbox 1 §4.2: the item paints atomically like an inline block, in the inline step,
+    // so it is over the later block's background where they overlap.
+    assert_eq!(px(&f, 5, 5), BLUE);
+    assert_eq!(px(&f, 75, 5), RED);
     assert_eq!(px(&f, 5, 25), BLUE);
 }
 
@@ -154,4 +157,75 @@ fn a_clipped_uniform_border_has_no_antialiasing_seam_on_the_diagonals() {
         assert_eq!(px(&f, t, t), LIME, "diagonal {t}");
         assert_eq!(px(&f, 79 - t, t), LIME, "anti-diagonal {t}");
     }
+}
+
+// Flex and grid items paint atomically in order-modified order (Flexbox 1 §4.2, Grid 1 §5.4).
+
+#[test]
+fn a_flex_items_descendant_block_paints_in_order_modified_order() {
+    // DOM order: A (blue, overflowing over B's box), B (with a red block child). `order` puts B
+    // first, so A paints later and covers B's descendant.
+    let css = ".f{display:flex} .f>div{width:50px;height:30px} \
+         .a{background:blue;order:2;margin-right:-30px} \
+         .b{order:1;margin-right:-30px;background:lime} .b>div{height:30px;background:red}";
+    let body = "<div class=f><div class=a></div><div class=b><div></div></div></div>";
+    let f = render(&page(css, body));
+    // B is at x=0..50, A at x=20..70 on top of it.
+    assert_eq!(px(&f, 30, 5), BLUE);
+    assert_eq!(px(&f, 10, 5), RED);
+    // Without `order`, B (later in the tree) paints over A.
+    let css = css.replace("order:2", "").replace("order:1", "");
+    let f = render(&page(&css, body));
+    assert_eq!(px(&f, 30, 5), RED);
+}
+
+#[test]
+fn grid_items_paint_in_order_modified_order() {
+    // Both items sit in the same cell; the later one in order-modified order paints on top.
+    let css = ".g{display:grid;grid-template-columns:50px} \
+         .g>div{grid-area:1/1;height:30px} .a{background:blue;order:2} .b{background:red;order:1}";
+    let body = "<div class=g><div class=a></div><div class=b></div></div>";
+    let f = render(&page(css, body));
+    assert_eq!(px(&f, 5, 5), BLUE);
+    let css = css.replace("order:2", "").replace("order:1", "");
+    let f = render(&page(&css, body));
+    assert_eq!(px(&f, 5, 5), RED);
+}
+
+#[test]
+fn an_overflowing_grid_item_paints_over_the_later_blocks() {
+    let css = ".g{display:grid;height:0} .g>div{width:50px;height:30px;background:blue} \
+         .after{height:10px;background:red}";
+    let f = render(&page(
+        css,
+        "<div class=g><div></div></div><div class=after></div>",
+    ));
+    assert_eq!(px(&f, 5, 5), BLUE);
+    assert_eq!(px(&f, 75, 5), RED);
+}
+
+#[test]
+fn z_index_items_keep_their_own_stacking_context() {
+    let css = ".f{display:flex} .f>div{width:50px;height:30px} \
+         .a{background:blue;z-index:1;margin-right:-30px} .b{background:red}";
+    let f = render(&page(
+        css,
+        "<div class=f><div class=a></div><div class=b></div></div>",
+    ));
+    // A (z-index 1) is above B although B is later in the tree.
+    assert_eq!(px(&f, 30, 5), BLUE);
+    assert_eq!(px(&f, 60, 5), RED);
+}
+
+#[test]
+fn a_flex_container_nested_in_a_grid_paints_atomically() {
+    let css = ".g{display:grid;grid-template-columns:50px 50px;height:0} \
+         .in{display:flex} .in>div{width:40px;height:30px;background:blue} \
+         .after{height:10px;background:red}";
+    let f = render(&page(
+        css,
+        "<div class=g><div class=in><div></div></div><div></div></div><div class=after></div>",
+    ));
+    assert_eq!(px(&f, 5, 5), BLUE, "nested item over the later block");
+    assert_eq!(px(&f, 75, 5), RED);
 }

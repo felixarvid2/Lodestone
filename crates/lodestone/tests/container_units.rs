@@ -335,7 +335,11 @@ fn a_size_contained_flex_container_has_no_content_height() {
         css,
         "<div class=f><div></div></div><div class=after></div>",
     ));
-    assert_eq!(px(&f, 5, 5), RED);
+    // The container is 0px high, so `.after` starts at y=0. The item paints atomically in the
+    // inline step (Flexbox 1 §4.2 / Grid 1 §5.4), over the later block's background where
+    // they overlap; the block's background shows only beside the item.
+    assert_eq!(px(&f, 5, 5), BLUE);
+    assert_eq!(px(&f, 75, 5), RED);
     assert_eq!(px(&f, 5, 25), BLUE);
 }
 
@@ -347,7 +351,11 @@ fn a_size_contained_grid_container_has_no_content_height() {
         css,
         "<div class=g><div></div></div><div class=after></div>",
     ));
-    assert_eq!(px(&f, 5, 5), RED);
+    // The container is 0px high, so `.after` starts at y=0. The item paints atomically in the
+    // inline step (Flexbox 1 §4.2 / Grid 1 §5.4), over the later block's background where
+    // they overlap; the block's background shows only beside the item.
+    assert_eq!(px(&f, 5, 5), BLUE);
+    assert_eq!(px(&f, 75, 5), RED);
     assert_eq!(px(&f, 5, 25), BLUE);
 }
 

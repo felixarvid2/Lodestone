@@ -854,8 +854,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   absolute machinery with the start of the container's content box as static position;
   `::before` / `::after` generate items (generated text an anonymous one); `vertical-align` has
   no effect on items. A flex item with a `z-index` other than `auto` creates a stacking context
-  even when it is `position: static` (§4.3; see the `z-index` entry below). Items do not paint
-  atomically yet (§4.2; see the paint-order entry). `overflow: clip` items keep their content-based minimum size
+  even when it is `position: static` (§4.3; see the `z-index` entry below). Items paint
+  atomically (§4.2) in the inline content step, in `order`-modified order (see the paint-order entry). `overflow: clip` items keep their content-based minimum size
   (only `hidden`, `scroll` and `auto` make it 0). A wrapping column container with a `height`
   length and items with length heights has the sum of its lines' widths as max-content width
   (otherwise the widest item); a flex or grid container floats (shrink-to-fit width). Not
@@ -1018,7 +1018,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   and blocks paint inside it while its positioned descendants go to the enclosing context), then the
   inline content (text, markers, atomic inlines, outlines); hit testing follows. A float inside a
   clipping block stays clipped. Rectangle backgrounds snap to device pixels (as clip edges do).
-  Limit: flex and grid items paint like in-flow blocks (backgrounds in step 4), not atomically as in Flexbox 1 §4.2 (atomic painting at step 7 breaks the `container_units` size-containment tests and at step 4 breaks WPT `flexbox_flex-formatting-interop`); a float that is a stacking context (opacity, transform, ...) or positioned paints with the
+  Flex and grid items paint atomically like inline blocks at step 7 (Flexbox 1 §4.2, Grid 1 §5.4), in order-modified order, over the block backgrounds of in-flow siblings; a float that is a stacking context (opacity, transform, ...) or positioned paints with the
   layer 0 boxes, as the spec says; outlines paint with the inline content of their box, not above
   everything (step 10). A positioned box with
   an integer `z-index`, every `position: fixed` or `sticky` box (CSS Positioned Layout 3) and any box
