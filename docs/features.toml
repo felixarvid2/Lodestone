@@ -258,7 +258,7 @@ demo = "tables"
 [[category.feature]]
 name = "`position: relative`"
 status = "supported"
-note = "Block-level boxes only; relatively positioned inline elements and `inline-block`s are not offset themselves"
+note = "Block-level boxes, inline elements (text, background and border moved on each line; nested offsets add up), `inline-block`s and replaced inlines; the line box and siblings stay in place; an inline element forms no paint layer of its own"
 demo = "effects"
 
 [[category.feature]]

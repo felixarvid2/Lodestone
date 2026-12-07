@@ -836,7 +836,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `baseline`, `sub`, `super`, `text-top`, `text-bottom`, `middle`, `top`, `bottom`, `<length>` and
   `<percentage>` (of the element's own `line-height`); not inherited; nested elements are relative
   to their parent inline box. The line box grows to fit the aligned boxes, then to the tallest
-  `top` / `bottom` box. Deviations: `sub` / `super` are fixed offsets of 0.2em / 0.34em of the
+  `top` / `bottom` box. Every inline element that has a box in the line (background, border,
+  horizontal padding or margin, `vertical-align`, a `position: relative` offset, or an empty
+  element whose `line-height` or `font-size` differs from its parent's) contributes its own
+  `line-height` box to the line, so an empty `<span style="line-height: 5">` grows the line it is
+  in (a line with nothing but such edges is left to the strut). Other elements contribute through
+  their text. Deviations: `sub` / `super` are fixed offsets of 0.2em / 0.34em of the
   parent's font size (no font subscript metrics), `middle` uses the x-height of the parent's font (its `ex`),
   `text-top` / `text-bottom` use the font ascent / descent (the margin box for an inline-block),
   extra height from a `top` / `bottom` box is added below the baseline. In table cells
@@ -890,9 +895,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Not supported: `float` drop caps.
 - `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
   `right` and `top` over `bottom`): **Implemented**. The box and its descendants are offset after
-  layout without affecting siblings. Deviations: only block-level boxes are offset (a relatively
-  positioned inline element or `inline-block` is not offset itself; it moves with a relatively
-  positioned block ancestor).
+  layout without affecting siblings. Inline elements (their text, background and border on every
+  line, offsets of nested elements add up), `inline-block`s and replaced inlines such as `<img>`
+  are offset too, after the line is laid out (the line box and the siblings stay). Deviations: the
+  offset of an inline element resolves its percentages against the width of the line's block
+  (`top` / `bottom` percentages against an indefinite height are `auto`), and a relatively
+  positioned inline element does not form its own paint layer (it paints with the inline content
+  of its block).
 - `position: sticky`: **Implemented**. In flow like `relative` (a containing block and always a
   stacking context); `lode_layout::apply_sticky` moves it for a scroll offset inside the sticky
   view rectangle (viewport, or an `overflow: hidden | scroll | auto` ancestor's padding box (the
