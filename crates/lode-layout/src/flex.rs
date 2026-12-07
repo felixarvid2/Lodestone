@@ -92,6 +92,47 @@ use crate::intrinsic::Intrinsic;
 use crate::text_system::{MAX_COORD, TextSystem, finite, non_negative};
 use crate::translate;
 
+/// The fractions of the free space before the static position of an out-of-flow child `child`
+/// of the flex container with style `container`, in the horizontal and vertical axis (CSS
+/// Flexbox 1 §4.1: the child is the sole flex item, aligned by `justify-content` in the main
+/// axis and `align-self` in the cross axis; 0 is the start, 1 the end of the content box).
+/// Deviation: like the flex layout itself it takes `direction` as `ltr`.
+pub(crate) fn static_fractions(container: &ComputedStyle, child: &ComputedStyle) -> (f32, f32) {
+    let row = matches!(
+        container.flex_direction,
+        FlexDirection::Row | FlexDirection::RowReverse
+    );
+    let reversed = matches!(
+        container.flex_direction,
+        FlexDirection::RowReverse | FlexDirection::ColumnReverse
+    );
+    let flipped = |v: f32, on: bool| if on { 1.0 - v } else { v };
+    // `space-between` and the like place one item at the start; `flex-*` follow the reversal
+    // of the main axis, `start` / `end` do not.
+    let main = match container.justify_content {
+        JustifyContent::Center | JustifyContent::SpaceAround | JustifyContent::SpaceEvenly => 0.5,
+        JustifyContent::FlexEnd => flipped(1.0, reversed),
+        JustifyContent::End => 1.0,
+        JustifyContent::Start => 0.0,
+        JustifyContent::Normal
+        | JustifyContent::Stretch
+        | JustifyContent::FlexStart
+        | JustifyContent::SpaceBetween => flipped(0.0, reversed),
+    };
+    let wrap_reverse = container.flex_wrap == FlexWrap::WrapReverse;
+    let cross = match child.align_self.unwrap_or(container.align_items) {
+        AlignItems::Center => 0.5,
+        AlignItems::FlexEnd => flipped(1.0, wrap_reverse),
+        AlignItems::End => 1.0,
+        AlignItems::Start => 0.0,
+        // `stretch` and `baseline` fall back to `flex-start`.
+        AlignItems::FlexStart | AlignItems::Stretch | AlignItems::Baseline => {
+            flipped(0.0, wrap_reverse)
+        }
+    };
+    if row { (main, cross) } else { (cross, main) }
+}
+
 /// How many flex items may be laid out a second time in one layout pass (see the module
 /// documentation).
 pub(crate) const MAX_FLEX_RELAYOUTS: usize = 1024;
@@ -123,6 +164,9 @@ pub(crate) struct FlexOutput<'b> {
     /// The out-of-flow descendants of the items, and the container's own out-of-flow children are
     /// added by the caller.
     pub abs: Vec<PendingAbs<'b>>,
+    /// Grid containers only: the grid area edges of the container's own out-of-flow children, in
+    /// the order of `BoxNode::abs` (see [`PendingAbs::set_area`]).
+    pub abs_areas: Vec<[Option<f32>; 4]>,
 }
 
 #[derive(Copy, Clone)]
@@ -864,6 +908,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }),
             first_baseline,
             abs,
+            abs_areas: Vec::new(),
         }
     }
 

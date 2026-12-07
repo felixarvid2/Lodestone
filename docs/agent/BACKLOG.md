@@ -1488,9 +1488,9 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   ancestor's opacity/clip-path/mask/overflow does not apply to a fixed box (layout tree);
   nearest-fragment selection and find scroll-into-view use document coordinates for fixed text;
   `will-change` and `contain: paint` are not parsed.
-- [ ] `background-image-cover-attachment-001` (12 pixels differ) and
+- [ ] (claimed: claude) `background-image-cover-attachment-001` (12 pixels differ) and
   `background-attachment-local-hidden` (translucent border with `border-radius`, 3992 pixels).
-- [ ] `background-clip: text`, `calc()` in gradient positions and `round()` with percentages in
+- [ ] (claimed: claude) `background-clip: text`, `calc()` in gradient positions and `round()` with percentages in
   `background-size` (WPT `clip-text-on-body-not-propagated-to-root`,
   `calc-background-image-gradient-1`, `calc-background-size-round-percentage`).
 - [ ] Flex and grid items paint atomically (Flexbox 1 §4.2, like inline-blocks), keeping
@@ -1522,16 +1522,44 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   with `currentcolor` resolved late), `:visited`, animations and `@keyframes` (`important-prop`,
   `revert-layer-010`/`011`), ICC profiles in PNGs (`tagged-images-001`), `@import layer()`; the
   important style attribute is its own layer for `revert-layer`.
-- [ ] Relative colour syntax (`rgb(from ...)`, `lab(from ...)`, ...) with `currentcolor` resolved
+- [ ] (claimed: claude) Relative colour syntax (`rgb(from ...)`, `lab(from ...)`, ...) with `currentcolor` resolved
   at used-value time (WPT `relative-currentcolor-lab-01`, `relative-currentcolor-rgb-01`).
-- [ ] (claimed: claude) WPT `css-cascade/all-prop-002`: the cascade is right but an absolutely positioned block
+- [x] WPT `css-cascade/all-prop-002`: the cascade is right but an absolutely positioned block
   lands below the preceding inline content instead of where the reference has it; find the
   layout cause (static position of out-of-flow boxes among inline content).
-- [ ] (claimed: claude) WPT-driven fixes, grid: the failing `css/css-grid` tests.
-- [ ] (claimed: claude) WPT-driven fixes, sizing and display: the failing `css/css-sizing` and
+  Done (wave 40, A1): out-of-flow boxes get a zero-width marker in their block's line items, so
+  an originally inline-level box keeps the pen position and a blockified one goes below its line;
+  `ComputedStyle::inline_origin` records the blockification. `all-prop-002` passes.
+- [x] WPT-driven fixes, grid: the failing `css/css-grid` tests.
+  Done (wave 40, G1): the `grid` and `grid-template` shorthands, the `grid-gap` aliases, percentage
+  row gaps of auto-height grids (Grid 1 §11.1), out-of-flow children in the grid area their lines
+  name (§9.2) with a static position aligned in the content box. css-grid 13 -> 19 of 37.
+- [x] WPT-driven fixes, sizing and display: the failing `css/css-sizing` and
   `css/css-display` tests.
-- [ ] (claimed: claude) WPT-driven fixes, positioning: the failing `css/css-position` and
+  Done (wave 40, S1): `display: contents` (no box; children join the parent's layout; `none` on
+  replaced and form elements), multi-keyword `display` and `flow-root list-item`, `aspect-ratio`
+  for block widths, out-of-flow boxes and intrinsic contributions (`auto && <ratio>` on the
+  content box), `fit-content(%)` contributions. css-display 12 -> 23, css-sizing 12 -> 18 of 37.
+  `run-in` stays unsupported (dropped from the spec).
+- [x] WPT-driven fixes, positioning: the failing `css/css-position` and
   `css/CSS2/abspos` tests, and `css-cascade/all-prop-002`.
+  Done (wave 40, A1): static positions among inline content, a relative inline as containing block
+  (CSS 2.1 §10.1), positioned root element, flex static position (Flexbox §4.1; grid shares the
+  same aligned-rectangle code), same-colour square borders filled as one ring (no corner seam).
+  css/CSS2/abspos 8 -> 15 of 15, css-position 12 -> 17 of 37. WPT 705 -> 759 for the wave.
+- [ ] Follow-ups from wave 40: logical sizing properties (`block-size`, `inline-size`) and
+  `stretch()`; `aspect-ratio` on flex and grid items and `flex-basis: content`; `max-height:
+  fit-content` (`position-absolute-fit-content`); a block inside a relative inline taking the
+  inline's offset (`position-relative-001`); positioned `tbody`/`tr` as containing blocks;
+  `position: sticky` left/right/margins tests; static positions with `text-wrap: balance` and in
+  right-to-left flex containers; subgrid and `grid-lanes` (`column-subgrid-auto-fill-007` passed
+  only while `inline grid` was invalid).
+- [ ] (claimed: claude) WPT-driven fixes, floats: the failing `css/CSS2/floats` and
+  `css/CSS2/floats-clear` tests.
+- [ ] (claimed: claude) WPT-driven fixes, backgrounds: the failing `css/css-backgrounds` tests
+  (with the two background items above).
+- [ ] (claimed: claude) WPT-driven fixes, values and colour: the failing `css/css-values` and
+  `css/css-color` tests (with relative colour syntax above).
 - [ ] WPT-driven fixes: pick a failing group from `LODE_WPT_VERBOSE=1` output (tables and
   `border-spacing`, absolute positioning, floats and clearance, `line-height` with Ahem, vertical
   writing modes, images and backgrounds), fix the cause, and raise `BASELINE` and the pass list.

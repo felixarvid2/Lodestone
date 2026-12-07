@@ -56,7 +56,7 @@
 //!   `last baseline` is invalid at parse time. `justify-items` / `justify-self` do not accept
 //!   `baseline` (it would need vertical writing modes). `flex-start` / `flex-end` act as `start`
 //!   / `end`. Overflowing items are aligned "unsafe" (they may overflow on the start side).
-//! - `grid-template` / `grid` shorthands, `fit-content()`, subgrid and masonry are invalid at
+//! - `fit-content()`, subgrid and masonry (`grid-lanes`) are invalid at
 //!   parse time, so they never reach layout. The tracks of an auto repeat (and every other
 //!   track of the same list) must be fixed sizes, as in the grammar. In the intrinsic sizing of
 //!   an `inline-grid` and without a definite container size an auto repeat counts once.
@@ -82,9 +82,16 @@
 //!   time (counted like the re-layouts of stretched items).
 //! - `inline-grid` is as wide as its columns' max-content (shrink-to-fit with min-content
 //!   floor), measured by the same sizing code with a min-content / max-content constraint.
-//! - Out-of-flow children (`position: absolute | fixed`) are not items: like in a flex
-//!   container their static position is the start of the content box, and the grid area is not
-//!   their containing block.
+//! - Out-of-flow children (`position: absolute | fixed`) are not items. Their static position
+//!   rectangle is the content box, aligned by `justify-self` / `align-self` (Box Alignment 3
+//!   §6.4; `normal`, `stretch` and `baseline` act as `start`, and there is no horizontal
+//!   alignment in an `rtl` grid). When the grid container is their containing block (it is
+//!   positioned) it is the grid area their lines name (§9.2: `auto`, lines outside the grid,
+//!   and grids with an `auto-fit` collapse use the padding edge; a line between tracks is in the
+//!   middle of the gutter); the writing mode is horizontal.
+//! - A percentage `row-gap` of a grid with an auto height counts 0 while the rows are sized and
+//!   then resolves against the content height (§11.1); a percentage column gap resolves against
+//!   the content width.
 //! - A stretched item (auto size, `stretch`) whose final height differs from its measured one is
 //!   laid out again; those re-layouts share the budget of [`crate::flex::MAX_FLEX_RELAYOUTS`] per
 //!   layout pass, after which only the box's content height is set.
@@ -112,7 +119,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use lode_css::{
-    AlignContent, AlignItems, ComputedStyle, GridAutoFlow, GridLine, GridPlacement,
+    AlignContent, AlignItems, ComputedStyle, Gap, GridAutoFlow, GridLine, GridPlacement,
     GridTemplateAreas, JustifyContent, LengthPercentage, LengthPercentageAuto, MAX_GRID_SPAN,
     MAX_GRID_TEMPLATE_TRACKS, TemplateExtra, TrackBreadth, TrackSize,
 };
@@ -122,7 +129,7 @@ use crate::block::{
     BlockLayout, ContainingBlock, apply_relative, clamp_size, content_size, horizontal_edges,
     resolve_lp, resolve_margin, size_limits,
 };
-use crate::box_gen::BoxNode;
+use crate::box_gen::{AbsChild, BoxNode};
 use crate::flex::{FlexArea, FlexOutput, Measured, gap_px, vertical_edges};
 use crate::intrinsic::Intrinsic;
 use crate::text_system::{TextSystem, finite, non_negative};
@@ -274,6 +281,34 @@ fn resolve_edge(l: &GridLine, start: bool, lines: &AxisLines) -> Edge {
         GridLine::Named { name, n } => Edge::At(lines.nth(name, *n)),
         GridLine::SpanNamed { name, n } => Edge::SpanNamed(name.clone(), *n),
     }
+}
+
+/// CSS Grid 1 §9.2: the lines (boundaries, line 1 is 0) that bound an out-of-flow child along one
+/// axis; `None` is the padding edge (`auto`). Two equal lines drop the end line; a span counts
+/// from the other line and is `auto` without one.
+fn abs_lines(p: &GridPlacement, lines: &AxisLines) -> (Option<i64>, Option<i64>) {
+    let (s, e) = (
+        resolve_edge(&p.start, true, lines),
+        resolve_edge(&p.end, false, lines),
+    );
+    let span_cap = i64::from(MAX_GRID_SPAN);
+    let (a, b) = match (s, e) {
+        (Edge::At(a), Edge::At(b)) => (Some(a.min(b)), Some(a.max(b))),
+        (Edge::At(a), Edge::Auto) => (Some(a), None),
+        (Edge::Auto, Edge::At(b)) => (None, Some(b)),
+        (Edge::At(a), Edge::Span(n)) => (Some(a), Some(a + (n as i64).min(span_cap))),
+        (Edge::Span(n), Edge::At(b)) => (Some(b - (n as i64).min(span_cap)), Some(b)),
+        (Edge::At(a), Edge::SpanNamed(name, n)) => (
+            Some(a),
+            Some(lines.span_to(&name, n, a, true).min(a + span_cap)),
+        ),
+        (Edge::SpanNamed(name, n), Edge::At(b)) => (
+            Some(lines.span_to(&name, n, b, false).max(b - span_cap)),
+            Some(b),
+        ),
+        _ => (None, None),
+    };
+    (a, b.filter(|&b| Some(b) != a))
 }
 
 /// §8.3 / §8.1: the definite or automatic placement of one axis of `p`, for the explicit grid
@@ -1602,6 +1637,52 @@ impl GItem<'_> {
     }
 }
 
+/// The position of line `i` of tracks at `pos` with `size`: the outer lines are the container's
+/// content edges, an inner one is in the middle of the gutter (CSS Grid 1 §9.2).
+fn line_position(sizes: &[f32], pos: &[f32], i: usize) -> f32 {
+    match (i.checked_sub(1).and_then(|p| pos.get(p)), pos.get(i)) {
+        (Some(&p), Some(&n)) => (p + sizes[i - 1] + n) / 2.0,
+        (None, Some(&n)) => n,
+        (Some(&p), None) => p + sizes[i - 1],
+        (None, None) => 0.0,
+    }
+}
+
+/// The grid areas (left, right, top, bottom, absolute px) of the out-of-flow children.
+fn grid_abs_areas(
+    lines: &[[Option<usize>; 4]],
+    (col_sizes, col_pos): (&[f32], &[f32]),
+    (row_sizes, row_pos): (&[f32], &[f32]),
+    area: FlexArea,
+    rtl: bool,
+) -> Vec<[Option<f32>; 4]> {
+    let x = |i: Option<usize>| {
+        i.map(|i| {
+            let at = line_position(col_sizes, col_pos, i);
+            finite(if rtl {
+                area.x + area.width - at
+            } else {
+                area.x + at
+            })
+        })
+    };
+    let y = |i: Option<usize>| i.map(|i| finite(area.y + line_position(row_sizes, row_pos, i)));
+    lines
+        .iter()
+        .map(|&[c0, c1, r0, r1]| {
+            let (left, right) = if rtl { (c1, c0) } else { (c0, c1) };
+            [x(left), x(right), y(r0), y(r1)]
+        })
+        .collect()
+}
+
+fn gap_is_percent(g: Gap) -> bool {
+    matches!(
+        g,
+        Gap::Size(LengthPercentage::Percent(_) | LengthPercentage::Calc(_))
+    )
+}
+
 fn is_pct(v: LengthPercentageAuto) -> bool {
     matches!(
         v,
@@ -1717,6 +1798,9 @@ struct GridSetup<'b> {
     row_defs: Vec<TrackSize>,
     /// The column and row gaps.
     gaps: (f32, f32),
+    /// The lines (indices into the tracks) of the container's out-of-flow children, as (column
+    /// start, column end, row start, row end); `None`: the padding edge.
+    abs_lines: Vec<[Option<usize>; 4]>,
     /// The work spent on the tracks so far.
     work: usize,
 }
@@ -1743,7 +1827,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     ) -> FlexOutput<'b> {
         let cs = &container.style;
         let cbw = area.width;
-        let mut setup = self.grid_setup(boxes, cs, area);
+        let mut setup = self.grid_setup(boxes, &container.abs, cs, area);
         self.grid_measure_items(&mut setup.items, &setup.col_sizes, &setup.col_pos);
         let rows = self.grid_rows(&mut setup, cs, area);
 
@@ -1758,6 +1842,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             height: non_negative(rows.height),
             first_baseline: None,
             abs: Vec::new(),
+            abs_areas: grid_abs_areas(
+                &setup.abs_lines,
+                (&setup.col_sizes, &setup.col_pos),
+                (&rows.sizes, &rows.pos),
+                area,
+                cs.direction == lode_css::Direction::Rtl,
+            ),
         };
         self.grid_place_pass(
             &mut setup.items,
@@ -1777,6 +1868,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     fn grid_setup<'b>(
         &self,
         boxes: &'b [BoxNode],
+        abs: &[AbsChild],
         cs: &ComputedStyle,
         area: FlexArea,
     ) -> Box<GridSetup<'b>> {
@@ -1800,6 +1892,28 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             self.grid_plan(cs, &styles, &col_t, &row_t)
         };
         let mut work = 0usize;
+        // An `auto-fit` collapse renumbers the lines: those grids keep the padding box.
+        let abs_lines = abs
+            .iter()
+            .map(|a| {
+                if col_t.fit.is_some() || row_t.fit.is_some() {
+                    return [None; 4];
+                }
+                let line = |b: Option<i64>, lead: usize, count: usize| {
+                    let at = usize::try_from(b? + lead as i64).ok()?;
+                    (at <= count).then_some(at)
+                };
+                let (cs0, cs1) = abs_lines(&a.node.style.grid_column, &col_t.lines);
+                let (rs0, rs1) = abs_lines(&a.node.style.grid_row, &row_t.lines);
+                let (lc, lr) = (plan.lead_columns, plan.lead_rows);
+                [
+                    line(cs0, lc, plan.columns),
+                    line(cs1, lc, plan.columns),
+                    line(rs0, lr, plan.rows),
+                    line(rs1, lr, plan.rows),
+                ]
+            })
+            .collect();
 
         let items = self.grid_prepare_items(&ordered, &plan, cs, cbw);
         let col_items = sizing_items(items.iter().map(|i| (i.area, i.col)), true);
@@ -1823,6 +1937,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             col_pos,
             row_defs,
             gaps: (col_gap, row_gap),
+            abs_lines,
             work,
         })
     }
@@ -1830,7 +1945,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// The row sizes and offsets and the height of a grid whose items are measured. No layout.
     #[inline(never)]
     fn grid_rows(&self, setup: &mut GridSetup<'_>, cs: &ComputedStyle, area: FlexArea) -> GridRows {
-        let row_gap = setup.gaps.1;
+        // A percentage row gap in an auto-height grid counts 0 while the rows are sized and then
+        // resolves against the resulting content height (Grid 1 §11.1, Box Alignment 3 §8.1).
+        let deferred_gap = area.height.is_none() && gap_is_percent(cs.row_gap);
+        let mut row_gap = if deferred_gap { 0.0 } else { setup.gaps.1 };
         let row_defs = &setup.row_defs;
         let work = &mut setup.work;
         let row_items = sizing_items(setup.items.iter().map(|i| (i.area, i.row)), false);
@@ -1875,6 +1993,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 }
             }
         };
+        if deferred_gap {
+            row_gap = gap_px(cs.row_gap, Some(height));
+        }
         let pos = distributed_offsets(
             &sizes,
             row_gap,

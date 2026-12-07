@@ -214,7 +214,7 @@ demo = "boxmodel"
 [[category.feature]]
 name = "`display: flow-root` and block formatting contexts"
 status = "partial"
-note = "`flow-root`, `overflow` other than `visible`/`clip`, `inline-block`, flex items and containers, table cells, and out-of-flow boxes establish a BFC: their margins do not collapse with their children's and they are not collapsed through, an auto height includes the floats they contain, and in flow they are narrowed beside the floats of the surrounding context (or moved below them); no `contain` trigger (`transform` and `filter` correctly do not establish one)"
+note = "`display: contents` (no box; children and pseudo-element text join the parent, also in flex containers), multi-keyword `display` (no `run-in`, `ruby` or `inline list-item`), `flow-root list-item`; `flow-root`, `overflow` other than `visible`/`clip`, `inline-block`, flex items and containers, table cells, and out-of-flow boxes establish a BFC: their margins do not collapse with their children's and they are not collapsed through, an auto height includes the floats they contain, and in flow they are narrowed beside the floats of the surrounding context (or moved below them); no `contain` trigger (`transform` and `filter` correctly do not establish one)"
 
 [[category.feature]]
 name = "Margin, padding, border widths"
@@ -264,7 +264,7 @@ demo = "effects"
 [[category.feature]]
 name = "`position: absolute`, `fixed`"
 status = "partial"
-note = "Containing block, CSS 2.1 10.3.7/10.6.4 equations, static position, out of flow, painted in z-index order; `fixed` boxes stay in the viewport at any scroll offset and scale (painting, hit testing, links, selection and find highlights; one display list for every offset), except inside a `transform`/`filter` ancestor, which scrolls them with it; a fixed box in an `<iframe>` document scrolls with the frame's document; an inline element is not a containing block"
+note = "Containing block, CSS 2.1 10.3.7/10.6.4 equations, static position, out of flow, painted in z-index order; `fixed` boxes stay in the viewport at any scroll offset and scale (painting, hit testing, links, selection and find highlights; one display list for every offset), except inside a `transform`/`filter` ancestor, which scrolls them with it; a fixed box in an `<iframe>` document scrolls with the frame's document; among inline content the static position is the pen position on the line (inline-level as specified) or below the line (block-level), a flex container's child is aligned as the sole flex item, the root element may be positioned, and a `position: relative` inline element is a containing block (first to last fragment); not inside a block child of a positioned inline, not split by multicol, no vertical writing modes"
 demo = "layout"
 
 [[category.feature]]
@@ -315,7 +315,7 @@ demo = "layout"
 [[category.feature]]
 name = "Grid"
 status = "partial"
-note = "`display: grid | inline-grid`; `grid-template-columns/rows` (lengths, percentages, `fr`, `auto`, `min-content`, `max-content`, `minmax()`, `repeat(<integer>, ...)`, `repeat(auto-fill | auto-fit, <fixed sizes>)`, line names), `grid-template-areas`, `grid-column` / `grid-row` / `grid-area` (lines, negative lines, `span`, names, area names), `grid-auto-flow: row | column [dense]`, `grid-auto-rows/columns`, `gap`, `justify-content`/`align-content`, `justify-items/self`, `align-items/self`, `order`; no subgrid, `grid` / `grid-template` shorthands, `fit-content()` or `last baseline` / `justify-*: baseline`; `align-items` / `align-self: baseline` share first baselines per start row (the row grows by the shift); `direction: rtl` numbers column lines from the right"
+note = "`display: grid | inline-grid`; `grid-template-columns/rows` (lengths, percentages, `fr`, `auto`, `min-content`, `max-content`, `minmax()`, `repeat(<integer>, ...)`, `repeat(auto-fill | auto-fit, <fixed sizes>)`, line names), `grid-template-areas`, `grid-column` / `grid-row` / `grid-area` (lines, negative lines, `span`, names, area names), `grid-auto-flow: row | column [dense]`, `grid-auto-rows/columns`, `gap`, `justify-content`/`align-content`, `justify-items/self`, `align-items/self`, `order`; `grid` / `grid-template` shorthands and the legacy `grid-gap` aliases, a percentage row gap resolved against the content height, out-of-flow children placed in their grid area (positioned container) with a static position aligned by `justify-self` / `align-self`; no subgrid, masonry, `aspect-ratio` on grid items, `fit-content()` or `last baseline` / `justify-*: baseline`; `align-items` / `align-self: baseline` share first baselines per start row (the row grows by the shift); `direction: rtl` numbers column lines from the right"
 demo = "grid"
 
 [[category.feature]]
@@ -534,7 +534,7 @@ demo = "grid"
 [[category.feature]]
 name = "`aspect-ratio`"
 status = "partial"
-note = "`auto`, `<ratio>`, `auto && <ratio>` for block and inline-block boxes: derives the height from the width (or the inline-block width from its height), box-sizing aware, min/max clamped, and the box grows to fit taller content unless overflow is not visible. Flex items, tables and out-of-flow boxes ignore it; no replaced elements, so `auto` adds nothing; no content-based minimum width"
+note = "`auto`, `<ratio>`, `auto && <ratio>` for block and inline-block boxes: derives the height from the width (or the inline-block width from its height), box-sizing aware, min/max clamped, and the box grows to fit taller content unless overflow is not visible. A block with an auto width and definite height takes the width from the ratio; out-of-flow boxes use it too; `auto && <ratio>` applies to the content box; flex items, grid items and tables ignore it; no content-based minimum width"
 demo = "grid"
 
 [[category.feature]]
@@ -717,4 +717,4 @@ note = "The layout tree stores every position relative to the content-box origin
 [[category.feature]]
 name = "WPT CSS reftests (conformance measurement)"
 status = "partial"
-note = "A vendored, script-free subset of web-platform-tests CSS reftests (1000 tests from 30 directories, pinned WPT commit in `tests/wpt/COMMIT`) is rendered at 800x600 and compared with the `rel=match` reference, exactly or within `<meta name=fuzzy>`. 705 of 1000 pass today; the passing list and a pass-count floor are checked in so the number can only go up. A measuring tool, not a compliance claim: `.xht` files are parsed as XML; the remaining failures are layout and style gaps. No script, `reftest-wait`, `rel=mismatch` or server-side tests"
+note = "A vendored, script-free subset of web-platform-tests CSS reftests (1000 tests from 30 directories, pinned WPT commit in `tests/wpt/COMMIT`) is rendered at 800x600 and compared with the `rel=match` reference, exactly or within `<meta name=fuzzy>`. 759 of 1000 pass today; the passing list and a pass-count floor are checked in so the number can only go up. A measuring tool, not a compliance claim: `.xht` files are parsed as XML; the remaining failures are layout and style gaps. No script, `reftest-wait`, `rel=mismatch` or server-side tests"

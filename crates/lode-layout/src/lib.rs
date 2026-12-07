@@ -481,7 +481,7 @@ pub(crate) fn layout_images<T: TextSystem>(
         let _t = timing::scope(timing::Stage::BoxGen);
         box_gen::build_root(doc, styles, images)
     };
-    let mut root = built.map(|root_box| {
+    let mut root = built.and_then(|root_box| {
         let cb = ContainingBlock {
             x: 0.0,
             width: viewport.width,
@@ -505,9 +505,6 @@ pub(crate) fn layout_images<T: TextSystem>(
             grid_relayout_work: std::cell::Cell::new(grid::MAX_GRID_RELAYOUT_WORK),
             grid_track_budget: std::cell::Cell::new(grid::MAX_GRID_TRACK_BUDGET),
         };
-        let r = engine.layout_block(&root_box, cb, 0.0, CollapsedMargin::default(), Flow::Root);
-        let mut laid_out = r.layout;
-        block::apply_relative(&mut laid_out, cb);
         // Out-of-flow boxes without a positioned ancestor, and every `fixed` one, use the
         // initial containing block (the viewport at the canvas origin).
         let icb = Rect {
@@ -516,9 +513,22 @@ pub(crate) fn layout_images<T: TextSystem>(
             width: viewport.width,
             height: viewport.height,
         };
-        engine.claim(r.abs, icb, &mut laid_out.children, true);
+        let (mut laid_out, pending) = if box_gen::is_out_of_flow(&root_box.style) {
+            // A positioned root element is laid out against the initial containing block like
+            // any other out-of-flow box (CSS 2.1 §10.1).
+            match engine.resolve_abs(block::PendingAbs::new(&root_box, 0.0, 0.0), icb) {
+                Some((b, rest)) => (b, rest),
+                None => return None,
+            }
+        } else {
+            let r = engine.layout_block(&root_box, cb, 0.0, CollapsedMargin::default(), Flow::Root);
+            let mut b = r.layout;
+            block::apply_relative(&mut b, cb);
+            (b, r.abs)
+        };
+        engine.claim(pending, icb, &mut laid_out.children, true);
         coords::make_relative(&mut laid_out);
-        laid_out
+        Some(laid_out)
     });
     let canvas_background = match root.as_mut() {
         Some(r) => {
