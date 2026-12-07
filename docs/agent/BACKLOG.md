@@ -1378,9 +1378,33 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   on a caller-supplied clock) and a DOM wrapper layer over `lode_dom::Document` (identity map
   through `WeakGc`, one pin per wrapper released by finalizer plus sweep, nine bindings, freed
   nodes throw). Caps in SECURITY_MODEL; what Boa 0.22 could not do is in `JS_GATE.md`.
-- [ ] (claimed: claude) `<iframe>`: `srcdoc` and `src` documents rendered as replaced elements in
-  the same process, with their own styles, layout, scrolling and navigation, a nesting cap, and
-  the existing URL policy, CSP (`frame-src`/`child-src`) and referrer rules.
+- [x] `<iframe>` part 1.
+  Done: `srcdoc`, `about:blank`, `data:`, `file:` (from `file:` pages) and `http(s)` frames as
+  nested documents in the same process (`crates/lodestone/src/frames.rs`): own cascade, layout,
+  vertical scrolling and clipped painting, `@media`/viewport units from the frame size, URL policy,
+  CSP `frame-src`/`child-src`, embedder policy per hop, referrer rules, `X-Frame-Options`; hit
+  testing reports `HitTestResult::frame`, the wheel scrolls the innermost frame first. Caps: 8
+  levels, 64 frames per page, ancestor-URL recursion guard, 2 s network budget per sync.
+- [ ] `<iframe>` part 2: follow link clicks inside a frame (navigate the frame for `_self`/no
+  target, `name`/`target` for named frames), fetch `http(s)` frames on the worker pool in
+  `LoadMode::Deferred` instead of the embedder thread, and report blocked frames through
+  `ViewEvent::ResourceBlocked`.
+- [ ] `<iframe>` part 3: hover, focus, keyboard, selection, find, scrollbars, scroll containers and
+  sticky boxes inside frames; a frame's own `@font-face` and `http(s)` images; CSP
+  `frame-ancestors`; horizontal frame scrolling.
+- [x] WPT CSS reftest harness.
+  Done: `crates/lodestone/tests/wpt_css.rs` renders a vendored 1000-test subset of WPT CSS
+  reftests (`tests/wpt/`, WPT commit 5897dd7e, BSD-3-Clause, refresh with `tests/wpt/vendor.py`)
+  and compares test and reference pixels, honouring `<meta name=fuzzy>`. `expected-pass.txt` lists
+  the passing tests (a listed test that fails is a regression) and `BASELINE` only goes up:
+  336/1000 at the start. `LODE_WPT_UPDATE=1` rewrites the list, `LODE_WPT_VERBOSE=1` prints failures.
+- [ ] (claimed: claude) XHTML documents: parse `application/xhtml+xml` responses and `.xht`/`.xhtml`
+  files with an XML parser (well-formedness errors show the error, not a guess), CDATA sections,
+  namespaces for the XHTML, SVG and MathML elements, and the same DOM as the HTML parser builds.
+  538 of the 1000 vendored WPT tests are `.xht`; 389 put their CSS in CDATA and fail today.
+- [ ] WPT-driven fixes: pick a failing group from `LODE_WPT_VERBOSE=1` output (tables and
+  `border-spacing`, absolute positioning, floats and clearance, `line-height` with Ahem, vertical
+  writing modes, images and backgrounds), fix the cause, and raise `BASELINE` and the pass list.
 
 ## CSS, layout and paint, part 13
 

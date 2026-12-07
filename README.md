@@ -18,7 +18,7 @@ Last updated: 2026-12-07
   roadmap for what is not included)
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4018 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4053 passed,
   0 failed, 0 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo deny check bans licenses sources` pass.
 - Detailed status and verified results: [docs/ENGINE_ROADMAP.md](docs/ENGINE_ROADMAP.md)
@@ -145,7 +145,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   clears.
   (`relative`, `sticky`, `absolute` and
   `fixed` are implemented, `fixed` scrolls with the page), no
-  replaced elements other than `<img>`. Multi-column layout (`column-count`, `column-width`, `columns`, `column-gap`, `column-rule*`,
+  replaced elements other than `<img>` and `<iframe>` (nested documents without scripts; links inside a frame are not followed, see `docs/ENGINE_ROADMAP.md`). Multi-column layout (`column-count`, `column-width`, `columns`, `column-gap`, `column-rule*`,
   `column-fill`) cuts between blocks and lines only: `column-span: all` only on direct block children of the container (not promoted from nested blocks), no `break-*`, `orphans` / `widows`, and tables, flex
   and grid containers and inner multicol containers are not cut. Grid supports explicit tracks, `repeat(auto-fill | auto-fit)`, named lines and areas, line, name and `span` placement,
   row / column and `dense` auto-placement and `justify-content` / `align-content` (`align-items: baseline` supported; no `last baseline`, subgrid or `grid` shorthands). Tables support `table-layout: fixed`, percentage column
@@ -166,8 +166,9 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   clip per axis; `scroll`/`auto` boxes scroll from the wheel, keys and overlay scrollbars (opt-in: `EngineConfig::show_scrollbars`; they take no layout space, no gutter scrollbars or `scrollbar-gutter`), `hidden` by script only. Tab focus and fragment navigation align the target's `scroll-margin`-grown box to each container's and the viewport's `scroll-padding`-inset region (both also as logical properties).
 - No standards compliance is claimed. Parser behaviour is checked against a small set of
   html5lib tree-construction tests (vendored from web-platform-tests, plus 48 hand-written cases
-  in the same format: 1877 passed, 0 failed, 0 skipped; see the testing document). No other
-  WPT tests are run yet.
+  in the same format: 1877 passed, 0 failed, 0 skipped; see the testing document). A vendored
+  subset of 1000 WPT CSS reftests is rendered and compared with a pass-count floor (336 pass; a
+  measuring tool, see `tests/wpt/README.md`).
 
 ## Security
 

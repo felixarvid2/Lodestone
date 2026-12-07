@@ -69,7 +69,8 @@ Last updated: 2026-12-06
   `lode-html`, including fragment parsing and foreign content; see Robustness below)
 - Fuzzing: **Implemented**. cargo-fuzz targets in `fuzz/`; `lode-fuzz` grammar-aware fuzzer
   (1M+ iterations, 0 failures). CI jobs `fuzz-smoke` and `fuzz-libfuzzer`.
-- Focused WPT subset: **Planned**, only for supported areas
+- WPT CSS reftests (vendored subset, pass-count floor): **Implemented** (1000 tests, 336 pass; see
+  WPT below)
 - CI workflow (`.github/workflows/ci.yml`: fmt, clippy, test, deny, independence check):
   **Implemented**
 - Last recorded run: 2026-12-06, command above. Results are recorded here only after the command
@@ -226,10 +227,66 @@ Findings of the first runs: `sniff` (seed 1, iteration 53) found that `mime_esse
 `redirects` runs found no engine bug (the failures were three wrong expectations in the checks: `blob:` URLs take the
 origin of their inner URL, and an `http` to `https` upgrade maps the default ports 80 and 443 to each other).
 
-### WPT (later)
+### WPT CSS reftests
 
-Selected web-platform-tests will be run only for areas the engine claims to support. No WPT tests
-are run yet. Passing rates are not reported for unsupported areas.
+`crates/lodestone/tests/wpt_css.rs` renders a vendored, script-free subset of the web-platform-tests
+CSS reftests (`tests/wpt/`; its README says where the files come from and how to refresh them with
+`tests/wpt/vendor.py`). It is a measuring tool: no engine behaviour changed for it, and no
+compliance is claimed.
+
+- Source: web-platform-tests commit `5897dd7e32164f2e6af4527caddafad334c164f1` (BSD-3-Clause,
+  `tests/wpt/LICENSE.md`; `fonts/Ahem.ttf` is public domain / CC0). 1000 tests, 1721 files, about 2 MB.
+- Subset rules: HTML/XHTML tests with exactly one `<link rel=match>`, no `rel=mismatch`, a
+  reference that is not itself a test (no chains), no `<script>`, `testharness`, `reftest-wait`,
+  `<iframe>`, `<object>`, `<embed>`, `<video>`, `<audio>`, `<canvas>`, no `.sub.` or server-side
+  files, test and reference at most 8 KB, every loaded file present and at most 256 KB. Taken
+  round-robin (pseudo-randomly by path hash) from `css/CSS2/*` (18 topic directories) and 12
+  modules (flexbox, grid, backgrounds, text, values, selectors, cascade, display, sizing, position,
+  transforms, color). The only edit to the files: root-relative URLs (`/fonts/Ahem.ttf`) became
+  relative paths so everything loads from `file:` URLs inside the tree.
+- Method: test and reference are loaded with `load_url` from `file:` URLs, rendered at 800x600,
+  scale 1, and compared pixel by pixel; exact unless the test has `<meta name=fuzzy>`
+  (`maxDifference` and `totalPixels` upper bounds are honoured, lower bounds are not). Four worker
+  threads, one engine each; a panic in the engine fails that test only.
+- Gate: `tests/wpt/expected-pass.txt` lists the passing tests. The test fails if a listed test
+  fails, or if fewer than `BASELINE` (336) pass; newly passing tests are printed. After a fix run
+  `LODE_WPT_UPDATE=1 cargo test -p lodestone --test wpt_css -- --nocapture` and raise `BASELINE`
+  (never lower it). `LODE_WPT_VERBOSE=1` lists every failure with its pixel difference.
+- Run time: about 40 to 50 s in the debug profile on a loaded 4-core machine (slow tests are listed).
+- Result (2026-12-07): 336 of 1000 pass.
+
+  | Directory | Pass / total |
+  |---|---|
+  | css/CSS2/abspos | 8 / 15 |
+  | css/CSS2/backgrounds | 9 / 37 |
+  | css/CSS2/borders | 12 / 37 |
+  | css/CSS2/box | 6 / 16 |
+  | css/CSS2/box-display | 21 / 37 |
+  | css/CSS2/colors | 2 / 19 |
+  | css/CSS2/floats | 13 / 37 |
+  | css/CSS2/floats-clear | 3 / 37 |
+  | css/CSS2/generated-content | 29 / 37 |
+  | css/CSS2/linebox | 0 / 37 |
+  | css/CSS2/lists | 32 / 37 |
+  | css/CSS2/margin-padding-clear | 0 / 37 |
+  | css/CSS2/normal-flow | 17 / 37 |
+  | css/CSS2/positioning | 2 / 37 |
+  | css/CSS2/stacking-context | 0 / 3 |
+  | css/CSS2/tables | 8 / 37 |
+  | css/CSS2/text | 24 / 37 |
+  | css/CSS2/values | 5 / 24 |
+  | css/css-backgrounds | 12 / 37 |
+  | css/css-cascade | 14 / 35 |
+  | css/css-color | 10 / 37 |
+  | css/css-display | 9 / 37 |
+  | css/css-flexbox | 14 / 37 |
+  | css/css-grid | 8 / 37 |
+  | css/css-position | 6 / 37 |
+  | css/css-sizing | 5 / 37 |
+  | css/css-text | 10 / 37 |
+  | css/css-transforms | 24 / 37 |
+  | css/css-values | 13 / 37 |
+  | css/selectors | 20 / 37 |
 
 ### Performance
 

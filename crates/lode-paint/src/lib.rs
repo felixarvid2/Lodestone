@@ -737,6 +737,46 @@ impl ListBuilder {
         }
     }
 
+    /// Paints a nested document into `content` (see [`build_display_list_with_frames`]).
+    fn push_frame(&mut self, content: Rect, frame: &FrameContent) {
+        let (Some(area), true) = (
+            Extent::of_rect(content),
+            content.width > 0.0 && content.height > 0.0 && frame.scroll_y.is_finite(),
+        ) else {
+            return;
+        };
+        self.push_clip(content);
+        self.push(
+            DisplayItem::SolidRect {
+                rect: content,
+                color: frame.background,
+            },
+            Some(area),
+        );
+        let matrix = [
+            1.0,
+            0.0,
+            0.0,
+            1.0,
+            content.x.round(),
+            (content.y - frame.scroll_y).round(),
+        ];
+        self.push_transform(matrix);
+        // The group covers the visible region of the nested document.
+        let visible = Rect {
+            x: 0.0,
+            y: frame.scroll_y,
+            width: content.width,
+            height: content.height,
+        };
+        if let Some(top) = self.open.last_mut() {
+            top.1 = Extent::of_rect(visible);
+        }
+        self.items.extend(frame.items.iter().cloned());
+        self.pop_group();
+        self.pop_clip();
+    }
+
     fn push_layer(&mut self, opacity: f32) {
         self.open.push((self.items.len(), None));
         self.items.push(DisplayItem::PushLayer {
@@ -1227,7 +1267,7 @@ fn collect_entries(root: &lode_layout::LayoutBox, root_frame: Point) -> Vec<Entr
 /// open clips.
 /// Iterative, so arbitrarily deep trees cannot overflow the stack.
 pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
-    build_lists(tree, false, &BackgroundImages::new()).0
+    build_lists(tree, false, &BackgroundImages::new(), &FrameMap::new()).0
 }
 
 /// [`build_display_list`] together with the [`HitMap`] of the same paint order, for hit testing.
@@ -1240,12 +1280,44 @@ pub fn build_display_list_with_hits(tree: &lode_layout::LayoutTree) -> (DisplayL
 /// loaded, broken) paints nothing.
 pub type BackgroundImages = HashMap<std::sync::Arc<str>, std::sync::Arc<lode_image::DecodedImage>>;
 
+/// The painted nested document of an `<iframe>` (a replaced box with
+/// [`lode_layout::ControlMark::Frame`]), for [`build_display_list_with_frames`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrameContent {
+    /// The nested document's display list items, in its own document px (origin at the top-left
+    /// of the nested document, not scrolled).
+    pub items: Vec<DisplayItem>,
+    /// The nested document's canvas colour, filled behind its items.
+    pub background: Color,
+    /// The nested document's scroll offset: the frame shows the region of its document that
+    /// starts this far down.
+    pub scroll_y: f32,
+}
+
+/// The nested documents to paint into `<iframe>` boxes, by the iframe element.
+pub type FrameMap = HashMap<lode_dom::NodeId, FrameContent>;
+
 /// [`build_display_list_with_hits`] with the images of `url()` background layers.
 pub fn build_display_list_with_images(
     tree: &lode_layout::LayoutTree,
     images: &BackgroundImages,
 ) -> (DisplayList, HitMap) {
-    let (list, hits) = build_lists(tree, true, images);
+    build_display_list_with_frames(tree, images, &FrameMap::new())
+}
+
+/// [`build_display_list_with_images`] that also paints nested documents into the content boxes
+/// of `<iframe>` elements: for a visible iframe box with an entry in `frames`, the content box
+/// is clipped, filled with the frame's canvas colour and the frame's items are painted inside,
+/// moved so that the frame's scroll position is at the top-left of the content box (the shift is
+/// rounded to whole px so that the frame's text stays sharp). The frame is one offscreen group
+/// (a translation, see [`DisplayItem::PushTransform`]). Hit targets of the frame's content are
+/// not recorded: a hit inside the box is a hit on the iframe element.
+pub fn build_display_list_with_frames(
+    tree: &lode_layout::LayoutTree,
+    images: &BackgroundImages,
+    frames: &FrameMap,
+) -> (DisplayList, HitMap) {
+    let (list, hits) = build_lists(tree, true, images, frames);
     (list, hits.unwrap_or_default())
 }
 
@@ -1253,6 +1325,7 @@ fn build_lists(
     tree: &lode_layout::LayoutTree,
     record_hits: bool,
     images: &BackgroundImages,
+    frames: &FrameMap,
 ) -> (DisplayList, Option<HitMap>) {
     let mut out = ListBuilder {
         items: Vec::new(),
@@ -1273,7 +1346,7 @@ fn build_lists(
     while let Some(work) = stack.pop() {
         match work {
             Work::Box(b, frame) => {
-                paint_head(&mut out, &mut stack, b, frame, images);
+                paint_head(&mut out, &mut stack, b, frame, (images, frames));
                 push_content(&mut stack, b, frame);
             }
             Work::Context(b, frame) => {
@@ -1349,7 +1422,7 @@ fn build_lists(
                     out.push_filter(resolved_filters(b));
                     stack.push(Work::PopFilter);
                 }
-                paint_head(&mut out, &mut stack, b, frame, images);
+                paint_head(&mut out, &mut stack, b, frame, (images, frames));
                 let mut entries = collect_entries(b, frame);
                 // Stable, so equal layers stay in tree order.
                 entries.sort_by_key(|e| e.z);
@@ -1460,7 +1533,7 @@ fn paint_head<'a>(
     stack: &mut Vec<Work<'a>>,
     b: &'a lode_layout::LayoutBox,
     frame: Point,
-    images: &BackgroundImages,
+    (images, frames): (&BackgroundImages, &FrameMap),
 ) {
     // The box model in document px: the content rectangle at its position, the rest derived.
     let dims = lode_layout::placed(b, frame);
@@ -1605,6 +1678,13 @@ fn paint_head<'a>(
                 Extent::of_rect(content),
             );
         }
+    }
+    // The nested document of an `<iframe>` fills its content box.
+    if visible
+        && b.replaced.as_ref().and_then(|r| r.control) == Some(lode_layout::ControlMark::Frame)
+        && let Some(content) = b.node.and_then(|n| frames.get(&n))
+    {
+        out.push_frame(dims.content, content);
     }
     // The mark of a checkbox, radio button or select arrow paints over the box.
     if visible && let Some(mark) = b.replaced.as_ref().and_then(|r| r.control) {
