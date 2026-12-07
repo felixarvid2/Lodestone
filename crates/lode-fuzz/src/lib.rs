@@ -198,6 +198,23 @@ pub fn fuzz_pipeline(data: &[u8]) {
         delta_y: delta / 3.0,
     });
 
+    // Edit the document through the embedder interface and run the rendering update with its
+    // collection: a detached subtree and a new element reusing a freed slot.
+    if byte(0) & 2 == 2 {
+        view.mutate(|e| {
+            let divs = e.elements_by_tag("div");
+            if !divs.is_empty() {
+                e.detach(divs[usize::from(byte(1)) % divs.len()]);
+            }
+            let fresh = e.create_element("div");
+            e.set_attribute(fresh, "style", "height:5px;background:#00f");
+            if let Some(&body) = e.elements_by_tag("body").first() {
+                e.append_child(body, fresh);
+            }
+        });
+        view.pump(std::time::Instant::now());
+    }
+
     let frame = view.render();
     assert_eq!(
         (frame.width, frame.height),
@@ -292,6 +309,11 @@ pub fn fuzz_restyle(data: &[u8]) {
             );
         } else {
             styled = full;
+        }
+        // Free the detached nodes: later insertions reuse their slots, and the styles must not
+        // follow them there.
+        if doc.collect() > 0 {
+            styled.forget_dead(&doc);
         }
     }
 }

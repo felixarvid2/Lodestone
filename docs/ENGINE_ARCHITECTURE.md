@@ -23,7 +23,7 @@ Non-goals for now: web compatibility, JavaScript, networking, a sandbox, GPU ren
 
 | Crate | Role | Status |
 |---|---|---|
-| `lode-dom` | Arena DOM. `Document` owns nodes; `NodeId` is an index. No `Rc`/`RefCell`. Detached nodes stay in the arena. | **Implemented** |
+| `lode-dom` | Arena DOM. `Document` owns nodes; `NodeId` is a slot index plus a generation. No `Rc`/`RefCell`. Detached nodes stay in the arena until `Document::collect` frees them (slots are reused, with a new generation). | **Implemented** |
 | `lode-html` | WHATWG-style tokenizer state machine and a simplified tree builder that writes into `lode-dom`. | **Implemented** (minimal scope) |
 | `lode-css` | CSS Syntax 3 tokenizer and parser, selector subset, cascade, inheritance, computed values. Includes the UA stylesheet. | **Implemented** (minimal scope) |
 | `lode-text` | Bundled DejaVu faces, font selection, shaping (harfrust), metrics and glyph outlines (skrifa), UAX #14 line-break opportunities (unicode-linebreak), right-to-left shaping. | **Implemented** (minimal scope) |
@@ -158,8 +158,11 @@ These are open problems. They are not decisions.
   it yet: subresource requests still use the base URL as initiator. Subresource `file:`
   access is therefore still gated by configuration and the delegate, not by the document's origin.
 - The tokenizer uses about 12 bytes of memory per input byte.
-- `NodeId` has no generation counter, and arena slots are never reused. A garbage collector that
-  reuses slots would invalidate side tables indexed by `NodeId::index()` (phase 7).
+- `NodeId { index, generation }`: freeing a detached subtree (`Document::collect`, run by the engine at
+  the end of a rendering update, keeping what it pins) bumps the slot's generation and puts the slot
+  on a free list. `Document::get(id)` is the checked access (`None` for a stale id); `Document::node`
+  panics on one and is for pipeline code that took the id from the tree in the same pass. Side tables
+  indexed by `NodeId::index()` store the generation (`StyledDocument`) or are keyed by the whole id.
 - Dirty tracking restyles incrementally (step 6) but every layout is a full one. A resize of a
   5.4 MB page measured 6.9 s.
 - Node data is no longer publicly mutable: `Node.data` is private and all mutation goes through
@@ -167,8 +170,7 @@ These are open problems. They are not decisions.
   bounded mutation log (on after the parse); `lodestone` turns it into dirty bits and runs one
   coalesced rendering update (step 2 of `design/INVALIDATION_AND_NODE_IDS.md`). The restyle is
   incremental where the sheets allow it (`lode_css::restyle`, step 6); the layout is still a full
-  relayout (step 7) except for a paint-only change, and `NodeId`s are not generation-checked
-  (step 4).
+  relayout (step 7) except for a paint-only change; `NodeId`s are generation-checked (step 4).
 
 ## Future integration with Ferrite
 

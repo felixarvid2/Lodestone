@@ -1351,6 +1351,21 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   sources (parse but never match), `nonce` on `<link>`, `upgrade-insecure-requests`; a meta
   policy applies to the whole document. Caps in SECURITY_MODEL; `csp` fuzz target (also in CI's
   libFuzzer job).
+- [x] Node ids with generations, step 4 of `docs/design/INVALIDATION_AND_NODE_IDS.md`.
+  Done: `NodeId { index, generation }`, a free list, checked `Document::get`, generation-tagged
+  styles in `StyledDocument`, and `Document::collect()` / `collect_keeping()` with counted pins.
+  `View` collects after each rendering update and keeps what the pointer, selection, find and
+  forms code still name; hover, active and focus are kept by the document. A wrapped generation
+  retires its slot. The `DomEditor` keeps the last 4096 nodes it created or detached alive, so an
+  embedder can still re-insert a node it detached in an earlier `mutate`.
+- [x] CORS request modes and the `crossorigin` attribute.
+  Done: `RequestMode` and `CredentialsMode` on `FetchRequest`, the CORS check
+  (`Access-Control-Allow-Origin`, `-Allow-Credentials`) on every hop of a cross-origin `cors`
+  fetch, `Origin` (or `null` after a cross-origin redirect chain) only on CORS requests and POSTs,
+  cookies by credentials mode, cache keyed on `Origin`. `@font-face` loads are `cors` with
+  `same-origin` credentials; `<img crossorigin>` and `<link rel=stylesheet crossorigin>` switch to
+  `cors`. Not done: `Access-Control-Expose-Headers`, preflight (only simple GETs are sent),
+  `crossorigin` on other elements, `Cross-Origin-*-Policy` headers.
 
 ## CSS, layout and paint, part 13
 

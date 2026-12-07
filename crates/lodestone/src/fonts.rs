@@ -15,7 +15,12 @@
 //! blocked, cannot be read, is over a cap or is not a valid font moves on to the next one, and a
 //! rule with no entry left has failed (the text stays on the fallback faces).
 //!
-//! Each URL is looked at like an image's, with destination `Font`:
+//! Each URL is looked at like an image's, with destination `Font`. A font is fetched in `cors`
+//! mode with credentials `same-origin` (CSS Fonts 4 section 4.9, see [`lode_net::cors`]): a
+//! cross-origin `http(s)` font needs `Access-Control-Allow-Origin` (`*` or the page's origin)
+//! or the entry fails and the next `src` entry is tried, so a page without it keeps the
+//! fallback faces. Same-origin fonts and `data:` fonts need nothing, and no cookies go to a
+//! cross-origin font host.
 //! - `lode_net::policy::check_request` (scheme allowlist, bad ports, `file:` only from a `file:`
 //!   document, and mixed content: an `http:` font on an `https:` page is blocked, unlike an image
 //!   which is upgraded);
@@ -53,7 +58,9 @@ use lode_css::{FontFaceRule, FontFaceStyle, FontSource, Stylesheet, Viewport};
 use lode_net::limits;
 use lode_net::policy::{self, Initiator, Verdict};
 use lode_net::redirect::{FetchLimits, HopDecision, PolicyContext, fetch_with_redirects};
-use lode_net::{CancelToken, Destination, FetchRequest, Fetcher, Origin, ReferrerPolicy};
+use lode_net::{
+    CancelToken, CredentialsMode, Destination, FetchRequest, Fetcher, Origin, ReferrerPolicy,
+};
 use lode_text::{FontContext, WebFaceDesc, WebFont, WebStyle};
 use url::Url;
 
@@ -487,6 +494,7 @@ fn policy_allows(
         document_url: document_url.clone(),
         initiator: Origin::of(document_url),
         redirected,
+        mode: lode_net::RequestMode::Cors,
     };
     policy.resource_request(&request) == ResourceDecision::Allow
 }
@@ -550,6 +558,10 @@ fn fetch_font(
     let mut request = FetchRequest::new(url.clone(), Destination::Font);
     request.referrer_policy = referrer_policy;
     request.initiator = Some(Origin::of(document_url));
+    // CSS Fonts 4 section 4.9: font loads are CORS-enabled, credentials `same-origin`. A
+    // cross-origin font without a passing CORS check fails like any failed load (the next
+    // `src` entry, else the fallback faces). `data:` and `file:` fonts never get here.
+    let mut request = request.with_cors(CredentialsMode::SameOrigin);
     request.top_level_url = Some(document_url.clone());
     request.headers.push((
         "Accept".into(),

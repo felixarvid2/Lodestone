@@ -384,7 +384,20 @@ pub fn restyle(
             influence: false,
         }];
         let mut changed: Vec<(NodeId, crate::PseudoSet, Option<crate::ComputedStyle>)> = Vec::new();
-        while let Some(top) = stack.last_mut() {
+        // Template contents met on the way, walked after the tree that holds them (as the full
+        // cascade does): visiting them in place would empty the ancestor path that the elements
+        // after the `<template>` need.
+        let mut deferred: Vec<Frame> = Vec::new();
+        loop {
+            let Some(top) = stack.last_mut() else {
+                match deferred.pop() {
+                    Some(frame) => {
+                        stack.push(frame);
+                        continue;
+                    }
+                    None => break,
+                }
+            };
             let Some(c) = top.next else {
                 stack.pop();
                 continue;
@@ -395,7 +408,7 @@ pub fn restyle(
                 // Elements below a node that is not an element (template contents) are styled
                 // as roots, without a parent style: only what is dirty or on the way to it.
                 if all || on_path.contains(&c) {
-                    stack.push(Frame {
+                    deferred.push(Frame {
                         next: doc.node(c).first_child(),
                         all,
                         influence: false,

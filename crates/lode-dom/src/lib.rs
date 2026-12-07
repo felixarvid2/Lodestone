@@ -1,9 +1,11 @@
 //! The Lodestone document object model.
 //!
-//! Nodes live in an arena owned by [`Document`] and are addressed by [`NodeId`].
-//! A node removed from the tree stays in the arena (detached) so that ids held
-//! elsewhere never dangle; it can be re-inserted. There is no garbage collection
-//! of detached nodes yet.
+//! Nodes live in an arena owned by [`Document`] and are addressed by [`NodeId`], a slot index plus
+//! a generation. A node removed from the tree stays in the arena (detached) and can be
+//! re-inserted, until [`Document::collect`] frees the detached subtree: nobody pinned it and it is
+//! not reachable from the document. Freeing bumps the slot's generation and puts the slot on a
+//! free list, so a stale id is detected ([`Document::get`] returns `None`) instead of naming
+//! whatever node reuses the slot. See `docs/design/INVALIDATION_AND_NODE_IDS.md`.
 //!
 //! HTML element and attribute names are stored lower-cased; elements in the SVG
 //! and MathML namespaces keep the case the parser adjusted them to, and their
@@ -11,23 +13,39 @@
 
 pub mod forms;
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-/// Index of a node inside its [`Document`]'s arena.
+/// The id of a node of a [`Document`]: its arena slot and the slot's generation. A slot is reused
+/// after its node was freed by [`Document::collect`], with a new generation, so an id that
+/// outlived its node never names the node that took its place.
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub struct NodeId(u32);
+pub struct NodeId {
+    index: u32,
+    generation: u32,
+}
 
 impl NodeId {
-    /// Position of the node in the arena; stable for the life of the document.
-    /// Useful for side tables (`Vec<T>` indexed by node).
+    /// Position of the node's slot in the arena. Useful for side tables (`Vec<T>` indexed by
+    /// node); such a table must also store [`NodeId::generation`] (or the whole id) next to the
+    /// entry, because the slot is reused after the node is freed.
     pub fn index(self) -> usize {
-        self.0 as usize
+        self.index as usize
+    }
+
+    /// The generation of the slot this id was made for.
+    pub fn generation(self) -> u32 {
+        self.generation
     }
 }
 
 impl fmt::Debug for NodeId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "#{}", self.0)
+        if self.generation == 0 {
+            write!(f, "#{}", self.index)
+        } else {
+            write!(f, "#{}g{}", self.index, self.generation)
+        }
     }
 }
 
@@ -208,6 +226,10 @@ pub enum NodeData {
 /// A node and its tree links.
 #[derive(Clone, Debug)]
 pub struct Node {
+    /// Generation of the slot; bumped when the node is freed.
+    generation: u32,
+    /// False for a freed slot (its data is gone, its links are cleared).
+    live: bool,
     data: NodeData,
     parent: Option<NodeId>,
     first_child: Option<NodeId>,
@@ -296,6 +318,9 @@ pub struct MutationBatch {
     pub overflowed: bool,
 }
 
+/// Smallest length of the garbage candidate list that triggers pruning it.
+const MIN_CANDIDATE_PRUNE: usize = 1024;
+
 /// Fewest records the log keeps before it collapses to "everything changed".
 pub const MIN_MUTATION_LOG_CAP: usize = 1024;
 
@@ -310,6 +335,18 @@ struct MutationLog {
 #[derive(Clone, Debug)]
 pub struct Document {
     nodes: Vec<Node>,
+    /// Indices of freed slots that can be reused, most recently freed last.
+    free: Vec<u32>,
+    /// Number of live nodes (`nodes.len()` minus the freed and retired slots).
+    live: usize,
+    /// Roots of detached components that may be garbage: nodes created or detached since the
+    /// last collection (and the pinned ones that survived it). Entries that were attached again
+    /// or freed are skipped; the list is pruned when it outgrows the arena.
+    candidates: Vec<NodeId>,
+    /// Prune `candidates` when it reaches this length.
+    prune_at: usize,
+    /// Counted pins, see [`Document::pin`].
+    pins: HashMap<NodeId, u32>,
     log: MutationLog,
     /// The innermost element under the pointer; it and its ancestors match `:hover`.
     hover: Option<NodeId>,
@@ -336,7 +373,12 @@ impl Document {
     /// A new document containing only the document node.
     pub fn new() -> Self {
         Document {
-            nodes: vec![Self::raw(NodeData::Document)],
+            nodes: vec![Self::raw(NodeData::Document, 0)],
+            free: Vec::new(),
+            live: 1,
+            candidates: Vec::new(),
+            prune_at: MIN_CANDIDATE_PRUNE,
+            pins: HashMap::new(),
             log: MutationLog::default(),
             hover: None,
             active: None,
@@ -358,8 +400,10 @@ impl Document {
         self.inline_styles_blocked = blocked;
     }
 
-    fn raw(data: NodeData) -> Node {
+    fn raw(data: NodeData, generation: u32) -> Node {
         Node {
+            generation,
+            live: true,
             data,
             parent: None,
             first_child: None,
@@ -371,12 +415,27 @@ impl Document {
 
     /// The document node.
     pub fn root(&self) -> NodeId {
-        NodeId(0)
+        NodeId {
+            index: 0,
+            generation: 0,
+        }
     }
 
-    /// Number of nodes in the arena (attached or not). Valid indices are `0..len()`.
+    /// Number of slots in the arena (live, free and retired). Valid indices are `0..len()`; a
+    /// side table indexed by [`NodeId::index`] needs this many entries. Bounded by the largest
+    /// number of nodes that existed at once (see [`Document::collect`]).
     pub fn len(&self) -> usize {
         self.nodes.len()
+    }
+
+    /// Number of live nodes (attached or detached, not yet freed).
+    pub fn live_count(&self) -> usize {
+        self.live
+    }
+
+    /// Number of freed slots waiting to be reused (at most [`Document::len`]).
+    pub fn free_slots(&self) -> usize {
+        self.free.len()
     }
 
     /// Always false: a document has at least its document node.
@@ -384,27 +443,47 @@ impl Document {
         false
     }
 
-    /// Panics if `id` does not belong to this document.
+    /// The node `id`. Panics if `id` is stale (its node was freed) or from another document: for
+    /// pipeline code that derived the id from the tree in the same pass. Whatever holds an id
+    /// across mutations uses [`Document::get`].
     pub fn node(&self, id: NodeId) -> &Node {
-        &self.nodes[id.index()]
+        match self.get(id) {
+            Some(n) => n,
+            None => panic!("stale or foreign NodeId {id:?}"),
+        }
     }
 
-    /// The node `id`, or `None` if `id` is out of range for this document (an id from another
-    /// document, or a document that was rebuilt). Ids are not generation-checked yet (see
-    /// `docs/design/INVALIDATION_AND_NODE_IDS.md`, step 4), so an in-range id that was meant for
-    /// another document is not detected: holding ids across documents is the caller's job.
+    /// The node `id`, or `None` if it is stale (the node was freed, even if its slot holds
+    /// another node now) or out of range for this document. An id of another document that has
+    /// a node of the same generation at that slot is not detected: do not mix documents.
     pub fn get(&self, id: NodeId) -> Option<&Node> {
-        self.nodes.get(id.index())
+        self.nodes
+            .get(id.index())
+            .filter(|n| n.live && n.generation == id.generation)
     }
 
-    /// The id of the node at arena position `index`, if there is one (the inverse of
-    /// [`NodeId::index`]; for embedders that keep indices, see `lodestone::NodeHandle`).
+    fn get_mut(&mut self, id: NodeId) -> Option<&mut Node> {
+        self.nodes
+            .get_mut(id.index())
+            .filter(|n| n.live && n.generation == id.generation)
+    }
+
+    /// Whether `id` names a live node of this document.
+    pub fn contains(&self, id: NodeId) -> bool {
+        self.get(id).is_some()
+    }
+
+    /// The id of the live node in arena slot `index`, if there is one (for embedders that keep
+    /// bare indices; ids are better).
     pub fn id_at(&self, index: usize) -> Option<NodeId> {
-        (index < self.nodes.len())
-            .then(|| u32::try_from(index).ok().map(NodeId))
-            .flatten()
+        let n = self.nodes.get(index).filter(|n| n.live)?;
+        Some(NodeId {
+            index: u32::try_from(index).ok()?,
+            generation: n.generation,
+        })
     }
 
+    /// The data of node `id`; panics on a stale id like [`Document::node`].
     pub fn data(&self, id: NodeId) -> &NodeData {
         &self.node(id).data
     }
@@ -499,6 +578,121 @@ impl Document {
         true
     }
 
+    // ---- liveness: pins and collection ----
+
+    /// Pins `id`: the component containing it is kept by [`Document::collect`] while the pin is
+    /// held, attached or not (script wrappers and similar owners of a node). Counted: every
+    /// `pin` needs an [`Document::unpin`]. False, pinning nothing, for a stale id.
+    pub fn pin(&mut self, id: NodeId) -> bool {
+        if self.get(id).is_none() {
+            return false;
+        }
+        let c = self.pins.entry(id).or_insert(0);
+        *c = c.saturating_add(1);
+        true
+    }
+
+    /// Releases one pin of `id`. False if it was not pinned.
+    pub fn unpin(&mut self, id: NodeId) -> bool {
+        match self.pins.get_mut(&id) {
+            Some(c) if *c > 1 => {
+                *c -= 1;
+                true
+            }
+            Some(_) => {
+                self.pins.remove(&id);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether `id` holds at least one pin.
+    pub fn is_pinned(&self, id: NodeId) -> bool {
+        self.pins.contains_key(&id)
+    }
+
+    /// Frees every detached component that nothing keeps alive; see [`Document::collect_keeping`].
+    pub fn collect(&mut self) -> usize {
+        self.collect_keeping(&[])
+    }
+
+    /// Frees the detached components that are not reachable from the document node and hold no
+    /// pin; returns the number of nodes freed. A freed slot's generation is bumped (ids made
+    /// before read as absent) and the slot goes on the free list for `create_*` to reuse; a slot
+    /// whose generation would wrap is retired instead. Kept: the document tree, components with
+    /// a [`Document::pin`]ned node, components holding a node of `keep` (the caller's roots for
+    /// this call) and components holding the hover, active or focused element.
+    ///
+    /// Call it at a point where no pass is walking the tree, with no id of a freed node still
+    /// needed: ids that the caller holds across the call and must keep go in `keep`. A call
+    /// while mutation records are unread frees nothing (they may name detached nodes).
+    /// Cost: the candidate list plus the freed nodes plus the depth of each kept node.
+    pub fn collect_keeping(&mut self, keep: &[NodeId]) -> usize {
+        if self.candidates.is_empty() || self.has_pending_mutations() {
+            return 0;
+        }
+        let mut kept_roots: HashSet<NodeId> = HashSet::new();
+        let held = self
+            .pins
+            .keys()
+            .copied()
+            .chain(keep.iter().copied())
+            .chain([self.hover, self.active, self.focus].into_iter().flatten());
+        for h in held {
+            if self.get(h).is_none() {
+                continue;
+            }
+            let mut top = h;
+            while let Some(p) = self.nodes[top.index()].parent {
+                top = p;
+            }
+            kept_roots.insert(top);
+        }
+        let candidates = std::mem::take(&mut self.candidates);
+        let mut seen: HashSet<NodeId> = HashSet::new();
+        let mut freed = 0;
+        for c in candidates {
+            if c.index() == 0 || !seen.insert(c) {
+                continue;
+            }
+            let Some(n) = self.get(c) else { continue };
+            if n.parent.is_some() {
+                continue;
+            }
+            if kept_roots.contains(&c) {
+                self.candidates.push(c);
+            } else {
+                freed += self.free_component(c);
+            }
+        }
+        self.prune_at = MIN_CANDIDATE_PRUNE.max(self.candidates.len() * 2);
+        freed
+    }
+
+    /// Frees `root` and its descendants.
+    fn free_component(&mut self, root: NodeId) -> usize {
+        let ids: Vec<NodeId> = self.descendants(root).collect();
+        for &id in &ids {
+            let n = &mut self.nodes[id.index()];
+            n.data = NodeData::Comment(String::new());
+            n.parent = None;
+            n.first_child = None;
+            n.last_child = None;
+            n.prev_sibling = None;
+            n.next_sibling = None;
+            n.live = false;
+            // A slot whose generation would wrap is retired: it is never reused.
+            if let Some(next) = n.generation.checked_add(1) {
+                n.generation = next;
+                self.free.push(id.index);
+            }
+        }
+        self.live -= ids.len();
+        self.form.forget(&ids);
+        ids.len()
+    }
+
     // ---- mutation log ----
 
     /// Starts recording mutations (they are not recorded before: the parser builds the tree
@@ -546,8 +740,9 @@ impl Document {
         }
     }
 
+    /// The element data of `id`; `None` for a node that is not an element and for a stale id.
     pub fn element(&self, id: NodeId) -> Option<&ElementData> {
-        match self.data(id) {
+        match &self.get(id)?.data {
             NodeData::Element(e) => Some(e),
             _ => None,
         }
@@ -559,7 +754,7 @@ impl Document {
     pub fn set_attribute(&mut self, id: NodeId, name: &str, value: impl Into<String>) -> bool {
         let value = value.into();
         let lowered = name.to_ascii_lowercase();
-        let Some(NodeData::Element(e)) = self.nodes.get_mut(id.index()).map(|n| &mut n.data) else {
+        let Some(NodeData::Element(e)) = self.get_mut(id).map(|n| &mut n.data) else {
             return false;
         };
         // Setting the value an attribute already has changes nothing and logs nothing.
@@ -581,7 +776,7 @@ impl Document {
     /// name such as `xlink:href`) from the element `id`. Returns true if an
     /// attribute was removed; false if there was none or `id` is not an element.
     pub fn remove_attribute(&mut self, id: NodeId, name: &str) -> bool {
-        let Some(NodeData::Element(e)) = self.nodes.get_mut(id.index()).map(|n| &mut n.data) else {
+        let Some(NodeData::Element(e)) = self.get_mut(id).map(|n| &mut n.data) else {
             return false;
         };
         match e.attrs.iter().position(|a| a.matches(name)) {
@@ -607,7 +802,7 @@ impl Document {
         attrs: impl IntoIterator<Item = (String, String)>,
         max_attrs: usize,
     ) -> bool {
-        let Some(NodeData::Element(e)) = self.nodes.get_mut(id.index()).map(|n| &mut n.data) else {
+        let Some(NodeData::Element(e)) = self.get_mut(id).map(|n| &mut n.data) else {
             return false;
         };
         let mut added = Vec::new();
@@ -630,8 +825,7 @@ impl Document {
     /// Setting text equal to the current text succeeds and logs nothing.
     pub fn set_text(&mut self, id: NodeId, text: impl Into<String>) -> bool {
         let text = text.into();
-        let Some(NodeData::Text(t) | NodeData::Comment(t)) =
-            self.nodes.get_mut(id.index()).map(|n| &mut n.data)
+        let Some(NodeData::Text(t) | NodeData::Comment(t)) = self.get_mut(id).map(|n| &mut n.data)
         else {
             return false;
         };
@@ -645,7 +839,7 @@ impl Document {
     /// Appends to the character data of a text node. Returns false and changes
     /// nothing if `id` is not a text node.
     pub fn append_text_data(&mut self, id: NodeId, text: &str) -> bool {
-        match self.nodes.get_mut(id.index()).map(|n| &mut n.data) {
+        match self.get_mut(id).map(|n| &mut n.data) {
             Some(NodeData::Text(t)) => {
                 t.push_str(text);
                 if !text.is_empty() {
@@ -679,9 +873,38 @@ impl Document {
     }
 
     fn push(&mut self, data: NodeData) -> NodeId {
-        let id = NodeId(u32::try_from(self.nodes.len()).expect("too many DOM nodes"));
-        self.nodes.push(Self::raw(data));
+        let id = if let Some(index) = self.free.pop() {
+            let n = &mut self.nodes[index as usize];
+            n.data = data;
+            n.live = true;
+            NodeId {
+                index,
+                generation: n.generation,
+            }
+        } else {
+            let index = u32::try_from(self.nodes.len()).expect("too many DOM nodes");
+            self.nodes.push(Self::raw(data, 0));
+            NodeId {
+                index,
+                generation: 0,
+            }
+        };
+        self.live += 1;
+        self.add_candidate(id);
         id
+    }
+
+    fn add_candidate(&mut self, id: NodeId) {
+        if self.candidates.len() >= self.prune_at {
+            // Attached nodes and duplicates are not garbage candidates.
+            let nodes = &self.nodes;
+            self.candidates
+                .retain(|c| nodes[c.index()].live && nodes[c.index()].parent.is_none());
+            self.candidates.sort_unstable();
+            self.candidates.dedup();
+            self.prune_at = MIN_CANDIDATE_PRUNE.max(self.candidates.len() * 2);
+        }
+        self.candidates.push(id);
     }
 
     /// Creates a detached HTML element.
@@ -779,12 +1002,14 @@ impl Document {
         false
     }
 
-    /// Removes `id` from its parent. The node (and its subtree) stays in the arena.
-    /// Detaching a node without a parent (or an id outside the arena) does nothing.
+    /// Removes `id` from its parent. The node (and its subtree) stays in the arena until
+    /// [`Document::collect`] frees it (it can be inserted again before that).
+    /// Detaching a node without a parent (or a stale id) does nothing.
     pub fn detach(&mut self, id: NodeId) {
         let Some(parent) = self.unlink(id) else {
             return;
         };
+        self.add_candidate(id);
         self.record(Mutation::Children {
             parent,
             added: Vec::new(),
@@ -1537,5 +1762,202 @@ mod tests {
             d.insert_before(p, fresh, Some(far)),
             Err(DomError::NotFound)
         );
+    }
+
+    // ---- generations, the free list and collection ----
+
+    #[test]
+    fn a_stale_id_reads_none_and_a_reused_slot_has_a_new_generation() {
+        let (mut d, _, _, p) = tree();
+        let child = el(&mut d, "i");
+        d.append_child(p, child).unwrap();
+        d.detach(child);
+        assert!(
+            d.get(child).is_some(),
+            "detached nodes live until collected"
+        );
+        assert_eq!(d.collect(), 1);
+        assert!(d.get(child).is_none());
+        assert!(!d.contains(child));
+        assert!(d.id_at(child.index()).is_none(), "the slot is free");
+        assert!(!d.set_attribute(child, "a", "b"));
+        assert!(d.element(child).is_none());
+        let reused = el(&mut d, "u");
+        assert_eq!(
+            reused.index(),
+            child.index(),
+            "the free list is popped first"
+        );
+        assert_ne!(reused, child);
+        assert_eq!(reused.generation(), child.generation() + 1);
+        assert!(
+            d.get(child).is_none(),
+            "the old id never names the new node"
+        );
+        assert!(d.is_element(reused, "u"));
+        assert_eq!(d.id_at(reused.index()), Some(reused));
+    }
+
+    #[test]
+    #[should_panic(expected = "stale")]
+    fn node_panics_on_a_stale_id() {
+        let mut d = Document::new();
+        let a = el(&mut d, "a");
+        d.collect();
+        d.node(a);
+    }
+
+    #[test]
+    fn collect_frees_whole_unpinned_detached_subtrees_only() {
+        let (mut d, _, _, p) = tree();
+        let before = d.live_count();
+        let outer = el(&mut d, "section");
+        let inner = el(&mut d, "em");
+        let text = d.create_text("t");
+        d.append_child(outer, inner).unwrap();
+        d.append_child(inner, text).unwrap();
+        // Attached nodes are never freed, whatever the candidate list says.
+        let attached = el(&mut d, "b");
+        d.append_child(p, attached).unwrap();
+        assert_eq!(d.collect(), 3);
+        assert!(d.get(outer).is_none() && d.get(inner).is_none() && d.get(text).is_none());
+        assert!(d.get(attached).is_some());
+        assert_eq!(d.live_count(), before + 1);
+        assert_eq!(d.collect(), 0);
+        assert!(d.get(d.root()).is_some());
+    }
+
+    #[test]
+    fn pinned_components_survive_and_are_collected_after_the_unpin() {
+        let (mut d, _, _, _) = tree();
+        let outer = el(&mut d, "section");
+        let inner = el(&mut d, "em");
+        d.append_child(outer, inner).unwrap();
+        // A pin on any node keeps the whole detached component.
+        assert!(d.pin(inner));
+        assert!(d.pin(inner));
+        assert_eq!(d.collect(), 0);
+        assert!(d.get(outer).is_some() && d.get(inner).is_some());
+        assert!(d.unpin(inner));
+        assert_eq!(d.collect(), 0, "still pinned once");
+        assert!(d.unpin(inner));
+        assert!(!d.unpin(inner));
+        assert_eq!(d.collect(), 2);
+        assert!(d.get(inner).is_none());
+        assert!(!d.pin(inner), "a stale id cannot be pinned");
+    }
+
+    #[test]
+    fn keep_hover_active_and_focus_keep_their_component() {
+        let mut d = Document::new();
+        let [a, b, c, k] = [(); 4].map(|_| el(&mut d, "x"));
+        d.set_hover(Some(a));
+        d.set_active(Some(b));
+        d.set_focus(Some(c), false);
+        assert_eq!(d.collect_keeping(&[k]), 0);
+        d.set_hover(None);
+        d.set_active(None);
+        d.set_focus(None, false);
+        assert_eq!(d.collect_keeping(&[k]), 3);
+        assert!(d.get(k).is_some());
+        assert_eq!(d.collect(), 1);
+    }
+
+    #[test]
+    fn a_node_moved_into_the_tree_is_not_freed() {
+        let (mut d, _, _, p) = tree();
+        let n = el(&mut d, "n");
+        d.append_child(p, n).unwrap();
+        d.detach(n);
+        d.append_child(p, n).unwrap();
+        assert_eq!(d.collect(), 0);
+        assert!(d.get(n).is_some());
+    }
+
+    #[test]
+    fn collect_waits_for_unread_mutations() {
+        let (mut d, _, _, p) = tree();
+        d.enable_mutation_log();
+        let n = el(&mut d, "n");
+        d.append_child(p, n).unwrap();
+        d.detach(n);
+        assert!(d.has_pending_mutations());
+        assert_eq!(d.collect(), 0, "the records name the node");
+        d.take_mutations();
+        assert_eq!(d.collect(), 1);
+    }
+
+    #[test]
+    fn slots_stay_bounded_under_a_remove_insert_loop() {
+        let (mut d, _, _, p) = tree();
+        let start = d.len();
+        for i in 0..100_000 {
+            let n = el(&mut d, "n");
+            let t = d.create_text("t");
+            d.append_child(n, t).unwrap();
+            d.append_child(p, n).unwrap();
+            d.detach(n);
+            if i % 16 == 0 {
+                d.collect();
+            }
+        }
+        d.collect();
+        assert!(
+            d.len() <= start + 64,
+            "{} slots after 100000 rounds",
+            d.len()
+        );
+        assert_eq!(d.live_count(), start);
+        assert!(d.free_slots() <= d.len());
+        // The candidate list does not grow either, even without a collection.
+        for _ in 0..100_000 {
+            let n = el(&mut d, "n");
+            d.append_child(p, n).unwrap();
+            d.detach(n);
+        }
+        assert!(d.candidates.len() <= 2 * d.len() + 2 * MIN_CANDIDATE_PRUNE);
+        d.collect();
+        assert_eq!(d.live_count(), start);
+        assert!(d.len() <= start + 100_064);
+    }
+
+    #[test]
+    fn a_wrapped_generation_retires_the_slot() {
+        let mut d = Document::new();
+        let first = el(&mut d, "a");
+        assert_eq!(d.collect(), 1);
+        // The slot is on its last generation when the next node takes it.
+        d.nodes[first.index()].generation = u32::MAX;
+        let a = el(&mut d, "a");
+        assert_eq!((a.index(), a.generation()), (first.index(), u32::MAX));
+        assert_eq!(d.collect(), 1);
+        assert!(d.get(a).is_none());
+        assert_eq!(d.free_slots(), 0, "retired, not reusable");
+        let b = el(&mut d, "b");
+        assert_ne!(b.index(), a.index());
+        assert!(d.id_at(a.index()).is_none());
+    }
+
+    #[test]
+    fn form_state_of_freed_controls_is_dropped() {
+        let mut d = Document::new();
+        let input = d.create_element("input", vec![Attribute::new("type", "text")]);
+        assert!(d.set_control_value(input, "typed"));
+        assert_eq!(d.collect_keeping(&[input]), 0);
+        assert_eq!(forms::current_text(&d, input), "typed");
+        assert_eq!(d.collect(), 1);
+        let again = d.create_element("input", vec![Attribute::new("type", "text")]);
+        assert_eq!(again.index(), input.index());
+        assert_eq!(forms::current_text(&d, again), "", "no inherited value");
+    }
+
+    #[test]
+    fn debug_output_shows_the_generation_only_when_it_matters() {
+        let mut d = Document::new();
+        let a = el(&mut d, "a");
+        assert_eq!(format!("{a:?}"), "#1");
+        d.collect();
+        let b = el(&mut d, "b");
+        assert_eq!(format!("{b:?}"), "#1g1");
     }
 }

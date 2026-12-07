@@ -584,10 +584,24 @@ Known limits of these controls:
 - Dirty bits are one byte per node, allocated when the first mutation of a flush is absorbed;
   marking a node walks its ancestors and stops at the first one already marked, so a flush costs
   at most the cap times the tree depth.
-- The mutation methods and the embedder's `DomEditor` never panic on an id outside the arena (the
-  call fails); ids are not generation-checked yet (step 4), so a stale id that is in range acts
-  on whatever node has that index. Nodes created through the editor are never freed before the
-  document is (no collection yet), so an embedder that creates nodes in a loop grows the arena.
+- The mutation methods and the embedder's `DomEditor` never panic on a stale id or one outside the
+  arena (the call fails): `NodeId` and `NodeHandle` carry the slot's generation, so an id of a freed
+  node never acts on the node that reuses the slot. `Document::node` (the unchecked access for
+  pipeline code) does panic on a stale id; nothing that holds an id across a mutation uses it.
+- Node memory is bounded by collection (step 4): `Document::collect_keeping` frees every detached
+  component that is not pinned (counted pins, the caller's `keep` list, the hover, active and
+  focused elements) and puts its slots on a free list that `create_*` pops, so an embedder or a
+  script that creates and removes nodes in a loop uses a bounded number of slots (the peak of
+  live plus not yet collected nodes, tested with 100 000 rounds). Limits: the free list holds at
+  most one entry per slot (4 bytes each); the garbage candidate list is pruned when it reaches
+  `max(1024, 2 x its length after the last prune)` entries; a slot whose generation reaches
+  `u32::MAX` is retired and never reused; the arena has at most `u32::MAX` slots, as before (there is no
+  other node cap: the parser's input limits bound a document, the engine collects at the end of
+  every rendering update, but a single mutate closure can create arbitrarily many nodes). The engine
+  keeps alive the nodes it holds an id of across updates (pointer targets, find matches, the
+  selection, an image document's `<img>`) and the last 4096 (`EDITOR_KEEP`) nodes the `DomEditor`
+  created or detached, so an embedder's handle stays usable for a while; older handles read as
+  absent. Collection never runs while mutation records are unread.
 - Entries of `LayoutCache` are verified by text equality, so keeping the cache across mutation
   flushes cannot show stale text; it stays bounded by the same 64 MiB cap.
 - `View::pump` and `View::render` do the rendering update on the caller's thread; the waker is
@@ -625,6 +639,19 @@ documents is not consulted, by design).
   `data:` subresources are allowed from any document.
 - Origins: tuple for `http(s)`, opaque for `data:`, `file:` and `about:blank`. Sites are scheme
   plus full host because there is no public suffix list: stricter than browsers, never looser.
+- CORS (`lode_net::cors`, enforced by the redirect driver for every `Fetcher`): a `cors`-mode request
+  (`@font-face`, `<img crossorigin>`, `<link rel=stylesheet crossorigin>`) that is or becomes cross-origin sends
+  `Origin` and its response, redirect responses included, must pass the Fetch CORS check (exactly one
+  `Access-Control-Allow-Origin`, `*` only without credentials, else the byte-equal origin; with credentials
+  `include` also `Access-Control-Allow-Credentials: true`), otherwise the load fails. A cross-origin redirect
+  from a cross-origin URL makes later hops send `Origin: null`; a redirect to a URL with credentials fails;
+  `same-origin` mode fails cross-origin URLs and hops; a `cors` request without an initiator fails. Credentials
+  mode `omit` (and `same-origin` towards another origin) sends and stores no cookies, on top of the cookie
+  jar's own third-party policy. Bounds: only two response headers are read and each value is capped at
+  `lode_net::cors::MAX_CORS_VALUE_BYTES` (1024 bytes, longer fails the check); no new request is made for a
+  check (no preflight: Lodestone sends only simple `GET` requests with headers it sets itself). A `file:`
+  response never passes a CORS-enabled request. Fuzzed by `fuzz_redirects` (mode, credentials and random
+  `Access-Control-Allow-*` headers).
 - Referrer Policy (`lode_net::referrer`): the default stays `strict-origin-when-cross-origin`. All eight
   policies are supported, set by the `Referrer-Policy` header, `<meta name=referrer>` (last valid wins,
   legacy keywords mapped), `referrerpolicy` on `<a>`, `<area>`, `<img>`, `<link rel=stylesheet>` and

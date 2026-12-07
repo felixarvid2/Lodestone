@@ -21,6 +21,12 @@
 //! it. 307 and 308 keep method and body. A `POST` body larger than
 //! [`limits::MAX_REQUEST_BODY_BYTES`] is refused before the first request
 //! ([`FetchError::TooLarge`]).
+//!
+//! Request modes ([`crate::cors`]): in `cors` mode a cross-origin response (redirect responses
+//! included) must pass the CORS check, a redirect to a URL with credentials fails and a
+//! cross-origin redirect taints the `Origin` header to `null`; in `same-origin` mode a
+//! cross-origin URL or hop fails. All of it is decided here, so any [`Fetcher`] gets it.
+//!
 //! After [`FetchLimits::max_redirects`] followed hops the next redirect response is
 //! [`FetchError::TooManyRedirects`]; this cap is also the loop detector.
 
@@ -28,13 +34,13 @@ use std::time::{Duration, Instant};
 
 use url::Url;
 
-use crate::limits;
 use crate::policy::{BlockReason, Initiator, Verdict, check_request};
 use crate::referrer::{ReferrerPolicy, referrer_for_policy};
 use crate::request::{
     CancelToken, Destination, FetchError, FetchRequest, FetchResponse, Fetcher, Method,
 };
 use crate::sniff;
+use crate::{cors, limits};
 
 /// Who the request is for, from the engine's point of view.
 #[derive(Clone, Copy, Debug)]
@@ -193,6 +199,9 @@ pub fn fetch_with_redirects(
     let mut chain: Vec<Url> = Vec::new();
 
     req.url = apply_policy(req.url.clone(), destination, policy_ctx.initiator)?;
+    req.tainted_origin = false;
+    req.cors_tainting = false;
+    cors::prepare(&mut req).map_err(FetchError::Cors)?;
     if let Some(src) = policy_ctx.referrer_source {
         req.referrer = referrer_for_policy(src, &req.url, policy);
     }
@@ -216,6 +225,9 @@ pub fn fetch_with_redirects(
             return Err(FetchError::TimedOut);
         }
         let response = fetcher.fetch(&req, &limits.cancel)?;
+        if req.cors_tainting {
+            cors::check_response(&req, &response.headers).map_err(FetchError::Cors)?;
+        }
         if !is_redirect_status(response.status) {
             return Ok(FinalResponse {
                 response,
@@ -257,6 +269,7 @@ pub fn fetch_with_redirects(
             _ => return Err(FetchError::Blocked(BlockReason::UnsupportedScheme)),
         }
         let next = apply_policy(next, destination, policy_ctx.initiator)?;
+        cors::redirect(&mut req, &next).map_err(FetchError::Cors)?;
         hops += 1;
         if (matches!(status, 301 | 302) && req.method == Method::Post)
             || (status == 303 && req.method != Method::Get)
@@ -286,5 +299,6 @@ pub fn fetch_with_redirects(
             .and_then(|src| referrer_for_policy(src, &next, policy));
         req.referrer_policy = policy;
         chain.push(std::mem::replace(&mut req.url, next));
+        cors::prepare(&mut req).map_err(FetchError::Cors)?;
     }
 }

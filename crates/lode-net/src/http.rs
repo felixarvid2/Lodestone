@@ -19,7 +19,8 @@
 //!   `Content-Encoding` and `Content-Length` are removed from the returned headers once the
 //!   body is decoded. Unknown encodings are an error rather than undecoded bytes.
 //! - `POST` (form submission) sends `FetchRequest::body` with its `Content-Type` and an `Origin`
-//!   header from the initiator; the body is capped at [`crate::limits::MAX_REQUEST_BODY_BYTES`].
+//!   header from the initiator; a cross-origin `cors`-mode `GET` sends `Origin` too
+//!   ([`FetchRequest::origin_header`]); credentials mode `omit` sends and stores no cookies; the body is capped at [`crate::limits::MAX_REQUEST_BODY_BYTES`].
 //! - Request headers come from [`FetchRequest::headers`] (`Accept`, `User-Agent`) plus
 //!   `Referer` (and `Cookie` from the jar, if one is attached); hop-by-hop, framing and credential
 //!   headers are ignored, and URL credentials
@@ -161,7 +162,12 @@ impl Fetcher for HttpFetcher {
 
         // Cookies from the jar (if one is attached) under the third-party policy; a
         // caller-supplied `Cookie` header is in `IGNORED_HEADERS`.
-        let jar_ctx = self.jar.as_ref().map(|jar| (jar, site_context(req)));
+        // The credentials mode comes first: `omit` sends and stores no cookies.
+        let jar_ctx = self
+            .jar
+            .as_ref()
+            .filter(|_| req.include_credentials())
+            .map(|jar| (jar, site_context(req)));
         let cookie = jar_ctx
             .as_ref()
             .and_then(|(jar, ctx)| jar.cookie_header(&url, *ctx));
@@ -180,9 +186,9 @@ impl Fetcher for HttpFetcher {
                 if let Some(ct) = &req.content_type {
                     builder = builder.header("Content-Type", ct.as_str());
                 }
-                if let Some(origin) = &req.initiator {
+                if let Some(origin) = req.origin_header() {
                     // Fetch: a POST carries `Origin` (`null` for an opaque origin).
-                    builder = builder.header("Origin", origin.ascii_serialization());
+                    builder = builder.header("Origin", origin);
                 }
                 builder.send(body).map_err(map_error)?
             }
@@ -190,6 +196,10 @@ impl Fetcher for HttpFetcher {
                 let mut builder = with_headers(self.agent.get(url.as_str()), req);
                 if let Some(cookie) = &cookie {
                     builder = builder.header("Cookie", cookie.as_str());
+                }
+                if let Some(origin) = req.origin_header() {
+                    // A cross-origin `cors`-mode request (see `crate::cors`).
+                    builder = builder.header("Origin", origin);
                 }
                 builder.call().map_err(map_error)?
             }

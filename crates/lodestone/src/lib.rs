@@ -62,6 +62,7 @@
 
 mod base_url;
 mod context;
+mod crossorigin;
 mod csp;
 mod details;
 mod download;
@@ -94,7 +95,8 @@ mod dirty;
 mod net;
 use dirty::DirtySet;
 pub use lode_net::{
-    CancelToken, Destination, FetchError, FetchRequest, FetchResponse, Fetcher, Origin,
+    CancelToken, CredentialsMode, Destination, FetchError, FetchRequest, FetchResponse, Fetcher,
+    Origin, RequestMode,
 };
 use net::{NetState, WorkerPool};
 pub use net::{ResourceDecision, ResourcePolicy, ResourceRequest, ViewServices};
@@ -785,6 +787,9 @@ impl Frame {
 
 /// A loaded page: the full pipeline output.
 struct Page {
+    /// Nodes the [`DomEditor`] created or detached last, kept alive for the embedder's handles
+    /// (see [`EDITOR_KEEP`]).
+    editor_keep: std::collections::VecDeque<lode_dom::NodeId>,
     /// The `<img>` of an image document (see the `image_document` module).
     image_doc: Option<lode_dom::NodeId>,
     url: Url,
@@ -890,6 +895,7 @@ fn pick_favicon(page: &Page) -> Option<Url> {
                 document_url: page.url.clone(),
                 initiator: Origin::of(&page.url),
                 redirected: false,
+                mode: lode_net::RequestMode::NoCors,
             }) == ResourceDecision::Allow
         })
     };
@@ -933,35 +939,52 @@ impl Page {
     }
 }
 
-/// An opaque handle to a DOM element of the current document, as returned by
+/// An opaque handle to a DOM node of the current document, as returned by
 /// [`View::hit_test`]. It is only meaningful for the document it came from: loading another
-/// document invalidates it (compare handles only within one load).
+/// document invalidates it (compare handles only within one load). It carries the node's
+/// generation: once the node is freed (see [`DomEditor::detach`]) the handle names no node, and
+/// every method taking it fails cleanly, even if another node reuses the slot.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub struct NodeHandle(u32);
+pub struct NodeHandle(lode_dom::NodeId);
 
 impl NodeHandle {
-    /// Position of the element in the document's node arena (document order of creation).
+    /// Position of the node's slot in the document's node arena (a slot is reused after its
+    /// node is freed, so equal indices of handles from different times do not mean the same
+    /// node; compare the handles for that).
     pub fn index(self) -> usize {
-        self.0 as usize
+        self.0.index()
     }
 }
 
 impl NodeHandle {
     fn of(id: lode_dom::NodeId) -> NodeHandle {
-        NodeHandle(id.index() as u32)
+        NodeHandle(id)
+    }
+
+    /// The node id if the node is still alive in `doc`.
+    pub(crate) fn resolve(self, doc: &lode_dom::Document) -> Option<lode_dom::NodeId> {
+        doc.contains(self.0).then_some(self.0)
     }
 }
 
 /// Edits the document of a view, see [`View::mutate`]. Every successful change is recorded in
 /// the document's mutation log and applied by the next rendering update.
 ///
-/// Handles are not generation-checked yet: a handle that is out of range for the document, or
-/// belongs to a node of another document at the same index, is the caller's responsibility, but
-/// no method panics on one. Methods taking a handle fail (`false`, `None`, empty) when it does
-/// not name a node.
+/// Handles are generation-checked: a handle whose node was freed, or that belongs to another
+/// document, names no node and no method panics on one. Methods taking a handle fail (`false`,
+/// `None`, empty) when it does not name a node.
+///
+/// A node that is not in the document tree is freed by the engine's next collection unless the
+/// document or the engine keeps it: so that a handle stays usable after `detach` or
+/// `create_element`, the editor keeps the last [`EDITOR_KEEP`] nodes it created or detached
+/// alive (oldest first out); a handle older than that may name a freed node.
 pub struct DomEditor<'a> {
     doc: &'a mut lode_dom::Document,
+    keep: &'a mut std::collections::VecDeque<lode_dom::NodeId>,
 }
+
+/// How many created or detached nodes a [`DomEditor`] keeps alive for the embedder's handles.
+pub const EDITOR_KEEP: usize = 4096;
 
 impl fmt::Debug for DomEditor<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -971,7 +994,15 @@ impl fmt::Debug for DomEditor<'_> {
 
 impl DomEditor<'_> {
     fn id(&self, h: NodeHandle) -> Option<lode_dom::NodeId> {
-        self.doc.id_at(h.index())
+        h.resolve(self.doc)
+    }
+
+    fn keep(&mut self, id: lode_dom::NodeId) -> NodeHandle {
+        if self.keep.len() >= EDITOR_KEEP {
+            self.keep.pop_front();
+        }
+        self.keep.push_back(id);
+        NodeHandle::of(id)
     }
 
     /// The first element with this `id` attribute in tree order.
@@ -1009,12 +1040,14 @@ impl DomEditor<'_> {
 
     /// A new, detached HTML element.
     pub fn create_element(&mut self, tag: &str) -> NodeHandle {
-        NodeHandle::of(self.doc.create_element(tag, Vec::new()))
+        let id = self.doc.create_element(tag, Vec::new());
+        self.keep(id)
     }
 
     /// A new, detached text node.
     pub fn create_text(&mut self, text: &str) -> NodeHandle {
-        NodeHandle::of(self.doc.create_text(text))
+        let id = self.doc.create_text(text);
+        self.keep(id)
     }
 
     /// Sets an attribute (name lower-cased). False if `node` is not an element.
@@ -1061,10 +1094,12 @@ impl DomEditor<'_> {
         self.doc.insert_before(p, c, r).is_ok()
     }
 
-    /// Removes `node` from its parent (it stays valid and can be inserted again).
+    /// Removes `node` from its parent. It stays valid and can be inserted again (the editor
+    /// keeps the last [`EDITOR_KEEP`] detached nodes; an older one is freed by a collection).
     pub fn detach(&mut self, node: NodeHandle) {
         if let Some(n) = self.id(node) {
             self.doc.detach(n);
+            self.keep(n);
         }
     }
 }
@@ -1465,6 +1500,7 @@ impl View {
         self.run_pending_navigations();
         let mut next_wakeup = self.refresh_tick(now);
         self.flush_rendering(true);
+        self.collect_garbage();
         // The first paint of a page waits for its pending sheets, but not past the deadline.
         if let Some(page) = &mut self.page
             && let Some(deadline) = page.render_block
@@ -1567,14 +1603,14 @@ impl View {
     /// apply all edits made in between in one rendering update.
     ///
     /// This is the embedder-and-test interface for what scripts will do in phase 7. The
-    /// [`NodeHandle`]s the editor takes are not checked against the document's generation yet
-    /// (`docs/design/INVALIDATION_AND_NODE_IDS.md`, step 4): a handle from before a navigation
-    /// is the caller's responsibility, and the editor only guarantees that a bad one never
-    /// panics (the call fails, or acts on whatever node has that index).
+    /// [`NodeHandle`]s the editor takes are checked against the node's generation
+    /// (`docs/design/INVALIDATION_AND_NODE_IDS.md`, step 4): a handle whose node was freed fails
+    /// the call and never panics.
     pub fn mutate<R>(&mut self, f: impl FnOnce(&mut DomEditor<'_>) -> R) -> Option<R> {
         let page = self.page.as_mut()?;
         let r = f(&mut DomEditor {
             doc: &mut page.document,
+            keep: &mut page.editor_keep,
         });
         if page.document.has_pending_mutations() {
             self.wake();
@@ -1778,7 +1814,7 @@ impl View {
         Some(HitTestResult {
             link: page.link_of(node).map(|(_, url)| url),
             text,
-            node: NodeHandle(node.index() as u32),
+            node: NodeHandle::of(node),
             tag: el.name.clone(),
             id: el.id().map(str::to_owned),
             x: local.0,
@@ -1863,6 +1899,7 @@ impl View {
     /// the embedder did not pump; it does not run queued navigations.
     pub fn render(&mut self) -> Frame {
         self.flush_rendering(false);
+        self.collect_garbage();
         self.frame_wanted = false;
         let (w, h, scale) = (
             self.viewport.width,
@@ -2764,6 +2801,7 @@ impl View {
             favicon: None,
             csp,
             policy,
+            editor_keep: std::collections::VecDeque::new(),
             image_doc: image_doc.flatten(),
         };
         page.blocked_at_build = loaded.newly_blocked;
@@ -2789,6 +2827,51 @@ impl View {
     /// kept: its entries are verified by text equality (see [`lode_layout::LayoutCache`]), so a
     /// stale one can never be used; only the entries of nodes whose text changed are dropped,
     /// to free their memory.
+    /// Frees the detached nodes nothing keeps (`Document::collect_keeping`), at the end of a
+    /// rendering update: the dirty set is empty, the layout matches the tree and no pass runs.
+    /// The engine keeps what it holds an id of across updates: the pointer's targets, the
+    /// selection and find matches, the image document's `<img>`, the form field marked for its
+    /// selection highlight and the control to reveal, and the nodes the `DomEditor` created or
+    /// detached last. The document itself keeps the hover, active and focused elements. State
+    /// that is only advisory (scroll offsets, styles) is dropped for freed nodes.
+    fn collect_garbage(&mut self) {
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
+        let mut keep: Vec<lode_dom::NodeId> = page.editor_keep.iter().copied().collect();
+        let p = &self.pointer;
+        keep.extend(
+            [
+                p.hover,
+                p.active,
+                p.press.and_then(|(_, n)| n),
+                p.control_press,
+                p.details_press,
+                p.image_press,
+                p.range_drag,
+                p.field_drag,
+                p.bar_drag.as_ref().and_then(|d| d.owner()),
+                page.image_doc,
+                page.field_marked,
+                page.reveal,
+            ]
+            .into_iter()
+            .flatten(),
+        );
+        if let Some(s) = &page.selection {
+            keep.extend([s.anchor.node, s.focus.node]);
+        }
+        if let Some(f) = &page.find {
+            keep.extend(f.nodes());
+        }
+        let freed = page.document.collect_keeping(&keep);
+        if freed > 0 {
+            let doc = &page.document;
+            page.styles.forget_dead(doc);
+            page.offsets.retain(|id, _| doc.contains(*id));
+        }
+    }
+
     fn flush_rendering(&mut self, notify: bool) {
         self.flush_rendering_inner(notify);
         // Images the update looked up may have been blocked by the resource policy.
