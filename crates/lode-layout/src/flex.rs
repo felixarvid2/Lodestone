@@ -123,6 +123,9 @@ pub(crate) struct FlexOutput<'b> {
     /// The out-of-flow descendants of the items, and the container's own out-of-flow children are
     /// added by the caller.
     pub abs: Vec<PendingAbs<'b>>,
+    /// Grid containers only: the grid area edges of the container's own out-of-flow children, in
+    /// the order of `BoxNode::abs` (see [`PendingAbs::set_area`]).
+    pub abs_areas: Vec<[Option<f32>; 4]>,
 }
 
 #[derive(Copy, Clone)]
@@ -864,6 +867,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }),
             first_baseline,
             abs,
+            abs_areas: Vec::new(),
         }
     }
 

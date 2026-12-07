@@ -1496,7 +1496,9 @@ fn group(
                     anchor: blocks.len(),
                     node,
                 });
-                if !run.is_empty() {
+                // A run of only collapsible white space has no line of its own: the box stays
+                // before the anonymous block the following inline content becomes.
+                if run.iter().any(|i| !is_collapsible_whitespace_item(i, doc)) {
                     after_run.push(abs.len() - 1);
                 }
             }
