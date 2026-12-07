@@ -885,6 +885,10 @@ struct Page {
     /// The nested documents of the page's `<iframe>`s (see the `frames` module).
     subframes: frames::FrameSet,
     frame_env: frames::FrameEnv,
+    /// Frame URLs reported through `ResourceBlocked` (once per URL and page), and those not yet
+    /// sent.
+    frames_reported: std::collections::HashSet<Url>,
+    frames_blocked: Vec<Url>,
     /// The embedder's resource policy behind the page's CSP: what this page's subresource loads
     /// ask.
     policy: Option<Arc<dyn ResourcePolicy>>,
@@ -923,9 +927,15 @@ impl Page {
                 referrer_policy: self.referrer_policy,
                 chain: &chain,
                 depth: 0,
+                path: &[],
             };
             let mut cx = frames::SyncCx::new(&self.frame_env, &self.fonts.ctx);
             set.sync(&self.layout, &self.document, &owner, &mut cx);
+            for url in cx.blocked {
+                if self.frames_reported.insert(url.clone()) {
+                    self.frames_blocked.push(url);
+                }
+            }
         }
         self.subframes = set;
     }
@@ -1474,6 +1484,7 @@ impl View {
         if let Some(page) = &mut self.page {
             page.images.cancel_pending();
             page.fonts.cancel_pending();
+            released |= page.subframes.cancel_pending();
             // Pending stylesheets are given up too: they count as failed and the page paints
             // with the sheets that arrived.
             if page.sheet_cache.cancel_pending() {
@@ -1535,6 +1546,7 @@ impl View {
         self.apply_image_results();
         self.apply_sheet_results();
         self.apply_font_results();
+        self.apply_frame_results();
         self.run_pending_navigations();
         let mut next_wakeup = self.refresh_tick(now);
         self.flush_rendering(true);
@@ -1992,13 +2004,17 @@ impl View {
     }
 
     /// How many `http(s)` image and stylesheet URLs of the current page are still being fetched
-    /// or wait for a free fetch slot (0 without a page). Those images are broken, and those
+    /// or wait for a free fetch slot, plus the `<iframe>` documents still loading in
+    /// [`LoadMode::Deferred`] (0 without a page). Those images are broken, and those
     /// sheets not applied, until `pump()` applies them. `LoadFinished` is queued once this
     /// reaches 0, so an embedder or test that pumps until it is 0 knows the subresources have
     /// settled (arrived, failed or were blocked).
     pub fn pending_subresources(&self) -> usize {
         self.page.as_ref().map_or(0, |p| {
-            p.images.pending() + p.sheet_cache.pending() + p.fonts.pending()
+            p.images.pending()
+                + p.sheet_cache.pending()
+                + p.fonts.pending()
+                + p.subframes.pending_count()
         })
     }
 
@@ -2120,6 +2136,22 @@ impl View {
         }
     }
 
+    /// Applies the frame document results workers queued: the page is laid out again, which
+    /// builds the frames that arrived (results of an earlier page match no frame and are
+    /// dropped).
+    fn apply_frame_results(&mut self) {
+        let mut any = false;
+        while let Some(result) = self.net.try_recv_frame() {
+            any = true;
+            if let Some(page) = &mut self.page {
+                page.subframes.deliver(result);
+            }
+        }
+        if any && let Some(page) = &mut self.page {
+            page.dirty.relayout(&page.document);
+        }
+    }
+
     /// Applies the font results workers queued: a face that arrived is registered, and the page
     /// is laid out again with it (shaped text is dropped; the next `flush_rendering` lays out
     /// and invalidates the frame). Results of an earlier page are ignored. `pump` releases the held
@@ -2156,6 +2188,13 @@ impl View {
         let Some(nav) = nav else {
             return;
         };
+        for url in std::mem::take(&mut page.frames_blocked) {
+            self.events.push_back(ViewEvent::ResourceBlocked {
+                nav,
+                url,
+                destination: Destination::Frame,
+            });
+        }
         for url in blocked {
             self.events.push_back(ViewEvent::ResourceBlocked {
                 nav,
@@ -2803,6 +2842,9 @@ impl View {
             allow_file: self.engine_config.allow_file_urls,
             max_document_bytes: self.engine_config.max_document_bytes,
             dpr: self.viewport.scale_factor,
+            // `http(s)` frames are fetched on the pool when the embedder pumps; see `frames`.
+            net: (self.load_mode == LoadMode::Deferred && self.net.fetcher.is_some())
+                .then(|| self.net.frame_net()),
         };
         let mut page = Page {
             url,
@@ -2857,6 +2899,8 @@ impl View {
             csp,
             policy,
             subframes: frames::FrameSet::default(),
+            frames_reported: Default::default(),
+            frames_blocked: Vec::new(),
             frame_env,
             editor_keep: std::collections::VecDeque::new(),
             image_doc: image_doc.flatten(),
