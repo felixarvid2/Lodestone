@@ -1,4 +1,4 @@
-//! `<iframe>`: nested documents in the same process (HTML §4.8.5, parts 1 and 2).
+//! `<iframe>`: nested documents in the same process (HTML §4.8.5, parts 1 to 3b).
 //!
 //! An `<iframe>` is a replaced box ([`lode_layout::ControlMark::Frame`], natural size 300 x 150
 //! px, `width`/`height` attributes and CSS sizing as for `<img>`, UA border `2px inset`). Each
@@ -83,13 +83,20 @@
 //! under the point (innermost first, on both axes), then that frame itself (vertically); the
 //! part nobody takes continues with the page's containers and its scroll.
 //!
-//! Input: [`crate::View::hit_test`] reports a point inside a frame's content box as a hit on the
-//! `<iframe>` element, with the element inside the innermost frame in
-//! [`crate::HitTestResult::frame`].
+//! Input (part 3b): [`crate::View::hit_test`] reports a point inside a frame's content box as
+//! a hit on the `<iframe>` element, with the element inside the innermost frame in
+//! [`crate::HitTestResult::frame`]. The pointer moved over a frame's document sets `:hover`
+//! there (on the element under the point, and on the `<iframe>` element in each document on the
+//! way, the page's own included), and a primary press sets `:active` the same way. A press
+//! focuses the nearest focusable element of the innermost frame's document (see the `keyboard`
+//! module) and clears the page's and every other frame's focus; only one document has focus, so
+//! [`crate::View::focused_id`] and [`crate::View::has_focus`] report the frame's too. A frame
+//! whose author sheets mention neither `:hover` nor `:active` stores no pointer position (as for
+//! the page); a change restyles and lays out the frame's document at the next rendering update.
 //!
 //! Not supported (documented, not hidden): scripts and `sandbox` (the attribute is read by
 //! nothing: no script runs anywhere, so there is nothing to restrict), `allow`, `loading`,
-//! `<iframe>` content (fallback text) rendering, hover styles, focus, selection, find and
+//! `<iframe>` content (fallback text) rendering, selection, find and
 //! keyboard input inside a frame (so no keyboard activation of a frame's link and no keyboard
 //! scrolling of a frame or its containers), frame history
 //! (back and forward), form submission inside a frame, `<area>` links, downloads from a frame's
@@ -362,8 +369,29 @@ struct FrameDoc {
     depth: usize,
     /// The iframes from the page down to the one this document is in.
     path: Vec<NodeId>,
-    /// The display list must be rebuilt (new size, scroll or changed frames).
+    /// The display list must be rebuilt (new size, scroll, pointer state or changed frames).
     stale: bool,
+    /// An author sheet has a rule that mentions `:hover` or `:active`: only then is the
+    /// pointer's position stored in the document (and restyles the frame).
+    pointer_rules: bool,
+    /// `:hover`, `:active` or focus changed: the next refresh styles and lays out the
+    /// document again.
+    restyle: bool,
+}
+
+/// The pointer state a frame's document keeps (see the module documentation).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PointerKind {
+    Hover,
+    Active,
+}
+
+/// A point inside a frame's document: the iframes from the page down to that frame, and the
+/// element under the point there.
+#[derive(Clone, Debug)]
+pub(crate) struct FramePoint {
+    pub path: Vec<NodeId>,
+    pub node: NodeId,
 }
 
 /// A point inside a frame, see [`crate::HitTestResult::frame`]: the element under it in the
@@ -692,6 +720,125 @@ impl FrameSet {
         };
         let (x, y) = (local.0 - slot.inset.0, local.1 - slot.inset.1);
         x >= 0.0 && y >= 0.0 && x < frame.size.width && y < frame.size.height
+    }
+
+    /// The element under `local` in the innermost frame under it (see [`FrameSet::inside`]);
+    /// `path` collects the iframes down to that frame. `None` when the point is not inside a
+    /// frame with a document.
+    pub(crate) fn element_at(
+        &self,
+        node: NodeId,
+        local: (f32, f32),
+        path: &mut Vec<NodeId>,
+    ) -> Option<NodeId> {
+        if !self.inside(node, local) {
+            return None;
+        }
+        let slot = self.slots.get(&node)?;
+        let frame = slot.doc.as_ref()?;
+        path.push(node);
+        let (x, y) = (local.0 - slot.inset.0, local.1 - slot.inset.1);
+        frame.element_at(x, y + frame.scroll_y, path)
+    }
+
+    /// Sets `:hover` or `:active` on the element `node` of the frame at `path` and on the
+    /// `<iframe>` element of each frame holding it, clearing the state in every other frame
+    /// (`node` is `None` to clear it everywhere). Returns whether a frame's document changed.
+    pub(crate) fn set_pointer(
+        &mut self,
+        state: PointerKind,
+        path: &[NodeId],
+        node: Option<NodeId>,
+    ) -> bool {
+        let mut changed = false;
+        for (iframe, slot) in self.slots.iter_mut() {
+            let Some(frame) = slot.doc.as_mut() else {
+                continue;
+            };
+            let (want, rest) = match path.split_first() {
+                Some((first, rest)) if first == iframe => {
+                    if rest.is_empty() {
+                        (node, &[][..])
+                    } else {
+                        (Some(rest[0]), rest)
+                    }
+                }
+                _ => (None, &[][..]),
+            };
+            changed |= frame.set_pointer(state, want);
+            changed |= frame.frames.set_pointer(state, rest, node);
+        }
+        changed
+    }
+
+    /// Clears the focus of every frame's document. Returns whether any had focus.
+    pub(crate) fn clear_focus(&mut self) -> bool {
+        let mut changed = false;
+        for slot in self.slots.values_mut() {
+            if let Some(frame) = slot.doc.as_mut() {
+                changed |= frame.set_focus(None, false);
+                changed |= frame.frames.clear_focus();
+            }
+        }
+        changed
+    }
+
+    /// Focuses the nearest focusable element from `node` up in the frame at `path` (clearing
+    /// its focus when there is none), after clearing the focus of every other frame. Returns
+    /// whether a frame's document changed.
+    pub(crate) fn focus_in(&mut self, path: &[NodeId], node: NodeId) -> bool {
+        let mut changed = false;
+        for (iframe, slot) in self.slots.iter_mut() {
+            let Some(frame) = slot.doc.as_mut() else {
+                continue;
+            };
+            match path.split_first() {
+                Some((first, rest)) if first == iframe && rest.is_empty() => {
+                    let target = crate::keyboard::focus_target(&frame.document, node);
+                    changed |= frame.set_focus(target, false);
+                    changed |= frame.frames.clear_focus();
+                }
+                Some((first, rest)) if first == iframe => {
+                    changed |= frame.set_focus(None, false);
+                    changed |= frame.frames.focus_in(rest, node);
+                }
+                _ => {
+                    changed |= frame.set_focus(None, false);
+                    changed |= frame.frames.clear_focus();
+                }
+            }
+        }
+        changed
+    }
+
+    /// The `id` of the focused element of a frame's document, if any (`None` when the frame
+    /// it is in comes first or the element has no `id`).
+    pub(crate) fn focused_id(&self) -> Option<String> {
+        for slot in self.slots.values() {
+            let Some(frame) = slot.doc.as_ref() else {
+                continue;
+            };
+            if let Some(n) = frame.document.focus() {
+                return frame
+                    .document
+                    .element(n)
+                    .and_then(|e| e.id())
+                    .map(str::to_owned);
+            }
+            if let Some(id) = frame.frames.focused_id() {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    /// Whether an element of a frame's document has focus.
+    pub(crate) fn has_focus(&self) -> bool {
+        self.slots.values().any(|slot| {
+            slot.doc
+                .as_ref()
+                .is_some_and(|f| f.document.focus().is_some() || f.frames.has_focus())
+        })
     }
 
     /// The followable link under `local` (see [`FrameSet::inside`]) in the innermost frame, with
@@ -1188,6 +1335,7 @@ impl FrameDoc {
             (&layout_cache, &images.by_node),
         );
         images::load_backgrounds(&mut images, &layout);
+        let pointer_rules = author.iter().any(|s| s.uses_pointer_state());
         let mut chain = owner.chain.to_vec();
         chain.push(without_fragment(&loaded.url));
         let mut frame = FrameDoc {
@@ -1219,9 +1367,38 @@ impl FrameDoc {
             depth: owner.depth + 1,
             path,
             stale: true,
+            pointer_rules,
+            restyle: false,
         };
         frame.refresh_scroll();
         frame
+    }
+
+    /// Sets `:hover` or `:active` to `node`, when an author sheet mentions it. Returns
+    /// whether the document changed (it must then be restyled).
+    fn set_pointer(&mut self, state: PointerKind, node: Option<NodeId>) -> bool {
+        if !self.pointer_rules {
+            return false;
+        }
+        let changed = match state {
+            PointerKind::Hover => self.document.set_hover(node),
+            PointerKind::Active => self.document.set_active(node),
+        };
+        if changed {
+            self.restyle = true;
+        }
+        changed
+    }
+
+    /// Sets the focused element (see [`Document::set_focus`]). Returns whether the document
+    /// changed (it must then be restyled).
+    fn set_focus(&mut self, node: Option<NodeId>, visible: bool) -> bool {
+        if self.document.set_focus(node, visible) {
+            self.restyle = true;
+            true
+        } else {
+            false
+        }
     }
 
     /// Recomputes the scroll containers and the sticky flag from `layout` and re-clamps the
@@ -1272,10 +1449,13 @@ impl FrameDoc {
     /// Resizes to `size` if it changed, synchronises the frames inside and rebuilds the display
     /// list when something changed. Returns whether the display list was rebuilt.
     fn refresh(&mut self, size: Size, cx: &mut SyncCx<'_>) -> bool {
-        if size != self.size || self.dpr != cx.env.dpr {
+        let resized = size != self.size || self.dpr != cx.env.dpr;
+        if resized {
             self.size = size;
             self.dpr = cx.env.dpr;
-            let viewport = viewport_of(size, self.dpr);
+        }
+        if resized || std::mem::take(&mut self.restyle) {
+            let viewport = viewport_of(self.size, self.dpr);
             let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
             sheets.extend(self.author.iter());
             (self.styles, self.layout, _, _) = crate::style_and_layout(
@@ -1391,6 +1571,18 @@ impl FrameDoc {
             cur = doc.node(n).parent();
         }
         None
+    }
+
+    /// The element under the document point `(x, y)` of this frame (one of a nested frame when
+    /// the point is inside one, with the iframes down to it pushed onto `path`).
+    fn element_at(&self, x: f32, y: f32, path: &mut Vec<NodeId>) -> Option<NodeId> {
+        let (node, local) = self.hit_node(x, y)?;
+        if self.frames.inside(node, local)
+            && let Some(inner) = self.frames.element_at(node, local, path)
+        {
+            return Some(inner);
+        }
+        Some(node)
     }
 
     /// The link under the document point `(x, y)` of this frame: that of a nested frame when the

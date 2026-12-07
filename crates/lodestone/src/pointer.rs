@@ -22,6 +22,11 @@
 //!   is under the point is answered by [`View::context_info`] (the `context` module).
 //! - `:hover` and `:active` restyle through the document's mutation log (the same path as a DOM
 //!   edit); a document without a rule that mentions them is not restyled when the pointer moves.
+//!   Inside an `<iframe>`'s document they apply to the element under the point (and to the
+//!   `<iframe>` element of each document on the way), restyle that frame at the next rendering
+//!   update only when one of its author sheets mentions them, and a press focuses the nearest
+//!   focusable element of the innermost frame (clearing the page's and every other frame's focus;
+//!   see the `frames` and `keyboard` modules).
 //!
 //! Followable links: `http`, `https` and `file` (the engine configuration and the delegate still
 //! decide whether the navigation runs). `javascript:`, `data:` (design D10: only the embedder may
@@ -39,7 +44,7 @@
 use lode_dom::NodeId;
 use lode_net::Origin;
 
-use crate::frames::{FrameLink, FrameNavigation};
+use crate::frames::{FrameLink, FrameNavigation, FramePoint, PointerKind};
 use crate::{HistoryEntry, NavTarget, NavigationCause, Page, Source, Url, View, ViewEvent};
 
 /// Keyboard modifiers held during a pointer event.
@@ -79,8 +84,10 @@ struct Target {
     element: NodeId,
     /// The nearest `a[href]` ancestor-or-self whose URL may be followed.
     link: Option<(NodeId, Url)>,
-    /// The point is inside an `<iframe>`'s document: the link there, if any (the page's own
-    /// `link` is then `None`).
+    /// The point is inside an `<iframe>`'s document: the element under it there (the page's
+    /// own `link` is then `None`).
+    frame: Option<FramePoint>,
+    /// The link inside that frame, if any.
     frame_link: Option<FrameLink>,
     cursor: Cursor,
 }
@@ -156,6 +163,11 @@ impl View {
         // A point in a frame belongs to the frame's document, never to a link around the iframe.
         let inside = page.subframes.inside(element, local);
         let link = if inside { None } else { page.link_of(element) };
+        let mut path = Vec::new();
+        let frame = inside
+            .then(|| page.subframes.element_at(element, local, &mut path))
+            .flatten()
+            .map(|node| FramePoint { path, node });
         let frame_link = inside
             .then(|| page.subframes.link_at(element, local, &mut Vec::new()))
             .flatten();
@@ -168,6 +180,7 @@ impl View {
         Some(Target {
             element,
             link,
+            frame,
             frame_link,
             cursor,
         })
@@ -202,6 +215,7 @@ impl View {
         if self.over_scrollbar(x, y) {
             // A scrollbar is no link or text: the default cursor, nothing hovered.
             self.set_hover(None);
+            self.set_frame_pointer(PointerKind::Hover, None);
             self.report_pointer(None);
             return;
         }
@@ -209,6 +223,10 @@ impl View {
         self.forms_drag(x, y);
         let target = self.pointer_target(x, y);
         self.set_hover(target.as_ref().map(|t| t.element));
+        self.set_frame_pointer(
+            PointerKind::Hover,
+            target.as_ref().and_then(|t| t.frame.as_ref()),
+        );
         self.report_pointer(target.as_ref());
     }
 
@@ -222,6 +240,10 @@ impl View {
         }
         let target = self.pointer_target(x, y);
         self.set_hover(target.as_ref().map(|t| t.element));
+        self.set_frame_pointer(
+            PointerKind::Hover,
+            target.as_ref().and_then(|t| t.frame.as_ref()),
+        );
         if button == PointerButton::Secondary {
             // The context menu is the embedder's: no selection change, focus, `:active`, form or
             // link handling. Sent on press (the Linux convention); the release does nothing.
@@ -235,9 +257,16 @@ impl View {
             return;
         }
         self.selection_press(x, y, button);
-        self.focus_for_press(target.as_ref().map(|t| t.element));
+        self.focus_for_press(
+            target.as_ref().map(|t| t.element),
+            target.as_ref().and_then(|t| t.frame.as_ref()),
+        );
         if button == PointerButton::Primary {
             self.set_active(target.as_ref().map(|t| t.element));
+            self.set_frame_pointer(
+                PointerKind::Active,
+                target.as_ref().and_then(|t| t.frame.as_ref()),
+            );
             self.forms_press(target.as_ref().map(|t| t.element), x, y);
             self.details_press(x, y);
             self.pointer.image_press = target.as_ref().map(|t| t.element);
@@ -259,8 +288,13 @@ impl View {
         self.selection_release(button);
         let target = self.pointer_target(x, y);
         self.set_hover(target.as_ref().map(|t| t.element));
+        self.set_frame_pointer(
+            PointerKind::Hover,
+            target.as_ref().and_then(|t| t.frame.as_ref()),
+        );
         if button == PointerButton::Primary {
             self.set_active(None);
+            self.set_frame_pointer(PointerKind::Active, None);
             self.forms_release(target.as_ref().map(|t| t.element));
             self.details_release(x, y);
             let pressed = self.pointer.image_press.take();
@@ -446,6 +480,26 @@ impl View {
             _ => false,
         };
         allowed.then(|| hint.trim().to_string())
+    }
+
+    /// Moves `:hover` or `:active` into the innermost frame under the pointer (or off every
+    /// frame); restyles the frames whose documents change at the next rendering update.
+    fn set_frame_pointer(&mut self, state: PointerKind, point: Option<&FramePoint>) {
+        let mut changed = false;
+        if let Some(page) = self.page.as_mut() {
+            let mut set = std::mem::take(&mut page.subframes);
+            changed = match point {
+                Some(p) => set.set_pointer(state, &p.path, Some(p.node)),
+                None => set.set_pointer(state, &[], None),
+            };
+            page.subframes = set;
+            if changed {
+                page.frames_stale = true;
+            }
+        }
+        if changed {
+            self.invalidate_frame();
+        }
     }
 
     /// Moves `:hover` to `element` (or off the document); restyles only when a rule needs it.

@@ -953,7 +953,10 @@ A frame's scroll containers and sticky boxes add no unbounded work: `scroll_cont
 `has_sticky` are one linear pass over the frame's layout tree, each offset is clamped to its
 scrollable overflow area, and a wheel descends at most the 8 nesting levels and walks each
 document's ancestor chain once (at most 64 frames per page), so its cost is bounded by the
-layout and depth caps above.
+layout and depth caps above. A pointer or focus state change restyles and lays out the affected
+frame's document once, at the next rendering update, and a press clears the focus of at most the
+64 frames of the page (one linear walk each): the work is bounded by the same caps and by the
+document size limit, and the frame tree is walked iteratively (no recursion on DOM depth).
 
 Frame navigation (part 2). A click on an `<a href>` inside a frame follows only `http`, `https` and
 `file` URLs (so `javascript:` is never run, and `data:`, `about:` and `mailto:` links do nothing,
