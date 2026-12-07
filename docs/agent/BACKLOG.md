@@ -1392,6 +1392,19 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
 - [ ] `<iframe>` part 3: hover, focus, keyboard, selection, find, scrollbars, scroll containers and
   sticky boxes inside frames; a frame's own `@font-face` and `http(s)` images; CSP
   `frame-ancestors`; horizontal frame scrolling.
+- [x] WPT CSS reftest harness.
+  Done: `crates/lodestone/tests/wpt_css.rs` renders a vendored 1000-test subset of WPT CSS
+  reftests (`tests/wpt/`, WPT commit 5897dd7e, BSD-3-Clause, refresh with `tests/wpt/vendor.py`)
+  and compares test and reference pixels, honouring `<meta name=fuzzy>`. `expected-pass.txt` lists
+  the passing tests (a listed test that fails is a regression) and `BASELINE` only goes up:
+  336/1000 at the start. `LODE_WPT_UPDATE=1` rewrites the list, `LODE_WPT_VERBOSE=1` prints failures.
+- [ ] (claimed: claude) XHTML documents: parse `application/xhtml+xml` responses and `.xht`/`.xhtml`
+  files with an XML parser (well-formedness errors show the error, not a guess), CDATA sections,
+  namespaces for the XHTML, SVG and MathML elements, and the same DOM as the HTML parser builds.
+  538 of the 1000 vendored WPT tests are `.xht`; 389 put their CSS in CDATA and fail today.
+- [ ] WPT-driven fixes: pick a failing group from `LODE_WPT_VERBOSE=1` output (tables and
+  `border-spacing`, absolute positioning, floats and clearance, `line-height` with Ahem, vertical
+  writing modes, images and backgrounds), fix the cause, and raise `BASELINE` and the pass list.
 
 ## CSS, layout and paint, part 13
 
