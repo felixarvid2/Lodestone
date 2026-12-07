@@ -1385,10 +1385,17 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   CSP `frame-src`/`child-src`, embedder policy per hop, referrer rules, `X-Frame-Options`; hit
   testing reports `HitTestResult::frame`, the wheel scrolls the innermost frame first. Caps: 8
   levels, 64 frames per page, ancestor-URL recursion guard, 2 s network budget per sync.
-- [ ] (claimed: claude) `<iframe>` part 2: follow link clicks inside a frame (navigate the frame for `_self`/no
-  target, `name`/`target` for named frames), fetch `http(s)` frames on the worker pool in
-  `LoadMode::Deferred` instead of the embedder thread, and report blocked frames through
-  `ViewEvent::ResourceBlocked`.
+- [x] `<iframe>` part 2.
+  Done: link clicks inside a frame navigate by `target` (none/`_self`/unknown name: the frame;
+  `_parent`, `_top` through the page's link path, `_blank` and modifier clicks as new-view
+  requests, `<iframe name>` targets searched within the page, also from page links), through the
+  same URL policy, CSP, embedder policy, `X-Frame-Options`, recursion and cap checks as the first
+  load; fragment links scroll the frame; `javascript:`/`data:`/`about:`/`mailto:` links are not
+  followed. `http(s)` frames load on the worker pool in `LoadMode::Deferred` (at most 4 in flight
+  per view, cancelled with their page or by `stop()`). Blocked frames emit `ResourceBlocked`
+  with `Destination::Frame`, once per URL. Not done: frame history, forms, `<area>` links,
+  downloads and keyboard activation inside frames; a frame's `<link>` sheets still load on the
+  embedder thread.
 - [ ] `<iframe>` part 3: hover, focus, keyboard, selection, find, scrollbars, scroll containers and
   sticky boxes inside frames; a frame's own `@font-face` and `http(s)` images; CSP
   `frame-ancestors`; horizontal frame scrolling.
@@ -1427,17 +1434,26 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   different anti-aliasing, and overlapping fractional rects leave a fringe (WPT
   `collapsing-border-model-*`, `border-collapse-offset-002`, `box-shadow-table-border-collapse-001`).
   Decide on pixel snapping for box edges.
-- [ ] (claimed: claude) Fixed table layout: clamp a cell whose padding and border exceed its column width to the
-  column (WPT `fixed-table-layout-025`).
+- [x] Fixed table layout: a cell whose padding and border exceed its column keeps its border box
+  at the column width (padding gives way first, then borders). WPT `fixed-table-layout-025`.
 - [x] Backgrounds the WPT subset showed wrong.
   Done: a `display: none` root still colours the canvas, the canvas background (colour and image
   layers) propagates from the root or else the body per CSS Backgrounds 3 §2.11.2 with image
   layers painted over the whole canvas, and `<col>`/`<colgroup>` images are positioned in the whole
   column or group. WPT 625 -> 628. `t44-currentcolor-inherited-c`, `t422-rgba-a0.6-a` and the other
   `background-position-applies-to-*` tests already passed.
-- [ ] (claimed: claude) `background-attachment: fixed | local` (ignored today; `fixed` needs scroll-dependent
-  painting): WPT `background-attachment-applies-to-006`/`007`, `background-origin-006`,
-  `background-image-cover-attachment-001`, `background-attachment-local-hidden`.
+- [x] `background-attachment: scroll | fixed | local`.
+  Done: parsed per layer (longhand and `background` shorthand). `fixed` layers are positioned in
+  the viewport and moved by the rasteriser with the page scroll (one display list serves every
+  offset), clipped to `background-clip`; inside a transform or filter they act as `scroll`.
+  `local` layers in a scroll container use the scrollable overflow area and scroll with the
+  content. WPT `background-attachment-applies-to-006`/`007`, `background-origin-006`. Not done:
+  `position: fixed` boxes still scroll with the page; fixed layers inside an iframe are relative
+  to the frame document.
+- [ ] (claimed: claude) `position: fixed` boxes stay in the viewport when the page scrolls (today they scroll with
+  the page; fixed backgrounds already stay put through the rasteriser's scroll offset).
+- [ ] `background-image-cover-attachment-001` (12 pixels differ) and
+  `background-attachment-local-hidden` (translucent border with `border-radius`, 3992 pixels).
 - [ ] `background-clip: text`, `calc()` in gradient positions and `round()` with percentages in
   `background-size` (WPT `clip-text-on-body-not-propagated-to-root`,
   `calc-background-image-gradient-1`, `calc-background-size-round-percentage`).
@@ -1448,11 +1464,19 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   avoid floats like BFC roots, the over-constrained width solves with the margin at the end of the
   containing block's `direction`, and (adopted by the lead) font ascent, descent and line gap are
   rounded to whole px as in browsers. WPT 424 -> 625 of 1000; `margin-padding-clear` 3 -> 34/37.
-- [ ] (claimed: claude) The static position of an absolutely positioned first child includes a pending top margin
-  that later collapses through the parent (WPT `margin-bottom-104`).
-- [ ] (claimed: claude) `ex` and `ch` use the bundled DejaVu ratios even when a web font (Ahem) is used; they need
-  the used font's metrics at layout time (WPT `padding-bottom-083`, `padding-right-084`,
-  `height-083`).
+- [x] The static position of an absolutely positioned box before its parent's first in-flow
+  content is the content top after the margins collapsing through the parent are resolved (WPT
+  `margin-bottom-104`).
+- [x] `ex` and `ch` from the used font.
+  Done: the cascade resolves them against the first available web or system face of
+  `font-family` (whose `unicode-range` covers U+0020) through `lode_css::FontMetricsSource`:
+  x-height from the `x` outline, `ch` from the `0` advance, 0.5em when missing; bundled faces keep
+  their constants; a web font's arrival restyles the page. Cache capped at 4096 entries per pass.
+  WPT 625 -> 645 on its own (unit, padding, height, border-width and offset tests).
+- [ ] (claimed: claude) WPT-driven fixes, line boxes: the failing `css/CSS2/linebox` tests
+  (`line-height` and `vertical-align` with Ahem, inline box heights).
+- [ ] (claimed: claude) WPT-driven fixes, colour and cascade: the failing `css/css-color` and
+  `css/css-cascade` tests.
 - [ ] WPT-driven fixes: pick a failing group from `LODE_WPT_VERBOSE=1` output (tables and
   `border-spacing`, absolute positioning, floats and clearance, `line-height` with Ahem, vertical
   writing modes, images and backgrounds), fix the cause, and raise `BASELINE` and the pass list.
