@@ -511,7 +511,8 @@ fn geometry(
     let vedges = pt + pb + bt + bb;
     let hsize = |v| content_size(v, cb.height, vedges, style.box_sizing);
     // min/max-height (§10.7): a percentage of an indefinite height is none / 0.
-    let min_h = hsize(style.min_height).unwrap_or(0.0);
+    let min_h =
+        content_min_size(style.min_height, cb.height, vedges, style.box_sizing).unwrap_or(0.0);
     let max_h = hsize(style.max_height);
     let mut g = Geometry {
         h,
@@ -807,6 +808,18 @@ struct Horizontal {
 /// A `width`/`height`-like value as a content-box size: `border-box` sizes lose the
 /// padding and border (floored at 0). `None` for `auto`/`none` and for percentages of
 /// an indefinite base.
+/// A `min-width` / `min-height` content-box size: a percentage, or a `calc()` with one, of an
+/// unknown basis counts as 0 (so `calc(5em - 0%)` is still 5em; CSS Sizing 3 §5.2.1).
+#[inline(never)]
+pub(crate) fn content_min_size(
+    v: LengthPercentageAuto,
+    base: Option<f32>,
+    edges: f32,
+    sizing: BoxSizing,
+) -> Option<f32> {
+    content_size(v, base.or(Some(0.0)), edges, sizing)
+}
+
 pub(crate) fn content_size(
     v: LengthPercentageAuto,
     base: Option<f32>,
@@ -880,7 +893,10 @@ pub(crate) fn width_sizes(
     let k = &style.size_keywords;
     WidthSizes {
         width: one(style.width, k.width),
-        min: one(style.min_width, k.min_width),
+        min: match (k.min_width, style.min_width) {
+            (SizeKeyword::None, v) => content_min_size(v, base, edges, style.box_sizing),
+            (kw, v) => one(v, kw),
+        },
         max: one(style.max_width, k.max_width),
     }
 }
@@ -895,7 +911,7 @@ pub(crate) fn size_limits(
     base: Option<f32>,
     edges: f32,
 ) -> (f32, f32) {
-    let lo = content_size(min, base, edges, style.box_sizing).unwrap_or(0.0);
+    let lo = content_min_size(min, base, edges, style.box_sizing).unwrap_or(0.0);
     let hi = content_size(max, base, edges, style.box_sizing).unwrap_or(MAX_COORD);
     (lo, hi)
 }

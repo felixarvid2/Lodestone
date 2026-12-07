@@ -400,6 +400,7 @@ fn parse_layer(toks: &[Token], want_color: bool) -> Option<(Layer, Option<ColorV
     let zero = SpecAxis {
         percent: 0.0,
         len: None,
+        lin: None,
     };
     Some((
         Layer {

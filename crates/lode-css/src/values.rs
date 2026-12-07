@@ -163,10 +163,32 @@ pub(crate) enum Lpa {
     Auto,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ColorValue {
     Color(Color),
     CurrentColor,
+    /// A relative colour whose origin is `currentcolor` (`rgb(from currentcolor r g b)`): the
+    /// tokens of the function, resolved against the element's `color` at used-value time.
+    Relative(Arc<Vec<Token>>),
+}
+
+impl ColorValue {
+    /// The colour for an element whose own `color` is `current`.
+    pub(crate) fn resolve(&self, current: Color) -> Color {
+        match self {
+            ColorValue::Color(c) => *c,
+            ColorValue::CurrentColor => current,
+            ColorValue::Relative(toks) => {
+                match crate::color4::resolve_relative(
+                    toks,
+                    [current.r, current.g, current.b, current.a],
+                ) {
+                    Some([r, g, b, a]) => Color { r, g, b, a },
+                    None => Color::TRANSPARENT,
+                }
+            }
+        }
+    }
 }
 
 /// `v` made finite: NaN becomes 0 and infinities the largest finite `f32`. Specified values
@@ -796,6 +818,9 @@ pub(crate) fn parse_legacy_or_named(toks: &[Token]) -> Option<(Raw, usize)> {
 pub(crate) fn parse_color(toks: &[Token]) -> Option<(ColorValue, usize)> {
     if matches!(toks.first()?, Token::Ident(i) if i.eq_ignore_ascii_case("currentcolor")) {
         return Some((ColorValue::CurrentColor, 1));
+    }
+    if let Some((all, n)) = crate::color4::deferred_relative(toks) {
+        return Some((ColorValue::Relative(Arc::new(all)), n));
     }
     let (raw, n) = parse_raw(toks, 0)?;
     let [r, g, b, a] = raw.to_rgba8();

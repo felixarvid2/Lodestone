@@ -1290,10 +1290,22 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   light-scheme values; there is no platform theme or `color-scheme` switch.
   **Deviations:** colours are stored as 8-bit sRGB after parsing; in `color-mix()` a
   `none` component carries over only when the operand is already in the mixing space (otherwise it
-  reads as 0). **Not supported (invalid):** `currentcolor` inside `color-mix()` (the colour value
-  cannot defer it), relative colour syntax (`from`; so `currentcolor` cannot be inherited through
-  one), the legacy comma syntax for the new functions, `color-mix()` in other spaces (xyz,
-  display-p3, ...), `calc()` inside them, ICC profiles of images.
+  reads as 0). Relative colour syntax (Color 5 §4): `rgb()`, `hsl()`, `hwb()`, `lab()`, `lch()`,
+  `oklab()`, `oklch()` and `color(<space> ...)` with `from <color>`; the origin's channels
+  (`r g b`, `h s l`, `h w b`, `l a b`, `l c h`, `x y z`, `alpha`) are numbers usable as components
+  and inside `calc()`/`min()`/`max()`/`clamp()`/`round()`... (a `none` origin channel reads as 0);
+  the origin may itself be relative; at most 8 levels deep. With `currentcolor` as origin the colour
+  stays unresolved (stored as tokens, at most 256) and is resolved against the element's own
+  `color` when computing: `background-color` and the border colours inherit it unresolved, so a
+  child with `background-color: inherit` resolves it against its own `color`
+  (WPT `relative-currentcolor-*`); in `box-shadow`, `text-shadow`, gradient stops, `filter:
+  drop-shadow()`, `scrollbar-color`, `column-rule-color`, `text-decoration-color` and
+  `text-emphasis-color` it resolves against the element's `color` once, and inheriting those
+  copies the resolved value. **Not supported (invalid):** `currentcolor` inside `color-mix()` (the
+  colour value cannot defer it) or as the origin of a nested relative colour, angle units inside
+  `calc()` in a relative colour (hue arithmetic uses plain numbers), the legacy comma syntax for
+  the new functions, `color-mix()` in other spaces (xyz, display-p3, ...), `calc()` outside
+  relative colours inside them, ICC profiles of images.
 - `box-shadow` (`none | <shadow>#`: offsets, optional blur and spread, `inset`, colour defaulting to
   `currentcolor`, several layers, `calc()` and all supported units): **Implemented**. Outer shadows
   paint below the background (last layer first) and are clipped to outside the border box; inset

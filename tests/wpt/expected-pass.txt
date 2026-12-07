@@ -542,6 +542,8 @@ css/css-color/oklab-009.html
 css/css-color/predefined-006.html
 css/css-color/rec2020-002.html
 css/css-color/rec2020-gamma-009.html
+css/css-color/relative-currentcolor-lab-01.html
+css/css-color/relative-currentcolor-rgb-01.html
 css/css-color/rgb-002.html
 css/css-color/rgba-004.html
 css/css-color/srgb-linear-003.html
@@ -650,6 +652,7 @@ css/css-sizing/aspect-ratio/zero-or-infinity-003.html
 css/css-sizing/fit-content-length-percentage-001.html
 css/css-sizing/fit-content-length-percentage-003.html
 css/css-sizing/fit-content-length-percentage-015.html
+css/css-sizing/intrinsic-percent-non-replaced-002.html
 css/css-text/hyphens/hyphens-auto-control.html
 css/css-text/line-break/line-break-anywhere-and-white-space-002.html
 css/css-text/line-break/line-break-anywhere-overrides-uax-behavior-004.html
@@ -695,9 +698,15 @@ css/css-transforms/transform3d-perspective-003.html
 css/css-transforms/transforms-rotate-translate-scale.html
 css/css-transforms/z-index-does-not-apply.html
 css/css-values/attr-namespace-wildcard.html
+css/css-values/calc-background-image-gradient-1.html
 css/css-values/calc-ch-ex-lang.html
+css/css-values/calc-height-block-1.html
+css/css-values/calc-in-media-queries-002.html
+css/css-values/calc-max-height-block-1.html
+css/css-values/calc-max-width-block-intrinsic-1.html
 css/css-values/calc-min-width-block-intrinsic-1.html
 css/css-values/calc-offsets-absolute-top-1.html
+css/css-values/calc-offsets-relative-bottom-1.html
 css/css-values/calc-offsets-relative-left-1.html
 css/css-values/calc-offsets-relative-right-1.html
 css/css-values/calc-rem-lang.html

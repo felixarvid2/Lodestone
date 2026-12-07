@@ -27,7 +27,7 @@ use crate::selector::{
     AncestorFilter, ElementInfo, MatchBudget, Selector, SiblingIndex, Specificity, matches,
     matches_scoped,
 };
-use crate::tokenizer::tokenize;
+use crate::tokenizer::{Token, tokenize};
 use crate::transform::SpecFn;
 use crate::values::{ColorValue, Ctx, Lp, Lpa};
 use crate::varmap::VarMap;
@@ -417,8 +417,11 @@ impl<'a> RuleIndex<'a> {
 }
 
 /// Per-element data that the contract's `ComputedStyle` cannot carry but inheritance needs.
-#[derive(Copy, Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Extra {
+    /// The relative colour (origin `currentcolor`) that background-color (0) and the border
+    /// colours (1..=4, by side) were declared with, inherited unresolved.
+    relative: [Option<Arc<Vec<Token>>>; 5],
     /// Bit 0: background-color is `currentcolor`; bits 1..=4: border colours by side.
     current_color: u8,
     /// Border widths before zeroing for `border-style: none`.
@@ -432,6 +435,7 @@ fn initial_extra() -> Extra {
         current_color: 0b11110,
         raw_border_width: [MEDIUM_BORDER_WIDTH; 4],
         line_height_factor: None,
+        relative: Default::default(),
     }
 }
 
@@ -637,6 +641,11 @@ pub(crate) enum Resolved {
     Calc(Calc),
 }
 
+/// The pixels of the non-percentage part of `l`.
+pub(crate) fn lin_px(l: &Lin, ctx: &Ctx) -> f32 {
+    linear(l, ctx).px
+}
+
 fn linear(l: &Lin, ctx: &Ctx) -> Linear {
     let (fs, rem) = (f64::from(ctx.font_size), f64::from(ctx.rem));
     let (vw, vh) = (f64::from(ctx.vw), f64::from(ctx.vh));
@@ -689,11 +698,7 @@ pub(crate) fn resolve_calc(c: &SCalc, ctx: &Ctx) -> Resolved {
             b: linear(&n.b, ctx),
         }),
     };
-    let has_percent = value.percent != 0.0
-        || lo.iter().chain(&hi).any(|l| l.percent != 0.0)
-        || calc
-            .nl
-            .is_some_and(|n| n.a.percent != 0.0 || n.b.percent != 0.0);
+    let has_percent = c.has_percent();
     if !has_percent {
         Resolved::Px(calc.resolve(0.0))
     } else if lo.is_empty() && hi.is_empty() && value.px == 0.0 && calc.nl.is_none() {
@@ -1069,7 +1074,7 @@ fn compute_element(
     s.color = match act(cascaded, Prop::Color) {
         Act::Inherit | Act::Value(Value::Color(ColorValue::CurrentColor)) => parent.color,
         Act::Initial => Color::BLACK,
-        Act::Value(Value::Color(ColorValue::Color(c))) => *c,
+        Act::Value(Value::Color(c)) => c.resolve(parent.color),
         Act::Value(_) => parent.color,
     };
 
@@ -1377,8 +1382,8 @@ fn compute_element(
     };
     s.text_decoration_color = match act(cascaded, Prop::TextDecorationColor) {
         Act::Inherit => parent.text_decoration_color,
-        Act::Initial | Act::Value(Value::Color(ColorValue::CurrentColor)) => s.color,
-        Act::Value(Value::Color(ColorValue::Color(c))) => *c,
+        Act::Initial => s.color,
+        Act::Value(Value::Color(c)) => c.resolve(s.color),
         Act::Value(_) => s.color,
     };
     s.text_emphasis_style = match act(cascaded, Prop::TextEmphasisStyle) {
@@ -1389,6 +1394,7 @@ fn compute_element(
     s.text_emphasis_color = match act(cascaded, Prop::TextEmphasisColor) {
         Act::Inherit => parent.text_emphasis_color,
         Act::Value(Value::Color(ColorValue::Color(c))) => Some(*c),
+        Act::Value(Value::Color(c @ ColorValue::Relative(_))) => Some(c.resolve(s.color)),
         Act::Initial | Act::Value(_) => None,
     };
     s.text_emphasis_position = match act(cascaded, Prop::TextEmphasisPosition) {
@@ -1579,8 +1585,8 @@ fn compute_element(
     }
     s.column_rule_color = match act(cascaded, Prop::ColumnRuleColor) {
         Act::Inherit => parent.column_rule_color,
-        Act::Initial | Act::Value(Value::Color(ColorValue::CurrentColor)) => s.color,
-        Act::Value(Value::Color(ColorValue::Color(c))) => *c,
+        Act::Initial => s.color,
+        Act::Value(Value::Color(c)) => c.resolve(s.color),
         Act::Value(_) => s.color,
     };
     (s.grid_template_columns, s.grid_columns_extra) = template(
@@ -1713,6 +1719,9 @@ fn compute_element(
             if pextra.current_color & 1 != 0 {
                 x.current_color |= 1;
                 s.color
+            } else if let Some(r) = &pextra.relative[0] {
+                x.relative[0] = Some(r.clone());
+                ColorValue::Relative(r.clone()).resolve(s.color)
             } else {
                 parent.background_color
             }
@@ -1723,6 +1732,10 @@ fn compute_element(
             s.color
         }
         Act::Value(Value::Color(ColorValue::Color(c))) => *c,
+        Act::Value(Value::Color(c @ ColorValue::Relative(r))) => {
+            x.relative[0] = Some(r.clone());
+            c.resolve(s.color)
+        }
         Act::Value(_) => Color::TRANSPARENT,
     };
 
@@ -1954,6 +1967,9 @@ fn compute_element(
                 if pextra.current_color & bit != 0 {
                     x.current_color |= bit;
                     s.color
+                } else if let Some(r) = &pextra.relative[i + 1] {
+                    x.relative[i + 1] = Some(r.clone());
+                    ColorValue::Relative(r.clone()).resolve(s.color)
                 } else {
                     get(&parent.border_color, side)
                 }
@@ -1963,6 +1979,10 @@ fn compute_element(
                 s.color
             }
             Act::Value(Value::Color(ColorValue::Color(c))) => *c,
+            Act::Value(Value::Color(c @ ColorValue::Relative(r))) => {
+                x.relative[i + 1] = Some(r.clone());
+                c.resolve(s.color)
+            }
             Act::Value(_) => s.color,
         };
     }
@@ -1980,8 +2000,8 @@ fn compute_element(
     };
     s.outline_color = match act(cascaded, Prop::OutlineColor) {
         Act::Inherit => parent.outline_color,
-        Act::Initial | Act::Value(Value::Color(ColorValue::CurrentColor)) => s.color,
-        Act::Value(Value::Color(ColorValue::Color(c))) => *c,
+        Act::Initial => s.color,
+        Act::Value(Value::Color(c)) => c.resolve(s.color),
         Act::Value(_) => s.color,
     };
     s.outline_offset = match act(cascaded, Prop::OutlineOffset) {
@@ -2004,9 +2024,10 @@ fn compute_element(
                     offset_y: clamp_length(px(&sh.y)),
                     blur: clamp_non_negative(px(&sh.blur)),
                     spread: clamp_length(px(&sh.spread)),
-                    color: match sh.color {
-                        ColorValue::Color(c) => Some(c),
+                    color: match &sh.color {
+                        ColorValue::Color(c) => Some(*c),
                         ColorValue::CurrentColor => None,
+                        c @ ColorValue::Relative(_) => Some(c.resolve(s.color)),
                     },
                     inset: sh.inset,
                 })
@@ -2027,9 +2048,10 @@ fn compute_element(
                     offset_x: clamp_length(px(&sh.x)),
                     offset_y: clamp_length(px(&sh.y)),
                     blur: clamp_non_negative(px(&sh.blur)),
-                    color: match sh.color {
-                        ColorValue::Color(c) => Some(c),
+                    color: match &sh.color {
+                        ColorValue::Color(c) => Some(*c),
                         ColorValue::CurrentColor => None,
+                        c @ ColorValue::Relative(_) => Some(c.resolve(s.color)),
                     },
                 })
                 .collect()
@@ -2128,6 +2150,7 @@ fn compute_element(
                         color: match color {
                             ColorValue::Color(c) => Some(*c),
                             ColorValue::CurrentColor => None,
+                            c @ ColorValue::Relative(_) => Some(c.resolve(s.color)),
                         },
                     },
                 })
@@ -2179,10 +2202,7 @@ fn compute_element(
         Act::Value(Value::ScrollbarColor(pair)) => match pair {
             None => ScrollbarColor::Auto,
             Some((thumb, track)) => {
-                let resolve = |c: &ColorValue| match c {
-                    ColorValue::CurrentColor => s.color,
-                    ColorValue::Color(c) => *c,
-                };
+                let resolve = |c: &ColorValue| c.resolve(s.color);
                 ScrollbarColor::Colors {
                     thumb: resolve(thumb),
                     track: resolve(track),
@@ -3378,11 +3398,11 @@ impl<'a, 'o> Pass<'a, 'o> {
             }
         }
         let old_pseudos = pseudos_before;
-        let (old_extra, old_vars) = out.set_state(el, extra, vars.clone());
+        let (old_extra, old_vars) = out.set_state(el, extra.clone(), vars.clone());
         let influence = match out.get(el) {
             Some(prev) => *prev != style,
             None => true,
-        } || old_extra != Some(extra)
+        } || old_extra.as_ref() != Some(&extra)
             || old_vars.as_ref().is_none_or(|v| !v.ptr_eq(&vars));
         let old = out.replace(el, style);
         let influence = influence || old.is_none();

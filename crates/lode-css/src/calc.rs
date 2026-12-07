@@ -63,16 +63,32 @@ pub(crate) struct Lin {
     pub cqh: f64,
     pub cqmin: f64,
     pub cqmax: f64,
+    /// Sum of the magnitudes of the percentage terms: unlike `pct` it does not cancel
+    /// (`10% - 10%` still depends on the percentage basis, CSS Values 4 §10.2).
+    pub pct_seen: f64,
 }
 
 impl Lin {
-    fn coefs(&self) -> [f64; 14] {
+    fn coefs(&self) -> [f64; 15] {
         [
-            self.px, self.em, self.rem, self.vw, self.vh, self.vmin, self.vmax, self.pct, self.ch,
-            self.ex, self.cqw, self.cqh, self.cqmin, self.cqmax,
+            self.px,
+            self.em,
+            self.rem,
+            self.vw,
+            self.vh,
+            self.vmin,
+            self.vmax,
+            self.pct,
+            self.ch,
+            self.ex,
+            self.cqw,
+            self.cqh,
+            self.cqmin,
+            self.cqmax,
+            self.pct_seen,
         ]
     }
-    fn from_coefs(c: [f64; 14]) -> Lin {
+    fn from_coefs(c: [f64; 15]) -> Lin {
         Lin {
             px: sane(c[0]),
             em: sane(c[1]),
@@ -88,21 +104,31 @@ impl Lin {
             cqh: sane(c[11]),
             cqmin: sane(c[12]),
             cqmax: sane(c[13]),
+            pct_seen: sane(c[14]),
         }
     }
     fn zip(self, o: Lin, f: impl Fn(f64, f64) -> f64) -> Lin {
         let (a, b) = (self.coefs(), o.coefs());
         Lin::from_coefs(std::array::from_fn(|i| f(a[i], b[i])))
     }
+    pub(crate) fn has_pct(&self) -> bool {
+        self.pct != 0.0 || self.pct_seen != 0.0
+    }
     pub(crate) fn add(self, o: Lin) -> Lin {
         self.zip(o, |a, b| a + b)
     }
     fn scale(self, k: f64) -> Lin {
-        self.zip(Lin::default(), |a, _| a * k)
+        let mut l = self.zip(Lin::default(), |a, _| a * k);
+        l.pct_seen = sane(self.pct_seen * k.abs());
+        l
     }
     /// `self <= o` for every non-negative value of every unit.
     fn le(&self, o: &Lin) -> bool {
-        self.coefs().iter().zip(o.coefs()).all(|(a, b)| *a <= b)
+        self.coefs()
+            .iter()
+            .zip(o.coefs())
+            .take(14)
+            .all(|(a, b)| *a <= b)
     }
 }
 
@@ -134,7 +160,7 @@ impl SCalc {
             nl: None,
         }
     }
-    fn is_plain(&self) -> bool {
+    pub(crate) fn is_plain(&self) -> bool {
         self.lo.is_empty() && self.hi.is_empty() && self.nl.is_none()
     }
     fn map(&self, f: impl Fn(Lin) -> Lin) -> SCalc {
@@ -186,7 +212,10 @@ impl SCalc {
             return None;
         }
         let c = self.value.coefs();
-        let mut nz = c.iter().enumerate().filter(|(_, v)| **v != 0.0);
+        if self.value.pct == 0.0 && self.value.pct_seen != 0.0 {
+            return None;
+        }
+        let mut nz = c.iter().take(14).enumerate().filter(|(_, v)| **v != 0.0);
         match (nz.next(), nz.next()) {
             (Some((i, v)), None) => Some((i, *v)),
             (None, _) => Some((0, 0.0)),
@@ -197,10 +226,10 @@ impl SCalc {
     pub(crate) fn has_percent(&self) -> bool {
         self.nl
             .as_ref()
-            .is_some_and(|n| n.a.pct != 0.0 || n.b.pct != 0.0)
-            || self.value.pct != 0.0
-            || self.lo.iter().any(|l| l.pct != 0.0)
-            || self.hi.iter().any(|l| l.pct != 0.0)
+            .is_some_and(|n| n.a.has_pct() || n.b.has_pct())
+            || self.value.has_pct()
+            || self.lo.iter().any(Lin::has_pct)
+            || self.hi.iter().any(Lin::has_pct)
     }
 }
 
@@ -532,6 +561,7 @@ impl Parser<'_> {
             Token::Number { value, .. } => Some(CalcValue::Number(sane(value))),
             Token::Percentage(p) => Some(CalcValue::Dim(SCalc::plain(Lin {
                 pct: sane(p),
+                pct_seen: sane(p).abs().max(f64::MIN_POSITIVE),
                 ..Lin::default()
             }))),
             Token::Dimension { value, unit, .. } => Some(CalcValue::Dim(SCalc::plain(unit_lin(
