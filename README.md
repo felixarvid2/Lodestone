@@ -168,7 +168,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - No standards compliance is claimed. Parser behaviour is checked against a small set of
   html5lib tree-construction tests (vendored from web-platform-tests, plus 48 hand-written cases
   in the same format: 1877 passed, 0 failed, 0 skipped; see the testing document). A vendored
-  subset of 1000 WPT CSS reftests is rendered and compared with a pass-count floor (660 pass; a
+  subset of 1000 WPT CSS reftests is rendered and compared with a pass-count floor (705 pass; a
   measuring tool, see `tests/wpt/README.md`).
 
 ## Security

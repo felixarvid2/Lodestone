@@ -1450,8 +1450,14 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   content. WPT `background-attachment-applies-to-006`/`007`, `background-origin-006`. Not done:
   `position: fixed` boxes still scroll with the page; fixed layers inside an iframe are relative
   to the frame document.
-- [ ] (claimed: claude) `position: fixed` boxes stay in the viewport when the page scrolls (today they scroll with
-  the page; fixed backgrounds already stay put through the rasteriser's scroll offset).
+- [x] `position: fixed` boxes stay in the viewport.
+  Done: each fixed box outside transformed/filtered ancestors is a `PushFixed`/`PopFixed`
+  display-list group that the rasteriser paints with the page scroll taken off (any scroll, any
+  scale; indexed and unindexed paths agree); `HitMap::hit_scrolled` hit-tests it at the point
+  minus the scroll. Not done: fixed boxes in an iframe scroll with the frame document; an
+  ancestor's opacity/clip-path/mask/overflow does not apply to a fixed box (layout tree);
+  nearest-fragment selection and find scroll-into-view use document coordinates for fixed text;
+  `will-change` and `contain: paint` are not parsed.
 - [ ] `background-image-cover-attachment-001` (12 pixels differ) and
   `background-attachment-local-hidden` (translucent border with `border-radius`, 3992 pixels).
 - [ ] `background-clip: text`, `calc()` in gradient positions and `round()` with percentages in
@@ -1473,10 +1479,29 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   x-height from the `x` outline, `ch` from the `0` advance, 0.5em when missing; bundled faces keep
   their constants; a web font's arrival restyles the page. Cache capped at 4096 entries per pass.
   WPT 625 -> 645 on its own (unit, padding, height, border-width and offset tests).
-- [ ] (claimed: claude) WPT-driven fixes, line boxes: the failing `css/CSS2/linebox` tests
-  (`line-height` and `vertical-align` with Ahem, inline box heights).
-- [ ] (claimed: claude) WPT-driven fixes, colour and cascade: the failing `css/css-color` and
-  `css/css-cascade` tests.
+- [x] WPT-driven fixes, line boxes.
+  Done: `position: relative` offsets inline elements, inline-blocks and replaced inlines (CSS 2.1
+  §9.4.3, nested offsets add up), and empty or boxed inline elements contribute their line-height
+  box to a line with content. `css/CSS2/linebox` 17 -> 34/37 (the other three differ by glyph
+  anti-aliasing only). Not done: a relative inline element does not form its own paint layer.
+- [x] WPT-driven fixes, colour and cascade.
+  Done: `revert` and `revert-layer` (longhands, shorthands, `all`; rollback history capped at
+  131072 entries per element), the `all` shorthand, `color()` with its predefined spaces, CSS
+  Color 4 OKLCH gamut mapping, system colours (a fixed light palette), `@import supports()`.
+  `css-cascade` 19 -> 30/35, `css-color` 18 -> 33/37. Not done: relative colour syntax (`from`,
+  with `currentcolor` resolved late), `:visited`, animations and `@keyframes` (`important-prop`,
+  `revert-layer-010`/`011`), ICC profiles in PNGs (`tagged-images-001`), `@import layer()`; the
+  important style attribute is its own layer for `revert-layer`.
+- [ ] Relative colour syntax (`rgb(from ...)`, `lab(from ...)`, ...) with `currentcolor` resolved
+  at used-value time (WPT `relative-currentcolor-lab-01`, `relative-currentcolor-rgb-01`).
+- [ ] (claimed: claude) WPT `css-cascade/all-prop-002`: the cascade is right but an absolutely positioned block
+  lands below the preceding inline content instead of where the reference has it; find the
+  layout cause (static position of out-of-flow boxes among inline content).
+- [ ] (claimed: claude) WPT-driven fixes, grid: the failing `css/css-grid` tests.
+- [ ] (claimed: claude) WPT-driven fixes, sizing and display: the failing `css/css-sizing` and
+  `css/css-display` tests.
+- [ ] (claimed: claude) WPT-driven fixes, positioning: the failing `css/css-position` and
+  `css/CSS2/abspos` tests, and `css-cascade/all-prop-002`.
 - [ ] WPT-driven fixes: pick a failing group from `LODE_WPT_VERBOSE=1` output (tables and
   `border-spacing`, absolute positioning, floats and clearance, `line-height` with Ahem, vertical
   writing modes, images and backgrounds), fix the cause, and raise `BASELINE` and the pass list.
