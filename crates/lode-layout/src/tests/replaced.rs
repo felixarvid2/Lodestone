@@ -7,7 +7,7 @@ use std::sync::Arc;
 use lode_image::DecodedImage;
 
 use super::*;
-use crate::ImageMap;
+use crate::{ControlMark, ImageMap};
 
 fn image(w: u32, h: u32) -> Arc<DecodedImage> {
     Arc::new(
@@ -368,4 +368,56 @@ fn alt_text_is_capped() {
     let t = d.layout();
     let w = get_any(&t, img).dimensions.content.width;
     assert_eq!(w, 8.0 * crate::MAX_ALT_CHARS as f32);
+}
+
+/// The box of an `<iframe>` (inline unless `f` changes the style) in a `<p>`, in a 400 px page.
+fn frame_box(f: impl FnOnce(&mut ComputedStyle)) -> LayoutBox {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, Some(400.0));
+    let mut s = inline();
+    f(&mut s);
+    let el = d.el(p, "iframe", s);
+    let t = d.layout();
+    get_any(&t, el).clone()
+}
+
+#[test]
+fn iframe_is_a_replaced_box_of_300_by_150_without_a_ratio() {
+    let b = frame_box(|_| {});
+    assert_eq!(size_of(&b), (300.0, 150.0));
+    assert_eq!(
+        b.replaced.as_ref().and_then(|r| r.control),
+        Some(ControlMark::Frame)
+    );
+    assert!(b.children.is_empty() && b.lines.is_empty());
+    // A lone width or height keeps the other natural side: there is no ratio.
+    assert_eq!(
+        size_of(&frame_box(|s| s.width = LPA::Px(60.0))),
+        (60.0, 150.0)
+    );
+    assert_eq!(
+        size_of(&frame_box(|s| s.height = LPA::Px(10.0))),
+        (300.0, 10.0)
+    );
+    assert_eq!(
+        size_of(&frame_box(|s| {
+            s.width = LPA::Px(7.0);
+            s.height = LPA::Px(90.0);
+        })),
+        (7.0, 90.0)
+    );
+}
+
+#[test]
+fn block_iframe_is_laid_out_as_a_replaced_block() {
+    let b = frame_box(|s| s.display = Display::Block);
+    assert_eq!(size_of(&b), (300.0, 150.0));
+    // The `aspect-ratio` property still gives it a ratio.
+    let b = frame_box(|s| {
+        s.display = Display::Block;
+        s.width = LPA::Px(100.0);
+        s.aspect_ratio = Some(2.0);
+    });
+    assert_eq!(size_of(&b), (100.0, 50.0));
 }

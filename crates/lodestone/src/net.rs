@@ -32,7 +32,8 @@ pub struct ViewServices {
     /// Decides subresource requests. `None` allows everything. Images ask it on worker threads
     /// (`http(s)`, every redirect hop) or on the embedder thread (`data:` and `file:`); external
     /// stylesheets the same ([`crate::LoadMode::Immediate`] fetches `http(s)` sheets on the
-    /// embedder thread). Documents never go through it.
+    /// embedder thread). `<iframe>` documents ask it with [`Destination::Frame`] on the embedder
+    /// thread (and once per redirect hop). Top-level documents never go through it.
     pub policy: Option<Arc<dyn ResourcePolicy>>,
 }
 
