@@ -2133,7 +2133,8 @@ impl View {
         }
         if arrived && let Some(page) = &mut self.page {
             page.layout_cache = lode_layout::LayoutCache::new();
-            page.dirty.relayout(&page.document);
+            // `ch` and `ex` come from the font, so the styles change with it too.
+            page.dirty.restyle_all();
         }
         self.queue_blocked_images();
     }
@@ -3037,12 +3038,13 @@ impl View {
         let outcome = if everything || roots.is_empty() {
             None
         } else {
-            lode_css::restyle(
+            lode_css::restyle_with_fonts(
                 &page.document,
                 &sheets,
                 self.viewport.style_viewport(),
                 &mut page.styles,
                 &roots,
+                &fonts::FontUnits::new(&page.fonts.ctx),
             )
         };
         // Whether the whole document is restyled (and laid out) or only laid out again.
@@ -3181,7 +3183,13 @@ fn style_and_layout(
     loop {
         pass += 1;
         let t = Instant::now();
-        let styles = lode_css::compute_styles_with_containers(document, sheets, viewport, &sizes);
+        let styles = lode_css::compute_styles_with_fonts(
+            document,
+            sheets,
+            viewport,
+            &sizes,
+            &crate::fonts::FontUnits::new(fonts),
+        );
         style_time += t.elapsed();
         let t = Instant::now();
         let (layout, timings) =

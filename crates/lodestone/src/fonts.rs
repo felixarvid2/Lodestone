@@ -61,8 +61,81 @@ use lode_net::redirect::{FetchLimits, HopDecision, PolicyContext, fetch_with_red
 use lode_net::{
     CancelToken, CredentialsMode, Destination, FetchRequest, Fetcher, Origin, ReferrerPolicy,
 };
-use lode_text::{FontContext, WebFaceDesc, WebFont, WebStyle};
+use lode_text::{Family, FontContext, FontQuery, WebFaceDesc, WebFont, WebStyle};
 use url::Url;
+
+/// The `ch` and `ex` of web and system faces for the cascade (CSS Values 4 §6.1.1): the
+/// x-height and the advance of "0" of the first available face of an element's `font-family`,
+/// as parts of the font size. A family that selects a bundled face answers `None`, so the
+/// constants of [`lode_css::font_unit_ratios`] stay in force; a face without a usable `x` or
+/// `0` glyph gives 0.5 em. Answers are cached per (families, generic, weight, style) for the
+/// life of one style pass, so resolving many lengths measures a face once.
+pub(crate) struct FontUnits<'a> {
+    ctx: &'a FontContext,
+    cache: std::cell::RefCell<std::collections::HashMap<UnitKey, Option<lode_css::FontUnitRatios>>>,
+}
+
+type UnitKey = (Vec<String>, u8, u16, bool);
+
+/// The size the faces are measured at: large, so the rounding of glyph metrics is negligible.
+const MEASURE_PX: f32 = 1000.0;
+
+impl<'a> FontUnits<'a> {
+    pub(crate) fn new(ctx: &'a FontContext) -> Self {
+        FontUnits {
+            ctx,
+            cache: Default::default(),
+        }
+    }
+}
+
+impl lode_css::FontMetricsSource for FontUnits<'_> {
+    fn unit_ratios(
+        &self,
+        family: lode_css::GenericFamily,
+        names: &[String],
+        weight: u16,
+        italic: bool,
+    ) -> Option<lode_css::FontUnitRatios> {
+        // Only named families can select a web or system face.
+        if names.is_empty() || (self.ctx.web_faces_loaded() == 0 && !self.ctx.has_system_fonts()) {
+            return None;
+        }
+        let generic = match family {
+            lode_css::GenericFamily::SansSerif => Family::SansSerif,
+            lode_css::GenericFamily::Serif => Family::Serif,
+            lode_css::GenericFamily::Monospace => Family::Monospace,
+        };
+        let key = (names.to_vec(), generic as u8, weight, italic);
+        if let Some(hit) = self.cache.borrow().get(&key) {
+            return *hit;
+        }
+        let query = FontQuery {
+            family: generic,
+            weight: weight.clamp(100, 900),
+            italic,
+        };
+        let ratios = if let Some(font) = self.ctx.first_available_face(&query, names) {
+            let ratio = |v: f32| {
+                let r = v / MEASURE_PX;
+                if r.is_finite() && r > 0.0 { r } else { 0.5 }
+            };
+            Some(lode_css::FontUnitRatios {
+                ch: ratio(self.ctx.zero_advance(font, MEASURE_PX)),
+                ex: ratio(self.ctx.x_height(font, MEASURE_PX)),
+            })
+        } else {
+            None
+        };
+        // Bounded by the distinct `font-family` lists of the document; a hostile page cannot
+        // grow it past the cap (past it nothing more is cached).
+        let mut cache = self.cache.borrow_mut();
+        if cache.len() < 4096 {
+            cache.insert(key, ratios);
+        }
+        ratios
+    }
+}
 
 use crate::net::{Job, WakeHub, WorkerPool};
 use crate::{ResourceDecision, ResourcePolicy, ResourceRequest};

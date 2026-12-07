@@ -150,7 +150,7 @@ demo = "variables"
 [[category.feature]]
 name = "Units: `ch`, `ex`"
 status = "supported"
-note = "From the bundled face's \"0\" advance and x-height (per generic family and bold); in media queries the initial font"
+note = "From the first available font's \"0\" advance and x-height: a web (or system) face when its unicode-range includes the space, else the bundled face per generic family and bold; in media and container queries the initial font. `sxHeight` is not read (the `x` outline is measured)"
 demo = "layout"
 
 [[category.feature]]

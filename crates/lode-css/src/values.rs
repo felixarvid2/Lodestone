@@ -41,7 +41,15 @@ impl Ctx {
         family: GenericFamily,
         weight: u16,
     ) -> Ctx {
-        let r = font_unit_ratios(family, weight);
+        Ctx::with_ratios(font_size, rem, vp, font_unit_ratios(family, weight))
+    }
+    /// A context with the given `ch` and `ex` ratios of the element's first available face.
+    pub(crate) fn with_ratios(
+        font_size: f32,
+        rem: f32,
+        vp: crate::Viewport,
+        r: crate::FontUnitRatios,
+    ) -> Ctx {
         Ctx {
             font_size,
             ch: font_size * r.ch,
