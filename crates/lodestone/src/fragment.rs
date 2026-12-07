@@ -28,7 +28,7 @@ use lode_layout::{LayoutBox, Rect};
 
 use crate::{
     Encoding, HistoryEntry, LoadError, NavTarget, NavigationCause, NavigationDecision,
-    NavigationId, NavigationRequest, Origin, Page, Source, Url, View, ViewEvent,
+    NavigationId, NavigationRequest, Origin, Source, Url, View, ViewEvent,
 };
 
 /// Both URLs are equal when their fragments are ignored.
@@ -60,9 +60,8 @@ fn percent_decode(s: &str) -> String {
 }
 
 /// The element a fragment names: `id` (as written, then decoded), else the first `a[name]`.
-fn indicated_element(page: &Page, fragment: &str) -> Option<NodeId> {
+fn indicated_element(doc: &lode_dom::Document, fragment: &str) -> Option<NodeId> {
     let decoded = percent_decode(fragment);
-    let doc = &page.document;
     let all: Vec<NodeId> = doc.descendants(doc.root()).collect();
     let by_id = |want: &str| {
         all.iter()
@@ -117,22 +116,25 @@ fn collect_positions(root: &LayoutBox, out: &mut HashMap<NodeId, f32>) {
 /// order) and its top in unscrolled layout coordinates; `None` for the top of the page (an
 /// empty fragment, `top`, a missing target). The node is `None` when nothing follows the target
 /// (the end of the document).
-fn fragment_target(page: &Page, fragment: &str) -> Option<(Option<NodeId>, f32)> {
+pub(crate) fn fragment_target(
+    doc: &lode_dom::Document,
+    layout: &lode_layout::LayoutTree,
+    fragment: &str,
+) -> Option<(Option<NodeId>, f32)> {
     if fragment.is_empty() {
         return None;
     }
-    let target = indicated_element(page, fragment)?;
-    let root = page.layout.root.as_ref()?;
+    let target = indicated_element(doc, fragment)?;
+    let root = layout.root.as_ref()?;
     let mut positions = HashMap::new();
     collect_positions(root, &mut positions);
-    let doc = &page.document;
     let found = doc
         .descendants(doc.root())
         .skip_while(|&n| n != target)
         .find_map(|n| positions.get(&n).map(|y| (n, *y)));
     Some(match found {
         Some((n, y)) => (Some(n), y.max(0.0)),
-        None => (None, page.layout.document_height.max(0.0)),
+        None => (None, layout.document_height.max(0.0)),
     })
 }
 
@@ -253,7 +255,7 @@ impl View {
         let Some(page) = self.page.as_ref() else {
             return 0.0;
         };
-        let Some((node, y)) = fragment_target(page, fragment) else {
+        let Some((node, y)) = fragment_target(&page.document, &page.layout, fragment) else {
             return 0.0;
         };
         let Some(node) = node else {

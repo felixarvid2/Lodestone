@@ -1,6 +1,7 @@
 //! `<iframe>` end to end (part 1): nested documents from `srcdoc`, `data:` and `http(s)` URLs,
 //! sizing, CSP `frame-src`, URL and resource policy, the nesting and count caps, the recursion
-//! guard, `@media` and viewport units inside a frame, scrolling and hit testing. Servers are
+//! guard, `@media` and viewport units inside a frame, scrolling and hit testing (link clicks
+//! and deferred loading are in `iframes_navigation.rs`). Servers are
 //! local `TcpListener`s or a `MockFetcher`; nothing leaves the machine.
 
 use std::io::{Read, Write};
@@ -1002,7 +1003,7 @@ fn nested_frames_report_the_innermost_hit_and_scroll_innermost_first() {
 }
 
 #[test]
-fn links_inside_a_frame_are_reported_but_never_followed() {
+fn a_link_inside_a_frame_is_reported_and_never_navigates_the_page() {
     let mut v = scroll_page();
     let before = v.url().cloned();
     v.send_input(InputEvent::WheelAt {

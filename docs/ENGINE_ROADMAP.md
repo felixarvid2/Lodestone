@@ -1084,7 +1084,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
       padding and also contains the captions; anonymous tables inherit `border-spacing` and
       `border-collapse` from their parent).
 - Replaced elements: `<img>` is **Implemented** (phase 6, M3.7, `http(s)` images asynchronous);
-  `<iframe>` is **Implemented, partial** (part 1, see below); other replaced elements (`video`,
+  `<iframe>` is **Implemented, partial** (parts 1 and 2, see below); other replaced elements (`video`,
   `canvas`, `svg`) are **Planned**.
   - An `<img>` generates one replaced box without children or `::before` / `::after`, whatever its
     `display`: atomic inline by default (baseline on the bottom margin edge, laid out by the
@@ -1139,7 +1139,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - Not supported: `usemap`, EXIF-independent
     `image-orientation` (the EXIF orientation is always applied), the size keywords (`min-content`
     ...) on an image.
-  - `<iframe>` (`lodestone::frames`, part 1, **Implemented, partial**): a replaced box
+  - `<iframe>` (`lodestone::frames`, parts 1 and 2, **Implemented, partial**): a replaced box
     (`ControlMark::Frame`, `display: inline` is atomic inline) with the natural size 300 x 150
     px and no natural ratio (a lone `width` leaves the height 150), the UA border `2px inset`,
     `width` / `height` attributes as presentational hints and CSS sizing as for `<img>`, no
@@ -1162,14 +1162,26 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     synchronisation (see `docs/SECURITY_MODEL.md`). Input: `hit_test` reports the iframe element
     and, in `HitTestResult::frame`, the element in the innermost frame; the wheel scrolls the
     innermost frame that can move before the page.
+    Part 2: a click on an `<a href>` in a frame navigates by `target` (none, `_self` or an unknown
+    name: that frame; `_parent`: the enclosing frame, the view for a frame of the page; `_top`:
+    the view, as a click on the page's own link; `_blank`, Ctrl, Meta, middle click:
+    `OpenInNewViewRequested`; an `<iframe name>` of the page: that frame), also for a link of the
+    page that names an iframe. A frame navigation loads through the same checks as the first load
+    (URL policy, CSP, embedder policy, `X-Frame-Options`, recursion guard, caps, referrer of the
+    link), keeps the old document until the new one is ready and leaves the frame empty when it
+    is blocked; `#fragment` links scroll the frame. Frame history is not supported: frame
+    navigations never touch the view's URL or history. In `LoadMode::Deferred` `http(s)` frames
+    are fetched on the worker pool (at most 4 at once, counted in `pending_subresources`,
+    cancelled by `stop`) and laid out when they arrive; `LoadMode::Immediate` keeps the inline
+    fetch with its 2 s budget. Blocked frames (policy, CSP, `X-Frame-Options`, recursion guard,
+    depth and count caps) are reported with `ViewEvent::ResourceBlocked` (`Destination::Frame`).
   - `<iframe>` not supported: scripts and `sandbox` (parsed, no effect: no script runs
-    anywhere), `allow`, `name` / `target` navigation, link clicks inside a frame (reported by
-    `hit_test`, never followed: neither the frame nor the page navigates), `loading`, hover,
-    focus, selection, find, keyboard input, scroll containers, sticky boxes and scrollbars
-    inside a frame, a frame's own web fonts and `http(s)` images, the horizontal offset,
-    `frame-ancestors`, a `display: none` iframe (no box, no load), `ViewEvent::ResourceBlocked`
-    for frames, and asynchronous frame loads (an `http(s)` frame is fetched on the embedder
-    thread while the layout is synchronised, in `LoadMode::Deferred` too).
+    anywhere), `allow`, frame history, form submission, `<area>` and downloads from a frame's
+    link, keyboard activation of a frame's link, a fragment on a navigated frame's URL (dropped),
+    `loading`, hover styles, focus, selection, find, keyboard input, scroll containers, sticky
+    boxes and scrollbars inside a frame, a frame's own web fonts and `http(s)` images, the
+    horizontal offset, `frame-ancestors`, a `display: none` iframe (no box, no load), and a
+    frame's own `<link>` sheets on the worker pool (they load on the embedder thread).
 
 ### Paint
 

@@ -913,8 +913,30 @@ its CSP and its Referrer Policy (it cannot widen them; its own `<meta>` policies
 `srcdoc` cannot reach `file:` from an `https:` page. `X-Frame-Options` `DENY` and `SAMEORIGIN` are
 honoured; CSP `frame-ancestors` is not (no support in the CSP parser). The frame's own
 subresources are checked against the frame's CSP and the same embedder policy as the page's.
-`sandbox` is parsed by nothing: no script runs anywhere, so there is nothing to restrict (forms and
-navigation inside a frame are not handled either).
+`sandbox` is parsed by nothing: no script runs anywhere, so there is nothing to restrict (forms
+inside a frame are not handled).
+
+Frame navigation (part 2). A click on an `<a href>` inside a frame follows only `http`, `https` and
+`file` URLs (so `javascript:` is never run, and `data:`, `about:` and `mailto:` links do nothing,
+as on the page). The `target` picks what navigates: none, `_self` or an unknown name the frame
+itself; `_parent` the enclosing frame (the view for a frame of the page); `_top` the view, through
+the same path as a click on the page's own link (the delegate decides, history and referrer as for
+the page); `_blank`, Ctrl, Meta and a middle click only emit `OpenInNewViewRequested`; another name
+an `<iframe name>` of the same page (searched in tree order inside this page's frame tree only: a
+link can never reach a frame of another view, and an unknown name never opens a window). A frame
+navigation sets the iframe's source and loads it through exactly the code of a first load: URL
+policy, CSP `frame-src` / `child-src` of the document that embeds the frame, the embedder's
+policy on the URL and every hop, `X-Frame-Options` against the embedding document's origin, the
+recursion guard, the depth and count caps, the size limit. It never asks the delegate and never
+changes the view's URL or history (frame history is not supported). The referrer is the link's
+document and its `referrerpolicy` (none for `rel=noreferrer`). A blocked navigation leaves the
+frame empty. A fragment link scrolls the frame without a request.
+
+Blocked frames (URL policy, CSP, the embedder's policy, `X-Frame-Options`, the recursion guard, the
+depth and count caps) are reported to the embedder with `ViewEvent::ResourceBlocked` (destination
+`Frame`, the requested URL), once per URL and page, so the set of reported URLs is at most the 64
+frames of a page plus their navigations; the event carries nothing the page's own markup did not
+already name.
 
 Caps (a frame over a cap stays empty; no request is made for it):
 
@@ -926,9 +948,15 @@ Caps (a frame over a cap stays empty; no request is made for it):
   `srcdoc` and `about:blank` frames are finite text and are bounded by the two caps above.
 - A frame document is at most `EngineConfig::max_document_bytes` (16 MiB by default; a `srcdoc`
   attribute over it is an empty document), read under the redirect driver's limits and 20 redirects.
-- All network fetches of one synchronisation of the frames (frame documents and the stylesheets
-  of the frames built in it) share `frames::FETCH_BUDGET` (2 s); a frame that finds it used up
-  stays empty. Network frames are fetched on the embedder thread (in `LoadMode::Deferred` too).
+- In `LoadMode::Immediate` all network fetches of one synchronisation of the frames (frame
+  documents and the stylesheets of the frames built in it) share `frames::FETCH_BUDGET` (2 s); a
+  frame that finds it used up stays empty. In `LoadMode::Deferred` `http(s)` frame documents are
+  fetched on the worker pool: at most `frames::MAX_FRAME_FETCHES_IN_FLIGHT` (4) frame fetches per
+  view run at the same time (the others wait for a slot, counted in `pending_subresources`), each
+  under the redirect driver's 120 s and 20-hop limits and the document size limit; a worker's
+  answer is only applied to the frame and navigation it was started for (a unique fetch id), and a
+  page that goes away, a frame that navigates again or `View::stop` cancels the fetch. The frame
+  sub-sheets of a frame still load on the embedder thread under the 2 s budget.
 - The nested display list is one offscreen translation group per frame, bounded by the existing
   `MAX_TRANSFORM_PIXELS` and `MAX_LAYER_DEPTH` of the rasterizer; a frame's viewport is its
   content box, so a huge frame is bounded by the layout's own coordinate caps.
