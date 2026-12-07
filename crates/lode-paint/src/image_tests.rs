@@ -175,6 +175,7 @@ fn offscreen_degenerate_and_non_finite_rects_do_nothing() {
 
 fn replaced_box(rect: Rect, image: Option<Arc<DecodedImage>>) -> LayoutBox {
     LayoutBox {
+        order: 0,
         kind: BoxKind::InlineBlock,
         node: None,
         style: Box::new(ComputedStyle::default()),

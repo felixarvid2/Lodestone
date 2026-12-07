@@ -21,6 +21,7 @@ fn r(x: f32, y: f32, w: f32, h: f32) -> Rect {
 
 fn lbox(rect: Rect, bg: Color) -> LayoutBox {
     LayoutBox {
+        order: 0,
         kind: BoxKind::Block,
         node: None,
         style: Box::new(ComputedStyle {

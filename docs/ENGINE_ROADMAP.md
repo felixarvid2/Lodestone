@@ -905,7 +905,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   inherited; integers beyond the `i32` range clamp to it; fractions are invalid). Paint order per CSS 2.1
   Appendix E inside each stacking context: own background and border, negative layers (lowest
   first), in-flow content, then positioned boxes and `opacity < 1` boxes at layer 0 / `auto` in
-  tree order, then positive layers (ascending); equal layers keep tree order. A positioned box with
+  tree order, then positive layers (ascending); equal layers keep document tree order (every
+  `LayoutBox` carries an `order` key from a DOM walk: element, its `::before`, descendants, its
+  `::after`; layout appends out-of-flow boxes after the in-flow ones of their containing block, so
+  painting sorts each context's layered boxes by `(z-index, order)`, once per context, and hit testing
+  follows the same list). Positioned `::before` / `::after` are out of flow. Flex and grid items reordered
+  by `order` have their keys renumbered into the order-modified order. Limit: floats paint in tree
+  order with the in-flow content (not Appendix E step 5). A positioned box with
   an integer `z-index`, every `position: fixed` or `sticky` box (CSS Positioned Layout 3) and any box
   with `opacity < 1` start a context (an opacity box that is not
   positioned counts as layer 0; its `z-index` is ignored, like on any non-positioned box). A
