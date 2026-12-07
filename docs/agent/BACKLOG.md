@@ -1409,10 +1409,18 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   before the frame, the horizontal wheel, sticky at the frame viewport and inside a scrolled
   container, a nested frame's container, a resize re-clamping, and a hostile document of 200
   nested containers). No new caps.
-- [ ] `<iframe>` part 3b: `:hover`, `:active`, `:focus`, `:focus-visible` and `:focus-within`
+- [x] `<iframe>` part 3b: `:hover`, `:active`, `:focus`, `:focus-visible` and `:focus-within`
   inside a frame: a pointer move restyles the frame's document, a press focuses the nearest
   focusable element there (clearing the page's and the other frames' focus), and
   `View::focused_id` / `has_focus` report it.
+  Done: `FrameSet::element_at` / `set_pointer` / `focus_in` / `clear_focus` / `focused_id` /
+  `has_focus` in `frames.rs`; the frame document stores `:hover` / `:active` only when an author
+  sheet mentions them, `:focus` / `:focus-visible` / `:focus-within` in the DOM, and restyles and
+  lays out at the next rendering update (`Page::frames_stale`, no page relayout); the pointer
+  applies the state to the element under it and the `<iframe>` elements on the way (nested frames
+  included); `focused_id` / `has_focus` report the frame's. 10 tests in
+  `crates/lodestone/tests/iframes_pointer.rs`; pointer, keyboard, forms and context-menu tests
+  still pass. Not done: keyboard focus and activation inside a frame (part 3c).
 - [ ] `<iframe>` part 3c: keyboard input inside a frame: scrolling keys act on the focused
   frame's containers and its own scroll; Enter activates the focused frame's link (same
   `target` rules); Tab and Shift+Tab visit the page's and every frame's focusables in tree
