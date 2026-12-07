@@ -1751,6 +1751,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             x: area.x,
             width: cbw,
             height: area.height,
+            rtl: false,
         };
         let mut out = FlexOutput {
             children: Vec::with_capacity(setup.items.len()),

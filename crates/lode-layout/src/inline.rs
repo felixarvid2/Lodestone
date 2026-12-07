@@ -472,6 +472,7 @@ fn layout_atomic<T: TextSystem>(
         x: 0.0,
         width: cbw,
         height: cb_height,
+        rtl: false,
     };
     let r = engine.layout_block(
         &a.node,

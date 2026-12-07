@@ -472,6 +472,7 @@ pub(crate) fn layout_images<T: TextSystem>(
             x: 0.0,
             width: viewport.width,
             height: Some(viewport.height),
+            rtl: false,
         };
         let engine = BlockLayout {
             doc,
