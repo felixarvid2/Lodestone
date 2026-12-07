@@ -82,8 +82,16 @@ impl TextSystem for FontContext {
     ) -> FontId {
         FontContext::select_named_with(self, query, names, synthesize_bold)
     }
+    /// The ascent, descent and line gap of the font rounded to whole px, as browsers do: boxes
+    /// whose height comes from `line-height: normal` (and the lines under them) then sit on
+    /// whole pixels, so their edges do not paint as anti-aliased fringes.
     fn metrics(&self, font: FontId, size_px: f32) -> FontMetrics {
-        FontContext::metrics(self, font, size_px)
+        let m = FontContext::metrics(self, font, size_px);
+        FontMetrics {
+            ascent: m.ascent.round(),
+            descent: m.descent.round(),
+            line_gap: m.line_gap.round(),
+        }
     }
     fn x_height(&self, font: FontId, size_px: f32) -> Option<f32> {
         Some(FontContext::x_height(self, font, size_px))

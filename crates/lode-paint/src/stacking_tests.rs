@@ -16,6 +16,7 @@ fn r(x: f32, y: f32, w: f32, h: f32) -> Rect {
 /// A box whose background is `Color::rgb(id, 0, 0)`, so display items can be told apart.
 fn node(id: u8, rect: Rect) -> LayoutBox {
     LayoutBox {
+        order: 0,
         kind: BoxKind::Block,
         node: None,
         style: Box::new(ComputedStyle {
@@ -316,4 +317,55 @@ fn rasterised_order_follows_z_index() {
     );
     assert_eq!(pixel(&img, 15, 15), [255, 0, 0, 255]);
     assert_eq!(pixel(&img, 25, 25), [0, 0, 255, 255]);
+}
+
+/// `b` with the tree-order key `key`.
+fn keyed(mut b: LayoutBox, key: u32) -> LayoutBox {
+    b.order = key;
+    b
+}
+
+fn abs(mut b: LayoutBox) -> LayoutBox {
+    b.style.position = Position::Absolute;
+    b
+}
+
+#[test]
+fn layers_with_equal_z_paint_by_tree_order_key_not_by_child_position() {
+    // Layout puts the out-of-flow box (key 2, first in the tree) after the relative one (key 3).
+    let root = with(
+        at(1),
+        vec![keyed(rel(at(4), None), 3), keyed(abs(at(5)), 2)],
+    );
+    assert_eq!(order(&list(root)), "1 5 4");
+}
+
+#[test]
+fn the_key_orders_within_a_layer_only() {
+    let root = with(
+        at(1),
+        vec![
+            keyed(rel(at(2), Some(1)), 1),
+            keyed(abs(at(3)), 9),
+            keyed(rel(at(4), Some(-1)), 8),
+            keyed(rel(at(5), Some(1)), 0),
+        ],
+    );
+    // -1 first, then the layer 0, then layer 1 by key (5 has key 0, 2 has key 1).
+    assert_eq!(order(&list(root)), "1 4 3 5 2");
+}
+
+#[test]
+fn nested_positioned_descendants_sort_with_their_context() {
+    // `mid` (key 2) holds `inner` (key 3); `late` (key 4) comes after both in the tree but is
+    // listed first in the children.
+    let mid = keyed(rel(with(at(2), vec![keyed(abs(at(3)), 3)]), None), 2);
+    let root = with(at(1), vec![keyed(rel(at(4), None), 4), mid]);
+    assert_eq!(order(&list(root)), "1 2 3 4");
+}
+
+#[test]
+fn keys_of_zero_keep_the_child_order() {
+    let root = with(at(1), vec![abs(at(2)), rel(at(3), None), abs(at(4))]);
+    assert_eq!(order(&list(root)), "1 2 3 4");
 }

@@ -18,7 +18,7 @@ Last updated: 2026-12-06
   roadmap for what is not included)
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4096 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4131 passed,
   0 failed, 0 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo deny check bans licenses sources` pass.
 - Detailed status and verified results: [docs/ENGINE_ROADMAP.md](docs/ENGINE_ROADMAP.md)
@@ -168,7 +168,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - No standards compliance is claimed. Parser behaviour is checked against a small set of
   html5lib tree-construction tests (vendored from web-platform-tests, plus 48 hand-written cases
   in the same format: 1877 passed, 0 failed, 0 skipped; see the testing document). A vendored
-  subset of 1000 WPT CSS reftests is rendered and compared with a pass-count floor (420 pass; a
+  subset of 1000 WPT CSS reftests is rendered and compared with a pass-count floor (625 pass; a
   measuring tool, see `tests/wpt/README.md`).
 
 ## Security

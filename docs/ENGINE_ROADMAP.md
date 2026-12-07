@@ -5,10 +5,10 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4096 passed, 0
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4131 passed, 0
   failed, 0 ignored. Per crate: lode-css 807, lode-dom 64, lode-fuzz 31, lode-html 111,
-  lode-layout 889, lode-net 232, lode-image 11, lode-paint 377, lode-text 65, lode-js 66,
-  lodestone 1415, lode-shell 28.
+  lode-layout 896, lode-net 232, lode-image 11, lode-paint 381, lode-text 65, lode-js 66,
+  lodestone 1439, lode-shell 28.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -113,7 +113,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - WPT CSS reftest harness: a vendored, script-free subset (1000 tests, pinned commit, `tests/wpt/`)
   is rendered through the public API and compared with its `rel=match` reference (exact, or
   `<meta name=fuzzy>`), with a checked-in pass list and a pass-count floor
-  (`crates/lodestone/tests/wpt_css.rs`). 420 pass today. A measuring tool, not a compliance claim;
+  (`crates/lodestone/tests/wpt_css.rs`). 625 pass today. A measuring tool, not a compliance claim;
   no script, `reftest-wait`, `rel=mismatch` or server tests. **Done**.
 - Foreign-content html5lib cases: **Done** (SVG and MathML insertion, adjustments, breakout,
   integration points, CDATA and fragment contexts all run).
@@ -243,6 +243,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     (`auto`, `content`, lengths, percentages), `flex`, `justify-content`, `align-items` and
     `align-self` are computed (see Layout, Flexbox), as are `flex-wrap` (also in `flex-flow`),
     `align-content`, `order`, `gap`, `row-gap` and `column-gap`.
+  - Font metrics in layout: a face's ascent, descent and line gap are rounded to whole px at the
+    used font size, as browsers do, so `line-height: normal` lines (19 px for 16 px DejaVu Sans)
+    and the boxes under them sit on whole pixels.
   - `white-space` supports `normal`, `nowrap`, `pre`, `pre-wrap`, `pre-line` and `break-spaces`
     (CSS Text 3 §3, §4): `pre-wrap` preserves spaces, tabs (`tab-size`, see below) and line
     feeds but wraps after spaces, and preserved spaces at the end of a line hang (they do not
@@ -667,7 +670,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 - Box generation with anonymous blocks: **Implemented** (minimal scope). Block-in-inline hoists
   the block. Boxes deeper than 256 levels are dropped.
-- CSS 2.1 block layout with margin collapsing: **Implemented** (minimal scope)
+- CSS 2.1 block layout with margin collapsing: **Implemented** (minimal scope). An
+  over-constrained in-flow block width (§10.3.3) gives way on the end side of the containing
+  block's `direction`: the right margin for `ltr`, the left one for `rtl` (block flow only; flex,
+  grid, table and inline-block contexts keep the left-to-right resolution).
 - Block formatting contexts (CSS 2.1 §8.3.1, CSS Display 3 §2.7): **Implemented** for margin
   collapsing. `display: flow-root`, `overflow` other than `visible`/`clip` on either axis,
   `inline-block`, flex items and containers, table cells and out-of-flow boxes (and
@@ -837,8 +843,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   parent's flow order like a block, with its §10.3.5 width (shrink-to-fit when `auto`, auto
   margins 0), placed at the flow position (the top of the next line box) against the left or right
   content edge and below the floats laid out before it that it does not fit beside. Its margins do
-  not collapse, it takes no flow space, it does not advance the parent's height and it adds nothing
-  to the parent's intrinsic widths; at most 128 floats are laid out per block formatting context
+  not collapse, it takes no flow space and it does not advance the parent's height; it counts in
+  the parent's intrinsic widths (its min-content width in the minimum; floats that can sit side by
+  side, not separated by an in-flow block or a `clear`, add up in the maximum), so a shrink-to-fit
+  box holding only floats is as wide as they are; at most 128 floats are laid out per block formatting context
   (`MAX_FLOATS`), further ones stay in flow. A float is a block formatting context root, paints
   in tree order with the in-flow content and is not a containing block. `clear: none | left | right |
   both` (not inherited; `inline-start`/`inline-end` invalid) moves a block-level box or a float so
@@ -862,7 +870,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   text in the same paragraph is placed beside the last line of that text when it fits next to the
   text on it (the text is laid out again around it, at most 256 times per layout pass), otherwise
   below it at the flow position. An in-flow block that establishes a block formatting context
-  (and a flex, grid or table container) is narrowed to the space beside the floats at its top edge
+  (and a flex, grid or table container, and a block-level replaced element) is narrowed to the space beside the floats at its top edge
   (its margin box does not overlap them), or moved below them to the next float bottom where
   its definite width (plus margins) fits; an `auto` width fills the space beside the floats and
   does not go beside a float that leaves none. Deviations: only the floats at the top edge
@@ -905,7 +913,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   inherited; integers beyond the `i32` range clamp to it; fractions are invalid). Paint order per CSS 2.1
   Appendix E inside each stacking context: own background and border, negative layers (lowest
   first), in-flow content, then positioned boxes and `opacity < 1` boxes at layer 0 / `auto` in
-  tree order, then positive layers (ascending); equal layers keep tree order. A positioned box with
+  tree order, then positive layers (ascending); equal layers keep document tree order (every
+  `LayoutBox` carries an `order` key from a DOM walk: element, its `::before`, descendants, its
+  `::after`; layout appends out-of-flow boxes after the in-flow ones of their containing block, so
+  painting sorts each context's layered boxes by `(z-index, order)`, once per context, and hit testing
+  follows the same list). Positioned `::before` / `::after` are out of flow. Flex and grid items reordered
+  by `order` have their keys renumbered into the order-modified order. Limit: floats paint in tree
+  order with the in-flow content (not Appendix E step 5). A positioned box with
   an integer `z-index`, every `position: fixed` or `sticky` box (CSS Positioned Layout 3) and any box
   with `opacity < 1` start a context (an opacity box that is not
   positioned counts as layer 0; its `z-index` is ignored, like on any non-positioned box). A

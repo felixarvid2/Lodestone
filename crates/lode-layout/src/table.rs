@@ -1112,6 +1112,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             x: area.x,
             width: area.width,
             height: None,
+            rtl: false,
         };
         let top: Vec<&BoxNode> = g
             .captions
@@ -1199,6 +1200,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             x: column.0,
             width: column.1,
             height: None,
+            rtl: false,
         };
         let r = self.layout_block(
             cell.node,
@@ -1397,6 +1399,7 @@ fn table_assemble<'b>(
         x: ctx.grid_x,
         width: grid_w,
         height: None,
+        rtl: false,
     };
     column_backgrounds(ctx, &tops, &rh, &mut out.children);
     for group in &ctx.g.groups {
@@ -1482,6 +1485,7 @@ fn background_box(style: &ComputedStyle, rect: Rect) -> LayoutBox {
     LayoutBox {
         kind: BoxKind::AnonymousBlock,
         node: None,
+        order: 0,
         style: s,
         dimensions: Dimensions {
             content: rect,
@@ -1715,6 +1719,7 @@ fn line_box(vertical: bool, line: Line, pos: f32, start: f32, len: f32) -> Layou
     LayoutBox {
         kind: BoxKind::AnonymousBlock,
         node: None,
+        order: 0,
         style,
         dimensions,
         children: Vec::new(),
@@ -1737,6 +1742,7 @@ fn internal_box(
     let mut b = LayoutBox {
         kind: node.kind,
         node: node.node,
+        order: node.order,
         style: internal_style(node),
         dimensions: Dimensions {
             content: Rect {

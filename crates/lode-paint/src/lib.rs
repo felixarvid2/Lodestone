@@ -51,10 +51,10 @@
 //! content shows, unblended and not isolated. `isolation: isolate` on a box that already has a
 //! group (opacity < 1, transform, filter) adds no extra surface.
 //!
-//! Painting order: positioned (`position: relative`) boxes paint in normal tree order; there is
-//! no z-index stacking (a deviation from CSS 2.1 Appendix E). Out-of-flow boxes (`absolute`,
-//! `fixed`) are children of their containing block in the layout tree, so they paint after that
-//! block's own content and in-flow children.
+//! Painting order: CSS 2.1 Appendix E. Positioned boxes and stacking contexts with the same
+//! `z-index` paint in document tree order ([`lode_layout::LayoutBox::order`]), although layout puts
+//! out-of-flow boxes after the in-flow children of their containing block. Floats paint in tree
+//! order with the in-flow blocks (a deviation from Appendix E step 5).
 
 mod background;
 mod background_image;
@@ -1424,8 +1424,10 @@ fn build_lists(
                 }
                 paint_head(&mut out, &mut stack, b, frame, (images, frames));
                 let mut entries = collect_entries(b, frame);
-                // Stable, so equal layers stay in tree order.
-                entries.sort_by_key(|e| e.z);
+                // By layer, then by tree order (`LayoutBox::order`): layout puts out-of-flow
+                // boxes after the in-flow siblings, so the order of the tree is not the document
+                // order. One sort per context; stable for boxes without a key.
+                entries.sort_by_key(|e| (e.z, e.b.order));
                 let first_zero = entries.partition_point(|e| e.z < 0);
                 let first_positive = entries.partition_point(|e| e.z <= 0);
                 let mut above = entries.split_off(first_positive);
@@ -6192,6 +6194,7 @@ mod tests {
             ..Default::default()
         };
         LayoutBox {
+            order: 0,
             kind: BoxKind::Block,
             node: None,
             style: Box::new(style),
