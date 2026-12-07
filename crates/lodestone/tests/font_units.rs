@@ -82,8 +82,8 @@ fn ex_sizes_a_box_by_the_x_height() {
         "<!DOCTYPE html><style>body{margin:0;font:10px serif}\
          div{width:10px;height:10ex;background:#f00}</style><div></div>",
     );
-    // 10ex = 10 * 10 * 1063/2048 = 51.9px: 51 solid rows and a partly covered one (0.5em would
-    // give 50).
+    // 10ex = 10 * 10 * 1063/2048 = 51.9px: the background snaps to device pixels, so 52 rows
+    // (0.5em would give 50).
     let rows = (0..g.height).filter(|&y| is_red(&g, 5, y)).count();
-    assert_eq!(rows, 51);
+    assert_eq!(rows, 52);
 }

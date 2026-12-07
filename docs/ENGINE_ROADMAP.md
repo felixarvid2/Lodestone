@@ -5,10 +5,10 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4131 passed, 0
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4150 passed, 0
   failed, 0 ignored. Per crate: lode-css 807, lode-dom 64, lode-fuzz 31, lode-html 111,
-  lode-layout 896, lode-net 232, lode-image 11, lode-paint 381, lode-text 65, lode-js 66,
-  lodestone 1439, lode-shell 28.
+  lode-layout 897, lode-net 232, lode-image 11, lode-paint 387, lode-text 65, lode-js 66,
+  lodestone 1451, lode-shell 28.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -113,7 +113,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - WPT CSS reftest harness: a vendored, script-free subset (1000 tests, pinned commit, `tests/wpt/`)
   is rendered through the public API and compared with its `rel=match` reference (exact, or
   `<meta name=fuzzy>`), with a checked-in pass list and a pass-count floor
-  (`crates/lodestone/tests/wpt_css.rs`). 625 pass today. A measuring tool, not a compliance claim;
+  (`crates/lodestone/tests/wpt_css.rs`). 636 pass today. A measuring tool, not a compliance claim;
   no script, `reftest-wait`, `rel=mismatch` or server tests. **Done**.
 - Foreign-content html5lib cases: **Done** (SVG and MathML insertion, adjustments, breakout,
   integration points, CDATA and fragment contexts all run).
@@ -848,7 +848,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   side, not separated by an in-flow block or a `clear`, add up in the maximum), so a shrink-to-fit
   box holding only floats is as wide as they are; at most 128 floats are laid out per block formatting context
   (`MAX_FLOATS`), further ones stay in flow. A float is a block formatting context root, paints
-  in tree order with the in-flow content and is not a containing block. `clear: none | left | right |
+  in the float step of its stacking context (above the in-flow blocks' backgrounds, below the inline
+  content) and is not a containing block. `clear: none | left | right |
   both` (not inherited; `inline-start`/`inline-end` invalid) moves a block-level box or a float so
   that its top border edge is below the bottom margin edge of the floats it clears, computed from
   its hypothetical position (where it would be with `clear: none`, after its top margin collapsed
@@ -918,8 +919,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `::after`; layout appends out-of-flow boxes after the in-flow ones of their containing block, so
   painting sorts each context's layered boxes by `(z-index, order)`, once per context, and hit testing
   follows the same list). Positioned `::before` / `::after` are out of flow. Flex and grid items reordered
-  by `order` have their keys renumbered into the order-modified order. Limit: floats paint in tree
-  order with the in-flow content (not Appendix E step 5). A positioned box with
+  by `order` have their keys renumbered into the order-modified order. Floats paint per Appendix E
+  steps 4, 5 and 7: in each context (and in each box that paints atomically: a float, an atomic
+  inline, a positioned box) the in-flow blocks' backgrounds and borders first,
+  then its floats in tree order (each as if it were a stacking context, so a float's own nested floats
+  and blocks paint inside it while its positioned descendants go to the enclosing context), then the
+  inline content (text, markers, atomic inlines, outlines); hit testing follows. A float inside a
+  clipping block stays clipped. Rectangle backgrounds snap to device pixels (as clip edges do).
+  Limit: flex and grid items paint like in-flow blocks (their backgrounds in step 4), not atomically as in Flexbox 1 §4.2; a float that is a stacking context (opacity, transform, ...) or positioned paints with the
+  layer 0 boxes, as the spec says; outlines paint with the inline content of their box, not above
+  everything (step 10). A positioned box with
   an integer `z-index`, every `position: fixed` or `sticky` box (CSS Positioned Layout 3) and any box
   with `opacity < 1` start a context (an opacity box that is not
   positioned counts as layer 0; its `z-index` is ignored, like on any non-positioned box). A
@@ -1064,7 +1073,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     - Backgrounds paint in the CSS 2.1 §17.5.1 order: table, column groups, columns, row groups,
       rows, cells. A column's or column group's background is painted over the cells of its
       column(s) (not over spacing or slots without a cell; a cell that spans rows also covers the
-      spacing between its rows); row and row group backgrounds fill their boxes, so unlike column
+      spacing between its rows); its images are positioned in the whole column or column group
+      (all the columns it covers, over all the rows), not in each run of cells; row and row group
+      backgrounds fill their boxes, so unlike column
       backgrounds they also cover the `border-spacing` and empty slots inside the row.
     - Borders and padding of rows and row groups do not apply in the separated model (no space,
       nothing painted: §17.6.1, §17.5); in the collapsing model the borders of rows, row groups,
@@ -1391,10 +1402,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   opacity layer and `overflow` clip stay, so a descendant with `visibility: visible` still paints
   (faded and clipped as usual).
 - Canvas background propagation (CSS Backgrounds 3 §2.11.2): **Implemented**. The root element's
-  `background-color` (else, for an `<html>` root, `<body>`'s) becomes the display list's canvas
-  colour, which clears the whole frame at any scroll position (white when neither has one); the
-  element that supplied it does not paint it again. Only the colour propagates: a gradient on the
-  root or `<body>` paints inside that element's own box.
+  background (else, only when the root has neither a colour nor an image and is an `<html>` root,
+  `<body>`'s) becomes the canvas: the colour is the display list's canvas colour, which clears the
+  whole frame at any scroll position (white when there is none), and the gradient / `url()` layers
+  are painted over the whole canvas (`viewport` width by document height), positioned in the root
+  element's box (a propagated `<body>` list moves onto the root box in the layout tree); the
+  element that supplied them does not paint them again. A `display: none` root generates no box
+  but its `background-color` still colours the canvas (an image on it paints nothing; its `<body>`
+  is not consulted). Not done: `background-clip` of the root does not apply to the canvas images
+  (they always cover it), `background-attachment` (see below).
 - Gradient backgrounds (`background-image` and the `background` shorthand): `linear-gradient()`, `radial-gradient()`,
   `conic-gradient()` and the three `repeating-` forms: **Partial**.
   CSS Images 3 §3.1: `<angle>` (deg, grad, rad, turn, unitless 0) or `to <side-or-corner>` (default

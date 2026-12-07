@@ -32,10 +32,12 @@ css/CSS2/backgrounds/background-position-125.xht
 css/CSS2/backgrounds/background-position-applies-to-001a.xht
 css/CSS2/backgrounds/background-position-applies-to-002c.xht
 css/CSS2/backgrounds/background-position-applies-to-003b.xht
+css/CSS2/backgrounds/background-position-applies-to-005c.xht
 css/CSS2/backgrounds/background-position-applies-to-006e.xht
 css/CSS2/backgrounds/background-position-applies-to-015.xht
 css/CSS2/backgrounds/background-repeat-002.xht
 css/CSS2/backgrounds/background-repeat-applies-to-014.xht
+css/CSS2/backgrounds/background-root-009.xht
 css/CSS2/backgrounds/background-root-012a.xht
 css/CSS2/backgrounds/background-root-012b.xht
 css/CSS2/backgrounds/background-root-023.xht
@@ -43,9 +45,11 @@ css/CSS2/borders/border-bottom-applies-to-009.xht
 css/CSS2/borders/border-bottom-color-applies-to-006.xht
 css/CSS2/borders/border-bottom-width-001.xht
 css/CSS2/borders/border-bottom-width-005.xht
+css/CSS2/borders/border-bottom-width-017.xht
 css/CSS2/borders/border-bottom-width-034.xht
 css/CSS2/borders/border-bottom-width-056.xht
 css/CSS2/borders/border-bottom-width-067.xht
+css/CSS2/borders/border-bottom-width-072.xht
 css/CSS2/borders/border-bottom-width-081.xht
 css/CSS2/borders/border-color-applies-to-005.xht
 css/CSS2/borders/border-left-style-005.xht
@@ -70,6 +74,7 @@ css/CSS2/borders/border-right-width-069.xht
 css/CSS2/borders/border-top-applies-to-003.xht
 css/CSS2/borders/border-top-applies-to-012.xht
 css/CSS2/borders/border-top-width-004.xht
+css/CSS2/borders/border-top-width-018.xht
 css/CSS2/borders/border-top-width-applies-to-005.xht
 css/CSS2/box-display/anonymous-box-generation-001.xht
 css/CSS2/box-display/anonymous-inline-whitespace-001.xht
@@ -102,6 +107,7 @@ css/CSS2/box-display/display-none-003.xht
 css/CSS2/box-display/inline-block-after-block-in-inline-with-intervening-float.html
 css/CSS2/box-display/inline-text-after-block-in-inline-with-intervening-float.html
 css/CSS2/box-display/multiple-block-in-inlines-margins-collapse.html
+css/CSS2/box-display/root-box-003.xht
 css/CSS2/box-display/three-block-in-inlines-cascading-margins.html
 css/CSS2/box/ltr-basic.xht
 css/CSS2/box/negative-margin-end-inline-block-no-wrap.html
@@ -135,7 +141,9 @@ css/CSS2/floats-clear/clear-applies-to-000.xht
 css/CSS2/floats-clear/clear-applies-to-005.xht
 css/CSS2/floats-clear/clear-applies-to-014.xht
 css/CSS2/floats-clear/clear-clearance-calculation-001.xht
+css/CSS2/floats-clear/clear-default-inheritance-001.xht
 css/CSS2/floats-clear/clear-float-006.xht
+css/CSS2/floats-clear/clear-initial-001.xht
 css/CSS2/floats-clear/clearance-006.xht
 css/CSS2/floats-clear/float-applies-to-006.xht
 css/CSS2/floats-clear/float-applies-to-012.xht
@@ -178,6 +186,7 @@ css/CSS2/floats/new-fc-beside-float-with-min-width.html
 css/CSS2/floats/non-overhanging-float-paint-order.html
 css/CSS2/floats/overflow-scroll-float-paint-order.html
 css/CSS2/generated-content/after-content-display-012.xht
+css/CSS2/generated-content/before-after-011.xht
 css/CSS2/generated-content/before-content-display-002.xht
 css/CSS2/generated-content/before-content-display-009.xht
 css/CSS2/generated-content/before-content-display-013.xht
@@ -226,6 +235,7 @@ css/CSS2/linebox/vertical-align-applies-to-004.xht
 css/CSS2/linebox/vertical-align-applies-to-006.xht
 css/CSS2/linebox/vertical-align-applies-to-009.xht
 css/CSS2/linebox/vertical-align-applies-to-012.xht
+css/CSS2/linebox/vertical-align-baseline-003.xht
 css/CSS2/lists/counter-increment-014.xht
 css/CSS2/lists/counter-increment-020.xht
 css/CSS2/lists/counter-increment-032.xht
@@ -308,6 +318,7 @@ css/CSS2/normal-flow/max-height-072.xht
 css/CSS2/normal-flow/max-height-079.xht
 css/CSS2/normal-flow/max-width-003.xht
 css/CSS2/normal-flow/max-width-012.xht
+css/CSS2/normal-flow/max-width-014.xht
 css/CSS2/normal-flow/max-width-016.xht
 css/CSS2/normal-flow/max-width-058.xht
 css/CSS2/normal-flow/max-width-060.xht

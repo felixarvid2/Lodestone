@@ -1385,7 +1385,7 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   CSP `frame-src`/`child-src`, embedder policy per hop, referrer rules, `X-Frame-Options`; hit
   testing reports `HitTestResult::frame`, the wheel scrolls the innermost frame first. Caps: 8
   levels, 64 frames per page, ancestor-URL recursion guard, 2 s network budget per sync.
-- [ ] `<iframe>` part 2: follow link clicks inside a frame (navigate the frame for `_self`/no
+- [ ] (claimed: claude) `<iframe>` part 2: follow link clicks inside a frame (navigate the frame for `_self`/no
   target, `name`/`target` for named frames), fetch `http(s)` frames on the worker pool in
   `LoadMode::Deferred` instead of the embedder thread, and report blocked frames through
   `ViewEvent::ResourceBlocked`.
@@ -1416,27 +1416,41 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   layered entries by `(z-index, order)`, so absolute boxes no longer paint over later relative
   siblings; hit testing follows. Positioned block/flex/grid `::before`/`::after` are out of flow.
   Flex/grid `order` renumbers the keys of moved items.
-- [ ] (claimed: claude) Float paint order: floats paint in tree order with the in-flow blocks instead of after the
-  in-flow block backgrounds (CSS 2.1 Appendix E step 5), so a later block's background covers an
-  earlier float (WPT `clear-initial-001`, `clear-default-inheritance-001`, `margin-collapse-033`).
+- [x] Float paint order.
+  Done: each stacking context (and each float, atomic inline and `z-index: auto` positioned box)
+  paints in-flow block backgrounds and borders (CSS 2.1 Appendix E step 4), then its floats in
+  tree order as pseudo stacking contexts (step 5), then inline content (step 7); hit testing
+  follows. Solid background rectangles snap to device pixels. WPT 625 -> 633. Not done: flex and
+  grid items paint like in-flow blocks rather than atomically; outlines paint with their box's
+  inline content rather than last (step 10); `margin-collapse-033` still fails.
 - [ ] Paint edge coverage: a border box and a background rect at the same fractional position get
   different anti-aliasing, and overlapping fractional rects leave a fringe (WPT
   `collapsing-border-model-*`, `border-collapse-offset-002`, `box-shadow-table-border-collapse-001`).
   Decide on pixel snapping for box edges.
-- [ ] Fixed table layout: clamp a cell whose padding and border exceed its column width to the
+- [ ] (claimed: claude) Fixed table layout: clamp a cell whose padding and border exceed its column width to the
   column (WPT `fixed-table-layout-025`).
-- [ ] (claimed: claude) Backgrounds the WPT subset shows wrong since XHTML parsing: the root background when the
-  root is `display: none` (`root-box-003`), `background: inherit` with `currentColor`
-  (`t44-currentcolor-inherited-c`), `background-position` on several element types
-  (`background-position-applies-to-*`), `rgba()` with alpha on backgrounds (`t422-rgba-a0.6-a`).
+- [x] Backgrounds the WPT subset showed wrong.
+  Done: a `display: none` root still colours the canvas, the canvas background (colour and image
+  layers) propagates from the root or else the body per CSS Backgrounds 3 §2.11.2 with image
+  layers painted over the whole canvas, and `<col>`/`<colgroup>` images are positioned in the whole
+  column or group. WPT 625 -> 628. `t44-currentcolor-inherited-c`, `t422-rgba-a0.6-a` and the other
+  `background-position-applies-to-*` tests already passed.
+- [ ] (claimed: claude) `background-attachment: fixed | local` (ignored today; `fixed` needs scroll-dependent
+  painting): WPT `background-attachment-applies-to-006`/`007`, `background-origin-006`,
+  `background-image-cover-attachment-001`, `background-attachment-local-hidden`.
+- [ ] `background-clip: text`, `calc()` in gradient positions and `round()` with percentages in
+  `background-size` (WPT `clip-text-on-body-not-propagated-to-root`,
+  `calc-background-image-gradient-1`, `calc-background-size-round-percentage`).
+- [ ] Flex and grid items paint atomically (Flexbox 1 §4.2, like inline-blocks), keeping
+  contained flex/grid containers' overflowing items under later blocks (`container_units` tests).
 - [x] WPT-driven fixes, margin collapsing and clearance.
   Done: floats count in their parent's min/max-content widths, block-level replaced elements
   avoid floats like BFC roots, the over-constrained width solves with the margin at the end of the
   containing block's `direction`, and (adopted by the lead) font ascent, descent and line gap are
   rounded to whole px as in browsers. WPT 424 -> 625 of 1000; `margin-padding-clear` 3 -> 34/37.
-- [ ] The static position of an absolutely positioned first child includes a pending top margin
+- [ ] (claimed: claude) The static position of an absolutely positioned first child includes a pending top margin
   that later collapses through the parent (WPT `margin-bottom-104`).
-- [ ] `ex` and `ch` use the bundled DejaVu ratios even when a web font (Ahem) is used; they need
+- [ ] (claimed: claude) `ex` and `ch` use the bundled DejaVu ratios even when a web font (Ahem) is used; they need
   the used font's metrics at layout time (WPT `padding-bottom-083`, `padding-right-084`,
   `height-083`).
 - [ ] WPT-driven fixes: pick a failing group from `LODE_WPT_VERBOSE=1` output (tables and

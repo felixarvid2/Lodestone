@@ -369,3 +369,61 @@ fn keys_of_zero_keep_the_child_order() {
     let root = with(at(1), vec![abs(at(2)), rel(at(3), None), abs(at(4))]);
     assert_eq!(order(&list(root)), "1 2 3 4");
 }
+
+fn float(mut b: LayoutBox) -> LayoutBox {
+    b.style.float = lode_css::Float::Left;
+    b
+}
+
+#[test]
+fn floats_paint_after_the_in_flow_blocks_of_their_context() {
+    // Appendix E: block backgrounds (4), then floats (5): the float comes first in the tree but
+    // paints above the later blocks 3 and 4.
+    let root = with(at(1), vec![float(at(2)), at(3), at(4)]);
+    assert_eq!(order(&list(root)), "1 3 4 2");
+}
+
+#[test]
+fn floats_paint_in_tree_order_and_nested_floats_inside_their_float() {
+    // 3 sits inside the float 2: it is painted by 2 (after 2's own background and block 4), not
+    // by the root.
+    let outer = float(with(at(2), vec![float(at(3)), at(4)]));
+    let root = with(at(1), vec![outer, float(at(5)), at(6)]);
+    assert_eq!(order(&list(root)), "1 6 2 4 3 5");
+}
+
+#[test]
+fn a_float_in_a_nested_block_still_paints_above_later_blocks() {
+    let root = with(
+        at(1),
+        vec![with(at(2), vec![float(at(3))]), with(at(4), vec![at(5)])],
+    );
+    assert_eq!(order(&list(root)), "1 2 4 5 3");
+}
+
+#[test]
+fn positioned_boxes_inside_a_float_paint_in_the_parent_context() {
+    // The positioned 3 inside the float 2 paints in the layer 0 step of the root, after the
+    // float and after the blocks.
+    let f = float(with(at(2), vec![rel(at(3), None), at(4)]));
+    let root = with(at(1), vec![f, at(5)]);
+    assert_eq!(order(&list(root)), "1 5 2 4 3");
+}
+
+#[test]
+fn a_float_inside_an_overflow_clip_stays_clipped_and_above_later_blocks() {
+    let mut clip = at(2);
+    clip.style.overflow_x = Overflow::Hidden;
+    clip.style.overflow_y = Overflow::Hidden;
+    let root = with(at(1), vec![with(clip, vec![float(at(3))]), at(4)]);
+    assert_eq!(order(&list(root)), "1 2 4 { 3 }");
+}
+
+#[test]
+fn a_positioned_box_with_a_float_paints_the_float_inside_itself() {
+    // The relative box 2 paints atomically in layer 0: its float 3 is above its own block 4 but
+    // the root's later layer-0 box 5 stays above all of them.
+    let p = rel(with(at(2), vec![float(at(3)), at(4)]), None);
+    let root = with(at(1), vec![p, rel(at(5), None)]);
+    assert_eq!(order(&list(root)), "1 2 4 3 5");
+}

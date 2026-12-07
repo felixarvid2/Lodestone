@@ -518,7 +518,14 @@ pub(crate) fn layout_images<T: TextSystem>(
             propagate_overflow(doc, styles, r);
             propagate_background(doc, styles, r)
         }
-        None => Color::WHITE,
+        // A `display: none` root generates no box, but its background still colours the canvas
+        // (the WPT `root-box-003` behaviour; the `<body>` is not consulted: it has no box).
+        None => doc
+            .document_element()
+            .and_then(|r| styles.get(r))
+            .map(|s| s.background_color)
+            .filter(|c| !c.is_transparent())
+            .unwrap_or(Color::WHITE),
     };
     let content_bottom = root.as_ref().map_or(0.0, |r| {
         let m = r.dimensions.margin_box();
@@ -623,36 +630,45 @@ pub(crate) fn translate(b: &mut LayoutBox, dx: f32, dy: f32) {
     }
 }
 
-/// CSS Backgrounds 3 §2.11.2: picks the canvas background (the root's, else for
-/// an HTML root the `<body>`'s, else white) and makes the box that supplied it
-/// transparent so it is not painted a second time.
+/// CSS Backgrounds 3 §2.11.2: picks the canvas background (the root's, else, when the root has
+/// no background colour and no image and is an HTML root, the `<body>`'s, else white) and moves
+/// it off the box that supplied it so it is not painted a second time.
+///
+/// The colour is returned. The images stay on the root box: the painter draws a root box's
+/// background images over the whole canvas, positioned in the root element's box. A `<body>`
+/// image layer list is therefore moved onto the root box (whose own list is empty then).
 fn propagate_background(
     doc: &lode_dom::Document,
     styles: &lode_css::StyledDocument,
     root_box: &mut LayoutBox,
 ) -> Color {
-    let colour = |n: NodeId| {
+    let visible = |n: NodeId| {
         styles
             .get(n)
             .filter(|s| s.display != lode_css::Display::None)
-            .map(|s| s.background_color)
-            .filter(|c| !c.is_transparent())
+    };
+    let has_background = |s: &ComputedStyle| {
+        !s.background_color.is_transparent() || lode_css::paints_background_image(s)
     };
     let Some(root) = doc.document_element() else {
         return Color::WHITE;
     };
-    if let Some(c) = colour(root) {
+    if visible(root).is_some_and(has_background) {
+        let c = root_box.style.background_color;
         root_box.style.background_color = Color::TRANSPARENT;
-        return c;
+        return if c.is_transparent() { Color::WHITE } else { c };
     }
     if doc.is_element(root, "html")
         && let Some(body) = doc.body()
-        && let Some(c) = colour(body)
+        && visible(body).is_some_and(has_background)
+        && let Some(b) = root_box.children.iter_mut().find(|b| b.node == Some(body))
     {
-        if let Some(b) = root_box.children.iter_mut().find(|b| b.node == Some(body)) {
-            b.style.background_color = Color::TRANSPARENT;
-        }
-        return c;
+        let c = b.style.background_color;
+        b.style.background_color = Color::TRANSPARENT;
+        root_box.style.background_image = std::mem::take(&mut b.style.background_image);
+        root_box.style.background_urls = std::mem::take(&mut b.style.background_urls);
+        root_box.style.background_layers = std::mem::take(&mut b.style.background_layers);
+        return if c.is_transparent() { Color::WHITE } else { c };
     }
     Color::WHITE
 }
