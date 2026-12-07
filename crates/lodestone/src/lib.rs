@@ -929,6 +929,7 @@ impl Page {
                 policy: self.policy.as_ref(),
                 referrer_policy: self.referrer_policy,
                 chain: &chain,
+                origins: &chain,
                 depth: 0,
                 path: &[],
             };
@@ -1487,7 +1488,11 @@ impl View {
         if let Some(page) = &mut self.page {
             page.images.cancel_pending();
             page.fonts.cancel_pending();
-            released |= page.subframes.cancel_pending();
+            if page.subframes.cancel_pending() {
+                // Frames' images and faces that were pending stay broken: restyle them.
+                page.frames_stale = true;
+                released = true;
+            }
             // Pending stylesheets are given up too: they count as failed and the page paints
             // with the sheets that arrived.
             if page.sheet_cache.cancel_pending() {
@@ -2127,7 +2132,12 @@ impl View {
         let mut arrived = false;
         while let Some(result) = self.net.try_recv_image() {
             if let Some(page) = &mut self.page {
-                arrived |= page.images.apply(result);
+                if result.generation() == page.images.generation() {
+                    arrived |= page.images.apply(result);
+                } else {
+                    // An image of a frame's document, or of a page that is gone.
+                    page.frames_stale |= page.subframes.apply_image(result);
+                }
             }
         }
         if arrived && let Some(page) = &mut self.page {
@@ -2173,7 +2183,12 @@ impl View {
         let mut arrived = false;
         while let Some(result) = self.net.try_recv_font() {
             if let Some(page) = &mut self.page {
-                arrived |= page.fonts.apply(result);
+                if result.generation() == page.fonts.generation() {
+                    arrived |= page.fonts.apply(result);
+                } else {
+                    // A face of a frame's document, or of a page that is gone.
+                    page.frames_stale |= page.subframes.apply_font(result);
+                }
             }
         }
         if arrived && let Some(page) = &mut self.page {
@@ -2196,8 +2211,10 @@ impl View {
         let Some(page) = &mut self.page else {
             return;
         };
-        let (nav, blocked) = (page.nav, page.images.take_blocked());
-        let blocked_fonts = page.fonts.take_blocked();
+        let (nav, mut blocked) = (page.nav, page.images.take_blocked());
+        let mut blocked_fonts = page.fonts.take_blocked();
+        page.subframes
+            .take_blocked(&mut blocked, &mut blocked_fonts);
         let Some(nav) = nav else {
             return;
         };
@@ -2848,10 +2865,8 @@ impl View {
         let frame_env = frames::FrameEnv {
             fetcher: self.net.fetcher.clone(),
             policy: self.net.policy.clone(),
-            image_net: images::ImageNet {
-                fetcher: None,
-                ..self.net.image_net()
-            },
+            image_net: self.net.image_net(),
+            font_net: self.net.font_net(),
             allow_file: self.engine_config.allow_file_urls,
             max_document_bytes: self.engine_config.max_document_bytes,
             dpr: self.viewport.scale_factor,

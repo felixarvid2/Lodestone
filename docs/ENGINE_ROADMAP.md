@@ -1298,14 +1298,24 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     frame at the next rendering update. A primary press focuses the nearest focusable element of
     that frame and clears the page's and every other frame's focus; only one document has focus,
     so `focused_id` and `has_focus` report the frame's too.
+    Parts 3f to 3h: a frame's own `@font-face` faces (declared by its own sheets, loaded through
+    the frame's policy, base URL, CSP and referrer, fetched on the worker pool and waited for by
+    `LoadFinished` like the page's; the face lives in a context linked to the page's, so it never
+    matches text of another document and the page paints it), `http(s)` images in a frame
+    (`<img>`, `srcset`, `background-image`; the frame's CSP, referrer, embedder policy and
+    `ResourceBlocked`; the page's async image loader, so `pending_subresources` and `stop` cover
+    them) and CSP `frame-ancestors` (header only, checked against the origin of every embedding
+    document, the page down to the parent; a blocked frame stays empty and is reported with
+    `ResourceBlocked`; it supersedes `X-Frame-Options`).
   - `<iframe>` not supported: scripts and `sandbox` (parsed, no effect: no script runs
     anywhere), `allow`, frame history, form submission, `<area>` and downloads from a frame's
     link, keyboard activation of a frame's link, a fragment on a navigated frame's URL (dropped),
     `loading`, selection, find, keyboard input (no key scrolling of a frame
-    or its containers, no Tab into a frame), scrollbars inside a frame, a frame's own web fonts
-    and `http(s)` images, the horizontal offset of a frame (its own containers do scroll
-    horizontally), `frame-ancestors`, a `display: none` iframe (no box, no load), and a
-    frame's own `<link>` sheets on the worker pool (they load on the embedder thread).
+    or its containers, no Tab into a frame), scrollbars inside a frame, the horizontal offset of
+    a frame (its own containers do scroll horizontally), `frame-ancestors` for `data:`, `file:`
+    and `srcdoc` frames (they have no response headers), a `display: none` iframe (no box, no
+    load), a frame's own `<link>` sheets on the worker pool (they load on the embedder thread),
+    and the frame's image counts in `View::image_stats` / `font_stats` (those report the page).
 
 ### Paint
 

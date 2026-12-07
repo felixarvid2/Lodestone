@@ -318,6 +318,7 @@ impl NetState {
             policy: self.policy.clone(),
             hub: Arc::clone(&self.hub),
             tx: self.image_tx.clone(),
+            top_url: None,
         }
     }
 
@@ -345,6 +346,7 @@ impl NetState {
             policy: self.policy.clone(),
             hub: Arc::clone(&self.hub),
             tx: self.font_tx.clone(),
+            top_url: None,
         }
     }
 

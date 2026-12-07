@@ -962,8 +962,27 @@ redirect hop) and the embedder's `ResourcePolicy` (asked with `Destination::Fram
 load makes no request. A `srcdoc` or `about:blank` frame keeps its parent's URL for policy checks,
 its CSP and its Referrer Policy (it cannot widen them; its own `<meta>` policies only add), so a
 `srcdoc` cannot reach `file:` from an `https:` page. `X-Frame-Options` `DENY` and `SAMEORIGIN` are
-honoured; CSP `frame-ancestors` is not (no support in the CSP parser). The frame's own
-subresources are checked against the frame's CSP and the same embedder policy as the page's.
+honoured unless the response has a `frame-ancestors` directive, which then supersedes them (CSP 3
+section 6.4.2). `frame-ancestors` comes from `Content-Security-Policy` response headers only (a
+`<meta>` one is dropped by the parser) and must allow every embedding document, from the page
+down to the parent: each ancestor is matched by its origin (a `srcdoc` or `about:blank` ancestor
+stands for its parent's), `'self'` is the framed document's own origin, a source with a path
+never matches, and a `data:` ancestor matches only an explicit `data:` source. A blocked frame
+makes its request (the policy is in the response) but is never parsed, and is reported with
+`ResourceBlocked`. A header over the size cap, a policy with too many directives and a directive
+with too many sources all fail closed (`'none'`), and the 17th and later policies of a response
+count as one `'none'` list. `data:`, `file:` and `srcdoc` frames have no response headers and no
+ancestor check. The frame's own
+subresources (stylesheets, images, `@font-face` fonts) are checked against the frame's CSP and the
+same embedder policy as the page's, with the frame's URL as the document URL (a frame's request
+has the page as its top-level URL); they are fetched by the page's image and font loaders on the
+worker pool, so the page's per-view concurrency limit, request cap, byte caps and cancellation
+(`stop`, a page that goes away) apply to them as to the page's own. A frame's `@font-face`
+faces are registered in a context of their own: they are never matched by another document's
+text, and the page's context only resolves their ids to paint the frame (191 live frame
+contexts at most; one more accepts no face). Caps: every frame document has its own declared-face
+cap (256) and request cap (1024), so the total work of a page is bounded by the 64-frame cap
+times those, and by the shared worker pool.
 `sandbox` is parsed by nothing: no script runs anywhere, so there is nothing to restrict (forms
 inside a frame are not handled).
 

@@ -40,7 +40,11 @@
 //! page's shaped-text cache is dropped then.
 //!
 //! **Scope.** Every page has its own [`FontContext`] fork: faces of one page never reach another
-//! page or view. Limits: [`MAX_DECLARED_FACES`] rules, [`limits::MAX_FONT_BYTES`] per font,
+//! page or view. A frame's document has its
+//! own loader too ([`PageFonts::for_frame`], a context linked to the page's so that the page can paint
+//! it, see `FontContext::fork_linked`): its faces are matched by its own text only, and its
+//! requests use its CSP, base URL and referrer. Limits: [`MAX_DECLARED_FACES`] rules,
+//! [`limits::MAX_FONT_BYTES`] per font,
 //! [`limits::MAX_FONTS_TOTAL_BYTES`] of encoded font data per page, at most
 //! [`limits::MAX_SUBRESOURCE_REQUESTS`] source attempts per page and
 //! `MAX_CONCURRENT_FETCHES_PER_VIEW` fetches in flight (font fetches have their own slots).
@@ -167,6 +171,9 @@ pub(crate) struct FontNet {
     pub(crate) policy: Option<Arc<dyn ResourcePolicy>>,
     pub(crate) hub: Arc<WakeHub>,
     pub(crate) tx: Sender<FontResult>,
+    /// The top-level document of the requests when it is not the loader's own (a frame's
+    /// document loads for the page that holds it); `None`: the loader's document.
+    pub(crate) top_url: Option<Url>,
 }
 
 /// A worker's answer for one `src` entry of one rule.
@@ -176,6 +183,13 @@ pub(crate) struct FontResult {
     source: usize,
     encoded: u64,
     outcome: FontOutcome,
+}
+
+impl FontResult {
+    /// The loader (page or frame document) that started the fetch.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
 }
 
 enum FontOutcome {
@@ -251,10 +265,30 @@ impl PageFonts {
         fonts: &FontContext,
         document_url: &Url,
         allow_file: bool,
+        net: (Option<FontNet>, ReferrerPolicy),
+    ) -> PageFonts {
+        PageFonts::with_context(Arc::new(fonts.fork()), document_url, allow_file, net)
+    }
+
+    /// A loader for the document of a frame: its faces live in a context linked to the page's
+    /// (`page_fonts`), which paints the frame's text ([`FontContext::fork_linked`]).
+    pub(crate) fn for_frame(
+        page_fonts: &FontContext,
+        document_url: &Url,
+        allow_file: bool,
+        net: (Option<FontNet>, ReferrerPolicy),
+    ) -> PageFonts {
+        PageFonts::with_context(page_fonts.fork_linked(), document_url, allow_file, net)
+    }
+
+    fn with_context(
+        ctx: Arc<FontContext>,
+        document_url: &Url,
+        allow_file: bool,
         (net, referrer_policy): (Option<FontNet>, ReferrerPolicy),
     ) -> PageFonts {
         PageFonts {
-            ctx: Arc::new(fonts.fork()),
+            ctx,
             stats: FontStats::default(),
             document_url: document_url.clone(),
             referrer_policy,
@@ -311,6 +345,11 @@ impl PageFonts {
             .iter()
             .filter(|d| d.status == Status::Loading)
             .count();
+    }
+
+    /// Identifies this loader's results ([`FontResult::generation`]).
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Rules with a fetch queued or running.
@@ -537,6 +576,7 @@ impl PageFonts {
                 self.generation,
                 (
                     self.document_url.clone(),
+                    net.top_url.clone(),
                     next.fetch_url,
                     self.referrer_policy,
                 ),
@@ -579,7 +619,7 @@ fn fetch_job(
     (hub, tx): (Arc<WakeHub>, Sender<FontResult>),
     cancel: CancelToken,
     generation: u64,
-    (document_url, fetch_url, referrer_policy): (Url, Url, ReferrerPolicy),
+    (document_url, top_url, fetch_url, referrer_policy): (Url, Option<Url>, Url, ReferrerPolicy),
     (rule, source): (usize, usize),
 ) -> Job {
     Box::new(move || {
@@ -588,7 +628,7 @@ fn fetch_job(
             fetch_font(
                 &*fetcher,
                 policy.as_deref(),
-                &document_url,
+                (&document_url, top_url.as_ref()),
                 &fetch_url,
                 referrer_policy,
                 &cancel,
@@ -618,7 +658,7 @@ fn fetch_job(
 fn fetch_font(
     fetcher: &dyn Fetcher,
     policy: Option<&dyn ResourcePolicy>,
-    document_url: &Url,
+    (document_url, top_url): (&Url, Option<&Url>),
     url: &Url,
     referrer_policy: ReferrerPolicy,
     cancel: &CancelToken,
@@ -635,7 +675,7 @@ fn fetch_font(
     // cross-origin font without a passing CORS check fails like any failed load (the next
     // `src` entry, else the fallback faces). `data:` and `file:` fonts never get here.
     let mut request = request.with_cors(CredentialsMode::SameOrigin);
-    request.top_level_url = Some(document_url.clone());
+    request.top_level_url = Some(top_url.unwrap_or(document_url).clone());
     request.headers.push((
         "Accept".into(),
         "font/woff2,font/woff,font/ttf,font/otf,*/*;q=0.5".into(),
