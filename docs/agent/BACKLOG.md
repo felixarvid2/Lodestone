@@ -1435,7 +1435,7 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   layers painted over the whole canvas, and `<col>`/`<colgroup>` images are positioned in the whole
   column or group. WPT 625 -> 628. `t44-currentcolor-inherited-c`, `t422-rgba-a0.6-a` and the other
   `background-position-applies-to-*` tests already passed.
-- [ ] `background-attachment: fixed | local` (ignored today; `fixed` needs scroll-dependent
+- [ ] (claimed: claude) `background-attachment: fixed | local` (ignored today; `fixed` needs scroll-dependent
   painting): WPT `background-attachment-applies-to-006`/`007`, `background-origin-006`,
   `background-image-cover-attachment-001`, `background-attachment-local-hidden`.
 - [ ] `background-clip: text`, `calc()` in gradient positions and `round()` with percentages in
