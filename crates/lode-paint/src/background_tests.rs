@@ -187,6 +187,7 @@ fn tiled(rect_: Rect, tile: Rect, tiling: Tiling) -> DisplayItem {
                 color: Color::rgb(0, 0, 255),
             },
         ],
+        fixed: false,
     }
 }
 
@@ -373,4 +374,115 @@ mod image_sizes {
             None
         );
     }
+}
+
+/// A solid red gradient tile at `tile` (viewport coordinates when `fixed`), painted in `rect`.
+fn solid_tile(rect_: Rect, tile: Rect, fixed: bool) -> DisplayItem {
+    let red = ColorStop {
+        offset: 0.0,
+        color: Color::rgb(255, 0, 0),
+    };
+    DisplayItem::Gradient {
+        rect: rect_,
+        tile,
+        tiling: Tiling {
+            step_x: tile.width,
+            step_y: tile.height,
+            repeat_x: false,
+            repeat_y: false,
+        },
+        radii: CornerRadii::ZERO,
+        shape: GradientShape::Linear {
+            start: Point {
+                x: tile.x,
+                y: tile.y,
+            },
+            end: Point {
+                x: tile.x + tile.width,
+                y: tile.y,
+            },
+        },
+        repeat: false,
+        stops: vec![
+            red,
+            ColorStop {
+                offset: 1.0,
+                color: Color::rgb(255, 0, 0),
+            },
+        ],
+        fixed,
+    }
+}
+
+fn rect_at(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect {
+        x,
+        y,
+        width: w,
+        height: h,
+    }
+}
+
+#[test]
+fn fixed_gradient_follows_the_scroll_offset() {
+    // The painting area is 50px wide and 400px tall in the document; the tile is at viewport
+    // (10, 10), 20x20.
+    let list = DisplayList {
+        background: Color::WHITE,
+        items: vec![solid_tile(
+            rect_at(0.0, 0.0, 50.0, 400.0),
+            rect_at(10.0, 10.0, 20.0, 20.0),
+            true,
+        )],
+    };
+    let fonts = FontContext::with_bundled_fonts();
+    let index = DisplayIndex::build(&list);
+    for y in [0.0, 25.0, 300.0] {
+        let scroll = Point { x: 0.0, y };
+        let plain = rasterize_viewport(&list, &fonts, 60, 100, 1.0, scroll);
+        let indexed = rasterize_viewport_indexed(&list, &index, &fonts, 60, 100, 1.0, scroll);
+        assert_eq!(plain, indexed, "scroll {y}");
+        assert_eq!(plain.pixel(15, 15), [255, 0, 0, 255], "scroll {y}");
+        assert_eq!(plain.pixel(29, 29), [255, 0, 0, 255], "scroll {y}");
+        assert_eq!(plain.pixel(9, 15), [255, 255, 255, 255], "scroll {y}");
+        assert_eq!(plain.pixel(15, 31), [255, 255, 255, 255], "scroll {y}");
+        // Clipped to the painting area (50px wide).
+        assert_eq!(plain.pixel(55, 15), [255, 255, 255, 255], "scroll {y}");
+    }
+}
+
+#[test]
+fn a_scrolling_gradient_tile_moves_with_the_page() {
+    let list = DisplayList {
+        background: Color::WHITE,
+        items: vec![solid_tile(
+            rect_at(0.0, 0.0, 50.0, 400.0),
+            rect_at(10.0, 110.0, 20.0, 20.0),
+            false,
+        )],
+    };
+    let fonts = FontContext::with_bundled_fonts();
+    let img = rasterize_viewport(&list, &fonts, 60, 100, 1.0, Point { x: 0.0, y: 100.0 });
+    assert_eq!(img.pixel(15, 15), [255, 0, 0, 255]);
+    let img = rasterize_viewport(&list, &fonts, 60, 100, 1.0, Point { x: 0.0, y: 0.0 });
+    assert_eq!(img.pixel(15, 15), [255, 255, 255, 255]);
+}
+
+#[test]
+fn fixed_gradient_follows_the_horizontal_scroll_and_the_scale() {
+    let list = DisplayList {
+        background: Color::WHITE,
+        items: vec![solid_tile(
+            rect_at(0.0, 0.0, 400.0, 50.0),
+            rect_at(10.0, 10.0, 20.0, 20.0),
+            true,
+        )],
+    };
+    let fonts = FontContext::with_bundled_fonts();
+    // Scale 2, scrolled 100 px right: the tile is at device (20, 20)..(60, 60).
+    let img = rasterize_viewport(&list, &fonts, 120, 100, 2.0, Point { x: 100.0, y: 0.0 });
+    assert_eq!(img.pixel(25, 25), [255, 0, 0, 255]);
+    assert_eq!(img.pixel(58, 58), [255, 0, 0, 255]);
+    assert_eq!(img.pixel(15, 25), [255, 255, 255, 255]);
+    assert_eq!(img.pixel(62, 25), [255, 255, 255, 255]);
 }

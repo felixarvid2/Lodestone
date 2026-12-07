@@ -220,8 +220,93 @@ fn shorthand_components() {
     );
     assert_eq!(l.position, pos(0.0, 0.0, 0.0, 0.0));
     assert_eq!(l.origin, PaddingBox);
-    // Attachment keywords parse and are ignored.
-    assert!(layer(&one("background: fixed linear-gradient(red, blue)"), 0).has_image);
+    // The attachment keyword is part of the layer, in any position.
+    let s = one("background: fixed linear-gradient(red, blue)");
+    assert!(layer(&s, 0).has_image);
+    assert_eq!(layer(&s, 0).attachment, BackgroundAttachment::Fixed);
+    let s = one("background: linear-gradient(red, blue) no-repeat 3px 4px local content-box");
+    assert_eq!(layer(&s, 0).attachment, BackgroundAttachment::Local);
+    assert_eq!(layer(&s, 0).origin, ContentBox);
+    // Not given: it resets to `scroll`.
+    let s = one("background-attachment: fixed; background: linear-gradient(red, blue)");
+    assert_eq!(layer(&s, 0).attachment, BackgroundAttachment::Scroll);
+    // One per layer.
+    let s = one("background: url(a.png) fixed, linear-gradient(red, blue) local, red scroll");
+    let kinds: Vec<_> = s.background_layers.iter().map(|l| l.attachment).collect();
+    assert_eq!(
+        kinds,
+        [
+            BackgroundAttachment::Fixed,
+            BackgroundAttachment::Local,
+            BackgroundAttachment::Scroll
+        ]
+    );
+    // Twice in a layer is invalid.
+    let s =
+        one("background-attachment: local; background: fixed scroll linear-gradient(red, blue)");
+    assert_eq!(layer(&s, 0).attachment, BackgroundAttachment::Local);
+}
+
+#[test]
+fn background_attachment_values() {
+    use BackgroundAttachment::{Fixed, Local, Scroll};
+    let kinds = |s: &ComputedStyle| -> Vec<BackgroundAttachment> {
+        s.background_layers.iter().map(|l| l.attachment).collect()
+    };
+    let img = "background-image: linear-gradient(red, blue), linear-gradient(blue, red), \
+               linear-gradient(red, red)";
+    assert_eq!(kinds(&one("color: red")), [Scroll]);
+    assert_eq!(kinds(&one("background-attachment: fixed")), [Fixed]);
+    assert_eq!(kinds(&one("background-attachment: LOCAL")), [Local]);
+    assert_eq!(
+        kinds(&one(&format!(
+            "{img}; background-attachment: fixed, local, scroll"
+        ))),
+        [Fixed, Local, Scroll]
+    );
+    // A shorter list repeats, a longer one is cut to the number of images.
+    assert_eq!(
+        kinds(&one(&format!("{img}; background-attachment: fixed, local"))),
+        [Fixed, Local, Fixed]
+    );
+    assert_eq!(
+        kinds(&one(&format!("{img}; background-attachment: local"))),
+        [Local, Local, Local]
+    );
+    assert_eq!(
+        kinds(&one(
+            "background-image: linear-gradient(red, blue); background-attachment: fixed, local"
+        )),
+        [Fixed]
+    );
+    // Invalid values drop the declaration.
+    for bad in [
+        "sticky",
+        "fixed local",
+        "fixed,",
+        ",fixed",
+        "10px",
+        "none",
+        "fixed scroll",
+        "",
+        "fixed, , local",
+    ] {
+        let s = one(&format!(
+            "background-attachment: local; background-attachment: {bad}"
+        ));
+        assert_eq!(kinds(&s), [Local], "{bad:?}");
+    }
+    // `var()` and the CSS-wide keywords.
+    let s = one("--a: fixed; background-attachment: var(--a)");
+    assert_eq!(kinds(&s), [Fixed]);
+    let s = one("background-attachment: fixed; background-attachment: initial");
+    assert_eq!(kinds(&s), [Scroll]);
+    // The layer count is capped like the other lists: a longer list is invalid.
+    let many = vec!["fixed"; MAX_BACKGROUND_LAYERS + 1].join(",");
+    let s = one(&format!(
+        "background-attachment: local; background-attachment: {many}"
+    ));
+    assert_eq!(kinds(&s), [Local]);
 }
 
 #[test]
@@ -347,7 +432,8 @@ fn css_wide_keywords_and_inheritance() {
         "div",
         vec![Attribute::new(
             "style",
-            "background: none, linear-gradient(red, blue) 5px 6px / 7px 8px no-repeat content-box",
+            "background: none fixed, linear-gradient(red, blue) 5px 6px / 7px 8px no-repeat \
+             content-box local",
         )],
     );
     d.append_child(html, outer).unwrap();
@@ -356,7 +442,8 @@ fn css_wide_keywords_and_inheritance() {
         vec![Attribute::new(
             "style",
             "background-image: inherit; background-size: inherit; background-position: inherit; \
-             background-repeat: inherit; background-origin: inherit; background-clip: inherit",
+             background-repeat: inherit; background-origin: inherit; background-clip: inherit; \
+             background-attachment: inherit",
         )],
     );
     d.append_child(outer, inner).unwrap();
@@ -370,6 +457,18 @@ fn css_wide_keywords_and_inheritance() {
     );
     assert_eq!(o.background_layers.len(), 2);
     assert_eq!(i.background_layers, o.background_layers);
+    assert_eq!(
+        i.background_layers[0].attachment,
+        BackgroundAttachment::Fixed
+    );
+    assert_eq!(
+        i.background_layers[1].attachment,
+        BackgroundAttachment::Local
+    );
+    assert_eq!(
+        p.background_layers[0].attachment,
+        BackgroundAttachment::Scroll
+    );
     assert_eq!(i.background_image, o.background_image);
     // Not inherited by default.
     assert!(p.background_image.is_empty());
@@ -420,6 +519,7 @@ fn reported_by_supports() {
         "(background-repeat: space round)",
         "(background-origin: content-box)",
         "(background-clip: padding-box)",
+        "(background-attachment: fixed, local)",
         "(background: linear-gradient(red, blue) 0 0 / 10px no-repeat padding-box)",
     ] {
         assert!(red(ok), "{ok}");
@@ -429,6 +529,7 @@ fn reported_by_supports() {
         "(background-position: left right)",
         "(background-repeat: repeat-x repeat)",
         "(background-clip: margin-box)",
+        "(background-attachment: sticky)",
         "(background: 0 0 / 10px 10px 10px)",
     ] {
         assert!(!red(bad), "{bad}");

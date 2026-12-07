@@ -18,6 +18,8 @@ css/CSS2/backgrounds/background-184.xht
 css/CSS2/backgrounds/background-201.xht
 css/CSS2/backgrounds/background-329.xht
 css/CSS2/backgrounds/background-applies-to-004.xht
+css/CSS2/backgrounds/background-attachment-applies-to-006.xht
+css/CSS2/backgrounds/background-attachment-applies-to-007.xht
 css/CSS2/backgrounds/background-color-applies-to-001.xht
 css/CSS2/backgrounds/background-color-applies-to-006.xht
 css/CSS2/backgrounds/background-image-005.xht
@@ -459,6 +461,7 @@ css/css-backgrounds/background-clip-007.html
 css/css-backgrounds/background-clip-padding-box-with-border-radius-003.html
 css/css-backgrounds/background-color-body-propagation-004.html
 css/css-backgrounds/background-image-no-repeat-does-not-wrap.html
+css/css-backgrounds/background-origin-006.html
 css/css-backgrounds/background-repeat-round-1a.html
 css/css-backgrounds/background-repeat-space-1c.html
 css/css-backgrounds/background-repeat-space-3.html

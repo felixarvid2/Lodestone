@@ -32,22 +32,23 @@ use crate::transform::SpecFn;
 use crate::values::{ColorValue, Ctx, Lp, Lpa};
 use crate::varmap::VarMap;
 use crate::{
-    AlignContent, AlignItems, AutoRepeat, BackgroundBox, BackgroundLayerStyle, BackgroundRepeat,
-    BackgroundRepeatStyle, BackgroundSize, BackgroundSizeDim, BlendMode, BorderCollapse,
-    BorderImage, BorderImageOutset, BorderImageSlice, BorderImageWidth, BorderStyle, BoxShadow,
-    BoxSizing, Calc, CaptionSide, Clear, Color, ComputedStyle, CornerRadius, Cursor, Direction,
-    Display, Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, Float,
-    FontKerning, FontSizeAdjust, FontStyle, FontVariantCaps, FontVariantLigatures,
-    FontVariantNumeric, Gap, Gradient, GradientPoint, GridAutoFlow, GridLine, GridPlacement,
-    Hyphens, ImageRendering, JustifyContent, LengthPercentage, LengthPercentageAuto, LineBreak,
-    LineHeight, Linear, MaskComposite, MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin, Overflow,
-    OverflowClipBox, OverflowWrap, PointerEvents, Position, PseudoElement, ScrollbarColor,
-    ScrollbarWidth, SelectionStyle, SizeKeyword, StyledDocument, Stylesheet, TabSize, TableLayout,
-    TemplateExtra, TextAlign, TextDecoration, TextDecorationLine, TextDecorationStyle,
-    TextDecorationThickness, TextEmphasisPosition, TextEmphasisStyle, TextOverflow, TextShadow,
-    TextTransform, TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle,
-    TrackBreadth, TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, UserSelect,
-    VerticalAlign, Viewport, Visibility, WhiteSpaceCollapse, WordBreak, accumulate_decorations,
+    AlignContent, AlignItems, AutoRepeat, BackgroundAttachment, BackgroundBox,
+    BackgroundLayerStyle, BackgroundRepeat, BackgroundRepeatStyle, BackgroundSize,
+    BackgroundSizeDim, BlendMode, BorderCollapse, BorderImage, BorderImageOutset, BorderImageSlice,
+    BorderImageWidth, BorderStyle, BoxShadow, BoxSizing, Calc, CaptionSide, Clear, Color,
+    ComputedStyle, CornerRadius, Cursor, Direction, Display, Edges, EmptyCells, FilterFunction,
+    FlexBasis, FlexDirection, FlexWrap, Float, FontKerning, FontSizeAdjust, FontStyle,
+    FontVariantCaps, FontVariantLigatures, FontVariantNumeric, Gap, Gradient, GradientPoint,
+    GridAutoFlow, GridLine, GridPlacement, Hyphens, ImageRendering, JustifyContent,
+    LengthPercentage, LengthPercentageAuto, LineBreak, LineHeight, Linear, MaskComposite,
+    MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin, Overflow, OverflowClipBox, OverflowWrap,
+    PointerEvents, Position, PseudoElement, ScrollbarColor, ScrollbarWidth, SelectionStyle,
+    SizeKeyword, StyledDocument, Stylesheet, TabSize, TableLayout, TemplateExtra, TextAlign,
+    TextDecoration, TextDecorationLine, TextDecorationStyle, TextDecorationThickness,
+    TextEmphasisPosition, TextEmphasisStyle, TextOverflow, TextShadow, TextTransform,
+    TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle, TrackBreadth,
+    TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, UserSelect, VerticalAlign,
+    Viewport, Visibility, WhiteSpaceCollapse, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -1783,6 +1784,15 @@ fn compute_element(
     };
     let origins = boxes(Prop::BackgroundOrigin, |l| l.origin);
     let clips = boxes(Prop::BackgroundClip, |l| l.clip);
+    let attachments: Vec<BackgroundAttachment> = match act(cascaded, Prop::BackgroundAttachment) {
+        Act::Inherit => parent
+            .background_layers
+            .iter()
+            .map(|l| l.attachment)
+            .collect(),
+        Act::Value(Value::BgAttachment(v)) => v.clone(),
+        _ => Vec::new(),
+    };
     let axis = |p: Prop, of: fn(&BackgroundLayerStyle) -> (f32, f32)| -> Vec<(f32, f32)> {
         match act(cascaded, p) {
             Act::Inherit => parent.background_layers.iter().map(of).collect(),
@@ -1830,6 +1840,7 @@ fn compute_element(
                 ),
                 origin: at(&origins, i, BackgroundBox::PaddingBox),
                 clip: at(&clips, i, BackgroundBox::BorderBox),
+                attachment: at(&attachments, i, BackgroundAttachment::Scroll),
             }
         })
         .collect();
@@ -2261,7 +2272,7 @@ const MARKER_PROPS: [Prop; 20] = [
 /// ones: the font properties, `color`, the background, margin, padding and border properties,
 /// `text-decoration`, `text-shadow`, `vertical-align`, `text-transform`, `line-height`,
 /// `letter-spacing` and `word-spacing`. (`float` and `initial-letter` are not supported.)
-pub(crate) const FIRST_LETTER_PROPS: [Prop; 58] = [
+pub(crate) const FIRST_LETTER_PROPS: [Prop; 59] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -2294,6 +2305,7 @@ pub(crate) const FIRST_LETTER_PROPS: [Prop; 58] = [
     Prop::BackgroundRepeat,
     Prop::BackgroundOrigin,
     Prop::BackgroundClip,
+    Prop::BackgroundAttachment,
     Prop::BackgroundPositionX,
     Prop::BackgroundPositionY,
     Prop::MarginTop,

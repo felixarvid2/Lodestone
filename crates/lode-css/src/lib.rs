@@ -1699,6 +1699,18 @@ impl GradientPoint {
     };
 }
 
+/// A `background-attachment` keyword (CSS Backgrounds 3 §3.4): what a background layer is fixed
+/// to.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BackgroundAttachment {
+    /// Fixed to the element's box (initial).
+    Scroll,
+    /// Fixed to the viewport.
+    Fixed,
+    /// Fixed to the element's contents: scrolls with them in a scroll container.
+    Local,
+}
+
 /// A `background-origin` / `background-clip` box (CSS Backgrounds 3 §3.7, §3.8).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum BackgroundBox {
@@ -1821,6 +1833,7 @@ pub struct BackgroundLayerStyle {
     pub repeat: BackgroundRepeat,
     pub origin: BackgroundBox,
     pub clip: BackgroundBox,
+    pub attachment: BackgroundAttachment,
 }
 
 /// `mask-mode` of one layer (CSS Masking 1 §6.2). For a gradient image `match-source` is the
@@ -2793,6 +2806,7 @@ impl StyledDocument {
                 | Prop::BackgroundRepeat
                 | Prop::BackgroundOrigin
                 | Prop::BackgroundClip
+                | Prop::BackgroundAttachment
                 | Prop::BackgroundPositionX
                 | Prop::BackgroundPositionY => background = true,
                 Prop::MarginTop => s.margin.top = fl.margin.top,
