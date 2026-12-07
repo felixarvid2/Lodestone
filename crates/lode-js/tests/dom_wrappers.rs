@@ -1,0 +1,608 @@
+//! The DOM wrapper layer: identity, pins, stale wrappers, bindings and the mutation log.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use lode_dom::{Attribute, Document, Mutation, NodeId};
+use lode_js::{EventLoop, JsContext, JsError, Limits, LoopLimits, Value};
+
+struct Fixture {
+    doc: Rc<RefCell<Document>>,
+    html: NodeId,
+    body: NodeId,
+    a: NodeId,
+    b: NodeId,
+    text: NodeId,
+}
+
+/// `<!doctype html><html><body><p id=a class=x>hello <b id=b>bold</b></p><!--c--></body></html>`
+/// built by hand, plus a detached element `d` that only a wrapper can keep alive.
+fn fixture() -> Fixture {
+    let mut d = Document::new();
+    let root = d.root();
+    let doctype = d.create_doctype("html", "", "");
+    d.append_child(root, doctype).unwrap();
+    let html = d.create_element("html", vec![]);
+    d.append_child(root, html).unwrap();
+    let body = d.create_element("body", vec![]);
+    d.append_child(html, body).unwrap();
+    let a = d.create_element(
+        "p",
+        vec![Attribute::new("id", "a"), Attribute::new("class", "x")],
+    );
+    d.append_child(body, a).unwrap();
+    let text = d.create_text("hello ");
+    d.append_child(a, text).unwrap();
+    let b = d.create_element("b", vec![Attribute::new("id", "b")]);
+    d.append_child(a, b).unwrap();
+    d.append_text(b, "bold");
+    let c = d.create_comment("c");
+    d.append_child(body, c).unwrap();
+    Fixture {
+        doc: Rc::new(RefCell::new(d)),
+        html,
+        body,
+        a,
+        b,
+        text,
+    }
+}
+
+fn ctx_with(f: &Fixture) -> JsContext {
+    let mut c = JsContext::new(Limits::default());
+    c.attach_document(f.doc.clone()).unwrap();
+    c
+}
+
+fn s(v: &str) -> Result<Value, JsError> {
+    Ok(Value::String(v.into()))
+}
+
+#[test]
+fn bindings_read_the_tree() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    assert_eq!(c.eval("typeof document"), s("object"));
+    assert_eq!(c.eval("document.nodeType"), Ok(Value::Number(9.0)));
+    assert_eq!(c.eval("document.nodeName"), s("#document"));
+    assert_eq!(c.eval("document.parentNode"), Ok(Value::Null));
+    assert_eq!(c.eval("document.textContent"), Ok(Value::Null));
+    assert_eq!(c.eval("document.documentElement.nodeName"), s("HTML"));
+    assert_eq!(
+        c.eval("document.documentElement.nodeType"),
+        Ok(Value::Number(1.0))
+    );
+    assert_eq!(
+        c.eval("document.firstChild.nodeType"),
+        Ok(Value::Number(10.0))
+    );
+    assert_eq!(c.eval("document.firstChild.nodeName"), s("html"));
+    assert_eq!(
+        c.eval("document.firstChild.nextSibling === document.documentElement"),
+        Ok(Value::Bool(true))
+    );
+    assert_eq!(
+        c.eval("document.documentElement.parentNode === document"),
+        Ok(Value::Bool(true))
+    );
+    assert_eq!(c.eval("document.getElementById('a').nodeName"), s("P"));
+    assert_eq!(
+        c.eval("document.getElementById('a').textContent"),
+        s("hello bold")
+    );
+    assert_eq!(
+        c.eval("document.getElementById('b').parentNode.id"),
+        Ok(Value::Undefined)
+    );
+    assert_eq!(
+        c.eval("document.getElementById('b').parentNode === document.getElementById('a')"),
+        Ok(Value::Bool(true))
+    );
+    // Text and comment nodes.
+    assert_eq!(
+        c.eval("document.getElementById('a').firstChild.nodeType"),
+        Ok(Value::Number(3.0))
+    );
+    assert_eq!(
+        c.eval("document.getElementById('a').firstChild.nodeName"),
+        s("#text")
+    );
+    assert_eq!(
+        c.eval("document.getElementById('a').firstChild.textContent"),
+        s("hello ")
+    );
+    assert_eq!(
+        c.eval(
+            "document.getElementById('a').firstChild.nextSibling === document.getElementById('b')"
+        ),
+        Ok(Value::Bool(true))
+    );
+    assert_eq!(
+        c.eval("document.getElementById('b').nextSibling"),
+        Ok(Value::Null)
+    );
+    assert_eq!(
+        c.eval("document.getElementById('b').firstChild.nextSibling"),
+        Ok(Value::Null)
+    );
+    assert_eq!(
+        c.eval("document.getElementById('a').parentNode.lastChild"),
+        Ok(Value::Undefined),
+        "lastChild is not bound"
+    );
+    assert_eq!(
+        c.eval("document.getElementById('a').nextSibling.nodeName"),
+        s("#comment")
+    );
+    assert_eq!(
+        c.eval("document.getElementById('a').nextSibling.textContent"),
+        s("c")
+    );
+    // Lookups that miss.
+    assert_eq!(c.eval("document.getElementById('nope')"), Ok(Value::Null));
+    assert_eq!(c.eval("document.getElementById('')"), Ok(Value::Null));
+    assert_eq!(c.eval("document.getElementById()"), Ok(Value::Null));
+    // Elements have no document-only members and vice versa.
+    assert_eq!(
+        c.eval("typeof document.getElementById('a').getElementById"),
+        s("undefined")
+    );
+    assert_eq!(c.eval("typeof document.getAttribute"), s("undefined"));
+    assert_eq!(
+        c.eval("typeof document.getElementById('a').firstChild.getAttribute"),
+        s("undefined")
+    );
+    let _ = (f.html, f.body);
+}
+
+#[test]
+fn attributes_read_and_write() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    assert_eq!(
+        c.eval("document.getElementById('a').getAttribute('class')"),
+        s("x")
+    );
+    assert_eq!(
+        c.eval("document.getElementById('a').getAttribute('CLASS')"),
+        s("x")
+    );
+    assert_eq!(
+        c.eval("document.getElementById('a').getAttribute('nope')"),
+        Ok(Value::Null)
+    );
+    assert_eq!(
+        c.eval("var a = document.getElementById('a'); a.setAttribute('Title', 't'); a.getAttribute('title')"),
+        s("t")
+    );
+    assert_eq!(
+        c.eval("a.setAttribute('class', 'y'); a.getAttribute('class')"),
+        s("y")
+    );
+    assert_eq!(
+        c.eval("a.setAttribute('n', 5); a.getAttribute('n')"),
+        s("5")
+    );
+    assert_eq!(
+        c.eval("a.removeAttribute('title'); a.getAttribute('title')"),
+        Ok(Value::Null)
+    );
+    assert_eq!(
+        c.eval("a.removeAttribute('never-set')"),
+        Ok(Value::Undefined)
+    );
+    // The Rust side sees the same data, and the id lookup follows a changed id.
+    assert_eq!(
+        f.doc.borrow().element(f.a).unwrap().attr("class"),
+        Some("y")
+    );
+    assert_eq!(
+        c.eval("a.setAttribute('id', 'z'); document.getElementById('a')"),
+        Ok(Value::Null)
+    );
+    assert_eq!(
+        c.eval("document.getElementById('z') === a"),
+        Ok(Value::Bool(true))
+    );
+}
+
+#[test]
+fn set_attribute_validates_and_is_capped() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    c.eval("var a = document.getElementById('a');").unwrap();
+    for bad in [
+        "''", "'a b'", "'a=b'", "'a>'", "'1x'", "'-x'", "'a/b'", "'a\"'",
+    ] {
+        let r = c.eval(&format!("a.setAttribute({bad}, 'v')"));
+        assert!(
+            matches!(&r, Err(JsError::Thrown(m)) if m.contains("InvalidCharacterError")),
+            "{bad}: {r:?}"
+        );
+    }
+    assert!(matches!(
+        c.eval("a.setAttribute('x'.repeat(2000), 'v')"),
+        Err(JsError::Thrown(m)) if m.contains("too long")
+    ));
+    let r = c.eval("var big = 'x'.repeat(1024).repeat(1024); a.setAttribute('v', big + 'y')");
+    assert!(
+        matches!(&r, Err(JsError::Thrown(m)) if m.contains("too long")),
+        "{r:?}"
+    );
+    assert_eq!(
+        c.eval("a.setAttribute('v', big); 1"),
+        Ok(Value::Number(1.0))
+    );
+    // At most 1024 attributes (the fixture element has 2).
+    let r = c.eval("for (var i = 0; i < 2000; i++) a.setAttribute('k' + i, '1');");
+    assert!(
+        matches!(&r, Err(JsError::Thrown(m)) if m.contains("too many attributes")),
+        "{r:?}"
+    );
+    assert_eq!(f.doc.borrow().element(f.a).unwrap().attrs.len(), 1024);
+    // Replacing an existing attribute is still fine at the cap.
+    assert_eq!(
+        c.eval("a.setAttribute('k0', '2'); a.getAttribute('k0')"),
+        s("2")
+    );
+}
+
+#[test]
+fn wrong_receivers_throw_type_errors() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    let r = c.eval(
+        "var p = Object.getPrototypeOf(document.getElementById('a')); p.getAttribute.call({}, 'x')",
+    );
+    assert!(
+        matches!(&r, Err(JsError::Thrown(m)) if m.contains("Illegal invocation")),
+        "{r:?}"
+    );
+    // An element method on a text node.
+    let r = c.eval("p.getAttribute.call(document.getElementById('a').firstChild, 'x')");
+    assert!(
+        matches!(&r, Err(JsError::Thrown(m)) if m.contains("Illegal invocation")),
+        "{r:?}"
+    );
+    let r =
+        c.eval("Object.getOwnPropertyDescriptor(Object.getPrototypeOf(p), 'nodeType').get.call(5)");
+    assert!(matches!(&r, Err(JsError::Thrown(_))), "{r:?}");
+}
+
+#[test]
+fn wrappers_have_identity() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    assert_eq!(
+        c.eval("document.getElementById('a') === document.getElementById('a')"),
+        Ok(Value::Bool(true))
+    );
+    assert_eq!(
+        c.eval("document === document.parentNode"),
+        Ok(Value::Bool(false))
+    );
+    assert_eq!(
+        c.eval(
+            "document.getElementById('a').firstChild.nextSibling === document.getElementById('b')"
+        ),
+        Ok(Value::Bool(true))
+    );
+    assert_eq!(
+        c.eval("document.getElementById('a') === document.getElementById('b')"),
+        Ok(Value::Bool(false))
+    );
+    // Expando properties live on the one object.
+    assert_eq!(
+        c.eval("document.getElementById('a').mine = 7; document.getElementById('a').mine"),
+        Ok(Value::Number(7.0))
+    );
+    // The global is read-only.
+    assert_eq!(
+        c.eval("document = 1; typeof document"),
+        s("object"),
+        "assignment to a read-only global is ignored in sloppy mode"
+    );
+    assert!(matches!(
+        c.attach_document(f.doc.clone()),
+        Err(JsError::Thrown(_))
+    ));
+}
+
+#[test]
+fn a_wrapper_pins_its_node_until_it_is_collected() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    // The document node's own wrapper is held by the global for the life of the context.
+    let root = f.doc.borrow().root();
+    assert!(f.doc.borrow().is_pinned(root));
+    assert!(!f.doc.borrow().is_pinned(f.a));
+
+    c.eval("var w = document.getElementById('a');").unwrap();
+    assert!(
+        f.doc.borrow().is_pinned(f.a),
+        "pinned when the wrapper is created"
+    );
+    let tracked = c.tracked_wrappers();
+
+    // A collection while the wrapper is reachable keeps the pin.
+    c.collect_garbage();
+    assert!(f.doc.borrow().is_pinned(f.a));
+    assert_eq!(c.eval("w.nodeName"), s("P"));
+
+    c.eval("w = null;").unwrap();
+    c.collect_garbage();
+    assert!(
+        !f.doc.borrow().is_pinned(f.a),
+        "unpinned after the wrapper was collected"
+    );
+    assert!(
+        c.tracked_wrappers() < tracked,
+        "the identity-map entry died with it"
+    );
+    assert!(f.doc.borrow().is_pinned(root));
+
+    // A new wrapper for the same node pins again, once.
+    c.eval("var w2 = document.getElementById('a');").unwrap();
+    assert!(f.doc.borrow().is_pinned(f.a));
+    c.eval("w2 = null;").unwrap();
+    c.collect_garbage();
+    assert!(!f.doc.borrow().is_pinned(f.a));
+}
+
+#[test]
+fn pins_are_counted_across_a_finalized_and_a_recreated_wrapper() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    c.eval("var w = document.getElementById('b'); w = null;")
+        .unwrap();
+    // No sweep yet: the dead wrapper's pin is still held; a new wrapper adds a second.
+    c.eval("var w = document.getElementById('b');").unwrap();
+    c.collect_garbage();
+    assert!(
+        f.doc.borrow().is_pinned(f.b),
+        "the live wrapper's pin survives the sweep of the dead one"
+    );
+    c.eval("w = null;").unwrap();
+    c.collect_garbage();
+    assert!(!f.doc.borrow().is_pinned(f.b));
+}
+
+#[test]
+fn collect_keeps_a_detached_node_while_its_wrapper_lives() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    c.eval("var w = document.getElementById('b');").unwrap();
+    // Detach <b> (and the text under it) the way a script-side removeChild would.
+    {
+        let mut d = f.doc.borrow_mut();
+        d.detach(f.b);
+        d.take_mutations();
+        assert_eq!(d.collect(), 0, "the pinned component survives collect()");
+        assert!(d.get(f.b).is_some());
+    }
+    assert_eq!(c.eval("w.textContent"), s("bold"));
+    assert_eq!(c.eval("w.parentNode"), Ok(Value::Null));
+
+    c.eval("w = null;").unwrap();
+    c.collect_garbage();
+    let mut d = f.doc.borrow_mut();
+    assert!(d.collect() >= 2, "after the unpin the component is freed");
+    assert!(d.get(f.b).is_none());
+}
+
+#[test]
+fn a_stale_wrapper_throws_and_never_panics() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    c.eval("var w = document.getElementById('b'); var t = w.firstChild;")
+        .unwrap();
+    // The host breaks the pin contract on purpose (for example a bug in an embedder): the nodes
+    // are freed while wrappers exist. Wrappers must fail cleanly.
+    {
+        let mut d = f.doc.borrow_mut();
+        d.detach(f.b);
+        d.take_mutations();
+        assert!(d.unpin(f.b));
+        assert!(!d.unpin(f.b), "single pin");
+        // `t`'s own pin (the text node) keeps the same detached component alive.
+        let text = d.node(f.b).first_child().unwrap();
+        assert!(d.unpin(text));
+        assert!(d.collect() >= 2);
+        assert!(d.get(f.b).is_none());
+    }
+    for src in [
+        "w.nodeType",
+        "w.nodeName",
+        "w.parentNode",
+        "w.firstChild",
+        "w.nextSibling",
+        "w.textContent",
+        "w.getAttribute('id')",
+        "w.setAttribute('a', 'b')",
+        "w.removeAttribute('id')",
+        "t.textContent",
+    ] {
+        let r = c.eval(src);
+        assert!(
+            matches!(&r, Err(JsError::Thrown(m)) if m.contains("InvalidStateError")),
+            "{src}: {r:?}"
+        );
+    }
+    // The slot may be reused by a new node; the old wrapper still reads as stale.
+    let reused = {
+        let mut d = f.doc.borrow_mut();
+        let n = d.create_element("i", vec![]);
+        let body = f.body;
+        d.append_child(body, n).unwrap();
+        n
+    };
+    assert_ne!(reused, f.b);
+    assert!(
+        matches!(c.eval("w.nodeName"), Err(JsError::Thrown(m)) if m.contains("InvalidStateError"))
+    );
+    // The context and the document stay usable.
+    assert_eq!(c.eval("document.getElementById('a').nodeName"), s("P"));
+}
+
+#[test]
+fn script_errors_from_a_stale_wrapper_can_be_caught() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    c.eval("var w = document.getElementById('b');").unwrap();
+    {
+        let mut d = f.doc.borrow_mut();
+        d.detach(f.b);
+        d.take_mutations();
+        d.unpin(f.b);
+        d.collect();
+    }
+    assert_eq!(
+        c.eval("var m; try { w.nodeName } catch (e) { m = e instanceof Error; } m"),
+        Ok(Value::Bool(true))
+    );
+}
+
+#[test]
+fn set_attribute_shows_up_in_the_mutation_log() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    f.doc.borrow_mut().enable_mutation_log();
+    c.eval("var a = document.getElementById('a'); a.setAttribute('Data-X', '1');")
+        .unwrap();
+    c.eval("a.setAttribute('data-x', '1');").unwrap();
+    c.eval(
+        "a.setAttribute('data-x', '2'); a.removeAttribute('class'); a.removeAttribute('missing');",
+    )
+    .unwrap();
+    let batch = f.doc.borrow_mut().take_mutations();
+    assert!(!batch.overflowed);
+    assert_eq!(
+        batch.records,
+        vec![
+            Mutation::Attribute {
+                node: f.a,
+                name: "data-x".into()
+            },
+            // The second call set the value it already had: nothing logged.
+            Mutation::Attribute {
+                node: f.a,
+                name: "data-x".into()
+            },
+            Mutation::Attribute {
+                node: f.a,
+                name: "class".into()
+            },
+        ]
+    );
+    // Reads log nothing.
+    c.eval("a.getAttribute('id'); a.textContent; a.firstChild;")
+        .unwrap();
+    assert!(!f.doc.borrow().has_pending_mutations());
+}
+
+#[test]
+fn template_contents_are_not_exposed_as_a_child() {
+    let f = fixture();
+    {
+        let mut d = f.doc.borrow_mut();
+        let t = d.create_element("template", vec![Attribute::new("id", "t")]);
+        let contents = d.create_template_contents();
+        d.append_child(t, contents).unwrap();
+        let inner = d.create_element("span", vec![Attribute::new("id", "inner")]);
+        d.append_child(contents, inner).unwrap();
+        d.append_child(f.body, t).unwrap();
+    }
+    let mut c = ctx_with(&f);
+    assert_eq!(
+        c.eval("document.getElementById('t').firstChild"),
+        Ok(Value::Null)
+    );
+    assert_eq!(c.eval("document.getElementById('inner')"), Ok(Value::Null));
+}
+
+#[test]
+fn a_document_held_by_the_host_is_a_js_error_not_a_panic() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    let _guard = f.doc.borrow_mut();
+    let r = c.eval("document.documentElement");
+    assert!(
+        matches!(&r, Err(JsError::Thrown(m)) if m.contains("InvalidStateError")),
+        "{r:?}"
+    );
+    // The wrapper of the document node already exists, so only reads through the tree fail.
+    assert!(matches!(
+        c.eval("document.nodeType"),
+        Err(JsError::Thrown(_))
+    ));
+}
+
+#[test]
+fn the_event_loop_sweeps_pins_after_each_task() {
+    let f = fixture();
+    let mut l = EventLoop::new(Limits::default(), LoopLimits::default());
+    l.js_mut().attach_document(f.doc.clone()).unwrap();
+    l.queue_script("var w = document.getElementById('a');")
+        .unwrap();
+    l.run_next_task().unwrap();
+    assert!(f.doc.borrow().is_pinned(f.a));
+    l.queue_script("w = null;").unwrap();
+    l.run_next_task().unwrap();
+    // Boa decides when to collect; force it, then the next task end sweeps the release list.
+    boa_force_collect(&mut l);
+    assert!(!f.doc.borrow().is_pinned(f.a));
+}
+
+fn boa_force_collect(l: &mut EventLoop) {
+    l.js_mut().collect_garbage();
+    l.queue_script("1").unwrap();
+    l.run_next_task().unwrap();
+}
+
+#[test]
+fn timers_can_use_the_document() {
+    let f = fixture();
+    let mut l = EventLoop::new(Limits::default(), LoopLimits::default());
+    l.js_mut().attach_document(f.doc.clone()).unwrap();
+    l.queue_script(
+        "setTimeout(() => document.getElementById('a').setAttribute('data-t', 'fired'), 10);",
+    )
+    .unwrap();
+    l.run_until(9);
+    assert_eq!(f.doc.borrow().element(f.a).unwrap().attr("data-t"), None);
+    l.run_until(10);
+    assert_eq!(
+        f.doc.borrow().element(f.a).unwrap().attr("data-t"),
+        Some("fired")
+    );
+    let _ = f.text;
+}
+
+#[test]
+fn many_wrappers_on_a_wide_tree() {
+    let f = fixture();
+    {
+        let mut d = f.doc.borrow_mut();
+        for i in 0..2000 {
+            let li = d.create_element("li", vec![Attribute::new("id", format!("li{i}"))]);
+            d.append_child(f.body, li).unwrap();
+        }
+    }
+    let mut c = ctx_with(&f);
+    assert_eq!(
+        c.eval(
+            "var n = 0; var x = document.getElementById('li0'); \
+             while (x) { n++; x = x.nextSibling; } n"
+        ),
+        Ok(Value::Number(2000.0))
+    );
+    c.collect_garbage();
+    let pinned = (0..f.doc.borrow().len())
+        .filter_map(|i| f.doc.borrow().id_at(i))
+        .filter(|&id| f.doc.borrow().is_pinned(id))
+        .count();
+    assert_eq!(
+        pinned, 1,
+        "only the document node: the walk's wrappers were all collected"
+    );
+}

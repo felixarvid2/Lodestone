@@ -82,7 +82,7 @@
 //!   undo and redo, spellcheck, drag and drop of text, `input` / `change` events for scripts.
 
 use lode_dom::{Document, NodeId, forms as f};
-use lode_layout::{LayoutBox, LayoutTree, Rect, TextFragment, TextSelection};
+use lode_layout::{LayoutBox, LayoutTree, Point, Rect, TextFragment, TextSelection};
 use lode_paint::DisplayItem;
 
 use crate::keyboard::Key;
@@ -719,7 +719,11 @@ impl View {
         };
         let p = f::range_params(d);
         let Some(content) = page.with_paint_tree(scroll_y, |t| {
-            find_node_box(t.root.as_ref()?, node).map(|b| b.dimensions.content)
+            find_node_box(t.root.as_ref()?, node, Point::default()).map(|(b, own)| Rect {
+                x: own.x,
+                y: own.y,
+                ..b.dimensions.content
+            })
         }) else {
             return;
         };
@@ -905,33 +909,38 @@ fn option_value(doc: &Document, option: NodeId) -> String {
 
 // ---- the caret, selection highlight and scrolling ----
 
-fn find_box(b: &LayoutBox, node: NodeId) -> Option<&LayoutBox> {
+/// The box of `node` that has lines and the document position of its content-box origin (layout
+/// coordinates are parent-relative; `frame` is the position of the parent's content-box origin).
+fn find_box(b: &LayoutBox, node: NodeId, frame: Point) -> Option<(&LayoutBox, Point)> {
+    let own = lode_layout::content_origin(b, frame);
     if b.node == Some(node) && !b.lines.is_empty() {
-        return Some(b);
+        return Some((b, own));
     }
     for line in &b.lines {
         for a in &line.atomics {
-            if let Some(r) = find_box(&a.layout, node) {
+            if let Some(r) = find_box(&a.layout, node, own) {
                 return Some(r);
             }
         }
     }
-    b.children.iter().find_map(|c| find_box(c, node))
+    b.children.iter().find_map(|c| find_box(c, node, own))
 }
 
-/// The layout box generated for `node` (a replaced control has no lines).
-fn find_node_box(b: &LayoutBox, node: NodeId) -> Option<&LayoutBox> {
+/// The layout box generated for `node` (a replaced control has no lines) and the document
+/// position of its content-box origin.
+fn find_node_box(b: &LayoutBox, node: NodeId, frame: Point) -> Option<(&LayoutBox, Point)> {
+    let own = lode_layout::content_origin(b, frame);
     if b.node == Some(node) {
-        return Some(b);
+        return Some((b, own));
     }
     for line in &b.lines {
         for a in &line.atomics {
-            if let Some(r) = find_node_box(&a.layout, node) {
+            if let Some(r) = find_node_box(&a.layout, node, own) {
                 return Some(r);
             }
         }
     }
-    b.children.iter().find_map(|c| find_node_box(c, node))
+    b.children.iter().find_map(|c| find_node_box(c, node, own))
 }
 
 fn find_box_mut(b: &mut LayoutBox, node: NodeId) -> Option<&mut LayoutBox> {
@@ -964,6 +973,15 @@ fn shown_text(doc: &Document, node: NodeId) -> String {
     }
 }
 
+/// `r`, relative to the content-box origin `own` of its box, in document px.
+fn moved(r: Rect, own: Point) -> Rect {
+    Rect {
+        x: own.x + r.x,
+        y: own.y + r.y,
+        ..r
+    }
+}
+
 /// One text fragment of a control (or a line without text, an empty line of a `textarea`) and
 /// the bytes of the shown text it holds.
 struct Span {
@@ -977,8 +995,9 @@ struct Span {
 
 /// The fragments of `node`'s box matched to `shown` in order (a fragment's text is looked up
 /// after the previous one, which skips a dropped wrap space or a line break) and the lines
-/// without fragments between them.
-fn spans(shown: &str, bx: &LayoutBox, node: NodeId) -> Vec<Span> {
+/// without fragments between them. `own` is the document position of the content-box origin of
+/// `bx` (the lines are relative to it); the `line` rectangles are in document px.
+fn spans(shown: &str, bx: &LayoutBox, node: NodeId, own: Point) -> Vec<Span> {
     let mut out = Vec::new();
     let mut pos = 0;
     for (li, line) in bx.lines.iter().enumerate() {
@@ -994,7 +1013,7 @@ fn spans(shown: &str, bx: &LayoutBox, node: NodeId) -> Vec<Span> {
             let (start, end) = (pos + rel, pos + rel + fr.text.len());
             pos = end;
             out.push(Span {
-                line: line.rect,
+                line: moved(line.rect, own),
                 at: Some((li, fi)),
                 start,
                 end,
@@ -1006,7 +1025,7 @@ fn spans(shown: &str, bx: &LayoutBox, node: NodeId) -> Vec<Span> {
                 pos += 1;
             }
             out.push(Span {
-                line: line.rect,
+                line: moved(line.rect, own),
                 at: None,
                 start: pos,
                 end: pos,
@@ -1028,23 +1047,27 @@ struct CaretPos {
 fn caret_geometry(doc: &Document, tree: &LayoutTree, node: NodeId) -> Option<CaretPos> {
     let shown = shown_text(doc, node);
     let b = byte_of(&shown, doc.control_caret(node));
-    let bx = find_box(tree.root.as_ref()?, node)?;
-    let content = bx.dimensions.content;
+    let (bx, own) = find_box(tree.root.as_ref()?, node, Point::default())?;
+    let content = Rect {
+        x: own.x,
+        y: own.y,
+        ..bx.dimensions.content
+    };
     let first = bx.lines.first()?;
     let first_x = first
         .fragments
         .iter()
         .find(|fr| fr.node == node)
-        .map_or(content.x, |fr| fr.origin.x);
+        .map_or(content.x, |fr| own.x + fr.origin.x);
     if shown.is_empty() {
         return Some(CaretPos {
             x: first_x,
-            y: first.rect.y,
+            y: own.y + first.rect.y,
             height: first.rect.height,
             content,
         });
     }
-    let list = spans(&shown, bx, node);
+    let list = spans(&shown, bx, node, own);
     let mut at = None;
     for sp in &list {
         if b < sp.start || b > sp.end {
@@ -1055,7 +1078,7 @@ fn caret_geometry(doc: &Document, tree: &LayoutTree, node: NodeId) -> Option<Car
                 let fr = &bx.lines[li].fragments[fi];
                 let k = shown[sp.start..b].chars().count();
                 let bounds = boundaries(fr);
-                fr.origin.x + bounds[k.min(bounds.len() - 1)]
+                own.x + fr.origin.x + bounds[k.min(bounds.len() - 1)]
             }
             None => first_x,
         };
@@ -1136,8 +1159,8 @@ impl Page {
             return None;
         }
         self.with_paint_tree(scroll_y, |tree| {
-            let bx = find_box(tree.root.as_ref()?, node)?;
-            let list = spans(&shown, bx, node);
+            let (bx, own) = find_box(tree.root.as_ref()?, node, Point::default())?;
+            let list = spans(&shown, bx, node, own);
             // The line under the point (else the nearest), then the nearest fragment of it.
             let dist = |sp: &Span| {
                 let (top, bottom) = (sp.line.y, sp.line.y + sp.line.height);
@@ -1150,7 +1173,7 @@ impl Page {
                 };
                 let h = sp.at.map_or(0.0, |(li, fi)| {
                     let fr = &bx.lines[li].fragments[fi];
-                    let (l, r) = (fr.origin.x, fr.origin.x + fr.width);
+                    let (l, r) = (own.x + fr.origin.x, own.x + fr.origin.x + fr.width);
                     if dx < l {
                         l - dx
                     } else if dx > r {
@@ -1171,7 +1194,7 @@ impl Page {
                 Some((li, fi)) => {
                     let fr = &bx.lines[li].fragments[fi];
                     let bounds = boundaries(fr);
-                    let local = dx - fr.origin.x;
+                    let local = dx - (own.x + fr.origin.x);
                     let len = fr.text.chars().count();
                     (
                         before + nearest_boundary(&bounds, local).min(len),
@@ -1262,7 +1285,8 @@ impl Page {
             return;
         };
         let mut marked = false;
-        for sp in spans(&shown, bx, node) {
+        // Only the text ranges are used here, not the positions.
+        for sp in spans(&shown, bx, node, Point::default()) {
             let (lo, hi) = (sb.max(sp.start), eb.min(sp.end));
             let Some((li, fi)) = sp.at else { continue };
             if lo >= hi {

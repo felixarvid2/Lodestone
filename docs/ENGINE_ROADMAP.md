@@ -5,9 +5,9 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3966 passed, 0
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4018 passed, 0
   failed, 0 ignored. Per crate: lode-css 807, lode-dom 64, lode-fuzz 31, lode-html 95,
-  lode-layout 881, lode-net 229, lode-image 11, lode-paint 376, lode-text 65, lode-js 21,
+  lode-layout 887, lode-net 229, lode-image 11, lode-paint 377, lode-text 65, lode-js 66,
   lodestone 1358, lode-shell 28.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
@@ -21,7 +21,7 @@ Last updated: 2026-12-06
 | 4 | Layout | **Implemented** (minimal scope; block and inline layout) |
 | 5 | Paint and render (tiny-skia; wgpu evaluation later) | **Implemented** (minimal scope; CPU only) |
 | 6 | Resource loading, navigation, input, security boundaries | **In progress** (M3.0 done: `View::pump`, waker, `NavigationId`; M3.1, M3.3 and M3.4 done in `lode-net`: policy, origins, `data:`, `file:` loader, `Fetcher` trait, redirect driver, MIME sniffing subset, and the ureq `HttpFetcher` behind feature `http-client`; M3.2 done: worker pool and async navigation through an embedder `Fetcher`; M3.3 and M3.4 wired into `View` navigation (redirects, sniffing, `text/plain`, optional built-in error page) and the shell's `--allow-network`; M3.7 part 1 done: `<img>` from `data:` and `file:`; M3.7 part 2 done: asynchronous `http(s)` images, see [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md)) |
-| 7 | JavaScript (evaluate Boa; DOM bindings) | **Planned** |
+| 7 | JavaScript (evaluate Boa; DOM bindings) | **Planned** (gate done; event loop and wrapper groundwork in `lode-js`, not wired) |
 | 8 | Ferrite integration (opt-in engine after M3, see D14) | **Planned** |
 
 ## Milestone 1: minimal pipeline
@@ -1649,7 +1649,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   [design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md)) and a change that
   only alters a block's `background-color` skips layout; every other change still relays out the
   whole document, and sheet changes, `@scope`, container queries, `::first-line` rules, unanchored
-  `:has()` and viewport changes restyle everything. Incremental relayout is **Planned** (step 7).
+  `:has()` and viewport changes restyle everything. Parent-relative layout coordinates are **Implemented**
+  (step 5: the layout tree stores every position relative to the content-box origin of the box that
+  holds it; layout still computes in document coordinates and converts at the end). Incremental
+  relayout is **Planned** (step 7).
 
 ### Later phases
 
@@ -1856,9 +1859,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   is **done: pass with caveats** (2026-12-06, `docs/design/JS_GATE.md`): `crates/lode-js` wraps
   `boa_engine` 0.22.0 with source, nesting, loop, recursion, stack and wall-clock limits and a
   benchmark example. It is **not** wired into `lodestone` or `lode-shell`, there are no DOM
-  bindings, no event loop and no `<script>` handling: pages still run no JavaScript. Caveats that
-  phase 7 must solve: no interrupt for long native calls, no heap cap (allocation failure aborts), a
-  recursive parser that needs a nesting guard and a large script-thread stack.
+  bindings in the engine, no event loop in the engine and no `<script>` handling: pages still run no
+  JavaScript. Caveats that phase 7 must solve: no interrupt for long native calls, no heap cap
+  (allocation failure aborts), a recursive parser that needs a nesting guard and a large
+  script-thread stack.
+  Phase 7 groundwork, **inside `lode-js` only and wired to nothing** (see "Phase 7 groundwork" in
+  `docs/design/JS_GATE.md`): `EventLoop` (task queue, bounded microtask queue drained after every
+  task and script, `setTimeout` / `setInterval` / `clearTimeout` / `clearInterval` with the 4 ms
+  clamp after 5 nesting levels, on a caller-supplied clock, every task under the gate's limits and
+  deadline) and a DOM wrapper layer over `Rc<RefCell<lode_dom::Document>>` (identity map of weak
+  pointers, a pin per wrapper released through the Boa finalizer plus an explicit sweep, stale
+  wrappers throw, `document`, `documentElement`, `getElementById`, `parentNode`, `firstChild`,
+  `nextSibling`, `nodeType`, `nodeName`, `textContent` (get), `getAttribute`, `setAttribute`,
+  `removeAttribute`). Not done: `<script>` loading and ordering, `window`, events and listeners,
+  `Node` / `Element` constructors, collections, `textContent` assignment, tree mutation methods,
+  `lodestone` ownership of a script context, `requestAnimationFrame`, string timer handlers.
 - Ferrite integration: **Planned** (phase 8, explicit approval required)
 
 ## Next steps
@@ -1885,5 +1900,5 @@ Milestone 2 so far:
 Node ids with generations (step 4 of the invalidation design) are done: `NodeId { index, generation }`,
 a free list, `Document::get`, generation-tagged styles and `Document::collect` (see
 [design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md)). Next: phase A of the
-long-term plan (parent-relative layout, incremental relayout, text), then phase 6 from M3.2 (async navigation and cancellation, networking and input,
+long-term plan (incremental relayout on the parent-relative layout of step 5, text), then phase 6 from M3.2 (async navigation and cancellation, networking and input,
 [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md); M3.0 and M3.1 are done).

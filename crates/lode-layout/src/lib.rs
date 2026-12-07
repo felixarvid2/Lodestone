@@ -15,7 +15,9 @@
 //! context and [`inline`] places them on lines. Each module documents its
 //! rules and simplifications.
 //!
-//! Conventions: all coordinates are absolute document px (y down);
+//! Conventions: coordinates are px (y down), relative to the content-box origin of the box that
+//! holds them, the root's being the document origin (see the `coords` module; the display list
+//! and everything the engine reports are in absolute document px);
 //! `LengthPercentage*::Percent(p)` is read as `p` percent (`Percent(50.0)` is 50%);
 //! `Calc` resolves against the same basis as a percentage would.
 //! The root's containing block is the viewport (initial containing block).
@@ -66,6 +68,7 @@ mod bidi;
 mod block;
 mod box_gen;
 mod cache;
+mod coords;
 mod counters;
 mod ellipsis;
 mod emphasis;
@@ -96,6 +99,7 @@ use lode_dom::NodeId;
 use lode_text::{FontId, ShapedGlyph};
 
 pub use box_gen::MAX_DEPTH;
+pub use coords::{content_origin, placed, placed_border_box};
 pub use emphasis::{EmphasisMarks, MAX_EMPHASIS_MARKS};
 pub use list::{BulletShape, ListMarker};
 pub use repaint::patch_background;
@@ -149,7 +153,9 @@ pub struct EdgeSizes {
     pub left: f32,
 }
 
-/// The CSS box model of one box, all in absolute px (document coordinates).
+/// The CSS box model of one box. `content.{x, y}` is the offset of the content box from the
+/// content-box origin of the parent box (document px for the root); the other boxes derive from
+/// it, so they are in the same frame. See the `coords` module and [`placed`](crate::placed).
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub struct Dimensions {
     pub content: Rect,
@@ -186,7 +192,8 @@ pub struct DecorationLine {
     /// `text-decoration-style`. `thickness` is the thickness of one stroke; a `Double` line
     /// occupies three times it (two strokes and a gap), a `Wavy` one about three times it.
     pub style: lode_css::TextDecorationStyle,
-    /// Absolute y of the line's top edge, whole px.
+    /// y of the line's top edge, whole px, relative to the content-box origin of the box that
+    /// holds the line.
     pub y: f32,
     /// At least 1 px, whole px.
     pub thickness: f32,
@@ -202,7 +209,8 @@ pub struct TextFragment {
     pub font: FontId,
     pub font_size: f32,
     pub color: Color,
-    /// Pen start on the baseline, absolute px.
+    /// Pen start on the baseline, relative to the content-box origin of the box that holds the
+    /// line.
     pub origin: Point,
     /// Glyphs; positions are relative to `origin` by accumulating `x_advance`.
     pub glyphs: Vec<ShapedGlyph>,
@@ -257,7 +265,7 @@ pub struct TextSelection {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LineBox {
     pub rect: Rect,
-    /// Absolute y of the baseline.
+    /// y of the baseline, relative to the content-box origin of the box that holds the line.
     pub baseline: f32,
     pub fragments: Vec<TextFragment>,
     /// Atomic inline-level boxes (`inline-block`) placed on this line, in tree
@@ -278,7 +286,8 @@ pub struct InlineBoxFragment {
     /// Tree order relative to the line's text: paint after the first `before_fragment` text
     /// fragments and before the rest (before any atomic inline at the same position).
     pub before_fragment: usize,
-    /// Border box of this fragment, absolute px: from the font's ascent above to its descent
+    /// Border box of this fragment, relative to the content-box origin of the box that holds
+    /// the line: from the font's ascent above to its descent
     /// below the baseline (the content area), grown by the padding and border.
     pub rect: Rect,
     /// Border widths on this fragment (left / right are 0 on a fragment without that edge).
@@ -316,7 +325,8 @@ pub struct AtomicInline {
     /// Tree order relative to the line's text: the box comes after the first
     /// `before_fragment` fragments and before the rest (paint in that order).
     pub before_fragment: usize,
-    /// The box (kind [`BoxKind::InlineBlock`]), positioned in absolute px.
+    /// The box (kind [`BoxKind::InlineBlock`]), positioned relative to the content-box origin of
+    /// the box that holds the line.
     pub layout: LayoutBox,
 }
 
@@ -490,6 +500,7 @@ pub(crate) fn layout_images<T: TextSystem>(
             height: viewport.height,
         };
         engine.claim(r.abs, icb, &mut laid_out.children, true);
+        coords::make_relative(&mut laid_out);
         laid_out
     });
     let canvas_background = match root.as_mut() {
@@ -583,50 +594,22 @@ fn propagate_overflow(
 }
 
 /// Moves a laid-out box and everything in it (children, lines, fragments, decorations, atomic
-/// inlines and list markers) by (`dx`, `dy`). Iterative, so depth costs no stack.
+/// inlines and list markers) by (`dx`, `dy`), in document coordinates: only used by the layout
+/// algorithms before [`coords::make_relative`] runs. Iterative, so depth costs no stack.
 pub(crate) fn translate(b: &mut LayoutBox, dx: f32, dy: f32) {
     let (dx, dy) = (finite(dx), finite(dy));
     let mut stack: Vec<&mut LayoutBox> = vec![b];
     while let Some(b) = stack.pop() {
+        b.dimensions.content.x = finite(b.dimensions.content.x + dx);
+        b.dimensions.content.y = finite(b.dimensions.content.y + dy);
+        coords::shift_own_content(b, dx, dy, true);
         let LayoutBox {
-            dimensions,
-            children,
-            lines,
-            marker,
-            ..
+            children, lines, ..
         } = b;
-        dimensions.content.x = finite(dimensions.content.x + dx);
-        dimensions.content.y = finite(dimensions.content.y + dy);
-        match marker {
-            Some(ListMarker::Bullet { rect, .. }) => {
-                rect.x = finite(rect.x + dx);
-                rect.y = finite(rect.y + dy);
-            }
-            Some(ListMarker::Text(f)) => shift_fragment(f, dx, dy),
-            None => {}
-        }
         for line in lines.iter_mut() {
-            line.rect.x = finite(line.rect.x + dx);
-            line.rect.y = finite(line.rect.y + dy);
-            line.baseline = finite(line.baseline + dy);
-            for f in &mut line.fragments {
-                shift_fragment(f, dx, dy);
-            }
-            for ib in &mut line.inline_boxes {
-                ib.rect.x = finite(ib.rect.x + dx);
-                ib.rect.y = finite(ib.rect.y + dy);
-            }
             stack.extend(line.atomics.iter_mut().map(|a| &mut a.layout));
         }
         stack.extend(children.iter_mut());
-    }
-}
-
-fn shift_fragment(f: &mut TextFragment, dx: f32, dy: f32) {
-    f.origin.x = finite(f.origin.x + dx);
-    f.origin.y = finite(f.origin.y + dy);
-    for d in &mut f.decorations {
-        d.y = finite(d.y + dy);
     }
 }
 

@@ -31,7 +31,7 @@
 use std::collections::{HashMap, HashSet};
 
 use lode_dom::{Document, NodeId};
-use lode_layout::{LayoutBox, Rect};
+use lode_layout::{LayoutBox, Point, Rect};
 
 use crate::pointer::{Modifiers, PointerButton};
 use crate::{Page, View};
@@ -126,34 +126,49 @@ fn add_rect(
     }
 }
 
+/// The document-px rects of the boxes, fragments and inline fragments of the tree (layout
+/// coordinates are parent-relative: the walk accumulates the offsets of the boxes above). The
+/// rects of one node are unioned, so the visiting order does not matter.
 fn collect_rects(
     doc: &Document,
     wanted: &HashSet<NodeId>,
     out: &mut HashMap<NodeId, Rect>,
-    b: &LayoutBox,
+    root: &LayoutBox,
 ) {
-    if let Some(n) = b.node {
-        add_rect(doc, wanted, out, n, b.dimensions.border_box());
-    }
-    for line in &b.lines {
-        for f in &line.fragments {
-            let r = Rect {
-                x: f.origin.x,
-                y: line.rect.y,
-                width: f.width,
-                height: line.rect.height,
-            };
-            add_rect(doc, wanted, out, f.node, r);
+    // (box, document position of its parent's content-box origin)
+    let mut stack: Vec<(&LayoutBox, Point)> = vec![(root, Point::default())];
+    while let Some((b, frame)) = stack.pop() {
+        let own = lode_layout::content_origin(b, frame);
+        if let Some(n) = b.node {
+            add_rect(
+                doc,
+                wanted,
+                out,
+                n,
+                lode_layout::placed(b, frame).border_box(),
+            );
         }
-        for ib in &line.inline_boxes {
-            add_rect(doc, wanted, out, ib.node, ib.rect);
+        for line in &b.lines {
+            for f in &line.fragments {
+                let r = Rect {
+                    x: own.x + f.origin.x,
+                    y: own.y + line.rect.y,
+                    width: f.width,
+                    height: line.rect.height,
+                };
+                add_rect(doc, wanted, out, f.node, r);
+            }
+            for ib in &line.inline_boxes {
+                let r = Rect {
+                    x: own.x + ib.rect.x,
+                    y: own.y + ib.rect.y,
+                    ..ib.rect
+                };
+                add_rect(doc, wanted, out, ib.node, r);
+            }
+            stack.extend(line.atomics.iter().map(|a| (&a.layout, own)));
         }
-        for a in &line.atomics {
-            collect_rects(doc, wanted, out, &a.layout);
-        }
-    }
-    for c in &b.children {
-        collect_rects(doc, wanted, out, c);
+        stack.extend(b.children.iter().map(|c| (c, own)));
     }
 }
 

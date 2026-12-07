@@ -289,7 +289,9 @@ fn inline_boxes(html: &str) -> Vec<Rect> {
             width: 400.0,
             height: 300.0,
         },
-    );
+    )
+    // The layout is parent-relative; the assertions are about document px.
+    .into_absolute();
     let mut out = Vec::new();
     if let Some(r) = &tree.root {
         walk(r, &mut out);

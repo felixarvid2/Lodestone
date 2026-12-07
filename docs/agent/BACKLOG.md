@@ -1366,6 +1366,21 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   `same-origin` credentials; `<img crossorigin>` and `<link rel=stylesheet crossorigin>` switch to
   `cors`. Not done: `Access-Control-Expose-Headers`, preflight (only simple GETs are sent),
   `crossorigin` on other elements, `Cross-Origin-*-Policy` headers.
+- [x] Parent-relative layout coordinates, step 5 of `docs/design/INVALIDATION_AND_NODE_IDS.md`.
+  Done: every position in the layout tree is relative to the content-box origin of the box that
+  holds it; display-list building, hit testing, scrolling, sticky, find/selection, form-control
+  and focus geometry accumulate offsets in iterative walks. Helpers `content_origin`, `placed`,
+  `LayoutTree::for_each_box`, `absolute_border_box` and `into_absolute`. The layout algorithms
+  still compute in document coordinates and one O(boxes) pass converts the finished tree; making
+  them relative belongs to step 7. 63 demo-page renders byte-identical.
+- [x] Phase 7 groundwork in `lode-js` (not wired into pages).
+  Done: an event loop (task queue, bounded microtask checkpoints, timers with the nesting clamp
+  on a caller-supplied clock) and a DOM wrapper layer over `lode_dom::Document` (identity map
+  through `WeakGc`, one pin per wrapper released by finalizer plus sweep, nine bindings, freed
+  nodes throw). Caps in SECURITY_MODEL; what Boa 0.22 could not do is in `JS_GATE.md`.
+- [ ] (claimed: claude) `<iframe>`: `srcdoc` and `src` documents rendered as replaced elements in
+  the same process, with their own styles, layout, scrolling and navigation, a nesting cap, and
+  the existing URL policy, CSP (`frame-src`/`child-src`) and referrer rules.
 
 ## CSS, layout and paint, part 13
 
