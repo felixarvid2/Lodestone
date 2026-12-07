@@ -5,10 +5,10 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4300 passed, 0
-  failed, 0 ignored. Per crate: lode-css 820, lode-dom 64, lode-fuzz 31, lode-html 111,
-  lode-layout 907, lode-net 234, lode-image 11, lode-paint 406, lode-text 65, lode-js 66,
-  lodestone 1557, lode-shell 28.
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4335 passed, 0
+  failed, 0 ignored. Per crate: lode-css 829, lode-dom 64, lode-fuzz 31, lode-html 111,
+  lode-layout 907, lode-net 234, lode-image 11, lode-paint 407, lode-text 65, lode-js 66,
+  lodestone 1582, lode-shell 28.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -113,7 +113,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - WPT CSS reftest harness: a vendored, script-free subset (1000 tests, pinned commit, `tests/wpt/`)
   is rendered through the public API and compared with its `rel=match` reference (exact, or
   `<meta name=fuzzy>`), with a checked-in pass list and a pass-count floor
-  (`crates/lodestone/tests/wpt_css.rs`). 759 pass today. A measuring tool, not a compliance claim;
+  (`crates/lodestone/tests/wpt_css.rs`). 780 pass today. A measuring tool, not a compliance claim;
   no script, `reftest-wait`, `rel=mismatch` or server tests. **Done**.
 - Foreign-content html5lib cases: **Done** (SVG and MathML insertion, adjustments, breakout,
   integration points, CDATA and fragment contexts all run).
@@ -889,9 +889,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (and a flex, grid or table container, and a block-level replaced element) is narrowed to the space beside the floats at its top edge
   (its margin box does not overlap them), or moved below them to the next float bottom where
   its definite width (plus margins) fits; an `auto` width fills the space beside the floats and
-  does not go beside a float that leaves none. Deviations: only the floats at the top edge
-  (not ones starting lower in the box) are avoided by such a box, and percentage margins resolve
-  against the narrowed width; text after a float in the same paragraph starts a new line (box
+  does not go beside a float that leaves none. Such a box is laid out once at the space beside
+  the floats at its top edge, and laid out again (budget `MAX_FLOAT_RELAYOUTS`) when the floats
+  that start lower but intersect its border box leave less room, so it moves below them; only the
+  border box avoids floats (a margin may reach under one), and a float with an empty margin box
+  (zero or negative width) is not avoided. A line holding an atomic inline taller than its strut is
+  matched against the floats over the atomic's height, so it breaks before it or moves down when
+  it does not fit; a float with
+  no height still sits below floats covering its top edge and shortens a line that straddles it,
+  and a float wider than its containing block may stick out of it on the side of a float beside it
+  (rule 3). Deviations: percentage margins resolve
+  against the narrowed width; the relayout of a box beside floats is skipped once the budget is spent; text after a float in the same paragraph starts a new line (box
   generation splits the paragraph into anonymous blocks around the float); only
   block-level block boxes float (a floated flex container, grid or table is laid out in flow).
   A box that establishes a block formatting context is as tall as the floats laid out in its own
@@ -1315,10 +1323,22 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   light-scheme values; there is no platform theme or `color-scheme` switch.
   **Deviations:** colours are stored as 8-bit sRGB after parsing; in `color-mix()` a
   `none` component carries over only when the operand is already in the mixing space (otherwise it
-  reads as 0). **Not supported (invalid):** `currentcolor` inside `color-mix()` (the colour value
-  cannot defer it), relative colour syntax (`from`; so `currentcolor` cannot be inherited through
-  one), the legacy comma syntax for the new functions, `color-mix()` in other spaces (xyz,
-  display-p3, ...), `calc()` inside them, ICC profiles of images.
+  reads as 0). Relative colour syntax (Color 5 §4): `rgb()`, `hsl()`, `hwb()`, `lab()`, `lch()`,
+  `oklab()`, `oklch()` and `color(<space> ...)` with `from <color>`; the origin's channels
+  (`r g b`, `h s l`, `h w b`, `l a b`, `l c h`, `x y z`, `alpha`) are numbers usable as components
+  and inside `calc()`/`min()`/`max()`/`clamp()`/`round()`... (a `none` origin channel reads as 0);
+  the origin may itself be relative; at most 8 levels deep. With `currentcolor` as origin the colour
+  stays unresolved (stored as tokens, at most 256) and is resolved against the element's own
+  `color` when computing: `background-color` and the border colours inherit it unresolved, so a
+  child with `background-color: inherit` resolves it against its own `color`
+  (WPT `relative-currentcolor-*`); in `box-shadow`, `text-shadow`, gradient stops, `filter:
+  drop-shadow()`, `scrollbar-color`, `column-rule-color`, `text-decoration-color` and
+  `text-emphasis-color` it resolves against the element's `color` once, and inheriting those
+  copies the resolved value. **Not supported (invalid):** `currentcolor` inside `color-mix()` (the
+  colour value cannot defer it) or as the origin of a nested relative colour, angle units inside
+  `calc()` in a relative colour (hue arithmetic uses plain numbers), the legacy comma syntax for
+  the new functions, `color-mix()` in other spaces (xyz, display-p3, ...), `calc()` outside
+  relative colours inside them, ICC profiles of images.
 - `box-shadow` (`none | <shadow>#`: offsets, optional blur and spread, `inset`, colour defaulting to
   `currentcolor`, several layers, `calc()` and all supported units): **Implemented**. Outer shadows
   paint below the background (last layer first) and are clipped to outside the border box; inset
@@ -1542,10 +1562,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `<iframe>`'s document, whose scroll is a translation) it behaves like `scroll`. `local` in a
   scroll container positions the layer in the scrollable overflow area, which moves with the
   content (`background-origin` `border-box` / `content-box` grow / shrink that area by the border
-  / padding), while the painting area stays the box; in any other box it is `scroll`. A scrolled
-  container rebuilds the display list (as for its content), a page scroll does not. Not done:
-  `background-blend-mode`
-  and `background-clip: text` are not supported; `url()` images are described under Images. A size that would need more
+  / padding), while the painting area of a `local` layer of a scroll container is cut to the padding
+  box (not under the border, CSS Backgrounds 3 §3.10; the colour follows the last layer); in any
+  other box it is `scroll`. A scrolled
+  container rebuilds the display list (as for its content), a page scroll does not.
+  `background-clip: text` (CSS Backgrounds 4 §3.8; in the longhand and the shorthand, where a lone
+  `text` leaves the origin at `padding-box` and `text` is only valid as the last box) paints the layer
+  and the colour only inside the glyphs of the box's text and its descendants' text (one
+  `ClipShape::Text` group per layer, the glyphs filled one by one so touching glyphs combine like
+  painted text; at most 65 536 glyphs from 16 384 boxes are collected). The painting area is the
+  border box grown to the text, with square corners. Deviations: decorations, shadows and emphasis
+  marks are not part of the area, the text of transformed descendants stays at its laid-out place, and
+  on the root box (a background propagated to the canvas) `text` is `border-box`. Not done:
+  `background-blend-mode`; `url()` images are described under Images. A size that would need more
   than 64 tiles paints only the first tile. Painted for block-level boxes and `inline-block`s,
   not for inline elements' own fragments; `currentcolor` in stops is resolved against the element's
   own colour (also through `inherit`, using the parent's resolved colour).

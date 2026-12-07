@@ -200,6 +200,7 @@ fn parse_layer(toks: &[Token]) -> Option<Layer> {
     let zero = SpecAxis {
         percent: 0.0,
         len: None,
+        lin: None,
     };
     Some(Layer {
         image: image.flatten(),

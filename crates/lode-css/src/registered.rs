@@ -429,6 +429,7 @@ fn compute_one(ty: Type, c: &[Token], ctx: Option<&Ctx>) -> Option<Vec<Token>> {
         },
         Type::Color => match parse_single_color(c)? {
             ColorValue::CurrentColor => Some(vec![Token::Ident("currentcolor".into())]),
+            ColorValue::Relative(toks) => Some(toks.to_vec()),
             ColorValue::Color(col) => tokenize(&format!(
                 "#{:02x}{:02x}{:02x}{:02x}",
                 col.r, col.g, col.b, col.a

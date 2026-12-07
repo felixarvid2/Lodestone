@@ -162,11 +162,16 @@ fn background_origin_and_clip() {
     assert_eq!(layer(&s, 0).origin, ContentBox);
     assert_eq!(layer(&s, 0).clip, PaddingBox);
     assert_eq!(s.background_color_clip, PaddingBox);
+    // `text` is valid for the clip only (CSS Backgrounds 4).
+    let s = one("background-clip: content-box; background-clip: text");
+    assert_eq!(layer(&s, 0).clip, BackgroundBox::Text);
     for bad in ["margin-box", "content-box padding-box", "10px", "text"] {
-        let s = one(&format!(
-            "background-clip: content-box; background-clip: {bad}"
-        ));
-        assert_eq!(layer(&s, 0).clip, ContentBox, "{bad}");
+        if bad != "text" {
+            let s = one(&format!(
+                "background-clip: content-box; background-clip: {bad}"
+            ));
+            assert_eq!(layer(&s, 0).clip, ContentBox, "{bad}");
+        }
         let s = one(&format!(
             "background-origin: content-box; background-origin: {bad}"
         ));

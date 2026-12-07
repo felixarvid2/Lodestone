@@ -139,7 +139,7 @@ demo = "queries"
 [[category.feature]]
 name = "`calc()`, `min()`, `max()`, `clamp()`"
 status = "partial"
-note = "Lengths, percentages and numbers in sizes, margins, padding, borders, font-size, line-height, radius; also round(), mod(), rem(), abs(), sign() and the constants e, pi, infinity, NaN (no nesting of non-linear terms in lengths, no trig/pow/sqrt/log); no calc in non-length properties"
+note = "Lengths, percentages and numbers in sizes, margins, padding, borders, font-size, line-height, radius; also round(), mod(), rem(), abs(), sign() and the constants e, pi, infinity, NaN (no nesting of non-linear terms in lengths, no trig/pow/sqrt/log); no calc in non-length properties; a percentage that cancels (`10% - 10%`) still counts as a percentage (auto against an indefinite basis); calc() of lengths in media-query width/height features (negative clamps to 0) and in gradient/background `<position>` values (at most two units besides the percentage; not in the edge-offset forms); no attr()"
 demo = "boxmodel"
 
 [[category.feature]]
@@ -160,7 +160,7 @@ status = "supported"
 [[category.feature]]
 name = "Colors: `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color-mix()`"
 status = "partial"
-note = "Modern syntax only (none, percentages, hue units, / alpha); color-mix in srgb, srgb-linear, lab, lch, oklab, oklch, hsl, hwb with hue methods. `color()` with srgb, srgb-linear, display-p3(-linear), a98-rgb, prophoto-rgb, rec2020, xyz, xyz-d50, xyz-d65; out-of-gamut colours use the CSS gamut mapping algorithm; system colours (fixed light scheme); `currentcolor` in color-mix, relative colour syntax and legacy commas are invalid"
+note = "Modern syntax only (none, percentages, hue units, / alpha); color-mix in srgb, srgb-linear, lab, lch, oklab, oklch, hsl, hwb with hue methods. `color()` with srgb, srgb-linear, display-p3(-linear), a98-rgb, prophoto-rgb, rec2020, xyz, xyz-d50, xyz-d65; out-of-gamut colours use the CSS gamut mapping algorithm; system colours (fixed light scheme); `currentcolor` in color-mix and legacy commas are invalid. Relative colour syntax (`rgb|hsl|hwb|lab|lch|oklab|oklch(from <color> ...)` and `color(from <color> <space> ...)`) with channel keywords, also inside calc(); `currentcolor` as origin resolves against the element's own color (inherited unresolved by background and border colours); no angle units inside calc() there"
 demo = "color"
 
 [[category.feature]]
@@ -298,7 +298,7 @@ demo = "layout"
 [[category.feature]]
 name = "Floats and `clear`"
 status = "supported"
-note = "`float: left | right | none` (not inherited; inline-start/inline-end invalid) for block boxes, blockifying display; placed at the flow position against the left/right content edge with the shrink-to-fit width and below the floats it does not fit beside, taking no flow space or parent height, and counting in the intrinsic widths of their parent (floats that fit one row add up); at most 128 floats per block formatting context (then in flow); floats establish a block formatting context and paint in the float step (CSS 2.1 Appendix E step 5). `clear: none | left | right | both` (not inherited; inline-start/inline-end invalid) moves a block-level box or float so its top border edge is below the floats it clears, its top margin still collapsing above the clearance, which counts in the parent's height. Lines are shortened around floats (also in nested blocks that do not establish a BFC; a word that does not fit moves the line below the float), a BFC box or block-level replaced element in flow is narrowed beside floats or moved below them, `clear` sees an ancestor's floats, and a BFC's auto height includes its floats unless it is definite or size-contained (`min-height`/`max-height` clamp it). Deviations: only block-level block boxes float (a floated flex container, grid or table is laid out in flow), and text after a float in the same paragraph starts a new line"
+note = "`float: left | right | none` (not inherited; inline-start/inline-end invalid) for block boxes, blockifying display; placed at the flow position against the left/right content edge with the shrink-to-fit width and below the floats it does not fit beside, taking no flow space or parent height, and counting in the intrinsic widths of their parent (floats that fit one row add up); at most 128 floats per block formatting context (then in flow); floats establish a block formatting context and paint in the float step (CSS 2.1 Appendix E step 5). `clear: none | left | right | both` (not inherited; inline-start/inline-end invalid) moves a block-level box or float so its top border edge is below the floats it clears, its top margin still collapsing above the clearance, which counts in the parent's height. Lines are shortened around floats (also in nested blocks that do not establish a BFC; a word that does not fit moves the line below the float), a BFC box or block-level replaced element in flow is narrowed beside floats (those starting below its top edge but beside its height too, by its border box only) or moved below them, an atomic inline taller than the strut is fitted against the floats over its height, a float wider than its block may stick out beside a float, `clear` sees an ancestor's floats, and a BFC's auto height includes its floats unless it is definite or size-contained (`min-height`/`max-height` clamp it). Deviations: only block-level block boxes float (a floated flex container, grid or table is laid out in flow), and text after a float in the same paragraph starts a new line"
 demo = "floats"
 
 [[category.feature]]
@@ -551,7 +551,7 @@ demo = "color"
 [[category.feature]]
 name = "Canvas background propagation"
 status = "supported"
-note = "Root (or, when the root has no background, body) colour fills the whole frame at any scroll position and its gradient/url() layers cover the canvas, positioned in the root box; a display:none root still colours the canvas. `background-attachment: fixed` on the root keeps the layer in the viewport at any scroll; root background-clip is ignored for the canvas"
+note = "Root (or, when the root has no background, body) colour fills the whole frame at any scroll position and its gradient/url() layers cover the canvas, positioned in the root box; a display:none root still colours the canvas. `background-attachment: fixed` on the root keeps the layer in the viewport at any scroll; root background-clip is ignored for the canvas (`text` is `border-box` there)"
 
 [[category.feature]]
 name = "`outline` (width, style, color, offset)"
@@ -573,7 +573,7 @@ demo = "tables"
 [[category.feature]]
 name = "`linear-gradient()` backgrounds"
 status = "partial"
-note = "Angles and to-side/corner, stops with positions, hints, premultiplied interpolation, several layers, background-size/position/repeat (space, round)/origin/clip per layer (the clip also applies to background-color, with border-radius inner radii) and the background shorthand with position / size and box keywords; max 256 stops and 16 layers, 64 tiles per layer. url() images: see the Images entry. background-attachment scroll/fixed/local per layer (fixed: positioned in the viewport and kept there while the page scrolls, like scroll inside a transformed or filtered ancestor; local: scrolls with the content of a scroll container, scroll elsewhere); no calc() in sizes; not painted on inline elements"
+note = "Angles and to-side/corner, stops with positions, hints, premultiplied interpolation, several layers, background-size/position/repeat (space, round)/origin/clip per layer (the clip also applies to background-color, with border-radius inner radii; `background-clip: text` cuts the layer and colour to the glyphs of the box and its descendants) and the background shorthand with position / size and box keywords; max 256 stops and 16 layers, 64 tiles per layer. url() images: see the Images entry. background-attachment scroll/fixed/local per layer (fixed: positioned in the viewport and kept there while the page scrolls, like scroll inside a transformed or filtered ancestor; local: scrolls with the content of a scroll container and is painted inside its border, scroll elsewhere); no calc() in sizes; not painted on inline elements"
 demo = "paint"
 
 [[category.feature]]
@@ -717,4 +717,4 @@ note = "The layout tree stores every position relative to the content-box origin
 [[category.feature]]
 name = "WPT CSS reftests (conformance measurement)"
 status = "partial"
-note = "A vendored, script-free subset of web-platform-tests CSS reftests (1000 tests from 30 directories, pinned WPT commit in `tests/wpt/COMMIT`) is rendered at 800x600 and compared with the `rel=match` reference, exactly or within `<meta name=fuzzy>`. 759 of 1000 pass today; the passing list and a pass-count floor are checked in so the number can only go up. A measuring tool, not a compliance claim: `.xht` files are parsed as XML; the remaining failures are layout and style gaps. No script, `reftest-wait`, `rel=mismatch` or server-side tests"
+note = "A vendored, script-free subset of web-platform-tests CSS reftests (1000 tests from 30 directories, pinned WPT commit in `tests/wpt/COMMIT`) is rendered at 800x600 and compared with the `rel=match` reference, exactly or within `<meta name=fuzzy>`. 780 of 1000 pass today; the passing list and a pass-count floor are checked in so the number can only go up. A measuring tool, not a compliance claim: `.xht` files are parsed as XML; the remaining failures are layout and style gaps. No script, `reftest-wait`, `rel=mismatch` or server-side tests"
