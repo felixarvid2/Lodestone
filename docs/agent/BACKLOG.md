@@ -1446,6 +1446,14 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   a blocked frame stays empty and is reported.
 - [ ] `<iframe>` part 3i: horizontal scrolling of a frame: its own `scroll_x` (paint, hit
   testing, wheel and keys) instead of the frame only scrolling vertically.
+  Notes (wave 43 survey, nothing built): `View` has only `scroll_y` and `InputEvent::WheelAt`
+  carries no modifiers, so Shift+wheel needs an input API addition; keys in a frame wait for
+  part 3c. Needed: `scroll_x` on `lode_paint::FrameContent` (`push_frame` translate and visible
+  rect), `FrameDoc`, `FrameHit` and the `FrameSet` hit/wheel/`element_at`/`link_at` paths; a
+  document width for `max_scroll_x` (`LayoutTree` has only `document_height`). Part 3d needs
+  `show_scrollbars` on `FrameEnv`, `make_bar`/`thumb_span` from `scrollbar.rs` made
+  `pub(crate)`, a frame path in `BarDrag` and frame-bar checks in `pointer.rs`, and the root's
+  (else `body`'s) `overflow` read for `hidden | scroll | auto`.
 - [x] WPT CSS reftest harness.
   Done: `crates/lodestone/tests/wpt_css.rs` renders a vendored 1000-test subset of WPT CSS
   reftests (`tests/wpt/`, WPT commit 5897dd7e, BSD-3-Clause, refresh with `tests/wpt/vendor.py`)
