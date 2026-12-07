@@ -105,7 +105,12 @@ In place or being built:
     with one scan each. The work is therefore bounded by 128 x lines (plus 128 x 128 per
     placed block). A float after text is laid out ahead and the text laid out a second time to
     put the float beside its last line, at most `MAX_FLOAT_RELAYOUTS` (256) times per layout
-    pass; further floats go below the text. Heights, widths and negative margins of floats are
+    pass; further floats go below the text. The same budget bounds the second layout of a block
+    that establishes a formatting context beside floats (done when the floats starting below its
+    top edge leave it less room once its height is known; a block is laid out at most twice and
+    nested ones draw on the shared per-pass budget, so nesting cannot multiply the work). A line
+    with an atomic inline re-matches the floats once per atomic piece (a scan of at most 128).
+    Heights, widths and negative margins of floats are
     finite and non-negative in the rectangles used, so a huge float only moves lines to a huge
     but finite y. Pathological tests: 128 floats with 10 000 lines, huge heights, negative margins.
   - `clear`: a cleared box scans the floats of its block formatting context once (at most 128) for the lowest

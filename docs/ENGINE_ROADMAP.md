@@ -889,9 +889,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (and a flex, grid or table container, and a block-level replaced element) is narrowed to the space beside the floats at its top edge
   (its margin box does not overlap them), or moved below them to the next float bottom where
   its definite width (plus margins) fits; an `auto` width fills the space beside the floats and
-  does not go beside a float that leaves none. Deviations: only the floats at the top edge
-  (not ones starting lower in the box) are avoided by such a box, and percentage margins resolve
-  against the narrowed width; text after a float in the same paragraph starts a new line (box
+  does not go beside a float that leaves none. Such a box is laid out once at the space beside
+  the floats at its top edge, and laid out again (budget `MAX_FLOAT_RELAYOUTS`) when the floats
+  that start lower but intersect its border box leave less room, so it moves below them; only the
+  border box avoids floats (a margin may reach under one), and a float with an empty margin box
+  (zero or negative width) is not avoided. A line holding an atomic inline taller than its strut is
+  matched against the floats over the atomic's height, so it breaks before it or moves down when
+  it does not fit; a float with
+  no height still sits below floats covering its top edge and shortens a line that straddles it,
+  and a float wider than its containing block may stick out of it on the side of a float beside it
+  (rule 3). Deviations: percentage margins resolve
+  against the narrowed width; the relayout of a box beside floats is skipped once the budget is spent; text after a float in the same paragraph starts a new line (box
   generation splits the paragraph into anonymous blocks around the float); only
   block-level block boxes float (a floated flex container, grid or table is laid out in flow).
   A box that establishes a block formatting context is as tall as the floats laid out in its own
