@@ -1421,11 +1421,11 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   painted and hit (press, drag, `overflow: scroll | auto`), per frame.
 - [ ] `<iframe>` part 3e: selection and find inside a frame: a selection in a frame's document
   (drag and keyboard) and find searching the frames in tree order.
-- [ ] `<iframe>` part 3f: a frame's own `@font-face` web fonts, loaded for the frame's document
+- [ ] (claimed: claude) `<iframe>` part 3f: a frame's own `@font-face` web fonts, loaded for the frame's document
   and waited for like the page's.
-- [ ] `<iframe>` part 3g: `http(s)` images inside a frame (through the frame's policy,
+- [ ] (claimed: claude) `<iframe>` part 3g: `http(s)` images inside a frame (through the frame's policy,
   referrer and CSP; today `data:` and `file:` images load only).
-- [ ] `<iframe>` part 3h: `CSP frame-ancestors` on a frame document, checked against the URL
+- [ ] (claimed: claude) `<iframe>` part 3h: `CSP frame-ancestors` on a frame document, checked against the URL
   chain (a blocked frame stays empty and is reported).
 - [ ] `<iframe>` part 3i: horizontal scrolling of a frame: its own `scroll_x` (paint, hit
   testing, wheel and keys) instead of the frame only scrolling vertically.
