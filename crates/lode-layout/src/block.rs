@@ -395,6 +395,39 @@ impl PendingAbs<'_> {
     }
 }
 
+/// What places an out-of-flow box vertically once its height is known (CSS 2.1 §10.6.4).
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct AbsVertical {
+    top: Option<f32>,
+    bottom: Option<f32>,
+    cb_y: f32,
+    cb_height: f32,
+    /// Used top and bottom margins.
+    margins: (f32, f32),
+    /// Vertical padding and borders.
+    vedges: f32,
+    align: Option<StaticAlign>,
+    /// The static position's top (absolute px).
+    static_y: f32,
+}
+
+impl AbsVertical {
+    /// Top of the margin box, relative to the containing block's top padding edge, for a
+    /// content height `h`.
+    fn margin_top(&self, h: f32) -> f32 {
+        let (mt, mb) = self.margins;
+        let outer = mt + self.vedges + h + mb;
+        match (self.top, self.bottom) {
+            (Some(t), _) => t,
+            (None, Some(bt)) => self.cb_height - bt - outer,
+            (None, None) => match self.align {
+                Some(a) => finite(a.rect.y - self.cb_y + a.y * (a.rect.height - outer)),
+                None => finite(self.static_y - self.cb_y),
+            },
+        }
+    }
+}
+
 /// The solved geometry of an out-of-flow box (CSS 2.1 §10.3.7, §10.6.4).
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct AbsFlow {
@@ -2152,6 +2185,39 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         }
         self.abs_count.set(self.abs_count.get() + 1);
         let node = p.node;
+        // The geometry is solved out of line: its locals would otherwise stay on the stack
+        // through the nested layout, once per level of out-of-flow nesting.
+        let (flow, cbk, known_y, vertical) = self.abs_geometry(&p, cb);
+        let mut r = self.layout_block(
+            node,
+            cbk,
+            known_y.unwrap_or(0.0),
+            CollapsedMargin::default(),
+            flow,
+        );
+        if known_y.is_none() {
+            // `bottom` with an auto height: the height is known only now.
+            let h = r.layout.dimensions.content.height;
+            let dy = finite(cb.y + vertical.margin_top(h) - r.layout.dimensions.margin_box().y);
+            if dy != 0.0 {
+                translate(&mut r.layout, 0.0, dy);
+                for q in &mut r.abs {
+                    q.y = finite(q.y + dy);
+                }
+            }
+        }
+        Some((r.layout, r.abs))
+    }
+
+    /// The used horizontal geometry, the known top (if any) and the vertical placement of the
+    /// out-of-flow box `p` in the containing block `cb` (see [`Self::resolve_abs`]).
+    #[inline(never)]
+    fn abs_geometry(
+        &self,
+        p: &PendingAbs<'_>,
+        cb: Rect,
+    ) -> (Flow, ContainingBlock, Option<f32>, AbsVertical) {
+        let node = p.node;
         let style = &node.style;
         let (cbw, cbh) = (non_negative(cb.width), non_negative(cb.height));
         let pl = resolve_lp(style.padding.left, cbw);
@@ -2283,20 +2349,20 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             // Auto height between two offsets stretches to fill the containing block.
             height = Some(clamp_h(non_negative(cbh - t - bt - mt - mb - vedges)));
         }
-        // Top of the margin box, relative to the containing block's top padding edge, for a
-        // content height `h`.
-        let margin_top = |h: f32| match (top, bottom) {
-            (Some(t), _) => t,
-            (None, Some(bt)) => cbh - bt - (mt + vedges + h + mb),
-            (None, None) => match p.align {
-                Some(a) => finite(a.rect.y - cb.y + a.y * (a.rect.height - (mt + vedges + h + mb))),
-                None => finite(p.y - cb.y),
-            },
+        let vertical = AbsVertical {
+            top,
+            bottom,
+            cb_y: cb.y,
+            cb_height: cbh,
+            margins: (mt, mb),
+            vedges,
+            align: p.align,
+            static_y: p.y,
         };
         let needs_height = p.align.is_some_and(|a| a.y != 0.0) && top.is_none() && bottom.is_none();
         let known = (top.is_some() || bottom.is_none() || height.is_some())
             && (height.is_some() || !needs_height);
-        let known_y = known.then(|| finite(cb.y + margin_top(height.unwrap_or(0.0))));
+        let known_y = known.then(|| finite(cb.y + vertical.margin_top(height.unwrap_or(0.0))));
         let flow = Flow::Abs(AbsFlow {
             x: finite(cb.x + left),
             width,
@@ -2310,25 +2376,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             height: Some(cbh),
             rtl: false,
         };
-        let mut r = self.layout_block(
-            node,
-            cbk,
-            known_y.unwrap_or(0.0),
-            CollapsedMargin::default(),
-            flow,
-        );
-        if known_y.is_none() {
-            // `bottom` with an auto height: the height is known only now.
-            let h = r.layout.dimensions.content.height;
-            let dy = finite(cb.y + margin_top(h) - r.layout.dimensions.margin_box().y);
-            if dy != 0.0 {
-                translate(&mut r.layout, 0.0, dy);
-                for q in &mut r.abs {
-                    q.y = finite(q.y + dy);
-                }
-            }
-        }
-        Some((r.layout, r.abs))
+        (flow, cbk, known_y, vertical)
     }
 
     /// The positioned marker of a list item: on the first line's baseline, or
