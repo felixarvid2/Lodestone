@@ -541,6 +541,10 @@ fn url_policy_target_edge_cases() {
         .string("\u{1}")
         .string("..");
     fuzz_url_policy(&w.0);
+    // The same assertion through the base `file:$/M:` (`file:///$/M:`) and `..`, which
+    // fuzz-libfuzzer found after the catch above: libFuzzer aborts on any panic, even a caught
+    // one, so `join_url` now resolves such references without reaching the assertion.
+    fuzz_url_policy(b"\x8a1\x8bfile:/]z.///\x00\x00</Mj//\xc7.*\xff\xff\xff\xff/MJ/..//\x01\x00e:/]z.//.///\x00\x00</Mj//\xc7.*\xff\xff\xff\xff\xff\xff:/$/MD/..//\x01\x00e:/]z.///\x00\x00</\xff\xff\xff\xff\xff\xff\xffx:/$/M:/../.*jx\xba/$/M:/..//\x01./.*jx:i/$/M:/..//\x01\x00e:/]z.//.///\x00\x00</Mj//\xc7.*\xff\xff\xff\x00\x00</\xff\xff\xff\xff\xff\xff\xff\xff\xffM:/../.*jx:/$/M:/..//\x01\x00\x00\xfd\xff\xff\xff\x08/<&\xcf!///");
 }
 
 #[test]

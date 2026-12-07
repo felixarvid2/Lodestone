@@ -1247,12 +1247,43 @@ pub(crate) fn absolutize_urls(toks: &mut [Token], base: &url::Url) {
         if u.is_empty() {
             return None;
         }
-        // `Url::join` can panic in builds with debug assertions (url 2.5.9; see
-        // `lode_net::join_url`, which this crate cannot depend on): such a URL stays as written.
-        std::panic::catch_unwind(|| base.join(u))
+        // `Url::join` fails a `debug_assert!` in url 2.5.9 for a `file:` base whose last
+        // segment (of two or more) is a Windows drive letter and a reference starting with `..`
+        // (see `lode_net::join_url`, which this crate does not depend on): resolve against the
+        // base without that segment, the URL Standard's result. Any other panic leaves the URL
+        // as written.
+        let rebased = drive_letter_safe_base(base, u);
+        let base = rebased.as_ref().unwrap_or(base);
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| base.join(u)))
             .ok()?
             .ok()
             .map(String::from)
+    }
+    /// A copy of `lode_net::join_url`'s base rewrite (keep the two in step).
+    fn drive_letter_safe_base(base: &url::Url, input: &str) -> Option<url::Url> {
+        if base.scheme() != "file" || base.cannot_be_a_base() {
+            return None;
+        }
+        let (parent, last) = base.path().rsplit_once('/')?;
+        let drive = matches!(last.as_bytes(), [a, b':'] if a.is_ascii_alphabetic());
+        if parent.is_empty() || !drive {
+            return None;
+        }
+        let cleaned: String = input
+            .trim_matches(|c: char| c <= ' ')
+            .chars()
+            .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+            .collect();
+        let rest = match cleaned.get(..5) {
+            Some(p) if p.eq_ignore_ascii_case("file:") => &cleaned[5..],
+            _ => cleaned.as_str(),
+        };
+        if rest.is_empty() || rest.starts_with(['?', '#']) {
+            return None;
+        }
+        let mut rebased = base.clone();
+        rebased.set_path(&format!("{parent}/"));
+        Some(rebased)
     }
     let mut i = 0;
     while i < toks.len() {
