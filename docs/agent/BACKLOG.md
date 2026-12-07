@@ -1493,7 +1493,7 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
 - [ ] (claimed: claude) `background-clip: text`, `calc()` in gradient positions and `round()` with percentages in
   `background-size` (WPT `clip-text-on-body-not-propagated-to-root`,
   `calc-background-image-gradient-1`, `calc-background-size-round-percentage`).
-- [ ] Flex and grid items paint atomically (Flexbox 1 §4.2, like inline-blocks), keeping
+- [ ] (claimed: claude) Flex and grid items paint atomically (Flexbox 1 §4.2, like inline-blocks), keeping
   contained flex/grid containers' overflowing items under later blocks (`container_units` tests).
 - [x] WPT-driven fixes, margin collapsing and clearance.
   Done: floats count in their parent's min/max-content widths, block-level replaced elements
@@ -1560,6 +1560,10 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   (with the two background items above).
 - [ ] (claimed: claude) WPT-driven fixes, values and colour: the failing `css/css-values` and
   `css/css-color` tests (with relative colour syntax above).
+- [ ] (claimed: claude) WPT-driven fixes, flexbox: the failing `css/css-flexbox` tests (with
+  flex and grid items painting atomically above).
+- [ ] (claimed: claude) WPT-driven fixes, text: the failing `css/css-text` and `css/CSS2/text`
+  tests.
 - [ ] WPT-driven fixes: pick a failing group from `LODE_WPT_VERBOSE=1` output (tables and
   `border-spacing`, absolute positioning, floats and clearance, `line-height` with Ahem, vertical
   writing modes, images and backgrounds), fix the cause, and raise `BASELINE` and the pass list.
