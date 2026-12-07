@@ -1064,7 +1064,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     - Backgrounds paint in the CSS 2.1 §17.5.1 order: table, column groups, columns, row groups,
       rows, cells. A column's or column group's background is painted over the cells of its
       column(s) (not over spacing or slots without a cell; a cell that spans rows also covers the
-      spacing between its rows); row and row group backgrounds fill their boxes, so unlike column
+      spacing between its rows); its images are positioned in the whole column or column group
+      (all the columns it covers, over all the rows), not in each run of cells; row and row group
+      backgrounds fill their boxes, so unlike column
       backgrounds they also cover the `border-spacing` and empty slots inside the row.
     - Borders and padding of rows and row groups do not apply in the separated model (no space,
       nothing painted: §17.6.1, §17.5); in the collapsing model the borders of rows, row groups,
@@ -1391,10 +1393,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   opacity layer and `overflow` clip stay, so a descendant with `visibility: visible` still paints
   (faded and clipped as usual).
 - Canvas background propagation (CSS Backgrounds 3 §2.11.2): **Implemented**. The root element's
-  `background-color` (else, for an `<html>` root, `<body>`'s) becomes the display list's canvas
-  colour, which clears the whole frame at any scroll position (white when neither has one); the
-  element that supplied it does not paint it again. Only the colour propagates: a gradient on the
-  root or `<body>` paints inside that element's own box.
+  background (else, only when the root has neither a colour nor an image and is an `<html>` root,
+  `<body>`'s) becomes the canvas: the colour is the display list's canvas colour, which clears the
+  whole frame at any scroll position (white when there is none), and the gradient / `url()` layers
+  are painted over the whole canvas (`viewport` width by document height), positioned in the root
+  element's box (a propagated `<body>` list moves onto the root box in the layout tree); the
+  element that supplied them does not paint them again. A `display: none` root generates no box
+  but its `background-color` still colours the canvas (an image on it paints nothing; its `<body>`
+  is not consulted). Not done: `background-clip` of the root does not apply to the canvas images
+  (they always cover it), `background-attachment` (see below).
 - Gradient backgrounds (`background-image` and the `background` shorthand): `linear-gradient()`, `radial-gradient()`,
   `conic-gradient()` and the three `repeating-` forms: **Partial**.
   CSS Images 3 §3.1: `<angle>` (deg, grad, rad, turn, unitless 0) or `to <side-or-corner>` (default

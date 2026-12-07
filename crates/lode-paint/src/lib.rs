@@ -1343,10 +1343,31 @@ fn build_lists(
         .iter()
         .map(|b| Work::Context(b, Point::default()))
         .collect();
+    // The root box's background images cover the whole canvas (CSS Backgrounds 3 §2.11.2) while
+    // being positioned in the root box.
+    let canvas = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: tree.viewport.width,
+        height: tree.document_height,
+    };
+    let canvas_of = |b: &lode_layout::LayoutBox| {
+        tree.root
+            .as_ref()
+            .is_some_and(|r| std::ptr::eq(r, b))
+            .then_some(canvas)
+    };
     while let Some(work) = stack.pop() {
         match work {
             Work::Box(b, frame) => {
-                paint_head(&mut out, &mut stack, b, frame, (images, frames));
+                paint_head(
+                    &mut out,
+                    &mut stack,
+                    b,
+                    frame,
+                    (images, frames),
+                    canvas_of(b),
+                );
                 push_content(&mut stack, b, frame);
             }
             Work::Context(b, frame) => {
@@ -1422,7 +1443,14 @@ fn build_lists(
                     out.push_filter(resolved_filters(b));
                     stack.push(Work::PopFilter);
                 }
-                paint_head(&mut out, &mut stack, b, frame, (images, frames));
+                paint_head(
+                    &mut out,
+                    &mut stack,
+                    b,
+                    frame,
+                    (images, frames),
+                    canvas_of(b),
+                );
                 let mut entries = collect_entries(b, frame);
                 // By layer, then by tree order (`LayoutBox::order`): layout puts out-of-flow
                 // boxes after the in-flow siblings, so the order of the tree is not the document
@@ -1529,13 +1557,16 @@ fn build_lists(
 }
 
 /// Emits the box's own items (shadows, background, border), opens its overflow clip and queues
-/// the work that closes the clip and paints the outline after its content.
+/// the work that closes the clip and paints the outline after its content. `canvas` is the
+/// canvas rectangle for the root box, whose background images are clipped to it instead of to
+/// the box (the colour is the display list's background).
 fn paint_head<'a>(
     out: &mut ListBuilder,
     stack: &mut Vec<Work<'a>>,
     b: &'a lode_layout::LayoutBox,
     frame: Point,
     (images, frames): (&BackgroundImages, &FrameMap),
+    canvas: Option<Rect>,
 ) {
     // The box model in document px: the content rectangle at its position, the rest derived.
     let dims = lode_layout::placed(b, frame);
@@ -1591,7 +1622,10 @@ fn paint_head<'a>(
             }
         }
         for (layer, gradient, image) in layers.into_iter().rev() {
-            let (clip, clip_radii) = boxes.get(layer.clip);
+            let (clip, clip_radii) = match canvas {
+                Some(c) => (c, CornerRadii::ZERO),
+                None => boxes.get(layer.clip),
+            };
             let (origin, _) = boxes.get(layer.origin);
             let item = match (gradient, image) {
                 (Some(g), _) => gradient_layer_item(g, layer, origin, clip, clip_radii),

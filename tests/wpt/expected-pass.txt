@@ -32,10 +32,12 @@ css/CSS2/backgrounds/background-position-125.xht
 css/CSS2/backgrounds/background-position-applies-to-001a.xht
 css/CSS2/backgrounds/background-position-applies-to-002c.xht
 css/CSS2/backgrounds/background-position-applies-to-003b.xht
+css/CSS2/backgrounds/background-position-applies-to-005c.xht
 css/CSS2/backgrounds/background-position-applies-to-006e.xht
 css/CSS2/backgrounds/background-position-applies-to-015.xht
 css/CSS2/backgrounds/background-repeat-002.xht
 css/CSS2/backgrounds/background-repeat-applies-to-014.xht
+css/CSS2/backgrounds/background-root-009.xht
 css/CSS2/backgrounds/background-root-012a.xht
 css/CSS2/backgrounds/background-root-012b.xht
 css/CSS2/backgrounds/background-root-023.xht
@@ -102,6 +104,7 @@ css/CSS2/box-display/display-none-003.xht
 css/CSS2/box-display/inline-block-after-block-in-inline-with-intervening-float.html
 css/CSS2/box-display/inline-text-after-block-in-inline-with-intervening-float.html
 css/CSS2/box-display/multiple-block-in-inlines-margins-collapse.html
+css/CSS2/box-display/root-box-003.xht
 css/CSS2/box-display/three-block-in-inlines-cascading-margins.html
 css/CSS2/box/ltr-basic.xht
 css/CSS2/box/negative-margin-end-inline-block-no-wrap.html
