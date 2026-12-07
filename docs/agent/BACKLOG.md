@@ -1524,7 +1524,7 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   clip group; the root takes `border-box`; decorations, shadows and transformed descendants are
   not part of the clip) and `calc()` in gradient and background positions (V1). Not done:
   `calc()` and `round()` with percentages in `background-size`.
-- [ ] Flex and grid items paint atomically (Flexbox 1 §4.2, like inline-blocks), keeping
+- [ ] (claimed: claude) Flex and grid items paint atomically (Flexbox 1 §4.2, like inline-blocks), keeping
   contained flex/grid containers' overflowing items under later blocks (`container_units` tests).
   Tried in wave 42 (X1): painting items at step 7 breaks the two `container_units` size
   containment tests, which expect overflowing items under later blocks; painting them in the
