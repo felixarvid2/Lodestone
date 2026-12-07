@@ -25,6 +25,10 @@ pub enum Destination {
     Image,
     /// A web font (`@font-face` `src: url()`).
     Font,
+    /// The document of an `<iframe>`: a nested navigation started by a page. Unlike a top-level
+    /// [`Destination::Document`] it may be a `data:` URL, and it is restricted by the CSP
+    /// `frame-src` directive and by mixed-content blocking.
+    Frame,
 }
 
 /// The Fetch request mode. It decides whether a cross-origin response may be used: see

@@ -54,8 +54,9 @@
 //! Replaced elements: `<img>` is a replaced element (see [`replaced`]): atomic inline by default,
 //! or a block when `display: block`, sized from the decoded image (passed in as an [`ImageMap`]
 //! to [`layout_with_images`]) and the CSS sizing properties; the box carries
-//! [`LayoutBox::replaced`] for painting. Other replaced elements (`<video>`, `<canvas>`,
-//! `<iframe>`, `<svg>`) are not supported.
+//! [`LayoutBox::replaced`] for painting. An `<iframe>` is a replaced box with the natural size
+//! 300 x 150 px and no natural ratio ([`ControlMark::Frame`]); the embedder paints its nested
+//! document. Other replaced elements (`<video>`, `<canvas>`, `<svg>`) are not supported.
 //!
 //! Not supported in milestone 1: `clear` and float containment, //! `colspan` / `rowspan` and collapsed borders in tables,
 //! `list-style-position: inside`, list images, painting of
@@ -104,7 +105,8 @@ pub use emphasis::{EmphasisMarks, MAX_EMPHASIS_MARKS};
 pub use list::{BulletShape, ListMarker};
 pub use repaint::patch_background;
 pub use replaced::{
-    ControlMark, ImageEntry, ImageMap, MAX_ALT_CHARS, MAX_DENSITY, MIN_DENSITY, ReplacedContent,
+    ControlMark, FRAME_HEIGHT, FRAME_WIDTH, ImageEntry, ImageMap, MAX_ALT_CHARS, MAX_DENSITY,
+    MIN_DENSITY, ReplacedContent,
 };
 pub use scroll::{ScrollContainer, ScrollFrame, apply_scroll, scroll_containers, scroll_frames};
 pub use sticky::{apply_sticky, has_sticky};

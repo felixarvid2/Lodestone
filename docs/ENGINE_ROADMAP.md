@@ -5,10 +5,10 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4018 passed, 0
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4053 passed, 0
   failed, 0 ignored. Per crate: lode-css 807, lode-dom 64, lode-fuzz 31, lode-html 95,
-  lode-layout 887, lode-net 229, lode-image 11, lode-paint 377, lode-text 65, lode-js 66,
-  lodestone 1358, lode-shell 28.
+  lode-layout 889, lode-net 230, lode-image 11, lode-paint 377, lode-text 65, lode-js 66,
+  lodestone 1390, lode-shell 28.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -98,6 +98,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - html5lib-tests with a pass-count floor: the upstream tree-construction files (55 `.dat` files from
   web-platform-tests) are vendored in `crates/lode-html/tests/html5lib/`, alongside 48 hand-written
   cases in `crates/lode-html/tests/conformance/`. Result: 1877 passed, 0 failed, 0 skipped. **Done**.
+- WPT CSS reftest harness: a vendored, script-free subset (1000 tests, pinned commit, `tests/wpt/`)
+  is rendered through the public API and compared with its `rel=match` reference (exact, or
+  `<meta name=fuzzy>`), with a checked-in pass list and a pass-count floor
+  (`crates/lodestone/tests/wpt_css.rs`). 336 pass today. A measuring tool, not a compliance claim;
+  no script, `reftest-wait`, `rel=mismatch` or server tests. **Done**.
 - Foreign-content html5lib cases: **Done** (SVG and MathML insertion, adjustments, breakout,
   integration points, CDATA and fragment contexts all run).
 
@@ -1040,8 +1045,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
       generates no box, and the table wrapper box (one box carries the table's border and
       padding and also contains the captions; anonymous tables inherit `border-spacing` and
       `border-collapse` from their parent).
-- Replaced elements: `<img>` is **Implemented** (phase 6, M3.7, `http(s)` images asynchronous); other
-  replaced elements (`video`, `canvas`, `iframe`, `svg`) are **Planned**.
+- Replaced elements: `<img>` is **Implemented** (phase 6, M3.7, `http(s)` images asynchronous);
+  `<iframe>` is **Implemented, partial** (part 1, see below); other replaced elements (`video`,
+  `canvas`, `svg`) are **Planned**.
   - An `<img>` generates one replaced box without children or `::before` / `::after`, whatever its
     `display`: atomic inline by default (baseline on the bottom margin edge, laid out by the
     atomic-inline path of the inline formatting context), a block with `display: block` (auto
@@ -1095,6 +1101,37 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - Not supported: `usemap`, EXIF-independent
     `image-orientation` (the EXIF orientation is always applied), the size keywords (`min-content`
     ...) on an image.
+  - `<iframe>` (`lodestone::frames`, part 1, **Implemented, partial**): a replaced box
+    (`ControlMark::Frame`, `display: inline` is atomic inline) with the natural size 300 x 150
+    px and no natural ratio (a lone `width` leaves the height 150), the UA border `2px inset`,
+    `width` / `height` attributes as presentational hints and CSS sizing as for `<img>`, no
+    children or fallback content. Each iframe that has a box holds a nested document in the same
+    process: its own DOM, `<style>` / `<link rel=stylesheet>` cascade, layout and display list
+    with the iframe's content box as viewport (so `@media` and `vw` use the frame size), its own
+    vertical scroll offset, painted clipped to the content box (the frame's items are one
+    translation group in the page's display list, shifted by whole px). Source: `srcdoc`
+    (wins; URL `about:srcdoc`, the parent's base URL, policy, CSP and Referrer Policy), else
+    `src`: none, empty, unparsable or `about:blank` is an empty document (white canvas),
+    `data:` (HTML or plain text), `file:` (from a `file:` page when files are on) and `http(s)`
+    through the view's fetcher (redirects, the embedder's `ResourcePolicy` asked for every hop
+    with `Destination::Frame`, the document's `Referrer-Policy` and `referrerpolicy` on the
+    iframe, 2xx and HTML or plain text only, `X-Frame-Options` DENY / SAMEORIGIN honoured).
+    URL policy (`check_request` with the destination `Frame`: schemes, bad ports, `file:`
+    gating, mixed content) and the CSP `frame-src` directive (fallback `child-src`, then
+    `default-src`) decide first; a blocked or failed load leaves the frame empty (nothing is
+    painted, no error page). Caps: 8 levels of nesting, 64 frames per page (nested ones count,
+    tree order), a frame whose URL equals an ancestor's stays empty, 2 s of network time per
+    synchronisation (see `docs/SECURITY_MODEL.md`). Input: `hit_test` reports the iframe element
+    and, in `HitTestResult::frame`, the element in the innermost frame; the wheel scrolls the
+    innermost frame that can move before the page.
+  - `<iframe>` not supported: scripts and `sandbox` (parsed, no effect: no script runs
+    anywhere), `allow`, `name` / `target` navigation, link clicks inside a frame (reported by
+    `hit_test`, never followed: neither the frame nor the page navigates), `loading`, hover,
+    focus, selection, find, keyboard input, scroll containers, sticky boxes and scrollbars
+    inside a frame, a frame's own web fonts and `http(s)` images, the horizontal offset,
+    `frame-ancestors`, a `display: none` iframe (no box, no load), `ViewEvent::ResourceBlocked`
+    for frames, and asynchronous frame loads (an `http(s)` frame is fetched on the embedder
+    thread while the layout is synchronised, in `LoadMode::Deferred` too).
 
 ### Paint
 
@@ -1539,7 +1576,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   submissions, URL `Refresh`, images, stylesheets, `@import` (referrer is the importing sheet, document policy)
   and fonts (referrer is the document); `FetchRequest::referrer_policy` is kept per hop by the redirect driver
   and a `Referrer-Policy` on a redirect response replaces it for later hops, narrowing only. Address bar,
-  `load_url`, reload and back / forward send none. Not done: CSP `referrer`, workers, iframes, per-element
+  `load_url`, reload and back / forward send none. Not done: CSP `referrer`, workers, per-element
   policy for CSS `url()` images, a stylesheet response's own policy, later DOM changes of the policy.
 - Declarative refresh and favicon discovery: **Implemented, partial**. `<meta http-equiv=refresh>`
   and the `Refresh` response header (the header wins; else the first valid meta) start a timer at the

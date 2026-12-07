@@ -202,8 +202,17 @@ impl View {
         if !(dx.is_finite() && dy.is_finite()) {
             return;
         }
-        let chain = self
-            .locate(x, y)
+        let located = self.locate(x, y);
+        // A frame under the pointer scrolls first (the innermost one that can move).
+        if dy != 0.0
+            && let Some((node, local, _)) = &located
+            && let Some(page) = self.page.as_mut()
+            && page.subframes.wheel(*node, *local, dy)
+        {
+            self.offsets_changed();
+            return;
+        }
+        let chain = located
             .and_then(|(node, _, _)| self.page.as_ref().map(|p| p.container_chain(node, false)))
             .unwrap_or_default();
         let (_, rest_y) = self.scroll_chain(&chain, dx, dy);

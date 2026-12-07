@@ -2375,7 +2375,7 @@ fn is_block_container(d: Display) -> bool {
     )
 }
 
-/// The declarations an element's presentational attributes stand for. `<img>` `width` and
+/// The declarations an element's presentational attributes stand for. `<img>` and `<iframe>` `width` and
 /// `height` are mapped (an HTML dimension: digits with an optional fraction, then an optional
 /// `%`; anything else is ignored, as are a zero or negative value and a number too large to be
 /// a length), and the size of form controls: a text field's `size` (default 20) is
@@ -2389,7 +2389,7 @@ fn presentational_hints(data: &lode_dom::ElementData) -> Vec<Declaration> {
     let mut css = String::new();
     let html = data.namespace == lode_dom::Namespace::Html;
     match data.name.as_str() {
-        "img" => {
+        "img" | "iframe" => {
             for name in ["width", "height"] {
                 if let Some(v) = data.attr(name).and_then(html_dimension) {
                     css.push_str(&format!("{name}:{v};"));

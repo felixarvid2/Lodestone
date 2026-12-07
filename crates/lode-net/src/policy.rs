@@ -72,14 +72,17 @@ pub enum Initiator<'a> {
 
 /// Whether a request for `url` with `destination` may use its scheme at all.
 ///
-/// - `Document`: `http`, `https`, `file`, `about:blank` and `data`.
+/// - `Document` and `Frame`: `http`, `https`, `file`, `about:blank` and `data`.
 /// - `Style`, `Image` and `Font`: `http`, `https`, `file` and `data`.
 ///
 /// `data:` documents and `file:` are further gated by [`check_request`].
 pub fn scheme_allowed(url: &Url, destination: Destination) -> bool {
     match url.scheme() {
         "http" | "https" | "file" | "data" => true,
-        "about" => destination == Destination::Document && url.path() == "blank",
+        "about" => {
+            matches!(destination, Destination::Document | Destination::Frame)
+                && url.path() == "blank"
+        }
         _ => false,
     }
 }

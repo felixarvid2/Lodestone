@@ -869,8 +869,8 @@ The page's policy is the `Content-Security-Policy` header fields of its response
 `<meta http-equiv="Content-Security-Policy">` elements (a child of `<head>`, not inside a
 `<template>`); `file:` and embedder-loaded (`load_html`) pages have no header policy, the meta one
 applies. Every policy must allow. Enforced: `default-src`, `style-src`, `style-src-elem`,
-`style-src-attr`, `img-src`, `font-src` for stylesheets, images (including CSS images and the
-favicon URLs offered to the embedder) and fonts, and inline styles (`'unsafe-inline'`,
+`style-src-attr`, `img-src`, `font-src`, `frame-src` and `child-src` for stylesheets, images (including CSS images and the
+favicon URLs offered to the embedder), fonts and `<iframe>` documents, and inline styles (`'unsafe-inline'`,
 `'nonce-...'` for `<style>`; a blocked `<style>` is not parsed, blocked `style` attributes are
 ignored by the cascade). Lodestone runs no scripts, so script directives are not parsed (they are
 unknown directives, which are ignored). The check wraps the embedder's `ResourcePolicy`, so it runs
@@ -893,6 +893,43 @@ by a truncated, weaker one):
 
 `lode-fuzz csp` checks that any input parses and matches without a panic and that `'none'` as the
 first directive never allows.
+
+### Nested documents: `<iframe>` (`lodestone::frames`, `lode-net`)
+
+An `<iframe>` document is untrusted input like any page. It goes through the same URL policy as
+other loads (`check_request` with `Destination::Frame`: scheme allowlist, bad ports, `file:` only
+from a `file:` document, blockable mixed content, canonical URLs; `data:` and `about:blank` are
+allowed, `about:srcdoc`, `javascript:` and the rest are not), then the page's CSP (`frame-src`,
+else `child-src`, else `default-src`, run by the wrapped `ResourcePolicy`, so it also covers every
+redirect hop) and the embedder's `ResourcePolicy` (asked with `Destination::Frame`). A blocked
+load makes no request. A `srcdoc` or `about:blank` frame keeps its parent's URL for policy checks,
+its CSP and its Referrer Policy (it cannot widen them; its own `<meta>` policies only add), so a
+`srcdoc` cannot reach `file:` from an `https:` page. `X-Frame-Options` `DENY` and `SAMEORIGIN` are
+honoured; CSP `frame-ancestors` is not (no support in the CSP parser). The frame's own
+subresources are checked against the frame's CSP and the same embedder policy as the page's.
+`sandbox` is parsed by nothing: no script runs anywhere, so there is nothing to restrict (forms and
+navigation inside a frame are not handled either).
+
+Caps (a frame over a cap stays empty; no request is made for it):
+
+- At most 8 levels of nesting (`frames::MAX_FRAME_DEPTH`; the page's frames are level 1).
+- At most 64 `<iframe>` boxes per page (`frames::MAX_FRAMES_PER_PAGE`), nested ones included,
+  counted in tree order across the whole page.
+- A frame whose URL (after redirects, fragment removed) equals the URL of an ancestor, the page
+  included, stays empty: a page cannot frame itself, and mutual recursion ends at the first repeat.
+  `srcdoc` and `about:blank` frames are finite text and are bounded by the two caps above.
+- A frame document is at most `EngineConfig::max_document_bytes` (16 MiB by default; a `srcdoc`
+  attribute over it is an empty document), read under the redirect driver's limits and 20 redirects.
+- All network fetches of one synchronisation of the frames (frame documents and the stylesheets
+  of the frames built in it) share `frames::FETCH_BUDGET` (2 s); a frame that finds it used up
+  stays empty. Network frames are fetched on the embedder thread (in `LoadMode::Deferred` too).
+- The nested display list is one offscreen translation group per frame, bounded by the existing
+  `MAX_TRANSFORM_PIXELS` and `MAX_LAYER_DEPTH` of the rasterizer; a frame's viewport is its
+  content box, so a huge frame is bounded by the layout's own coordinate caps.
+- Frame results are remembered per iframe and source: a rebuild of the display list, a scroll or
+  a resize never fetches again; a changed `src` or `srcdoc` loads again on the next update.
+
+Hit tests and wheel scrolling descend at most 8 levels (the nesting cap).
 
 ### Network workers and cancellation (`lodestone`, phase 6 M3.2)
 

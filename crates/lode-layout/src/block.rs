@@ -1160,7 +1160,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     fn replaced_height(
         &self,
         style: &ComputedStyle,
-        natural: Option<(f32, f32)>,
+        natural: Option<crate::replaced::Natural>,
         cb: ContainingBlock,
         flow: Flow,
         g: &mut Geometry,

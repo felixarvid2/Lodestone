@@ -123,6 +123,9 @@ progress, meter {
   display: inline-block; box-sizing: content-box; width: 10em; height: 1em; margin: 0;
   padding: 0; border: 0 none; background: none; vertical-align: -0.2em; cursor: default
 }
+/* `iframe` (HTML §15.4.1): a replaced box of 300 x 150 px (lode-layout `replaced`) with an inset
+   border; the nested document is painted by lodestone `frames`. */
+iframe { border: 2px inset; }
 dialog:not([open]) { display: none }
 dialog {
   position: absolute; inset-inline: 0; width: fit-content; height: fit-content; margin: auto;

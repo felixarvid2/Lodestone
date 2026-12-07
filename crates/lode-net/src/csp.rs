@@ -1,13 +1,13 @@
 //! Content Security Policy Level 3, the subset that applies to what Lodestone loads: the
 //! `Content-Security-Policy` header and `<meta http-equiv>` parsers and the source-list
-//! matching for stylesheets, images and fonts, plus the inline-style checks.
+//! matching for stylesheets, images, fonts and `<iframe>` documents, plus the inline-style checks.
 //!
 //! Lodestone runs no scripts, so the script directives are not parsed (they are unknown
 //! directives and ignored, as the spec says for unknown names).
 //!
 //! Directives: `default-src`, `style-src`, `style-src-elem`, `style-src-attr`, `img-src`,
-//! `font-src` with the fallback chains of the spec (`style-src-elem` -> `style-src` ->
-//! `default-src`, and so on); a directive missing from a chain allows. Source expressions:
+//! `font-src`, `frame-src`, `child-src` with the fallback chains of the spec (`style-src-elem` ->
+//! `style-src` -> `default-src`, and so on; `frame-src` -> `child-src` -> `default-src`); a directive missing from a chain allows. Source expressions:
 //! `'none'` (an empty list), `'self'`, scheme sources (`https:`), host sources (optional scheme,
 //! `*.` wildcard, `*` or numeric port, path) and `*`; `'unsafe-inline'` and `'nonce-...'` for
 //! inline `<style>` elements and `style` attributes. Hash sources (`'sha256-...'`) are parsed
@@ -352,6 +352,8 @@ enum Directive {
     StyleAttr,
     Img,
     Font,
+    Frame,
+    Child,
 }
 
 /// An inline style the engine is about to apply.
@@ -401,6 +403,8 @@ impl Policy {
                 "style-src-attr" => Directive::StyleAttr,
                 "img-src" => Directive::Img,
                 "font-src" => Directive::Font,
+                "frame-src" => Directive::Frame,
+                "child-src" => Directive::Child,
                 "upgrade-insecure-requests" => {
                     policy.upgrade_insecure_requests = true;
                     continue;
@@ -438,6 +442,8 @@ impl Policy {
             Destination::Style => &[Directive::StyleElem, Directive::Style, Directive::Default],
             Destination::Image => &[Directive::Img, Directive::Default],
             Destination::Font => &[Directive::Font, Directive::Default],
+            // CSP 3 §6.7.1: `frame-src`, else `child-src`, else `default-src`.
+            Destination::Frame => &[Directive::Frame, Directive::Child, Directive::Default],
             _ => return true,
         };
         self.list(chain)
@@ -589,6 +595,31 @@ mod tests {
         let c = csp("script-src 'none'; frame-ancestors 'none'; sandbox; report-uri /r");
         assert!(c.is_empty());
         assert!(img(&c, "https://evil.test/x.png"));
+    }
+
+    #[test]
+    fn frame_src_falls_back_to_child_src_then_default_src() {
+        let frame = |c: &Csp, url: &str| {
+            c.allows_url(
+                Destination::Frame,
+                &u(url),
+                &u("https://a.test/page"),
+                false,
+            )
+        };
+        assert!(frame(&csp("img-src 'none'"), "https://b.test/f"));
+        assert!(!frame(&csp("default-src 'none'"), "https://a.test/f"));
+        // child-src beats default-src; frame-src beats child-src.
+        let c = csp("default-src 'none'; child-src https://b.test");
+        assert!(frame(&c, "https://b.test/f"));
+        assert!(!frame(&c, "https://c.test/f"));
+        let c = csp("child-src https://b.test; frame-src https://c.test");
+        assert!(frame(&c, "https://c.test/f"));
+        assert!(!frame(&c, "https://b.test/f"));
+        // `frame-src` does not restrict images, and `data:` frames need `data:`.
+        assert!(img(&csp("frame-src 'none'"), "https://a.test/x.png"));
+        assert!(!frame(&csp("frame-src 'self'"), "data:text/html,x"));
+        assert!(frame(&csp("frame-src data:"), "data:text/html,x"));
     }
 
     #[test]
