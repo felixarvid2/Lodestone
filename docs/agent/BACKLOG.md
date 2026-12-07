@@ -1416,7 +1416,7 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   layered entries by `(z-index, order)`, so absolute boxes no longer paint over later relative
   siblings; hit testing follows. Positioned block/flex/grid `::before`/`::after` are out of flow.
   Flex/grid `order` renumbers the keys of moved items.
-- [ ] Float paint order: floats paint in tree order with the in-flow blocks instead of after the
+- [ ] (claimed: claude) Float paint order: floats paint in tree order with the in-flow blocks instead of after the
   in-flow block backgrounds (CSS 2.1 Appendix E step 5), so a later block's background covers an
   earlier float (WPT `clear-initial-001`, `clear-default-inheritance-001`, `margin-collapse-033`).
 - [ ] Paint edge coverage: a border box and a background rect at the same fractional position get
@@ -1425,7 +1425,7 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   Decide on pixel snapping for box edges.
 - [ ] Fixed table layout: clamp a cell whose padding and border exceed its column width to the
   column (WPT `fixed-table-layout-025`).
-- [ ] Backgrounds the WPT subset shows wrong since XHTML parsing: the root background when the
+- [ ] (claimed: claude) Backgrounds the WPT subset shows wrong since XHTML parsing: the root background when the
   root is `display: none` (`root-box-003`), `background: inherit` with `currentColor`
   (`t44-currentcolor-inherited-c`), `background-position` on several element types
   (`background-position-applies-to-*`), `rgba()` with alpha on backgrounds (`t422-rgba-a0.6-a`).
