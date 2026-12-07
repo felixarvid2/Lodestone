@@ -2107,6 +2107,11 @@ pub struct ComputedStyle {
     /// `float`: `none`, `left` or `right` (not inherited). Only block-level block boxes float
     /// in layout (see `lode_layout::block`); `inline-start` and `inline-end` are invalid.
     pub float: Float,
+    /// The element's `display` as specified was inline-level (`inline`, `inline-block`, ...) but
+    /// it was blockified because it is out-of-flow or floated (CSS 2.1 §9.7; not inherited).
+    /// The static position of an absolutely positioned box depends on it (CSS Position 3
+    /// §3.5.1: inline-level boxes stay on the line, block-level ones start a new one).
+    pub inline_origin: bool,
     /// `clear`: `none`, `left`, `right` or `both` (not inherited). It only matters for
     /// block-level boxes laid out in a block's flow (see `lode_layout::block`).
     pub clear: Clear,
@@ -2347,6 +2352,7 @@ impl Default for ComputedStyle {
             opacity: 1.0,
             position: Position::Static,
             float: Float::None,
+            inline_origin: false,
             clear: Clear::None,
             z_index: None,
             inset: Edges::all(LengthPercentageAuto::Auto),

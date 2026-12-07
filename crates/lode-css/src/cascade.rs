@@ -1473,6 +1473,14 @@ fn compute_element(
     // CSS 2.1 §9.7: an out-of-flow or floated box is blockified (a `float` has no effect
     // on an absolutely positioned box, which blockifies it anyway).
     if matches!(s.position, Position::Absolute | Position::Fixed) || s.float != Float::None {
+        s.inline_origin = matches!(
+            s.display,
+            Display::Inline
+                | Display::InlineBlock
+                | Display::InlineFlex
+                | Display::InlineGrid
+                | Display::InlineTable
+        );
         match s.display {
             Display::Inline | Display::InlineBlock => s.display = Display::Block,
             Display::InlineFlex => s.display = Display::Flex,

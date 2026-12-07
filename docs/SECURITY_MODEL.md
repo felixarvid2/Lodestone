@@ -505,6 +505,13 @@ In place or being built:
   like every computed length, a non-finite or empty area paints nothing, `url()` and other
   image functions are invalid at parse time and `calc()` takes the usual `calc()` limits.
 
+- Out-of-flow boxes in inline content: each box is one zero-width marker item in its block's line
+  items; the work is linear in the markers and lines. The `position: relative` inline elements
+  that contain such boxes are tracked through their line fragments, which are charged against the
+  same `MAX_INLINE_BOX_FRAGMENTS` budget (past it the box falls back to the containing block of the
+  block container). No new cap: the number of boxes is bounded by `MAX_ABS_BOXES` (10 000 per
+  document). Tested with 3000 markers and positioned spans on one line.
+
 - Inline box fragments: a line gets one fragment per open inline element with a background,
   border or outline, so many lines inside deeply nested such elements multiply (lines x depth;
   a fuzz input with 150 nested bordered spans took 3.3 s). At most `MAX_INLINE_BOX_FRAGMENTS`

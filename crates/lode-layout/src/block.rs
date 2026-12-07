@@ -321,12 +321,40 @@ pub(crate) struct PendingAbs<'b> {
     node: &'b BoxNode,
     x: f32,
     y: f32,
+    /// The box is aligned in a rectangle instead of placed at (`x`, `y`) (a flex container's
+    /// out-of-flow child, see [`StaticAlign`]).
+    align: Option<StaticAlign>,
+}
+
+/// The static position of an out-of-flow child of a flex container (CSS Flexbox 1 §4.1): the box
+/// is placed as the sole flex item of the container's content box `rect`, aligned by
+/// `justify-content` and `align-self`. `x` and `y` are the fractions of the free space (in the
+/// horizontal and vertical axis) before the box: 0 start, 0.5 centre, 1 end.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct StaticAlign {
+    pub rect: Rect,
+    pub x: f32,
+    pub y: f32,
 }
 
 impl<'b> PendingAbs<'b> {
     /// An out-of-flow box whose static position is (`x`, `y`).
     pub(crate) fn new(node: &'b BoxNode, x: f32, y: f32) -> Self {
-        PendingAbs { node, x, y }
+        PendingAbs {
+            node,
+            x,
+            y,
+            align: None,
+        }
+    }
+
+    pub(crate) fn node(&self) -> &'b BoxNode {
+        self.node
+    }
+
+    /// Aligns the box in `align` instead of placing it at its static position.
+    pub(crate) fn aligned(&mut self, align: StaticAlign) {
+        self.align = Some(align);
     }
 }
 
@@ -335,6 +363,10 @@ impl PendingAbs<'_> {
     pub(crate) fn shift(&mut self, dx: f32, dy: f32) {
         self.x = finite(self.x + dx);
         self.y = finite(self.y + dy);
+        if let Some(a) = &mut self.align {
+            a.rect.x = finite(a.rect.x + dx);
+            a.rect.y = finite(a.rect.y + dy);
+        }
     }
 }
 
@@ -517,8 +549,9 @@ fn geometry(
     // (Filter Effects 1 §2).
     let transformed = !style.transform.is_empty() || !style.filter.is_empty();
     g.claims = match flow {
-        Flow::Root => false,
-        Flow::Normal
+        // The root element is a containing block when it is positioned (CSS 2.1 §10.1).
+        Flow::Root
+        | Flow::Normal
         | Flow::Float { .. }
         | Flow::Flex { .. }
         | Flow::Table { .. }
@@ -611,11 +644,7 @@ impl<'b> Flowed<'b> {
             if self.content_y.is_none() {
                 self.early_abs.push(self.abs.len());
             }
-            self.abs.push(PendingAbs {
-                node: &a.node,
-                x: g.h.content_x,
-                y: at_y,
-            });
+            self.abs.push(PendingAbs::new(&a.node, g.h.content_x, at_y));
             self.next_abs += 1;
         }
     }
@@ -1322,6 +1351,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         st: &mut Flowed<'b>,
     ) {
         let start = st.content_y.unwrap_or(y);
+        let first_abs = st.abs.len();
         st.record_abs(b, g, usize::MAX, start);
         let out = self.layout_flex(
             b,
@@ -1335,6 +1365,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 max_height: g.max_h,
             },
         );
+        // The out-of-flow children are placed as the sole flex item (Flexbox §4.1).
+        let rect = Rect {
+            x: g.h.content_x,
+            y: start,
+            width: g.h.width,
+            height: out.height,
+        };
+        for a in st.abs.iter_mut().skip(first_abs) {
+            let (x, y) = crate::flex::static_fractions(&b.style, &a.node().style);
+            a.aligned(StaticAlign { rect, x, y });
+        }
         st.abs.extend(out.abs);
         st.children = out.children;
         st.first_baseline = out.first_baseline;
@@ -1771,14 +1812,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let start = st
             .content_y
             .unwrap_or_else(|| finite(y + top_set.resolve()));
-        st.record_abs(b, g, 0, start);
         // `text-overflow: ellipsis` needs a clipping block; the anonymous blocks of a
         // clipping block carry its value (see `box_gen`).
         let style = &b.style;
         let ellipsis = style.text_overflow == lode_css::TextOverflow::Ellipsis
             && (style.overflow_x != lode_css::Overflow::Visible
                 || b.kind == crate::BoxKind::AnonymousBlock);
-        st.lines = layout_inline(
+        let (lines, statics) = layout_inline(
             items,
             style,
             b.first_line.as_deref(),
@@ -1787,6 +1827,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             (g.h.content_x, start, g.h.width),
             g.specified_height,
         );
+        st.lines = lines;
         let text_work: usize = st
             .lines
             .iter()
@@ -1803,7 +1844,58 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             st.pending = CollapsedMargin::default();
             st.has_content = true;
         }
-        st.record_abs(b, g, usize::MAX, finite(st.cursor.max(start)));
+        self.place_inline_abs(b, g, st, start, statics);
+    }
+
+    /// Records the out-of-flow boxes of the inline content of `b` (see [`crate::inline`]): a box
+    /// is where its marker was in the lines (CSS 2.1 §10.6.4: where it would have been, as an
+    /// inline-level box on the line, or below the line when it was block-level), against the
+    /// padding boxes of the `position: relative` inline element around it when there is one, else
+    /// the containing block of `b`'s own. A box without a marker (nothing in the lines held it)
+    /// is where the content starts.
+    #[inline(never)]
+    fn place_inline_abs<'b>(
+        &self,
+        b: &'b BoxNode,
+        g: &Geometry,
+        st: &mut Flowed<'b>,
+        start: f32,
+        statics: crate::inline::InlineStatics,
+    ) {
+        // By box (the markers are recorded in line order; there is one per box).
+        let mut recs: Vec<Option<&crate::inline::StaticPos>> = vec![None; b.abs.len()];
+        for p in &statics.positions {
+            if let Some(slot) = recs.get_mut(p.abs) {
+                *slot = Some(p);
+            }
+        }
+        let containing: std::collections::HashMap<_, _> =
+            statics.containing.iter().copied().collect();
+        for (index, a) in b.abs.iter().enumerate() {
+            let Some(rec) = recs[index] else {
+                if st.content_y.is_none() {
+                    st.early_abs.push(st.abs.len());
+                }
+                st.abs.push(PendingAbs::new(&a.node, g.h.content_x, start));
+                continue;
+            };
+            let (x, y) = if a.node.style.inline_origin {
+                (rec.x, rec.y)
+            } else {
+                // A block-level box is below the line it follows, unless that is empty.
+                let below = if rec.content_before { rec.height } else { 0.0 };
+                (g.h.content_x, finite(rec.y + below))
+            };
+            let pending = PendingAbs::new(&a.node, x, y);
+            let cb = rec.containing.and_then(|n| containing.get(&n).copied());
+            match cb {
+                Some(rect) => {
+                    let rest = self.claim(vec![pending], rect, &mut st.children, false);
+                    st.abs.extend(rest);
+                }
+                None => st.abs.push(pending),
+            }
+        }
     }
 
     /// Resolves the height and margins of `b` once its content is laid out in `st` and builds the
@@ -1971,7 +2063,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// flow right after the preceding in-flow siblings (or below the lines of an inline
     /// context); line position, `text-align` and inline position within a line are not
     /// considered.
-    fn resolve_abs<'b>(
+    pub(crate) fn resolve_abs<'b>(
         &self,
         p: PendingAbs<'b>,
         cb: Rect,
@@ -2006,6 +2098,20 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         .then(|| self.box_intrinsic(node));
         // Static left edge, relative to the containing block.
         let static_left = finite(p.x - cb.x);
+        // The room a shrink-to-fit width may take at a static position that is aligned in a
+        // rectangle (a flex container's child): to the containing block's edge on the side the
+        // box is aligned to, twice the nearer side when it is centred.
+        let static_room = p.align.map(|a| {
+            let (lo, hi) = (a.rect.x - cb.x, a.rect.x - cb.x + a.rect.width);
+            if a.x <= 0.0 {
+                cbw - lo
+            } else if a.x >= 1.0 {
+                hi
+            } else {
+                let mid = (lo + hi) / 2.0;
+                2.0 * mid.min(cbw - mid)
+            }
+        });
         let shrink = |available: f32| {
             let a = non_negative(available);
             intrinsic.map_or(a, |c| c.min.max(a).min(c.max))
@@ -2030,7 +2136,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             match (left, width, right) {
                 (None, None, None) => {
                     let l = static_left;
-                    (l, shrink(cbw - l - rest), ml, mr)
+                    (l, shrink(static_room.unwrap_or(cbw - l) - rest), ml, mr)
                 }
                 (None, None, Some(r)) => {
                     let w = shrink(cbw - r - rest);
@@ -2055,7 +2161,16 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         if solved.1 < min {
             solved = solve_h(Some(min));
         }
-        let (left, width, ml, mr) = solved;
+        let (mut left, width, ml, mr) = solved;
+        // The static position of a flex container's child: aligned in the container's content
+        // box (Flexbox §4.1).
+        if let Some(a) = p.align
+            && style.inset.left == LengthPercentageAuto::Auto
+            && style.inset.right == LengthPercentageAuto::Auto
+        {
+            let free = a.rect.width - (ml + mr + width + hedges);
+            left = finite(a.rect.x - cb.x + a.x * free);
+        }
 
         // Vertical (§10.6.4).
         let vsz = |v| content_size(v, Some(cbh), vedges, style.box_sizing);
@@ -2084,10 +2199,15 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let margin_top = |h: f32| match (top, bottom) {
             (Some(t), _) => t,
             (None, Some(bt)) => cbh - bt - (mt + vedges + h + mb),
-            (None, None) => finite(p.y - cb.y),
+            (None, None) => match p.align {
+                Some(a) => finite(a.rect.y - cb.y + a.y * (a.rect.height - (mt + vedges + h + mb))),
+                None => finite(p.y - cb.y),
+            },
         };
-        let known_y = (top.is_some() || bottom.is_none() || height.is_some())
-            .then(|| finite(cb.y + margin_top(height.unwrap_or(0.0))));
+        let needs_height = p.align.is_some_and(|a| a.y != 0.0) && top.is_none() && bottom.is_none();
+        let known = (top.is_some() || bottom.is_none() || height.is_some())
+            && (height.is_some() || !needs_height);
+        let known_y = known.then(|| finite(cb.y + margin_top(height.unwrap_or(0.0))));
         let flow = Flow::Abs(AbsFlow {
             x: finite(cb.x + left),
             width,
