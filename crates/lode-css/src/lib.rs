@@ -1030,6 +1030,12 @@ impl Overflow {
         self != Overflow::Visible
     }
 
+    /// Whether this axis makes a scroll container (`hidden`, `scroll` or `auto`; not `visible`
+    /// and not `clip`, which does not establish one).
+    pub fn is_scrollable(self) -> bool {
+        matches!(self, Overflow::Hidden | Overflow::Scroll | Overflow::Auto)
+    }
+
     /// The computed `(overflow-x, overflow-y)` for specified values (CSS Overflow 3 §3.1): if
     /// one axis is `visible` or `clip` and the other is `hidden`, `scroll` or `auto`, `visible`
     /// computes to `auto` and `clip` to `hidden`. `visible`/`clip` pairs are left alone.
@@ -1045,7 +1051,8 @@ impl Overflow {
     }
 }
 
-/// `text-transform`. `full-width` and `full-size-kana` are not supported (invalid values).
+/// The case part of `text-transform` (`none | capitalize | uppercase | lowercase`); the
+/// `full-width` and `full-size-kana` parts are in [`TextTransformExtra`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum TextTransform {
     #[default]
@@ -1053,6 +1060,14 @@ pub enum TextTransform {
     Uppercase,
     Lowercase,
     Capitalize,
+}
+
+/// The `full-width` and `full-size-kana` parts of `text-transform` (CSS Text 3 §2.1), which
+/// combine with a [`TextTransform`] case keyword (`uppercase full-width`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub struct TextTransformExtra {
+    pub full_width: bool,
+    pub full_size_kana: bool,
 }
 
 /// `font-variant-caps` (CSS Fonts 4 §6.5): `normal | small-caps | all-small-caps`. There is no
@@ -1981,6 +1996,8 @@ pub struct ComputedStyle {
     /// `user-select` (inherited).
     pub user_select: UserSelect,
     pub text_transform: TextTransform,
+    /// Inherited. The `full-width` / `full-size-kana` parts of `text-transform`.
+    pub text_transform_extra: TextTransformExtra,
     /// Inherited. Synthesized small capitals (see [`FontVariantCaps`]).
     pub font_variant_caps: FontVariantCaps,
     /// Inherited. `font-variant-ligatures` (see [`ComputedStyle::font_features`]).
@@ -2303,6 +2320,7 @@ impl Default for ComputedStyle {
             cursor: Cursor::Auto,
             user_select: UserSelect::Auto,
             text_transform: TextTransform::None,
+            text_transform_extra: TextTransformExtra::default(),
             font_variant_caps: FontVariantCaps::Normal,
             font_variant_ligatures: FontVariantLigatures::default(),
             font_variant_numeric: FontVariantNumeric::default(),
@@ -2497,6 +2515,7 @@ impl ComputedStyle {
             cursor: parent.cursor,
             user_select: parent.user_select,
             text_transform: parent.text_transform,
+            text_transform_extra: parent.text_transform_extra,
             font_variant_caps: parent.font_variant_caps,
             font_variant_ligatures: parent.font_variant_ligatures,
             font_variant_numeric: parent.font_variant_numeric,
@@ -2802,7 +2821,10 @@ impl StyledDocument {
                     s.font_family_names = fl.font_family_names.clone();
                 }
                 Prop::LineHeight => s.line_height = fl.line_height,
-                Prop::TextTransform => s.text_transform = fl.text_transform,
+                Prop::TextTransform => {
+                    s.text_transform = fl.text_transform;
+                    s.text_transform_extra = fl.text_transform_extra;
+                }
                 Prop::FontVariantCaps => s.font_variant_caps = fl.font_variant_caps,
                 Prop::FontVariantLigatures => s.font_variant_ligatures = fl.font_variant_ligatures,
                 Prop::FontVariantNumeric => s.font_variant_numeric = fl.font_variant_numeric,

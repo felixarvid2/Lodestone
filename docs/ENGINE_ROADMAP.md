@@ -5,10 +5,10 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4335 passed, 0
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4387 passed, 0
   failed, 0 ignored. Per crate: lode-css 829, lode-dom 64, lode-fuzz 31, lode-html 111,
-  lode-layout 907, lode-net 234, lode-image 11, lode-paint 407, lode-text 65, lode-js 66,
-  lodestone 1582, lode-shell 28.
+  lode-layout 912, lode-net 236, lode-image 11, lode-paint 407, lode-text 68, lode-js 66,
+  lodestone 1624, lode-shell 28.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -113,7 +113,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - WPT CSS reftest harness: a vendored, script-free subset (1000 tests, pinned commit, `tests/wpt/`)
   is rendered through the public API and compared with its `rel=match` reference (exact, or
   `<meta name=fuzzy>`), with a checked-in pass list and a pass-count floor
-  (`crates/lodestone/tests/wpt_css.rs`). 780 pass today. A measuring tool, not a compliance claim;
+  (`crates/lodestone/tests/wpt_css.rs`). 799 pass today. A measuring tool, not a compliance claim;
   no script, `reftest-wait`, `rel=mismatch` or server tests. **Done**.
 - Foreign-content html5lib cases: **Done** (SVG and MathML insertion, adjustments, breakout,
   integration points, CDATA and fragment contexts all run).
@@ -252,8 +252,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     cause a wrap, count in neither fitting, alignment nor min-content, and also hang before a
     forced break); `pre-line` collapses spaces and tabs like `normal`, removes the spaces around a
     line feed and breaks lines at line feeds; `break-spaces` is `pre-wrap` without hanging, with a
-    wrap opportunity after every preserved space. Deviations: hanging before a forced break is
-    unconditional (spec: conditional).
+    wrap opportunity after every preserved space. A run of spaces and tabs that overflows the line
+    hangs as a whole (a tab ends its soft wrap segment, so such a run is several segments, and none
+    of them wraps to a line of its own); in a right-to-left line the hung spaces stick out at the
+    left. The other space separators (U+1680, U+2000..U+200A, U+202F, U+205F, U+3000) hang at the
+    end of a line in wrapping text that is not `break-spaces`, also with collapsing `white-space`
+    (they are never removed; not in `pre`, where they count, and not U+00A0). Deviations: hanging
+    before a forced break is unconditional (spec: conditional). Whitespace-only text between
+    table boxes (a table, row group or row) is dropped whatever `white-space` says.
   - `tab-size` (CSS Text 3 §4.2; `<number>` or `<length>`, non-negative, inherited, initial 8)
     applies to every mode that preserves tabs (`pre`, `pre-wrap`, `break-spaces`). A tab stays a
     tab character in the text and is laid out as a piece of its own: a number is that many
@@ -268,6 +274,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     other values are invalid. Partial: `anywhere` adds a soft wrap opportunity between every two
     grapheme clusters (UAX #29), also around punctuation and spaces, unlike `break-all`, and
     counts in min-content (the widest cluster, not the widest word); never under `nowrap`/`pre`.
+    `loose`, `normal` and `strict` are accepted but behave like `auto` (the UAX #14 default): the
+    CJK tailorings (small kana, prolonged sound mark, hyphens, iteration marks) are not
+    implemented. Soft wrap opportunities before and after an atomic inline are kept except next to
+    no-break glue other than U+00A0 (U+0F12, U+202F, ...), a word joiner or a zero-width joiner.
     `auto`, `loose`, `normal` and `strict` are parsed and inherited but all break like `auto`
     (plain UAX #14, no per-strictness tailoring of small kana, iteration marks or punctuation).
   - `word-break` (`normal`, `break-all`, `keep-all`, `break-word`) and `overflow-wrap` /
@@ -502,13 +512,22 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   Not supported: `petite-caps`, `all-petite-caps`, `unicase`, `titling-caps` (invalid), real
   small-cap glyphs, and an outside `::marker` (inside markers
   and `::first-letter` take it).
-- `text-transform`: **Implemented** (inherited). `none`, `uppercase`, `lowercase` and `capitalize`,
-  applied after white-space processing and before shaping with Rust's full Unicode case mappings
-  (the text may change length: `ß` becomes `SS`). `capitalize` uppercases the first letter or digit
-  of each word (a word starts at the paragraph start, after white space or after an atomic inline,
-  also across inline element boundaries; leading punctuation is skipped). Deviations: no titlecase
-  mapping (`ǆ` becomes `Ǆ`), no final-sigma rule, no language-specific rules. `full-width` and
-  `full-size-kana` are invalid.
+- `text-transform`: **Implemented** (inherited). `none | [capitalize | uppercase | lowercase] ||
+  full-width || full-size-kana` (each part once, `none` alone), applied after white-space
+  processing and before shaping with Rust's full Unicode case mappings (the text may change length:
+  `ß` becomes `SS`). `capitalize` titlecases the first letter or digit of each word (a word starts
+  at the paragraph start, after white space or after an atomic inline, also across inline element
+  boundaries; leading punctuation is skipped): the digraph letters (`ǆ` becomes `ǅ`), the Latin and
+  Armenian ligatures (`ﬁ` becomes `Fi`) and `ß` (`Ss`) have their titlecase forms, other letters
+  their uppercase one. `full-width` maps ASCII `!`..`~` to U+FF01..U+FF5E, U+0020 to U+3000, the
+  cent, pound, not, macron, broken bar and yen signs, and the halfwidth katakana, Hangul and symbol
+  forms (U+FF61..U+FFEE) to their wide counterparts; `full-size-kana` maps small kana (hiragana,
+  katakana, katakana phonetic extensions, halfwidth katakana) to full-size ones, before
+  `full-width`. In Greek text (`lang` of the nearest ancestor that has one is `el` or `el-*`)
+  `uppercase` removes the tonos (`ά` becomes `Α`, `ΐ` becomes `Ϊ`; precomposed letters only, no
+  disjunctive-eta exception). Deviations: no final-sigma rule, no other language-specific rules
+  (Turkish, Lithuanian, Dutch `ij`, Irish), a composed-with-tonos sequence of base letter and U+0301
+  is not rewritten.
 - `letter-spacing`: **Implemented** (inherited). `normal` (0) or a length, also in `calc()`
   without percentages; computed as an absolute px length; negative values are allowed. The spacing
   is added after every cluster (including the last one of a run) in layout widths, intrinsic
@@ -820,18 +839,31 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   column is measured at its fit-content width first, then laid out again at the line's width (the
   same re-layout cap); `align-content: space-*` with negative free space start-aligns the lines;
   `align-content: baseline | left | right` are invalid; a generated `::before` / `::after` that is
-  plain text takes only the pseudo-element's `order` (not its other flex properties); baseline alignment in rows only (a column falls back
+  plain text takes only the pseudo-element's `order` (not its other flex properties), while an
+  `inline` one is blockified into a box of its own with its background and flex properties;
+  baseline alignment in rows only (a column falls back
   to `flex-start`); an item's min-/max-content contribution ignores flex factors; a stretched or
   grown item is laid out a second time at its final size, at most 1024 such re-layouts per layout
   pass (then only the box's content height is set, so descendants with percentage heights do not
-  see it); `space-around` / `space-evenly` act as `center` and `space-between` as `flex-start`
+  see it, except that a stretched item re-lays out when a block-level descendant, among its first
+  64 boxes, has a percentage `height` / `min-height` / `max-height`); `space-around` /
+  `space-evenly` act as `safe center` (`flex-start`) and `space-between` as `flex-start`
   when the free space is negative (`justify-content: stretch` / `normal` act as `flex-start`); `justify-content: left | right` and
   `align-items: self-start | self-end | last baseline` are invalid.
   `position: absolute | fixed` children of a flex container are not items (§4.1): they use the
   absolute machinery with the start of the container's content box as static position;
   `::before` / `::after` generate items (generated text an anonymous one); `vertical-align` has
   no effect on items. A flex item with a `z-index` other than `auto` creates a stacking context
-  even when it is `position: static` (§4.3; see the `z-index` entry below).
+  even when it is `position: static` (§4.3; see the `z-index` entry below). Items do not paint
+  atomically yet (§4.2; see the paint-order entry). `overflow: clip` items keep their content-based minimum size
+  (only `hidden`, `scroll` and `auto` make it 0). A wrapping column container with a `height`
+  length and items with length heights has the sum of its lines' widths as max-content width
+  (otherwise the widest item); a flex or grid container floats (shrink-to-fit width). Not
+  supported: `align-items: last baseline` (also `self-start` / `self-end`), vertical writing
+  modes. Remaining WPT failures of `css/css-flexbox`: `flexbox-align-self-baseline-horiz-001b` and
+  `-006` (`last baseline`, `writing-mode`), `flexbox-writing-mode-002` (`writing-mode`),
+  `intrinsic-size/auto-min-size-001` (an SVG `data:` image: no SVG decoding),
+  `flexbox-mbp-horiz-001-rtl` (a 1-pixel sub-pixel difference of a dotted border in an `rtl` row).
 - `ComputedStyle` is boxed in the layout tree, so recursion frames stay small. **Implemented**.
 - Intrinsic sizing memoizes each box's content measure for the layout pass (`content_intrinsic`,
   by box address), so nested flex containers and inline-blocks are measured once per layout
@@ -901,7 +933,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (rule 3). Deviations: percentage margins resolve
   against the narrowed width; the relayout of a box beside floats is skipped once the budget is spent; text after a float in the same paragraph starts a new line (box
   generation splits the paragraph into anonymous blocks around the float); only
-  block-level block boxes float (a floated flex container, grid or table is laid out in flow).
+  block-level block, flex and grid boxes float (a floated table is laid out in flow).
   A box that establishes a block formatting context is as tall as the floats laid out in its own
   flow (CSS 2.1 §10.6.7): an auto content height grows to the bottom margin edge of the lowest
   one, unless it has a definite height or size containment (the floats then overflow it), and
@@ -986,7 +1018,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   and blocks paint inside it while its positioned descendants go to the enclosing context), then the
   inline content (text, markers, atomic inlines, outlines); hit testing follows. A float inside a
   clipping block stays clipped. Rectangle backgrounds snap to device pixels (as clip edges do).
-  Limit: flex and grid items paint like in-flow blocks (their backgrounds in step 4), not atomically as in Flexbox 1 §4.2; a float that is a stacking context (opacity, transform, ...) or positioned paints with the
+  Limit: flex and grid items paint like in-flow blocks (backgrounds in step 4), not atomically as in Flexbox 1 §4.2 (atomic painting at step 7 breaks the `container_units` size-containment tests and at step 4 breaks WPT `flexbox_flex-formatting-interop`); a float that is a stacking context (opacity, transform, ...) or positioned paints with the
   layer 0 boxes, as the spec says; outlines paint with the inline content of their box, not above
   everything (step 10). A positioned box with
   an integer `z-index`, every `position: fixed` or `sticky` box (CSS Positioned Layout 3) and any box
@@ -1266,14 +1298,24 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     frame at the next rendering update. A primary press focuses the nearest focusable element of
     that frame and clears the page's and every other frame's focus; only one document has focus,
     so `focused_id` and `has_focus` report the frame's too.
+    Parts 3f to 3h: a frame's own `@font-face` faces (declared by its own sheets, loaded through
+    the frame's policy, base URL, CSP and referrer, fetched on the worker pool and waited for by
+    `LoadFinished` like the page's; the face lives in a context linked to the page's, so it never
+    matches text of another document and the page paints it), `http(s)` images in a frame
+    (`<img>`, `srcset`, `background-image`; the frame's CSP, referrer, embedder policy and
+    `ResourceBlocked`; the page's async image loader, so `pending_subresources` and `stop` cover
+    them) and CSP `frame-ancestors` (header only, checked against the origin of every embedding
+    document, the page down to the parent; a blocked frame stays empty and is reported with
+    `ResourceBlocked`; it supersedes `X-Frame-Options`).
   - `<iframe>` not supported: scripts and `sandbox` (parsed, no effect: no script runs
     anywhere), `allow`, frame history, form submission, `<area>` and downloads from a frame's
     link, keyboard activation of a frame's link, a fragment on a navigated frame's URL (dropped),
     `loading`, selection, find, keyboard input (no key scrolling of a frame
-    or its containers, no Tab into a frame), scrollbars inside a frame, a frame's own web fonts
-    and `http(s)` images, the horizontal offset of a frame (its own containers do scroll
-    horizontally), `frame-ancestors`, a `display: none` iframe (no box, no load), and a
-    frame's own `<link>` sheets on the worker pool (they load on the embedder thread).
+    or its containers, no Tab into a frame), scrollbars inside a frame, the horizontal offset of
+    a frame (its own containers do scroll horizontally), `frame-ancestors` for `data:`, `file:`
+    and `srcdoc` frames (they have no response headers), a `display: none` iframe (no box, no
+    load), a frame's own `<link>` sheets on the worker pool (they load on the embedder thread),
+    and the frame's image counts in `View::image_stats` / `font_stats` (those report the page).
 
 ### Paint
 

@@ -54,11 +54,12 @@ use std::ops::Range;
 
 use lode_css::{
     ComputedStyle, FontVariantCaps, Hyphens, LineBreak, OverflowWrap, TextTransform,
-    WhiteSpaceCollapse, WordBreak,
+    TextTransformExtra, WhiteSpaceCollapse, WordBreak,
 };
 use lode_dom::{Document, NodeData};
 
 use crate::box_gen::InlineItem;
+use crate::text_transform::{full_size_kana, full_width, greek_upper, titlecase_special};
 
 /// True for characters collapsed by `white-space: normal | nowrap`.
 pub(crate) fn is_collapsible_ws(c: char) -> bool {
@@ -241,15 +242,35 @@ impl Paragraph {
     /// end of a line (collapsible ones, removed there, and preserved ones of `pre-wrap`, kept
     /// but excluded from fitting and alignment). `end` when there are none.
     pub fn hang_start(&self, start: usize, end: usize) -> usize {
-        let bytes = self.text.as_bytes();
         let mut at = end;
-        while at > start
-            && matches!(bytes.get(at - 1), Some(b' ' | b'\t'))
-            && self.run_at(at - 1).is_some_and(|r| r.collapsible || r.hang)
-        {
-            at -= 1;
+        while at > start {
+            let Some(c) = self.text[..at].chars().next_back() else {
+                break;
+            };
+            let Some(run) = self.run_at(at - c.len_utf8()) else {
+                break;
+            };
+            let hangs = match c {
+                ' ' | '\t' => run.collapsible || run.hang,
+                // Other space separators hang too, whatever the collapsing (CSS Text 3 §4.1.3),
+                // in wrapping text that is not `break-spaces`.
+                c if is_other_space_separator(c) => run.wrap && !run.break_spaces && !run.atomic,
+                _ => false,
+            };
+            if !hangs || at - c.len_utf8() < start {
+                break;
+            }
+            at -= c.len_utf8();
         }
         at
+    }
+
+    /// Whether the trailing sequence `range` (from [`Paragraph::hang_start`]) holds an other
+    /// space separator: such a sequence is preserved (never removed), only hanging.
+    pub fn has_space_separator(&self, range: Range<usize>) -> bool {
+        self.text
+            .get(range)
+            .is_some_and(|t| t.chars().any(is_other_space_separator))
     }
 
     /// The run containing byte `offset`, if any.
@@ -257,6 +278,41 @@ impl Paragraph {
         let i = self.runs.partition_point(|r| r.range.end <= offset);
         self.runs.get(i).filter(|r| r.range.contains(&offset))
     }
+}
+
+/// The space separators (general category Zs) other than the space and the no-break space:
+/// U+1680, U+2000..U+200A, U+202F, U+205F, U+3000. They hang at the end of a line like
+/// preserved spaces (CSS Text 3 §4.1.3) but are never removed.
+pub(crate) fn is_other_space_separator(c: char) -> bool {
+    matches!(
+        c,
+        '\u{1680}' | '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}'
+    )
+}
+
+/// The `text-transform` of the text being pushed.
+#[derive(Copy, Clone)]
+struct Transform {
+    case: TextTransform,
+    extra: TextTransformExtra,
+    /// The text is Greek (`uppercase` removes the tonos).
+    greek: bool,
+}
+
+/// Whether the nearest `lang` attribute at or above `node` names Greek (`el`, `el-GR`, ...).
+fn lang_is_greek(doc: &Document, node: lode_dom::NodeId) -> bool {
+    let mut at = Some(node);
+    while let Some(id) = at {
+        if let Some(lang) = doc.element(id).and_then(|e| e.attr("lang")) {
+            let lang = lang.trim();
+            return lang.len() >= 2
+                && lang.is_char_boundary(2)
+                && lang[..2].eq_ignore_ascii_case("el")
+                && matches!(lang.as_bytes().get(2), None | Some(b'-' | b'_'));
+        }
+        at = doc.node(id).parent();
+    }
+    false
 }
 
 struct Builder {
@@ -292,36 +348,63 @@ struct Builder {
 
 impl Builder {
     /// Pushes `c` after applying `transform`; may push several characters.
-    fn push_text(&mut self, c: char, item: usize, wrap: bool, collapsible: bool, t: TextTransform) {
+    fn push_text(&mut self, c: char, item: usize, wrap: bool, collapsible: bool, t: Transform) {
+        let at = (item, wrap, collapsible);
         if c.is_whitespace() {
             self.word_start = true;
-            return self.push_char(c, item, wrap, collapsible);
+            return self.push_mapped(c, at, t.extra);
         }
-        match t {
-            TextTransform::None => self.push_char(c, item, wrap, collapsible),
-            TextTransform::Uppercase => {
-                for u in c.to_uppercase() {
-                    self.push_char(u, item, wrap, collapsible);
-                }
-            }
+        match t.case {
+            TextTransform::None => self.push_mapped(c, at, t.extra),
+            TextTransform::Uppercase => self.push_upper(c, at, t),
             TextTransform::Lowercase => {
                 for l in c.to_lowercase() {
-                    self.push_char(l, item, wrap, collapsible);
+                    self.push_mapped(l, at, t.extra);
                 }
             }
             TextTransform::Capitalize => {
                 if self.word_start && c.is_alphanumeric() {
-                    for u in c.to_uppercase() {
-                        self.push_char(u, item, wrap, collapsible);
+                    match titlecase_special(c) {
+                        Some(title) => {
+                            for u in title.chars() {
+                                self.push_mapped(u, at, t.extra);
+                            }
+                        }
+                        None => self.push_upper(c, at, t),
                     }
                 } else {
-                    self.push_char(c, item, wrap, collapsible);
+                    self.push_mapped(c, at, t.extra);
                 }
             }
         }
         if c.is_alphanumeric() {
             self.word_start = false;
         }
+    }
+
+    /// Pushes the uppercase mapping of `c` (without the tonos in Greek text).
+    fn push_upper(&mut self, c: char, at: (usize, bool, bool), t: Transform) {
+        if t.greek
+            && t.case == TextTransform::Uppercase
+            && let Some(u) = greek_upper(c)
+        {
+            return self.push_mapped(u, at, t.extra);
+        }
+        for u in c.to_uppercase() {
+            self.push_mapped(u, at, t.extra);
+        }
+    }
+
+    /// Pushes `c` after the `full-size-kana` and `full-width` mappings (in that order).
+    fn push_mapped(&mut self, c: char, at: (usize, bool, bool), extra: TextTransformExtra) {
+        let mut c = c;
+        if extra.full_size_kana {
+            c = full_size_kana(c);
+        }
+        if extra.full_width {
+            c = full_width(c);
+        }
+        self.push_char(c, at.0, at.1, at.2);
     }
 
     /// Pushes `c`, synthesizing small capitals when `font-variant-caps` asks for them.
@@ -497,8 +580,13 @@ impl Builder {
         real: usize,
         eff: usize,
         style: &ComputedStyle,
+        greek: bool,
     ) {
-        let t = style.text_transform;
+        let t = Transform {
+            case: style.text_transform,
+            extra: style.text_transform_extra,
+            greek,
+        };
         let ws = style.white_space_collapse;
         // Preserved spaces hang at the end of a wrapping line (`pre-wrap`).
         self.hang = matches!(
@@ -638,6 +726,10 @@ pub(crate) fn process_with(
                     (None, NodeData::Text(t)) => t,
                     _ => continue,
                 };
+                // Upper-casing Greek text drops the tonos (the language is the `lang` of the
+                // nearest ancestor that has one).
+                let greek =
+                    style.text_transform == TextTransform::Uppercase && lang_is_greek(doc, *node);
                 let mut base = 0;
                 loop {
                     let mut end = text.len();
@@ -656,7 +748,7 @@ pub(crate) fn process_with(
                         (true, Some(f)) => (&**f, b.n + index),
                         _ => (&**style, index),
                     };
-                    b.text_run(&text[base..end], base, index, eff, st);
+                    b.text_run(&text[base..end], base, index, eff, st, greek);
                     if end >= text.len() {
                         break;
                     }

@@ -3560,12 +3560,12 @@ fn draw_border(
         // Allocation failure: fall through to the straight-sided drawing.
     }
     // Square corners, every side that has a width solid in one colour: one ring, so that the
-    // mitres do not leave an antialiasing seam where the sides meet.
-    if clip.is_none()
-        && let Some(first) = sides
-            .iter()
-            .find(|(wd, c, st, _)| drawn(*wd, *c, *st))
-            .map(|s| s.1)
+    // mitres do not leave an antialiasing seam where the sides meet. Under a device clip the ring
+    // is filled through a mask of the clip rectangle.
+    if let Some(first) = sides
+        .iter()
+        .find(|(wd, c, st, _)| drawn(*wd, *c, *st))
+        .map(|s| s.1)
         && sides.iter().all(|(wd, c, st, _)| {
             // Styles painted as plain fills (a `double` under 3px and the 3D styles are).
             let plain = !matches!(st, BorderStyle::Dashed | BorderStyle::Dotted)
@@ -3582,8 +3582,22 @@ fn draw_border(
             pb.close();
         }
         if let Some(ring) = pb.finish() {
-            pm.fill_path(&ring, &paint_for(first), FillRule::EvenOdd, ts, None);
-            return;
+            match clip {
+                None => {
+                    pm.fill_path(&ring, &paint_for(first), FillRule::EvenOdd, ts, None);
+                    return;
+                }
+                Some(c) => {
+                    if let (Some(rect), Some(mut mask)) = (
+                        polygon(&[(c[0], c[1]), (c[2], c[1]), (c[2], c[3]), (c[0], c[3])]),
+                        Mask::new(pm.width(), pm.height()),
+                    ) {
+                        mask.fill_path(&rect, FillRule::Winding, true, Transform::identity());
+                        pm.fill_path(&ring, &paint_for(first), FillRule::EvenOdd, ts, Some(&mask));
+                        return;
+                    }
+                }
+            }
         }
     }
     let sides_info: Vec<(f32, Color, BorderStyle)> =

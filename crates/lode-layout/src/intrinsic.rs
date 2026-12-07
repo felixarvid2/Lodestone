@@ -222,6 +222,22 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             {
                 self.flex_row_intrinsic(&b.style, children)
             }
+            // A wrapping column container with a definite height is as wide as its lines side by
+            // side (§9.9.1), when every item has a definite height.
+            BoxContent::Blocks(children)
+                if matches!(b.style.display, Display::Flex | Display::InlineFlex)
+                    && b.style.flex_wrap != FlexWrap::NoWrap
+                    && matches!(
+                        b.style.flex_direction,
+                        FlexDirection::Column | FlexDirection::ColumnReverse
+                    )
+                    && self
+                        .flex_column_wrap_intrinsic(&b.style, children)
+                        .is_some() =>
+            {
+                self.flex_column_wrap_intrinsic(&b.style, children)
+                    .unwrap_or_default()
+            }
             BoxContent::Blocks(children)
                 if matches!(b.style.display, Display::Grid | Display::InlineGrid) =>
             {
@@ -260,6 +276,66 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             acc = Intrinsic::new(min, acc.max + o.max + g);
         }
         Intrinsic::new(non_negative(finite(acc.min)), non_negative(finite(acc.max)))
+    }
+
+    /// A `flex-flow: column wrap` container whose `height` is a length: its items (in `order`)
+    /// are packed into lines of that height by their outer heights, and its max-content width
+    /// is the sum of the lines' widest items plus the column gaps (CSS Flexbox 1 §9.9.1). An
+    /// item's height is its `flex-basis` or `height` when that is a length; `None` (the plain
+    /// widest-item rule applies) when the container's height or an item's is not one, or for a
+    /// `wrap-reverse` order. The min-content width is the widest item's.
+    #[inline(never)]
+    fn flex_column_wrap_intrinsic(
+        &self,
+        style: &ComputedStyle,
+        children: &[BoxNode],
+    ) -> Option<Intrinsic> {
+        let px = |v: lode_css::LengthPercentageAuto| match v {
+            lode_css::LengthPercentageAuto::Px(p) => Some(non_negative(p)),
+            _ => None,
+        };
+        let edges = |st: &ComputedStyle| {
+            let m = resolve_margin(st.margin.top, 0.0).unwrap_or(0.0)
+                + resolve_margin(st.margin.bottom, 0.0).unwrap_or(0.0);
+            let pb = if st.box_sizing == lode_css::BoxSizing::BorderBox {
+                0.0
+            } else {
+                crate::flex::vertical_edges(st, 0.0)
+            };
+            m + pb
+        };
+        let avail = px(style.height)?;
+        let avail = if style.box_sizing == lode_css::BoxSizing::BorderBox {
+            non_negative(avail - crate::flex::vertical_edges(style, 0.0))
+        } else {
+            avail
+        };
+        let mut items: Vec<&BoxNode> = children.iter().collect();
+        items.sort_by_key(|c| c.style.order);
+        let (row_gap, col_gap) = (gap_px(style.row_gap), gap_px(style.column_gap));
+        let (mut total, mut min) = (0.0f32, 0.0f32);
+        let (mut used, mut line_w, mut count) = (0.0f32, 0.0f32, 0usize);
+        for c in items {
+            let st = &c.style;
+            let main = match st.flex_basis {
+                lode_css::FlexBasis::Size(lode_css::LengthPercentage::Px(p)) => non_negative(p),
+                lode_css::FlexBasis::Auto => px(st.height)?,
+                _ => return None,
+            };
+            let h = finite(main + edges(st));
+            let o = outer(st, || self.content_intrinsic(c));
+            min = min.max(o.min);
+            let gap = if count == 0 { 0.0 } else { row_gap };
+            if count > 0 && used + gap + h > avail {
+                total = finite(total + line_w + col_gap);
+                (used, line_w, count) = (0.0, 0.0, 0);
+            }
+            used = finite(used + if count == 0 { 0.0 } else { row_gap } + h);
+            line_w = line_w.max(o.max);
+            count += 1;
+        }
+        total = finite(total + line_w);
+        Some(Intrinsic::new(min, total))
     }
 
     /// The widths of the block-level children (CSS 2.1 §10.3.5 leaves the preferred widths of a
@@ -320,7 +396,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 } else {
                     finite(s.body_min + hyphen)
                 };
-                out = out.union(Intrinsic::new(min, finite(line + s.body_max)));
+                // A segment of hanging spaces only extends no line: its width is not counted.
+                if s.body_max > 0.0 || s.full_max <= 0.0 {
+                    out = out.union(Intrinsic::new(min, finite(line + s.body_max)));
+                }
                 first = false;
                 line = finite(line + s.full_max);
                 if mandatory {

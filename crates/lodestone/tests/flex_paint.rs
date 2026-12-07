@@ -1,0 +1,157 @@
+//! End to end: the flex fixes of
+//! WPT `css/css-flexbox` (floating flex containers, `overflow: clip` items, `space-around` with
+//! negative free space, percentage heights below stretched items, inline `::before` / `::after`
+//! items, column-wrap intrinsic widths), checked on painted pixels.
+
+use lodestone::{AllowAll, Engine, EngineConfig, Frame, Url, View, ViewConfig};
+
+fn render(html: &str) -> Frame {
+    let engine = Engine::new(EngineConfig::default());
+    let mut view: View = engine.create_view(
+        ViewConfig {
+            width: 400,
+            height: 400,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    view.load_html(html, Url::parse("https://example.test/").unwrap());
+    view.render()
+}
+
+fn px(f: &Frame, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * f.width + x) * 4) as usize;
+    [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2], f.rgba[i + 3]]
+}
+
+const WHITE: [u8; 4] = [255, 255, 255, 255];
+const RED: [u8; 4] = [255, 0, 0, 255];
+const LIME: [u8; 4] = [0, 255, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+fn page(css: &str, body: &str) -> String {
+    format!("<!DOCTYPE html><style>body{{margin:0;background:#fff}}{css}</style>{body}")
+}
+
+#[test]
+fn an_overflowing_flex_item_stays_under_the_later_blocks() {
+    let css = ".f{display:flex;height:0} .f>div{width:50px;height:30px;background:blue} \
+         .after{height:10px;background:red}";
+    let f = render(&page(
+        css,
+        "<div class=f><div></div></div><div class=after></div>",
+    ));
+    assert_eq!(px(&f, 5, 5), RED);
+    assert_eq!(px(&f, 5, 25), BLUE);
+}
+
+#[test]
+fn a_flex_container_floats_with_its_own_width() {
+    let css = ".f{float:left;width:40px;height:20px;margin:0 5px 0 0} .g{display:flex}";
+    let f = render(&page(
+        css,
+        "<div class='f g' style='background:red'></div><div class='f g' style='background:lime'></div>\
+         <div class='f' style='background:blue'></div>",
+    ));
+    assert_eq!(px(&f, 10, 10), RED);
+    assert_eq!(px(&f, 50, 10), LIME, "beside the first, not below it");
+    assert_eq!(px(&f, 95, 10), BLUE);
+    assert_eq!(px(&f, 10, 30), WHITE);
+}
+
+#[test]
+fn overflow_clip_does_not_make_the_automatic_minimum_size_zero() {
+    // `overflow: clip` is not a scroll container: the item keeps its 150px content minimum.
+    let css = ".f{display:flex;width:100px} .f>div{background:lime} \
+         .f>div>div{width:150px;height:10px}";
+    let f = render(&page(
+        css,
+        "<div class=f><div style='overflow:clip'><div></div></div></div>\
+         <div class=f style='margin-top:20px'><div style='overflow:hidden'><div></div></div></div>",
+    ));
+    assert_eq!(px(&f, 140, 5), LIME, "clip: 150px wide");
+    assert_eq!(px(&f, 140, 35), WHITE, "hidden: shrinks to 100px");
+    assert_eq!(px(&f, 90, 35), LIME);
+}
+
+#[test]
+fn space_around_and_evenly_overflow_on_the_end_side_only() {
+    for j in ["space-around", "space-evenly"] {
+        let css = format!(
+            ".f{{display:flex;width:50px;justify-content:{j}}} \
+             .f>div{{flex:none;width:40px;height:10px;background:lime}}"
+        );
+        let f = render(&page(&css, "<div class=f><div></div><div></div></div>"));
+        assert_eq!(px(&f, 1, 5), LIME, "{j}: starts at the left edge");
+        assert_eq!(px(&f, 79, 5), LIME, "{j}: overflows to the right");
+        assert_eq!(px(&f, 81, 5), WHITE, "{j}");
+    }
+}
+
+#[test]
+fn a_stretched_flex_item_gives_its_children_a_definite_height() {
+    // The inner container is stretched to 100px (its `min-height`); the span's `min-height:
+    // 100%` resolves against it.
+    let css = ".o,.o>div{display:flex} \
+         .item{width:100px;background:red;align-items:center;min-height:100px} \
+         .item span{min-height:100%;width:100%;background:lime}";
+    let f = render(&page(
+        css,
+        "<div class=o><div class=item><span></span></div></div>",
+    ));
+    assert_eq!(px(&f, 50, 5), LIME);
+    assert_eq!(px(&f, 50, 95), LIME);
+}
+
+#[test]
+fn inline_pseudo_elements_are_blockified_flex_items_with_their_background() {
+    let css = ".f{display:flex} .f::before{content:'b';background:lime;order:1;width:20px} \
+         .f>div{width:30px;height:10px;background:blue}";
+    let f = render(&page(css, "<div class=f><div></div></div>"));
+    assert_eq!(px(&f, 10, 5), BLUE, "the real item first");
+    assert_eq!(
+        px(&f, 40, 3),
+        LIME,
+        "the pseudo-element's box, 20px wide, after it"
+    );
+    assert_eq!(px(&f, 60, 3), WHITE);
+}
+
+#[test]
+fn a_column_wrap_container_is_as_wide_as_its_lines_in_max_content() {
+    // By `order` 90 + 10 fit the 100px height in line 1, the 100px item is line 2: two 50px
+    // columns.
+    let css = ".f{display:flex;flex-flow:column wrap;width:max-content;height:100px;\
+         background:lime} .f>div{flex:none;width:50px;min-height:0}";
+    let f = render(&page(
+        css,
+        "<div class=f><div style='height:90px;order:0'></div><div style='height:100px;order:2'></div>\
+         <div style='height:10px;order:1'></div></div>",
+    ));
+    assert_eq!(px(&f, 95, 50), LIME);
+    assert_eq!(px(&f, 105, 50), WHITE);
+}
+
+#[test]
+fn a_body_with_overflow_hidden_still_collapses_its_margins() {
+    // The body's overflow belongs to the viewport: the paragraph's margin collapses through it.
+    let f = render(
+        "<!DOCTYPE html><style>html{background:#fff}body{margin:0;overflow:hidden}\
+         p{margin:30px 0 0;height:10px;background:red}</style><p></p>",
+    );
+    assert_eq!(px(&f, 5, 25), WHITE);
+    assert_eq!(px(&f, 5, 35), RED);
+}
+
+#[test]
+fn a_clipped_uniform_border_has_no_antialiasing_seam_on_the_diagonals() {
+    // A 30px solid border inside an `overflow: hidden` box (painted under a device clip) is one
+    // ring: the corners show no seam of the background behind it.
+    let css = ".s{width:100px;height:100px;overflow:hidden;background:red} \
+         .b{width:20px;height:20px;border:30px solid lime;background:blue}";
+    let f = render(&page(css, "<div class=s><div class=b></div></div>"));
+    for t in 1..30 {
+        assert_eq!(px(&f, t, t), LIME, "diagonal {t}");
+        assert_eq!(px(&f, 79 - t, t), LIME, "anti-diagonal {t}");
+    }
+}

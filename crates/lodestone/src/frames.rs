@@ -1,4 +1,4 @@
-//! `<iframe>`: nested documents in the same process (HTML §4.8.5, parts 1 to 3b).
+//! `<iframe>`: nested documents in the same process (HTML §4.8.5, parts 1 to 3b and 3f to 3h).
 //!
 //! An `<iframe>` is a replaced box ([`lode_layout::ControlMark::Frame`], natural size 300 x 150
 //! px, `width`/`height` attributes and CSS sizing as for `<img>`, UA border `2px inset`). Each
@@ -94,17 +94,37 @@
 //! whose author sheets mention neither `:hover` nor `:active` stores no pointer position (as for
 //! the page); a change restyles and lays out the frame's document at the next rendering update.
 //!
+//! Web fonts (part 3f): a frame has its own `@font-face` loader (`fonts::PageFonts`, the page's
+//! machinery): its author sheets' rules are declared, a face whose family the frame's styles use
+//! is loaded through the frame's policy (its CSP in front of the embedder's, with the frame's URL
+//! as the document), `data:` and `file:` ones at once and `http(s)` ones on the worker pool, and
+//! the frame is laid out again when one arrives. Faces are registered in a context linked to the
+//! page's (`FontContext::fork_linked`): the page's faces never reach the frame and the frame's
+//! never reach the page or another frame. Pending faces count in
+//! [`crate::View::pending_subresources`] (so `LoadFinished` waits) and `stop` gives them up.
+//!
+//! Images (part 3g): a frame's `<img>`, `srcset` and `background-image` go through the page's
+//! image loader (`images::PageImages`) with the frame's CSP and embedder policy, referrer
+//! policy and URL; `http(s)` ones are fetched on the pool (the top-level URL of the request is
+//! the page's) and the frame is laid out again on arrival; results are routed to the frame that
+//! asked by loader generation. Blocked images and fonts of frames are reported with
+//! `ViewEvent::ResourceBlocked`.
+//!
+//! `frame-ancestors` (part 3h): the response's header policies are checked against the origin
+//! of every embedding document ([`Owner::origins`], the page first) with
+//! `lode_net::Csp::allows_ancestors`; a frame that fails stays empty and is reported like any
+//! blocked frame. A header `frame-ancestors` makes `X-Frame-Options` ignored. `data:`, `file:` and
+//! `srcdoc` frames have no response headers, so nothing is checked for them.
+//!
 //! Not supported (documented, not hidden): scripts and `sandbox` (the attribute is read by
 //! nothing: no script runs anywhere, so there is nothing to restrict), `allow`, `loading`,
 //! `<iframe>` content (fallback text) rendering, selection, find and
 //! keyboard input inside a frame (so no keyboard activation of a frame's link and no keyboard
 //! scrolling of a frame or its containers), frame history
 //! (back and forward), form submission inside a frame, `<area>` links, downloads from a frame's
-//! link, a navigation to a URL's fragment after loading (the fragment is dropped), scrollbars
-//! and web fonts of a frame's own `@font-face` (the page's
-//! fonts are used), `http(s)` images in a frame (`data:` and `file:` images load), the
-//! horizontal scroll offset of a frame (its own containers do scroll horizontally), `CSP
-//! frame-ancestors`, and a frame that is `display: none` (no box, so no load).
+//! link, a navigation to a URL's fragment after loading (the fragment is dropped), scrollbars,
+//! the horizontal scroll offset of a frame (its own containers do scroll horizontally), and a
+//! frame that is `display: none` (no box, so no load).
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -125,7 +145,7 @@ use url::Url;
 
 use crate::net::{ResourceDecision, ResourcePolicy, ResourceRequest, WakeHub, WorkerPool};
 use crate::referrer::NavReferrer;
-use crate::{base_url, csp, details, images, referrer, scroll, stylesheets};
+use crate::{base_url, csp, details, fonts, images, referrer, scroll, stylesheets};
 
 /// Deepest nesting of frames: the page's frames are level 1, their frames level 2, and so on.
 /// A frame at a deeper level stays empty.
@@ -146,7 +166,10 @@ pub(crate) struct FrameEnv {
     pub fetcher: Option<Arc<dyn Fetcher>>,
     /// The embedder's resource policy, before any CSP.
     pub policy: Option<Arc<dyn ResourcePolicy>>,
+    /// What a frame's image loader fetches with (the frame sets its own policy).
     pub image_net: images::ImageNet,
+    /// What a frame's font loader fetches with (the frame sets its own policy).
+    pub font_net: fonts::FontNet,
     pub allow_file: bool,
     pub max_document_bytes: u64,
     /// Device pixels per CSS px, for the media queries of frames.
@@ -192,6 +215,9 @@ pub(crate) struct Owner<'a> {
     pub referrer_policy: ReferrerPolicy,
     /// The URLs of the ancestors, the page first and the owner last (fragments removed).
     pub chain: &'a [Url],
+    /// The same ancestors by the URL that stands for their origin (`about:srcdoc` and
+    /// `about:blank` documents have their parent's), for CSP `frame-ancestors`.
+    pub origins: &'a [Url],
     /// 0 for the page, 1 for a frame of the page, ...
     pub depth: usize,
     /// The iframe elements from the page down to the owner: empty for the page; each element is
@@ -347,6 +373,8 @@ struct FrameDoc {
     document: Document,
     author: Vec<Stylesheet>,
     images: images::PageImages,
+    /// The frame's own `@font-face` faces; its layout uses `fonts.ctx`.
+    fonts: fonts::PageFonts,
     styles: lode_css::StyledDocument,
     layout: LayoutTree,
     layout_cache: lode_layout::LayoutCache,
@@ -366,6 +394,7 @@ struct FrameDoc {
     hits: lode_paint::HitMap,
     frames: FrameSet,
     chain: Vec<Url>,
+    origins: Vec<Url>,
     depth: usize,
     /// The iframes from the page down to the one this document is in.
     path: Vec<NodeId>,
@@ -665,7 +694,9 @@ impl FrameSet {
             .values()
             .map(|s| {
                 usize::from(s.pending.is_some() || s.arrived.is_some())
-                    + s.doc.as_ref().map_or(0, |d| d.frames.pending_count())
+                    + s.doc.as_ref().map_or(0, |d| {
+                        d.frames.pending_count() + d.images.pending() + d.fonts.pending()
+                    })
             })
             .sum()
     }
@@ -682,9 +713,72 @@ impl FrameSet {
             slot.arrived = None;
             if let Some(d) = slot.doc.as_mut() {
                 any |= d.frames.cancel_pending();
+                if d.images.pending() > 0 || d.fonts.pending() > 0 {
+                    // The images stay broken and the faces unloaded.
+                    d.images.cancel_pending();
+                    d.fonts.cancel_pending();
+                    d.restyle = true;
+                    any = true;
+                }
             }
         }
         any
+    }
+
+    /// The document (of this set or of a frame inside) for which `pick` holds.
+    fn find_doc(&mut self, pick: &dyn Fn(&FrameDoc) -> bool) -> Option<&mut FrameDoc> {
+        for slot in self.slots.values_mut() {
+            let Some(doc) = slot.doc.as_deref_mut() else {
+                continue;
+            };
+            if pick(doc) {
+                return Some(doc);
+            }
+            if let Some(found) = doc.frames.find_doc(pick) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    /// Applies an `http(s)` image result of a frame document (the one whose loader started the
+    /// fetch, found by its generation; a result of a document that is gone matches none and is
+    /// dropped). Returns whether the frame must be laid out again (the owner invalidates).
+    pub(crate) fn apply_image(&mut self, result: images::ImageResult) -> bool {
+        let generation = result.generation();
+        let Some(doc) = self.find_doc(&|d| d.images.generation() == generation) else {
+            return false;
+        };
+        let changed = doc.images.apply(result);
+        doc.restyle |= changed;
+        changed
+    }
+
+    /// Applies a font result of a frame document, like [`FrameSet::apply_image`]: a registered
+    /// face makes the frame restyle and lay out again with it.
+    pub(crate) fn apply_font(&mut self, result: fonts::FontResult) -> bool {
+        let generation = result.generation();
+        let Some(doc) = self.find_doc(&|d| d.fonts.generation() == generation) else {
+            return false;
+        };
+        let changed = doc.fonts.apply(result);
+        if changed {
+            doc.layout_cache = lode_layout::LayoutCache::new();
+            doc.restyle = true;
+        }
+        changed
+    }
+
+    /// The image and font URLs the resource policy blocked in the frames' documents since the
+    /// last call (nested frames included).
+    pub(crate) fn take_blocked(&mut self, images: &mut Vec<Url>, fonts: &mut Vec<Url>) {
+        for slot in self.slots.values_mut() {
+            if let Some(doc) = slot.doc.as_mut() {
+                images.extend(doc.images.take_blocked());
+                fonts.extend(doc.fonts.take_blocked());
+                doc.frames.take_blocked(images, fonts);
+            }
+        }
     }
 
     /// The iframe whose `name` is `name`, searching the frames of this document in tree order
@@ -1071,6 +1165,7 @@ fn load_url(
                 referrer_source,
                 referrer_policy,
                 max_bytes: limit,
+                origins: owner.origins.to_vec(),
             };
             if let Some(net) = &env.net {
                 return spawn_fetch(net, fetcher, job, path, owner.chain);
@@ -1125,6 +1220,8 @@ struct FetchJob {
     referrer_source: Url,
     referrer_policy: ReferrerPolicy,
     max_bytes: u64,
+    /// The embedding documents' origins for `frame-ancestors`, the page first.
+    origins: Vec<Url>,
 }
 
 /// Queues `job` on the worker pool; at most [`MAX_FRAME_FETCHES_IN_FLIGHT`] run at once.
@@ -1222,18 +1319,8 @@ fn run_fetch(
         return Outcome::Failed;
     }
     // `X-Frame-Options`: DENY forbids framing, SAMEORIGIN allows the same origin only.
-    if let Some(xfo) = response.response.header("x-frame-options") {
-        let xfo = xfo.trim().to_ascii_lowercase();
-        let same = lode_net::Origin::of(&response.url) == lode_net::Origin::of(&job.owner_url);
-        if xfo == "deny" || (xfo == "sameorigin" && !same) {
-            return Outcome::Blocked;
-        }
-    }
+    // A header `frame-ancestors` supersedes it (CSP 3 §6.4.2), so it is read first.
     let final_url = response.url.clone();
-    let referrer_policy = response
-        .response
-        .header("referrer-policy")
-        .map_or(ReferrerPolicy::Default, ReferrerPolicy::parse_header);
     let csp = Csp::parse_headers(
         response
             .response
@@ -1242,6 +1329,23 @@ fn run_fetch(
             .filter(|(n, _)| n.eq_ignore_ascii_case("content-security-policy"))
             .map(|(_, v)| v.as_str()),
     );
+    if csp.has_frame_ancestors() {
+        // Every ancestor, the page down to the embedding document, must be allowed; the
+        // `<meta>` policy is ignored for this directive.
+        if !csp.allows_ancestors(&final_url, &job.origins) {
+            return Outcome::Blocked;
+        }
+    } else if let Some(xfo) = response.response.header("x-frame-options") {
+        let xfo = xfo.trim().to_ascii_lowercase();
+        let same = lode_net::Origin::of(&response.url) == lode_net::Origin::of(&job.owner_url);
+        if xfo == "deny" || (xfo == "sameorigin" && !same) {
+            return Outcome::Blocked;
+        }
+    }
+    let referrer_policy = response
+        .response
+        .header("referrer-policy")
+        .map_or(ReferrerPolicy::Default, ReferrerPolicy::parse_header);
     let Ok(body) = response.read_body() else {
         return Outcome::Failed;
     };
@@ -1311,8 +1415,10 @@ impl FrameDoc {
         )
         .sheets;
         let viewport = viewport_of(size, env.dpr);
+        let top_url = owner.chain.first().cloned();
         let mut image_net = env.image_net.clone();
         image_net.policy = policy.clone();
+        image_net.top_url = top_url.clone();
         let mut images = images::load_with_policy(
             &document,
             &origin_url,
@@ -1322,22 +1428,32 @@ impl FrameDoc {
             (Some(image_net), referrer_policy),
             None,
         );
-        let layout_cache = lode_layout::LayoutCache::new();
+        // The frame's own faces (a fork of the engine's: the page's web faces are not shared).
+        let mut font_net = env.font_net.clone();
+        font_net.policy = policy.clone();
+        font_net.top_url = top_url;
+        let mut fonts = fonts::PageFonts::for_frame(
+            cx.fonts,
+            &origin_url,
+            env.allow_file,
+            (Some(font_net), referrer_policy),
+        );
+        let mut layout_cache = lode_layout::LayoutCache::new();
         let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());
-        let (styles, layout, _, _) = crate::style_and_layout(
+        let (styles, layout) = style_with_fonts(
             &document,
             &sheets,
-            cx.fonts,
-            viewport,
-            size,
-            None,
-            (&layout_cache, &images.by_node),
+            &mut fonts,
+            (viewport, size),
+            (&mut layout_cache, &images.by_node),
         );
         images::load_backgrounds(&mut images, &layout);
         let pointer_rules = author.iter().any(|s| s.uses_pointer_state());
         let mut chain = owner.chain.to_vec();
         chain.push(without_fragment(&loaded.url));
+        let mut origins = owner.origins.to_vec();
+        origins.push(without_fragment(&origin_url));
         let mut frame = FrameDoc {
             url: loaded.url,
             origin_url,
@@ -1348,6 +1464,7 @@ impl FrameDoc {
             document,
             author,
             images,
+            fonts,
             styles,
             layout,
             layout_cache,
@@ -1364,6 +1481,7 @@ impl FrameDoc {
             hits: lode_paint::HitMap::default(),
             frames: FrameSet::default(),
             chain,
+            origins,
             depth: owner.depth + 1,
             path,
             stale: true,
@@ -1458,14 +1576,12 @@ impl FrameDoc {
             let viewport = viewport_of(self.size, self.dpr);
             let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
             sheets.extend(self.author.iter());
-            (self.styles, self.layout, _, _) = crate::style_and_layout(
+            (self.styles, self.layout) = style_with_fonts(
                 &self.document,
                 &sheets,
-                cx.fonts,
-                viewport,
-                size,
-                None,
-                (&self.layout_cache, &self.images.by_node),
+                &mut self.fonts,
+                (viewport, size),
+                (&mut self.layout_cache, &self.images.by_node),
             );
             images::load_backgrounds(&mut self.images, &self.layout);
             self.refresh_scroll();
@@ -1480,6 +1596,7 @@ impl FrameDoc {
             policy: self.policy.as_ref(),
             referrer_policy: self.referrer_policy,
             chain: &self.chain,
+            origins: &self.origins,
             depth: self.depth,
             path: &self.path,
         };
@@ -1714,6 +1831,36 @@ impl FrameDoc {
         }
         None
     }
+}
+
+/// Styles and lays out `document` with the frame's faces, and again when the styles start using
+/// a family with a declared `@font-face` whose face is there right away (`data:`, `file:`), as
+/// the page does. `http(s)` faces arrive later ([`FrameSet::apply_font`]).
+fn style_with_fonts(
+    document: &Document,
+    sheets: &[&Stylesheet],
+    fonts: &mut fonts::PageFonts,
+    (viewport, size): (lode_css::Viewport, Size),
+    (cache, images): (&mut lode_layout::LayoutCache, &lode_layout::ImageMap),
+) -> (lode_css::StyledDocument, LayoutTree) {
+    let run = |fonts: &fonts::PageFonts, cache: &lode_layout::LayoutCache| {
+        let (styles, layout, _, _) = crate::style_and_layout(
+            document,
+            sheets,
+            &fonts.ctx,
+            viewport,
+            size,
+            None,
+            (cache, images),
+        );
+        (styles, layout)
+    };
+    let (styles, layout) = run(fonts, cache);
+    if fonts.update(sheets, viewport, &styles.used_font_families()) {
+        *cache = lode_layout::LayoutCache::new();
+        return run(fonts, cache);
+    }
+    (styles, layout)
 }
 
 fn viewport_of(size: Size, dpr: f32) -> lode_css::Viewport {

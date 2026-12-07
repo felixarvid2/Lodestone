@@ -48,11 +48,11 @@ mod woff2;
 mod woff2_tests;
 use system::SystemFonts;
 pub use system::{MAX_FONT_FILE_BYTES, MAX_SYSTEM_FACES};
+use web::{ID_RANGES, Linked, WEB_FONT_ID_BASE, WebFonts};
 pub use web::{
     MAX_WEB_FACES, MAX_WEB_FONT_BYTES, MAX_WOFF_TABLES, WebFaceDesc, WebFont, WebFontError,
     WebStyle,
 };
-use web::{WEB_FONT_ID_BASE, WebFonts};
 pub use woff2::{MAX_WOFF2_GLYPH_POINTS, MAX_WOFF2_GLYPHS, decode_woff2};
 
 /// Generic font family. (Mirrors `lode_css::GenericFamily`; this crate does not depend on CSS.)
@@ -419,8 +419,34 @@ pub struct FontContext {
     faces: Arc<Vec<Face>>,
     /// Opt-in system faces, loaded lazily; ids from `FIRST_DYNAMIC_FONT_ID` on.
     system: Option<Arc<SystemFonts>>,
-    /// `@font-face` faces added with [`FontContext::add_web_face`]; ids from 0x4000 on.
+    /// `@font-face` faces added with [`FontContext::add_web_face`]; ids from 0x4000 on (from the
+    /// base of the context's range, see [`FontContext::fork_linked`]).
     web: RwLock<WebFonts>,
+    /// The contexts of one page, for finding the face behind an id of another context.
+    linked: Arc<Linked>,
+    /// The id range this context returns to `linked` when it is dropped (`None`: the page's
+    /// context, or a context that got none).
+    range: Option<RangeGuard>,
+}
+
+/// Gives an id range back to the page's [`Linked`] when its context is dropped.
+struct RangeGuard {
+    linked: Arc<Linked>,
+    range: usize,
+}
+
+impl std::fmt::Debug for RangeGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "RangeGuard({})", self.range)
+    }
+}
+
+impl Drop for RangeGuard {
+    fn drop(&mut self) {
+        if let Ok(mut used) = self.linked.used.lock() {
+            used[self.range] = false;
+        }
+    }
 }
 
 impl std::fmt::Debug for WebFonts {
@@ -460,6 +486,8 @@ impl FontContext {
             faces: Arc::new(faces),
             system: None,
             web: RwLock::default(),
+            linked: Arc::new(Linked::new()),
+            range: None,
         }
     }
 
@@ -506,7 +534,85 @@ impl FontContext {
             faces: Arc::clone(&self.faces),
             system: self.system.clone(),
             web: RwLock::default(),
+            linked: Arc::new(Linked::new()),
+            range: None,
         }
+    }
+
+    /// Like [`FontContext::fork`] (empty web faces of its own, so the faces never match text of
+    /// another document), for a nested document of the same page: the faces get ids of a range
+    /// no other context of the page uses, and `self` (the page's context, which paints the
+    /// frame's display list) finds them by id. The range goes back when the returned context is
+    /// dropped. With every range taken (more nested documents alive than ranges, 191) the
+    /// context accepts no web face: `add_web_face` fails with [`WebFontError::TooMany`].
+    pub fn fork_linked(&self) -> Arc<FontContext> {
+        let range = self.linked.used.lock().ok().and_then(|mut used| {
+            let r = (1..ID_RANGES).find(|&r| !used[r])?;
+            used[r] = true;
+            Some(r)
+        });
+        let web = match range {
+            Some(r) => WebFonts::with_range(
+                // `r` < `ID_RANGES`, so the base fits in a `u16`.
+                u16::try_from(usize::from(WEB_FONT_ID_BASE) + r * MAX_WEB_FACES)
+                    .unwrap_or(WEB_FONT_ID_BASE),
+                MAX_WEB_FACES,
+            ),
+            None => WebFonts::with_range(WEB_FONT_ID_BASE, 0),
+        };
+        let child = Arc::new(FontContext {
+            faces: Arc::clone(&self.faces),
+            system: self.system.clone(),
+            web: RwLock::new(web),
+            linked: Arc::clone(&self.linked),
+            range: range.map(|range| RangeGuard {
+                linked: Arc::clone(&self.linked),
+                range,
+            }),
+        });
+        if child.range.is_some()
+            && let Ok(mut children) = self.linked.children.write()
+        {
+            children.retain(|w| w.strong_count() > 0);
+            children.push(Arc::downgrade(&child));
+        }
+        child
+    }
+
+    /// The face behind a web face id of this context or of another context of the page (see
+    /// [`FontContext::fork_linked`]).
+    fn web_face(&self, id: u16) -> Option<Arc<Face>> {
+        if let Ok(web) = self.web.read()
+            && let Some(f) = web.get(id)
+        {
+            return Some(f.face.clone());
+        }
+        let children = self.linked.children.read().ok()?;
+        children.iter().find_map(|w| {
+            let child = w.upgrade()?;
+            let web = child.web.read().ok()?;
+            web.get(id).map(|f| f.face.clone())
+        })
+    }
+
+    /// Whether the web face `id` (of this context or a linked one) is used for `c`.
+    fn web_covers(&self, id: u16, c: char) -> bool {
+        if let Ok(web) = self.web.read()
+            && let Some(f) = web.get(id)
+        {
+            return f.covers(c);
+        }
+        let Ok(children) = self.linked.children.read() else {
+            return false;
+        };
+        children.iter().any(|w| {
+            w.upgrade().is_some_and(|child| {
+                child
+                    .web
+                    .read()
+                    .is_ok_and(|web| web.get(id).is_some_and(|f| f.covers(c)))
+            })
+        })
     }
 
     /// Registers a validated web font under `desc` (CSS Fonts 4 §4: the face is found by
@@ -552,8 +658,7 @@ impl FontContext {
     /// Face for an id; an invalid id falls back to face 0. `None` only if no face loaded.
     fn face(&self, font: FontId) -> Option<FaceRef<'_>> {
         if font.0 >= WEB_FONT_ID_BASE {
-            let face = self.web.read().ok()?.get(font.0).map(|f| f.face.clone())?;
-            return Some(FaceRef::System(face));
+            return Some(FaceRef::System(self.web_face(font.0)?));
         }
         if font.0 >= FIRST_DYNAMIC_FONT_ID
             && let Some(face) = self.system.as_ref().and_then(|s| s.face(font.0))
@@ -649,7 +754,7 @@ impl FontContext {
                 let family = name.as_ref().to_ascii_lowercase();
                 for i in web.ordered(&family, query.weight, query.italic) {
                     if web.faces[i].range_has(' ') {
-                        return Some(FontId(WEB_FONT_ID_BASE + u16::try_from(i).ok()?));
+                        return Some(FontId(web.id_of(i)?));
                     }
                 }
             }
@@ -669,7 +774,7 @@ impl FontContext {
         for name in names {
             let family = name.as_ref().to_ascii_lowercase();
             if let Some(&best) = web.ordered(&family, query.weight, query.italic).first() {
-                return Some(FontId(WEB_FONT_ID_BASE + u16::try_from(best).ok()?));
+                return Some(FontId(web.id_of(best)?));
             }
         }
         None
@@ -892,8 +997,8 @@ impl FontContext {
             order.extend(
                 web.ordered(&family, weight, italic)
                     .into_iter()
-                    .filter_map(|i| u16::try_from(i).ok())
-                    .map(|i| FontId(WEB_FONT_ID_BASE + i)),
+                    .filter_map(|i| web.id_of(i))
+                    .map(FontId),
             );
         }
         // The real faces in id order, without the one a synthetic bold is made from.
@@ -916,10 +1021,7 @@ impl FontContext {
         order.retain(|id| seen.insert(id.0));
         let covers = |id: FontId, c: char| {
             if self.is_web(id) {
-                return self
-                    .web
-                    .read()
-                    .is_ok_and(|w| w.get(id.0).is_some_and(|f| f.covers(c)));
+                return self.web_covers(id.0, c);
             }
             self.face(id).is_some_and(|f| f.covers(c))
         };
@@ -1151,6 +1253,23 @@ pub fn break_opportunities(text: &str) -> Vec<BreakOpportunity> {
             mandatory: op == unicode_linebreak::BreakOpportunity::Mandatory,
         })
         .collect()
+}
+
+/// Whether there is no soft wrap opportunity between an atomic inline and the adjacent character
+/// (CSS Text 3 §5.1): an atomic inline has opportunities on both sides even next to characters
+/// that normally suppress them, including U+00A0, except next to a character of the UAX #14
+/// classes GL (glue, such as U+0F12 or U+202F), WJ (word joiner) or ZWJ. Pass `None` for the
+/// side that is the atomic inline.
+pub fn object_break_forbidden(before: Option<char>, after: Option<char>) -> bool {
+    use unicode_linebreak::BreakClass as C;
+    let glued = |c: char| {
+        c != '\u{A0}'
+            && matches!(
+                unicode_linebreak::break_property(c as u32),
+                C::WordJoiner | C::NonBreakingGlue | C::ZeroWidthJoiner
+            )
+    };
+    before.is_some_and(glued) || after.is_some_and(glued)
 }
 
 /// Line-break opportunities for `word-break: break-all` (CSS Text 3 §5.2): every letter or digit
@@ -1906,5 +2025,20 @@ mod tests {
         // The cap drops the entries past it; the result is still a valid shaping.
         assert!(glyph_count(&many, "fi") >= 1);
         assert_eq!(glyph_count(&[(*b"liga", u32::MAX)], "fi"), 1);
+    }
+
+    #[test]
+    fn atomic_inlines_wrap_next_to_everything_but_glue() {
+        // Tibetan gru gram shad (GL), narrow no-break space (GL), word joiner and ZWJ stick.
+        for c in ['\u{F12}', '\u{202F}', '\u{2060}', '\u{200D}'] {
+            assert!(object_break_forbidden(None, Some(c)), "{c:?} after");
+            assert!(object_break_forbidden(Some(c), None), "{c:?} before");
+        }
+        // U+00A0 is the exception; others (closing punctuation, hyphens, letters) allow it.
+        for c in ['\u{A0}', ')', '-', 'a', ' ', '\u{3001}'] {
+            assert!(!object_break_forbidden(None, Some(c)), "{c:?} after");
+            assert!(!object_break_forbidden(Some(c), None), "{c:?} before");
+        }
+        assert!(!object_break_forbidden(None, None));
     }
 }

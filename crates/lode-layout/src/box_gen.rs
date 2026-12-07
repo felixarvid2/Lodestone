@@ -793,6 +793,30 @@ impl Builder<'_> {
             return;
         }
         flush_anonymous(run, items, style, self.doc);
+        // An `inline` pseudo-element is blockified (CSS Flexbox 1 §4): its own box is the item,
+        // with its background, padding and flex properties.
+        if let Some(ps) = ps.filter(|ps| ps.display == Display::Inline) {
+            let texts: Vec<Child> = out
+                .into_iter()
+                .filter(|c| matches!(c, Child::Inline(InlineItem::Text { .. })))
+                .collect();
+            if !texts.is_empty() {
+                let (content, abs) = group(texts, ps, self.doc);
+                let mut style = boxed_clone(ps);
+                style.display = Display::Block;
+                items.push(BoxNode {
+                    first_line: None,
+                    kind: BoxKind::Block,
+                    node: None,
+                    order: self.pseudo_order(el, which),
+                    style,
+                    content,
+                    abs,
+                    extra: None,
+                });
+            }
+            return;
+        }
         let ps_order = ps.map_or(0, |ps| ps.order);
         let ps_place = ps.map(|ps| (ps.grid_column.clone(), ps.grid_row.clone()));
         for c in out {
@@ -1660,6 +1684,22 @@ fn is_collapsible_whitespace_item(item: &InlineItem, doc: &Document) -> bool {
     }
 }
 
+/// As [`is_collapsible_whitespace_item`] for the children of a table-internal box: text of white
+/// space only is treated as `display: none` there whatever its `white-space` (CSS 2.1 §17.2.1
+/// step 1, so also under `pre`, `pre-wrap` and `break-spaces`).
+fn is_table_blank_item(item: &InlineItem, doc: &Document) -> bool {
+    match item {
+        InlineItem::Text {
+            node, generated, ..
+        } => match (generated, doc.data(*node)) {
+            (Some(t), _) => t.chars().all(is_collapsible_ws),
+            (None, NodeData::Text(t)) => t.chars().all(is_collapsible_ws),
+            _ => true,
+        },
+        i => is_collapsible_whitespace_item(i, doc),
+    }
+}
+
 /// Which table-internal box's children [`fix_children`] is fixing up.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Level {
@@ -1736,7 +1776,7 @@ fn fix_children(
                 anchor: out.len(),
                 node,
             }),
-            Child::Inline(i) if run.is_empty() && is_collapsible_whitespace_item(&i, doc) => {}
+            Child::Inline(i) if run.is_empty() && is_table_blank_item(&i, doc) => {}
             other => run.push(other),
         }
     }
@@ -1755,7 +1795,7 @@ fn wrap_run(
 ) {
     let all_blank = run
         .iter()
-        .all(|c| matches!(c, Child::Inline(i) if is_collapsible_whitespace_item(i, doc)));
+        .all(|c| matches!(c, Child::Inline(i) if is_table_blank_item(i, doc)));
     if run.is_empty() || all_blank {
         run.clear();
         return;
@@ -1849,7 +1889,7 @@ fn wrap_in_tables(children: Vec<Child>, style: &ComputedStyle, doc: &Document) -
                 run.push(c);
             }
             Child::Abs(_) => run.push(c),
-            Child::Inline(ref i) if is_collapsible_whitespace_item(i, doc) => run.push(c),
+            Child::Inline(ref i) if is_table_blank_item(i, doc) => run.push(c),
             c => {
                 flush(&mut run, &mut seen_internal, &mut out, run_inline);
                 out.push(c);
