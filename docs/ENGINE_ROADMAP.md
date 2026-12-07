@@ -1191,15 +1191,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - Not supported: `usemap`, EXIF-independent
     `image-orientation` (the EXIF orientation is always applied), the size keywords (`min-content`
     ...) on an image.
-  - `<iframe>` (`lodestone::frames`, parts 1 and 2, **Implemented, partial**): a replaced box
+  - `<iframe>` (`lodestone::frames`, parts 1 to 3a, **Implemented, partial**): a replaced box
     (`ControlMark::Frame`, `display: inline` is atomic inline) with the natural size 300 x 150
     px and no natural ratio (a lone `width` leaves the height 150), the UA border `2px inset`,
     `width` / `height` attributes as presentational hints and CSS sizing as for `<img>`, no
     children or fallback content. Each iframe that has a box holds a nested document in the same
     process: its own DOM, `<style>` / `<link rel=stylesheet>` cascade, layout and display list
     with the iframe's content box as viewport (so `@media` and `vw` use the frame size), its own
-    vertical scroll offset, painted clipped to the content box (the frame's items are one
-    translation group in the page's display list, shifted by whole px). Source: `srcdoc`
+    vertical scroll offset and scroll containers (`overflow` other than `visible` / `clip`, with the
+    offsets of the `scroll` module), its own `position: sticky` boxes (which follow the frame's
+    scroll offset), painted clipped to the content box (the frame's items are one translation group
+    in the page's display list, shifted by whole px). Source: `srcdoc`
     (wins; URL `about:srcdoc`, the parent's base URL, policy, CSP and Referrer Policy), else
     `src`: none, empty, unparsable or `about:blank` is an empty document (white canvas),
     `data:` (HTML or plain text), `file:` (from a `file:` page when files are on) and `http(s)`
@@ -1212,8 +1214,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     painted, no error page). Caps: 8 levels of nesting, 64 frames per page (nested ones count,
     tree order), a frame whose URL equals an ancestor's stays empty, 2 s of network time per
     synchronisation (see `docs/SECURITY_MODEL.md`). Input: `hit_test` reports the iframe element
-    and, in `HitTestResult::frame`, the element in the innermost frame; the wheel scrolls the
-    innermost frame that can move before the page.
+    and, in `HitTestResult::frame`, the element in the innermost frame. The wheel scrolls the
+    innermost frame under the pointer, then the scroll containers around the element under it
+    (both axes), then that frame itself (vertically); what nobody takes chains on to the page's
+    containers and scroll.
     Part 2: a click on an `<a href>` in a frame navigates by `target` (none, `_self` or an unknown
     name: that frame; `_parent`: the enclosing frame, the view for a frame of the page; `_top`:
     the view, as a click on the page's own link; `_blank`, Ctrl, Meta, middle click:
@@ -1230,9 +1234,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - `<iframe>` not supported: scripts and `sandbox` (parsed, no effect: no script runs
     anywhere), `allow`, frame history, form submission, `<area>` and downloads from a frame's
     link, keyboard activation of a frame's link, a fragment on a navigated frame's URL (dropped),
-    `loading`, hover styles, focus, selection, find, keyboard input, scroll containers, sticky
-    boxes and scrollbars inside a frame, a frame's own web fonts and `http(s)` images, the
-    horizontal offset, `frame-ancestors`, a `display: none` iframe (no box, no load), and a
+    `loading`, hover styles, focus, selection, find, keyboard input (no key scrolling of a frame
+    or its containers, no Tab into a frame), scrollbars inside a frame, a frame's own web fonts
+    and `http(s)` images, the horizontal offset of a frame (its own containers do scroll
+    horizontally), `frame-ancestors`, a `display: none` iframe (no box, no load), and a
     frame's own `<link>` sheets on the worker pool (they load on the embedder thread).
 
 ### Paint

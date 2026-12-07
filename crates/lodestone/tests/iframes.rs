@@ -1003,6 +1003,280 @@ fn nested_frames_report_the_innermost_hit_and_scroll_innermost_first() {
 }
 
 #[test]
+fn the_wheel_scrolls_a_scroll_container_inside_a_frame_first() {
+    let doc = "<body style='margin:0'>\
+        <div style='height:10px'></div>\
+        <div id=box style='width:100px;height:60px;overflow:auto'>\
+        <div id=red style='height:80px;background:red'></div>\
+        <div id=blue style='height:400px;background:blue'></div></div>\
+        <div id=green style='height:400px;background:#0f0'></div></body>";
+    let html = html_doc(&format!(
+        "<iframe style='border:0;width:100px;height:100px;display:block' srcdoc=\"{}\"></iframe>",
+        esc(doc)
+    ));
+    let mut v = page(&html, 200, 200);
+    let f = v.render();
+    assert_px(&f, 10, 15, RED);
+    assert_px(&f, 10, 80, [0, 255, 0, 255]);
+    // A point over the container scrolls it; the frame itself stays where it was.
+    v.send_input(InputEvent::WheelAt {
+        x: 10.0,
+        y: 15.0,
+        delta_x: 0.0,
+        delta_y: 50.0,
+    });
+    let hit = frame_of(&v, 10.0, 15.0).unwrap();
+    assert_eq!(hit.scroll_y, 0.0);
+    assert_eq!(hit.id.as_deref(), Some("red"));
+    let f = v.render();
+    // 50 of the 80 px red block scrolled away: blue follows at 40 and below.
+    assert_px(&f, 10, 15, RED);
+    assert_px(&f, 10, 45, BLUE);
+    // A point below the container scrolls the frame itself.
+    v.send_input(InputEvent::WheelAt {
+        x: 10.0,
+        y: 80.0,
+        delta_x: 0.0,
+        delta_y: 100.0,
+    });
+    let hit = frame_of(&v, 10.0, 10.0).unwrap();
+    assert_eq!((hit.scroll_y, hit.id.as_deref()), (100.0, Some("green")));
+    assert_px(&v.render(), 10, 10, [0, 255, 0, 255]);
+    // Back to the top, the container takes the whole delta (clamped at its end).
+    v.send_input(InputEvent::WheelAt {
+        x: 10.0,
+        y: 80.0,
+        delta_x: 0.0,
+        delta_y: -100.0,
+    });
+    v.send_input(InputEvent::WheelAt {
+        x: 10.0,
+        y: 15.0,
+        delta_x: 0.0,
+        delta_y: 1000.0,
+    });
+    let hit = frame_of(&v, 10.0, 15.0).unwrap();
+    assert_eq!((hit.scroll_y, hit.id.as_deref()), (0.0, Some("blue")));
+    // A non-finite delta is ignored.
+    v.send_input(InputEvent::WheelAt {
+        x: 10.0,
+        y: 15.0,
+        delta_x: 0.0,
+        delta_y: f32::NAN,
+    });
+    assert_eq!(
+        frame_of(&v, 10.0, 15.0).unwrap().id.as_deref(),
+        Some("blue")
+    );
+}
+
+#[test]
+fn a_horizontal_scroll_container_inside_a_frame_takes_the_horizontal_wheel() {
+    let doc = "<body style='margin:0'>\
+        <div id=box style='width:100px;height:50px;overflow-x:auto;overflow-y:hidden'>\
+        <div style='display:flex;width:200px;height:50px'>\
+        <div id=red style='width:100px;background:red'></div>\
+        <div id=blue style='width:100px;background:blue'></div></div></div>\
+        <div style='height:50px;background:#0f0'></div></body>";
+    let html = html_doc(&format!(
+        "<iframe style='border:0;width:100px;height:100px;display:block' srcdoc=\"{}\"></iframe>",
+        esc(doc)
+    ));
+    let mut v = page(&html, 200, 200);
+    let f = v.render();
+    // The blue half is past the container's scrollport.
+    assert_px(&f, 10, 10, RED);
+    assert_px(&f, 90, 10, RED);
+    assert_px(&f, 10, 60, [0, 255, 0, 255]);
+    v.send_input(InputEvent::WheelAt {
+        x: 50.0,
+        y: 25.0,
+        delta_x: 60.0,
+        delta_y: 0.0,
+    });
+    let f = v.render();
+    // 60 px to the left: red for 40 px, then blue.
+    assert_px(&f, 10, 10, RED);
+    assert_px(&f, 30, 10, RED);
+    assert_px(&f, 60, 10, BLUE);
+    let hit = frame_of(&v, 60.0, 10.0).unwrap();
+    assert_eq!((hit.scroll_y, hit.id.as_deref()), (0.0, Some("blue")));
+    // The container takes what it can and the frame has no horizontal offset: the frame
+    // cannot scroll vertically either, so nothing else moves.
+    v.send_input(InputEvent::WheelAt {
+        x: 50.0,
+        y: 25.0,
+        delta_x: 1000.0,
+        delta_y: 10.0,
+    });
+    let hit = frame_of(&v, 10.0, 10.0).unwrap();
+    assert_eq!(hit.scroll_y, 0.0);
+    assert_px(&v.render(), 10, 10, BLUE);
+}
+
+#[test]
+fn a_scroll_container_in_a_nested_frame_scrolls_before_the_outer_frames() {
+    let inner = "<body style='margin:0'>\
+        <div id=box style='width:60px;height:60px;overflow:auto'>\
+        <div style='height:100px;background:red'></div>\
+        <div id=blue style='height:100px;background:blue'></div></div>\
+        <div style='height:300px;background:#0f0'></div></body>";
+    let outer = format!(
+        "<body style='margin:0'><iframe style='border:0;width:80px;height:80px;display:block' \
+         srcdoc=\"{}\"></iframe><div style='height:300px'></div></body>",
+        esc(inner)
+    );
+    let html = html_doc(&format!(
+        "<iframe style='border:0;width:100px;height:100px;display:block' srcdoc=\"{}\"></iframe>",
+        esc(&outer)
+    ));
+    let mut v = page(&html, 200, 200);
+    let f = v.render();
+    assert_px(&f, 10, 10, RED);
+    assert_px(&f, 10, 70, [0, 255, 0, 255]);
+    // The inner frame's container scrolls; neither frame nor the page moves.
+    v.send_input(InputEvent::WheelAt {
+        x: 10.0,
+        y: 10.0,
+        delta_x: 0.0,
+        delta_y: 100.0,
+    });
+    let hit = frame_of(&v, 10.0, 10.0).unwrap();
+    assert_eq!((hit.depth, hit.id.as_deref()), (2, Some("blue")));
+    assert_eq!(hit.scroll_y, 0.0);
+    assert_eq!(v.scroll_y(), 0.0);
+    assert_px(&v.render(), 10, 10, BLUE);
+    // The container is at its end: the inner frame itself scrolls next.
+    v.send_input(InputEvent::WheelAt {
+        x: 70.0,
+        y: 70.0,
+        delta_x: 0.0,
+        delta_y: 50.0,
+    });
+    // The inner frame scrolled 50 px: the point is still in the container's blue block.
+    let hit = frame_of(&v, 10.0, 5.0).unwrap();
+    assert_eq!(
+        (hit.depth, hit.id.as_deref(), hit.scroll_y),
+        (2, Some("blue"), 50.0)
+    );
+    assert_eq!(v.scroll_y(), 0.0);
+}
+
+#[test]
+fn a_sticky_box_inside_a_frame_sticks_to_the_frame_viewport() {
+    let doc = "<body style='margin:0'>\
+        <div style='height:50px;background:red'></div>\
+        <div id=s style='position:sticky;top:0;height:20px;background:blue'></div>\
+        <div id=green style='height:300px;background:#0f0'></div></body>";
+    let html = html_doc(&format!(
+        "<iframe style='border:0;width:100px;height:100px;display:block' srcdoc=\"{}\"></iframe>",
+        esc(doc)
+    ));
+    let mut v = page(&html, 200, 200);
+    let f = v.render();
+    assert_px(&f, 10, 10, RED);
+    assert_px(&f, 10, 60, BLUE);
+    assert_px(&f, 10, 80, [0, 255, 0, 255]);
+    // Scrolling the frame keeps the sticky box at the top of its viewport.
+    v.send_input(InputEvent::WheelAt {
+        x: 10.0,
+        y: 10.0,
+        delta_x: 0.0,
+        delta_y: 60.0,
+    });
+    let hit = frame_of(&v, 10.0, 5.0).unwrap();
+    assert_eq!((hit.scroll_y, hit.id.as_deref()), (60.0, Some("s")));
+    let f = v.render();
+    assert_px(&f, 10, 5, BLUE);
+    assert_px(&f, 10, 25, [0, 255, 0, 255]);
+    // Scrolling back puts it in flow again.
+    v.send_input(InputEvent::WheelAt {
+        x: 10.0,
+        y: 5.0,
+        delta_x: 0.0,
+        delta_y: -60.0,
+    });
+    let f = v.render();
+    assert_px(&f, 10, 10, RED);
+    assert_px(&f, 10, 60, BLUE);
+}
+
+#[test]
+fn a_sticky_box_inside_a_scrolled_container_sticks_to_the_container() {
+    let doc = "<body style='margin:0'>\
+        <div id=box style='width:100px;height:80px;overflow:auto'>\
+        <div style='height:50px;background:red'></div>\
+        <div id=s style='position:sticky;top:0;height:20px;background:blue'></div>\
+        <div style='height:300px;background:#0f0'></div></div>\
+        <div style='height:200px;background:#0f0'></div></body>";
+    let html = html_doc(&format!(
+        "<iframe style='border:0;width:100px;height:100px;display:block' srcdoc=\"{}\"></iframe>",
+        esc(doc)
+    ));
+    let mut v = page(&html, 200, 200);
+    let f = v.render();
+    assert_px(&f, 10, 10, RED);
+    assert_px(&f, 10, 60, BLUE);
+    // The frame's container scrolls (not the frame): the sticky box stays at the top of
+    // the container.
+    v.send_input(InputEvent::WheelAt {
+        x: 10.0,
+        y: 10.0,
+        delta_x: 0.0,
+        delta_y: 60.0,
+    });
+    let hit = frame_of(&v, 10.0, 5.0).unwrap();
+    assert_eq!((hit.id.as_deref(), hit.scroll_y), (Some("s"), 0.0));
+    let f = v.render();
+    assert_px(&f, 10, 5, BLUE);
+    assert_px(&f, 10, 25, [0, 255, 0, 255]);
+    // Below the container the frame itself scrolls; the sticky box goes with the container.
+    v.send_input(InputEvent::WheelAt {
+        x: 10.0,
+        y: 90.0,
+        delta_x: 0.0,
+        delta_y: 100.0,
+    });
+    let hit = frame_of(&v, 10.0, 10.0).unwrap();
+    assert_eq!((hit.id.as_deref(), hit.scroll_y), (None, 100.0));
+    assert_px(&v.render(), 10, 10, [0, 255, 0, 255]);
+}
+
+#[test]
+fn resizing_a_frame_reclamps_its_scroll_containers() {
+    let doc = "<body style='margin:0'>\
+        <div id=box style='width:100%;height:60px;overflow-x:auto;overflow-y:hidden'>\
+        <div style='display:flex;width:300px;height:20px'>\
+        <div style='width:100px;background:red'></div>\
+        <div style='width:100px;background:blue'></div>\
+        <div style='width:100px;background:#0f0'></div></div></div></body>";
+    let html = html_doc(&format!(
+        "<iframe style='border:0;width:50%;height:60px;display:block' srcdoc=\"{}\"></iframe>",
+        esc(doc)
+    ));
+    let mut v = page(&html, 200, 100);
+    v.send_input(InputEvent::WheelAt {
+        x: 50.0,
+        y: 10.0,
+        delta_x: 150.0,
+        delta_y: 0.0,
+    });
+    let f = v.render();
+    // 150 px to the left in a 200 px wide overflow area: blue, then green.
+    assert_px(&f, 10, 5, BLUE);
+    assert_px(&f, 30, 5, BLUE);
+    assert_px(&f, 60, 5, [0, 255, 0, 255]);
+    // A 300 px wide frame has nothing to scroll: the offset is dropped.
+    v.resize(config(600, 100));
+    let f = v.render();
+    assert_px(&f, 10, 5, RED);
+    assert_px(&f, 190, 5, BLUE);
+    assert_px(&f, 250, 5, [0, 255, 0, 255]);
+    v.resize(config(200, 100));
+    assert_px(&v.render(), 10, 5, RED);
+}
+
+#[test]
 fn a_link_inside_a_frame_is_reported_and_never_navigates_the_page() {
     let mut v = scroll_page();
     let before = v.url().cloned();
@@ -1126,6 +1400,36 @@ fn a_hostile_attribute_soup_never_panics() {
         delta_x: 0.0,
         delta_y: 100.0,
     });
+    v.hit_test(5.0, 5.0);
+    v.render();
+}
+
+#[test]
+fn a_hostile_frame_document_scrolls_without_panicking() {
+    // 200 nested scroll containers around an enormous box in a frame.
+    let mut doc = String::from("<body style='margin:0'>");
+    for _ in 0..200 {
+        doc.push_str("<div style='overflow:auto;width:20px;height:20px'>");
+    }
+    doc.push_str("<div style='width:1e30px;height:1e30px;background:red'></div>");
+    for _ in 0..200 {
+        doc.push_str("</div>");
+    }
+    doc.push_str("</body>");
+    let html = html_doc(&format!(
+        "<iframe style='border:0;width:100px;height:100px;display:block' srcdoc=\"{}\"></iframe>",
+        esc(&doc)
+    ));
+    let mut v = page(&html, 100, 100);
+    v.render();
+    for delta in [1e30, -1e30, f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+        v.send_input(InputEvent::WheelAt {
+            x: 5.0,
+            y: 5.0,
+            delta_x: delta,
+            delta_y: delta,
+        });
+    }
     v.hit_test(5.0, 5.0);
     v.render();
 }

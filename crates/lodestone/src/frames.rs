@@ -75,21 +75,29 @@
 //! `data:` (except as the frame's own source), `about:` and `mailto:` links are not followable,
 //! as for the page: nothing happens.
 //!
+//! Scrolling (part 3a): the frame's document has its own scroll containers (`overflow` other
+//! than `visible` and `clip`), with the offsets of the `scroll` module kept in the frame, and
+//! its `position: sticky` boxes move for the frame's own scroll offset, so painting and hit
+//! testing see the same geometry. The wheel ([`crate::InputEvent::WheelAt`]) at a point inside a
+//! frame scrolls the innermost frame under it, then the scroll containers around the element
+//! under the point (innermost first, on both axes), then that frame itself (vertically); the
+//! part nobody takes continues with the page's containers and its scroll.
+//!
 //! Input: [`crate::View::hit_test`] reports a point inside a frame's content box as a hit on the
 //! `<iframe>` element, with the element inside the innermost frame in
-//! [`crate::HitTestResult::frame`]; the wheel ([`crate::InputEvent::WheelAt`]) scrolls the
-//! innermost frame under the pointer that can move in the wheel's direction, before the page.
+//! [`crate::HitTestResult::frame`].
 //!
 //! Not supported (documented, not hidden): scripts and `sandbox` (the attribute is read by
 //! nothing: no script runs anywhere, so there is nothing to restrict), `allow`, `loading`,
 //! `<iframe>` content (fallback text) rendering, hover styles, focus, selection, find and
-//! keyboard input inside a frame (so no keyboard activation of a frame's link), frame history
+//! keyboard input inside a frame (so no keyboard activation of a frame's link and no keyboard
+//! scrolling of a frame or its containers), frame history
 //! (back and forward), form submission inside a frame, `<area>` links, downloads from a frame's
-//! link, a navigation to a URL's fragment after loading (the fragment is dropped), scroll
-//! containers, sticky boxes, scrollbars and web fonts of a frame's own `@font-face` (the page's
+//! link, a navigation to a URL's fragment after loading (the fragment is dropped), scrollbars
+//! and web fonts of a frame's own `@font-face` (the page's
 //! fonts are used), `http(s)` images in a frame (`data:` and `file:` images load), the
-//! horizontal scroll offset, `CSP frame-ancestors`, and a frame that is `display: none` (no
-//! box, so no load).
+//! horizontal scroll offset of a frame (its own containers do scroll horizontally), `CSP
+//! frame-ancestors`, and a frame that is `display: none` (no box, so no load).
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -100,7 +108,7 @@ use std::time::{Duration, Instant};
 
 use lode_css::Stylesheet;
 use lode_dom::{Document, NodeId};
-use lode_layout::{ControlMark, LayoutTree, Size};
+use lode_layout::{ControlMark, LayoutTree, Point, ScrollContainer, Size};
 use lode_net::policy::{self, Initiator, Verdict};
 use lode_net::redirect::{FetchLimits, HopDecision, PolicyContext, fetch_with_redirects};
 use lode_net::sniff::{DocumentType, sniff_document};
@@ -110,7 +118,7 @@ use url::Url;
 
 use crate::net::{ResourceDecision, ResourcePolicy, ResourceRequest, WakeHub, WorkerPool};
 use crate::referrer::NavReferrer;
-use crate::{base_url, csp, details, images, referrer, stylesheets};
+use crate::{base_url, csp, details, images, referrer, scroll, stylesheets};
 
 /// Deepest nesting of frames: the page's frames are level 1, their frames level 2, and so on.
 /// A frame at a deeper level stays empty.
@@ -339,6 +347,14 @@ struct FrameDoc {
     size: Size,
     dpr: f32,
     scroll_y: f32,
+    /// The layout has `position: sticky` boxes: the display list and hit map are rebuilt from
+    /// [`lode_layout::apply_sticky`] for the frame's own scroll offset.
+    has_sticky: bool,
+    /// The scroll containers of `layout` by element (see the `scroll` module).
+    scrollers: HashMap<NodeId, ScrollContainer>,
+    /// The scroll offset of each scrolled container, in the frame's document px (never zero,
+    /// never past its maximum), kept across relayouts and dropped with the document.
+    offsets: HashMap<NodeId, (f32, f32)>,
     list: lode_paint::DisplayList,
     hits: lode_paint::HitMap,
     frames: FrameSet,
@@ -727,21 +743,28 @@ impl FrameSet {
         frame.hit_at(x, y + frame.scroll_y, depth)
     }
 
-    /// Scrolls the innermost frame under `local` (see [`FrameSet::hit`]) that can move in the
-    /// direction of `delta_y`, nested frames first. Returns whether a frame moved.
-    pub(crate) fn wheel(&mut self, node: NodeId, local: (f32, f32), delta_y: f32) -> bool {
+    /// Scrolls, per axis, the innermost frame under `local` (see [`FrameSet::hit`]) that can
+    /// move in the direction of `(dx, dy)`: its scroll containers first, then that frame
+    /// itself. Returns the part of `(dx, dy)` nobody took.
+    pub(crate) fn wheel(
+        &mut self,
+        node: NodeId,
+        local: (f32, f32),
+        dx: f32,
+        dy: f32,
+    ) -> (f32, f32) {
         let Some(slot) = self.slots.get_mut(&node) else {
-            return false;
+            return (dx, dy);
         };
         let inset = slot.inset;
         let Some(frame) = slot.doc.as_mut() else {
-            return false;
+            return (dx, dy);
         };
         let (x, y) = (local.0 - inset.0, local.1 - inset.1);
         if x < 0.0 || y < 0.0 || x >= frame.size.width || y >= frame.size.height {
-            return false;
+            return (dx, dy);
         }
-        frame.wheel_at(x, y + frame.scroll_y, delta_y)
+        frame.wheel_at(x, y + frame.scroll_y, dx, dy)
     }
 }
 
@@ -1167,7 +1190,7 @@ impl FrameDoc {
         images::load_backgrounds(&mut images, &layout);
         let mut chain = owner.chain.to_vec();
         chain.push(without_fragment(&loaded.url));
-        FrameDoc {
+        let mut frame = FrameDoc {
             url: loaded.url,
             origin_url,
             base,
@@ -1183,6 +1206,9 @@ impl FrameDoc {
             size,
             dpr: env.dpr,
             scroll_y: 0.0,
+            has_sticky: false,
+            scrollers: HashMap::new(),
+            offsets: HashMap::new(),
             list: lode_paint::DisplayList {
                 background: lode_css::Color::WHITE,
                 items: Vec::new(),
@@ -1193,7 +1219,50 @@ impl FrameDoc {
             depth: owner.depth + 1,
             path,
             stale: true,
+        };
+        frame.refresh_scroll();
+        frame
+    }
+
+    /// Recomputes the scroll containers and the sticky flag from `layout` and re-clamps the
+    /// offsets (unknown containers and zero offsets are dropped).
+    fn refresh_scroll(&mut self) {
+        self.has_sticky = lode_layout::has_sticky(&self.layout);
+        self.scrollers = lode_layout::scroll_containers(&self.layout)
+            .into_iter()
+            .map(|c| (c.node, c))
+            .collect();
+        let scrollers = &self.scrollers;
+        self.offsets.retain(|n, off| match scrollers.get(n) {
+            Some(c) => {
+                *off = c.clamp(*off);
+                *off != (0.0, 0.0)
+            }
+            None => false,
+        });
+    }
+
+    fn offset(&self, node: NodeId) -> (f32, f32) {
+        self.offsets.get(&node).copied().unwrap_or((0.0, 0.0))
+    }
+
+    /// The scroll containers among the ancestors-or-self of `node` (`strict`: ancestors only),
+    /// innermost first.
+    fn container_chain(&self, node: NodeId, strict: bool) -> Vec<NodeId> {
+        let doc = &self.document;
+        let mut out = Vec::new();
+        let mut cur = if strict {
+            doc.node(node).parent()
+        } else {
+            Some(node)
+        };
+        while let Some(n) = cur {
+            if self.scrollers.contains_key(&n) {
+                out.push(n);
+            }
+            cur = doc.node(n).parent();
         }
+        out
     }
 
     fn max_scroll(&self) -> f32 {
@@ -1219,6 +1288,7 @@ impl FrameDoc {
                 (&self.layout_cache, &self.images.by_node),
             );
             images::load_backgrounds(&mut self.images, &self.layout);
+            self.refresh_scroll();
             self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll());
             self.stale = true;
         }
@@ -1243,8 +1313,21 @@ impl FrameDoc {
     }
 
     fn rebuild_paint(&mut self) {
+        // Scrolled containers first (their content moves), then the sticky boxes, whose
+        // scrollport is the frame's viewport at its own scroll offset.
+        let scrolled = (!self.offsets.is_empty())
+            .then(|| lode_layout::apply_scroll(&self.layout, &self.offsets));
+        let tree = scrolled.as_ref().unwrap_or(&self.layout);
+        let sticky = self.has_sticky.then(|| {
+            let at = Point {
+                x: 0.0,
+                y: self.scroll_y,
+            };
+            lode_layout::apply_sticky(tree, at)
+        });
+        let tree = sticky.as_ref().unwrap_or(tree);
         (self.list, self.hits) = lode_paint::build_display_list_with_frames(
-            &self.layout,
+            tree,
             &self.images.backgrounds,
             &self.frames.paint_map(),
         );
@@ -1354,24 +1437,76 @@ impl FrameDoc {
         }
     }
 
-    /// The wheel at the document point `(x, y)`: a frame under the point first, then this one.
-    fn wheel_at(&mut self, x: f32, y: f32, delta_y: f32) -> bool {
-        let moved = self
-            .hit_node(x, y)
-            .is_some_and(|(node, local)| self.frames.wheel(node, local, delta_y));
+    /// The wheel at the document point `(x, y)`: a frame under the point first, then the
+    /// scroll containers around the element under it (innermost first), then this frame
+    /// (vertically). Returns the part of `(dx, dy)` nobody took.
+    fn wheel_at(&mut self, x: f32, y: f32, dx: f32, dy: f32) -> (f32, f32) {
+        if !(dx.is_finite() && dy.is_finite()) {
+            return (dx, dy);
+        }
+        let hit = self.hit_node(x, y);
+        let mut rest = (dx, dy);
+        let mut moved = false;
+        if let Some((node, local)) = &hit {
+            rest = self.frames.wheel(*node, *local, dx, dy);
+            moved = rest != (dx, dy);
+        }
+        if rest != (0.0, 0.0)
+            && let Some((node, _)) = &hit
+        {
+            let chain = self.container_chain(*node, false);
+            let (rx, ry) = self.scroll_chain(&chain, rest.0, rest.1);
+            moved |= (rx, ry) != rest;
+            rest = (rx, ry);
+        }
+        if rest.1 != 0.0 {
+            let max = self.max_scroll();
+            let to = (self.scroll_y + rest.1).clamp(0.0, max);
+            if to != self.scroll_y {
+                self.scroll_y = to;
+                moved = true;
+                rest.1 = 0.0;
+            }
+        }
         if moved {
             self.stale = true;
             self.rebuild_paint();
-            return true;
         }
-        let max = self.max_scroll();
-        let to = (self.scroll_y + delta_y).clamp(0.0, max);
-        if !delta_y.is_finite() || to == self.scroll_y {
-            return false;
+        rest
+    }
+
+    /// Scrolls, per axis, the first container of `chain` (innermost first) that is user
+    /// scrollable on that axis and can move in the direction of the delta. Returns the part of
+    /// `(dx, dy)` nobody took (a taken axis is 0).
+    fn scroll_chain(&mut self, chain: &[NodeId], dx: f32, dy: f32) -> (f32, f32) {
+        let (mut rest_x, mut rest_y) = (dx, dy);
+        for &n in chain {
+            let Some(c) = self.scrollers.get(&n).copied() else {
+                continue;
+            };
+            let (ox, oy) = self.offset(n);
+            let mut to = (ox, oy);
+            if rest_x != 0.0 && c.user_x && scroll::moves(ox, c.max_x(), rest_x) {
+                to.0 = ox + rest_x;
+                rest_x = 0.0;
+            }
+            if rest_y != 0.0 && c.user_y && scroll::moves(oy, c.max_y(), rest_y) {
+                to.1 = oy + rest_y;
+                rest_y = 0.0;
+            }
+            if to != (ox, oy) {
+                let to = c.clamp(to);
+                if to == (0.0, 0.0) {
+                    self.offsets.remove(&n);
+                } else {
+                    self.offsets.insert(n, to);
+                }
+            }
+            if rest_x == 0.0 && rest_y == 0.0 {
+                break;
+            }
         }
-        self.scroll_y = to;
-        self.rebuild_paint();
-        true
+        (rest_x, rest_y)
     }
 
     /// The element under the document point and the point in its box, for nested frames.
