@@ -1001,8 +1001,31 @@ fn nested_frames_report_the_innermost_hit_and_scroll_innermost_first() {
     assert_px(&v.render(), 10, 10, BLUE);
 }
 
+use lodestone::{Modifiers, PointerButton};
+
+/// A primary press and release at `(x, y)`.
+fn click(v: &mut View, x: f32, y: f32) {
+    click_with(v, x, y, PointerButton::Primary, Modifiers::default());
+}
+
+fn click_with(v: &mut View, x: f32, y: f32, button: PointerButton, modifiers: Modifiers) {
+    v.send_input(InputEvent::PointerDown {
+        x,
+        y,
+        button,
+        modifiers,
+    });
+    v.send_input(InputEvent::PointerUp {
+        x,
+        y,
+        button,
+        modifiers,
+    });
+}
+
 #[test]
-fn links_inside_a_frame_are_reported_but_never_followed() {
+fn links_inside_a_frame_are_reported_and_followed_only_with_a_fetcher() {
+    // With no fetcher the frame's navigation fails and the frame keeps its document.
     let mut v = scroll_page();
     let before = v.url().cloned();
     v.send_input(InputEvent::WheelAt {
@@ -1018,22 +1041,7 @@ fn links_inside_a_frame_are_reported_but_never_followed() {
         hit.link.as_ref().map(Url::as_str),
         Some("https://x.test/next")
     );
-    for event in [
-        InputEvent::PointerDown {
-            x: 5.0,
-            y: 95.0,
-            button: lodestone::PointerButton::Primary,
-            modifiers: lodestone::Modifiers::default(),
-        },
-        InputEvent::PointerUp {
-            x: 5.0,
-            y: 95.0,
-            button: lodestone::PointerButton::Primary,
-            modifiers: lodestone::Modifiers::default(),
-        },
-    ] {
-        v.send_input(event);
-    }
+    click(&mut v, 5.0, 95.0);
     v.pump(Instant::now());
     let events = v.drain_events();
     assert!(
@@ -1044,6 +1052,379 @@ fn links_inside_a_frame_are_reported_but_never_followed() {
         "{events:?}"
     );
     assert_eq!(v.url().cloned(), before);
+}
+
+/// A page with a link to `/next` inside a `srcdoc` frame: the frame is red, `/next` green.
+fn link_frame() -> (View, Arc<MockFetcher>) {
+    let mock = Arc::new(MockFetcher::new());
+    respond_html(
+        &mock,
+        "https://a.test/page",
+        &[],
+        "<style>body{margin:0}</style>\
+         <iframe style='border:0;width:100px;height:100px;display:block' srcdoc=\"\
+         <body style='margin:0;background:red'>\
+         <a id=l href='/next' style='display:block;height:50px'>l</a>\"></iframe>",
+    );
+    respond_html(
+        &mock,
+        "https://a.test/next",
+        &[],
+        "<body style='margin:0;background:#0f0'>",
+    );
+    let v = mock_view(&mock, None);
+    (v, mock)
+}
+
+const GREEN: [u8; 4] = [0, 255, 0, 255];
+
+#[test]
+fn a_link_click_inside_a_frame_navigates_the_frame() {
+    let (mut v, mock) = link_frame();
+    assert_px(&v.render(), 10, 10, RED);
+    v.drain_events();
+    click(&mut v, 10.0, 10.0);
+    let events = v.drain_events();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ViewEvent::FrameInvalidated)),
+        "{events:?}"
+    );
+    // Only the frame navigates: no page navigation, no event of one.
+    assert!(
+        !events.iter().any(|e| matches!(
+            e,
+            ViewEvent::NavigationStarted { .. }
+                | ViewEvent::UrlChanged { .. }
+                | ViewEvent::LoadFinished { .. }
+        )),
+        "{events:?}"
+    );
+    let f = v.render();
+    assert_px(&f, 10, 10, GREEN);
+    assert_px(&f, 10, 99, GREEN);
+    assert_eq!(v.url().map(Url::as_str), Some("https://a.test/page"));
+    let hit = frame_of(&v, 10.0, 10.0).unwrap();
+    assert_eq!(hit.url.as_str(), "https://a.test/next");
+    // The new document carries the frame's size, not the page's media queries.
+    assert_eq!(v.scroll_y(), 0.0);
+    // A second render (or pump) does not fetch it again.
+    let requested = mock.calls().len();
+    v.render();
+    v.pump(Instant::now());
+    v.render();
+    assert_eq!(mock.calls().len(), requested);
+}
+
+#[test]
+fn the_pointer_reports_a_frame_link_and_its_cursor() {
+    let (mut v, _mock) = link_frame();
+    v.render();
+    v.drain_events();
+    v.send_input(InputEvent::PointerMove { x: 10.0, y: 10.0 });
+    let events = v.drain_events();
+    assert!(
+        events.contains(&ViewEvent::HoveredLinkChanged {
+            url: Some(Url::parse("https://a.test/next").unwrap())
+        }),
+        "{events:?}"
+    );
+    assert!(
+        events.contains(&ViewEvent::CursorChanged {
+            cursor: lodestone::Cursor::Pointer
+        }),
+        "{events:?}"
+    );
+    // Off the link (but still in the frame): nothing hovered.
+    v.send_input(InputEvent::PointerMove { x: 10.0, y: 50.0 });
+    let events = v.drain_events();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, ViewEvent::HoveredLinkChanged { .. }))
+            .collect::<Vec<_>>(),
+        vec![&ViewEvent::HoveredLinkChanged { url: None }]
+    );
+}
+
+#[test]
+fn a_link_of_a_nested_frame_navigates_only_the_innermost_frame() {
+    let mock = Arc::new(MockFetcher::new());
+    let inner = "<body style='margin:0;background:red'>\
+                 <a id=l href='/deep' style='display:block;height:80px'>l</a>";
+    let outer = format!(
+        "<body style='margin:0;background:blue'>\
+         <iframe style='border:0;width:80px;height:80px;display:block' srcdoc=\"{}\"></iframe>",
+        esc(inner)
+    );
+    respond_html(
+        &mock,
+        "https://a.test/page",
+        &[],
+        &format!(
+            "<style>body{{margin:0}}</style>\
+             <iframe style='border:0;width:100px;height:100px;display:block' srcdoc=\"{}\"></iframe>",
+            esc(&outer)
+        ),
+    );
+    respond_html(
+        &mock,
+        "https://a.test/deep",
+        &[],
+        "<body style='margin:0;background:#0f0'>",
+    );
+    let mut v = mock_view(&mock, None);
+    assert_px(&v.render(), 10, 10, RED);
+    click(&mut v, 10.0, 10.0);
+    let f = v.render();
+    assert_px(&f, 10, 10, GREEN);
+    // The outer frame keeps its blue below the inner one.
+    assert_px(&f, 10, 90, BLUE);
+    let hit = frame_of(&v, 10.0, 10.0).unwrap();
+    assert_eq!((hit.depth, hit.url.as_str()), (2, "https://a.test/deep"));
+}
+
+#[test]
+fn target_blank_and_ctrl_click_ask_for_a_new_view() {
+    for (attributes, modifiers) in [
+        ("target=_blank", Modifiers::default()),
+        (
+            "target=_self",
+            Modifiers {
+                ctrl: true,
+                ..Modifiers::default()
+            },
+        ),
+    ] {
+        let mock = Arc::new(MockFetcher::new());
+        respond_html(
+            &mock,
+            "https://a.test/page",
+            &[],
+            &format!(
+                "<iframe style='border:0;width:50px;height:50px;display:block' srcdoc=\"\
+                 <body style='margin:0;background:red'>\
+                 <a id=l href='/next' {attributes} style='display:block;height:50px'>l</a>\"></iframe>"
+            ),
+        );
+        respond_html(
+            &mock,
+            "https://a.test/next",
+            &[],
+            "<body style='margin:0;background:#0f0'>",
+        );
+        let mut v = mock_view(&mock, None);
+        v.render();
+        v.drain_events();
+        click_with(&mut v, 10.0, 10.0, PointerButton::Primary, modifiers);
+        let events = v.drain_events();
+        assert!(
+            events.contains(&ViewEvent::OpenInNewViewRequested {
+                url: Url::parse("https://a.test/next").unwrap(),
+                disposition: lodestone::OpenDisposition::NewBackgroundView
+            }) || events.contains(&ViewEvent::OpenInNewViewRequested {
+                url: Url::parse("https://a.test/next").unwrap(),
+                disposition: lodestone::OpenDisposition::NewForegroundView
+            }),
+            "{events:?}"
+        );
+        assert_px(&v.render(), 10, 10, RED);
+        assert!(mock.calls().iter().all(|c| c.url.path() != "/next"));
+    }
+}
+
+#[test]
+fn target_parent_and_top_navigate_the_frame_that_holds_the_link_or_the_page() {
+    // A link in the inner frame opens `/parent` in the outer frame, `/top` in the page.
+    let inner = "<body style='margin:0;background:red'>\
+                 <a href='/parent' target=_parent style='display:block;height:40px'>p</a>\
+                 <a href='/top' target=_top style='display:block;height:40px'>t</a>";
+    let outer = format!(
+        "<body style='margin:0;background:blue'>\
+         <iframe style='border:0;width:80px;height:80px;display:block' srcdoc=\"{}\"></iframe>",
+        esc(inner)
+    );
+    let build = |mock: &MockFetcher| {
+        respond_html(
+            mock,
+            "https://a.test/page",
+            &[],
+            &format!(
+                "<style>body{{margin:0}}</style>\
+                 <iframe style='border:0;width:100px;height:100px;display:block' srcdoc=\"{}\"></iframe>",
+                esc(&outer)
+            ),
+        );
+        respond_html(
+            mock,
+            "https://a.test/parent",
+            &[],
+            "<body style='margin:0;background:#0f0'>",
+        );
+        respond_html(
+            mock,
+            "https://a.test/top",
+            &[],
+            "<body style='margin:0;background:#ff0'>",
+        );
+    };
+    // `_parent` replaces the outer frame, the page stays.
+    let mock = Arc::new(MockFetcher::new());
+    build(&mock);
+    let mut v = mock_view(&mock, None);
+    assert_px(&v.render(), 10, 10, RED);
+    click(&mut v, 10.0, 10.0);
+    let f = v.render();
+    assert_px(&f, 10, 10, GREEN);
+    assert_eq!(v.url().map(Url::as_str), Some("https://a.test/page"));
+    assert_eq!(
+        frame_of(&v, 10.0, 10.0).map(|h| h.url.to_string()),
+        Some("https://a.test/parent".to_string())
+    );
+    // `_top` navigates the page itself.
+    let mock = Arc::new(MockFetcher::new());
+    build(&mock);
+    let mut v = mock_view(&mock, None);
+    v.render();
+    v.drain_events();
+    click(&mut v, 10.0, 50.0);
+    v.pump(Instant::now());
+    let f = v.render();
+    assert_px(&f, 10, 10, [255, 255, 0, 255]);
+    assert_eq!(v.url().map(Url::as_str), Some("https://a.test/top"));
+    assert!(
+        v.drain_events()
+            .iter()
+            .any(|e| matches!(e, ViewEvent::UrlChanged { .. }))
+    );
+}
+
+#[test]
+fn a_named_target_navigates_the_frame_with_that_name() {
+    let mock = Arc::new(MockFetcher::new());
+    respond_html(
+        &mock,
+        "https://a.test/page",
+        &[],
+        "<style>body{margin:0}iframe{border:0;width:50px;height:50px;display:block}</style>\
+         <iframe name=other srcdoc=\"<body style='margin:0;background:red'>\"></iframe>\
+         <iframe srcdoc=\"<body style='margin:0'><a href='/named' target=other \
+         style='display:block;height:50px'>l</a>\"></iframe>",
+    );
+    respond_html(
+        &mock,
+        "https://a.test/named",
+        &[],
+        "<body style='margin:0;background:#0f0'>",
+    );
+    let mut v = mock_view(&mock, None);
+    let f = v.render();
+    assert_px(&f, 10, 10, RED);
+    click(&mut v, 10.0, 60.0);
+    let f = v.render();
+    // The first frame (named `other`) navigated; the second one stays empty.
+    assert_px(&f, 10, 10, GREEN);
+    assert_eq!(
+        frame_of(&v, 10.0, 10.0).map(|h| h.url.to_string()),
+        Some("https://a.test/named".to_string())
+    );
+    assert_eq!(v.url().map(Url::as_str), Some("https://a.test/page"));
+}
+
+#[test]
+fn an_unknown_target_and_a_download_or_unfollowable_link_do_nothing() {
+    let mock = Arc::new(MockFetcher::new());
+    respond_html(
+        &mock,
+        "https://a.test/page",
+        &[],
+        "<style>body{margin:0}iframe{border:0;width:100px;height:100px;display:block}</style>\
+         <iframe srcdoc=\"<body style='margin:0;background:red'>\
+         <a href='javascript:1' style='display:block;height:20px'>j</a>\
+         <a href='/y' target=missing style='display:block;height:20px'>y</a>\
+         <a href='/z' download style='display:block;height:20px'>z</a>\
+         <a href='/w' rel=noreferrer style='display:block;height:20px'>w</a>\"></iframe>",
+    );
+    respond_html(
+        &mock,
+        "https://a.test/w",
+        &[],
+        "<body style='margin:0;background:#0f0'>",
+    );
+    let mut v = mock_view(&mock, None);
+    v.render();
+    v.drain_events();
+    for y in [10.0, 30.0, 50.0] {
+        click(&mut v, 10.0, y);
+    }
+    let events = v.drain_events();
+    // The target that names no frame opens a new view; nothing navigates the frame.
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, ViewEvent::OpenInNewViewRequested { .. }))
+            .count(),
+        1,
+        "{events:?}"
+    );
+    assert!(
+        mock.calls()
+            .iter()
+            .all(|c| !matches!(c.url.path(), "/y" | "/z")),
+        "{:?}",
+        mock.calls()
+    );
+    assert_px(&v.render(), 10, 10, RED);
+    // The last link navigates the frame.
+    click(&mut v, 10.0, 70.0);
+    let f = v.render();
+    assert_px(&f, 10, 10, GREEN);
+    assert_eq!(
+        frame_of(&v, 10.0, 10.0).map(|h| h.url.to_string()),
+        Some("https://a.test/w".to_string())
+    );
+}
+
+#[test]
+fn a_failed_or_blocked_frame_navigation_keeps_the_document() {
+    let mock = Arc::new(MockFetcher::new());
+    respond_html(
+        &mock,
+        "https://a.test/page",
+        &[("Content-Security-Policy", "frame-src 'self'")],
+        "<style>body{margin:0}iframe{border:0;width:100px;height:100px;display:block}</style>\
+         <iframe srcdoc=\"<body style='margin:0;background:red'>\
+         <a href='/missing' style='display:block;height:30px'>m</a>\
+         <a href='https://b.test/blocked' style='display:block;height:30px'>b</a>\
+         <a href='file:///etc/hostname' style='display:block;height:30px'>f</a>\"></iframe>",
+    );
+    mock.respond(
+        "https://a.test/missing",
+        404,
+        &[("Content-Type", "text/html")],
+        b"<body style='background:#0f0'>",
+    );
+    respond_html(
+        &mock,
+        "https://b.test/blocked",
+        &[],
+        "<body style='margin:0;background:#0f0'>",
+    );
+    let mut v = mock_view(&mock, None);
+    v.render();
+    for y in [10.0, 40.0, 70.0] {
+        click(&mut v, 10.0, y);
+    }
+    assert_px(&v.render(), 10, 10, RED);
+    assert!(
+        mock.calls()
+            .iter()
+            .all(|c| !c.url.host_str().is_some_and(|h| h == "b.test")),
+        "{:?}",
+        mock.calls()
+    );
+    assert_eq!(v.url().map(Url::as_str), Some("https://a.test/page"));
 }
 
 #[test]

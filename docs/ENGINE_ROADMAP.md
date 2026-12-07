@@ -1101,7 +1101,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - Not supported: `usemap`, EXIF-independent
     `image-orientation` (the EXIF orientation is always applied), the size keywords (`min-content`
     ...) on an image.
-  - `<iframe>` (`lodestone::frames`, part 1, **Implemented, partial**): a replaced box
+  - `<iframe>` (`lodestone::frames`, part 2a, **Implemented, partial**): a replaced box
     (`ControlMark::Frame`, `display: inline` is atomic inline) with the natural size 300 x 150
     px and no natural ratio (a lone `width` leaves the height 150), the UA border `2px inset`,
     `width` / `height` attributes as presentational hints and CSS sizing as for `<img>`, no
@@ -1123,15 +1123,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     tree order), a frame whose URL equals an ancestor's stays empty, 2 s of network time per
     synchronisation (see `docs/SECURITY_MODEL.md`). Input: `hit_test` reports the iframe element
     and, in `HitTestResult::frame`, the element in the innermost frame; the wheel scrolls the
-    innermost frame that can move before the page.
+    innermost frame that can move before the page. A click on a followable `a[href]` of a frame
+    navigates that frame (`target="_self"` or none), the frame holding it (`_parent`), the page
+    (`_top`) or the first frame whose `name` attribute is the target (`_blank`, Ctrl, Meta, a
+    middle click and a name that matches no frame ask the embedder for a new view), through the
+    same URL policy, CSP `frame-src`, embedder policy and `X-Frame-Options` as its `src`; a
+    blocked or failed one keeps the frame's document. Frames have no session history (back and
+    forward never touch one) and no fragment scrolling, and a `download` link inside a frame
+    does nothing.
   - `<iframe>` not supported: scripts and `sandbox` (parsed, no effect: no script runs
-    anywhere), `allow`, `name` / `target` navigation, link clicks inside a frame (reported by
-    `hit_test`, never followed: neither the frame nor the page navigates), `loading`, hover,
-    focus, selection, find, keyboard input, scroll containers, sticky boxes and scrollbars
-    inside a frame, a frame's own web fonts and `http(s)` images, the horizontal offset,
-    `frame-ancestors`, a `display: none` iframe (no box, no load), `ViewEvent::ResourceBlocked`
-    for frames, and asynchronous frame loads (an `http(s)` frame is fetched on the embedder
-    thread while the layout is synchronised, in `LoadMode::Deferred` too).
+    anywhere), `allow`, `download` links inside a frame, `loading`, hover, focus, selection,
+    find, keyboard input, scroll containers, sticky boxes and scrollbars inside a frame, a
+    frame's own web fonts and `http(s)` images, the horizontal offset, `frame-ancestors`, a
+    `display: none` iframe (no box, no load), `ViewEvent::ResourceBlocked` for frames, and
+    asynchronous frame loads (an `http(s)` frame is fetched on the embedder thread while the
+    layout is synchronised, in `LoadMode::Deferred` too).
 
 ### Paint
 

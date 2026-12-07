@@ -29,9 +29,11 @@
 //! download, see the `download` module), `about:` and everything else are ignored: no click, no
 //! `HoveredLinkChanged`. The `href` is resolved against the document URL (`<base>` is not
 //! supported). Keyboard focus and activation are in the `keyboard` module; a pointer press focuses
-//! the nearest focusable element or clears focus. Not done: `target` names other than
-//! `_blank`, `rel`, downloads, drag, touch. Presses on overlay scrollbars belong to the
-//! `scrollbar` module and never reach the content.
+//! the nearest focusable element or clears focus. A followable link inside a frame is followed
+//! too (see the `frames` module): it navigates the frame, the page (`target="_parent"` /
+//! `_top`) or a named frame, and the cursor over it is `pointer`; a link with `download`
+//! inside a frame does nothing. Not done: `rel`, downloads, drag, touch. Presses on overlay
+//! scrollbars belong to the `scrollbar` module and never reach the content.
 
 use lode_dom::NodeId;
 use lode_net::Origin;
@@ -73,9 +75,36 @@ pub use lode_css::Cursor;
 struct Target {
     /// The innermost element (the parent of a text node).
     element: NodeId,
-    /// The nearest `a[href]` ancestor-or-self whose URL may be followed.
-    link: Option<(NodeId, Url)>,
+    /// The nearest followable `a[href]` ancestor-or-self, in this document or in a frame.
+    link: Option<LinkTarget>,
     cursor: Cursor,
+}
+
+/// The followable link a press and release activates.
+#[derive(Clone)]
+pub(crate) enum LinkTarget {
+    /// A link of the page's document.
+    Page { node: NodeId, url: Url },
+    /// A link of a frame's document (see the `frames` module).
+    Frame(crate::frames::FrameLink),
+}
+
+impl LinkTarget {
+    fn url(&self) -> &Url {
+        match self {
+            LinkTarget::Page { url, .. } => url,
+            LinkTarget::Frame(link) => &link.url,
+        }
+    }
+
+    /// Whether two hits are the same link (a press and a release on it).
+    fn same(&self, other: &LinkTarget) -> bool {
+        match (self, other) {
+            (LinkTarget::Page { node: a, .. }, LinkTarget::Page { node: b, .. }) => a == b,
+            (LinkTarget::Frame(a), LinkTarget::Frame(b)) => a.same(b),
+            _ => false,
+        }
+    }
 }
 
 /// The view's pointer bookkeeping.
@@ -88,7 +117,7 @@ pub(crate) struct PointerState {
     cursor: Option<Cursor>,
     link: Option<Url>,
     /// The press in progress: button and the link it started on.
-    pub(crate) press: Option<(PointerButton, Option<NodeId>)>,
+    pub(crate) press: Option<(PointerButton, Option<LinkTarget>)>,
     /// The checkbox or radio a primary press started on (see the `forms` module).
     pub(crate) control_press: Option<NodeId>,
     /// The `details` a primary press started on the summary of (see the `details` module).
@@ -107,6 +136,14 @@ impl PointerState {
     /// A new document: nothing is hovered or pressed, the cursor is the default one.
     pub(crate) fn reset(&mut self) {
         *self = PointerState::default();
+    }
+
+    /// The link node of the page's document a press started on, kept alive until the release.
+    pub(crate) fn pressed_node(&self) -> Option<NodeId> {
+        match &self.press {
+            Some((_, Some(LinkTarget::Page { node, .. }))) => Some(*node),
+            _ => None,
+        }
     }
 }
 
@@ -146,9 +183,17 @@ impl View {
     /// document.
     fn pointer_target(&self, x: f32, y: f32) -> Option<Target> {
         let page = self.page.as_ref()?;
-        let (element, _, text) = self.locate(x, y)?;
-        let link = page.link_of(element);
+        let (element, local, text) = self.locate(x, y)?;
+        let link = page
+            .link_of(element)
+            .map(|(node, url)| LinkTarget::Page { node, url })
+            .or_else(|| {
+                page.subframes
+                    .link_at(element, local)
+                    .map(LinkTarget::Frame)
+            });
         let cursor = match page.styles.get(element).map_or(Cursor::Auto, |s| s.cursor) {
+            Cursor::Auto if matches!(link, Some(LinkTarget::Frame(_))) => Cursor::Pointer,
             Cursor::Auto if text => Cursor::Text,
             Cursor::Auto => Cursor::Default,
             c => c,
@@ -227,9 +272,7 @@ impl View {
             self.details_press(x, y);
             self.pointer.image_press = target.as_ref().map(|t| t.element);
         }
-        self.pointer.press = target
-            .as_ref()
-            .map(|t| (button, t.link.as_ref().map(|(n, _)| *n)));
+        self.pointer.press = target.as_ref().map(|t| (button, t.link.clone()));
         self.report_pointer(target.as_ref());
     }
 
@@ -249,20 +292,105 @@ impl View {
                 self.image_document_click(pressed, t.element);
             }
         }
-        let press = match self.pointer.press {
-            Some((b, link)) if b == button => {
-                self.pointer.press = None;
-                link
-            }
+        let press = match self.pointer.press.take() {
+            Some((b, link)) if b == button => link,
             _ => None,
         };
         self.report_pointer(target.as_ref());
         // Released over the link it was pressed on: a click.
-        if let (Some(pressed), Some((node, url))) = (press, target.and_then(|t| t.link))
-            && pressed == node
+        if let (Some(pressed), Some(link)) = (press, target.and_then(|t| t.link))
+            && pressed.same(&link)
         {
-            self.activate_link(node, url, button, modifiers);
+            self.activate(link, button, modifiers);
         }
+    }
+
+    fn activate(&mut self, link: LinkTarget, button: PointerButton, modifiers: Modifiers) {
+        match link {
+            LinkTarget::Page { node, url } => self.activate_link(node, url, button, modifiers),
+            LinkTarget::Frame(link) => self.activate_frame_link(link, button, modifiers),
+        }
+    }
+
+    /// Follows a link inside a frame: navigates that frame (or the page for `_parent` and
+    /// `_top`), or asks the embedder for a new view (see the `frames` module).
+    fn activate_frame_link(
+        &mut self,
+        link: crate::frames::FrameLink,
+        button: PointerButton,
+        mods: Modifiers,
+    ) {
+        if button == PointerButton::Secondary || link.download {
+            return;
+        }
+        let background = button == PointerButton::Middle || mods.ctrl || mods.meta;
+        let target = link.target.as_deref().map(str::trim).unwrap_or("");
+        if background || target.eq_ignore_ascii_case("_blank") {
+            self.open_new_view(&link.url, background);
+            return;
+        }
+        let path = {
+            let Some(page) = self.page.as_ref() else {
+                return;
+            };
+            if target.is_empty() || target.eq_ignore_ascii_case("_self") {
+                Some(link.path.clone())
+            } else if target.eq_ignore_ascii_case("_parent") {
+                Some(link.path[..link.path.len() - 1].to_vec())
+            } else if target.eq_ignore_ascii_case("_top") {
+                Some(Vec::new())
+            } else {
+                page.subframes.find_named(&page.document, target)
+            }
+        };
+        match path {
+            // A name that matches no frame opens a new view, like `_blank`.
+            None => self.open_new_view(&link.url, background),
+            Some(path) if path.is_empty() => {
+                let mut entry = HistoryEntry::new(link.url.clone(), Source::Url);
+                entry.referrer = link.referrer.clone();
+                self.request(NavigationCause::LinkClick, NavTarget::Push(entry));
+            }
+            Some(path) => {
+                let Some(page) = self.page.as_mut() else {
+                    return;
+                };
+                let chain = [crate::frames::without_fragment(&page.url)];
+                let owner = crate::frames::Owner {
+                    origin_url: &page.url,
+                    base: &page.base,
+                    csp: &page.csp,
+                    policy: page.policy.as_ref(),
+                    referrer_policy: page.referrer_policy,
+                    chain: &chain,
+                    depth: 0,
+                };
+                let mut cx = crate::frames::SyncCx::new(&page.frame_env, &page.fonts.ctx);
+                let changed = page.subframes.navigate(
+                    &path,
+                    &link.url,
+                    link.referrer_policy,
+                    &owner,
+                    &mut cx,
+                );
+                if changed {
+                    self.offsets_changed();
+                }
+            }
+        }
+    }
+
+    /// Asks the embedder for a new view for `url`.
+    fn open_new_view(&mut self, url: &Url, background: bool) {
+        let disposition = if background {
+            OpenDisposition::NewBackgroundView
+        } else {
+            OpenDisposition::NewForegroundView
+        };
+        self.events.push_back(ViewEvent::OpenInNewViewRequested {
+            url: url.clone(),
+            disposition,
+        });
     }
 
     pub(crate) fn activate_link(
@@ -289,13 +417,7 @@ impl View {
             .is_some_and(|t| t.trim().eq_ignore_ascii_case("_blank"));
         let background = button == PointerButton::Middle || mods.ctrl || mods.meta;
         if background || blank {
-            let disposition = if background {
-                OpenDisposition::NewBackgroundView
-            } else {
-                OpenDisposition::NewForegroundView
-            };
-            self.events
-                .push_back(ViewEvent::OpenInNewViewRequested { url, disposition });
+            self.open_new_view(&url, background);
             return;
         }
         let mut entry = HistoryEntry::new(url, Source::Url);
@@ -352,7 +474,7 @@ impl View {
     /// Emits `CursorChanged` and `HoveredLinkChanged` for what the pointer is over now.
     fn report_pointer(&mut self, target: Option<&Target>) {
         let cursor = target.map_or(Cursor::Default, |t| t.cursor);
-        let link = target.and_then(|t| t.link.as_ref().map(|(_, u)| u.clone()));
+        let link = target.and_then(|t| t.link.as_ref().map(|l| l.url().clone()));
         if self.pointer.link != link {
             self.pointer.link = link.clone();
             self.events

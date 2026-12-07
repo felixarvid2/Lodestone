@@ -1385,9 +1385,22 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   CSP `frame-src`/`child-src`, embedder policy per hop, referrer rules, `X-Frame-Options`; hit
   testing reports `HitTestResult::frame`, the wheel scrolls the innermost frame first. Caps: 8
   levels, 64 frames per page, ancestor-URL recursion guard, 2 s network budget per sync.
-- [ ] `<iframe>` part 2: follow link clicks inside a frame (navigate the frame for `_self`/no
-  target, `name`/`target` for named frames), fetch `http(s)` frames on the worker pool in
-  `LoadMode::Deferred` instead of the embedder thread, and report blocked frames through
+- [x] `<iframe>` part 2a (part 2 is split; this is the link clicks): follow link clicks inside
+  a frame: navigate the frame the link is in for `_self`/no target, the frame that holds it for
+  `_parent`, the page for `_top`, and the first frame with that `name` attribute for any other
+  target (an unknown name and `_blank` ask for a new view). Done: `frames::FrameLink` (path of
+  iframe elements, URL, `target`, `download`, the frame's Referrer Policy and referrer),
+  `FrameSet::link_at` / `navigate` / `find_named`, `FrameDoc::link_at` / `navigated` /
+  `navigate_rest`; a frame navigation reuses the `src` load checks (URL policy, page CSP
+  `frame-src`, embedder policy, `X-Frame-Options`, ancestor-URL guard, no fetcher) and keeps
+  the old document when it fails or is blocked; the pointer reports a frame link as
+  `HoveredLinkChanged` with the `pointer` cursor, and `_blank`/Ctrl/Meta/middle ask for a new
+  view. Deviations: frames have no session history or fragment scrolling, a `download` link
+  inside a frame does nothing, and `http(s)` frames still load synchronously in every
+  `LoadMode`. Tests: 9 new `crates/lodestone/tests/iframes.rs` tests plus the rewritten
+  no-fetcher one.
+- [ ] `<iframe>` part 2b: fetch `http(s)` frames on the worker pool in `LoadMode::Deferred`
+  instead of the embedder thread, and report blocked frames through
   `ViewEvent::ResourceBlocked`.
 - [ ] `<iframe>` part 3: hover, focus, keyboard, selection, find, scrollbars, scroll containers and
   sticky boxes inside frames; a frame's own `@font-face` and `http(s)` images; CSP

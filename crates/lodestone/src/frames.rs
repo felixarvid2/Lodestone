@@ -43,10 +43,25 @@
 //! [`crate::HitTestResult::frame`]; the wheel ([`crate::InputEvent::WheelAt`]) scrolls the
 //! innermost frame under the pointer that can move in the wheel's direction, before the page.
 //!
+//! Link activation ([`crate::InputEvent::PointerDown`] and
+//! [`crate::InputEvent::PointerUp`] on the same followable `a[href]` of a frame's document)
+//! navigates the frame the link is in, with the same URL policy, page CSP and embedder policy
+//! as its `src` (and the frame's own Referrer Policy), and the loaded document replaces the
+//! frame's from the top; its scroll offset restarts at 0. `target="_self"` and no target
+//! navigate the frame of the link, `target="_parent"` the frame that holds it (the page for a
+//! frame of the page) and `target="_top"` the page; another `target` navigates the first
+//! frame of the document tree whose `name` attribute is that name (also nested), and a name
+//! that matches no frame asks the embedder for a new view, like `target="_blank"` (and Ctrl,
+//! Meta or a middle click). A frame navigation with no fetcher, a blocked or a failed one
+//! leaves the frame's document as it was. Frame documents have no session history: back and
+//! forward never touch a frame, and the page's URL does not change when a frame navigates.
+//! A `javascript:` or other unfollowable link does nothing, and so does a link with a
+//! `download` attribute (a frame has no downloads; the page's origin decides them); clicking
+//! the same URL again reloads the frame (there is no scroll to a fragment).
+//!
 //! Not supported (documented, not hidden): scripts and `sandbox` (the attribute is read by
-//! nothing: no script runs anywhere, so there is nothing to restrict), `allow`, `name`/`target`
-//! navigation (a link click inside a frame is not handled: it neither navigates the frame nor
-//! the page), `loading`, `<iframe>` content (fallback text) rendering, hover, focus, selection,
+//! nothing: no script runs anywhere, so there is nothing to restrict), `allow`,
+//! `loading`, `<iframe>` content (fallback text) rendering, hover, focus, selection,
 //! find and keyboard input inside a frame, scroll containers, sticky boxes, scrollbars and web
 //! fonts of a frame's own `@font-face` (the page's fonts are used), `http(s)` images in a frame
 //! (`data:` and `file:` images load), the horizontal scroll offset, `CSP frame-ancestors`, a
@@ -198,6 +213,30 @@ struct FrameDoc {
     depth: usize,
     /// The display list must be rebuilt (new size, scroll or changed frames).
     stale: bool,
+}
+
+/// A followable `a[href]` inside a frame, found by the pointer.
+#[derive(Clone)]
+pub(crate) struct FrameLink {
+    /// The `<iframe>` elements from the page to the frame holding the link.
+    pub path: Vec<NodeId>,
+    /// The link's URL, resolved against the frame's base URL.
+    pub url: Url,
+    /// The link's `target` attribute, untrimmed.
+    pub target: Option<String>,
+    /// The link has a `download` attribute.
+    pub download: bool,
+    /// The frame's Referrer Policy, for the navigation the link starts.
+    pub referrer_policy: ReferrerPolicy,
+    /// The referrer the navigation sends (see the `referrer` module).
+    pub referrer: Option<Box<crate::referrer::NavReferrer>>,
+}
+
+impl FrameLink {
+    /// Whether two hits are the same link (a press and a release on it).
+    pub(crate) fn same(&self, other: &FrameLink) -> bool {
+        self.path == other.path && self.url == other.url
+    }
 }
 
 /// A point inside a frame, see [`crate::HitTestResult::frame`]: the element under it in the
@@ -355,6 +394,75 @@ impl FrameSet {
         frame.hit_at(x, y + frame.scroll_y, depth)
     }
 
+    /// The followable link under `local`, a point relative to the border box of the iframe
+    /// `node` (see [`FrameSet::hit`]), with the path of frames it is in.
+    pub(crate) fn link_at(&self, node: NodeId, local: (f32, f32)) -> Option<FrameLink> {
+        let slot = self.slots.get(&node)?;
+        let frame = slot.doc.as_ref()?;
+        let (x, y) = (local.0 - slot.inset.0, local.1 - slot.inset.1);
+        if x < 0.0 || y < 0.0 || x >= frame.size.width || y >= frame.size.height {
+            return None;
+        }
+        frame.link_at(x, y + frame.scroll_y, &mut vec![node])
+    }
+
+    /// Navigates the frame at `path` (the `<iframe>` elements from the page down, see
+    /// [`FrameLink::path`]) to `url`; `owner` is the context of the document holding
+    /// `path[0]`. Returns whether the frame's document changed; `false` when the load failed
+    /// or was blocked, and the frame keeps its document.
+    pub(crate) fn navigate(
+        &mut self,
+        path: &[NodeId],
+        url: &Url,
+        referrer_policy: ReferrerPolicy,
+        owner: &Owner<'_>,
+        cx: &mut SyncCx<'_>,
+    ) -> bool {
+        let Some((&node, rest)) = path.split_first() else {
+            return false;
+        };
+        let Some(slot) = self.slots.get_mut(&node) else {
+            return false;
+        };
+        let Some(mut doc) = slot.doc.take() else {
+            return false;
+        };
+        let fresh = if rest.is_empty() {
+            doc.navigated(url, referrer_policy, owner, cx).map(Box::new)
+        } else {
+            doc.navigate_rest(rest, url, referrer_policy, cx)
+                .then_some(doc)
+        };
+        let changed = fresh.is_some();
+        slot.doc = fresh;
+        changed
+    }
+
+    /// The path of the frame named `name` anywhere under the document `doc` (see
+    /// [`FrameLink::path`]): the first `<iframe name=name>` in tree order that has a
+    /// document.
+    pub(crate) fn find_named(&self, doc: &Document, name: &str) -> Option<Vec<NodeId>> {
+        for node in doc.descendants(doc.root()) {
+            let Some(slot) = self.slots.get(&node) else {
+                continue;
+            };
+            if doc
+                .element(node)
+                .and_then(|el| el.attr("name"))
+                .is_some_and(|n| n == name)
+            {
+                return Some(vec![node]);
+            }
+            if let Some(frame) = &slot.doc
+                && let Some(mut path) = frame.frames.find_named(&frame.document, name)
+            {
+                path.insert(0, node);
+                return Some(path);
+            }
+        }
+        None
+    }
+
     /// Scrolls the innermost frame under `local` (see [`FrameSet::hit`]) that can move in the
     /// direction of `delta_y`, nested frames first. Returns whether a frame moved.
     pub(crate) fn wheel(&mut self, node: NodeId, local: (f32, f32), delta_y: f32) -> bool {
@@ -419,7 +527,12 @@ fn load(
             csp: Csp::default(),
             referrer_policy: owner.referrer_policy,
         }),
-        Source::Url(url) => load_url(el, url, owner, cx),
+        Source::Url(url) => load_url(
+            url,
+            crate::referrer::element_policy(el, owner.referrer_policy),
+            owner,
+            cx,
+        ),
     }
 }
 
@@ -445,8 +558,8 @@ fn policy_allows(
 }
 
 fn load_url(
-    el: &lode_dom::ElementData,
     url: &Url,
+    referrer_policy: ReferrerPolicy,
     owner: &Owner<'_>,
     cx: &SyncCx<'_>,
 ) -> Option<Loaded> {
@@ -489,7 +602,7 @@ fn load_url(
                 referrer_policy: ReferrerPolicy::Default,
             }
         }
-        "http" | "https" => fetch_network(el, &url, owner, cx)?,
+        "http" | "https" => fetch_network(&url, referrer_policy, owner, cx)?,
         _ => return None,
     };
     // A frame that the redirects led back to an ancestor stays empty too.
@@ -511,15 +624,15 @@ fn document_text(kind: &DocumentType, body: &[u8]) -> Option<String> {
 }
 
 fn fetch_network(
-    el: &lode_dom::ElementData,
     url: &Url,
+    referrer_policy: ReferrerPolicy,
     owner: &Owner<'_>,
     cx: &SyncCx<'_>,
 ) -> Option<Loaded> {
     let fetcher = cx.env.fetcher.as_ref()?;
     let remaining = cx.remaining()?;
     let mut request = FetchRequest::new(url.clone(), Destination::Frame);
-    request.referrer_policy = referrer::element_policy(el, owner.referrer_policy);
+    request.referrer_policy = referrer_policy;
     request.initiator = Some(lode_net::Origin::of(owner.origin_url));
     request.top_level_url = owner.chain.first().cloned();
     request.headers.push((
@@ -676,6 +789,87 @@ impl FrameDoc {
             depth: owner.depth + 1,
             stale: true,
         }
+    }
+
+    /// The followable link under the document point `(x, y)`; `path` is the chain of frames
+    /// from the page down to this one.
+    fn link_at(&self, x: f32, y: f32, path: &mut Vec<NodeId>) -> Option<FrameLink> {
+        let (node, local) = self.hit_node(x, y)?;
+        if let Some(mut inner) = self.frames.link_at(node, local) {
+            // The inner path starts at `node`; prepend the frames above it.
+            path.append(&mut inner.path);
+            inner.path.clone_from(path);
+            return Some(inner);
+        }
+        let doc = &self.document;
+        let mut cur = Some(node);
+        while let Some(n) = cur {
+            if let Some(el) = doc.element(n)
+                && el.name == "a"
+                && let Some(href) = el.attr("href")
+            {
+                // The nearest anchor decides, even when its URL cannot be followed.
+                let url = self.base.join(href.trim()).ok()?;
+                if !matches!(url.scheme(), "http" | "https" | "file") {
+                    return None;
+                }
+                let referrer_policy = referrer::element_policy(el, self.referrer_policy);
+                return Some(FrameLink {
+                    path: path.clone(),
+                    url,
+                    target: el.attr("target").map(str::to_owned),
+                    download: el.attr("download").is_some(),
+                    referrer_policy,
+                    referrer: referrer::navigation_referrer(
+                        doc,
+                        n,
+                        &self.url,
+                        self.referrer_policy,
+                    ),
+                });
+            }
+            cur = doc.node(n).parent();
+        }
+        None
+    }
+
+    /// A new document of this frame for `url`: the same checks as its `src` load, then the
+    /// parse, style and layout for a viewport of the same size. `None` when the load is
+    /// blocked or fails.
+    fn navigated(
+        &self,
+        url: &Url,
+        referrer_policy: ReferrerPolicy,
+        owner: &Owner<'_>,
+        cx: &mut SyncCx<'_>,
+    ) -> Option<FrameDoc> {
+        let source = Source::Url(without_fragment(url));
+        let loaded = load_url(url, referrer_policy, owner, cx)?;
+        Some(FrameDoc::build(&source, loaded, owner, self.size, cx))
+    }
+
+    /// Navigates a frame at `path` below this one (see [`FrameSet::navigate`]), with this
+    /// frame as its owner.
+    fn navigate_rest(
+        &mut self,
+        path: &[NodeId],
+        url: &Url,
+        referrer_policy: ReferrerPolicy,
+        cx: &mut SyncCx<'_>,
+    ) -> bool {
+        let owner = Owner {
+            origin_url: &self.origin_url,
+            base: &self.base,
+            csp: &self.csp,
+            policy: self.policy.as_ref(),
+            referrer_policy: self.referrer_policy,
+            chain: &self.chain,
+            depth: self.depth,
+        };
+        let mut frames = std::mem::take(&mut self.frames);
+        let changed = frames.navigate(path, url, referrer_policy, &owner, cx);
+        self.frames = frames;
+        changed
     }
 
     fn max_scroll(&self) -> f32 {

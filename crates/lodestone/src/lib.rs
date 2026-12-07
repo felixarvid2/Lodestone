@@ -2894,7 +2894,7 @@ impl View {
             [
                 p.hover,
                 p.active,
-                p.press.and_then(|(_, n)| n),
+                p.pressed_node(),
                 p.control_press,
                 p.details_press,
                 p.image_press,
