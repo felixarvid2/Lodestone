@@ -58,7 +58,7 @@ fn invalid_colour_functions_leave_the_page_background() {
     let f = blocks(
         "color-mix(in srgb, currentcolor, blue)",
         "lab(50%, 0, 0)",
-        "color(srgb 1 0 0)",
+        "color(srgb 1 0)",
     );
     for x in [20, 60, 100] {
         assert_eq!(px(&f, x, 20), [255, 255, 255, 255]);
@@ -77,4 +77,60 @@ fn colour_mix_with_transparency_blends_over_the_canvas() {
     // Mid gray at half alpha over white.
     assert!(close(px(&f, 60, 20), [187, 187, 187, 255], 3));
     assert_eq!(px(&f, 100, 20), [255, 255, 255, 255]);
+}
+
+#[test]
+fn color_function_spaces_and_system_colours_paint() {
+    let f = blocks(
+        "color(display-p3 26.374% 59.085% 16.434%)",
+        "color(srgb-linear 1 1 1)",
+        "ButtonBorder",
+    );
+    assert!(
+        close(px(&f, 20, 20), [0, 153, 0, 255], 1),
+        "{:?}",
+        px(&f, 20, 20)
+    );
+    assert_eq!(px(&f, 60, 20), [255, 255, 255, 255]);
+    assert_eq!(px(&f, 100, 20), [118, 118, 118, 255]);
+    // The deprecated names are aliases.
+    let g = blocks("ThreeDShadow", "ActiveBorder", "Canvas");
+    assert_eq!(px(&g, 20, 20), px(&f, 100, 20));
+    assert_eq!(px(&g, 60, 20), px(&f, 100, 20));
+}
+
+#[test]
+fn out_of_gamut_colours_are_gamut_mapped() {
+    // Lightness 100% is white whatever the chroma; a saturated P3 green stays green.
+    let f = blocks("lch(100% 110 60)", "color(display-p3 0 1 0)", "red");
+    assert_eq!(px(&f, 20, 20), [255, 255, 255, 255]);
+    let g = px(&f, 60, 20);
+    assert!(g[1] > 200 && g[0] < 120 && g[2] < 120, "{g:?}");
+}
+
+#[test]
+fn revert_layer_and_all_paint() {
+    let f = render(
+        "<!DOCTYPE html><style>body{margin:0}\
+         @layer a{#t{background:green}} @layer b{#t{background:red;background:revert-layer}}\
+         #t{width:40px;height:20px}\
+         #u{width:40px;height:20px;background:red;all:initial;display:block;background:blue;\
+         width:40px;height:20px}</style>\
+         <div id=t></div><div id=u></div>",
+    );
+    assert_eq!(px(&f, 20, 10), [0, 128, 0, 255]);
+    assert_eq!(px(&f, 20, 30), [0, 0, 255, 255]);
+}
+
+#[test]
+fn unsupported_colour_syntaxes_are_invalid() {
+    // Relative colours and unknown predefined spaces are dropped, not guessed at.
+    let f = blocks(
+        "color(from red srgb r g b)",
+        "color(unknown 1 0 0)",
+        "rgb(from red r g b)",
+    );
+    for x in [20, 60, 100] {
+        assert_eq!(px(&f, x, 20), [255, 255, 255, 255]);
+    }
 }

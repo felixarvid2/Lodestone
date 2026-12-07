@@ -628,7 +628,14 @@ impl Page {
     ) -> Option<Selection> {
         let (dx, dy) = (x, y + scroll_y);
         let region = if exact {
-            self.hit_map.hit(dx, dy)
+            self.hit_map.hit_scrolled(
+                dx,
+                dy,
+                lode_layout::Point {
+                    x: 0.0,
+                    y: scroll_y,
+                },
+            )
         } else {
             None
         };

@@ -541,10 +541,60 @@ pub(crate) fn named_color_count() -> usize {
     NAMED_COLORS.len()
 }
 
+/// The system colours of CSS Color 4 §6.2 and the deprecated ones of §6.3 (the latter are
+/// aliases of the former), as fixed values of the light colour scheme: the engine has no
+/// platform theme. Names are lower case.
+const SYSTEM_COLORS: &[(&str, u32)] = &[
+    ("accentcolor", 0x3584e4),
+    ("accentcolortext", 0xffffff),
+    ("activetext", 0xff0000),
+    ("buttonborder", 0x767676),
+    ("buttonface", 0xefefef),
+    ("buttontext", 0x000000),
+    ("canvas", 0xffffff),
+    ("canvastext", 0x000000),
+    ("field", 0xffffff),
+    ("fieldtext", 0x000000),
+    ("graytext", 0x808080),
+    ("highlight", 0xb5d5ff),
+    ("highlighttext", 0x000000),
+    ("linktext", 0x0000ee),
+    ("mark", 0xffff00),
+    ("marktext", 0x000000),
+    ("selecteditem", 0xb5d5ff),
+    ("selecteditemtext", 0x000000),
+    ("visitedtext", 0x551a8b),
+    // Deprecated: same as the system colour named in the comment.
+    ("activeborder", 0x767676),        // ButtonBorder
+    ("activecaption", 0xffffff),       // Canvas
+    ("appworkspace", 0xffffff),        // Canvas
+    ("background", 0xffffff),          // Canvas
+    ("buttonhighlight", 0xefefef),     // ButtonFace
+    ("buttonshadow", 0xefefef),        // ButtonFace
+    ("captiontext", 0x000000),         // CanvasText
+    ("inactiveborder", 0x767676),      // ButtonBorder
+    ("inactivecaption", 0xffffff),     // Canvas
+    ("inactivecaptiontext", 0x808080), // GrayText
+    ("infobackground", 0xffffff),      // Canvas
+    ("infotext", 0x000000),            // CanvasText
+    ("menu", 0xffffff),                // Canvas
+    ("menutext", 0x000000),            // CanvasText
+    ("scrollbar", 0xffffff),           // Canvas
+    ("threeddarkshadow", 0x767676),    // ButtonBorder
+    ("threedface", 0xefefef),          // ButtonFace
+    ("threedhighlight", 0x767676),     // ButtonBorder
+    ("threedlightshadow", 0x767676),   // ButtonBorder
+    ("threedshadow", 0x767676),        // ButtonBorder
+    ("window", 0xffffff),              // Canvas
+    ("windowframe", 0x767676),         // ButtonBorder
+    ("windowtext", 0x000000),          // CanvasText
+];
+
 fn named_color(name: &str) -> Option<Color> {
     let lower = name.to_ascii_lowercase();
     NAMED_COLORS
         .iter()
+        .chain(SYSTEM_COLORS)
         .find(|(n, _)| *n == lower)
         .map(|&(_, v)| {
             Color::rgb(
@@ -763,6 +813,27 @@ pub(crate) fn parse_single_color(toks: &[Token]) -> Option<ColorValue> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_colours_parse_case_insensitively() {
+        let c = |s: &str| named_color(s).map(|c| (c.r, c.g, c.b));
+        assert_eq!(c("Canvas"), Some((255, 255, 255)));
+        assert_eq!(c("CANVASTEXT"), Some((0, 0, 0)));
+        assert_eq!(c("ThreeDShadow"), c("ButtonBorder"));
+        assert_eq!(c("ActiveBorder"), c("ButtonBorder"));
+        assert_eq!(c("Window"), c("Canvas"));
+        assert_eq!(c("InactiveCaptionText"), c("GrayText"));
+        assert_eq!(c("notacolour"), None);
+        let mut names: Vec<_> = SYSTEM_COLORS.iter().map(|c| c.0).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), SYSTEM_COLORS.len());
+        assert!(
+            SYSTEM_COLORS
+                .iter()
+                .all(|(n, _)| NAMED_COLORS.iter().all(|(m, _)| m != n))
+        );
+    }
 
     #[test]
     fn there_are_148_named_colours() {
