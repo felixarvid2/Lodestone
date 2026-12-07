@@ -429,7 +429,7 @@ fn resolve(base: &Url, reference: &str) -> Option<Url> {
     if reference.is_empty() {
         return None;
     }
-    let mut url = base.join(reference).ok()?;
+    let mut url = lode_net::join_url(base, reference)?;
     url.set_fragment(None);
     Some(url)
 }

@@ -1479,11 +1479,21 @@ mod real_fonts {
             joined,
             "The quick brown fox jumps over the lazy dog. Pneumonoultramicroscopic words overflow."
         );
-        let m = fonts.metrics(
+        // The metrics layout uses: the font's, rounded to whole px (as browsers do).
+        let m = crate::text_system::TextSystem::metrics(
+            &fonts,
             fonts.select(&crate::text_system::font_query(&pb.style)),
             16.0,
         );
+        let raw = fonts.metrics(
+            fonts.select(&crate::text_system::font_query(&pb.style)),
+            16.0,
+        );
+        assert_eq!(m.ascent, raw.ascent.round());
+        assert_eq!(m.descent, raw.descent.round());
+        assert_eq!(m.line_gap, raw.line_gap.round());
         let line_height = m.ascent + m.descent + m.line_gap;
+        assert_eq!(line_height.fract(), 0.0);
         for (i, line) in pb.lines.iter().enumerate() {
             let w: f32 = line.fragments.iter().map(|f| f.width).sum();
             let text: String = line.fragments.iter().map(|f| f.text.as_str()).collect();
@@ -6537,6 +6547,33 @@ mod absolute {
         assert_eq!(content(&t, c).y, 10.0, "the next sibling ignores the box");
         assert_eq!(content(&t, body).height, 20.0, "the parent ignores it too");
         assert_eq!(xywh(content(&t, a)), (5.0, 50.0, 30.0, 40.0));
+    }
+
+    #[test]
+    fn tree_order_keys_follow_the_document_not_the_layout_order() {
+        let mut d = Doc::new();
+        let (html, body) = d.html_body();
+        let w = d.el(body, "div", container(50.0, 50.0));
+        let a = d.el(
+            w,
+            "div",
+            absolute((px(0.0), AUTO, AUTO, px(0.0)), px(10.0), px(10.0)),
+        );
+        let r = d.el(w, "div", container(10.0, 10.0));
+        let inner = d.el(
+            r,
+            "div",
+            absolute((px(0.0), AUTO, AUTO, px(0.0)), px(5.0), px(5.0)),
+        );
+        let last = d.el(w, "div", container(10.0, 10.0));
+        let t = d.layout();
+        let key = |n| get(&t, n).order;
+        // Layout puts `a` after `r` among the container's children; the keys keep the document order.
+        let kids = &get(&t, w).children;
+        assert_eq!(kids.iter().position(|c| c.node == Some(a)), Some(2));
+        assert!(key(html) < key(body) && key(body) < key(w) && key(w) < key(a));
+        assert!(key(a) < key(r) && key(r) < key(inner) && key(inner) < key(last));
+        assert!(key(a) > 0);
     }
 
     #[test]

@@ -630,6 +630,12 @@ documents is not consulted, by design).
   not idempotent for a few `file:` paths with a drive-letter segment, found by `fuzz-libfuzzer`)
   is blocked with `BlockReason::NonCanonicalUrl`, so a request is never made for a URL other
   than the one the page and the embedder see (`policy::is_canonical`).
+- Reference resolution: every reference taken from page content (links, `<base href>`, images,
+  stylesheets, fonts, iframes, form actions, `Refresh`, favicons, redirect `Location`, cache
+  invalidation, CSS `url()`) is resolved through `lode_net::join_url`, which turns a panic inside
+  `Url::join` into an unparsable reference. `url` 2.5.9 fails a `debug_assert!` for some `file:`
+  bases whose last segment looks like a drive letter joined with `..` (base `file::/s:`, reference
+  `..`; a fuzz-libfuzzer find); release builds do not panic there.
 - Mixed content (answered question 4): on an `https` document an `http` image is upgraded to
   `https` (no fallback to `http` if the upgrade fails), an `http` stylesheet is blocked, a
   top-level navigation is not subresource content. Loopback (`localhost`, `*.localhost`,
@@ -931,6 +937,21 @@ Caps (a frame over a cap stays empty; no request is made for it):
 
 Hit tests and wheel scrolling descend at most 8 levels (the nesting cap).
 
+### XHTML documents (`lode-html::xhtml`, `lodestone::net`)
+- XML is parsed by `roxmltree` (no `unsafe`), which has no entity resolver installed: external DTDs,
+  external entities and parameter entities are never fetched or read, whatever the DOCTYPE says.
+- Caps: 1 000 000 nodes per document (`MAX_XML_NODES`, `roxmltree`'s `nodes_limit`; beyond it the
+  error page), 512 levels of element nesting (`MAX_XML_DEPTH`, the HTML parser's open-element cap;
+  checked while converting, which is iterative, so depth costs no stack), internal entity expansion
+  limited by `roxmltree` (depth 10, 255 references per reference, which stops billion-laughs and
+  loops). The rewrite of HTML named references (`&nbsp;` to numeric ones, only under an XHTML DOCTYPE
+  or none) grows the text at most four-fold and runs at most once; the document size itself is
+  bounded by `max_document_bytes`.
+- A well-formedness error never builds a partial document: the page is the "XML Parsing Error"
+  document, with the message escaped as text. `application/xml` / `text/xml` bodies are parsed once to
+  find the root element (bounded the same way) and are downloads unless the root is `html` in the
+  XHTML namespace. The `xhtml` fuzz target feeds the XML path and the whole pipeline.
+
 ### Network workers and cancellation (`lodestone`, phase 6 M3.2)
 
 - A fixed pool of 4 threads per `Engine` (`lode-net-0` to `lode-net-3`), started on the first
@@ -995,6 +1016,10 @@ Hit tests and wheel scrolling descend at most 8 levels (the nesting cap).
 - `size` and `cols` are clamped to 1000 and `rows` to 1000 (`MAX_CONTROL_COLS`, `MAX_CONTROL_ROWS` in
   `lode-css`); zero, negative and non-numeric values use the defaults. A control is one box with one line
   or a wrapped text: no new layout recursion.
+- Table attributes as presentational hints: `cellspacing` and `cellpadding` read at most 9 digits and are
+  clamped to 10 000 px (`MAX_TABLE_ATTR` in `lode-css`); `width` / `height` on `table`, `td`, `th`, `col` use
+  the `<img>` dimension rules. A `td` / `th` looks for its `cellpadding` by walking up to the nearest `table`
+  ancestor, bounded by the document depth (the box tree is depth-capped), so the cost is linear in depth per cell.
 
 Part 2 (editing and toggling): the user's state is a per-document map (`FormState`) with an entry
 only for a control the user or embedder changed; a text value holds at most `MAX_CONTROL_CHARS`

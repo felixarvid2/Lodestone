@@ -350,6 +350,13 @@ pub struct LayoutBox {
     pub kind: BoxKind,
     /// The generating element (`None` for anonymous boxes).
     pub node: Option<NodeId>,
+    /// The position of the box in the document's tree order (CSS 2.1 Appendix E): a key that
+    /// grows with the document order of the generating element, its `::before` just after it and
+    /// its `::after` after its last descendant. Layout appends out-of-flow boxes after the
+    /// in-flow ones of their containing block, so the order of `children` is not the tree
+    /// order; painting sorts the positioned boxes of a stacking context by this key. 0 for
+    /// anonymous and synthetic boxes (never layered) and in hand-built trees.
+    pub order: u32,
     /// Boxed to keep `LayoutBox` small; `ComputedStyle` is large.
     pub style: Box<ComputedStyle>,
     pub dimensions: Dimensions,
@@ -472,6 +479,7 @@ pub(crate) fn layout_images<T: TextSystem>(
             x: 0.0,
             width: viewport.width,
             height: Some(viewport.height),
+            rtl: false,
         };
         let engine = BlockLayout {
             doc,

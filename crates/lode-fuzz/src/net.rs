@@ -467,7 +467,7 @@ pub fn fuzz_url_policy(data: &[u8]) {
     let relative = r.string();
     let target = Url::parse(&target_text)
         .ok()
-        .or_else(|| doc.as_ref().and_then(|d| d.join(&relative).ok()));
+        .or_else(|| doc.as_ref().and_then(|d| lode_net::join_url(d, &relative)));
     let Some(target) = target else { return };
 
     let initiator = initiator_of(init_kind, &doc);

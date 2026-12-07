@@ -108,12 +108,16 @@ impl CollapsedMargin {
     }
 }
 
-/// The containing block of a box: its content box's x, width and (definite) height.
+/// The containing block of a box: its content box's x, width and (definite) height, and whether
+/// its `direction` is `rtl` (which decides what an over-constrained width gives way, CSS 2.1
+/// §10.3.3). Only the block flow sets `rtl`; flex, grid, table and inline-block contexts say
+/// `false`, which keeps the left-to-right resolution there.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct ContainingBlock {
     pub x: f32,
     pub width: f32,
     pub height: Option<f32>,
+    pub rtl: bool,
 }
 
 /// Most out-of-flow boxes laid out per document; further ones generate no box. Each box is laid
@@ -860,6 +864,7 @@ fn solve_width(
     width: Option<f32>,
     mut ml: Option<f32>,
     mut mr: Option<f32>,
+    rtl: bool,
 ) -> (f32, f32, f32) {
     let width = match width {
         Some(w) => {
@@ -877,8 +882,11 @@ fn solve_width(
                     mr = Some(half);
                 }
                 (None, Some(_)) => ml = Some(remaining(mr)),
-                // One auto right margin, or over-constrained: margin-right absorbs.
-                (Some(_), _) => mr = Some(remaining(ml)),
+                // Over-constrained: the margin at the end of the line gives way (the right one
+                // for `ltr`, the left one for `rtl`, by the containing block's `direction`).
+                (Some(_), None) => mr = Some(remaining(ml)),
+                (Some(_), Some(_)) if rtl => ml = Some(remaining(mr)),
+                (Some(_), Some(_)) => mr = Some(remaining(ml)),
             }
             w
         }
@@ -888,8 +896,12 @@ fn solve_width(
             let w = finite(cbw - edges - l - r);
             ml = Some(l);
             if w < 0.0 {
-                // Width cannot be negative; the right margin absorbs the overflow.
-                mr = Some(cbw - edges - l);
+                // Width cannot be negative; the end margin absorbs the overflow.
+                if rtl {
+                    ml = Some(cbw - edges - r);
+                } else {
+                    mr = Some(cbw - edges - l);
+                }
                 0.0
             } else {
                 mr = Some(r);
@@ -960,19 +972,19 @@ fn horizontal(
 
     let mut solved = if let Flow::Table { width } = flow {
         // The table algorithm already applied `width`, `min-width` and `max-width`.
-        solve_width(cbw, edges, Some(width), ml, mr)
+        solve_width(cbw, edges, Some(width), ml, mr, cb.rtl)
     } else {
-        solve_width(cbw, edges, sizes.width, ml, mr)
+        solve_width(cbw, edges, sizes.width, ml, mr, cb.rtl)
     };
     if !matches!(flow, Flow::Table { .. }) {
         if let Some(max) = sizes.max
             && solved.0 > max
         {
-            solved = solve_width(cbw, edges, Some(max), ml, mr);
+            solved = solve_width(cbw, edges, Some(max), ml, mr, cb.rtl);
         }
         let min = sizes.min.unwrap_or(0.0);
         if solved.0 < min {
-            solved = solve_width(cbw, edges, Some(min), ml, mr);
+            solved = solve_width(cbw, edges, Some(min), ml, mr, cb.rtl);
         }
     }
     let (width, ml, mr) = solved;
@@ -985,13 +997,14 @@ fn horizontal(
     }
 }
 
-/// Whether the in-flow block `child` must not overlap the floats beside it: it establishes a
-/// block formatting context (CSS 2.1 §9.5): by its style (see [`establishes_bfc`]), or as a flex
-/// container, grid container or table.
+/// Whether the in-flow block `child` must not overlap the floats beside it (CSS 2.1 §9.5): it
+/// is a block-level replaced element, or it establishes a block formatting context: by its style
+/// (see [`establishes_bfc`]), or as a flex container, grid container or table.
 fn avoids_floats(child: &BoxNode) -> bool {
     // A float past the cap stays in flow as a plain block (see [`MAX_FLOATS`]).
     child.style.float == Float::None
-        && (establishes_bfc(&child.style)
+        && (child.replaced().is_some()
+            || establishes_bfc(&child.style)
             || matches!(
                 child.style.display,
                 Display::Flex | Display::Grid | Display::Table
@@ -1470,6 +1483,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             x: g.h.content_x,
             width: g.h.width,
             height: g.specified_height,
+            rtl: b.style.direction == lode_css::Direction::Rtl,
         };
         // A float laid out ahead of its turn, with the index of its box.
         let mut ready: Option<(usize, Box<BlockResult<'b>>)> = None;
@@ -1632,7 +1646,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// all of them). Only the floats at the top edge are avoided (the height is not known before
     /// the box is laid out), and a percentage `margin` resolves against the narrowed width.
     /// Widths from an intrinsic keyword count as `auto`; an `auto` width fills the space beside
-    /// the floats, and does not go beside a float that leaves it no room.
+    /// the floats, and does not go beside a float that leaves it no room (for a table, one that
+    /// leaves it less than its minimum content width).
     #[inline(never)]
     fn avoid_floats(
         &self,
@@ -1647,8 +1662,21 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             + resolve_margin(style.margin.right, cb.width).unwrap_or(0.0);
         let sizes = width_sizes(style, Some(cb.width), edges, None, None);
         let limits = (sizes.min.unwrap_or(0.0), sizes.max.unwrap_or(MAX_COORD));
-        let fixed = sizes.width.map(|w| clamp_size(w, limits));
-        let need = finite(fixed.unwrap_or(limits.0) + edges + margins);
+        let mut fixed = sizes.width.map(|w| clamp_size(w, limits));
+        let mut min = limits.0;
+        if let Some(r) = child.replaced() {
+            // A replaced box has its used width from the replaced sizing rules (§10.3.4).
+            let w = crate::replaced::used_size(style, r.natural(), Some(cb.width), cb.height).0;
+            fixed = Some(w);
+        }
+        if style.display == Display::Table {
+            // A table is never narrower than its minimum content width (CSS 2.1 §17.5.2): when
+            // that does not fit beside the floats it goes below them.
+            let table_min = self.table_intrinsic(child).min;
+            fixed = fixed.map(|w| w.max(table_min));
+            min = min.max(table_min);
+        }
+        let need = finite(fixed.unwrap_or(min) + edges + margins);
         let (cb_left, cb_right) = (cb.x, finite(cb.x + cb.width));
         let mut y = edge;
         for _ in 0..=floats.len() {
@@ -1663,6 +1691,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     x: l,
                     width: room,
                     height: cb.height,
+                    rtl: cb.rtl,
                 };
                 return (narrowed, finite(y - edge));
             }
@@ -1860,6 +1889,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             layout: LayoutBox {
                 kind: b.kind,
                 node: b.node,
+                order: b.order,
                 style: b.style.clone(),
                 dimensions: dims,
                 children: st.children,
@@ -2037,6 +2067,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             x: cb.x,
             width: cbw,
             height: Some(cbh),
+            rtl: false,
         };
         let mut r = self.layout_block(
             node,

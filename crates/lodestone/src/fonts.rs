@@ -315,8 +315,8 @@ impl PageFonts {
     /// resolved against the document URL. Fragment removed.
     fn resolve(&self, url: &str) -> Option<Url> {
         let mut url = Url::parse(url)
-            .or_else(|_| self.document_url.join(url))
-            .ok()?;
+            .ok()
+            .or_else(|| lode_net::join_url(&self.document_url, url))?;
         url.set_fragment(None);
         Some(url)
     }

@@ -5,10 +5,10 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4053 passed, 0
-  failed, 0 ignored. Per crate: lode-css 807, lode-dom 64, lode-fuzz 31, lode-html 95,
-  lode-layout 889, lode-net 230, lode-image 11, lode-paint 377, lode-text 65, lode-js 66,
-  lodestone 1390, lode-shell 28.
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4131 passed, 0
+  failed, 0 ignored. Per crate: lode-css 807, lode-dom 64, lode-fuzz 31, lode-html 111,
+  lode-layout 896, lode-net 232, lode-image 11, lode-paint 381, lode-text 65, lode-js 66,
+  lodestone 1439, lode-shell 28.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -54,6 +54,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   processing instructions (`<?target data?>`, with the `xml`/`xml-stylesheet` targets turned into
   bogus comments) and `<![CDATA[` sections when the adjusted current node is not an HTML element
   (a bogus comment otherwise).
+- XHTML (`lode_html::parse_xhtml`, XML syntax via `roxmltree`): **Implemented**, partial. Documents served as
+  `application/xhtml+xml`, `.xht`/`.xhtml` files, and `application/xml` / `text/xml` with an XHTML root
+  (other roots stay downloads) are parsed as XML into the same DOM shape as HTML: XHTML-namespace elements
+  are HTML elements, SVG/MathML get their namespaces, other namespaces give unknown elements, CDATA
+  sections are text, numeric and predefined references work, and the HTML named references (`&nbsp;`)
+  work under an XHTML DOCTYPE or none (no DTD is ever fetched). Encoding: BOM, XML declaration
+  `encoding=`, else UTF-8. A well-formedness error shows an "XML Parsing Error" page (message, line,
+  column), never a partial page. Caps: 1 000 000 nodes, 512 nesting levels, entity depth 10 and 255
+  references (`roxmltree`). **Not supported:** `<?xml-stylesheet?>` and other processing instructions
+  (ignored), external DTDs and entities, the tree corrections of the HTML builder (no implied
+  `head`/`body`/`tbody`, as in browsers), XML rendering of non-XHTML documents (they are downloads),
+  and column numbers after a rewritten named reference on the same line can be off. Used by iframes too.
 - Tree builder: WHATWG tree construction. **Implemented**. Caps: 512 open elements (deeper elements are appended but not pushed), 512 attributes per tag, 1000 recorded errors,
   64 entries in the active formatting list.
 - Quirks and limited-quirks mode: **Implemented** from the spec's doctype name, public and
@@ -101,7 +113,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - WPT CSS reftest harness: a vendored, script-free subset (1000 tests, pinned commit, `tests/wpt/`)
   is rendered through the public API and compared with its `rel=match` reference (exact, or
   `<meta name=fuzzy>`), with a checked-in pass list and a pass-count floor
-  (`crates/lodestone/tests/wpt_css.rs`). 336 pass today. A measuring tool, not a compliance claim;
+  (`crates/lodestone/tests/wpt_css.rs`). 625 pass today. A measuring tool, not a compliance claim;
   no script, `reftest-wait`, `rel=mismatch` or server tests. **Done**.
 - Foreign-content html5lib cases: **Done** (SVG and MathML insertion, adjustments, breakout,
   integration points, CDATA and fragment contexts all run).
@@ -231,6 +243,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     (`auto`, `content`, lengths, percentages), `flex`, `justify-content`, `align-items` and
     `align-self` are computed (see Layout, Flexbox), as are `flex-wrap` (also in `flex-flow`),
     `align-content`, `order`, `gap`, `row-gap` and `column-gap`.
+  - Font metrics in layout: a face's ascent, descent and line gap are rounded to whole px at the
+    used font size, as browsers do, so `line-height: normal` lines (19 px for 16 px DejaVu Sans)
+    and the boxes under them sit on whole pixels.
   - `white-space` supports `normal`, `nowrap`, `pre`, `pre-wrap`, `pre-line` and `break-spaces`
     (CSS Text 3 §3, §4): `pre-wrap` preserves spaces, tabs (`tab-size`, see below) and line
     feeds but wraps after spaces, and preserved spaces at the end of a line hang (they do not
@@ -655,7 +670,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 - Box generation with anonymous blocks: **Implemented** (minimal scope). Block-in-inline hoists
   the block. Boxes deeper than 256 levels are dropped.
-- CSS 2.1 block layout with margin collapsing: **Implemented** (minimal scope)
+- CSS 2.1 block layout with margin collapsing: **Implemented** (minimal scope). An
+  over-constrained in-flow block width (§10.3.3) gives way on the end side of the containing
+  block's `direction`: the right margin for `ltr`, the left one for `rtl` (block flow only; flex,
+  grid, table and inline-block contexts keep the left-to-right resolution).
 - Block formatting contexts (CSS 2.1 §8.3.1, CSS Display 3 §2.7): **Implemented** for margin
   collapsing. `display: flow-root`, `overflow` other than `visible`/`clip` on either axis,
   `inline-block`, flex items and containers, table cells and out-of-flow boxes (and
@@ -825,8 +843,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   parent's flow order like a block, with its §10.3.5 width (shrink-to-fit when `auto`, auto
   margins 0), placed at the flow position (the top of the next line box) against the left or right
   content edge and below the floats laid out before it that it does not fit beside. Its margins do
-  not collapse, it takes no flow space, it does not advance the parent's height and it adds nothing
-  to the parent's intrinsic widths; at most 128 floats are laid out per block formatting context
+  not collapse, it takes no flow space and it does not advance the parent's height; it counts in
+  the parent's intrinsic widths (its min-content width in the minimum; floats that can sit side by
+  side, not separated by an in-flow block or a `clear`, add up in the maximum), so a shrink-to-fit
+  box holding only floats is as wide as they are; at most 128 floats are laid out per block formatting context
   (`MAX_FLOATS`), further ones stay in flow. A float is a block formatting context root, paints
   in tree order with the in-flow content and is not a containing block. `clear: none | left | right |
   both` (not inherited; `inline-start`/`inline-end` invalid) moves a block-level box or a float so
@@ -850,7 +870,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   text in the same paragraph is placed beside the last line of that text when it fits next to the
   text on it (the text is laid out again around it, at most 256 times per layout pass), otherwise
   below it at the flow position. An in-flow block that establishes a block formatting context
-  (and a flex, grid or table container) is narrowed to the space beside the floats at its top edge
+  (and a flex, grid or table container, and a block-level replaced element) is narrowed to the space beside the floats at its top edge
   (its margin box does not overlap them), or moved below them to the next float bottom where
   its definite width (plus margins) fits; an `auto` width fills the space beside the floats and
   does not go beside a float that leaves none. Deviations: only the floats at the top edge
@@ -893,7 +913,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   inherited; integers beyond the `i32` range clamp to it; fractions are invalid). Paint order per CSS 2.1
   Appendix E inside each stacking context: own background and border, negative layers (lowest
   first), in-flow content, then positioned boxes and `opacity < 1` boxes at layer 0 / `auto` in
-  tree order, then positive layers (ascending); equal layers keep tree order. A positioned box with
+  tree order, then positive layers (ascending); equal layers keep document tree order (every
+  `LayoutBox` carries an `order` key from a DOM walk: element, its `::before`, descendants, its
+  `::after`; layout appends out-of-flow boxes after the in-flow ones of their containing block, so
+  painting sorts each context's layered boxes by `(z-index, order)`, once per context, and hit testing
+  follows the same list). Positioned `::before` / `::after` are out of flow. Flex and grid items reordered
+  by `order` have their keys renumbered into the order-modified order. Limit: floats paint in tree
+  order with the in-flow content (not Appendix E step 5). A positioned box with
   an integer `z-index`, every `position: fixed` or `sticky` box (CSS Positioned Layout 3) and any box
   with `opacity < 1` start a context (an opacity box that is not
   positioned counts as layer 0; its `z-index` is ignored, like on any non-positioned box). A
@@ -969,6 +995,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     cell taller than the rows it spans (and the spacing between them) adds the difference to
     those rows in proportion to their heights (equally when 0), fewest rows first. A cell that
     spans rows is a child of the last row it spans, so that it paints over the rows above.
+  - Presentational hints (found with the WPT reftests): `<table cellspacing>` is `border-spacing`,
+    `<table cellpadding>` is the padding of the `td` / `th` of that table (the nearest `table`
+    ancestor; author CSS wins), `width` / `height` on `table`, `td`, `th` and `width` on `col` are
+    dimensions as on `<img>`; `cellspacing` / `cellpadding` are non-negative integers capped at
+    10 000 px. Not mapped: `border`, `align`, `valign`, `bgcolor`, `rules`, `frame`.
+  - Anonymous tables: the table wrapped around table parts whose parent is an inline element is an
+    `inline-table` (an atomic inline in the line, CSS 2.1 §17.2.1), not a block that splits it. A
+    table in a block formatting context next to floats goes below them when its minimum content
+    width does not fit beside them. In `table-layout: fixed` a percentage `width` on a first-row
+    cell is the content width: the cell's padding and border add to the column.
   - `border-collapse: collapse` (inherited; §17.6.2): `border-spacing` is ignored, the table has
     no padding of its own, and every grid line segment gets one border by §17.6.2.1: `hidden`
     removes it, then the widest wins, then style (`double`, `solid`, `dashed`, `dotted`,
@@ -978,14 +1014,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     table's edges / their own edges; a column's or column group's border counts at the grid lines
     along its own edges, once for a `span`, and only where a cell is next to the line). A cell gets the half of each line inside it (the later cell
     `ceil(w / 2)`, the earlier one `floor(w / 2)`, so whole-pixel widths stay whole pixels; at the
-    table's outer edges the part outside spills into the margin without taking space) and its own
+    table's outer edges the other half is the table's own border width, so its border box
+    includes the outer halves of the border and nothing spills into the margin) and its own
     border is not painted: the table paints each run of equal segments along a grid line as one
     box (so dashed, dotted and double lines are drawn by the normal border code), horizontal
     lines over vertical ones, line ends reaching over the crossing line's half width. Limits:
     the table's `width` with
     `box-sizing: content-box` does not add the outer halves of the border; corners take the
-    horizontal line's colour; the border box of the table is the grid (the half-borders are
-    inside the cells), so a table `border` does not add space around it.
+    horizontal line's colour; the captions of a collapsed table start above the table's
+    border and span its border box; the table's own `border` (as opposed to the collapsed lines)
+    adds no space of its own.
   - `caption-side: top | bottom` (inherited): bottom captions are laid out below the grid, inside
     the table box (the table wrapper box is not modelled), after the extra table `height`.
   - `vertical-align` in cells: `top`, `middle`, `bottom` and `baseline`; every other value acts as

@@ -227,6 +227,7 @@ impl Engine {
             header_refresh: None,
             header_referrer_policy: lode_net::ReferrerPolicy::Default,
             header_csp: lode_net::Csp::default(),
+            next_is_xml: false,
             image_seed: None,
             refresh_streak: 0,
             shown_favicon: None,
@@ -1367,6 +1368,8 @@ pub struct View {
     /// The `Content-Security-Policy` headers of the document being committed, taken by
     /// `build_page` (see the `csp` module).
     header_csp: lode_net::Csp,
+    /// The document being committed is XHTML, parsed as XML, taken by `build_page`.
+    next_is_xml: bool,
     /// The image of the image document being committed, taken by `build_page` (see the
     /// `image_document` module).
     image_seed: Option<(Url, Option<Arc<lode_image::DecodedImage>>)>,
@@ -2461,6 +2464,7 @@ impl View {
             match read_file(&url, self.engine_config.max_document_bytes) {
                 Ok((text, enc)) => {
                     encoding = enc;
+                    self.next_is_xml = net::is_xhtml_path(&url);
                     Rc::from(text)
                 }
                 Err(e) => return LoadOutcome::Failed(e),
@@ -2523,6 +2527,7 @@ impl View {
                 self.header_refresh = doc.refresh.clone();
                 self.header_referrer_policy = doc.referrer_policy;
                 self.header_csp = doc.csp.clone();
+                self.next_is_xml = net::is_xml_kind(&doc.kind);
                 self.commit_load(nav, doc.url.clone(), Rc::from(text), encoding);
                 LoadOutcome::Committed(doc.url)
             }
@@ -2690,7 +2695,8 @@ impl View {
 
     /// Builds the page; also returns the (HTML, CSS) diagnostic counts.
     fn build_page(&mut self, url: Url, html: Rc<str>, encoding: Encoding) -> (Page, usize, usize) {
-        let parsed = lode_html::parse_document(&html);
+        let xml = std::mem::take(&mut self.next_is_xml);
+        let parsed = net::parse_source(&html, xml, &url);
         let mut document = parsed.document;
         details::ensure_exclusivity(&mut document);
         let csp = Arc::new(csp::document_csp(
@@ -3200,7 +3206,8 @@ fn style_and_layout(
 
 /// Reads a `file:` URL with a size limit ([`lode_net::file::read_file`]) and decodes it with
 /// [`lode_html::decode`] (BOM, then the `<meta>` prescan, then UTF-8; invalid sequences become
-/// U+FFFD).
+/// U+FFFD), or, for a `.xht`/`.xhtml` file, [`lode_html::decode_xml`] (BOM, then the XML
+/// declaration).
 fn read_file(url: &Url, limit: u64) -> Result<(String, Encoding), LoadError> {
     use lode_net::file::{FileError, read_file};
     let bytes = read_file(url, limit).map_err(|e| match e {
@@ -3211,5 +3218,9 @@ fn read_file(url: &Url, limit: u64) -> Result<(String, Encoding), LoadError> {
         // `FileError` is non_exhaustive.
         other => LoadError::Io(other.to_string()),
     })?;
-    Ok(lode_html::decode(&bytes))
+    Ok(if net::is_xhtml_path(url) {
+        lode_html::decode_xml(&bytes)
+    } else {
+        lode_html::decode(&bytes)
+    })
 }

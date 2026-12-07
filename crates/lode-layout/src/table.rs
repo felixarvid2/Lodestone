@@ -155,6 +155,9 @@ struct Column {
     fixed: bool,
     /// The column's percentage `width`, already cut so that all together are at most 100.
     pct: Option<f32>,
+    /// Fixed layout: the padding and border of the first-row cell whose percentage `width` gave
+    /// `pct`, added to the percentage's share (the `width` is the content width).
+    pct_extra: f32,
 }
 
 /// The measured columns of a table (cached per table).
@@ -193,7 +196,7 @@ fn distribute(m: &TableMetrics, avail: f32) -> Vec<f32> {
 /// width goes to all of them in proportion to their widths (equally if they are all 0).
 fn distribute_fixed(columns: &[Column], avail: f32) -> Vec<f32> {
     let given = |c: &Column| match c.pct {
-        Some(p) => Some(finite(p / 100.0 * avail)),
+        Some(p) => Some(finite(p / 100.0 * avail + c.pct_extra)),
         None if c.fixed => Some(c.max),
         None => None,
     };
@@ -547,6 +550,7 @@ fn fixed_metrics_of(style: &ComputedStyle, g: &Grid<'_>) -> TableMetrics {
             clamp_spec(column_spec(def), col_limits(def))
         })
         .collect();
+    let mut extra = vec![0.0f32; n];
     let first = g.groups.iter().flat_map(|gr| &gr.rows).next();
     for cell in first.iter().flat_map(|r| &r.cells) {
         let cs = &cell.node.style;
@@ -565,24 +569,35 @@ fn fixed_metrics_of(style: &ComputedStyle, g: &Grid<'_>) -> TableMetrics {
             SizeSpec::Auto => None,
         };
         if let Some(share) = share {
-            for spec in &mut specs[cell.col..cell.col + cell.colspan] {
-                if *spec == SizeSpec::Auto {
-                    *spec = share;
+            // A percentage `width` is the cell's content width: its padding and border add to
+            // the column (an erratum to CSS 2.1 §17.5.2.1, as in browsers).
+            let edge = if matches!(share, SizeSpec::Pct(_)) {
+                finite(horizontal_edges(cs, 0.0) / cell.colspan as f32)
+            } else {
+                0.0
+            };
+            for i in cell.col..cell.col + cell.colspan {
+                if specs[i] == SizeSpec::Auto {
+                    specs[i] = share;
+                    extra[i] = edge;
                 }
             }
         }
     }
     let mut columns: Vec<Column> = specs
         .iter()
-        .map(|s| match *s {
+        .zip(&extra)
+        .map(|(s, &pct_extra)| match *s {
             SizeSpec::Px(w) => Column {
                 min: w,
                 max: w,
                 fixed: true,
                 pct: None,
+                pct_extra: 0.0,
             },
             SizeSpec::Pct(p) => Column {
                 pct: Some(p),
+                pct_extra,
                 ..Column::default()
             },
             SizeSpec::Auto => Column::default(),
@@ -819,6 +834,9 @@ struct TableCtx<'b> {
     /// How much narrower than the area the table is because of the collapsed columns.
     narrow: f32,
     grid_x: f32,
+    /// The table's own border widths in the collapsing borders model (the outer halves of the
+    /// border lines, see `table_grid`), zero otherwise: the captions lie outside them.
+    outer: Edges<f32>,
     /// `direction: rtl`: column 0 is the rightmost, so the arrays above are mirrored (a column's
     /// entry is where that column is, whatever its index).
     rtl: bool,
@@ -1002,6 +1020,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             rowc,
             narrow,
             grid_x,
+            outer: if b.style.border_collapse == BorderCollapse::Collapse {
+                b.style.border_width
+            } else {
+                Edges::all(0.0)
+            },
             rtl,
         }
     }
@@ -1035,12 +1058,19 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             narrow: ctx.narrow,
         };
         let mut bottom = BottomCaptions::default();
-        // The captions are as wide as the table is after collapsing columns.
+        // The captions are as wide as the table is after collapsing columns. The table box of a
+        // collapsed table has the outer halves of the border lines as its border; the captions
+        // are outside that border (CSS 2.1 §17.4: the wrapper box holds the captions and the
+        // table box), so they start above it and span its border box.
+        let o = ctx.outer;
         let caption_area = TableArea {
-            width: non_negative(area.width - ctx.narrow),
-            ..area
+            x: finite(area.x - o.left),
+            y: finite(area.y - o.top),
+            width: non_negative(area.width - ctx.narrow + o.left + o.right),
+            height: area.height,
         };
-        let grid_top = self.table_captions(&ctx.g, caption_area, &mut out, &mut bottom);
+        let grid_top =
+            finite(self.table_captions(&ctx.g, caption_area, &mut out, &mut bottom) + o.top);
         Box::new(TableHead {
             out,
             bottom,
@@ -1082,6 +1112,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             x: area.x,
             width: area.width,
             height: None,
+            rtl: false,
         };
         let top: Vec<&BoxNode> = g
             .captions
@@ -1169,6 +1200,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             x: column.0,
             width: column.1,
             height: None,
+            rtl: false,
         };
         let r = self.layout_block(
             cell.node,
@@ -1367,6 +1399,7 @@ fn table_assemble<'b>(
         x: ctx.grid_x,
         width: grid_w,
         height: None,
+        rtl: false,
     };
     column_backgrounds(ctx, &tops, &rh, &mut out.children);
     for group in &ctx.g.groups {
@@ -1413,7 +1446,8 @@ fn table_assemble<'b>(
         ));
     }
 
-    let delta = finite(grid_bottom - bottom.start);
+    // The bottom captions lie below the border of a collapsed table.
+    let delta = finite(grid_bottom + ctx.outer.bottom - bottom.start);
     for c in &mut bottom.boxes {
         translate(c, 0.0, delta);
     }
@@ -1451,6 +1485,7 @@ fn background_box(style: &ComputedStyle, rect: Rect) -> LayoutBox {
     LayoutBox {
         kind: BoxKind::AnonymousBlock,
         node: None,
+        order: 0,
         style: s,
         dimensions: Dimensions {
             content: rect,
@@ -1684,6 +1719,7 @@ fn line_box(vertical: bool, line: Line, pos: f32, start: f32, len: f32) -> Layou
     LayoutBox {
         kind: BoxKind::AnonymousBlock,
         node: None,
+        order: 0,
         style,
         dimensions,
         children: Vec::new(),
@@ -1706,6 +1742,7 @@ fn internal_box(
     let mut b = LayoutBox {
         kind: node.kind,
         node: node.node,
+        order: node.order,
         style: internal_style(node),
         dimensions: Dimensions {
             content: Rect {

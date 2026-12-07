@@ -746,7 +746,7 @@ impl<F: Fetcher> CachingFetcher<F> {
             for name in ["location", "content-location"] {
                 if let Some(target) = resp
                     .header(name)
-                    .and_then(|v| req.url.join(v.trim()).ok())
+                    .and_then(|v| crate::join_url(&req.url, v.trim()))
                     .filter(|t| same_origin(t, &req.url))
                 {
                     self.cache.invalidate(&cache_key(&target));

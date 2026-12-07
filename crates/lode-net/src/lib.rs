@@ -41,6 +41,7 @@ pub mod file;
 pub mod form;
 #[cfg(feature = "http-client")]
 mod http;
+mod join;
 pub mod limits;
 mod mock;
 mod origin;
@@ -55,6 +56,7 @@ pub use cookies::{CookieJar, SameSite, SiteContext};
 pub use csp::{Csp, InlineStyle};
 #[cfg(feature = "http-client")]
 pub use http::HttpFetcher;
+pub use join::join_url;
 pub use mock::MockFetcher;
 pub use origin::{Origin, Site};
 pub use policy::{BlockReason, Initiator, Verdict};

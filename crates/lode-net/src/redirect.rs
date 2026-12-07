@@ -256,9 +256,8 @@ pub fn fetch_with_redirects(
         if hops >= limits.max_redirects {
             return Err(FetchError::TooManyRedirects);
         }
-        let mut next = req.url.join(&location).map_err(|e| {
-            FetchError::BadRedirect(format!("unparsable Location {location:?}: {e}"))
-        })?;
+        let mut next = crate::join_url(&req.url, &location)
+            .ok_or_else(|| FetchError::BadRedirect(format!("unparsable Location {location:?}")))?;
         if next.fragment().is_none() {
             next.set_fragment(req.url.fragment());
         }

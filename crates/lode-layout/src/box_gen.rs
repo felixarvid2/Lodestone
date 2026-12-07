@@ -71,6 +71,8 @@ pub const MAX_DEPTH: usize = 256;
 pub(crate) struct BoxNode {
     pub kind: BoxKind,
     pub node: Option<NodeId>,
+    /// The tree-order key of the box (see [`crate::LayoutBox::order`]); 0 for anonymous boxes.
+    pub order: u32,
     /// Boxed: `ComputedStyle` is large (inline `calc()` data), and box generation recurses
     /// up to [`MAX_DEPTH`] levels, so values moved through those frames must stay small.
     pub style: Box<ComputedStyle>,
@@ -206,8 +208,8 @@ enum Child {
     Inline(InlineItem),
     Block(BoxNode),
     /// A table-internal box (caption, row group, row or cell) that is not yet known to have a
-    /// proper parent.
-    Table(BoxNode),
+    /// proper parent; the flag says its parent element is an inline box (`display: inline`).
+    Table(BoxNode, bool),
     /// An out-of-flow box (`position: absolute | fixed`).
     Abs(BoxNode),
 }
@@ -232,9 +234,111 @@ pub(crate) fn build_root(
         styles,
         images,
         counters: RefCell::new(Counters::with_styles(styles.counter_styles().clone())),
+        orders: tree_order_keys(doc, root),
     };
     builder.enter(root, style);
     Some(builder.block(root, style, 1))
+}
+
+/// The tree-order keys of the elements below `root`, indexed by node slot: `[box, ::before,
+/// ::after]`. A walk numbers an element when it is entered, then its `::before`, then (after all
+/// its descendants) its `::after`, so comparing keys compares positions in the document's tree
+/// order, which is the order CSS 2.1 Appendix E paints positioned boxes in. Keys start at 1 (0
+/// means no key). Iterative; one pass over the tree. Slots that are not reached have no keys.
+fn tree_order_keys(doc: &Document, root: NodeId) -> Vec<[u32; 3]> {
+    let mut keys = vec![[0u32; 3]; doc.len()];
+    let mut next = 1u32;
+    // (element, its children not yet visited)
+    let mut stack = vec![(root, doc.children(root))];
+    if let Some(k) = keys.get_mut(root.index()) {
+        *k = [next, next + 1, 0];
+        next += 2;
+    }
+    while let Some((el, children)) = stack.last_mut() {
+        let el = *el;
+        match children.next() {
+            Some(c) => {
+                if doc.element(c).is_some() {
+                    if let Some(k) = keys.get_mut(c.index()) {
+                        *k = [next, next + 1, 0];
+                        next = next.saturating_add(2);
+                    }
+                    stack.push((c, doc.children(c)));
+                }
+            }
+            None => {
+                if let Some(k) = keys.get_mut(el.index()) {
+                    k[2] = next;
+                    next = next.saturating_add(1);
+                }
+                stack.pop();
+            }
+        }
+    }
+    keys
+}
+
+/// Calls `f` on `root` and every box below it (also the atomic inline boxes and the out-of-flow
+/// boxes). Iterative.
+fn for_each_box_mut(root: &mut BoxNode, f: &mut dyn FnMut(&mut BoxNode)) {
+    let mut stack = vec![root];
+    while let Some(b) = stack.pop() {
+        f(b);
+        match &mut b.content {
+            BoxContent::Blocks(v) => stack.extend(v.iter_mut()),
+            BoxContent::Inline(v) => stack.extend(v.iter_mut().filter_map(|i| match i {
+                InlineItem::Atomic(a) => Some(&mut a.node),
+                _ => None,
+            })),
+        }
+        stack.extend(b.abs.iter_mut().map(|a| &mut a.node));
+    }
+}
+
+/// Puts the items of a flex or grid container in their `order` (a stable sort; layout sorts the
+/// same way) and renumbers their tree-order keys so that the keys follow the order-modified
+/// document order, which is the order the items and what is positioned inside them paint in
+/// (CSS Flexbox 1 §5.4, Grid 1 §8.3). Each item's keys (the item and all below it) move as a block
+/// to where the item now is; the block lengths are kept. Nothing changes when the `order` values
+/// do not reorder the items.
+fn reorder_items(items: &mut [BoxNode]) {
+    if items
+        .windows(2)
+        .all(|w| w[0].style.order <= w[1].style.order)
+    {
+        return;
+    }
+    items.sort_by_key(|b| b.style.order);
+    // The key range of each item's subtree (`None` for anonymous items, which have no keys).
+    let ranges: Vec<Option<(u32, u32)>> = items
+        .iter_mut()
+        .map(|b| {
+            let mut range: Option<(u32, u32)> = None;
+            for_each_box_mut(b, &mut |n| {
+                if n.order != 0 {
+                    range = Some(range.map_or((n.order, n.order), |(lo, hi)| {
+                        (lo.min(n.order), hi.max(n.order))
+                    }));
+                }
+            });
+            range
+        })
+        .collect();
+    // The first key of the container's items (in document order): the new blocks start there.
+    let Some(start) = ranges.iter().flatten().map(|r| r.0).min() else {
+        return;
+    };
+    let mut next = i64::from(start);
+    for (b, range) in items.iter_mut().zip(ranges) {
+        let Some((lo, hi)) = range else { continue };
+        let delta = next - i64::from(lo);
+        next += i64::from(hi - lo) + 1;
+        for_each_box_mut(b, &mut |n| {
+            if n.order != 0 {
+                n.order = u32::try_from(i64::from(n.order) + delta).unwrap_or(n.order);
+            }
+        });
+    }
 }
 
 struct Builder<'a> {
@@ -245,9 +349,25 @@ struct Builder<'a> {
     /// Counter and quote state. Boxes are generated in tree order exactly once, which is the
     /// order counters are defined in (see [`crate::counters`]).
     counters: RefCell<Counters>,
+    /// The tree-order keys of the elements (see [`tree_order_keys`]), by node slot.
+    orders: Vec<[u32; 3]>,
 }
 
 impl Builder<'_> {
+    /// The tree-order key of the box of element `el`.
+    fn order(&self, el: NodeId) -> u32 {
+        self.orders.get(el.index()).map_or(0, |k| k[0])
+    }
+
+    /// The tree-order key of the box of `el`'s `::before` or `::after`.
+    fn pseudo_order(&self, el: NodeId, which: PseudoElement) -> u32 {
+        let k = self.orders.get(el.index());
+        match which {
+            PseudoElement::After => k.map_or(0, |k| k[2]),
+            _ => k.map_or(0, |k| k[1]),
+        }
+    }
+
     /// Applies the counter properties of an element that generates a box (before its
     /// `::before` and its children) and returns its `list-item` counter, the number of its
     /// marker.
@@ -288,6 +408,7 @@ impl Builder<'_> {
             return BoxNode {
                 kind,
                 node: Some(el),
+                order: self.order(el),
                 style: boxed_clone(style),
                 content: BoxContent::Blocks(Vec::new()),
                 extra: Some(Box::new(BoxExtra::Replaced(ReplacedContent {
@@ -322,6 +443,7 @@ impl Builder<'_> {
         BoxNode {
             kind,
             node: Some(el),
+            order: self.order(el),
             style: boxed_clone(style),
             content,
             extra: self.select_arrow(el).map(|m| Box::new(BoxExtra::Decor(m))),
@@ -358,6 +480,7 @@ impl Builder<'_> {
         BoxNode {
             kind,
             node: Some(el),
+            order: self.order(el),
             style: boxed_clone(style),
             content,
             extra: None,
@@ -480,6 +603,7 @@ impl Builder<'_> {
             first_line: None,
             kind,
             node: Some(el),
+            order: self.order(el),
             style: boxed_clone(style),
             content: BoxContent::Blocks(boxes),
             extra: None,
@@ -506,11 +630,11 @@ impl Builder<'_> {
                     continue;
                 };
                 if self.doc.element(c).is_some() && cs.display == Display::TableColumn {
-                    cols.push(column_leaf(c, cs));
+                    cols.push(column_leaf(c, self.order(c), cs));
                 }
             }
         }
-        let mut b = column_leaf(el, style);
+        let mut b = column_leaf(el, self.order(el), style);
         b.content = BoxContent::Blocks(cols);
         b
     }
@@ -572,10 +696,12 @@ impl Builder<'_> {
             self.flex_generated(el, PseudoElement::After, style, &mut run, &mut items);
             self.counters.borrow_mut().exit_frame();
         }
+        reorder_items(&mut items);
         BoxNode {
             first_line: None,
             kind,
             node: Some(el),
+            order: self.order(el),
             style: boxed_clone(style),
             content: BoxContent::Blocks(items),
             extra: None,
@@ -618,7 +744,7 @@ impl Builder<'_> {
                     items.push(node);
                 }
                 Child::Block(b) | Child::Abs(b) => items.push(b),
-                Child::Table(mut b) => {
+                Child::Table(mut b, _) => {
                     b.style.display = Display::Block;
                     items.push(b);
                 }
@@ -846,10 +972,16 @@ impl Builder<'_> {
                         | Display::TableRow
                         | Display::TableCell
                         | Display::TableCaption => {
-                            self.push_table_part(c, cs, depth + 1, out);
+                            self.push_table_part(
+                                c,
+                                cs,
+                                style.display == Display::Inline,
+                                depth + 1,
+                                out,
+                            );
                         }
                         Display::TableColumn | Display::TableColumnGroup => {
-                            out.push(Child::Table(self.column_box(c, cs)));
+                            out.push(Child::Table(self.column_box(c, cs), false));
                         }
                         Display::InlineBlock
                         | Display::InlineFlex
@@ -909,8 +1041,15 @@ impl Builder<'_> {
     }
 
     #[inline(never)]
-    fn push_table_part(&self, c: NodeId, cs: &ComputedStyle, depth: usize, out: &mut Vec<Child>) {
-        out.push(Child::Table(self.block(c, cs, depth)));
+    fn push_table_part(
+        &self,
+        c: NodeId,
+        cs: &ComputedStyle,
+        in_inline: bool,
+        depth: usize,
+        out: &mut Vec<Child>,
+    ) {
+        out.push(Child::Table(self.block(c, cs, depth), in_inline));
     }
 
     #[inline(never)]
@@ -1012,13 +1151,16 @@ impl Builder<'_> {
                     first_line: None,
                     kind: BoxKind::Block,
                     node: None,
+                    order: self.pseudo_order(el, which),
                     style,
                     content,
                     abs,
                     extra: None,
                 };
                 out.push(if internal {
-                    Child::Table(b)
+                    Child::Table(b, false)
+                } else if is_out_of_flow(ps) {
+                    Child::Abs(b)
                 } else {
                     Child::Block(b)
                 });
@@ -1030,6 +1172,7 @@ impl Builder<'_> {
                     first_line: None,
                     kind: BoxKind::InlineBlock,
                     node: None,
+                    order: self.pseudo_order(el, which),
                     style: boxed_clone(ps),
                     content,
                     abs,
@@ -1060,13 +1203,18 @@ impl Builder<'_> {
                     first_line: None,
                     kind: BoxKind::Block,
                     node: None,
+                    order: self.pseudo_order(el, which),
                     style: boxed_clone(ps),
                     content: BoxContent::Blocks(items),
                     abs: Vec::new(),
                     extra: None,
                 };
                 if matches!(ps.display, Display::Flex | Display::Grid) {
-                    out.push(Child::Block(node));
+                    out.push(if is_out_of_flow(ps) {
+                        Child::Abs(node)
+                    } else {
+                        Child::Block(node)
+                    });
                 } else {
                     node.kind = BoxKind::InlineBlock;
                     node.style.opacity = ps.opacity.clamp(0.0, 1.0) * alpha;
@@ -1098,11 +1246,12 @@ impl Builder<'_> {
 }
 
 /// The box of the column element `el`: no content.
-fn column_leaf(el: NodeId, style: &ComputedStyle) -> BoxNode {
+fn column_leaf(el: NodeId, order: u32, style: &ComputedStyle) -> BoxNode {
     BoxNode {
         first_line: None,
         kind: BoxKind::Block,
         node: Some(el),
+        order,
         style: boxed_clone(style),
         content: BoxContent::Blocks(Vec::new()),
         extra: None,
@@ -1237,6 +1386,7 @@ fn insert_inside_marker(b: &mut BoxNode, item: InlineItem) {
                             first_line: None,
                             kind: BoxKind::AnonymousBlock,
                             node: None,
+                            order: 0,
                             style,
                             content: BoxContent::Inline(vec![item]),
                             extra: None,
@@ -1268,7 +1418,7 @@ fn group(
     doc: &Document,
 ) -> (BoxContent, Vec<AbsChild>) {
     let mut abs: Vec<AbsChild> = Vec::new();
-    let children = if children.iter().any(|c| matches!(c, Child::Table(_))) {
+    let children = if children.iter().any(|c| matches!(c, Child::Table(..))) {
         wrap_in_tables(children, style, doc)
     } else {
         children
@@ -1282,7 +1432,7 @@ fn group(
                     anchor: usize::from(!items.is_empty()),
                     node,
                 }),
-                Child::Block(_) | Child::Table(_) => {}
+                Child::Block(_) | Child::Table(..) => {}
             }
         }
         return (BoxContent::Inline(items), abs);
@@ -1308,6 +1458,7 @@ fn group(
             first_line: None,
             kind: BoxKind::AnonymousBlock,
             node: None,
+            order: 0,
             style: boxed_anonymous(style),
             content: BoxContent::Inline(items),
             extra: None,
@@ -1337,7 +1488,7 @@ fn group(
                 }
             }
             // Wrapped before (see `wrap_in_tables`).
-            Child::Table(_) => {}
+            Child::Table(..) => {}
         }
     }
     flush(&mut run, &mut blocks, &mut abs, &mut after_run);
@@ -1362,6 +1513,7 @@ fn flush_anonymous(
         first_line: None,
         kind: BoxKind::AnonymousBlock,
         node: None,
+        order: 0,
         style: boxed_inherit(style),
         content: BoxContent::Inline(taken),
         extra: None,
@@ -1431,6 +1583,7 @@ fn anonymous_table_box(
         first_line: None,
         kind: BoxKind::AnonymousBlock,
         node: None,
+        order: 0,
         style: s,
         content,
         extra: None,
@@ -1456,8 +1609,8 @@ fn fix_children(
     for c in children {
         match c {
             // Columns only belong directly in a table; elsewhere they generate nothing.
-            Child::Table(b) if level != Level::Table && is_column(b.style.display) => {}
-            Child::Table(b) if is_proper(level, b.style.display) => {
+            Child::Table(b, _) if level != Level::Table && is_column(b.style.display) => {}
+            Child::Table(b, _) if is_proper(level, b.style.display) => {
                 wrap_run(level, &mut run, &mut out, style, doc);
                 out.push(b);
             }
@@ -1511,13 +1664,16 @@ fn wrap_run(
 /// CSS 2.1 §17.2.1 stage 3 ("missing parents"): every maximal run of table-internal boxes among
 /// the children of a non-table box becomes the content of one anonymous table. White-space-only
 /// text between them is dropped with the run; out-of-flow boxes do not split it (they are
-/// emitted after the table).
+/// emitted after the table). When the first box of the run is a child of an inline element
+/// (its parent is an inline box) the table is an `inline-table`, an atomic inline in the line,
+/// instead of a block that would split the line.
 #[inline(never)]
 fn wrap_in_tables(children: Vec<Child>, style: &ComputedStyle, doc: &Document) -> Vec<Child> {
     let mut out: Vec<Child> = Vec::with_capacity(children.len());
     let mut run: Vec<Child> = Vec::new();
     let mut seen_internal = false;
-    let flush = |run: &mut Vec<Child>, seen: &mut bool, out: &mut Vec<Child>| {
+    let mut run_inline = false;
+    let flush = |run: &mut Vec<Child>, seen: &mut bool, out: &mut Vec<Child>, inline: bool| {
         if !*seen {
             // Only white space (and out-of-flow boxes) so far: nothing to wrap, keep it.
             out.append(run);
@@ -1527,16 +1683,20 @@ fn wrap_in_tables(children: Vec<Child>, style: &ComputedStyle, doc: &Document) -
         let mut kept: Vec<Child> = Vec::new();
         let mut content: Vec<Child> = Vec::new();
         let mut trailing = 0;
+        // In a line the white space before the table stays outside it, like the white space after.
+        let mut before: Vec<Child> = Vec::new();
         for c in std::mem::take(run) {
             match c {
                 Child::Abs(_) => kept.push(c),
-                Child::Table(_) => {
+                Child::Table(..) => {
                     content.push(c);
                     trailing = content.len();
                 }
+                c if inline && trailing == 0 => before.push(c),
                 c => content.push(c),
             }
         }
+        out.extend(before);
         // White space after the last internal box stays outside the table.
         let after = content.split_off(trailing);
         let (mut boxes, abs) = fix_children(Level::Table, content, style, doc);
@@ -1545,27 +1705,40 @@ fn wrap_in_tables(children: Vec<Child>, style: &ComputedStyle, doc: &Document) -
         if style.border_collapse == BorderCollapse::Collapse {
             collapse_table(&mut table, doc);
         }
-        out.push(Child::Block(table));
+        if inline {
+            table.kind = BoxKind::InlineBlock;
+            table.style.display = Display::InlineTable;
+            out.push(Child::Inline(InlineItem::Atomic(Box::new(AtomicItem {
+                node: table,
+                wrap: style.wraps(),
+                intrinsic: Cell::new(None),
+            }))));
+        } else {
+            out.push(Child::Block(table));
+        }
         out.extend(kept);
         out.extend(after);
     };
     for c in children {
         match c {
             // A column outside a table generates nothing.
-            Child::Table(ref b) if is_column(b.style.display) => {}
-            Child::Table(_) => {
+            Child::Table(ref b, _) if is_column(b.style.display) => {}
+            Child::Table(_, inline) => {
+                if !seen_internal {
+                    run_inline = inline;
+                }
                 seen_internal = true;
                 run.push(c);
             }
             Child::Abs(_) => run.push(c),
             Child::Inline(ref i) if is_collapsible_whitespace_item(i, doc) => run.push(c),
             c => {
-                flush(&mut run, &mut seen_internal, &mut out);
+                flush(&mut run, &mut seen_internal, &mut out, run_inline);
                 out.push(c);
             }
         }
     }
-    flush(&mut run, &mut seen_internal, &mut out);
+    flush(&mut run, &mut seen_internal, &mut out, run_inline);
     out
 }
 

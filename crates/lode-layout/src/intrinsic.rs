@@ -257,17 +257,30 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         Intrinsic::new(non_negative(finite(acc.min)), non_negative(finite(acc.max)))
     }
 
-    /// A float takes no space in the flow, so it adds nothing to the widths of its containing
-    /// block (only the in-flow content does).
+    /// The widths of the block-level children (CSS 2.1 §10.3.5 leaves the preferred widths of a
+    /// box with floats to the user agent; this follows the usual practice): an in-flow child
+    /// contributes its widths; a float contributes its min-content width to the minimum, and
+    /// floats that can sit side by side (a run of floats not separated by an in-flow block or a
+    /// `clear`) add up in the maximum, since a wide enough container shows them on one row.
     #[inline(never)]
     fn blocks_intrinsic(&self, children: &[BoxNode]) -> Intrinsic {
-        children.iter().fold(Intrinsic::default(), |acc, c| {
-            if c.style.float != lode_css::Float::None {
-                acc
-            } else {
-                acc.union(outer(&c.style, || self.content_intrinsic(c)))
+        let mut acc = Intrinsic::default();
+        // The max-content widths of the run of floats that share a row.
+        let mut row = 0.0f32;
+        for c in children {
+            if c.style.float == lode_css::Float::None {
+                row = 0.0;
+                acc = acc.union(outer(&c.style, || self.content_intrinsic(c)));
+                continue;
             }
-        })
+            if c.style.clear != lode_css::Clear::None {
+                row = 0.0;
+            }
+            let o = outer(&c.style, || self.content_intrinsic(c));
+            row = finite(row + o.max);
+            acc = acc.union(Intrinsic::new(o.min, row));
+        }
+        acc
     }
 
     /// Min-/max-content widths of an inline formatting context. Out of line so

@@ -1247,7 +1247,12 @@ pub(crate) fn absolutize_urls(toks: &mut [Token], base: &url::Url) {
         if u.is_empty() {
             return None;
         }
-        base.join(u).ok().map(String::from)
+        // `Url::join` can panic in builds with debug assertions (url 2.5.9; see
+        // `lode_net::join_url`, which this crate cannot depend on): such a URL stays as written.
+        std::panic::catch_unwind(|| base.join(u))
+            .ok()?
+            .ok()
+            .map(String::from)
     }
     let mut i = 0;
     while i < toks.len() {

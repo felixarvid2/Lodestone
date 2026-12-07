@@ -19,6 +19,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "xhtml"
+path = "fuzz_targets/xhtml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "css"
 path = "fuzz_targets/css.rs"
 test = false
