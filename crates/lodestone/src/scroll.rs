@@ -50,13 +50,9 @@ fn padding_px(v: LengthPercentageAuto, base: f32) -> f32 {
     if px.is_nan() { 0.0 } else { px.max(0.0) }
 }
 
-/// The scroll snap area of `node`: `rect` (a box of it, in unscrolled layout coordinates)
-/// grown by its `scroll-margin`. A negative margin shrinks the area, never below no area.
-pub(crate) fn snap_area(page: &Page, node: NodeId, rect: Rect) -> Rect {
-    let m = page
-        .styles
-        .get(node)
-        .map_or(Edges::all(0.0), |s| s.scroll_margin);
+/// The scroll snap area of a box: `rect` (a box, in unscrolled layout coordinates) grown
+/// by its `scroll-margin`. A negative margin shrinks the area, never below no area.
+pub(crate) fn snap_area(m: Edges<f32>, rect: Rect) -> Rect {
     let (l, r) = (m.left, m.right);
     let (t, b) = (m.top, m.bottom);
     Rect {
@@ -69,11 +65,7 @@ pub(crate) fn snap_area(page: &Page, node: NodeId, rect: Rect) -> Rect {
 
 /// The optimal viewing region of `c`: its padding box inset by its `scroll-padding`
 /// (percentages of the scrollport's width and height).
-fn viewing_region(page: &Page, c: &ScrollContainer) -> Rect {
-    let p = page
-        .styles
-        .get(c.node)
-        .map_or(Edges::all(LengthPercentageAuto::Auto), |s| s.scroll_padding);
+pub(crate) fn viewing_region(p: Edges<LengthPercentageAuto>, c: &ScrollContainer) -> Rect {
     let (l, r) = (
         padding_px(p.left, c.port.width),
         padding_px(p.right, c.port.width),
@@ -298,7 +290,11 @@ impl View {
         };
         let chain = page.container_chain(node, true);
         let offsets: Vec<(f32, f32)> = chain.iter().map(|&n| page.offset(n)).collect();
-        let mut cur = snap_area(page, node, rect);
+        let margin = page
+            .styles
+            .get(node)
+            .map_or(Edges::all(0.0), |s| s.scroll_margin);
+        let mut cur = snap_area(margin, rect);
         for o in &offsets {
             cur.x -= o.0;
             cur.y -= o.1;
@@ -309,7 +305,11 @@ impl View {
                 continue;
             };
             // The container itself sits where the containers outside it have scrolled it to.
-            let region = viewing_region(page, &c);
+            let padding = page
+                .styles
+                .get(n)
+                .map_or(Edges::all(LengthPercentageAuto::Auto), |s| s.scroll_padding);
+            let region = viewing_region(padding, &c);
             let (mut px, mut py) = (region.x, region.y);
             for o in &offsets[i + 1..] {
                 px -= o.0;
@@ -390,7 +390,7 @@ impl View {
 /// The scroll distance that brings `[start, start + len)` into `[p_start, p_start + p_len)`:
 /// the start edge aligned when `align_start`, else the nearest edge (a range longer than the
 /// port is aligned to the start).
-fn delta(start: f32, len: f32, p_start: f32, p_len: f32, align_start: bool) -> f32 {
+pub(crate) fn delta(start: f32, len: f32, p_start: f32, p_len: f32, align_start: bool) -> f32 {
     if align_start || start < p_start || len > p_len {
         start - p_start
     } else if start + len > p_start + p_len {

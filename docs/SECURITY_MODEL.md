@@ -958,6 +958,14 @@ frame's document once, at the next rendering update, and a press clears the focu
 64 frames of the page (one linear walk each): the work is bounded by the same caps and by the
 document size limit, and the frame tree is walked iteratively (no recursion on DOM depth).
 
+Keyboard input (part 3c) adds no unbounded work either: a scroll key walks the focused frame's
+containers chain once and then the page's around the `<iframe>`; Tab visits at most
+`MAX_FOCUSABLE` (10 000) focusables per document, each with one rect pass over that document's
+layout tree, across at most `MAX_FRAMES_PER_PAGE` (64) frames and `MAX_FRAME_DEPTH` (8) levels
+(so at most 640 000 candidates, sorted once, bounded by the document size limit), and Enter on
+a frame's link goes through the same navigation path as a click there. Tabbing scrolls at most
+the 8 frames on the way plus the page, each by one linear clamp.
+
 Frame navigation (part 2). A click on an `<a href>` inside a frame follows only `http`, `https` and
 `file` URLs (so `javascript:` is never run, and `data:`, `about:` and `mailto:` links do nothing,
 as on the page). The `target` picks what navigates: none, `_self` or an unknown name the frame

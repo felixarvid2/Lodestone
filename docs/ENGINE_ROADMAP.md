@@ -1157,7 +1157,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
       padding and also contains the captions; anonymous tables inherit `border-spacing` and
       `border-collapse` from their parent).
 - Replaced elements: `<img>` is **Implemented** (phase 6, M3.7, `http(s)` images asynchronous);
-  `<iframe>` is **Implemented, partial** (parts 1 to 3b, see below); other replaced elements (`video`,
+  `<iframe>` is **Implemented, partial** (parts 1 to 3c, see below); other replaced elements (`video`,
   `canvas`, `svg`) are **Planned**.
   - An `<img>` generates one replaced box without children or `::before` / `::after`, whatever its
     `display`: atomic inline by default (baseline on the bottom margin edge, laid out by the
@@ -1212,7 +1212,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - Not supported: `usemap`, EXIF-independent
     `image-orientation` (the EXIF orientation is always applied), the size keywords (`min-content`
     ...) on an image.
-  - `<iframe>` (`lodestone::frames`, parts 1 to 3b, **Implemented, partial**): a replaced box
+  - `<iframe>` (`lodestone::frames`, parts 1 to 3c, **Implemented, partial**): a replaced box
     (`ControlMark::Frame`, `display: inline` is atomic inline) with the natural size 300 x 150
     px and no natural ratio (a lone `width` leaves the height 150), the UA border `2px inset`,
     `width` / `height` attributes as presentational hints and CSS sizing as for `<img>`, no
@@ -1258,14 +1258,27 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     frame at the next rendering update. A primary press focuses the nearest focusable element of
     that frame and clears the page's and every other frame's focus; only one document has focus,
     so `focused_id` and `has_focus` report the frame's too.
+    Part 3c: with a frame's document focused, the scroll keys act on its own user-scrollable
+    containers and then its own vertical scroll (page size 90% of the container's height, else
+    of the frame's viewport) and what nobody there takes chains to the page's containers
+    around the `<iframe>` and the page; Home and End jump the frame's innermost container, or
+    the frame itself, without chaining. Enter activates the focused `a[href]` of a frame's
+    document as a click there does (the same `target` rules). Tab and Shift+Tab visit the
+    page's and every frame's focusables in document tree order (a frame's at its `<iframe>`,
+    its own frames before the next sibling), positive `tabindex` values first (ascending
+    across the page and its frames), then that order; the frame's own containers and scroll
+    bring the element (or the nested `<iframe>`) into the frame's viewport, then the page
+    scrolls the outermost `<iframe>`'s content box into view (a documented simplification:
+    the page does not align the exact element inside a frame), and the focus matches
+    `:focus-visible`.
   - `<iframe>` not supported: scripts and `sandbox` (parsed, no effect: no script runs
     anywhere), `allow`, frame history, form submission, `<area>` and downloads from a frame's
-    link, keyboard activation of a frame's link, a fragment on a navigated frame's URL (dropped),
-    `loading`, selection, find, keyboard input (no key scrolling of a frame
-    or its containers, no Tab into a frame), scrollbars inside a frame, a frame's own web fonts
+    link, typed text and form controls inside a frame, a fragment on a navigated frame's URL
+    (dropped), `loading`, selection, find, scrollbars inside a frame, a frame's own web fonts
     and `http(s)` images, the horizontal offset of a frame (its own containers do scroll
-    horizontally), `frame-ancestors`, a `display: none` iframe (no box, no load), and a
-    frame's own `<link>` sheets on the worker pool (they load on the embedder thread).
+    horizontally, the keys do not move the frame sideways), `frame-ancestors`, a
+    `display: none` iframe (no box, no load), and a frame's own `<link>` sheets on the worker
+    pool (they load on the embedder thread).
 
 ### Paint
 

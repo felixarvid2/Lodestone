@@ -1421,10 +1421,17 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   included); `focused_id` / `has_focus` report the frame's. 10 tests in
   `crates/lodestone/tests/iframes_pointer.rs`; pointer, keyboard, forms and context-menu tests
   still pass. Not done: keyboard focus and activation inside a frame (part 3c).
-- [ ] `<iframe>` part 3c: keyboard input inside a frame: scrolling keys act on the focused
+- [x] `<iframe>` part 3c: keyboard input inside a frame: scrolling keys act on the focused
   frame's containers and its own scroll; Enter activates the focused frame's link (same
   `target` rules); Tab and Shift+Tab visit the page's and every frame's focusables in tree
   order, scrolling each into view through its frame and the page.
+  Done: `FrameSet` `focused_node` / `focused_link` / `key_chain` / `key_page_px` /
+  `key_scroll_by` / `key_scroll_edge` / `reveal` and `tab_frame`, `FrameDoc` `set_offset` /
+  `element_rects` / `reveal_in_containers`; `keyboard` `TabStop` and `collect_stops` (the page
+  and its frames in tree order, `tabindex` across all of them), `View::focused_frame` /
+  `frame_key_scroll` / `focus_stop` / `scroll_stop`, Enter through `activate_frame_link`, and
+  `focus_in` now takes the `:focus-visible` flag; `scroll` helpers shared by the page and
+  frames. 11 tests in `crates/lodestone/tests/iframes_keyboard.rs`.
 - [ ] `<iframe>` part 3d: scrollbars inside a frame: the frame's own overlay scrollbars,
   painted and hit (press, drag, `overflow: scroll | auto`), per frame.
 - [ ] `<iframe>` part 3e: selection and find inside a frame: a selection in a frame's document
