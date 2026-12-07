@@ -931,6 +931,21 @@ Caps (a frame over a cap stays empty; no request is made for it):
 
 Hit tests and wheel scrolling descend at most 8 levels (the nesting cap).
 
+### XHTML documents (`lode-html::xhtml`, `lodestone::net`)
+- XML is parsed by `roxmltree` (no `unsafe`), which has no entity resolver installed: external DTDs,
+  external entities and parameter entities are never fetched or read, whatever the DOCTYPE says.
+- Caps: 1 000 000 nodes per document (`MAX_XML_NODES`, `roxmltree`'s `nodes_limit`; beyond it the
+  error page), 512 levels of element nesting (`MAX_XML_DEPTH`, the HTML parser's open-element cap;
+  checked while converting, which is iterative, so depth costs no stack), internal entity expansion
+  limited by `roxmltree` (depth 10, 255 references per reference, which stops billion-laughs and
+  loops). The rewrite of HTML named references (`&nbsp;` to numeric ones, only under an XHTML DOCTYPE
+  or none) grows the text at most four-fold and runs at most once; the document size itself is
+  bounded by `max_document_bytes`.
+- A well-formedness error never builds a partial document: the page is the "XML Parsing Error"
+  document, with the message escaped as text. `application/xml` / `text/xml` bodies are parsed once to
+  find the root element (bounded the same way) and are downloads unless the root is `html` in the
+  XHTML namespace. The `xhtml` fuzz target feeds the XML path and the whole pipeline.
+
 ### Network workers and cancellation (`lodestone`, phase 6 M3.2)
 
 - A fixed pool of 4 threads per `Engine` (`lode-net-0` to `lode-net-3`), started on the first
