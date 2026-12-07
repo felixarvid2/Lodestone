@@ -203,6 +203,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         if let Some(r) = b.replaced() {
             return Self::replaced_intrinsic(&b.style, r);
         }
+        // `aspect-ratio` with a definite height gives the width, whatever the content measures
+        // (CSS Box Sizing 4 §5.1).
+        if let Some(w) = crate::aspect::atomic_width_from_height(&b.style, 0.0, None) {
+            return Intrinsic::new(w, w);
+        }
         match &b.content {
             BoxContent::Blocks(_) if b.style.display.is_table() => self.table_intrinsic(b),
             // A single-line flex container in a row is as wide as its items side by side (the

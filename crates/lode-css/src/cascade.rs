@@ -2104,10 +2104,10 @@ fn compute_element(
         Act::Value(Value::ContainerName(n)) => n.clone(),
         Act::Initial | Act::Value(_) => Vec::new(),
     };
-    s.aspect_ratio = match act(cascaded, Prop::AspectRatio) {
-        Act::Inherit => parent.aspect_ratio,
-        Act::Value(Value::AspectRatio(r)) => *r,
-        Act::Initial | Act::Value(_) => None,
+    (s.aspect_ratio, s.aspect_ratio_auto) = match act(cascaded, Prop::AspectRatio) {
+        Act::Inherit => (parent.aspect_ratio, parent.aspect_ratio_auto),
+        Act::Value(Value::AspectRatio(r, auto)) => (*r, *auto),
+        Act::Initial | Act::Value(_) => (None, false),
     };
     s.filter = match act(cascaded, Prop::Filter) {
         Act::Inherit => parent.filter.clone(),
@@ -2394,6 +2394,7 @@ fn is_block_container(d: Display) -> bool {
         d,
         Display::Block
             | Display::ListItem
+            | Display::FlowRootListItem
             | Display::FlowRoot
             | Display::InlineBlock
             | Display::TableCell
@@ -3063,7 +3064,9 @@ impl<'a, 'o> Pass<'a, 'o> {
         }
         if Some(el) == *root_el {
             match style.display {
-                Display::Inline | Display::InlineBlock => style.display = Display::Block,
+                Display::Inline | Display::InlineBlock | Display::Contents => {
+                    style.display = Display::Block
+                }
                 Display::InlineFlex => style.display = Display::Flex,
                 Display::InlineGrid => style.display = Display::Grid,
                 Display::InlineTable => style.display = Display::Table,
@@ -3223,7 +3226,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         }
         // The marker of a list item (CSS Lists 3 §3.1): only the properties that apply to
         // `::marker` are cascaded; it inherits from the list item.
-        if style.display == Display::ListItem {
+        if style.display.is_list_item() {
             let mut matched = index.matching_rules(
                 path,
                 filter,
@@ -3279,6 +3282,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             style.display,
             Display::Block
                 | Display::ListItem
+                | Display::FlowRootListItem
                 | Display::FlowRoot
                 | Display::InlineBlock
                 | Display::TableCell

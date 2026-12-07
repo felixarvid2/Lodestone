@@ -342,6 +342,11 @@ pub enum Display {
     InlineGrid,
     /// A block box with an outside list marker (see `list-style-type`).
     ListItem,
+    /// `flow-root list-item`: a list item that also establishes a new block formatting context.
+    FlowRootListItem,
+    /// `contents` (CSS Display 3 §2.5): the element generates no box of its own; its children
+    /// and pseudo-elements take part in the layout of its parent as if they were its children.
+    Contents,
     None,
 }
 
@@ -359,6 +364,11 @@ impl Display {
                 | Display::TableCell
                 | Display::TableCaption
         )
+    }
+
+    /// A list item (`list-item` or `flow-root list-item`).
+    pub fn is_list_item(self) -> bool {
+        matches!(self, Display::ListItem | Display::FlowRootListItem)
     }
 
     /// `table` or `inline-table`.
@@ -2207,10 +2217,13 @@ pub struct ComputedStyle {
     /// `image-rendering` (inherited).
     pub image_rendering: ImageRendering,
     /// `aspect-ratio` (CSS Box Sizing 4 §7) as width / height, `None` for `auto` and for the
-    /// degenerate `0 / 0` (not inherited). `auto && <ratio>` is stored as `<ratio>`: the `auto`
-    /// part only prefers a replaced element's natural ratio, and no replaced element has one yet.
+    /// degenerate `0 / 0` (not inherited). `auto && <ratio>` is stored as `<ratio>` and
+    /// [`Self::aspect_ratio_auto`].
     /// Clamped to [`MIN_ASPECT_RATIO`]..=[`MAX_ASPECT_RATIO`].
     pub aspect_ratio: Option<f32>,
+    /// `aspect-ratio: auto && <ratio>`: the ratio applies to the content box, whatever
+    /// `box-sizing` is (it stands in for the natural ratio that a box without one lacks).
+    pub aspect_ratio_auto: bool,
     /// `content` (not inherited): the items of the generated content of a `::before` /
     /// `::after` / `::marker`, `None` for `normal` and `Some` of an empty list for `none` (which
     /// generates no box). Only the pseudo-element styles of [`StyledDocument::pseudo`] use it;
@@ -2395,6 +2408,7 @@ impl Default for ComputedStyle {
             container_name: Vec::new(),
             mask: Vec::new(),
             aspect_ratio: None,
+            aspect_ratio_auto: false,
             object_fit: ObjectFit::Fill,
             object_position: GradientPoint::CENTER,
             image_rendering: ImageRendering::Auto,
@@ -2424,7 +2438,11 @@ impl ComputedStyle {
         let n = self.line_clamp?;
         let block = matches!(
             self.display,
-            Display::Block | Display::FlowRoot | Display::InlineBlock | Display::ListItem
+            Display::Block
+                | Display::FlowRoot
+                | Display::InlineBlock
+                | Display::ListItem
+                | Display::FlowRootListItem
         );
         let allowed = !self.line_clamp_legacy || (self.webkit_box && self.webkit_box_vertical);
         (block && allowed).then_some(n)

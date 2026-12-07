@@ -79,11 +79,7 @@ pub(crate) fn marker_spec(
 /// The number of `display: list-item` children of `el` (the start of an `ol reversed`).
 pub(crate) fn count_list_items(doc: &Document, styles: &StyledDocument, el: NodeId) -> usize {
     doc.children(el)
-        .filter(|&c| {
-            styles
-                .get(c)
-                .is_some_and(|s| s.display == Display::ListItem)
-        })
+        .filter(|&c| styles.get(c).is_some_and(|s| s.display.is_list_item()))
         .count()
 }
 
@@ -112,7 +108,7 @@ pub(crate) fn list_info(
     display: Display,
 ) -> ListInfo {
     let mut info = ListInfo {
-        item: display == Display::ListItem,
+        item: display.is_list_item(),
         ..ListInfo::default()
     };
     if let NodeData::Element(e) = doc.data(el) {

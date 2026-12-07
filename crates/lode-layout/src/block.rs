@@ -479,7 +479,7 @@ impl Geometry {
 /// them. `contain` does not exist yet.
 fn establishes_bfc(style: &ComputedStyle) -> bool {
     let scrolls = |o| !matches!(o, Overflow::Visible | Overflow::Clip);
-    style.display == Display::FlowRoot
+    matches!(style.display, Display::FlowRoot | Display::FlowRootListItem)
         || style.float != Float::None
         || scrolls(style.overflow_x)
         || scrolls(style.overflow_y)
@@ -591,7 +591,7 @@ fn apply_ratio_height(style: &ComputedStyle, g: &mut Geometry, ratio: f32) {
         g.h.width,
         hedges,
         g.pt + g.pb + g.bt + g.bb,
-        style.box_sizing,
+        crate::aspect::ratio_box(style),
     );
     g.specified_height = Some(g.clamp_h(h));
     g.ratio_grow = matches!(style.min_height, LengthPercentageAuto::Auto)
@@ -848,7 +848,11 @@ pub(crate) fn keyword_width(
         SizeKeyword::MinContent => Some(c.min),
         SizeKeyword::MaxContent => Some(c.max),
         SizeKeyword::FitContent => avail.map(fit),
-        SizeKeyword::FitContentLp(l) => content_size(lp_to_lpa(l), base, edges, sizing).map(fit),
+        // A percentage of an unknown base (an intrinsic contribution) counts 0, so the result is
+        // the min-content width (CSS Box Sizing 3 §5.2.1).
+        SizeKeyword::FitContentLp(l) => Some(fit(
+            content_size(lp_to_lpa(l), base, edges, sizing).unwrap_or(0.0)
+        )),
     }
 }
 
@@ -1038,7 +1042,15 @@ fn horizontal(
     let edges = pl + pr + bl + br;
     // `fit-content` fills the space left by the margins (auto ones count 0).
     let avail = non_negative(cbw - edges - ml.unwrap_or(0.0) - mr.unwrap_or(0.0));
-    let sizes = width_sizes(style, Some(cbw), edges, Some(avail), intr);
+    let mut sizes = width_sizes(style, Some(cbw), edges, Some(avail), intr);
+    // `aspect-ratio` with an auto width and a definite height: the width follows from the ratio
+    // (CSS Box Sizing 4 §5.1), also for a block-level box in normal flow.
+    if sizes.width.is_none()
+        && matches!(flow, Flow::Normal)
+        && style.size_keywords.width == SizeKeyword::None
+    {
+        sizes.width = crate::aspect::atomic_width_from_height(style, cbw, cb.height);
+    }
 
     let mut solved = if let Flow::Table { width } = flow {
         // The table algorithm already applied `width`, `min-width` and `max-width`.
@@ -1088,7 +1100,7 @@ fn is_float(child: &BoxNode) -> bool {
     child.style.float != Float::None
         && matches!(
             child.style.display,
-            Display::Block | Display::FlowRoot | Display::ListItem
+            Display::Block | Display::FlowRoot | Display::ListItem | Display::FlowRootListItem
         )
 }
 
@@ -2136,7 +2148,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 (Some(l), Some(w), Some(_)) => (l, w, ml, mr),
             }
         };
-        let mut solved = solve_h(wsz(style.width));
+        let ratio_width = if wsz(style.width).is_none() && !(left.is_some() && right.is_some()) {
+            crate::aspect::abs_width_from_height(style, hedges, vedges, cbh)
+        } else {
+            None
+        };
+        let mut solved = solve_h(wsz(style.width).or(ratio_width));
         if let Some(max) = wsz(style.max_width)
             && solved.1 > max
         {
@@ -2154,6 +2171,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let max_h = vsz(style.max_height);
         let clamp_h = |h: f32| finite(max_h.map_or(h, |m| h.min(m)).max(min_h));
         let mut height = vsz(style.height).map(clamp_h);
+        // An auto height that is not stretched between two offsets follows from the used width.
+        if height.is_none() && !(top.is_some() && bottom.is_some()) {
+            height =
+                crate::aspect::abs_height_from_width(style, width, hedges, vedges).map(clamp_h);
+        }
         let (mt, mb) = match (top, height, bottom) {
             (Some(t), Some(hgt), Some(bt)) => {
                 let free = cbh - t - bt - hgt - vedges;

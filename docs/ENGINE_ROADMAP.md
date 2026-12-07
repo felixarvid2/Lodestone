@@ -232,7 +232,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   border, width, height, font-size, font-weight, font-style, font-family, line-height,
   text-align, white-space. **Implemented** (minimal scope).
   - Lengths are clamped to ±1e7 px; font-size is limited to 0..=10 000 px.
-  - `display: grid | inline-grid` lay out as grid containers (Layout, "Grid"); `display: flow-root` is a block that establishes a block formatting context; `inline-block`, `inline-flex`, `inline-grid` and `inline-table` are atomic
+  - `display: grid | inline-grid` lay out as grid containers (Layout, "Grid"); `display: flow-root` is a block that establishes a block formatting context; `display: contents` generates no box (the children and the `::before` / `::after` text take part in the parent's layout; computes to `none` behaviour on `br`, `img`, form controls, `iframe`, media, `canvas`, `meter`, `progress`, `hr`, `wbr`; on the root it is `block`); multi-keyword `display` (`block flow`, `inline flex`, `flow-root list-item`, ...) maps to the legacy values, while `run-in`, `ruby` and `inline list-item` are invalid (not supported); `inline-block`, `inline-flex`, `inline-grid` and `inline-table` are atomic
     inlines (see Layout). `table`, `inline-table` and the
     `table-*` values (row groups, header / footer groups, row, column (group), cell, caption) are
     their own computed values (Layout, Tables); `border-spacing` (one or two non-negative lengths,
@@ -1432,13 +1432,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `width / ratio` (the width being definite, stretched or shrink-to-fit), clamped by `min-` / `max-height`;
   an `inline-block` with `width: auto` and a definite (or definite percentage) height gets
   `height * ratio`, clamped by `min-` / `max-width`, and that width also feeds shrink-to-fit
-  contributions; a block-level box keeps its stretched width. `box-sizing` selects the box the ratio applies
-  to. When the height came from the ratio, `min-height: auto` is the automatic minimum size: the box grows
+  contributions; a block-level box in normal flow with an auto width and a definite height takes its width
+  from the ratio too (also as an intrinsic contribution). Out-of-flow boxes derive an auto width from a definite
+  height and an auto height from the used width. `box-sizing` selects the box the ratio applies
+  to, except for `auto && <ratio>`, which applies to the content box. When the height came from the ratio, `min-height: auto` is the automatic minimum size: the box grows
   to fit taller content unless `overflow-y` is not `visible`, and never beyond `max-height`.
   **Simplifications:** the transferred min/max constraints of §7.2 are implied (the width is already
   clamped, so the derived height respects `min-` / `max-width`; a clamped height does not re-derive the
-  width), there is no content-based minimum width, and `auto && <ratio>` behaves as `<ratio>` because no
-  replaced element has a natural ratio yet. Flex and grid items, tables, cells and out-of-flow boxes
+  width), there is no content-based minimum width, and no `min-height: auto` growth for out-of-flow boxes. Flex and grid items, tables and cells
   ignore the property.
 - `width` / `min-width` / `max-width` keywords `min-content`, `max-content`, `fit-content` and
   `fit-content(<length-percentage>)` (CSS Box Sizing 3 §2.1, Box Sizing 4): **Implemented for block and

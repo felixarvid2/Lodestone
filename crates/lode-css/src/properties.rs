@@ -800,7 +800,7 @@ pub(crate) enum Value {
     /// `image-rendering`.
     ImageRendering(crate::ImageRendering),
     /// `aspect-ratio`: `None` for `auto` (and the degenerate `0 / 0`), else width / height.
-    AspectRatio(Option<f32>),
+    AspectRatio(Option<f32>, bool),
     /// `container-type`.
     ContainerType(crate::ContainerType),
     /// `container-name`: empty for `none`.
@@ -3031,36 +3031,100 @@ pub(crate) fn parse_property(name: &str, toks: &[Token], out: &mut Out) -> Resul
     Ok(())
 }
 
+/// The legacy `display` that a two- or three-keyword value stands for (CSS Display 3 §2.1):
+/// `<display-outside> || <display-inside>` or `[<display-outside>? && [flow | flow-root]? &&
+/// list-item]`. `run-in`, `ruby` and an inline list item have no box here: invalid.
+fn parse_display_pair(toks: &[Token]) -> Option<Display> {
+    if toks.len() > 3 {
+        return None;
+    }
+    let (mut outside, mut inside, mut list_item) = (None, None, false);
+    for t in toks {
+        match kw(t)?.as_str() {
+            k @ ("block" | "inline") => {
+                if outside.replace(k == "inline").is_some() {
+                    return None;
+                }
+            }
+            k @ ("flow" | "flow-root" | "table" | "flex" | "grid") => {
+                if inside.replace(k.to_owned()).is_some() {
+                    return None;
+                }
+            }
+            "list-item" => {
+                if std::mem::replace(&mut list_item, true) {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    let inline = outside.unwrap_or(false);
+    let inside = inside.as_deref();
+    if list_item {
+        return match (inline, inside) {
+            (false, None | Some("flow")) => Some(Display::ListItem),
+            (false, Some("flow-root")) => Some(Display::FlowRootListItem),
+            _ => None,
+        };
+    }
+    // Two keywords that are not one of each kind (`block block`) were rejected above.
+    if toks.len() != 2 {
+        return None;
+    }
+    Some(match (inline, inside?) {
+        (false, "flow") => Display::Block,
+        (true, "flow") => Display::Inline,
+        (false, "flow-root") => Display::FlowRoot,
+        (true, "flow-root") => Display::InlineBlock,
+        (false, "table") => Display::Table,
+        (true, "table") => Display::InlineTable,
+        (false, "flex") => Display::Flex,
+        (true, "flex") => Display::InlineFlex,
+        (false, "grid") => Display::Grid,
+        (true, "grid") => Display::InlineGrid,
+        _ => return None,
+    })
+}
+
 fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
     let one = || if let [t] = toks { Some(t) } else { None };
     let lp_one = |allow_negative: bool| parse_lp(toks, allow_negative);
     match name {
         "display" => {
-            let name = kw(one()?)?;
-            // `-webkit-box` is a block container here (see `ComputedStyle::effective_line_clamp`).
-            let webkit_box = name == "-webkit-box";
-            let d = match name.as_str() {
-                "block" | "-webkit-box" => Display::Block,
-                "grid" => Display::Grid,
-                "inline-grid" => Display::InlineGrid,
-                "flow-root" => Display::FlowRoot,
-                "table" => Display::Table,
-                "inline-table" => Display::InlineTable,
-                "table-row-group" => Display::TableRowGroup,
-                "table-header-group" => Display::TableHeaderGroup,
-                "table-footer-group" => Display::TableFooterGroup,
-                "table-row" => Display::TableRow,
-                "table-column-group" => Display::TableColumnGroup,
-                "table-column" => Display::TableColumn,
-                "table-cell" => Display::TableCell,
-                "table-caption" => Display::TableCaption,
-                "flex" => Display::Flex,
-                "inline-flex" => Display::InlineFlex,
-                "inline" => Display::Inline,
-                "inline-block" => Display::InlineBlock,
-                "list-item" => Display::ListItem,
-                "none" => Display::None,
-                _ => return None,
+            // A multi-keyword value (`block flow`, `inline flex`, `flow-root list-item`, ...;
+            // CSS Display 3 §2) maps to the equivalent legacy display; a combination that has
+            // none here is invalid.
+            let (d, webkit_box) = if toks.len() > 1 {
+                (parse_display_pair(toks)?, false)
+            } else {
+                let name = kw(one()?)?;
+                // `-webkit-box` is a block container here (see `ComputedStyle::effective_line_clamp`).
+                let d = match name.as_str() {
+                    "block" | "-webkit-box" => Display::Block,
+                    "grid" => Display::Grid,
+                    "inline-grid" => Display::InlineGrid,
+                    "flow-root" => Display::FlowRoot,
+                    "table" => Display::Table,
+                    "inline-table" => Display::InlineTable,
+                    "table-row-group" => Display::TableRowGroup,
+                    "table-header-group" => Display::TableHeaderGroup,
+                    "table-footer-group" => Display::TableFooterGroup,
+                    "table-row" => Display::TableRow,
+                    "table-column-group" => Display::TableColumnGroup,
+                    "table-column" => Display::TableColumn,
+                    "table-cell" => Display::TableCell,
+                    "table-caption" => Display::TableCaption,
+                    "flex" => Display::Flex,
+                    "inline-flex" => Display::InlineFlex,
+                    "inline" => Display::Inline,
+                    "inline-block" => Display::InlineBlock,
+                    "list-item" => Display::ListItem,
+                    "contents" => Display::Contents,
+                    "none" => Display::None,
+                    _ => return None,
+                };
+                (d, name == "-webkit-box")
             };
             spec(out, Prop::Display, Value::Display(d));
             spec(out, Prop::WebkitBox, Value::Flag(webkit_box));
@@ -3942,11 +4006,10 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             };
             spec(out, Prop::ImageRendering, Value::ImageRendering(v));
         }
-        "aspect-ratio" => spec(
-            out,
-            Prop::AspectRatio,
-            Value::AspectRatio(crate::aspect::parse_aspect_ratio(toks)?),
-        ),
+        "aspect-ratio" => spec(out, Prop::AspectRatio, {
+            let (r, auto) = crate::aspect::parse_aspect_ratio(toks)?;
+            Value::AspectRatio(r, auto)
+        }),
         "transform-origin" => {
             let (x, y) = parse_transform_origin(toks)?;
             spec(out, Prop::TransformOrigin, Value::TransformOrigin(x, y));

@@ -214,7 +214,7 @@ demo = "boxmodel"
 [[category.feature]]
 name = "`display: flow-root` and block formatting contexts"
 status = "partial"
-note = "`flow-root`, `overflow` other than `visible`/`clip`, `inline-block`, flex items and containers, table cells, and out-of-flow boxes establish a BFC: their margins do not collapse with their children's and they are not collapsed through, an auto height includes the floats they contain, and in flow they are narrowed beside the floats of the surrounding context (or moved below them); no `contain` trigger (`transform` and `filter` correctly do not establish one)"
+note = "`display: contents` (no box; children and pseudo-element text join the parent, also in flex containers), multi-keyword `display` (no `run-in`, `ruby` or `inline list-item`), `flow-root list-item`; `flow-root`, `overflow` other than `visible`/`clip`, `inline-block`, flex items and containers, table cells, and out-of-flow boxes establish a BFC: their margins do not collapse with their children's and they are not collapsed through, an auto height includes the floats they contain, and in flow they are narrowed beside the floats of the surrounding context (or moved below them); no `contain` trigger (`transform` and `filter` correctly do not establish one)"
 
 [[category.feature]]
 name = "Margin, padding, border widths"
@@ -534,7 +534,7 @@ demo = "grid"
 [[category.feature]]
 name = "`aspect-ratio`"
 status = "partial"
-note = "`auto`, `<ratio>`, `auto && <ratio>` for block and inline-block boxes: derives the height from the width (or the inline-block width from its height), box-sizing aware, min/max clamped, and the box grows to fit taller content unless overflow is not visible. Flex items, tables and out-of-flow boxes ignore it; no replaced elements, so `auto` adds nothing; no content-based minimum width"
+note = "`auto`, `<ratio>`, `auto && <ratio>` for block and inline-block boxes: derives the height from the width (or the inline-block width from its height), box-sizing aware, min/max clamped, and the box grows to fit taller content unless overflow is not visible. A block with an auto width and definite height takes the width from the ratio; out-of-flow boxes use it too; `auto && <ratio>` applies to the content box; flex items, grid items and tables ignore it; no content-based minimum width"
 demo = "grid"
 
 [[category.feature]]
