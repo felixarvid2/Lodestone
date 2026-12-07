@@ -39,6 +39,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 skrifa = "0.50"
 harfrust = "0.16"
 unicode-linebreak = "0.1"
+roxmltree = "0.21"
 unicode-bidi = { version = "0.3", default-features = false, features = ["std", "hardcoded-data"] }
 unicode-segmentation = "1"
 url = "2.5"

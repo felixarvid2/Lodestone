@@ -1,6 +1,6 @@
 //! Stable-toolchain fuzz driver.
 //!
-//! `lode-fuzz <html|css|style_attr|pipeline|decode|data_url|image_decode|woff2|sniff|redirects|url_policy|http_headers|csp|all> [--iterations N] [--seed S] [--max-len L]
+//! `lode-fuzz <html|xhtml|css|style_attr|pipeline|decode|data_url|image_decode|woff2|sniff|redirects|url_policy|http_headers|csp|all> [--iterations N] [--seed S] [--max-len L]
 //! [--slow-ms MS] [--artifacts DIR]`
 //!
 //! Runs generated and byte-mutated inputs; on a panic or a slow input it writes the input to
@@ -97,6 +97,17 @@ fn read_dir_files(dir: &Path, ext: &str) -> Vec<Vec<u8>> {
 }
 
 /// Seed corpus: the repository's HTML fixtures (found relative to the workspace root).
+/// XML seeds for the `xhtml` target.
+const XHTML_SNIPPETS: &[&str] = &[
+    "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><p>a&nbsp;&copy;&#169;&#xA9;</p>",
+    "<![CDATA[ a > b { color: red } ]]><p/>",
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:x=\"http://www.w3.org/1999/xlink\"><use x:href=\"#a\"/></svg>",
+    "<template><p>x</p></template><math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mi>x</mi></math>",
+    "<!DOCTYPE html [<!ENTITY a \"&b;\"><!ENTITY b \"&a;\">]><p>&a;</p>",
+    "<!-- c --><?pi x?><foo xmlns=\"urn:x\"><div/></foo><DIV/><p a=\"1\" a=\"2\"/>",
+    "<table><tr><td>1</td></tr></table><img src=\"x\"/><br></div>&bogus;&",
+];
+
 fn corpus(target: &str) -> Vec<Vec<u8>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut htmls = read_dir_files(&root.join("tests/fixtures"), "html");
@@ -116,6 +127,21 @@ fn corpus(target: &str) -> Vec<Vec<u8>> {
             }
             v
         }
+        // The first byte of an input picks the wrapper (see `fuzz_xhtml`).
+        "xhtml" => XHTML_SNIPPETS
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let mut v = vec![(i % 3) as u8];
+                v.extend_from_slice(s.as_bytes());
+                v
+            })
+            .chain(htmls.into_iter().map(|h| {
+                let mut v = vec![0];
+                v.extend(h);
+                v
+            }))
+            .collect(),
         "data_url" => DATA_URL_SNIPPETS
             .iter()
             .map(|s| s.as_bytes().to_vec())
@@ -344,7 +370,7 @@ fn main() -> ExitCode {
         Ok(a) => a,
         Err(e) => {
             eprintln!(
-                "error: {e}\nusage: lode-fuzz <html|css|style_attr|pipeline|decode|data_url|image_decode|woff2|sniff|redirects|url_policy|http_headers|all> [--iterations N] [--seed S] [--max-len L] [--slow-ms MS] [--artifacts DIR] [--replay FILE]..."
+                "error: {e}\nusage: lode-fuzz <html|xhtml|css|style_attr|pipeline|decode|data_url|image_decode|woff2|sniff|redirects|url_policy|http_headers|csp|all> [--iterations N] [--seed S] [--max-len L] [--slow-ms MS] [--artifacts DIR] [--replay FILE]..."
             );
             return ExitCode::from(2);
         }

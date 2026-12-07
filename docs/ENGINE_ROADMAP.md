@@ -54,6 +54,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   processing instructions (`<?target data?>`, with the `xml`/`xml-stylesheet` targets turned into
   bogus comments) and `<![CDATA[` sections when the adjusted current node is not an HTML element
   (a bogus comment otherwise).
+- XHTML (`lode_html::parse_xhtml`, XML syntax via `roxmltree`): **Implemented**, partial. Documents served as
+  `application/xhtml+xml`, `.xht`/`.xhtml` files, and `application/xml` / `text/xml` with an XHTML root
+  (other roots stay downloads) are parsed as XML into the same DOM shape as HTML: XHTML-namespace elements
+  are HTML elements, SVG/MathML get their namespaces, other namespaces give unknown elements, CDATA
+  sections are text, numeric and predefined references work, and the HTML named references (`&nbsp;`)
+  work under an XHTML DOCTYPE or none (no DTD is ever fetched). Encoding: BOM, XML declaration
+  `encoding=`, else UTF-8. A well-formedness error shows an "XML Parsing Error" page (message, line,
+  column), never a partial page. Caps: 1 000 000 nodes, 512 nesting levels, entity depth 10 and 255
+  references (`roxmltree`). **Not supported:** `<?xml-stylesheet?>` and other processing instructions
+  (ignored), external DTDs and entities, the tree corrections of the HTML builder (no implied
+  `head`/`body`/`tbody`, as in browsers), XML rendering of non-XHTML documents (they are downloads),
+  and column numbers after a rewritten named reference on the same line can be off. Used by iframes too.
 - Tree builder: WHATWG tree construction. **Implemented**. Caps: 512 open elements (deeper elements are appended but not pushed), 512 attributes per tag, 1000 recorded errors,
   64 entries in the active formatting list.
 - Quirks and limited-quirks mode: **Implemented** from the spec's doctype name, public and

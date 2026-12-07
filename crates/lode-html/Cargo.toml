@@ -12,3 +12,4 @@ workspace = true
 
 [dependencies]
 lode-dom.workspace = true
+roxmltree.workspace = true

@@ -461,7 +461,7 @@ pub(crate) fn fetch_document(
     let refresh = response.response.header("refresh").map(str::to_string);
     // A type only the body sniff found (no usable declared type) that cannot be rendered.
     if let DocumentType::Other(m) = &kind
-        && is_download_type(m)
+        && (is_download_type(m) || xml_is_not_xhtml(m, &body))
     {
         return Ok(FetchedDocument {
             url: response.url.clone(),
@@ -487,7 +487,69 @@ pub(crate) fn fetch_document(
 /// Whether a non-HTML, non-text document type becomes a download (everything the engine cannot
 /// render as a document; the image types of `image_document` render).
 fn is_download_type(mime: &str) -> bool {
-    mime != "application/xhtml+xml" && !crate::image_document::decodable_mime(mime)
+    !is_xml_mime(mime) && !crate::image_document::decodable_mime(mime)
+}
+
+/// The types parsed as XML documents: `application/xhtml+xml` always, `application/xml` and
+/// `text/xml` only when the root element is `html` in the XHTML namespace
+/// ([`xml_is_not_xhtml`] decides that once the body is read).
+pub(crate) fn is_xml_mime(mime: &str) -> bool {
+    matches!(
+        mime,
+        "application/xhtml+xml" | "application/xml" | "text/xml"
+    )
+}
+
+/// An `application/xml` or `text/xml` body that is not an XHTML document: not renderable, so a
+/// download. (`application/xhtml+xml` always renders: a broken document gets the error page.)
+pub(crate) fn xml_is_not_xhtml(mime: &str, body: &[u8]) -> bool {
+    matches!(mime, "application/xml" | "text/xml")
+        && !lode_html::is_xhtml_document(&lode_html::decode_xml(body).0)
+}
+
+/// Whether a `file:` URL names an XHTML file by its extension (`.xht`, `.xhtml`).
+pub(crate) fn is_xhtml_path(url: &Url) -> bool {
+    url.scheme() == "file"
+        && url.path().rsplit_once('.').is_some_and(|(_, ext)| {
+            ext.eq_ignore_ascii_case("xht") || ext.eq_ignore_ascii_case("xhtml")
+        })
+}
+
+/// Parses a document's source: as HTML, or as XML when `xml` is set. A well-formedness error
+/// does not give a partial document but the error document ([`xml_error_page`]).
+pub(crate) fn parse_source(text: &str, xml: bool, url: &Url) -> lode_html::ParseOutput {
+    if xml {
+        match lode_html::parse_xhtml(text) {
+            Ok(parsed) => return parsed,
+            Err(e) => return lode_html::parse_document(&xml_error_page(&e, url)),
+        }
+    }
+    lode_html::parse_document(text)
+}
+
+/// The "XML Parsing Error" document: the message and the position, no part of the page. Every
+/// dynamic value is escaped as text.
+pub(crate) fn xml_error_page(error: &lode_html::XmlError, url: &Url) -> String {
+    let mut html = String::from(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>XML Parsing Error</title>\
+         <style>body{font-family:sans-serif;margin:48px auto;max-width:640px;color:#333}\
+         h1{font-size:24px}code{word-break:break-all}</style></head>\
+         <body id=\"xml-error\"><h1>XML Parsing Error</h1><p>This page contains the following error:</p><p>",
+    );
+    escape_html_into(&error.message, &mut html);
+    html.push_str("</p><p>Line ");
+    html.push_str(&error.line.to_string());
+    html.push_str(", column ");
+    html.push_str(&error.column.to_string());
+    html.push_str(" of <code>");
+    escape_html_into(url.as_str(), &mut html);
+    html.push_str("</code></p></body></html>");
+    html
+}
+
+/// Whether a document of this kind is parsed as XML (see [`is_xml_mime`]).
+pub(crate) fn is_xml_kind(kind: &DocumentType) -> bool {
+    matches!(kind, DocumentType::Other(m) if is_xml_mime(m))
 }
 
 pub(crate) fn load_error_of_fetch(e: FetchError) -> LoadError {
@@ -556,9 +618,9 @@ pub(crate) fn error_page_html(failed_url: &str, error: &LoadError) -> String {
 /// Decodes a fetched document by its sniffed type: HTML renders as is, plain text becomes a
 /// `<pre>` document, everything else is `NotRenderable` (images are handled before, see
 /// `image_document`; other types are downloads, see `fetch_document`, so in practice they never
-/// get here). The
-/// charset parameter of the header is not used yet: the encoding is sniffed from the bytes (BOM,
-/// then `<meta>` prescan, then UTF-8) as for `file:`.
+/// get here). XHTML (and `application/xml` with an XHTML root) is decoded by its XML
+/// declaration ([`lode_html::decode_xml`]). The charset parameter of the header is not used yet:
+/// the encoding is sniffed from the bytes (BOM, then `<meta>` prescan, then UTF-8) as for `file:`.
 pub(crate) fn decode_document(doc: &FetchedDocument) -> Result<(String, Encoding), LoadError> {
     match &doc.kind {
         DocumentType::Html => Ok(lode_html::decode(&doc.body)),
@@ -566,8 +628,11 @@ pub(crate) fn decode_document(doc: &FetchedDocument) -> Result<(String, Encoding
             let (text, encoding) = lode_html::decode(&doc.body);
             Ok((plain_text_document(&text), encoding))
         }
-        DocumentType::Other(mime) if mime == "application/xhtml+xml" => {
-            Ok(lode_html::decode(&doc.body))
+        DocumentType::Other(mime) if is_xml_mime(mime) => {
+            if xml_is_not_xhtml(mime, &doc.body) {
+                return Err(LoadError::NotRenderable { mime: mime.clone() });
+            }
+            Ok(lode_html::decode_xml(&doc.body))
         }
         DocumentType::Other(mime) => Err(LoadError::NotRenderable { mime: mime.clone() }),
         // `DocumentType` is non_exhaustive.

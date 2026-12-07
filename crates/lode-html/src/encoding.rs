@@ -533,8 +533,12 @@ fn from_label_bytes(label: &[u8]) -> Option<Encoding> {
 /// the encoding that was used. Never fails: malformed input becomes U+FFFD.
 pub fn decode(bytes: &[u8]) -> (String, Encoding) {
     let (encoding, bom_len) = sniff(bytes);
-    let body = &bytes[bom_len..];
-    let text = match encoding {
+    (decode_as(&bytes[bom_len..], encoding), encoding)
+}
+
+/// Decodes `body` (no BOM) as `encoding`. Never fails: malformed input becomes U+FFFD.
+pub fn decode_as(body: &[u8], encoding: Encoding) -> String {
+    match encoding {
         Encoding::Utf8 => decode_utf8(body),
         Encoding::Utf16Le => decode_utf16(body, false),
         Encoding::Utf16Be => decode_utf16(body, true),
@@ -547,8 +551,7 @@ pub fn decode(bytes: &[u8]) -> (String, Encoding) {
         Encoding::Replacement => multi_byte::decode_replacement(body),
         Encoding::XUserDefined => multi_byte::decode_x_user_defined(body),
         e => decode_single_byte(body, e),
-    };
-    (text, encoding)
+    }
 }
 
 /// The encoding for `bytes` and the length of the BOM to skip (0 when there is none).

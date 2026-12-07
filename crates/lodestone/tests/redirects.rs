@@ -429,7 +429,10 @@ fn xhtml_still_renders_and_other_types_do_not() {
         "http://a.test/x",
         200,
         &[("Content-Type", "application/xhtml+xml")],
-        b"<title>X</title><p>x</p>",
+        // Parsed as XML now, so the body has to be a well-formed XHTML document (the HTML-parser
+        // version of this test sent the fragment `<title>X</title><p>x</p>`).
+        b"<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>X</title></head>\
+          <body><p>x</p></body></html>",
     );
     mock.respond(
         "http://a.test/j",

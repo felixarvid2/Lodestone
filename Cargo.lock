@@ -1331,6 +1331,7 @@ name = "lode-html"
 version = "0.1.0"
 dependencies = [
  "lode-dom",
+ "roxmltree",
 ]
 
 [[package]]
