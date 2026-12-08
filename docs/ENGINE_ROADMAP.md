@@ -23,7 +23,7 @@ Last updated: 2026-12-08
 | 3 | CSS and style | **Implemented** (minimal scope) |
 | 4 | Layout | **Implemented** (minimal scope; block and inline layout) |
 | 5 | Paint and render (tiny-skia; wgpu evaluation later) | **Implemented** (minimal scope; CPU only) |
-| 6 | Resource loading, navigation, input, security boundaries | **Implemented** (partial; M3.0 to M3.12 done, including the phase 6 security review M3.12). Loading: async navigation, redirects, MIME sniffing, session history, `http(s)` through `http-client` (the shell enables the network only with `--allow-network`), external style sheets and `@import`, images (PNG, JPEG, GIF first frame, WebP), web fonts (WOFF, WOFF2), an opt-in memory HTTP cache and cookie jar, CSP, CORS and `Referrer-Policy` (partial), mixed content blocking. Input: hit testing, focus and keyboard navigation, `:hover`/`:active`/`:focus-visible` from real state, scroll containers and overlay scrollbars, text selection, form controls with GET and POST submission, find in page, zoom, `<iframe>` (parts 1 to 3c and 3f to 3h). Not done: HTTP `Content-Type` charsets, SVG images, `multipart/form-data`, clipboard and download handling in the shell, `<iframe>` parts 3d, 3e and 3i. See [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md) |
+| 6 | Resource loading, navigation, input, security boundaries | **Implemented** (partial; M3.0 to M3.12 done, including the phase 6 security review M3.12). Loading: async navigation, redirects, MIME sniffing, session history, `http(s)` through `http-client` (the shell enables the network only with `--allow-network`), external style sheets and `@import`, images (PNG, JPEG, GIF first frame, WebP), web fonts (WOFF, WOFF2), an opt-in memory HTTP cache and cookie jar, CSP, CORS and `Referrer-Policy` (partial), mixed content blocking. Input: hit testing, focus and keyboard navigation, `:hover`/`:active`/`:focus-visible` from real state, scroll containers and overlay scrollbars, text selection, form controls with GET and POST submission, find in page, zoom, `<iframe>` (parts 1 to 3d-2 and 3f to 3h). Not done: HTTP `Content-Type` charsets, SVG images, `multipart/form-data`, clipboard and download handling in the shell, `<iframe>` parts 3e and 3i. See [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md) |
 | 7 | JavaScript (evaluate Boa; DOM bindings) | **Partial**. The Boa gate (D11) passed with caveats; `lodestone` runs inline classic `<script>` elements while parsing behind `EngineConfig::scripting` (off by default, D16) with a minimal `console`, error events and the core DOM bindings (D17: interfaces, lookup, selectors, tree mutation) and CSSOM basics (`getBoundingClientRect`, `getComputedStyle`, a forced flush from script). Timers, `requestAnimationFrame`, `queueMicrotask`, `performance.now()` and unhandled-rejection reports run from `View::pump`. Events: `EventTarget`, `Event` and the mouse/keyboard/focus/input/custom interfaces, listeners and `on*` handlers, input dispatch with `preventDefault`. Not done: external scripts, the rest of the DOM API, the sandbox |
 | 8 | Ferrite integration (opt-in engine after M3, see D14) | **Planned** (not started; the phase 6 security review it waits on is done) |
 
@@ -1206,7 +1206,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
       padding and also contains the captions; anonymous tables inherit `border-spacing` and
       `border-collapse` from their parent).
 - Replaced elements: `<img>` is **Implemented** (phase 6, M3.7, `http(s)` images asynchronous);
-  `<iframe>` is **Implemented, partial** (parts 1 to 3c, see below); other replaced elements (`video`,
+  `<iframe>` is **Implemented, partial** (parts 1 to 3d-2, see below); other replaced elements (`video`,
   `canvas`, `svg`) are **Planned**.
   - An `<img>` generates one replaced box without children or `::before` / `::after`, whatever its
     `display`: atomic inline by default (baseline on the bottom margin edge, laid out by the
@@ -1261,7 +1261,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - Not supported: `usemap`, EXIF-independent
     `image-orientation` (the EXIF orientation is always applied), the size keywords (`min-content`
     ...) on an image.
-  - `<iframe>` (`lodestone::frames`, parts 1 to 3c, **Implemented, partial**): a replaced box
+  - `<iframe>` (`lodestone::frames`, parts 1 to 3d-2, **Implemented, partial**): a replaced box
     (`ControlMark::Frame`, `display: inline` is atomic inline) with the natural size 300 x 150
     px and no natural ratio (a lone `width` leaves the height 150), the UA border `2px inset`,
     `width` / `height` attributes as presentational hints and CSS sizing as for `<img>`, no
@@ -1318,6 +1318,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `tabindex` values first across all documents, then `0` and links; focus scrolls the element
     through its frame and the page (the page aligns the outermost iframe, a documented
     simplification) and matches `:focus-visible` in the frame.
+    Parts 3d-1 and 3d-2: with `EngineConfig::show_scrollbars` on, a frame's document paints
+    its own overlay scrollbars at the page's geometry: a viewport bar at the right edge of the
+    frame's content box when the document is taller than the frame, with the root element's
+    `scrollbar-width` and `scrollbar-color`, and a bar per axis for each of the frame's scroll
+    containers whose `overflow` is `scroll` or that overflows with `auto`, with that container's
+    `scrollbar-width`, `scrollbar-color`, corner gap and transformed-box rule. They are the last
+    items of the frame's display list (above the frame's content, nested frames included, inside
+    the page's frame clip); a press pages that track or drags the thumb to scroll the frame's own
+    scroll or that container, and never focuses, selects, activates or hovers what is under it,
+    and a drag keeps acting on the bar when the pointer leaves the frame. The page's bars are hit
+    first, then each frame's own from the outermost inward.
+    `View::scrollbars` still reports the page's bars only.
     Parts 3f to 3h: a frame's own `@font-face` faces (declared by its own sheets, loaded through
     the frame's policy, base URL, CSP and referrer, fetched on the worker pool and waited for by
     `LoadFinished` like the page's; the face lives in a context linked to the page's, so it never
@@ -1328,13 +1340,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     document, the page down to the parent; a blocked frame stays empty and is reported with
     `ResourceBlocked`; it supersedes `X-Frame-Options`).
   - `<iframe>` not supported: scripts and `sandbox` (parsed, no effect: no script runs
-    in a frame document, even with `EngineConfig::scripting`), `allow`, frame history, forms (submission and keys), `<area>` and downloads from
-    a frame's link, a fragment on a navigated frame's URL (dropped), `loading`, selection and
-    find, scrollbars inside a frame, the horizontal offset of a frame (its own containers do
-    scroll horizontally), `frame-ancestors` for `data:`, `file:` and `srcdoc` frames (they have
-    no response headers), a `display: none` iframe (no box, no load), a frame's own `<link>`
-    sheets on the worker pool (they load on the embedder thread), and the frame's image counts
-    in `View::image_stats` / `font_stats` (those report the page).
+    in a frame document, even with `EngineConfig::scripting`), `allow`, frame history, forms
+    (submission and keys), `<area>` and downloads from a frame's link, a fragment on a
+    navigated frame's URL (dropped), `loading`, selection and find, the horizontal offset of a
+    frame (its own containers scroll horizontally), `frame-ancestors` for `data:`, `file:` and
+    `srcdoc` frames (they have no response headers), a `display: none` iframe (no box, no
+    load), a frame's own `<link>` sheets on the worker pool (they load on the embedder
+    thread), and the frame's image counts in `View::image_stats` / `font_stats` (those report
+    the page).
 
 ### Paint
 
@@ -2223,7 +2236,7 @@ Next, in order:
    incremental relayout (today every change but a background colour relays out the whole
    document), needed for scripts and animations.
 3. The remaining phase 6 gaps: HTTP `Content-Type` charsets, SVG images, `multipart/form-data`,
-   `<iframe>` parts 3d, 3e and 3i, clipboard and download handling in the shell.
+   `<iframe>` parts 3e and 3i, clipboard and download handling in the shell.
 4. Ferrite integration (phase 8, D14) as an opt-in engine for static sites, once approved.
 5. Conformance: raise the WPT CSS pass count (weakest: `css-position`, `css-grid`, `css-sizing`,
    `selectors`, `css-transforms`) and add other WPT suites (DOM, HTML).

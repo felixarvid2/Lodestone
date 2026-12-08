@@ -126,6 +126,10 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
   512), and CDATA sections and NULL characters cannot recurse. `foreign_content_is_bounded` covers
   2 048 nested SVG elements, 10 000 breakout tags, unterminated CDATA and huge foreign attribute
   sets under a 20 s budget.
+- Frame scrollbars are bounded work per frame (a viewport bar and one bar per scroll container, 1 024 containers at most, and a constant number of items), and
+  `crates/lodestone/tests/iframes_scrollbars.rs` feeds a 10^8 px frame document, a 100 000 px
+  frame and NaN / infinite pointer points through rendering, press, drag and release, asserting
+  no panic and a finite scroll offset.
 - Measured in release builds (2026-12-05, architecture review). HTML and CSS parsing stays linear:
   1M unclosed `(` in 0.23 s, 1M stray end tags in 0.14 s, 200k nested divs in 0.44 s.
 - Regressions found and fixed in the review, each with a measured before and after:

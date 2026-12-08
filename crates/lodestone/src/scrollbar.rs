@@ -35,6 +35,11 @@
 //! on the thumb it starts a drag (pointer moves scroll in proportion until the release), on the
 //! track it scrolls one visible size toward the press. Wheel and key input is unchanged.
 //! [`View::scrollbars`] reports the geometry.
+//!
+//! **Frames.** An `<iframe>` document paints its own viewport bar at the right edge of the
+//! frame's content box and a bar for each of its scroll containers (see `frames`); the page's
+//! bars are hit first, then each frame's bars from the outermost inward. A bar is identified by
+//! the [`BarHit`] (the iframe path and the scroll container).
 
 use std::collections::HashMap;
 
@@ -92,19 +97,45 @@ pub(crate) struct Bar {
     pub track_color: Color,
 }
 
-/// A thumb drag in progress.
-#[derive(Copy, Clone, Debug)]
+/// A scrollbar under the pointer: the document it is in and the box it belongs to.
+///
+/// An empty `path` is the page's document; otherwise each entry is the `<iframe>` element of
+/// the next document down (the outermost frame first), and the bar is in that innermost frame's
+/// document's scroll state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BarHit {
+    pub path: Vec<NodeId>,
+    /// The scroll container (`None`: the document's own viewport).
+    pub owner: Option<NodeId>,
+    pub vertical: bool,
+}
+
+/// A thumb drag in progress (see [`BarHit`] for the document).
+///
+/// The bar's track moves with its document's scroll offset (a viewport bar is painted at the
+/// scrolled position), so the drag is tracked in two spaces: the pointer's position along the
+/// axis from the track's start (`rel`) and its viewport position (`press`). The pointer's
+/// movement in viewport px is the thumb's movement along the track, whatever the scroll does.
+#[derive(Clone, Debug)]
 pub(crate) struct BarDrag {
-    owner: Option<NodeId>,
-    vertical: bool,
+    hit: BarHit,
     /// The pointer's distance from the thumb's start along the axis when it was pressed.
     grab: f32,
+    /// The pointer's position from the track's start along the axis at the press.
+    rel: f32,
+    /// The pointer's viewport position along the axis at the press.
+    press: f32,
 }
 
 impl BarDrag {
     /// The scroll container whose thumb is dragged (`None`: the viewport).
     pub(crate) fn owner(&self) -> Option<NodeId> {
-        self.owner
+        self.hit.owner
+    }
+
+    /// The iframe elements from the page down to the document the bar is in (empty: the page).
+    pub(crate) fn path(&self) -> &[NodeId] {
+        &self.hit.path
     }
 }
 
@@ -190,10 +221,15 @@ impl Bar {
         }
     }
 
-    /// The scroll offset for the thumb's start at `pos` (same coordinates as `track`).
-    fn offset_at(&self, pos: f32) -> f32 {
+    /// The thumb's start from the track's start.
+    fn thumb_rel(&self) -> f32 {
+        self.thumb_start() - self.axis_start()
+    }
+
+    /// The scroll offset for the thumb's start `rel` from the track's start.
+    fn offset_at_rel(&self, rel: f32) -> f32 {
         offset_for(
-            pos - self.axis_start(),
+            rel,
             self.track_len(),
             self.thumb_len(),
             inset_of(self.thickness()),
@@ -201,7 +237,7 @@ impl Bar {
         )
     }
 
-    fn items(&self, out: &mut Vec<DisplayItem>) {
+    pub(crate) fn items(&self, out: &mut Vec<DisplayItem>) {
         if let Some(c) = self.clip {
             if c.width <= 0.0 || c.height <= 0.0 {
                 return;
@@ -232,11 +268,11 @@ impl Bar {
     }
 }
 
-fn contains(r: Rect, x: f32, y: f32) -> bool {
+pub(crate) fn contains(r: Rect, x: f32, y: f32) -> bool {
     x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
 }
 
-fn colors(c: ScrollbarColor) -> (Color, Color) {
+pub(crate) fn colors(c: ScrollbarColor) -> (Color, Color) {
     match c {
         ScrollbarColor::Auto => (DEFAULT_THUMB, Color::TRANSPARENT),
         ScrollbarColor::Colors { thumb, track } => (thumb, track),
@@ -244,17 +280,23 @@ fn colors(c: ScrollbarColor) -> (Color, Color) {
 }
 
 /// Where a bar goes: its box's padding box, the clip around it and the box's scroll state.
-struct Place {
-    owner: Option<NodeId>,
-    port: Rect,
-    clip: Option<Rect>,
-    thickness: f32,
-    colors: (Color, Color),
+pub(crate) struct Place {
+    pub owner: Option<NodeId>,
+    pub port: Rect,
+    pub clip: Option<Rect>,
+    pub thickness: f32,
+    pub colors: (Color, Color),
 }
 
 /// One bar of the box `at`; `other` when the other axis has a bar too (the tracks then stop
 /// short of the corner).
-fn make_bar(at: &Place, vertical: bool, other: bool, offset: f32, max: f32) -> Option<Bar> {
+pub(crate) fn make_bar(
+    at: &Place,
+    vertical: bool,
+    other: bool,
+    offset: f32,
+    max: f32,
+) -> Option<Bar> {
     let (port, thickness) = (at.port, at.thickness);
     let corner = if other { thickness } else { 0.0 };
     let track = if vertical {
@@ -313,7 +355,7 @@ fn make_bar(at: &Place, vertical: bool, other: bool, offset: f32, max: f32) -> O
     })
 }
 
-fn thickness_of(w: ScrollbarWidth) -> Option<f32> {
+pub(crate) fn thickness_of(w: ScrollbarWidth) -> Option<f32> {
     match w {
         ScrollbarWidth::Auto => Some(THICKNESS),
         ScrollbarWidth::Thin => Some(THIN_THICKNESS),
@@ -440,12 +482,12 @@ impl View {
             .collect()
     }
 
-    /// The topmost bar under the viewport point, as `(owner, vertical)`.
-    fn bar_at(&self, x: f32, y: f32) -> Option<(Option<NodeId>, bool)> {
+    /// The topmost bar under the viewport point, with the pointer's position along its axis in
+    /// the bar's document coordinates. The page's bars come first (they paint above every
+    /// frame's); a frame's bars are then tried from the outermost frame inward, since a frame's
+    /// own bars paint above its content (nested frames included).
+    fn bar_at(&self, x: f32, y: f32) -> Option<(BarHit, f32)> {
         let page = self.page.as_ref()?;
-        if page.bars.is_empty() {
-            return None;
-        }
         let size = self.viewport.css_size();
         if !(x.is_finite() && y.is_finite())
             || x < 0.0
@@ -456,84 +498,107 @@ impl View {
             return None;
         }
         let (dx, dy) = (x, y + self.scroll_y);
-        let under = self
-            .locate(x, y)
-            .map(|(n, _, _)| page.container_chain(n, false));
-        page.bars.iter().rev().find_map(|b| {
-            if !contains(b.track, dx, dy) {
-                return None;
-            }
-            if let Some(owner) = b.owner {
-                if !b.clip.is_none_or(|c| contains(c, dx, dy)) {
-                    return None;
+        if !page.bars.is_empty() {
+            let under = self
+                .locate(x, y)
+                .map(|(n, _, _)| page.container_chain(n, false));
+            let found = page.bars.iter().rev().find(|b| {
+                if !contains(b.track, dx, dy) {
+                    return false;
                 }
-                // Only where the container's content is what is visible under the point.
-                if !under.as_ref().is_some_and(|chain| chain.contains(&owner)) {
-                    return None;
+                if let Some(owner) = b.owner {
+                    if !b.clip.is_none_or(|c| contains(c, dx, dy)) {
+                        return false;
+                    }
+                    // Only where the container's content is what is visible under the point.
+                    if !under.as_ref().is_some_and(|chain| chain.contains(&owner)) {
+                        return false;
+                    }
                 }
-            }
-            Some((b.owner, b.vertical))
-        })
-    }
-
-    fn bar_by_key(&self, owner: Option<NodeId>, vertical: bool) -> Option<Bar> {
-        self.page
-            .as_ref()?
-            .bars
-            .iter()
-            .find(|b| b.owner == owner && b.vertical == vertical)
-            .copied()
-    }
-
-    /// The pointer's position along the bar's axis, in the coordinates of `bar.track`.
-    fn pointer_on_axis(&self, bar: &Bar, x: f32, y: f32) -> f32 {
-        if bar.vertical { y + self.scroll_y } else { x }
-    }
-
-    /// Scrolls `owner` (the viewport for `None`) to `offset` on one axis.
-    fn scroll_bar_to(&mut self, owner: Option<NodeId>, vertical: bool, offset: f32) {
-        match owner {
-            None => self.scroll_page_by(offset - self.scroll_y),
-            Some(n) => {
-                let Some(page) = self.page.as_mut() else {
-                    return;
+                true
+            });
+            if let Some(b) = found {
+                let hit = BarHit {
+                    path: Vec::new(),
+                    owner: b.owner,
+                    vertical: b.vertical,
                 };
-                let before = page.offset(n);
-                let to = if vertical {
-                    (before.0, offset)
-                } else {
-                    (offset, before.1)
-                };
-                if page.set_offset(n, to).is_some_and(|now| now != before) {
-                    self.offsets_changed();
+                let pos = if b.vertical { dy } else { dx };
+                return Some((hit, pos));
+            }
+        }
+        let (element, local, _) = self.locate(x, y)?;
+        page.subframes.bar_at(element, local)
+    }
+
+    fn bar_by_key(&self, hit: &BarHit) -> Option<Bar> {
+        let page = self.page.as_ref()?;
+        if hit.path.is_empty() {
+            page.bars
+                .iter()
+                .find(|b| b.owner == hit.owner && b.vertical == hit.vertical)
+                .copied()
+        } else {
+            page.subframes.frame_bar(hit)
+        }
+    }
+
+    /// Scrolls the bar's box to `offset` on its axis.
+    fn scroll_bar_to(&mut self, hit: &BarHit, offset: f32) {
+        if hit.path.is_empty() {
+            match hit.owner {
+                None => self.scroll_page_by(offset - self.scroll_y),
+                Some(n) => {
+                    let Some(page) = self.page.as_mut() else {
+                        return;
+                    };
+                    let before = page.offset(n);
+                    let to = if hit.vertical {
+                        (before.0, offset)
+                    } else {
+                        (offset, before.1)
+                    };
+                    if page.set_offset(n, to).is_some_and(|now| now != before) {
+                        self.offsets_changed();
+                    }
                 }
             }
+            return;
+        }
+        // A frame's own scroll (its display list, and the page's copy of it, change).
+        let changed = self
+            .page
+            .as_mut()
+            .is_some_and(|page| page.subframes.scroll_bar_to(hit, offset));
+        if changed {
+            self.offsets_changed();
         }
     }
 
     /// A press on the bar at `(x, y)`; `true` when one is there (the press is then consumed).
     /// A primary press starts a drag on the thumb or pages on the track.
     pub(crate) fn scrollbar_press(&mut self, x: f32, y: f32, primary: bool) -> bool {
-        let Some((owner, vertical)) = self.bar_at(x, y) else {
+        let Some((hit, p)) = self.bar_at(x, y) else {
             return false;
         };
-        let Some(bar) = self.bar_by_key(owner, vertical) else {
+        let Some(bar) = self.bar_by_key(&hit) else {
             return false;
         };
         if !primary {
             return true;
         }
-        let p = self.pointer_on_axis(&bar, x, y);
-        let start = bar.thumb_start();
-        if p >= start && p < start + bar.thumb_len() {
+        let rel = p - bar.axis_start();
+        let start = bar.thumb_rel();
+        if rel >= start && rel < start + bar.thumb_len() {
             self.pointer.bar_drag = Some(BarDrag {
-                owner,
-                vertical,
-                grab: p - start,
+                hit,
+                grab: rel - start,
+                rel,
+                press: if bar.vertical { y } else { x },
             });
         } else {
-            let dir = if p < start { -1.0 } else { 1.0 };
-            self.scroll_bar_to(owner, vertical, bar.offset + dir * bar.page);
+            let dir = if rel < start { -1.0 } else { 1.0 };
+            self.scroll_bar_to(&hit, bar.offset + dir * bar.page);
         }
         true
     }
@@ -543,20 +608,23 @@ impl View {
         self.pointer.bar_drag.is_some()
     }
 
-    /// The pointer moved to `(x, y)` during a thumb drag.
+    /// The pointer moved to `(x, y)` during a thumb drag. The bar stays put in the viewport, so
+    /// its movement tracks the pointer's even when the pointer leaves the frame.
     pub(crate) fn scrollbar_drag(&mut self, x: f32, y: f32) {
-        let Some(drag) = self.pointer.bar_drag else {
-            return;
-        };
-        let Some(bar) = self.bar_by_key(drag.owner, drag.vertical) else {
-            self.pointer.bar_drag = None;
+        let Some(drag) = self.pointer.bar_drag.as_ref() else {
             return;
         };
         if !(x.is_finite() && y.is_finite()) {
             return;
         }
-        let pos = self.pointer_on_axis(&bar, x, y) - drag.grab;
-        self.scroll_bar_to(drag.owner, drag.vertical, bar.offset_at(pos));
+        let hit = drag.hit.clone();
+        let Some(bar) = self.bar_by_key(&hit) else {
+            self.pointer.bar_drag = None;
+            return;
+        };
+        let now = if bar.vertical { y } else { x };
+        let rel = drag.rel + (now - drag.press) - drag.grab;
+        self.scroll_bar_to(&hit, bar.offset_at_rel(rel));
     }
 
     /// Ends a drag; `true` when one was in progress.
