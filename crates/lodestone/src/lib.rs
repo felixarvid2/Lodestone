@@ -2996,6 +2996,7 @@ impl View {
             // `http(s)` frames are fetched on the pool when the embedder pumps; see `frames`.
             net: (self.load_mode == LoadMode::Deferred && self.net.fetcher.is_some())
                 .then(|| self.net.frame_net()),
+            show_scrollbars: self.engine_config.show_scrollbars,
         };
         let mut page = Page {
             url,
@@ -3113,6 +3114,11 @@ impl View {
             .into_iter()
             .flatten(),
         );
+        // A frame bar drag names its outermost `<iframe>` of the page's document; the frames
+        // below it are held by the frames themselves.
+        if let Some(d) = &p.bar_drag {
+            keep.extend(d.path().first().copied());
+        }
         if let Some(s) = &page.selection {
             keep.extend([s.anchor.node, s.focus.node]);
         }
