@@ -184,6 +184,7 @@ in its current state.
 - [docs/ENGINE_TESTING.md](docs/ENGINE_TESTING.md): test types and commands
 - [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md): threat model and controls
 - [docs/DECISIONS.md](docs/DECISIONS.md): design decisions and their consequences
+- [docs/COMPETITIVE_ENGINE_PLAN.md](docs/COMPETITIVE_ENGINE_PLAN.md): proposed plan from today to an engine that competes with Chromium
 
 ## Relationship to Ferrite
 
