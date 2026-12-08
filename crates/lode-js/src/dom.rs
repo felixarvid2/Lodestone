@@ -1,15 +1,17 @@
 //! Script wrappers over a [`lode_dom::Document`] (the "JS wrappers" section of
-//! `docs/design/INVALIDATION_AND_NODE_IDS.md`). Not wired into `lodestone`: nothing but this
-//! crate's tests creates a wrapper, and pages do not run scripts.
+//! `docs/design/INVALIDATION_AND_NODE_IDS.md`) and the core DOM interfaces built on them. Not
+//! wired into `lodestone` by this module: `JsContext::attach_document` is the only entry.
+//! How to add a binding: `docs/design/JS_BINDINGS.md`.
 //!
 //! # Shape
 //!
 //! The document sits behind `Rc<RefCell<Document>>`, shared between the host and the wrappers.
 //! A wrapper is a native object holding the node's [`NodeId`] (index and generation) and a handle
 //! to that document; it owns no tree data. Every access goes through [`Document::get`], so a
-//! wrapper whose node was freed throws a JS `Error` ("InvalidStateError: ...") and never reads a
+//! wrapper whose node was freed throws a `DOMException` (`InvalidStateError`) and never reads a
 //! slot that was reused. The document is borrowed only inside native calls, never across a call
-//! back into script, and a borrow that fails (the host holds the document) is a JS error too.
+//! back into script, and a borrow that fails (the host holds the document) is an
+//! `InvalidStateError` too.
 //!
 //! # Identity
 //!
@@ -36,39 +38,70 @@
 //!    next sweep the pin is still held: the node is kept a little longer, never freed too early.
 //!
 //! Pins are counted, so a wrapper that is finalized and re-created before a sweep leaves the node
-//! pinned exactly once.
+//! pinned exactly once. A collection object (`HTMLCollection`, `NodeList`) pins what it needs to
+//! stay valid (the root of a live collection, every node of a static one) and releases those
+//! pins through the same list.
 //!
-//! # Bindings
+//! # Interfaces
 //!
-//! Only these exist; everything else is `undefined`:
+//! Prototype chains (constructors are global, calling one throws `TypeError: Illegal
+//! constructor`):
+//!
+//! ```text
+//! HTMLElement.prototype -> Element.prototype  -> Node.prototype -> Object.prototype
+//! Text.prototype, Comment.prototype -> CharacterData.prototype  -> Node.prototype
+//! Document.prototype, DocumentType.prototype                    -> Node.prototype
+//! HTMLCollection.prototype, NodeList.prototype                  -> Object.prototype
+//! DOMException.prototype                                        -> Error.prototype
+//! ```
 //!
 //! | Where | Members |
 //! |---|---|
-//! | global | `document` (the wrapper of the document node; read-only, not enumerable) |
-//! | every node | `nodeType`, `nodeName`, `parentNode`, `firstChild`, `nextSibling`, `textContent` (getter only) |
-//! | `document` | `documentElement`, `getElementById(id)` |
-//! | elements | `getAttribute(name)`, `setAttribute(name, value)`, `removeAttribute(name)` |
+//! | global | `window`, `self` (the global object, so `window === globalThis`), `document`; the interface objects above; `DOMException` |
+//! | `Node` | constants `ELEMENT_NODE` ... `NOTATION_NODE`; `nodeType`, `nodeName`, `parentNode`, `firstChild`, `nextSibling`, `textContent` (get and set); `appendChild`, `insertBefore`, `removeChild`, `replaceChild` |
+//! | `Element` | `getAttribute`, `setAttribute`, `removeAttribute`, `getElementsByTagName`, `getElementsByClassName`, `querySelector`, `querySelectorAll`, `remove` |
+//! | `CharacterData`, `DocumentType` | `remove` |
+//! | `Document` | `documentElement`, `getElementById`, `getElementsByTagName`, `getElementsByClassName`, `querySelector`, `querySelectorAll`, `createElement`, `createTextNode`, `createComment` |
+//! | `HTMLCollection` | `length`, `item`, indexed access, iteration (a live view) |
+//! | `NodeList` | `length`, `item`, indexed access, `forEach`, `values`, iteration (a static list) |
 //!
-//! Deliberate deviations: there are no constructors or prototype globals (`Node`, `Element`), no
-//! `instanceof`, no events, no collections or `NodeList`s, and `textContent` cannot be assigned.
+//! Deliberate deviations: no `EventTarget` (events come next, see the guide), no
+//! `DocumentFragment`, `Attr`, `ownerDocument`, `parentElement`, `childNodes`, `lastChild`,
+//! `previousSibling` or `children`; wrappers of nodes that are neither element, text, comment,
+//! document nor doctype (processing instructions, template contents) use `Node.prototype`;
 //! `firstChild` of a `template` is `null` (the template contents fragment is not exposed as a
-//! child). `getElementById` does not search template contents and scans at most
-//! [`MAX_ID_SCAN`] nodes. Attribute mutations are capped ([`MAX_ATTR_NAME_BYTES`],
-//! [`MAX_ATTR_VALUE_BYTES`], [`MAX_ATTRS_PER_ELEMENT`]) and go through
-//! [`Document::set_attribute`] / [`Document::remove_attribute`], so the mutation log sees them.
+//! child). Lookups do not search template contents. Collections do not support named access or
+//! `Object.keys`; iteration walks a snapshot taken when the iterator is created.
+//!
+//! # Caps
+//!
+//! [`MAX_ID_SCAN`], [`MAX_ATTR_NAME_BYTES`], [`MAX_ATTR_VALUE_BYTES`], [`MAX_ATTRS_PER_ELEMENT`]
+//! (attributes), [`MAX_DOC_NODES`] (live nodes a script can grow the document to),
+//! [`MAX_TEXT_BYTES`] (one text or comment node), [`MAX_TREE_DEPTH`] (nesting a script can
+//! build) and [`MAX_SELECTOR_BYTES`]. All mutations go through [`Document`]'s mutation API, so
+//! the mutation log sees them.
 
-use std::cell::RefCell;
+mod collections;
+mod errors;
+mod interfaces;
+mod lookup;
+mod node;
+mod tree;
+
+use std::cell::{Ref, RefCell, RefMut};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use boa_engine::object::ObjectInitializer;
+use boa_engine::object::ConstructorBuilder;
 use boa_engine::property::Attribute;
 use boa_engine::{
-    Context, JsData, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction,
+    Context, JsData, JsError, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction,
     js_string,
 };
 use boa_gc::{Finalize, Gc, GcRefCell, Trace, WeakGc};
 use lode_dom::{Document, Namespace, NodeData, NodeId};
+
+pub(crate) use errors::describe as describe_exception;
 
 /// Most nodes `getElementById` looks at.
 pub const MAX_ID_SCAN: usize = 1_000_000;
@@ -78,6 +111,17 @@ pub const MAX_ATTR_NAME_BYTES: usize = 1024;
 pub const MAX_ATTR_VALUE_BYTES: usize = 1 << 20;
 /// Most attributes `setAttribute` lets an element hold.
 pub const MAX_ATTRS_PER_ELEMENT: usize = 1024;
+/// Most live nodes (counting detached ones the host has not collected yet) the document may hold
+/// when script creates another; `createElement` and friends then throw `QuotaExceededError`.
+pub const MAX_DOC_NODES: usize = 1_000_000;
+/// Longest text or comment data script can create or set, in bytes.
+pub const MAX_TEXT_BYTES: usize = 1 << 24;
+/// Deepest tree script can build, counted in nodes on the longest root-to-leaf path (the HTML
+/// parser's open-element stack cap is 512, and layout is recursive); an insertion that would
+/// exceed it throws `HierarchyRequestError`.
+pub const MAX_TREE_DEPTH: usize = 512;
+/// Longest selector text `querySelector` and `querySelectorAll` accept, in bytes.
+pub const MAX_SELECTOR_BYTES: usize = 1 << 16;
 
 /// The weakly referenced part of a wrapper: a cell that points back at the wrapper object.
 #[derive(Trace, Finalize)]
@@ -85,17 +129,25 @@ struct WrapCell {
     obj: GcRefCell<Option<JsObject>>,
 }
 
+/// The prototype objects the wrappers and the host-created objects need.
 struct Protos {
     node: JsObject,
     element: JsObject,
+    html_element: JsObject,
+    text: JsObject,
+    comment: JsObject,
     document: JsObject,
+    doctype: JsObject,
+    dom_exception: JsObject,
+    html_collection: JsObject,
+    node_list: JsObject,
 }
 
 /// What the wrappers of one document share. See the module documentation.
 pub(crate) struct Shared {
     doc: Rc<RefCell<Document>>,
     map: RefCell<HashMap<NodeId, WeakGc<WrapCell>>>,
-    /// Nodes whose wrapper was finalized and whose pin is still held.
+    /// Nodes whose wrapper (or collection) was finalized and whose pin is still held.
     released: RefCell<Vec<NodeId>>,
     protos: Protos,
 }
@@ -126,6 +178,40 @@ impl Shared {
     pub(crate) fn map_len(&self) -> usize {
         self.map.borrow().len()
     }
+
+    /// A `DOMException` named `name`, ready to throw.
+    fn exc(&self, name: &str, message: impl Into<String>) -> JsError {
+        errors::exception(&self.protos.dom_exception, name, message)
+    }
+
+    fn stale(&self) -> JsError {
+        self.exc("InvalidStateError", "the node no longer exists")
+    }
+
+    fn busy(&self) -> JsError {
+        self.exc(
+            "InvalidStateError",
+            "the document is being modified by the host",
+        )
+    }
+
+    /// The document, for reading.
+    fn doc(&self) -> JsResult<Ref<'_, Document>> {
+        self.doc.try_borrow().map_err(|_| self.busy())
+    }
+
+    /// The document, for writing.
+    fn doc_mut(&self) -> JsResult<RefMut<'_, Document>> {
+        self.doc.try_borrow_mut().map_err(|_| self.busy())
+    }
+
+    /// Queues `ids` for unpinning at the next sweep (from a finalizer: never touches the
+    /// document).
+    fn release_later(&self, ids: &[NodeId]) {
+        if let Ok(mut r) = self.released.try_borrow_mut() {
+            r.extend_from_slice(ids);
+        }
+    }
 }
 
 /// The native data of a node wrapper.
@@ -143,34 +229,22 @@ struct NodeWrapper {
 impl Finalize for NodeWrapper {
     fn finalize(&self) {
         // Only record the id: see "Pins" in the module documentation.
-        if let Ok(mut r) = self.shared.released.try_borrow_mut() {
-            r.push(self.id);
-        }
+        self.shared.release_later(&[self.id]);
     }
 }
 
-fn illegal() -> boa_engine::JsError {
+fn illegal() -> JsError {
     JsNativeError::typ()
         .with_message("Illegal invocation")
         .into()
 }
 
-fn stale() -> boa_engine::JsError {
-    JsNativeError::error()
-        .with_message("InvalidStateError: the node no longer exists")
-        .into()
+fn type_error(message: impl Into<String>) -> JsError {
+    JsNativeError::typ().with_message(message.into()).into()
 }
 
-fn busy() -> boa_engine::JsError {
-    JsNativeError::error()
-        .with_message("InvalidStateError: the document is being modified by the host")
-        .into()
-}
-
-fn invalid_character(what: &str) -> boa_engine::JsError {
-    JsNativeError::error()
-        .with_message(format!("InvalidCharacterError: {what}"))
-        .into()
+fn invalid_character(shared: &Shared, what: &str) -> JsError {
+    shared.exc("InvalidCharacterError", what)
 }
 
 /// The node and shared state of a wrapper `this`.
@@ -180,11 +254,68 @@ fn this_wrapper(this: &JsValue) -> JsResult<(NodeId, Rc<Shared>)> {
     Ok((w.id, w.shared.clone()))
 }
 
+/// [`this_wrapper`] for a receiver that must be an element (`Illegal invocation` otherwise).
+fn this_element(this: &JsValue) -> JsResult<(NodeId, Rc<Shared>)> {
+    let (id, shared) = this_wrapper(this)?;
+    if read(&shared, id, |d| d.element(id).is_some())? {
+        Ok((id, shared))
+    } else {
+        Err(illegal())
+    }
+}
+
+/// [`this_wrapper`] for a receiver that must be the document node.
+fn this_document(this: &JsValue) -> JsResult<(NodeId, Rc<Shared>)> {
+    let (id, shared) = this_wrapper(this)?;
+    if read(&shared, id, |d| matches!(d.data(id), NodeData::Document))? {
+        Ok((id, shared))
+    } else {
+        Err(illegal())
+    }
+}
+
+/// [`this_wrapper`] for a receiver that must be an element or the document (the receivers of the
+/// lookup methods).
+fn this_parent_node(this: &JsValue) -> JsResult<(NodeId, Rc<Shared>)> {
+    let (id, shared) = this_wrapper(this)?;
+    if read(&shared, id, |d| {
+        matches!(d.data(id), NodeData::Document | NodeData::Element(_))
+    })? {
+        Ok((id, shared))
+    } else {
+        Err(illegal())
+    }
+}
+
+/// The node a method argument must be: a wrapper of the same document, else a `TypeError` (not a
+/// node) or `WrongDocumentError` (a node of another document).
+fn arg_node(shared: &Rc<Shared>, v: &JsValue, what: &str) -> JsResult<NodeId> {
+    let obj = v
+        .as_object()
+        .ok_or_else(|| type_error(format!("{what} is not of type 'Node'")))?;
+    let w = obj
+        .downcast_ref::<NodeWrapper>()
+        .ok_or_else(|| type_error(format!("{what} is not of type 'Node'")))?;
+    if !Rc::ptr_eq(&w.shared, shared) {
+        return Err(shared.exc("WrongDocumentError", "the node belongs to another document"));
+    }
+    Ok(w.id)
+}
+
+/// [`arg_node`] for a nullable parameter: `null` and `undefined` are `None`.
+fn arg_node_opt(shared: &Rc<Shared>, v: Option<&JsValue>, what: &str) -> JsResult<Option<NodeId>> {
+    match v {
+        None => Ok(None),
+        Some(v) if v.is_null_or_undefined() => Ok(None),
+        Some(v) => arg_node(shared, v, what).map(Some),
+    }
+}
+
 /// Reads the document for the node `id`; a freed node is a JS error.
 fn read<R>(shared: &Shared, id: NodeId, f: impl FnOnce(&Document) -> R) -> JsResult<R> {
-    let doc = shared.doc.try_borrow().map_err(|_| busy())?;
+    let doc = shared.doc()?;
     if doc.get(id).is_none() {
-        return Err(stale());
+        return Err(shared.stale());
     }
     Ok(f(&doc))
 }
@@ -198,12 +329,17 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
         return Ok(obj.into());
     }
     let proto = {
-        let mut doc = shared.doc.try_borrow_mut().map_err(|_| busy())?;
+        let mut doc = shared.doc_mut()?;
+        let p = &shared.protos;
         let proto = match doc.get(id).map(|n| n.data()) {
-            None => return Err(stale()),
-            Some(NodeData::Element(_)) => &shared.protos.element,
-            Some(NodeData::Document) => &shared.protos.document,
-            Some(_) => &shared.protos.node,
+            None => return Err(shared.stale()),
+            Some(NodeData::Element(e)) if e.namespace == Namespace::Html => &p.html_element,
+            Some(NodeData::Element(_)) => &p.element,
+            Some(NodeData::Text(_)) => &p.text,
+            Some(NodeData::Comment(_)) => &p.comment,
+            Some(NodeData::Document) => &p.document,
+            Some(NodeData::Doctype { .. }) => &p.doctype,
+            Some(NodeData::ProcessingInstruction { .. } | NodeData::TemplateContents) => &p.node,
         }
         .clone();
         doc.pin(id);
@@ -232,6 +368,7 @@ fn wrap_opt(shared: &Rc<Shared>, id: Option<NodeId>) -> JsResult<JsValue> {
     }
 }
 
+/// Argument `i` converted to a string (`undefined` becomes `"undefined"`, like WebIDL).
 fn arg_string(args: &[JsValue], i: usize, ctx: &mut Context) -> JsResult<String> {
     Ok(args
         .get(i)
@@ -241,245 +378,97 @@ fn arg_string(args: &[JsValue], i: usize, ctx: &mut Context) -> JsResult<String>
         .to_std_string_escaped())
 }
 
-fn node_type(data: &NodeData) -> u8 {
-    match data {
-        NodeData::Element(_) => 1,
-        NodeData::Text(_) => 3,
-        NodeData::ProcessingInstruction { .. } => 7,
-        NodeData::Comment(_) => 8,
-        NodeData::Document => 9,
-        NodeData::Doctype { .. } => 10,
-        NodeData::TemplateContents => 11,
+/// Argument `i` as a string, with the WebIDL `TypeError` when the call has fewer arguments.
+fn arg_string_required(
+    args: &[JsValue],
+    i: usize,
+    ctx: &mut Context,
+    method: &str,
+) -> JsResult<String> {
+    if args.len() <= i {
+        return Err(type_error(format!(
+            "Failed to execute '{method}': {} argument{} required, but only {} present.",
+            i + 1,
+            if i == 0 { "" } else { "s" },
+            args.len()
+        )));
     }
-}
-
-fn node_name(data: &NodeData) -> String {
-    match data {
-        // HTML elements report their upper-case tag name, others keep their case.
-        NodeData::Element(e) if e.namespace == Namespace::Html => e.name.to_ascii_uppercase(),
-        NodeData::Element(e) => e.name.clone(),
-        NodeData::Text(_) => "#text".into(),
-        NodeData::ProcessingInstruction { target, .. } => target.clone(),
-        NodeData::Comment(_) => "#comment".into(),
-        NodeData::Document => "#document".into(),
-        NodeData::Doctype { name, .. } => name.clone(),
-        NodeData::TemplateContents => "#document-fragment".into(),
-    }
-}
-
-fn text_content(doc: &Document, id: NodeId) -> Option<String> {
-    match doc.data(id) {
-        NodeData::Document | NodeData::Doctype { .. } => None,
-        NodeData::Element(_) | NodeData::TemplateContents => Some(doc.text_content(id)),
-        NodeData::Text(t) | NodeData::Comment(t) => Some(t.clone()),
-        NodeData::ProcessingInstruction { data, .. } => Some(data.clone()),
-    }
+    arg_string(args, i, ctx)
 }
 
 fn string_or_null(s: Option<String>) -> JsValue {
     s.map_or(JsValue::null(), |s| JsString::from(s.as_str()).into())
 }
 
-/// `link` getters: the node `pick` selects from the node's links, wrapped, or `null`.
-fn link(
-    this: &JsValue,
-    pick: impl FnOnce(&Document, NodeId) -> Option<NodeId>,
-) -> JsResult<JsValue> {
-    let (id, shared) = this_wrapper(this)?;
-    let target = read(&shared, id, |d| pick(d, id))?;
-    wrap_opt(&shared, target)
-}
-
-fn require_element(shared: &Shared, id: NodeId) -> JsResult<()> {
-    if read(shared, id, |d| d.element(id).is_some())? {
-        Ok(())
-    } else {
-        Err(illegal())
-    }
-}
-
-/// A name that cannot start an attribute in markup: empty, too long, or with a character that
-/// ends or splits names (a deliberate subset of the DOM "valid name" check).
-fn valid_attr_name(name: &str) -> Result<(), &'static str> {
-    if name.is_empty() {
-        return Err("the attribute name is empty");
-    }
-    if name.len() > MAX_ATTR_NAME_BYTES {
-        return Err("the attribute name is too long");
-    }
-    let bad = |c: char| {
-        c.is_ascii_whitespace() || c.is_control() || matches!(c, '/' | '>' | '<' | '=' | '"' | '\'')
-    };
-    if name.chars().any(bad) {
-        return Err("the attribute name contains a forbidden character");
-    }
-    if name.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '.')) {
-        return Err("the attribute name starts with a forbidden character");
-    }
-    Ok(())
-}
-
-fn get_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (id, shared) = this_wrapper(this)?;
-    require_element(&shared, id)?;
-    let name = arg_string(args, 0, ctx)?;
-    let v = read(&shared, id, |d| {
-        d.element(id).and_then(|e| e.attr(&name)).map(str::to_owned)
-    })?;
-    Ok(string_or_null(v))
-}
-
-fn set_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (id, shared) = this_wrapper(this)?;
-    require_element(&shared, id)?;
-    let name = arg_string(args, 0, ctx)?;
-    let value = arg_string(args, 1, ctx)?;
-    valid_attr_name(&name).map_err(invalid_character)?;
-    if value.len() > MAX_ATTR_VALUE_BYTES {
-        return Err(JsNativeError::range()
-            .with_message("the attribute value is too long")
-            .into());
-    }
-    let mut doc = shared.doc.try_borrow_mut().map_err(|_| busy())?;
-    let Some(e) = doc.element(id) else {
-        return Err(stale());
-    };
-    if e.attrs.len() >= MAX_ATTRS_PER_ELEMENT && e.attr(&name).is_none() {
-        return Err(JsNativeError::range()
-            .with_message("the element has too many attributes")
-            .into());
-    }
-    doc.set_attribute(id, &name, value);
-    Ok(JsValue::undefined())
-}
-
-fn remove_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (id, shared) = this_wrapper(this)?;
-    require_element(&shared, id)?;
-    let name = arg_string(args, 0, ctx)?;
-    let mut doc = shared.doc.try_borrow_mut().map_err(|_| busy())?;
-    if doc.get(id).is_none() {
-        return Err(stale());
-    }
-    doc.remove_attribute(id, &name);
-    Ok(JsValue::undefined())
-}
-
-fn get_element_by_id(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (id, shared) = this_wrapper(this)?;
-    let wanted = arg_string(args, 0, ctx)?;
-    if wanted.is_empty() {
-        return Ok(JsValue::null());
-    }
-    let found = read(&shared, id, |d| {
-        d.descendants(id).take(MAX_ID_SCAN).find(|&n| {
-            d.element(n)
-                .is_some_and(|e| e.id() == Some(wanted.as_str()))
-                && !d.in_template_contents(n)
-        })
-    })?;
-    wrap_opt(&shared, found)
-}
-
+/// The signature of a native method or accessor.
 type Native = fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>;
 
-fn getter(ctx: &Context, f: Native) -> boa_engine::object::builtins::JsFunction {
-    NativeFunction::from_fn_ptr(f).to_js_function(ctx.realm())
+/// An interface being defined: the helpers below add members to it.
+type Builder<'a> = ConstructorBuilder<'a>;
+
+/// Adds the method `name` (`length` declared parameters) to the interface's prototype.
+fn method(b: &mut Builder<'_>, name: &'static str, length: usize, f: Native) {
+    b.method(NativeFunction::from_fn_ptr(f), JsString::from(name), length);
 }
 
-/// Builds the prototypes, wraps the document node and defines the global `document`.
-pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult<Rc<Shared>> {
-    let root = doc.try_borrow().map_err(|_| busy())?.root();
-
-    let mut node_accessors: Vec<(JsString, Native)> = Vec::new();
-    node_accessors.push((js_string!("nodeType"), |this, _, _| {
-        let (id, shared) = this_wrapper(this)?;
-        read(&shared, id, |d| JsValue::from(node_type(d.data(id))))
-    }));
-    node_accessors.push((js_string!("nodeName"), |this, _, _| {
-        let (id, shared) = this_wrapper(this)?;
-        read(&shared, id, |d| {
-            JsValue::from(JsString::from(node_name(d.data(id)).as_str()))
-        })
-    }));
-    node_accessors.push((js_string!("parentNode"), |this, _, _| {
-        link(this, |d, id| d.node(id).parent())
-    }));
-    node_accessors.push((js_string!("firstChild"), |this, _, _| {
-        link(this, |d, id| {
-            d.node(id)
-                .first_child()
-                .filter(|&c| !matches!(d.data(c), NodeData::TemplateContents))
-        })
-    }));
-    node_accessors.push((js_string!("nextSibling"), |this, _, _| {
-        link(this, |d, id| d.node(id).next_sibling())
-    }));
-    node_accessors.push((js_string!("textContent"), |this, _, _| {
-        let (id, shared) = this_wrapper(this)?;
-        read(&shared, id, |d| string_or_null(text_content(d, id)))
-    }));
-    let mut b = ObjectInitializer::new(ctx);
-    for (name, f) in node_accessors {
-        let g = getter(b.context(), f);
-        b.accessor(name, Some(g), None, Attribute::CONFIGURABLE);
-    }
-    let node = b.build();
-
-    let mut b = ObjectInitializer::new(ctx);
-    b.function(
-        NativeFunction::from_fn_ptr(get_attribute),
-        js_string!("getAttribute"),
-        1,
-    )
-    .function(
-        NativeFunction::from_fn_ptr(set_attribute),
-        js_string!("setAttribute"),
-        2,
-    )
-    .function(
-        NativeFunction::from_fn_ptr(remove_attribute),
-        js_string!("removeAttribute"),
-        1,
-    );
-    let element = b.build();
-    element.set_prototype(Some(node.clone()));
-
-    let mut b = ObjectInitializer::new(ctx);
-    let g = getter(b.context(), |this, _, _| {
-        let (id, shared) = this_wrapper(this)?;
-        let el = read(&shared, id, Document::document_element)?;
-        wrap_opt(&shared, el)
-    });
+/// Adds a read-only accessor to the interface's prototype.
+fn getter(b: &mut Builder<'_>, name: &'static str, get: Native) {
+    let g = NativeFunction::from_fn_ptr(get).to_js_function(b.context().realm());
     b.accessor(
-        js_string!("documentElement"),
+        JsString::from(name),
         Some(g),
         None,
-        Attribute::CONFIGURABLE,
-    )
-    .function(
-        NativeFunction::from_fn_ptr(get_element_by_id),
-        js_string!("getElementById"),
-        1,
+        Attribute::CONFIGURABLE | Attribute::ENUMERABLE,
     );
-    let document = b.build();
-    document.set_prototype(Some(node.clone()));
+}
 
+/// Adds a read-write accessor to the interface's prototype.
+fn accessor(b: &mut Builder<'_>, name: &'static str, get: Native, set: Native) {
+    let g = NativeFunction::from_fn_ptr(get).to_js_function(b.context().realm());
+    let s = NativeFunction::from_fn_ptr(set).to_js_function(b.context().realm());
+    b.accessor(
+        JsString::from(name),
+        Some(g),
+        Some(s),
+        Attribute::CONFIGURABLE | Attribute::ENUMERABLE,
+    );
+}
+
+/// Builds the interface objects, wraps the document node and defines the globals `document`,
+/// `window` and `self`.
+pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult<Rc<Shared>> {
+    let root = doc
+        .try_borrow()
+        .map_err(|_| {
+            JsError::from(
+                JsNativeError::error()
+                    .with_message("InvalidStateError: the document is being modified by the host"),
+            )
+        })?
+        .root();
+    let protos = interfaces::install(ctx)?;
     let shared = Rc::new(Shared {
         doc,
         map: RefCell::new(HashMap::new()),
         released: RefCell::new(Vec::new()),
-        protos: Protos {
-            node,
-            element,
-            document,
-        },
+        protos,
     });
     let doc_obj = wrap(&shared, root)?;
     ctx.register_global_property(
         js_string!("document"),
         doc_obj,
         Attribute::READONLY | Attribute::NON_ENUMERABLE | Attribute::PERMANENT,
+    )?;
+    let global = ctx.global_object();
+    ctx.register_global_property(
+        js_string!("window"),
+        global.clone(),
+        Attribute::READONLY | Attribute::NON_ENUMERABLE | Attribute::PERMANENT,
+    )?;
+    ctx.register_global_property(
+        js_string!("self"),
+        global,
+        Attribute::WRITABLE | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
     )?;
     Ok(shared)
 }

@@ -1347,6 +1347,7 @@ version = "0.1.0"
 dependencies = [
  "boa_engine",
  "boa_gc",
+ "lode-css",
  "lode-dom",
 ]
 

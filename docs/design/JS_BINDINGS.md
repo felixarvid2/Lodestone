@@ -1,0 +1,190 @@
+# Adding a JavaScript binding (`lode-js`, D17)
+
+Status: written 2026-12-08 with the core DOM bindings (ADR D17 in [../DECISIONS.md](../DECISIONS.md)).
+Read [JS_GATE.md](JS_GATE.md) for the engine, the limits, the identity map and the pins; this page is
+the how-to. The code is `crates/lode-js/src/dom.rs` and `crates/lode-js/src/dom/`; the tests are
+`crates/lode-js/tests/dom_core.rs` (core) and `dom_wrappers.rs` (wrapper layer).
+
+Bindings are written by hand over Boa's `ConstructorBuilder` and native functions, with the helpers
+below. They are not generated from Web IDL (D17); write each member as the IDL says and cite the
+spec section in a comment when the behaviour is not obvious.
+
+## Where things go
+
+| File | What |
+|---|---|
+| `dom.rs` | The shared state (`Shared`, `NodeWrapper`, `wrap`, `read`), the helpers every binding uses, the caps, `install` |
+| `dom/interfaces.rs` | The list of interfaces and their prototype chain; the only file that knows the chain |
+| `dom/node.rs` | Read-only `Node`, `Element`, `Document` members and the attribute methods |
+| `dom/tree.rs` | Creation and mutation (`createElement`, `appendChild`, `textContent` setter), validity checks |
+| `dom/lookup.rs` | `getElementById`, `getElementsBy*`, `querySelector*` |
+| `dom/collections.rs` | `HTMLCollection` and `NodeList` (one native type behind an indexing `Proxy`) |
+| `dom/errors.rs` | `DOMException` |
+
+A new interface family gets its own module `dom/<name>.rs`, declared in `dom.rs` (`mod <name>;`),
+with a `<interface>_members(b: &mut Builder<'_>)` function per interface it adds members to.
+
+## Adding a member to an existing interface
+
+1. Write the native function with the `Native` signature
+   `fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>`.
+2. Register it in the `*_members` function of that interface:
+   `method(b, "name", length, f)` for a method, `getter(b, "name", f)` for a read-only attribute,
+   `accessor(b, "name", get, set)` for a read-write one. `length` is the number of declared
+   parameters (`Function.length`).
+3. Add a test (see "Tests").
+
+Put the member on the interface the IDL puts it on: `Node.prototype` for `nodeType`, `Element.prototype`
+for `getAttribute`, `Document.prototype` for `createElement`. A mixin (`ParentNode`, `ChildNode`) is a
+`*_members` function that several interfaces call (`lookup::parent_node_members`,
+`tree::child_node_members`).
+
+## Adding an interface
+
+In `dom/interfaces.rs`, `install`:
+
+```rust
+let my = define(ctx, "MyInterface", Some(&parent), my_module::my_interface_members)?;
+```
+
+`define` creates the constructor (calling it throws `TypeError: Illegal constructor`), sets the
+prototype chain (`MyInterface.prototype -> parent.prototype`, `MyInterface -> parent` for statics),
+lets the closure add the members and registers the global (writable, configurable, not enumerable).
+Then add the prototype to `Protos` (`dom.rs`) if wrappers or host-created objects use it, and, for a
+node kind, pick it in `wrap`. A constructible interface (`new Foo()`) needs its own
+`ConstructorBuilder` with a real constructor function instead of `define`; `DOMException` in
+`errors.rs` is the example (`this` of a native constructor is the new target).
+
+### Inserting `EventTarget`
+
+Events come next and put `EventTarget.prototype` above `Node.prototype`. In `install`: define
+`EventTarget` first (`define(ctx, "EventTarget", None, event_target_members)`), then change the
+parent of `Node` from `None` to `Some(&event_target)`. Nothing else in the chain changes: `Element`,
+`Document` and the rest already inherit through `Node`. `window` is not an `EventTarget` yet; when it
+becomes one, set the prototype of the global object in `install` (`dom.rs`). Listeners need the
+wrapper's `Trace` to reach the callbacks (a `GcRefCell<Vec<JsFunction>>` in `NodeWrapper`, never an
+`Rc` of script objects: a script reference held outside the traced graph is a leak and a root).
+
+## The receiver and the arguments
+
+Never trust `this`. The helpers return `TypeError: Illegal invocation` for the wrong receiver and
+`InvalidStateError` for a node that no longer exists:
+
+| Helper | Receiver it accepts |
+|---|---|
+| `this_wrapper(this)` | any node wrapper; gives `(NodeId, Rc<Shared>)` |
+| `this_element(this)` | an element |
+| `this_document(this)` | the document node |
+| `this_parent_node(this)` | an element or the document (the `ParentNode` methods) |
+| `collections::this_collection` | an `HTMLCollection` or `NodeList` (also through its proxy) |
+
+Arguments: `arg_string(args, i, ctx)` is WebIDL `DOMString` conversion (`undefined` becomes
+`"undefined"`); `arg_string_required(args, i, ctx, "method")` also throws the `TypeError` WebIDL
+specifies when the call has too few arguments (use it for every required parameter);
+`arg_node(shared, &value, "parameter 1")` takes a node wrapper of the same document (`TypeError` for
+anything else, `WrongDocumentError` for a node of another document) and `arg_node_opt` is the
+nullable form (`null` and `undefined` give `None`). Convert every argument **before** borrowing the
+document: `ToString` runs script (`toString` of an object), and script must never run while the
+document is borrowed.
+
+## Reading and writing the document
+
+- Read: `read(&shared, id, |doc| ...)` borrows the document, checks `id` is alive (stale gives
+  `InvalidStateError`) and runs the closure. For several nodes use `shared.doc()?` and check each id
+  (`doc.get(id).is_none()` means stale).
+- Write: `let mut doc = shared.doc_mut()?;` then only `lode_dom::Document` mutation methods
+  (`append_child`, `insert_before`, `detach`, `set_attribute`, `set_text`, `create_*`). They record
+  the mutation log, which is how the engine learns what to restyle. Never edit tree links or data
+  any other way, and never write a node without going through the log.
+- Do all checks **before** the first change, so a call that throws leaves the tree as it was (see
+  `tree::validate`).
+- Do not call `wrap` (it needs the document mutably to pin) while holding the borrow: drop the borrow
+  first, as `tree::create` does.
+- A borrow that fails means the host holds the document; the helpers turn that into
+  `InvalidStateError`. Do not `unwrap` or `expect` a borrow.
+
+## Returning nodes: identity and pins
+
+Return nodes with `wrap(&shared, id)` / `wrap_opt(&shared, Option<NodeId>)` (`null` for `None`). It
+returns the existing JS object of a live node or creates one (prototype by node kind) and takes one
+pin; the finalizer queues the unpin and `JsContext::sweep_wrappers` releases it (see "Pins" in
+`dom.rs` and JS_GATE.md). So `a.parentNode === a.parentNode`, and a node that only script can reach
+stays alive across `Document::collect`.
+
+Anything else that holds `NodeId`s beyond one call (a collection, a future `Range` or
+`MutationObserver` record) must **pin them itself and release them in its own finalizer** the way
+`collections::Collection` does: `doc.pin(id)` at creation, `shared.release_later(&ids)` in
+`Finalize::finalize` (which must not touch the document). Otherwise the id can go stale or, worse,
+the slot can be reused by another node.
+
+## Errors
+
+| Situation | Throw |
+|---|---|
+| Wrong receiver | `TypeError` "Illegal invocation" (`illegal()`) |
+| Too few arguments, an argument of the wrong type | `TypeError` (`type_error(...)`, `arg_string_required`, `arg_node`) |
+| A DOM rule | a `DOMException`: `shared.exc("HierarchyRequestError", "message")` |
+| A node that no longer exists, the host holds the document | `shared.stale()`, `shared.busy()` (`InvalidStateError`) |
+| A bad name | `InvalidCharacterError` |
+| A bad selector or other syntax | `SyntaxError` (the DOMException, code 12; not the JS `SyntaxError`) |
+| A cap was hit | `QuotaExceededError` for node and text caps (the older attribute caps are `RangeError`) |
+
+`shared.exc(name, message)` builds a `DOMException` (an object that inherits from `Error.prototype`,
+with `name`, `message` and the legacy `code` from the DOM Standard's table in `dom/errors.rs`; add a
+name there if it is missing). It is a throwable `JsError`; return it with `Err(...)`. At the top
+level `JsError::Thrown` reads `"Name: message"`. Keep messages short and free of untrusted input
+beyond a truncated selector or name.
+
+## Caps
+
+Every size or count a script can grow gets a named constant in `dom.rs`, documented there and in
+[../SECURITY_MODEL.md](../SECURITY_MODEL.md), and a test that hits it (`caps`, `tree_depth_is_capped`,
+`text_size_is_capped` in `dom_core.rs`). Current ones: `MAX_DOC_NODES`, `MAX_TEXT_BYTES`,
+`MAX_TREE_DEPTH`, `MAX_SELECTOR_BYTES`, `MAX_ID_SCAN` and the attribute caps. Rules of thumb: a native
+call does work proportional to the document at most (a binding that is quadratic in the document is a
+bug, even if the script loop limit would eventually stop it); a result that can be as large as the
+document (a `NodeList`) is bounded by the document; never allocate from a number a script chose without
+checking it first. The matcher behind `querySelector` has its own work budget
+(`lode_css::QUERY_BUDGET_BASE`) and reports `QuotaExceededError` when it runs out rather than a
+partial answer.
+
+## Collections
+
+`HTMLCollection` (live) and `NodeList` (static) are `collections::Collection` objects behind a
+`Proxy` that provides `list[i]` and `i in list`. Create one with `new_by_tag_name`,
+`new_by_class_name` or `new_static_list`; to add another live query add a `Source` variant and its
+`matches` arm. A live collection recomputes on every access (no change counter exists to cache
+against), so keep per-item work small. `this` of a collection method may be the proxy: use
+`this_collection`.
+
+## Tests
+
+Script in, DOM state or value out. In `crates/lode-js/tests/`:
+
+```rust
+fn throws_on_a_wrong_name() {
+    big_stack(|| {                       // a 64 MiB stack, like a page script's thread
+        let f = fixture();               // a small hand-built Document behind Rc<RefCell<..>>
+        let mut c = ctx_with(&f);        // JsContext::new(Limits::default()) + attach_document
+        yes(&mut c, "document.createElement('p') instanceof HTMLElement");
+        dom_error(&mut c, "document.createElement('a b')", "InvalidCharacterError", 5);
+        assert_eq!(f.doc.borrow().live_count(), /* ... */);   // the Rust side sees the same data
+    });
+}
+```
+
+Cover for every member: the happy path, the wrong receiver, a missing and a wrongly typed argument,
+each `DOMException` it can throw (check `instanceof DOMException`, `name` and `code`), a stale
+node, the host holding the document, each cap, and, for mutators, the **mutation log**
+(`doc.enable_mutation_log()` then `take_mutations().records`) and that a refused call logs nothing.
+For anything that creates many nodes, check that pins balance (`is_pinned`, `collect_garbage`,
+`Document::collect`) as `pins_and_sweeps_balance_after_many_nodes` does. Run everything under the
+default `Limits`; do not raise them to make a test pass.
+
+## What is not done (as of D17)
+
+`EventTarget` and events, `DocumentFragment` and `template.content`, `Attr`/`attributes`,
+`ownerDocument`, `parentElement`, `childNodes`, `children`, `lastChild`, `previousSibling`,
+`innerHTML`, `id`/`className`/`classList`, `style`, `HTMLCollection.namedItem`, named access,
+`Object.keys` on collections, `CharacterData.data`, `cloneNode`, `contains`, `matches`, `closest`,
+`document.body`/`head`/`title`. Each is a normal addition following this page.

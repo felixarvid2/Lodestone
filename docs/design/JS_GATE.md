@@ -6,7 +6,8 @@ Status: **evaluation finished, 2026-12-06. Verdict: pass with caveats.** This is
 [../LONG_TERM_PLAN.md](../LONG_TERM_PLAN.md)). It is an **evaluation, not script support**: the crate
 `crates/lode-js` is not a dependency of `lodestone` or `lode-shell` and pages do not run JavaScript.
 The gate itself has no DOM bindings (the benchmark fixture below is a throw-away class); the later
-"Phase 7 groundwork" section lists the event loop and wrapper layer added on top, also unwired.
+"Phase 7 groundwork" section lists the event loop, wrapper layer and core DOM bindings added on top,
+also unwired.
 
 ## What was built
 
@@ -199,7 +200,7 @@ allocation failure and stack overflow.
    in the wrapper finalizer (the fixture shows the `Trace`/`Finalize` derives work with a
    forbid-unsafe crate), JS-side listeners, and measure that again with a realistic DOM, not an
    index into an arena.
-   (Started: identity map, pins and nine bindings, see "Phase 7 groundwork"; listeners and a
+   (Started: identity map, pins and the core DOM bindings, see "Phase 7 groundwork"; listeners and a
    realistic-DOM measurement are not done.)
 4. Decide the event loop (tasks, microtasks, timers) around `Script::evaluate_async_with_budget`:
    the budgeted future is also the natural place to run a slice per frame.
@@ -212,7 +213,7 @@ allocation failure and stack overflow.
 
 Items 3 and 4 of the list above were started in the same crate. `lodestone` and `lode-shell` still
 do not depend on it, `<script>` is not handled, and **pages run no JavaScript**. Tests:
-`crates/lode-js/tests/event_loop.rs` and `tests/dom_wrappers.rs`.
+`crates/lode-js/tests/event_loop.rs`, `tests/dom_wrappers.rs` and `tests/dom_core.rs`.
 
 ### What exists
 
@@ -237,10 +238,27 @@ do not depend on it, `<script>` is not handled, and **pages run no JavaScript**.
   that points back at the wrapper (Boa 0.22 gives a `forbid(unsafe)` crate no public weak pointer to
   a `JsObject`, hence the cell; the cycle is collectable), so `getElementById('a') ===
   getElementById('a')` while it lives and a dead wrapper does not stay alive through the map.
-  Bindings: `document`, `document.documentElement`, `document.getElementById`, and on nodes
-  `nodeType`, `nodeName`, `parentNode`, `firstChild`, `nextSibling`, `textContent` (getter),
-  `getAttribute`, `setAttribute`, `removeAttribute` on elements. Attribute writes call
-  `Document::set_attribute` / `remove_attribute`, so the mutation log records them.
+  Bindings (D17, [JS_BINDINGS.md](JS_BINDINGS.md)): see the next bullet; attribute writes call
+  `Document::set_attribute` / `remove_attribute`, so the mutation log records them, and so does every
+  tree mutation below.
+- **Core DOM bindings** (`dom.rs` and `dom/`, hand-written over Boa's `ConstructorBuilder`, D17).
+  Interfaces with prototype chains and `instanceof`: `Node`, `CharacterData`, `Element`,
+  `HTMLElement` (every HTML-namespace element; other namespaces get `Element`), `Text`, `Comment`,
+  `Document`, `DocumentType`, `HTMLCollection`, `NodeList`, `DOMException`; their constructors throw
+  `TypeError: Illegal constructor`; `Node.ELEMENT_NODE` and the other type constants. Globals:
+  `window`, `self` and `globalThis` are one object, `document`. Members: `nodeType`, `nodeName`,
+  `parentNode`, `firstChild`, `nextSibling`, `textContent` (get and set); `getAttribute`,
+  `setAttribute`, `removeAttribute`; `documentElement`, `getElementById`, `createElement`,
+  `createTextNode`, `createComment`; `getElementsByTagName` and `getElementsByClassName` (live
+  `HTMLCollection`: `length`, `item`, indexed access, iteration), `querySelector` and
+  `querySelectorAll` (static `NodeList`: `length`, `item`, indexed access, `forEach`, `values`,
+  iteration) on `Document` and `Element`, matched by the cascade's own selector matcher
+  (`lode_css::SelectorList`; a bad selector is a `SyntaxError` `DOMException`; no stylesheet or layout
+  is needed, interaction states come from the document); `appendChild`, `insertBefore`, `removeChild`,
+  `replaceChild`, `remove` with the DOM Standard's pre-insertion validity (`HierarchyRequestError`,
+  `NotFoundError`, `WrongDocumentError`), cycles refused, moves detach first. Every error is a
+  `DOMException` (`name`, `message`, legacy `code`, `instanceof Error`). Caps: live nodes, text size,
+  tree depth, selector length (SECURITY_MODEL.md). Tests: `crates/lode-js/tests/dom_core.rs`.
 - **Pins.** A wrapper takes one `Document::pin` when it is created. Boa 0.22 has a `Finalize` hook
   that runs when the collector finds the wrapper unreachable, but a finalizer must not borrow the
   document (a collection can start inside a native call that holds the borrow), so it only pushes the
@@ -266,10 +284,12 @@ do not depend on it, `<script>` is not handled, and **pages run no JavaScript**.
 ### What does not exist
 
 `<script>` fetching and ordering, `lodestone` owning a script context or a `Rc<RefCell<Document>>`
-(its document is not behind shared ownership today, so wiring needs that decision), `window` and
-`globalThis` host members, events and listeners (`addEventListener`, dispatch), `Node` / `Element`
-constructors and `instanceof`, `NodeList` and `HTMLCollection`, `querySelector`, `textContent`
-assignment, `appendChild` / `removeChild` and other tree mutation, `innerHTML`, style access,
+(its document is not behind shared ownership today, so wiring needs that decision), events and
+listeners (`EventTarget`, `addEventListener`, dispatch; the guide says where `EventTarget` goes),
+`DocumentFragment` and `template.content`, `Attr` and `attributes`, `ownerDocument`,
+`parentElement`, `childNodes`, `children`, `lastChild`, `previousSibling`, `cloneNode`, `contains`,
+`matches`, `closest`, `innerHTML`, `id` / `className` / `classList`, style access,
+`document.body` / `head` / `title`, named access on collections, `Object.keys` on collections,
 `requestAnimationFrame`, `queueMicrotask`, string timer handlers (they throw), promise rejection
 tracking, `console`, `fetch`, `document.cookie`, and any process or sandbox boundary. Page content
 is not scanned for scripts, and `features.toml` keeps JavaScript "planned".

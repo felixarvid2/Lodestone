@@ -1308,13 +1308,48 @@ Still unwired: no page script runs. These bound a script once `lodestone` hosts 
 - Every task (script or timer callback) runs under the gate's `Limits`, including the deadline;
   a task that exceeds it, or a microtask overflow, poisons the context and the loop stops.
   Timer callbacks are entered through a bytecode trampoline so that the deadline reaches them.
-- DOM wrappers: `getElementById` scans at most 1 000 000 nodes; attribute names at most 1024
-  bytes, values 1 MiB, 1024 attributes per element; `setAttribute` rejects names with whitespace,
-  control characters or any of `/ > < = " '`. A wrapper holds one pin on its node, so a script
-  can keep at most as many nodes alive as the document has (no new allocation of nodes). A
-  wrapper of a freed node throws; a document borrowed by the host makes wrapper calls throw instead
-  of panicking. Not bounded: the number of live wrappers (bounded by the document size) and the
-  Boa heap (see above).
+- DOM wrappers: `getElementById` scans at most 1 000 000 nodes (`MAX_ID_SCAN`); attribute names at
+  most 1024 bytes, values 1 MiB, 1024 attributes per element; `setAttribute` rejects names with
+  whitespace, control characters or any of `/ > < = " '`. A wrapper holds one pin on its node, so a
+  script can keep at most as many nodes alive as the document has. A wrapper of a freed node throws
+  (`InvalidStateError`); a document borrowed by the host makes wrapper calls throw instead of
+  panicking. Not bounded: the number of live wrappers (bounded by the document size) and the Boa
+  heap (see above).
+
+#### Core DOM binding caps (`lode-js`, `lode_js::dom`, `lode_css::query`)
+
+Script can now create and move nodes, so the document a script can reach is bounded by these
+(each has a test in `crates/lode-js/tests/dom_core.rs`; still unwired, no page script runs):
+
+- Live nodes: `createElement`, `createTextNode`, `createComment` and a non-empty `textContent`
+  assignment throw `QuotaExceededError` when the document already holds 1 000 000 live nodes
+  (`MAX_DOC_NODES`; detached nodes count until the host runs `Document::collect`, so the host should
+  call `JsContext::collect_garbage` and then `Document::collect` between tasks). `lode_dom` itself
+  only fails at 2^32 nodes.
+- Text: one text or comment node holds at most 16 MiB (`MAX_TEXT_BYTES`); more is
+  `QuotaExceededError`. Element names for `createElement` are at most 1024 bytes
+  (`InvalidCharacterError`).
+- Tree depth: an insertion (`appendChild`, `insertBefore`, `replaceChild`, a text node added by
+  `textContent`) that would make the tree deeper than 512 nodes (`MAX_TREE_DEPTH`, the HTML parser's
+  open-element cap, and layout is recursive) is a `HierarchyRequestError` and changes nothing. The
+  check walks the inserted subtree once (stopping above the cap) and the ancestors once, so one call
+  is `O(subtree + depth)`.
+- Pre-insertion validity (cycles, a second document element, ...) is checked before any change, so a
+  refused call leaves the tree and the mutation log untouched.
+- Selectors: `querySelector` / `querySelectorAll` take at most 64 KiB of selector text
+  (`MAX_SELECTOR_BYTES`, else `SyntaxError`); the selector parser's own caps apply (128 compounds,
+  nesting 8, 512 nodes). One query builds the sibling index of its tree (`O(n)`) and walks the scope's
+  subtree once, with the matcher's work budget `QUERY_BUDGET_BASE` (2^24) plus `QUERY_BUDGET_PER_NODE`
+  (256) per node of the document for ancestor and sibling steps and a separate `:has()` budget; a
+  query that exhausts it throws `QuotaExceededError` instead of returning a partial list. The result
+  of `querySelectorAll` has at most one entry per element of the document (it pins them: 8 bytes and
+  one pin each, released when the list is collected).
+- Collections: a live `HTMLCollection` recomputes on each access (`length` is a walk of its subtree,
+  `item(i)` a walk to the i-th match), so a loop over a large collection is quadratic in the
+  document; each call is `O(document)` and the deadline and loop limits of the gate apply between
+  calls. Iterators and `NodeList.forEach` walk a snapshot of at most one wrapper per node.
+- Not bounded: the total number of wrappers script can create over time (bounded per moment by the
+  document size and reclaimed by the collector), and the Boa heap.
 
 ## Review checklist (planned)
 
