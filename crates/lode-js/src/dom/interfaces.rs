@@ -1,0 +1,96 @@
+//! The interface objects: constructors, prototypes, the prototype chain and the globals.
+//!
+//! Each interface is defined in two steps: [`define`] creates the constructor and prototype with
+//! the right parent, and the `*_members` function of the module that owns the members adds them
+//! (`node::node_members`, `lookup::element_members`, ...). To add an interface or move one in the
+//! chain, change this file only; to add a member, change the owning module's `*_members`.
+//!
+//! Inserting `EventTarget`: define it first with `define(ctx, "EventTarget", None, ...)` and pass
+//! `Some(&event_target)` as the parent of `Node` below; nothing else in the chain changes.
+
+use boa_engine::object::ConstructorBuilder;
+use boa_engine::property::Attribute;
+use boa_engine::{Context, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction};
+
+use super::{Builder, Protos, collections, errors, lookup, node, tree};
+
+/// A defined interface: its global constructor and its prototype.
+pub(super) struct Interface {
+    pub ctor: JsObject,
+    pub proto: JsObject,
+}
+
+/// `new X()` and `X()` for an interface without a constructor.
+fn illegal_constructor(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    Err(JsNativeError::typ()
+        .with_message("Illegal constructor")
+        .into())
+}
+
+/// Defines the interface `name` below `parent` (`Object.prototype` and `Function.prototype`
+/// when `None`), lets `members` add its properties and registers the global.
+fn define(
+    ctx: &mut Context,
+    name: &'static str,
+    parent: Option<&Interface>,
+    members: impl FnOnce(&mut Builder<'_>),
+) -> JsResult<Interface> {
+    let mut b = ConstructorBuilder::new(ctx, NativeFunction::from_fn_ptr(illegal_constructor));
+    b.name(name).length(0);
+    if let Some(p) = parent {
+        b.inherit(Some(p.proto.clone()))
+            .custom_prototype(Some(p.ctor.clone()));
+    }
+    members(&mut b);
+    let c = b.build();
+    let ctor: JsObject = c.constructor();
+    ctx.register_global_property(
+        JsString::from(name),
+        ctor.clone(),
+        Attribute::WRITABLE | Attribute::CONFIGURABLE,
+    )?;
+    Ok(Interface {
+        ctor,
+        proto: c.prototype(),
+    })
+}
+
+/// Builds every interface and returns the prototypes the wrappers use.
+pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
+    let dom_exception = errors::install(ctx)?;
+    let node = define(ctx, "Node", None, node::node_members)?;
+    let character_data = define(ctx, "CharacterData", Some(&node), tree::child_node_members)?;
+    let element = define(ctx, "Element", Some(&node), |b| {
+        node::element_members(b);
+        lookup::element_members(b);
+        tree::child_node_members(b);
+    })?;
+    let html_element = define(ctx, "HTMLElement", Some(&element), |_| {})?;
+    let text = define(ctx, "Text", Some(&character_data), |_| {})?;
+    let comment = define(ctx, "Comment", Some(&character_data), |_| {})?;
+    let document = define(ctx, "Document", Some(&node), |b| {
+        node::document_members(b);
+        lookup::document_members(b);
+        tree::document_members(b);
+    })?;
+    let doctype = define(ctx, "DocumentType", Some(&node), tree::child_node_members)?;
+    let html_collection = define(
+        ctx,
+        "HTMLCollection",
+        None,
+        collections::html_collection_members,
+    )?;
+    let node_list = define(ctx, "NodeList", None, collections::node_list_members)?;
+    Ok(Protos {
+        node: node.proto,
+        element: element.proto,
+        html_element: html_element.proto,
+        text: text.proto,
+        comment: comment.proto,
+        document: document.proto,
+        doctype: doctype.proto,
+        dom_exception,
+        html_collection: html_collection.proto,
+        node_list: node_list.proto,
+    })
+}

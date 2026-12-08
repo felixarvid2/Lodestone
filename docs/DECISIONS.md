@@ -24,6 +24,7 @@ revised by adding a new entry that supersedes it; old entries are kept.
 | D13 | GPU rendering with wgpu, tiny-skia kept as reference | Accepted (extends D4) |
 | D14 | Ferrite integration as an opt-in engine, timed by the lead | Accepted |
 | D15 | `unicode-bidi` for UAX #9 | Accepted |
+| D17 | JavaScript bindings: hand-written over Boa's builders, with a small helper layer | Accepted |
 
 ## D1: Separate repository, no Ferrite dependency
 
@@ -302,3 +303,45 @@ and the W, N and I rules was not worth the risk of subtle errors.
 
 **Consequences.** One small, widely used dependency (also in `lode-css` for the first strong
 character of `dir=auto`). The algorithm's embedding depth cap (125) comes with it.
+
+## D17: JavaScript bindings
+
+Date: 2026-12-08
+
+**Context.** D11 chose Boa and "engine-neutral bindings" without saying how the bindings are
+written. The wrapper layer (identity map, pins, stale wrappers) exists in `lode-js`; the core DOM
+interfaces now have to sit on it (`Node`, `Element`, `Document`, collections, tree mutation,
+`DOMException`), and many more follow (events, forms, style, `fetch`).
+
+**Decision.** Bindings are **hand-written Rust over Boa's `ConstructorBuilder` and native
+functions, with a small helper layer** (`lode-js/src/dom.rs`: `method`, `getter`, `accessor`,
+`this_wrapper` and its variants, `arg_node`, `arg_string_required`, `read`, `wrap`, the
+`Shared::exc` error constructor). One module per interface family
+(`dom/node.rs`, `tree.rs`, `lookup.rs`, `collections.rs`, `errors.rs`), one `*_members` function
+per interface that adds its properties, and `dom/interfaces.rs` that defines the interfaces and
+their prototype chain. Bindings are **not generated from Web IDL**. How to add one:
+`docs/design/JS_BINDINGS.md`.
+
+Rules the layer enforces: wrappers hold a `NodeId`, never tree data; every read and write goes
+through `lode_dom::Document` (so the mutation log sees script's changes); the document is borrowed
+inside one native call and never across a call back into script; DOM errors are `DOMException`s
+with the standard names; every cap is a named constant with a test and an entry in
+`docs/SECURITY_MODEL.md`.
+
+**Alternatives.** A Web IDL code generator (as browsers do): the right tool once there are
+thousands of members, but it needs an IDL parser, a type-conversion generator and a build step,
+and today there are a few dozen members. Boa's `#[boa_class]` attribute macro: it generates the
+constructor and member glue per Rust struct, but our wrappers are one native type
+(`NodeWrapper`) shared by a whole prototype chain, created on demand by the identity map with the
+prototype chosen by node kind, and their constructors always throw; the macro fits that poorly and
+ties the exposed layout to Boa's API at 0.22.
+
+**Revisit** when the bindings pass a few hundred members, or when a second interface family needs
+the same conversions as the first and the helpers start to repeat (nullable and union types,
+dictionaries, overloads, `[LegacyNullToEmptyString]`). The helpers were shaped so that a generator
+could emit calls to them.
+
+**Consequences.** Each new member is a few lines of Rust and a test, with no tool to learn. The
+costs are conversions and error messages written by hand (the guide lists the patterns), no check
+that a binding matches the IDL, and the indexed access of collections going through a `Proxy`
+because Boa offers no exotic-object hook to a crate that forbids `unsafe`.

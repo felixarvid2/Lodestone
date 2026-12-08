@@ -24,7 +24,7 @@ Last updated: 2026-12-08
 | 4 | Layout | **Implemented** (minimal scope; block and inline layout) |
 | 5 | Paint and render (tiny-skia; wgpu evaluation later) | **Implemented** (minimal scope; CPU only) |
 | 6 | Resource loading, navigation, input, security boundaries | **Implemented** (partial; M3.0 to M3.12 done, including the phase 6 security review M3.12). Loading: async navigation, redirects, MIME sniffing, session history, `http(s)` through `http-client` (the shell enables the network only with `--allow-network`), external style sheets and `@import`, images (PNG, JPEG, GIF first frame, WebP), web fonts (WOFF, WOFF2), an opt-in memory HTTP cache and cookie jar, CSP, CORS and `Referrer-Policy` (partial), mixed content blocking. Input: hit testing, focus and keyboard navigation, `:hover`/`:active`/`:focus-visible` from real state, scroll containers and overlay scrollbars, text selection, form controls with GET and POST submission, find in page, zoom, `<iframe>` (parts 1 to 3c and 3f to 3h). Not done: HTTP `Content-Type` charsets, SVG images, `multipart/form-data`, clipboard and download handling in the shell, `<iframe>` parts 3d, 3e and 3i. See [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md) |
-| 7 | JavaScript (evaluate Boa; DOM bindings) | **Planned**. The Boa gate (D11) passed with caveats; `lode-js` has an event loop (tasks, microtasks, timers) and a DOM wrapper layer, but it is not a dependency of `lodestone` or the shell, so no page runs any script |
+| 7 | JavaScript (evaluate Boa; DOM bindings) | **Planned**. The Boa gate (D11) passed with caveats; `lode-js` has an event loop (tasks, microtasks, timers), a DOM wrapper layer and the core DOM bindings (interfaces, lookup, selectors, tree mutation), but it is not a dependency of `lodestone` or the shell, so no page runs any script |
 | 8 | Ferrite integration (opt-in engine after M3, see D14) | **Planned** (not started; the phase 6 security review it waits on is done) |
 
 ## Milestone 1: minimal pipeline
@@ -2153,10 +2153,23 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   clamp after 5 nesting levels, on a caller-supplied clock, every task under the gate's limits and
   deadline) and a DOM wrapper layer over `Rc<RefCell<lode_dom::Document>>` (identity map of weak
   pointers, a pin per wrapper released through the Boa finalizer plus an explicit sweep, stale
-  wrappers throw, `document`, `documentElement`, `getElementById`, `parentNode`, `firstChild`,
-  `nextSibling`, `nodeType`, `nodeName`, `textContent` (get), `getAttribute`, `setAttribute`,
-  `removeAttribute`). Not done: `<script>` loading and ordering, `window`, events and listeners,
-  `Node` / `Element` constructors, collections, `textContent` assignment, tree mutation methods,
+  wrappers throw) with the **core DOM bindings** (D17, `docs/design/JS_BINDINGS.md`; partial):
+  `Node`, `CharacterData`, `Element`, `HTMLElement`, `Text`, `Comment`, `Document`, `DocumentType`,
+  `HTMLCollection`, `NodeList` and `DOMException` as globals with prototype chains and `instanceof`
+  (their constructors throw), `window` / `self` / `globalThis` as one object, `document`; `nodeType`,
+  `nodeName`, `parentNode`, `firstChild`, `nextSibling`, `textContent` (get and set),
+  `getAttribute`, `setAttribute`, `removeAttribute`, `getElementById`, `getElementsByTagName` /
+  `getElementsByClassName` (live collections), `querySelector` / `querySelectorAll` on `Document`
+  and `Element` through the cascade's own selector matcher (`lode_css::SelectorList`; a bad selector is
+  a `SyntaxError` `DOMException`; a selector with a pseudo-element selects nothing; `:has`, `:is`,
+  structural and form-state pseudo-classes work, interaction states come from the document),
+  `createElement` / `createTextNode` / `createComment`, `appendChild`, `insertBefore`,
+  `removeChild`, `replaceChild`, `remove` with the DOM Standard's validity checks, all through the
+  mutation log; caps on live nodes (1 000 000), text (16 MiB), tree depth (512) and selector length
+  (64 KiB). Not done: `<script>` loading and ordering, `EventTarget`, events and listeners,
+  `DocumentFragment`, `Attr`, `ownerDocument`, `parentElement`, `childNodes`, `children`,
+  `lastChild`, `previousSibling`, `innerHTML`, `id` / `className` / `classList`, `style`,
+  `cloneNode`, `matches` / `closest`, named collection access, `document.body`,
   `lodestone` ownership of a script context, `requestAnimationFrame`, string timer handlers.
 - Ferrite integration: **Planned** (phase 8, explicit approval required)
 

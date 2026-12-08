@@ -1,0 +1,425 @@
+//! `HTMLCollection` (live) and `NodeList` (static).
+//!
+//! Both are the same native object, [`Collection`], behind a `Proxy` whose `get` and `has` traps
+//! give it indexed access (`list[0]`, `2 in list`); everything else is the interface prototype.
+//! Boa has no exotic-object hook a crate that forbids `unsafe` can use, so the proxy is the
+//! mechanism. Consequences: methods run with `this` set to the proxy, and [`this_collection`]
+//! finds the real object by asking the proxy for a private symbol (`target_key`), which the `get`
+//! trap answers; `Object.getPrototypeOf(list)` is the interface prototype as usual; `Object.keys`,
+//! `Object.getOwnPropertyDescriptor(list, 0)` and `for ... in` do not see the indices (no
+//! `ownKeys` trap). Iteration (`values`, `Symbol.iterator`) walks a snapshot of the nodes taken
+//! when the iterator is created.
+//!
+//! A live collection recomputes its result on every access (there is no change counter to cache
+//! against, since the host also mutates the document), so `length` costs a walk of the subtree and
+//! `item(i)` a walk to the i-th match. A loop over a large live collection is therefore
+//! quadratic; copy it into an array first. Both kinds pin what they need (the root of a live one,
+//! every node of a static one), see the module documentation of [`crate::dom`].
+
+use std::rc::Rc;
+
+use boa_engine::object::builtins::{JsArray, JsProxy};
+use boa_engine::property::PropertyKey;
+use boa_engine::{Context, JsData, JsObject, JsResult, JsSymbol, JsValue, js_string};
+use boa_gc::{Finalize, Trace};
+use lode_dom::{Document, Namespace, NodeData, NodeId};
+
+use super::{Builder, Shared, getter, illegal, method, type_error, wrap};
+
+thread_local! {
+    /// The private key under which a collection proxy hands out its target object.
+    static TARGET_KEY: JsSymbol =
+        JsSymbol::new(Some(js_string!("lode.collection.target"))).expect("symbol ids are not exhausted");
+}
+
+fn target_key() -> JsSymbol {
+    TARGET_KEY.with(Clone::clone)
+}
+
+/// What a collection contains.
+pub(super) enum Source {
+    /// Elements below `root` named `name` (`getElementsByTagName`): HTML elements compare with
+    /// `lower`, others with `exact`; `*` matches all.
+    Tag {
+        root: NodeId,
+        lower: String,
+        exact: String,
+    },
+    /// Elements below `root` that have every class of `classes` (`getElementsByClassName`).
+    Class { root: NodeId, classes: Vec<String> },
+    /// A fixed list (`querySelectorAll`).
+    Static { ids: Vec<NodeId> },
+}
+
+impl Source {
+    fn root(&self) -> Option<NodeId> {
+        match self {
+            Source::Tag { root, .. } | Source::Class { root, .. } => Some(*root),
+            Source::Static { .. } => None,
+        }
+    }
+
+    fn matches(&self, doc: &Document, el: NodeId) -> bool {
+        let Some(e) = doc.element(el) else {
+            return false;
+        };
+        match self {
+            Source::Tag { lower, exact, .. } => {
+                lower == "*"
+                    || if e.namespace == Namespace::Html {
+                        e.name.eq_ignore_ascii_case(lower)
+                    } else {
+                        e.name == *exact
+                    }
+            }
+            Source::Class { classes, .. } => classes.iter().all(|c| e.has_class(c)),
+            Source::Static { .. } => true,
+        }
+    }
+
+    /// The matching nodes in document order.
+    fn iter<'a>(&'a self, doc: &'a Document) -> Box<dyn Iterator<Item = NodeId> + 'a> {
+        match self {
+            Source::Static { ids } => Box::new(ids.iter().copied()),
+            Source::Tag { root, .. } | Source::Class { root, .. } => {
+                Box::new(ElementsBelow::new(doc, *root).filter(move |&n| self.matches(doc, n)))
+            }
+        }
+    }
+}
+
+/// The native data of a collection object.
+#[derive(Trace, JsData)]
+pub(super) struct Collection {
+    #[unsafe_ignore_trace]
+    shared: Rc<Shared>,
+    #[unsafe_ignore_trace]
+    src: Source,
+}
+
+impl Finalize for Collection {
+    fn finalize(&self) {
+        match &self.src {
+            Source::Static { ids } => self.shared.release_later(ids),
+            s => {
+                if let Some(r) = s.root() {
+                    self.shared.release_later(&[r]);
+                }
+            }
+        }
+    }
+}
+
+impl Collection {
+    /// Runs `f` on the document; a freed root is a stale error.
+    fn read<R>(&self, f: impl FnOnce(&Document) -> R) -> JsResult<R> {
+        let doc = self.shared.doc()?;
+        if self.src.root().is_some_and(|r| doc.get(r).is_none()) {
+            return Err(self.shared.stale());
+        }
+        Ok(f(&doc))
+    }
+
+    fn len(&self) -> JsResult<usize> {
+        self.read(|d| self.src.iter(d).count())
+    }
+
+    fn item(&self, i: usize) -> JsResult<Option<NodeId>> {
+        self.read(|d| self.src.iter(d).nth(i))
+    }
+
+    fn ids(&self) -> JsResult<Vec<NodeId>> {
+        self.read(|d| self.src.iter(d).collect())
+    }
+}
+
+/// Elements below a root (root excluded) in document order, not entering template contents.
+pub(super) struct ElementsBelow<'a> {
+    doc: &'a Document,
+    root: NodeId,
+    next: Option<NodeId>,
+}
+
+impl<'a> ElementsBelow<'a> {
+    pub(super) fn new(doc: &'a Document, root: NodeId) -> Self {
+        let mut it = ElementsBelow {
+            doc,
+            root,
+            next: None,
+        };
+        it.next = it.after(root);
+        it
+    }
+
+    fn after(&self, cur: NodeId) -> Option<NodeId> {
+        let n = self.doc.node(cur);
+        if (cur == self.root || !matches!(n.data(), NodeData::TemplateContents))
+            && let Some(c) = n.first_child()
+        {
+            return Some(c);
+        }
+        let mut at = cur;
+        loop {
+            if at == self.root {
+                return None;
+            }
+            let a = self.doc.node(at);
+            if let Some(s) = a.next_sibling() {
+                return Some(s);
+            }
+            at = a.parent()?;
+        }
+    }
+}
+
+impl Iterator for ElementsBelow<'_> {
+    type Item = NodeId;
+
+    fn next(&mut self) -> Option<NodeId> {
+        loop {
+            let cur = self.next?;
+            self.next = self.after(cur);
+            if self.doc.element(cur).is_some() {
+                return Some(cur);
+            }
+        }
+    }
+}
+
+/// The real collection object behind `this` (the object itself, or the target of its proxy).
+fn this_collection(this: &JsValue, ctx: &mut Context) -> JsResult<JsObject> {
+    let obj = this.as_object().ok_or_else(illegal)?;
+    if obj.is::<Collection>() {
+        return Ok(obj.clone());
+    }
+    let t = obj.get(PropertyKey::from(target_key()), ctx)?;
+    match t.as_object() {
+        Some(o) if o.is::<Collection>() => Ok(o.clone()),
+        _ => Err(illegal()),
+    }
+}
+
+fn with_collection<R>(
+    this: &JsValue,
+    ctx: &mut Context,
+    f: impl FnOnce(&Collection) -> JsResult<R>,
+) -> JsResult<R> {
+    let t = this_collection(this, ctx)?;
+    let c = t.downcast_ref::<Collection>().ok_or_else(illegal)?;
+    f(&c)
+}
+
+/// The wrapper of the `i`-th node, or `None` when there is none.
+fn item_value(target: &JsObject, i: usize) -> JsResult<Option<JsValue>> {
+    let (shared, id) = {
+        let c = target.downcast_ref::<Collection>().ok_or_else(illegal)?;
+        (c.shared.clone(), c.item(i)?)
+    };
+    id.map(|id| wrap(&shared, id)).transpose()
+}
+
+fn trap_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let target = args
+        .first()
+        .and_then(JsValue::as_object)
+        .ok_or_else(illegal)?;
+    let key = args
+        .get(1)
+        .cloned()
+        .unwrap_or_default()
+        .to_property_key(ctx)?;
+    match &key {
+        PropertyKey::Symbol(s) if *s == target_key() => return Ok(target.clone().into()),
+        PropertyKey::Index(i) => {
+            return Ok(item_value(&target, i.get() as usize)?.unwrap_or_default());
+        }
+        _ => {}
+    }
+    target.get(key, ctx)
+}
+
+fn trap_has(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let target = args
+        .first()
+        .and_then(JsValue::as_object)
+        .ok_or_else(illegal)?;
+    let key = args
+        .get(1)
+        .cloned()
+        .unwrap_or_default()
+        .to_property_key(ctx)?;
+    if let PropertyKey::Index(i) = &key {
+        let c = target.downcast_ref::<Collection>().ok_or_else(illegal)?;
+        return Ok(JsValue::from((i.get() as usize) < c.len()?));
+    }
+    Ok(JsValue::from(target.has_property(key, ctx)?))
+}
+
+/// Pins `pins`, creates the collection object `src` with prototype `proto` and wraps it in the
+/// indexing proxy.
+fn make(
+    ctx: &mut Context,
+    shared: &Rc<Shared>,
+    proto: &JsObject,
+    pins: &[NodeId],
+    src: Source,
+) -> JsResult<JsValue> {
+    {
+        let mut doc = shared.doc_mut()?;
+        for &id in pins {
+            if doc.get(id).is_none() {
+                return Err(shared.stale());
+            }
+        }
+        for &id in pins {
+            doc.pin(id);
+        }
+    }
+    // From here the target's finalizer owns the pins.
+    let target = JsObject::from_proto_and_data(
+        proto.clone(),
+        Collection {
+            shared: shared.clone(),
+            src,
+        },
+    );
+    let proxy = JsProxy::builder(target)
+        .get(trap_get)
+        .has(trap_has)
+        .build(ctx)?;
+    Ok(proxy.into())
+}
+
+/// A live `HTMLCollection` of the elements named `name` below `root`.
+pub(super) fn new_by_tag_name(
+    ctx: &mut Context,
+    shared: &Rc<Shared>,
+    root: NodeId,
+    name: &str,
+) -> JsResult<JsValue> {
+    let src = Source::Tag {
+        root,
+        lower: name.to_ascii_lowercase(),
+        exact: name.to_owned(),
+    };
+    let proto = shared.protos.html_collection.clone();
+    make(ctx, shared, &proto, &[root], src)
+}
+
+/// A live `HTMLCollection` of the elements below `root` that have all the classes in `names`
+/// (ASCII whitespace separated); empty when `names` has no class.
+pub(super) fn new_by_class_name(
+    ctx: &mut Context,
+    shared: &Rc<Shared>,
+    root: NodeId,
+    names: &str,
+) -> JsResult<JsValue> {
+    let mut classes: Vec<String> = names
+        .split([' ', '\t', '\n', '\r', '\u{C}'])
+        .filter(|c| !c.is_empty())
+        .map(str::to_owned)
+        .collect();
+    classes.sort_unstable();
+    classes.dedup();
+    let proto = shared.protos.html_collection.clone();
+    if classes.is_empty() {
+        // Nothing can match: an empty static source needs no pin.
+        return make(ctx, shared, &proto, &[], Source::Static { ids: Vec::new() });
+    }
+    make(
+        ctx,
+        shared,
+        &proto,
+        &[root],
+        Source::Class { root, classes },
+    )
+}
+
+/// A static `NodeList` of `ids`, which it pins.
+pub(super) fn new_static_list(
+    ctx: &mut Context,
+    shared: &Rc<Shared>,
+    ids: Vec<NodeId>,
+) -> JsResult<JsValue> {
+    let proto = shared.protos.node_list.clone();
+    let pins = ids.clone();
+    make(ctx, shared, &proto, &pins, Source::Static { ids })
+}
+
+fn length(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    with_collection(this, ctx, |c| Ok(JsValue::from(c.len()? as f64)))
+}
+
+fn item(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let Some(arg) = args.first() else {
+        return Err(type_error(
+            "Failed to execute 'item': 1 argument required, but only 0 present.",
+        ));
+    };
+    let index = arg.to_u32(ctx)?;
+    let t = this_collection(this, ctx)?;
+    Ok(item_value(&t, index as usize)?.unwrap_or_else(JsValue::null))
+}
+
+/// The nodes as an array of wrappers (the snapshot iterators and `forEach` walk).
+fn snapshot(this: &JsValue, ctx: &mut Context) -> JsResult<(Rc<Shared>, Vec<NodeId>)> {
+    with_collection(this, ctx, |c| Ok((c.shared.clone(), c.ids()?)))
+}
+
+fn values(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (shared, ids) = snapshot(this, ctx)?;
+    let items = ids
+        .into_iter()
+        .map(|id| wrap(&shared, id))
+        .collect::<JsResult<Vec<_>>>()?;
+    let array = JsArray::from_iter(items, ctx);
+    let values = ctx.intrinsics().objects().array_prototype_values();
+    values.call(&array.into(), &[], ctx)
+}
+
+fn for_each(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let Some(callback) = args.first().and_then(JsValue::as_callable) else {
+        return Err(type_error(
+            "Failed to execute 'forEach' on 'NodeList': parameter 1 is not of type 'Function'.",
+        ));
+    };
+    let this_arg = args.get(1).cloned().unwrap_or_default();
+    let (shared, ids) = snapshot(this, ctx)?;
+    for (i, id) in ids.into_iter().enumerate() {
+        let node = wrap(&shared, id)?;
+        callback.call(
+            &this_arg,
+            &[node, JsValue::from(i as f64), this.clone()],
+            ctx,
+        )?;
+    }
+    Ok(JsValue::undefined())
+}
+
+fn iterator_binding() -> boa_engine::object::FunctionBinding {
+    (JsSymbol::iterator(), js_string!("[Symbol.iterator]")).into()
+}
+
+/// `HTMLCollection.prototype`: `length`, `item` and iteration.
+pub(super) fn html_collection_members(b: &mut Builder<'_>) {
+    getter(b, "length", length);
+    method(b, "item", 1, item);
+    b.method(
+        boa_engine::NativeFunction::from_fn_ptr(values),
+        iterator_binding(),
+        0,
+    );
+}
+
+/// `NodeList.prototype`: `length`, `item`, `forEach`, `values` and iteration.
+pub(super) fn node_list_members(b: &mut Builder<'_>) {
+    getter(b, "length", length);
+    method(b, "item", 1, item);
+    method(b, "forEach", 1, for_each);
+    method(b, "values", 0, values);
+    b.method(
+        boa_engine::NativeFunction::from_fn_ptr(values),
+        iterator_binding(),
+        0,
+    );
+}

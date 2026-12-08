@@ -404,6 +404,9 @@ pub(crate) fn convert_error(e: BoaError) -> JsError {
             RuntimeLimitError::StackSize => LimitKind::StackSize,
         });
     }
+    if let Some(m) = dom::describe_exception(&e) {
+        return JsError::Thrown(m);
+    }
     JsError::Thrown(e.to_string())
 }
 
