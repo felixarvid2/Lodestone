@@ -9,7 +9,7 @@
 #   unsupported - not implemented and not planned for the current milestone
 # `demo` names a page in .github/pages/demo/ that shows the feature, rendered by Lodestone in CI.
 
-updated = "2026-12-06"
+updated = "2026-12-07"
 
 [[category]]
 name = "HTML parsing"
@@ -241,7 +241,7 @@ demo = "inline-block"
 [[category.feature]]
 name = "Inline elements' own background, border and padding"
 status = "supported"
-note = "Per line fragment, sliced at line breaks; rectangular (no `border-radius` on inline fragments)"
+note = "Per line fragment; `box-decoration-break: slice | clone` (clone: both edges on every fragment, reserved in line breaking, margins outside the painted box; sliced in bidi paragraphs and in multicol column fragments); rectangular (no `border-radius` on inline fragments)"
 
 [[category.feature]]
 name = "Lists (`list-item`, markers, `<ol start reversed>`, `<li value>`)"

@@ -17,10 +17,10 @@
 //!   still does not fit goes into overflow columns to the inline end, [`MAX_COLUMNS`] in all.
 //!   Whatever is left past the last column stays in it (and is clipped).
 //! * A box that crosses a break is cut into one fragment per column (like `box-decoration-break:
-//!   slice`): the cut edges have no border, padding, margin or rounded corners, the background
-//!   covers the fragment. The margin between two boxes at a break is truncated (the next column
-//!   starts at the border edge of the box that follows), and so is the last margin of the
-//!   content. A list marker stays with the first fragment.
+//!   slice`; `clone` is not applied to column fragments): the cut edges have no border, padding,
+//!   margin or rounded corners, the background covers the fragment. The margin between two boxes
+//!   at a break is truncated (the next column starts at the border edge of the box that follows),
+//!   and so is the last margin of the content. A list marker stays with the first fragment.
 //! * The fragments of a column are translated into place and wrapped in an anonymous box that
 //!   clips vertically to the column; column rules are boxes with a left border in the gaps
 //!   between two columns that have content (painted by the ordinary border painter).
