@@ -66,6 +66,20 @@ fn ctx_with(f: &Fixture) -> JsContext {
     c
 }
 
+/// Like [`ready`], with a loop limit of 10,000 iterations: a runaway loop reaches it in well under
+/// a millisecond, so the 1 s deadline cannot win the race on a slow machine (under the default
+/// 1,000,000 iterations a debug build on a CI runner can take longer than the deadline).
+fn ready_loop_limited() -> (Fixture, JsContext) {
+    let f = fixture();
+    let mut c = JsContext::new(Limits {
+        loop_iteration_limit: 10_000,
+        ..Limits::default()
+    });
+    c.attach_document(f.doc.clone()).unwrap();
+    c.eval(PRELUDE).unwrap();
+    (f, c)
+}
+
 fn yes(c: &mut JsContext, src: &str) {
     assert_eq!(c.eval(src), Ok(Value::Bool(true)), "{src}");
 }
@@ -1022,7 +1036,7 @@ fn total_listener_cap() {
 #[test]
 fn a_runaway_listener_hits_the_limit_and_leaves_a_clean_state() {
     big_stack(|| {
-        let (_f, mut c) = ready();
+        let (_f, mut c) = ready_loop_limited();
         c.eval(
             "var t = byId('btn'); t.addEventListener('spin', function () { while (true) {} });\
              var ev = new Event('spin');",
@@ -1540,7 +1554,7 @@ fn host_dispatch_reports_listener_errors_and_continues() {
 #[test]
 fn host_dispatch_runs_under_the_limits() {
     big_stack(|| {
-        let (f, mut c) = ready();
+        let (f, mut c) = ready_loop_limited();
         c.eval("byId('btn').addEventListener('click', function () { while (true) {} });")
             .unwrap();
         assert_eq!(
