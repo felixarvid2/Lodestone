@@ -1,0 +1,470 @@
+//! DOM events through the public API (decision D16): input becomes trusted events for listeners
+//! and `on*` attributes, `preventDefault` cancels the engine's default actions, `DOMContentLoaded`
+//! and `load` come with the load, and a page without scripting is unchanged. Every test that turns
+//! scripting on runs its body on a thread with a 256 MiB stack (the JavaScript parser and VM
+//! recurse on the native stack).
+
+use lodestone::{
+    AllowAll, Destination, Engine, EngineConfig, Frame, InputEvent, Key, Modifiers, PointerButton,
+    Url, View, ViewConfig, ViewEvent,
+};
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+/// Runs `body` on a thread with a 256 MiB stack and re-raises its panic.
+fn big_stack(body: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(body)
+        .expect("spawn the script thread")
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+fn url() -> Url {
+    Url::parse("https://a.test/").unwrap()
+}
+
+/// Loads `html` (a page with a zero margin; every element of the tests is a 50 px high block, so
+/// the n-th one is at y = 50 * n) and returns the view and the events of the load.
+fn load(scripting: bool, html: &str) -> (View, Vec<ViewEvent>) {
+    let engine = Engine::new(EngineConfig {
+        scripting,
+        ..Default::default()
+    });
+    let mut v = engine.create_view(
+        ViewConfig {
+            width: 200,
+            height: 300,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    v.load_html(
+        &format!(
+            "<!DOCTYPE html><style>body{{margin:0}} a,div,input,button,form{{display:block;\
+             height:50px;margin:0;padding:0;border:0;box-sizing:border-box}}</style>{html}"
+        ),
+        url(),
+    );
+    let events = settle(&mut v);
+    (v, events)
+}
+
+/// Lets the view act on what the input queued (navigations start on the next pump), then returns
+/// its events.
+fn settle(v: &mut View) -> Vec<ViewEvent> {
+    v.pump(std::time::Instant::now());
+    v.drain_events()
+}
+
+fn click_at(v: &mut View, x: f32, y: f32) {
+    let (button, modifiers) = (PointerButton::Primary, Modifiers::default());
+    v.send_input(InputEvent::PointerDown {
+        x,
+        y,
+        button,
+        modifiers,
+    });
+    v.send_input(InputEvent::PointerUp {
+        x,
+        y,
+        button,
+        modifiers,
+    });
+}
+
+/// Clicks the n-th (0-based) 50 px row.
+fn click_row(v: &mut View, n: u32) {
+    click_at(v, 10.0, 50.0 * n as f32 + 25.0);
+}
+
+fn key(v: &mut View, k: Key) {
+    for pressed in [true, false] {
+        v.send_input(InputEvent::Key {
+            key: k,
+            modifiers: Modifiers::default(),
+            pressed,
+        });
+    }
+}
+
+fn messages(events: &[ViewEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ViewEvent::Console { message, .. } => Some(message.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn errors(events: &[ViewEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ViewEvent::ScriptError { message } => Some(message.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn navigations(events: &[ViewEvent]) -> Vec<Url> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ViewEvent::NavigationStarted { url, .. } => Some(url.clone()),
+            ViewEvent::LoadFailed { url, .. } => Url::parse(url).ok(),
+            _ => None,
+        })
+        .collect()
+}
+
+fn px(f: &Frame, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * f.width + x) * 4) as usize;
+    [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2], f.rgba[i + 3]]
+}
+
+fn is(f: &Frame, x: u32, y: u32, want: [u8; 4]) -> bool {
+    px(f, x, y)
+        .iter()
+        .zip(want)
+        .all(|(a, b)| a.abs_diff(b) <= 2)
+}
+
+#[test]
+fn a_click_listener_that_changes_the_dom_shows_up_in_the_next_frame() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            "<div id=box style='background:red'></div>\
+             <script>document.getElementById('box').addEventListener('click', function () {\
+               this.setAttribute('style', 'background:blue'); });</script>",
+        );
+        let before = v.render();
+        assert!(is(&before, 10, 10, RED));
+        click_row(&mut v, 0);
+        let after = v.render();
+        assert!(is(&after, 10, 10, BLUE), "{:?}", px(&after, 10, 10));
+    });
+}
+
+#[test]
+fn prevent_default_on_a_link_click_stays_on_the_page() {
+    big_stack(|| {
+        let page = "<a id=stay href='https://a.test/next'>x</a>\
+                    <a id=go href='https://a.test/other'>y</a>\
+                    <script>document.getElementById('stay').addEventListener('click', \
+                      function (e) { e.preventDefault(); console.log('clicked ' + e.isTrusted); });\
+                    </script>";
+        let (mut v, _) = load(true, page);
+        click_row(&mut v, 0);
+        let events = settle(&mut v);
+        assert_eq!(messages(&events), ["clicked true"]);
+        assert!(navigations(&events).is_empty(), "{events:?}");
+        // The other link has no listener: it still navigates.
+        click_row(&mut v, 1);
+        assert_eq!(
+            navigations(&settle(&mut v)),
+            [Url::parse("https://a.test/other").unwrap()]
+        );
+    });
+}
+
+#[test]
+fn a_canceled_submit_sends_no_request() {
+    big_stack(|| {
+        let page = "<form id=f action='https://a.test/s'><button id=b>go</button></form>\
+                    <script>document.getElementById('f').addEventListener('submit', \
+                      function (e) { e.preventDefault(); console.log('submit ' + e.type); });\
+                    </script>";
+        let (mut v, _) = load(true, page);
+        click_row(&mut v, 0);
+        let events = settle(&mut v);
+        assert_eq!(messages(&events), ["submit submit"]);
+        assert!(navigations(&events).is_empty(), "{events:?}");
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ViewEvent::FormSubmissionBlocked { .. }))
+        );
+        // Without the cancel the same form submits (the listener only logs).
+        let page = "<form id=f action='https://a.test/s'><button id=b>go</button></form>\
+                    <script>document.getElementById('f').addEventListener('submit', \
+                      function () { console.log('seen'); });</script>";
+        let (mut v, _) = load(true, page);
+        click_row(&mut v, 0);
+        let events = settle(&mut v);
+        assert_eq!(messages(&events), ["seen"]);
+        assert_eq!(navigations(&events).len(), 1, "{events:?}");
+    });
+}
+
+#[test]
+fn a_canceled_click_leaves_a_checkbox_unchecked() {
+    big_stack(|| {
+        let page = "<input type=checkbox id=a><input type=checkbox id=b>\
+                    <script>document.getElementById('a').addEventListener('click', \
+                      function (e) { e.preventDefault(); });</script>";
+        let (mut v, _) = load(true, page);
+        let a = v.mutate(|e| e.element_by_id("a")).unwrap().unwrap();
+        let b = v.mutate(|e| e.element_by_id("b")).unwrap().unwrap();
+        click_row(&mut v, 0);
+        assert_eq!(v.is_checked(a), Some(false));
+        click_row(&mut v, 1);
+        assert_eq!(v.is_checked(b), Some(true));
+    });
+}
+
+#[test]
+fn keydown_prevent_default_inserts_no_text_in_a_field() {
+    big_stack(|| {
+        let page = "<form action='https://a.test/s'><input type=text name=q id=t></form>\
+                    <script>document.getElementById('t').addEventListener('keydown', function (e) {\
+                      console.log(e.key + '/' + e.code); if (e.key === 'a') e.preventDefault(); });\
+                    </script>";
+        let (mut v, _) = load(true, page);
+        click_row(&mut v, 0);
+        v.drain_events();
+        for (k, text) in [('a', "a"), ('b', "b")] {
+            for pressed in [true, false] {
+                v.send_input(InputEvent::Key {
+                    key: Key::Char(k),
+                    modifiers: Modifiers::default(),
+                    pressed,
+                });
+                if pressed {
+                    v.send_input(InputEvent::Text { text: text.into() });
+                }
+            }
+        }
+        key(&mut v, Key::Enter);
+        let events = settle(&mut v);
+        assert_eq!(messages(&events), ["a/KeyA", "b/KeyB", "Enter/Enter"]);
+        let started = navigations(&events);
+        assert_eq!(started.len(), 1, "{events:?}");
+        assert_eq!(started[0].query(), Some("q=b"));
+    });
+}
+
+#[test]
+fn keyup_and_modifiers_reach_listeners() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            "<script>document.addEventListener('keyup', function (e) {\
+               console.log(e.type + ':' + e.key + ':' + e.shiftKey + ':' + e.target.nodeName); });\
+             </script>",
+        );
+        v.send_input(InputEvent::Key {
+            key: Key::ArrowDown,
+            modifiers: Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+            pressed: false,
+        });
+        assert_eq!(messages(&v.drain_events()), ["keyup:ArrowDown:true:BODY"]);
+    });
+}
+
+#[test]
+fn dom_content_loaded_comes_before_load_and_both_before_load_finished() {
+    big_stack(|| {
+        let (_v, events) = load(
+            true,
+            "<script>\
+             document.addEventListener('DOMContentLoaded', function (e) {\
+               console.log('dcl ' + e.target.nodeName + ' ' + e.isTrusted); });\
+             window.addEventListener('load', function (e) {\
+               console.log('load ' + (e.target === window)); });\
+             console.log('script');\
+             </script>",
+        );
+        assert_eq!(
+            messages(&events),
+            ["script", "dcl #document true", "load true"]
+        );
+        let last_console = events
+            .iter()
+            .rposition(|e| matches!(e, ViewEvent::Console { .. }))
+            .unwrap();
+        let finished = events
+            .iter()
+            .position(|e| matches!(e, ViewEvent::LoadFinished { .. }))
+            .unwrap();
+        assert!(last_console < finished, "{events:?}");
+    });
+}
+
+#[test]
+fn an_onclick_attribute_runs_and_return_false_cancels() {
+    big_stack(|| {
+        let page = "<a id=l href='https://a.test/next' onclick=\"console.log('attr ' + event.type); return false\">x</a>\
+                    <div onclick=\"console.log('div ' + (this === event.currentTarget))\"></div>";
+        let (mut v, _) = load(true, page);
+        click_row(&mut v, 0);
+        let events = settle(&mut v);
+        assert_eq!(messages(&events), ["attr click"]);
+        assert!(navigations(&events).is_empty(), "{events:?}");
+        click_row(&mut v, 1);
+        assert_eq!(messages(&v.drain_events()), ["div true"]);
+    });
+}
+
+#[test]
+fn onload_on_the_body_runs_with_load() {
+    big_stack(|| {
+        let (_v, events) = load(true, "<body onload=\"console.log('body load')\"></body>");
+        assert_eq!(messages(&events), ["body load"]);
+    });
+}
+
+#[test]
+fn csp_blocks_an_inline_handler_and_reports_it_once() {
+    big_stack(|| {
+        let page = "<meta http-equiv='Content-Security-Policy' content=\"script-src 'self'\">\
+                    <div onclick=\"console.log('must not run')\"></div>";
+        let (mut v, _) = load(true, page);
+        click_row(&mut v, 0);
+        click_row(&mut v, 0);
+        let events = settle(&mut v);
+        assert!(messages(&events).is_empty(), "{events:?}");
+        assert!(errors(&events).is_empty(), "{events:?}");
+        let blocked: Vec<_> = events
+            .iter()
+            .filter(|e| matches!(e, ViewEvent::ResourceBlocked { .. }))
+            .collect();
+        assert_eq!(blocked.len(), 1, "{events:?}");
+        match blocked[0] {
+            ViewEvent::ResourceBlocked {
+                url, destination, ..
+            } => {
+                assert_eq!(url, &url_of_page());
+                assert_eq!(*destination, Destination::Script);
+            }
+            _ => unreachable!(),
+        }
+    });
+}
+
+fn url_of_page() -> Url {
+    url()
+}
+
+#[test]
+fn with_scripting_off_nothing_changes() {
+    let page = "<a id=l href='https://a.test/next' onclick=\"return false\">x</a>\
+                <script>document.getElementById('l').addEventListener('click', function (e) {\
+                  e.preventDefault(); });</script>";
+    let (mut v, events) = load(false, page);
+    assert!(messages(&events).is_empty() && errors(&events).is_empty());
+    click_row(&mut v, 0);
+    // The handler attribute and the script are ignored: the link is followed.
+    assert_eq!(
+        navigations(&settle(&mut v)),
+        [Url::parse("https://a.test/next").unwrap()]
+    );
+}
+
+#[test]
+fn a_canceled_mousedown_keeps_focus_where_it_was() {
+    big_stack(|| {
+        let page = "<input type=text id=a><input type=text id=b>\
+                    <script>document.getElementById('b').addEventListener('mousedown', \
+                      function (e) { e.preventDefault(); });</script>";
+        let (mut v, _) = load(true, page);
+        click_row(&mut v, 0);
+        assert_eq!(v.focused_id().as_deref(), Some("a"));
+        click_row(&mut v, 1);
+        // The press on `b` was canceled: focus did not move.
+        assert_eq!(v.focused_id().as_deref(), Some("a"));
+    });
+}
+
+#[test]
+fn focus_and_blur_events_follow_the_focus() {
+    big_stack(|| {
+        let page = "<input type=text id=a><input type=text id=b>\
+                    <script>['a', 'b'].forEach(function (id) {\
+                      var el = document.getElementById(id);\
+                      el.addEventListener('focus', function (e) { console.log('focus ' + id + ' ' + e.bubbles); });\
+                      el.addEventListener('blur', function (e) { console.log('blur ' + id + ' ' + \
+                        (e.relatedTarget && e.relatedTarget.getAttribute('id'))); });\
+                    });</script>";
+        let (mut v, _) = load(true, page);
+        click_row(&mut v, 0);
+        click_row(&mut v, 1);
+        assert_eq!(
+            messages(&v.drain_events()),
+            ["focus a false", "blur a b", "focus b false"]
+        );
+    });
+}
+
+#[test]
+fn reset_and_mouse_events_reach_listeners() {
+    big_stack(|| {
+        let page = "<form id=f><button type=reset id=r>r</button></form>\
+                    <div id=d></div>\
+                    <script>\
+                    document.getElementById('f').addEventListener('reset', function (e) { \
+                      console.log('reset ' + e.cancelable); });\
+                    ['mousedown', 'mouseup', 'click', 'mousemove'].forEach(function (t) {\
+                      document.getElementById('d').addEventListener(t, function (e) {\
+                        console.log(t + ' ' + e.clientX + ',' + e.clientY + ' ' + e.button); });\
+                    });</script>";
+        let (mut v, _) = load(true, page);
+        click_row(&mut v, 0);
+        assert_eq!(messages(&v.drain_events()), ["reset true"]);
+        v.send_input(InputEvent::PointerMove { x: 5.0, y: 75.0 });
+        click_at(&mut v, 5.0, 75.0);
+        assert_eq!(
+            messages(&v.drain_events()),
+            [
+                "mousemove 5,75 0",
+                "mousedown 5,75 0",
+                "mouseup 5,75 0",
+                "click 5,75 0"
+            ]
+        );
+    });
+}
+
+#[test]
+fn a_throwing_listener_is_a_script_error_and_the_default_action_still_runs() {
+    big_stack(|| {
+        let page = "<a href='https://a.test/next'>x</a>\
+                    <script>document.querySelector('a').addEventListener('click', function () {\
+                      throw new Error('boom'); });</script>";
+        let (mut v, _) = load(true, page);
+        click_row(&mut v, 0);
+        let events = settle(&mut v);
+        assert_eq!(errors(&events).len(), 1, "{events:?}");
+        assert!(errors(&events)[0].contains("boom"));
+        assert_eq!(navigations(&events).len(), 1);
+    });
+}
+
+#[test]
+fn a_runaway_listener_ends_scripting_but_not_the_page() {
+    big_stack(|| {
+        let page = "<a href='https://a.test/next'>x</a><div></div>\
+                    <script>document.querySelector('a').addEventListener('click', function () {\
+                      while (true) {} });\
+                    document.querySelector('div').addEventListener('click', function () {\
+                      console.log('div'); });</script>";
+        let (mut v, _) = load(true, page);
+        click_row(&mut v, 0);
+        let events = settle(&mut v);
+        let errs = errors(&events);
+        assert_eq!(errs.len(), 1, "{events:?}");
+        assert!(
+            errs[0].contains("scripting is disabled for this page"),
+            "{errs:?}"
+        );
+        // The link is still followed, and no listener runs afterwards.
+        assert_eq!(navigations(&events).len(), 1);
+    });
+}

@@ -684,16 +684,20 @@ fn a_script_over_the_size_limit_is_an_error_and_the_next_runs() {
 }
 
 #[test]
-fn timers_stay_queued_and_do_not_fire() {
+fn timers_do_not_fire_while_the_page_loads_but_from_pump() {
+    // Timers set while parsing never run during the load; `pump` runs them (see
+    // `script_timers.rs` for the clock, ordering and budgets).
     big_stack(|| {
         let html = "<script>setTimeout(function () { console.log('timer') }, 0);\
-                    var id = setInterval(function () { console.log('interval') }, 1);\
+                    var id = setInterval(function () { console.log('interval') }, 1000);\
                     console.log(typeof id)</script>\
                     <script>console.log('second script')</script>";
         let (mut v, events) = load(true, html);
         assert_eq!(messages(&events), ["number", "second script"]);
-        v.pump(Instant::now());
-        v.pump(Instant::now());
+        let t0 = Instant::now();
+        v.pump(t0);
+        assert_eq!(messages(&v.drain_events().to_vec()), ["timer"]);
+        v.pump(t0);
         assert!(messages(&v.drain_events().to_vec()).is_empty());
     });
 }

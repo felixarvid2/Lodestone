@@ -49,6 +49,7 @@ pub mod dom;
 pub mod event_loop;
 
 pub use console::ConsoleLevel;
+pub use dom::cssom::{LayoutError, LayoutHost, LayoutSlot, Pseudo};
 pub use event_loop::{EventLoop, LoopLimits, QueueError, TaskReport, TaskSource};
 
 use std::future::Future;
@@ -57,8 +58,10 @@ use std::rc::Rc;
 use std::task::{Context as TaskContext, Poll, Waker};
 use std::time::{Duration, Instant};
 
+use boa_engine::builtins::promise::PromiseState;
 use boa_engine::context::ContextBuilder;
 use boa_engine::error::{EngineError, RuntimeLimitError};
+use boa_engine::object::builtins::JsPromise;
 use boa_engine::value::JsVariant;
 use boa_engine::{Context, JsError as BoaError, JsValue, Script, Source};
 
@@ -175,6 +178,8 @@ pub struct JsContext {
     poisoned: bool,
     /// The bounded promise-job queue, when the context belongs to an [`EventLoop`].
     micro: Option<Rc<event_loop::Microtasks>>,
+    /// Promises rejected without a handler (only under an [`EventLoop`]).
+    rejections: Option<Rc<event_loop::Rejections>>,
     pub(crate) dom: Option<Rc<dom::Shared>>,
 }
 
@@ -195,11 +200,15 @@ impl JsContext {
 
     /// A context whose promise jobs go to `micro` (the event loop's bounded queue).
     pub(crate) fn with_microtasks(limits: Limits, micro: Rc<event_loop::Microtasks>) -> Self {
+        let rejections = Rc::new(event_loop::Rejections::default());
         let ctx = ContextBuilder::new()
             .job_executor(micro.clone())
+            .host_hooks(rejections.clone())
             .build()
             .expect("a default context builds");
-        Self::with_context(ctx, limits, Some(micro))
+        let mut js = Self::with_context(ctx, limits, Some(micro));
+        js.rejections = Some(rejections);
+        js
     }
 
     fn with_context(
@@ -216,8 +225,30 @@ impl JsContext {
             limits,
             poisoned: false,
             micro,
+            rejections: None,
             dom: None,
         }
+    }
+
+    /// The messages of the promises that are rejected and still have no handler, oldest first,
+    /// and forgets them. Call it at the end of a task, after the microtask checkpoint. Empty
+    /// outside an [`EventLoop`].
+    pub(crate) fn take_unhandled_rejections(&mut self) -> Vec<String> {
+        let Some(tracker) = self.rejections.clone() else {
+            return Vec::new();
+        };
+        tracker
+            .take()
+            .into_iter()
+            .filter_map(|p| match JsPromise::from_object(p.upcast()).ok()?.state() {
+                // A string reason is shown as it is (the error display would quote it).
+                PromiseState::Rejected(reason) => Some(match reason.as_string() {
+                    Some(s) => s.to_std_string_escaped(),
+                    None => convert_error(BoaError::from_opaque(reason)).to_string(),
+                }),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Binds `doc` to this context: defines the global `document` and the node wrappers of
@@ -230,8 +261,88 @@ impl JsContext {
             return Err(JsError::Thrown("a document is already attached".into()));
         }
         let shared = dom::install(&mut self.ctx, doc).map_err(convert_error)?;
+        dom::host::set_limits(&shared, self.limits);
         self.dom = Some(shared);
         Ok(())
+    }
+
+    /// Gives the context the page lease for geometry and computed style (`getBoundingClientRect`,
+    /// `getComputedStyle`): `slot` holds the host while a script runs and `None` otherwise, and
+    /// a query outside a run throws `InvalidStateError`. Needs an attached document; errors if a
+    /// slot is attached already.
+    pub fn attach_layout_slot(&mut self, slot: LayoutSlot) -> Result<(), JsError> {
+        let Some(dom) = &self.dom else {
+            return Err(JsError::Thrown("no document is attached".into()));
+        };
+        if dom.attach_layout(slot) {
+            Ok(())
+        } else {
+            Err(JsError::Thrown("a layout slot is already attached".into()))
+        }
+    }
+
+    /// Dispatches a trusted event at `target` (the host's input: `click`, `keydown`, `load`, ...)
+    /// and returns whether it was **not** canceled (`false` means a listener called
+    /// `preventDefault`, so the host skips the default action). Without a document, or when no
+    /// listener (and no `on*` handler attribute) is on the event's path, nothing runs and the
+    /// answer is `true`. Listeners run in bytecode under the context's limits and deadline, like
+    /// any script; an error that stops the context (deadline, microtask caps) is returned.
+    /// Exceptions that listeners throw are not errors: they are queued for
+    /// [`JsContext::take_event_reports`] and dispatch goes on. A target that is a freed node is an
+    /// error.
+    pub fn dispatch_event(
+        &mut self,
+        target: dom::HostTarget,
+        event: &dom::HostEvent,
+    ) -> Result<bool, JsError> {
+        let Some(shared) = self.dom.clone() else {
+            return Ok(true);
+        };
+        if self.poisoned {
+            return Err(JsError::Poisoned);
+        }
+        if !dom::host::prepare(&shared, &mut self.ctx, target, event).map_err(convert_error)? {
+            return Ok(true);
+        }
+        let run = format!("{}()", dom::host::HOST_ENTRY);
+        let result = self.eval(&run);
+        self.sweep_wrappers();
+        match result? {
+            Value::Bool(b) => Ok(b),
+            _ => Ok(true),
+        }
+    }
+
+    /// Tells the context whether event handler content attributes (`onclick="..."`) may be
+    /// compiled: the page's policy for inline script. A blocked handler stays `null` and is
+    /// counted in [`EventReports::handler_blocked`]. Default: allowed.
+    pub fn set_inline_handlers_allowed(&mut self, allowed: bool) {
+        if let Some(d) = &self.dom {
+            dom::host::set_inline_allowed(d, allowed);
+        }
+    }
+
+    /// What listeners did since the last call: exceptions they threw, a blocked handler.
+    pub fn take_event_reports(&mut self) -> dom::EventReports {
+        self.dom
+            .as_ref()
+            .map(|d| dom::host::take_reports(d))
+            .unwrap_or_default()
+    }
+
+    /// Listeners registered in the whole context (nodes, `window` and standalone `EventTarget`s).
+    /// For tests and diagnostics.
+    pub fn tracked_listeners(&self) -> usize {
+        self.dom
+            .as_ref()
+            .map_or(0, |d| dom::host::listener_total(d))
+    }
+
+    /// Targets and listeners in the listener store of nodes and `window`. For tests.
+    pub fn listener_store_counts(&self) -> (usize, usize) {
+        self.dom
+            .as_ref()
+            .map_or((0, 0), |d| dom::host::store_counts(d))
     }
 
     /// Runs Boa's garbage collector and releases the pins of wrappers it freed. The host calls
@@ -242,6 +353,10 @@ impl JsContext {
         self.ctx.clear_kept_objects();
         boa_gc::force_collect();
         self.sweep_wrappers();
+        // The listeners of nodes the host freed since the last sweep go too.
+        if let Some(d) = &self.dom {
+            dom::host::purge(d);
+        }
     }
 
     /// Entries in the wrapper identity map, live or dead and not yet swept (0 without a
@@ -271,6 +386,15 @@ impl JsContext {
     /// Evaluates `source` as a classic script and returns its completion value. Pending promise
     /// jobs are drained afterwards under the same limits.
     pub fn eval(&mut self, source: &str) -> Result<Value, JsError> {
+        let result = self.eval_inner(source);
+        // A runaway unwinds past the event driver without closing its dispatches.
+        if let Some(d) = &self.dom {
+            dom::host::abort(d);
+        }
+        result
+    }
+
+    fn eval_inner(&mut self, source: &str) -> Result<Value, JsError> {
         if self.poisoned {
             return Err(JsError::Poisoned);
         }

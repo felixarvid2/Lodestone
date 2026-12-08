@@ -82,7 +82,11 @@
 //! the mutation log sees them.
 
 mod collections;
+pub mod cssom;
 mod errors;
+mod event_handlers;
+mod event_types;
+mod events;
 mod interfaces;
 mod lookup;
 mod node;
@@ -102,6 +106,12 @@ use boa_gc::{Finalize, Gc, GcRefCell, Trace, WeakGc};
 use lode_dom::{Document, Namespace, NodeData, NodeId};
 
 pub(crate) use errors::describe as describe_exception;
+pub use event_handlers::{HANDLER_EVENTS, is_handler_attribute};
+pub use event_types::{HostEvent, HostEventKind};
+pub use events::{
+    EventReports, HostTarget, MAX_DISPATCH_DEPTH, MAX_EVENT_TYPE_BYTES, MAX_LISTENERS_PER_TARGET,
+    MAX_LISTENERS_TOTAL, MAX_PENDING_REPORTS,
+};
 
 /// Most nodes `getElementById` looks at.
 pub const MAX_ID_SCAN: usize = 1_000_000;
@@ -123,6 +133,55 @@ pub const MAX_TREE_DEPTH: usize = 512;
 /// Longest selector text `querySelector` and `querySelectorAll` accept, in bytes.
 pub const MAX_SELECTOR_BYTES: usize = 1 << 16;
 
+/// What the host needs from the event machinery (see `events.rs`), as plain functions so that
+/// `JsContext` does not reach into [`Shared`].
+pub(crate) mod host {
+    use super::*;
+
+    pub(crate) fn set_limits(shared: &Shared, limits: crate::Limits) {
+        shared.events.set_limits(limits);
+    }
+
+    pub(crate) fn set_inline_allowed(shared: &Shared, allowed: bool) {
+        shared.events.set_inline_allowed(allowed);
+    }
+
+    pub(crate) fn take_reports(shared: &Shared) -> EventReports {
+        shared.events.take_reports()
+    }
+
+    /// Ends dispatches a runaway left open; see `EventsShared::abort`.
+    pub(crate) fn abort(shared: &Shared) {
+        shared.events.abort();
+    }
+
+    /// `(targets with listeners in the store, listeners in the store)`.
+    pub(crate) fn store_counts(shared: &Shared) -> (usize, usize) {
+        events::store_counts(shared)
+    }
+
+    pub(crate) fn listener_total(shared: &Shared) -> usize {
+        shared.events.total()
+    }
+
+    pub(crate) fn purge(shared: &Shared) {
+        events::purge_stale(shared, true);
+    }
+
+    /// Queues the trusted event for [`HOST_ENTRY`]; false when no listener is on its path.
+    pub(crate) fn prepare(
+        shared: &Rc<Shared>,
+        ctx: &mut Context,
+        target: HostTarget,
+        event: &HostEvent,
+    ) -> JsResult<bool> {
+        events::prepare_host(shared, ctx, target, event)
+    }
+
+    /// The global the host calls to run a prepared event.
+    pub(crate) const HOST_ENTRY: &str = events::HOST_ENTRY;
+}
+
 /// The weakly referenced part of a wrapper: a cell that points back at the wrapper object.
 #[derive(Trace, Finalize)]
 struct WrapCell {
@@ -141,6 +200,11 @@ struct Protos {
     dom_exception: JsObject,
     html_collection: JsObject,
     node_list: JsObject,
+    dom_rect: JsObject,
+    style_decl: JsObject,
+    /// `EventTarget.prototype`.
+    event_target: JsObject,
+    events: event_types::EventProtos,
 }
 
 /// What the wrappers of one document share. See the module documentation.
@@ -150,11 +214,17 @@ pub(crate) struct Shared {
     /// Nodes whose wrapper (or collection) was finalized and whose pin is still held.
     released: RefCell<Vec<NodeId>>,
     protos: Protos,
+    /// The page lease for geometry and computed style (see [`cssom`]); unset until the host
+    /// attaches a slot.
+    layout: RefCell<Option<cssom::LayoutSlot>>,
+    /// Listeners, dispatch state and handler policy (see `events.rs`).
+    events: events::EventsShared,
 }
 
 impl Shared {
     /// Releases the pins of finalized wrappers and drops dead identity-map entries.
     pub(crate) fn sweep(&self) {
+        events::purge_stale(self, false);
         let ids = std::mem::take(&mut *self.released.borrow_mut());
         if ids.is_empty() {
             return;
@@ -172,6 +242,16 @@ impl Shared {
             }
         }
         self.map.borrow_mut().retain(|_, w| w.is_upgradable());
+    }
+
+    /// Attaches the page lease slot; false if one is attached already.
+    pub(crate) fn attach_layout(&self, slot: cssom::LayoutSlot) -> bool {
+        let mut s = self.layout.borrow_mut();
+        if s.is_some() {
+            return false;
+        }
+        *s = Some(slot);
+        true
     }
 
     /// Entries of the identity map (live and dead-but-not-swept), for tests and diagnostics.
@@ -452,7 +532,10 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
         map: RefCell::new(HashMap::new()),
         released: RefCell::new(Vec::new()),
         protos,
+        layout: RefCell::new(None),
+        events: events::EventsShared::new(ctx),
     });
+    events::finish_install(ctx, &shared)?;
     let doc_obj = wrap(&shared, root)?;
     ctx.register_global_property(
         js_string!("document"),

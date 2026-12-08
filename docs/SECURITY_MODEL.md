@@ -1293,8 +1293,9 @@ Known remaining gaps (not fixed, by decision or scope):
 
 #### Event loop and DOM wrapper caps (`lode-js`, phase 7 groundwork)
 
-`lodestone` hosts one `EventLoop` per scripted page; the loop's task queue and timers are not used
-yet (parser-inserted scripts run through `EventLoop::run_script_now`). These bound a script
+`lodestone` hosts one `EventLoop` per scripted page: parser-inserted scripts run through
+`EventLoop::run_script_now`, timers, `requestAnimationFrame` callbacks and promise jobs from
+`View::pump` (caps below, and under "Scripts of a page"). These bound a script
 (`LoopLimits`, `lode_js::dom`):
 
 - Queued tasks: 1024 (`max_tasks`); `queue_script` returns `QueueError::Full` beyond it.
@@ -1309,6 +1310,16 @@ yet (parser-inserted scripts run through `EventLoop::run_script_now`). These bou
   the gate's limits).
 - Tasks one `run_until_idle` / `run_until` call runs: 10 000 (`max_tasks_per_run`); the rest stay
   queued, so the host regains control.
+- Queued `requestAnimationFrame` callbacks: 512 (`max_animation_callbacks`); one more throws a
+  `RangeError`. Ids are never reused and stop at 2^31 - 1. `queueMicrotask` shares the promise-job
+  caps above.
+- Unhandled rejections: at most 128 promises are tracked between two task ends and 128 messages
+  wait for the host; more are dropped (a script can reject without bound).
+- `performance.now()` and `performance.timeOrigin` are **coarsened to 100 microseconds**
+  (`PERFORMANCE_RESOLUTION_US`) and the clock they read is the embedder's `pump` clock, not a
+  high-resolution timer, so script cannot time other origins' loads or CPU side channels to the
+  microsecond. `Date.now()` is Boa's own (millisecond, wall clock). A finer clock must not be added
+  without revisiting this.
 - Every task (script or timer callback) runs under the gate's `Limits`, including the deadline;
   a task that exceeds it, or a microtask overflow, poisons the context and the loop stops.
   Timer callbacks are entered through a bytecode trampoline so that the deadline reaches them.
@@ -1395,10 +1406,34 @@ these facts:
     dropped"; 4 KiB per console message and per `ScriptError` message (cut at a character
     boundary, `...` appended). Conversion of a message stops at the cap, so one huge argument is
     not copied whole.
-  - Timers a script sets (512 live, as in `LoopLimits`) stay queued and **never fire** yet: the
-    loop's clock does not move and nothing runs the loop after the parse. Running them from
-    `pump` is the task "timers and the frame loop", which must add its own caps (tasks per pump,
-    time per frame).
+  - Timers, animation frames and promise jobs run from `View::pump` (512 live timers and 512
+    queued frame callbacks, as in `LoopLimits`): a pump starts at most **100 tasks** and stops
+    starting tasks (and cuts a frame) after **16 ms** of wall-clock time
+    (`script_loop::MAX_TASKS_PER_PUMP`, `TICK_BUDGET`); the rest waits for the next pump, so a
+    page that keeps 512 timers busy cannot hold the embedder's thread for more than about 16 ms
+    plus one task (at most the 1 s deadline) per pump. Frames run at most 60 times a second and
+    only while callbacks are queued. A loop-limit, deadline or microtask-cap stop in a timer or
+    frame callback ends scripting for the page. Errors of tasks after the parse (including
+    "Uncaught (in promise) ...") are capped at 1000 per page, then one "further script errors are
+    dropped" (`script::MAX_TASK_ERRORS`), each cut at 4 KiB. There is no total script-time budget
+    for tasks after the parse; a page that burns most of every pump is slow, not unbounded.
+    Navigating away drops the loop with the page; `View::stop` does not stop timers.
+  - Events (`lode-js` `dom/events.rs`, `lodestone::dom_events`): listeners are stored per node
+    (keyed by `NodeId`, traced by the collector, dropped when the host frees the node) and per
+    standalone `EventTarget`. Caps: `MAX_LISTENERS_PER_TARGET` = 1024 and `MAX_LISTENERS_TOTAL` =
+    100 000 per context (`addEventListener` past either throws `QuotaExceededError`),
+    `MAX_DISPATCH_DEPTH` = 16 nested `dispatchEvent` calls (`QuotaExceededError`),
+    `MAX_EVENT_TYPE_BYTES` = 256 per listener type, `MAX_PENDING_REPORTS` = 64 listener
+    exceptions queued for the host between two takes (the rest are only counted). Listeners run
+    in bytecode under the same loop, recursion, stack and deadline limits as any script (a runaway
+    listener ends scripting for the page); like timers they do not count against the 5 s parse-time
+    budget (each runs under the 1 s deadline). A listener's
+    exception becomes a `ScriptError` and dispatch goes on. Handler content attributes
+    (`onclick="..."`) compile lazily through the intrinsic `Function` constructor, under the same
+    source size and nesting caps, and only when the page's CSP allows inline script (otherwise
+    one `ResourceBlocked` with `Destination::Script`). A listener that captures the detached node
+    it is registered on forms a cycle the collector cannot see through the host-owned store: the
+    node and its listeners stay until the context is dropped (bounded by the caps above).
 - Not bounded: the Boa heap, wrappers (bounded by the document size), and everything under
   "Not bounded" in the gate section.
 
@@ -1417,3 +1452,11 @@ Before a change is merged, a reviewer checks:
 
 Report security issues privately to the repository owner via GitHub (private vulnerability
 reporting / security advisories). There is no bug bounty.
+
+- Geometry and computed style from script (the page lease, `lodestone::cssom`): a query runs a full
+  rendering update, so a script that alternates writes and reads costs one restyle and relayout per
+  read; this is bounded only by the script limits (loop, recursion, task time), the same layout
+  caps apply to each. Reads during parse are answered from the partial document's layout at most
+  `MAX_PARSE_LAYOUTS` (64) times per parse (cached while the document is unchanged), each at most
+  `MAX_PARSE_LAYOUT_NODES` (4 000 000) nodes; then `QuotaExceededError`. The layout host is
+  filled only during a run and removed when the parse ends; outside a run the queries throw.

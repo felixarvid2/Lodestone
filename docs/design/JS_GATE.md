@@ -288,19 +288,98 @@ behind the opt-in `EngineConfig::scripting` flag (off by default; see "Wired in 
 `console` becomes `ViewEvent::Console`, errors `ViewEvent::ScriptError`, and the page keeps its
 `Document` by value while the context sees a leased `Rc<RefCell<Document>>` (empty between runs).
 See `crates/lodestone/src/script.rs` and D16 in [../DECISIONS.md](../DECISIONS.md). Not done:
-`src` scripts, `async` / `defer`, modules, scripts in `<iframe>` and XHTML documents, running
-timers (they stay queued), and everything in the next list.
+`src` scripts, `async` / `defer`, modules, scripts in `<iframe>` and XHTML documents, and
+everything in the next list.
+
+### Timers and the frame loop (`View::pump`)
+
+`View::pump(now)` runs the page's loop (`crates/lodestone/src/script_loop.rs`; the model is in the
+module docs of `crates/lode-js/src/event_loop.rs`). The loop's clock is the time since the page's
+origin, the `now` of the first pump after the commit (monotonic; the wall clock is read once, for
+`performance.timeOrigin`). One pump runs, inside the document lease: due tasks and timers (each
+under the gate's limits and followed by its microtask checkpoint; at most 100 tasks or about 16 ms
+of wall clock, the rest waits and `next_wakeup` is `now`), then one `requestAnimationFrame` frame
+(at most 60 a second, only while callbacks are queued; a callback queued during a frame runs in
+the next; a frame is cut off after the same 16 ms budget), then the rendering update, so a
+timer's DOM change is painted by the same pump. `next_wakeup` carries the next timer and the next
+frame. `View::render` never runs script and `View::stop` does not stop timers. Navigation drops
+the loop with the page. `queueMicrotask` enqueues a promise job; `performance.now()` is the clock
+rounded down to 100 microseconds. Unhandled rejections come from Boa's
+`HostPromiseRejectionTracker` hook (`HostHooks::promise_rejection_tracker`): promises rejected
+without a handler are remembered until a handler is added, and the ones left at the end of a task
+(after its microtask checkpoint) become `ScriptError` "Uncaught (in promise) ...". A runaway timer
+or frame callback (loop limit, deadline, microtask cap) ends scripting for the page like a
+parse-time one. A microtask or promise callback runs on Boa's job path, so, as before, a single
+callback is bounded by the loop limit but the deadline is only checked between jobs.
+
+### Geometry and computed style (the page lease, J5)
+
+`Element.getBoundingClientRect()` (a `DOMRect`) and `window.getComputedStyle(el, pseudo?)` (a
+read-only `CSSStyleDeclaration` with resolved values) need layout, which the context cannot own.
+Like the document lease, a second lease hands the context a `LayoutHost` (`LayoutSlot`, filled only
+during a run; outside a run the queries throw `InvalidStateError`). A query swaps the real
+document into the page, runs the view's own rendering update (`flush_page`, the same code `pump`
+runs: restyle, relayout, no frame event) and answers from the fresh layout, so a script that writes
+and reads sees its own writes. Reads of a clean page cost no relayout. Reads after writes are
+bounded only by the script limits (one flush per read-after-write). While the page parses, scripts
+get the partial document's layout (`ParseHost`): inline `<style>` applies, `<link>` sheets do not
+(not loaded yet), the result is cached until the document changes, and at most 64 distinct
+layouts (`MAX_PARSE_LAYOUTS`) of at most 4 000 000 nodes (`MAX_PARSE_LAYOUT_NODES`) are made per
+parse, then `QuotaExceededError`. Rects are viewport-relative (scroll applied, fixed boxes
+unscrolled), include transforms (bounding box, non-invertible ones ignored), and are zeros for
+boxless elements (`display: none`, `display: contents`, detached). Not done: serialization of
+`box-shadow`, `background-*` other than the colour, `grid-*`, `filter`, `clip-path`, `mask-*`,
+`font-variant` / `font-synthesis`, `text-emphasis`, scroll and column properties, `aspect-ratio`,
+`content`, counters and shorthands (they read as the empty string), `getClientRects`.
+
+### Events (J3)
+
+`EventTarget` sits above `Node.prototype` (and is the prototype of `window`); it is constructible.
+`addEventListener` takes `capture`, `once` and `passive` (`signal` is ignored: there is no
+`AbortSignal`), ignores duplicates (same type, callback and capture) and accepts `handleEvent`
+objects; `removeEventListener` and `dispatchEvent` follow the DOM standard: capture from `window`
+down, at target, bubble up (`window` is on the path of any attached node and of `document`,
+except `load`), the listener list is cloned per target so removals during dispatch take effect
+and additions do not, `once` listeners are removed before they run, `stopPropagation`,
+`stopImmediatePropagation`, `preventDefault` (a no-op for non-cancelable events and inside
+`passive` listeners), `cancelBubble` and `returnValue`, `composedPath`, and re-dispatching an event
+that is being dispatched throws `InvalidStateError`. Event interfaces: `Event`, `CustomEvent`,
+`UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent` (constructors read their
+dictionaries as WebIDL does and subclass through `new.target`). `isTrusted` is a prototype getter
+(a deviation: it is an own, unforgeable property in browsers).
+
+Listeners live in a host-side store keyed by `NodeId` (a node's wrapper may be collected and made
+again; the listeners stay) and are traced by the collector; a store entry is dropped when the
+host frees the node. The dispatch loop is a small JavaScript driver, so every listener is called
+from bytecode and runs under the loop limits, recursion limit and deadline of the evaluation that
+started it; the host starts it through `JsContext::dispatch_event`, which does nothing (and
+creates no wrapper) when no listener or handler attribute is on the event's path. `on*`
+properties and content attributes (`click`, `mousedown`, `mouseup`, `mousemove`, `keydown`,
+`keyup`, `focus`, `blur`, `submit`, `reset`, `load`; `<body>` reflects `onload`, `onfocus`,
+`onblur` to `window`) are listeners of a special kind that keep their place in registration
+order; an attribute compiles on first dispatch or read as `function (event) { ... }` and
+`return false` cancels. Caps and the CSP rule are in SECURITY_MODEL.md. Known limits: a listener
+that captures the detached node it is registered on keeps both until the context is dropped;
+`timeStamp` counts from the context's creation, not from the page's time origin.
+
+`lodestone` turns input into events (see `crates/lodestone/src/dom_events.rs` for the table):
+`mousedown`, `mouseup`, `click`, `mousemove`, `keydown`, `keyup`, `focus`, `blur`, `submit`,
+`reset`, `DOMContentLoaded` and `load`, and `preventDefault` cancels the engine's own action
+(link following, toggles, form submission and reset, focus on press, the text of a key). The
+`click` of a checkbox is dispatched before it toggles and a canceled click leaves it as it was.
 
 ### What does not exist
 
-`<script src>` fetching, `async` / `defer` ordering and modules, events and
-listeners (`EventTarget`, `addEventListener`, dispatch; the guide says where `EventTarget` goes),
-`DocumentFragment` and `template.content`, `Attr` and `attributes`, `ownerDocument`,
+`<script src>` fetching, `async` / `defer` ordering and modules, `AbortSignal` (so no `signal`
+option of `addEventListener`), `SubmitEvent`, `mouseover` / `mouseout` / `mouseenter` /
+`mouseleave` / `focusin` / `focusout` / `input` / `change` / `scroll` events, `wheel` and touch
+events, `DocumentFragment` and `template.content`, `Attr` and `attributes`, `ownerDocument`,
 `parentElement`, `childNodes`, `children`, `lastChild`, `previousSibling`, `cloneNode`, `contains`,
-`matches`, `closest`, `innerHTML`, `id` / `className` / `classList`, style access,
+`matches`, `closest`, `innerHTML`, `id` / `className` / `classList`, `element.style`
+(writes through the CSSOM; `getComputedStyle` is read-only and exists, see below), `offsetWidth` and the other geometry properties, `getClientRects`,
 `document.body` / `head` / `title`, named access on collections, `Object.keys` on collections,
-`requestAnimationFrame`, `queueMicrotask`, string timer handlers (they throw), promise rejection
-tracking, a full `console` (only `log`, `info`, `warn`, `error`, `debug`, without format
+string timer handlers (they throw), `rejectionhandled` / `unhandledrejection` events, a full
+`console` (only `log`, `info`, `warn`, `error`, `debug`, without format
 specifiers), `fetch`, `document.cookie`, and any process or sandbox boundary. `features.toml`
 lists JavaScript as "partial" (inline classic scripts behind an engine flag, off by default).
 

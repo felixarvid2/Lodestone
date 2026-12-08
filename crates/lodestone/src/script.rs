@@ -43,9 +43,21 @@
 //! the page still renders. A thrown error, a syntax error, a source over the size limit and a
 //! recursion or stack limit are ordinary [`ViewEvent::ScriptError`]s and the next script runs.
 //!
-//! Timers a script sets stay in the event loop and never fire yet: the loop's clock does not
-//! move and nothing calls it after the parse. Running them is the task "timers and the frame
-//! loop".
+//! # Timers and frames
+//!
+//! After the parse the page's [`EventLoop`] is driven by `View::pump` (see the
+//! `script_loop` module): timers, `queueMicrotask`,
+//! `requestAnimationFrame`, `performance.now()` and unhandled promise rejections.
+//!
+//! # Events
+//!
+//! The view dispatches trusted DOM events (clicks, keys, focus, `submit`, `reset`,
+//! `DOMContentLoaded`, `load`) through [`ScriptHost::dispatch`]; see the `dom_events` module for
+//! which input produces which event. A page whose scripts never ran still gets a context when its
+//! markup has `on*` handler attributes, so that `<button onclick="...">` works. Listener
+//! exceptions are `ScriptError`s, a handler blocked by the CSP is the page's one `ResourceBlocked`
+//! for scripts. Like timers, dispatch is not counted against the parse-time budget; each listener
+//! runs under the context's deadline.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -53,8 +65,10 @@ use std::time::{Duration, Instant};
 
 use lode_dom::{Document, NodeData, NodeId};
 use lode_js::console::{MAX_MESSAGE_BYTES, truncate_message};
+use lode_js::dom::{HostEvent, HostTarget};
 use lode_js::{
-    ConsoleLevel, EventLoop, JsError, LimitKind, Limits, LoopLimits, QueueError, TaskReport,
+    ConsoleLevel, EventLoop, JsError, LayoutHost, LayoutSlot, LimitKind, Limits, LoopLimits,
+    QueueError, TaskReport,
 };
 use lode_net::Csp;
 
@@ -71,6 +85,10 @@ pub(crate) const MAX_PAGE_SCRIPT_TIME: Duration = Duration::from_secs(5);
 /// `Console` events per page, not counting the one final warning that says the rest is dropped.
 pub(crate) const MAX_CONSOLE_EVENTS: usize = 1000;
 
+/// Errors per page that tasks after the parse (timers, animation frames, unhandled rejections)
+/// may report; one more message says the rest is dropped.
+pub(crate) const MAX_TASK_ERRORS: usize = 1000;
+
 /// What the host reports to the view: a view event, or that a script was blocked by the CSP (the
 /// view turns that into a `ResourceBlocked` event once it knows the navigation).
 #[derive(Debug, PartialEq)]
@@ -81,10 +99,12 @@ pub(crate) enum ScriptEvent {
 
 /// The events of a page and the counters that bound them. Shared with the `console` callback.
 #[derive(Default)]
-struct Out {
-    events: RefCell<Vec<ScriptEvent>>,
+pub(crate) struct Out {
+    pub(crate) events: RefCell<Vec<ScriptEvent>>,
     console: Cell<usize>,
     console_dropped: Cell<bool>,
+    /// Errors reported by tasks that run after the page was built (timers, frames, rejections).
+    task_errors: Cell<usize>,
 }
 
 impl Out {
@@ -102,6 +122,21 @@ impl Out {
         self.console.set(n + 1);
         truncate_message(&mut message, MAX_MESSAGE_BYTES);
         self.push(ViewEvent::Console { level, message });
+    }
+
+    /// An error of a task that ran after the parse, capped: a timer can fail every few
+    /// milliseconds for as long as the page lives.
+    pub(crate) fn task_error(&self, message: String) {
+        let n = self.task_errors.get();
+        if n > MAX_TASK_ERRORS {
+            return;
+        }
+        self.task_errors.set(n + 1);
+        if n == MAX_TASK_ERRORS {
+            self.error("further script errors are dropped".into());
+        } else {
+            self.error(message);
+        }
     }
 
     fn error(&self, mut message: String) {
@@ -137,19 +172,31 @@ impl Drop for Lease<'_> {
 /// The script state of one page.
 pub(crate) struct ScriptHost {
     /// Created when the first script runs: a page without scripts pays nothing.
-    el: Option<EventLoop>,
+    pub(crate) el: Option<EventLoop>,
     /// The cell the context's wrappers see; empty between runs (see the module documentation).
-    cell: Rc<RefCell<Document>>,
-    out: Rc<Out>,
+    pub(crate) cell: Rc<RefCell<Document>>,
+    pub(crate) out: Rc<Out>,
+    /// The clock and the frame pacing of the loop, see `script_loop`.
+    pub(crate) timing: crate::script_loop::Timing,
+    /// The page lease for geometry and computed style (see the `cssom` module): empty between
+    /// runs; during the parse it holds the partial document's layout host.
+    layout: LayoutSlot,
     /// The `Content-Security-Policy` header policies; `<meta>` ones are added per script.
     header_csp: Csp,
     scripts: usize,
     bytes: usize,
     spent: Duration,
     /// Scripting ended for this page (a runaway, the time budget, or a failed setup).
-    disabled: bool,
+    pub(crate) disabled: bool,
     blocked_reported: bool,
     limit_noted: bool,
+    /// Whether the page's CSP lets event handler content attributes compile (set when the parse
+    /// is over, when the whole document is known).
+    inline_ok: bool,
+    /// A canceled `keydown` swallows the text that comes with the key until its `keyup`.
+    pub(crate) text_suppressed: bool,
+    /// `load` was dispatched.
+    pub(crate) load_fired: bool,
 }
 
 impl std::fmt::Debug for ScriptHost {
@@ -228,12 +275,25 @@ pub(crate) fn classify(doc: &Document, script: NodeId) -> Kind {
     Kind::Inline(source)
 }
 
+/// Whether any element of `doc` has an event handler content attribute (`onclick`, ...).
+fn has_handler_attribute(doc: &Document) -> bool {
+    doc.descendants(doc.root()).any(|n| {
+        doc.element(n).is_some_and(|e| {
+            e.attrs
+                .iter()
+                .any(|a| lode_js::dom::is_handler_attribute(&a.name))
+        })
+    })
+}
+
 impl ScriptHost {
     pub(crate) fn new(header_csp: Csp) -> Self {
         ScriptHost {
             el: None,
             cell: Rc::new(RefCell::new(Document::new())),
             out: Rc::new(Out::default()),
+            timing: crate::script_loop::Timing::default(),
+            layout: Rc::new(RefCell::new(None)),
             header_csp,
             scripts: 0,
             bytes: 0,
@@ -241,7 +301,33 @@ impl ScriptHost {
             disabled: false,
             blocked_reported: false,
             limit_noted: false,
+            inline_ok: true,
+            text_suppressed: false,
+            load_fired: false,
         }
+    }
+
+    /// The page lease slot of this host (see the `cssom` module); filled for a run, empty
+    /// otherwise.
+    pub(crate) fn layout_slot(&self) -> LayoutSlot {
+        self.layout.clone()
+    }
+
+    /// Installs the layout host scripts that run while the page parses get; [`ScriptHost::finish`]
+    /// removes it.
+    pub(crate) fn set_parse_layout(&mut self, host: Box<dyn LayoutHost>) {
+        *self.layout.borrow_mut() = Some(host);
+    }
+
+    /// Runs `source` as a script of the loaded page (a console or automation evaluation) with
+    /// `doc` leased; false when scripting ended for the page. The caller fills the layout slot
+    /// first ([`crate::View::run_in_page`]).
+    pub(crate) fn run_page_script(&mut self, doc: &mut Document, source: &str) -> bool {
+        if self.disabled {
+            return false;
+        }
+        self.run(doc, source);
+        true
     }
 
     /// Takes the events queued since the last call.
@@ -299,7 +385,8 @@ impl ScriptHost {
             let ready = el
                 .js_mut()
                 .install_console(Rc::new(move |level, message| out.console(level, message)))
-                .and_then(|()| el.js_mut().attach_document(self.cell.clone()));
+                .and_then(|()| el.js_mut().attach_document(self.cell.clone()))
+                .and_then(|()| el.js_mut().attach_layout_slot(self.layout.clone()));
             if let Err(e) = ready {
                 self.out
                     .error(format!("scripting is unavailable on this page: {e}"));
@@ -321,6 +408,7 @@ impl ScriptHost {
             el.run_script_now(source)
         };
         let poisoned = el.is_poisoned();
+        let rejections = el.take_unhandled_rejections();
         self.spent += start.elapsed();
         let result = match report {
             Ok(TaskReport { result, .. }) => result,
@@ -330,6 +418,27 @@ impl ScriptHost {
             }
         };
         if let Err(e) = result {
+            self.report_failure(e, poisoned, false);
+        }
+        for message in rejections {
+            self.out
+                .task_error(format!("Uncaught (in promise) {message}"));
+        }
+        self.check_budget();
+    }
+
+    /// Reports the error of a task. A loop-limit or deadline runaway, a microtask cap and a
+    /// poisoned context end scripting for the page; `after_parse` routes the message through the
+    /// capped error channel of timers and frames.
+    pub(crate) fn report_failure(&mut self, e: JsError, poisoned: bool, after_parse: bool) {
+        let report = |out: &Out, m: String| {
+            if after_parse {
+                out.task_error(m);
+            } else {
+                out.error(m);
+            }
+        };
+        {
             let runaway = match &e {
                 JsError::DeadlineExceeded | JsError::Poisoned => Some("deadline exceeded"),
                 JsError::LimitExceeded(LimitKind::LoopIteration) => {
@@ -343,19 +452,25 @@ impl ScriptHost {
             match runaway {
                 Some(why) => {
                     self.disabled = true;
-                    self.out.error(format!(
-                        "script stopped: {why}; scripting is disabled for this page"
-                    ));
+                    report(
+                        &self.out,
+                        format!("script stopped: {why}; scripting is disabled for this page"),
+                    );
                 }
                 None if poisoned => {
                     self.disabled = true;
-                    self.out.error(format!(
-                        "script stopped: {e}; scripting is disabled for this page"
-                    ));
+                    report(
+                        &self.out,
+                        format!("script stopped: {e}; scripting is disabled for this page"),
+                    );
                 }
-                None => self.out.error(e.to_string()),
+                None => report(&self.out, e.to_string()),
             }
         }
+    }
+
+    /// Ends scripting when the page has used up its script time.
+    fn check_budget(&mut self) {
         if !self.disabled && self.spent > MAX_PAGE_SCRIPT_TIME {
             self.disabled = true;
             self.out.error(format!(
@@ -369,7 +484,24 @@ impl ScriptHost {
     /// The parse is over: collects the wrappers script no longer reaches, so their pins on the
     /// document are released while the document is leased in. A no-op for a page whose scripts
     /// never ran.
+    ///
+    /// Before that: the page's CSP decides whether `on*` attributes may compile; a page that has
+    /// such attributes gets its context here if no script made one; and `DOMContentLoaded` is
+    /// dispatched at the document (it bubbles to `window`).
     pub(crate) fn finish(&mut self, doc: &mut Document) {
+        self.inline_ok = crate::csp::csp_so_far(doc, &self.header_csp).allows_inline_script();
+        if self.el.is_none() && !self.disabled && has_handler_attribute(doc) {
+            // A page with `on*` attributes and no script gets its context now.
+            let _ = self.event_loop();
+        }
+        if self.el.as_ref().is_some_and(|el| !el.is_poisoned()) {
+            // Listeners can still read the partial document's layout (the parse host).
+            let event = HostEvent::new("DOMContentLoaded", true, false);
+            let root = doc.root();
+            self.dispatch(doc, HostTarget::Node(root), &event);
+        }
+        // The parse is over: its layout host (the partial document's) goes.
+        *self.layout.borrow_mut() = None;
         let cell = self.cell.clone();
         let Some(el) = self.el.as_mut() else { return };
         if el.is_poisoned() {
@@ -377,6 +509,56 @@ impl ScriptHost {
         }
         let _lease = Lease::new(&cell, doc);
         el.js_mut().collect_garbage();
+    }
+
+    /// Dispatches the trusted `event` at `target` of `doc` and returns whether it was **not**
+    /// canceled (`true` too when nothing ran: no context, scripting ended). Listener exceptions
+    /// and a blocked handler are queued as events (listener exceptions through the capped error
+    /// channel of tasks after the parse); a runaway listener ends scripting like a runaway
+    /// script. Like timers and frames, listeners do not count against the parse-time budget
+    /// [`MAX_PAGE_SCRIPT_TIME`]: each runs under the context's deadline, and a long-lived page
+    /// must not lose scripting to the sum of many short listeners.
+    pub(crate) fn dispatch(
+        &mut self,
+        doc: &mut Document,
+        target: HostTarget,
+        event: &HostEvent,
+    ) -> bool {
+        if self.disabled {
+            return true;
+        }
+        let cell = self.cell.clone();
+        let inline_ok = self.inline_ok;
+        let Some(el) = self.el.as_mut() else {
+            return true;
+        };
+        if el.is_poisoned() {
+            return true;
+        }
+        let (result, reports) = {
+            let _lease = Lease::new(&cell, doc);
+            let js = el.js_mut();
+            js.set_inline_handlers_allowed(inline_ok);
+            let result = js.dispatch_event(target, event);
+            (result, js.take_event_reports())
+        };
+        let poisoned = el.is_poisoned();
+        for message in reports.errors {
+            self.out.task_error(message);
+        }
+        if reports.handler_blocked && !std::mem::replace(&mut self.blocked_reported, true) {
+            self.out
+                .events
+                .borrow_mut()
+                .push(ScriptEvent::InlineBlocked);
+        }
+        match result {
+            Ok(allowed) => allowed,
+            Err(e) => {
+                self.report_failure(e, poisoned, true);
+                true
+            }
+        }
     }
 }
 

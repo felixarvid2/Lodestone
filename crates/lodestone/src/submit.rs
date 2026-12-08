@@ -325,6 +325,10 @@ impl View {
     /// Submits `form` as started by `submitter` (a submit button, or `None` for implicit
     /// submission of a form without one). See the module documentation.
     pub(crate) fn submit_form(&mut self, form_node: NodeId, submitter: Option<NodeId>) {
+        // A `submit` listener that cancels the event ends the submission: nothing goes out.
+        if !self.dom_form_event("submit", form_node) {
+            return;
+        }
         let Some(page) = self.page.as_ref() else {
             return;
         };
@@ -351,6 +355,9 @@ impl View {
 
     /// Clears the user state of the controls of `form_node`.
     pub(crate) fn reset_form(&mut self, form_node: NodeId) {
+        if !self.dom_form_event("reset", form_node) {
+            return;
+        }
         let Some(page) = self.page.as_mut() else {
             return;
         };
