@@ -1776,7 +1776,7 @@ is done; Ferrite does not enable it before then. These items change engine-wide 
 security boundaries, so they are reserved for Claude sessions (`(claude session)`). The items marked
 `(tag: js-core)` are the foundation that the agent tasks in part 19 wait for.
 
-- [ ] (claude session) (tag: js-core) Wire `lode-js` into `lodestone` behind an opt-in `ViewConfig` flag (off by
+- [ ] (claimed: claude) (claude session) (tag: js-core) Wire `lode-js` into `lodestone` behind an opt-in `ViewConfig` flag (off by
   default): decide how the View shares its document with a script context (the
   `Rc<RefCell<Document>>` question in JS_GATE.md), run a script thread with a large explicit stack,
   run inline classic `<script>` elements in document order during parsing (parser-blocking, with
@@ -1788,7 +1788,7 @@ security boundaries, so they are reserved for Claude sessions (`(claude session)
   `Function`), `integrity` (SRI), `crossorigin`, and the `async` / `defer` / parser-blocking order
   rules; `DOMContentLoaded` and `load` timing follows them. Tests with a fake fetcher for each order
   case and each CSP decision.
-- [ ] (claude session) (tag: js-core) The `window` global and core DOM: `window`/`self`/`globalThis`,
+- [ ] (claimed: claude) (claude session) (tag: js-core) The `window` global and core DOM: `window`/`self`/`globalThis`,
   `document`, `Node`/`Element`/`HTMLElement`/`Text` interfaces with `instanceof`, `getElementById`,
   `getElementsByTagName`/`ClassName`, `querySelector(All)` through the `lode-css` selector engine,
   `NodeList`/`HTMLCollection` (live where the spec says so), `createElement`, `createTextNode`,
