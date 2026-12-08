@@ -1210,6 +1210,10 @@ per pointer move. A file input never reads the file system (there is no picker) 
   adds at most two bars of at most five display items. The bars are recomputed from the layout on
   every paint rebuild and on viewport scrolls (linear in the bars; a viewport scroll also rebuilds the
   culling index). Drag input is clamped to the scroll range and non-finite coordinates are ignored.
+- An `<iframe>` document (at most 64 per page, nested ones included) has its own `MAX_SCROLLBAR_BOXES`
+  containers and viewport bar, computed when its display list is rebuilt (linear in its bars); a hit
+  walks the page's bars and then at most one frame per nesting level (`MAX_FRAME_DEPTH`). A drag
+  carries the iframes down to its frame (a bounded path) and stops when the frame goes away.
 
 ### M3.12 review (`lode-net`, `lodestone` resource loading, phase 6)
 

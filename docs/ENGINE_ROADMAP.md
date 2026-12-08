@@ -1197,7 +1197,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
       padding and also contains the captions; anonymous tables inherit `border-spacing` and
       `border-collapse` from their parent).
 - Replaced elements: `<img>` is **Implemented** (phase 6, M3.7, `http(s)` images asynchronous);
-  `<iframe>` is **Implemented, partial** (parts 1 to 3c, see below); other replaced elements (`video`,
+  `<iframe>` is **Implemented, partial** (parts 1 to 3d and 3f to 3h, see below); other replaced elements (`video`,
   `canvas`, `svg`) are **Planned**.
   - An `<img>` generates one replaced box without children or `::before` / `::after`, whatever its
     `display`: atomic inline by default (baseline on the bottom margin edge, laid out by the
@@ -1252,7 +1252,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - Not supported: `usemap`, EXIF-independent
     `image-orientation` (the EXIF orientation is always applied), the size keywords (`min-content`
     ...) on an image.
-  - `<iframe>` (`lodestone::frames`, parts 1 to 3c, **Implemented, partial**): a replaced box
+  - `<iframe>` (`lodestone::frames`, parts 1 to 3d and 3f to 3h, **Implemented, partial**): a replaced box
     (`ControlMark::Frame`, `display: inline` is atomic inline) with the natural size 300 x 150
     px and no natural ratio (a lone `width` leaves the height 150), the UA border `2px inset`,
     `width` / `height` attributes as presentational hints and CSS sizing as for `<img>`, no
@@ -1315,14 +1315,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     matches text of another document and the page paints it), `http(s)` images in a frame
     (`<img>`, `srcset`, `background-image`; the frame's CSP, referrer, embedder policy and
     `ResourceBlocked`; the page's async image loader, so `pending_subresources` and `stop` cover
-    them) and CSP `frame-ancestors` (header only, checked against the origin of every embedding
+    them), CSP `frame-ancestors` (header only, checked against the origin of every embedding
     document, the page down to the parent; a blocked frame stays empty and is reported with
-    `ResourceBlocked`; it supersedes `X-Frame-Options`).
+    `ResourceBlocked`; it supersedes `X-Frame-Options`) and, with `EngineConfig::show_scrollbars`,
+    the frame's own overlay scrollbars (its viewport bar and its containers' bars, above its
+    content and below the page's, pressed and dragged per frame; see `scrollbars` below).
   - `<iframe>` not supported: scripts and `sandbox` (parsed, no effect: no script runs
     anywhere), `allow`, frame history, forms (submission and keys), `<area>` and downloads from
     a frame's link, a fragment on a navigated frame's URL (dropped), `loading`, selection and
-    find, scrollbars inside a frame, the horizontal offset of a frame (its own containers do
-    scroll horizontally), `frame-ancestors` for `data:`, `file:` and `srcdoc` frames (they have
+    find, the horizontal offset of a frame (its own containers do scroll horizontally),
+    `frame-ancestors` for `data:`, `file:` and `srcdoc` frames (they have
     no response headers), a `display: none` iframe (no box, no load), a frame's own `<link>`
     sheets on the worker pool (they load on the embedder thread), and the frame's image counts
     in `View::image_stats` / `font_stats` (those report the page).
@@ -1694,7 +1696,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   focuses, selects or activates the content under it. `View::scrollbars()` reports the geometry. Bars are added to the
   display list last (above everything, clipped by the ancestors' padding boxes; a later overlapping sibling,
   ancestor opacity, filters and clip paths do not affect them), 1024 boxes at most; none for containers inside
-  transforms. Not supported: classic gutter scrollbars, `scrollbar-gutter`, arrow buttons, hover feedback, auto-hide
+  transforms. Each `<iframe>` document gets the same bars when they are on (its own viewport bar, whose root
+  else `<body>` `overflow-y` decides, and its containers' bars, above its content and the nested frames' bars,
+  below the page's; a press or drag inside the frame is the frame's, one the pointer leaves the frame keeps
+  dragging, and `View::scrollbars()` still reports the page's). Not supported: classic gutter scrollbars, `scrollbar-gutter`, arrow buttons, hover feedback, auto-hide
   timers, a light variant for dark backgrounds, RTL placement (the bars stay at the right), the root's `overflow`
   (`hidden` on `<html>` still shows a viewport bar). Not supported: `scroll-behavior`, `overscroll-behavior`,
   scroll snapping, `overflow-anchor`, horizontal scrolling of the page. `position: sticky` inside a

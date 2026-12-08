@@ -1432,8 +1432,15 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   `content_rect` / `reveal`; `Page::tab_stops` builds one sequence (bounded by
   `MAX_FOCUSABLE`) and `keyboard.rs` sends frame keys to it, with `focus_in` taking
   `:focus-visible`; 16 tests in `crates/lodestone/tests/iframes_keyboard.rs` (nested frames included).
-- [ ] `<iframe>` part 3d: scrollbars inside a frame: the frame's own overlay scrollbars,
+- [x] `<iframe>` part 3d: scrollbars inside a frame: the frame's own overlay scrollbars,
   painted and hit (press, drag, `overflow: scroll | auto`), per frame.
+  Done: `FrameEnv::show_scrollbars`, `FrameDoc` `scroll_order`/`bars` and the shared
+  `scrollbar::Bars`/`compute_bars`; a frame's viewport bar and its containers' bars are the last
+  items of its display list (above its content, below the page's bars), `FrameSet::bar_at` walks
+  the page's and then the innermost frame's bars, and `BarDrag` carries the frame path and its
+  scroll offset so a drag keeps going when the pointer leaves the frame; the frame's viewport bar
+  follows the root's (else `<body>`'s) `overflow-y`. `View::scrollbars` still reports the page's
+  bars. 9 tests in `crates/lodestone/tests/iframes_scrollbars.rs`.
 - [ ] `<iframe>` part 3e: selection and find inside a frame: a selection in a frame's document
   (drag and keyboard) and find searching the frames in tree order.
 - [x] `<iframe>` part 3f: a frame's own `@font-face` web fonts, loaded for the frame's document

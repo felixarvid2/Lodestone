@@ -109,6 +109,17 @@
 //! simplification: the page does not align the exact element inside a frame). Tab focus matches
 //! `:focus-visible` in the frame and clears the focus of every other document.
 //!
+//! Scrollbars (part 3d), when [`crate::EngineConfig::show_scrollbars`] is on: the frame's
+//! document gets the same overlay bars as the page (see the `scrollbar` module), per frame. Its
+//! viewport bar is painted at the right edge of the frame's content box and a bar for each of its
+//! scroll containers; they are above the frame's content, nested frames included, and the page's
+//! bars are above them. The viewport bar follows the frame's root (else `<body>`) `overflow-y`
+//! per CSS Overflow 3 §3.3: `hidden` and `clip` show none, `scroll` always, `auto` (and a
+//! propagated `visible`) when the document overflows. The pointer presses, pages and drags a frame's bar exactly like the page's
+//! (the page's bars are asked first, then the innermost frame's), a press never focuses,
+//! selects or activates what is under it, and a drag keeps going on the same bar when the pointer
+//! leaves the frame. [`crate::View::scrollbars`] still reports the page's bars only.
+//!
 //! Web fonts (part 3f): a frame has its own `@font-face` loader (`fonts::PageFonts`, the page's
 //! machinery): its author sheets' rules are declared, a face whose family the frame's styles use
 //! is loaded through the frame's policy (its CSP in front of the embedder's, with the frame's URL
@@ -136,7 +147,7 @@
 //! `<iframe>` content (fallback text) rendering, selection and find inside a frame, form keys and
 //! form submission inside a frame, frame history (back and forward), `<area>` links, downloads
 //! from a frame's link, a navigation to a URL's fragment after loading (the fragment is
-//! dropped), scrollbars, the horizontal scroll offset of a frame (its own containers do scroll
+//! dropped), the horizontal scroll offset of a frame (its own containers do scroll
 //! horizontally), and a frame that is `display: none` (no box, so no load).
 
 use std::collections::{HashMap, HashSet};
@@ -185,6 +196,9 @@ pub(crate) struct FrameEnv {
     pub font_net: fonts::FontNet,
     pub allow_file: bool,
     pub max_document_bytes: u64,
+    /// Whether a frame's document gets overlay scrollbars, like the page
+    /// ([`crate::EngineConfig::show_scrollbars`]).
+    pub show_scrollbars: bool,
     /// Device pixels per CSS px, for the media queries of frames.
     pub dpr: f32,
     /// Where `http(s)` frames are fetched: the worker pool in `LoadMode::Deferred`, `None` for
@@ -400,9 +414,17 @@ struct FrameDoc {
     has_sticky: bool,
     /// The scroll containers of `layout` by element (see the `scroll` module).
     scrollers: HashMap<NodeId, ScrollContainer>,
+    /// The scroll containers in tree order, for their scrollbars.
+    scroll_order: Vec<NodeId>,
     /// The scroll offset of each scrolled container, in the frame's document px (never zero,
     /// never past its maximum), kept across relayouts and dropped with the document.
     offsets: HashMap<NodeId, (f32, f32)>,
+    /// Whether this frame's document paints overlay scrollbars
+    /// ([`crate::EngineConfig::show_scrollbars`]).
+    show_bars: bool,
+    /// The scrollbars painted now, in the frame's document coordinates; their items are the
+    /// last items of `list`.
+    bars: Vec<crate::scrollbar::Bar>,
     list: lode_paint::DisplayList,
     hits: lode_paint::HitMap,
     frames: FrameSet,
@@ -619,6 +641,83 @@ impl FrameSet {
         } else {
             slot.doc.as_ref()?.frames.frame_at(rest)
         }
+    }
+
+    /// The frame document at `path` (the iframes from the page down).
+    fn frame_at_mut(&mut self, path: &[NodeId]) -> Option<&mut FrameDoc> {
+        let (first, rest) = path.split_first()?;
+        let slot = self.slots.get_mut(first)?;
+        if rest.is_empty() {
+            slot.doc.as_deref_mut()
+        } else {
+            slot.doc.as_mut()?.frames.frame_at_mut(rest)
+        }
+    }
+
+    /// The vertical scroll offset of the frame at `path`.
+    pub(crate) fn frame_scroll(&self, path: &[NodeId]) -> Option<f32> {
+        Some(self.frame_at(path)?.scroll_y)
+    }
+
+    /// This frame's bar `owner` on one axis, for the frame at `path`.
+    pub(crate) fn frame_bar(
+        &self,
+        path: &[NodeId],
+        owner: Option<NodeId>,
+        vertical: bool,
+    ) -> Option<crate::scrollbar::Bar> {
+        self.frame_at(path)?.bar_by_key(owner, vertical)
+    }
+
+    /// Scrolls the bar at `path` (`owner`: a container, `None`: that frame's viewport) to
+    /// `offset` on one axis. Returns whether the frame's display list changed.
+    pub(crate) fn scroll_bar_to(
+        &mut self,
+        path: &[NodeId],
+        owner: Option<NodeId>,
+        vertical: bool,
+        offset: f32,
+    ) -> bool {
+        match self.frame_at_mut(path) {
+            Some(frame) => frame.scroll_bar_to(owner, vertical, offset),
+            None => false,
+        }
+    }
+
+    /// The topmost bar under `local` (a point relative to the border box of the iframe `node`):
+    /// that frame's own bars first (its viewport's, then its containers'), then those of the
+    /// nested frame under the point. `path` collects the iframes down to the bar's document.
+    pub(crate) fn bar_at(
+        &self,
+        node: NodeId,
+        local: (f32, f32),
+        path: &mut Vec<NodeId>,
+    ) -> Option<crate::scrollbar::BarHit> {
+        let slot = self.slots.get(&node)?;
+        let frame = slot.doc.as_ref()?;
+        let (x, y) = (local.0 - slot.inset.0, local.1 - slot.inset.1);
+        if x < 0.0 || y < 0.0 || x >= frame.size.width || y >= frame.size.height {
+            return None;
+        }
+        path.push(node);
+        if let Some((owner, vertical)) = frame.bar_at(x, y) {
+            let axis = if vertical { y + frame.scroll_y } else { x };
+            return Some(crate::scrollbar::BarHit {
+                frame: path.clone(),
+                owner,
+                vertical,
+                axis,
+                scroll: frame.scroll_y,
+            });
+        }
+        if let Some((n, l)) = frame.hit_node(x, y + frame.scroll_y)
+            && frame.frames.inside(n, l)
+            && let Some(hit) = frame.frames.bar_at(n, l, path)
+        {
+            return Some(hit);
+        }
+        path.pop();
+        None
     }
 
     /// The content box of the iframe `node` within its border box `rect` (edges inset by the
@@ -1891,7 +1990,10 @@ impl FrameDoc {
             scroll_y: 0.0,
             has_sticky: false,
             scrollers: HashMap::new(),
+            scroll_order: Vec::new(),
             offsets: HashMap::new(),
+            show_bars: cx.env.show_scrollbars,
+            bars: Vec::new(),
             list: lode_paint::DisplayList {
                 background: lode_css::Color::WHITE,
                 items: Vec::new(),
@@ -1941,10 +2043,9 @@ impl FrameDoc {
     /// offsets (unknown containers and zero offsets are dropped).
     fn refresh_scroll(&mut self) {
         self.has_sticky = lode_layout::has_sticky(&self.layout);
-        self.scrollers = lode_layout::scroll_containers(&self.layout)
-            .into_iter()
-            .map(|c| (c.node, c))
-            .collect();
+        let containers = lode_layout::scroll_containers(&self.layout);
+        self.scroll_order = containers.iter().map(|c| c.node).collect();
+        self.scrollers = containers.into_iter().map(|c| (c.node, c)).collect();
         let scrollers = &self.scrollers;
         self.offsets.retain(|n, off| match scrollers.get(n) {
             Some(c) => {
@@ -1989,6 +2090,10 @@ impl FrameDoc {
         if resized {
             self.size = size;
             self.dpr = cx.env.dpr;
+        }
+        if self.show_bars != cx.env.show_scrollbars {
+            self.show_bars = cx.env.show_scrollbars;
+            self.stale = true;
         }
         if resized || std::mem::take(&mut self.restyle) {
             let viewport = viewport_of(self.size, self.dpr);
@@ -2046,7 +2151,141 @@ impl FrameDoc {
             &self.images.backgrounds,
             &self.frames.paint_map(),
         );
+        // The frame's bars paint above everything in its document (nested frames included);
+        // the page's own bars paint above the frame's in turn.
+        self.bars = self.compute_bars(tree);
+        for b in &self.bars {
+            b.items(&mut self.list.items);
+        }
         self.stale = false;
+    }
+
+    /// The scrollbars of this frame's document for `tree` (the painted layout).
+    fn compute_bars(&self, tree: &LayoutTree) -> Vec<crate::scrollbar::Bar> {
+        if !self.show_bars {
+            return Vec::new();
+        }
+        let frames = if self.scroll_order.is_empty() {
+            HashMap::new()
+        } else {
+            lode_layout::scroll_frames(tree)
+        };
+        crate::scrollbar::compute_bars(&crate::scrollbar::Bars {
+            on: true,
+            viewport: (self.size.width, self.size.height),
+            scroll_y: self.scroll_y,
+            document_height: self.layout.document_height,
+            order: &self.scroll_order,
+            scrollers: &self.scrollers,
+            frames: &frames,
+            root: self.document.document_element(),
+            viewport_overflow: self.viewport_overflow(),
+            styles: &self.styles,
+            offset: &|n| self.offset(n),
+        })
+    }
+
+    /// The frame viewport's `overflow-y`: the root's, else (`html` root with a visible
+    /// `overflow` on both axes) the `<body>`'s, per CSS Overflow 3 §3.3; `visible` acts as
+    /// `auto`. Layout already keeps those boxes out of the scroll containers.
+    fn viewport_overflow(&self) -> lode_css::Overflow {
+        let Some(root) = self.document.document_element() else {
+            return lode_css::Overflow::Auto;
+        };
+        if let Some(s) = self.styles.get(root)
+            && (s.overflow_x != lode_css::Overflow::Visible
+                || s.overflow_y != lode_css::Overflow::Visible)
+        {
+            return s.overflow_y;
+        }
+        if self.document.is_element(root, "html")
+            && let Some(body) = self.document.body()
+            && let Some(s) = self.styles.get(body)
+            && s.overflow_y != lode_css::Overflow::Visible
+        {
+            return s.overflow_y;
+        }
+        lode_css::Overflow::Auto
+    }
+
+    /// The topmost bar of this frame's document under the frame point `(x, y)` (relative to
+    /// the frame's content box): the viewport's bar first, then the containers' bars in reverse
+    /// tree order, each only where its content is what is visible under the point.
+    fn bar_at(&self, x: f32, y: f32) -> Option<(Option<NodeId>, bool)> {
+        if self.bars.is_empty() {
+            return None;
+        }
+        if !(x.is_finite() && y.is_finite())
+            || x < 0.0
+            || y < 0.0
+            || x >= self.size.width
+            || y >= self.size.height
+        {
+            return None;
+        }
+        let (dx, dy) = (x, y + self.scroll_y);
+        let under = self
+            .hit_node(dx, dy)
+            .map(|(n, _)| self.container_chain(n, false));
+        self.bars.iter().rev().find_map(|b| {
+            if !crate::scrollbar::contains(b.track, dx, dy) {
+                return None;
+            }
+            if let Some(owner) = b.owner {
+                if !b.clip.is_none_or(|c| crate::scrollbar::contains(c, dx, dy)) {
+                    return None;
+                }
+                if !under.as_ref().is_some_and(|chain| chain.contains(&owner)) {
+                    return None;
+                }
+            }
+            Some((b.owner, b.vertical))
+        })
+    }
+
+    /// This frame's bar `owner` on one axis.
+    fn bar_by_key(&self, owner: Option<NodeId>, vertical: bool) -> Option<crate::scrollbar::Bar> {
+        self.bars
+            .iter()
+            .find(|b| b.owner == owner && b.vertical == vertical)
+            .copied()
+    }
+
+    /// Scrolls this frame's viewport (or container `owner`) to `offset` on one axis, then
+    /// repaints. Returns whether it moved.
+    fn scroll_bar_to(&mut self, owner: Option<NodeId>, vertical: bool, offset: f32) -> bool {
+        match owner {
+            None => {
+                let to = offset.clamp(0.0, self.max_scroll());
+                if to == self.scroll_y {
+                    return false;
+                }
+                self.scroll_y = to;
+            }
+            Some(n) => {
+                let Some(c) = self.scrollers.get(&n).copied() else {
+                    return false;
+                };
+                let before = self.offset(n);
+                let to = if vertical {
+                    (before.0, offset)
+                } else {
+                    (offset, before.1)
+                };
+                let to = c.clamp(to);
+                if to == before {
+                    return false;
+                }
+                if to == (0.0, 0.0) {
+                    self.offsets.remove(&n);
+                } else {
+                    self.offsets.insert(n, to);
+                }
+            }
+        }
+        self.stale = true;
+        self.rebuild_paint();
+        true
     }
 
     /// The element under the document point `(x, y)` of this frame (a nested frame's element

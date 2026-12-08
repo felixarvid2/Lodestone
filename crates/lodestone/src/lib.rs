@@ -2869,6 +2869,7 @@ impl View {
             font_net: self.net.font_net(),
             allow_file: self.engine_config.allow_file_urls,
             max_document_bytes: self.engine_config.max_document_bytes,
+            show_scrollbars: self.engine_config.show_scrollbars,
             dpr: self.viewport.scale_factor,
             // `http(s)` frames are fetched on the pool when the embedder pumps; see `frames`.
             net: (self.load_mode == LoadMode::Deferred && self.net.fetcher.is_some())
