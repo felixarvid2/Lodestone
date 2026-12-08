@@ -643,3 +643,59 @@ impl LayoutHost for ParseHost {
         self.with_snapshot(doc, |s| s.computed_value(node, pseudo, property))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::{AllowAll, Engine, EngineConfig, ViewConfig};
+
+    fn big_stack(body: impl FnOnce() + Send + 'static) {
+        std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(body)
+            .expect("spawn")
+            .join()
+            .unwrap_or_else(|e| std::panic::resume_unwind(e));
+    }
+
+    #[test]
+    fn a_panic_inside_a_run_leaves_the_page_whole() {
+        big_stack(|| {
+            let engine = Engine::new(EngineConfig {
+                scripting: true,
+                ..Default::default()
+            });
+            let mut v = engine.create_view(ViewConfig::default(), Box::new(AllowAll));
+            let url = url::Url::parse("https://a.test/").unwrap();
+            v.load_html(
+                "<title>t</title><p id=a>x</p><script>var n = 1;</script>",
+                url,
+            );
+            v.drain_events();
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                v.run_in_page(|_, doc| {
+                    assert!(doc.len() > 3, "the real document is lent");
+                    panic!("boom");
+                })
+            }));
+            assert!(r.is_err());
+            // The page, its document, its script host and the lease are all back.
+            assert_eq!(v.title().as_deref(), Some("t"));
+            let page = v.page.as_ref().expect("page restored");
+            assert!(page.script.is_some(), "script host restored");
+            assert!(page.document.len() > 3, "document restored");
+            let slot = page.script.as_ref().unwrap().layout_slot();
+            assert!(slot.borrow().is_none(), "the lease is closed");
+            // Script still runs and sees the document.
+            assert!(v.evaluate_script("console.log(document.getElementById('a').textContent)"));
+            let logs: Vec<_> = v
+                .drain_events()
+                .into_iter()
+                .filter_map(|e| match e {
+                    crate::ViewEvent::Console { message, .. } => Some(message),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(logs, ["x"]);
+        });
+    }
+}
