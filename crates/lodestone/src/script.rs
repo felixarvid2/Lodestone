@@ -54,7 +54,8 @@ use std::time::{Duration, Instant};
 use lode_dom::{Document, NodeData, NodeId};
 use lode_js::console::{MAX_MESSAGE_BYTES, truncate_message};
 use lode_js::{
-    ConsoleLevel, EventLoop, JsError, LimitKind, Limits, LoopLimits, QueueError, TaskReport,
+    ConsoleLevel, EventLoop, JsError, LayoutHost, LayoutSlot, LimitKind, Limits, LoopLimits,
+    QueueError, TaskReport,
 };
 use lode_net::Csp;
 
@@ -141,6 +142,9 @@ pub(crate) struct ScriptHost {
     /// The cell the context's wrappers see; empty between runs (see the module documentation).
     cell: Rc<RefCell<Document>>,
     out: Rc<Out>,
+    /// The page lease for geometry and computed style (see the `cssom` module): empty between
+    /// runs; during the parse it holds the partial document's layout host.
+    layout: LayoutSlot,
     /// The `Content-Security-Policy` header policies; `<meta>` ones are added per script.
     header_csp: Csp,
     scripts: usize,
@@ -234,6 +238,7 @@ impl ScriptHost {
             el: None,
             cell: Rc::new(RefCell::new(Document::new())),
             out: Rc::new(Out::default()),
+            layout: Rc::new(RefCell::new(None)),
             header_csp,
             scripts: 0,
             bytes: 0,
@@ -242,6 +247,29 @@ impl ScriptHost {
             blocked_reported: false,
             limit_noted: false,
         }
+    }
+
+    /// The page lease slot of this host (see the `cssom` module); filled for a run, empty
+    /// otherwise.
+    pub(crate) fn layout_slot(&self) -> LayoutSlot {
+        self.layout.clone()
+    }
+
+    /// Installs the layout host scripts that run while the page parses get; [`ScriptHost::finish`]
+    /// removes it.
+    pub(crate) fn set_parse_layout(&mut self, host: Box<dyn LayoutHost>) {
+        *self.layout.borrow_mut() = Some(host);
+    }
+
+    /// Runs `source` as a script of the loaded page (a console or automation evaluation) with
+    /// `doc` leased; false when scripting ended for the page. The caller fills the layout slot
+    /// first ([`crate::View::run_in_page`]).
+    pub(crate) fn run_page_script(&mut self, doc: &mut Document, source: &str) -> bool {
+        if self.disabled {
+            return false;
+        }
+        self.run(doc, source);
+        true
     }
 
     /// Takes the events queued since the last call.
@@ -299,7 +327,8 @@ impl ScriptHost {
             let ready = el
                 .js_mut()
                 .install_console(Rc::new(move |level, message| out.console(level, message)))
-                .and_then(|()| el.js_mut().attach_document(self.cell.clone()));
+                .and_then(|()| el.js_mut().attach_document(self.cell.clone()))
+                .and_then(|()| el.js_mut().attach_layout_slot(self.layout.clone()));
             if let Err(e) = ready {
                 self.out
                     .error(format!("scripting is unavailable on this page: {e}"));
@@ -370,6 +399,8 @@ impl ScriptHost {
     /// document are released while the document is leased in. A no-op for a page whose scripts
     /// never ran.
     pub(crate) fn finish(&mut self, doc: &mut Document) {
+        // The parse is over: its layout host (the partial document's) goes.
+        *self.layout.borrow_mut() = None;
         let cell = self.cell.clone();
         let Some(el) = self.el.as_mut() else { return };
         if el.is_poisoned() {

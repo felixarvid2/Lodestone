@@ -291,13 +291,34 @@ See `crates/lodestone/src/script.rs` and D16 in [../DECISIONS.md](../DECISIONS.m
 `src` scripts, `async` / `defer`, modules, scripts in `<iframe>` and XHTML documents, running
 timers (they stay queued), and everything in the next list.
 
+### Geometry and computed style (the page lease, J5)
+
+`Element.getBoundingClientRect()` (a `DOMRect`) and `window.getComputedStyle(el, pseudo?)` (a
+read-only `CSSStyleDeclaration` with resolved values) need layout, which the context cannot own.
+Like the document lease, a second lease hands the context a `LayoutHost` (`LayoutSlot`, filled only
+during a run; outside a run the queries throw `InvalidStateError`). A query swaps the real
+document into the page, runs the view's own rendering update (`flush_page`, the same code `pump`
+runs: restyle, relayout, no frame event) and answers from the fresh layout, so a script that writes
+and reads sees its own writes. Reads of a clean page cost no relayout. Reads after writes are
+bounded only by the script limits (one flush per read-after-write). While the page parses, scripts
+get the partial document's layout (`ParseHost`): inline `<style>` applies, `<link>` sheets do not
+(not loaded yet), the result is cached until the document changes, and at most 64 distinct
+layouts (`MAX_PARSE_LAYOUTS`) of at most 4 000 000 nodes (`MAX_PARSE_LAYOUT_NODES`) are made per
+parse, then `QuotaExceededError`. Rects are viewport-relative (scroll applied, fixed boxes
+unscrolled), include transforms (bounding box, non-invertible ones ignored), and are zeros for
+boxless elements (`display: none`, `display: contents`, detached). Not done: serialization of
+`box-shadow`, `background-*` other than the colour, `grid-*`, `filter`, `clip-path`, `mask-*`,
+`font-variant` / `font-synthesis`, `text-emphasis`, scroll and column properties, `aspect-ratio`,
+`content`, counters and shorthands (they read as the empty string), `getClientRects`.
+
 ### What does not exist
 
 `<script src>` fetching, `async` / `defer` ordering and modules, events and
 listeners (`EventTarget`, `addEventListener`, dispatch; the guide says where `EventTarget` goes),
 `DocumentFragment` and `template.content`, `Attr` and `attributes`, `ownerDocument`,
 `parentElement`, `childNodes`, `children`, `lastChild`, `previousSibling`, `cloneNode`, `contains`,
-`matches`, `closest`, `innerHTML`, `id` / `className` / `classList`, style access,
+`matches`, `closest`, `innerHTML`, `id` / `className` / `classList`, `element.style`
+(writes through the CSSOM; `getComputedStyle` is read-only and exists, see below), `offsetWidth` and the other geometry properties, `getClientRects`,
 `document.body` / `head` / `title`, named access on collections, `Object.keys` on collections,
 `requestAnimationFrame`, `queueMicrotask`, string timer handlers (they throw), promise rejection
 tracking, a full `console` (only `log`, `info`, `warn`, `error`, `debug`, without format

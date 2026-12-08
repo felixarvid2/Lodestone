@@ -64,6 +64,7 @@ mod base_url;
 mod context;
 mod crossorigin;
 mod csp;
+mod cssom;
 mod details;
 mod download;
 mod favicon;
@@ -937,7 +938,6 @@ struct Page {
     policy: Option<Arc<dyn ResourcePolicy>>,
     /// The page's script state (`None` unless [`EngineConfig::scripting`] was on at the build),
     /// kept for the life of the page: its context holds the timers script set while parsing.
-    #[allow(dead_code)]
     script: Option<script::ScriptHost>,
     /// Console and error events of the scripts that ran while the page was built, reported by
     /// the commit.
@@ -2830,6 +2830,12 @@ impl View {
             .then(|| script::ScriptHost::new(header_csp.clone()));
         let parsed = match script.as_mut() {
             Some(host) => {
+                // Scripts that read geometry while parsing get the partial document's layout.
+                host.set_parse_layout(Box::new(cssom::ParseHost::new(
+                    self.fonts.clone(),
+                    self.viewport,
+                    header_csp.clone(),
+                )));
                 let mut parsed = lode_html::parse_document_with_script_hook(
                     &html,
                     lode_html::ParserOptions { scripting: true },
@@ -2848,6 +2854,9 @@ impl View {
         let policy = csp::wrap(&csp, self.net.policy.clone());
         // The parser built the tree without a log; from here on every change is recorded.
         document.enable_mutation_log();
+        // A script that read layout while parsing turned the log on early: what it recorded is
+        // already in the styles computed below.
+        let _ = document.take_mutations();
         let base = base_url::document_base(&document, &url);
         let referrer_policy =
             referrer::document_policy(&document, std::mem::take(&mut self.header_referrer_policy));
@@ -3082,228 +3091,296 @@ impl View {
     }
 
     fn flush_rendering_inner(&mut self, notify: bool) {
-        // A frame's `:hover`, `:active` or focus changed: restyle and lay out that frame and
-        // rebuild the page's display list around it, even when the page's own tree is clean.
-        if self.page.as_ref().is_some_and(|p| p.frames_stale) {
-            let scroll_y = self.scroll_y;
-            if let Some(page) = self.page.as_mut() {
-                page.frames_stale = false;
-                page.rebuild_paint(scroll_y);
-            }
-            self.counters.display_list_builds += 1;
-            if notify {
-                self.invalidate_frame();
+        if self.page.is_none() {
+            return;
+        }
+        let mut env = self.take_flush_env();
+        if let Some(page) = self.page.as_mut() {
+            flush_page(page, &mut env, notify);
+        }
+        self.put_flush_env(env);
+    }
+
+    /// The part of the view a rendering update needs besides the page (see [`FlushEnv`]); the
+    /// view's queued events move into it and come back with [`View::put_flush_env`].
+    fn take_flush_env(&mut self) -> FlushEnv {
+        FlushEnv {
+            viewport: self.viewport,
+            scroll_y: self.scroll_y,
+            load_mode: self.load_mode,
+            allow_file: self.engine_config.allow_file_urls,
+            fetcher: self.net.fetcher.clone(),
+            hover: self.pointer.hover,
+            active: self.pointer.active,
+            counters: self.counters,
+            events: std::mem::take(&mut self.events),
+            shown_favicon: self.shown_favicon.clone(),
+            frame_wanted: false,
+        }
+    }
+
+    /// Takes back what a rendering update changed besides the page (see [`FlushEnv`]).
+    fn put_flush_env(&mut self, env: FlushEnv) {
+        self.scroll_y = env.scroll_y;
+        self.counters = env.counters;
+        self.shown_favicon = env.shown_favicon;
+        self.frame_wanted |= env.frame_wanted;
+        // The events the view had (they went into the environment) come first.
+        self.events.extend(env.events);
+    }
+}
+
+/// What a rendering update reads and writes besides the [`Page`]: the part of the [`View`] the
+/// flush needs (`flush_page`), so that the view's own update and a script's forced flush (see the
+/// `cssom` module) run the same code. Owned, so that a script run can hold it for its duration.
+/// Events and the frame request the update produces are collected here and handed back with
+/// [`View::put_flush_env`] (or, for a script run, after the run).
+pub(crate) struct FlushEnv {
+    pub(crate) viewport: ViewConfig,
+    pub(crate) scroll_y: f32,
+    load_mode: LoadMode,
+    allow_file: bool,
+    fetcher: Option<Arc<dyn Fetcher>>,
+    hover: Option<lode_dom::NodeId>,
+    active: Option<lode_dom::NodeId>,
+    pub(crate) counters: DebugCounters,
+    pub(crate) events: VecDeque<ViewEvent>,
+    shown_favicon: Option<Url>,
+    pub(crate) frame_wanted: bool,
+}
+
+impl FlushEnv {
+    /// [`View::invalidate_frame`] for the page being updated.
+    fn invalidate_frame(&mut self, page: &Page) {
+        // The first paint waits for the stylesheets pending at the build: nothing to show yet.
+        if page.render_block.is_some() {
+            return;
+        }
+        self.frame_wanted = true;
+        self.events.push_back(ViewEvent::FrameInvalidated);
+    }
+
+    /// [`View::queue_blocked`].
+    fn queue_blocked(&mut self, nav: NavigationId, urls: Vec<Url>) {
+        for url in urls {
+            self.events.push_back(ViewEvent::ResourceBlocked {
+                nav,
+                url,
+                destination: Destination::Style,
+            });
+        }
+    }
+
+    /// [`View::clamp_scroll`].
+    fn clamp_scroll(&mut self, page: &Page) {
+        let max = (page.layout.document_height - self.viewport.css_size().height).max(0.0);
+        self.scroll_y = self.scroll_y.clamp(0.0, max);
+    }
+}
+
+/// The one coalesced rendering update on `page` (see [`View::flush_rendering`] for the contract):
+/// run by the view and, through the page lease, by a script that reads geometry.
+fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
+    // A frame's `:hover`, `:active` or focus changed: restyle and lay out that frame and
+    // rebuild the page's display list around it, even when the page's own tree is clean.
+    if page.frames_stale {
+        page.frames_stale = false;
+        page.rebuild_paint(env.scroll_y);
+        env.counters.display_list_builds += 1;
+        if notify {
+            env.invalidate_frame(page);
+        }
+    }
+    if page.document.has_pending_mutations() {
+        let batch = page.document.take_mutations();
+        page.dirty.absorb(&page.document, &batch);
+        // A `<base>` that changed re-resolves images, sheets (dirtied with the `<base>`
+        // mutation itself) and links.
+        let mut base_changed = false;
+        if base_url::affects(&batch) {
+            let base = base_url::document_base(&page.document, &page.url);
+            if base != page.base {
+                page.images.set_base(&base);
+                page.base = base;
+                base_changed = true;
             }
         }
-        let Some(page) = self.page.as_mut() else {
-            return;
+        // An inserted or removed subtree or a changed `src` may change which images the
+        // page shows; the layout that follows is already requested by the dirty bits.
+        if base_changed || images::affects(&batch) {
+            page.images.sync(&page.document);
+        }
+        let title = page.document.title();
+        if title != page.title {
+            page.title = title.clone();
+            env.events.push_back(ViewEvent::TitleChanged { title });
+        }
+        if favicon::affects(&batch) {
+            let icon = pick_favicon(page);
+            if icon != page.favicon {
+                page.favicon = icon.clone();
+                env.shown_favicon = icon.clone();
+                if let Some(nav) = page.nav {
+                    env.events
+                        .push_back(ViewEvent::FaviconChanged { nav, url: icon });
+                }
+            }
+        }
+    }
+    if page.dirty.is_clean() {
+        return;
+    }
+    page.layout_cache.forget_nodes(&page.dirty.take_text());
+    let mut blocked = Vec::new();
+    if page.dirty.sheets_dirty() {
+        let sheet_mode = match env.load_mode {
+            LoadMode::Immediate => stylesheets::FetchMode::Inline(stylesheets::BLOCKING_TIMEOUT),
+            LoadMode::Deferred => stylesheets::FetchMode::Async,
         };
-        if page.document.has_pending_mutations() {
+        let loaded = stylesheets::author_sheets(
+            &page.document,
+            &stylesheets::SheetServices {
+                document_url: &page.url,
+                base_url: &page.base,
+                allow_file: env.allow_file,
+                fetcher: env.fetcher.as_ref(),
+                policy: page.policy.as_ref(),
+                referrer_policy: page.referrer_policy,
+                csp: &page.csp,
+            },
+            &mut page.sheet_cache,
+            sheet_mode,
+        );
+        page.author = loaded.sheets;
+        page.sheet_stats = loaded.stats;
+        blocked = loaded.newly_blocked;
+        let rules = page.author.iter().any(|s| s.uses_pointer_state());
+        if rules != page.pointer_rules {
+            // The sheets started (or stopped) using `:hover` / `:active`: store the
+            // pointer's position in the document (or forget it) and take that change in too.
+            page.pointer_rules = rules;
+            let (hover, active) = if rules {
+                (env.hover, env.active)
+            } else {
+                (None, None)
+            };
+            page.document.set_hover(hover);
+            page.document.set_active(active);
             let batch = page.document.take_mutations();
             page.dirty.absorb(&page.document, &batch);
-            // A `<base>` that changed re-resolves images, sheets (dirtied with the `<base>`
-            // mutation itself) and links.
-            let mut base_changed = false;
-            if base_url::affects(&batch) {
-                let base = base_url::document_base(&page.document, &page.url);
-                if base != page.base {
-                    page.images.set_base(&base);
-                    page.base = base;
-                    base_changed = true;
-                }
-            }
-            // An inserted or removed subtree or a changed `src` may change which images the
-            // page shows; the layout that follows is already requested by the dirty bits.
-            if base_changed || images::affects(&batch) {
-                page.images.sync(&page.document);
-            }
-            let title = page.document.title();
-            if title != page.title {
-                page.title = title.clone();
-                self.events.push_back(ViewEvent::TitleChanged { title });
-            }
-            if favicon::affects(&batch) {
-                let icon = pick_favicon(page);
-                if icon != page.favicon {
-                    page.favicon = icon.clone();
-                    self.shown_favicon = icon.clone();
-                    if let Some(nav) = page.nav {
-                        self.events
-                            .push_back(ViewEvent::FaviconChanged { nav, url: icon });
-                    }
-                }
-            }
         }
-        if page.dirty.is_clean() {
-            return;
-        }
-        page.layout_cache.forget_nodes(&page.dirty.take_text());
-        let mut blocked = Vec::new();
-        if page.dirty.sheets_dirty() {
-            let sheet_mode = match self.load_mode {
-                LoadMode::Immediate => {
-                    stylesheets::FetchMode::Inline(stylesheets::BLOCKING_TIMEOUT)
-                }
-                LoadMode::Deferred => stylesheets::FetchMode::Async,
-            };
-            let loaded = stylesheets::author_sheets(
-                &page.document,
-                &stylesheets::SheetServices {
-                    document_url: &page.url,
-                    base_url: &page.base,
-                    allow_file: self.engine_config.allow_file_urls,
-                    fetcher: self.net.fetcher.as_ref(),
-                    policy: page.policy.as_ref(),
-                    referrer_policy: page.referrer_policy,
-                    csp: &page.csp,
-                },
-                &mut page.sheet_cache,
-                sheet_mode,
-            );
-            page.author = loaded.sheets;
-            page.sheet_stats = loaded.stats;
-            blocked = loaded.newly_blocked;
-            let rules = page.author.iter().any(|s| s.uses_pointer_state());
-            if rules != page.pointer_rules {
-                // The sheets started (or stopped) using `:hover` / `:active`: store the
-                // pointer's position in the document (or forget it) and take that change in too.
-                page.pointer_rules = rules;
-                let (hover, active) = if rules {
-                    (self.pointer.hover, self.pointer.active)
-                } else {
-                    (None, None)
-                };
-                page.document.set_hover(hover);
-                page.document.set_active(active);
-                let batch = page.document.take_mutations();
-                page.dirty.absorb(&page.document, &batch);
+    }
+    if let (Some(nav), false) = (page.nav, blocked.is_empty()) {
+        env.queue_blocked(nav, blocked);
+    }
+    let restyle = page.dirty.needs_restyle();
+    let everything = page.dirty.restyle_everything();
+    let layout_needed = page.dirty.needs_layout();
+    let roots = page.dirty.take_roots();
+    page.dirty.clear();
+    let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
+    sheets.extend(page.author.iter());
+    // Restyle only what the mutations can have changed, when the styles allow it (see
+    // `lode_css::restyle`); `None` means the whole document is restyled below.
+    let outcome = if everything || roots.is_empty() {
+        None
+    } else {
+        lode_css::restyle_with_fonts(
+            &page.document,
+            &sheets,
+            env.viewport.style_viewport(),
+            &mut page.styles,
+            &roots,
+            &fonts::FontUnits::new(&page.fonts.ctx),
+        )
+    };
+    // Whether the whole document is restyled (and laid out) or only laid out again.
+    let mut full = match &outcome {
+        // Container queries restyle against the sizes of the layout before them, so a
+        // layout alone is only enough for a document without any.
+        None => restyle || lode_css::needs_container_pass(&page.document, &sheets),
+        Some(_) => false,
+    };
+    if let Some(o) = &outcome {
+        env.counters.incremental_restyles += 1;
+        if !layout_needed && o.kind < lode_css::ChangeKind::Layout {
+            if o.kind == lode_css::ChangeKind::None {
+                // The styles came out as they were: nothing to lay out or paint.
+                return;
             }
-        }
-        if let (Some(nav), false) = (page.nav, blocked.is_empty()) {
-            self.queue_blocked(nav, blocked);
-        }
-        let Some(page) = self.page.as_mut() else {
-            return;
-        };
-        let restyle = page.dirty.needs_restyle();
-        let everything = page.dirty.restyle_everything();
-        let layout_needed = page.dirty.needs_layout();
-        let roots = page.dirty.take_roots();
-        page.dirty.clear();
-        let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
-        sheets.extend(page.author.iter());
-        // Restyle only what the mutations can have changed, when the styles allow it (see
-        // `lode_css::restyle`); `None` means the whole document is restyled below.
-        let outcome = if everything || roots.is_empty() {
-            None
-        } else {
-            lode_css::restyle_with_fonts(
-                &page.document,
-                &sheets,
-                self.viewport.style_viewport(),
-                &mut page.styles,
-                &roots,
-                &fonts::FontUnits::new(&page.fonts.ctx),
-            )
-        };
-        // Whether the whole document is restyled (and laid out) or only laid out again.
-        let mut full = match &outcome {
-            // Container queries restyle against the sizes of the layout before them, so a
-            // layout alone is only enough for a document without any.
-            None => restyle || lode_css::needs_container_pass(&page.document, &sheets),
-            Some(_) => false,
-        };
-        if let Some(o) = &outcome {
-            self.counters.incremental_restyles += 1;
-            if !layout_needed && o.kind < lode_css::ChangeKind::Layout {
-                if o.kind == lode_css::ChangeKind::None {
-                    // The styles came out as they were: nothing to lay out or paint.
-                    return;
-                }
-                let nodes: std::collections::HashSet<lode_dom::NodeId> =
-                    o.changes.iter().map(|(n, _)| *n).collect();
-                if lode_layout::patch_background(
-                    &mut page.layout,
-                    &page.document,
-                    &page.styles,
-                    &nodes,
-                ) {
-                    self.counters.paint_only_updates += 1;
-                    let scroll_y = self.scroll_y;
-                    if let Some(page) = self.page.as_mut() {
-                        page.rebuild_paint(scroll_y);
-                        self.counters.display_list_builds += 1;
-                    }
-                    if notify {
-                        self.invalidate_frame();
-                    }
-                    return;
-                }
-            }
-            // A restyle may start using a family that has a declared `@font-face`: then the
-            // whole document is restyled and laid out with it.
-            if o.kind >= lode_css::ChangeKind::Layout
-                && page.fonts.update(
-                    &sheets,
-                    self.viewport.style_viewport(),
-                    &page.styles.used_font_families(),
-                )
+            let nodes: std::collections::HashSet<lode_dom::NodeId> =
+                o.changes.iter().map(|(n, _)| *n).collect();
+            if lode_layout::patch_background(&mut page.layout, &page.document, &page.styles, &nodes)
             {
-                page.layout_cache = lode_layout::LayoutCache::new();
-                full = true;
+                env.counters.paint_only_updates += 1;
+                page.rebuild_paint(env.scroll_y);
+                env.counters.display_list_builds += 1;
+                if notify {
+                    env.invalidate_frame(page);
+                }
+                return;
             }
         }
-        if full {
+        // A restyle may start using a family that has a declared `@font-face`: then the
+        // whole document is restyled and laid out with it.
+        if o.kind >= lode_css::ChangeKind::Layout
+            && page.fonts.update(
+                &sheets,
+                env.viewport.style_viewport(),
+                &page.styles.used_font_families(),
+            )
+        {
+            page.layout_cache = lode_layout::LayoutCache::new();
+            full = true;
+        }
+    }
+    if full {
+        (page.styles, page.layout, _, _) = style_and_layout(
+            &page.document,
+            &sheets,
+            &page.fonts.ctx,
+            env.viewport.style_viewport(),
+            env.viewport.css_size(),
+            None,
+            (&page.layout_cache, &page.images.by_node),
+        );
+        // A restyle may start using a family that has a declared `@font-face`.
+        if page.fonts.update(
+            &sheets,
+            env.viewport.style_viewport(),
+            &page.styles.used_font_families(),
+        ) {
+            page.layout_cache = lode_layout::LayoutCache::new();
             (page.styles, page.layout, _, _) = style_and_layout(
                 &page.document,
                 &sheets,
                 &page.fonts.ctx,
-                self.viewport.style_viewport(),
-                self.viewport.css_size(),
+                env.viewport.style_viewport(),
+                env.viewport.css_size(),
                 None,
                 (&page.layout_cache, &page.images.by_node),
             );
-            // A restyle may start using a family that has a declared `@font-face`.
-            if page.fonts.update(
-                &sheets,
-                self.viewport.style_viewport(),
-                &page.styles.used_font_families(),
-            ) {
-                page.layout_cache = lode_layout::LayoutCache::new();
-                (page.styles, page.layout, _, _) = style_and_layout(
-                    &page.document,
-                    &sheets,
-                    &page.fonts.ctx,
-                    self.viewport.style_viewport(),
-                    self.viewport.css_size(),
-                    None,
-                    (&page.layout_cache, &page.images.by_node),
-                );
-            }
-            self.counters.restyles += 1;
-        } else {
-            page.layout = lode_layout::layout_with_images(
-                &page.document,
-                &page.styles,
-                &page.fonts.ctx,
-                self.viewport.css_size(),
-                Some(&page.layout_cache),
-                &page.images.by_node,
-            )
-            .0;
         }
-        self.counters.relayouts += 1;
-        images::load_backgrounds(&mut page.images, &page.layout);
-        page.refresh_scroll();
-        self.clamp_scroll();
-        let scroll_y = self.scroll_y;
-        if let Some(page) = self.page.as_mut() {
-            page.rebuild_paint(scroll_y);
-            self.counters.display_list_builds += 1;
-        }
-        if notify {
-            self.invalidate_frame();
-        }
+        env.counters.restyles += 1;
+    } else {
+        page.layout = lode_layout::layout_with_images(
+            &page.document,
+            &page.styles,
+            &page.fonts.ctx,
+            env.viewport.css_size(),
+            Some(&page.layout_cache),
+            &page.images.by_node,
+        )
+        .0;
+    }
+    env.counters.relayouts += 1;
+    images::load_backgrounds(&mut page.images, &page.layout);
+    page.refresh_scroll();
+    env.clamp_scroll(page);
+    page.rebuild_paint(env.scroll_y);
+    env.counters.display_list_builds += 1;
+    if notify {
+        env.invalidate_frame(page);
     }
 }
 

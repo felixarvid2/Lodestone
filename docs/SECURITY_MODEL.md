@@ -1417,3 +1417,11 @@ Before a change is merged, a reviewer checks:
 
 Report security issues privately to the repository owner via GitHub (private vulnerability
 reporting / security advisories). There is no bug bounty.
+
+- Geometry and computed style from script (the page lease, `lodestone::cssom`): a query runs a full
+  rendering update, so a script that alternates writes and reads costs one restyle and relayout per
+  read; this is bounded only by the script limits (loop, recursion, task time), the same layout
+  caps apply to each. Reads during parse are answered from the partial document's layout at most
+  `MAX_PARSE_LAYOUTS` (64) times per parse (cached while the document is unchanged), each at most
+  `MAX_PARSE_LAYOUT_NODES` (4 000 000) nodes; then `QuotaExceededError`. The layout host is
+  filled only during a run and removed when the parse ends; outside a run the queries throw.

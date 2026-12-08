@@ -15,6 +15,7 @@ mod cascade;
 mod change;
 mod clip_path;
 mod color4;
+mod computed_value;
 mod container;
 mod content;
 mod counter_style;
@@ -50,6 +51,10 @@ pub use bidi::{MAX_AUTO_DIR_VISITS, first_strong};
 pub use cascade::MAX_FONT_SIZE;
 pub use change::{ChangeKind, PAINT_ONLY_PROPERTIES, classify, paints_background_image};
 pub use clip_path::MAX_CLIP_PATH_POINTS;
+pub use computed_value::{
+    PROPERTIES as COMPUTED_PROPERTIES, UsedValues, camel_case, computed_property_names,
+    computed_property_value, has_no_box,
+};
 pub use content::{
     ContentItem, CounterOp, MAX_CONTENT_ITEMS, MAX_COUNTER_ENTRIES, MAX_QUOTE_BYTES,
     MAX_QUOTE_PAIRS, Quotes,
@@ -2928,6 +2933,18 @@ impl StyledDocument {
                 .extend(fl.text_decorations.iter().skip(inherited).cloned());
         }
         Some(s)
+    }
+    /// The computed value of the custom property `name` (including the `--`, exact case) of the
+    /// element `id`, as CSS text (CSSOM: what `getPropertyValue("--x")` returns), or `None`
+    /// when the element has no such property (or the guaranteed-invalid value).
+    pub fn custom_property(&self, id: NodeId, name: &str) -> Option<String> {
+        let hasher = &self.inc.as_ref()?.hasher;
+        let (g, map) = self.vars.get(id.index())?.as_ref()?;
+        if *g != id.generation() {
+            return None;
+        }
+        let slot = map.get(std::hash::BuildHasher::hash_one(hasher, name), name)?;
+        slot.as_ref().map(|t| computed_value::tokens_text(t))
     }
     /// The style of the generated box of `which` on element `id`, if it generates one.
     pub fn pseudo(&self, id: NodeId, which: PseudoElement) -> Option<&ComputedStyle> {
