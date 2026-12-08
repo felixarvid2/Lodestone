@@ -39,8 +39,9 @@
 //! `FocusChanged` event: the design does not name one; [`View::focused_id`] reports the state.
 //! Form controls (`input`, `textarea`, `select`, `button`) are focusable too. Not done:
 //! `accesskey`, `autofocus`, focus following a removed element, `tabindex` on scroll containers
-//! (as focus targets), arrow-key navigation between focusable elements, and selection, find and
-//! form keys in a frame's document.
+//! (as focus targets), arrow-key navigation between focusable elements, and form keys in a
+//! frame's document. Ctrl or Meta + A and + C act on the frame's document when it has a
+//! selection or the focus (see the `selection` module).
 
 use std::collections::{HashMap, HashSet};
 
@@ -447,7 +448,7 @@ impl View {
     /// enclosing frame's (for the nested `<iframe>`), then the page's around the outermost
     /// `<iframe>` and the page itself (a documented simplification: the page aligns that
     /// iframe, not the exact element inside it).
-    fn reveal_stop(&mut self, stop: &TabStop) {
+    pub(crate) fn reveal_stop(&mut self, stop: &TabStop) {
         if stop.path.is_empty() {
             let rect = self.reveal_in_containers(stop.node, stop.rect, false);
             self.scroll_into_view(rect);

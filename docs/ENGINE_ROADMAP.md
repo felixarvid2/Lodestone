@@ -1203,7 +1203,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
       padding and also contains the captions; anonymous tables inherit `border-spacing` and
       `border-collapse` from their parent).
 - Replaced elements: `<img>` is **Implemented** (phase 6, M3.7, `http(s)` images asynchronous);
-  `<iframe>` is **Implemented, partial** (parts 1 to 3c, see below); other replaced elements (`video`,
+  `<iframe>` is **Implemented, partial** (parts 1 to 3e, see below); other replaced elements (`video`,
   `canvas`, `svg`) are **Planned**.
   - An `<img>` generates one replaced box without children or `::before` / `::after`, whatever its
     `display`: atomic inline by default (baseline on the bottom margin edge, laid out by the
@@ -1258,7 +1258,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - Not supported: `usemap`, EXIF-independent
     `image-orientation` (the EXIF orientation is always applied), the size keywords (`min-content`
     ...) on an image.
-  - `<iframe>` (`lodestone::frames`, parts 1 to 3c, **Implemented, partial**): a replaced box
+  - `<iframe>` (`lodestone::frames`, parts 1 to 3e, **Implemented, partial**): a replaced box
     (`ControlMark::Frame`, `display: inline` is atomic inline) with the natural size 300 x 150
     px and no natural ratio (a lone `width` leaves the height 150), the UA border `2px inset`,
     `width` / `height` attributes as presentational hints and CSS sizing as for `<img>`, no
@@ -1315,6 +1315,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `tabindex` values first across all documents, then `0` and links; focus scrolls the element
     through its frame and the page (the page aligns the outermost iframe, a documented
     simplification) and matches `:focus-visible` in the frame.
+    Part 3e: a primary press or drag in a frame's document selects its rendered text
+    there (a double click selects the word, a triple click the block); only one document
+    selects at a time, so a selection in a frame clears the page's and every other frame's, and
+    the highlight paints in that frame's display list. Ctrl or Meta + A selects all of the
+    document that has a selection or the focus, and Ctrl or Meta + C copies whichever document
+    selects (`View::selected_text`; a form field first). A drag that started in a frame stops
+    extending when the pointer leaves it (a documented simplification). Find searches the
+    page's and every frame's rendered text in document tree order (a frame's at its
+    `<iframe>`), highlights every match in its document, and reveals the active match through
+    the frame's containers and scroll and then the page's around the outermost `<iframe>`;
+    the matches of a frame are recomputed with the page's after a page relayout.
     Parts 3f to 3h: a frame's own `@font-face` faces (declared by its own sheets, loaded through
     the frame's policy, base URL, CSP and referrer, fetched on the worker pool and waited for by
     `LoadFinished` like the page's; the face lives in a context linked to the page's, so it never
@@ -1326,8 +1337,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `ResourceBlocked`; it supersedes `X-Frame-Options`).
   - `<iframe>` not supported: scripts and `sandbox` (parsed, no effect: no script runs
     anywhere), `allow`, frame history, forms (submission and keys), `<area>` and downloads from
-    a frame's link, a fragment on a navigated frame's URL (dropped), `loading`, selection and
-    find, scrollbars inside a frame, the horizontal offset of a frame (its own containers do
+    a frame's link, a fragment on a navigated frame's URL (dropped), `loading`, scrollbars
+    inside a frame, the horizontal offset of a frame (its own containers do
     scroll horizontally), `frame-ancestors` for `data:`, `file:` and `srcdoc` frames (they have
     no response headers), a `display: none` iframe (no box, no load), a frame's own `<link>`
     sheets on the worker pool (they load on the embedder thread), and the frame's image counts
@@ -1900,7 +1911,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   wraps a space, collapsed white space stays collapsed). Painted as a translucent `#3390FF` highlight behind
   the glyphs (text colour unchanged); `::selection { color; background-color }`; `user-select: auto | none |
   text` (`all` is invalid). Offsets are chars of a node's rendered text. Selection inside form fields is separate
-  (form controls part 4, below) and exclusive with it. Not done: auto-scroll while dragging, drag and drop, list markers and generated content in the copy,
+  (form controls part 4, below) and exclusive with it. A press or drag inside an `<iframe>`'s document
+  selects there (the frame owns its selection and paints its highlight; one document selects at a
+  time), and Ctrl or Meta + A / + C act on the document that has the selection or the focus. Not done:
+  auto-scroll while dragging, a drag that leaves its frame (it stops extending), drag and drop, list markers and generated content in the copy,
   paragraph spacing in the copy, bidi-aware visual selection across runs of a mixed line.
   Find in page: **Implemented** (partial, `crates/lodestone/src/find.rs`). `View::find(query, FindOptions)` ->
   `FindResult { matches, active }`, `find_next`, `find_previous` (wrap-around), `stop_finding`. Searches the
@@ -1911,8 +1925,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   All matches are painted `#FFFF00` (alpha 0.6) and the active one `#FF9632` (alpha 0.8) behind the glyphs
   (`TextFragment::find`), coexisting with the selection highlight; the active match is scrolled into view through
   scroll containers and the page (centred); the first find activates the first match at or below the viewport top.
-  Matches are recomputed after every relayout. Not done: regular expressions, diacritic-insensitive matching,
-  find in form field values, a shell prompt (Ctrl+F; the shell has no text input).
+  Matches are recomputed after every relayout. The page's and every `<iframe>`'s rendered text is searched
+  in document tree order (a frame's at its `<iframe>`); each frame highlights its matches and the
+  active match is revealed through the frame and then the page. Not done: regular expressions,
+  diacritic-insensitive matching, find in form field values, a shell prompt (Ctrl+F; the shell has
+  no text input).
   `<base href>`: **Implemented** (`crates/lodestone/src/base_url.rs`). The base is the first `<base>` with an `href`
   in tree order (not inside `<template>`), resolved against the document URL; a value that does not parse or whose
   scheme is `data` or `javascript` leaves the document URL as the base (later `<base>` elements are not tried).

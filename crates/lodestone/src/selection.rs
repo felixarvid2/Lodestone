@@ -30,6 +30,12 @@
 //!   form-control text are not part of it.
 //! - **`user-select`**: `none` text is not selectable, highlighted or copied (a range that
 //!   spans it skips it). `all` is not supported (invalid).
+//! - **Frames** (see the `frames` module): a press or drag inside an `<iframe>`'s document
+//!   selects its rendered text there, and the highlight paints in that frame. Only one document
+//!   selects at a time: starting a selection in one clears the page's and every other frame's.
+//!   Ctrl or Meta + A selects all of the document that has a selection or the focus, and Ctrl or
+//!   Meta + C copies whichever document selects (a form field first). A drag that starts in a
+//!   frame keeps selecting there while the pointer stays inside it.
 //! - **Painting**: the selected chars of each fragment get a highlight behind the glyphs, drawn
 //!   by the painter from [`lode_layout::TextSelection`] marks this module sets on the layout
 //!   before every display-list build. Default colours: background `#3390FF` at alpha 0.4
@@ -94,7 +100,7 @@ pub(crate) struct Selection {
 }
 
 impl Selection {
-    fn is_collapsed(&self) -> bool {
+    pub(crate) fn is_collapsed(&self) -> bool {
         self.anchor == self.focus
     }
 }
@@ -106,6 +112,8 @@ pub(crate) struct InputState {
     dragging: bool,
     /// The last primary press: when, where and how many in a row.
     last_press: Option<(Instant, f32, f32, u32)>,
+    /// The frame document a drag selects in: the iframes from the page down to it.
+    frame: Option<Vec<NodeId>>,
 }
 
 impl InputState {
@@ -431,6 +439,276 @@ fn is_white(c: char) -> bool {
     c.is_whitespace()
 }
 
+/// The highlight colours of `::selection` rules on `start` and its ancestors.
+pub(crate) fn highlight_colors(
+    doc: &Document,
+    styles: &lode_css::StyledDocument,
+    start: Option<NodeId>,
+) -> (Color, Option<Color>) {
+    let mut background = None;
+    let mut color = None;
+    let mut cur = start;
+    while let Some(el) = cur {
+        if let Some(s) = styles.selection_style(el) {
+            background = background.or(s.background_color);
+            color = color.or(s.color);
+        }
+        if background.is_some() && color.is_some() {
+            break;
+        }
+        cur = doc.node(el).parent();
+    }
+    (background.unwrap_or(DEFAULT_BACKGROUND), color)
+}
+
+/// The mark of every fragment of `layout` (by order of [`collect_runs`]) for the selection.
+pub(crate) fn compute_marks(
+    doc: &Document,
+    styles: &lode_css::StyledDocument,
+    layout: &LayoutTree,
+    sel: Option<Selection>,
+) -> Vec<Option<TextSelection>> {
+    let Some(sel) = sel.filter(|s| !s.is_collapsed()) else {
+        return Vec::new();
+    };
+    let runs = collect_runs(doc, styles, layout);
+    let dom = DomOrder::build(doc);
+    let Some(range) = dom.range(&sel) else {
+        return Vec::new();
+    };
+    let mut marks = vec![None; runs.len()];
+    let mut colors: HashMap<NodeId, (Color, Option<Color>)> = HashMap::new();
+    for s in spans(&runs, &dom, range) {
+        let r = &runs[s.run];
+        let (start, end) = if s.a == 0 && s.b == r.len {
+            (0.0, r.frag.width)
+        } else {
+            let bx = boundaries(r.frag);
+            let (p, q) = (bx[s.a.min(bx.len() - 1)], bx[s.b.min(bx.len() - 1)]);
+            (p.min(q), p.max(q))
+        };
+        let (background, color) = *colors
+            .entry(r.node)
+            .or_insert_with(|| highlight_colors(doc, styles, doc.node(r.node).parent()));
+        marks[s.run] = Some(TextSelection {
+            start,
+            end,
+            background,
+            color,
+        });
+    }
+    marks
+}
+
+/// Sets the selection marks of every fragment of `layout` from `marks` (by the order of
+/// [`collect_runs`]); an empty `marks` clears them all.
+pub(crate) fn apply_marks(layout: &mut LayoutTree, marks: &[Option<TextSelection>]) {
+    fn apply(b: &mut LayoutBox, marks: &[Option<TextSelection>], next: &mut usize) {
+        for line in &mut b.lines {
+            for f in &mut line.fragments {
+                f.selection = marks.get(*next).copied().flatten();
+                *next += 1;
+            }
+            for a in &mut line.atomics {
+                apply(&mut a.layout, marks, next);
+            }
+        }
+        for c in &mut b.children {
+            apply(c, marks, next);
+        }
+    }
+    let mut next = 0;
+    if let Some(root) = layout.root.as_mut() {
+        apply(root, marks, &mut next);
+    }
+}
+
+/// The text of `sel` (see the module documentation).
+pub(crate) fn selection_text(
+    doc: &Document,
+    styles: &lode_css::StyledDocument,
+    layout: &LayoutTree,
+    sel: Option<Selection>,
+) -> String {
+    let Some(sel) = sel.filter(|s| !s.is_collapsed()) else {
+        return String::new();
+    };
+    let runs = collect_runs(doc, styles, layout);
+    let dom = DomOrder::build(doc);
+    let Some(range) = dom.range(&sel) else {
+        return String::new();
+    };
+    let mut out = String::new();
+    let mut prev: Option<&Span> = None;
+    let all = spans(&runs, &dom, range);
+    for s in &all {
+        let r = &runs[s.run];
+        let text: String = r.frag.text.chars().skip(s.a).take(s.b - s.a).collect();
+        if let Some(p) = prev {
+            let pr = &runs[p.run];
+            let br = if pr.node != r.node {
+                dom.br_before.get(&r.node).copied().unwrap_or(0)
+            } else {
+                0
+            };
+            if br > 0 {
+                out.extend(std::iter::repeat_n('\n', br));
+            } else if pr.block != r.block {
+                out.push('\n');
+            } else if pr.line_no != r.line_no {
+                let keeps_breaks = doc
+                    .node(r.node)
+                    .parent()
+                    .and_then(|p| styles.get(p))
+                    .is_some_and(|s| {
+                        matches!(
+                            s.white_space_collapse,
+                            WhiteSpaceCollapse::Preserve
+                                | WhiteSpaceCollapse::PreserveBreaks
+                                | WhiteSpaceCollapse::BreakSpaces
+                        )
+                    });
+                if keeps_breaks {
+                    out.push('\n');
+                } else if !out.ends_with(is_white) && !text.starts_with(is_white) {
+                    out.push(' ');
+                }
+            }
+        }
+        out.push_str(&text);
+        prev = Some(s);
+    }
+    out
+}
+
+/// All selectable text of `layout`, document order first to last.
+pub(crate) fn select_all_range(
+    doc: &Document,
+    styles: &lode_css::StyledDocument,
+    layout: &LayoutTree,
+) -> Option<Selection> {
+    let runs = collect_runs(doc, styles, layout);
+    let dom = DomOrder::build(doc);
+    block_range(&runs, &dom, |_| true)
+}
+
+/// Whether the selection `sel` is not collapsed and the point `(dx, dy)` (document
+/// coordinates, which must be over text) lies within it, ends included.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn selection_contains(
+    doc: &Document,
+    styles: &lode_css::StyledDocument,
+    painted: &LayoutTree,
+    hits: &lode_paint::HitMap,
+    scroll_y: f32,
+    sel: Option<Selection>,
+    x: f32,
+    y: f32,
+) -> bool {
+    let Some(sel) = sel.filter(|s| !s.is_collapsed()) else {
+        return false;
+    };
+    let Some(at) = pick_selection(doc, styles, painted, hits, x, y + scroll_y, true, 1) else {
+        return false;
+    };
+    let dom = DomOrder::build(doc);
+    let Some((start, end)) = dom.range(&sel) else {
+        return false;
+    };
+    let key = |p: TextPos| dom.order.get(&p.node).map(|&n| (n, p.offset));
+    match (key(start), key(end), key(at.anchor)) {
+        (Some(s), Some(e), Some(a)) => s <= a && a <= e,
+        _ => false,
+    }
+}
+
+/// What a pointer at the document point `(dx, dy)` selects, searching the painted `tree`
+/// (scroll containers and sticky boxes applied) and its `hits`. `exact` needs the point to be
+/// over text; otherwise the nearest selectable fragment is used. `clicks` is 1 (a position),
+/// 2 (the word) or 3 (the block).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pick_selection(
+    doc: &Document,
+    styles: &lode_css::StyledDocument,
+    tree: &LayoutTree,
+    hits: &lode_paint::HitMap,
+    dx: f32,
+    dy: f32,
+    exact: bool,
+    clicks: u32,
+) -> Option<Selection> {
+    let region = if exact { hits.hit(dx, dy) } else { None };
+    let runs = collect_runs(doc, styles, tree);
+    let hit = if exact {
+        let region = region?;
+        runs.iter().position(|r| {
+            r.selectable
+                && r.len > 0
+                && r.node == region.node
+                && (r.origin_x - region.rect.x).abs() < 0.01
+                && (r.line.y - region.rect.y).abs() < 0.01
+        })?
+    } else {
+        nearest_run(&runs, dx, dy)?
+    };
+    let r = &runs[hit];
+    let bx = boundaries(r.frag);
+    let local = dx - r.origin_x;
+    let pos = TextPos {
+        node: r.node,
+        offset: r.start + nearest_boundary(&bx, local).min(r.len),
+    };
+    match clicks {
+        0 | 1 => Some(Selection {
+            anchor: pos,
+            focus: pos,
+        }),
+        2 => {
+            // The node's text, with a space where a soft wrap dropped one (so that words on
+            // different lines stay words); `map` gives each char's offset.
+            let mut text = String::new();
+            let mut map: Vec<Option<usize>> = Vec::new();
+            let mut prev_line: Option<(usize, usize)> = None;
+            for o in runs.iter().filter(|o| o.node == r.node) {
+                let key = (o.block, o.line_no);
+                if prev_line.is_some_and(|k| k != key)
+                    && !text.ends_with(is_white)
+                    && !o.frag.text.starts_with(is_white)
+                {
+                    text.push(' ');
+                    map.push(None);
+                }
+                prev_line = Some(key);
+                for (i, c) in o.frag.text.chars().enumerate() {
+                    text.push(c);
+                    map.push(Some(o.start + i));
+                }
+            }
+            let want = r.start + char_at(&bx, local).min(r.len.saturating_sub(1));
+            let at = map.iter().position(|m| *m == Some(want)).unwrap_or(0);
+            let (s, e) = word_range(&text, at);
+            let slice = map.get(s..e.min(map.len())).unwrap_or(&[]);
+            let first = slice.iter().flatten().next().copied()?;
+            let last = slice.iter().flatten().next_back().copied()?;
+            Some(Selection {
+                anchor: TextPos {
+                    node: r.node,
+                    offset: first,
+                },
+                focus: TextPos {
+                    node: r.node,
+                    offset: last + 1,
+                },
+            })
+        }
+        _ => {
+            let dom = DomOrder::build(doc);
+            let block = r.block;
+            block_range(&runs, &dom, |o| o.block == block)
+        }
+    }
+}
+
 impl Page {
     /// Calls `f` with the layout the display list is built from (scrolled containers and sticky
     /// boxes applied), so positions match what was painted and hit tested.
@@ -449,61 +727,14 @@ impl Page {
         }
     }
 
-    /// The colours of the highlight of text inside `node`'s parent element.
-    fn highlight_colors(&self, node: NodeId) -> (Color, Option<Color>) {
-        self.highlight_from(self.document.node(node).parent())
-    }
-
     /// The highlight colours of `::selection` rules on `start` and its ancestors.
     pub(crate) fn highlight_from(&self, start: Option<NodeId>) -> (Color, Option<Color>) {
-        let mut background = None;
-        let mut color = None;
-        let mut cur = start;
-        while let Some(el) = cur {
-            if let Some(s) = self.styles.selection_style(el) {
-                background = background.or(s.background_color);
-                color = color.or(s.color);
-            }
-            if background.is_some() && color.is_some() {
-                break;
-            }
-            cur = self.document.node(el).parent();
-        }
-        (background.unwrap_or(DEFAULT_BACKGROUND), color)
+        highlight_colors(&self.document, &self.styles, start)
     }
 
     /// The mark of every fragment of the layout (by order of [`collect_runs`]) for the selection.
     fn compute_marks(&self) -> Vec<Option<TextSelection>> {
-        let Some(sel) = self.selection.filter(|s| !s.is_collapsed()) else {
-            return Vec::new();
-        };
-        let runs = collect_runs(&self.document, &self.styles, &self.layout);
-        let dom = DomOrder::build(&self.document);
-        let Some(range) = dom.range(&sel) else {
-            return Vec::new();
-        };
-        let mut marks = vec![None; runs.len()];
-        let mut colors: HashMap<NodeId, (Color, Option<Color>)> = HashMap::new();
-        for s in spans(&runs, &dom, range) {
-            let r = &runs[s.run];
-            let (start, end) = if s.a == 0 && s.b == r.len {
-                (0.0, r.frag.width)
-            } else {
-                let bx = boundaries(r.frag);
-                let (p, q) = (bx[s.a.min(bx.len() - 1)], bx[s.b.min(bx.len() - 1)]);
-                (p.min(q), p.max(q))
-            };
-            let (background, color) = *colors
-                .entry(r.node)
-                .or_insert_with(|| self.highlight_colors(r.node));
-            marks[s.run] = Some(TextSelection {
-                start,
-                end,
-                background,
-                color,
-            });
-        }
-        marks
+        compute_marks(&self.document, &self.styles, &self.layout, self.selection)
     }
 
     /// Sets (or clears) the highlight marks of the layout from the selection; called before
@@ -514,105 +745,34 @@ impl Page {
         }
         let marks = self.compute_marks();
         self.selection_marked = marks.iter().any(Option::is_some);
-        fn apply(b: &mut LayoutBox, marks: &[Option<TextSelection>], next: &mut usize) {
-            for line in &mut b.lines {
-                for f in &mut line.fragments {
-                    f.selection = marks.get(*next).copied().flatten();
-                    *next += 1;
-                }
-                for a in &mut line.atomics {
-                    apply(&mut a.layout, marks, next);
-                }
-            }
-            for c in &mut b.children {
-                apply(c, marks, next);
-            }
-        }
-        let mut next = 0;
-        if let Some(root) = self.layout.root.as_mut() {
-            apply(root, &marks, &mut next);
-        }
+        apply_marks(&mut self.layout, &marks);
     }
 
     /// The text of the selection (see the module documentation).
     pub(crate) fn selection_text(&self) -> String {
-        let Some(sel) = self.selection.filter(|s| !s.is_collapsed()) else {
-            return String::new();
-        };
-        let runs = collect_runs(&self.document, &self.styles, &self.layout);
-        let dom = DomOrder::build(&self.document);
-        let Some(range) = dom.range(&sel) else {
-            return String::new();
-        };
-        let mut out = String::new();
-        let mut prev: Option<&Span> = None;
-        let all = spans(&runs, &dom, range);
-        for s in &all {
-            let r = &runs[s.run];
-            let text: String = r.frag.text.chars().skip(s.a).take(s.b - s.a).collect();
-            if let Some(p) = prev {
-                let pr = &runs[p.run];
-                let br = if pr.node != r.node {
-                    dom.br_before.get(&r.node).copied().unwrap_or(0)
-                } else {
-                    0
-                };
-                if br > 0 {
-                    out.extend(std::iter::repeat_n('\n', br));
-                } else if pr.block != r.block {
-                    out.push('\n');
-                } else if pr.line_no != r.line_no {
-                    let keeps_breaks = self
-                        .document
-                        .node(r.node)
-                        .parent()
-                        .and_then(|p| self.styles.get(p))
-                        .is_some_and(|s| {
-                            matches!(
-                                s.white_space_collapse,
-                                WhiteSpaceCollapse::Preserve
-                                    | WhiteSpaceCollapse::PreserveBreaks
-                                    | WhiteSpaceCollapse::BreakSpaces
-                            )
-                        });
-                    if keeps_breaks {
-                        out.push('\n');
-                    } else if !out.ends_with(is_white) && !text.starts_with(is_white) {
-                        out.push(' ');
-                    }
-                }
-            }
-            out.push_str(&text);
-            prev = Some(s);
-        }
-        out
+        selection_text(&self.document, &self.styles, &self.layout, self.selection)
     }
 
     /// All selectable text, document order first to last.
     fn select_all_range(&self) -> Option<Selection> {
-        let runs = collect_runs(&self.document, &self.styles, &self.layout);
-        let dom = DomOrder::build(&self.document);
-        block_range(&runs, &dom, |_| true)
+        select_all_range(&self.document, &self.styles, &self.layout)
     }
 
     /// Whether the document selection is not collapsed and the text position under the viewport
     /// point (which must be over text) lies within it, ends included.
     pub(crate) fn selection_contains(&self, scroll_y: f32, x: f32, y: f32) -> bool {
-        let Some(sel) = self.selection.filter(|s| !s.is_collapsed()) else {
-            return false;
-        };
-        let Some(at) = self.pick_selection(scroll_y, x, y, true, 1) else {
-            return false;
-        };
-        let dom = DomOrder::build(&self.document);
-        let Some((start, end)) = dom.range(&sel) else {
-            return false;
-        };
-        let key = |p: TextPos| dom.order.get(&p.node).map(|&n| (n, p.offset));
-        match (key(start), key(end), key(at.anchor)) {
-            (Some(s), Some(e), Some(a)) => s <= a && a <= e,
-            _ => false,
-        }
+        self.with_paint_tree(scroll_y, |tree| {
+            selection_contains(
+                &self.document,
+                &self.styles,
+                tree,
+                &self.hit_map,
+                scroll_y,
+                self.selection,
+                x,
+                y,
+            )
+        })
     }
 
     /// What a pointer at the viewport point `(x, y)` (document y = `y + scroll_y`) selects.
@@ -626,89 +786,17 @@ impl Page {
         exact: bool,
         clicks: u32,
     ) -> Option<Selection> {
-        let (dx, dy) = (x, y + scroll_y);
-        let region = if exact {
-            self.hit_map.hit_scrolled(
-                dx,
-                dy,
-                lode_layout::Point {
-                    x: 0.0,
-                    y: scroll_y,
-                },
-            )
-        } else {
-            None
-        };
         self.with_paint_tree(scroll_y, |tree| {
-            let runs = collect_runs(&self.document, &self.styles, tree);
-            let hit = if exact {
-                let region = region?;
-                runs.iter().position(|r| {
-                    r.selectable
-                        && r.len > 0
-                        && r.node == region.node
-                        && (r.origin_x - region.rect.x).abs() < 0.01
-                        && (r.line.y - region.rect.y).abs() < 0.01
-                })?
-            } else {
-                nearest_run(&runs, dx, dy)?
-            };
-            let r = &runs[hit];
-            let bx = boundaries(r.frag);
-            let local = dx - r.origin_x;
-            let pos = TextPos {
-                node: r.node,
-                offset: r.start + nearest_boundary(&bx, local).min(r.len),
-            };
-            match clicks {
-                0 | 1 => Some(Selection {
-                    anchor: pos,
-                    focus: pos,
-                }),
-                2 => {
-                    // The node's text, with a space where a soft wrap dropped one (so that
-                    // words on different lines stay words); `map` gives each char's offset.
-                    let mut text = String::new();
-                    let mut map: Vec<Option<usize>> = Vec::new();
-                    let mut prev_line: Option<(usize, usize)> = None;
-                    for o in runs.iter().filter(|o| o.node == r.node) {
-                        let key = (o.block, o.line_no);
-                        if prev_line.is_some_and(|k| k != key)
-                            && !text.ends_with(is_white)
-                            && !o.frag.text.starts_with(is_white)
-                        {
-                            text.push(' ');
-                            map.push(None);
-                        }
-                        prev_line = Some(key);
-                        for (i, c) in o.frag.text.chars().enumerate() {
-                            text.push(c);
-                            map.push(Some(o.start + i));
-                        }
-                    }
-                    let want = r.start + char_at(&bx, local).min(r.len.saturating_sub(1));
-                    let at = map.iter().position(|m| *m == Some(want)).unwrap_or(0);
-                    let (s, e) = word_range(&text, at);
-                    let slice = map.get(s..e.min(map.len())).unwrap_or(&[]);
-                    let first = slice.iter().flatten().next().copied()?;
-                    let last = slice.iter().flatten().next_back().copied()?;
-                    Some(Selection {
-                        anchor: TextPos {
-                            node: r.node,
-                            offset: first,
-                        },
-                        focus: TextPos {
-                            node: r.node,
-                            offset: last + 1,
-                        },
-                    })
-                }
-                _ => {
-                    let dom = DomOrder::build(&self.document);
-                    let block = r.block;
-                    block_range(&runs, &dom, |o| o.block == block)
-                }
-            }
+            pick_selection(
+                &self.document,
+                &self.styles,
+                tree,
+                &self.hit_map,
+                x,
+                y + scroll_y,
+                exact,
+                clicks,
+            )
         })
     }
 }
@@ -793,50 +881,87 @@ impl View {
         if let Some(text) = self.field_selected_text() {
             return text;
         }
-        self.page
-            .as_ref()
-            .map(Page::selection_text)
+        let Some(page) = self.page.as_ref() else {
+            return String::new();
+        };
+        page.subframes
+            .selection_text()
+            .or_else(|| Some(page.selection_text()).filter(|t| !t.is_empty()))
             .unwrap_or_default()
     }
 
     /// Whether some text is selected (a collapsed selection is not).
     pub fn has_selection(&self) -> bool {
         self.field_selected_text().is_some()
-            || self
-                .page
-                .as_ref()
-                .and_then(|p| p.selection)
-                .is_some_and(|s| !s.is_collapsed())
+            || self.page.as_ref().is_some_and(|p| {
+                p.subframes.has_selection() || p.selection.is_some_and(|s| !s.is_collapsed())
+            })
     }
 
-    /// Selects all selectable text of the document.
+    /// Selects all selectable text of the focused document (a frame's when its document has
+    /// focus or a selection, else the page).
     pub fn select_all(&mut self) {
+        let path = self.frame_document();
+        if let Some(path) = path {
+            self.select_all_in_frame(&path);
+            return;
+        }
         let sel = self.page.as_ref().and_then(Page::select_all_range);
+        self.clear_frame_selections();
         self.set_selection(sel);
     }
 
-    /// Removes the selection.
+    /// Removes the selection from the page and every frame's document.
     pub fn clear_selection(&mut self) {
         self.set_selection(None);
+        let mut changed = false;
+        if let Some(page) = self.page.as_mut() {
+            let mut set = std::mem::take(&mut page.subframes);
+            changed = set.clear_selection();
+            page.subframes = set;
+            if changed {
+                page.frames_stale = true;
+            }
+        }
+        if changed {
+            self.invalidate_frame();
+        }
     }
 
-    /// Replaces the selection and repaints if the highlight changed.
+    /// The frame document that owns the selection or the focus: the iframes from the page down
+    /// to it (`None` for the page).
+    fn frame_document(&self) -> Option<Vec<NodeId>> {
+        let page = self.page.as_ref()?;
+        page.subframes
+            .selection_path()
+            .or_else(|| page.subframes.focused_position().map(|(path, _)| path))
+    }
+
+    /// Replaces the page's selection and repaints if the highlight changed; a frame's selection
+    /// goes away (only one document selects at a time).
     fn set_selection(&mut self, new: Option<Selection>) {
         let scroll_y = self.scroll_y;
         let Some(page) = self.page.as_mut() else {
             return;
         };
         let old = page.selection;
-        if old == new {
+        let frame_old = page.subframes.has_selection();
+        if old == new && !(new.is_some() && frame_old) {
             return;
         }
         page.selection = new;
         let shown = |s: Option<Selection>| s.is_some_and(|s| !s.is_collapsed());
         if shown(new) {
-            // One selection at a time: the document's replaces a form field's.
+            // One selection at a time: the document's replaces a form field's and a frame's.
             page.document.clear_control_anchors();
         }
-        if shown(old) || shown(new) {
+        let mut frames_changed = false;
+        if new.is_some() {
+            let mut set = std::mem::take(&mut page.subframes);
+            frames_changed = set.clear_selection();
+            page.subframes = set;
+        }
+        if shown(old) || shown(new) || frames_changed {
             page.apply_selection_marks();
             page.rebuild_paint(scroll_y);
             self.counters.display_list_builds += 1;
@@ -844,8 +969,74 @@ impl View {
         }
     }
 
+    /// Replaces (or clears) a frame document's selection; repaints if a highlight changed and
+    /// clears the page's and every other frame's selection.
+    fn set_frame_selection(&mut self, path: &[NodeId], new: Option<Selection>) {
+        let scroll_y = self.scroll_y;
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
+        let page_shown = page.selection.is_some_and(|s| !s.is_collapsed());
+        page.selection = None;
+        let mut set = std::mem::take(&mut page.subframes);
+        let changed = set.set_selection(path, new);
+        page.subframes = set;
+        if changed || page_shown {
+            page.frames_stale = true;
+            page.apply_selection_marks();
+            page.rebuild_paint(scroll_y);
+            self.counters.display_list_builds += 1;
+            self.invalidate_frame();
+        }
+    }
+
+    /// Selects all text of the frame document at `path`.
+    fn select_all_in_frame(&mut self, path: &[NodeId]) {
+        let scroll_y = self.scroll_y;
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
+        page.selection = None;
+        let mut set = std::mem::take(&mut page.subframes);
+        let changed = set.select_all_in(path);
+        page.subframes = set;
+        if changed {
+            page.frames_stale = true;
+            page.apply_selection_marks();
+            page.rebuild_paint(scroll_y);
+            self.counters.display_list_builds += 1;
+            self.invalidate_frame();
+        }
+    }
+
+    fn clear_frame_selections(&mut self) {
+        if let Some(page) = self.page.as_mut() {
+            if !page.subframes.has_selection() {
+                return;
+            }
+            let mut set = std::mem::take(&mut page.subframes);
+            let changed = set.clear_selection();
+            page.subframes = set;
+            if changed {
+                page.frames_stale = true;
+                self.invalidate_frame();
+            }
+        }
+    }
+
+    /// The frame document under the viewport point `(x, y)`: the iframes from the page down to
+    /// it, and the point relative to the outermost iframe's border box.
+    fn frame_at_point(&self, x: f32, y: f32) -> Option<(Vec<NodeId>, (f32, f32))> {
+        let page = self.page.as_ref()?;
+        let (el, local, _) = self.locate(x, y)?;
+        let mut path = Vec::new();
+        page.subframes.element_at(el, local, &mut path)?;
+        Some((path, local))
+    }
+
     /// A primary press: starts a selection (or a word or block selection on a double or triple
-    /// click); anything else clears it. Called by the pointer module for every press.
+    /// click) in the document under the point; anything else clears it. A press inside a
+    /// frame's document selects there.
     pub(crate) fn selection_press(&mut self, x: f32, y: f32, button: PointerButton) {
         if button != PointerButton::Primary {
             return;
@@ -872,18 +1063,74 @@ impl View {
             && y < size.height;
         // A press in a text field belongs to the field (see the `forms` module).
         let in_field = self.press_in_text_field(x, y);
+        if !inside || in_field {
+            self.sel_input.dragging = false;
+            self.sel_input.frame = None;
+            self.set_selection(None);
+            return;
+        }
+        let frame = self.frame_at_point(x, y);
+        if let Some((path, local)) = frame {
+            let picked = self
+                .page
+                .as_ref()
+                .and_then(|p| p.subframes.selection_pick(&path, local, true, clicks));
+            self.sel_input.dragging = picked.is_some();
+            self.sel_input.frame = picked.as_ref().map(|_| path.clone());
+            if picked.is_some() {
+                self.set_frame_selection(&path, picked);
+            } else {
+                self.clear_frame_selections();
+                self.set_selection(None);
+            }
+            return;
+        }
         let picked = self
             .page
             .as_ref()
-            .filter(|_| inside && !in_field)
             .and_then(|p| p.pick_selection(scroll_y, x, y, true, clicks));
         self.sel_input.dragging = picked.is_some();
+        self.sel_input.frame = None;
+        if picked.is_none() {
+            self.clear_frame_selections();
+        }
         self.set_selection(picked);
     }
 
-    /// The pointer moved: extends the selection while a press that started one is held.
+    /// The pointer moved: extends the selection while a press that started one is held. A drag
+    /// that started in a frame selects only while the pointer stays inside that frame.
     pub(crate) fn selection_drag(&mut self, x: f32, y: f32) {
         if !self.sel_input.dragging || !(x.is_finite() && y.is_finite()) {
+            return;
+        }
+        if let Some(path) = self.sel_input.frame.clone() {
+            let Some((at, local)) = self.frame_at_point(x, y) else {
+                return;
+            };
+            if at != path {
+                return;
+            }
+            let Some(current) = self
+                .page
+                .as_ref()
+                .and_then(|p| p.subframes.selection_at(&path))
+            else {
+                return;
+            };
+            let Some(to) = self
+                .page
+                .as_ref()
+                .and_then(|p| p.subframes.selection_pick(&path, local, false, 1))
+            else {
+                return;
+            };
+            self.set_frame_selection(
+                &path,
+                Some(Selection {
+                    anchor: current.anchor,
+                    focus: to.focus,
+                }),
+            );
             return;
         }
         let scroll_y = self.scroll_y;
@@ -911,6 +1158,7 @@ impl View {
     pub(crate) fn selection_release(&mut self, button: PointerButton) {
         if button == PointerButton::Primary {
             self.sel_input.dragging = false;
+            self.sel_input.frame = None;
         }
     }
 

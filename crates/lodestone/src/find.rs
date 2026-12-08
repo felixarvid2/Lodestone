@@ -39,6 +39,13 @@
 //!   stylesheet load); the active index is kept when it still exists, else it is the last
 //!   match. A navigation to a new document drops the find; [`View::stop_finding`] clears it.
 //!
+//! - **Frames** (see the `frames` module): the page's and every frame's rendered text is
+//!   searched, in document tree order (a frame's text sits at its `<iframe>`); a match never
+//!   spans a frame boundary. Every frame highlights its own matches and the active match is
+//!   revealed through the frame's scroll containers and its own scroll, then the page's around
+//!   the outermost `<iframe>`. The matches of a frame whose document changes are recomputed
+//!   with the page's after a page relayout; a frame resized on its own keeps its matches.
+//!
 //! Not supported: regular expressions, diacritic-insensitive matching, find inside form field
 //! values, find across blocks, and a find prompt in the shell (it has no text input).
 
@@ -95,25 +102,62 @@ pub struct FindResult {
 /// A part of a match inside one text node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Piece {
-    node: NodeId,
-    start: usize,
-    end: usize,
+    pub(crate) node: NodeId,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
 }
 
-type Match = Vec<Piece>;
+pub(crate) type Match = Vec<Piece>;
 
-/// The page's find state.
+/// Which match of the find a target names: the page's (`i` into its matches) or a frame's
+/// (`fi` into the frames list, `j` into that frame's matches).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FindTarget {
+    Page(usize),
+    Frame(usize, usize),
+}
+
+/// The find state of one frame's document (owned by the page's find).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LocalFind {
+    query: String,
+    options: FindOptions,
+    pub(crate) matches: Vec<Match>,
+    /// Index (from 0) of the active match there.
+    pub(crate) active: Option<usize>,
+}
+
+/// The page's find state, including the frames in tree order.
 pub(crate) struct FindState {
     query: String,
     options: FindOptions,
     matches: Vec<Match>,
+    /// Each frame's matches, in document tree order (a frame's at its `<iframe>`), with the
+    /// iframes from the page down to it and the document order key prefix of the frame.
+    frames: Vec<(Vec<NodeId>, Vec<Match>, Vec<usize>)>,
+    /// Every match in tree order across the page and the frames.
+    order: Vec<FindTarget>,
+    /// Index into `order`.
     active: Option<usize>,
 }
 
 impl FindState {
     /// The text nodes the matches are in (the engine keeps them alive, see `View::collect_garbage`).
     pub(crate) fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.matches.iter().flatten().map(|p| p.node)
+        self.matches
+            .iter()
+            .chain(self.frames.iter().flat_map(|(_, f, _)| f.iter()))
+            .flatten()
+            .map(|p| p.node)
+    }
+
+    fn target(&self, i: usize) -> Option<FindTarget> {
+        self.order.get(i).copied()
+    }
+
+    /// Whether the active match is `target`.
+    fn is_active(&self, target: FindTarget) -> bool {
+        self.active.and_then(|a| self.order.get(a)) == Some(&target)
     }
 }
 
@@ -225,13 +269,19 @@ fn pieces(cells: &[Cell]) -> Match {
     out
 }
 
-/// All matches of `query` in the page's rendered text, in tree order.
-fn find_matches(page: &Page, query: &str, options: FindOptions) -> Vec<Match> {
+/// All matches of `query` in the rendered text of one document, in layout order.
+pub(crate) fn find_matches_in(
+    doc: &lode_dom::Document,
+    styles: &lode_css::StyledDocument,
+    layout: &lode_layout::LayoutTree,
+    query: &str,
+    options: FindOptions,
+) -> Vec<Match> {
     let needle = normalize_query(query, options.case_sensitive);
     if needle.is_empty() {
         return Vec::new();
     }
-    let runs = collect_runs(&page.document, &page.styles, &page.layout);
+    let runs = collect_runs(doc, styles, layout);
     // Open segment per block: (order key, cells, line of the last run).
     let mut open: HashMap<usize, (usize, Vec<Cell>, usize)> = HashMap::new();
     let mut done: Vec<(usize, Vec<Cell>)> = Vec::new();
@@ -289,21 +339,103 @@ fn find_matches(page: &Page, query: &str, options: FindOptions) -> Vec<Match> {
     out
 }
 
+/// Sets the find marks of every fragment of `layout` from `marks` (by the order of
+/// [`collect_runs`]); an empty `marks` clears them all.
+pub(crate) fn apply_marks(layout: &mut lode_layout::LayoutTree, marks: &[Vec<TextSelection>]) {
+    fn apply(b: &mut lode_layout::LayoutBox, marks: &[Vec<TextSelection>], next: &mut usize) {
+        for line in &mut b.lines {
+            for f in &mut line.fragments {
+                f.find = marks.get(*next).cloned().unwrap_or_default();
+                *next += 1;
+            }
+            for a in &mut line.atomics {
+                apply(&mut a.layout, marks, next);
+            }
+        }
+        for c in &mut b.children {
+            apply(c, marks, next);
+        }
+    }
+    let mut next = 0;
+    if let Some(root) = layout.root.as_mut() {
+        apply(root, marks, &mut next);
+    }
+}
+
+/// The document order index of every node (the root is 0).
+pub(crate) fn document_index(doc: &lode_dom::Document) -> HashMap<NodeId, usize> {
+    doc.descendants(doc.root())
+        .enumerate()
+        .map(|(i, n)| (n, i))
+        .collect()
+}
+
+/// The index of the node of the match's first piece, in document order (`usize::MAX` without
+/// one).
+fn first_index(index: &HashMap<NodeId, usize>, m: &Match) -> usize {
+    m.first()
+        .and_then(|p| index.get(&p.node))
+        .copied()
+        .unwrap_or(usize::MAX)
+}
+
+/// Most matches whose position is looked up to choose the first one below the viewport top
+/// (a frame match costs a walk of that frame, so this bounds the work).
+const MAX_POSITION_LOOKUPS: usize = 128;
+
 impl Page {
     fn new_find_state(&self, query: &str, options: FindOptions) -> FindState {
-        FindState {
+        let mut st = FindState {
             query: query.to_owned(),
             options,
-            matches: find_matches(self, query, options),
+            matches: Vec::new(),
+            frames: Vec::new(),
+            order: Vec::new(),
             active: None,
+        };
+        if normalize_query(query, options.case_sensitive).is_empty() {
+            return st;
         }
+        st.matches = find_matches_in(&self.document, &self.styles, &self.layout, query, options);
+        let index = document_index(&self.document);
+        let mut raw: Vec<(Vec<NodeId>, Vec<Match>, Vec<usize>)> = Vec::new();
+        let mut path = Vec::new();
+        let mut prefix = Vec::new();
+        for n in self.document.descendants(self.document.root()) {
+            if let Some(frame) = self.subframes.doc(n) {
+                path.push(n);
+                prefix.push(index.get(&n).copied().unwrap_or(usize::MAX));
+                frame.collect_find(query, options, &mut path, &mut prefix, &mut raw);
+                prefix.pop();
+                path.pop();
+            }
+        }
+        st.frames = raw;
+        let mut entries: Vec<(Vec<usize>, FindTarget)> = Vec::new();
+        for (i, m) in st.matches.iter().enumerate() {
+            entries.push((vec![first_index(&index, m)], FindTarget::Page(i)));
+        }
+        for (fi, (_, ms, key)) in st.frames.iter().enumerate() {
+            for (j, _) in ms.iter().enumerate() {
+                let mut k = key.clone();
+                k.push(j);
+                entries.push((k, FindTarget::Frame(fi, j)));
+            }
+        }
+        if st.frames.is_empty() {
+            st.order = (0..st.matches.len()).map(FindTarget::Page).collect();
+        } else {
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            st.order = entries.into_iter().map(|(_, t)| t).collect();
+        }
+        st
     }
 
     /// Starts a find (replacing any); the first match at or below `scroll_y` becomes active.
     pub(crate) fn start_find(&mut self, query: &str, options: FindOptions, scroll_y: f32) {
         let mut st = self.new_find_state(query, options);
-        if !st.matches.is_empty() {
-            st.active = Some(self.first_match_from(&st.matches, scroll_y));
+        if !st.order.is_empty() {
+            st.active = Some(self.first_match_from(&st, scroll_y));
         }
         self.find = Some(st);
     }
@@ -315,7 +447,7 @@ impl Page {
         };
         let (query, options, active) = (old.query.clone(), old.options, old.active);
         let mut st = self.new_find_state(&query, options);
-        st.active = match (active, st.matches.len()) {
+        st.active = match (active, st.order.len()) {
             (_, 0) => None,
             (Some(a), n) => Some(a.min(n - 1)),
             (None, _) => Some(0),
@@ -327,7 +459,7 @@ impl Page {
         self.find
             .as_ref()
             .map_or(FindResult::default(), |f| FindResult {
-                matches: f.matches.len(),
+                matches: f.order.len(),
                 active: f.active,
             })
     }
@@ -337,7 +469,7 @@ impl Page {
         let Some(f) = self.find.as_mut() else {
             return;
         };
-        let n = f.matches.len();
+        let n = f.order.len();
         if n == 0 {
             return;
         }
@@ -345,76 +477,115 @@ impl Page {
         f.active = Some((cur as isize + step).rem_euclid(n as isize) as usize);
     }
 
-    /// Index of the first match whose first line starts at or below `scroll_y` in the painted
-    /// layout; 0 when none does.
-    fn first_match_from(&self, matches: &[Match], scroll_y: f32) -> usize {
+    /// Index of the first match (in tree order) whose top is at or below `scroll_y` in the
+    /// painted layout; 0 when none is.
+    fn first_match_from(&self, st: &FindState, scroll_y: f32) -> usize {
         if scroll_y <= 0.0 {
             return 0;
         }
+        // One walk of the painted page layout gives every page match's line (a soft wrap
+        // moves a match down, which is what choosing the first one below the top means).
+        let mut by_node: HashMap<NodeId, Vec<(usize, usize, f32)>> = HashMap::new();
         self.with_paint_tree(scroll_y, |tree| {
-            let runs = collect_runs(&self.document, &self.styles, tree);
-            let mut by_node: HashMap<NodeId, Vec<usize>> = HashMap::new();
-            for (i, r) in runs.iter().enumerate() {
-                if r.len > 0 {
-                    by_node.entry(r.node).or_default().push(i);
-                }
+            for r in collect_runs(&self.document, &self.styles, tree) {
+                by_node
+                    .entry(r.node)
+                    .or_default()
+                    .push((r.start, r.start + r.len, r.line.y));
             }
-            matches
-                .iter()
-                .position(|m| {
-                    m.first().is_some_and(|p| {
-                        by_node
-                            .get(&p.node)
-                            .and_then(|v| {
-                                v.iter().find(|&&i| {
-                                    let r = &runs[i];
-                                    p.start >= r.start && p.start < r.start + r.len
-                                })
-                            })
-                            .is_some_and(|&i| runs[i].line.y >= scroll_y)
-                    })
-                })
-                .unwrap_or(0)
+        });
+        let page_y = |m: &Match| {
+            let p = m.first()?;
+            let list = by_node.get(&p.node)?;
+            list.iter()
+                .find(|(a, b, _)| p.start >= *a && p.start < *b)
+                .map(|(_, _, y)| *y)
+        };
+        for (i, target) in st.order.iter().enumerate().take(MAX_POSITION_LOOKUPS) {
+            let y = match *target {
+                FindTarget::Page(j) => page_y(&st.matches[j]),
+                FindTarget::Frame(fi, j) => self.frame_match_page_y(fi, j, st, scroll_y),
+            };
+            if y.is_some_and(|y| y >= scroll_y) {
+                return i;
+            }
+        }
+        0
+    }
+
+    /// The page-space top of a frame match (its line in the painted page layout).
+    fn frame_match_page_y(
+        &self,
+        fi: usize,
+        j: usize,
+        st: &FindState,
+        scroll_y: f32,
+    ) -> Option<f32> {
+        let (path, ms, _) = st.frames.get(fi)?;
+        let frame = self.subframes.frame_at(path)?;
+        let y = frame.match_rect(*ms.get(j)?.first()?)?.y;
+        let outer = *path.first()?;
+        self.with_paint_tree(scroll_y, |tree| {
+            let root = tree.root.as_ref()?;
+            let rect = crate::keyboard::element_rects(
+                &self.document,
+                &std::collections::HashSet::from([outer]),
+                root,
+            )
+            .get(&outer)
+            .copied()?;
+            let content = self.subframes.content_rect(outer, rect);
+            let nested = if path.len() == 1 {
+                y
+            } else {
+                frame.page_y_of(&path[1..], y)?
+            };
+            Some(content.y + nested - frame.scroll_y())
         })
     }
 
-    /// The text node and box (unscrolled layout coordinates) of the start of the active match.
-    fn active_target(&self) -> Option<(NodeId, lode_layout::Rect)> {
+    /// The start of the active match: the iframes from the page down to its document (empty
+    /// for the page), its text node and box (unscrolled layout coordinates).
+    pub(crate) fn active_match(&self) -> Option<ActiveMatch> {
         let f = self.find.as_ref()?;
-        let p = *f.matches.get(f.active?)?.first()?;
-        let runs = collect_runs(&self.document, &self.styles, &self.layout);
-        let r = runs
-            .iter()
-            .find(|r| r.node == p.node && p.start >= r.start && p.start < r.start + r.len)?;
-        let bx = boundaries(r.frag);
-        let last = bx.len() - 1;
-        let a = (p.start - r.start).min(last);
-        let b = (p.end.min(r.start + r.len) - r.start).min(last);
-        let (x0, x1) = (bx[a].min(bx[b]), bx[a].max(bx[b]));
-        Some((
-            p.node,
-            lode_layout::Rect {
-                x: r.origin_x + x0,
-                y: r.line.y,
-                width: x1 - x0,
-                height: r.line.height,
-            },
-        ))
+        match f.target(f.active?)? {
+            FindTarget::Page(i) => {
+                let p = *f.matches.get(i)?.first()?;
+                let rect = piece_rect(&self.document, &self.styles, &self.layout, p)?;
+                Some(ActiveMatch {
+                    path: Vec::new(),
+                    node: p.node,
+                    rect,
+                })
+            }
+            FindTarget::Frame(fi, j) => {
+                let (path, ms, _) = f.frames.get(fi)?;
+                let p = *ms.get(j)?.first()?;
+                let rect = self.subframes.frame_at(path)?.match_rect(p)?;
+                Some(ActiveMatch {
+                    path: path.clone(),
+                    node: p.node,
+                    rect,
+                })
+            }
+        }
     }
 
-    /// Sets (or clears) the find marks of the layout; called before every display-list build.
+    /// Sets (or clears) the find marks of the page and of the frames; called before every
+    /// display-list build.
     pub(crate) fn apply_find_marks(&mut self) {
-        if self.find.is_none() && !self.find_marked {
+        if self.find.is_none() && !self.find_marked && !self.subframes.find_marked() {
             return;
         }
         let mut per_node: HashMap<NodeId, Vec<(usize, usize, bool)>> = HashMap::new();
         if let Some(f) = &self.find {
             for (i, m) in f.matches.iter().enumerate() {
                 for p in m {
-                    per_node
-                        .entry(p.node)
-                        .or_default()
-                        .push((p.start, p.end, f.active == Some(i)));
+                    per_node.entry(p.node).or_default().push((
+                        p.start,
+                        p.end,
+                        f.is_active(FindTarget::Page(i)),
+                    ));
                 }
             }
         }
@@ -455,25 +626,62 @@ impl Page {
                 .collect()
         };
         self.find_marked = marks.iter().any(|m| !m.is_empty());
-        fn apply(b: &mut lode_layout::LayoutBox, marks: &[Vec<TextSelection>], next: &mut usize) {
-            for line in &mut b.lines {
-                for f in &mut line.fragments {
-                    f.find = marks.get(*next).cloned().unwrap_or_default();
-                    *next += 1;
-                }
-                for a in &mut line.atomics {
-                    apply(&mut a.layout, marks, next);
-                }
-            }
-            for c in &mut b.children {
-                apply(c, marks, next);
-            }
-        }
-        let mut next = 0;
-        if let Some(root) = self.layout.root.as_mut() {
-            apply(root, &marks, &mut next);
-        }
+        apply_marks(&mut self.layout, &marks);
+        // A frame's document highlights its share of the matches.
+        let states: Vec<(Vec<NodeId>, LocalFind)> = match &self.find {
+            Some(f) => f
+                .frames
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, m, _))| !m.is_empty())
+                .map(|(fi, (path, m, _))| {
+                    let active = (0..m.len()).find(|&j| f.is_active(FindTarget::Frame(fi, j)));
+                    let state = LocalFind {
+                        query: f.query.clone(),
+                        options: f.options,
+                        matches: m.clone(),
+                        active,
+                    };
+                    (path.clone(), state)
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        let mut set = std::mem::take(&mut self.subframes);
+        set.set_find(&states);
+        self.subframes = set;
     }
+}
+
+/// The text node and box (unscrolled layout coordinates) of one piece.
+pub(crate) fn piece_rect(
+    doc: &lode_dom::Document,
+    styles: &lode_css::StyledDocument,
+    layout: &lode_layout::LayoutTree,
+    p: Piece,
+) -> Option<lode_layout::Rect> {
+    let runs = collect_runs(doc, styles, layout);
+    let r = runs
+        .iter()
+        .find(|r| r.node == p.node && p.start >= r.start && p.start < r.start + r.len)?;
+    let bx = boundaries(r.frag);
+    let last = bx.len() - 1;
+    let a = (p.start - r.start).min(last);
+    let b = (p.end.min(r.start + r.len) - r.start).min(last);
+    let (x0, x1) = (bx[a].min(bx[b]), bx[a].max(bx[b]));
+    Some(lode_layout::Rect {
+        x: r.origin_x + x0,
+        y: r.line.y,
+        width: x1 - x0,
+        height: r.line.height,
+    })
+}
+
+/// The start of the active match (see [`Page::active_match`]).
+pub(crate) struct ActiveMatch {
+    pub(crate) path: Vec<NodeId>,
+    pub(crate) node: NodeId,
+    pub(crate) rect: lode_layout::Rect,
 }
 
 impl View {
@@ -526,12 +734,23 @@ impl View {
 
     /// Scrolls the active match into view, repaints and reports the state.
     fn find_changed(&mut self) -> FindResult {
-        let target = self.page.as_ref().and_then(Page::active_target);
-        if let Some((node, rect)) = target {
-            let at = self.reveal_in_containers(node, rect, false);
-            let port = self.viewport.css_size().height;
-            if at.y < self.scroll_y || at.y + at.height > self.scroll_y + port {
-                self.scroll_page_by(at.y + at.height / 2.0 - port / 2.0 - self.scroll_y);
+        let target = self.page.as_ref().and_then(Page::active_match);
+        if let Some(t) = target {
+            if t.path.is_empty() {
+                let at = self.reveal_in_containers(t.node, t.rect, false);
+                let port = self.viewport.css_size().height;
+                if at.y < self.scroll_y || at.y + at.height > self.scroll_y + port {
+                    self.scroll_page_by(at.y + at.height / 2.0 - port / 2.0 - self.scroll_y);
+                }
+            } else {
+                // A frame match: its own containers and scroll, then the page around the
+                // outermost `<iframe>` (as Tab focus does, see the `keyboard` module).
+                let stop = crate::frames::TabStop {
+                    path: t.path,
+                    node: t.node,
+                    rect: t.rect,
+                };
+                self.reveal_stop(&stop);
             }
         }
         self.offsets_changed();

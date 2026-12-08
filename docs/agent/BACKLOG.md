@@ -1434,8 +1434,14 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   `:focus-visible`; 16 tests in `crates/lodestone/tests/iframes_keyboard.rs` (nested frames included).
 - [ ] `<iframe>` part 3d: scrollbars inside a frame: the frame's own overlay scrollbars,
   painted and hit (press, drag, `overflow: scroll | auto`), per frame.
-- [ ] `<iframe>` part 3e: selection and find inside a frame: a selection in a frame's document
+- [x] `<iframe>` part 3e: selection and find inside a frame: a selection in a frame's document
   (drag and keyboard) and find searching the frames in tree order.
+  Done: each `FrameDoc` owns its selection (pointer drag, double/triple click, Ctrl+A and Ctrl+C
+  through `FrameSet` `selection_pick` / `set_selection` / `selection_path` / `select_all_in` /
+  `selection_text`; only one document selects at a time, the highlight paints per frame) and the
+  page's find owns each frame's `LocalFind`, with the matches in tree order across the page and
+  the frames, highlights in frames, and the active match revealed through the frame and the page;
+  7 tests in `crates/lodestone/tests/iframes_selection.rs`.
 - [x] `<iframe>` part 3f: a frame's own `@font-face` web fonts, loaded for the frame's document
   and waited for like the page's.
   Done (wave 42, I3): a frame's faces load on the worker pool through the frame's policy, base

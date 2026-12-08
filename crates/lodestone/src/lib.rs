@@ -947,9 +947,10 @@ impl Page {
     /// Rebuilds the display list, its index and the hit map for the viewport scrolled to
     /// `scroll_y`.
     fn rebuild_paint(&mut self, scroll_y: f32) {
+        // The find of a frame's document must be in place before the frame is rebuilt.
+        self.apply_find_marks();
         self.sync_frames();
         self.apply_selection_marks();
-        self.apply_find_marks();
         self.apply_field_marks();
         // Scrolled containers first (their content moves), then the sticky boxes, whose
         // scrollports are the (stationary) padding boxes.
