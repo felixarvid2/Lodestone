@@ -1,8 +1,7 @@
-//! `<iframe>` end to end (part 3d-1): a frame document's own overlay scrollbar. Paint, hit
-//! testing, track paging and thumb dragging of a frame's viewport bar, the ordering against the
-//! page's bars and nested frames', and that a press on it never reaches the content.
-//!
-//! A frame's own scroll containers show no bars yet (part 3d-2).
+//! `<iframe>` end to end (parts 3d-1 and 3d-2): a frame document's own overlay scrollbars.
+//! Paint, hit testing, track paging and thumb dragging of a frame's viewport bar and of its
+//! scroll containers' bars, the ordering against the page's bars, the frame's bar and nested
+//! frames', and that a press on one never reaches the content.
 
 use lodestone::{
     AllowAll, Engine, EngineConfig, Frame, InputEvent, Modifiers, PointerButton, Url, View,
@@ -11,6 +10,9 @@ use lodestone::{
 
 const WHITE: [u8; 4] = [255, 255, 255, 255];
 const RED: [u8; 4] = [255, 0, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+const GREEN: [u8; 4] = [0, 255, 0, 255];
+const YELLOW: [u8; 4] = [255, 255, 0, 255];
 
 fn config(w: u32, h: u32) -> ViewConfig {
     ViewConfig {
@@ -320,6 +322,213 @@ fn scrollbar_width_and_color_apply_inside_a_frame() {
     let f = v.render();
     assert_eq!(px(&f, 92, 60), [0, 0, 255, 255], "blue track");
     assert_eq!(px(&f, 96, 12), RED, "red thumb");
+}
+
+/// A frame document whose top-left 80 x 80 scroll container (`#c`) holds 1000 px of content:
+/// red for the first 80 px and blue below.
+fn scroller(style: &str) -> String {
+    format!(
+        "<!DOCTYPE html><body style='margin:0'>\
+         <div id=c style='width:80px;height:80px;{style}'>\
+         <div style='height:80px;background:red'></div>\
+         <div style='height:920px;background:blue'></div></div>"
+    )
+}
+
+#[test]
+fn a_frames_container_gets_a_bar_that_pages_it() {
+    let mut v = view(&framed(
+        &scroller("overflow-y:scroll;overflow-x:hidden"),
+        "",
+    ));
+    let f = v.render();
+    // The 8 px track sits at the right edge of the container's 80 x 80 box (72..80); the
+    // thumb is inset by 2 px on each side and 24 px long (a tenth of 1000 px is under the
+    // minimum). The frame document is 80 px tall, so the frame itself has no bar.
+    assert_eq!(px(&f, 70, 10), RED, "the content left of the track");
+    let p = px(&f, 76, 10);
+    assert!(p[0] < 200 && p[0] > 60, "thumb pixel {p:?}");
+    // A press below the thumb pages the container by its visible 80 px.
+    down(&mut v, 76.0, 60.0);
+    up(&mut v, 76.0, 60.0);
+    let f = v.render();
+    assert_eq!(px(&f, 10, 10), BLUE, "the container scrolled a page");
+    assert_eq!(frame_scroll(&v), 0.0, "the frame itself did not scroll");
+    assert_eq!(v.focused_id(), None);
+    assert!(
+        !v.drain_events()
+            .iter()
+            .any(|e| matches!(e, ViewEvent::HoveredLinkChanged { .. })),
+    );
+    assert!(v.scrollbars().is_empty(), "the page has no bars");
+}
+
+#[test]
+fn dragging_a_frames_container_thumb_scrolls_in_proportion() {
+    let mut v = view(&framed(
+        &scroller("overflow-y:scroll;overflow-x:hidden"),
+        "",
+    ));
+    // Press the thumb (2..26) at 12 and drag down 48 px: the thumb's start moves to 40,
+    // (40 - 2) / 52 * 920 = 672.
+    down(&mut v, 76.0, 12.0);
+    mv(&mut v, 76.0, 60.0);
+    let f = v.render();
+    assert_eq!(px(&f, 76, 20), BLUE, "above the thumb the content shows");
+    let p = px(&f, 76, 50);
+    assert!(p[2] < 200 && p[2] > 60, "thumb pixel at 50 {p:?}");
+    // The pointer leaves the frame: the drag keeps acting on the same bar (28 px of
+    // movement, (20 - 2) / 52 * 920 = 318, the thumb's start at 20).
+    mv(&mut v, 300.0, 40.0);
+    let f = v.render();
+    assert_eq!(px(&f, 76, 10), BLUE, "above the thumb the content shows");
+    let p = px(&f, 76, 30);
+    assert!(p[2] < 200 && p[2] > 60, "thumb pixel at 30 {p:?}");
+    // A drag to the end clamps at the container's bottom.
+    mv(&mut v, 76.0, 400.0);
+    let f = v.render();
+    let p = px(&f, 76, 58);
+    assert!(p[2] < 200 && p[2] > 60, "thumb at the track's end {p:?}");
+    up(&mut v, 76.0, 400.0);
+    // The release ends the drag: a later move does nothing (the thumb stays at the end).
+    mv(&mut v, 76.0, 12.0);
+    let p = px(&v.render(), 76, 58);
+    assert!(p[2] < 200 && p[2] > 60, "thumb stays at the end {p:?}");
+    assert_eq!(frame_scroll(&v), 0.0);
+}
+
+#[test]
+fn a_frames_container_bar_follows_its_overflow_and_width() {
+    // `overflow: hidden` is scrollable by script only: no bar, and a press changes nothing.
+    let mut v = view(&framed(
+        &scroller("overflow-y:hidden;overflow-x:hidden"),
+        "",
+    ));
+    let f = v.render();
+    assert_eq!(px(&f, 76, 10), RED, "no bar over the content");
+    down(&mut v, 76.0, 60.0);
+    up(&mut v, 76.0, 60.0);
+    assert_eq!(px(&v.render(), 10, 10), RED);
+    // `scrollbar-width: none` hides the bar and leaves the container scrollable.
+    let mut v = view(&framed(
+        &scroller("overflow-y:scroll;overflow-x:hidden;scrollbar-width:none"),
+        "",
+    ));
+    let f = v.render();
+    assert_eq!(px(&f, 76, 10), RED, "no bar over the content");
+    v.send_input(InputEvent::WheelAt {
+        x: 10.0,
+        y: 10.0,
+        delta_x: 0.0,
+        delta_y: 100.0,
+    });
+    assert_eq!(px(&v.render(), 10, 10), BLUE, "the wheel still scrolls");
+    // `thin` is a 4 px track at 76..80, its thumb inset by 1 px (77..79).
+    let mut v = view(&framed(
+        &scroller("overflow-y:scroll;overflow-x:hidden;scrollbar-width:thin"),
+        "",
+    ));
+    let f = v.render();
+    assert_eq!(px(&f, 74, 10), RED, "outside the 4 px track");
+    let p = px(&f, 78, 10);
+    assert!(p[0] < 200 && p[0] > 60, "thin thumb pixel {p:?}");
+}
+
+#[test]
+fn scrollbar_colors_apply_to_a_frames_container() {
+    let mut v = view(&framed(
+        &scroller("overflow-y:scroll;overflow-x:hidden;scrollbar-color:blue white"),
+        "",
+    ));
+    let f = v.render();
+    assert_eq!(px(&f, 76, 10), BLUE, "the blue thumb");
+    assert_eq!(px(&f, 76, 60), WHITE, "the white track below the thumb");
+    assert_eq!(px(&f, 70, 60), RED, "the content beside the track");
+}
+
+/// A frame document whose 80 x 80 scroll container scrolls both ways over a 160 x 160
+/// area: an 80 x 80 blue block at (80, 0), an 80 x 40 green one at (80, 40) and an 80 x 80
+/// yellow one at (0, 80).
+fn wide_scroller(style: &str) -> String {
+    format!(
+        "<!DOCTYPE html><body style='margin:0'>\
+         <div id=c style='position:relative;width:80px;height:80px;{style}'>\
+         <div style='position:absolute;left:80px;top:0;width:80px;height:80px;\
+         background:blue'></div>\
+         <div style='position:absolute;left:80px;top:40px;width:80px;height:40px;\
+         background:rgb(0,255,0)'></div>\
+         <div style='position:absolute;left:0;top:80px;width:80px;height:80px;\
+         background:rgb(255,255,0)'></div></div>"
+    )
+}
+
+#[test]
+fn a_frames_container_has_a_bar_per_axis_and_a_corner_gap() {
+    let mut v = view(&framed(&wide_scroller("overflow:scroll"), ""));
+    let f = v.render();
+    assert_eq!(px(&f, 10, 10), WHITE);
+    // The tracks stop short of the corner (the vertical one is 0..72 tall, the horizontal
+    // one is 0..72 wide): a press at the corner is on neither.
+    down(&mut v, 76.0, 76.0);
+    up(&mut v, 76.0, 76.0);
+    let f = v.render();
+    assert_eq!(px(&f, 10, 10), WHITE, "the corner is no bar");
+    // The horizontal track (y 72..80) pages the container's x by its visible 80 px.
+    down(&mut v, 40.0, 76.0);
+    up(&mut v, 40.0, 76.0);
+    let f = v.render();
+    assert_eq!(px(&f, 10, 10), BLUE, "the container scrolled to the right");
+    assert_eq!(px(&f, 10, 50), GREEN, "the vertical scroll did not move");
+    // A fresh view: the vertical track (x 72..80) pages the container's y by 80 px
+    // (the yellow block now starts at the viewport's top, with x still at the start).
+    let mut v = view(&framed(&wide_scroller("overflow:scroll"), ""));
+    down(&mut v, 76.0, 40.0);
+    up(&mut v, 76.0, 40.0);
+    let f = v.render();
+    assert_eq!(px(&f, 10, 10), YELLOW, "the container scrolled down");
+    assert_eq!(px(&f, 10, 30), YELLOW);
+}
+
+#[test]
+fn a_frames_viewport_bar_paints_above_its_containers_bars() {
+    // The frame document is 1000 px tall; an 80 x 80 scroll container at x 20..100 puts its
+    // bar (92..100) under the frame's viewport bar (92..100). The frame's thumb is red, the
+    // container's green.
+    let doc = "<!DOCTYPE html><html style='scrollbar-color:red blue;\
+               scrollbar-width:auto'><body style='margin:0'>\
+               <div style='position:absolute;top:0;left:20px;width:80px;height:80px;\
+               overflow-y:scroll;overflow-x:hidden;scrollbar-color:green white'>\
+               <div style='height:1000px'></div></div>\
+               <div style='height:1000px'></div></body></html>";
+    let mut v = view(&framed(doc, ""));
+    let f = v.render();
+    assert_eq!(px(&f, 96, 12), RED, "the frame's thumb paints above");
+    // The press belongs to the frame's viewport bar: it pages the frame by 100 px, not the
+    // container by 80.
+    down(&mut v, 96.0, 60.0);
+    up(&mut v, 96.0, 60.0);
+    assert_eq!(frame_scroll(&v), 100.0);
+}
+
+#[test]
+fn many_scroll_containers_in_a_frame_are_bounded() {
+    // 1 500 scroll containers (over the 1 024 that may get bars): rendering, pressing and
+    // releasing stay bounded work per frame and never panic.
+    let mut doc = String::from("<!DOCTYPE html><body style='margin:0'>");
+    for _ in 0..1500 {
+        doc.push_str(
+            "<div style='height:8px;overflow:scroll'>\
+             <div style='height:100px'></div></div>",
+        );
+    }
+    doc.push_str("</body>");
+    let mut v = view(&framed(&doc, ""));
+    let _ = v.render();
+    for (x, y) in [(50.0, 50.0), (f32::NAN, 1.0), (1.0e9, 1.0e9)] {
+        down(&mut v, x, y);
+        up(&mut v, x, y);
+    }
+    let _ = v.render();
 }
 
 #[test]
