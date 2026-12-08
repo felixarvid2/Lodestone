@@ -930,6 +930,17 @@ pub enum BoxSizing {
     BorderBox,
 }
 
+/// `box-decoration-break` (CSS Fragmentation 3 §6.1; not inherited). When an inline element's
+/// box is split over lines, `slice` renders it as one box (its start edge on the first fragment
+/// and its end edge on the last), while `clone` renders each fragment as a box of its own (both
+/// edges, with their padding, border and margin, on every fragment).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum BoxDecorationBreak {
+    #[default]
+    Slice,
+    Clone,
+}
+
 /// `float` (CSS 2.1 §9.5). Not inherited. A floated box is blockified (§9.7) and computes to
 /// `none` on an absolutely positioned box (§9.7). `inline-start` and `inline-end` are invalid.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
@@ -2109,6 +2120,8 @@ pub struct ComputedStyle {
     /// `auto` means `none` (no maximum).
     pub max_height: LengthPercentageAuto,
     pub box_sizing: BoxSizing,
+    /// `box-decoration-break` (not inherited).
+    pub box_decoration_break: BoxDecorationBreak,
     /// `text-decoration-line` of this element itself (not inherited).
     pub text_decoration_line: TextDecorationLine,
     /// `text-decoration-color` with `currentcolor` resolved (not inherited).
@@ -2374,6 +2387,7 @@ impl Default for ComputedStyle {
             min_height: LengthPercentageAuto::Auto,
             max_height: LengthPercentageAuto::Auto,
             box_sizing: BoxSizing::ContentBox,
+            box_decoration_break: BoxDecorationBreak::Slice,
             text_decoration_line: TextDecorationLine::NONE,
             text_decoration_color: Color::BLACK,
             text_decoration_style: TextDecorationStyle::Solid,
