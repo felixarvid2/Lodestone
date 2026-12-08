@@ -1420,11 +1420,18 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   applies the state to the element under it and the `<iframe>` elements on the way (nested frames
   included); `focused_id` / `has_focus` report the frame's. 10 tests in
   `crates/lodestone/tests/iframes_pointer.rs`; pointer, keyboard, forms and context-menu tests
-  still pass. Not done: keyboard focus and activation inside a frame (part 3c).
-- [ ] `<iframe>` part 3c: keyboard input inside a frame: scrolling keys act on the focused
+  still pass. Keyboard focus and activation inside a frame are part 3c (below).
+- [x] `<iframe>` part 3c: keyboard input inside a frame: scrolling keys act on the focused
   frame's containers and its own scroll; Enter activates the focused frame's link (same
   `target` rules); Tab and Shift+Tab visit the page's and every frame's focusables in tree
   order, scrolling each into view through its frame and the page.
+  Done: `FrameDoc` `focused_link` / `key_scroll_chain` / `key_page_px` / `key_scroll_by` /
+  `key_scroll_edge` / `set_offset` / `reveal_in_containers` / `scroll_into_view` /
+  `reveal_stop` / `element_rects` / `tab_candidates` and `FrameSet` `focused_position` /
+  `focused_link` / `key_page_px` / `key_scroll_by` / `key_scroll_edge` / `outermost_iframe` /
+  `content_rect` / `reveal`; `Page::tab_stops` builds one sequence (bounded by
+  `MAX_FOCUSABLE`) and `keyboard.rs` sends frame keys to it, with `focus_in` taking
+  `:focus-visible`; 16 tests in `crates/lodestone/tests/iframes_keyboard.rs` (nested frames included).
 - [ ] `<iframe>` part 3d: scrollbars inside a frame: the frame's own overlay scrollbars,
   painted and hit (press, drag, `overflow: scroll | auto`), per frame.
 - [ ] `<iframe>` part 3e: selection and find inside a frame: a selection in a frame's document
@@ -1447,8 +1454,8 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
 - [ ] `<iframe>` part 3i: horizontal scrolling of a frame: its own `scroll_x` (paint, hit
   testing, wheel and keys) instead of the frame only scrolling vertically.
   Notes (wave 43 survey, nothing built): `View` has only `scroll_y` and `InputEvent::WheelAt`
-  carries no modifiers, so Shift+wheel needs an input API addition; keys in a frame wait for
-  part 3c. Needed: `scroll_x` on `lode_paint::FrameContent` (`push_frame` translate and visible
+  carries no modifiers, so Shift+wheel needs an input API addition; the frame scroll keys of
+  part 3c only move vertically. Needed: `scroll_x` on `lode_paint::FrameContent` (`push_frame` translate and visible
   rect), `FrameDoc`, `FrameHit` and the `FrameSet` hit/wheel/`element_at`/`link_at` paths; a
   document width for `max_scroll_x` (`LayoutTree` has only `document_height`). Part 3d needs
   `show_scrollbars` on `FrameEnv`, `make_bar`/`thumb_span` from `scrollbar.rs` made

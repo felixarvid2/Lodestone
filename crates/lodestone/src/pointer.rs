@@ -393,7 +393,12 @@ impl View {
     /// it (`_parent`), the view (`_top`, or `_parent` of a frame of the page), a frame named by
     /// an `<iframe name>` of the page, or a new view (`_blank`, Ctrl, Meta or a middle click).
     /// Navigating the view goes through the same path as a click on the page's own link.
-    fn activate_frame_link(&mut self, link: FrameLink, button: PointerButton, mods: Modifiers) {
+    pub(crate) fn activate_frame_link(
+        &mut self,
+        link: FrameLink,
+        button: PointerButton,
+        mods: Modifiers,
+    ) {
         if button == PointerButton::Secondary {
             return;
         }

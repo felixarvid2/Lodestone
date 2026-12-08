@@ -1,4 +1,4 @@
-//! `<iframe>`: nested documents in the same process (HTML §4.8.5, parts 1 to 3b and 3f to 3h).
+//! `<iframe>`: nested documents in the same process (HTML §4.8.5, parts 1 to 3c and 3f to 3h).
 //!
 //! An `<iframe>` is a replaced box ([`lode_layout::ControlMark::Frame`], natural size 300 x 150
 //! px, `width`/`height` attributes and CSS sizing as for `<img>`, UA border `2px inset`). Each
@@ -94,6 +94,21 @@
 //! whose author sheets mention neither `:hover` nor `:active` stores no pointer position (as for
 //! the page); a change restyles and lays out the frame's document at the next rendering update.
 //!
+//! Keyboard input (part 3c), with a frame's document focused by the pointer or by Tab: the
+//! scroll keys act on the frame's user-scrollable containers around the focused element and
+//! then on the frame's own vertical scroll (page size = 90% of the innermost container's
+//! height, else of the frame viewport), clamped; what the relative keys do not take chains to
+//! the page's scroll containers around the `<iframe>` and then the page, while Home and End
+//! never chain. Enter on the focused element's nearest followable `a[href]` goes through the
+//! same rules as a click inside the frame ([`FrameLink`]; see `View::activate_frame_link`).
+//! Tab and Shift+Tab visit the page's and every frame's focusables in one sequence in document
+//! tree order (a frame's at its `<iframe>`, nested frames before the next sibling), positive
+//! `tabindex` values first (ascending across the page and its frames), then `0` and links; the
+//! focus scrolls the element into view through the frame's containers and scroll, then each
+//! enclosing frame's, and the page scrolls the outermost `<iframe>` into view (a documented
+//! simplification: the page does not align the exact element inside a frame). Tab focus matches
+//! `:focus-visible` in the frame and clears the focus of every other document.
+//!
 //! Web fonts (part 3f): a frame has its own `@font-face` loader (`fonts::PageFonts`, the page's
 //! machinery): its author sheets' rules are declared, a face whose family the frame's styles use
 //! is loaded through the frame's policy (its CSP in front of the embedder's, with the frame's URL
@@ -118,24 +133,22 @@
 //!
 //! Not supported (documented, not hidden): scripts and `sandbox` (the attribute is read by
 //! nothing: no script runs anywhere, so there is nothing to restrict), `allow`, `loading`,
-//! `<iframe>` content (fallback text) rendering, selection, find and
-//! keyboard input inside a frame (so no keyboard activation of a frame's link and no keyboard
-//! scrolling of a frame or its containers), frame history
-//! (back and forward), form submission inside a frame, `<area>` links, downloads from a frame's
-//! link, a navigation to a URL's fragment after loading (the fragment is dropped), scrollbars,
-//! the horizontal scroll offset of a frame (its own containers do scroll horizontally), and a
-//! frame that is `display: none` (no box, so no load).
+//! `<iframe>` content (fallback text) rendering, selection and find inside a frame, form keys and
+//! form submission inside a frame, frame history (back and forward), `<area>` links, downloads
+//! from a frame's link, a navigation to a URL's fragment after loading (the fragment is
+//! dropped), scrollbars, the horizontal scroll offset of a frame (its own containers do scroll
+//! horizontally), and a frame that is `display: none` (no box, so no load).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use lode_css::Stylesheet;
+use lode_css::{Edges, Stylesheet};
 use lode_dom::{Document, NodeId};
-use lode_layout::{ControlMark, LayoutTree, Point, ScrollContainer, Size};
+use lode_layout::{ControlMark, LayoutTree, Point, Rect, ScrollContainer, Size};
 use lode_net::policy::{self, Initiator, Verdict};
 use lode_net::redirect::{FetchLimits, HopDecision, PolicyContext, fetch_with_redirects};
 use lode_net::sniff::{DocumentType, sniff_document};
@@ -145,7 +158,7 @@ use url::Url;
 
 use crate::net::{ResourceDecision, ResourcePolicy, ResourceRequest, WakeHub, WorkerPool};
 use crate::referrer::NavReferrer;
-use crate::{base_url, csp, details, fonts, images, referrer, scroll, stylesheets};
+use crate::{Page, base_url, csp, details, fonts, images, referrer, scroll, stylesheets};
 
 /// Deepest nesting of frames: the page's frames are level 1, their frames level 2, and so on.
 /// A frame at a deeper level stays empty.
@@ -448,6 +461,15 @@ pub struct FrameHit {
     pub scroll_y: f32,
 }
 
+/// One element Tab visits: the iframes from the page down to its document (empty for the
+/// page itself), the element, and its rect in that document (unscrolled layout coordinates).
+#[derive(Clone, Debug)]
+pub(crate) struct TabStop {
+    pub(crate) path: Vec<NodeId>,
+    pub(crate) node: NodeId,
+    pub(crate) rect: Rect,
+}
+
 /// A link a click inside a frame follows, see [`FrameSet::link_at`].
 #[derive(Clone, Debug)]
 pub(crate) struct FrameLink {
@@ -492,6 +514,158 @@ fn srcdoc_url() -> Url {
 impl FrameSet {
     pub(crate) fn is_empty(&self) -> bool {
         self.slots.is_empty()
+    }
+
+    /// The focused element of a frame's document (the innermost has it) and the iframes from
+    /// the page down to that document.
+    pub(crate) fn focused_position(&self) -> Option<(Vec<NodeId>, NodeId)> {
+        for slot in self.slots.values() {
+            let Some(frame) = slot.doc.as_ref() else {
+                continue;
+            };
+            if let Some(node) = frame.document.focus() {
+                return Some((frame.path.clone(), node));
+            }
+            if let Some(found) = frame.frames.focused_position() {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    /// The link the focused element of a frame's document would follow on Enter (see
+    /// [`FrameSet::link_at`]); `None` when the page has focus, a frame has none, or the
+    /// focus is not in a followable link.
+    pub(crate) fn focused_link(&self) -> Option<FrameLink> {
+        for slot in self.slots.values() {
+            let Some(frame) = slot.doc.as_ref() else {
+                continue;
+            };
+            if frame.document.focus().is_some() {
+                return frame.focused_link();
+            }
+            if let Some(link) = frame.frames.focused_link() {
+                return Some(link);
+            }
+        }
+        None
+    }
+
+    /// The page-size key scroll of the focused frame: 90% of its innermost user-scrollable
+    /// container's height, else of its viewport.
+    pub(crate) fn key_page_px(&self) -> Option<f32> {
+        for slot in self.slots.values() {
+            let Some(frame) = slot.doc.as_ref() else {
+                continue;
+            };
+            if frame.document.focus().is_some() {
+                let chain = frame.key_scroll_chain();
+                return Some(frame.key_page_px(&chain));
+            }
+            if let Some(px) = frame.frames.key_page_px() {
+                return Some(px);
+            }
+        }
+        None
+    }
+
+    /// A key scroll of the focused frame through its containers and its own scroll. Returns
+    /// what the frame did not take and whether anything moved.
+    pub(crate) fn key_scroll_by(&mut self, dy: f32) -> Option<(f32, bool)> {
+        for slot in self.slots.values_mut() {
+            let Some(frame) = slot.doc.as_mut() else {
+                continue;
+            };
+            if frame.document.focus().is_some() {
+                let chain = frame.key_scroll_chain();
+                return Some(frame.key_scroll_by(&chain, dy));
+            }
+            if let Some(found) = frame.frames.key_scroll_by(dy) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    /// Home / End in the focused frame (no chaining). Returns whether anything moved.
+    pub(crate) fn key_scroll_edge(&mut self, end: bool) -> Option<bool> {
+        for slot in self.slots.values_mut() {
+            let Some(frame) = slot.doc.as_mut() else {
+                continue;
+            };
+            if frame.document.focus().is_some() {
+                let chain = frame.key_scroll_chain();
+                return Some(frame.key_scroll_edge(&chain, end));
+            }
+            if let Some(found) = frame.frames.key_scroll_edge(end) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    /// The iframe of the page whose nested document has focus (the outermost one).
+    pub(crate) fn outermost_iframe(&self) -> Option<NodeId> {
+        self.focused_position()
+            .and_then(|(path, _)| path.first().copied())
+    }
+
+    /// The frame document at `path` (the iframes from the page down).
+    fn frame_at(&self, path: &[NodeId]) -> Option<&FrameDoc> {
+        let (first, rest) = path.split_first()?;
+        let slot = self.slots.get(first)?;
+        if rest.is_empty() {
+            slot.doc.as_deref()
+        } else {
+            slot.doc.as_ref()?.frames.frame_at(rest)
+        }
+    }
+
+    /// The content box of the iframe `node` within its border box `rect` (edges inset by the
+    /// border and padding, the size of its frame document).
+    pub(crate) fn content_rect(&self, node: NodeId, rect: Rect) -> Rect {
+        let Some(slot) = self.slots.get(&node) else {
+            return rect;
+        };
+        let Some(frame) = slot.doc.as_ref() else {
+            return rect;
+        };
+        Rect {
+            x: rect.x + slot.inset.0,
+            y: rect.y + slot.inset.1,
+            width: frame.size.width,
+            height: frame.size.height,
+        }
+    }
+
+    /// Brings the element `node` of the frame at `path` into view: first the frame's own
+    /// containers and scroll, then each enclosing frame's (for its nested `<iframe>`). Returns
+    /// whether the frame at `path` exists.
+    pub(crate) fn reveal(&mut self, path: &[NodeId], node: NodeId, rect: Rect) -> bool {
+        let Some((first, rest)) = path.split_first() else {
+            return false;
+        };
+        let Some(slot) = self.slots.get_mut(first) else {
+            return false;
+        };
+        let Some(frame) = slot.doc.as_mut() else {
+            return false;
+        };
+        if rest.is_empty() {
+            frame.reveal_stop(node, rect);
+            return true;
+        }
+        if !frame.frames.reveal(rest, node, rect) {
+            return false;
+        }
+        // The nested `<iframe>` (inside this frame) moves with this frame's own scroll.
+        let nested = rest[0];
+        let Some(inner) = frame.element_rect(nested) else {
+            return true;
+        };
+        let inner = frame.frames.content_rect(nested, inner);
+        frame.reveal_stop(nested, inner);
+        true
     }
 
     /// Brings the frames in line with `layout`: creates the documents of new iframes, drops those
@@ -878,9 +1052,10 @@ impl FrameSet {
     }
 
     /// Focuses the nearest focusable element from `node` up in the frame at `path` (clearing
-    /// its focus when there is none), after clearing the focus of every other frame. Returns
-    /// whether a frame's document changed.
-    pub(crate) fn focus_in(&mut self, path: &[NodeId], node: NodeId) -> bool {
+    /// its focus when there is none), after clearing the focus of every other frame. `visible`
+    /// is `:focus-visible` (`false` for a pointer press, `true` for Tab). Returns whether a
+    /// frame's document changed.
+    pub(crate) fn focus_in(&mut self, path: &[NodeId], node: NodeId, visible: bool) -> bool {
         let mut changed = false;
         for (iframe, slot) in self.slots.iter_mut() {
             let Some(frame) = slot.doc.as_mut() else {
@@ -889,12 +1064,12 @@ impl FrameSet {
             match path.split_first() {
                 Some((first, rest)) if first == iframe && rest.is_empty() => {
                     let target = crate::keyboard::focus_target(&frame.document, node);
-                    changed |= frame.set_focus(target, false);
+                    changed |= frame.set_focus(target, visible);
                     changed |= frame.frames.clear_focus();
                 }
                 Some((first, rest)) if first == iframe => {
                     changed |= frame.set_focus(None, false);
-                    changed |= frame.frames.focus_in(rest, node);
+                    changed |= frame.frames.focus_in(rest, node, visible);
                 }
                 _ => {
                     changed |= frame.set_focus(None, false);
@@ -1363,6 +1538,249 @@ fn run_fetch(
 }
 
 impl FrameDoc {
+    /// The link the focused element would follow on Enter, with the iframes down to this frame
+    /// (see [`FrameSet::focused_link`]).
+    fn focused_link(&self) -> Option<FrameLink> {
+        let node = self.document.focus()?;
+        let (a, url) = self.link_node(node)?;
+        let el = self.document.element(a)?;
+        let href = el.attr("href").unwrap_or("").trim();
+        Some(FrameLink {
+            path: self.path.clone(),
+            node: a,
+            target: el
+                .attr("target")
+                .map(|t| t.trim_matches(|c: char| c.is_ascii_whitespace()).to_owned()),
+            referrer: referrer::navigation_referrer(
+                &self.document,
+                a,
+                &self.origin_url,
+                self.referrer_policy,
+            )
+            .map(|b| *b),
+            fragment_only: href.starts_with('#'),
+            url,
+        })
+    }
+
+    /// The user-scrollable (vertically) containers around the focused element, innermost first.
+    fn key_scroll_chain(&self) -> Vec<NodeId> {
+        let Some(focus) = self.document.focus() else {
+            return Vec::new();
+        };
+        let mut chain = self.container_chain(focus, false);
+        chain.retain(|n| self.scrollers.get(n).is_some_and(|c| c.user_y));
+        chain
+    }
+
+    /// The distance of a page-size key scroll: 90% of the innermost container's height, else
+    /// of the frame's viewport.
+    fn key_page_px(&self, chain: &[NodeId]) -> f32 {
+        let h = chain
+            .first()
+            .and_then(|n| self.scrollers.get(n))
+            .map_or(self.size.height, |c| c.port.height);
+        h * 0.9
+    }
+
+    /// Scrolls `chain` (innermost first) and then this frame by `dy`. Returns the part nobody
+    /// took and whether anything moved.
+    fn key_scroll_by(&mut self, chain: &[NodeId], dy: f32) -> (f32, bool) {
+        let mut rest = dy;
+        let mut changed = false;
+        for &n in chain {
+            let Some(c) = self.scrollers.get(&n).copied() else {
+                continue;
+            };
+            let (ox, oy) = self.offset(n);
+            if rest != 0.0 && c.user_y && crate::scroll::moves(oy, c.max_y(), rest) {
+                let to = c.clamp((ox, oy + rest));
+                if to != (ox, oy) {
+                    self.set_offset(n, to);
+                    rest = 0.0;
+                    changed = true;
+                }
+            }
+            if rest == 0.0 {
+                break;
+            }
+        }
+        if rest != 0.0 {
+            let max = self.max_scroll();
+            let to = (self.scroll_y + rest).clamp(0.0, max);
+            if to != self.scroll_y {
+                self.scroll_y = to;
+                rest = 0.0;
+                changed = true;
+            }
+        }
+        if changed {
+            self.stale = true;
+        }
+        (rest, changed)
+    }
+
+    /// Home / End: the innermost container of `chain` jumps to its start or end (no
+    /// chaining); without one this frame does. Returns whether anything moved.
+    fn key_scroll_edge(&mut self, chain: &[NodeId], end: bool) -> bool {
+        let Some(&n) = chain.first() else {
+            let to = if end { self.max_scroll() } else { 0.0 };
+            if to == self.scroll_y {
+                return false;
+            }
+            self.scroll_y = to;
+            self.stale = true;
+            return true;
+        };
+        let Some(c) = self.scrollers.get(&n).copied() else {
+            return false;
+        };
+        let before = self.offset(n);
+        let to = c.clamp((before.0, if end { c.max_y() } else { 0.0 }));
+        if to == before {
+            return false;
+        }
+        self.set_offset(n, to);
+        self.stale = true;
+        true
+    }
+
+    /// Sets the offset of `n` (clamped, zero dropped). The caller marks the frame stale.
+    fn set_offset(&mut self, n: NodeId, to: (f32, f32)) -> Option<(f32, f32)> {
+        let c = self.scrollers.get(&n)?;
+        let to = c.clamp(to);
+        if to == (0.0, 0.0) {
+            self.offsets.remove(&n);
+        } else {
+            self.offsets.insert(n, to);
+        }
+        Some(to)
+    }
+
+    /// The px the frame viewport's optimal viewing region is inset by: the root element's
+    /// `scroll-padding` (percentages of the frame viewport's width and height).
+    fn viewport_padding(&self) -> Edges<f32> {
+        self.document
+            .document_element()
+            .and_then(|root| self.styles.get(root))
+            .map_or(Edges::all(0.0), |s| Edges {
+                top: crate::scroll::padding_px(s.scroll_padding.top, self.size.height),
+                right: crate::scroll::padding_px(s.scroll_padding.right, self.size.width),
+                bottom: crate::scroll::padding_px(s.scroll_padding.bottom, self.size.height),
+                left: crate::scroll::padding_px(s.scroll_padding.left, self.size.width),
+            })
+    }
+
+    /// Scrolls the scroll containers around `node` so that `rect` (its box in unscrolled
+    /// layout coordinates) becomes visible in each, with the least movement or aligned to the
+    /// top (`top`). Returns the rect in the scrolled document space (before this frame's own
+    /// scroll), like `View::reveal_in_containers` for the page.
+    fn reveal_in_containers(&mut self, node: NodeId, rect: Rect, top: bool) -> Rect {
+        let chain = self.container_chain(node, true);
+        let offsets: Vec<(f32, f32)> = chain.iter().map(|&n| self.offset(n)).collect();
+        let mut cur = crate::scroll::snap_area(&self.styles, node, rect);
+        for o in &offsets {
+            cur.x -= o.0;
+            cur.y -= o.1;
+        }
+        let mut changed = false;
+        for (i, &n) in chain.iter().enumerate() {
+            let Some(c) = self.scrollers.get(&n).copied() else {
+                continue;
+            };
+            let region = crate::scroll::viewing_region(&self.styles, &c);
+            let (mut px, mut py) = (region.x, region.y);
+            for o in &offsets[i + 1..] {
+                px -= o.0;
+                py -= o.1;
+            }
+            let port = Rect {
+                x: px,
+                y: py,
+                ..region
+            };
+            let ddx = if c.scrolls_x {
+                crate::scroll::delta(cur.x, cur.width, port.x, port.width, false)
+            } else {
+                0.0
+            };
+            let ddy = if c.scrolls_y {
+                crate::scroll::delta(cur.y, cur.height, port.y, port.height, top)
+            } else {
+                0.0
+            };
+            let old = self.offset(n);
+            let new = self
+                .set_offset(n, (old.0 + ddx, old.1 + ddy))
+                .unwrap_or(old);
+            cur.x -= new.0 - old.0;
+            cur.y -= new.1 - old.1;
+            changed |= new != old;
+        }
+        if changed {
+            self.stale = true;
+        }
+        cur
+    }
+
+    /// Scrolls this frame vertically (with the least movement) so that `rect` (see
+    /// [`FrameDoc::reveal_in_containers`]) is in the viewport, inset by the root element's
+    /// `scroll-padding`; a rect taller than that region is aligned to its top.
+    fn scroll_into_view(&mut self, rect: Rect) {
+        let pad = self.viewport_padding();
+        let p_top = self.scroll_y + pad.top;
+        let p_bottom = self.scroll_y + self.size.height - pad.bottom;
+        let h = (p_bottom - p_top).max(0.0);
+        let (top, bottom) = (rect.y, rect.y + rect.height);
+        let dy = if top < p_top || rect.height > h {
+            top - p_top
+        } else if bottom > p_bottom {
+            bottom - p_bottom
+        } else {
+            0.0
+        };
+        if dy.is_finite() && dy != 0.0 {
+            self.scroll_y = (self.scroll_y + dy).clamp(0.0, self.max_scroll());
+            self.stale = true;
+        }
+    }
+
+    /// Scrolls the containers and the frame so that `node`'s box `rect` is in the viewport.
+    fn reveal_stop(&mut self, node: NodeId, rect: Rect) {
+        let cur = self.reveal_in_containers(node, rect, false);
+        self.scroll_into_view(cur);
+    }
+
+    /// The union of the boxes, fragments and text of each element of `wanted`.
+    fn element_rects(&self, wanted: &HashSet<NodeId>) -> HashMap<NodeId, Rect> {
+        match &self.layout.root {
+            Some(root) => crate::keyboard::element_rects(&self.document, wanted, root),
+            None => HashMap::new(),
+        }
+    }
+
+    /// This frame's one element's rect (see [`FrameDoc::element_rects`]).
+    fn element_rect(&self, node: NodeId) -> Option<Rect> {
+        self.element_rects(&HashSet::from([node]))
+            .get(&node)
+            .copied()
+    }
+
+    /// Records this frame's Tab stops, at the position of the `<iframe>` that holds it.
+    fn tab_candidates(&self, out: &mut Vec<(Vec<NodeId>, NodeId, i32)>, path: &mut Vec<NodeId>) {
+        let doc = &self.document;
+        for n in doc.descendants(doc.root()) {
+            crate::keyboard::tab_candidate(doc, &self.styles, n, path, out);
+            if let Some(slot) = self.frames.slots.get(&n)
+                && let Some(frame) = &slot.doc
+            {
+                path.push(n);
+                frame.tab_candidates(out, path);
+                path.pop();
+            }
+        }
+    }
+
     /// Parses, styles and lays out `loaded` for a viewport of `size`; the display list is built
     /// by the first [`FrameDoc::refresh`].
     fn build(
@@ -1830,6 +2248,59 @@ impl FrameDoc {
             node = doc.node(n).parent();
         }
         None
+    }
+}
+
+impl Page {
+    /// The focusable elements Tab visits, in one sequence across the page and every frame's
+    /// document: positive `tabindex` values first (ascending, ties in the document tree order
+    /// across the page and its frames; a frame's focusables sit at its `<iframe>`), then `0`
+    /// and links without `tabindex`, in that order. Elements whose style hides them or that
+    /// have no box with an area are absent.
+    pub(crate) fn tab_stops(&self) -> Vec<TabStop> {
+        let mut raw: Vec<(Vec<NodeId>, NodeId, i32)> = Vec::new();
+        self.tab_candidates(&mut raw);
+        // A stable sort keeps tree order within one tabindex; zero goes last.
+        raw.sort_by_key(|&(_, _, ti)| if ti == 0 { i64::MAX } else { i64::from(ti) });
+        let mut wanted: HashMap<Vec<NodeId>, HashSet<NodeId>> = HashMap::new();
+        for (path, node, _) in &raw {
+            wanted.entry(path.clone()).or_default().insert(*node);
+        }
+        let mut rects: HashMap<Vec<NodeId>, HashMap<NodeId, Rect>> = HashMap::new();
+        for (path, nodes) in &wanted {
+            let found = if path.is_empty() {
+                self.element_rects(nodes)
+            } else {
+                match self.subframes.frame_at(path) {
+                    Some(frame) => frame.element_rects(nodes),
+                    None => HashMap::new(),
+                }
+            };
+            rects.insert(path.clone(), found);
+        }
+        raw.into_iter()
+            .filter_map(|(path, node, _)| {
+                let rect = *rects.get(&path)?.get(&node)?;
+                Some(TabStop { path, node, rect })
+            })
+            .collect()
+    }
+
+    /// Records the page's and every frame's Tab stops in document tree order (see
+    /// [`Page::tab_stops`]).
+    fn tab_candidates(&self, out: &mut Vec<(Vec<NodeId>, NodeId, i32)>) {
+        let doc = &self.document;
+        let mut path = Vec::new();
+        for n in doc.descendants(doc.root()) {
+            crate::keyboard::tab_candidate(doc, &self.styles, n, &path, out);
+            if let Some(slot) = self.subframes.slots.get(&n)
+                && let Some(frame) = &slot.doc
+            {
+                path.push(n);
+                frame.tab_candidates(out, &mut path);
+                path.pop();
+            }
+        }
     }
 }
 

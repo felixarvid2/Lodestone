@@ -1197,7 +1197,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
       padding and also contains the captions; anonymous tables inherit `border-spacing` and
       `border-collapse` from their parent).
 - Replaced elements: `<img>` is **Implemented** (phase 6, M3.7, `http(s)` images asynchronous);
-  `<iframe>` is **Implemented, partial** (parts 1 to 3b, see below); other replaced elements (`video`,
+  `<iframe>` is **Implemented, partial** (parts 1 to 3c, see below); other replaced elements (`video`,
   `canvas`, `svg`) are **Planned**.
   - An `<img>` generates one replaced box without children or `::before` / `::after`, whatever its
     `display`: atomic inline by default (baseline on the bottom margin edge, laid out by the
@@ -1252,7 +1252,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - Not supported: `usemap`, EXIF-independent
     `image-orientation` (the EXIF orientation is always applied), the size keywords (`min-content`
     ...) on an image.
-  - `<iframe>` (`lodestone::frames`, parts 1 to 3b, **Implemented, partial**): a replaced box
+  - `<iframe>` (`lodestone::frames`, parts 1 to 3c, **Implemented, partial**): a replaced box
     (`ControlMark::Frame`, `display: inline` is atomic inline) with the natural size 300 x 150
     px and no natural ratio (a lone `width` leaves the height 150), the UA border `2px inset`,
     `width` / `height` attributes as presentational hints and CSS sizing as for `<img>`, no
@@ -1298,6 +1298,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     frame at the next rendering update. A primary press focuses the nearest focusable element of
     that frame and clears the page's and every other frame's focus; only one document has focus,
     so `focused_id` and `has_focus` report the frame's too.
+    Part 3c: with a frame's document focused, the scroll keys act on that frame: ArrowUp / ArrowDown
+    by 40 px, PageUp / PageDown / Space (Shift+Space) by 90% of the innermost user-scrollable
+    container around the focused element (else of the frame viewport), Home / End to its start or end
+    (no chaining); the relative keys scroll the frame's containers and then its own vertical scroll
+    and hand what is left to the page's containers around the `<iframe>` and the page. Enter on the
+    focused element's nearest followable `a[href]` goes through the same rules as a click there
+    (`target`, checks, delegate, new-view request). Tab and Shift+Tab visit the page's and every
+    frame's focusables in one sequence in document tree order (a frame's at its `<iframe>`), positive
+    `tabindex` values first across all documents, then `0` and links; focus scrolls the element
+    through its frame and the page (the page aligns the outermost iframe, a documented
+    simplification) and matches `:focus-visible` in the frame.
     Parts 3f to 3h: a frame's own `@font-face` faces (declared by its own sheets, loaded through
     the frame's policy, base URL, CSP and referrer, fetched on the worker pool and waited for by
     `LoadFinished` like the page's; the face lives in a context linked to the page's, so it never
@@ -1308,14 +1319,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     document, the page down to the parent; a blocked frame stays empty and is reported with
     `ResourceBlocked`; it supersedes `X-Frame-Options`).
   - `<iframe>` not supported: scripts and `sandbox` (parsed, no effect: no script runs
-    anywhere), `allow`, frame history, form submission, `<area>` and downloads from a frame's
-    link, keyboard activation of a frame's link, a fragment on a navigated frame's URL (dropped),
-    `loading`, selection, find, keyboard input (no key scrolling of a frame
-    or its containers, no Tab into a frame), scrollbars inside a frame, the horizontal offset of
-    a frame (its own containers do scroll horizontally), `frame-ancestors` for `data:`, `file:`
-    and `srcdoc` frames (they have no response headers), a `display: none` iframe (no box, no
-    load), a frame's own `<link>` sheets on the worker pool (they load on the embedder thread),
-    and the frame's image counts in `View::image_stats` / `font_stats` (those report the page).
+    anywhere), `allow`, frame history, forms (submission and keys), `<area>` and downloads from
+    a frame's link, a fragment on a navigated frame's URL (dropped), `loading`, selection and
+    find, scrollbars inside a frame, the horizontal offset of a frame (its own containers do
+    scroll horizontally), `frame-ancestors` for `data:`, `file:` and `srcdoc` frames (they have
+    no response headers), a `display: none` iframe (no box, no load), a frame's own `<link>`
+    sheets on the worker pool (they load on the embedder thread), and the frame's image counts
+    in `View::image_stats` / `font_stats` (those report the page).
 
 ### Paint
 
