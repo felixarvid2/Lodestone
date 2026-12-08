@@ -1776,19 +1776,26 @@ is done; Ferrite does not enable it before then. These items change engine-wide 
 security boundaries, so they are reserved for Claude sessions (`(claude session)`). The items marked
 `(tag: js-core)` are the foundation that the agent tasks in part 19 wait for.
 
-- [ ] (claimed: claude) (claude session) (tag: js-core) Wire `lode-js` into `lodestone` behind an opt-in `ViewConfig` flag (off by
+- [x] (claude session) (tag: js-core) Wire `lode-js` into `lodestone` behind an opt-in `ViewConfig` flag (off by
   default): decide how the View shares its document with a script context (the
   `Rc<RefCell<Document>>` question in JS_GATE.md), run a script thread with a large explicit stack,
   run inline classic `<script>` elements in document order during parsing (parser-blocking, with
   `document.write` not supported and documented), and report uncaught errors and `console.*` output
   as `ViewEvent`s. With the flag off nothing changes and `<noscript>` keeps rendering. Tests through
   the `lodestone` API, including a runaway script that is stopped and poisons only its page.
+  Done: `EngineConfig::scripting` (off by default; D16): `lode_html::parse_document_with_script_hook`
+  runs parser-inserted classic inline scripts at `</script>` with the document leased into the
+  context (O(1) swap, restored by a guard); `console` and `ScriptError` as `ViewEvent`s; CSP
+  `script-src` for inline scripts; a loop-limit, deadline or microtask-cap stop ends scripting for
+  the page; caps per page (1000 scripts, 4 MiB source, 5 s, 1000 console events, 4 KiB messages);
+  `lode-shell --enable-javascript` (headless, 256 MiB thread). Not done: external, `async`,
+  `defer` and module scripts, iframe and XHTML scripts (separate items).
 - [ ] (claude session) External classic scripts: fetch `<script src>` through the `Fetcher` with CSP
   `script-src` (`'self'`, hosts, nonces, hashes, `'unsafe-inline'`, `'unsafe-eval'` for `eval` and
   `Function`), `integrity` (SRI), `crossorigin`, and the `async` / `defer` / parser-blocking order
   rules; `DOMContentLoaded` and `load` timing follows them. Tests with a fake fetcher for each order
   case and each CSP decision.
-- [ ] (claimed: claude) (claude session) (tag: js-core) The `window` global and core DOM: `window`/`self`/`globalThis`,
+- [x] (claude session) (tag: js-core) The `window` global and core DOM: `window`/`self`/`globalThis`,
   `document`, `Node`/`Element`/`HTMLElement`/`Text` interfaces with `instanceof`, `getElementById`,
   `getElementsByTagName`/`ClassName`, `querySelector(All)` through the `lode-css` selector engine,
   `NodeList`/`HTMLCollection` (live where the spec says so), `createElement`, `createTextNode`,
@@ -1797,17 +1804,24 @@ security boundaries, so they are reserved for Claude sessions (`(claude session)
   Decide how bindings are written (Web IDL code generation or hand-written with a macro, recorded in
   an ADR) and write a short guide in `docs/design/` for adding a binding, so part 19 can follow it.
   Tests in `lode-js` and through `lodestone` (the painted result after a script changes the DOM).
-- [ ] (claude session) (tag: js-core) Events: `EventTarget` (`addEventListener` with `capture`/`once`/`passive`,
+  Done: D17 (hand-written bindings, guide in `docs/design/JS_BINDINGS.md`): `Node` /
+  `CharacterData` / `Element` / `HTMLElement` / `Text` / `Comment` / `Document` / `DocumentType` /
+  `HTMLCollection` / `NodeList` / `DOMException` with `instanceof`, `window`/`self`/`globalThis`,
+  live `getElementsBy*`, `querySelector(All)` through `lode_css::SelectorList`, creation and the
+  five mutation methods with the DOM validity checks, `textContent` set; caps on nodes (1 000 000),
+  text (16 MiB), depth (512), selectors (64 KiB) and query work. Not done: the members listed in
+  part 19 (`classList`, traversal, `DocumentFragment`, `document.body`, ...).
+- [ ] (claimed: claude) (claude session) (tag: js-core) Events: `EventTarget` (`addEventListener` with `capture`/`once`/`passive`,
   `removeEventListener`, `dispatchEvent`), `Event`/`CustomEvent`/`MouseEvent`/`KeyboardEvent`/
   `FocusEvent`/`InputEvent`, capture/target/bubble phases, `stopPropagation`, and `preventDefault`
   that cancels the default actions `lodestone` already has (link navigation, form submission,
   checkbox toggles, text input, focus moves); `onclick`-style handler attributes and properties
   (under CSP). Input from the View is dispatched as trusted events. Tests per default action.
-- [ ] (claude session) (tag: js-core) Timers and the frame loop in `lodestone`: run the `EventLoop` from `pump`
+- [ ] (claimed: claude) (claude session) (tag: js-core) Timers and the frame loop in `lodestone`: run the `EventLoop` from `pump`
   with a time budget per call, `queueMicrotask`, promise rejection tracking (`unhandledrejection`
   reported as a `ViewEvent`), `requestAnimationFrame` before paint, `performance.now()`, and
   restyle and relayout after a task that mutated the DOM. Tests with the caller-supplied clock.
-- [ ] (claude session) (tag: js-core) CSSOM basics: `getComputedStyle`, `getBoundingClientRect`, and
+- [ ] (claimed: claude) (claude session) (tag: js-core) CSSOM basics: `getComputedStyle`, `getBoundingClientRect`, and
   forced style and layout flushes when script reads style or geometry after a mutation (the hook
   that the geometry bindings of part 19 use). Tests against layout results.
 - [ ] (claude session) Markup and navigation from script: `innerHTML`/`outerHTML` (setter through the
