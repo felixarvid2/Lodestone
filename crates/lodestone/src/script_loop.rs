@@ -1,0 +1,206 @@
+//! The page's script event loop, driven by [`View::pump`](crate::View::pump) (D16, "timers and the
+//! frame loop").
+//!
+//! # The clock
+//!
+//! The loop's clock is the time since the page's **time origin**, taken from the `now: Instant`
+//! the embedder passes to `pump`: the origin is the `now` of the first `pump` after the page was
+//! committed (like the clock of a declarative refresh), so `setTimeout(f, 100)` set by a script
+//! of the page fires when a `pump` is called with `now` at or after the origin plus 100 ms. A
+//! `now` earlier than the origin counts as the origin; the loop's clock never goes backwards. The
+//! wall clock is read once, at the origin, for `performance.timeOrigin`.
+//! `performance.now()` is that clock coarsened to 100 microseconds
+//! ([`lode_js::event_loop::PERFORMANCE_RESOLUTION_US`]); before the first pump it reads 0, so a
+//! script of the parse sees 0.
+//!
+//! # What one `pump` runs
+//!
+//! In order, inside the page's document lease (see the `script` module):
+//!
+//! 1. **Tasks and timers** that are due, oldest first, each under the usual per-task limits
+//!    (loop iterations, recursion, stack, 1 s deadline, microtask caps) and followed by its
+//!    microtask checkpoint. The loop stops starting tasks after [`TICK_BUDGET`] of wall-clock
+//!    time or [`MAX_TASKS_PER_PUMP`] tasks; what is left waits for the next `pump`, and
+//!    `PumpStatus::next_wakeup` is then `now`, so an embedder that sleeps until the wakeup calls
+//!    again at once.
+//! 2. **An animation frame**, if `requestAnimationFrame` callbacks are queued, no task is left
+//!    over, and the last frame was at least [`FRAME_INTERVAL`] (1/60 s) of `now` ago: every
+//!    callback queued before the frame runs once with the frame's `DOMHighResTimeStamp`;
+//!    callbacks queued while it runs wait for the next frame (at least [`FRAME_INTERVAL`]
+//!    later). A frame is cut short after [`TICK_BUDGET`] too; the callbacks left run first in
+//!    the next one. While callbacks are queued `next_wakeup` is when the next frame may run;
+//!    with none queued no frame is scheduled at all.
+//! 3. The rendering update of `pump` (restyle, relayout, display list), which sees what 1 and 2
+//!    changed. So a timer's DOM change is **painted by the same `pump`** (a `FrameInvalidated`
+//!    event is queued and [`PumpStatus::wants_frame`](crate::PumpStatus::wants_frame) is true);
+//!    the embedder then calls `render`.
+//!
+//! An embedder drives frames by calling `pump` with the current time whenever the waker fires or
+//! `next_wakeup` is reached (for example on every display refresh while `next_wakeup` is set).
+//! `View::render` alone never runs a callback: it only draws what `pump` prepared.
+//!
+//! # Errors and runaways
+//!
+//! An uncaught error of a task, a promise rejection nobody handled by the end of the task
+//! ("Uncaught (in promise) ...") and a limit error become [`ViewEvent::ScriptError`]s, at most
+//! [`MAX_TASK_ERRORS`](crate::script::MAX_TASK_ERRORS) per page (then one "dropped" message).
+//! The loop-iteration limit, the deadline, a microtask cap and a poisoned context end scripting
+//! for the page like a parse-time runaway ("...; scripting is disabled for this page"): nothing
+//! runs afterwards, timers included. Recursion, stack and ordinary errors only fail their task.
+//!
+//! # Lifetime
+//!
+//! The loop belongs to the page ([`ScriptHost`]). Navigating away drops the page and with it
+//! every timer and callback: nothing of an old page runs again. `View::stop` does **not** stop
+//! timers or frames (as in browsers: it cancels loading only). A page that is not the current
+//! one, an `<iframe>` document and a page without `EngineConfig::scripting` have no loop.
+//!
+//! [`ViewEvent::ScriptError`]: crate::ViewEvent::ScriptError
+
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use lode_dom::Document;
+use lode_js::JsError;
+
+use crate::script::{Lease, ScriptHost};
+
+/// Wall-clock time one `pump` may spend starting script tasks, and again in an animation frame.
+/// A task that began inside the budget runs to its own limits, so a pump can take longer by one
+/// task (at most the 1 s deadline).
+pub(crate) const TICK_BUDGET: Duration = Duration::from_millis(16);
+/// Tasks one `pump` starts at most, whatever the time.
+pub(crate) const MAX_TASKS_PER_PUMP: usize = 100;
+/// Shortest time between two animation frames of a page (60 frames per second), on the `now` the
+/// embedder passes to `pump`.
+pub(crate) const FRAME_INTERVAL: Duration = Duration::from_micros(16_666);
+
+/// The clock and the frame pacing of a page's loop.
+#[derive(Debug, Default)]
+pub(crate) struct Timing {
+    /// The `now` of the first pump after the commit: zero of the loop's clock.
+    origin: Option<Instant>,
+    /// The `now` of the last animation frame.
+    last_frame: Option<Instant>,
+}
+
+/// What a script turn left to do.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Tick {
+    /// When the loop wants a pump again (a timer, a frame, or leftover work), `None` if never.
+    pub(crate) next_wakeup: Option<Instant>,
+    /// A task or frame callback ran (the document may have changed).
+    pub(crate) ran: bool,
+}
+
+/// What a task reported.
+enum Outcome {
+    Failure { error: JsError, poisoned: bool },
+    Rejection(String),
+}
+
+impl ScriptHost {
+    /// Runs the due tasks and, if it is time, one animation frame of this page (see the module
+    /// documentation) with `doc` leased to the context. Does nothing for a page whose scripting
+    /// ended or that never ran a script.
+    pub(crate) fn tick(&mut self, doc: &mut Document, now: Instant) -> Tick {
+        let mut tick = Tick::default();
+        if self.disabled {
+            return tick;
+        }
+        let cell = self.cell.clone();
+        let Some(el) = self.el.as_mut() else {
+            return tick;
+        };
+        if el.is_poisoned() {
+            return tick;
+        }
+        let origin = *self.timing.origin.get_or_insert_with(|| {
+            // The wall clock is read here and nowhere else: `performance.timeOrigin`.
+            let unix_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+            el.set_time_origin(unix_ms);
+            now
+        });
+        let micros = now.saturating_duration_since(origin).as_micros();
+        el.set_time_micros(u64::try_from(micros).unwrap_or(u64::MAX));
+
+        let mut outcomes = Vec::new();
+        let mut note = |el: &mut lode_js::EventLoop, result: Result<_, JsError>| {
+            if let Err(error) = result {
+                outcomes.push(Outcome::Failure {
+                    error,
+                    poisoned: el.is_poisoned(),
+                });
+            }
+            outcomes.extend(
+                el.take_unhandled_rejections()
+                    .into_iter()
+                    .map(Outcome::Rejection),
+            );
+        };
+        let start = Instant::now();
+        let mut more_now = false;
+        {
+            let _lease = Lease::new(&cell, doc);
+            let mut started = 0usize;
+            while !el.is_poisoned() {
+                if started >= MAX_TASKS_PER_PUMP || start.elapsed() >= TICK_BUDGET {
+                    // Out of budget: is there anything left that is due?
+                    more_now =
+                        el.queued_tasks() > 0 || el.next_timer_due().is_some_and(|d| d <= el.now());
+                    break;
+                }
+                let Some(report) = el.run_next_task() else {
+                    break;
+                };
+                started += 1;
+                tick.ran = true;
+                note(el, report.result);
+            }
+            let frame_due = self
+                .timing
+                .last_frame
+                .is_none_or(|last| now >= last + FRAME_INTERVAL);
+            if !more_now && !el.is_poisoned() && frame_due && el.has_animation_callbacks() {
+                self.timing.last_frame = Some(now);
+                let budget = TICK_BUDGET.saturating_sub(start.elapsed());
+                for report in el.run_animation_frame_within(Some(budget)) {
+                    tick.ran = true;
+                    note(el, report.result);
+                }
+            }
+        }
+
+        if !el.is_poisoned() {
+            // Work that is due now (a cut-short pump), else the earliest timer and frame.
+            let clock_ms = el.now();
+            let timer_due = el.next_timer_due();
+            if more_now || el.queued_tasks() > 0 || timer_due.is_some_and(|d| d <= clock_ms) {
+                tick.next_wakeup = Some(now);
+            } else if let Some(due) = timer_due {
+                tick.next_wakeup = Some(origin + Duration::from_millis(due));
+            }
+            if el.has_animation_callbacks() {
+                let frame_at = self
+                    .timing
+                    .last_frame
+                    .map_or(now, |last| (last + FRAME_INTERVAL).max(now));
+                tick.next_wakeup = Some(tick.next_wakeup.map_or(frame_at, |w| w.min(frame_at)));
+            }
+        }
+
+        for outcome in outcomes {
+            match outcome {
+                Outcome::Failure { error, poisoned } => self.report_failure(error, poisoned, true),
+                Outcome::Rejection(message) => self
+                    .out
+                    .task_error(format!("Uncaught (in promise) {message}")),
+            }
+        }
+        if self.disabled {
+            tick.next_wakeup = None;
+        }
+        tick
+    }
+}

@@ -31,7 +31,7 @@ Last updated: 2026-12-07
 | `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 13 tests) |
 | `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes (`box-decoration-break: slice | clone`), `position: relative | absolute | fixed | sticky`, flexbox, grid, tables | **Implemented** (minimal scope; 662 tests) |
 | `lode-image` | Bounded image decoding (PNG, JPEG, GIF, WebP) to premultiplied RGBA8 | **Implemented** |
-| `lode-js` | Boa evaluation gate (D11): bounded context, limits, benchmarks; phase 7 groundwork (event loop, DOM wrappers, core DOM bindings: interfaces, lookup, selectors, tree mutation, `DOMException`, D17). Wired into `lodestone` behind the opt-in `EngineConfig::scripting` (off by default, D16): inline classic scripts only | **Partial** (inline scripts, minimal `console`; core DOM; no external scripts, timers or events yet) (see [docs/design/JS_GATE.md](docs/design/JS_GATE.md)) |
+| `lode-js` | Boa evaluation gate (D11): bounded context, limits, benchmarks; phase 7 groundwork (event loop, DOM wrappers, core DOM bindings: interfaces, lookup, selectors, tree mutation, `DOMException`, D17). Wired into `lodestone` behind the opt-in `EngineConfig::scripting` (off by default, D16): inline classic scripts only | **Partial** (inline scripts, minimal `console`; core DOM; timers, `requestAnimationFrame` and microtasks on `pump`; no external scripts or events yet) (see [docs/design/JS_GATE.md](docs/design/JS_GATE.md)) |
 | `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 329 tests) |
 | `lodestone` | Public embedding API | **Implemented** (minimal scope; 418 tests) |
 | `lode-shell` | Test host (render a file to PNG, or show it in a window) | **Implemented** (minimal scope; 13 tests) |
@@ -89,7 +89,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - JavaScript is **off by default** (`EngineConfig::scripting`, `lode-shell --enable-javascript`). When on, inline
   classic `<script>` elements run while the page is parsed (Boa, `lode-js`; the view needs a thread with a
   64 MiB or larger stack) and `noscript` contents are raw text (`ParserOptions::scripting`). Not supported: external,
-  `async`, `defer` and module scripts, scripts in `<iframe>` and XHTML documents, timers firing, events, `window`,
+  `async`, `defer` and module scripts, scripts in `<iframe>` and XHTML documents, events,
   most DOM APIs, a sandbox (not a security boundary).
 - No sandbox. The engine runs in a single process.
 - Loads are synchronous. Input: wheel scrolling and pointer events (hover, `:hover` / `:active`,

@@ -80,6 +80,7 @@ mod referrer;
 mod refresh;
 mod responsive;
 mod script;
+mod script_loop;
 mod scroll;
 mod scrollbar;
 mod selection;
@@ -163,8 +164,12 @@ pub struct EngineConfig {
     ///
     /// Not a security boundary: script runs in the embedder's process (see `SECURITY_MODEL.md`);
     /// do not enable it for untrusted pages before the sandbox of phase 12. Not run: external
-    /// scripts (`src`), modules, scripts in `<iframe>` documents and in XHTML documents. Timers
-    /// stay queued and do not fire yet.
+    /// scripts (`src`), modules, scripts in `<iframe>` documents and in XHTML documents.
+    ///
+    /// Timers (`setTimeout`, `setInterval`), `queueMicrotask`, `requestAnimationFrame`,
+    /// `performance.now()` and unhandled promise rejections run from [`View::pump`] on the clock
+    /// of the `now` passed to it: an embedder that wants timers must keep pumping (the waker
+    /// and `PumpStatus::next_wakeup` say when).
     pub scripting: bool,
 }
 
@@ -728,17 +733,21 @@ pub enum ViewEvent {
     /// [`EngineConfig::scripting`]). The message is the arguments converted as `String(x)` and
     /// joined by spaces (no format specifiers), cut at 4 KiB. A page sends at most 1000; after
     /// the last one a single `Warn` says that further messages are dropped. Sent while the page
-    /// is committed, right after `UrlChanged`, in the order the scripts ran. One more message is
-    /// the `Warn` "external scripts are not supported yet" for a `<script src>`.
+    /// is committed, right after `UrlChanged`, in the order the scripts ran (later ones, from
+    /// timers and frames, come out of [`View::pump`]). One more message is the `Warn` "external
+    /// scripts are not supported yet" for a `<script src>`.
     Console {
         level: ConsoleLevel,
         message: String,
     },
     /// A script failed: an uncaught exception, a syntax error, or a script that a limit stopped
     /// (then the message says so; a loop or deadline runaway also ends scripting for the page
-    /// with "...; scripting is disabled for this page"). The message is cut at 4 KiB. Sent where
-    /// `Console` events are, in order with them; the next script still runs unless scripting was
-    /// disabled.
+    /// with "...; scripting is disabled for this page"), or a promise rejection that had no
+    /// handler at the end of its task ("Uncaught (in promise) ..."). The message is cut at 4 KiB.
+    /// Sent where `Console` events are, in order with them; the next script still runs unless
+    /// scripting was disabled. Errors of timers, animation frames and rejections come out of
+    /// [`View::pump`]; a page reports at most 1000 of them, then one "further script errors are
+    /// dropped".
     ScriptError {
         message: String,
     },
@@ -936,8 +945,8 @@ struct Page {
     /// ask.
     policy: Option<Arc<dyn ResourcePolicy>>,
     /// The page's script state (`None` unless [`EngineConfig::scripting`] was on at the build),
-    /// kept for the life of the page: its context holds the timers script set while parsing.
-    #[allow(dead_code)]
+    /// kept for the life of the page: its context holds the timers, animation frame callbacks and
+    /// promise jobs of the page, and `View::pump` runs them (see the `script_loop` module).
     script: Option<script::ScriptHost>,
     /// Console and error events of the scripts that ran while the page was built, reported by
     /// the commit.
@@ -1290,8 +1299,10 @@ pub enum LoadMode {
 #[non_exhaustive]
 pub struct PumpStatus {
     /// When the engine wants to be pumped again even if nothing else happens (a timer), or
-    /// `None`: the end of the first-paint wait for pending stylesheets and the deadline of a
-    /// declarative refresh (see [`View::pump`]); there are no other timers until phase 7.
+    /// `None`: the end of the first-paint wait for pending stylesheets, the deadline of a
+    /// declarative refresh, the next script timer (`setTimeout`, `setInterval`), the next
+    /// animation frame while `requestAnimationFrame` callbacks wait, and `now` itself while the
+    /// per-pump script budget left tasks over (see [`View::pump`]).
     pub next_wakeup: Option<Instant>,
     /// A frame is wanted: the output changed since the last [`View::render`].
     pub wants_frame: bool,
@@ -1525,7 +1536,9 @@ impl View {
     /// worker stops at its next check) and drops the queued ones. Each ends with `LoadFailed {
     /// error: LoadError::Aborted }` once; the current page, the history and the scroll position
     /// do not change, and a result that arrives late is dropped. Nothing happens when no
-    /// navigation is waiting. (Subresources do not exist yet.)
+    /// navigation is waiting. (Subresources do not exist yet.) Script timers and animation
+    /// frames of the current page are **not** stopped, as in browsers: stopping cancels loading,
+    /// not the page's script.
     pub fn stop(&mut self) {
         self.abort_inflight();
         self.cancel_refresh();
@@ -1595,6 +1608,15 @@ impl View {
     /// module): the clock of a page's refresh starts at the first pump after the page was
     /// committed, `next_wakeup` is its deadline, and a pump at or after the deadline starts the
     /// navigation (cause [`NavigationCause::Refresh`]).
+    ///
+    /// Scripts ([`EngineConfig::scripting`]): the page's timers, queued tasks and promise jobs
+    /// that are due run before the rendering update, then one `requestAnimationFrame` frame if
+    /// callbacks wait and 1/60 s passed since the last one, so what a timer or a frame changes
+    /// is restyled, laid out and painted by the same `pump`. Their clock is `now` minus the
+    /// `now` of the first pump after the page was committed. A pump starts script tasks for at
+    /// most about 16 ms (and 100 tasks); the rest waits for the next pump and `next_wakeup` is
+    /// `now`. [`View::render`] never runs script. [`View::stop`] does not stop timers. Errors
+    /// become `ScriptError` events. See the `script_loop` module for the details.
     pub fn pump(&mut self, now: Instant) -> PumpStatus {
         self.net.hub.rearm();
         self.apply_net_results();
@@ -1604,6 +1626,9 @@ impl View {
         self.apply_frame_results();
         self.run_pending_navigations();
         let mut next_wakeup = self.refresh_tick(now);
+        if let Some(wake) = self.script_tick(now) {
+            next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
+        }
         self.flush_rendering(true);
         self.collect_garbage();
         // The first paint of a page waits for its pending sheets, but not past the deadline.
@@ -1625,6 +1650,21 @@ impl View {
             next_wakeup,
             wants_frame: self.frame_wanted,
         }
+    }
+
+    /// Runs the current page's due timers and animation frame (see the `script_loop` module),
+    /// queues the events they reported, and returns when the loop wants a pump again.
+    fn script_tick(&mut self, now: Instant) -> Option<Instant> {
+        let page = self.page.as_mut()?;
+        let host = page.script.as_mut()?;
+        let tick = host.tick(&mut page.document, now);
+        for event in host.take_events() {
+            // Only `ViewEvent`s come out of a task: the CSP report is a parse-time one.
+            if let script::ScriptEvent::View(event) = event {
+                self.events.push_back(event);
+            }
+        }
+        tick.next_wakeup
     }
 
     /// Starts the waiting refresh's clock, fires it when due (at most one per call) and returns

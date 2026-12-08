@@ -288,8 +288,29 @@ behind the opt-in `EngineConfig::scripting` flag (off by default; see "Wired in 
 `console` becomes `ViewEvent::Console`, errors `ViewEvent::ScriptError`, and the page keeps its
 `Document` by value while the context sees a leased `Rc<RefCell<Document>>` (empty between runs).
 See `crates/lodestone/src/script.rs` and D16 in [../DECISIONS.md](../DECISIONS.md). Not done:
-`src` scripts, `async` / `defer`, modules, scripts in `<iframe>` and XHTML documents, running
-timers (they stay queued), and everything in the next list.
+`src` scripts, `async` / `defer`, modules, scripts in `<iframe>` and XHTML documents, and
+everything in the next list.
+
+### Timers and the frame loop (`View::pump`)
+
+`View::pump(now)` runs the page's loop (`crates/lodestone/src/script_loop.rs`; the model is in the
+module docs of `crates/lode-js/src/event_loop.rs`). The loop's clock is the time since the page's
+origin, the `now` of the first pump after the commit (monotonic; the wall clock is read once, for
+`performance.timeOrigin`). One pump runs, inside the document lease: due tasks and timers (each
+under the gate's limits and followed by its microtask checkpoint; at most 100 tasks or about 16 ms
+of wall clock, the rest waits and `next_wakeup` is `now`), then one `requestAnimationFrame` frame
+(at most 60 a second, only while callbacks are queued; a callback queued during a frame runs in
+the next; a frame is cut off after the same 16 ms budget), then the rendering update, so a
+timer's DOM change is painted by the same pump. `next_wakeup` carries the next timer and the next
+frame. `View::render` never runs script and `View::stop` does not stop timers. Navigation drops
+the loop with the page. `queueMicrotask` enqueues a promise job; `performance.now()` is the clock
+rounded down to 100 microseconds. Unhandled rejections come from Boa's
+`HostPromiseRejectionTracker` hook (`HostHooks::promise_rejection_tracker`): promises rejected
+without a handler are remembered until a handler is added, and the ones left at the end of a task
+(after its microtask checkpoint) become `ScriptError` "Uncaught (in promise) ...". A runaway timer
+or frame callback (loop limit, deadline, microtask cap) ends scripting for the page like a
+parse-time one. A microtask or promise callback runs on Boa's job path, so, as before, a single
+callback is bounded by the loop limit but the deadline is only checked between jobs.
 
 ### What does not exist
 
@@ -299,8 +320,8 @@ listeners (`EventTarget`, `addEventListener`, dispatch; the guide says where `Ev
 `parentElement`, `childNodes`, `children`, `lastChild`, `previousSibling`, `cloneNode`, `contains`,
 `matches`, `closest`, `innerHTML`, `id` / `className` / `classList`, style access,
 `document.body` / `head` / `title`, named access on collections, `Object.keys` on collections,
-`requestAnimationFrame`, `queueMicrotask`, string timer handlers (they throw), promise rejection
-tracking, a full `console` (only `log`, `info`, `warn`, `error`, `debug`, without format
+string timer handlers (they throw), `rejectionhandled` / `unhandledrejection` events, a full
+`console` (only `log`, `info`, `warn`, `error`, `debug`, without format
 specifiers), `fetch`, `document.cookie`, and any process or sandbox boundary. `features.toml`
 lists JavaScript as "partial" (inline classic scripts behind an engine flag, off by default).
 

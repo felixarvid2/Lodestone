@@ -1,7 +1,7 @@
 //! The script event loop (I9 of `docs/design/INVALIDATION_AND_NODE_IDS.md`): a task queue, a
 //! bounded microtask queue and timers around one [`JsContext`]. `lodestone` hosts one per scripted
-//! page and runs parser-inserted scripts with [`EventLoop::run_script_now`]; its tasks and timers
-//! are not run there yet.
+//! page and runs parser-inserted scripts with [`EventLoop::run_script_now`]; `lodestone` runs its
+//! tasks, timers and animation frames from `View::pump` (`lodestone/src/script_loop.rs`).
 //!
 //! # Model
 //!
@@ -17,7 +17,27 @@
 //!   never reused, a timer created at nesting level above 5 waits at least 4 ms, `setInterval`
 //!   re-arms itself after its callback (and raises the nesting level each time), and both clear
 //!   functions clear either kind. Not implemented: string handlers (`setTimeout("code")` throws a
-//!   `TypeError`), `requestAnimationFrame`, `queueMicrotask`, throttling of background pages.
+//!   `TypeError`), throttling of background pages.
+//! - **`queueMicrotask(f)`** puts `f` in the promise-job queue (`TypeError` unless callable). It
+//!   runs as a promise job, so under the job rules below: no loop-iteration counting inside the
+//!   callback beyond what Boa applies on its synchronous path, deadline checked between jobs. A
+//!   throw is the error of the checkpoint (reported like a script error), not a rejection.
+//! - **`requestAnimationFrame(f)` / `cancelAnimationFrame(id)`**: callbacks wait until the host
+//!   calls [`EventLoop::run_animation_frame`] (one "frame"); ids are positive integers, never
+//!   reused, separate from timer ids. A frame runs the callbacks queued before it started, in
+//!   order, each as its own task (own microtask checkpoint, own limits) with one
+//!   `DOMHighResTimeStamp` argument; a callback queued during the frame waits for the next one
+//!   and a callback cancelled during the frame does not run. Pacing is the host's.
+//! - **`performance.now()`** and **`performance.timeOrigin`**: the clock of [`EventLoop::set_time_micros`]
+//!   coarsened down to 100 microseconds (a defence against timing side channels; `now()` is a
+//!   multiple of 0.1 ms) and the host's time origin ([`EventLoop::set_time_origin`], also
+//!   coarsened; 0 until set). `window.setTimeout === setTimeout` and so on: the timer functions
+//!   are properties of the global object, which is `window` once a document is attached.
+//! - **Unhandled rejections**: Boa's `HostPromiseRejectionTracker` hook records promises that are
+//!   rejected without a handler and drops them when a handler is added. At the end of every task
+//!   (after its microtask checkpoint) the ones still unhandled are turned into messages for
+//!   [`EventLoop::take_unhandled_rejections`] and forgotten (no `rejectionhandled` event, no
+//!   `unhandledrejection` event: there are no events yet).
 //! - The **clock is the caller's**: [`EventLoop::set_time`] moves it (never backwards); timers are
 //!   due when their time is `<=` the clock. Nothing here sleeps, so tests run instantly and a host
 //!   decides how to map real time onto it. The task *deadline* ([`Limits::deadline`]) is wall-clock
@@ -43,6 +63,8 @@
 //! | queued promise jobs | 65 536 |
 //! | promise jobs per checkpoint | 100 000 |
 //! | tasks run by one `run_until_idle` / `run_until` call | 10 000 |
+//! | queued `requestAnimationFrame` callbacks | 512 |
+//! | tracked unhandled rejections (and messages waiting for the host) | 128 each; more are dropped |
 //! | timer delay | clamped to `i32::MAX` ms |
 
 use std::cell::{Cell, RefCell};
@@ -50,6 +72,8 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 use std::time::Instant;
 
+use boa_engine::builtins::promise::{OperationType, Promise};
+use boa_engine::context::HostHooks;
 use boa_engine::job::{Job, JobExecutor, PromiseJob};
 use boa_engine::object::ObjectInitializer;
 use boa_engine::object::builtins::JsArray;
@@ -77,6 +101,8 @@ pub struct LoopLimits {
     /// Tasks one call of [`EventLoop::run_until_idle`] or [`EventLoop::run_until`] runs; the rest
     /// stay queued for the next call.
     pub max_tasks_per_run: usize,
+    /// `requestAnimationFrame` callbacks waiting for a frame.
+    pub max_animation_callbacks: usize,
 }
 
 impl Default for LoopLimits {
@@ -88,6 +114,7 @@ impl Default for LoopLimits {
             max_microtasks: 65_536,
             max_microtasks_per_checkpoint: 100_000,
             max_tasks_per_run: 10_000,
+            max_animation_callbacks: 512,
         }
     }
 }
@@ -121,6 +148,8 @@ pub enum TaskSource {
     Script,
     /// The callback of the timer with this id.
     Timer { id: u32 },
+    /// The `requestAnimationFrame` callback with this id.
+    AnimationFrame { id: u32 },
 }
 
 /// The outcome of one task.
@@ -229,6 +258,45 @@ impl JobExecutor for Microtasks {
     }
 }
 
+// ---- unhandled rejections ----
+
+/// Most rejected-without-handler promises tracked between two task ends, and most messages
+/// waiting for the host; more are dropped (a script can reject without bound).
+const MAX_TRACKED_REJECTIONS: usize = 128;
+
+/// Boa's `HostPromiseRejectionTracker`: remembers promises rejected without a handler until a
+/// handler is added or the task ends.
+#[derive(Default)]
+pub(crate) struct Rejections {
+    tracked: RefCell<Vec<JsObject<Promise>>>,
+}
+
+impl HostHooks for Rejections {
+    fn promise_rejection_tracker(
+        &self,
+        promise: &JsObject<Promise>,
+        operation: OperationType,
+        _: &mut Context,
+    ) {
+        let mut tracked = self.tracked.borrow_mut();
+        match operation {
+            OperationType::Reject => {
+                if tracked.len() < MAX_TRACKED_REJECTIONS {
+                    tracked.push(promise.clone());
+                }
+            }
+            OperationType::Handle => tracked.retain(|p| p != promise),
+        }
+    }
+}
+
+impl Rejections {
+    /// The promises still unhandled, taken (the list is empty afterwards).
+    pub(crate) fn take(&self) -> Vec<JsObject<Promise>> {
+        std::mem::take(&mut *self.tracked.borrow_mut())
+    }
+}
+
 // ---- timers ----
 
 /// A nested timer (level above 5) waits at least this long (HTML, timer initialization steps).
@@ -258,7 +326,17 @@ struct Pending {
 /// State shared between the loop and the native timer functions (kept in the context's host data).
 struct LoopState {
     limits: LoopLimits,
+    /// The clock in milliseconds (`now_us / 1000`); timers are due against this.
     now: Cell<u64>,
+    /// The clock in microseconds; `performance.now()` reads it (coarsened).
+    now_us: Cell<u64>,
+    /// `performance.timeOrigin`, in milliseconds since the Unix epoch, already coarsened.
+    time_origin: Cell<f64>,
+    /// `requestAnimationFrame` callbacks waiting for the next frame, oldest first.
+    raf: RefCell<Vec<(u32, JsObject)>>,
+    /// The callbacks of the frame that is running and have not run yet.
+    raf_running: RefCell<VecDeque<(u32, JsObject)>>,
+    next_raf_id: Cell<u32>,
     /// Nesting level of the task that is running (0 for scripts).
     nesting: Cell<u32>,
     timers: RefCell<HashMap<u32, Timer>>,
@@ -368,6 +446,63 @@ fn clear_timer(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::undefined())
 }
 
+/// Resolution of `performance.now()` and `performance.timeOrigin`, in microseconds. Coarse
+/// timers are a defence against cross-site timing attacks (see `docs/SECURITY_MODEL.md`).
+pub const PERFORMANCE_RESOLUTION_US: u64 = 100;
+
+/// Rounds a time in microseconds down to [`PERFORMANCE_RESOLUTION_US`] and returns milliseconds.
+fn coarse_ms(us: u64) -> f64 {
+    (us / PERFORMANCE_RESOLUTION_US) as f64 * (PERFORMANCE_RESOLUTION_US as f64 / 1000.0)
+}
+
+fn performance_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    Ok(JsValue::from(coarse_ms(state(ctx)?.now_us.get())))
+}
+
+fn performance_time_origin(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    Ok(JsValue::from(state(ctx)?.time_origin.get()))
+}
+
+fn queue_microtask(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let callback = args.first().and_then(JsValue::as_callable).ok_or_else(|| {
+        JsNativeError::typ().with_message("queueMicrotask: the callback is not a function")
+    })?;
+    ctx.enqueue_job(Job::PromiseJob(PromiseJob::new(move |ctx| {
+        callback.call(&JsValue::undefined(), &[], ctx)
+    })));
+    Ok(JsValue::undefined())
+}
+
+fn request_animation_frame(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let st = state(ctx)?;
+    let callback = args.first().and_then(JsValue::as_callable).ok_or_else(|| {
+        JsNativeError::typ().with_message("requestAnimationFrame: the callback is not a function")
+    })?;
+    if st.raf.borrow().len() + st.raf_running.borrow().len() >= st.limits.max_animation_callbacks {
+        return Err(range_error("too many animation frame callbacks"));
+    }
+    let id = st.next_raf_id.get();
+    let Some(next) = id.checked_add(1).filter(|n| *n <= i32::MAX as u32) else {
+        return Err(range_error("animation frame ids exhausted"));
+    };
+    st.next_raf_id.set(next);
+    st.raf.borrow_mut().push((id, callback));
+    Ok(JsValue::from(id))
+}
+
+fn cancel_animation_frame(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let st = state(ctx)?;
+    let Some(v) = args.first() else {
+        return Ok(JsValue::undefined());
+    };
+    let id = v.to_i32(ctx)?;
+    if let Ok(id) = u32::try_from(id) {
+        st.raf.borrow_mut().retain(|(i, _)| *i != id);
+        st.raf_running.borrow_mut().retain(|(i, _)| *i != id);
+    }
+    Ok(JsValue::undefined())
+}
+
 /// `take` of the trampoline: hands the pending callback to script, once.
 fn take_pending(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let st = state(ctx)?;
@@ -386,7 +521,7 @@ fn take_pending(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
 fn install(ctx: &mut Context, state: Rc<LoopState>) -> JsResult<()> {
     ctx.insert_data(LoopHandle(state));
     type Native = fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>;
-    let fns: [(_, usize, Native); 4] = [
+    let fns: [(_, usize, Native); 7] = [
         (js_string!("setTimeout"), 2, |_, a, c| {
             set_timer(a, c, false)
         }),
@@ -395,10 +530,38 @@ fn install(ctx: &mut Context, state: Rc<LoopState>) -> JsResult<()> {
         }),
         (js_string!("clearTimeout"), 1, |_, a, c| clear_timer(a, c)),
         (js_string!("clearInterval"), 1, |_, a, c| clear_timer(a, c)),
+        (js_string!("queueMicrotask"), 1, |_, a, c| {
+            queue_microtask(a, c)
+        }),
+        (js_string!("requestAnimationFrame"), 1, |_, a, c| {
+            request_animation_frame(a, c)
+        }),
+        (js_string!("cancelAnimationFrame"), 1, |_, a, c| {
+            cancel_animation_frame(a, c)
+        }),
     ];
     for (name, len, f) in fns {
         ctx.register_global_builtin_callable(name, len, NativeFunction::from_fn_ptr(f))?;
     }
+    let origin = NativeFunction::from_fn_ptr(performance_time_origin).to_js_function(ctx.realm());
+    let performance = ObjectInitializer::new(ctx)
+        .function(
+            NativeFunction::from_fn_ptr(performance_now),
+            js_string!("now"),
+            0,
+        )
+        .accessor(
+            js_string!("timeOrigin"),
+            Some(origin),
+            None,
+            Attribute::CONFIGURABLE | Attribute::ENUMERABLE,
+        )
+        .build();
+    ctx.register_global_property(
+        js_string!("performance"),
+        performance,
+        Attribute::WRITABLE | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
+    )?;
     // `f(...a)` is a bytecode call: the callback runs inside the budgeted evaluation of the
     // script that calls the trampoline, not on Boa's synchronous native path.
     let maker = Script::parse(
@@ -441,6 +604,8 @@ pub struct EventLoop {
     state: Rc<LoopState>,
     micro: Rc<Microtasks>,
     tasks: VecDeque<Task>,
+    /// Messages of unhandled rejections the host has not taken yet.
+    unhandled: Vec<String>,
 }
 
 impl std::fmt::Debug for EventLoop {
@@ -462,6 +627,11 @@ impl EventLoop {
         let state = Rc::new(LoopState {
             limits: loop_limits,
             now: Cell::new(0),
+            now_us: Cell::new(0),
+            time_origin: Cell::new(0.0),
+            raf: RefCell::new(Vec::new()),
+            raf_running: RefCell::new(VecDeque::new()),
+            next_raf_id: Cell::new(1),
             nesting: Cell::new(0),
             timers: RefCell::new(HashMap::new()),
             schedule: RefCell::new(BTreeSet::new()),
@@ -475,6 +645,7 @@ impl EventLoop {
             state,
             micro,
             tasks: VecDeque::new(),
+            unhandled: Vec::new(),
         }
     }
 
@@ -501,8 +672,45 @@ impl EventLoop {
 
     /// Moves the clock to `ms`. A value in the past is ignored (the clock is monotonic).
     pub fn set_time(&mut self, ms: u64) {
-        if ms > self.state.now.get() {
-            self.state.now.set(ms);
+        self.set_time_micros(ms.saturating_mul(1000));
+    }
+
+    /// Moves the clock to `us` microseconds (never backwards). Timers see it in whole
+    /// milliseconds; `performance.now()` sees it rounded down to
+    /// [`PERFORMANCE_RESOLUTION_US`].
+    pub fn set_time_micros(&mut self, us: u64) {
+        if us > self.state.now_us.get() {
+            self.state.now_us.set(us);
+            self.state.now.set(us / 1000);
+        }
+    }
+
+    /// Sets `performance.timeOrigin`: the wall-clock time of the clock's zero, in milliseconds
+    /// since the Unix epoch. It is rounded down to [`PERFORMANCE_RESOLUTION_US`]; a value that
+    /// is not finite is ignored. The loop never reads the wall clock itself.
+    pub fn set_time_origin(&mut self, unix_ms: f64) {
+        if unix_ms.is_finite() {
+            let step = PERFORMANCE_RESOLUTION_US as f64 / 1000.0;
+            self.state.time_origin.set((unix_ms / step).floor() * step);
+        }
+    }
+
+    /// Takes the messages of the promises that were rejected without a handler by the tasks run
+    /// since the last call (a handler added in the same task, microtasks included, suppresses
+    /// the report). Each message is the rejection reason as an error message, without a prefix.
+    /// At most 128 are kept; more are dropped.
+    pub fn take_unhandled_rejections(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.unhandled)
+    }
+
+    /// Called at the end of every task, after its microtask checkpoint.
+    fn end_of_task(&mut self) {
+        self.state.nesting.set(0);
+        self.js.sweep_wrappers();
+        for m in self.js.take_unhandled_rejections() {
+            if self.unhandled.len() < MAX_TRACKED_REJECTIONS {
+                self.unhandled.push(m);
+            }
         }
     }
 
@@ -531,8 +739,7 @@ impl EventLoop {
         }
         self.state.nesting.set(0);
         let result = self.js.eval(source);
-        self.state.nesting.set(0);
-        self.js.sweep_wrappers();
+        self.end_of_task();
         Ok(TaskReport {
             source: TaskSource::Script,
             result,
@@ -603,9 +810,80 @@ impl EventLoop {
                 }
             }
         };
-        self.state.nesting.set(0);
-        self.js.sweep_wrappers();
+        self.end_of_task();
         Some(report)
+    }
+
+    /// Whether `requestAnimationFrame` callbacks wait for a frame (or for the rest of one that a
+    /// budget cut short).
+    pub fn has_animation_callbacks(&self) -> bool {
+        !self.state.raf.borrow().is_empty() || !self.state.raf_running.borrow().is_empty()
+    }
+
+    /// Runs one animation frame: every `requestAnimationFrame` callback queued before the call,
+    /// in order, each as a task (own checkpoint, own limits) with `timestamp`
+    /// (`performance.now()` at the start of the frame) as its argument. Callbacks queued by
+    /// these callbacks wait for the next frame; one cancelled before its turn does not run.
+    /// Stops early when the context is poisoned. The host decides when a frame happens (see
+    /// `lodestone`'s `View::pump`): there is no pacing here.
+    pub fn run_animation_frame(&mut self) -> Vec<TaskReport> {
+        self.run_animation_frame_within(None)
+    }
+
+    /// [`EventLoop::run_animation_frame`] with a time budget: once `budget` of wall-clock time has
+    /// passed (checked before every callback but the first), the callbacks that have not run stay
+    /// queued, ahead of the ones queued later, and the next frame runs them first (they get that
+    /// frame's timestamp). A cut-short frame is the host's way to bound a page that queues many
+    /// slow callbacks.
+    pub fn run_animation_frame_within(
+        &mut self,
+        budget: Option<std::time::Duration>,
+    ) -> Vec<TaskReport> {
+        let mut out = Vec::new();
+        if self.js.is_poisoned() {
+            return out;
+        }
+        let start = Instant::now();
+        let timestamp = coarse_ms(self.state.now_us.get());
+        {
+            // Callbacks left over from a cut-short frame run first.
+            let batch = std::mem::take(&mut *self.state.raf.borrow_mut());
+            self.state.raf_running.borrow_mut().extend(batch);
+        }
+        loop {
+            if self.js.is_poisoned() {
+                self.state.raf_running.borrow_mut().clear();
+                break;
+            }
+            if !out.is_empty() && budget.is_some_and(|b| start.elapsed() >= b) {
+                break;
+            }
+            let next = self.state.raf_running.borrow_mut().pop_front();
+            let Some((id, callback)) = next else { break };
+            self.state.nesting.set(0);
+            let result = self.call_via_trampoline(callback, vec![JsValue::from(timestamp)]);
+            self.end_of_task();
+            out.push(TaskReport {
+                source: TaskSource::AnimationFrame { id },
+                result,
+            });
+        }
+        out
+    }
+
+    /// Calls `callback(...args)` through the trampoline, inside a budgeted evaluation.
+    fn call_via_trampoline(
+        &mut self,
+        callback: JsObject,
+        args: Vec<JsValue>,
+    ) -> Result<Value, JsError> {
+        *self.state.pending.borrow_mut() = Some(Pending { callback, args });
+        let result = self
+            .js
+            .eval(&format!("{TRAMPOLINE}()"))
+            .map(|_| Value::Undefined);
+        *self.state.pending.borrow_mut() = None;
+        result
     }
 
     /// Runs the callback of timer `id`; `None` if it was cleared after it became due.
@@ -622,12 +900,7 @@ impl EventLoop {
         };
         let fired_at = st.now.get();
         st.nesting.set(nesting);
-        *st.pending.borrow_mut() = Some(Pending { callback, args });
-        let result = self
-            .js
-            .eval(&format!("{TRAMPOLINE}()"))
-            .map(|_| Value::Undefined);
-        *st.pending.borrow_mut() = None;
+        let result = self.call_via_trampoline(callback, args);
         if let Some(interval) = repeating {
             // Re-arm unless the callback cleared the timer (or the context is finished).
             let mut timers = st.timers.borrow_mut();
