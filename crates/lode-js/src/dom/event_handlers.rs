@@ -1,0 +1,384 @@
+//! Event handler attributes and properties (HTML Standard §8.1.8, "Event handlers"): `onclick` and
+//! the other `on*` IDL attributes of `HTMLElement`, `Document` and `window`, and the content
+//! attributes (`<button onclick="...">`).
+//!
+//! A handler is a listener (kind [`Cb::Handler`]) of the target it belongs to, created the first
+//! time the handler is set or its content attribute is seen, so it keeps its place in the order
+//! of listeners. Its value is shared between the IDL attribute and the listener:
+//!
+//! - [`HandlerValue::Raw`]: a content attribute whose source is not compiled yet. It is compiled
+//!   **lazily**, the first time the handler is called or read, as `new Function("event", source)`
+//!   (so `event` is in scope; the `with (element)` / form / document scope chain of the standard
+//!   is not built, a documented deviation) and then becomes [`HandlerValue::Func`].
+//! - A compile error is reported to the host (a listener error) and leaves the handler `null`.
+//! - The page's policy decides whether inline handlers may be compiled
+//!   ([`crate::JsContext::set_inline_handlers_allowed`]): inline handlers are inline script, the
+//!   same `'unsafe-inline'` rule as `<script>`. A blocked handler is left `null` and reported
+//!   through [`crate::EventReports::handler_blocked`]; the host decides how often to tell the
+//!   page.
+//! - A handler that returns `false` cancels the event (not for events where HTML says otherwise:
+//!   `error`, `beforeunload`, `mouseover`, none of which is dispatched here).
+//!
+//! Events with a handler attribute: [`HANDLER_EVENTS`]. `<body>` reflects `load`, `focus` and
+//! `blur` to `window`, as HTML says. Setting or removing a content attribute with `setAttribute`
+//! or `removeAttribute` replaces or clears the handler ([`attribute_changed`]).
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use boa_engine::property::{Attribute, PropertyDescriptor};
+use boa_engine::{Context, JsObject, JsResult, JsString, JsValue, NativeFunction, js_string};
+use boa_gc::{Finalize, Gc, GcRefCell, Trace};
+use lode_dom::{Document, Namespace, NodeData, NodeId};
+
+use super::events::{self, Cb, Listener, MAX_LISTENERS_TOTAL, Recv, Tk};
+use super::{Builder, Shared, illegal, read};
+
+/// The events that have `on*` handlers here (the ones the host dispatches).
+pub const HANDLER_EVENTS: &[&str] = &[
+    "click",
+    "mousedown",
+    "mouseup",
+    "mousemove",
+    "keydown",
+    "keyup",
+    "focus",
+    "blur",
+    "submit",
+    "reset",
+    "load",
+];
+
+/// The handler attributes of `<body>` that belong to `window`.
+const BODY_EVENTS: &[&str] = &["load", "focus", "blur"];
+
+/// Whether `name` (lower case) is the content attribute of an event handler, for example
+/// `onclick`: the host uses it to see whether a document needs a script context at all.
+pub fn is_handler_attribute(name: &str) -> bool {
+    handler_type(name).is_some()
+}
+
+/// The event type of the handler content attribute `name`.
+fn handler_type(name: &str) -> Option<&'static str> {
+    let rest = name.get(..2).filter(|p| p.eq_ignore_ascii_case("on"))?;
+    let rest = &name[rest.len()..];
+    HANDLER_EVENTS
+        .iter()
+        .copied()
+        .find(|t| t.eq_ignore_ascii_case(rest))
+}
+
+/// The value of an event handler.
+#[derive(Clone, Trace, Finalize)]
+pub(super) enum HandlerValue {
+    /// `null`.
+    None,
+    Func(JsObject),
+    /// An uncompiled content attribute.
+    Raw(String),
+}
+
+/// A handler listener for `ty`.
+fn new_handler(ty: &str, v: HandlerValue) -> Listener {
+    Listener {
+        ty: Rc::from(ty),
+        cb: Cb::Handler(Gc::new(GcRefCell::new(v))),
+        capture: false,
+        once: false,
+        passive: false,
+        removed: Rc::new(Cell::new(false)),
+    }
+}
+
+fn handler_cell(list: &[Listener], ty: &str) -> Option<Gc<GcRefCell<HandlerValue>>> {
+    list.iter().find_map(|l| match &l.cb {
+        Cb::Handler(c) if &*l.ty == ty => Some(c.clone()),
+        _ => None,
+    })
+}
+
+/// Whose handler list the handler `ty` of `node` belongs to: `window` for the reflected events of
+/// `<body>`, else the node.
+fn owner(doc: &Document, node: NodeId, ty: &str) -> Tk {
+    let body = doc
+        .element(node)
+        .is_some_and(|e| e.namespace == Namespace::Html && e.name == "body");
+    if body && BODY_EVENTS.contains(&ty) {
+        Tk::Window
+    } else {
+        Tk::Node(node)
+    }
+}
+
+/// The handler content attributes of `<body>` and of `node`, in attribute order, as
+/// `(type, source)`.
+fn attrs_of(doc: &Document, id: NodeId) -> Vec<(&'static str, String)> {
+    let Some(e) = doc.element(id) else {
+        return Vec::new();
+    };
+    if e.namespace != Namespace::Html {
+        return Vec::new();
+    }
+    e.attrs
+        .iter()
+        .filter(|a| a.prefix.is_none())
+        .filter_map(|a| handler_type(&a.name).map(|t| (t, a.value.clone())))
+        .collect()
+}
+
+/// Creates the handler listeners of the content attributes the target `k` has and that were not
+/// seen yet, in attribute order. For `window` the attributes are the `<body>`'s. Creates no
+/// entry when there is nothing to add.
+pub(super) fn materialize(shared: &Rc<Shared>, k: Tk) {
+    let items: Vec<(&'static str, String)> = {
+        let Ok(doc) = shared.doc() else { return };
+        match k {
+            Tk::Node(id) => attrs_of(&doc, id)
+                .into_iter()
+                .filter(|(t, _)| owner(&doc, id, t) == Tk::Node(id))
+                .collect(),
+            Tk::Window => doc
+                .body()
+                .map(|b| {
+                    attrs_of(&doc, b)
+                        .into_iter()
+                        .filter(|(t, _)| BODY_EVENTS.contains(t))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        }
+    };
+    if items.is_empty() {
+        return;
+    }
+    let mut added = 0usize;
+    {
+        let mut map = shared.events.store_map().borrow_mut();
+        let total = shared.events.total();
+        let entry = map.entry(k).or_default();
+        for (ty, src) in items {
+            if total + added >= MAX_LISTENERS_TOTAL
+                || entry.list.len() >= events::MAX_LISTENERS_PER_TARGET
+            {
+                break;
+            }
+            if handler_cell(&entry.list, ty).is_some() {
+                continue;
+            }
+            entry.list.push(new_handler(ty, HandlerValue::Raw(src)));
+            added += 1;
+        }
+        if entry.list.is_empty() {
+            map.remove(&k);
+        }
+    }
+    shared.events.add_total(added);
+}
+
+/// Before the listeners of `recv` for `ty` are read for a dispatch: sees to it that content
+/// attributes that were never looked at have their handler listener.
+pub(super) fn ensure_for_dispatch(shared: &Rc<Shared>, recv: &Recv, ty: &str) {
+    if !HANDLER_EVENTS.contains(&ty) {
+        return;
+    }
+    let Recv::Key(k) = recv else { return };
+    match k {
+        Tk::Node(_) => {
+            if !shared.events.has_entry(k) {
+                materialize(shared, *k);
+            }
+        }
+        Tk::Window => {
+            if BODY_EVENTS.contains(&ty)
+                && !events::read_list(shared, recv, |l| handler_cell(l, ty).is_some())
+            {
+                materialize(shared, *k);
+            }
+        }
+    }
+}
+
+/// The function a handler listener calls, compiling a content attribute on first use. `None`
+/// when the handler is `null` or could not be compiled.
+pub(super) fn resolve(
+    shared: &Rc<Shared>,
+    ctx: &mut Context,
+    cell: &Gc<GcRefCell<HandlerValue>>,
+) -> JsResult<Option<JsObject>> {
+    let value = cell.borrow().clone();
+    match &value {
+        HandlerValue::None => Ok(None),
+        HandlerValue::Func(f) => Ok(Some(f.clone())),
+        HandlerValue::Raw(src) => {
+            let compiled = compile(shared, ctx, src);
+            *cell.borrow_mut() = match &compiled {
+                Some(f) => HandlerValue::Func(f.clone()),
+                None => HandlerValue::None,
+            };
+            Ok(compiled)
+        }
+    }
+}
+
+/// `new Function("event", src)` under the page's policy and the context's source limits; reports
+/// a failure to the host.
+fn compile(shared: &Rc<Shared>, ctx: &mut Context, src: &str) -> Option<JsObject> {
+    if !shared.events.inline_allowed() {
+        shared.events.report_blocked();
+        return None;
+    }
+    let lim = shared.events.limits();
+    if src.len() > lim.max_source_bytes
+        || !crate::check_nesting(src, lim.max_nesting, lim.max_operator_run)
+    {
+        shared.events.report_error(
+            "SyntaxError: an event handler attribute is too large or nests too deeply".into(),
+        );
+        return None;
+    }
+    // The intrinsic constructor: page script cannot replace it.
+    let function = ctx.intrinsics().constructors().function().constructor();
+    let args = [
+        JsValue::from(js_string!("event")),
+        JsValue::from(JsString::from(src)),
+    ];
+    match function.construct(&args, None, ctx) {
+        Ok(f) => Some(f),
+        Err(e) => {
+            let message = match crate::convert_error(e) {
+                crate::JsError::Thrown(m) => m,
+                other => other.to_string(),
+            };
+            shared.events.report_error(message);
+            None
+        }
+    }
+}
+
+/// The `Recv` of the receiver of an IDL handler accessor for `ty` (an element, the document, or
+/// `window`).
+fn this_handler(this: &JsValue, ty: &str, ctx: &mut Context) -> JsResult<(Recv, Rc<Shared>)> {
+    let (recv, shared) = events::this_recv(this, ctx)?;
+    match recv {
+        Recv::Key(Tk::Window) => Ok((recv, shared)),
+        Recv::Key(Tk::Node(id)) => {
+            let owner = read(&shared, id, |d| {
+                matches!(d.data(id), NodeData::Document | NodeData::Element(_))
+                    .then(|| owner(d, id, ty))
+            })?
+            .ok_or_else(illegal)?;
+            Ok((Recv::Key(owner), shared))
+        }
+        Recv::Obj(_) => Err(illegal()),
+    }
+}
+
+fn handler_get(ty: &'static str, this: &JsValue, ctx: &mut Context) -> JsResult<JsValue> {
+    let (recv, shared) = this_handler(this, ty, ctx)?;
+    ensure_for_dispatch(&shared, &recv, ty);
+    let cell = events::read_list(&shared, &recv, |l| handler_cell(l, ty));
+    match cell {
+        None => Ok(JsValue::null()),
+        Some(c) => Ok(resolve(&shared, ctx, &c)?.map_or_else(JsValue::null, JsValue::from)),
+    }
+}
+
+fn handler_set(
+    ty: &'static str,
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let (recv, shared) = this_handler(this, ty, ctx)?;
+    // Not callable (including every primitive) means `null` (`[LegacyTreatNonObjectAsNull]`).
+    let value = match args.first().and_then(JsValue::as_callable) {
+        Some(f) => HandlerValue::Func(f),
+        None => HandlerValue::None,
+    };
+    ensure_for_dispatch(&shared, &recv, ty);
+    let existing = events::read_list(&shared, &recv, |l| handler_cell(l, ty));
+    match existing {
+        Some(c) => *c.borrow_mut() = value,
+        None if matches!(value, HandlerValue::None) => {}
+        None => events::push_listener(&shared, &recv, new_handler(ty, value))?,
+    }
+    Ok(JsValue::undefined())
+}
+
+/// The `on*` accessors of `HTMLElement.prototype` and `Document.prototype`.
+pub(super) fn handler_members(b: &mut Builder<'_>) {
+    let realm = b.context().realm().clone();
+    for ty in HANDLER_EVENTS.iter().copied() {
+        let get = NativeFunction::from_copy_closure(move |this, _, ctx| handler_get(ty, this, ctx))
+            .to_js_function(&realm);
+        let set = NativeFunction::from_copy_closure(move |this, args, ctx| {
+            handler_set(ty, this, args, ctx)
+        })
+        .to_js_function(&realm);
+        b.accessor(
+            JsString::from(format!("on{ty}")),
+            Some(get),
+            Some(set),
+            Attribute::CONFIGURABLE | Attribute::ENUMERABLE,
+        );
+    }
+}
+
+/// The `on*` accessors of `window` (own properties of the global object).
+pub(super) fn install_window(ctx: &mut Context, global: &JsObject) -> JsResult<()> {
+    let realm = ctx.realm().clone();
+    for ty in HANDLER_EVENTS.iter().copied() {
+        let get = NativeFunction::from_copy_closure(move |this, _, ctx| handler_get(ty, this, ctx))
+            .to_js_function(&realm);
+        let set = NativeFunction::from_copy_closure(move |this, args, ctx| {
+            handler_set(ty, this, args, ctx)
+        })
+        .to_js_function(&realm);
+        global.define_property_or_throw(
+            JsString::from(format!("on{ty}")),
+            PropertyDescriptor::builder()
+                .get(get)
+                .set(set)
+                .enumerable(true)
+                .configurable(true),
+            ctx,
+        )?;
+    }
+    Ok(())
+}
+
+/// `setAttribute` / `removeAttribute` changed `name` of element `id` (`value` is `None` for a
+/// removal): a handler content attribute replaces or clears the handler. Call it after the
+/// document borrow is released.
+pub(super) fn attribute_changed(shared: &Rc<Shared>, id: NodeId, name: &str, value: Option<&str>) {
+    let Some(ty) = handler_type(name) else { return };
+    let target = {
+        let Ok(doc) = shared.doc() else { return };
+        match doc.element(id) {
+            Some(e) if e.namespace == Namespace::Html => owner(&doc, id, ty),
+            _ => return,
+        }
+    };
+    let recv = Recv::Key(target);
+    let existing = events::read_list(shared, &recv, |l| handler_cell(l, ty));
+    match (existing, value) {
+        (Some(c), Some(v)) => *c.borrow_mut() = HandlerValue::Raw(v.to_owned()),
+        (Some(c), None) => *c.borrow_mut() = HandlerValue::None,
+        (None, None) => {}
+        (None, Some(v)) => {
+            // First: the other attributes of the element keep their place before this one.
+            ensure_for_dispatch(shared, &recv, ty);
+            let existing = events::read_list(shared, &recv, |l| handler_cell(l, ty));
+            match existing {
+                Some(c) => *c.borrow_mut() = HandlerValue::Raw(v.to_owned()),
+                None => {
+                    let _ = events::push_listener(
+                        shared,
+                        &recv,
+                        new_handler(ty, HandlerValue::Raw(v.to_owned())),
+                    );
+                }
+            }
+        }
+    }
+}

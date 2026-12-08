@@ -1,0 +1,1056 @@
+//! `EventTarget`, listeners and event dispatch (DOM Standard §2.6 to §2.9).
+//!
+//! # Where listeners live
+//!
+//! Script reaches a node through a wrapper that can be collected and re-created, so the
+//! listeners of a node are **not** stored on the wrapper: they sit in a [`Store`] keyed by the
+//! node's [`NodeId`] (and one entry for `window`). The store is a traced GC object: the callbacks
+//! in it stay alive as long as their entry does, whether or not any wrapper exists. An
+//! `EventTarget` made with `new EventTarget()` (or a subclass) keeps its own list in its native
+//! data, which dies with the object.
+//!
+//! An entry is dropped when its node is freed: [`purge_stale`] (run by the wrapper sweep, so after
+//! every event-loop task and in [`crate::JsContext::collect_garbage`]) removes the entries whose
+//! `NodeId` is no longer live. A node that script can still reach is pinned, so it is never freed
+//! while its wrapper lives; a node that is attached to the document is never freed at all. Known
+//! limit (documented in `docs/design/JS_GATE.md`): a listener whose closure captures its own
+//! detached target keeps the target (a wrapper reachable from the store keeps the pin) until the
+//! page goes away, bounded by [`MAX_LISTENERS_PER_TARGET`] and [`MAX_LISTENERS_TOTAL`]; a
+//! cycle collector across the store and the wrappers does not exist.
+//!
+//! # Dispatch runs in bytecode
+//!
+//! Every listener call must be under the context's limits and deadline (loop, recursion, stack,
+//! wall clock). A native function that calls a JS function runs it on Boa's unbudgeted path, so
+//! dispatch is driven from a small **JS function** (see [`DRIVER`]): it asks native `step` for the
+//! next callback, calls it as an ordinary bytecode call (through a bound function, which keeps
+//! `this` right without a native `call`), and reports a thrown exception with `report`. That
+//! function is what `dispatchEvent` is, and what the host runs for trusted events
+//! ([`crate::JsContext::dispatch_event`]). Nested dispatch (a listener calling `dispatchEvent`)
+//! is just a nested call of the same function with its own [`Frame`] on a stack.
+//!
+//! A runaway (loop-iteration limit, deadline) unwinds past the driver without running `end`:
+//! [`EventsShared::abort`] clears the frames and the events' dispatch flags at the end of every
+//! evaluation.
+//!
+//! # Deviations from the DOM Standard
+//!
+//! - No shadow trees, no `composed` retargeting (`composedPath()` is the whole path), no
+//!   activation behaviour hooks (the host implements default actions), no `signal` option
+//!   (there is no `AbortController`), no `uncaught exception -> window.onerror` (a throwing
+//!   listener is reported to the host and dispatch goes on).
+//! - A node's path stops at its tree root; `window` is added only below a document node and
+//!   not for `load`, as in the standard.
+//! - `isTrusted` is a getter on the prototype (not an unforgeable own property).
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::Instant;
+
+use boa_engine::object::ConstructorBuilder;
+use boa_engine::object::builtins::JsArray;
+use boa_engine::property::Attribute;
+use boa_engine::{
+    Context, JsData, JsError as BoaError, JsNativeError, JsObject, JsResult, JsString, JsValue,
+    NativeFunction, Script, Source,
+};
+use boa_gc::{Finalize, Gc, GcRefCell, Trace};
+use lode_dom::{NodeData, NodeId};
+
+use super::event_handlers::{self, HandlerValue};
+use super::event_types::{self, EventData, EventProtos};
+use super::interfaces::Interface;
+use super::{NodeWrapper, Shared, arg_string, illegal, read, type_error, wrap};
+use crate::Limits;
+
+/// Most listeners one target holds; `addEventListener` and a first `on*` assignment past it throw
+/// `QuotaExceededError`.
+pub const MAX_LISTENERS_PER_TARGET: usize = 1024;
+/// Most listeners all targets of a context hold together (a standalone `EventTarget` gives its
+/// share back when it is collected).
+pub const MAX_LISTENERS_TOTAL: usize = 100_000;
+/// Deepest nesting of dispatches (a listener that dispatches an event whose listener dispatches
+/// ...); `dispatchEvent` past it throws `QuotaExceededError`.
+pub const MAX_DISPATCH_DEPTH: usize = 16;
+/// Longest event type a listener can be registered for, in bytes.
+pub const MAX_EVENT_TYPE_BYTES: usize = 256;
+/// Most listener errors and similar reports queued for the host between two
+/// [`crate::JsContext::take_event_reports`] calls; later ones are counted, not kept.
+pub const MAX_PENDING_REPORTS: usize = 64;
+/// Most nodes on one event path (the script tree-depth cap plus the document and `window`).
+const MAX_PATH: usize = super::MAX_TREE_DEPTH * 2 + 2;
+
+/// The key of a listener list in the [`Store`]: a node or `window`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Trace, Finalize)]
+#[boa_gc(unsafe_empty_trace)]
+pub(super) enum Tk {
+    Node(NodeId),
+    Window,
+}
+
+/// A listener list's owner: a [`Tk`] key, or a standalone `EventTarget` object.
+#[derive(Clone)]
+pub(super) enum Recv {
+    Key(Tk),
+    Obj(JsObject),
+}
+
+/// What a listener calls.
+#[derive(Clone, Trace, Finalize)]
+pub(super) enum Cb {
+    /// A callable.
+    Func(JsObject),
+    /// A non-callable object: `handleEvent` is looked up when the event arrives.
+    Object(JsObject),
+    /// An event handler (`onclick`): the value is shared with the IDL attribute.
+    Handler(Gc<GcRefCell<HandlerValue>>),
+}
+
+/// One registered listener (DOM Standard "event listener").
+#[derive(Clone, Trace, Finalize)]
+pub(super) struct Listener {
+    #[unsafe_ignore_trace]
+    pub ty: Rc<str>,
+    pub cb: Cb,
+    pub capture: bool,
+    pub once: bool,
+    pub passive: bool,
+    /// Set when the listener was removed, so an in-flight dispatch skips it.
+    #[unsafe_ignore_trace]
+    pub removed: Rc<Cell<bool>>,
+}
+
+#[derive(Default, Trace, Finalize)]
+pub(super) struct TargetListeners {
+    pub list: Vec<Listener>,
+}
+
+/// The listeners of every node and of `window`.
+#[derive(Trace, Finalize)]
+pub(super) struct Store {
+    map: GcRefCell<HashMap<Tk, TargetListeners>>,
+}
+
+/// The native data of a `new EventTarget()` object.
+#[derive(Trace, JsData)]
+pub(super) struct EventTargetData {
+    listeners: GcRefCell<TargetListeners>,
+    /// Listeners counted in the context's total (given back when this object is collected).
+    #[unsafe_ignore_trace]
+    count: Cell<usize>,
+    #[unsafe_ignore_trace]
+    total: Rc<Cell<usize>>,
+}
+
+/// What the host learns about script that ran listeners.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EventReports {
+    /// Messages of exceptions that listeners threw (and of handlers that did not compile), in
+    /// order.
+    pub errors: Vec<String>,
+    /// An event handler content attribute was not compiled because the page's policy forbids
+    /// inline script.
+    pub handler_blocked: bool,
+    /// Reports dropped because [`MAX_PENDING_REPORTS`] were already queued.
+    pub dropped: usize,
+}
+
+/// The state of one running dispatch.
+struct Frame {
+    event: JsObject,
+    path: Vec<Recv>,
+    /// The next invocation (`0..2 * path.len()`: capture from the root down, then bubble up).
+    next_inv: usize,
+    /// The listeners of the running invocation, and the next to call.
+    snap: Vec<Listener>,
+    pos: usize,
+    cur: Option<Recv>,
+    current_target: JsValue,
+    /// The last callback handed out was an event handler: its `false` result cancels.
+    last_handler: bool,
+}
+
+/// Event state of a context ([`Shared::events`]).
+pub(super) struct EventsShared {
+    store: Gc<Store>,
+    /// Listeners in all targets.
+    total: Rc<Cell<usize>>,
+    frames: RefCell<Vec<Frame>>,
+    pending_host: RefCell<Option<(JsObject, JsObject)>>,
+    reports: RefCell<EventReports>,
+    inline_allowed: Cell<bool>,
+    limits: Cell<Limits>,
+    global: JsObject,
+    origin: Instant,
+    last_live: Cell<usize>,
+}
+
+impl EventsShared {
+    pub(super) fn new(ctx: &Context) -> Self {
+        Self {
+            store: Gc::new(Store {
+                map: GcRefCell::new(HashMap::new()),
+            }),
+            total: Rc::new(Cell::new(0)),
+            frames: RefCell::new(Vec::new()),
+            pending_host: RefCell::new(None),
+            reports: RefCell::new(EventReports::default()),
+            inline_allowed: Cell::new(true),
+            limits: Cell::new(Limits::default()),
+            global: ctx.global_object(),
+            origin: Instant::now(),
+            last_live: Cell::new(usize::MAX),
+        }
+    }
+
+    /// The listener map, for the handler module that creates entries itself.
+    pub(super) fn store_map(&self) -> &GcRefCell<HashMap<Tk, TargetListeners>> {
+        &self.store.map
+    }
+
+    pub(super) fn has_entry(&self, k: &Tk) -> bool {
+        self.store.map.borrow().contains_key(k)
+    }
+
+    pub(super) fn add_total(&self, n: usize) {
+        self.total.set(self.total.get() + n);
+    }
+
+    pub(super) fn set_limits(&self, l: Limits) {
+        self.limits.set(l);
+    }
+
+    pub(super) fn limits(&self) -> Limits {
+        self.limits.get()
+    }
+
+    pub(super) fn set_inline_allowed(&self, allowed: bool) {
+        self.inline_allowed.set(allowed);
+    }
+
+    pub(super) fn inline_allowed(&self) -> bool {
+        self.inline_allowed.get()
+    }
+
+    pub(super) fn global(&self) -> &JsObject {
+        &self.global
+    }
+
+    /// Milliseconds since this context was created (`Event.timeStamp`).
+    pub(super) fn now_ms(&self) -> f64 {
+        self.origin.elapsed().as_secs_f64() * 1000.0
+    }
+
+    /// Listeners in the whole context.
+    pub(super) fn total(&self) -> usize {
+        self.total.get()
+    }
+
+    pub(super) fn take_reports(&self) -> EventReports {
+        std::mem::take(&mut *self.reports.borrow_mut())
+    }
+
+    pub(super) fn report_error(&self, message: String) {
+        if let Ok(mut r) = self.reports.try_borrow_mut() {
+            if r.errors.len() >= MAX_PENDING_REPORTS {
+                r.dropped += 1;
+            } else {
+                r.errors.push(message);
+            }
+        }
+    }
+
+    pub(super) fn report_blocked(&self) {
+        if let Ok(mut r) = self.reports.try_borrow_mut() {
+            r.handler_blocked = true;
+        }
+    }
+
+    /// Ends every dispatch that is still open (a runaway unwound past the driver) and forgets a
+    /// host dispatch that was prepared but never ran.
+    pub(super) fn abort(&self) {
+        self.pending_host.borrow_mut().take();
+        let frames = match self.frames.try_borrow_mut() {
+            Ok(mut f) => std::mem::take(&mut *f),
+            Err(_) => return,
+        };
+        for f in frames {
+            if let Some(ev) = f.event.downcast_ref::<EventData>() {
+                ev.finish_dispatch();
+            }
+        }
+    }
+}
+
+/// The host-data handle that gives native functions the shared state.
+pub(super) struct SharedHandle(pub Rc<Shared>);
+
+pub(super) fn shared_of(ctx: &Context) -> JsResult<Rc<Shared>> {
+    ctx.get_data::<SharedHandle>()
+        .map(|h| h.0.clone())
+        .ok_or_else(|| type_error("no document is attached"))
+}
+
+fn quota(shared: &Shared, what: &str) -> BoaError {
+    shared.exc("QuotaExceededError", what.to_owned())
+}
+
+// ---- listener lists ----
+
+/// The target `obj` is, if it is an `EventTarget` of this context.
+pub(super) fn recv_of_object(shared: &Rc<Shared>, obj: &JsObject) -> Option<Recv> {
+    if JsObject::equals(obj, shared.events.global()) {
+        return Some(Recv::Key(Tk::Window));
+    }
+    if let Some(w) = obj.downcast_ref::<NodeWrapper>() {
+        return Rc::ptr_eq(&w.shared, shared).then_some(Recv::Key(Tk::Node(w.id)));
+    }
+    obj.downcast_ref::<EventTargetData>()
+        .is_some()
+        .then(|| Recv::Obj(obj.clone()))
+}
+
+/// `this` of an `EventTarget` method: `undefined` and `null` mean `window`, as WebIDL says for
+/// the global object's interface chain.
+pub(super) fn this_recv(this: &JsValue, ctx: &mut Context) -> JsResult<(Recv, Rc<Shared>)> {
+    let shared = shared_of(ctx)?;
+    let obj = match this.as_object() {
+        Some(o) => o,
+        None if this.is_null_or_undefined() => shared.events.global().clone(),
+        None => return Err(illegal()),
+    };
+    let recv = recv_of_object(&shared, &obj).ok_or_else(illegal)?;
+    if let Recv::Key(Tk::Node(id)) = &recv {
+        read(&shared, *id, |_| ())?;
+    }
+    Ok((recv, shared))
+}
+
+/// Reads the listeners of `recv` (an empty list when it has none; never creates an entry).
+pub(super) fn read_list<R>(shared: &Shared, recv: &Recv, f: impl FnOnce(&[Listener]) -> R) -> R {
+    match recv {
+        Recv::Key(k) => {
+            let m = shared.events.store.map.borrow();
+            f(m.get(k).map_or(&[][..], |t| &t.list))
+        }
+        Recv::Obj(o) => match o.downcast_ref::<EventTargetData>() {
+            Some(d) => f(&d.listeners.borrow().list),
+            None => f(&[]),
+        },
+    }
+}
+
+/// Writes the listeners of `recv`, creating the entry (and, for a node, first materializing its
+/// handler content attributes so that they keep their place in the order).
+pub(super) fn write_list<R>(
+    shared: &Rc<Shared>,
+    recv: &Recv,
+    f: impl FnOnce(&mut Vec<Listener>) -> R,
+) -> R {
+    if let Recv::Key(k) = recv {
+        let missing = !shared.events.store.map.borrow().contains_key(k);
+        if missing {
+            event_handlers::materialize(shared, *k);
+        }
+    }
+    match recv {
+        Recv::Key(k) => {
+            let mut m = shared.events.store.map.borrow_mut();
+            f(&mut m.entry(*k).or_default().list)
+        }
+        Recv::Obj(o) => match o.downcast_ref::<EventTargetData>() {
+            Some(d) => f(&mut d.listeners.borrow_mut().list),
+            None => f(&mut Vec::new()),
+        },
+    }
+}
+
+/// Adds `l` to the list of `recv` after the cap checks.
+pub(super) fn push_listener(shared: &Rc<Shared>, recv: &Recv, l: Listener) -> JsResult<()> {
+    if shared.events.total.get() >= MAX_LISTENERS_TOTAL {
+        return Err(quota(shared, "too many event listeners in this document"));
+    }
+    let full = read_list(shared, recv, |list| list.len() >= MAX_LISTENERS_PER_TARGET);
+    if full {
+        return Err(quota(shared, "too many event listeners on this target"));
+    }
+    write_list(shared, recv, |list| list.push(l));
+    shared.events.total.set(shared.events.total.get() + 1);
+    if let Recv::Obj(o) = recv
+        && let Some(d) = o.downcast_ref::<EventTargetData>()
+    {
+        d.count.set(d.count.get() + 1);
+    }
+    Ok(())
+}
+
+/// Removes the listener whose `removed` flag is `flag` from `recv`'s list.
+fn remove_listener(shared: &Rc<Shared>, recv: &Recv, flag: &Rc<Cell<bool>>) {
+    let removed = write_list(shared, recv, |list| {
+        match list.iter().position(|x| Rc::ptr_eq(&x.removed, flag)) {
+            Some(i) => {
+                list.remove(i);
+                true
+            }
+            None => false,
+        }
+    });
+    flag.set(true);
+    if removed {
+        shared
+            .events
+            .total
+            .set(shared.events.total.get().saturating_sub(1));
+        if let Recv::Obj(o) = recv
+            && let Some(d) = o.downcast_ref::<EventTargetData>()
+        {
+            d.count.set(d.count.get().saturating_sub(1));
+        }
+    }
+}
+
+/// Drops the entries of freed nodes. `force` skips the cheap "did anything change" check (the
+/// document's live-node count) the sweep uses.
+pub(super) fn purge_stale(shared: &Shared, force: bool) {
+    if shared.events.store.map.borrow().is_empty() {
+        return;
+    }
+    let Ok(doc) = shared.doc.try_borrow() else {
+        return;
+    };
+    let live = doc.live_count();
+    if !force && shared.events.last_live.get() == live {
+        return;
+    }
+    shared.events.last_live.set(live);
+    let mut m = shared.events.store.map.borrow_mut();
+    let mut gone = 0usize;
+    m.retain(|k, t| match k {
+        Tk::Node(id) if doc.get(*id).is_none() => {
+            gone += t.list.len();
+            for l in &t.list {
+                l.removed.set(true);
+            }
+            false
+        }
+        _ => true,
+    });
+    drop(m);
+    shared
+        .events
+        .total
+        .set(shared.events.total.get().saturating_sub(gone));
+}
+
+/// Entries and listeners in the store, for tests and diagnostics.
+pub(super) fn store_counts(shared: &Shared) -> (usize, usize) {
+    let m = shared.events.store.map.borrow();
+    (m.len(), m.values().map(|t| t.list.len()).sum())
+}
+
+impl Finalize for EventTargetData {
+    fn finalize(&self) {
+        // Give the listeners back to the context's total (only counters are touched).
+        self.total
+            .set(self.total.get().saturating_sub(self.count.get()));
+    }
+}
+
+// ---- EventTarget methods ----
+
+/// `{capture, once, passive}` of the `options` argument of `addEventListener`.
+fn add_options(v: Option<&JsValue>, ctx: &mut Context) -> JsResult<(bool, bool, bool)> {
+    let Some(v) = v else {
+        return Ok((false, false, false));
+    };
+    if let Some(o) = v.as_object() {
+        // `signal` is not read: there is no `AbortController` (see the module documentation).
+        let capture = o.get(boa_engine::js_string!("capture"), ctx)?.to_boolean();
+        let once = o.get(boa_engine::js_string!("once"), ctx)?.to_boolean();
+        let passive = o.get(boa_engine::js_string!("passive"), ctx)?.to_boolean();
+        return Ok((capture, once, passive));
+    }
+    if v.is_null_or_undefined() {
+        return Ok((false, false, false));
+    }
+    Ok((v.to_boolean(), false, false))
+}
+
+fn remove_options(v: Option<&JsValue>, ctx: &mut Context) -> JsResult<bool> {
+    let Some(v) = v else { return Ok(false) };
+    if let Some(o) = v.as_object() {
+        return Ok(o.get(boa_engine::js_string!("capture"), ctx)?.to_boolean());
+    }
+    Ok(!v.is_null_or_undefined() && v.to_boolean())
+}
+
+fn too_few(method: &str, want: usize, got: usize) -> BoaError {
+    type_error(format!(
+        "Failed to execute '{method}' on 'EventTarget': {want} arguments required, but only {got} present."
+    ))
+}
+
+/// The callback argument: `None` for `null`/`undefined` (ignored), else the object.
+fn callback_arg(v: &JsValue, method: &str) -> JsResult<Option<JsObject>> {
+    if v.is_null_or_undefined() {
+        return Ok(None);
+    }
+    v.as_object().map(Some).ok_or_else(|| {
+        type_error(format!(
+            "Failed to execute '{method}' on 'EventTarget': parameter 2 is not of type 'Object'."
+        ))
+    })
+}
+
+/// `addEventListener(type, callback, options)`.
+fn add_event_listener(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (recv, shared) = this_recv(this, ctx)?;
+    if args.len() < 2 {
+        return Err(too_few("addEventListener", 2, args.len()));
+    }
+    let ty = arg_string(args, 0, ctx)?;
+    let Some(cb) = callback_arg(&args[1], "addEventListener")? else {
+        return Ok(JsValue::undefined());
+    };
+    let (capture, once, passive) = add_options(args.get(2), ctx)?;
+    if ty.len() > MAX_EVENT_TYPE_BYTES {
+        return Err(quota(&shared, "the event type is too long"));
+    }
+    let duplicate = read_list(&shared, &recv, |list| {
+        list.iter().any(|l| {
+            &*l.ty == ty.as_str()
+                && l.capture == capture
+                && match &l.cb {
+                    Cb::Func(f) | Cb::Object(f) => JsObject::equals(f, &cb),
+                    Cb::Handler(_) => false,
+                }
+        })
+    });
+    if duplicate {
+        return Ok(JsValue::undefined());
+    }
+    let cb = if cb.is_callable() {
+        Cb::Func(cb)
+    } else {
+        Cb::Object(cb)
+    };
+    push_listener(
+        &shared,
+        &recv,
+        Listener {
+            ty: Rc::from(ty.as_str()),
+            cb,
+            capture,
+            once,
+            passive,
+            removed: Rc::new(Cell::new(false)),
+        },
+    )?;
+    Ok(JsValue::undefined())
+}
+
+/// `removeEventListener(type, callback, options)`.
+fn remove_event_listener(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (recv, shared) = this_recv(this, ctx)?;
+    if args.len() < 2 {
+        return Err(too_few("removeEventListener", 2, args.len()));
+    }
+    let ty = arg_string(args, 0, ctx)?;
+    let Some(cb) = callback_arg(&args[1], "removeEventListener")? else {
+        return Ok(JsValue::undefined());
+    };
+    let capture = remove_options(args.get(2), ctx)?;
+    let flag = read_list(&shared, &recv, |list| {
+        list.iter()
+            .find(|l| {
+                &*l.ty == ty.as_str()
+                    && l.capture == capture
+                    && match &l.cb {
+                        Cb::Func(f) | Cb::Object(f) => JsObject::equals(f, &cb),
+                        Cb::Handler(_) => false,
+                    }
+            })
+            .map(|l| l.removed.clone())
+    });
+    if let Some(flag) = flag {
+        remove_listener(&shared, &recv, &flag);
+    }
+    Ok(JsValue::undefined())
+}
+
+/// `new EventTarget()`; `this` is the new target.
+fn construct_event_target(
+    new_target: &JsValue,
+    _: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let target = new_target
+        .as_object()
+        .filter(JsObject::is_constructor)
+        .ok_or_else(|| {
+            type_error("Failed to construct 'EventTarget': Please use the 'new' operator")
+        })?;
+    let shared = shared_of(ctx)?;
+    let proto = match target
+        .get(boa_engine::js_string!("prototype"), ctx)?
+        .as_object()
+    {
+        Some(p) => p,
+        None => shared.protos.event_target.clone(),
+    };
+    Ok(JsObject::from_proto_and_data(
+        proto,
+        EventTargetData {
+            listeners: GcRefCell::new(TargetListeners::default()),
+            count: Cell::new(0),
+            total: shared.events.total.clone(),
+        },
+    )
+    .into())
+}
+
+// ---- the driver ----
+
+/// The JS side of dispatch. `begin`, `step`, `end`, `report` and `takeHost` are native; the
+/// returned array holds `dispatchEvent` and the entry the host runs. `callBind` is the original
+/// `Function.prototype.bind` applied with `call`, captured here so that page script cannot
+/// replace it.
+const DRIVER: &str = r"(function (begin, step, end, report, takeHost) {
+  var callBind = Function.prototype.call.bind(Function.prototype.bind);
+  function run(target, event) {
+    begin(target, event);
+    var s, r;
+    for (;;) {
+      s = step(r);
+      if (s === undefined) break;
+      r = undefined;
+      try {
+        var f = s[0];
+        if (s[2] === 1) {
+          f = f.handleEvent;
+          if (typeof f !== 'function') {
+            throw new TypeError('the event listener object has no callable handleEvent');
+          }
+        }
+        r = callBind(f, s[1])(event);
+      } catch (e) {
+        report(e);
+      }
+    }
+    return end(event);
+  }
+  return [
+    function dispatchEvent(event) { return run(this, event); },
+    function () { var p = takeHost(); if (p !== undefined) { return run(p[0], p[1]); } }
+  ];
+})";
+
+/// Global name of the function the host runs for a prepared trusted event. Page script can call
+/// it; it does nothing unless the host just prepared an event.
+pub(crate) const HOST_ENTRY: &str = "__lodeDispatchHost";
+
+fn native_fn(
+    ctx: &Context,
+    f: fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>,
+) -> JsValue {
+    NativeFunction::from_fn_ptr(f)
+        .to_js_function(ctx.realm())
+        .into()
+}
+
+/// Builds the driver and returns `(dispatchEvent, host entry)`.
+fn build_driver(ctx: &mut Context) -> JsResult<(JsObject, JsObject)> {
+    let maker = Script::parse(Source::from_bytes(DRIVER.as_bytes()), None, ctx)?.evaluate(ctx)?;
+    let maker = maker
+        .as_callable()
+        .ok_or_else(|| JsNativeError::typ().with_message("event driver"))?;
+    let args = [
+        native_fn(ctx, native_begin),
+        native_fn(ctx, native_step),
+        native_fn(ctx, native_end),
+        native_fn(ctx, native_report),
+        native_fn(ctx, native_take_host),
+    ];
+    let pair = maker.call(&JsValue::undefined(), &args, ctx)?;
+    let pair = pair
+        .as_object()
+        .ok_or_else(|| JsNativeError::typ().with_message("event driver"))?;
+    let get = |i: u32, ctx: &mut Context| -> JsResult<JsObject> {
+        pair.get(i, ctx)?
+            .as_object()
+            .ok_or_else(|| JsNativeError::typ().with_message("event driver").into())
+    };
+    Ok((get(0, ctx)?, get(1, ctx)?))
+}
+
+/// Defines `EventTarget`, the event interfaces, the driver and the host entry global. Returns the
+/// `EventTarget` interface (the parent of `Node`) and the event prototypes.
+pub(super) fn install_interfaces(ctx: &mut Context) -> JsResult<(Interface, EventProtos)> {
+    let (dispatch, host_entry) = build_driver(ctx)?;
+    let mut b = ConstructorBuilder::new(ctx, NativeFunction::from_fn_ptr(construct_event_target));
+    b.name("EventTarget").length(0);
+    b.method(
+        NativeFunction::from_fn_ptr(add_event_listener),
+        JsString::from("addEventListener"),
+        2,
+    );
+    b.method(
+        NativeFunction::from_fn_ptr(remove_event_listener),
+        JsString::from("removeEventListener"),
+        2,
+    );
+    b.property(
+        JsString::from("dispatchEvent"),
+        dispatch,
+        Attribute::WRITABLE | Attribute::CONFIGURABLE,
+    );
+    let c = b.build();
+    let ctor: JsObject = c.constructor();
+    ctx.register_global_property(
+        JsString::from("EventTarget"),
+        ctor.clone(),
+        Attribute::WRITABLE | Attribute::CONFIGURABLE,
+    )?;
+    let proto = c.prototype();
+    let event_target = Interface { ctor, proto };
+    let protos = event_types::install(ctx)?;
+    ctx.register_global_property(
+        boa_engine::js_string!(HOST_ENTRY),
+        host_entry,
+        Attribute::NON_ENUMERABLE,
+    )?;
+    Ok((event_target, protos))
+}
+
+/// Finishes installation once the shared state exists: the host-data handle, `window` as an
+/// `EventTarget` and the `on*` accessors of `window`.
+pub(super) fn finish_install(ctx: &mut Context, shared: &Rc<Shared>) -> JsResult<()> {
+    ctx.insert_data(SharedHandle(shared.clone()));
+    let global = ctx.global_object();
+    global.set_prototype(Some(shared.protos.event_target.clone()));
+    event_handlers::install_window(ctx, &global)
+}
+
+// ---- dispatch ----
+
+/// The event path of `recv` for an event of type `ty` (target first, root last): ancestors, then
+/// `window` below a document node (not for `load`).
+fn build_path(shared: &Rc<Shared>, recv: &Recv, ty: &str) -> JsResult<Vec<Recv>> {
+    let mut path = vec![recv.clone()];
+    match recv {
+        Recv::Key(Tk::Node(id)) => {
+            let doc = shared.doc()?;
+            if doc.get(*id).is_none() {
+                return Err(shared.stale());
+            }
+            let mut cur = *id;
+            while let Some(p) = doc.node(cur).parent() {
+                if path.len() >= MAX_PATH {
+                    break;
+                }
+                // The contents of a `template` are a fragment with no parent in the event path.
+                if matches!(doc.data(cur), NodeData::TemplateContents) {
+                    return Ok(path);
+                }
+                path.push(Recv::Key(Tk::Node(p)));
+                cur = p;
+            }
+            if matches!(doc.data(cur), NodeData::Document) && ty != "load" {
+                path.push(Recv::Key(Tk::Window));
+            }
+        }
+        Recv::Key(Tk::Window) | Recv::Obj(_) => {}
+    }
+    Ok(path)
+}
+
+/// The JS object of a path item.
+fn recv_object(shared: &Rc<Shared>, r: &Recv) -> JsResult<JsValue> {
+    match r {
+        Recv::Key(Tk::Node(id)) => wrap(shared, *id),
+        Recv::Key(Tk::Window) => Ok(shared.events.global().clone().into()),
+        Recv::Obj(o) => Ok(o.clone().into()),
+    }
+}
+
+/// `dispatchEvent` step 1: validates, builds the path, opens a frame.
+fn native_begin(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let shared = shared_of(ctx)?;
+    let target = args
+        .first()
+        .and_then(JsValue::as_object)
+        .or_else(|| {
+            // A call without a receiver means `window`.
+            args.first()
+                .filter(|v| v.is_null_or_undefined())
+                .map(|_| shared.events.global().clone())
+        })
+        .ok_or_else(illegal)?;
+    let recv = recv_of_object(&shared, &target).ok_or_else(illegal)?;
+    let event = args
+        .get(1)
+        .and_then(JsValue::as_object)
+        .filter(|o| o.downcast_ref::<EventData>().is_some())
+        .ok_or_else(|| {
+            type_error(
+                "Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.",
+            )
+        })?;
+    let ty = {
+        let ev = event.downcast_ref::<EventData>().ok_or_else(illegal)?;
+        let st = ev.st.borrow();
+        if st.dispatching {
+            return Err(shared.exc(
+                "InvalidStateError",
+                "The event is already being dispatched.",
+            ));
+        }
+        st.ty.clone()
+    };
+    if shared.events.frames.borrow().len() >= MAX_DISPATCH_DEPTH {
+        return Err(quota(
+            &shared,
+            "events are dispatched from listeners too deeply",
+        ));
+    }
+    let path = build_path(&shared, &recv, &ty)?;
+    {
+        let ev = event.downcast_ref::<EventData>().ok_or_else(illegal)?;
+        ev.st.borrow_mut().dispatching = true;
+        *ev.target.borrow_mut() = Some(target);
+        *ev.current.borrow_mut() = None;
+    }
+    shared.events.frames.borrow_mut().push(Frame {
+        event,
+        path,
+        next_inv: 0,
+        snap: Vec::new(),
+        pos: 0,
+        cur: None,
+        current_target: JsValue::null(),
+        last_handler: false,
+    });
+    Ok(JsValue::undefined())
+}
+
+/// `dispatchEvent` last step: closes the frame and returns "not canceled".
+fn native_end(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let shared = shared_of(ctx)?;
+    let frame = shared.events.frames.borrow_mut().pop();
+    let Some(frame) = frame else {
+        return Ok(JsValue::from(true));
+    };
+    let ev = frame
+        .event
+        .downcast_ref::<EventData>()
+        .ok_or_else(illegal)?;
+    let canceled = ev.st.borrow().canceled;
+    ev.finish_dispatch();
+    Ok(JsValue::from(!canceled))
+}
+
+/// Queues the exception of a listener for the host.
+fn native_report(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let shared = shared_of(ctx)?;
+    let thrown = args.first().cloned().unwrap_or_default();
+    let message = match crate::convert_error(BoaError::from_opaque(thrown)) {
+        crate::JsError::Thrown(m) => m,
+        other => other.to_string(),
+    };
+    shared.events.report_error(message);
+    Ok(JsValue::undefined())
+}
+
+fn native_take_host(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let shared = shared_of(ctx)?;
+    let pending = shared.events.pending_host.borrow_mut().take();
+    match pending {
+        Some((t, e)) => Ok(JsArray::from_iter([t.into(), e.into()], ctx).into()),
+        None => Ok(JsValue::undefined()),
+    }
+}
+
+/// The listeners of `recv` an invocation for `ty` and `capturing` calls (cloned: removal during
+/// the dispatch does not disturb the walk, the `removed` flag says who is gone).
+fn snapshot(shared: &Rc<Shared>, recv: &Recv, ty: &str, capturing: bool) -> Vec<Listener> {
+    event_handlers::ensure_for_dispatch(shared, recv, ty);
+    read_list(shared, recv, |list| {
+        list.iter()
+            .filter(|l| &*l.ty == ty && l.capture == capturing)
+            .cloned()
+            .collect()
+    })
+}
+
+/// The next callback to call (`[callback, this, kind]`), or `undefined` when the dispatch is
+/// over. `prev` is what the previous callback returned.
+fn native_step(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let shared = shared_of(ctx)?;
+    let prev = args.first().cloned().unwrap_or_default();
+    // The frame is taken off the stack while it works, so nothing below can reach it twice.
+    let Some(mut frame) = shared.events.frames.borrow_mut().pop() else {
+        return Ok(JsValue::undefined());
+    };
+    let out = step_frame(&shared, ctx, &mut frame, &prev);
+    shared.events.frames.borrow_mut().push(frame);
+    out
+}
+
+fn step_frame(
+    shared: &Rc<Shared>,
+    ctx: &mut Context,
+    f: &mut Frame,
+    prev: &JsValue,
+) -> JsResult<JsValue> {
+    let event = f.event.clone();
+    let ev = event.downcast_ref::<EventData>().ok_or_else(illegal)?;
+    if std::mem::take(&mut f.last_handler) && prev.as_boolean() == Some(false) {
+        // An event handler returned `false`: `preventDefault()` (HTML, "event handler processing
+        // algorithm"; handlers are never passive).
+        ev.cancel();
+    }
+    ev.st.borrow_mut().in_passive = false;
+    loop {
+        while f.pos < f.snap.len() {
+            if ev.st.borrow().stop_imm {
+                f.snap.clear();
+                f.pos = 0;
+                break;
+            }
+            let l = f.snap[f.pos].clone();
+            f.pos += 1;
+            if l.removed.get() {
+                continue;
+            }
+            if l.once
+                && let Some(cur) = &f.cur
+            {
+                remove_listener(shared, cur, &l.removed);
+            }
+            let (callback, this, kind): (JsObject, JsValue, i32) = match &l.cb {
+                Cb::Func(c) => (c.clone(), f.current_target.clone(), 0),
+                Cb::Object(o) => (o.clone(), o.clone().into(), 1),
+                Cb::Handler(cell) => match event_handlers::resolve(shared, ctx, cell)? {
+                    Some(c) => {
+                        f.last_handler = true;
+                        (c, f.current_target.clone(), 0)
+                    }
+                    None => continue,
+                },
+            };
+            ev.st.borrow_mut().in_passive = l.passive;
+            return Ok(
+                JsArray::from_iter([callback.into(), this, JsValue::from(kind)], ctx).into(),
+            );
+        }
+        // The next invocation.
+        if ev.st.borrow().stop {
+            return Ok(JsValue::undefined());
+        }
+        let n = f.path.len();
+        if f.next_inv >= 2 * n {
+            return Ok(JsValue::undefined());
+        }
+        let s = f.next_inv;
+        f.next_inv += 1;
+        let (idx, capturing) = if s < n {
+            (n - 1 - s, true)
+        } else {
+            (s - n, false)
+        };
+        let phase = if idx == 0 {
+            2
+        } else if capturing {
+            1
+        } else if ev.st.borrow().bubbles {
+            3
+        } else {
+            continue;
+        };
+        let ty = {
+            let mut st = ev.st.borrow_mut();
+            st.phase = phase;
+            st.ty.clone()
+        };
+        let recv = f.path[idx].clone();
+        f.snap = snapshot(shared, &recv, &ty, capturing);
+        f.pos = 0;
+        if f.snap.is_empty() {
+            f.cur = Some(recv);
+            continue;
+        }
+        let current = recv_object(shared, &recv)?;
+        *ev.current.borrow_mut() = current.as_object();
+        f.current_target = current;
+        f.cur = Some(recv);
+    }
+}
+
+/// `event.composedPath()`: the path of the dispatch the event is in, empty outside one.
+pub(super) fn composed_path(
+    shared: &Rc<Shared>,
+    event: &JsObject,
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let path: Option<Vec<Recv>> = shared
+        .events
+        .frames
+        .borrow()
+        .iter()
+        .rev()
+        .find(|f| JsObject::equals(&f.event, event))
+        .map(|f| f.path.clone());
+    let mut items = Vec::new();
+    for r in path.unwrap_or_default() {
+        items.push(recv_object(shared, &r)?);
+    }
+    Ok(JsArray::from_iter(items, ctx).into())
+}
+
+// ---- the host entry ----
+
+/// What a trusted event is dispatched at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostTarget {
+    /// A node of the attached document (a stale one makes the dispatch an error).
+    Node(NodeId),
+    /// `window`.
+    Window,
+}
+
+/// Whether any item of `path` has a listener (or an `on*` content attribute) for `ty`.
+fn any_listener(shared: &Rc<Shared>, path: &[Recv], ty: &str) -> bool {
+    path.iter().any(|r| {
+        event_handlers::ensure_for_dispatch(shared, r, ty);
+        read_list(shared, r, |list| list.iter().any(|l| &*l.ty == ty))
+    })
+}
+
+/// Prepares a trusted event: returns whether script has to run at all (some target on the path
+/// has a listener for it). If so the target and the event object are queued for
+/// [`HOST_ENTRY`].
+pub(super) fn prepare_host(
+    shared: &Rc<Shared>,
+    ctx: &mut Context,
+    target: HostTarget,
+    event: &event_types::HostEvent,
+) -> JsResult<bool> {
+    let recv = match target {
+        HostTarget::Node(id) => {
+            read(shared, id, |_| ())?;
+            Recv::Key(Tk::Node(id))
+        }
+        HostTarget::Window => Recv::Key(Tk::Window),
+    };
+    let path = build_path(shared, &recv, &event.type_)?;
+    if !any_listener(shared, &path, &event.type_) {
+        return Ok(false);
+    }
+    let target_obj = recv_object(shared, &recv)?
+        .as_object()
+        .ok_or_else(illegal)?;
+    let event_obj = event_types::create_host_event(shared, ctx, event)?;
+    *shared.events.pending_host.borrow_mut() = Some((target_obj, event_obj));
+    Ok(true)
+}

@@ -103,6 +103,8 @@ pub(crate) struct PointerState {
     link: Option<Url>,
     /// The press in progress: button and the link it started on.
     pub(crate) press: Option<(PointerButton, Option<NodeId>)>,
+    /// The element a primary press hit: where the `click` event of the release is rooted.
+    down_element: Option<NodeId>,
     /// The link inside a frame the press started on: the iframes down to its frame, and the `<a>`.
     frame_press: Option<(Vec<NodeId>, NodeId)>,
     /// The checkbox or radio a primary press started on (see the `forms` module).
@@ -195,8 +197,8 @@ impl View {
                 x,
                 y,
                 button,
-                modifiers: _,
-            } => self.pointer_down(x, y, button),
+                modifiers,
+            } => self.pointer_down(x, y, button, modifiers),
             E::PointerUp {
                 x,
                 y,
@@ -223,6 +225,15 @@ impl View {
         self.forms_drag(x, y);
         let target = self.pointer_target(x, y);
         self.set_hover(target.as_ref().map(|t| t.element));
+        if let Some(t) = &target {
+            self.dom_mouse(
+                "mousemove",
+                t.element,
+                (x, y),
+                PointerButton::Primary,
+                Modifiers::default(),
+            );
+        }
         self.set_frame_pointer(
             PointerKind::Hover,
             target.as_ref().and_then(|t| t.frame.as_ref()),
@@ -230,7 +241,7 @@ impl View {
         self.report_pointer(target.as_ref());
     }
 
-    fn pointer_down(&mut self, x: f32, y: f32, button: PointerButton) {
+    fn pointer_down(&mut self, x: f32, y: f32, button: PointerButton, modifiers: Modifiers) {
         // A scrollbar is above the content: the press is its own, whatever is under it.
         if self.scrollbar_press(x, y, button == PointerButton::Primary) {
             self.pointer.press = None;
@@ -244,6 +255,12 @@ impl View {
             PointerKind::Hover,
             target.as_ref().and_then(|t| t.frame.as_ref()),
         );
+        // Script sees the press first; canceling it keeps the press from moving focus or
+        // starting a selection (the context menu below is not affected).
+        let pressed = match &target {
+            Some(t) => self.dom_mouse("mousedown", t.element, (x, y), button, modifiers),
+            None => true,
+        };
         if button == PointerButton::Secondary {
             // The context menu is the embedder's: no selection change, focus, `:active`, form or
             // link handling. Sent on press (the Linux convention); the release does nothing.
@@ -256,12 +273,15 @@ impl View {
             self.report_pointer(target.as_ref());
             return;
         }
-        self.selection_press(x, y, button);
-        self.focus_for_press(
-            target.as_ref().map(|t| t.element),
-            target.as_ref().and_then(|t| t.frame.as_ref()),
-        );
+        if pressed {
+            self.selection_press(x, y, button);
+            self.focus_for_press(
+                target.as_ref().map(|t| t.element),
+                target.as_ref().and_then(|t| t.frame.as_ref()),
+            );
+        }
         if button == PointerButton::Primary {
+            self.pointer.down_element = target.as_ref().map(|t| t.element);
             self.set_active(target.as_ref().map(|t| t.element));
             self.set_frame_pointer(
                 PointerKind::Active,
@@ -292,14 +312,32 @@ impl View {
             PointerKind::Hover,
             target.as_ref().and_then(|t| t.frame.as_ref()),
         );
+        // Script sees `mouseup`, then the `click`; a canceled click keeps every default action
+        // of the click (toggle, button, details, image document, link) from running.
+        let mut clicked = true;
+        if let Some(t) = &target {
+            self.dom_mouse("mouseup", t.element, (x, y), button, modifiers);
+            if button == PointerButton::Primary {
+                let down = self.pointer.down_element.take();
+                clicked = self.dom_click(down, t.element, (x, y), modifiers);
+            }
+        }
         if button == PointerButton::Primary {
+            self.pointer.down_element = None;
             self.set_active(None);
             self.set_frame_pointer(PointerKind::Active, None);
-            self.forms_release(target.as_ref().map(|t| t.element));
-            self.details_release(x, y);
-            let pressed = self.pointer.image_press.take();
-            if let Some(t) = &target {
-                self.image_document_click(pressed, t.element);
+            if clicked {
+                self.forms_release(target.as_ref().map(|t| t.element));
+                self.details_release(x, y);
+                let pressed = self.pointer.image_press.take();
+                if let Some(t) = &target {
+                    self.image_document_click(pressed, t.element);
+                }
+            } else {
+                // Forget the press without acting on it.
+                self.forms_release(None);
+                self.pointer.details_press = None;
+                self.pointer.image_press = None;
             }
         }
         let (press, frame_press) = match self.pointer.press {
@@ -312,7 +350,9 @@ impl View {
         self.report_pointer(target.as_ref());
         let (link, frame_link) = target.map_or((None, None), |t| (t.link, t.frame_link));
         // Released over the link it was pressed on: a click.
-        if let (Some(pressed), Some((node, url))) = (press, link)
+        if !clicked {
+            // The page canceled the click.
+        } else if let (Some(pressed), Some((node, url))) = (press, link)
             && pressed == node
         {
             self.activate_link(node, url, button, modifiers);

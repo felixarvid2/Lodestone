@@ -1395,6 +1395,21 @@ these facts:
     dropped"; 4 KiB per console message and per `ScriptError` message (cut at a character
     boundary, `...` appended). Conversion of a message stops at the cap, so one huge argument is
     not copied whole.
+  - Events (`lode-js` `dom/events.rs`, `lodestone::dom_events`): listeners are stored per node
+    (keyed by `NodeId`, traced by the collector, dropped when the host frees the node) and per
+    standalone `EventTarget`. Caps: `MAX_LISTENERS_PER_TARGET` = 1024 and `MAX_LISTENERS_TOTAL` =
+    100 000 per context (`addEventListener` past either throws `QuotaExceededError`),
+    `MAX_DISPATCH_DEPTH` = 16 nested `dispatchEvent` calls (`QuotaExceededError`),
+    `MAX_EVENT_TYPE_BYTES` = 256 per listener type, `MAX_PENDING_REPORTS` = 64 listener
+    exceptions queued for the host between two takes (the rest are only counted). Listeners run
+    in bytecode under the same loop, recursion, stack and deadline limits as any script (a runaway
+    listener ends scripting for the page) and count against the 5 s page time. A listener's
+    exception becomes a `ScriptError` and dispatch goes on. Handler content attributes
+    (`onclick="..."`) compile lazily through the intrinsic `Function` constructor, under the same
+    source size and nesting caps, and only when the page's CSP allows inline script (otherwise
+    one `ResourceBlocked` with `Destination::Script`). A listener that captures the detached node
+    it is registered on forms a cycle the collector cannot see through the host-owned store: the
+    node and its listeners stay until the context is dropped (bounded by the caps above).
   - Timers a script sets (512 live, as in `LoopLimits`) stay queued and **never fire** yet: the
     loop's clock does not move and nothing runs the loop after the parse. Running them from
     `pump` is the task "timers and the frame loop", which must add its own caps (tasks per pump,

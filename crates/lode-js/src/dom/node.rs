@@ -163,7 +163,10 @@ fn set_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
             .with_message("the element has too many attributes")
             .into());
     }
-    doc.set_attribute(id, &name, value);
+    doc.set_attribute(id, &name, value.clone());
+    drop(doc);
+    // An `on*` content attribute replaces the event handler.
+    super::event_handlers::attribute_changed(&shared, id, &name, Some(&value));
     Ok(JsValue::undefined())
 }
 
@@ -175,6 +178,8 @@ fn remove_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
         return Err(shared.stale());
     }
     doc.remove_attribute(id, &name);
+    drop(doc);
+    super::event_handlers::attribute_changed(&shared, id, &name, None);
     Ok(JsValue::undefined())
 }
 

@@ -12,7 +12,7 @@ use boa_engine::object::ConstructorBuilder;
 use boa_engine::property::Attribute;
 use boa_engine::{Context, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction};
 
-use super::{Builder, Protos, collections, errors, lookup, node, tree};
+use super::{Builder, Protos, collections, errors, event_handlers, events, lookup, node, tree};
 
 /// A defined interface: its global constructor and its prototype.
 pub(super) struct Interface {
@@ -58,20 +58,28 @@ fn define(
 /// Builds every interface and returns the prototypes the wrappers use.
 pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
     let dom_exception = errors::install(ctx)?;
-    let node = define(ctx, "Node", None, node::node_members)?;
+    // `EventTarget` and the event interfaces; `Node` and `window` inherit from `EventTarget`.
+    let (event_target, event_protos) = events::install_interfaces(ctx)?;
+    let node = define(ctx, "Node", Some(&event_target), node::node_members)?;
     let character_data = define(ctx, "CharacterData", Some(&node), tree::child_node_members)?;
     let element = define(ctx, "Element", Some(&node), |b| {
         node::element_members(b);
         lookup::element_members(b);
         tree::child_node_members(b);
     })?;
-    let html_element = define(ctx, "HTMLElement", Some(&element), |_| {})?;
+    let html_element = define(
+        ctx,
+        "HTMLElement",
+        Some(&element),
+        event_handlers::handler_members,
+    )?;
     let text = define(ctx, "Text", Some(&character_data), |_| {})?;
     let comment = define(ctx, "Comment", Some(&character_data), |_| {})?;
     let document = define(ctx, "Document", Some(&node), |b| {
         node::document_members(b);
         lookup::document_members(b);
         tree::document_members(b);
+        event_handlers::handler_members(b);
     })?;
     let doctype = define(ctx, "DocumentType", Some(&node), tree::child_node_members)?;
     let html_collection = define(
@@ -92,5 +100,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         dom_exception,
         html_collection: html_collection.proto,
         node_list: node_list.proto,
+        event_target: event_target.proto,
+        events: event_protos,
     })
 }

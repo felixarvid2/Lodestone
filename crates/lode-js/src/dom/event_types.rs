@@ -1,0 +1,901 @@
+//! The event interfaces: `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`,
+//! `FocusEvent` and `InputEvent` (DOM Standard §2.2; UI Events; Clipboard and Input Events).
+//!
+//! One native type, [`EventData`], backs every event object; its [`Kind`] says which interface
+//! the object is an instance of, so a getter of `MouseEvent.prototype` on a plain `Event` throws
+//! `Illegal invocation`. Constructors read their dictionary as WebIDL says (members in
+//! alphabetical order, parent dictionaries first) and honour `new.target`, so `class X extends
+//! Event` works. The members implemented are the basic ones; the full key table of
+//! `KeyboardEvent`, `getModifierState`, `pageX`/`offsetX`, `movementX`, `PointerEvent`,
+//! `WheelEvent`, `SubmitEvent` and `initCustomEvent` are not.
+//!
+//! The host creates trusted events with [`HostEvent`] ([`crate::JsContext::dispatch_event`]).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use boa_engine::object::ConstructorBuilder;
+use boa_engine::property::Attribute;
+use boa_engine::{
+    Context, JsData, JsObject, JsResult, JsString, JsValue, NativeFunction, js_string,
+};
+use boa_gc::{Finalize, GcRefCell, Trace};
+use lode_dom::NodeId;
+
+use super::events::{self, recv_of_object, shared_of};
+use super::{Native, Shared, getter, illegal, type_error, wrap};
+
+/// Which interface an event object is an instance of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Kind {
+    #[default]
+    Event,
+    Custom,
+    Ui,
+    Mouse,
+    Keyboard,
+    Focus,
+    Input,
+}
+
+impl Kind {
+    /// `UIEvent` or one of its subinterfaces.
+    fn is_ui(self) -> bool {
+        matches!(
+            self,
+            Kind::Ui | Kind::Mouse | Kind::Keyboard | Kind::Focus | Kind::Input
+        )
+    }
+
+    fn has_modifiers(self) -> bool {
+        matches!(self, Kind::Mouse | Kind::Keyboard)
+    }
+}
+
+/// The plain-data state of an event.
+#[derive(Clone, Debug, Default)]
+pub(super) struct EvState {
+    pub kind: Kind,
+    pub ty: String,
+    pub bubbles: bool,
+    pub cancelable: bool,
+    pub composed: bool,
+    /// The canceled flag (`defaultPrevented`).
+    pub canceled: bool,
+    pub stop: bool,
+    pub stop_imm: bool,
+    pub in_passive: bool,
+    pub dispatching: bool,
+    pub trusted: bool,
+    /// `eventPhase`: 0 none, 1 capturing, 2 at target, 3 bubbling.
+    pub phase: u8,
+    pub time: f64,
+    // UIEvent
+    pub detail: i32,
+    pub view_window: bool,
+    // MouseEvent
+    pub screen_x: f64,
+    pub screen_y: f64,
+    pub client_x: f64,
+    pub client_y: f64,
+    pub button: i16,
+    pub buttons: u16,
+    // MouseEvent and KeyboardEvent
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub meta: bool,
+    // KeyboardEvent
+    pub key: String,
+    pub code: String,
+    pub location: u32,
+    pub repeat: bool,
+    pub composing: bool,
+    // InputEvent
+    pub data: Option<String>,
+    pub input_type: String,
+}
+
+/// The native data of every event object.
+#[derive(Trace, JsData)]
+pub(super) struct EventData {
+    #[unsafe_ignore_trace]
+    pub st: RefCell<EvState>,
+    pub target: GcRefCell<Option<JsObject>>,
+    pub current: GcRefCell<Option<JsObject>>,
+    /// `relatedTarget` of `MouseEvent` and `FocusEvent`.
+    pub related: GcRefCell<Option<JsObject>>,
+    /// `CustomEvent.detail`.
+    pub detail: GcRefCell<JsValue>,
+}
+
+impl Finalize for EventData {}
+
+impl EventData {
+    fn new(st: EvState) -> Self {
+        Self {
+            st: RefCell::new(st),
+            target: GcRefCell::new(None),
+            current: GcRefCell::new(None),
+            related: GcRefCell::new(None),
+            detail: GcRefCell::new(JsValue::null()),
+        }
+    }
+
+    /// `preventDefault()`: sets the canceled flag if the event is cancelable and not in a passive
+    /// listener.
+    pub(super) fn cancel(&self) {
+        let mut st = self.st.borrow_mut();
+        if st.cancelable && !st.in_passive {
+            st.canceled = true;
+        }
+    }
+
+    /// The end of a dispatch (also an aborted one): clears what the standard clears.
+    pub(super) fn finish_dispatch(&self) {
+        {
+            let mut st = self.st.borrow_mut();
+            st.dispatching = false;
+            st.phase = 0;
+            st.stop = false;
+            st.stop_imm = false;
+            st.in_passive = false;
+        }
+        *self.current.borrow_mut() = None;
+    }
+}
+
+/// The prototypes of the event interfaces.
+pub(super) struct EventProtos {
+    pub event: JsObject,
+    pub custom: JsObject,
+    pub ui: JsObject,
+    pub mouse: JsObject,
+    pub keyboard: JsObject,
+    pub focus: JsObject,
+    pub input: JsObject,
+}
+
+impl EventProtos {
+    fn of(&self, k: Kind) -> &JsObject {
+        match k {
+            Kind::Event => &self.event,
+            Kind::Custom => &self.custom,
+            Kind::Ui => &self.ui,
+            Kind::Mouse => &self.mouse,
+            Kind::Keyboard => &self.keyboard,
+            Kind::Focus => &self.focus,
+            Kind::Input => &self.input,
+        }
+    }
+}
+
+// ---- the host's description of a trusted event ----
+
+/// Which interface a trusted event is created as.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HostEventKind {
+    /// A plain `Event` (`submit`, `reset`, `load`, `DOMContentLoaded`).
+    #[default]
+    Event,
+    /// A `MouseEvent` (`click`, `mousedown`, `mouseup`, `mousemove`).
+    Mouse,
+    /// A `KeyboardEvent` (`keydown`, `keyup`).
+    Keyboard,
+    /// A `FocusEvent` (`focus`, `blur`).
+    Focus,
+}
+
+/// A trusted event the host dispatches ([`crate::JsContext::dispatch_event`]): plain data, no
+/// engine handle. Members that do not belong to the `kind` are ignored.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HostEvent {
+    pub kind: HostEventKind,
+    /// The event type, for example `"click"`.
+    pub type_: String,
+    pub bubbles: bool,
+    pub cancelable: bool,
+    /// `UIEvent.detail` (the click count for mouse events).
+    pub detail: i32,
+    pub client_x: f64,
+    pub client_y: f64,
+    pub screen_x: f64,
+    pub screen_y: f64,
+    pub button: i16,
+    pub buttons: u16,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub meta: bool,
+    /// `KeyboardEvent.key`, `code`, `location` and `repeat`.
+    pub key: String,
+    pub code: String,
+    pub location: u32,
+    pub repeat: bool,
+    /// `relatedTarget` of a mouse or focus event.
+    pub related: Option<NodeId>,
+}
+
+impl HostEvent {
+    /// A plain event of `type_`.
+    pub fn new(type_: &str, bubbles: bool, cancelable: bool) -> Self {
+        Self {
+            type_: type_.to_owned(),
+            bubbles,
+            cancelable,
+            ..Self::default()
+        }
+    }
+}
+
+/// Builds the event object of a [`HostEvent`] (trusted).
+pub(super) fn create_host_event(
+    shared: &Rc<Shared>,
+    _ctx: &mut Context,
+    h: &HostEvent,
+) -> JsResult<JsObject> {
+    let kind = match h.kind {
+        HostEventKind::Event => Kind::Event,
+        HostEventKind::Mouse => Kind::Mouse,
+        HostEventKind::Keyboard => Kind::Keyboard,
+        HostEventKind::Focus => Kind::Focus,
+    };
+    let related = match h.related {
+        Some(id) if matches!(kind, Kind::Mouse | Kind::Focus) => wrap(shared, id)?.as_object(),
+        _ => None,
+    };
+    let mut st = EvState {
+        kind,
+        ty: h.type_.clone(),
+        bubbles: h.bubbles,
+        cancelable: h.cancelable,
+        trusted: true,
+        time: shared.events.now_ms(),
+        ..EvState::default()
+    };
+    if kind.is_ui() {
+        st.detail = h.detail;
+        st.view_window = true;
+    }
+    if kind == Kind::Mouse {
+        st.client_x = h.client_x;
+        st.client_y = h.client_y;
+        st.screen_x = h.screen_x;
+        st.screen_y = h.screen_y;
+        st.button = h.button;
+        st.buttons = h.buttons;
+    }
+    if kind.has_modifiers() {
+        st.ctrl = h.ctrl;
+        st.shift = h.shift;
+        st.alt = h.alt;
+        st.meta = h.meta;
+    }
+    if kind == Kind::Keyboard {
+        st.key = h.key.clone();
+        st.code = h.code.clone();
+        st.location = h.location;
+        st.repeat = h.repeat;
+    }
+    let data = EventData::new(st);
+    *data.related.borrow_mut() = related;
+    Ok(JsObject::from_proto_and_data(
+        shared.protos.events.of(kind).clone(),
+        data,
+    ))
+}
+
+// ---- receivers ----
+
+fn with_event<R>(this: &JsValue, f: impl FnOnce(&EventData) -> R) -> JsResult<R> {
+    let o = this.as_object().ok_or_else(illegal)?;
+    let d = o.downcast_ref::<EventData>().ok_or_else(illegal)?;
+    Ok(f(&d))
+}
+
+/// [`with_event`] for a receiver whose interface satisfies `ok`.
+fn with_kind<R>(
+    this: &JsValue,
+    ok: fn(Kind) -> bool,
+    f: impl FnOnce(&EventData, &mut EvState) -> R,
+) -> JsResult<R> {
+    with_event(this, |e| {
+        let mut st = e.st.borrow_mut();
+        if ok(st.kind) {
+            Ok(f(e, &mut st))
+        } else {
+            Err(illegal())
+        }
+    })?
+}
+
+fn js_str(s: &str) -> JsValue {
+    JsString::from(s).into()
+}
+
+fn obj_or_null(o: &GcRefCell<Option<JsObject>>) -> JsValue {
+    o.borrow().clone().map_or_else(JsValue::null, JsValue::from)
+}
+
+// ---- constructors ----
+
+fn required_type(args: &[JsValue], iface: &str, ctx: &mut Context) -> JsResult<String> {
+    if args.is_empty() {
+        return Err(type_error(format!(
+            "Failed to construct '{iface}': 1 argument required, but only 0 present."
+        )));
+    }
+    Ok(args[0].to_string(ctx)?.to_std_string_escaped())
+}
+
+/// The dictionary argument at `i`: `None` for `undefined`/`null`, the object, or a `TypeError`.
+fn dict_arg(args: &[JsValue], i: usize, iface: &str) -> JsResult<Option<JsObject>> {
+    match args.get(i) {
+        None => Ok(None),
+        Some(v) if v.is_null_or_undefined() => Ok(None),
+        Some(v) => v.as_object().map(Some).ok_or_else(|| {
+            type_error(format!(
+                "Failed to construct '{iface}': parameter {} is not of type 'dictionary'.",
+                i + 1
+            ))
+        }),
+    }
+}
+
+/// A dictionary member, `None` when the dictionary is absent or the member `undefined`.
+fn member(d: &Option<JsObject>, name: &str, ctx: &mut Context) -> JsResult<Option<JsValue>> {
+    let Some(d) = d else { return Ok(None) };
+    let v = d.get(JsString::from(name), ctx)?;
+    Ok((!v.is_undefined()).then_some(v))
+}
+
+fn bool_member(d: &Option<JsObject>, name: &str, ctx: &mut Context) -> JsResult<bool> {
+    Ok(member(d, name, ctx)?.is_some_and(|v| v.to_boolean()))
+}
+
+fn num_member(d: &Option<JsObject>, name: &str, ctx: &mut Context) -> JsResult<f64> {
+    match member(d, name, ctx)? {
+        Some(v) => v.to_number(ctx),
+        None => Ok(0.0),
+    }
+}
+
+fn str_member(d: &Option<JsObject>, name: &str, ctx: &mut Context) -> JsResult<Option<String>> {
+    match member(d, name, ctx)? {
+        Some(v) => Ok(Some(v.to_string(ctx)?.to_std_string_escaped())),
+        None => Ok(None),
+    }
+}
+
+fn event_init(d: &Option<JsObject>, st: &mut EvState, ctx: &mut Context) -> JsResult<()> {
+    st.bubbles = bool_member(d, "bubbles", ctx)?;
+    st.cancelable = bool_member(d, "cancelable", ctx)?;
+    st.composed = bool_member(d, "composed", ctx)?;
+    Ok(())
+}
+
+fn ui_init(
+    shared: &Rc<Shared>,
+    d: &Option<JsObject>,
+    st: &mut EvState,
+    ctx: &mut Context,
+) -> JsResult<()> {
+    if let Some(v) = member(d, "detail", ctx)? {
+        st.detail = v.to_i32(ctx)?;
+    }
+    if let Some(v) = member(d, "view", ctx)?
+        && !v.is_null()
+    {
+        // `Window?`: only the global object is accepted.
+        let ok = v
+            .as_object()
+            .is_some_and(|o| JsObject::equals(&o, shared.events.global()));
+        if !ok {
+            return Err(type_error(
+                "Failed to construct 'UIEvent': member view is not of type 'Window'.",
+            ));
+        }
+        st.view_window = true;
+    }
+    Ok(())
+}
+
+fn modifier_init(d: &Option<JsObject>, st: &mut EvState, ctx: &mut Context) -> JsResult<()> {
+    st.alt = bool_member(d, "altKey", ctx)?;
+    st.ctrl = bool_member(d, "ctrlKey", ctx)?;
+    st.meta = bool_member(d, "metaKey", ctx)?;
+    st.shift = bool_member(d, "shiftKey", ctx)?;
+    Ok(())
+}
+
+/// `relatedTarget`: `EventTarget?`.
+fn related_member(
+    shared: &Rc<Shared>,
+    d: &Option<JsObject>,
+    iface: &str,
+    ctx: &mut Context,
+) -> JsResult<Option<JsObject>> {
+    let Some(v) = member(d, "relatedTarget", ctx)? else {
+        return Ok(None);
+    };
+    if v.is_null() {
+        return Ok(None);
+    }
+    match v.as_object() {
+        Some(o) if recv_of_object(shared, &o).is_some() => Ok(Some(o)),
+        _ => Err(type_error(format!(
+            "Failed to construct '{iface}': member relatedTarget is not of type 'EventTarget'."
+        ))),
+    }
+}
+
+/// The prototype for `new_target` (or the interface's own when `new.target.prototype` is not an
+/// object).
+fn proto_for(
+    shared: &Rc<Shared>,
+    new_target: &JsValue,
+    kind: Kind,
+    iface: &str,
+    ctx: &mut Context,
+) -> JsResult<JsObject> {
+    let target = new_target
+        .as_object()
+        .filter(JsObject::is_constructor)
+        .ok_or_else(|| {
+            type_error(format!(
+                "Failed to construct '{iface}': Please use the 'new' operator"
+            ))
+        })?;
+    Ok(
+        match target.get(js_string!("prototype"), ctx)?.as_object() {
+            Some(p) => p,
+            None => shared.protos.events.of(kind).clone(),
+        },
+    )
+}
+
+fn construct(
+    kind: Kind,
+    iface: &str,
+    new_target: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let shared = shared_of(ctx)?;
+    let proto = proto_for(&shared, new_target, kind, iface, ctx)?;
+    let ty = required_type(args, iface, ctx)?;
+    let d = dict_arg(args, 1, iface)?;
+    let mut st = EvState {
+        kind,
+        ty,
+        time: shared.events.now_ms(),
+        ..EvState::default()
+    };
+    event_init(&d, &mut st, ctx)?;
+    let mut related = None;
+    let mut detail = JsValue::null();
+    match kind {
+        Kind::Event => {}
+        Kind::Custom => {
+            if let Some(v) = member(&d, "detail", ctx)? {
+                detail = v;
+            }
+        }
+        Kind::Ui | Kind::Mouse | Kind::Keyboard | Kind::Focus | Kind::Input => {
+            ui_init(&shared, &d, &mut st, ctx)?;
+            match kind {
+                Kind::Mouse => {
+                    modifier_init(&d, &mut st, ctx)?;
+                    if let Some(v) = member(&d, "button", ctx)? {
+                        st.button = v.to_i32(ctx)? as i16;
+                    }
+                    if let Some(v) = member(&d, "buttons", ctx)? {
+                        st.buttons = v.to_u32(ctx)? as u16;
+                    }
+                    st.client_x = num_member(&d, "clientX", ctx)?;
+                    st.client_y = num_member(&d, "clientY", ctx)?;
+                    related = related_member(&shared, &d, iface, ctx)?;
+                    st.screen_x = num_member(&d, "screenX", ctx)?;
+                    st.screen_y = num_member(&d, "screenY", ctx)?;
+                }
+                Kind::Keyboard => {
+                    modifier_init(&d, &mut st, ctx)?;
+                    st.code = str_member(&d, "code", ctx)?.unwrap_or_default();
+                    st.composing = bool_member(&d, "isComposing", ctx)?;
+                    st.key = str_member(&d, "key", ctx)?.unwrap_or_default();
+                    if let Some(v) = member(&d, "location", ctx)? {
+                        st.location = v.to_u32(ctx)?;
+                    }
+                    st.repeat = bool_member(&d, "repeat", ctx)?;
+                }
+                Kind::Focus => {
+                    related = related_member(&shared, &d, iface, ctx)?;
+                }
+                Kind::Input => {
+                    st.data = match member(&d, "data", ctx)? {
+                        Some(v) if !v.is_null() => Some(v.to_string(ctx)?.to_std_string_escaped()),
+                        _ => None,
+                    };
+                    st.input_type = str_member(&d, "inputType", ctx)?.unwrap_or_default();
+                    st.composing = bool_member(&d, "isComposing", ctx)?;
+                }
+                _ => {}
+            }
+        }
+    }
+    let data = EventData::new(st);
+    *data.related.borrow_mut() = related;
+    *data.detail.borrow_mut() = detail;
+    Ok(JsObject::from_proto_and_data(proto, data).into())
+}
+
+// ---- Event ----
+
+const PHASES: [(&str, i32); 4] = [
+    ("NONE", 0),
+    ("CAPTURING_PHASE", 1),
+    ("AT_TARGET", 2),
+    ("BUBBLING_PHASE", 3),
+];
+
+fn event_members(b: &mut ConstructorBuilder<'_>) {
+    for (name, v) in PHASES {
+        b.static_property(JsString::from(name), v, Attribute::ENUMERABLE);
+        b.property(JsString::from(name), v, Attribute::ENUMERABLE);
+    }
+    getter(b, "type", |this, _, _| {
+        with_event(this, |e| js_str(&e.st.borrow().ty))
+    });
+    getter(b, "target", |this, _, _| {
+        with_event(this, |e| obj_or_null(&e.target))
+    });
+    getter(b, "srcElement", |this, _, _| {
+        with_event(this, |e| obj_or_null(&e.target))
+    });
+    getter(b, "currentTarget", |this, _, _| {
+        with_event(this, |e| obj_or_null(&e.current))
+    });
+    getter(b, "eventPhase", |this, _, _| {
+        with_event(this, |e| JsValue::from(i32::from(e.st.borrow().phase)))
+    });
+    getter(b, "bubbles", |this, _, _| {
+        with_event(this, |e| JsValue::from(e.st.borrow().bubbles))
+    });
+    getter(b, "cancelable", |this, _, _| {
+        with_event(this, |e| JsValue::from(e.st.borrow().cancelable))
+    });
+    getter(b, "composed", |this, _, _| {
+        with_event(this, |e| JsValue::from(e.st.borrow().composed))
+    });
+    getter(b, "defaultPrevented", |this, _, _| {
+        with_event(this, |e| JsValue::from(e.st.borrow().canceled))
+    });
+    getter(b, "isTrusted", |this, _, _| {
+        with_event(this, |e| JsValue::from(e.st.borrow().trusted))
+    });
+    getter(b, "timeStamp", |this, _, _| {
+        with_event(this, |e| JsValue::from(e.st.borrow().time))
+    });
+    super::accessor(
+        b,
+        "returnValue",
+        |this, _, _| with_event(this, |e| JsValue::from(!e.st.borrow().canceled)),
+        |this, args, _| {
+            with_event(this, |e| {
+                // Setting it to `false` is `preventDefault()`; `true` does nothing.
+                if args.first().is_some_and(|v| !v.to_boolean()) {
+                    e.cancel();
+                }
+                JsValue::undefined()
+            })
+        },
+    );
+    super::accessor(
+        b,
+        "cancelBubble",
+        |this, _, _| with_event(this, |e| JsValue::from(e.st.borrow().stop)),
+        |this, args, _| {
+            with_event(this, |e| {
+                if args.first().is_some_and(JsValue::to_boolean) {
+                    e.st.borrow_mut().stop = true;
+                }
+                JsValue::undefined()
+            })
+        },
+    );
+    method(b, "stopPropagation", 0, |this, _, _| {
+        with_event(this, |e| {
+            e.st.borrow_mut().stop = true;
+            JsValue::undefined()
+        })
+    });
+    method(b, "stopImmediatePropagation", 0, |this, _, _| {
+        with_event(this, |e| {
+            let mut st = e.st.borrow_mut();
+            st.stop = true;
+            st.stop_imm = true;
+            JsValue::undefined()
+        })
+    });
+    method(b, "preventDefault", 0, |this, _, _| {
+        with_event(this, |e| {
+            e.cancel();
+            JsValue::undefined()
+        })
+    });
+    method(b, "composedPath", 0, |this, _, ctx| {
+        let shared = shared_of(ctx)?;
+        let obj = this.as_object().ok_or_else(illegal)?;
+        obj.downcast_ref::<EventData>().ok_or_else(illegal)?;
+        events::composed_path(&shared, &obj, ctx)
+    });
+    // `initEvent` (legacy): re-initialises an event that is not being dispatched.
+    method(b, "initEvent", 1, |this, args, ctx| {
+        if args.is_empty() {
+            return Err(type_error(
+                "Failed to execute 'initEvent' on 'Event': 1 argument required, but only 0 present.",
+            ));
+        }
+        let ty = args[0].to_string(ctx)?.to_std_string_escaped();
+        let bubbles = args.get(1).is_some_and(JsValue::to_boolean);
+        let cancelable = args.get(2).is_some_and(JsValue::to_boolean);
+        with_event(this, |e| {
+            let mut st = e.st.borrow_mut();
+            if !st.dispatching {
+                st.ty = ty;
+                st.bubbles = bubbles;
+                st.cancelable = cancelable;
+                st.canceled = false;
+                st.stop = false;
+                st.stop_imm = false;
+                st.trusted = false;
+            }
+            JsValue::undefined()
+        })
+    });
+}
+
+fn method(b: &mut ConstructorBuilder<'_>, name: &'static str, len: usize, f: Native) {
+    super::method(b, name, len, f);
+}
+
+// ---- subinterfaces ----
+
+fn custom_event_members(b: &mut ConstructorBuilder<'_>) {
+    getter(b, "detail", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Custom,
+            |e, _| e.detail.borrow().clone(),
+        )
+    });
+}
+
+fn ui_event_members(b: &mut ConstructorBuilder<'_>) {
+    getter(b, "view", |this, _, ctx| {
+        let shared = shared_of(ctx)?;
+        with_kind(this, Kind::is_ui, |_, st| {
+            if st.view_window {
+                shared.events.global().clone().into()
+            } else {
+                JsValue::null()
+            }
+        })
+    });
+    getter(b, "detail", |this, _, _| {
+        with_kind(this, Kind::is_ui, |_, st| JsValue::from(st.detail))
+    });
+}
+
+macro_rules! mouse_num {
+    ($b:expr, $name:literal, $field:ident) => {
+        getter($b, $name, |this, _, _| {
+            with_kind(this, |k| k == Kind::Mouse, |_, st| JsValue::from(st.$field))
+        });
+    };
+}
+
+macro_rules! modifier {
+    ($b:expr, $name:literal, $field:ident) => {
+        getter($b, $name, |this, _, _| {
+            with_kind(this, Kind::has_modifiers, |_, st| JsValue::from(st.$field))
+        });
+    };
+}
+
+fn mouse_event_members(b: &mut ConstructorBuilder<'_>) {
+    mouse_num!(b, "screenX", screen_x);
+    mouse_num!(b, "screenY", screen_y);
+    mouse_num!(b, "clientX", client_x);
+    mouse_num!(b, "clientY", client_y);
+    getter(b, "button", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Mouse,
+            |_, st| JsValue::from(i32::from(st.button)),
+        )
+    });
+    getter(b, "buttons", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Mouse,
+            |_, st| JsValue::from(i32::from(st.buttons)),
+        )
+    });
+    modifier!(b, "ctrlKey", ctrl);
+    modifier!(b, "shiftKey", shift);
+    modifier!(b, "altKey", alt);
+    modifier!(b, "metaKey", meta);
+    getter(b, "relatedTarget", |this, _, _| {
+        with_kind(this, |k| k == Kind::Mouse, |e, _| obj_or_null(&e.related))
+    });
+}
+
+fn keyboard_event_members(b: &mut ConstructorBuilder<'_>) {
+    for (name, v) in [
+        ("DOM_KEY_LOCATION_STANDARD", 0),
+        ("DOM_KEY_LOCATION_LEFT", 1),
+        ("DOM_KEY_LOCATION_RIGHT", 2),
+        ("DOM_KEY_LOCATION_NUMPAD", 3),
+    ] {
+        b.static_property(JsString::from(name), v, Attribute::ENUMERABLE);
+        b.property(JsString::from(name), v, Attribute::ENUMERABLE);
+    }
+    getter(b, "key", |this, _, _| {
+        with_kind(this, |k| k == Kind::Keyboard, |_, st| js_str(&st.key))
+    });
+    getter(b, "code", |this, _, _| {
+        with_kind(this, |k| k == Kind::Keyboard, |_, st| js_str(&st.code))
+    });
+    getter(b, "location", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Keyboard,
+            |_, st| JsValue::from(st.location),
+        )
+    });
+    getter(b, "repeat", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Keyboard,
+            |_, st| JsValue::from(st.repeat),
+        )
+    });
+    getter(b, "isComposing", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Keyboard,
+            |_, st| JsValue::from(st.composing),
+        )
+    });
+    modifier!(b, "ctrlKey", ctrl);
+    modifier!(b, "shiftKey", shift);
+    modifier!(b, "altKey", alt);
+    modifier!(b, "metaKey", meta);
+}
+
+fn focus_event_members(b: &mut ConstructorBuilder<'_>) {
+    getter(b, "relatedTarget", |this, _, _| {
+        with_kind(this, |k| k == Kind::Focus, |e, _| obj_or_null(&e.related))
+    });
+}
+
+fn input_event_members(b: &mut ConstructorBuilder<'_>) {
+    getter(b, "data", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Input,
+            |_, st| st.data.as_deref().map_or_else(JsValue::null, js_str),
+        )
+    });
+    getter(b, "inputType", |this, _, _| {
+        with_kind(this, |k| k == Kind::Input, |_, st| js_str(&st.input_type))
+    });
+    getter(b, "isComposing", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Input,
+            |_, st| JsValue::from(st.composing),
+        )
+    });
+}
+
+/// Defines one constructible interface below `parent` (`None` for `Event`).
+fn define(
+    ctx: &mut Context,
+    name: &'static str,
+    ctor: NativeFunction,
+    length: usize,
+    parent: Option<(&JsObject, &JsObject)>,
+    members: fn(&mut ConstructorBuilder<'_>),
+) -> JsResult<(JsObject, JsObject)> {
+    let mut b = ConstructorBuilder::new(ctx, ctor);
+    b.name(name).length(length);
+    if let Some((pctor, pproto)) = parent {
+        b.inherit(Some(pproto.clone()))
+            .custom_prototype(Some(pctor.clone()));
+    }
+    members(&mut b);
+    let c = b.build();
+    let ctor: JsObject = c.constructor();
+    ctx.register_global_property(
+        JsString::from(name),
+        ctor.clone(),
+        Attribute::WRITABLE | Attribute::CONFIGURABLE,
+    )?;
+    Ok((ctor, c.prototype()))
+}
+
+/// Defines the event interfaces and returns their prototypes.
+pub(super) fn install(ctx: &mut Context) -> JsResult<EventProtos> {
+    macro_rules! ctor {
+        ($kind:expr, $name:literal) => {
+            NativeFunction::from_fn_ptr(|nt, args, ctx| construct($kind, $name, nt, args, ctx))
+        };
+    }
+    let (event_c, event_p) = define(
+        ctx,
+        "Event",
+        ctor!(Kind::Event, "Event"),
+        1,
+        None,
+        event_members,
+    )?;
+    let (_, custom_p) = define(
+        ctx,
+        "CustomEvent",
+        ctor!(Kind::Custom, "CustomEvent"),
+        1,
+        Some((&event_c, &event_p)),
+        custom_event_members,
+    )?;
+    let (ui_c, ui_p) = define(
+        ctx,
+        "UIEvent",
+        ctor!(Kind::Ui, "UIEvent"),
+        1,
+        Some((&event_c, &event_p)),
+        ui_event_members,
+    )?;
+    let (_, mouse_p) = define(
+        ctx,
+        "MouseEvent",
+        ctor!(Kind::Mouse, "MouseEvent"),
+        1,
+        Some((&ui_c, &ui_p)),
+        mouse_event_members,
+    )?;
+    let (_, keyboard_p) = define(
+        ctx,
+        "KeyboardEvent",
+        ctor!(Kind::Keyboard, "KeyboardEvent"),
+        1,
+        Some((&ui_c, &ui_p)),
+        keyboard_event_members,
+    )?;
+    let (_, focus_p) = define(
+        ctx,
+        "FocusEvent",
+        ctor!(Kind::Focus, "FocusEvent"),
+        1,
+        Some((&ui_c, &ui_p)),
+        focus_event_members,
+    )?;
+    let (_, input_p) = define(
+        ctx,
+        "InputEvent",
+        ctor!(Kind::Input, "InputEvent"),
+        1,
+        Some((&ui_c, &ui_p)),
+        input_event_members,
+    )?;
+    Ok(EventProtos {
+        event: event_p,
+        custom: custom_p,
+        ui: ui_p,
+        mouse: mouse_p,
+        keyboard: keyboard_p,
+        focus: focus_p,
+        input: input_p,
+    })
+}

@@ -7,7 +7,7 @@ Last updated: 2026-12-08
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope). Most of
   the scope of **M2 (static web)** and **M3 (interactive static web)** from
   [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md) is implemented (phase 6 below; networking is opt-in in the
-  shell). Next: **M4 (scripted basics)**, phase 7: inline classic scripts run only behind the opt-in `EngineConfig::scripting` flag (off by default); timers, events and the DOM APIs are still to do.
+  shell). Next: **M4 (scripted basics)**, phase 7: inline classic scripts run only behind the opt-in `EngineConfig::scripting` flag (off by default); timers and most DOM APIs are still to do; trusted DOM events (click, mouse, key, focus, submit, reset, DOMContentLoaded, load) reach listeners and on* attributes (J3).
 - Test results (2026-12-08, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4429 passed, 0
   failed, 0 ignored. Per crate: lode-css 835, lode-dom 64, lode-fuzz 31, lode-html 111,
   lode-layout 923, lode-net 236, lode-image 11, lode-paint 407, lode-text 68, lode-js 66,
@@ -24,7 +24,7 @@ Last updated: 2026-12-08
 | 4 | Layout | **Implemented** (minimal scope; block and inline layout) |
 | 5 | Paint and render (tiny-skia; wgpu evaluation later) | **Implemented** (minimal scope; CPU only) |
 | 6 | Resource loading, navigation, input, security boundaries | **Implemented** (partial; M3.0 to M3.12 done, including the phase 6 security review M3.12). Loading: async navigation, redirects, MIME sniffing, session history, `http(s)` through `http-client` (the shell enables the network only with `--allow-network`), external style sheets and `@import`, images (PNG, JPEG, GIF first frame, WebP), web fonts (WOFF, WOFF2), an opt-in memory HTTP cache and cookie jar, CSP, CORS and `Referrer-Policy` (partial), mixed content blocking. Input: hit testing, focus and keyboard navigation, `:hover`/`:active`/`:focus-visible` from real state, scroll containers and overlay scrollbars, text selection, form controls with GET and POST submission, find in page, zoom, `<iframe>` (parts 1 to 3c and 3f to 3h). Not done: HTTP `Content-Type` charsets, SVG images, `multipart/form-data`, clipboard and download handling in the shell, `<iframe>` parts 3d, 3e and 3i. See [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md) |
-| 7 | JavaScript (evaluate Boa; DOM bindings) | **Partial**. The Boa gate (D11) passed with caveats; `lodestone` runs inline classic `<script>` elements while parsing behind `EngineConfig::scripting` (off by default, D16) with a minimal `console`, error events and the core DOM bindings (D17: interfaces, lookup, selectors, tree mutation). Not done: external scripts, timers firing, events, the rest of the DOM API, the sandbox |
+| 7 | JavaScript (evaluate Boa; DOM bindings) | **Partial**. The Boa gate (D11) passed with caveats; `lodestone` runs inline classic `<script>` elements while parsing behind `EngineConfig::scripting` (off by default, D16) with a minimal `console`, error events and the core DOM bindings (D17: interfaces, lookup, selectors, tree mutation). Events: EventTarget, Event and the mouse/keyboard/focus/input/custom interfaces, listeners and on* handlers, input dispatch with preventDefault (J3). Not done: external scripts, timers firing, the rest of the DOM API, the sandbox |
 | 8 | Ferrite integration (opt-in engine after M3, see D14) | **Planned** (not started; the phase 6 security review it waits on is done) |
 
 ## Milestone 1: minimal pipeline
@@ -1886,7 +1886,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   #1A73E8`). Enter on a focused link activates it like a click (Ctrl/Meta+Enter: new view). No
   `FocusChanged` event (`View::focused_id` instead). **Implemented** (partial). Not done: text input,
   `accesskey`, `autofocus`, `target` names other than `_blank` (the `target` of `<base>` is ignored),
-  `rel=noopener`, drag and drop, touch, context menus. Dynamic event dispatch to scripts needs phase 7.
+  `rel=noopener`, drag and drop, touch, context menus. Event dispatch to scripts: see the scripting entries (J3).
   Downloads: **Implemented** (`crates/lodestone/src/download.rs`). A document response with `Content-Disposition:
   attachment` (HTML too; `inline` is ignored), or of a type the engine cannot render (the old `NotRenderable`
   case, images included until image documents land), and an `<a download>` link activated by click or Enter

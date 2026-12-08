@@ -56,7 +56,7 @@
 //! scrolling; rendering to an RGBA frame; hit testing ([`View::hit_test`]); `http(s)` documents through
 //! an embedder [`Fetcher`] (with redirects and MIME sniffing), an optional built-in error page
 //! ([`EngineConfig::error_pages`]), pointer input (hover, cursor, link clicks; see
-//! [`InputEvent`]). keyboard input (scroll keys, focus, Tab, Enter on links), form control editing and toggling (see the `forms` module), form submission, reset and `<label>` activation (see the `submit` module). Not yet: event dispatch. JavaScript only behind the opt-in [`EngineConfig::scripting`] (inline classic scripts, see the `script` module). Subresources: `<img>` (`data:`, `file:`) and external stylesheets
+//! [`InputEvent`]). keyboard input (scroll keys, focus, Tab, Enter on links), form control editing and toggling (see the `forms` module), form submission, reset and `<label>` activation (see the `submit` module). Events reach scripts (see the `dom_events` module). JavaScript only behind the opt-in [`EngineConfig::scripting`] (inline classic scripts, see the `script` module). Subresources: `<img>` (`data:`, `file:`) and external stylesheets
 //! (`<link rel=stylesheet>`, `@import`; `data:`, `file:` and the fetcher; `http(s)` sheets load on the worker pool in deferred mode,
 //! see `docs/design/PHASE6_NETWORK_INPUT.md` M3.6).
 
@@ -65,6 +65,7 @@ mod context;
 mod crossorigin;
 mod csp;
 mod details;
+mod dom_events;
 mod download;
 mod favicon;
 mod find;
@@ -937,7 +938,6 @@ struct Page {
     policy: Option<Arc<dyn ResourcePolicy>>,
     /// The page's script state (`None` unless [`EngineConfig::scripting`] was on at the build),
     /// kept for the life of the page: its context holds the timers script set while parsing.
-    #[allow(dead_code)]
     script: Option<script::ScriptHost>,
     /// Console and error events of the scripts that ran while the page was built, reported by
     /// the commit.
@@ -1845,7 +1845,12 @@ impl View {
 
     pub fn send_input(&mut self, event: InputEvent) {
         match event {
-            InputEvent::Text { text } => self.text_input(&text),
+            InputEvent::Text { text } => {
+                // A canceled `keydown` swallows the text of its key.
+                if !self.dom_text_suppressed() {
+                    self.text_input(&text);
+                }
+            }
             InputEvent::Wheel { delta_y } => self.scroll_page_by(delta_y),
             InputEvent::WheelAt {
                 x,
@@ -2249,6 +2254,7 @@ impl View {
     /// Queues `LoadFinished` if it was held back for images.
     fn release_load_finished(&mut self) {
         if let Some((nav, url)) = self.load_finished_waiting.take() {
+            self.dom_fire_load();
             self.events.push_back(ViewEvent::LoadFinished { nav, url });
         }
     }
@@ -2796,6 +2802,7 @@ impl View {
             if self.pending_subresources() > 0 {
                 self.load_finished_waiting = Some((nav, url));
             } else {
+                self.dom_fire_load();
                 self.events.push_back(ViewEvent::LoadFinished { nav, url });
             }
         }

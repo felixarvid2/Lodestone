@@ -43,6 +43,15 @@
 //! the page still renders. A thrown error, a syntax error, a source over the size limit and a
 //! recursion or stack limit are ordinary [`ViewEvent::ScriptError`]s and the next script runs.
 //!
+//! # Events
+//!
+//! The view dispatches trusted DOM events (clicks, keys, focus, `submit`, `reset`,
+//! `DOMContentLoaded`, `load`) through [`ScriptHost::dispatch`]; see the `dom_events` module for
+//! which input produces which event. A page whose scripts never ran still gets a context when its
+//! markup has `on*` handler attributes, so that `<button onclick="...">` works. Listener
+//! exceptions are `ScriptError`s, a handler blocked by the CSP is the page's one `ResourceBlocked`
+//! for scripts, and dispatch is under the page's script time budget like any script.
+//!
 //! Timers a script sets stay in the event loop and never fire yet: the loop's clock does not
 //! move and nothing calls it after the parse. Running them is the task "timers and the frame
 //! loop".
@@ -53,6 +62,7 @@ use std::time::{Duration, Instant};
 
 use lode_dom::{Document, NodeData, NodeId};
 use lode_js::console::{MAX_MESSAGE_BYTES, truncate_message};
+use lode_js::dom::{HostEvent, HostTarget};
 use lode_js::{
     ConsoleLevel, EventLoop, JsError, LimitKind, Limits, LoopLimits, QueueError, TaskReport,
 };
@@ -150,6 +160,13 @@ pub(crate) struct ScriptHost {
     disabled: bool,
     blocked_reported: bool,
     limit_noted: bool,
+    /// Whether the page's CSP lets event handler content attributes compile (set when the parse
+    /// is over, when the whole document is known).
+    inline_ok: bool,
+    /// A canceled `keydown` swallows the text that comes with the key until its `keyup`.
+    pub(crate) text_suppressed: bool,
+    /// `load` was dispatched.
+    pub(crate) load_fired: bool,
 }
 
 impl std::fmt::Debug for ScriptHost {
@@ -228,6 +245,17 @@ pub(crate) fn classify(doc: &Document, script: NodeId) -> Kind {
     Kind::Inline(source)
 }
 
+/// Whether any element of `doc` has an event handler content attribute (`onclick`, ...).
+fn has_handler_attribute(doc: &Document) -> bool {
+    doc.descendants(doc.root()).any(|n| {
+        doc.element(n).is_some_and(|e| {
+            e.attrs
+                .iter()
+                .any(|a| lode_js::dom::is_handler_attribute(&a.name))
+        })
+    })
+}
+
 impl ScriptHost {
     pub(crate) fn new(header_csp: Csp) -> Self {
         ScriptHost {
@@ -241,6 +269,9 @@ impl ScriptHost {
             disabled: false,
             blocked_reported: false,
             limit_noted: false,
+            inline_ok: true,
+            text_suppressed: false,
+            load_fired: false,
         }
     }
 
@@ -330,6 +361,15 @@ impl ScriptHost {
             }
         };
         if let Err(e) = result {
+            self.note_error(e, poisoned);
+        }
+        self.check_budget();
+    }
+
+    /// What a script that ended with `e` means for the page: a runaway ends scripting, anything
+    /// else is a script error.
+    fn note_error(&mut self, e: JsError, poisoned: bool) {
+        {
             let runaway = match &e {
                 JsError::DeadlineExceeded | JsError::Poisoned => Some("deadline exceeded"),
                 JsError::LimitExceeded(LimitKind::LoopIteration) => {
@@ -356,6 +396,10 @@ impl ScriptHost {
                 None => self.out.error(e.to_string()),
             }
         }
+    }
+
+    /// Ends scripting when the page has used up its script time.
+    fn check_budget(&mut self) {
         if !self.disabled && self.spent > MAX_PAGE_SCRIPT_TIME {
             self.disabled = true;
             self.out.error(format!(
@@ -369,7 +413,26 @@ impl ScriptHost {
     /// The parse is over: collects the wrappers script no longer reaches, so their pins on the
     /// document are released while the document is leased in. A no-op for a page whose scripts
     /// never ran.
+    ///
+    /// Before that: the page's CSP decides whether `on*` attributes may compile; a page that has
+    /// such attributes gets its context here if no script made one; and `DOMContentLoaded` is
+    /// dispatched at the document (it bubbles to `window`).
     pub(crate) fn finish(&mut self, doc: &mut Document) {
+        self.inline_ok = crate::csp::csp_so_far(doc, &self.header_csp).allows_inline_script();
+        if self.el.is_none()
+            && !self.disabled
+            && has_handler_attribute(doc)
+            && self.event_loop().is_none()
+        {
+            return;
+        }
+        let Some(el) = self.el.as_ref() else { return };
+        if el.is_poisoned() {
+            return;
+        }
+        let event = HostEvent::new("DOMContentLoaded", true, false);
+        let root = doc.root();
+        self.dispatch(doc, HostTarget::Node(root), &event);
         let cell = self.cell.clone();
         let Some(el) = self.el.as_mut() else { return };
         if el.is_poisoned() {
@@ -377,6 +440,57 @@ impl ScriptHost {
         }
         let _lease = Lease::new(&cell, doc);
         el.js_mut().collect_garbage();
+    }
+
+    /// Dispatches the trusted `event` at `target` of `doc` and returns whether it was **not**
+    /// canceled (`true` too when nothing ran: no context, scripting ended). Listener exceptions
+    /// and a blocked handler are queued as events; the time spent counts against the page's
+    /// script budget, and a runaway listener ends scripting like a runaway script.
+    pub(crate) fn dispatch(
+        &mut self,
+        doc: &mut Document,
+        target: HostTarget,
+        event: &HostEvent,
+    ) -> bool {
+        if self.disabled {
+            return true;
+        }
+        let cell = self.cell.clone();
+        let inline_ok = self.inline_ok;
+        let Some(el) = self.el.as_mut() else {
+            return true;
+        };
+        if el.is_poisoned() {
+            return true;
+        }
+        let start = Instant::now();
+        let (result, reports) = {
+            let _lease = Lease::new(&cell, doc);
+            let js = el.js_mut();
+            js.set_inline_handlers_allowed(inline_ok);
+            let result = js.dispatch_event(target, event);
+            (result, js.take_event_reports())
+        };
+        let poisoned = el.is_poisoned();
+        self.spent += start.elapsed();
+        for message in reports.errors {
+            self.out.error(message);
+        }
+        if reports.handler_blocked && !std::mem::replace(&mut self.blocked_reported, true) {
+            self.out
+                .events
+                .borrow_mut()
+                .push(ScriptEvent::InlineBlocked);
+        }
+        let allowed = match result {
+            Ok(allowed) => allowed,
+            Err(e) => {
+                self.note_error(e, poisoned);
+                true
+            }
+        };
+        self.check_budget();
+        allowed
     }
 }
 

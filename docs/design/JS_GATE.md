@@ -291,11 +291,48 @@ See `crates/lodestone/src/script.rs` and D16 in [../DECISIONS.md](../DECISIONS.m
 `src` scripts, `async` / `defer`, modules, scripts in `<iframe>` and XHTML documents, running
 timers (they stay queued), and everything in the next list.
 
+### Events (J3)
+
+`EventTarget` sits above `Node.prototype` (and is the prototype of `window`); it is constructible.
+`addEventListener` takes `capture`, `once` and `passive` (`signal` is ignored: there is no
+`AbortSignal`), ignores duplicates (same type, callback and capture) and accepts `handleEvent`
+objects; `removeEventListener` and `dispatchEvent` follow the DOM standard: capture from `window`
+down, at target, bubble up (`window` is on the path of any attached node and of `document`,
+except `load`), the listener list is cloned per target so removals during dispatch take effect
+and additions do not, `once` listeners are removed before they run, `stopPropagation`,
+`stopImmediatePropagation`, `preventDefault` (a no-op for non-cancelable events and inside
+`passive` listeners), `cancelBubble` and `returnValue`, `composedPath`, and re-dispatching an event
+that is being dispatched throws `InvalidStateError`. Event interfaces: `Event`, `CustomEvent`,
+`UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent` (constructors read their
+dictionaries as WebIDL does and subclass through `new.target`). `isTrusted` is a prototype getter
+(a deviation: it is an own, unforgeable property in browsers).
+
+Listeners live in a host-side store keyed by `NodeId` (a node's wrapper may be collected and made
+again; the listeners stay) and are traced by the collector; a store entry is dropped when the
+host frees the node. The dispatch loop is a small JavaScript driver, so every listener is called
+from bytecode and runs under the loop limits, recursion limit and deadline of the evaluation that
+started it; the host starts it through `JsContext::dispatch_event`, which does nothing (and
+creates no wrapper) when no listener or handler attribute is on the event's path. `on*`
+properties and content attributes (`click`, `mousedown`, `mouseup`, `mousemove`, `keydown`,
+`keyup`, `focus`, `blur`, `submit`, `reset`, `load`; `<body>` reflects `onload`, `onfocus`,
+`onblur` to `window`) are listeners of a special kind that keep their place in registration
+order; an attribute compiles on first dispatch or read as `function (event) { ... }` and
+`return false` cancels. Caps and the CSP rule are in SECURITY_MODEL.md. Known limits: a listener
+that captures the detached node it is registered on keeps both until the context is dropped;
+`timeStamp` counts from the context's creation, not from the page's time origin.
+
+`lodestone` turns input into events (see `crates/lodestone/src/dom_events.rs` for the table):
+`mousedown`, `mouseup`, `click`, `mousemove`, `keydown`, `keyup`, `focus`, `blur`, `submit`,
+`reset`, `DOMContentLoaded` and `load`, and `preventDefault` cancels the engine's own action
+(link following, toggles, form submission and reset, focus on press, the text of a key). The
+`click` of a checkbox is dispatched before it toggles and a canceled click leaves it as it was.
+
 ### What does not exist
 
-`<script src>` fetching, `async` / `defer` ordering and modules, events and
-listeners (`EventTarget`, `addEventListener`, dispatch; the guide says where `EventTarget` goes),
-`DocumentFragment` and `template.content`, `Attr` and `attributes`, `ownerDocument`,
+`<script src>` fetching, `async` / `defer` ordering and modules, `AbortSignal` (so no `signal`
+option of `addEventListener`), `SubmitEvent`, `mouseover` / `mouseout` / `mouseenter` /
+`mouseleave` / `focusin` / `focusout` / `input` / `change` / `scroll` events, `wheel` and touch
+events, `DocumentFragment` and `template.content`, `Attr` and `attributes`, `ownerDocument`,
 `parentElement`, `childNodes`, `children`, `lastChild`, `previousSibling`, `cloneNode`, `contains`,
 `matches`, `closest`, `innerHTML`, `id` / `className` / `classList`, style access,
 `document.body` / `head` / `title`, named access on collections, `Object.keys` on collections,
