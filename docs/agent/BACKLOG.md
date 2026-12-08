@@ -1464,8 +1464,27 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   `crates/lodestone/tests/iframes_scrollbars.rs` (both axes and the corner gap, paging and
   proportional drags, `overflow: hidden`, `scrollbar-width`, `scrollbar-color`, the frame's
   viewport bar above its containers' bars, 1 500 containers).
-- [ ] `<iframe>` part 3e: selection and find inside a frame: a selection in a frame's document
-  (drag and keyboard) and find searching the frames in tree order.
+- [x] `<iframe>` part 3e (split into 3e-1 and 3e-2: the combined change was too large after one
+  failed run): selection and find inside a frame.
+- [x] `<iframe>` part 3e-1: a selection in a frame's document: a primary press or drag selects
+  its rendered text (the char boundary nearest the pointer; double click a word, triple click a
+  block), Ctrl or Meta + A selects all of the document that has a selection or the focus and + C
+  copies it, only one document selects at a time (the page's, a form field's or one frame's), the
+  highlight is painted in the frame, and `context_info`, `selected_text` and `has_selection` report
+  it; a nested frame selects its innermost document.
+  Done: the selection core in `crates/lodestone/src/selection.rs` is now free functions over
+  `(document, styles, painted layout, hit map)` (`highlight_colors`, `compute_marks`, `apply_marks`,
+  `selection_text`, `select_all_range`, `selection_contains`, `pick_selection`), shared by the page
+  and frames. `FrameDoc` owns a selection and its selection marks; `FrameSet` routes a press, a
+  drag (which stops extending when the pointer leaves its frame, a documented simplification),
+  Ctrl or Meta + A / C, and clears every other document's selection; the view tracks the frame of
+  the drag and picks the document Ctrl+A / C act on. 12 tests in
+  `crates/lodestone/tests/iframes_selection.rs`.
+- [ ] `<iframe>` part 3e-2: find searching the page's and every frame's rendered text in tree
+  order (a frame's matches sit at its `<iframe>`), counting them together, highlighting each
+  document's share in its own display list, revealing the active match through the frame's scroll
+  containers and its own scroll and then the page's around the outermost `<iframe>`, and Next /
+  Previous wrapping across the page and all frames.
 - [x] `<iframe>` part 3f: a frame's own `@font-face` web fonts, loaded for the frame's document
   and waited for like the page's.
   Done (wave 42, I3): a frame's faces load on the worker pool through the frame's policy, base

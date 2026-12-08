@@ -39,8 +39,8 @@
 //! `FocusChanged` event: the design does not name one; [`View::focused_id`] reports the state.
 //! Form controls (`input`, `textarea`, `select`, `button`) are focusable too. Not done:
 //! `accesskey`, `autofocus`, focus following a removed element, `tabindex` on scroll containers
-//! (as focus targets), arrow-key navigation between focusable elements, and selection, find and
-//! form keys in a frame's document.
+//! (as focus targets), arrow-key navigation between focusable elements, and selection in a
+//! frame's document (Ctrl or Meta + A selects all of it, + C copies it).
 
 use std::collections::{HashMap, HashSet};
 
@@ -249,12 +249,16 @@ impl View {
             return;
         }
         // A frame's document focused by the keyboard takes the keys (part 3c); only one
-        // document has focus.
+        // document has focus. Selection keys act on the document that has a selection or the
+        // focus (Ctrl or Meta + A and + C), then the frame takes the rest.
         if self
             .page
             .as_ref()
             .is_some_and(|p| !page_focused(p) && p.subframes.has_focus())
         {
+            if self.selection_key(key, modifiers) {
+                return;
+            }
             self.frame_key(key, modifiers);
             return;
         }

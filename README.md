@@ -94,7 +94,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - No sandbox. The engine runs in a single process.
 - Loads are synchronous. Input: wheel scrolling and pointer events (hover, `:hover` / `:active`,
   cursor, link clicks, new-view requests); keyboard scrolling, Tab / Shift+Tab focus over links and `tabindex` elements with
-  `:focus` / `:focus-visible` / `:focus-within` and a focus ring, and Enter on a focused link (also inside an `<iframe>`, with its own focus sequence, scroll keys and link rules), and typing into a focused form control (see below); there is
+  `:focus` / `:focus-visible` / `:focus-within` and a focus ring, and Enter on a focused link (also inside an `<iframe>`, with its own focus sequence, scroll keys and link rules), text selection in the page or in an `<iframe>`'s document (drag, double / triple click, Ctrl+A / C; only one document selects at a time), and typing into a focused form control (see below); there is
   with scripting on, clicks, mouse moves, keys, focus, `submit` and `reset` reach listeners and `on*` attributes and `preventDefault` cancels the default action. `View::hit_test` finds the topmost element under a point, including inline
   elements and links, and honours `pointer-events` (no `opacity: 0` targets).
 - Form controls: `<input>` (text-like types, checkbox, radio, buttons, hidden), `<textarea>`,

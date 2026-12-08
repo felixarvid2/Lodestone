@@ -176,6 +176,7 @@ use url::Url;
 use crate::net::{ResourceDecision, ResourcePolicy, ResourceRequest, WakeHub, WorkerPool};
 use crate::referrer::NavReferrer;
 use crate::scrollbar::BarHit;
+use crate::selection::{self, Selection};
 use crate::{Page, base_url, csp, details, fonts, images, referrer, scroll, stylesheets};
 
 /// Deepest nesting of frames: the page's frames are level 1, their frames level 2, and so on.
@@ -449,6 +450,11 @@ struct FrameDoc {
     /// The frame's bars, in the frame's document coordinates; their items are the last items
     /// of `list`, so they paint above the frame's content.
     bars: Vec<crate::scrollbar::Bar>,
+    /// The text selection of the frame's document (see the `selection` module); only one
+    /// document of the page and its frames has one.
+    selection: Option<Selection>,
+    /// Some fragment of `layout` carries a selection mark that must be cleared.
+    selection_marked: bool,
 }
 
 /// The pointer state a frame's document keeps (see the module documentation).
@@ -660,6 +666,181 @@ impl FrameSet {
         } else {
             slot.doc.as_mut()?.frames.frame_mut(rest)
         }
+    }
+
+    /// Makes `sel` the selection of the frame at `path` and clears the selection of every
+    /// other document (a collapsed selection counts as none). Returns whether a frame changed.
+    pub(crate) fn set_selection(&mut self, path: &[NodeId], sel: Option<Selection>) -> bool {
+        let mut changed = false;
+        for (iframe, slot) in self.slots.iter_mut() {
+            let Some(frame) = slot.doc.as_mut() else {
+                continue;
+            };
+            match path.split_first() {
+                Some((first, rest)) if first == iframe && rest.is_empty() => {
+                    changed |= frame.set_selection(sel);
+                    changed |= frame.frames.clear_selection();
+                }
+                Some((first, rest)) if first == iframe => {
+                    changed |= frame.set_selection(None);
+                    changed |= frame.frames.set_selection(rest, sel);
+                }
+                _ => {
+                    changed |= frame.set_selection(None);
+                    changed |= frame.frames.clear_selection();
+                }
+            }
+        }
+        changed
+    }
+
+    /// Clears the selection of every frame's document. Returns whether any changed.
+    pub(crate) fn clear_selection(&mut self) -> bool {
+        self.set_selection(&[], None)
+    }
+
+    /// Whether some frame's document has a selection (not collapsed).
+    pub(crate) fn has_selection(&self) -> bool {
+        self.selection_path().is_some()
+    }
+
+    /// The iframes from the page down to a frame whose document has a selection or a
+    /// collapsed selection (the one a press left there).
+    pub(crate) fn selection_target_path(&self) -> Option<Vec<NodeId>> {
+        for (iframe, slot) in &self.slots {
+            let Some(frame) = slot.doc.as_ref() else {
+                continue;
+            };
+            if frame.selection.is_some() {
+                return Some(vec![*iframe]);
+            }
+            if let Some(mut path) = frame.frames.selection_target_path() {
+                let mut full = vec![*iframe];
+                full.append(&mut path);
+                return Some(full);
+            }
+        }
+        None
+    }
+
+    /// The iframes from the page down to the frame whose document has a selection.
+    pub(crate) fn selection_path(&self) -> Option<Vec<NodeId>> {
+        for (iframe, slot) in &self.slots {
+            let Some(frame) = slot.doc.as_ref() else {
+                continue;
+            };
+            if frame.selection.is_some_and(|s| !s.is_collapsed()) {
+                return Some(vec![*iframe]);
+            }
+            if let Some(mut path) = frame.frames.selection_path() {
+                let mut full = vec![*iframe];
+                full.append(&mut path);
+                return Some(full);
+            }
+        }
+        None
+    }
+
+    /// The selection of the frame at `path` (not necessarily not collapsed).
+    pub(crate) fn selection_at_path(&self, path: &[NodeId]) -> Option<Selection> {
+        self.frame_at(path).and_then(|frame| frame.selection)
+    }
+
+    /// The selected text of the frame at `path` (see [`FrameDoc::selection_text`]).
+    pub(crate) fn selection_text_at(&self, path: &[NodeId]) -> Option<String> {
+        self.frame_at(path).map(FrameDoc::selection_text)
+    }
+
+    /// All selectable text of the frame at `path`, as a selection.
+    pub(crate) fn select_all_range(&self, path: &[NodeId]) -> Option<Selection> {
+        self.frame_at(path).and_then(FrameDoc::select_all_range)
+    }
+
+    /// What a pointer at `local` (relative to the border box of the outer iframe `node`)
+    /// selects in the innermost frame under it: the iframes down to that frame and the
+    /// selection (see [`selection::pick_selection`]).
+    pub(crate) fn selection_pick(
+        &self,
+        node: NodeId,
+        local: (f32, f32),
+        exact: bool,
+        clicks: u32,
+    ) -> Option<(Vec<NodeId>, Selection)> {
+        if !self.inside(node, local) {
+            return None;
+        }
+        let slot = self.slots.get(&node)?;
+        let frame = slot.doc.as_ref()?;
+        let (x, y) = (local.0 - slot.inset.0, local.1 - slot.inset.1);
+        let (px, py) = (x, y + frame.scroll_y);
+        if let Some((under, under_local)) = frame.hit_node(px, py)
+            && frame.frames.inside(under, under_local)
+            && let Some((path, sel)) =
+                frame
+                    .frames
+                    .selection_pick(under, under_local, exact, clicks)
+        {
+            let mut full = vec![node];
+            full.extend(path);
+            return Some((full, sel));
+        }
+        frame
+            .pick_selection(px, py, exact, clicks)
+            .map(|sel| (vec![node], sel))
+    }
+
+    /// What a pointer at `local` of the frame at `path` (in that frame's document px, as
+    /// [`FrameSet::point_in_frame`] gives it) selects in that frame alone.
+    pub(crate) fn pick_selection_at(
+        &self,
+        path: &[NodeId],
+        local: (f32, f32),
+        exact: bool,
+        clicks: u32,
+    ) -> Option<Selection> {
+        self.frame_at(path)
+            .and_then(|frame| frame.pick_selection(local.0, local.1, exact, clicks))
+    }
+
+    /// The point `local` of the innermost frame at `path` (relative to the border box of the
+    /// outer iframe), in that frame's document px (as [`FrameDoc::pick_selection`] takes it);
+    /// `None` when the point leaves the frame.
+    pub(crate) fn point_in_frame(&self, path: &[NodeId], local: (f32, f32)) -> Option<(f32, f32)> {
+        let (first, rest) = path.split_first()?;
+        let slot = self.slots.get(first)?;
+        let frame = slot.doc.as_ref()?;
+        let (x, y) = (local.0 - slot.inset.0, local.1 - slot.inset.1);
+        if x < 0.0 || y < 0.0 || x >= frame.size.width || y >= frame.size.height {
+            return None;
+        }
+        let (px, py) = (x, y + frame.scroll_y);
+        if rest.is_empty() {
+            return Some((px, py));
+        }
+        let (node, node_local) = frame.hit_node(px, py)?;
+        if node != rest[0] {
+            return None;
+        }
+        frame.frames.point_in_frame(rest, node_local)
+    }
+
+    /// The selected text of the innermost frame under `local` when the point is on it.
+    pub(crate) fn selection_text_under(&self, node: NodeId, local: (f32, f32)) -> Option<String> {
+        if !self.inside(node, local) {
+            return None;
+        }
+        let slot = self.slots.get(&node)?;
+        let frame = slot.doc.as_ref()?;
+        let (x, y) = (local.0 - slot.inset.0, local.1 - slot.inset.1);
+        let (px, py) = (x, y + frame.scroll_y);
+        if let Some((under, under_local)) = frame.hit_node(px, py)
+            && frame.frames.inside(under, under_local)
+        {
+            return frame.frames.selection_text_under(under, under_local);
+        }
+        frame
+            .selection_contains(px, py)
+            .then(|| frame.selection_text())
     }
 
     /// The content box of the iframe `node` within its border box `rect` (edges inset by the
@@ -1877,6 +2058,88 @@ impl FrameDoc {
         self.scroll_into_view(cur);
     }
 
+    /// Calls `f` with this frame's layout as painted (its scroll containers and sticky boxes
+    /// applied), so positions match what the frame painted and hit tested.
+    fn with_paint_tree<R>(&self, f: impl FnOnce(&LayoutTree) -> R) -> R {
+        let scrolled = (!self.offsets.is_empty())
+            .then(|| lode_layout::apply_scroll(&self.layout, &self.offsets));
+        let tree = scrolled.as_ref().unwrap_or(&self.layout);
+        if self.has_sticky {
+            let at = Point {
+                x: 0.0,
+                y: self.scroll_y,
+            };
+            f(&lode_layout::apply_sticky(tree, at))
+        } else {
+            f(tree)
+        }
+    }
+
+    /// Sets (or clears) the selection and repaints the display list at the next refresh.
+    /// Returns whether it changed.
+    fn set_selection(&mut self, sel: Option<Selection>) -> bool {
+        if self.selection == sel {
+            return false;
+        }
+        self.selection = sel;
+        self.stale = true;
+        true
+    }
+
+    /// Sets (or clears) the highlight marks of the layout from the selection.
+    fn apply_selection_marks(&mut self) {
+        if self.selection.is_none() && !self.selection_marked {
+            return;
+        }
+        let marks = self.selection.map_or_else(Vec::new, |sel| {
+            selection::compute_marks(&self.document, &self.styles, &self.layout, sel)
+        });
+        self.selection_marked = marks.iter().any(Option::is_some);
+        selection::apply_marks(&mut self.layout, &marks);
+    }
+
+    /// The text of the frame's selection (see the `selection` module).
+    fn selection_text(&self) -> String {
+        match self.selection {
+            Some(sel) => selection::selection_text(&self.document, &self.styles, &self.layout, sel),
+            None => String::new(),
+        }
+    }
+
+    /// All selectable text of this frame, document order first to last.
+    fn select_all_range(&self) -> Option<Selection> {
+        selection::select_all_range(&self.document, &self.styles, &self.layout)
+    }
+
+    /// Whether the frame's selection is not collapsed and the text under the painted point
+    /// `(x, y)` (in the frame's document px) lies within it, ends included.
+    fn selection_contains(&self, x: f32, y: f32) -> bool {
+        let Some(sel) = self.selection else {
+            return false;
+        };
+        let region = self.hits.hit(x, y);
+        self.with_paint_tree(|tree| {
+            selection::selection_contains(&self.document, &self.styles, tree, region, sel, x, y)
+        })
+    }
+
+    /// What a pointer at the painted point `(x, y)` of this frame selects (see
+    /// [`selection::pick_selection`]).
+    fn pick_selection(&self, x: f32, y: f32, exact: bool, clicks: u32) -> Option<Selection> {
+        let region = if exact { self.hits.hit(x, y) } else { None };
+        self.with_paint_tree(|tree| {
+            selection::pick_selection(
+                &self.document,
+                &self.styles,
+                tree,
+                region,
+                (x, y),
+                exact,
+                clicks,
+            )
+        })
+    }
+
     /// The union of the boxes, fragments and text of each element of `wanted`.
     fn element_rects(&self, wanted: &HashSet<NodeId>) -> HashMap<NodeId, Rect> {
         match &self.layout.root {
@@ -2034,6 +2297,8 @@ impl FrameDoc {
             restyle: false,
             show_scrollbars: env.show_scrollbars,
             bars: Vec::new(),
+            selection: None,
+            selection_marked: false,
         };
         frame.refresh_scroll();
         frame
@@ -2156,6 +2421,7 @@ impl FrameDoc {
     }
 
     fn rebuild_paint(&mut self) {
+        self.apply_selection_marks();
         // Scrolled containers first (their content moves), then the sticky boxes, whose
         // scrollport is the frame's viewport at its own scroll offset.
         let scrolled = (!self.offsets.is_empty())

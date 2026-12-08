@@ -79,14 +79,16 @@ pub enum OpenDisposition {
 pub use lode_css::Cursor;
 
 /// What the pointer is over, resolved against the current layout.
-struct Target {
+pub(crate) struct Target {
     /// The innermost element (the parent of a text node).
-    element: NodeId,
+    pub(crate) element: NodeId,
+    /// The point relative to the border box of `element`.
+    pub(crate) local: (f32, f32),
     /// The nearest `a[href]` ancestor-or-self whose URL may be followed.
     link: Option<(NodeId, Url)>,
     /// The point is inside an `<iframe>`'s document: the element under it there (the page's
     /// own `link` is then `None`).
-    frame: Option<FramePoint>,
+    pub(crate) frame: Option<FramePoint>,
     /// The link inside that frame, if any.
     frame_link: Option<FrameLink>,
     cursor: Cursor,
@@ -159,7 +161,7 @@ impl Page {
 impl View {
     /// What is under the viewport point `(x, y)`; `None` outside the viewport or without a
     /// document.
-    fn pointer_target(&self, x: f32, y: f32) -> Option<Target> {
+    pub(crate) fn pointer_target(&self, x: f32, y: f32) -> Option<Target> {
         let page = self.page.as_ref()?;
         let (element, local, text) = self.locate(x, y)?;
         // A point in a frame belongs to the frame's document, never to a link around the iframe.
@@ -181,6 +183,7 @@ impl View {
         };
         Some(Target {
             element,
+            local,
             link,
             frame,
             frame_link,
@@ -274,7 +277,7 @@ impl View {
             return;
         }
         if pressed {
-            self.selection_press(x, y, button);
+            self.selection_press(x, y, button, target.as_ref());
             self.focus_for_press(
                 target.as_ref().map(|t| t.element),
                 target.as_ref().and_then(|t| t.frame.as_ref()),
