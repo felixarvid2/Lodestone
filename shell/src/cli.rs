@@ -27,6 +27,11 @@ Options:
   --no-cache      With --allow-network: turn the in-memory HTTP cache off (the cache
                   follows RFC 9111 as a private cache; reload revalidates; at most 8 MiB
                   per response and 64 MiB in total; nothing is written to disk)
+  --enable-javascript
+                  Run inline classic <script> elements while the page loads (off by default;
+                  console messages and script errors are printed to stderr). Needs --png: the
+                  page loads on a thread with a 256 MiB stack, which a window cannot use. Not a
+                  security boundary: scripts run in this process, so use it on trusted pages
   --system-fonts  Match font-family names against the system's fonts (output then
                   depends on the machine; the default uses only the bundled fonts)
   --bench [N]     Time parse/style/layout/paint/raster on a generated page of N
@@ -59,6 +64,8 @@ pub struct Options {
     pub events: bool,
     /// `--system-fonts`: also use the operating system's fonts.
     pub system_fonts: bool,
+    /// `--enable-javascript`: `EngineConfig::scripting` (headless runs only).
+    pub enable_javascript: bool,
     /// `--allow-network`: give the view an `HttpFetcher`.
     pub allow_network: bool,
     /// `--cookies`: the `HttpFetcher` gets an in-memory cookie jar (needs `--allow-network`).
@@ -96,6 +103,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     let (mut width, mut height, mut scale) = (800u32, 600u32, 1.0f32);
     let (mut full_page, mut events, mut window) = (false, false, false);
     let mut system_fonts = false;
+    let mut enable_javascript = false;
     let mut allow_network = false;
     let mut cookies = false;
     let mut no_cache = false;
@@ -117,6 +125,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             "--window" => window = true,
             "--events" => events = true,
             "--system-fonts" => system_fonts = true,
+            "--enable-javascript" => enable_javascript = true,
             "--allow-network" => allow_network = true,
             "--cookies" => cookies = true,
             "--no-cache" => no_cache = true,
@@ -193,6 +202,16 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     } else if bench_iterations.is_some() {
         return Err("--bench-iterations needs --bench".into());
     }
+    if enable_javascript && png.is_none() {
+        return Err(
+            "--enable-javascript needs --png: a window runs on the main thread, whose stack is \
+             too small for the script engine"
+                .into(),
+        );
+    }
+    if enable_javascript && (bench.is_some() || timings.is_some()) {
+        return Err("--enable-javascript cannot be combined with --bench or --timings".into());
+    }
     if cookies && !allow_network {
         return Err("--cookies needs --allow-network".into());
     }
@@ -241,6 +260,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         full_page,
         events,
         system_fonts,
+        enable_javascript,
         allow_network,
         cookies,
         no_cache,
@@ -292,6 +312,23 @@ mod tests {
             panic!()
         };
         assert!(o.system_fonts);
+    }
+
+    #[test]
+    fn enable_javascript_flag_is_opt_in_and_needs_png() {
+        let Command::Run(o) = parse(&args(&["a.html"])).unwrap() else {
+            panic!()
+        };
+        assert!(!o.enable_javascript);
+        let Command::Run(o) =
+            parse(&args(&["--enable-javascript", "--png", "o.png", "a.html"])).unwrap()
+        else {
+            panic!()
+        };
+        assert!(o.enable_javascript);
+        assert!(parse(&args(&["--enable-javascript", "a.html"])).is_err());
+        assert!(parse(&args(&["--enable-javascript", "--window", "a.html"])).is_err());
+        assert!(parse(&args(&["--enable-javascript", "--bench"])).is_err());
     }
 
     #[test]

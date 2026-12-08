@@ -48,6 +48,106 @@ pub fn fuzz_html(data: &[u8]) {
     // The scripting flag changes how `noscript` is parsed: fuzz that path too.
     let _ =
         lode_html::parse_document_with_options(&text, lode_html::ParserOptions { scripting: true });
+    fuzz_html_script_hook(data);
+}
+
+/// The script hook of the tree builder: at the end of every script element a seeded random
+/// sequence of tree mutations runs (detach, move, re-parent, create, set text and attributes,
+/// free detached nodes), and parsing must go on without a panic. The seed is a hash of the
+/// input, so a failing input reproduces.
+fn fuzz_html_script_hook(data: &[u8]) {
+    use lode_dom::NodeId;
+    let text = String::from_utf8_lossy(data);
+    // Scripts are needed for the hook to run at all: make sure the input has some.
+    let text = if text.contains("</script") {
+        text.into_owned()
+    } else {
+        format!("<script>1</script>{text}<script></script>")
+    };
+    let seed = data.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let mut rng = rng::Rng::new(seed);
+    let mut calls = 0u32;
+    let mut hook = |doc: &mut lode_dom::Document, _script: NodeId| {
+        calls += 1;
+        // The input is hostile too: bound the number of hook calls that mutate.
+        if calls > 200 {
+            return;
+        }
+        let pick = |doc: &lode_dom::Document, rng: &mut rng::Rng| -> Option<NodeId> {
+            let n = doc.len() as u32;
+            (0..4).find_map(|_| doc.id_at(rng.below(n) as usize))
+        };
+        for _ in 0..rng.below(8) {
+            match rng.below(11) {
+                0 => {
+                    if let Some(n) = pick(doc, &mut rng).filter(|n| *n != doc.root()) {
+                        doc.detach(n);
+                    }
+                }
+                1 | 2 => {
+                    if let (Some(a), Some(b)) = (pick(doc, &mut rng), pick(doc, &mut rng)) {
+                        let _ = doc.append_child(a, b);
+                    }
+                }
+                3 => {
+                    let e =
+                        doc.create_element(rng.pick(&["p", "b", "table", "td", "x-y"]), Vec::new());
+                    if let Some(p) = pick(doc, &mut rng) {
+                        let _ = doc.append_child(p, e);
+                    }
+                }
+                4 => {
+                    let t = doc.create_text("t");
+                    if let Some(p) = pick(doc, &mut rng) {
+                        let _ = doc.append_child(p, t);
+                    }
+                }
+                5 => {
+                    if let Some(n) = pick(doc, &mut rng) {
+                        doc.set_attribute(n, "class", "c");
+                    }
+                }
+                6 => {
+                    if let Some(n) = pick(doc, &mut rng) {
+                        doc.set_text(n, "changed");
+                    }
+                }
+                7 => {
+                    for n in [doc.head(), doc.body(), doc.document_element()]
+                        .into_iter()
+                        .flatten()
+                    {
+                        if rng.chance(40) {
+                            doc.detach(n);
+                        }
+                    }
+                }
+                8 => {
+                    let all: Vec<NodeId> = doc.descendants(doc.root()).take(256).collect();
+                    for n in all {
+                        if n != doc.root() && doc.element(n).is_some() && rng.chance(30) {
+                            doc.detach(n);
+                        }
+                    }
+                }
+                9 => {
+                    doc.collect();
+                }
+                _ => {
+                    if let Some(n) = pick(doc, &mut rng) {
+                        doc.remove_attribute(n, "id");
+                    }
+                }
+            }
+        }
+    };
+    let _ = lode_html::parse_document_with_script_hook(
+        &text,
+        lode_html::ParserOptions { scripting: true },
+        &mut hook,
+    );
 }
 
 /// The XML path: the encoding of an XML document, the parse (raw, and inside an XHTML skeleton

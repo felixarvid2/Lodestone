@@ -12,6 +12,7 @@ publish = false
 workspace = true
 
 [dependencies]
+lode-dom.workspace = true
 lode-html.workspace = true
 lode-css.workspace = true
 lode-net.workspace = true

@@ -56,7 +56,7 @@
 //! scrolling; rendering to an RGBA frame; hit testing ([`View::hit_test`]); `http(s)` documents through
 //! an embedder [`Fetcher`] (with redirects and MIME sniffing), an optional built-in error page
 //! ([`EngineConfig::error_pages`]), pointer input (hover, cursor, link clicks; see
-//! [`InputEvent`]). keyboard input (scroll keys, focus, Tab, Enter on links), form control editing and toggling (see the `forms` module), form submission, reset and `<label>` activation (see the `submit` module). Not yet: event dispatch, JavaScript. Subresources: `<img>` (`data:`, `file:`) and external stylesheets
+//! [`InputEvent`]). keyboard input (scroll keys, focus, Tab, Enter on links), form control editing and toggling (see the `forms` module), form submission, reset and `<label>` activation (see the `submit` module). Not yet: event dispatch. JavaScript only behind the opt-in [`EngineConfig::scripting`] (inline classic scripts, see the `script` module). Subresources: `<img>` (`data:`, `file:`) and external stylesheets
 //! (`<link rel=stylesheet>`, `@import`; `data:`, `file:` and the fetcher; `http(s)` sheets load on the worker pool in deferred mode,
 //! see `docs/design/PHASE6_NETWORK_INPUT.md` M3.6).
 
@@ -79,6 +79,7 @@ mod pointer;
 mod referrer;
 mod refresh;
 mod responsive;
+mod script;
 mod scroll;
 mod scrollbar;
 mod selection;
@@ -112,6 +113,7 @@ pub use frames::FrameHit;
 pub use images::ImageStats;
 pub use keyboard::Key;
 pub use lode_html::Encoding;
+pub use lode_js::ConsoleLevel;
 pub use lode_layout::LayoutTimings;
 pub use lode_layout::Rect;
 pub use pointer::{Cursor, Modifiers, OpenDisposition, PointerButton};
@@ -147,6 +149,23 @@ pub struct EngineConfig {
     /// default, so a page renders exactly as its layout says and full-page comparisons do not
     /// get a scrollbar; an embedder with a window turns it on.
     pub show_scrollbars: bool,
+    /// Whether pages run JavaScript: inline classic `<script>` elements of an HTML page run while
+    /// the parser reaches them (see the `script` module and decision D16). Off by default: no
+    /// script context is created, `<noscript>` renders, and nothing about a page changes. With it
+    /// on, documents are parsed with the scripting flag (`<noscript>` content is not rendered),
+    /// `console.log` and friends become [`ViewEvent::Console`] and uncaught errors
+    /// [`ViewEvent::ScriptError`].
+    ///
+    /// **Stack:** the JavaScript parser and VM recurse on the native stack, so an embedder that
+    /// turns this on must create and drive its [`View`]s on a thread with a large stack, **64 MiB
+    /// or more** (the tests use 256 MiB; the memory is reserved, not committed). A default 2 or
+    /// 8 MiB stack can overflow, and a stack overflow aborts the process.
+    ///
+    /// Not a security boundary: script runs in the embedder's process (see `SECURITY_MODEL.md`);
+    /// do not enable it for untrusted pages before the sandbox of phase 12. Not run: external
+    /// scripts (`src`), modules, scripts in `<iframe>` documents and in XHTML documents. Timers
+    /// stay queued and do not fire yet.
+    pub scripting: bool,
 }
 
 impl Default for EngineConfig {
@@ -157,6 +176,7 @@ impl Default for EngineConfig {
             system_fonts: false,
             error_pages: false,
             show_scrollbars: false,
+            scripting: false,
         }
     }
 }
@@ -638,7 +658,9 @@ pub enum ViewEvent {
         mime: Option<String>,
     },
     /// The embedder's [`ResourcePolicy`] blocked a subresource of the page (an external
-    /// stylesheet or a sheet it imports), once per URL and page. `nav` is the navigation that
+    /// stylesheet or a sheet it imports), once per URL and page. The page's Content Security
+    /// Policy blocking its inline scripts is reported the same way, once per page: `url` is the
+    /// page's URL and `destination` is [`Destination::Script`]. `nav` is the navigation that
     /// created the page. Sent after `TitleChanged` and before `Diagnostics`, or, for a sheet
     /// first requested by a later DOM change, when that change is rendered.
     ResourceBlocked {
@@ -701,6 +723,24 @@ pub enum ViewEvent {
     /// clipboard; the engine does not touch it.
     CopyRequested {
         text: String,
+    },
+    /// A script called `console.log`, `info`, `warn`, `error` or `debug` (see
+    /// [`EngineConfig::scripting`]). The message is the arguments converted as `String(x)` and
+    /// joined by spaces (no format specifiers), cut at 4 KiB. A page sends at most 1000; after
+    /// the last one a single `Warn` says that further messages are dropped. Sent while the page
+    /// is committed, right after `UrlChanged`, in the order the scripts ran. One more message is
+    /// the `Warn` "external scripts are not supported yet" for a `<script src>`.
+    Console {
+        level: ConsoleLevel,
+        message: String,
+    },
+    /// A script failed: an uncaught exception, a syntax error, or a script that a limit stopped
+    /// (then the message says so; a loop or deadline runaway also ends scripting for the page
+    /// with "...; scripting is disabled for this page"). The message is cut at 4 KiB. Sent where
+    /// `Console` events are, in order with them; the next script still runs unless scripting was
+    /// disabled.
+    ScriptError {
+        message: String,
     },
     /// Non-fatal problems found while loading (HTML parse errors, CSS errors).
     Diagnostics {
@@ -895,6 +935,13 @@ struct Page {
     /// The embedder's resource policy behind the page's CSP: what this page's subresource loads
     /// ask.
     policy: Option<Arc<dyn ResourcePolicy>>,
+    /// The page's script state (`None` unless [`EngineConfig::scripting`] was on at the build),
+    /// kept for the life of the page: its context holds the timers script set while parsing.
+    #[allow(dead_code)]
+    script: Option<script::ScriptHost>,
+    /// Console and error events of the scripts that ran while the page was built, reported by
+    /// the commit.
+    script_events: Vec<script::ScriptEvent>,
 }
 
 /// The favicon of `page` (see the `favicon` module), under the embedder's resource policy.
@@ -2699,6 +2746,7 @@ impl View {
         let icon = pick_favicon(&page);
         page.favicon = icon.clone();
         let blocked = std::mem::take(&mut page.blocked_at_build);
+        let script_events = std::mem::take(&mut page.script_events);
         // Browsers create about:blank without running the HTML parser, so the
         // parser's missing-doctype error for the empty source is not reported.
         if url.scheme() == "about" && url.path() == "blank" {
@@ -2712,6 +2760,16 @@ impl View {
             nav,
             url: url.clone(),
         });
+        for event in script_events {
+            self.events.push_back(match event {
+                script::ScriptEvent::View(event) => event,
+                script::ScriptEvent::InlineBlocked => ViewEvent::ResourceBlocked {
+                    nav,
+                    url: url.clone(),
+                    destination: Destination::Script,
+                },
+            });
+        }
         let title = self.title();
         if title != old_title {
             self.events.push_back(ViewEvent::TitleChanged { title });
@@ -2766,13 +2824,26 @@ impl View {
     /// Builds the page; also returns the (HTML, CSS) diagnostic counts.
     fn build_page(&mut self, url: Url, html: Rc<str>, encoding: Encoding) -> (Page, usize, usize) {
         let xml = std::mem::take(&mut self.next_is_xml);
-        let parsed = net::parse_source(&html, xml, &url);
+        let header_csp = std::mem::take(&mut self.header_csp);
+        // Scripts run while the page is parsed (HTML only; an XHTML document runs none).
+        let mut script = (self.engine_config.scripting && !xml)
+            .then(|| script::ScriptHost::new(header_csp.clone()));
+        let parsed = match script.as_mut() {
+            Some(host) => {
+                let mut parsed = lode_html::parse_document_with_script_hook(
+                    &html,
+                    lode_html::ParserOptions { scripting: true },
+                    &mut |doc, node| host.script_ended(doc, node),
+                );
+                host.finish(&mut parsed.document);
+                parsed
+            }
+            None => net::parse_source(&html, xml, &url),
+        };
+        let script_events = script.as_ref().map(|h| h.take_events()).unwrap_or_default();
         let mut document = parsed.document;
         details::ensure_exclusivity(&mut document);
-        let csp = Arc::new(csp::document_csp(
-            &document,
-            std::mem::take(&mut self.header_csp),
-        ));
+        let csp = Arc::new(csp::document_csp(&document, header_csp));
         csp::apply_to_document(&csp, &mut document);
         let policy = csp::wrap(&csp, self.net.policy.clone());
         // The parser built the tree without a log; from here on every change is recorded.
@@ -2933,6 +3004,8 @@ impl View {
             frame_env,
             editor_keep: std::collections::VecDeque::new(),
             image_doc: image_doc.flatten(),
+            script,
+            script_events,
         };
         page.blocked_at_build = loaded.newly_blocked;
         page.refresh_scroll();

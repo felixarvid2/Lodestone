@@ -36,6 +36,11 @@
 //!   point checks (a MathML `annotation-xml` with an `encoding` attribute).
 //!   The result is the root `html` element's children.
 //!
+//! * A script hook ([`parse_document_with_script_hook`]): the tree builder hands every finished
+//!   parser-inserted HTML `script` element to a host callback before it reads the next token (not
+//!   at the end of the file, not for SVG or `template` scripts, not for fragments or XHTML).
+//!   The hook may restructure the tree; the builder stays sound (it pins what it holds).
+//!
 //! * XHTML (XML syntax) documents: see [`parse_xhtml`] and [`decode_xml`].
 //!
 //! # Not supported (yet)
@@ -122,6 +127,38 @@ pub fn parse_document(input: &str) -> ParseOutput {
 /// Parses a complete HTML document with the given [`ParserOptions`].
 pub fn parse_document_with_options(input: &str, options: ParserOptions) -> ParseOutput {
     tree_builder::TreeBuilder::new(input, options).run()
+}
+
+/// Parses a complete HTML document and calls `hook` for every script element the parser
+/// finishes, so that a host can run it before the markup after it is parsed.
+///
+/// The hook is called right after the tree builder processed the end tag of an HTML `script`
+/// element in the "text" insertion mode (section 13.2.6.4.8: the element was popped, the
+/// insertion mode restored, and the spec now prepares and runs the script), with the document
+/// built so far and the element. Markup after the end tag is not in the tree yet. The element is
+/// always parser-inserted. The hook is **not** called
+///
+/// * when the file ends inside the script (the spec marks the element "already started" and does
+///   not run it),
+/// * for an SVG `script`,
+/// * for a `script` in the contents of a `template` (it is not connected to the document),
+/// * for fragment parsing ([`parse_fragment`]) and XHTML documents ([`parse_xhtml`]), which have
+///   no hook at all.
+///
+/// The hook may mutate the tree in any way (including detaching or moving the open elements, the
+/// `head` and `body`, or calling [`Document::collect`]); parsing goes on and never panics. The
+/// builder keeps inserting into nodes the hook detached, as the spec says for a script that
+/// removes the current node; for the duration of a call the builder pins every node it holds
+/// (the stack of open elements, the active formatting elements, the head and form element
+/// pointers), so a hook must not [`Document::unpin`] a node it did not pin itself. The hook
+/// runs once per script element: a document with a million `<script>` elements calls it a
+/// million times, so the host bounds its own work.
+pub fn parse_document_with_script_hook(
+    input: &str,
+    options: ParserOptions,
+    hook: &mut dyn FnMut(&mut Document, lode_dom::NodeId),
+) -> ParseOutput {
+    tree_builder::TreeBuilder::new(input, options).run_with_hook(hook)
 }
 
 /// Parses a complete HTML document, discarding the parse errors. Scripting is

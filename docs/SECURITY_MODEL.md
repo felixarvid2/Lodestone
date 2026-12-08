@@ -6,7 +6,9 @@ Last updated: 2026-12-06
 
 - Current state: **not safe for general web browsing**.
 - Single process, no sandbox: **Implemented** (by design today)
-- No network access, no JavaScript: **Implemented** (by design today)
+- No network access (opt-in), no JavaScript by default: **Implemented** (by design today). Scripting is an
+  opt-in engine flag (`EngineConfig::scripting`, off) and is **not a security boundary**, see
+  "Scripting in `lodestone`" below
 - `file:` access gating (off by default, delegate consulted before any read, regular files only,
   size limit): **Implemented**
 - Controls listed under "Controls" below: status per item, see that section
@@ -40,7 +42,7 @@ Not handled, because the features do not exist yet:
 - Hostile web content, untrusted origins, cross-site attacks
 - Network protocols and TLS
 - Cookies, storage, private browsing
-- Script execution and its isolation
+- Script execution and its isolation (script exists only behind an opt-in flag, in process, see "Scripting in `lodestone`")
 - Filesystem access beyond `file:` URLs that the configuration and the delegate allow
 - Process isolation and sandboxing
 
@@ -929,8 +931,9 @@ applies. Every policy must allow. Enforced: `default-src`, `style-src`, `style-s
 `style-src-attr`, `img-src`, `font-src`, `frame-src` and `child-src` for stylesheets, images (including CSS images and the
 favicon URLs offered to the embedder), fonts and `<iframe>` documents, and inline styles (`'unsafe-inline'`,
 `'nonce-...'` for `<style>`; a blocked `<style>` is not parsed, blocked `style` attributes are
-ignored by the cascade). Lodestone runs no scripts, so script directives are not parsed (they are
-unknown directives, which are ignored). The check wraps the embedder's `ResourcePolicy`, so it runs
+ignored by the cascade). `script-src-elem`, `script-src` and `default-src` are parsed for one
+question only, may an inline `<script>` run (see "Scripting in `lodestone`"); the other script
+directives are unknown and ignored. The check wraps the embedder's `ResourcePolicy`, so it runs
 before every request, for `data:` and `file:` loads too, and on every redirect hop (the final URL
 is the last hop); a blocked load makes no request. Not enforced: `-Report-Only` headers and any
 reporting, hash sources (they never match; their presence still disables `'unsafe-inline'` for
@@ -1269,9 +1272,9 @@ Known remaining gaps (not fixed, by decision or scope):
 
 ### JavaScript evaluation gate (`lode-js`, D11)
 
-`crates/lode-js` is an evaluation crate: nothing in `lodestone` or `lode-shell` depends on it, no
-page script runs, and nothing here changes the status "no JavaScript" above. Its caps, for whoever
-wires it in at phase 7 (measurements in `docs/design/JS_GATE.md`):
+`crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in
+`EngineConfig::scripting` flag (see "Scripting in `lodestone`" below). Its caps
+(measurements in `docs/design/JS_GATE.md`):
 
 - Source size: 1 MiB (`Limits::max_source_bytes`), checked in bytes before parsing.
 - Parser stack: Boa's parser is recursive and aborts the process on native stack overflow, so
@@ -1290,7 +1293,8 @@ wires it in at phase 7 (measurements in `docs/design/JS_GATE.md`):
 
 #### Event loop and DOM wrapper caps (`lode-js`, phase 7 groundwork)
 
-Still unwired: no page script runs. These bound a script once `lodestone` hosts an `EventLoop`
+`lodestone` hosts one `EventLoop` per scripted page; the loop's task queue and timers are not used
+yet (parser-inserted scripts run through `EventLoop::run_script_now`). These bound a script
 (`LoopLimits`, `lode_js::dom`):
 
 - Queued tasks: 1024 (`max_tasks`); `queue_script` returns `QueueError::Full` beyond it.
@@ -1350,6 +1354,53 @@ Script can now create and move nodes, so the document a script can reach is boun
   calls. Iterators and `NodeList.forEach` walk a snapshot of at most one wrapper per node.
 - Not bounded: the total number of wrappers script can create over time (bounded per moment by the
   document size and reclaimed by the collector), and the Boa heap.
+
+### Scripting in `lodestone` (`lodestone::script`, `lode-html` script hook, D16)
+
+**Off by default.** `EngineConfig::scripting` is `false`; then no script context exists, no hook is
+passed to the parser and `<noscript>` is parsed as markup. An embedder that turns it on takes on
+these facts:
+
+- **Not a security boundary.** Boa runs in the embedder's process (see the gate section above): a
+  script can abort the process by allocation failure (`s += s`), hang in one long native call
+  (`new Array(2**32-1).fill(0)`, a catastrophic regular expression, a huge `sort`) and overflow
+  the native stack. Enable it only for trusted pages until the sandboxed renderer (D12, phase F).
+  The view must run on a thread with a **64 MiB or larger stack** (`lode-shell
+  --enable-javascript` uses 256 MiB, headless only).
+- **What runs:** classic inline scripts of an HTML document, in document order, while the parser
+  reaches them. Not run: `src` scripts (nothing is fetched; one `Console` warning each), modules
+  and data blocks, XHTML documents, SVG and `template` scripts, scripts of `<iframe>` documents.
+  Inline scripts obey CSP `script-src-elem`, `script-src`, `default-src` (the policy as far as
+  the parser has built `<head>`, so a later `<meta>` policy does not apply to an earlier script);
+  `'unsafe-inline'` is required and a nonce or hash source turns it off for every script (they
+  are not evaluated yet). A block is reported once per page as `ResourceBlocked` with
+  `Destination::Script`.
+- **Document lease.** The page owns its `Document`; the context sees an empty one except while a
+  script runs (`Lease`, a swap that a `Drop` guard undoes, also on a panic). A wrapper used
+  outside a run throws and touches nothing; pins are released only inside a lease.
+- **The parser hook** pins every node the tree builder holds while the script runs, so a script
+  that detaches or moves open elements, `head`, `body` or the form pointer, or frees detached
+  nodes, cannot make the builder panic (`lode-html` tests and `lode-fuzz html`). A hook must not
+  unpin a node it did not pin itself.
+- **Caps** (a script over a cap is not run and gets one `ScriptError`; the rest of the page
+  loads):
+  - 1000 scripts, 4 MiB of script source and 5 s of script time per page. The time budget is
+    checked after each script: a script is stopped by its own 1 s deadline, so the page may
+    overshoot by one script.
+  - Per script: the `lode-js` limits (1 MiB source, nesting 64, 1 000 000 loop iterations, recursion
+    256, 1 s deadline). A script that reaches the loop limit, the deadline or a microtask cap
+    **ends scripting for the page** ("script stopped: ...; scripting is disabled for this page");
+    the context is dropped with the page and the page still renders.
+  - 1000 `Console` events per page, then one final `Warn` "further console messages are
+    dropped"; 4 KiB per console message and per `ScriptError` message (cut at a character
+    boundary, `...` appended). Conversion of a message stops at the cap, so one huge argument is
+    not copied whole.
+  - Timers a script sets (512 live, as in `LoopLimits`) stay queued and **never fire** yet: the
+    loop's clock does not move and nothing runs the loop after the parse. Running them from
+    `pump` is the task "timers and the frame loop", which must add its own caps (tasks per pump,
+    time per frame).
+- Not bounded: the Boa heap, wrappers (bounded by the document size), and everything under
+  "Not bounded" in the gate section.
 
 ## Review checklist (planned)
 

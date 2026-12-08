@@ -2,8 +2,11 @@
 //! `Content-Security-Policy` header and `<meta http-equiv>` parsers and the source-list
 //! matching for stylesheets, images, fonts and `<iframe>` documents, plus the inline-style checks.
 //!
-//! Lodestone runs no scripts, so the script directives are not parsed (they are unknown
-//! directives and ignored, as the spec says for unknown names).
+//! The script directives (`script-src`, `script-src-elem`, with the `default-src` fallback) are
+//! parsed for one question only, [`Csp::allows_inline_script`] (may an inline `<script>` run).
+//! Like `frame-ancestors` they are kept apart from the load checks: a policy that only has them
+//! is [empty](Csp::is_empty) for those, and external scripts are not matched against them (the
+//! engine fetches none yet).
 //!
 //! `frame-ancestors` is parsed for header policies only ([`Csp::allows_ancestors`]; a `<meta>`
 //! policy never carries one, CSP 3 §3.3). It is kept apart from the load checks, so a policy that
@@ -392,6 +395,10 @@ struct Policy {
     /// `frame-ancestors`: not a load check, so kept apart from `directives` ([`Csp`] moves it to
     /// its own list when the policy is added).
     frame_ancestors: Option<SourceList>,
+    /// `script-src` and `script-src-elem`: kept apart like `frame-ancestors` (the first duplicate
+    /// counts); [`Csp`] moves the effective list to its own list when the policy is added.
+    script_src: Option<SourceList>,
+    script_src_elem: Option<SourceList>,
 }
 
 impl Policy {
@@ -401,6 +408,8 @@ impl Policy {
             upgrade_insecure_requests: false,
             // Fail closed: a policy that was too big to read forbids being framed too.
             frame_ancestors: Some(SourceList::none()),
+            script_src: None,
+            script_src_elem: None,
         }
     }
 
@@ -432,6 +441,18 @@ impl Policy {
                     policy.upgrade_insecure_requests = true;
                     continue;
                 }
+                "script-src" | "script-src-elem" => {
+                    let slot = if name == "script-src" {
+                        &mut policy.script_src
+                    } else {
+                        &mut policy.script_src_elem
+                    };
+                    if slot.is_none() {
+                        let tokens: Vec<&str> = tokens.collect();
+                        *slot = Some(SourceList::parse(&tokens));
+                    }
+                    continue;
+                }
                 "frame-ancestors" => {
                     // The first duplicate counts.
                     if policy.frame_ancestors.is_none() {
@@ -440,7 +461,7 @@ impl Policy {
                     }
                     continue;
                 }
-                // Unknown directives (including script ones, `sandbox`, `report-uri`) are
+                // Unknown directives (`sandbox`, `report-uri`, the other script ones) are
                 // ignored.
                 _ => continue,
             };
@@ -454,6 +475,16 @@ impl Policy {
                 .push((directive, SourceList::parse(&tokens)));
         }
         policy
+    }
+
+    /// The source list that governs an inline `<script>`: `script-src-elem`, else `script-src`,
+    /// else `default-src` (CSP 3 §6.7.2.1); `None` when the policy has none of them.
+    fn inline_script_list(&self) -> Option<SourceList> {
+        self.script_src_elem
+            .as_ref()
+            .or(self.script_src.as_ref())
+            .or_else(|| self.list(&[Directive::Default]))
+            .cloned()
     }
 
     fn list(&self, chain: &[Directive]) -> Option<&SourceList> {
@@ -513,6 +544,9 @@ pub struct Csp {
     /// The `frame-ancestors` source list of each header policy that has the directive (see
     /// [`Csp::allows_ancestors`]); a `<meta>` policy never adds one.
     ancestors: Vec<SourceList>,
+    /// For each policy that governs inline scripts (see [`Policy::inline_script_list`]), that
+    /// source list. Never more than [`MAX_POLICIES`] + 1 entries.
+    scripts: Vec<SourceList>,
 }
 
 impl Csp {
@@ -539,6 +573,7 @@ impl Csp {
     fn add_value(&mut self, value: &str) {
         if value.len() > MAX_HEADER_BYTES {
             self.push_ancestors(Some(SourceList::none()));
+            self.push_script(Some(SourceList::none()));
             self.push(Policy::block_all());
             return;
         }
@@ -548,6 +583,7 @@ impl Csp {
             }
             let mut policy = Policy::parse(text);
             self.push_ancestors(policy.frame_ancestors.take());
+            self.push_script(policy.inline_script_list());
             if policy.directives.is_empty() && !policy.upgrade_insecure_requests {
                 continue;
             }
@@ -566,6 +602,17 @@ impl Csp {
         }
     }
 
+    /// Keeps the inline-script list of a policy; past [`MAX_POLICIES`] one `'none'` list stands
+    /// for all the rest.
+    fn push_script(&mut self, list: Option<SourceList>) {
+        let Some(list) = list else { return };
+        match self.scripts.len() {
+            n if n < MAX_POLICIES => self.scripts.push(list),
+            MAX_POLICIES => self.scripts.push(SourceList::none()),
+            _ => {}
+        }
+    }
+
     fn push(&mut self, policy: Policy) {
         match self.policies.len() {
             n if n < MAX_POLICIES => self.policies.push(policy),
@@ -577,6 +624,9 @@ impl Csp {
     /// Adds the policies of `other` (a meta policy after the header ones), within the cap. Its
     /// `frame-ancestors` lists are not taken: only a header can set them.
     pub fn extend(&mut self, other: Csp) {
+        for l in other.scripts {
+            self.push_script(Some(l));
+        }
         for p in other.policies {
             self.push(p);
         }
@@ -632,6 +682,17 @@ impl Csp {
         self.policies
             .iter()
             .all(|p| p.allows_url(destination, url, document, redirected))
+    }
+
+    /// Whether an inline `<script>` may run: every policy that has `script-src-elem`,
+    /// `script-src` or `default-src` must list `'unsafe-inline'`, and a nonce or a hash source in
+    /// the list turns `'unsafe-inline'` off (CSP 3 §8.3). A matching nonce or hash would allow
+    /// the script, but neither is evaluated yet, so a list that has one blocks every inline
+    /// script (fail closed). No policy, or none with a script-governing directive: allowed.
+    pub fn allows_inline_script(&self) -> bool {
+        self.scripts
+            .iter()
+            .all(|l| l.unsafe_inline && l.nonces.is_empty() && !l.hashes)
     }
 
     /// Whether every policy allows `inline`.
@@ -1127,5 +1188,51 @@ mod tests {
         let sixteen: Vec<&str> = std::iter::repeat_n("frame-ancestors *", MAX_POLICIES).collect();
         let c = Csp::parse_headers([sixteen.join(",").as_str()]);
         assert!(ancestors(&c, "https://b.test/", &["https://a.test/"]));
+    }
+
+    #[test]
+    fn inline_scripts() {
+        // No policy, or no directive that governs scripts: allowed.
+        assert!(Csp::default().allows_inline_script());
+        assert!(csp("img-src 'none'").allows_inline_script());
+        // The fallback chain script-src-elem -> script-src -> default-src.
+        assert!(!csp("script-src 'self'").allows_inline_script());
+        assert!(!csp("script-src 'none'").allows_inline_script());
+        assert!(!csp("default-src 'self'").allows_inline_script());
+        assert!(csp("default-src 'self'; script-src 'unsafe-inline'").allows_inline_script());
+        assert!(csp("script-src 'unsafe-inline'").allows_inline_script());
+        assert!(!csp("script-src 'unsafe-inline'; script-src-elem 'self'").allows_inline_script());
+        assert!(csp("script-src 'self'; script-src-elem 'unsafe-inline'").allows_inline_script());
+        // The first duplicate counts; directive names are case-insensitive.
+        assert!(!csp("script-src 'self'; script-src 'unsafe-inline'").allows_inline_script());
+        assert!(csp("SCRIPT-SRC 'unsafe-inline'").allows_inline_script());
+        // A nonce or a hash turns 'unsafe-inline' off, and neither is evaluated yet.
+        assert!(!csp("script-src 'unsafe-inline' 'nonce-abc'").allows_inline_script());
+        assert!(!csp("script-src 'unsafe-inline' 'sha256-abcdefg='").allows_inline_script());
+        // Every policy must allow, headers and meta alike.
+        assert!(!csp("script-src 'unsafe-inline', script-src 'self'").allows_inline_script());
+        let mut c = csp("script-src 'unsafe-inline'");
+        c.extend(Csp::parse_meta("script-src 'self'"));
+        assert!(!c.allows_inline_script());
+        // Script directives alone do not make the policy restrict loads.
+        assert!(csp("script-src 'none'").is_empty());
+        assert!(!csp("default-src 'self'; script-src 'unsafe-inline'").is_empty());
+    }
+
+    #[test]
+    fn inline_script_caps_fail_closed() {
+        let long = format!(
+            "script-src 'unsafe-inline' {}",
+            "a".repeat(MAX_HEADER_BYTES)
+        );
+        assert!(!csp(&long).allows_inline_script());
+        let dirs: Vec<String> = (0..40).map(|i| format!("x{i} y")).collect();
+        let c = csp(&format!("script-src 'unsafe-inline'; {}", dirs.join("; ")));
+        assert!(!c.allows_inline_script());
+        let many: Vec<&str> = std::iter::repeat_n("script-src 'unsafe-inline'", 40).collect();
+        assert!(!Csp::parse_headers([many.join(",").as_str()]).allows_inline_script());
+        let sixteen: Vec<&str> =
+            std::iter::repeat_n("script-src 'unsafe-inline'", MAX_POLICIES).collect();
+        assert!(Csp::parse_headers([sixteen.join(",").as_str()]).allows_inline_script());
     }
 }

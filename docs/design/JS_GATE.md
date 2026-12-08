@@ -6,8 +6,8 @@ Status: **evaluation finished, 2026-12-06. Verdict: pass with caveats.** This is
 [../LONG_TERM_PLAN.md](../LONG_TERM_PLAN.md)). It is an **evaluation, not script support**: the crate
 `crates/lode-js` is not a dependency of `lodestone` or `lode-shell` and pages do not run JavaScript.
 The gate itself has no DOM bindings (the benchmark fixture below is a throw-away class); the later
-"Phase 7 groundwork" section lists the event loop, wrapper layer and core DOM bindings added on top,
-also unwired.
+"Phase 7 groundwork" section lists the event loop, wrapper layer and core DOM bindings (D17) added on top. Since D16 they
+are wired into `lodestone` behind an opt-in flag (see "Wired in (D16)" below).
 
 ## What was built
 
@@ -209,10 +209,10 @@ allocation failure and stack overflow.
 5. Re-measure with `Intl` and `Temporal` features only if a page needs them: they pull in the large ICU
    data, and the 67 crates above are already the cost of the minimal build.
 
-## Phase 7 groundwork (inside `lode-js`, wired to nothing)
+## Phase 7 groundwork (inside `lode-js`)
 
-Items 3 and 4 of the list above were started in the same crate. `lodestone` and `lode-shell` still
-do not depend on it, `<script>` is not handled, and **pages run no JavaScript**. Tests:
+Items 3 and 4 of the list above were started in the same crate. Since D16, `lodestone` uses it
+behind the opt-in `EngineConfig::scripting` flag (off by default; see "Wired in (D16)"). Tests:
 `crates/lode-js/tests/event_loop.rs`, `tests/dom_wrappers.rs` and `tests/dom_core.rs`.
 
 ### What exists
@@ -281,18 +281,28 @@ do not depend on it, `<script>` is not handled, and **pages run no JavaScript**.
   so one of them fails the task whose checkpoint ran the job.
 - The heap and native-call caveats of the gate are unchanged (see the sections above).
 
+### Wired in (D16)
+
+`lodestone` now hosts the loop behind `EngineConfig::scripting` (off by default): inline classic
+`<script>` elements run while the parser reaches them (`lode_html::parse_document_with_script_hook`),
+`console` becomes `ViewEvent::Console`, errors `ViewEvent::ScriptError`, and the page keeps its
+`Document` by value while the context sees a leased `Rc<RefCell<Document>>` (empty between runs).
+See `crates/lodestone/src/script.rs` and D16 in [../DECISIONS.md](../DECISIONS.md). Not done:
+`src` scripts, `async` / `defer`, modules, scripts in `<iframe>` and XHTML documents, running
+timers (they stay queued), and everything in the next list.
+
 ### What does not exist
 
-`<script>` fetching and ordering, `lodestone` owning a script context or a `Rc<RefCell<Document>>`
-(its document is not behind shared ownership today, so wiring needs that decision), events and
+`<script src>` fetching, `async` / `defer` ordering and modules, events and
 listeners (`EventTarget`, `addEventListener`, dispatch; the guide says where `EventTarget` goes),
 `DocumentFragment` and `template.content`, `Attr` and `attributes`, `ownerDocument`,
 `parentElement`, `childNodes`, `children`, `lastChild`, `previousSibling`, `cloneNode`, `contains`,
 `matches`, `closest`, `innerHTML`, `id` / `className` / `classList`, style access,
 `document.body` / `head` / `title`, named access on collections, `Object.keys` on collections,
 `requestAnimationFrame`, `queueMicrotask`, string timer handlers (they throw), promise rejection
-tracking, `console`, `fetch`, `document.cookie`, and any process or sandbox boundary. Page content
-is not scanned for scripts, and `features.toml` keeps JavaScript "planned".
+tracking, a full `console` (only `log`, `info`, `warn`, `error`, `debug`, without format
+specifiers), `fetch`, `document.cookie`, and any process or sandbox boundary. `features.toml`
+lists JavaScript as "partial" (inline classic scripts behind an engine flag, off by default).
 
 ## Reproduce
 

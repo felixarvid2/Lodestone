@@ -29,6 +29,9 @@ pub enum Destination {
     /// [`Destination::Document`] it may be a `data:` URL, and it is restricted by the CSP
     /// `frame-src` directive and by mixed-content blocking.
     Frame,
+    /// A `<script>`. Nothing is fetched for it yet: lodestone reports an inline script that the
+    /// page's CSP blocked with this destination (and the page's URL).
+    Script,
 }
 
 /// The Fetch request mode. It decides whether a cross-origin response may be used: see
