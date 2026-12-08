@@ -1926,6 +1926,12 @@ fn compute_element(
         Act::Value(Value::BoxSizing(v)) => *v,
         Act::Value(_) => BoxSizing::ContentBox,
     };
+    s.box_decoration_break = match act(cascaded, Prop::BoxDecorationBreak) {
+        Act::Inherit => parent.box_decoration_break,
+        Act::Initial => crate::BoxDecorationBreak::Slice,
+        Act::Value(Value::BoxDecorationBreak(v)) => *v,
+        Act::Value(_) => crate::BoxDecorationBreak::Slice,
+    };
 
     for side in SIDES {
         let i = side as usize;
