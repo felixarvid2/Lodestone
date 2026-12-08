@@ -32,7 +32,7 @@ use lode_js::dom::{HostEvent, HostEventKind, HostTarget};
 
 use crate::keyboard::Key;
 use crate::pointer::{Modifiers, PointerButton};
-use crate::{View, ViewEvent, script};
+use crate::View;
 
 fn button_number(button: PointerButton) -> i16 {
     match button {

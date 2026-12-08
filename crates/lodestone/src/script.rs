@@ -552,14 +552,13 @@ impl ScriptHost {
                 .borrow_mut()
                 .push(ScriptEvent::InlineBlocked);
         }
-        let allowed = match result {
+        match result {
             Ok(allowed) => allowed,
             Err(e) => {
                 self.report_failure(e, poisoned, true);
                 true
             }
-        };
-        allowed
+        }
     }
 }
 
