@@ -374,7 +374,7 @@ demo = "typography"
 [[category.feature]]
 name = "Italic and system fonts"
 status = "partial"
-note = "`font-style: italic | oblique [<angle>]` is a synthetic oblique (outlines skewed about the baseline, 14deg by default, at most 30deg; advances unchanged); no italic face is bundled and there is no system font discovery"
+note = "`font-style: italic | oblique [<angle>]` is a synthetic oblique (outlines skewed about the baseline, 14deg by default, at most 30deg; advances unchanged); no italic face is bundled; system fonts are opt-in (`EngineConfig::system_fonts`, fontique)"
 demo = "tables"
 
 [[category.feature]]
@@ -628,7 +628,7 @@ note = "Phase 6. http(s) documents load through an embedder Fetcher on a worker 
 [[category.feature]]
 name = "Fragment navigation and error pages"
 status = "supported"
-note = "A URL that only changes the fragment (link click, load_url, back/forward) is same-document: no fetch or rebuild, UrlChanged only, scrolls to the id (percent-decoded), else a[name]; empty, top and missing go to the top; a fresh load scrolls to its fragment. The target's scroll-margin shrinks the alignment and each container's and the viewport's scroll-padding insets the padded top edge. View::load_error_page for embedder pages; load_html documents have an opaque document_origin (reported, not yet enforced); elements without a box scroll to the next box, only the viewport scrolls"
+note = "A URL that only changes the fragment (link click, load_url, back/forward) is same-document: no fetch or rebuild, UrlChanged only, scrolls to the id (percent-decoded), else a[name]; empty, top and missing go to the top; a fresh load scrolls to its fragment. The target's scroll-margin shrinks the alignment and each container's and the viewport's scroll-padding insets the padded top edge. View::load_error_page for embedder pages; load_html documents have an opaque document_origin (reported, not yet enforced); elements without a box scroll to the next box; the target's scroll containers and the page scroll (horizontal alignment not done)"
 
 [[category.feature]]
 name = "Hit testing"

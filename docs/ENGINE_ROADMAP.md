@@ -2,10 +2,13 @@
 
 ## Status
 
-Last updated: 2026-12-06
+Last updated: 2026-12-08
 
-- Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4429 passed, 0
+- Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope). Most of
+  the scope of **M2 (static web)** and **M3 (interactive static web)** from
+  [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md) is implemented (phase 6 below; networking is opt-in in the
+  shell). Next: **M4 (scripted basics)**, phase 7: no page runs any script yet.
+- Test results (2026-12-08, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4429 passed, 0
   failed, 0 ignored. Per crate: lode-css 835, lode-dom 64, lode-fuzz 31, lode-html 111,
   lode-layout 923, lode-net 236, lode-image 11, lode-paint 407, lode-text 68, lode-js 66,
   lodestone 1649, lode-shell 28.
@@ -20,9 +23,9 @@ Last updated: 2026-12-06
 | 3 | CSS and style | **Implemented** (minimal scope) |
 | 4 | Layout | **Implemented** (minimal scope; block and inline layout) |
 | 5 | Paint and render (tiny-skia; wgpu evaluation later) | **Implemented** (minimal scope; CPU only) |
-| 6 | Resource loading, navigation, input, security boundaries | **In progress** (M3.0 done: `View::pump`, waker, `NavigationId`; M3.1, M3.3 and M3.4 done in `lode-net`: policy, origins, `data:`, `file:` loader, `Fetcher` trait, redirect driver, MIME sniffing subset, and the ureq `HttpFetcher` behind feature `http-client`; M3.2 done: worker pool and async navigation through an embedder `Fetcher`; M3.3 and M3.4 wired into `View` navigation (redirects, sniffing, `text/plain`, optional built-in error page) and the shell's `--allow-network`; M3.7 part 1 done: `<img>` from `data:` and `file:`; M3.7 part 2 done: asynchronous `http(s)` images, see [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md)) |
-| 7 | JavaScript (evaluate Boa; DOM bindings) | **Planned** (gate done; event loop and wrapper groundwork in `lode-js`, not wired) |
-| 8 | Ferrite integration (opt-in engine after M3, see D14) | **Planned** |
+| 6 | Resource loading, navigation, input, security boundaries | **Implemented** (partial; M3.0 to M3.12 done, including the phase 6 security review M3.12). Loading: async navigation, redirects, MIME sniffing, session history, `http(s)` through `http-client` (the shell enables the network only with `--allow-network`), external style sheets and `@import`, images (PNG, JPEG, GIF first frame, WebP), web fonts (WOFF, WOFF2), an opt-in memory HTTP cache and cookie jar, CSP, CORS and `Referrer-Policy` (partial), mixed content blocking. Input: hit testing, focus and keyboard navigation, `:hover`/`:active`/`:focus-visible` from real state, scroll containers and overlay scrollbars, text selection, form controls with GET and POST submission, find in page, zoom, `<iframe>` (parts 1 to 3c and 3f to 3h). Not done: HTTP `Content-Type` charsets, SVG images, `multipart/form-data`, clipboard and download handling in the shell, `<iframe>` parts 3d, 3e and 3i. See [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md) |
+| 7 | JavaScript (evaluate Boa; DOM bindings) | **Planned**. The Boa gate (D11) passed with caveats; `lode-js` has an event loop (tasks, microtasks, timers) and a DOM wrapper layer, but it is not a dependency of `lodestone` or the shell, so no page runs any script |
+| 8 | Ferrite integration (opt-in engine after M3, see D14) | **Planned** (not started; the phase 6 security review it waits on is done) |
 
 ## Milestone 1: minimal pipeline
 
@@ -103,8 +106,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   with its state machine and output flag, Shift_JIS, EUC-KR, `replacement`, `x-user-defined`; a meta
   result of `x-user-defined` becomes windows-1252); their index tables and all labels are generated into
   `src/multi_byte_tables.rs` by `tools/gen_multi_byte.py` from `indexes.json` and `encodings.json`.
-  **Not supported:** encoders, HTTP `Content-Type` charsets (no
-  networking), the "change the encoding" algorithm for a late `<meta>`, and locale or detected
+  **Not supported:** encoders, HTTP `Content-Type` charsets (ignored: the encoding is sniffed from
+  the bytes), the "change the encoding" algorithm for a late `<meta>`, and locale or detected
   defaults (the default is UTF-8)
 - Named character references: all 2231 defined by the standard. **Implemented**
 - html5lib-tests with a pass-count floor: the upstream tree-construction files (55 `.dat` files from
@@ -1851,8 +1854,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   inline anchor, `display: none`) scrolls to the next box in tree order; scroll containers other
   than the viewport are scrolled too: the target's scroll containers align it to their top edge and the page
   follows (horizontal alignment is not done).
-- `EmbedderDelegate`: only `navigation_request` exists. **Implemented**. Resource and permission
-  decisions are **Planned** with phase 6.
+- `EmbedderDelegate`: `navigation_request`. **Implemented**. Subresource decisions go through the
+  embedder's `ResourcePolicy` (`ResourceRequest`, `ResourceDecision`). **Implemented**. Permission
+  decisions are **Planned**.
 - `lode-shell` PNG output: **Implemented**
 - Window mode in the shell (winit and softbuffer): **Implemented**; keys go to the engine (Tab, Enter, Space, arrows, Page, Home, End) next to the
   shell shortcuts (Esc and Ctrl+Q quit, Ctrl+R / F5 reload, Alt+arrows history); wheel handling (`WheelAt` with the pointer position and both deltas; see "Scroll containers")
@@ -1893,8 +1897,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   #1A73E8`). Enter on a focused link activates it like a click (Ctrl/Meta+Enter: new view). No
   `FocusChanged` event (`View::focused_id` instead). **Implemented** (partial). Not done: text input,
   `accesskey`, `autofocus`, `target` names other than `_blank` (the `target` of `<base>` is ignored),
-  `rel=noopener`, same-document fragment navigation (a `#frag` link reloads the page),
-  drag and drop, touch, context menus. Dynamic event dispatch to scripts needs phase 7.
+  `rel=noopener`, drag and drop, touch, context menus. Dynamic event dispatch to scripts needs phase 7.
   Downloads: **Implemented** (`crates/lodestone/src/download.rs`). A document response with `Content-Disposition:
   attachment` (HTML too; `inline` is ignored), or of a type the engine cannot render (the old `NotRenderable`
   case, images included until image documents land), and an `<a download>` link activated by click or Enter
@@ -2011,7 +2014,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (`MAX_BACKGROUND_IMAGE_TILES`; a layer needing more paints only its first tile). A broken or unloaded image
   paints nothing for its layer; the other layers and the colour still paint. Not supported: `url()` in
   `list-style-image`, `border-image-source`, `mask-image` and `content` (invalid, as before), image
-  sets, background images on inline elements' own fragments. Still to do: asynchronous loading with relayout on arrival.
+  sets, background images on inline elements' own fragments. `http(s)` background images load
+  asynchronously with relayout on arrival (images part 2b).
   `object-fit`, `object-position`, `image-rendering` and images inserted or changed by DOM mutation
   are done for `<img>` (see Replaced elements).
 - Resource loading and networking (`lode-net`): **In progress** (phase 6). M3.1 is **Implemented**:
@@ -2039,10 +2043,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   URL and reason escaped as text, no subresources); reload retries the real URL. Still missing from
   M3.5 (now done, see "Embedding and shell"): scroll restore on back/forward, fragment navigation
   without a fetch, `View::load_error_page` for embedder-supplied pages, `View::document_origin`
-  (opaque for `load_html`; reported only, not yet enforced). `http(s)` `<img>` is not loaded:
-  images are decoded synchronously during the page build and the fetcher must not block there.
-- URL validation, origin model, limits: **Implemented** as library code in `lode-net` (M3.1), not
-  applied to document navigation and `<img>` requests. TLS verification: **Implemented** in
+  (opaque for `load_html`; reported only, not yet enforced). `http(s)` images are loaded
+  asynchronously since images part 2 (see "Images").
+- URL validation, origin model, limits: **Implemented** in `lode-net` (M3.1) and applied to
+  document navigation and subresource requests (`lode_net::policy::check_request`). TLS verification: **Implemented** in
   `HttpFetcher` (platform verifier, no bypass; see [SECURITY_MODEL.md](SECURITY_MODEL.md)),
   reachable from `View` through an embedder-supplied fetcher and the shell's `--allow-network`. The `file:` gate and size limit are **Implemented**.
 - Form controls, phase C part 1 (rendering only, `lode-dom::forms`, UA sheet, `box_gen`, `lode-paint::controls`):
@@ -2179,23 +2183,22 @@ The plan from here to a working engine is [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md)
 behind it (networking dependencies, JavaScript engine, process model, GPU, Ferrite integration)
 are D10 to D14 in [DECISIONS.md](DECISIONS.md).
 
-Milestone 2 so far:
+Done since milestone M1 (2026-12-08): steps 2, 4, 5 and 6 of the invalidation design (mutation
+log and dirty bits, node ids with generations, parent-relative layout, incremental restyle with
+change kinds), resize timings and the shaping cache, the html5lib conformance floor (1877 pass),
+the WPT CSS reftest subset (799 of 1000 pass), the fuzzers, and phase 6 (loading, input and
+security boundaries, M3.0 to M3.12; see the status table).
 
-- **Done**: vendor the web-platform-tests html5lib-derived parsing tests and record the pass rate.
-- **Done**: cargo-fuzz targets (`fuzz/`) and a stable grammar-aware fuzzer (`lode-fuzz`, 1M+
-  iterations, 0 failures).
-- **Done**: dirty-tracking design ([design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md)),
-  and its step 2: a bounded mutation log, dirty bits and one coalesced rendering update per
-  `pump()`. Step 6 (incremental restyle with change kinds, paint-only update of a block's
-  background colour) is done; relayout is still always of the whole document (step 7).
-- **Done**: resize performance, steps 0 and 3 of that design. `lode-shell --timings` prints the
-  time per layout stage; shaping was 80 percent of a resize. A `LayoutCache` (shaped text, 64 MiB
-  cap, kept by the view across resizes, output identical) takes the resize of a generated 540 KB
-  page from 514 to 175 ms; a 5.4 MB page only from 5.0 to 4.1 s because of the cap. White-space
-  processing is not cached (1.5 percent). See ENGINE_TESTING "Resize timings".
+Next, in order:
 
-Node ids with generations (step 4 of the invalidation design) are done: `NodeId { index, generation }`,
-a free list, `Document::get`, generation-tagged styles and `Document::collect` (see
-[design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md)). Next: phase A of the
-long-term plan (incremental relayout on the parent-relative layout of step 5, text), then phase 6 from M3.2 (async navigation and cancellation, networking and input,
-[design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md); M3.0 and M3.1 are done).
+1. Phase 7, JavaScript (milestone M4): wire `lode-js` into `lodestone`: `<script>` loading
+   (classic, `async`, `defer`), `window` and `document`, events, timers and microtasks on the
+   view's pump, then the DOM APIs in [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md) phase D.
+2. Step 7 of [design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md):
+   incremental relayout (today every change but a background colour relays out the whole
+   document), needed for scripts and animations.
+3. The remaining phase 6 gaps: HTTP `Content-Type` charsets, SVG images, `multipart/form-data`,
+   `<iframe>` parts 3d, 3e and 3i, clipboard and download handling in the shell.
+4. Ferrite integration (phase 8, D14) as an opt-in engine for static sites, once approved.
+5. Conformance: raise the WPT CSS pass count (weakest: `css-position`, `css-grid`, `css-sizing`,
+   `selectors`, `css-transforms`) and add other WPT suites (DOM, HTML).
