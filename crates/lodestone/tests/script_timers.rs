@@ -775,3 +775,30 @@ fn performance_time_origin_is_the_wall_clock_at_the_origin() {
         );
     });
 }
+
+#[test]
+fn timer_and_frame_callbacks_read_fresh_geometry_and_style() {
+    // Timer and animation-frame callbacks run through the page lease: a geometry or style read
+    // after a write sees the change (the forced flush), and none of them throws.
+    big_stack(|| {
+        let mut v = load(&page(
+            "<script>setTimeout(() => {\
+               const a = document.getElementById('a');\
+               a.setAttribute('style', 'height:80px;background:blue');\
+               console.log('timer', a.getBoundingClientRect().height,\
+                 getComputedStyle(a).backgroundColor);\
+               requestAnimationFrame(() => {\
+                 a.setAttribute('style', 'height:30px;background:red');\
+                 console.log('frame', a.getBoundingClientRect().height);\
+               });\
+             }, 10);</script>",
+        ));
+        let t0 = Instant::now();
+        v.pump(t0);
+        // The frame requested by the timer runs at the rendering update of the same pump (a
+        // frame is due: none ran since the time origin).
+        let (_, log, errs) = pump(&mut v, t0 + ms(10));
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(log, ["timer 80 rgb(0, 0, 255)", "frame 30"]);
+    });
+}
