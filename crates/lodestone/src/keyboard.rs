@@ -13,30 +13,41 @@
 //!   focusable by a pointer press (the nearest focusable ancestor-or-self of the target gets
 //!   focus, a press elsewhere clears it; a press inside an `<iframe>`'s document focuses the
 //!   nearest focusable element there and clears the page's and the other frames' focus, see the
-//!   `frames` module). Tab and Shift+Tab visit those whose `tabindex` is not
-//!   negative: positive values first (ascending, ties in tree order), then `0` and links without
-//!   `tabindex` in tree order, wrapping around. Elements with `display: none`, a `visibility`
-//!   other than `visible` (on the element itself) or no box with an area are skipped. Tab from a
-//!   focused element that is not in that sequence (a negative `tabindex`) starts at the first
-//!   (Shift+Tab: last) element. Keyboard focus scrolls the element into view (through its scroll containers, then the page) with the least
-//!   movement and makes it match `:focus-visible`; pointer focus does not.
+//!   `frames` module). Tab and Shift+Tab visit those whose `tabindex` is not negative across
+//!   the page and every frame's document in document tree order (a frame's focusables sit at
+//!   its `<iframe>`): positive values first (ascending, ties in that order), then `0` and links
+//!   without `tabindex`, in that order, wrapping around. Elements with `display: none`, a
+//!   `visibility` other than `visible` (on the element itself) or no box with an area are
+//!   skipped. Tab from a focused element that is not in that sequence (a negative `tabindex`)
+//!   starts at the first (Shift+Tab: last) element. Keyboard focus scrolls the element into
+//!   view with the least movement — through its frame's scroll containers and the frame, then
+//!   each enclosing frame's, then the page's around the outermost `<iframe>` and the page (a
+//!   documented simplification: the page aligns that iframe, not the exact element inside it) —
+//!   and makes it match `:focus-visible`; pointer focus does not.
 //! - The first `summary` of a `details` is focusable too; Enter and Space on it toggle it (see the
 //!   `details` module).
 //! - **Enter** on a focused `a[href]` activates it like a click (same followable schemes,
 //!   delegate and policy path; Ctrl or Meta gives [`crate::ViewEvent::OpenInNewViewRequested`]).
+//!   In a frame's document the same goes through the frame's link rules and `target` (see the
+//!   `frames` module).
+//! - With a frame's document focused (see part 3c in the `frames` module) the scroll keys act
+//!   there: the frame's user-scrollable containers and its own vertical scroll, without
+//!   chaining for Home and End; what the relative keys do not take chains to the page's scroll
+//!   containers around the `<iframe>` and the page.
 //!
 //! The ring is the user-agent rule `:focus-visible { outline: 2px solid #1A73E8 }`. No
 //! `FocusChanged` event: the design does not name one; [`View::focused_id`] reports the state.
-//! Form controls (`input`, `textarea`, `select`, `button`) are focusable too. Not done: `accesskey`, `autofocus`, focus following a removed element, `tabindex`
-//! on scroll containers (as focus targets), arrow-key navigation between focusable elements,
-//! Tab and keyboard activation inside a frame (its focusables are not in the page's sequence
-//! yet, see part 3c).
+//! Form controls (`input`, `textarea`, `select`, `button`) are focusable too. Not done:
+//! `accesskey`, `autofocus`, focus following a removed element, `tabindex` on scroll containers
+//! (as focus targets), arrow-key navigation between focusable elements, and selection, find and
+//! form keys in a frame's document.
 
 use std::collections::{HashMap, HashSet};
 
 use lode_dom::{Document, NodeId};
 use lode_layout::{LayoutBox, Point, Rect};
 
+use crate::frames::TabStop;
 use crate::pointer::{Modifiers, PointerButton};
 use crate::{Page, View};
 
@@ -69,13 +80,13 @@ pub enum Key {
 }
 
 /// The `tabindex` attribute as an integer (`None` when absent or not an integer).
-fn tabindex(doc: &Document, node: NodeId) -> Option<i32> {
+pub(crate) fn tabindex(doc: &Document, node: NodeId) -> Option<i32> {
     let v = doc.element(node)?.attr("tabindex")?.trim();
     v.strip_prefix('+').unwrap_or(v).parse().ok()
 }
 
 /// Whether `node` is an element that can take focus.
-fn focusable(doc: &Document, node: NodeId) -> bool {
+pub(crate) fn focusable(doc: &Document, node: NodeId) -> bool {
     doc.element(node).is_some_and(|e| {
         (e.name == "a" && e.attr("href").is_some()) || tabindex(doc, node).is_some()
     }) || crate::forms::focusable_control(doc, node)
@@ -176,54 +187,71 @@ fn collect_rects(
     }
 }
 
+/// The document-space union of the boxes, line fragments and text of each element of `wanted`
+/// (and of its descendants) in `doc`, laid out by `root`; elements without any are absent.
+pub(crate) fn element_rects(
+    doc: &Document,
+    wanted: &HashSet<NodeId>,
+    root: &LayoutBox,
+) -> HashMap<NodeId, Rect> {
+    let mut out = HashMap::new();
+    collect_rects(doc, wanted, &mut out, root);
+    out
+}
+
+/// Records `node` as a Tab stop in `out` if it is focusable, its `tabindex` is not negative,
+/// and its style shows it (hidden and `display: none` elements are skipped).
+pub(crate) fn tab_candidate(
+    doc: &Document,
+    styles: &lode_css::StyledDocument,
+    node: NodeId,
+    path: &[NodeId],
+    out: &mut Vec<(Vec<NodeId>, NodeId, i32)>,
+) {
+    if out.len() >= MAX_FOCUSABLE || !focusable(doc, node) {
+        return;
+    }
+    let ti = tabindex(doc, node).unwrap_or(0);
+    if ti < 0 {
+        return;
+    }
+    let shown = styles.get(node).is_none_or(|s| {
+        s.display != lode_css::Display::None && s.visibility == lode_css::Visibility::Visible
+    });
+    if shown {
+        out.push((path.to_vec(), node, ti));
+    }
+}
+
 impl Page {
     /// The document-space union of the boxes, line fragments and text of each element of
     /// `wanted` (and of its descendants); elements without any are absent.
     pub(crate) fn element_rects(&self, wanted: &HashSet<NodeId>) -> HashMap<NodeId, Rect> {
-        let mut out = HashMap::new();
-        if let Some(root) = &self.layout.root {
-            collect_rects(&self.document, wanted, &mut out, root);
+        match &self.layout.root {
+            Some(root) => element_rects(&self.document, wanted, root),
+            None => HashMap::new(),
         }
-        out
     }
+}
 
-    /// The elements Tab visits, in order, with their rects.
-    fn tab_sequence(&self) -> Vec<(NodeId, Rect)> {
-        let doc = &self.document;
-        let mut cands: Vec<(NodeId, i32)> = Vec::new();
-        for n in doc.descendants(doc.root()) {
-            if cands.len() >= MAX_FOCUSABLE {
-                break;
-            }
-            if !focusable(doc, n) {
-                continue;
-            }
-            let ti = tabindex(doc, n).unwrap_or(0);
-            if ti < 0 {
-                continue;
-            }
-            let shown = self.styles.get(n).is_none_or(|s| {
-                s.display != lode_css::Display::None
-                    && s.visibility == lode_css::Visibility::Visible
-            });
-            if shown {
-                cands.push((n, ti));
-            }
-        }
-        let wanted: HashSet<NodeId> = cands.iter().map(|c| c.0).collect();
-        let rects = self.element_rects(&wanted);
-        // A stable sort keeps tree order within one tabindex; zero goes last.
-        cands.sort_by_key(|&(_, ti)| if ti == 0 { i64::MAX } else { i64::from(ti) });
-        cands
-            .into_iter()
-            .filter_map(|(n, _)| rects.get(&n).map(|r| (n, *r)))
-            .collect()
-    }
+/// Whether the page's own document, not a frame's, has keyboard focus.
+fn page_focused(page: &Page) -> bool {
+    page.document.focus().is_some()
 }
 
 impl View {
     pub(crate) fn key_input(&mut self, key: Key, modifiers: Modifiers, pressed: bool) {
         if !pressed || self.page.is_none() {
+            return;
+        }
+        // A frame's document focused by the keyboard takes the keys (part 3c); only one
+        // document has focus.
+        if self
+            .page
+            .as_ref()
+            .is_some_and(|p| !page_focused(p) && p.subframes.has_focus())
+        {
+            self.frame_key(key, modifiers);
             return;
         }
         // A focused form control takes its editing and toggling keys first (`forms` module).
@@ -265,23 +293,101 @@ impl View {
         }
     }
 
-    /// Enter on a focused `a[href]`: a click.
+    /// A key with a frame's document focused (see the `frames` module). Scroll keys act on
+    /// the frame's containers and its own scroll first; what the frame does not take chains
+    /// to the page's containers around the `<iframe>` and then the page (Home and End never
+    /// chain). Enter activates the frame's focused link like a click there; Tab visits the
+    /// page's and every frame's focusables in one sequence.
+    fn frame_key(&mut self, key: Key, modifiers: Modifiers) {
+        if key == Key::Enter {
+            self.activate_focused(modifiers);
+            return;
+        }
+        if modifiers.ctrl || modifiers.alt || modifiers.meta {
+            return;
+        }
+        if key == Key::Tab {
+            self.move_focus(!modifiers.shift);
+            return;
+        }
+        let Some(page) = self.page.as_ref() else {
+            return;
+        };
+        let page_px = page.subframes.key_page_px().unwrap_or(0.0);
+        match key {
+            Key::ArrowDown => self.frame_scroll_by(LINE_PX),
+            Key::ArrowUp => self.frame_scroll_by(-LINE_PX),
+            Key::PageDown => self.frame_scroll_by(page_px),
+            Key::PageUp => self.frame_scroll_by(-page_px),
+            Key::Space => self.frame_scroll_by(if modifiers.shift { -page_px } else { page_px }),
+            Key::Home => self.frame_scroll_edge(false),
+            Key::End => self.frame_scroll_edge(true),
+            _ => {}
+        }
+    }
+
+    /// Scrolls the focused frame by `dy`; what is left after the frame's containers and its
+    /// own scroll chains to the page's containers around the `<iframe>` and then the page.
+    fn frame_scroll_by(&mut self, dy: f32) {
+        let (rest, changed, iframe) = {
+            let Some(page) = self.page.as_mut() else {
+                return;
+            };
+            let Some((rest, changed)) = page.subframes.key_scroll_by(dy) else {
+                return;
+            };
+            if changed {
+                page.frames_stale = true;
+            }
+            (rest, changed, page.subframes.outermost_iframe())
+        };
+        if changed {
+            self.invalidate_frame();
+        }
+        if rest != 0.0 {
+            let chain = match (self.page.as_ref(), iframe) {
+                (Some(page), Some(node)) => page.container_chain(node, false),
+                _ => Vec::new(),
+            };
+            self.key_scroll_by(&chain, rest);
+        }
+    }
+
+    /// Home / End in a frame: its innermost user-scrollable container jumps, or its own
+    /// scroll; never the page.
+    fn frame_scroll_edge(&mut self, end: bool) {
+        let changed = match self.page.as_mut() {
+            Some(page) => page.subframes.key_scroll_edge(end).unwrap_or(false),
+            None => false,
+        };
+        if changed {
+            if let Some(page) = self.page.as_mut() {
+                page.frames_stale = true;
+            }
+            self.invalidate_frame();
+        }
+    }
+
+    /// Enter on a focused `a[href]`: a click (in the page or in a frame's document).
     fn activate_focused(&mut self, modifiers: Modifiers) {
         let Some(page) = self.page.as_ref() else {
             return;
         };
-        let Some(node) = page.document.focus() else {
-            return;
-        };
-        let is_link = page
-            .document
-            .element(node)
-            .is_some_and(|e| e.name == "a" && e.attr("href").is_some());
-        if !is_link {
+        if let Some(node) = page.document.focus() {
+            let is_link = page
+                .document
+                .element(node)
+                .is_some_and(|e| e.name == "a" && e.attr("href").is_some());
+            if !is_link {
+                return;
+            }
+            if let Some((n, url)) = page.link_of(node) {
+                self.activate_link(n, url, PointerButton::Primary, modifiers);
+            }
             return;
         }
-        if let Some((n, url)) = page.link_of(node) {
-            self.activate_link(n, url, PointerButton::Primary, modifiers);
+        if let Some(link) = page.subframes.focused_link() {
+            self.activate_frame_link(link, PointerButton::Primary, modifiers);
         }
     }
 
@@ -289,25 +395,84 @@ impl View {
         let Some(page) = self.page.as_ref() else {
             return;
         };
-        let seq = page.tab_sequence();
+        let seq = page.tab_stops();
         if seq.is_empty() {
             return;
         }
         let len = seq.len();
-        let at = page
-            .document
-            .focus()
-            .and_then(|f| seq.iter().position(|(n, _)| *n == f));
+        let at = self
+            .focused_position()
+            .and_then(|(path, node)| seq.iter().position(|s| s.path == path && s.node == node));
         let next = match (at, forward) {
             (Some(i), true) => (i + 1) % len,
             (Some(i), false) => (i + len - 1) % len,
             (None, true) => 0,
             (None, false) => len - 1,
         };
-        let (node, rect) = seq[next];
-        self.set_focus(Some(node), true);
-        let rect = self.reveal_in_containers(node, rect, false);
-        self.scroll_into_view(rect);
+        let stop = seq[next].clone();
+        self.focus_stop(&stop);
+        self.reveal_stop(&stop);
+    }
+
+    /// The focused element and the iframes from the page down to its document.
+    fn focused_position(&self) -> Option<(Vec<NodeId>, NodeId)> {
+        let page = self.page.as_ref()?;
+        if let Some(node) = page.document.focus() {
+            return Some((Vec::new(), node));
+        }
+        page.subframes.focused_position()
+    }
+
+    /// Focuses a Tab stop, matching `:focus-visible`; a frame's document clears the page's
+    /// and every other frame's focus.
+    fn focus_stop(&mut self, stop: &TabStop) {
+        if stop.path.is_empty() {
+            self.set_focus(Some(stop.node), true);
+            return;
+        }
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
+        let mut changed = page.document.set_focus(None, false);
+        let mut set = std::mem::take(&mut page.subframes);
+        changed |= set.focus_in(&stop.path, stop.node, true);
+        page.subframes = set;
+        if changed {
+            page.frames_stale = true;
+            self.invalidate_frame();
+        }
+    }
+
+    /// Brings a Tab stop into view: through its frame's containers and scroll, then each
+    /// enclosing frame's (for the nested `<iframe>`), then the page's around the outermost
+    /// `<iframe>` and the page itself (a documented simplification: the page aligns that
+    /// iframe, not the exact element inside it).
+    fn reveal_stop(&mut self, stop: &TabStop) {
+        if stop.path.is_empty() {
+            let rect = self.reveal_in_containers(stop.node, stop.rect, false);
+            self.scroll_into_view(rect);
+            return;
+        }
+        let outer = stop.path[0];
+        let rect = {
+            let Some(page) = self.page.as_mut() else {
+                return;
+            };
+            if !page.subframes.reveal(&stop.path, stop.node, stop.rect) {
+                return;
+            }
+            page.frames_stale = true;
+            page.element_rects(&HashSet::from([outer]))
+                .get(&outer)
+                .copied()
+                .map(|rect| page.subframes.content_rect(outer, rect))
+        };
+        // The frame's own scroll may have changed even when the iframe has no area.
+        self.invalidate_frame();
+        if let Some(rect) = rect {
+            let rect = self.reveal_in_containers(outer, rect, false);
+            self.scroll_into_view(rect);
+        }
     }
 
     /// Scrolls the least that brings `rect` (document space) into the viewport (inset by the
@@ -349,7 +514,7 @@ impl View {
         let page_changed = page.document.set_focus(node, false);
         let mut set = std::mem::take(&mut page.subframes);
         let frame_changed = match frame {
-            Some(p) => set.focus_in(&p.path, p.node),
+            Some(p) => set.focus_in(&p.path, p.node, false),
             None => set.clear_focus(),
         };
         page.subframes = set;
