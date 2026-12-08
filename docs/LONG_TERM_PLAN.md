@@ -11,6 +11,9 @@ decisions it relies on are D10 to D14 in [DECISIONS.md](DECISIONS.md). Per-featu
 Durations are estimates for the current pace of work (Claude sessions plus the scheduled
 DeepSeek agent). They are not commitments.
 
+What comes after milestone M6 (the road to an engine that competes with Chromium) is proposed in
+[COMPETITIVE_ENGINE_PLAN.md](COMPETITIVE_ENGINE_PLAN.md).
+
 ## Where we are
 
 - Parsing: HTML tokenizer and tree builder (html5lib baseline), CSS syntax, selectors level 4
