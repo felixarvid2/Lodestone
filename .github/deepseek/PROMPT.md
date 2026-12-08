@@ -78,6 +78,7 @@ cargo run --release -p lode-fuzz -- all --iterations 5000
   - `rust-toolchain.toml`
   - `LICENSE*`
   - `CLAUDE.md`, `AGENTS.md`
+  - `docs/agent/PAUSED` (the owner's pause switch)
   - `tests/reftests/*.png`
   - `crates/lode-html/tests/html5lib/*.dat`
 - Do not run `git commit`, `git push` or any git command that changes history. Only edit files. The

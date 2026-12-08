@@ -5,8 +5,9 @@ name: DeepSeek agent
 # (Anthropic API). Every change is reviewed by Claude and merged into main only after the guard,
 # the review and the full CI pass. See docs/agent/README.md.
 #
-# Pause it: set the repository variable DEEPSEEK_AGENT_PAUSED to true, or disable this workflow in
-# the Actions tab.
+# Pause it: commit an empty docs/agent/PAUSED to main (the gate job reads it from the latest main,
+# so queued runs stop too), set the repository variable DEEPSEEK_AGENT_PAUSED to true, or disable
+# this workflow in the Actions tab. See docs/agent/README.md.
 
 on:
   schedule:
@@ -28,8 +29,36 @@ env:
   CLAUDE_CODE_VERSION: 2.1.337
 
 jobs:
-  agent:
+  gate:
+    # Stops the run when the agent is paused: the repository variable, or docs/agent/PAUSED on the
+    # latest main (read through the API, not from the commit the run started on, so a run that was
+    # queued before the pause stops as well).
     if: github.ref == 'refs/heads/main' && vars.DEEPSEEK_AGENT_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      paused: ${{ steps.pause.outputs.paused }}
+    steps:
+      - id: pause
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Only a 404 means "not paused"; any other API error fails the gate, so the run stops.
+        run: |
+          if out="$(gh api "repos/$GITHUB_REPOSITORY/contents/docs/agent/PAUSED?ref=main" --jq .path 2>&1)"; then
+            echo "docs/agent/PAUSED is on main: the agent is paused."
+            echo "paused=true" >> "$GITHUB_OUTPUT"
+          elif grep -q "HTTP 404" <<<"$out"; then
+            echo "paused=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "$out"
+            exit 1
+          fi
+
+  agent:
+    needs: gate
+    if: needs.gate.outputs.paused == 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 150
     permissions:
@@ -218,7 +247,7 @@ jobs:
     # a failing task). A run that produced nothing, for example during an outage of the model API,
     # does not chain (the cron schedule takes over), so it cannot turn into a tight loop. The
     # concurrency group queues the new run until this one has finished. Pausing
-    # (DEEPSEEK_AGENT_PAUSED=true) also stops the chain.
+    # (DEEPSEEK_AGENT_PAUSED=true or docs/agent/PAUSED on main) also stops the chain.
     needs: [agent, publish]
     if: >-
       always() && needs.agent.result == 'success' && needs.agent.outputs.has_change == 'true' &&
@@ -228,9 +257,18 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: write
+      contents: read
     steps:
       - name: Start the next agent run
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh workflow run deepseek-agent.yml --ref main
+        run: |
+          if out="$(gh api "repos/$GH_REPO/contents/docs/agent/PAUSED?ref=main" --jq .path 2>&1)"; then
+            echo "docs/agent/PAUSED is on main: not starting the next run."
+            exit 0
+          elif ! grep -q "HTTP 404" <<<"$out"; then
+            echo "$out"
+            exit 1
+          fi
+          gh workflow run deepseek-agent.yml --ref main

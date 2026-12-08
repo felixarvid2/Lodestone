@@ -19,7 +19,7 @@ while IFS= read -r f; do
   [ -z "$f" ] && continue
   case "$f" in
     .github/* | deny.toml | rust-toolchain.toml | LICENSE* | CLAUDE.md | AGENTS.md | \
-      tests/reftests/*.png | crates/lode-html/tests/html5lib/*.dat)
+      docs/agent/PAUSED | tests/reftests/*.png | crates/lode-html/tests/html5lib/*.dat)
       reject "protected path changed: $f"
       ;;
   esac
