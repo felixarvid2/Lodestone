@@ -11,7 +11,11 @@ and `docs/ENGINE_TESTING.md` before you change anything.
 ## Your task this run
 
 1. Open `docs/agent/BACKLOG.md` and take the **first unchecked task** (`- [ ]`) that is not marked
-   `(claimed: claude)` (a Claude session is working on those; never take or edit them). Skip a task only if
+   `(claimed: claude)` (a Claude session is working on those; never take or edit them) or
+   `(claude session)` (reserved for Claude sessions, such as the JavaScript foundation; never take or
+   edit them), and that is not marked `(after: NAME)` while any unchecked task is still marked
+   `(tag: NAME)` (it depends on that work). The "Chosen task" section below, when present, names the
+   task these rules give. Skip a task only if
    the file `$AGENT_CONTEXT/recent-failures.md` shows that it failed at least twice in the last
    runs (a task that failed twice is normally escalated to Claude). In that case, either take the
    next task, or split the failed task into smaller tasks and do the first. If it failed once, try
@@ -86,7 +90,9 @@ The owner has decided the direction for these (D10 to D14 in `docs/DECISIONS.md`
 built in Claude sessions, not by this agent.
 
 - Networking or resource loading (phase 6): HTTP client, cookies, TLS.
-- JavaScript (phase 7).
+- The JavaScript foundation (phase 7): the tasks marked `(claude session)`. JavaScript binding tasks
+  marked `(after: js-core)` are yours once the foundation is done; keep every limit of `lode-js`
+  (loop, recursion, stack, deadline, microtask caps) and add new caps to `docs/SECURITY_MODEL.md`.
 - Ferrite integration (phase 8).
 - Changing the `NodeId` representation or the public `lodestone` API in a breaking way.
 - Changes to licensing, CI or dependency policy.
