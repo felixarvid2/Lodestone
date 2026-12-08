@@ -1436,8 +1436,9 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   `content_rect` / `reveal`; `Page::tab_stops` builds one sequence (bounded by
   `MAX_FOCUSABLE`) and `keyboard.rs` sends frame keys to it, with `focus_in` taking
   `:focus-visible`; 16 tests in `crates/lodestone/tests/iframes_keyboard.rs` (nested frames included).
-- [ ] `<iframe>` part 3d (split into 3d-1 and 3d-2 after two failed runs): the frame's own
+- [x] `<iframe>` part 3d (split into 3d-1 and 3d-2 after two failed runs): the frame's own
   overlay scrollbars, painted and hit (press, drag, `overflow: scroll | auto`), per frame.
+  Done as parts 3d-1 and 3d-2 below.
 - [x] `<iframe>` part 3d-1: the frame's own viewport overlay scrollbar: painted at the right
   edge of the frame's content box when the frame's document is taller, with the root element's
   `scrollbar-width` / `scrollbar-color`; the pointer pages the track and drags the thumb to
@@ -1451,10 +1452,18 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   `scrollbar_drag` act through the hit. 11 tests in
   `crates/lodestone/tests/iframes_scrollbars.rs` (nested frames, track paging, proportional
   drag outside the frame, `scrollbar-width` / `scrollbar-color`, hostile sizes and NaN input).
-- [ ] `<iframe>` part 3d-2: a frame's scroll containers' overlay scrollbars: for each of a
+- [x] `<iframe>` part 3d-2: a frame's scroll containers' overlay scrollbars: for each of a
   frame document's scroll containers, a bar per axis whose `overflow` is `scroll` or that
   overflows with `auto`, with the page's `scrollbar-width` / `scrollbar-color`, corner gap and
   transformed-box rule, hit the same way as the frame viewport bar.
+  Done: `FrameDoc` `scroll_order` / `scroll_frames` and its `compute_bars` (container bars
+  first, then the viewport bar) / `bar_at` (the container's bar only where its content shows,
+  as on the page); `lode_layout::scroll_frames` on the scrolled tree gives each container's
+  port and clip; paint, press, paging and thumb drags go through the existing `BarHit` /
+  `BarDrag` and `FrameSet` paths. 7 tests in
+  `crates/lodestone/tests/iframes_scrollbars.rs` (both axes and the corner gap, paging and
+  proportional drags, `overflow: hidden`, `scrollbar-width`, `scrollbar-color`, the frame's
+  viewport bar above its containers' bars, 1 500 containers).
 - [ ] `<iframe>` part 3e: selection and find inside a frame: a selection in a frame's document
   (drag and keyboard) and find searching the frames in tree order.
 - [x] `<iframe>` part 3f: a frame's own `@font-face` web fonts, loaded for the frame's document

@@ -37,9 +37,9 @@
 //! [`View::scrollbars`] reports the geometry.
 //!
 //! **Frames.** An `<iframe>` document paints its own viewport bar at the right edge of the
-//! frame's content box (see `frames`); the page's bars are hit first, then each frame's bars
-//! from the outermost inward. A bar is identified by the [`BarHit`] (the iframe path and the
-//! scroll container). A frame's own scroll containers show no bars yet.
+//! frame's content box and a bar for each of its scroll containers (see `frames`); the page's
+//! bars are hit first, then each frame's bars from the outermost inward. A bar is identified by
+//! the [`BarHit`] (the iframe path and the scroll container).
 
 use std::collections::HashMap;
 
