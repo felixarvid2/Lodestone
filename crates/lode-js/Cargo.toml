@@ -18,3 +18,5 @@ boa_engine = { version = "0.22.0", default-features = false }
 boa_gc = "0.22.0"
 # The DOM the wrapper layer binds to (phase 7 groundwork; see docs/design/JS_GATE.md).
 lode-dom.workspace = true
+# Selector parsing and matching for `querySelector` (the cascade's own matcher).
+lode-css.workspace = true

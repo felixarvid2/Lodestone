@@ -22,6 +22,9 @@ use lodestone::{
 
 use cli::{Command, Options};
 
+/// Stack of the thread that runs the view with `--enable-javascript` (reserved, not committed).
+const SCRIPT_STACK_BYTES: usize = 256 << 20;
+
 /// Maximum height of a `--full-page` render, in device pixels.
 const MAX_FULL_PAGE_HEIGHT: u32 = 16384;
 
@@ -42,7 +45,21 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match run(&options) {
+    // The script engine recurses on the native stack: with `--enable-javascript` everything
+    // (view, parsing, scripts) runs on a thread with a large one (`EngineConfig::scripting`).
+    let outcome = if options.enable_javascript {
+        std::thread::Builder::new()
+            .stack_size(SCRIPT_STACK_BYTES)
+            .spawn(move || run(&options))
+            .map_err(|e| format!("cannot start the script thread: {e}"))
+            .and_then(|t| {
+                t.join()
+                    .unwrap_or_else(|_| Err("the script thread panicked".into()))
+            })
+    } else {
+        run(&options)
+    };
+    match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("lode-shell: {message}");
@@ -93,6 +110,7 @@ fn run(options: &Options) -> Result<(), String> {
     let engine = Engine::new(EngineConfig {
         allow_file_urls: true,
         system_fonts: options.system_fonts,
+        scripting: options.enable_javascript,
         // Overlay scrollbars in the window; a `--png` render stays the page as laid out.
         show_scrollbars: options.png.is_none(),
         ..Default::default()
@@ -154,6 +172,12 @@ pub(crate) fn report_events(view: &mut View, print_all: bool) -> Result<(), Stri
                 css_errors,
             } if !print_all => {
                 eprintln!("diagnostics: {html_errors} HTML error(s), {css_errors} CSS error(s)");
+            }
+            ViewEvent::Console { level, message } if !print_all => {
+                eprintln!("console.{}: {message}", format!("{level:?}").to_lowercase());
+            }
+            ViewEvent::ScriptError { message } if !print_all => {
+                eprintln!("script error: {message}");
             }
             ViewEvent::LoadFailed { url, error, .. } => {
                 failure = Some(format!("failed to load {url}: {error}"));

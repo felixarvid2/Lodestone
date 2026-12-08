@@ -1,8 +1,9 @@
 //! The JavaScript evaluation gate of decision D11: a bounded Boa context.
 //!
-//! This crate is an **evaluation plus groundwork**, not script support. Nothing in `lodestone` or
-//! `lode-shell` depends on it and pages do not run scripts. Measurements and the verdict of the
-//! gate are in `docs/design/JS_GATE.md`. On top of the gate, still unwired:
+//! This crate is the **evaluation gate plus groundwork** for script support. `lodestone` uses it
+//! behind its opt-in `EngineConfig::scripting` flag (decision D16: inline classic scripts, a
+//! leased document, `console`); `lode-shell` only through that flag. Measurements and the verdict
+//! of the gate are in `docs/design/JS_GATE.md`. On top of the gate:
 //!
 //! - [`event_loop`]: an [`EventLoop`] with a task queue, a bounded microtask queue and timers on a
 //!   caller-supplied clock;
@@ -43,9 +44,11 @@
 //! its call frames on Boa's VM stack, so every later call returns [`JsError::Poisoned`] and the
 //! caller must drop the context. All other errors leave the context usable.
 
+pub mod console;
 pub mod dom;
 pub mod event_loop;
 
+pub use console::ConsoleLevel;
 pub use event_loop::{EventLoop, LoopLimits, QueueError, TaskReport, TaskSource};
 
 use std::future::Future;
@@ -403,6 +406,9 @@ pub(crate) fn convert_error(e: BoaError) -> JsError {
             RuntimeLimitError::Recursion => LimitKind::Recursion,
             RuntimeLimitError::StackSize => LimitKind::StackSize,
         });
+    }
+    if let Some(m) = dom::describe_exception(&e) {
+        return JsError::Thrown(m);
     }
     JsError::Thrown(e.to_string())
 }

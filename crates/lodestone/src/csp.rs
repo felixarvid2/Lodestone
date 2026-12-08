@@ -50,6 +50,36 @@ pub(crate) fn document_csp(document: &Document, header: Csp) -> Csp {
     csp
 }
 
+/// The policy as far as the parser has built `document`: the header policies plus the `<meta>`
+/// policies among the children of `<head>` so far (the only place one counts, so the walk is the
+/// head's children, not the tree). Scripts that run during parsing are checked against this: a
+/// `<meta>` policy after the script does not apply to it, as in a browser.
+pub(crate) fn csp_so_far(document: &Document, header: &Csp) -> Csp {
+    let mut csp = header.clone();
+    let Some(head) = document.head() else {
+        return csp;
+    };
+    for n in document.children(head) {
+        if let Some(content) = meta_policy(document, n) {
+            csp.extend(Csp::parse_meta(content));
+        }
+    }
+    csp
+}
+
+/// The `content` of `node` if it is a `<meta http-equiv="Content-Security-Policy">` element.
+fn meta_policy(document: &Document, node: NodeId) -> Option<&str> {
+    let el = document.element(node)?;
+    if el.name != "meta"
+        || !el
+            .attr("http-equiv")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("content-security-policy"))
+    {
+        return None;
+    }
+    el.attr("content")
+}
+
 /// Whether the `<style>` element `node` may be applied under `csp`.
 pub(crate) fn style_element_allowed(csp: &Csp, document: &Document, node: NodeId) -> bool {
     let nonce = document.element(node).and_then(|e| e.attr("nonce"));

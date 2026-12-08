@@ -29,6 +29,7 @@ mod mask;
 mod media;
 mod parser;
 mod properties;
+mod query;
 mod registered;
 mod restyle;
 mod scope;
@@ -72,6 +73,7 @@ pub use font_features::{
     MAX_FONT_FEATURES, MAX_SIZE_ADJUST, NumericFigure, NumericFraction, NumericSpacing,
 };
 pub use properties::{Declaration, MAX_BOX_SHADOWS, MAX_CONTAINER_NAMES, MAX_CONTENT_BYTES};
+pub use query::{QUERY_BUDGET_BASE, QUERY_BUDGET_PER_NODE, QueryError, SelectorList};
 pub use registered::{MAX_INITIAL_TOKENS, MAX_PROPERTY_RULES, MAX_REGISTRATIONS, MAX_SYNTAX_BYTES};
 pub use restyle::{
     DirtyKind, DirtyRoot, MAX_RESTYLE_ROOTS, RestyleOutcome, restyle, restyle_with_fonts,

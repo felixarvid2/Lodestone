@@ -1,0 +1,195 @@
+//! Read-only members of `Node`, `Element` and `Document`, and the attribute methods.
+//! Mutating members live in `tree`, lookups in `lookup`.
+
+use boa_engine::property::Attribute;
+use boa_engine::{Context, JsResult, JsString, JsValue};
+use lode_dom::{Document, Namespace, NodeData, NodeId};
+
+use super::{
+    Builder, MAX_ATTR_NAME_BYTES, MAX_ATTR_VALUE_BYTES, MAX_ATTRS_PER_ELEMENT, arg_string, getter,
+    invalid_character, method, read, string_or_null, this_document, this_element, this_wrapper,
+    tree, wrap_opt,
+};
+
+/// `Node.ELEMENT_NODE` and the rest, from the DOM Standard.
+const NODE_CONSTANTS: &[(&str, i32)] = &[
+    ("ELEMENT_NODE", 1),
+    ("ATTRIBUTE_NODE", 2),
+    ("TEXT_NODE", 3),
+    ("CDATA_SECTION_NODE", 4),
+    ("ENTITY_REFERENCE_NODE", 5),
+    ("ENTITY_NODE", 6),
+    ("PROCESSING_INSTRUCTION_NODE", 7),
+    ("COMMENT_NODE", 8),
+    ("DOCUMENT_NODE", 9),
+    ("DOCUMENT_TYPE_NODE", 10),
+    ("DOCUMENT_FRAGMENT_NODE", 11),
+    ("NOTATION_NODE", 12),
+];
+
+fn node_type(data: &NodeData) -> u8 {
+    match data {
+        NodeData::Element(_) => 1,
+        NodeData::Text(_) => 3,
+        NodeData::ProcessingInstruction { .. } => 7,
+        NodeData::Comment(_) => 8,
+        NodeData::Document => 9,
+        NodeData::Doctype { .. } => 10,
+        NodeData::TemplateContents => 11,
+    }
+}
+
+fn node_name(data: &NodeData) -> String {
+    match data {
+        // HTML elements report their upper-case tag name, others keep their case.
+        NodeData::Element(e) if e.namespace == Namespace::Html => e.name.to_ascii_uppercase(),
+        NodeData::Element(e) => e.name.clone(),
+        NodeData::Text(_) => "#text".into(),
+        NodeData::ProcessingInstruction { target, .. } => target.clone(),
+        NodeData::Comment(_) => "#comment".into(),
+        NodeData::Document => "#document".into(),
+        NodeData::Doctype { name, .. } => name.clone(),
+        NodeData::TemplateContents => "#document-fragment".into(),
+    }
+}
+
+fn text_content(doc: &Document, id: NodeId) -> Option<String> {
+    match doc.data(id) {
+        NodeData::Document | NodeData::Doctype { .. } => None,
+        NodeData::Element(_) | NodeData::TemplateContents => Some(doc.text_content(id)),
+        NodeData::Text(t) | NodeData::Comment(t) => Some(t.clone()),
+        NodeData::ProcessingInstruction { data, .. } => Some(data.clone()),
+    }
+}
+
+/// `link` getters: the node `pick` selects from the node's links, wrapped, or `null`.
+fn link(
+    this: &JsValue,
+    pick: impl FnOnce(&Document, NodeId) -> Option<NodeId>,
+) -> JsResult<JsValue> {
+    let (id, shared) = this_wrapper(this)?;
+    let target = read(&shared, id, |d| pick(d, id))?;
+    wrap_opt(&shared, target)
+}
+
+/// `Node.prototype`: constants, tree-reading accessors, `textContent`, and the mutation methods.
+pub(super) fn node_members(b: &mut Builder<'_>) {
+    for (name, value) in NODE_CONSTANTS {
+        // Read-only, permanent, enumerable: on the constructor and the prototype.
+        b.static_property(JsString::from(*name), *value, Attribute::ENUMERABLE);
+        b.property(JsString::from(*name), *value, Attribute::ENUMERABLE);
+    }
+    getter(b, "nodeType", |this, _, _| {
+        let (id, shared) = this_wrapper(this)?;
+        read(&shared, id, |d| JsValue::from(node_type(d.data(id))))
+    });
+    getter(b, "nodeName", |this, _, _| {
+        let (id, shared) = this_wrapper(this)?;
+        read(&shared, id, |d| {
+            JsValue::from(JsString::from(node_name(d.data(id)).as_str()))
+        })
+    });
+    getter(b, "parentNode", |this, _, _| {
+        link(this, |d, id| d.node(id).parent())
+    });
+    getter(b, "firstChild", |this, _, _| {
+        link(this, |d, id| {
+            d.node(id)
+                .first_child()
+                .filter(|&c| !matches!(d.data(c), NodeData::TemplateContents))
+        })
+    });
+    getter(b, "nextSibling", |this, _, _| {
+        link(this, |d, id| d.node(id).next_sibling())
+    });
+    super::accessor(
+        b,
+        "textContent",
+        |this, _, _| {
+            let (id, shared) = this_wrapper(this)?;
+            read(&shared, id, |d| string_or_null(text_content(d, id)))
+        },
+        tree::set_text_content,
+    );
+    tree::node_members(b);
+}
+
+/// A name that cannot start an attribute in markup: empty, too long, or with a character that
+/// ends or splits names (a deliberate subset of the DOM "valid name" check).
+fn valid_attr_name(name: &str) -> Result<(), &'static str> {
+    if name.is_empty() {
+        return Err("the attribute name is empty");
+    }
+    if name.len() > MAX_ATTR_NAME_BYTES {
+        return Err("the attribute name is too long");
+    }
+    let bad = |c: char| {
+        c.is_ascii_whitespace() || c.is_control() || matches!(c, '/' | '>' | '<' | '=' | '"' | '\'')
+    };
+    if name.chars().any(bad) {
+        return Err("the attribute name contains a forbidden character");
+    }
+    if name.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '.')) {
+        return Err("the attribute name starts with a forbidden character");
+    }
+    Ok(())
+}
+
+fn get_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (id, shared) = this_element(this)?;
+    let name = arg_string(args, 0, ctx)?;
+    let v = read(&shared, id, |d| {
+        d.element(id).and_then(|e| e.attr(&name)).map(str::to_owned)
+    })?;
+    Ok(string_or_null(v))
+}
+
+fn set_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (id, shared) = this_element(this)?;
+    let name = arg_string(args, 0, ctx)?;
+    let value = arg_string(args, 1, ctx)?;
+    valid_attr_name(&name).map_err(|m| invalid_character(&shared, m))?;
+    if value.len() > MAX_ATTR_VALUE_BYTES {
+        return Err(boa_engine::JsNativeError::range()
+            .with_message("the attribute value is too long")
+            .into());
+    }
+    let mut doc = shared.doc_mut()?;
+    let Some(e) = doc.element(id) else {
+        return Err(shared.stale());
+    };
+    if e.attrs.len() >= MAX_ATTRS_PER_ELEMENT && e.attr(&name).is_none() {
+        return Err(boa_engine::JsNativeError::range()
+            .with_message("the element has too many attributes")
+            .into());
+    }
+    doc.set_attribute(id, &name, value);
+    Ok(JsValue::undefined())
+}
+
+fn remove_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (id, shared) = this_element(this)?;
+    let name = arg_string(args, 0, ctx)?;
+    let mut doc = shared.doc_mut()?;
+    if doc.get(id).is_none() {
+        return Err(shared.stale());
+    }
+    doc.remove_attribute(id, &name);
+    Ok(JsValue::undefined())
+}
+
+/// `Element.prototype`: the attribute methods.
+pub(super) fn element_members(b: &mut Builder<'_>) {
+    method(b, "getAttribute", 1, get_attribute);
+    method(b, "setAttribute", 2, set_attribute);
+    method(b, "removeAttribute", 1, remove_attribute);
+}
+
+/// `Document.prototype`: `documentElement`.
+pub(super) fn document_members(b: &mut Builder<'_>) {
+    getter(b, "documentElement", |this, _, _| {
+        let (id, shared) = this_document(this)?;
+        let el = read(&shared, id, Document::document_element)?;
+        wrap_opt(&shared, el)
+    });
+}

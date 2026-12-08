@@ -18,7 +18,7 @@ Last updated: 2026-12-07
   roadmap for what is not included)
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4429 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4546 passed,
   0 failed, 0 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo deny check bans licenses sources` pass.
 - Detailed status and verified results: [docs/ENGINE_ROADMAP.md](docs/ENGINE_ROADMAP.md)
@@ -31,7 +31,7 @@ Last updated: 2026-12-07
 | `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 13 tests) |
 | `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes (`box-decoration-break: slice | clone`), `position: relative | absolute | fixed | sticky`, flexbox, grid, tables | **Implemented** (minimal scope; 662 tests) |
 | `lode-image` | Bounded image decoding (PNG, JPEG, GIF, WebP) to premultiplied RGBA8 | **Implemented** |
-| `lode-js` | Boa evaluation gate (D11): bounded context, limits, benchmarks; phase 7 groundwork (event loop, DOM wrappers). Not wired into the engine; pages run no JavaScript | **Evaluation and groundwork only** (see [docs/design/JS_GATE.md](docs/design/JS_GATE.md)) |
+| `lode-js` | Boa evaluation gate (D11): bounded context, limits, benchmarks; phase 7 groundwork (event loop, DOM wrappers, core DOM bindings: interfaces, lookup, selectors, tree mutation, `DOMException`, D17). Wired into `lodestone` behind the opt-in `EngineConfig::scripting` (off by default, D16): inline classic scripts only | **Partial** (inline scripts, minimal `console`; core DOM; no external scripts, timers or events yet) (see [docs/design/JS_GATE.md](docs/design/JS_GATE.md)) |
 | `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 329 tests) |
 | `lodestone` | Public embedding API | **Implemented** (minimal scope; 418 tests) |
 | `lode-shell` | Test host (render a file to PNG, or show it in a window) | **Implemented** (minimal scope; 13 tests) |
@@ -86,8 +86,11 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   sniffed, `text/html` renders and `text/plain` renders as preformatted text, a PNG, JPEG, GIF or WebP response as an image document; attachments and other types (SVG included) are reported as downloads (`ViewEvent::DownloadRequested`, the engine saves nothing). Cookies only with the opt-in `--cookies` (in memory, third-party blocked); an in-memory HTTP cache (RFC 9111, private; `--no-cache` turns it off); no
   proxy; HTTP/1.1 only. Without a fetcher `http(s)` fails with `UnsupportedScheme`; `data` and
   other schemes fail the same way.
-- No JavaScript. There is no scripting engine. The HTML parser's scripting flag is an option
-  (`ParserOptions::scripting`), off by default; when set, `noscript` contents are raw text.
+- JavaScript is **off by default** (`EngineConfig::scripting`, `lode-shell --enable-javascript`). When on, inline
+  classic `<script>` elements run while the page is parsed (Boa, `lode-js`; the view needs a thread with a
+  64 MiB or larger stack) and `noscript` contents are raw text (`ParserOptions::scripting`). Not supported: external,
+  `async`, `defer` and module scripts, scripts in `<iframe>` and XHTML documents, timers firing, events, `window`,
+  most DOM APIs, a sandbox (not a security boundary).
 - No sandbox. The engine runs in a single process.
 - Loads are synchronous. Input: wheel scrolling and pointer events (hover, `:hover` / `:active`,
   cursor, link clicks, new-view requests); keyboard scrolling, Tab / Shift+Tab focus over links and `tabindex` elements with

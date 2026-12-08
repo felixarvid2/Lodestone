@@ -24,6 +24,8 @@ revised by adding a new entry that supersedes it; old entries are kept.
 | D13 | GPU rendering with wgpu, tiny-skia kept as reference | Accepted (extends D4) |
 | D14 | Ferrite integration as an opt-in engine, timed by the lead | Accepted |
 | D15 | `unicode-bidi` for UAX #9 | Accepted |
+| D16 | Scripting wiring: document lease, parse-time scripts, off by default | Accepted |
+| D17 | JavaScript bindings: hand-written over Boa's builders, with a small helper layer | Accepted |
 
 ## D1: Separate repository, no Ferrite dependency
 
@@ -302,3 +304,101 @@ and the W, N and I rules was not worth the risk of subtle errors.
 
 **Consequences.** One small, widely used dependency (also in `lode-css` for the first strong
 character of `dir=auto`). The algorithm's embedding depth cap (125) comes with it.
+
+## D16: Scripting wiring
+
+Date: 2026-12-08
+
+**Context.** `lode-js` (D11) has a bounded Boa context, an event loop and DOM wrappers, but
+nothing used them. A wrapper holds the document as `Rc<RefCell<Document>>`, while a `lodestone`
+page owns its `Document` by value and the whole pipeline (styles, layout, the mutation log, hit
+testing, `DomEditor`) borrows it directly.
+
+**Decision.**
+
+- **Opt-in.** `EngineConfig::scripting` (default `false`). Off: no context exists, `<noscript>`
+  is parsed as markup, nothing about a page changes. On: documents are parsed with
+  `ParserOptions { scripting: true }` and inline scripts run.
+- **Document lease, not shared ownership.** `Page` keeps its `Document` by value. A page with
+  scripts owns a script host (`lodestone::script`) with an `EventLoop` whose context has a
+  `Rc<RefCell<Document>>` attached that holds an **empty** document between runs. A run swaps the
+  real document into the cell (`std::mem::swap`, O(1)) through a guard whose `Drop` swaps it back,
+  so a panic or an early return cannot lose the page's tree. A wrapper used outside a run sees
+  the empty document and throws (stale node); it can never touch freed or foreign data. The
+  wrapper sweep that releases pins runs inside the lease (the loop sweeps after each task, and the
+  host collects once when the parse ends). The alternative, `Page.document: Rc<RefCell<Document>>`,
+  would put a `RefCell` borrow on every access of the pipeline and make a held borrow a panic
+  instead of a thrown error.
+- **Scripts run during parsing.** `lode-html` gets `parse_document_with_script_hook`: the tree
+  builder calls the hook right after it popped a parser-inserted HTML `script` element at its end
+  tag in the "text" insertion mode (not at the end of the file, not for SVG `script`, not in
+  `template` contents, not for fragments or XHTML). The hook gets `&mut Document`, so a script
+  sees exactly the tree up to its end tag and can change it; the builder pins every node it
+  holds for the call, so a script that detaches or moves open elements, the form or head pointer
+  (or frees detached nodes) cannot make it panic, and it keeps inserting into detached nodes as
+  the spec says. The script runs through `EventLoop::run_script_now`, not the task queue: a
+  parser-inserted script runs at a point the HTML Standard fixes, and no due timer may run
+  before or after it.
+- **What runs.** Classic inline scripts (no `src`; `type` absent, empty or a JavaScript MIME type
+  essence, or `language` absent, empty or a JavaScript language). `src` scripts are not fetched
+  (a console warning), `type=module` and data blocks are not run, `nomodule` scripts run (no
+  modules yet), scripts of `<iframe>` documents and XHTML documents do not run. The page's CSP
+  decides inline scripts (`script-src-elem`, `script-src`, `default-src`; `'unsafe-inline'`, and a
+  nonce or hash source blocks them: neither is evaluated yet).
+- **Errors and runaways.** `console` (`log`, `info`, `warn`, `error`, `debug`; `String()`
+  conversion, no format specifiers) becomes `ViewEvent::Console`, an uncaught exception or syntax
+  error `ViewEvent::ScriptError`, and the next script runs. A script that hits the loop-iteration
+  limit, the wall-clock deadline or a microtask cap ends scripting for the page; the page still
+  renders. Caps are in `SECURITY_MODEL.md`.
+- **Stack.** Boa recurses on the native stack: an embedder that enables scripting runs the view on
+  a thread with 64 MiB or more (the tests use 256 MiB; `lode-shell --enable-javascript` does too,
+  headless only).
+- **Off by default until phase F** (the sandboxed renderer, D12): in-process Boa is not a security
+  boundary (JS_GATE.md); it can abort the process by allocation failure or stack overflow.
+
+**Consequences.** The page's tree is mutated while parsing, before the mutation log exists, so
+the first render needs no special case. Timers a script sets stay in the loop and never fire
+until the next task (timers and the frame loop) gives the loop a clock and calls it from `pump`.
+Later DOM bindings only need the `Rc<RefCell<Document>>` they already use. A frame document's
+scripting needs its own security review and is not part of this decision.
+## D17: JavaScript bindings
+
+Date: 2026-12-08
+
+**Context.** D11 chose Boa and "engine-neutral bindings" without saying how the bindings are
+written. The wrapper layer (identity map, pins, stale wrappers) exists in `lode-js`; the core DOM
+interfaces now have to sit on it (`Node`, `Element`, `Document`, collections, tree mutation,
+`DOMException`), and many more follow (events, forms, style, `fetch`).
+
+**Decision.** Bindings are **hand-written Rust over Boa's `ConstructorBuilder` and native
+functions, with a small helper layer** (`lode-js/src/dom.rs`: `method`, `getter`, `accessor`,
+`this_wrapper` and its variants, `arg_node`, `arg_string_required`, `read`, `wrap`, the
+`Shared::exc` error constructor). One module per interface family
+(`dom/node.rs`, `tree.rs`, `lookup.rs`, `collections.rs`, `errors.rs`), one `*_members` function
+per interface that adds its properties, and `dom/interfaces.rs` that defines the interfaces and
+their prototype chain. Bindings are **not generated from Web IDL**. How to add one:
+`docs/design/JS_BINDINGS.md`.
+
+Rules the layer enforces: wrappers hold a `NodeId`, never tree data; every read and write goes
+through `lode_dom::Document` (so the mutation log sees script's changes); the document is borrowed
+inside one native call and never across a call back into script; DOM errors are `DOMException`s
+with the standard names; every cap is a named constant with a test and an entry in
+`docs/SECURITY_MODEL.md`.
+
+**Alternatives.** A Web IDL code generator (as browsers do): the right tool once there are
+thousands of members, but it needs an IDL parser, a type-conversion generator and a build step,
+and today there are a few dozen members. Boa's `#[boa_class]` attribute macro: it generates the
+constructor and member glue per Rust struct, but our wrappers are one native type
+(`NodeWrapper`) shared by a whole prototype chain, created on demand by the identity map with the
+prototype chosen by node kind, and their constructors always throw; the macro fits that poorly and
+ties the exposed layout to Boa's API at 0.22.
+
+**Revisit** when the bindings pass a few hundred members, or when a second interface family needs
+the same conversions as the first and the helpers start to repeat (nullable and union types,
+dictionaries, overloads, `[LegacyNullToEmptyString]`). The helpers were shaped so that a generator
+could emit calls to them.
+
+**Consequences.** Each new member is a few lines of Rust and a test, with no tool to learn. The
+costs are conversions and error messages written by hand (the guide lists the patterns), no check
+that a binding matches the IDL, and the indexed access of collections going through a `Proxy`
+because Boa offers no exotic-object hook to a crate that forbids `unsafe`.

@@ -1,0 +1,455 @@
+//! Creation and mutation of the tree: `createElement`, `createTextNode`, `createComment`,
+//! `appendChild`, `insertBefore`, `removeChild`, `replaceChild`, `remove` and the `textContent`
+//! setter. Everything goes through [`Document`]'s mutation API, so the mutation log records it.
+//!
+//! The validity checks are the DOM Standard's "ensure pre-insertion validity" (§4.2.3) and the
+//! checks of "replace" (§4.2.3), run before anything is changed: a call that throws leaves the
+//! tree as it was. Differences: there are no document fragments to insert, so a fragment node
+//! (template contents) is a `HierarchyRequestError`; the node cap, the depth cap and the text
+//! size cap of [`crate::dom`] come on top.
+
+use boa_engine::{Context, JsResult, JsValue};
+use lode_dom::{Document, DomError, NodeData, NodeId};
+
+use super::{
+    Builder, MAX_DOC_NODES, MAX_TEXT_BYTES, MAX_TREE_DEPTH, Shared, arg_node, arg_node_opt,
+    arg_string, arg_string_required, invalid_character, method, this_document, this_wrapper,
+    type_error, wrap,
+};
+use std::rc::Rc;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Document,
+    Doctype,
+    Element,
+    Text,
+    Comment,
+    ProcessingInstruction,
+    Fragment,
+}
+
+fn kind(d: &NodeData) -> Kind {
+    match d {
+        NodeData::Document => Kind::Document,
+        NodeData::Doctype { .. } => Kind::Doctype,
+        NodeData::Element(_) => Kind::Element,
+        NodeData::Text(_) => Kind::Text,
+        NodeData::Comment(_) => Kind::Comment,
+        NodeData::ProcessingInstruction { .. } => Kind::ProcessingInstruction,
+        NodeData::TemplateContents => Kind::Fragment,
+    }
+}
+
+/// A failed check: the `DOMException` name and message.
+struct Fail(&'static str, &'static str);
+
+fn hierarchy(message: &'static str) -> Fail {
+    Fail("HierarchyRequestError", message)
+}
+
+fn is_kind(doc: &Document, id: NodeId, k: Kind) -> bool {
+    kind(doc.data(id)) == k
+}
+
+/// Whether `parent` has a child of kind `k` other than `except`.
+fn has_child_of(doc: &Document, parent: NodeId, k: Kind, except: Option<NodeId>) -> bool {
+    doc.children(parent)
+        .any(|c| Some(c) != except && is_kind(doc, c, k))
+}
+
+/// Whether a sibling after `child` is a doctype.
+fn doctype_follows(doc: &Document, child: NodeId) -> bool {
+    let mut at = doc.node(child).next_sibling();
+    while let Some(s) = at {
+        if is_kind(doc, s, Kind::Doctype) {
+            return true;
+        }
+        at = doc.node(s).next_sibling();
+    }
+    false
+}
+
+/// Whether a sibling before `child` is an element.
+fn element_precedes(doc: &Document, child: NodeId) -> bool {
+    let mut at = doc.node(child).prev_sibling();
+    while let Some(s) = at {
+        if is_kind(doc, s, Kind::Element) {
+            return true;
+        }
+        at = doc.node(s).prev_sibling();
+    }
+    false
+}
+
+/// The DOM checks for inserting `node` into `parent` before `child` (`replace` false), or for
+/// replacing `child` with `node` (`replace` true, `child` is then the node being replaced).
+fn validate(
+    doc: &Document,
+    parent: NodeId,
+    node: NodeId,
+    child: Option<NodeId>,
+    replace: bool,
+) -> Result<(), Fail> {
+    let pk = kind(doc.data(parent));
+    if !matches!(pk, Kind::Document | Kind::Element | Kind::Fragment) {
+        return Err(hierarchy("this node type cannot have children"));
+    }
+    if doc.is_inclusive_ancestor(node, parent) {
+        return Err(hierarchy(
+            "the new child contains the parent (it would become its own ancestor)",
+        ));
+    }
+    if let Some(c) = child
+        && doc.node(c).parent() != Some(parent)
+    {
+        return Err(Fail(
+            "NotFoundError",
+            "the child is not a child of this node",
+        ));
+    }
+    let nk = kind(doc.data(node));
+    match nk {
+        Kind::Document => return Err(hierarchy("a document cannot be inserted")),
+        Kind::Fragment => {
+            return Err(hierarchy("document fragments are not supported"));
+        }
+        _ => {}
+    }
+    if nk == Kind::Text && pk == Kind::Document {
+        return Err(hierarchy("a text node cannot be a child of a document"));
+    }
+    if nk == Kind::Doctype && pk != Kind::Document {
+        return Err(hierarchy("a doctype can only be a child of a document"));
+    }
+    if pk == Kind::Document {
+        let except = if replace { child } else { None };
+        match nk {
+            Kind::Element => {
+                let bad = if replace {
+                    has_child_of(doc, parent, Kind::Element, except)
+                        || child.is_some_and(|c| doctype_follows(doc, c))
+                } else {
+                    has_child_of(doc, parent, Kind::Element, None)
+                        || child.is_some_and(|c| {
+                            is_kind(doc, c, Kind::Doctype) || doctype_follows(doc, c)
+                        })
+                };
+                if bad {
+                    return Err(hierarchy("a document can have only one element child"));
+                }
+            }
+            Kind::Doctype => {
+                let bad = has_child_of(doc, parent, Kind::Doctype, except)
+                    || child.is_some_and(|c| element_precedes(doc, c))
+                    || (!replace
+                        && child.is_none()
+                        && has_child_of(doc, parent, Kind::Element, None));
+                if bad {
+                    return Err(hierarchy(
+                        "a document can have only one doctype, before its element child",
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    check_depth(doc, parent, node)
+}
+
+/// Nodes on the longest path below `root`, `root` included; stops counting above `limit`.
+fn subtree_height(doc: &Document, root: NodeId, limit: usize) -> usize {
+    let mut max = 1;
+    let mut depth = 1;
+    let mut cur = root;
+    loop {
+        if let Some(c) = doc.node(cur).first_child() {
+            cur = c;
+            depth += 1;
+            max = max.max(depth);
+            if max > limit {
+                return max;
+            }
+            continue;
+        }
+        loop {
+            if cur == root {
+                return max;
+            }
+            if let Some(s) = doc.node(cur).next_sibling() {
+                cur = s;
+                break;
+            }
+            match doc.node(cur).parent() {
+                Some(p) => {
+                    cur = p;
+                    depth -= 1;
+                }
+                None => return max,
+            }
+        }
+    }
+}
+
+/// Number of nodes above `id`, the document node included: the level of a child of the document
+/// is 1.
+fn level(doc: &Document, id: NodeId) -> usize {
+    doc.ancestors(id).count()
+}
+
+fn check_depth(doc: &Document, parent: NodeId, node: NodeId) -> Result<(), Fail> {
+    let room = MAX_TREE_DEPTH.saturating_sub(level(doc, parent));
+    if subtree_height(doc, node, room) > room {
+        return Err(hierarchy("the tree would become too deep"));
+    }
+    Ok(())
+}
+
+fn check_node_cap(shared: &Shared, doc: &Document) -> JsResult<()> {
+    if doc.live_count() >= MAX_DOC_NODES {
+        return Err(shared.exc("QuotaExceededError", "the document has too many nodes"));
+    }
+    Ok(())
+}
+
+fn check_text_size(shared: &Shared, text: &str) -> JsResult<()> {
+    if text.len() > MAX_TEXT_BYTES {
+        return Err(shared.exc("QuotaExceededError", "the text is too long"));
+    }
+    Ok(())
+}
+
+fn live(shared: &Shared, doc: &Document, ids: &[Option<NodeId>]) -> JsResult<()> {
+    if ids.iter().flatten().any(|&id| doc.get(id).is_none()) {
+        return Err(shared.stale());
+    }
+    Ok(())
+}
+
+fn fail(shared: &Shared, f: Fail) -> boa_engine::JsError {
+    shared.exc(f.0, f.1)
+}
+
+fn dom_error(shared: &Shared, e: DomError) -> boa_engine::JsError {
+    match e {
+        DomError::NotFound => shared.exc("NotFoundError", "the child is not a child of this node"),
+        DomError::HierarchyRequest | DomError::InvalidNode => {
+            shared.exc("HierarchyRequestError", "the node cannot be inserted here")
+        }
+    }
+}
+
+/// "Pre-insert" `node` into `parent` before `child`.
+fn pre_insert(
+    shared: &Shared,
+    parent: NodeId,
+    node: NodeId,
+    child: Option<NodeId>,
+) -> JsResult<()> {
+    let mut doc = shared.doc_mut()?;
+    live(shared, &doc, &[Some(parent), Some(node), child])?;
+    validate(&doc, parent, node, child, false).map_err(|f| fail(shared, f))?;
+    doc.insert_before(parent, node, child)
+        .map_err(|e| dom_error(shared, e))
+}
+
+fn append_child(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (parent, shared) = this_wrapper(this)?;
+    let arg = args.first().cloned().unwrap_or_default();
+    let node = arg_node(&shared, &arg, "parameter 1")?;
+    pre_insert(&shared, parent, node, None)?;
+    Ok(arg)
+}
+
+fn insert_before(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (parent, shared) = this_wrapper(this)?;
+    if args.len() < 2 {
+        return Err(type_error(format!(
+            "Failed to execute 'insertBefore': 2 arguments required, but only {} present.",
+            args.len()
+        )));
+    }
+    let node = arg_node(&shared, &args[0], "parameter 1")?;
+    let child = arg_node_opt(&shared, args.get(1), "parameter 2")?;
+    pre_insert(&shared, parent, node, child)?;
+    Ok(args[0].clone())
+}
+
+fn remove_child(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (parent, shared) = this_wrapper(this)?;
+    let arg = args.first().cloned().unwrap_or_default();
+    let child = arg_node(&shared, &arg, "parameter 1")?;
+    let mut doc = shared.doc_mut()?;
+    live(&shared, &doc, &[Some(parent), Some(child)])?;
+    if doc.node(child).parent() != Some(parent) {
+        return Err(shared.exc(
+            "NotFoundError",
+            "the node to remove is not a child of this node",
+        ));
+    }
+    doc.detach(child);
+    Ok(arg)
+}
+
+fn replace_child(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (parent, shared) = this_wrapper(this)?;
+    if args.len() < 2 {
+        return Err(type_error(format!(
+            "Failed to execute 'replaceChild': 2 arguments required, but only {} present.",
+            args.len()
+        )));
+    }
+    let node = arg_node(&shared, &args[0], "parameter 1")?;
+    let child = arg_node(&shared, &args[1], "parameter 2")?;
+    let mut doc = shared.doc_mut()?;
+    live(&shared, &doc, &[Some(parent), Some(node), Some(child)])?;
+    validate(&doc, parent, node, Some(child), true).map_err(|f| fail(&shared, f))?;
+    // The reference is the child's next sibling, or the node's when the node is that sibling.
+    let mut reference = doc.node(child).next_sibling();
+    if reference == Some(node) {
+        reference = doc.node(node).next_sibling();
+    }
+    doc.detach(child);
+    doc.insert_before(parent, node, reference)
+        .map_err(|e| dom_error(&shared, e))?;
+    Ok(args[1].clone())
+}
+
+/// `ChildNode.remove()`.
+fn remove(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (id, shared) = this_wrapper(this)?;
+    let mut doc = shared.doc_mut()?;
+    live(&shared, &doc, &[Some(id)])?;
+    doc.detach(id);
+    Ok(JsValue::undefined())
+}
+
+/// The `textContent` setter (DOM §4.4): on elements replaces all children with one text node (none
+/// for the empty string), on text and comment nodes sets the data, elsewhere does nothing.
+/// `null` and `undefined` are the empty string.
+pub(super) fn set_text_content(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let (id, shared) = this_wrapper(this)?;
+    let text = match args.first() {
+        None => String::new(),
+        Some(v) if v.is_null_or_undefined() => String::new(),
+        Some(_) => arg_string(args, 0, ctx)?,
+    };
+    check_text_size(&shared, &text)?;
+    let mut doc = shared.doc_mut()?;
+    live(&shared, &doc, &[Some(id)])?;
+    match kind(doc.data(id)) {
+        Kind::Element | Kind::Fragment => {
+            if !text.is_empty() {
+                check_node_cap(&shared, &doc)?;
+                if level(&doc, id) + 1 > MAX_TREE_DEPTH {
+                    return Err(
+                        shared.exc("HierarchyRequestError", "the tree would become too deep")
+                    );
+                }
+            }
+            // The template contents fragment is not a child in the DOM sense: it stays.
+            let kids: Vec<NodeId> = doc
+                .children(id)
+                .filter(|&c| !is_kind(&doc, c, Kind::Fragment))
+                .collect();
+            for k in kids {
+                doc.detach(k);
+            }
+            if !text.is_empty() {
+                let t = doc.create_text(text);
+                doc.append_child(id, t).map_err(|e| dom_error(&shared, e))?;
+            }
+        }
+        Kind::Text | Kind::Comment => {
+            doc.set_text(id, text);
+        }
+        Kind::Document | Kind::Doctype | Kind::ProcessingInstruction => {}
+    }
+    Ok(JsValue::undefined())
+}
+
+/// `Node.prototype`: the mutation methods.
+pub(super) fn node_members(b: &mut Builder<'_>) {
+    method(b, "appendChild", 1, append_child);
+    method(b, "insertBefore", 2, insert_before);
+    method(b, "removeChild", 1, remove_child);
+    method(b, "replaceChild", 2, replace_child);
+}
+
+/// The members of the `ChildNode` mixin: `remove`.
+pub(super) fn child_node_members(b: &mut Builder<'_>) {
+    method(b, "remove", 0, remove);
+}
+
+/// The DOM "valid name" production (the XML `Name`): what `createElement` accepts.
+fn valid_element_name(name: &str) -> Result<(), &'static str> {
+    if name.len() > super::MAX_ATTR_NAME_BYTES {
+        return Err("the tag name is too long");
+    }
+    let start = |c: char| {
+        matches!(c, ':' | 'A'..='Z' | '_' | 'a'..='z'
+            | '\u{C0}'..='\u{D6}' | '\u{D8}'..='\u{F6}' | '\u{F8}'..='\u{2FF}'
+            | '\u{370}'..='\u{37D}' | '\u{37F}'..='\u{1FFF}' | '\u{200C}'..='\u{200D}'
+            | '\u{2070}'..='\u{218F}' | '\u{2C00}'..='\u{2FEF}' | '\u{3001}'..='\u{D7FF}'
+            | '\u{F900}'..='\u{FDCF}' | '\u{FDF0}'..='\u{FFFD}' | '\u{10000}'..='\u{EFFFF}')
+    };
+    let part = |c: char| {
+        start(c)
+            || matches!(c, '-' | '.' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}'
+                | '\u{203F}'..='\u{2040}')
+    };
+    let mut chars = name.chars();
+    match chars.next() {
+        None => return Err("the tag name is empty"),
+        Some(c) if !start(c) => return Err("the tag name starts with a forbidden character"),
+        Some(_) => {}
+    }
+    if chars.any(|c| !part(c)) {
+        return Err("the tag name contains a forbidden character");
+    }
+    Ok(())
+}
+
+/// Creates a node with `make` after the cap check and wraps it.
+fn create(shared: &Rc<Shared>, make: impl FnOnce(&mut Document) -> NodeId) -> JsResult<JsValue> {
+    let id = {
+        let mut doc = shared.doc_mut()?;
+        check_node_cap(shared, &doc)?;
+        make(&mut doc)
+    };
+    wrap(shared, id)
+}
+
+fn create_element(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (_, shared) = this_document(this)?;
+    let name = arg_string_required(args, 0, ctx, "createElement")?;
+    valid_element_name(&name).map_err(|m| invalid_character(&shared, m))?;
+    // An HTML document lower-cases the name of an HTML element.
+    let lower = name.to_ascii_lowercase();
+    create(&shared, |d| d.create_element(&lower, vec![]))
+}
+
+fn create_text_node(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (_, shared) = this_document(this)?;
+    let data = arg_string_required(args, 0, ctx, "createTextNode")?;
+    check_text_size(&shared, &data)?;
+    create(&shared, |d| d.create_text(data))
+}
+
+fn create_comment(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (_, shared) = this_document(this)?;
+    let data = arg_string_required(args, 0, ctx, "createComment")?;
+    check_text_size(&shared, &data)?;
+    create(&shared, |d| d.create_comment(data))
+}
+
+/// `Document.prototype`: the factory methods.
+pub(super) fn document_members(b: &mut Builder<'_>) {
+    method(b, "createElement", 1, create_element);
+    method(b, "createTextNode", 1, create_text_node);
+    method(b, "createComment", 1, create_comment);
+}

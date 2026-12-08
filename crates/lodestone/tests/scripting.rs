@@ -1,0 +1,778 @@
+//! Inline scripts through the public API (decision D16): `EngineConfig::scripting` off by default,
+//! scripts run while the parser reaches them, console and error events, runaway scripts, CSP,
+//! `<iframe>` documents. Every test that turns scripting on runs its body on a thread with a
+//! 256 MiB stack (the JavaScript parser and VM recurse on the native stack).
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use lode_net::MockFetcher;
+use lodestone::{
+    AllowAll, ConsoleLevel, Destination, Engine, EngineConfig, Frame, Url, View, ViewConfig,
+    ViewEvent, ViewServices,
+};
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+const GREEN: [u8; 4] = [0, 128, 0, 255];
+
+/// Runs `body` on a thread with a 256 MiB stack and re-raises its panic.
+fn big_stack(body: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(body)
+        .expect("spawn the script thread")
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+fn config() -> ViewConfig {
+    ViewConfig {
+        width: 200,
+        height: 200,
+        scale_factor: 1.0,
+    }
+}
+
+fn view(scripting: bool) -> View {
+    let engine = Engine::new(EngineConfig {
+        scripting,
+        ..Default::default()
+    });
+    engine.create_view(config(), Box::new(AllowAll))
+}
+
+fn url() -> Url {
+    Url::parse("https://a.test/").unwrap()
+}
+
+/// Loads `html` and returns the view and every event of the load.
+fn load(scripting: bool, html: &str) -> (View, Vec<ViewEvent>) {
+    let mut v = view(scripting);
+    v.load_html(html, url());
+    let events = v.drain_events();
+    (v, events)
+}
+
+fn px(f: &Frame, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * f.width + x) * 4) as usize;
+    [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2], f.rgba[i + 3]]
+}
+
+fn is(f: &Frame, x: u32, y: u32, want: [u8; 4]) -> bool {
+    px(f, x, y)
+        .iter()
+        .zip(want)
+        .all(|(a, b)| a.abs_diff(b) <= 2)
+}
+
+fn console(events: &[ViewEvent]) -> Vec<(ConsoleLevel, String)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ViewEvent::Console { level, message } => Some((*level, message.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn messages(events: &[ViewEvent]) -> Vec<String> {
+    console(events).into_iter().map(|(_, m)| m).collect()
+}
+
+fn errors(events: &[ViewEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ViewEvent::ScriptError { message } => Some(message.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether any pixel of `f` is (nearly) `want`.
+fn has_color(f: &Frame, want: [u8; 4]) -> bool {
+    (0..f.height).any(|y| (0..f.width).any(|x| is(f, x, y, want)))
+}
+
+/// A page with a 50 px red `#a` box, then `rest`. The user-agent sheet hides `noscript` always
+/// (the HTML rendering section does that only when scripting is on); the page shows it, so that
+/// what the parser made of its content can be seen.
+fn page(rest: &str) -> String {
+    format!(
+        "<style>noscript{{display:block}}</style>\
+         <body style='margin:0'><div id=a style='height:50px;background:red'></div>{rest}</body>"
+    )
+}
+
+#[test]
+fn scripting_is_off_by_default() {
+    assert!(!EngineConfig::default().scripting);
+}
+
+#[test]
+fn flag_off_a_script_does_not_run_and_noscript_renders() {
+    let html = page(
+        "<script>document.getElementById('a').setAttribute('style','height:50px;background:blue');\
+         console.log('ran')</script>\
+         <noscript><div style='height:50px;background:green'></div></noscript>",
+    );
+    let (mut v, events) = load(false, &html);
+    let f = v.render();
+    assert!(
+        is(&f, 10, 10, RED),
+        "the script did not run: {:?}",
+        px(&f, 10, 10)
+    );
+    assert!(is(&f, 10, 60, GREEN), "noscript content renders");
+    assert!(console(&events).is_empty() && errors(&events).is_empty());
+}
+
+#[test]
+fn flag_on_a_script_changes_the_page_and_noscript_does_not_render() {
+    big_stack(|| {
+        let html = page(
+            "<script>document.getElementById('a').setAttribute('style','height:50px;background:blue')</script>\
+             <noscript><div style='height:50px;background:green'></div></noscript>",
+        );
+        let (mut v, events) = load(true, &html);
+        let f = v.render();
+        assert!(is(&f, 10, 10, BLUE), "the script ran: {:?}", px(&f, 10, 10));
+        // The content of `noscript` is raw text now: no green box (the text shows as glyphs).
+        assert!(
+            !has_color(&f, GREEN),
+            "noscript content is not parsed as markup"
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+    });
+}
+
+#[test]
+fn flag_on_without_scripts_the_events_are_the_same_as_flag_off() {
+    big_stack(|| {
+        let html = "<title>t</title><body><p>plain</p>";
+        let (mut off, off_events) = load(false, html);
+        let (mut on, on_events) = load(true, html);
+        assert_eq!(off_events, on_events);
+        assert_eq!(off.render().rgba, on.render().rgba);
+    });
+}
+
+#[test]
+fn scripts_run_in_document_order_and_the_second_sees_the_first() {
+    big_stack(|| {
+        let html = page(
+            "<script>var e = document.getElementById('a'); e.setAttribute('data-x', 'one'); console.log('first')</script>\
+             <script>var e = document.getElementById('a'); console.log('second sees ' + e.getAttribute('data-x')); \
+             e.setAttribute('style', 'height:50px;background:blue')</script>",
+        );
+        let (mut v, events) = load(true, &html);
+        assert_eq!(messages(&events), ["first", "second sees one"]);
+        assert!(is(&v.render(), 10, 10, BLUE));
+    });
+}
+
+#[test]
+fn variables_persist_between_scripts_of_a_page_but_not_between_pages() {
+    big_stack(|| {
+        let (mut v, events) = load(
+            true,
+            "<script>var shared = 41</script><script>console.log(shared + 1)</script>",
+        );
+        assert_eq!(messages(&events), ["42"]);
+        v.load_html("<script>console.log(typeof shared)</script>", url());
+        assert_eq!(messages(&v.drain_events().to_vec()), ["undefined"]);
+    });
+}
+
+#[test]
+fn a_script_cannot_see_an_element_after_it() {
+    big_stack(|| {
+        let html = "<body><script>console.log(document.getElementById('later'));\
+                    console.log(document.getElementById('earlier') !== null)</script>\
+                    <p id=later>x</p>";
+        let html = format!("<p id=earlier>e</p>{html}");
+        let (_v, events) = load(true, &html);
+        assert_eq!(messages(&events), ["null", "true"]);
+    });
+}
+
+#[test]
+fn a_script_in_the_head_sees_no_body_yet() {
+    big_stack(|| {
+        let html = "<head><script>console.log(document.documentElement.firstChild.nodeName);\
+                    console.log(document.documentElement.nextSibling)</script></head>\
+                    <body><script>console.log(document.documentElement.firstChild.nextSibling.nodeName)</script>";
+        let (_v, events) = load(true, html);
+        assert_eq!(messages(&events), ["HEAD", "null", "BODY"]);
+    });
+}
+
+#[test]
+fn console_events_come_in_order_with_their_levels() {
+    big_stack(|| {
+        let html = "<script>console.log('a', 1, true); console.info('b'); console.warn('c', null);\
+                    console.error('d', undefined, [1, 2]); console.debug('e', {}); console.log()</script>";
+        let (_v, events) = load(true, html);
+        assert_eq!(
+            console(&events),
+            [
+                (ConsoleLevel::Log, "a 1 true".to_string()),
+                (ConsoleLevel::Info, "b".to_string()),
+                (ConsoleLevel::Warn, "c null".to_string()),
+                (ConsoleLevel::Error, "d undefined 1,2".to_string()),
+                (ConsoleLevel::Debug, "e [object Object]".to_string()),
+                (ConsoleLevel::Log, String::new()),
+            ]
+        );
+    });
+}
+
+#[test]
+fn console_events_sit_between_url_changed_and_load_finished() {
+    big_stack(|| {
+        let (_v, events) = load(true, "<title>t</title><script>console.log('hi')</script>");
+        let pos = |f: &dyn Fn(&ViewEvent) -> bool| events.iter().position(f).unwrap();
+        let url_changed = pos(&|e| matches!(e, ViewEvent::UrlChanged { .. }));
+        let log = pos(&|e| matches!(e, ViewEvent::Console { .. }));
+        let title = pos(&|e| matches!(e, ViewEvent::TitleChanged { .. }));
+        let finished = pos(&|e| matches!(e, ViewEvent::LoadFinished { .. }));
+        assert!(
+            url_changed < log && log < title && title < finished,
+            "{events:?}"
+        );
+    });
+}
+
+#[test]
+fn an_uncaught_error_is_reported_and_the_next_script_runs() {
+    big_stack(|| {
+        let html = page(
+            "<script>console.log('before'); throw new Error('boom'); console.log('never')</script>\
+             <script>console.log('after'); document.getElementById('a').setAttribute('style','height:50px;background:blue')</script>",
+        );
+        let (mut v, events) = load(true, &html);
+        assert_eq!(messages(&events), ["before", "after"]);
+        let errs = errors(&events);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert!(errs[0].contains("boom"), "{}", errs[0]);
+        assert!(is(&v.render(), 10, 10, BLUE));
+    });
+}
+
+#[test]
+fn a_thrown_non_error_and_a_type_error_are_reported() {
+    big_stack(|| {
+        let html = "<script>throw 'plain string'</script><script>null.x</script>\
+                    <script>undefinedFunction()</script><script>console.log('alive')</script>";
+        let (_v, events) = load(true, html);
+        let errs = errors(&events);
+        assert_eq!(errs.len(), 3, "{errs:?}");
+        assert!(errs[0].contains("plain string"), "{}", errs[0]);
+        assert!(errs[1].contains("TypeError"), "{}", errs[1]);
+        assert!(errs[2].contains("ReferenceError"), "{}", errs[2]);
+        assert_eq!(messages(&events), ["alive"]);
+    });
+}
+
+#[test]
+fn a_syntax_error_is_reported_and_the_next_script_runs() {
+    big_stack(|| {
+        let html = "<script>var = ;</script><script>console.log('next')</script>\
+                    <script>function (</script><script>console.log('next 2')</script>";
+        let (_v, events) = load(true, html);
+        let errs = errors(&events);
+        assert_eq!(errs.len(), 2, "{errs:?}");
+        assert!(errs.iter().all(|e| e.contains("SyntaxError")), "{errs:?}");
+        assert_eq!(messages(&events), ["next", "next 2"]);
+    });
+}
+
+#[test]
+fn an_infinite_loop_is_stopped_later_scripts_are_skipped_and_the_page_renders() {
+    big_stack(|| {
+        let html = page(
+            "<script>console.log('start'); while (true) {}</script>\
+             <script>console.log('must not run')</script>\
+             <script>document.getElementById('a').setAttribute('style','height:50px;background:blue')</script>",
+        );
+        let started = Instant::now();
+        let (mut v, events) = load(true, &html);
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+        assert_eq!(messages(&events), ["start"]);
+        let errs = errors(&events);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert!(
+            errs[0].starts_with("script stopped:")
+                && errs[0].ends_with("scripting is disabled for this page"),
+            "{}",
+            errs[0]
+        );
+        // The later scripts did not run, and the page is still shown.
+        let f = v.render();
+        assert!(is(&f, 10, 10, RED), "{:?}", px(&f, 10, 10));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, ViewEvent::LoadFinished { .. }))
+        );
+    });
+}
+
+#[test]
+fn a_script_that_passes_the_deadline_poisons_the_page() {
+    big_stack(|| {
+        // Each call is short and the loop count stays low, so only the 1 s deadline stops it.
+        let html = "<script>function f() { for (var i = 0; i < 900000; i++) {} }\
+                    for (;;) { f(); }</script><script>console.log('must not run')</script>";
+        let (_v, events) = load(true, html);
+        assert_eq!(
+            errors(&events),
+            ["script stopped: deadline exceeded; scripting is disabled for this page"]
+        );
+        assert!(messages(&events).is_empty());
+    });
+}
+
+#[test]
+fn an_endless_promise_chain_ends_scripting_for_the_page() {
+    big_stack(|| {
+        let html = "<script>function f() { Promise.resolve().then(f); } f();</script>\
+                    <script>console.log('must not run')</script>";
+        let (_v, events) = load(true, html);
+        // A debug build may reach the 1 s deadline before the 100 000 jobs of one checkpoint.
+        let errs = errors(&events);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert!(
+            errs[0] == "script stopped: too many promise jobs; scripting is disabled for this page"
+                || errs[0]
+                    == "script stopped: deadline exceeded; scripting is disabled for this page",
+            "{}",
+            errs[0]
+        );
+        assert!(messages(&events).is_empty());
+    });
+}
+
+#[test]
+fn unbounded_recursion_is_an_ordinary_error() {
+    big_stack(|| {
+        let html = "<script>function f() { return f() + 1 } f()</script>\
+                    <script>console.log('next')</script>";
+        let (_v, events) = load(true, html);
+        assert_eq!(errors(&events).len(), 1);
+        assert_eq!(messages(&events), ["next"]);
+    });
+}
+
+#[test]
+fn other_script_types_and_external_scripts_do_not_run() {
+    big_stack(|| {
+        let html = "<script type=module>console.log('module')</script>\
+                    <script type='text/plain'>console.log('plain')</script>\
+                    <script type='application/json'>{\"a\":1}</script>\
+                    <script type='text/javascript; charset=utf-8'>console.log('params')</script>\
+                    <script src='a.js'>console.log('inline text of an external script')</script>\
+                    <script type=module src='m.js'></script>\
+                    <script type='text/plain' src='p.js'></script>\
+                    <script>console.log('ran')</script>";
+        let (_v, events) = load(true, html);
+        assert_eq!(
+            console(&events),
+            [
+                (
+                    ConsoleLevel::Warn,
+                    "external scripts are not supported yet".to_string()
+                ),
+                (ConsoleLevel::Log, "ran".to_string()),
+            ]
+        );
+        assert!(errors(&events).is_empty());
+    });
+}
+
+#[test]
+fn javascript_types_and_languages_run() {
+    big_stack(|| {
+        let html = "<script type='text/javascript'>console.log(1)</script>\
+                    <script type=' APPLICATION/JAVASCRIPT '>console.log(2)</script>\
+                    <script type=''>console.log(3)</script>\
+                    <script language=javascript>console.log(4)</script>\
+                    <script nomodule>console.log(5)</script>\
+                    <script language=vbscript>console.log(6)</script>";
+        let (_v, events) = load(true, html);
+        assert_eq!(messages(&events), ["1", "2", "3", "4", "5"]);
+    });
+}
+
+#[test]
+fn scripts_in_template_svg_and_unfinished_scripts_do_not_run() {
+    big_stack(|| {
+        let html = "<template><script>console.log('template')</script></template>\
+                    <svg><script>console.log('svg')</script></svg>\
+                    <script>console.log('last')</script>\
+                    <script>console.log('unfinished')";
+        let (_v, events) = load(true, html);
+        assert_eq!(messages(&events), ["last"]);
+    });
+}
+
+#[test]
+fn csp_script_src_self_blocks_an_inline_script() {
+    big_stack(|| {
+        let html = "<head><meta http-equiv='Content-Security-Policy' content=\"script-src 'self'\"></head>\
+                    <body><script>console.log('blocked')</script><script>console.log('also blocked')</script>";
+        let (_v, events) = load(true, html);
+        assert!(messages(&events).is_empty() && errors(&events).is_empty());
+        let blocked: Vec<_> = events
+            .iter()
+            .filter(|e| matches!(e, ViewEvent::ResourceBlocked { .. }))
+            .collect();
+        // Reported once per page, with the page's URL.
+        assert_eq!(blocked.len(), 1, "{events:?}");
+        match blocked[0] {
+            ViewEvent::ResourceBlocked {
+                url, destination, ..
+            } => {
+                assert_eq!(url, &Url::parse("https://a.test/").unwrap());
+                assert_eq!(*destination, Destination::Script);
+            }
+            _ => unreachable!(),
+        }
+    });
+}
+
+#[test]
+fn csp_unsafe_inline_allows_an_inline_script() {
+    big_stack(|| {
+        let html = "<head><meta http-equiv='Content-Security-Policy' content=\"script-src 'unsafe-inline'\"></head>\
+                    <body><script>console.log('allowed')</script>";
+        let (_v, events) = load(true, html);
+        assert_eq!(messages(&events), ["allowed"]);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ViewEvent::ResourceBlocked { .. }))
+        );
+    });
+}
+
+#[test]
+fn csp_default_src_without_script_src_blocks_and_a_nonce_or_hash_blocks_too() {
+    big_stack(|| {
+        for policy in [
+            "default-src 'self'",
+            "default-src 'none'; script-src 'self'",
+            "script-src 'unsafe-inline' 'nonce-abc123'",
+            "script-src 'unsafe-inline' 'sha256-abcdefg='",
+            "script-src-elem 'none'",
+        ] {
+            let html = format!(
+                "<head><meta http-equiv=Content-Security-Policy content=\"{policy}\"></head>\
+                 <body><script nonce=abc123>console.log('ran')</script>"
+            );
+            let (_v, events) = load(true, &html);
+            assert!(messages(&events).is_empty(), "{policy}: {events:?}");
+        }
+        // `default-src` with `'unsafe-inline'` allows, and `script-src` overrides `default-src`.
+        for policy in [
+            "default-src 'unsafe-inline'",
+            "default-src 'none'; script-src 'unsafe-inline'",
+            "img-src 'none'",
+        ] {
+            let html = format!(
+                "<head><meta http-equiv=Content-Security-Policy content=\"{policy}\"></head>\
+                 <body><script>console.log('ran')</script>"
+            );
+            let (_v, events) = load(true, &html);
+            assert_eq!(messages(&events), ["ran"], "{policy}");
+        }
+    });
+}
+
+#[test]
+fn csp_meta_after_a_script_does_not_apply_to_it_but_to_the_next() {
+    big_stack(|| {
+        let html = "<head><script>console.log('first')</script>\
+                    <meta http-equiv='Content-Security-Policy' content=\"script-src 'self'\">\
+                    <script>console.log('second')</script></head>";
+        let (_v, events) = load(true, html);
+        assert_eq!(messages(&events), ["first"]);
+    });
+}
+
+#[test]
+fn csp_header_blocks_an_inline_script() {
+    big_stack(|| {
+        let mock = Arc::new(MockFetcher::new());
+        mock.respond(
+            "https://a.test/page",
+            200,
+            &[
+                ("Content-Type", "text/html"),
+                ("Content-Security-Policy", "script-src 'self'"),
+            ],
+            b"<body><script>console.log('blocked')</script>",
+        );
+        mock.respond(
+            "https://a.test/open",
+            200,
+            &[("Content-Type", "text/html")],
+            b"<body><script>console.log('open')</script>",
+        );
+        let engine = Engine::new(EngineConfig {
+            scripting: true,
+            ..Default::default()
+        });
+        let mut v = engine.create_view_with(
+            config(),
+            ViewServices {
+                delegate: Box::new(AllowAll),
+                fetcher: Some(mock),
+                policy: None,
+            },
+        );
+        v.load_url("https://a.test/page");
+        v.pump(Instant::now());
+        let events = v.drain_events();
+        assert!(messages(&events).is_empty(), "{events:?}");
+        assert!(events.iter().any(|e| matches!(
+            e,
+            ViewEvent::ResourceBlocked {
+                destination: Destination::Script,
+                ..
+            }
+        )));
+        v.load_url("https://a.test/open");
+        v.pump(Instant::now());
+        assert_eq!(messages(&v.drain_events().to_vec()), ["open"]);
+    });
+}
+
+#[test]
+fn a_script_in_an_iframe_document_does_not_run() {
+    big_stack(|| {
+        let html = "<body style='margin:0'>\
+            <iframe style='display:block;border:0;width:100px;height:100px' srcdoc=\"\
+            <body style='margin:0;background:red'>\
+            <script>document.body.setAttribute('style','margin:0;background:blue'); console.log('in frame')</script>\
+            <style>noscript{display:block}</style>\
+            <noscript><div style='height:40px;background:green'></div></noscript>\"></iframe>\
+            <script>console.log('in page')</script>";
+        let (mut v, events) = load(true, html);
+        assert_eq!(messages(&events), ["in page"]);
+        assert!(errors(&events).is_empty());
+        let f = v.render();
+        // The frame's script did not run (red, not blue); its `noscript` renders, because a
+        // frame document is parsed with the scripting flag off.
+        assert!(is(&f, 50, 80, RED), "{:?}", px(&f, 50, 80));
+        assert!(is(&f, 50, 10, GREEN), "{:?}", px(&f, 50, 10));
+    });
+}
+
+#[test]
+fn an_xhtml_document_runs_no_script() {
+    big_stack(|| {
+        let mock = Arc::new(MockFetcher::new());
+        mock.respond(
+            "https://a.test/x",
+            200,
+            &[("Content-Type", "application/xhtml+xml")],
+            b"<html xmlns='http://www.w3.org/1999/xhtml'><body><script>console.log('xhtml')</script></body></html>",
+        );
+        let engine = Engine::new(EngineConfig {
+            scripting: true,
+            ..Default::default()
+        });
+        let mut v = engine.create_view_with(
+            config(),
+            ViewServices {
+                delegate: Box::new(AllowAll),
+                fetcher: Some(mock),
+                policy: None,
+            },
+        );
+        v.load_url("https://a.test/x");
+        v.pump(Instant::now());
+        let events = v.drain_events();
+        assert!(messages(&events).is_empty(), "{events:?}");
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, ViewEvent::LoadFinished { .. }))
+        );
+    });
+}
+
+#[test]
+fn a_console_message_is_cut_at_4_kib() {
+    big_stack(|| {
+        let html = "<script>console.log('x'.repeat(10000)); console.log('é'.repeat(5000), 'tail');\
+                    throw 'y'.repeat(10000)</script>";
+        let (_v, events) = load(true, html);
+        let msgs = messages(&events);
+        assert_eq!(msgs.len(), 2);
+        for m in &msgs {
+            assert!(m.len() <= 4096 && m.ends_with("..."), "{}", m.len());
+        }
+        assert!(msgs[0].starts_with("xxx"));
+        let errs = errors(&events);
+        assert_eq!(errs.len(), 1);
+        assert!(
+            errs[0].len() <= 4096 && errs[0].ends_with("..."),
+            "{}",
+            errs[0].len()
+        );
+    });
+}
+
+#[test]
+fn a_page_sends_at_most_1000_console_events_and_then_one_warning() {
+    big_stack(|| {
+        let html = "<script>for (var i = 0; i < 1500; i++) console.log(i)</script>\
+                    <script>console.log('later')</script>";
+        let (_v, events) = load(true, html);
+        let c = console(&events);
+        assert_eq!(c.len(), 1001, "1000 messages and one warning");
+        assert_eq!(c[0], (ConsoleLevel::Log, "0".to_string()));
+        assert_eq!(c[999], (ConsoleLevel::Log, "999".to_string()));
+        assert_eq!(
+            c[1000],
+            (
+                ConsoleLevel::Warn,
+                "further console messages are dropped".to_string()
+            )
+        );
+    });
+}
+
+#[test]
+fn a_page_runs_at_most_1000_scripts() {
+    big_stack(|| {
+        let many = |n: usize| "<script>1</script>".repeat(n);
+        let (_v, events) = load(true, &many(1000));
+        assert!(errors(&events).is_empty(), "1000 scripts run");
+        let (_v, events) = load(true, &many(1001));
+        let errs = errors(&events);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert!(errs[0].starts_with("script not run:"));
+    });
+}
+
+#[test]
+fn a_page_runs_at_most_4_mib_of_script() {
+    big_stack(|| {
+        // Five scripts of 1 MiB minus a little: the fifth does not fit in 4 MiB.
+        let body = format!("1;{}", " ".repeat((1 << 20) - 100));
+        let html = format!("<script>{body}</script>").repeat(5);
+        let (_v, events) = load(true, &html);
+        let errs = errors(&events);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert!(errs[0].starts_with("script not run:"));
+    });
+}
+
+#[test]
+fn a_script_over_the_size_limit_is_an_error_and_the_next_runs() {
+    big_stack(|| {
+        let big = format!("<script>{}</script>", "1;".repeat(600_000));
+        let html = format!("{big}<script>console.log('next')</script>");
+        let (_v, events) = load(true, &html);
+        assert_eq!(errors(&events).len(), 1);
+        assert_eq!(messages(&events), ["next"]);
+    });
+}
+
+#[test]
+fn timers_stay_queued_and_do_not_fire() {
+    big_stack(|| {
+        let html = "<script>setTimeout(function () { console.log('timer') }, 0);\
+                    var id = setInterval(function () { console.log('interval') }, 1);\
+                    console.log(typeof id)</script>\
+                    <script>console.log('second script')</script>";
+        let (mut v, events) = load(true, html);
+        assert_eq!(messages(&events), ["number", "second script"]);
+        v.pump(Instant::now());
+        v.pump(Instant::now());
+        assert!(messages(&v.drain_events().to_vec()).is_empty());
+    });
+}
+
+#[test]
+fn script_changes_survive_a_resize_and_a_later_render() {
+    big_stack(|| {
+        let html = page(
+            "<script>document.getElementById('a').setAttribute('style','height:50px;background:blue')</script>",
+        );
+        let (mut v, _) = load(true, &html);
+        v.resize(ViewConfig {
+            width: 300,
+            height: 250,
+            scale_factor: 1.0,
+        });
+        let f = v.render();
+        assert!(is(&f, 10, 10, BLUE));
+        // A reload builds a fresh page with a fresh script context.
+        v.reload();
+        let events = v.drain_events();
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert!(is(&v.render(), 10, 10, BLUE));
+    });
+}
+
+#[test]
+fn a_wrapper_kept_in_a_global_works_in_the_next_script() {
+    big_stack(|| {
+        let html = "<div id=a></div><script>globalThis.keep = document.getElementById('a')</script>\
+                    <script>console.log(keep.getAttribute('id'))</script>";
+        let (_v, events) = load(true, html);
+        // The wrapper from the first script is still valid in the second (same page, same tree).
+        assert_eq!(messages(&events), ["a"]);
+        assert!(errors(&events).is_empty());
+    });
+}
+
+#[test]
+fn views_with_scripting_can_be_dropped_and_navigated_repeatedly() {
+    big_stack(|| {
+        let mut v = view(true);
+        for i in 0..20 {
+            v.load_html(
+                &format!("<div id=a></div><script>globalThis.x = document.getElementById('a'); console.log({i})</script>"),
+                url(),
+            );
+            assert_eq!(messages(&v.drain_events().to_vec()), [i.to_string()]);
+        }
+        drop(v);
+    });
+}
+
+#[test]
+fn core_dom_bindings_change_the_painted_page() {
+    // D16 wiring plus the D17 bindings: a script builds and rearranges boxes with
+    // `createElement`, `appendChild`, `insertBefore`, `querySelector`, `textContent` and
+    // `removeChild` (no `document.body` yet), and the frame shows the result.
+    big_stack(|| {
+        let html = "<!DOCTYPE html><style>body{margin:0} div{width:50px;height:50px}\
+            .r{background:red} .b{background:blue} .g{background:green}</style>\
+            <body><div id=old class=r></div><script>\
+            const b = document.createElement('div'); b.setAttribute('class', 'b');\
+            const g = document.createElement('div'); g.setAttribute('class', 'g');\
+            const body = document.querySelector('body');\
+            body.appendChild(g);\
+            body.insertBefore(b, g);\
+            const old = document.querySelector('#old');\
+            old.parentNode.removeChild(old);\
+            const t = document.createElement('p'); t.textContent = 'x';\
+            console.log(document.querySelectorAll('div').length, b instanceof HTMLElement,\
+                old instanceof Element, t.textContent);\
+            </script></body>";
+        let (mut v, events) = load(true, html);
+        assert_eq!(messages(&events), ["2 true true x"]);
+        let f = v.render();
+        // Blue first (inserted before green), green second, the red box is gone.
+        assert!(is(&f, 25, 25, BLUE), "{:?}", px(&f, 25, 25));
+        assert!(is(&f, 25, 75, GREEN), "{:?}", px(&f, 25, 75));
+        assert!(!is(&f, 25, 25, RED));
+    });
+}

@@ -1698,10 +1698,17 @@ pub(crate) struct SiblingIndex {
 impl SiblingIndex {
     /// Cost: `O(n)` plus a sort of each parent's element children by tag name.
     pub(crate) fn build(doc: &Document) -> Self {
+        Self::build_under(doc, doc.root())
+    }
+
+    /// [`SiblingIndex::build`] for the tree below `top` (inclusive): the root of a detached
+    /// tree, for selector queries on nodes that are not in the document. Nodes outside that
+    /// tree keep all-zero entries.
+    pub(crate) fn build_under(doc: &Document, top: NodeId) -> Self {
         let mut entries = vec![[0u32; 4]; doc.len()];
         let mut kids: Vec<(NodeId, &str)> = Vec::new();
         let mut order: Vec<usize> = Vec::new();
-        for parent in doc.descendants(doc.root()) {
+        for parent in doc.descendants(top) {
             kids.clear();
             for c in doc.children(parent) {
                 if let Some(d) = doc.element(c) {
