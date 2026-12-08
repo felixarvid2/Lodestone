@@ -261,6 +261,7 @@ impl JsContext {
             return Err(JsError::Thrown("a document is already attached".into()));
         }
         let shared = dom::install(&mut self.ctx, doc).map_err(convert_error)?;
+        dom::host::set_limits(&shared, self.limits);
         self.dom = Some(shared);
         Ok(())
     }
@@ -280,6 +281,70 @@ impl JsContext {
         }
     }
 
+    /// Dispatches a trusted event at `target` (the host's input: `click`, `keydown`, `load`, ...)
+    /// and returns whether it was **not** canceled (`false` means a listener called
+    /// `preventDefault`, so the host skips the default action). Without a document, or when no
+    /// listener (and no `on*` handler attribute) is on the event's path, nothing runs and the
+    /// answer is `true`. Listeners run in bytecode under the context's limits and deadline, like
+    /// any script; an error that stops the context (deadline, microtask caps) is returned.
+    /// Exceptions that listeners throw are not errors: they are queued for
+    /// [`JsContext::take_event_reports`] and dispatch goes on. A target that is a freed node is an
+    /// error.
+    pub fn dispatch_event(
+        &mut self,
+        target: dom::HostTarget,
+        event: &dom::HostEvent,
+    ) -> Result<bool, JsError> {
+        let Some(shared) = self.dom.clone() else {
+            return Ok(true);
+        };
+        if self.poisoned {
+            return Err(JsError::Poisoned);
+        }
+        if !dom::host::prepare(&shared, &mut self.ctx, target, event).map_err(convert_error)? {
+            return Ok(true);
+        }
+        let run = format!("{}()", dom::host::HOST_ENTRY);
+        let result = self.eval(&run);
+        self.sweep_wrappers();
+        match result? {
+            Value::Bool(b) => Ok(b),
+            _ => Ok(true),
+        }
+    }
+
+    /// Tells the context whether event handler content attributes (`onclick="..."`) may be
+    /// compiled: the page's policy for inline script. A blocked handler stays `null` and is
+    /// counted in [`EventReports::handler_blocked`]. Default: allowed.
+    pub fn set_inline_handlers_allowed(&mut self, allowed: bool) {
+        if let Some(d) = &self.dom {
+            dom::host::set_inline_allowed(d, allowed);
+        }
+    }
+
+    /// What listeners did since the last call: exceptions they threw, a blocked handler.
+    pub fn take_event_reports(&mut self) -> dom::EventReports {
+        self.dom
+            .as_ref()
+            .map(|d| dom::host::take_reports(d))
+            .unwrap_or_default()
+    }
+
+    /// Listeners registered in the whole context (nodes, `window` and standalone `EventTarget`s).
+    /// For tests and diagnostics.
+    pub fn tracked_listeners(&self) -> usize {
+        self.dom
+            .as_ref()
+            .map_or(0, |d| dom::host::listener_total(d))
+    }
+
+    /// Targets and listeners in the listener store of nodes and `window`. For tests.
+    pub fn listener_store_counts(&self) -> (usize, usize) {
+        self.dom
+            .as_ref()
+            .map_or((0, 0), |d| dom::host::store_counts(d))
+    }
+
     /// Runs Boa's garbage collector and releases the pins of wrappers it freed. The host calls
     /// this between tasks when it wants `Document::collect` to see the release (see
     /// [`dom`]); wrappers that die in a collection Boa started by itself are released at the next
@@ -288,6 +353,10 @@ impl JsContext {
         self.ctx.clear_kept_objects();
         boa_gc::force_collect();
         self.sweep_wrappers();
+        // The listeners of nodes the host freed since the last sweep go too.
+        if let Some(d) = &self.dom {
+            dom::host::purge(d);
+        }
     }
 
     /// Entries in the wrapper identity map, live or dead and not yet swept (0 without a
@@ -317,6 +386,15 @@ impl JsContext {
     /// Evaluates `source` as a classic script and returns its completion value. Pending promise
     /// jobs are drained afterwards under the same limits.
     pub fn eval(&mut self, source: &str) -> Result<Value, JsError> {
+        let result = self.eval_inner(source);
+        // A runaway unwinds past the event driver without closing its dispatches.
+        if let Some(d) = &self.dom {
+            dom::host::abort(d);
+        }
+        result
+    }
+
+    fn eval_inner(&mut self, source: &str) -> Result<Value, JsError> {
         if self.poisoned {
             return Err(JsError::Poisoned);
         }

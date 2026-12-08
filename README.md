@@ -31,7 +31,7 @@ Last updated: 2026-12-07
 | `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 13 tests) |
 | `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes (`box-decoration-break: slice | clone`), `position: relative | absolute | fixed | sticky`, flexbox, grid, tables | **Implemented** (minimal scope; 662 tests) |
 | `lode-image` | Bounded image decoding (PNG, JPEG, GIF, WebP) to premultiplied RGBA8 | **Implemented** |
-| `lode-js` | Boa evaluation gate (D11): bounded context, limits, benchmarks; phase 7 groundwork (event loop, DOM wrappers, core DOM bindings: interfaces, lookup, selectors, tree mutation, `DOMException`, D17). Wired into `lodestone` behind the opt-in `EngineConfig::scripting` (off by default, D16): inline classic scripts only | **Partial** (inline scripts, minimal `console`; core DOM; timers, `requestAnimationFrame` and microtasks on `pump`; no external scripts or events yet) (see [docs/design/JS_GATE.md](docs/design/JS_GATE.md)) |
+| `lode-js` | Boa evaluation gate (D11): bounded context, limits, benchmarks; phase 7 groundwork (event loop, DOM wrappers, core DOM bindings: interfaces, lookup, selectors, tree mutation, `DOMException`, D17). Wired into `lodestone` behind the opt-in `EngineConfig::scripting` (off by default, D16): inline classic scripts only | **Partial** (inline scripts, minimal `console`; core DOM; timers, `requestAnimationFrame` and microtasks on `pump`; events and listeners; CSSOM basics; no external scripts yet) (see [docs/design/JS_GATE.md](docs/design/JS_GATE.md)) |
 | `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 329 tests) |
 | `lodestone` | Public embedding API | **Implemented** (minimal scope; 418 tests) |
 | `lode-shell` | Test host (render a file to PNG, or show it in a window) | **Implemented** (minimal scope; 13 tests) |
@@ -89,13 +89,13 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - JavaScript is **off by default** (`EngineConfig::scripting`, `lode-shell --enable-javascript`). When on, inline
   classic `<script>` elements run while the page is parsed (Boa, `lode-js`; the view needs a thread with a
   64 MiB or larger stack) and `noscript` contents are raw text (`ParserOptions::scripting`). Not supported: external,
-  `async`, `defer` and module scripts, scripts in `<iframe>` and XHTML documents, events,
+  `async`, `defer` and module scripts, scripts in `<iframe>` and XHTML documents, `mouseover`-style and `input` / `change` events, `SubmitEvent`, `AbortSignal`,
   most DOM APIs, a sandbox (not a security boundary).
 - No sandbox. The engine runs in a single process.
 - Loads are synchronous. Input: wheel scrolling and pointer events (hover, `:hover` / `:active`,
   cursor, link clicks, new-view requests); keyboard scrolling, Tab / Shift+Tab focus over links and `tabindex` elements with
   `:focus` / `:focus-visible` / `:focus-within` and a focus ring, and Enter on a focused link (also inside an `<iframe>`, with its own focus sequence, scroll keys and link rules), and typing into a focused form control (see below); there is
-  no event dispatch to scripts. `View::hit_test` finds the topmost element under a point, including inline
+  with scripting on, clicks, mouse moves, keys, focus, `submit` and `reset` reach listeners and `on*` attributes and `preventDefault` cancels the default action. `View::hit_test` finds the topmost element under a point, including inline
   elements and links, and honours `pointer-events` (no `opacity: 0` targets).
 - Form controls: `<input>` (text-like types, checkbox, radio, buttons, hidden), `<textarea>`,
   `<button>` and `<select>` (closed state) are drawn from their attributes, and `:checked`, `:disabled`,

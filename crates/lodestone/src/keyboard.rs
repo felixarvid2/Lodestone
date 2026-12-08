@@ -241,7 +241,11 @@ fn page_focused(page: &Page) -> bool {
 
 impl View {
     pub(crate) fn key_input(&mut self, key: Key, modifiers: Modifiers, pressed: bool) {
-        if !pressed || self.page.is_none() {
+        if self.page.is_none() {
+            return;
+        }
+        // Script sees the key first (`keydown`, `keyup`); a canceled `keydown` is the whole key.
+        if !self.dom_key(key, modifiers, pressed) || !pressed {
             return;
         }
         // A frame's document focused by the keyboard takes the keys (part 3c); only one
@@ -381,7 +385,12 @@ impl View {
             if !is_link {
                 return;
             }
-            if let Some((n, url)) = page.link_of(node) {
+            let link = page.link_of(node);
+            // Enter on a link is a click for script; canceled, the link is not followed.
+            if !self.dom_mouse("click", node, (0.0, 0.0), PointerButton::Primary, modifiers) {
+                return;
+            }
+            if let Some((n, url)) = link {
                 self.activate_link(n, url, PointerButton::Primary, modifiers);
             }
             return;
@@ -511,7 +520,9 @@ impl View {
             Some(_) => None,
             None => target.and_then(|t| focus_target(&page.document, t)),
         };
+        let before = page.document.focus();
         let page_changed = page.document.set_focus(node, false);
+        let after = page.document.focus();
         let mut set = std::mem::take(&mut page.subframes);
         let frame_changed = match frame {
             Some(p) => set.focus_in(&p.path, p.node, false),
@@ -524,13 +535,18 @@ impl View {
         if page_changed || frame_changed {
             self.invalidate_frame();
         }
+        if page_changed {
+            self.dom_focus_changed(before, after);
+        }
     }
 
     pub(crate) fn set_focus(&mut self, node: Option<NodeId>, visible: bool) {
         let Some(page) = self.page.as_mut() else {
             return;
         };
+        let before = page.document.focus();
         let mut changed = page.document.set_focus(node, visible);
+        let after = page.document.focus();
         // Only one document has focus: focus on the page clears every frame's.
         let mut set = std::mem::take(&mut page.subframes);
         let frames_changed = set.clear_focus();
@@ -542,6 +558,7 @@ impl View {
         if changed {
             self.invalidate_frame();
         }
+        self.dom_focus_changed(before, after);
     }
 
     /// The `id` attribute of the focused element (`None` without focus or without an `id`), in

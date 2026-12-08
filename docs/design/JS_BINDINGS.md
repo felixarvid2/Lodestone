@@ -55,15 +55,32 @@ node kind, pick it in `wrap`. A constructible interface (`new Foo()`) needs its 
 `ConstructorBuilder` with a real constructor function instead of `define`; `DOMException` in
 `errors.rs` is the example (`this` of a native constructor is the new target).
 
-### Inserting `EventTarget`
+### `EventTarget` and events
 
-Events come next and put `EventTarget.prototype` above `Node.prototype`. In `install`: define
-`EventTarget` first (`define(ctx, "EventTarget", None, event_target_members)`), then change the
-parent of `Node` from `None` to `Some(&event_target)`. Nothing else in the chain changes: `Element`,
-`Document` and the rest already inherit through `Node`. `window` is not an `EventTarget` yet; when it
-becomes one, set the prototype of the global object in `install` (`dom.rs`). Listeners need the
-wrapper's `Trace` to reach the callbacks (a `GcRefCell<Vec<JsFunction>>` in `NodeWrapper`, never an
-`Rc` of script objects: a script reference held outside the traced graph is a leak and a root).
+`EventTarget` is inserted: `Node` inherits from it and so does `window` (the global's prototype is
+set in `events::finish_install`). Listeners are not stored in the wrapper (it may be collected):
+`events.rs` keeps a `Store` keyed by `Tk::Node(NodeId)` / `Tk::Window`, traced by the collector and
+purged when the host frees a node, and per-object `EventTargetData` for `new EventTarget()`. Never
+keep a script object in an untraced `Rc`.
+
+**Adding an event type the host dispatches** (say `dblclick`):
+
+1. If it needs members that no existing interface has, add the interface in `event_types.rs`: a
+   `Kind` variant, the fields in `EvState`, a constructor (copy `MouseEvent`'s: dictionary read with
+   the `*_member` helpers, `new.target` prototype), getters through `getter(b, ..., with_kind(...))`
+   and a line in `install`. A type that fits `Event`, `MouseEvent`, `KeyboardEvent` or `FocusEvent`
+   needs nothing here.
+2. If it has an `on*` attribute or property, add the name to `HANDLER_EVENTS` in
+   `event_handlers.rs` (`BODY_EVENTS` if `<body>` reflects it to `window`). The accessors are
+   generated from that list.
+3. Let the host build it: `lode_js::dom::HostEvent` carries the plain data (`kind`, type, flags,
+   coordinates, key, related node); `JsContext::dispatch_event(HostTarget, &HostEvent)` returns
+   whether it was **not** canceled.
+4. In `lodestone/src/dom_events.rs` add the call at the input's place (before the default action,
+   skipping it when the call returns `false`) and a row in the table at the top of that file.
+5. Test in `crates/lode-js/tests/dom_events.rs` (host dispatch through `dispatch_event`, with and
+   without a listener) and `crates/lodestone/tests/dom_events.rs` (input to listener, and the
+   canceled default).
 
 ## The receiver and the arguments
 
@@ -183,7 +200,7 @@ default `Limits`; do not raise them to make a test pass.
 
 ## What is not done (as of D17)
 
-`EventTarget` and events, `DocumentFragment` and `template.content`, `Attr`/`attributes`,
+`DocumentFragment` and `template.content`, `Attr`/`attributes`,
 `ownerDocument`, `parentElement`, `childNodes`, `children`, `lastChild`, `previousSibling`,
 `innerHTML`, `id`/`className`/`classList`, `style`, `HTMLCollection.namedItem`, named access,
 `Object.keys` on collections, `CharacterData.data`, `cloneNode`, `contains`, `matches`, `closest`,
