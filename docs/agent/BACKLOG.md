@@ -1819,7 +1819,10 @@ keeps the gate's limits (loop, recursion, stack, deadline and the microtask caps
 `docs/SECURITY_MODEL.md`, and keeps scripting **off by default** until phase F (process isolation)
 is done; Ferrite does not enable it before then. These items change engine-wide contracts or are
 security boundaries, so they are reserved for Claude sessions (`(claude session)`). The items marked
-`(tag: js-core)` are the foundation that the agent tasks in part 19 wait for.
+`(tag: js-core)` are the foundation that the agent tasks in part 19 wait for; the other tags
+(`js-scripts`, `js-nav`, `js-net`, `js-modules`) are the cores that the agent tasks in part 20 wait
+for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, navigation) inside
+`lodestone`; part 20 builds the API surface on top of it.
 
 - [x] (claude session) (tag: js-core) Wire `lode-js` into `lodestone` behind an opt-in `ViewConfig` flag (off by
   default): decide how the View shares its document with a script context (the
@@ -1835,11 +1838,14 @@ security boundaries, so they are reserved for Claude sessions (`(claude session)
   the page; caps per page (1000 scripts, 4 MiB source, 5 s, 1000 console events, 4 KiB messages);
   `lode-shell --enable-javascript` (headless, 256 MiB thread). Not done: external, `async`,
   `defer` and module scripts, iframe and XHTML scripts (separate items).
-- [ ] (claude session) External classic scripts: fetch `<script src>` through the `Fetcher` with CSP
-  `script-src` (`'self'`, hosts, nonces, hashes, `'unsafe-inline'`, `'unsafe-eval'` for `eval` and
-  `Function`), `integrity` (SRI), `crossorigin`, and the `async` / `defer` / parser-blocking order
-  rules; `DOMContentLoaded` and `load` timing follows them. Tests with a fake fetcher for each order
-  case and each CSP decision.
+- [ ] (claude session) (tag: js-scripts) External classic scripts: fetch `<script src>` through the
+  `Fetcher` with CSP `script-src` (`'self'`, hosts, nonces, hashes, `'unsafe-inline'`,
+  `'unsafe-eval'` for `eval` and `Function`), `integrity` (SRI), `crossorigin` (a cross-origin
+  script fetched without CORS is marked muted: its errors report only `Script error.`), and the
+  `async` / `defer` / parser-blocking order rules; `DOMContentLoaded` and `load` timing follows
+  them. Also the path that runs a script element inserted by script (async by default, the same CSP
+  and SRI checks), which part 20 builds on. Tests with a fake fetcher for each order case and each
+  CSP decision.
 - [x] (claude session) (tag: js-core) The `window` global and core DOM: `window`/`self`/`globalThis`,
   `document`, `Node`/`Element`/`HTMLElement`/`Text` interfaces with `instanceof`, `getElementById`,
   `getElementsByTagName`/`ClassName`, `querySelector(All)` through the `lode-css` selector engine,
@@ -1889,32 +1895,31 @@ security boundaries, so they are reserved for Claude sessions (`(claude session)
   (`DOMRect`), `getComputedStyle` with resolved values for about 95 longhands (new
   `lode_css::computed_value`), reads during the parse from the partial document (capped).
   Remaining serializers are a part 19 task.
-- [ ] (claude session) Markup and navigation from script: `innerHTML`/`outerHTML` (setter through the
-  fragment parser), `insertAdjacentHTML`, `form.submit()`/`requestSubmit()`, `location` (`href`,
-  `hash`, `assign`, `replace`, `reload`) and `history` (`pushState`, `replaceState`, `popstate`,
-  `hashchange`) through the View's navigation. Tests.
-- [ ] (claude session) Networking from script: `fetch` (Request, Response, Headers, `json()`/`text()`,
-  abort with `AbortController`) and `XMLHttpRequest` through the `Fetcher` with CORS, CSP
-  `connect-src`, the referrer policy and the cookie jar; `document.cookie` through the `CookieJar`
-  (`HttpOnly` hidden); `localStorage`/`sessionStorage` through an embedder storage trait with a
-  per-origin quota (in-memory default; private mode never persists). Tests with a fake fetcher.
-- [ ] (claude session) Modules: `<script type=module>` (always deferred, `async` allowed),
-  static and dynamic `import`, import maps, module CORS and CSP, and `nomodule`. Tests for load
-  order, cycles and errors.
+- [ ] (claude session) (tag: js-nav) Navigation and markup from script, the core: `location` (`href`,
+  `assign`, `replace`, `reload`, `hash`) and `history` (`pushState`/`replaceState` with the
+  same-origin rule for the new URL, `back`/`forward`/`go`, `popstate`, `hashchange`) through the
+  View's navigation; `javascript:` URLs refused until the frames task decides them;
+  `form.submit()`/`requestSubmit()` through the form submission path (CSP `form-action`); and the
+  `innerHTML` setter through the fragment parser (scripts inserted this way never run). Tests.
+- [ ] (claude session) (tag: js-net) Networking from script, the core: one internal script-fetch entry
+  in `lodestone` (request in, response or network error out) that applies CORS (modes, credentials,
+  preflight, exposed headers), CSP `connect-src`, the referrer policy, the forbidden request headers
+  and the cookie jar, with an abort hook and caps on response size and requests in flight; a
+  minimal `fetch()` (`Request` from a URL and `init`, `Response` with `status`, `ok`, `headers.get`
+  and `text()`) on top of it; `document.cookie` through the `CookieJar` (`HttpOnly` hidden); and an
+  embedder storage trait with a per-origin partition and quota (in-memory default; private mode
+  never persists) with `localStorage`/`sessionStorage` `getItem`/`setItem`/`removeItem`. Tests with
+  a fake fetcher, including cross-origin reads that must fail.
+- [ ] (claude session) (tag: js-modules) Modules, the core: `<script type=module>` (always deferred,
+  `async` allowed), static and dynamic `import` through the `Fetcher` with module CORS and CSP, the
+  module map, cycles, and import maps. Tests for load order, cycles and errors.
 - [ ] (claude session) Frames and security: a separate script context per iframe document with
   same-origin `contentWindow`/`contentDocument`/`parent`/`top` access and cross-origin blocking,
   `sandbox` without `allow-scripts` disables scripting, `postMessage` with origin checks, and
   `javascript:` URLs (blocked or run under CSP, decided and documented). Update the threat model in
   `docs/SECURITY_MODEL.md` and review the change with the `ferrite-security` checklist. Tests.
-- [ ] (claude session) Fuzzing and hardening: a `lode-fuzz` target that runs generated scripts
-  against a small document through the bindings (DOM mutation, events, timers) and checks the
-  invariants (no panic, limits hold, the document stays consistent, wrappers and pins balance after a
-  sweep), plus a libFuzzer target in CI.
-- [ ] (claude session) M4 end-to-end: a TodoMVC-style page (vanilla JS, no framework, written in the
-  test) that adds, toggles, edits, filters and deletes items through simulated clicks and typing in
-  the `lodestone` API, checked by DOM state and pixels; then a second test with a small
-  framework-style page (template cloning, event delegation, `history` routing). Update
-  `docs/features.toml`, the roadmap and STATUS when it passes.
+- [ ] (claude session) Add the `lode-fuzz` script target of part 20 to the libFuzzer list in
+  `.github/workflows/ci.yml` once it is merged (the agent does not edit CI).
 
 ## Engine work, part 18 (Claude sessions)
 
@@ -2002,3 +2007,60 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
 - [ ] (after: js-core) `crypto.getRandomValues` (65536-byte cap, `QuotaExceededError`) and
   `crypto.randomUUID` from the operating system's random source, and `performance.mark`/`measure`
   with a cap on entries. Tests (shapes and caps, not randomness).
+
+## JavaScript APIs on the cores, part 20
+
+Split from part 17: the API surface on top of the Claude cores. Each task waits for its core
+(`(after: <tag>)`); the fuzzing and the first TodoMVC test need only the finished foundation. The
+same rules as part 19 apply (keep every limit of `lode-js`, cap what a script can grow, add the caps
+to `docs/SECURITY_MODEL.md`), and one more: **never change the security decision of a core**. CSP,
+CORS, SRI, origin and cookie checks, the forbidden-header list and navigation rules stay in the core
+code as a Claude session wrote them; call the core's entry points and test that they still refuse.
+If a task needs the core to do something it does not, stop and add a `(claude session)` task to
+part 17 instead of working around it.
+
+- [ ] (after: js-scripts) `HTMLScriptElement` reflection (`src`, `async` with the force-async flag,
+  `defer`, `type`, `text`, `noModule`, `crossOrigin`, `integrity`, `referrerPolicy`),
+  `document.currentScript`, `load`/`error` events at script elements, and uncaught exceptions as an
+  `ErrorEvent` at `window` and `window.onerror` (`message`, `filename`, `lineno`, `colno`, `error`;
+  muted scripts report only `Script error.`, as the core marks them). Tests through `lodestone` with
+  the fake fetcher.
+- [ ] (after: js-nav) Markup from script: `innerHTML` and `outerHTML` getters (the HTML fragment
+  serialization algorithm, with escaping and void elements), the `outerHTML` setter,
+  `insertAdjacentHTML`/`insertAdjacentElement`/`insertAdjacentText` (positions and their errors),
+  and `DOMParser.parseFromString` for `text/html` (an inert document; scripts never run), all
+  through the core's fragment parser entry. Tests, including round trips and a cap on input size.
+- [ ] (after: js-nav) `location` and `history` details: the read-only parts of `location`
+  (`protocol`, `host`, `hostname`, `port`, `pathname`, `search`, `origin`, `toString`), the setters
+  of `search`, `pathname` and `hash` building a URL and going through the core's `assign`,
+  `history.length`, `history.state` (a structured clone with a size cap) and
+  `history.scrollRestoration`. Tests.
+- [ ] (after: js-net) Fetch API surface: `Headers` (all methods, iteration, sorted and combined
+  values, the guards), `Request` (constructor, `clone`, properties), `Response` (`json()`,
+  `arrayBuffer()`, `clone`, `bodyUsed`, `Response.json`/`error`/`redirect`), string,
+  `URLSearchParams` and `FormData` bodies (with caps), and `AbortController`/`AbortSignal`
+  (`abort`, `AbortSignal.timeout`, `reason`, the `abort` event) wired to the core's abort hook.
+  Tests with the fake fetcher.
+- [ ] (after: js-net) `XMLHttpRequest` on the core's script-fetch entry: `open`/`send`/`abort`,
+  `readyState` and `readystatechange`, `load`/`error`/`abort`/`timeout`/`loadend` events, `status`,
+  `statusText`, `responseText`, `responseType` (`text`, `json`), `setRequestHeader` (through the
+  core's forbidden-header check), `getResponseHeader`/`getAllResponseHeaders` (exposed headers
+  only) and `timeout`; synchronous requests refused and documented. Tests with the fake fetcher.
+- [ ] (after: js-net) The rest of `Storage` on the core's storage trait: `length`, `key()`,
+  `clear()`, named property get/set/delete and enumeration, `QuotaExceededError` at the quota, and
+  `sessionStorage` per View. Tests, including that two origins never see each other's data.
+- [ ] (after: js-modules) Module details: `nomodule`, `import.meta.url` and `import.meta.resolve`,
+  `<link rel=modulepreload>` through the core's loader, and the `error` event at a module script
+  whose graph fails. Tests with the fake fetcher.
+- [ ] Fuzzing scripts: a `lode-fuzz` target (registered in `lode-fuzz all` like the others) that
+  runs generated scripts against a small document through the bindings (DOM mutation, events,
+  timers) and checks the invariants (no panic, the limits hold, the document stays consistent,
+  wrappers and pins balance after a sweep), plus a matching file in `fuzz/fuzz_targets`. Do not edit
+  `.github/workflows`; a Claude session adds it to the CI list (part 17).
+- [ ] M4 end-to-end, part 1: a TodoMVC-style page (vanilla JS, no framework, written in the test)
+  that adds, toggles, edits, filters (with buttons) and deletes items through simulated clicks and
+  typing in the `lodestone` API, checked by DOM state and pixels. Fix what it finds in the bindings;
+  a missing core feature becomes a `(claude session)` task in part 17.
+- [ ] (after: js-nav) M4 end-to-end, part 2: a small framework-style page (template cloning, event
+  delegation, `history` routing and `hashchange` filters) in the same style; when both parts pass,
+  update `docs/features.toml`, the roadmap and STATUS.

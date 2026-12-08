@@ -89,10 +89,14 @@ cargo run --release -p lode-fuzz -- all --iterations 5000
 The owner has decided the direction for these (D10 to D14 in `docs/DECISIONS.md`), but they are
 built in Claude sessions, not by this agent.
 
-- Networking or resource loading (phase 6): HTTP client, cookies, TLS.
-- The JavaScript foundation (phase 7): the tasks marked `(claude session)`. JavaScript binding tasks
-  marked `(after: js-core)` are yours once the foundation is done; keep every limit of `lode-js`
-  (loop, recursion, stack, deadline, microtask caps) and add new caps to `docs/SECURITY_MODEL.md`.
+- Networking or resource loading (phase 6): HTTP client, cookies, TLS. The part 20 tasks marked
+  `(after: js-net)` call the script-fetch core a Claude session wrote; they never change it.
+- The JavaScript foundation (phase 7): the tasks marked `(claude session)`. JavaScript tasks marked
+  `(after: <tag>)` (parts 19 and 20) are yours once the Claude task with that tag is done; keep
+  every limit of `lode-js` (loop, recursion, stack, deadline, microtask caps), add new caps to
+  `docs/SECURITY_MODEL.md`, and never change a security decision of a core (CSP, CORS, SRI,
+  origin and cookie checks, forbidden headers, navigation rules). If a task needs the core to do
+  more, add a `(claude session)` task to part 17 instead.
 - Ferrite integration (phase 8).
 - Changing the `NodeId` representation or the public `lodestone` API in a breaking way.
 - Changes to licensing, CI or dependency policy.
