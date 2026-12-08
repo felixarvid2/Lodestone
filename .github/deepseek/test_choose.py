@@ -41,6 +41,12 @@ class ChooseTest(unittest.TestCase):
         backlog = BACKLOG.replace("- [ ] `template`", "- [ ] (claimed: claude) `template`")
         self.assertEqual(choose.first_open_task(backlog), "Fragment parsing.")
 
+    def test_claude_session_tasks_are_skipped(self):
+        backlog = BACKLOG.replace("- [ ] `template`", "- [ ] (claude session) `template`")
+        self.assertEqual(choose.first_open_task(backlog), "Fragment parsing.")
+        both = backlog.replace("- [ ] Fragment", "- [ ] (claimed: claude) Fragment")
+        self.assertIsNone(choose.first_open_task(both))
+
     def test_two_deepseek_failures_escalate(self):
         self.assertEqual(self.decide([pr("CLOSED"), pr("CLOSED")]), ("claude", TASK))
 

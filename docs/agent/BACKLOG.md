@@ -5,7 +5,9 @@ run, implements it with tests, ticks it off and adds one line on what was done. 
 the engine better and fully working. Unfinished features are documented as not supported, never
 stubbed.
 
-Tasks marked `(claimed: claude)` are being worked on by a Claude session; agents skip them.
+Tasks marked `(claimed: claude)` are being worked on by a Claude session, and tasks marked
+`(claude session)` are reserved for Claude sessions (JavaScript and other engine-wide work); agents
+skip both (`.github/deepseek/choose.py`).
 
 Order: parser conformance first, then CSS, layout and paint features that need no owner decision.
 Networking, JavaScript, Ferrite integration and public API breaks are out of scope (see
@@ -1685,3 +1687,162 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   styling once form controls exist). Parse and computed-value tests only; document what uses them.
 - [ ] `image-orientation: from-image | none` for JPEG EXIF orientation in `lode-image` and `<img>`
   layout (rotated intrinsic size). Tests with small EXIF-rotated JPEGs built in the test.
+
+## CSS, layout and paint, part 16
+
+Static features with no networking, JavaScript or public API break. Each task: parsing and
+computed-value tests in `lode-css`, layout or pixel tests where the feature draws, and a note in
+`docs/features.toml` if a feature row exists. Say what is not supported instead of stubbing it.
+
+- [ ] `light-dark(<color>, <color>)` and `color-scheme: normal | [light | dark]+ | only`: parse both,
+  inherit `color-scheme`, and resolve `light-dark()` against the used scheme (the environment is
+  light today, so `light-dark()` picks the first colour unless the element's `color-scheme` is only
+  `dark`). Tests for computed colours, nesting inside `color-mix()` and custom properties.
+- [ ] Logical `border-*-radius` (`border-start-start-radius`, `border-start-end-radius`,
+  `border-end-start-radius`, `border-end-end-radius`) mapped through `logical.rs` for every
+  `writing-mode` and `direction`, and `overflow-block` / `overflow-inline` mapped to `overflow-x/y`.
+  Computed-value tests per writing mode and a pixel test of one rounded corner.
+- [ ] `text-wrap-style: pretty | stable`: `stable` behaves as `auto` (documented: no reflow on edit
+  exists yet); `pretty` avoids a last line shorter than a quarter of the line width by moving words
+  from the previous line when that fits, for paragraphs up to a cap (document it). Layout tests of
+  line texts with the bundled Ahem face.
+- [ ] `text-decoration-skip-ink: auto | none | all`: with `auto`, interrupt underlines and overlines
+  where they cross glyph ink (descenders), using the glyph outline bounds lode-text already has.
+  Pixel tests with "gjpqy" (gaps under the descenders with `auto`, a solid line with `none`).
+- [ ] `hanging-punctuation: none | [first || [force-end | allow-end] || last]`: hang an opening
+  bracket or quote at the start of the first line and a closing one at the end of the last line
+  outside the line box; `allow-end`/`force-end` for stops and commas at line ends. Layout tests of
+  glyph positions.
+- [ ] `initial-letter: normal | <number> <integer>?` on `::first-letter` (drop caps): size the letter
+  to span N lines and sink it, with the following lines wrapping around it like a float. Layout
+  tests with Ahem (the letter's box and the inline offset of lines 1 to N) and a pixel test.
+- [ ] `contain-intrinsic-size` (and the `-width`/`-height`/logical longhands, `auto <length>`) and
+  `content-visibility: visible | hidden | auto`: `hidden` skips the subtree's painting and uses the
+  contain-intrinsic size with size containment; `auto` paints only when the box intersects the
+  viewport plus a margin (static check at paint time; document that there is no
+  `contentvisibilityautostatechange` event). Layout and pixel tests.
+- [ ] `scroll-snap-type` and `scroll-snap-align` / `scroll-snap-stop` on scroll containers: after a
+  wheel or keyboard scroll in `lodestone`, settle on the nearest snap position (`mandatory` always,
+  `proximity` within a threshold), also for fragment navigation. Tests through the `lodestone` API
+  for the final scroll offset, with `scroll-padding` and `scroll-margin` applied.
+- [ ] `image-set()` (and `-webkit-image-set()`) in `background-image`, `content` and `list-style-image`:
+  pick the candidate whose resolution best matches the device pixel ratio (and a supported `type()`),
+  and scale the intrinsic size by the chosen resolution. Tests for the chosen URL at ratios 1 and 2
+  and the painted size of a `data:` PNG.
+- [ ] `::placeholder`: a pseudo-element on text inputs and `textarea` that styles the placeholder text
+  (colour, font, opacity; the UA default stays the grey colour used today). Selector, cascade and
+  pixel tests.
+- [ ] `field-sizing: fixed | content` for `input`, `textarea` and `select`: with `content` the control
+  sizes to its value (or placeholder) within `min-*`/`max-*`. Layout tests of the control's width
+  and height as the value changes through the mutation API.
+- [ ] `<select multiple>` and `<select size=N>` (N > 1) as list boxes: N rows high (4 by default with
+  `multiple`), each option on its own line, selected options highlighted, and click, Shift+click,
+  Ctrl+click and arrow-key selection through the `lodestone` input API; form submission sends every
+  selected option. Layout, pixel and submission tests.
+- [ ] Constraint validation for form submission: `required`, `pattern`, `min`/`max`/`step`,
+  `minlength`/`maxlength` and `type=email|url` make a control invalid; `:valid`/`:invalid` (and
+  `:user-valid`/`:user-invalid` after interaction) match; an implicit or button submission with an
+  invalid control is blocked unless the form has `novalidate` or the submitter has `formnovalidate`,
+  and focus moves to the first invalid control (a `ViewEvent` reports the message). Update the
+  `submit.rs` docs. Selector and `lodestone` submission tests.
+- [ ] `autofocus` (the first `autofocus` element in document order gets focus after load if nothing
+  else has focus, including inside a focused `<dialog>` later) and `accesskey` (Alt+key, or
+  Alt+Shift+key, focuses or activates the element; documented which modifiers). `lodestone` keyboard
+  tests.
+- [ ] `outline-style: auto` (a focus-ring style: two pixels in the UA focus colour, following
+  `border-radius`) and `:focus-visible` using it in the UA sheet for keyboard focus. Pixel tests.
+- [ ] BMP images in `lode-image`: uncompressed 1/4/8/24/32-bit and RLE4/RLE8, bottom-up and top-down,
+  with the same size and memory caps as the other formats; content sniffing for `BM`. Unit tests
+  with BMPs built in the test (including truncated and oversized headers) and a fuzz target or
+  extension of the image target.
+- [ ] `font-palette: normal | light | dark | <palette-identifier>` and `@font-palette-values` (with
+  `base-palette` and `override-colors`) for COLR fonts, if lode-text renders COLR glyphs; if it does
+  not, parse and compute both and document that colour fonts draw their default palette only.
+  Parsing and computed-value tests (pixel tests only if COLR is drawn).
+- [ ] `@page` rules: parse `@page` with page selectors (`:first`, `:left`, `:right`, `:blank`), `size`,
+  `margin` and the margin boxes into the stylesheet without affecting screen rendering, so that a
+  later print path can use them; document that printing does not exist. Parser tests and a test
+  that screen layout is unchanged.
+
+## JavaScript, part 17 (Claude sessions)
+
+Phase D of `docs/LONG_TERM_PLAN.md` (milestone M4: TodoMVC-style applications work), on top of
+`lode-js` (`docs/design/JS_GATE.md`: Boa, the bounded `EventLoop` and the DOM wrappers). Every item
+keeps the gate's limits (loop, recursion, stack, deadline and the microtask caps), adds its caps to
+`docs/SECURITY_MODEL.md`, and keeps scripting **off by default** until phase F (process isolation)
+is done; Ferrite does not enable it before then. These items change engine-wide contracts, so they
+are reserved for Claude sessions (`(claude session)`); DeepSeek agents skip them.
+
+- [ ] (claude session) Wire `lode-js` into `lodestone` behind an opt-in `ViewConfig` flag (off by
+  default): decide how the View shares its document with a script context (the
+  `Rc<RefCell<Document>>` question in JS_GATE.md), run a script thread with a large explicit stack,
+  run inline classic `<script>` elements in document order during parsing (parser-blocking, with
+  `document.write` not supported and documented), and report uncaught errors and `console.*` output
+  as `ViewEvent`s. With the flag off nothing changes and `<noscript>` keeps rendering. Tests through
+  the `lodestone` API, including a runaway script that is stopped and poisons only its page.
+- [ ] (claude session) External classic scripts: fetch `<script src>` through the `Fetcher` with CSP
+  `script-src` (`'self'`, hosts, nonces, hashes, `'unsafe-inline'`, `'unsafe-eval'` for `eval` and
+  `Function`), `integrity` (SRI), `crossorigin`, and the `async` / `defer` / parser-blocking order
+  rules; `DOMContentLoaded` and `load` timing follows them. Tests with a fake fetcher for each order
+  case and each CSP decision.
+- [ ] (claude session) The `window` global and core DOM: `window`/`self`/`globalThis`, `document`,
+  `Node`/`Element`/`HTMLElement`/`Text` interfaces with `instanceof`, `getElementById`,
+  `getElementsByTagName`/`ClassName`, `querySelector(All)` through the `lode-css` selector engine,
+  `NodeList`/`HTMLCollection` (live where the spec says so), `createElement`, `createTextNode`,
+  `appendChild`, `insertBefore`, `removeChild`, `replaceChild`, `remove`, `textContent` setter,
+  `children`, `id`/`className`/`classList`, `dataset`, `hidden`. Every mutation goes through the
+  `lode_dom` mutation API so restyle and relayout pick it up. Consider Web IDL code generation for
+  the bindings (decide and record it in an ADR). Tests in `lode-js` and through `lodestone` (the
+  painted result after a script changes the DOM).
+- [ ] (claude session) Events: `EventTarget` (`addEventListener` with `capture`/`once`/`passive`,
+  `removeEventListener`, `dispatchEvent`), `Event`/`CustomEvent`/`MouseEvent`/`KeyboardEvent`/
+  `FocusEvent`/`InputEvent`, capture/target/bubble phases, `stopPropagation`, and `preventDefault`
+  that cancels the default actions `lodestone` already has (link navigation, form submission,
+  checkbox toggles, text input, focus moves); `onclick`-style handler attributes and properties
+  (under CSP). Input from the View is dispatched as trusted events. Tests per default action.
+- [ ] (claude session) Timers and the frame loop in `lodestone`: run the `EventLoop` from `pump`
+  with a time budget per call, `queueMicrotask`, promise rejection tracking (`unhandledrejection`
+  reported as a `ViewEvent`), `requestAnimationFrame` before paint, `performance.now()`, and
+  restyle and relayout after a task that mutated the DOM. Tests with the caller-supplied clock.
+- [ ] (claude session) CSSOM basics: `element.style` (`CSSStyleDeclaration` read and write through
+  the inline style attribute), `getComputedStyle`, `getBoundingClientRect`, `getClientRects`,
+  `offset*`/`client*`/`scroll*` geometry, `scrollTo`/`scrollIntoView`, `innerWidth`/`innerHeight`,
+  `matchMedia`, and forced style and layout flushes when script reads geometry after a mutation.
+  Tests against layout results.
+- [ ] (claude session) HTML element APIs that TodoMVC-style apps use: `innerHTML`/`outerHTML` (setter
+  through the fragment parser), `insertAdjacentHTML`, form control `value`/`checked`/`selected`/
+  `disabled`, `focus()`/`blur()`, `form.submit()`/`requestSubmit()`, `HTMLAnchorElement`
+  URL members, `location` (`href`, `hash`, `assign`, `replace`, `reload`) and `history`
+  (`pushState`, `replaceState`, `popstate`, `hashchange`) through the View's navigation. Tests.
+- [ ] (claude session) Networking from script: `fetch` (Request, Response, Headers, `json()`/`text()`,
+  abort with `AbortController`) and `XMLHttpRequest` through the `Fetcher` with CORS, CSP
+  `connect-src`, the referrer policy and the cookie jar; `document.cookie` through the `CookieJar`
+  (`HttpOnly` hidden); `localStorage`/`sessionStorage` through an embedder storage trait with a
+  per-origin quota (in-memory default; private mode never persists). Tests with a fake fetcher.
+- [ ] (claude session) Modules: `<script type=module>` (always deferred, `async` allowed),
+  static and dynamic `import`, import maps, module CORS and CSP, and `nomodule`. Tests for load
+  order, cycles and errors.
+- [ ] (claude session) Frames and security: a separate script context per iframe document with
+  same-origin `contentWindow`/`contentDocument`/`parent`/`top` access and cross-origin blocking,
+  `sandbox` without `allow-scripts` disables scripting, `postMessage` with origin checks, and
+  `javascript:` URLs (blocked or run under CSP, decided and documented). Update the threat model in
+  `docs/SECURITY_MODEL.md` and review the change with the `ferrite-security` checklist. Tests.
+- [ ] (claude session) Fuzzing and hardening: a `lode-fuzz` target that runs generated scripts
+  against a small document through the bindings (DOM mutation, events, timers) and checks the
+  invariants (no panic, limits hold, the document stays consistent, wrappers and pins balance after a
+  sweep), plus a libFuzzer target in CI.
+- [ ] (claude session) M4 end-to-end: a TodoMVC-style page (vanilla JS, no framework, written in the
+  test) that adds, toggles, edits, filters and deletes items through simulated clicks and typing in
+  the `lodestone` API, checked by DOM state and pixels; then a second test with a small
+  framework-style page (template cloning, event delegation, `history` routing). Update
+  `docs/features.toml`, the roadmap and STATUS when it passes.
+
+## Engine work, part 18 (Claude sessions)
+
+- [ ] (claude session) Incremental relayout, step 7 of `docs/design/INVALIDATION_AND_NODE_IDS.md`:
+  relayout only dirty subtrees using the parent-relative coordinates of step 5, and keep unchanged
+  boxes, with a test harness that compares incremental and full layout after random mutations.
+  Needed before script-driven pages are fast.
+- [ ] (claude session) Ferrite integration opt-in (phase H, decision D14; needs the owner's
+  approval before it starts): a Ferrite build option that renders pages with Lodestone instead of
+  CEF for an allow-list of URLs, scripting off. Ferrite keeps CEF as the default.

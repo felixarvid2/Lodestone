@@ -28,6 +28,9 @@ MARKER = re.compile(r"<!-- agent-task: ([0-9a-f]{16}) -->")
 FAILURES_BEFORE_ESCALATION = 2
 # Tasks a Claude session is working on; agents skip them (see PROMPT.md).
 CLAIMED = "(claimed: claude)"
+# Tasks only a Claude session may take (JavaScript and other engine-wide work); agents skip them.
+CLAUDE_ONLY = "(claude session)"
+SKIP_MARKERS = (CLAIMED, CLAUDE_ONLY)
 
 
 def normalize(text):
@@ -40,9 +43,9 @@ def task_key(text):
 
 
 def first_open_task(backlog_text):
-    """First line of the first unchecked, unclaimed task (`- [ ] ...`), or None."""
+    """First line of the first unchecked task (`- [ ] ...`) that no skip marker excludes, or None."""
     for line in backlog_text.splitlines():
-        if re.match(r"^\s*-\s*\[ \]\s+\S", line) and CLAIMED not in line:
+        if re.match(r"^\s*-\s*\[ \]\s+\S", line) and not any(m in line for m in SKIP_MARKERS):
             return normalize(line)
     return None
 
