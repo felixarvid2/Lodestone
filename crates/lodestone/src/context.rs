@@ -16,9 +16,10 @@
 //!   image gives both.
 //! - `selection`: the selected text when the point is on it. In a text field or `textarea` with
 //!   a selection that is the field's selection (never for a password); elsewhere it is the
-//!   document selection when the point is over text inside it (ends included). A selection the
-//!   point is not on is not reported, though it still exists ([`View::selected_text`]). Cut to
-//!   [`MAX_SELECTION`] chars (copying has no cap of its own).
+//!   document selection when the point is over text inside it (ends included), of the page's
+//!   document or of the innermost frame under the point. A selection the point is not on is not
+//!   reported, though it still exists ([`View::selected_text`]). Cut to [`MAX_SELECTION`]
+//!   chars (copying has no cap of its own).
 //! - `editable`: the point is on an enabled text field or `textarea` that is not `readonly`.
 //!   A read-only or disabled field is not editable; `contenteditable` is not supported.
 //! - `page_url`: the document URL, `None` without a document.
@@ -115,7 +116,7 @@ impl View {
             return info;
         };
         info.page_url = Some(page.url.clone());
-        let Some((el, _, text)) = self.locate(x, y) else {
+        let Some((el, local, text)) = self.locate(x, y) else {
             return info;
         };
         let doc = &page.document;
@@ -147,9 +148,16 @@ impl View {
                     .collect();
                 info.selection = Some(cap(text, MAX_SELECTION));
             }
-        } else if text && page.selection_contains(self.scroll_y, x, y) {
-            let t = page.selection_text();
-            if !t.is_empty() {
+        } else {
+            let inside = page.subframes.inside(el, local);
+            let selected = if inside {
+                page.subframes.selection_text_under(el, local)
+            } else if text && page.selection_contains(self.scroll_y, x, y) {
+                Some(page.selection_text())
+            } else {
+                None
+            };
+            if let Some(t) = selected.filter(|t| !t.is_empty()) {
                 info.selection = Some(cap(t, MAX_SELECTION));
             }
         }

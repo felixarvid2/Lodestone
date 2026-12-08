@@ -1172,6 +1172,8 @@ per pointer move. A file input never reads the file system (there is no picker) 
 
 - At most 250 000 text fragments of a document take part in selection (`selection::MAX_RUNS`); later
   ones cannot be selected, highlighted or copied. A gap of `<br>` elements writes at most 1000 newlines.
+  The page and each `<iframe>` document have their own budget; a press or drag walks at most
+  `frames::MAX_FRAME_DEPTH` nested frames to find its document.
 - A pointer move while selecting walks the layout once (linear in the fragments); moves without a held
   button do no selection work. Copying is only an event: the engine never reads or writes the OS clipboard.
 
