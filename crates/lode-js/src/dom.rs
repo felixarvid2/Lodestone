@@ -82,6 +82,7 @@
 //! the mutation log sees them.
 
 mod collections;
+pub mod cssom;
 mod errors;
 mod interfaces;
 mod lookup;
@@ -141,6 +142,8 @@ struct Protos {
     dom_exception: JsObject,
     html_collection: JsObject,
     node_list: JsObject,
+    dom_rect: JsObject,
+    style_decl: JsObject,
 }
 
 /// What the wrappers of one document share. See the module documentation.
@@ -150,6 +153,9 @@ pub(crate) struct Shared {
     /// Nodes whose wrapper (or collection) was finalized and whose pin is still held.
     released: RefCell<Vec<NodeId>>,
     protos: Protos,
+    /// The page lease for geometry and computed style (see [`cssom`]); unset until the host
+    /// attaches a slot.
+    layout: RefCell<Option<cssom::LayoutSlot>>,
 }
 
 impl Shared {
@@ -172,6 +178,16 @@ impl Shared {
             }
         }
         self.map.borrow_mut().retain(|_, w| w.is_upgradable());
+    }
+
+    /// Attaches the page lease slot; false if one is attached already.
+    pub(crate) fn attach_layout(&self, slot: cssom::LayoutSlot) -> bool {
+        let mut s = self.layout.borrow_mut();
+        if s.is_some() {
+            return false;
+        }
+        *s = Some(slot);
+        true
     }
 
     /// Entries of the identity map (live and dead-but-not-swept), for tests and diagnostics.
@@ -452,6 +468,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
         map: RefCell::new(HashMap::new()),
         released: RefCell::new(Vec::new()),
         protos,
+        layout: RefCell::new(None),
     });
     let doc_obj = wrap(&shared, root)?;
     ctx.register_global_property(

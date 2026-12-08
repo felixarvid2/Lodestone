@@ -49,6 +49,7 @@ pub mod dom;
 pub mod event_loop;
 
 pub use console::ConsoleLevel;
+pub use dom::cssom::{LayoutError, LayoutHost, LayoutSlot, Pseudo};
 pub use event_loop::{EventLoop, LoopLimits, QueueError, TaskReport, TaskSource};
 
 use std::future::Future;
@@ -262,6 +263,21 @@ impl JsContext {
         let shared = dom::install(&mut self.ctx, doc).map_err(convert_error)?;
         self.dom = Some(shared);
         Ok(())
+    }
+
+    /// Gives the context the page lease for geometry and computed style (`getBoundingClientRect`,
+    /// `getComputedStyle`): `slot` holds the host while a script runs and `None` otherwise, and
+    /// a query outside a run throws `InvalidStateError`. Needs an attached document; errors if a
+    /// slot is attached already.
+    pub fn attach_layout_slot(&mut self, slot: LayoutSlot) -> Result<(), JsError> {
+        let Some(dom) = &self.dom else {
+            return Err(JsError::Thrown("no document is attached".into()));
+        };
+        if dom.attach_layout(slot) {
+            Ok(())
+        } else {
+            Err(JsError::Thrown("a layout slot is already attached".into()))
+        }
     }
 
     /// Runs Boa's garbage collector and releases the pins of wrappers it freed. The host calls

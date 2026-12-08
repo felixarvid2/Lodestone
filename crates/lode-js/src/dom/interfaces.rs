@@ -12,7 +12,7 @@ use boa_engine::object::ConstructorBuilder;
 use boa_engine::property::Attribute;
 use boa_engine::{Context, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction};
 
-use super::{Builder, Protos, collections, errors, lookup, node, tree};
+use super::{Builder, Protos, collections, cssom, errors, lookup, node, tree};
 
 /// A defined interface: its global constructor and its prototype.
 pub(super) struct Interface {
@@ -64,6 +64,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         node::element_members(b);
         lookup::element_members(b);
         tree::child_node_members(b);
+        cssom::element_members(b);
     })?;
     let html_element = define(ctx, "HTMLElement", Some(&element), |_| {})?;
     let text = define(ctx, "Text", Some(&character_data), |_| {})?;
@@ -81,6 +82,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         collections::html_collection_members,
     )?;
     let node_list = define(ctx, "NodeList", None, collections::node_list_members)?;
+    let cssom = cssom::install(ctx)?;
     Ok(Protos {
         node: node.proto,
         element: element.proto,
@@ -92,5 +94,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         dom_exception,
         html_collection: html_collection.proto,
         node_list: node_list.proto,
+        dom_rect: cssom.dom_rect,
+        style_decl: cssom.style_decl,
     })
 }
