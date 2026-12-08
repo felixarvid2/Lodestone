@@ -1811,19 +1811,39 @@ security boundaries, so they are reserved for Claude sessions (`(claude session)
   five mutation methods with the DOM validity checks, `textContent` set; caps on nodes (1 000 000),
   text (16 MiB), depth (512), selectors (64 KiB) and query work. Not done: the members listed in
   part 19 (`classList`, traversal, `DocumentFragment`, `document.body`, ...).
-- [ ] (claimed: claude) (claude session) (tag: js-core) Events: `EventTarget` (`addEventListener` with `capture`/`once`/`passive`,
+- [x] (claude session) (tag: js-core) Events: `EventTarget` (`addEventListener` with `capture`/`once`/`passive`,
   `removeEventListener`, `dispatchEvent`), `Event`/`CustomEvent`/`MouseEvent`/`KeyboardEvent`/
   `FocusEvent`/`InputEvent`, capture/target/bubble phases, `stopPropagation`, and `preventDefault`
   that cancels the default actions `lodestone` already has (link navigation, form submission,
   checkbox toggles, text input, focus moves); `onclick`-style handler attributes and properties
   (under CSP). Input from the View is dispatched as trusted events. Tests per default action.
-- [ ] (claimed: claude) (claude session) (tag: js-core) Timers and the frame loop in `lodestone`: run the `EventLoop` from `pump`
+  Done: `EventTarget` above `Node` (and on `window`), `Event` / `CustomEvent` / `UIEvent` /
+  `MouseEvent` / `KeyboardEvent` / `FocusEvent` / `InputEvent`, `addEventListener` (capture, once,
+  passive, `handleEvent`), the DOM dispatch algorithm, `on*` properties and content attributes
+  (lazy, under the CSP), trusted dispatch of mouse, key, focus, `submit`, `reset`,
+  `DOMContentLoaded` and `load` with `preventDefault` cancelling the View's default actions;
+  listeners keyed by `NodeId` and purged with the node; caps on listeners and dispatch depth.
+  Not done: `AbortSignal`, `SubmitEvent`, `mouseover`-style, `input`/`change`, wheel and touch
+  events, synthetic clicks from labels and Space/Enter on controls, events in iframes.
+- [x] (claude session) (tag: js-core) Timers and the frame loop in `lodestone`: run the `EventLoop` from `pump`
   with a time budget per call, `queueMicrotask`, promise rejection tracking (`unhandledrejection`
   reported as a `ViewEvent`), `requestAnimationFrame` before paint, `performance.now()`, and
   restyle and relayout after a task that mutated the DOM. Tests with the caller-supplied clock.
-- [ ] (claimed: claude) (claude session) (tag: js-core) CSSOM basics: `getComputedStyle`, `getBoundingClientRect`, and
+  Done: `View::pump` drives the page's loop on a clock from the first pump after the commit
+  (budget 16 ms / 100 tasks per pump, `next_wakeup` covers timers and frames),
+  `requestAnimationFrame` (60 per second at most, only while callbacks are queued),
+  `queueMicrotask`, `performance.now()` / `timeOrigin` (100 us), unhandled rejections as
+  `ScriptError`; a runaway task ends scripting for the page; timers, frames and listeners run
+  through the page lease. Not done: string timer handlers, `unhandledrejection` events,
+  background throttling, `lode-shell` waking for `next_wakeup`.
+- [x] (claude session) (tag: js-core) CSSOM basics: `getComputedStyle`, `getBoundingClientRect`, and
   forced style and layout flushes when script reads style or geometry after a mutation (the hook
   that the geometry bindings of part 19 use). Tests against layout results.
+  Done: the page lease (`View::run_in_page`: every script run after the parse can restyle
+  and relayout synchronously through the same `flush_page` as `pump`), `getBoundingClientRect`
+  (`DOMRect`), `getComputedStyle` with resolved values for about 95 longhands (new
+  `lode_css::computed_value`), reads during the parse from the partial document (capped).
+  Remaining serializers are a part 19 task.
 - [ ] (claude session) Markup and navigation from script: `innerHTML`/`outerHTML` (setter through the
   fragment parser), `insertAdjacentHTML`, `form.submit()`/`requestSubmit()`, `location` (`href`,
   `hash`, `assign`, `replace`, `reload`) and `history` (`pushState`, `replaceState`, `popstate`,
@@ -1922,6 +1942,18 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
 - [ ] (after: js-core) `ResizeObserver` and `IntersectionObserver` (root, `rootMargin`, thresholds)
   run in the frame loop of part 17 after layout, with caps on observers and targets. Tests with View
   resizes and scrolling.
+- [ ] (after: js-core) Computed-value serializers: extend `crates/lode-css/src/computed_value.rs`
+  (one `PROPERTIES` row per longhand) for `box-shadow`, `background-image` / `-position` / `-size` /
+  `-repeat` / `-clip` / `-origin`, `grid-template-*`, `grid-auto-*`, `grid-row-*` / `grid-column-*`,
+  `filter`, `clip-path`, `mask-*`, `font-variant-*`, `font-synthesis`, `text-emphasis-*`,
+  `scroll-*`, `column-*`, `aspect-ratio`, `content` and counters, then the shorthands (`margin`,
+  `padding`, `border`, `background`, `font`, `flex`, `grid`, ...) serialized from their longhands.
+  A unit test per property and a `getComputedStyle` test in `crates/lodestone/tests/cssom.rs`;
+  update the "not serialized" lists in `docs/features.toml` and `docs/design/JS_GATE.md`.
+- [ ] (after: js-core) `lode-shell` with `--enable-javascript`: sleep until
+  `PumpStatus::next_wakeup` instead of pumping only on input, so timers and animation frames run
+  on their own (headless `--png` mode: pump until no work is due or a `--wait <ms>` limit, then
+  render). Tests in `shell/tests`.
 - [ ] (after: js-core) `crypto.getRandomValues` (65536-byte cap, `QuotaExceededError`) and
   `crypto.randomUUID` from the operating system's random source, and `performance.mark`/`measure`
   with a cap on entries. Tests (shapes and caps, not randomness).
