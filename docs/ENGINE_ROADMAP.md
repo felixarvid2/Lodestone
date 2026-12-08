@@ -1309,7 +1309,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `tabindex` values first across all documents, then `0` and links; focus scrolls the element
     through its frame and the page (the page aligns the outermost iframe, a documented
     simplification) and matches `:focus-visible` in the frame.
-    Parts 3f to 3h: a frame's own `@font-face` faces (declared by its own sheets, loaded through
+    Part 3d: a frame's own overlay scrollbars (the page's rules; painted last in the frame's
+    list, hit before the frame's content and after the page's bars; press, drag and track paging
+    act on that frame). Parts 3f to 3h: a frame's own `@font-face` faces (declared by its own sheets, loaded through
     the frame's policy, base URL, CSP and referrer, fetched on the worker pool and waited for by
     `LoadFinished` like the page's; the face lives in a context linked to the page's, so it never
     matches text of another document and the page paints it), `http(s)` images in a frame
@@ -1321,7 +1323,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - `<iframe>` not supported: scripts and `sandbox` (parsed, no effect: no script runs
     anywhere), `allow`, frame history, forms (submission and keys), `<area>` and downloads from
     a frame's link, a fragment on a navigated frame's URL (dropped), `loading`, selection and
-    find, scrollbars inside a frame, the horizontal offset of a frame (its own containers do
+    find, the horizontal offset of a frame (its own containers do
     scroll horizontally), `frame-ancestors` for `data:`, `file:` and `srcdoc` frames (they have
     no response headers), a `display: none` iframe (no box, no load), a frame's own `<link>`
     sheets on the worker pool (they load on the embedder thread), and the frame's image counts
