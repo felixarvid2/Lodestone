@@ -96,9 +96,19 @@ One-time setup (repository owner): Settings → Pages → Build and deployment �
 
 ## Pause or stop
 
-- Pause: Settings → Secrets and variables → Actions → Variables → `DEEPSEEK_AGENT_PAUSED` =
-  `true`. Delete the variable or set it to anything else to resume.
+Every run starts with the `gate` job, which stops the run when the agent is paused.
+
+- Pause with the pause file (the default, and the way Claude sessions pause it): merge an empty
+  `docs/agent/PAUSED` into `main`. `gate` reads it from the latest `main` through the API, so runs
+  that are already queued stop too, and the `next` job does not chain a new run. Remove the file
+  from `main` to resume. The agent cannot lift the pause: `guard.sh` rejects any change to the
+  file.
+- Pause without a commit: Settings → Secrets and variables → Actions → Variables →
+  `DEEPSEEK_AGENT_PAUSED` = `true`. Delete the variable or set it to anything else to resume.
 - Stop for good: Actions → DeepSeek agent → "…" → Disable workflow.
+
+A run that is already past `gate` finishes, and can still open and merge its PR; cancel it under
+Actions if it must not. Both pauses are independent: the agent runs only when neither is set.
 
 ## Steering
 
