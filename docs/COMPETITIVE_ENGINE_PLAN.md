@@ -113,7 +113,7 @@ Measured on 2026-12-07 from the repository (see the README and ENGINE_ROADMAP fo
 | Incremental updates | Restyle is incremental; layout is always a full relayout | A 5.4 MB page takes about 4 s to resize |
 | Networking | HTTP/1.1 through ureq and rustls, redirects, sniffing, in-memory cache and cookies, CSP for subresources, CORS for images, referrer policy | `lode-net`, 11 000 lines |
 | Interaction | Hit testing, focus, keyboard, selection, find in page, scroll containers, form controls with editing and submission, `<details>`, iframes without scripts | `lodestone`, 55 000 lines |
-| JavaScript | **None in pages.** Boa evaluated (D11 gate: pass with caveats); an event loop and nine DOM bindings exist in `lode-js`, wired to nothing | [design/JS_GATE.md](design/JS_GATE.md) |
+| JavaScript | **Partial, off by default.** Boa (D11 gate: pass with caveats); inline classic scripts run while parsing behind `EngineConfig::scripting` (D16) with the core DOM bindings (D17); no external scripts, timers or events yet | [design/JS_GATE.md](design/JS_GATE.md) |
 | Animation | None: no transitions, no `@keyframes`, no frame scheduling | |
 | SVG, MathML, canvas, media | Parsed as foreign content only; nothing is rendered or played | |
 | GPU | None | D13 accepted, not started |

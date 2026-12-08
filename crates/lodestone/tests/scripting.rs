@@ -746,3 +746,33 @@ fn views_with_scripting_can_be_dropped_and_navigated_repeatedly() {
         drop(v);
     });
 }
+
+#[test]
+fn core_dom_bindings_change_the_painted_page() {
+    // D16 wiring plus the D17 bindings: a script builds and rearranges boxes with
+    // `createElement`, `appendChild`, `insertBefore`, `querySelector`, `textContent` and
+    // `removeChild` (no `document.body` yet), and the frame shows the result.
+    big_stack(|| {
+        let html = "<!DOCTYPE html><style>body{margin:0} div{width:50px;height:50px}\
+            .r{background:red} .b{background:blue} .g{background:green}</style>\
+            <body><div id=old class=r></div><script>\
+            const b = document.createElement('div'); b.setAttribute('class', 'b');\
+            const g = document.createElement('div'); g.setAttribute('class', 'g');\
+            const body = document.querySelector('body');\
+            body.appendChild(g);\
+            body.insertBefore(b, g);\
+            const old = document.querySelector('#old');\
+            old.parentNode.removeChild(old);\
+            const t = document.createElement('p'); t.textContent = 'x';\
+            console.log(document.querySelectorAll('div').length, b instanceof HTMLElement,\
+                old instanceof Element, t.textContent);\
+            </script></body>";
+        let (mut v, events) = load(true, html);
+        assert_eq!(messages(&events), ["2 true true x"]);
+        let f = v.render();
+        // Blue first (inserted before green), green second, the red box is gone.
+        assert!(is(&f, 25, 25, BLUE), "{:?}", px(&f, 25, 25));
+        assert!(is(&f, 25, 75, GREEN), "{:?}", px(&f, 25, 75));
+        assert!(!is(&f, 25, 25, RED));
+    });
+}
