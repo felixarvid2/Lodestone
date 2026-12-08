@@ -6,7 +6,8 @@
 # Expects: BASE_SHA, AGENT_OUT, AGENT_CONTEXT, AGENT_TOOLS (copies of PROMPT.md and checks.sh made
 # before the agent ran, so edits by the agent cannot change them mid-run).
 # Optional: AGENT_TIME_LIMIT (default 80m), AGENT_MAX_TURNS (400), AGENT_REPAIR_ROUNDS (2), and
-# FORCED_TASK (an escalated task the agent must do instead of picking one).
+# FORCED_TASK (an escalated task the agent must do instead of picking one), and NEXT_TASK (the
+# task choose.py picked for a normal DeepSeek run; it applies the skip and dependency markers).
 set -uo pipefail
 
 time_limit="${AGENT_TIME_LIMIT:-80m}"
@@ -45,6 +46,18 @@ This task was escalated to you because earlier agent runs failed it (see recent-
 what went wrong). Do this task, not another one, and write its first line to TASK.txt:
 
 $FORCED_TASK"
+fi
+
+if [ -z "${FORCED_TASK:-}" ] && [ -n "${NEXT_TASK:-}" ]; then
+  prompt="$prompt
+
+## Chosen task
+
+The backlog chooser (\`.github/deepseek/choose.py\`, which applies the skip and \`(after: ...)\`
+rules) picked this task. Take it, unless recent-failures.md shows that it failed twice (then follow
+step 1 of \"Your task this run\"):
+
+$NEXT_TASK"
 fi
 
 run_agent "$time_limit" -p "$prompt"

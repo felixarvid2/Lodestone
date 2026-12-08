@@ -6,11 +6,13 @@ the engine better and fully working. Unfinished features are documented as not s
 stubbed.
 
 Tasks marked `(claimed: claude)` are being worked on by a Claude session, and tasks marked
-`(claude session)` are reserved for Claude sessions (JavaScript and other engine-wide work); agents
-skip both (`.github/deepseek/choose.py`).
+`(claude session)` are reserved for Claude sessions (the JavaScript foundation and other
+engine-wide work); agents skip both. A task marked `(after: NAME)` waits until no unchecked task is
+marked `(tag: NAME)`: the JavaScript bindings for agents wait for the foundation (`js-core`). The
+rules are in `.github/deepseek/choose.py`.
 
 Order: parser conformance first, then CSS, layout and paint features that need no owner decision.
-Networking, JavaScript, Ferrite integration and public API breaks are out of scope (see
+Networking, the JavaScript foundation, Ferrite integration and public API breaks are out of scope (see
 `.github/deepseek/PROMPT.md`).
 
 ## HTML
@@ -1764,16 +1766,17 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   later print path can use them; document that printing does not exist. Parser tests and a test
   that screen layout is unchanged.
 
-## JavaScript, part 17 (Claude sessions)
+## JavaScript foundation, part 17 (Claude sessions)
 
 Phase D of `docs/LONG_TERM_PLAN.md` (milestone M4: TodoMVC-style applications work), on top of
 `lode-js` (`docs/design/JS_GATE.md`: Boa, the bounded `EventLoop` and the DOM wrappers). Every item
 keeps the gate's limits (loop, recursion, stack, deadline and the microtask caps), adds its caps to
 `docs/SECURITY_MODEL.md`, and keeps scripting **off by default** until phase F (process isolation)
-is done; Ferrite does not enable it before then. These items change engine-wide contracts, so they
-are reserved for Claude sessions (`(claude session)`); DeepSeek agents skip them.
+is done; Ferrite does not enable it before then. These items change engine-wide contracts or are
+security boundaries, so they are reserved for Claude sessions (`(claude session)`). The items marked
+`(tag: js-core)` are the foundation that the agent tasks in part 19 wait for.
 
-- [ ] (claude session) Wire `lode-js` into `lodestone` behind an opt-in `ViewConfig` flag (off by
+- [ ] (claude session) (tag: js-core) Wire `lode-js` into `lodestone` behind an opt-in `ViewConfig` flag (off by
   default): decide how the View shares its document with a script context (the
   `Rc<RefCell<Document>>` question in JS_GATE.md), run a script thread with a large explicit stack,
   run inline classic `<script>` elements in document order during parsing (parser-blocking, with
@@ -1785,35 +1788,32 @@ are reserved for Claude sessions (`(claude session)`); DeepSeek agents skip them
   `Function`), `integrity` (SRI), `crossorigin`, and the `async` / `defer` / parser-blocking order
   rules; `DOMContentLoaded` and `load` timing follows them. Tests with a fake fetcher for each order
   case and each CSP decision.
-- [ ] (claude session) The `window` global and core DOM: `window`/`self`/`globalThis`, `document`,
-  `Node`/`Element`/`HTMLElement`/`Text` interfaces with `instanceof`, `getElementById`,
+- [ ] (claude session) (tag: js-core) The `window` global and core DOM: `window`/`self`/`globalThis`,
+  `document`, `Node`/`Element`/`HTMLElement`/`Text` interfaces with `instanceof`, `getElementById`,
   `getElementsByTagName`/`ClassName`, `querySelector(All)` through the `lode-css` selector engine,
   `NodeList`/`HTMLCollection` (live where the spec says so), `createElement`, `createTextNode`,
-  `appendChild`, `insertBefore`, `removeChild`, `replaceChild`, `remove`, `textContent` setter,
-  `children`, `id`/`className`/`classList`, `dataset`, `hidden`. Every mutation goes through the
-  `lode_dom` mutation API so restyle and relayout pick it up. Consider Web IDL code generation for
-  the bindings (decide and record it in an ADR). Tests in `lode-js` and through `lodestone` (the
-  painted result after a script changes the DOM).
-- [ ] (claude session) Events: `EventTarget` (`addEventListener` with `capture`/`once`/`passive`,
+  `appendChild`, `insertBefore`, `removeChild`, `replaceChild`, `remove`, `textContent` setter.
+  Every mutation goes through the `lode_dom` mutation API so restyle and relayout pick it up.
+  Decide how bindings are written (Web IDL code generation or hand-written with a macro, recorded in
+  an ADR) and write a short guide in `docs/design/` for adding a binding, so part 19 can follow it.
+  Tests in `lode-js` and through `lodestone` (the painted result after a script changes the DOM).
+- [ ] (claude session) (tag: js-core) Events: `EventTarget` (`addEventListener` with `capture`/`once`/`passive`,
   `removeEventListener`, `dispatchEvent`), `Event`/`CustomEvent`/`MouseEvent`/`KeyboardEvent`/
   `FocusEvent`/`InputEvent`, capture/target/bubble phases, `stopPropagation`, and `preventDefault`
   that cancels the default actions `lodestone` already has (link navigation, form submission,
   checkbox toggles, text input, focus moves); `onclick`-style handler attributes and properties
   (under CSP). Input from the View is dispatched as trusted events. Tests per default action.
-- [ ] (claude session) Timers and the frame loop in `lodestone`: run the `EventLoop` from `pump`
+- [ ] (claude session) (tag: js-core) Timers and the frame loop in `lodestone`: run the `EventLoop` from `pump`
   with a time budget per call, `queueMicrotask`, promise rejection tracking (`unhandledrejection`
   reported as a `ViewEvent`), `requestAnimationFrame` before paint, `performance.now()`, and
   restyle and relayout after a task that mutated the DOM. Tests with the caller-supplied clock.
-- [ ] (claude session) CSSOM basics: `element.style` (`CSSStyleDeclaration` read and write through
-  the inline style attribute), `getComputedStyle`, `getBoundingClientRect`, `getClientRects`,
-  `offset*`/`client*`/`scroll*` geometry, `scrollTo`/`scrollIntoView`, `innerWidth`/`innerHeight`,
-  `matchMedia`, and forced style and layout flushes when script reads geometry after a mutation.
-  Tests against layout results.
-- [ ] (claude session) HTML element APIs that TodoMVC-style apps use: `innerHTML`/`outerHTML` (setter
-  through the fragment parser), `insertAdjacentHTML`, form control `value`/`checked`/`selected`/
-  `disabled`, `focus()`/`blur()`, `form.submit()`/`requestSubmit()`, `HTMLAnchorElement`
-  URL members, `location` (`href`, `hash`, `assign`, `replace`, `reload`) and `history`
-  (`pushState`, `replaceState`, `popstate`, `hashchange`) through the View's navigation. Tests.
+- [ ] (claude session) (tag: js-core) CSSOM basics: `getComputedStyle`, `getBoundingClientRect`, and
+  forced style and layout flushes when script reads style or geometry after a mutation (the hook
+  that the geometry bindings of part 19 use). Tests against layout results.
+- [ ] (claude session) Markup and navigation from script: `innerHTML`/`outerHTML` (setter through the
+  fragment parser), `insertAdjacentHTML`, `form.submit()`/`requestSubmit()`, `location` (`href`,
+  `hash`, `assign`, `replace`, `reload`) and `history` (`pushState`, `replaceState`, `popstate`,
+  `hashchange`) through the View's navigation. Tests.
 - [ ] (claude session) Networking from script: `fetch` (Request, Response, Headers, `json()`/`text()`,
   abort with `AbortController`) and `XMLHttpRequest` through the `Fetcher` with CORS, CSP
   `connect-src`, the referrer policy and the cookie jar; `document.cookie` through the `CookieJar`
@@ -1846,3 +1846,68 @@ are reserved for Claude sessions (`(claude session)`); DeepSeek agents skip them
 - [ ] (claude session) Ferrite integration opt-in (phase H, decision D14; needs the owner's
   approval before it starts): a Ferrite build option that renders pages with Lodestone instead of
   CEF for an allow-list of URLs, scripting off. Ferrite keeps CEF as the default.
+
+## JavaScript bindings, part 19
+
+DOM and Web API bindings for the DeepSeek agent. Every task waits for the JavaScript foundation of
+part 17 (`(after: js-core)`): pages run scripts only after it is done. Follow the binding guide in
+`docs/design/` that part 17 writes, keep every limit of `lode-js` (loop, recursion, stack, deadline,
+microtask caps), cap anything a script can grow (strings, lists, observers) and add the caps to
+`docs/SECURITY_MODEL.md`. Mutations go through the `lode_dom` mutation API. Tests in `lode-js`
+(script in, DOM or value out) and through `lodestone` where the page changes visibly.
+
+- [ ] (after: js-core) `classList` (`DOMTokenList`: `add`, `remove`, `toggle` with `force`, `contains`,
+  `replace`, `item`, `length`, `value`, iteration), `className`, `id`, `hidden`, `title`, `lang`,
+  `dir` and `tabIndex` reflection, and `dataset` (`DOMStringMap`, the camelCase to `data-*` mapping,
+  delete). Tests, including that restyle sees class changes.
+- [ ] (after: js-core) Attributes and tree traversal: `hasAttribute`, `toggleAttribute`,
+  `getAttributeNames`, `attributes` (`NamedNodeMap`, read-only list), `children`,
+  `firstElementChild`, `lastElementChild`, `previousElementSibling`, `nextElementSibling`,
+  `childElementCount`, `childNodes`, `lastChild`, `previousSibling`, `parentElement`, `contains`,
+  `matches` and `closest` (through the `lode-css` selector engine, `SyntaxError` on bad selectors).
+- [ ] (after: js-core) Tree mutation helpers: `append`, `prepend`, `before`, `after`, `replaceWith`,
+  `replaceChildren` (nodes and strings), `cloneNode(deep)`, `DocumentFragment` and
+  `document.createDocumentFragment`, `createComment`, `<template>.content`, `normalize`, and the
+  `HierarchyRequestError` checks (no cycles, no second root element). Tests per method.
+- [ ] (after: js-core) `document` members: `title` (get and set), `body`, `head`, `documentElement`,
+  `forms`, `images`, `links`, `scripts`, `getElementsByName`, `readyState` with
+  `readystatechange`, `URL`, `characterSet`, `compatMode`, `activeElement`, `hasFocus`,
+  `visibilityState`/`hidden`. Tests.
+- [ ] (after: js-core) Form control APIs: `value`, `defaultValue`, `checked`, `defaultChecked`,
+  `selected`, `selectedIndex`, `options`, `disabled`, `readOnly`, `required`, `name`, `type`,
+  `placeholder`, `form`, `labels`, `form.elements`, `form.reset()`, `select()`,
+  `setSelectionRange`, `focus()`/`blur()`, and `input`/`change` events when the user edits a
+  control through the `lodestone` input API. Tests through `lodestone` (typing fires `input`,
+  script-set values paint).
+- [ ] (after: js-core) Inline style from script: `element.style` as a `CSSStyleDeclaration` (camelCase
+  and dashed properties, `cssText`, `setProperty` with `important`, `getPropertyValue`,
+  `removeProperty`, custom properties) reading and writing the `style` attribute through the
+  `lode-css` declaration parser. Tests, including invalid values being ignored.
+- [ ] (after: js-core) Geometry and scrolling: `getClientRects`, `offsetTop`/`Left`/`Width`/`Height`/
+  `Parent`, `clientTop`/`Left`/`Width`/`Height`, `scrollTop`/`Left` (get and set),
+  `scrollWidth`/`Height`, `scrollTo`/`scrollBy`/`scrollIntoView`, `window.scrollX`/`scrollY`,
+  `innerWidth`/`innerHeight`, `devicePixelRatio`, and `scroll` events. Uses the flush hook of
+  part 17. Tests against layout results.
+- [ ] (after: js-core) `matchMedia` (`MediaQueryList`, `matches`, `change` events on resize and zoom)
+  through the `lode-css` media query evaluator, and `window.resize` events. Tests with a View
+  resize.
+- [ ] (after: js-core) Event details: `MouseEvent` (`clientX/Y`, `offsetX/Y`, `pageX/Y`, `button`,
+  `buttons`, modifier keys), `PointerEvent` basics, `KeyboardEvent` (`key`, `code`, `repeat`,
+  modifiers, `isComposing`), `FocusEvent` with `relatedTarget`, `focusin`/`focusout`, `dblclick`,
+  `contextmenu`, `wheel`, and `event.composedPath()`. Tests that View input produces the values.
+- [ ] (after: js-core) `console` methods (`log`, `info`, `warn`, `error`, `debug`, `assert`, `count`,
+  `countReset`, `time`/`timeEnd`, `group`/`groupEnd`) with `%s %d %i %f %o %c` formatting and a cap on
+  message length, reported through the `ViewEvent` from part 17. Tests.
+- [ ] (after: js-core) Encoding and URL globals: `atob`/`btoa` (`InvalidCharacterError`),
+  `TextEncoder`/`TextDecoder` (UTF-8, and the legacy encodings `lode-html` already decodes),
+  `URL` and `URLSearchParams` over the `url` crate (with `URL.canParse`), and `structuredClone` for
+  plain data (no transfer). Tests including the spec's edge cases.
+- [ ] (after: js-core) `MutationObserver` (`childList`, `attributes`, `characterData`, `subtree`,
+  `attributeOldValue`, `attributeFilter`, `takeRecords`, `disconnect`) fed from the `lode_dom`
+  mutation log and delivered as a microtask, with a cap on queued records. Tests.
+- [ ] (after: js-core) `ResizeObserver` and `IntersectionObserver` (root, `rootMargin`, thresholds)
+  run in the frame loop of part 17 after layout, with caps on observers and targets. Tests with View
+  resizes and scrolling.
+- [ ] (after: js-core) `crypto.getRandomValues` (65536-byte cap, `QuotaExceededError`) and
+  `crypto.randomUUID` from the operating system's random source, and `performance.mark`/`measure`
+  with a cap on entries. Tests (shapes and caps, not randomness).

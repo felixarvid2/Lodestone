@@ -47,6 +47,18 @@ class ChooseTest(unittest.TestCase):
         both = backlog.replace("- [ ] Fragment", "- [ ] (claimed: claude) Fragment")
         self.assertIsNone(choose.first_open_task(both))
 
+    def test_after_waits_for_open_tags(self):
+        foundation = "- [ ] (claude session) (tag: js-core) Wire lode-js.\n"
+        binding = "- [ ] (after: js-core) `classList`.\n"
+        backlog = "# B\n\n" + binding + foundation
+        # The binding waits while the foundation is open, and the foundation is Claude's.
+        self.assertIsNone(choose.first_open_task(backlog))
+        done = backlog.replace("- [ ] (claude session)", "- [x] (claude session)")
+        self.assertEqual(choose.first_open_task(done), "(after: js-core) `classList`.")
+        # An unknown or finished tag does not block.
+        other = "# B\n\n- [ ] (after: nothing-open) Task.\n"
+        self.assertEqual(choose.first_open_task(other), "(after: nothing-open) Task.")
+
     def test_two_deepseek_failures_escalate(self):
         self.assertEqual(self.decide([pr("CLOSED"), pr("CLOSED")]), ("claude", TASK))
 

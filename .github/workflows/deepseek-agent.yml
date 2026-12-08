@@ -80,6 +80,7 @@ jobs:
         if: steps.choose.outputs.mode != 'claude'
         env:
           BASE_SHA: ${{ steps.base.outputs.sha }}
+          NEXT_TASK: ${{ steps.choose.outputs.task }}
           AGENT_OUT: ${{ runner.temp }}/agent-out
           AGENT_CONTEXT: ${{ runner.temp }}/agent-context
           AGENT_TOOLS: ${{ runner.temp }}/agent-tools

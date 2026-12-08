@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Chooses who runs the next agent task: DeepSeek (default) or Claude (escalation).
 
+The next task is the first unchecked one (`- [ ] ...`) that is not marked `(claimed: claude)` or
+`(claude session)`, and that is not marked `(after: NAME)` while some unchecked task is still marked
+`(tag: NAME)` (a dependency: the bindings wait for the JavaScript foundation).
+
 A task is escalated to Claude when DeepSeek's PRs for it were closed without merging at least
 twice (PRs closed only because they conflicted with main, labelled `conflict`, do not count),
 Claude has not tried it yet, an Anthropic API key is configured, and fewer than the daily
@@ -31,6 +35,10 @@ CLAIMED = "(claimed: claude)"
 # Tasks only a Claude session may take (JavaScript and other engine-wide work); agents skip them.
 CLAUDE_ONLY = "(claude session)"
 SKIP_MARKERS = (CLAIMED, CLAUDE_ONLY)
+# Dependencies: `(after: NAME)` waits until no unchecked task carries `(tag: NAME)`.
+TAG = re.compile(r"\(tag: ([\w-]+)\)")
+AFTER = re.compile(r"\(after: ([\w-]+)\)")
+OPEN_TASK = re.compile(r"^\s*-\s*\[ \]\s+\S")
 
 
 def normalize(text):
@@ -43,10 +51,16 @@ def task_key(text):
 
 
 def first_open_task(backlog_text):
-    """First line of the first unchecked task (`- [ ] ...`) that no skip marker excludes, or None."""
-    for line in backlog_text.splitlines():
-        if re.match(r"^\s*-\s*\[ \]\s+\S", line) and not any(m in line for m in SKIP_MARKERS):
-            return normalize(line)
+    """First line of the first unchecked task (`- [ ] ...`) that no skip marker or open dependency
+    excludes, or None. Markers are read from a task's first line."""
+    open_lines = [l for l in backlog_text.splitlines() if OPEN_TASK.match(l)]
+    open_tags = {t for l in open_lines for t in TAG.findall(l)}
+    for line in open_lines:
+        if any(m in line for m in SKIP_MARKERS):
+            continue
+        if any(t in open_tags for t in AFTER.findall(line)):
+            continue
+        return normalize(line)
     return None
 
 
