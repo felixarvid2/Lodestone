@@ -43,9 +43,11 @@
 //! the page still renders. A thrown error, a syntax error, a source over the size limit and a
 //! recursion or stack limit are ordinary [`ViewEvent::ScriptError`]s and the next script runs.
 //!
-//! Timers a script sets stay in the event loop and never fire yet: the loop's clock does not
-//! move and nothing calls it after the parse. Running them is the task "timers and the frame
-//! loop".
+//! # Timers and frames
+//!
+//! After the parse the page's [`EventLoop`] is driven by `View::pump` (see the
+//! `script_loop` module): timers, `queueMicrotask`,
+//! `requestAnimationFrame`, `performance.now()` and unhandled promise rejections.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -71,6 +73,10 @@ pub(crate) const MAX_PAGE_SCRIPT_TIME: Duration = Duration::from_secs(5);
 /// `Console` events per page, not counting the one final warning that says the rest is dropped.
 pub(crate) const MAX_CONSOLE_EVENTS: usize = 1000;
 
+/// Errors per page that tasks after the parse (timers, animation frames, unhandled rejections)
+/// may report; one more message says the rest is dropped.
+pub(crate) const MAX_TASK_ERRORS: usize = 1000;
+
 /// What the host reports to the view: a view event, or that a script was blocked by the CSP (the
 /// view turns that into a `ResourceBlocked` event once it knows the navigation).
 #[derive(Debug, PartialEq)]
@@ -81,10 +87,12 @@ pub(crate) enum ScriptEvent {
 
 /// The events of a page and the counters that bound them. Shared with the `console` callback.
 #[derive(Default)]
-struct Out {
-    events: RefCell<Vec<ScriptEvent>>,
+pub(crate) struct Out {
+    pub(crate) events: RefCell<Vec<ScriptEvent>>,
     console: Cell<usize>,
     console_dropped: Cell<bool>,
+    /// Errors reported by tasks that run after the page was built (timers, frames, rejections).
+    task_errors: Cell<usize>,
 }
 
 impl Out {
@@ -102,6 +110,21 @@ impl Out {
         self.console.set(n + 1);
         truncate_message(&mut message, MAX_MESSAGE_BYTES);
         self.push(ViewEvent::Console { level, message });
+    }
+
+    /// An error of a task that ran after the parse, capped: a timer can fail every few
+    /// milliseconds for as long as the page lives.
+    pub(crate) fn task_error(&self, message: String) {
+        let n = self.task_errors.get();
+        if n > MAX_TASK_ERRORS {
+            return;
+        }
+        self.task_errors.set(n + 1);
+        if n == MAX_TASK_ERRORS {
+            self.error("further script errors are dropped".into());
+        } else {
+            self.error(message);
+        }
     }
 
     fn error(&self, mut message: String) {
@@ -137,17 +160,19 @@ impl Drop for Lease<'_> {
 /// The script state of one page.
 pub(crate) struct ScriptHost {
     /// Created when the first script runs: a page without scripts pays nothing.
-    el: Option<EventLoop>,
+    pub(crate) el: Option<EventLoop>,
     /// The cell the context's wrappers see; empty between runs (see the module documentation).
-    cell: Rc<RefCell<Document>>,
-    out: Rc<Out>,
+    pub(crate) cell: Rc<RefCell<Document>>,
+    pub(crate) out: Rc<Out>,
+    /// The clock and the frame pacing of the loop, see `script_loop`.
+    pub(crate) timing: crate::script_loop::Timing,
     /// The `Content-Security-Policy` header policies; `<meta>` ones are added per script.
     header_csp: Csp,
     scripts: usize,
     bytes: usize,
     spent: Duration,
     /// Scripting ended for this page (a runaway, the time budget, or a failed setup).
-    disabled: bool,
+    pub(crate) disabled: bool,
     blocked_reported: bool,
     limit_noted: bool,
 }
@@ -234,6 +259,7 @@ impl ScriptHost {
             el: None,
             cell: Rc::new(RefCell::new(Document::new())),
             out: Rc::new(Out::default()),
+            timing: crate::script_loop::Timing::default(),
             header_csp,
             scripts: 0,
             bytes: 0,
@@ -321,6 +347,7 @@ impl ScriptHost {
             el.run_script_now(source)
         };
         let poisoned = el.is_poisoned();
+        let rejections = el.take_unhandled_rejections();
         self.spent += start.elapsed();
         let result = match report {
             Ok(TaskReport { result, .. }) => result,
@@ -330,6 +357,34 @@ impl ScriptHost {
             }
         };
         if let Err(e) = result {
+            self.report_failure(e, poisoned, false);
+        }
+        for message in rejections {
+            self.out
+                .task_error(format!("Uncaught (in promise) {message}"));
+        }
+        if !self.disabled && self.spent > MAX_PAGE_SCRIPT_TIME {
+            self.disabled = true;
+            self.out.error(format!(
+                "script stopped: the page used up its script time budget of {} s; scripting is \
+                 disabled for this page",
+                MAX_PAGE_SCRIPT_TIME.as_secs()
+            ));
+        }
+    }
+
+    /// Reports the error of a task. A loop-limit or deadline runaway, a microtask cap and a
+    /// poisoned context end scripting for the page; `after_parse` routes the message through the
+    /// capped error channel of timers and frames.
+    pub(crate) fn report_failure(&mut self, e: JsError, poisoned: bool, after_parse: bool) {
+        let report = |out: &Out, m: String| {
+            if after_parse {
+                out.task_error(m);
+            } else {
+                out.error(m);
+            }
+        };
+        {
             let runaway = match &e {
                 JsError::DeadlineExceeded | JsError::Poisoned => Some("deadline exceeded"),
                 JsError::LimitExceeded(LimitKind::LoopIteration) => {
@@ -343,26 +398,20 @@ impl ScriptHost {
             match runaway {
                 Some(why) => {
                     self.disabled = true;
-                    self.out.error(format!(
-                        "script stopped: {why}; scripting is disabled for this page"
-                    ));
+                    report(
+                        &self.out,
+                        format!("script stopped: {why}; scripting is disabled for this page"),
+                    );
                 }
                 None if poisoned => {
                     self.disabled = true;
-                    self.out.error(format!(
-                        "script stopped: {e}; scripting is disabled for this page"
-                    ));
+                    report(
+                        &self.out,
+                        format!("script stopped: {e}; scripting is disabled for this page"),
+                    );
                 }
-                None => self.out.error(e.to_string()),
+                None => report(&self.out, e.to_string()),
             }
-        }
-        if !self.disabled && self.spent > MAX_PAGE_SCRIPT_TIME {
-            self.disabled = true;
-            self.out.error(format!(
-                "script stopped: the page used up its script time budget of {} s; scripting is \
-                 disabled for this page",
-                MAX_PAGE_SCRIPT_TIME.as_secs()
-            ));
         }
     }
 

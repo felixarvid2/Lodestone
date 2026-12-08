@@ -57,8 +57,10 @@ use std::rc::Rc;
 use std::task::{Context as TaskContext, Poll, Waker};
 use std::time::{Duration, Instant};
 
+use boa_engine::builtins::promise::PromiseState;
 use boa_engine::context::ContextBuilder;
 use boa_engine::error::{EngineError, RuntimeLimitError};
+use boa_engine::object::builtins::JsPromise;
 use boa_engine::value::JsVariant;
 use boa_engine::{Context, JsError as BoaError, JsValue, Script, Source};
 
@@ -175,6 +177,8 @@ pub struct JsContext {
     poisoned: bool,
     /// The bounded promise-job queue, when the context belongs to an [`EventLoop`].
     micro: Option<Rc<event_loop::Microtasks>>,
+    /// Promises rejected without a handler (only under an [`EventLoop`]).
+    rejections: Option<Rc<event_loop::Rejections>>,
     pub(crate) dom: Option<Rc<dom::Shared>>,
 }
 
@@ -195,11 +199,15 @@ impl JsContext {
 
     /// A context whose promise jobs go to `micro` (the event loop's bounded queue).
     pub(crate) fn with_microtasks(limits: Limits, micro: Rc<event_loop::Microtasks>) -> Self {
+        let rejections = Rc::new(event_loop::Rejections::default());
         let ctx = ContextBuilder::new()
             .job_executor(micro.clone())
+            .host_hooks(rejections.clone())
             .build()
             .expect("a default context builds");
-        Self::with_context(ctx, limits, Some(micro))
+        let mut js = Self::with_context(ctx, limits, Some(micro));
+        js.rejections = Some(rejections);
+        js
     }
 
     fn with_context(
@@ -216,8 +224,30 @@ impl JsContext {
             limits,
             poisoned: false,
             micro,
+            rejections: None,
             dom: None,
         }
+    }
+
+    /// The messages of the promises that are rejected and still have no handler, oldest first,
+    /// and forgets them. Call it at the end of a task, after the microtask checkpoint. Empty
+    /// outside an [`EventLoop`].
+    pub(crate) fn take_unhandled_rejections(&mut self) -> Vec<String> {
+        let Some(tracker) = self.rejections.clone() else {
+            return Vec::new();
+        };
+        tracker
+            .take()
+            .into_iter()
+            .filter_map(|p| match JsPromise::from_object(p.upcast()).ok()?.state() {
+                // A string reason is shown as it is (the error display would quote it).
+                PromiseState::Rejected(reason) => Some(match reason.as_string() {
+                    Some(s) => s.to_std_string_escaped(),
+                    None => convert_error(BoaError::from_opaque(reason)).to_string(),
+                }),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Binds `doc` to this context: defines the global `document` and the node wrappers of

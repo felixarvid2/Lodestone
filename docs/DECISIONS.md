@@ -357,8 +357,11 @@ testing, `DomEditor`) borrows it directly.
   boundary (JS_GATE.md); it can abort the process by allocation failure or stack overflow.
 
 **Consequences.** The page's tree is mutated while parsing, before the mutation log exists, so
-the first render needs no special case. Timers a script sets stay in the loop and never fire
-until the next task (timers and the frame loop) gives the loop a clock and calls it from `pump`.
+the first render needs no special case. Timers now fire: `View::pump` gives the page's loop a
+clock (the `now` of its first pump is time zero) and runs due timers, microtasks and one
+`requestAnimationFrame` frame before the rendering update, within a per-pump budget (about 16 ms,
+100 tasks); `next_wakeup` reports the next timer and frame, navigation drops the loop, `View::stop`
+does not stop timers (see `crates/lodestone/src/script_loop.rs`, `docs/design/JS_GATE.md`).
 Later DOM bindings only need the `Rc<RefCell<Document>>` they already use. A frame document's
 scripting needs its own security review and is not part of this decision.
 ## D17: JavaScript bindings
