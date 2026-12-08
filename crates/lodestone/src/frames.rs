@@ -1,4 +1,5 @@
-//! `<iframe>`: nested documents in the same process (HTML §4.8.5, parts 1 to 3c and 3f to 3h).
+//! `<iframe>`: nested documents in the same process (HTML §4.8.5, parts 1 to 3c, 3d-1 and 3f to
+//! 3h).
 //!
 //! An `<iframe>` is a replaced box ([`lode_layout::ControlMark::Frame`], natural size 300 x 150
 //! px, `width`/`height` attributes and CSS sizing as for `<img>`, UA border `2px inset`). Each
@@ -109,6 +110,19 @@
 //! simplification: the page does not align the exact element inside a frame). Tab focus matches
 //! `:focus-visible` in the frame and clears the focus of every other document.
 //!
+//! Scrollbars (part 3d-1): with [`crate::EngineConfig::show_scrollbars`] on, a frame's document
+//! paints its own overlay scrollbar at the right edge of the frame's content box when the
+//! document is taller than the frame, with the root element's `scrollbar-width` and
+//! `scrollbar-color` (the page's rule, and the same overlay geometry). It is the last item of
+//! the frame's display list, so it paints above the frame's content (nested frames included)
+//! and inside the clip the page paints the frame with. A press on it pages the track or starts
+//! a thumb drag on the frame's own vertical scroll and never focuses, selects, activates or
+//! hovers what is under it; a drag keeps acting on the bar when the pointer leaves the frame
+//! (the bar is stationary in the frame's viewport and the drag tracks the pointer's movement
+//! there). Hit testing asks the page's bars first (they paint above every frame's), then each
+//! frame's own bars from the outermost inward. A frame's own scroll containers show no bars yet
+//! (part 3d-2), and [`crate::View::scrollbars`] still reports the page's bars only.
+//!
 //! Web fonts (part 3f): a frame has its own `@font-face` loader (`fonts::PageFonts`, the page's
 //! machinery): its author sheets' rules are declared, a face whose family the frame's styles use
 //! is loaded through the frame's policy (its CSP in front of the embedder's, with the frame's URL
@@ -136,8 +150,9 @@
 //! `<iframe>` content (fallback text) rendering, selection and find inside a frame, form keys and
 //! form submission inside a frame, frame history (back and forward), `<area>` links, downloads
 //! from a frame's link, a navigation to a URL's fragment after loading (the fragment is
-//! dropped), scrollbars, the horizontal scroll offset of a frame (its own containers do scroll
-//! horizontally), and a frame that is `display: none` (no box, so no load).
+//! dropped), scrollbars for a frame's own scroll containers (part 3d-2; the frame's viewport bar
+//! works), the horizontal scroll offset of a frame (its own containers do scroll horizontally),
+//! and a frame that is `display: none` (no box, so no load).
 
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -158,6 +173,7 @@ use url::Url;
 
 use crate::net::{ResourceDecision, ResourcePolicy, ResourceRequest, WakeHub, WorkerPool};
 use crate::referrer::NavReferrer;
+use crate::scrollbar::BarHit;
 use crate::{Page, base_url, csp, details, fonts, images, referrer, scroll, stylesheets};
 
 /// Deepest nesting of frames: the page's frames are level 1, their frames level 2, and so on.
@@ -190,6 +206,9 @@ pub(crate) struct FrameEnv {
     /// Where `http(s)` frames are fetched: the worker pool in `LoadMode::Deferred`, `None` for
     /// the embedder thread (`LoadMode::Immediate`, with the [`FETCH_BUDGET`]).
     pub net: Option<FrameNet>,
+    /// Whether a frame's document paints its own overlay scrollbars (see the `scrollbar`
+    /// module): the frame's viewport bar, which the pointer can page and drag.
+    pub show_scrollbars: bool,
 }
 
 /// What a worker needs to fetch frame documents, cloned from the view's network state.
@@ -419,6 +438,12 @@ struct FrameDoc {
     /// `:hover`, `:active` or focus changed: the next refresh styles and lays out the
     /// document again.
     restyle: bool,
+    /// Whether this frame's document shows its own overlay scrollbars (the view's
+    /// `EngineConfig::show_scrollbars` at the build).
+    show_scrollbars: bool,
+    /// The frame's bars, in the frame's document coordinates; their items are the last items
+    /// of `list`, so they paint above the frame's content.
+    bars: Vec<crate::scrollbar::Bar>,
 }
 
 /// The pointer state a frame's document keeps (see the module documentation).
@@ -618,6 +643,17 @@ impl FrameSet {
             slot.doc.as_deref()
         } else {
             slot.doc.as_ref()?.frames.frame_at(rest)
+        }
+    }
+
+    /// [`FrameSet::frame_at`], mutably.
+    fn frame_mut(&mut self, path: &[NodeId]) -> Option<&mut FrameDoc> {
+        let (first, rest) = path.split_first()?;
+        let slot = self.slots.get_mut(first)?;
+        if rest.is_empty() {
+            slot.doc.as_deref_mut()
+        } else {
+            slot.doc.as_mut()?.frames.frame_mut(rest)
         }
     }
 
@@ -1157,6 +1193,91 @@ impl FrameSet {
             return None;
         }
         frame.hit_at(x, y + frame.scroll_y, depth)
+    }
+
+    /// The scrollbar under `local` (relative to the border box of the iframe `node`), with the
+    /// pointer's position along the bar's axis in the bar's document coordinates. The page's
+    /// bars are asked first by [`View::bar_at`](crate::View); within a frame its own bars come
+    /// before those of the nested frames it holds (they paint above the frame's content).
+    pub(crate) fn bar_at(&self, node: NodeId, local: (f32, f32)) -> Option<(BarHit, f32)> {
+        let mut path = Vec::new();
+        let (owner, vertical, pos) = self.bar_walk(node, local, &mut path)?;
+        Some((
+            BarHit {
+                path,
+                owner,
+                vertical,
+            },
+            pos,
+        ))
+    }
+
+    /// [`FrameSet::bar_at`] for one frame of this set: `path` collects the iframes down to where
+    /// the bar was found.
+    fn bar_walk(
+        &self,
+        node: NodeId,
+        local: (f32, f32),
+        path: &mut Vec<NodeId>,
+    ) -> Option<(Option<NodeId>, bool, f32)> {
+        let slot = self.slots.get(&node)?;
+        let frame = slot.doc.as_ref()?;
+        let (x, y) = (local.0 - slot.inset.0, local.1 - slot.inset.1);
+        if x < 0.0 || y < 0.0 || x >= frame.size.width || y >= frame.size.height {
+            return None;
+        }
+        path.push(node);
+        let (px, py) = (x, y + frame.scroll_y);
+        if let Some(found) = frame.bar_at(px, py) {
+            return Some(found);
+        }
+        let (inner, inner_local) = frame.hit_node(px, py)?;
+        frame.frames.bar_walk(inner, inner_local, path)
+    }
+
+    /// The bar `hit` names, if it still exists.
+    pub(crate) fn frame_bar(&self, hit: &BarHit) -> Option<crate::scrollbar::Bar> {
+        self.frame_at(&hit.path)?
+            .bars
+            .iter()
+            .find(|b| b.owner == hit.owner && b.vertical == hit.vertical)
+            .copied()
+    }
+
+    /// Scrolls the bar's box to `offset` on its axis. Returns whether anything moved.
+    pub(crate) fn scroll_bar_to(&mut self, hit: &BarHit, offset: f32) -> bool {
+        if !offset.is_finite() {
+            return false;
+        }
+        let Some(frame) = self.frame_mut(&hit.path) else {
+            return false;
+        };
+        match hit.owner {
+            None => {
+                let to = offset.clamp(0.0, frame.max_scroll());
+                if to == frame.scroll_y {
+                    return false;
+                }
+                frame.scroll_y = to;
+            }
+            Some(owner) => {
+                let Some(c) = frame.scrollers.get(&owner).copied() else {
+                    return false;
+                };
+                let before = frame.offset(owner);
+                let to = c.clamp(if hit.vertical {
+                    (before.0, offset)
+                } else {
+                    (offset, before.1)
+                });
+                if to == before {
+                    return false;
+                }
+                frame.set_offset(owner, to);
+            }
+        }
+        frame.stale = true;
+        true
     }
 
     /// Scrolls, per axis, the innermost frame under `local` (see [`FrameSet::hit`]) that can
@@ -1905,6 +2026,8 @@ impl FrameDoc {
             stale: true,
             pointer_rules,
             restyle: false,
+            show_scrollbars: env.show_scrollbars,
+            bars: Vec::new(),
         };
         frame.refresh_scroll();
         frame
@@ -2046,7 +2169,64 @@ impl FrameDoc {
             &self.images.backgrounds,
             &self.frames.paint_map(),
         );
+        // The frame's bars are the last items, so they paint above everything in the frame
+        // (nested frames included) and inside the clip the page paints the frame with.
+        let bars = self.compute_bars();
+        for b in &bars {
+            b.items(&mut self.list.items);
+        }
+        self.bars = bars;
         self.stale = false;
+    }
+
+    /// The frame's overlay scrollbars for the current layout, offset and `scroll_y`.
+    ///
+    /// Only the frame's viewport bar: it appears at the right edge of the frame's content box
+    /// when the frame's document is taller than the frame, like the page's viewport bar, with
+    /// the root element's `scrollbar-width` and `scrollbar-color`. A frame's own scroll
+    /// containers show no bars (documented; see the module documentation).
+    fn compute_bars(&self) -> Vec<crate::scrollbar::Bar> {
+        use crate::scrollbar::{Bar, Place, colors, make_bar, thickness_of};
+        let mut bars: Vec<Bar> = Vec::new();
+        let Some(style) = self
+            .document
+            .document_element()
+            .and_then(|r| self.styles.get(r))
+        else {
+            return bars;
+        };
+        let Some(thickness) = thickness_of(style.scrollbar_width) else {
+            return bars;
+        };
+        let height = self.size.height;
+        let doc_h = self.layout.document_height;
+        if self.show_scrollbars && doc_h > height && height > 0.0 && self.size.width > 0.0 {
+            let at = Place {
+                owner: None,
+                port: Rect {
+                    x: 0.0,
+                    y: self.scroll_y,
+                    width: self.size.width,
+                    height,
+                },
+                clip: None,
+                thickness,
+                colors: colors(style.scrollbar_color),
+            };
+            bars.extend(make_bar(&at, true, false, self.scroll_y, doc_h - height));
+        }
+        bars
+    }
+
+    /// The frame's bar under the point `(x, y)` in the frame's document coordinates: its owner
+    /// (`None`: the frame's viewport), its axis and the pointer's position along that axis.
+    fn bar_at(&self, x: f32, y: f32) -> Option<(Option<NodeId>, bool, f32)> {
+        self.bars.iter().rev().find_map(|b| {
+            if !crate::scrollbar::contains(b.track, x, y) {
+                return None;
+            }
+            Some((b.owner, b.vertical, if b.vertical { y } else { x }))
+        })
     }
 
     /// The element under the document point `(x, y)` of this frame (a nested frame's element
