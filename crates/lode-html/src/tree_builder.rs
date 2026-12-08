@@ -697,6 +697,9 @@ fn doctype_quirks(
     QuirksMode::NoQuirks
 }
 
+/// The host's callback for a finished `script` element (see `parse_document_with_script_hook`).
+pub(crate) type ScriptHook<'a> = dyn FnMut(&mut Document, NodeId) + 'a;
+
 #[derive(Debug)]
 pub(crate) struct TreeBuilder {
     tok: Tokenizer,
@@ -729,6 +732,11 @@ pub(crate) struct TreeBuilder {
     context: Option<Context>,
     /// The scripting flag: when set, `noscript` contents are raw text.
     scripting: bool,
+    /// The HTML `script` element whose contents the Text insertion mode is reading.
+    script_node: Option<NodeId>,
+    /// A `script` element whose end tag was just processed: [`TreeBuilder::run_with_hook`] hands
+    /// it to the hook before the next token is read.
+    script_ready: Option<NodeId>,
     errors: Vec<ParseError>,
 }
 
@@ -757,6 +765,8 @@ impl TreeBuilder {
             saw_selectedcontent: false,
             context: None,
             scripting: options.scripting,
+            script_node: None,
+            script_ready: None,
             errors: Vec::new(),
         }
     }
@@ -772,7 +782,16 @@ impl TreeBuilder {
         builder
     }
 
-    pub(crate) fn run(mut self) -> ParseOutput {
+    pub(crate) fn run(self) -> ParseOutput {
+        self.run_inner(None)
+    }
+
+    /// [`TreeBuilder::run`] with a script hook (see [`crate::parse_document_with_script_hook`]).
+    pub(crate) fn run_with_hook(self, hook: &mut ScriptHook<'_>) -> ParseOutput {
+        self.run_inner(Some(hook))
+    }
+
+    fn run_inner(mut self, mut hook: Option<&mut ScriptHook<'_>>) -> ParseOutput {
         if let Some(context) = self.context.clone() {
             self.start_fragment(&context);
         }
@@ -785,6 +804,11 @@ impl TreeBuilder {
             // Every mode eventually stops parsing on end-of-file (after reprocessing).
             let eof = tok == Token::Eof;
             self.process(tok);
+            if let Some(script) = self.script_ready.take()
+                && let Some(hook) = hook.as_mut()
+            {
+                self.call_hook(&mut **hook, script);
+            }
             if eof {
                 break;
             }
@@ -798,6 +822,34 @@ impl TreeBuilder {
         ParseOutput {
             document: self.doc,
             errors,
+        }
+    }
+
+    /// Runs the script hook for `script`, which the end tag just popped. The hook may restructure
+    /// the tree (detach, move or remove any node, even free detached ones with
+    /// [`Document::collect`]), so every node the builder holds is pinned for the call: ids stay
+    /// valid, and the builder goes on inserting into nodes that script detached, as the spec
+    /// says. A script element in template contents is not connected and is not run.
+    fn call_hook(&mut self, hook: &mut ScriptHook<'_>, script: NodeId) {
+        if self.doc.in_template_contents(script) {
+            return;
+        }
+        let held: Vec<NodeId> = self
+            .stack
+            .iter()
+            .copied()
+            .chain(self.afe.iter().filter_map(|e| match e {
+                Entry::Element(id) => Some(*id),
+                Entry::Marker => None,
+            }))
+            .chain(self.head)
+            .chain(self.form)
+            .chain([script])
+            .filter(|&id| self.doc.pin(id))
+            .collect();
+        hook(&mut self.doc, script);
+        for id in held {
+            self.doc.unpin(id);
         }
     }
 
@@ -1329,8 +1381,9 @@ impl TreeBuilder {
     }
 
     fn start_text_element(&mut self, name: &str, attrs: Attrs, state: TextState) {
-        let (_, pushed) = self.insert_element(name, attrs);
+        let (id, pushed) = self.insert_element(name, attrs);
         self.text_element_pushed = pushed;
+        self.script_node = (state == TextState::Script).then_some(id);
         self.tok.set_state(state);
         self.original_mode = self.mode;
         self.mode = Mode::Text;
@@ -2228,10 +2281,15 @@ impl TreeBuilder {
                 }
                 self.text_element_pushed = true;
                 self.mode = self.original_mode;
+                // 13.2.6.4.8: after the pop, the script element is prepared and run. At the
+                // end of the file it is not (below).
+                self.script_ready = self.script_node.take();
                 None
             }
             Token::Eof => {
                 self.err("eof-in-text");
+                // "Set its already started to true": the unfinished script never runs.
+                self.script_node = None;
                 if self.text_element_pushed {
                     self.pop();
                 }

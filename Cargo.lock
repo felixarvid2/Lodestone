@@ -1319,6 +1319,7 @@ name = "lode-fuzz"
 version = "0.1.0"
 dependencies = [
  "lode-css",
+ "lode-dom",
  "lode-html",
  "lode-image",
  "lode-net",
@@ -1416,6 +1417,7 @@ dependencies = [
  "lode-dom",
  "lode-html",
  "lode-image",
+ "lode-js",
  "lode-layout",
  "lode-net",
  "lode-paint",

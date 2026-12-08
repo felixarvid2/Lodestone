@@ -528,3 +528,43 @@ fn a_plain_context_has_no_timers() {
         Ok(Value::String("undefinedundefined".into()))
     );
 }
+
+#[test]
+fn run_script_now_runs_outside_the_queue_and_promotes_no_timer() {
+    let mut l = new_loop();
+    let r = l
+        .run_script_now(
+            "var log = []; setTimeout(() => log.push('timer'), 0); \
+             Promise.resolve().then(() => log.push('micro')); log.push('script');",
+        )
+        .unwrap();
+    assert_eq!(r.source, TaskSource::Script);
+    assert!(r.result.is_ok());
+    // The microtask checkpoint ran; the timer (due at the unmoved clock) did not.
+    assert_eq!(log(&mut l), "script,micro");
+    assert_eq!(l.timer_count(), 1);
+    assert_eq!(l.queued_tasks(), 0);
+    // A second script still does not run the timer.
+    l.run_script_now("log.push('second')").unwrap();
+    assert_eq!(log(&mut l), "script,micro,second");
+    // The queue promotes it.
+    l.run_until_idle();
+    assert_eq!(log(&mut l), "script,micro,second,timer");
+}
+
+#[test]
+fn run_script_now_reports_errors_and_refuses_when_poisoned() {
+    let mut l = new_loop();
+    let r = l.run_script_now("throw new Error('x')").unwrap();
+    assert!(matches!(r.result, Err(JsError::Thrown(_))));
+    let limits = Limits {
+        loop_iteration_limit: u64::MAX,
+        deadline: Some(Duration::from_millis(50)),
+        ..Limits::default()
+    };
+    let mut l = EventLoop::new(limits, LoopLimits::default());
+    let r = l.run_script_now("while (true) {}").unwrap();
+    assert_eq!(r.result, Err(JsError::DeadlineExceeded));
+    assert!(l.is_poisoned());
+    assert_eq!(l.run_script_now("1").map(|_| ()), Err(QueueError::Poisoned));
+}

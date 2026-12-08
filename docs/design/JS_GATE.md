@@ -6,7 +6,8 @@ Status: **evaluation finished, 2026-12-06. Verdict: pass with caveats.** This is
 [../LONG_TERM_PLAN.md](../LONG_TERM_PLAN.md)). It is an **evaluation, not script support**: the crate
 `crates/lode-js` is not a dependency of `lodestone` or `lode-shell` and pages do not run JavaScript.
 The gate itself has no DOM bindings (the benchmark fixture below is a throw-away class); the later
-"Phase 7 groundwork" section lists the event loop and wrapper layer added on top, also unwired.
+"Phase 7 groundwork" section lists the event loop and wrapper layer added on top. Since D16 they
+are wired into `lodestone` behind an opt-in flag (see "Wired in (D16)" below).
 
 ## What was built
 
@@ -263,16 +264,26 @@ do not depend on it, `<script>` is not handled, and **pages run no JavaScript**.
   so one of them fails the task whose checkpoint ran the job.
 - The heap and native-call caveats of the gate are unchanged (see the sections above).
 
+### Wired in (D16)
+
+`lodestone` now hosts the loop behind `EngineConfig::scripting` (off by default): inline classic
+`<script>` elements run while the parser reaches them (`lode_html::parse_document_with_script_hook`),
+`console` becomes `ViewEvent::Console`, errors `ViewEvent::ScriptError`, and the page keeps its
+`Document` by value while the context sees a leased `Rc<RefCell<Document>>` (empty between runs).
+See `crates/lodestone/src/script.rs` and D16 in [../DECISIONS.md](../DECISIONS.md). Not done:
+`src` scripts, `async` / `defer`, modules, scripts in `<iframe>` and XHTML documents, running
+timers (they stay queued), and everything in the next list.
+
 ### What does not exist
 
-`<script>` fetching and ordering, `lodestone` owning a script context or a `Rc<RefCell<Document>>`
-(its document is not behind shared ownership today, so wiring needs that decision), `window` and
+`<script src>` fetching, `async` / `defer` ordering and modules, `window` and
 `globalThis` host members, events and listeners (`addEventListener`, dispatch), `Node` / `Element`
 constructors and `instanceof`, `NodeList` and `HTMLCollection`, `querySelector`, `textContent`
 assignment, `appendChild` / `removeChild` and other tree mutation, `innerHTML`, style access,
 `requestAnimationFrame`, `queueMicrotask`, string timer handlers (they throw), promise rejection
-tracking, `console`, `fetch`, `document.cookie`, and any process or sandbox boundary. Page content
-is not scanned for scripts, and `features.toml` keeps JavaScript "planned".
+tracking, a full `console` (only `log`, `info`, `warn`, `error`, `debug`, without format
+specifiers), `fetch`, `document.cookie`, and any process or sandbox boundary. `features.toml`
+lists JavaScript as "partial" (inline classic scripts behind an engine flag, off by default).
 
 ## Reproduce
 

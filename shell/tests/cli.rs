@@ -319,3 +319,39 @@ fn cookies_flag_needs_allow_network() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("--allow-network"));
 }
+
+#[test]
+fn enable_javascript_runs_inline_scripts_and_prints_console_output() {
+    let html = std::env::temp_dir().join(format!("lode-shell-{}-js.html", std::process::id()));
+    std::fs::write(
+        &html,
+        "<script>console.warn('hi', 1 + 1); throw new Error('boom')</script><p>text</p>",
+    )
+    .unwrap();
+    let png = temp_png("js");
+    let run = |extra: &[&str]| {
+        let mut args = vec!["--png", png.to_str().unwrap(), html.to_str().unwrap()];
+        args.extend_from_slice(extra);
+        shell(&args)
+    };
+    let off = run(&[]);
+    assert!(off.status.success());
+    assert!(!String::from_utf8_lossy(&off.stderr).contains("console."));
+    let on = run(&["--enable-javascript"]);
+    let stderr = String::from_utf8_lossy(&on.stderr).into_owned();
+    let _ = std::fs::remove_file(&html);
+    let _ = std::fs::remove_file(&png);
+    assert!(on.status.success(), "{stderr}");
+    assert!(stderr.contains("console.warn: hi 2"), "{stderr}");
+    assert!(
+        stderr.contains("script error:") && stderr.contains("boom"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn enable_javascript_needs_a_headless_run() {
+    let out = shell(&["--enable-javascript", &fixture()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--png"));
+}

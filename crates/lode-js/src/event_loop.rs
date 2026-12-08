@@ -1,5 +1,7 @@
 //! The script event loop (I9 of `docs/design/INVALIDATION_AND_NODE_IDS.md`): a task queue, a
-//! bounded microtask queue and timers around one [`JsContext`]. Not wired into the engine.
+//! bounded microtask queue and timers around one [`JsContext`]. `lodestone` hosts one per scripted
+//! page and runs parser-inserted scripts with [`EventLoop::run_script_now`]; its tasks and timers
+//! are not run there yet.
 //!
 //! # Model
 //!
@@ -514,6 +516,27 @@ impl EventLoop {
         }
         self.tasks.push_back(Task::Script(source.into()));
         Ok(())
+    }
+
+    /// Runs `source` as a script **now**, outside the task queue, and returns its report. For a
+    /// host that runs a script at a moment the HTML Standard fixes (a parser-inserted script runs
+    /// when the parser reaches its end tag): no queued task and no due timer runs first or after
+    /// it (timers stay where they are until [`EventLoop::run_next_task`] promotes them), and the
+    /// microtask checkpoint, the wrapper sweep and the limits are those of a task. The clock does
+    /// not move: a timer set with a delay of 0 is due at the current time and runs at the next
+    /// `run_next_task`. Errors with [`QueueError::Poisoned`] if the context is poisoned.
+    pub fn run_script_now(&mut self, source: &str) -> Result<TaskReport, QueueError> {
+        if self.js.is_poisoned() {
+            return Err(QueueError::Poisoned);
+        }
+        self.state.nesting.set(0);
+        let result = self.js.eval(source);
+        self.state.nesting.set(0);
+        self.js.sweep_wrappers();
+        Ok(TaskReport {
+            source: TaskSource::Script,
+            result,
+        })
     }
 
     /// Tasks waiting (due timers are counted once they were moved into the queue).

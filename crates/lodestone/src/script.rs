@@ -1,0 +1,578 @@
+//! Scripts of a page (decision D16 in `docs/DECISIONS.md`): off unless
+//! [`EngineConfig::scripting`](crate::EngineConfig::scripting) is set.
+//!
+//! # What runs, and when
+//!
+//! A page with scripting on is parsed with the scripting flag set and a **script hook**
+//! ([`lode_html::parse_document_with_script_hook`]): the parser calls it right after it finished a
+//! parser-inserted HTML `script` element, before the markup after it exists, so a script sees
+//! exactly the tree up to its own end tag. The hook runs the element if it is a classic inline
+//! script ([`classify`]) and the page's CSP allows inline scripts. Everything else is reported or
+//! skipped:
+//!
+//! | Element | What happens |
+//! |---|---|
+//! | no `type` (or empty), a JavaScript MIME type, or no `type` and no or a JavaScript `language` | runs (inline) |
+//! | the same with a `src` attribute | not run, not fetched: a `Console` warning "external scripts are not supported yet" |
+//! | `type=module`, `importmap`, any other type (a data block) | not run, silently |
+//!
+//! `nomodule` is ignored: this engine has no modules, so every classic script runs. XHTML
+//! documents, SVG `script` elements, scripts inside `template` contents and scripts of `<iframe>`
+//! documents are never run (a frame document's own scripting is a later security task; its
+//! parse keeps the scripting flag off, so its `noscript` content renders).
+//!
+//! # The document lease
+//!
+//! A [`Page`](crate::Page) owns its [`Document`] by value. The script context sees a
+//! `Rc<RefCell<Document>>` that holds an **empty** document except while a script runs: the host
+//! swaps the real document into the cell for the duration of the run ([`Lease`], O(1)) and a
+//! guard swaps it back when it drops, also when the run panics or returns early. A wrapper used
+//! outside a run sees the empty document, so it throws (its node is "stale") and can never touch
+//! the page's tree. Everything that unpins wrappers (the event loop's sweep after each task,
+//! [`JsContext::collect_garbage`](lode_js::JsContext::collect_garbage)) therefore runs inside a
+//! lease.
+//!
+//! # Limits
+//!
+//! Per script the limits of [`lode_js::Limits`] apply (source size, nesting, loop iterations,
+//! recursion, value stack, 1 s deadline). Per page: [`MAX_SCRIPTS_PER_PAGE`] scripts,
+//! [`MAX_SCRIPT_BYTES_PER_PAGE`] bytes of source, [`MAX_PAGE_SCRIPT_TIME`] of script time,
+//! [`MAX_CONSOLE_EVENTS`] console events, and [`MAX_MESSAGE_BYTES`] per console message or
+//! script error. A script that hits the loop-iteration limit or the deadline, or overflows a
+//! microtask cap, ends scripting for the page ("a runaway"): every later script is skipped and
+//! the page still renders. A thrown error, a syntax error, a source over the size limit and a
+//! recursion or stack limit are ordinary [`ViewEvent::ScriptError`]s and the next script runs.
+//!
+//! Timers a script sets stay in the event loop and never fire yet: the loop's clock does not
+//! move and nothing calls it after the parse. Running them is the task "timers and the frame
+//! loop".
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use lode_dom::{Document, NodeData, NodeId};
+use lode_js::console::{MAX_MESSAGE_BYTES, truncate_message};
+use lode_js::{
+    ConsoleLevel, EventLoop, JsError, LimitKind, Limits, LoopLimits, QueueError, TaskReport,
+};
+use lode_net::Csp;
+
+use crate::ViewEvent;
+
+/// Scripts run per page; later ones are not run.
+pub(crate) const MAX_SCRIPTS_PER_PAGE: usize = 1000;
+/// Bytes of script source run per page (the sum over its scripts); a script that would go over is
+/// not run.
+pub(crate) const MAX_SCRIPT_BYTES_PER_PAGE: usize = 4 << 20;
+/// Wall-clock time the scripts of one page may use together while the page loads; once it is
+/// used up, scripting is off for the page.
+pub(crate) const MAX_PAGE_SCRIPT_TIME: Duration = Duration::from_secs(5);
+/// `Console` events per page, not counting the one final warning that says the rest is dropped.
+pub(crate) const MAX_CONSOLE_EVENTS: usize = 1000;
+
+/// What the host reports to the view: a view event, or that a script was blocked by the CSP (the
+/// view turns that into a `ResourceBlocked` event once it knows the navigation).
+#[derive(Debug, PartialEq)]
+pub(crate) enum ScriptEvent {
+    View(ViewEvent),
+    InlineBlocked,
+}
+
+/// The events of a page and the counters that bound them. Shared with the `console` callback.
+#[derive(Default)]
+struct Out {
+    events: RefCell<Vec<ScriptEvent>>,
+    console: Cell<usize>,
+    console_dropped: Cell<bool>,
+}
+
+impl Out {
+    fn console(&self, level: ConsoleLevel, mut message: String) {
+        let n = self.console.get();
+        if n >= MAX_CONSOLE_EVENTS {
+            if !self.console_dropped.replace(true) {
+                self.push(ViewEvent::Console {
+                    level: ConsoleLevel::Warn,
+                    message: "further console messages are dropped".into(),
+                });
+            }
+            return;
+        }
+        self.console.set(n + 1);
+        truncate_message(&mut message, MAX_MESSAGE_BYTES);
+        self.push(ViewEvent::Console { level, message });
+    }
+
+    fn error(&self, mut message: String) {
+        truncate_message(&mut message, MAX_MESSAGE_BYTES);
+        self.push(ViewEvent::ScriptError { message });
+    }
+
+    fn push(&self, event: ViewEvent) {
+        self.events.borrow_mut().push(ScriptEvent::View(event));
+    }
+}
+
+/// The document of a [`Lease`]d run: the real document is in the cell while the guard lives.
+pub(crate) struct Lease<'a> {
+    cell: &'a RefCell<Document>,
+    doc: &'a mut Document,
+}
+
+impl<'a> Lease<'a> {
+    /// Swaps `doc` into `cell` (the cell's empty document comes out into `doc`).
+    pub(crate) fn new(cell: &'a RefCell<Document>, doc: &'a mut Document) -> Self {
+        std::mem::swap(&mut *cell.borrow_mut(), doc);
+        Lease { cell, doc }
+    }
+}
+
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        std::mem::swap(&mut *self.cell.borrow_mut(), self.doc);
+    }
+}
+
+/// The script state of one page.
+pub(crate) struct ScriptHost {
+    /// Created when the first script runs: a page without scripts pays nothing.
+    el: Option<EventLoop>,
+    /// The cell the context's wrappers see; empty between runs (see the module documentation).
+    cell: Rc<RefCell<Document>>,
+    out: Rc<Out>,
+    /// The `Content-Security-Policy` header policies; `<meta>` ones are added per script.
+    header_csp: Csp,
+    scripts: usize,
+    bytes: usize,
+    spent: Duration,
+    /// Scripting ended for this page (a runaway, the time budget, or a failed setup).
+    disabled: bool,
+    blocked_reported: bool,
+    limit_noted: bool,
+}
+
+impl std::fmt::Debug for ScriptHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScriptHost")
+            .field("started", &self.el.is_some())
+            .field("scripts", &self.scripts)
+            .field("disabled", &self.disabled)
+            .finish_non_exhaustive()
+    }
+}
+
+/// How a `script` element is treated.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// A classic script with this source.
+    Inline(String),
+    /// A classic script with a `src`: not fetched yet.
+    External,
+    /// Not run: a module, an import map, or a data block.
+    Skip,
+}
+
+/// `JavaScript MIME type essence match` (WHATWG MIME Sniffing): the essences below, ASCII
+/// case-insensitively and with nothing else (no parameters).
+fn is_javascript_type(s: &str) -> bool {
+    const ESSENCES: [&str; 16] = [
+        "application/ecmascript",
+        "application/javascript",
+        "application/x-ecmascript",
+        "application/x-javascript",
+        "text/ecmascript",
+        "text/javascript",
+        "text/javascript1.0",
+        "text/javascript1.1",
+        "text/javascript1.2",
+        "text/javascript1.3",
+        "text/javascript1.4",
+        "text/javascript1.5",
+        "text/jscript",
+        "text/livescript",
+        "text/x-ecmascript",
+        "text/x-javascript",
+    ];
+    ESSENCES.iter().any(|e| s.eq_ignore_ascii_case(e))
+}
+
+/// "Prepare the script element", the part that decides the kind: the type string from `type` and
+/// `language` (a `type` that is empty counts as absent; `language` only matters without `type`),
+/// then `src`. ASCII whitespace around `type` is stripped.
+pub(crate) fn classify(doc: &Document, script: NodeId) -> Kind {
+    let Some(el) = doc.element(script) else {
+        return Kind::Skip;
+    };
+    let ws = |c: char| matches!(c, ' ' | '\t' | '\n' | '\x0c' | '\r');
+    let ty = el.attr("type").map(|t| t.trim_matches(ws));
+    let language = el.attr("language");
+    let type_string = match (ty, language) {
+        (Some(t), _) if !t.is_empty() => t.to_string(),
+        (Some(_), _) | (None, None | Some("")) => "text/javascript".to_string(),
+        (None, Some(l)) => format!("text/{l}"),
+    };
+    if !is_javascript_type(&type_string) {
+        // `module`, `importmap`, `speculationrules` and every data block: not run.
+        return Kind::Skip;
+    }
+    if el.attr("src").is_some() {
+        return Kind::External;
+    }
+    let mut source = String::new();
+    for c in doc.children(script) {
+        if let NodeData::Text(t) = doc.data(c) {
+            source.push_str(t);
+        }
+    }
+    Kind::Inline(source)
+}
+
+impl ScriptHost {
+    pub(crate) fn new(header_csp: Csp) -> Self {
+        ScriptHost {
+            el: None,
+            cell: Rc::new(RefCell::new(Document::new())),
+            out: Rc::new(Out::default()),
+            header_csp,
+            scripts: 0,
+            bytes: 0,
+            spent: Duration::ZERO,
+            disabled: false,
+            blocked_reported: false,
+            limit_noted: false,
+        }
+    }
+
+    /// Takes the events queued since the last call.
+    pub(crate) fn take_events(&self) -> Vec<ScriptEvent> {
+        std::mem::take(&mut *self.out.events.borrow_mut())
+    }
+
+    /// The parser finished the `script` element `script` of `doc`: run it if it is to run.
+    pub(crate) fn script_ended(&mut self, doc: &mut Document, script: NodeId) {
+        if self.disabled {
+            return;
+        }
+        let source = match classify(doc, script) {
+            Kind::Skip => return,
+            Kind::External => {
+                self.out.console(
+                    ConsoleLevel::Warn,
+                    "external scripts are not supported yet".into(),
+                );
+                return;
+            }
+            Kind::Inline(s) => s,
+        };
+        if !crate::csp::csp_so_far(doc, &self.header_csp).allows_inline_script() {
+            if !self.blocked_reported {
+                self.blocked_reported = true;
+                self.out
+                    .events
+                    .borrow_mut()
+                    .push(ScriptEvent::InlineBlocked);
+            }
+            return;
+        }
+        if self.scripts >= MAX_SCRIPTS_PER_PAGE
+            || self.bytes.saturating_add(source.len()) > MAX_SCRIPT_BYTES_PER_PAGE
+        {
+            if !std::mem::replace(&mut self.limit_noted, true) {
+                self.out.error(format!(
+                    "script not run: a page may run at most {MAX_SCRIPTS_PER_PAGE} scripts \
+                     and {MAX_SCRIPT_BYTES_PER_PAGE} bytes of script"
+                ));
+            }
+            return;
+        }
+        self.scripts += 1;
+        self.bytes += source.len();
+        self.run(doc, &source);
+    }
+
+    /// The context, created (with its `console` and the document cell) on first use.
+    fn event_loop(&mut self) -> Option<&mut EventLoop> {
+        if self.el.is_none() {
+            let mut el = EventLoop::new(Limits::default(), LoopLimits::default());
+            let out = self.out.clone();
+            let ready = el
+                .js_mut()
+                .install_console(Rc::new(move |level, message| out.console(level, message)))
+                .and_then(|()| el.js_mut().attach_document(self.cell.clone()));
+            if let Err(e) = ready {
+                self.out
+                    .error(format!("scripting is unavailable on this page: {e}"));
+                self.disabled = true;
+                return None;
+            }
+            self.el = Some(el);
+        }
+        self.el.as_mut()
+    }
+
+    /// Runs `source` with `doc` leased to the context and reports what came of it.
+    fn run(&mut self, doc: &mut Document, source: &str) {
+        let cell = self.cell.clone();
+        let Some(el) = self.event_loop() else { return };
+        let start = Instant::now();
+        let report = {
+            let _lease = Lease::new(&cell, doc);
+            el.run_script_now(source)
+        };
+        let poisoned = el.is_poisoned();
+        self.spent += start.elapsed();
+        let result = match report {
+            Ok(TaskReport { result, .. }) => result,
+            Err(QueueError::Poisoned | _) => {
+                self.disabled = true;
+                return;
+            }
+        };
+        if let Err(e) = result {
+            let runaway = match &e {
+                JsError::DeadlineExceeded | JsError::Poisoned => Some("deadline exceeded"),
+                JsError::LimitExceeded(LimitKind::LoopIteration) => {
+                    Some("loop iteration limit exceeded")
+                }
+                JsError::LimitExceeded(LimitKind::MicrotaskQueue | LimitKind::MicrotaskCount) => {
+                    Some("too many promise jobs")
+                }
+                _ => None,
+            };
+            match runaway {
+                Some(why) => {
+                    self.disabled = true;
+                    self.out.error(format!(
+                        "script stopped: {why}; scripting is disabled for this page"
+                    ));
+                }
+                None if poisoned => {
+                    self.disabled = true;
+                    self.out.error(format!(
+                        "script stopped: {e}; scripting is disabled for this page"
+                    ));
+                }
+                None => self.out.error(e.to_string()),
+            }
+        }
+        if !self.disabled && self.spent > MAX_PAGE_SCRIPT_TIME {
+            self.disabled = true;
+            self.out.error(format!(
+                "script stopped: the page used up its script time budget of {} s; scripting is \
+                 disabled for this page",
+                MAX_PAGE_SCRIPT_TIME.as_secs()
+            ));
+        }
+    }
+
+    /// The parse is over: collects the wrappers script no longer reaches, so their pins on the
+    /// document are released while the document is leased in. A no-op for a page whose scripts
+    /// never ran.
+    pub(crate) fn finish(&mut self, doc: &mut Document) {
+        let cell = self.cell.clone();
+        let Some(el) = self.el.as_mut() else { return };
+        if el.is_poisoned() {
+            return;
+        }
+        let _lease = Lease::new(&cell, doc);
+        el.js_mut().collect_garbage();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc_with(attrs: &str) -> (Document, NodeId) {
+        let html = format!("<script {attrs}>x = 1;</script>");
+        let doc = lode_html::parse(&html);
+        let s = doc
+            .descendants(doc.root())
+            .find(|&n| doc.is_element(n, "script"))
+            .unwrap();
+        (doc, s)
+    }
+
+    fn kind(attrs: &str) -> &'static str {
+        let (doc, script) = doc_with(attrs);
+        match classify(&doc, script) {
+            Kind::Inline(_) => "inline",
+            Kind::External => "external",
+            Kind::Skip => "skip",
+        }
+    }
+
+    #[test]
+    fn classic_types_run() {
+        for a in [
+            "",
+            "type=''",
+            "type=' '",
+            "type='text/javascript'",
+            "type='TEXT/JavaScript'",
+            "type=' application/javascript\n'",
+            "type='application/ecmascript'",
+            "type='text/jscript'",
+            "type='text/livescript'",
+            "type='text/javascript1.5'",
+            "language=''",
+            "language='javascript'",
+            "language='JScript'",
+            "language='javascript1.2'",
+            "nomodule",
+            // `language` is ignored when `type` is there and not empty... and a non-empty
+            // `type` that is a JavaScript type wins over a foreign `language`.
+            "type='text/javascript' language='vbscript'",
+            // An empty `type` counts as absent: `language` is then not consulted either.
+            "type='' language='vbscript'",
+        ] {
+            assert_eq!(kind(a), "inline", "{a}");
+        }
+    }
+
+    #[test]
+    fn other_types_are_data_blocks_modules_or_unknown() {
+        for a in [
+            "type=module",
+            "type=MODULE",
+            "type=importmap",
+            "type=text/plain",
+            "type='application/json'",
+            "type='text/javascript; charset=utf-8'",
+            "type='text/typescript'",
+            "type='vbscript'",
+            "language='vbscript'",
+            "language='x' type='text/plain'",
+        ] {
+            assert_eq!(kind(a), "skip", "{a}");
+        }
+    }
+
+    #[test]
+    fn src_makes_a_classic_script_external() {
+        assert_eq!(kind("src=a.js"), "external");
+        assert_eq!(kind("src=''"), "external");
+        assert_eq!(kind("type=text/javascript src=a.js"), "external");
+        // Not a classic script: nothing to fetch and nothing to warn about.
+        assert_eq!(kind("type=module src=a.js"), "skip");
+        assert_eq!(kind("type=text/plain src=a.js"), "skip");
+    }
+
+    #[test]
+    fn the_source_is_the_text_children() {
+        let mut doc = lode_html::parse("<script>a</script>");
+        let s = doc
+            .descendants(doc.root())
+            .find(|&n| doc.is_element(n, "script"))
+            .unwrap();
+        let more = doc.create_text("b");
+        doc.append_child(s, more).unwrap();
+        let c = doc.create_comment("not text");
+        doc.append_child(s, c).unwrap();
+        assert_eq!(classify(&doc, s), Kind::Inline("ab".into()));
+    }
+
+    fn run_source(host: &mut ScriptHost, doc: &mut Document, src: &str) {
+        let s = doc
+            .descendants(doc.root())
+            .find(|&n| doc.is_element(n, "script"))
+            .unwrap();
+        let t = doc.create_text(src);
+        doc.append_child(s, t).unwrap();
+        host.script_ended(doc, s);
+    }
+
+    #[test]
+    fn the_cell_is_empty_between_runs_and_the_document_comes_back() {
+        let mut host = ScriptHost::new(Csp::default());
+        let mut doc = lode_html::parse("<p id=a>x</p><script></script>");
+        let before = doc.live_count();
+        run_source(
+            &mut host,
+            &mut doc,
+            "document.getElementById('a').setAttribute('k','v')",
+        );
+        // The real document is back in `doc` (with the script's change) and the cell is empty.
+        let p = doc
+            .descendants(doc.root())
+            .find(|&n| doc.is_element(n, "p"))
+            .unwrap();
+        assert_eq!(doc.element(p).unwrap().attr("k"), Some("v"));
+        assert_eq!(host.cell.borrow().live_count(), 1);
+        assert!(doc.live_count() >= before);
+    }
+
+    #[test]
+    fn a_wrapper_used_outside_a_run_throws_and_touches_nothing() {
+        let mut host = ScriptHost::new(Csp::default());
+        let mut doc = lode_html::parse("<div id=a><b id=b></b></div><script></script>");
+        run_source(
+            &mut host,
+            &mut doc,
+            "globalThis.keep = document.getElementById('b'); console.log('inside')",
+        );
+        let el = host.el.as_mut().unwrap();
+        // Outside a lease the context sees the empty document.
+        let r = el.js_mut().eval("keep.getAttribute('id')");
+        assert!(matches!(r, Err(JsError::Thrown(_))), "{r:?}");
+        let r = el.js_mut().eval("document.getElementById('b') === null");
+        assert_eq!(r, Ok(lode_js::Value::Bool(true)));
+        // The page's document is untouched.
+        let b = doc
+            .descendants(doc.root())
+            .find(|&n| doc.is_element(n, "b"))
+            .unwrap();
+        assert_eq!(doc.element(b).unwrap().attr("id"), Some("b"));
+    }
+
+    #[test]
+    fn the_lease_gives_the_document_back_when_the_run_panics() {
+        let cell = RefCell::new(Document::new());
+        let mut doc = lode_html::parse("<p>keep</p>");
+        let n = doc.live_count();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _lease = Lease::new(&cell, &mut doc);
+            assert!(cell.borrow().live_count() > 1);
+            panic!("script host panicked");
+        }));
+        assert!(result.is_err());
+        assert_eq!(doc.live_count(), n);
+        assert_eq!(cell.borrow().live_count(), 1);
+    }
+
+    #[test]
+    fn wrappers_are_unpinned_inside_a_lease() {
+        let mut host = ScriptHost::new(Csp::default());
+        let mut doc = lode_html::parse("<div id=a></div><script></script>");
+        run_source(
+            &mut host,
+            &mut doc,
+            "var e = document.getElementById('a'); e.setAttribute('x','1'); e = null;",
+        );
+        let a = doc
+            .descendants(doc.root())
+            .find(|&n| doc.is_element(n, "div"))
+            .unwrap();
+        // The wrapper may still be pinned until the final collection.
+        host.finish(&mut doc);
+        assert!(!doc.is_pinned(a), "the pin is released with the wrapper");
+    }
+
+    #[test]
+    fn a_global_wrapper_keeps_its_pin() {
+        let mut host = ScriptHost::new(Csp::default());
+        let mut doc = lode_html::parse("<div id=a></div><script></script>");
+        run_source(
+            &mut host,
+            &mut doc,
+            "globalThis.k = document.getElementById('a');",
+        );
+        host.finish(&mut doc);
+        let a = doc
+            .descendants(doc.root())
+            .find(|&n| doc.is_element(n, "div"))
+            .unwrap();
+        assert!(doc.is_pinned(a));
+    }
+}
