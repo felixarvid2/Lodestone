@@ -1575,12 +1575,17 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   own background at (10.4, 10.4), collapsed table borders at fractional grid lines). WPT 799 ->
   804 (`negative-margin-inline-003`/`004`, `inline-formatting-context-005`, `units-005`,
   `flexbox-mbp-horiz-001-rtl`); the tests the task named already passed.
-- [ ] Computed `border-width` and `outline-width` snapped as a line width (CSS Backgrounds 3
+- [x] Computed `border-width` and `outline-width` snapped as a line width (CSS Backgrounds 3
   §3.3 "Computed value: absolute length, snapped as a border width"; CSS Values 4 §"snap a
   length as a line width", with the device pixel ratio as an input to the cascade), so layout
   uses the same widths that paint snaps to (`Snap::width` in `lode-paint`). Test: a `0.5px`
   border takes one device pixel of layout space at scale 1 and at scale 2, and a `1.7px` border
   one pixel at scale 1.
+  Done: `lode_css::snap_line_width(width, dpr)` is the one formula (`Snap::width` now calls it);
+  the cascade snaps every computed `border-*-width` (and the raw width it inherits) and
+  `outline-width` with the viewport's device pixel ratio, so layout uses the widths paint snaps
+  to. 1 test in `crates/lode-css/tests/css.rs`, 1 in `crates/lode-paint/src/snap_tests.rs` and 1
+  end-to-end in `crates/lodestone/tests/pixel_snapping.rs`.
 - [x] Fixed table layout: a cell whose padding and border exceed its column keeps its border box
   at the column width (padding gives way first, then borders). WPT `fixed-table-layout-025`.
 - [x] Backgrounds the WPT subset showed wrong.

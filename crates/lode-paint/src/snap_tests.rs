@@ -572,3 +572,38 @@ fn hostile_geometry_does_not_panic() {
     );
     assert_eq!(img.width, 40);
 }
+
+#[test]
+fn the_cascade_snaps_border_widths_with_the_same_function() {
+    // The computed `border-width` and `outline-width` snap in the cascade with
+    // `lode_css::snap_line_width`, so the width layout uses is the width paint paints, and
+    // snapping it again changes nothing.
+    for (scale, values) in [
+        (1.0, &[0.2, 0.5, 0.7, 1.0, 1.3, 1.5, 1.7, 2.0, 10.0][..]),
+        (2.0, &[0.2, 0.5, 0.7, 1.0, 1.3, 1.5, 1.7, 2.0, 10.0][..]),
+        (10.0, &[0.7, 0.75, 1.3, 3.0][..]),
+    ] {
+        let snap = Snap {
+            scale,
+            scroll: (0.0, 0.0),
+        };
+        for &w in values {
+            let at = lode_css::snap_line_width(w, scale);
+            assert_eq!(snap.width(w), at, "{w} at {scale}");
+            assert_eq!(lode_css::snap_line_width(at, scale), at, "{w} at {scale}");
+            // The width is a whole number of device pixels.
+            let d = at * scale;
+            assert!(
+                (d - d.round()).abs() < 1e-3,
+                "{w} at {scale} is {d} device px"
+            );
+        }
+    }
+    assert_eq!(lode_css::snap_line_width(0.0, 2.0), 0.0);
+    assert_eq!(lode_css::snap_line_width(-1.0, 2.0), -1.0);
+    assert!(lode_css::snap_line_width(f32::NAN, 2.0).is_nan());
+    // A broken ratio counts as 1 device pixel per CSS px.
+    assert_eq!(lode_css::snap_line_width(1.2, 0.0), 1.0);
+    assert_eq!(lode_css::snap_line_width(1.2, f32::NAN), 1.0);
+    assert_eq!(lode_css::snap_line_width(1.2, -2.0), 1.0);
+}

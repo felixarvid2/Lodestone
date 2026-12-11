@@ -3537,7 +3537,8 @@ impl FontMetricsSource for NoFontMetrics {
 
 /// The size in CSS px that viewport units resolve against. Non-finite or negative components
 /// count as 0. `device_pixel_ratio` (device pixels per CSS px, 1 by default) is what the
-/// `resolution` media feature measures; a non-finite or non-positive value counts as 1.
+/// `resolution` media feature measures and what the computed `border-width` and `outline-width`
+/// snap against (see [`snap_line_width`]); a non-finite or non-positive value counts as 1.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Viewport {
     pub width: f32,
@@ -3553,5 +3554,38 @@ impl Default for Viewport {
             height: 600.0,
             device_pixel_ratio: 1.0,
         }
+    }
+}
+
+/// How far below a whole number of device pixels a line width may fall, from float error,
+/// and still count as that number (see [`snap_line_width`]).
+const LINE_WIDTH_SLACK: f32 = 1e-3;
+
+/// `width` snapped as a line width (CSS Values 4 §"snap a length as a line width"), which CSS
+/// Backgrounds 3 §3.3 applies to the computed `border-width` and CSS UI 4 §4.1 to
+/// `outline-width`: a width above zero but under one device pixel becomes one device pixel, so
+/// a border that paints never disappears, and a wider one rounds down to whole device pixels.
+/// `device_pixel_ratio` is device pixels per CSS px; a non-finite or non-positive value counts
+/// as 1. A non-finite or non-positive `width` is left alone.
+///
+/// The cascade snaps the computed `border-width` and `outline-width` with this function and
+/// `lode-paint` snaps the widths it paints with it too, so layout and paint use the same
+/// widths; a snapped width is a fixed point.
+pub fn snap_line_width(width: f32, device_pixel_ratio: f32) -> f32 {
+    if width.is_nan() || width <= 0.0 {
+        return width;
+    }
+    let dpr = if device_pixel_ratio.is_finite() && device_pixel_ratio > 0.0 {
+        device_pixel_ratio
+    } else {
+        1.0
+    };
+    let d = width * dpr;
+    if d.is_finite() {
+        // A width that is a whole number of device pixels up to float error (0.7px at ten
+        // device pixels per px is 6.9999995) stays that number.
+        (d + LINE_WIDTH_SLACK).floor().max(1.0) / dpr
+    } else {
+        width
     }
 }

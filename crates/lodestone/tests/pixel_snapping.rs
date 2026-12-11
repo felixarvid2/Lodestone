@@ -30,12 +30,18 @@ fn colors(f: &Frame) -> BTreeSet<[u8; 4]> {
 }
 
 fn render_at(body: &str, width: u32, height: u32) -> Frame {
+    render_scaled(body, width, height, 1.0)
+}
+
+/// [`render_at`] with `scale` device pixels per CSS px (the view is `width` x `height` device
+/// pixels).
+fn render_scaled(body: &str, width: u32, height: u32, scale: f32) -> Frame {
     let engine = Engine::new(EngineConfig::default());
     let mut view = engine.create_view(
         ViewConfig {
             width,
             height,
-            scale_factor: 1.0,
+            scale_factor: scale,
         },
         Box::new(AllowAll),
     );
@@ -108,4 +114,37 @@ fn collapsed_table_borders_leave_no_fringe() {
         colors.is_subset(&BTreeSet::from([BLACK, RED, BLUE, GREEN])),
         "a border edge blended into a fringe: {colors:?}"
     );
+}
+
+#[test]
+fn a_sub_pixel_border_takes_one_device_pixel_of_layout_and_paint() {
+    // The computed `border-width` snaps as a line width (CSS Backgrounds 3 §3.3), so a 0.5px
+    // border is one device pixel of layout space: 1px at scale 1 and 0.5px at scale 2. Paint
+    // fills exactly that device pixel, so the 10px content box sits after one white pixel and
+    // the border box is 12px wide (12 device pixels at scale 1, 22 at scale 2).
+    let body = "<div style='width:10px;height:10px;background:#000;\
+                border:0.5px solid #fff'></div>";
+    let frame = render_at(body, 40, 20);
+    assert_eq!(px(&frame, 0, 5), WHITE, "the left border, one pixel");
+    assert_eq!(px(&frame, 1, 5), BLACK, "the content box");
+    assert_eq!(px(&frame, 10, 5), BLACK);
+    assert_eq!(px(&frame, 11, 5), WHITE, "the right border, one pixel");
+    assert_eq!(px(&frame, 12, 5), GREEN, "the border box is 12px wide");
+    assert_eq!(px(&frame, 5, 0), WHITE, "the top border, one pixel");
+    assert_eq!(px(&frame, 5, 1), BLACK);
+    assert_eq!(px(&frame, 5, 11), WHITE, "the bottom border, one pixel");
+    assert_eq!(px(&frame, 5, 12), GREEN);
+
+    // At two device pixels per CSS px the same 0.5px border is half a CSS px of layout, which
+    // is still exactly one device pixel: the border box is 11 CSS px (22 device px).
+    let frame = render_scaled(body, 80, 40, 2.0);
+    assert_eq!(px(&frame, 0, 10), WHITE, "the left border, one pixel");
+    assert_eq!(px(&frame, 1, 10), BLACK, "the content box");
+    assert_eq!(px(&frame, 20, 10), BLACK);
+    assert_eq!(px(&frame, 21, 10), WHITE, "the right border, one pixel");
+    assert_eq!(px(&frame, 22, 10), GREEN, "the border box is 22 device px");
+    assert_eq!(px(&frame, 10, 0), WHITE, "the top border, one pixel");
+    assert_eq!(px(&frame, 10, 1), BLACK);
+    assert_eq!(px(&frame, 10, 21), WHITE, "the bottom border, one pixel");
+    assert_eq!(px(&frame, 10, 22), GREEN);
 }

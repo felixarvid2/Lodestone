@@ -27,6 +27,9 @@ pub(crate) struct Ctx {
     /// `cqi` is `cqw` and `cqb` is `cqh`.
     pub cqw: f32,
     pub cqh: f32,
+    /// Device pixels per CSS px, which the computed `border-width` and `outline-width` snap
+    /// against (see [`crate::snap_line_width`]).
+    pub dpr: f32,
 }
 
 impl Ctx {
@@ -59,6 +62,7 @@ impl Ctx {
             vh: vp.height,
             cqw: vp.width / 100.0,
             cqh: vp.height / 100.0,
+            dpr: vp.device_pixel_ratio,
         }
     }
     /// This context with `cq` units resolving against `cq` instead of the viewport.
@@ -66,6 +70,11 @@ impl Ctx {
         self.cqw = cq.w / 100.0;
         self.cqh = cq.h / 100.0;
         self
+    }
+    /// `width` snapped as a line width at this context's device pixel ratio (see
+    /// [`crate::snap_line_width`]).
+    pub(crate) fn line_width(self, width: f32) -> f32 {
+        crate::snap_line_width(width, self.dpr)
     }
 }
 

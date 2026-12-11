@@ -1391,7 +1391,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   to the nearest whole device pixel, as clip edges do; every border width and border-image piece
   width snaps as a line width (CSS Values 4 §"snap a length as a line width"): at least one
   device pixel while it is above zero (a hairline, so a border that paints never vanishes),
-  otherwise rounded down to whole device pixels. Layout still uses the unsnapped widths. Only the area a tile paints snaps, not its place or the
+  otherwise rounded down to whole device pixels. The cascade snaps the computed `border-width`
+  and `outline-width` with the same function, with the device pixel ratio as an input (CSS
+  Backgrounds 3 §3.3, CSS UI 4 §4.1), so layout uses the widths paint snaps to. Only the area a tile paints snaps, not its place or the
   distance between repeated tiles, so the number of tiles (and a `round` or `space` tiling's
   whole number) does not change. **Deviation:** an exact rendering would anti-alias each edge at
   its fractional position, so a border and the background under it got different coverage and

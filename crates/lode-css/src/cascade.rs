@@ -1997,7 +1997,9 @@ fn compute_element(
             Act::Value(Value::BorderWidth(l)) => resolve_border_width(l, &ctx),
             Act::Value(_) => MEDIUM_BORDER_WIDTH,
         };
-        let raw = clamp_non_negative(raw);
+        // The computed value is snapped as a line width (CSS Backgrounds 3 §3.3, with the
+        // device pixel ratio as an input), so layout uses the width paint snaps to.
+        let raw = ctx.line_width(clamp_non_negative(raw));
         x.raw_border_width[i] = raw;
         *pick(&mut s.border_width, side) = if style.paints() { raw } else { 0.0 };
         let bit = 1u8 << (i + 1);
@@ -2028,7 +2030,10 @@ fn compute_element(
     s.outline_width = match act(cascaded, Prop::OutlineWidth) {
         Act::Inherit => parent.outline_width,
         Act::Initial => MEDIUM_BORDER_WIDTH,
-        Act::Value(Value::BorderWidth(l)) => clamp_non_negative(resolve_border_width(l, &ctx)),
+        // Snapped as a line width, like `border-width` (CSS UI 4 §4.1).
+        Act::Value(Value::BorderWidth(l)) => {
+            ctx.line_width(clamp_non_negative(resolve_border_width(l, &ctx)))
+        }
         Act::Value(_) => MEDIUM_BORDER_WIDTH,
     };
     s.outline_style = match act(cascaded, Prop::OutlineStyle) {

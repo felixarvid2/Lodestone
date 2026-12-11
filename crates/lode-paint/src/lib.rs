@@ -4092,10 +4092,6 @@ pub(crate) struct Snap {
     scroll: (f32, f32),
 }
 
-/// How far below a whole number of device pixels a border width may fall, from float error,
-/// and still count as that number (see [`Snap::width`]).
-const WIDTH_SNAP_SLACK: f32 = 1e-3;
-
 /// `v` (document px, one axis) at the nearest whole device pixel: `d` device px per CSS px,
 /// `s` the document scroll on that axis. Non-finite input and output are left alone.
 fn snap_coord(v: f32, d: f32, s: f32) -> f32 {
@@ -4140,19 +4136,11 @@ impl Snap {
     /// width", which CSS Backgrounds 3 §3.3 applies to `border-width`): a width above zero but
     /// under one device pixel becomes one device pixel, so a border that paints never
     /// disappears, and a wider one rounds down to whole device pixels. The inner edge of the
-    /// side, the snapped edge moved in by this width, is a whole device pixel too.
+    /// side, the snapped edge moved in by this width, is a whole device pixel too. The cascade
+    /// snaps the computed width with the same function, so a width from a `ComputedStyle` is
+    /// already a fixed point here.
     fn width(self, width: f32) -> f32 {
-        if width.is_nan() || width <= 0.0 {
-            return width;
-        }
-        let d = width * self.scale;
-        if d.is_finite() {
-            // A width that is a whole number of device pixels up to float error (0.7px at ten
-            // device pixels per px is 6.9999995) stays that number.
-            (d + WIDTH_SNAP_SLACK).floor().max(1.0) / self.scale
-        } else {
-            width
-        }
+        lode_css::snap_line_width(width, self.scale)
     }
 
     fn widths(self, widths: EdgeSizes) -> EdgeSizes {

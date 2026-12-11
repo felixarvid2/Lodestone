@@ -553,6 +553,16 @@ fn one(css_decl: &str) -> ComputedStyle {
     styled_only_style(&d).get(n).unwrap().clone()
 }
 
+/// [`one`] at the viewport `v` (its device pixel ratio is what border widths snap against).
+fn one_at(css_decl: &str, v: Viewport) -> ComputedStyle {
+    let (mut d, _, _, body) = skeleton("");
+    let n = el(&mut d, body, "div", &[("style", css_decl)]);
+    compute_styles_with_viewport(&d, &[], v)
+        .get(n)
+        .unwrap()
+        .clone()
+}
+
 fn styled_only_style(d: &Document) -> StyledDocument {
     compute_styles(d, &[])
 }
@@ -3255,6 +3265,83 @@ fn outline_offset_allows_negative_lengths() {
     assert_eq!(
         one("outline-offset: 5px; outline-offset: auto").outline_offset,
         5.0
+    );
+}
+
+#[test]
+fn computed_border_and_outline_widths_snap_as_line_widths() {
+    // CSS Backgrounds 3 §3.3: the computed `border-width` is an absolute length snapped as a
+    // line width (CSS Values 4), with the device pixel ratio as an input; CSS UI 4 §4.1 snaps
+    // `outline-width` the same way. So layout uses the widths paint snaps to.
+    let vp_at = |dpr: f32| Viewport {
+        width: 800.0,
+        height: 600.0,
+        device_pixel_ratio: dpr,
+    };
+    let (one_px, two_px) = (vp_at(1.0), vp_at(2.0));
+    // A width under one device pixel takes one: 1px at scale 1, 0.5px at scale 2.
+    assert_eq!(
+        one_at("border: 0.5px solid", one_px).border_width,
+        Edges::all(1.0)
+    );
+    assert_eq!(
+        one_at("border: 0.5px solid", two_px).border_width,
+        Edges::all(0.5)
+    );
+    // A wider width rounds down to whole device pixels: 1.7px is one pixel at scale 1 and
+    // three (1.5px) at scale 2.
+    assert_eq!(
+        one_at("border: 1.7px solid", one_px).border_width,
+        Edges::all(1.0)
+    );
+    assert_eq!(
+        one_at("border: 1.7px solid", two_px).border_width,
+        Edges::all(1.5)
+    );
+    // Each side on its own, and the width is snapped before `border-style: none` zeroes it.
+    assert_eq!(
+        one_at(
+            "border-style: solid; border-width: 0.2px 2.9px 1px 0",
+            one_px
+        )
+        .border_width,
+        Edges {
+            top: 1.0,
+            right: 2.0,
+            bottom: 1.0,
+            left: 0.0,
+        }
+    );
+    assert_eq!(
+        one_at("border-width: 0.5px", one_px).border_width,
+        Edges::all(0.0)
+    );
+    // The snapped width is inherited as the computed value.
+    let (mut d, _, _, body) = skeleton("");
+    let parent = el(&mut d, body, "div", &[("style", "border: 0.5px solid")]);
+    let child = el(
+        &mut d,
+        parent,
+        "div",
+        &[("style", "border-style: solid; border-width: inherit")],
+    );
+    let st = compute_styles_with_viewport(&d, &[], one_px);
+    assert_eq!(st.get(child).unwrap().border_width, Edges::all(1.0));
+    // `outline-width` snaps too.
+    assert_eq!(one_at("outline: 0.5px solid", one_px).outline_width, 1.0);
+    assert_eq!(one_at("outline: 0.5px solid", two_px).outline_width, 0.5);
+    assert_eq!(
+        one_at("outline-style: solid; outline-width: 1.7px", two_px).outline_width,
+        1.5
+    );
+    // A `calc()` that comes out at 1.4px is one pixel at scale 1.
+    assert_eq!(
+        one_at(
+            "outline-style: solid; outline-width: calc(1px + 0.4px)",
+            vp_at(1.0)
+        )
+        .outline_width,
+        1.0
     );
 }
 
