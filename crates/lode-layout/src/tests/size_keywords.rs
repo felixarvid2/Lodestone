@@ -390,6 +390,7 @@ fn maximum_nesting_of_keyword_boxes_fits_in_a_two_mib_stack() {
                                 width,
                                 min_width: K::MinContent,
                                 max_width: K::MaxContent,
+                                ..Default::default()
                             },
                             ..ComputedStyle::default()
                         },
@@ -401,5 +402,234 @@ fn maximum_nesting_of_keyword_boxes_fits_in_a_two_mib_stack() {
             .expect("spawn")
             .join()
             .unwrap_or_else(|_| panic!("{display:?} keyword nesting overflowed 2 MiB"));
+    }
+}
+
+// ---------- `stretch` and `stretch()` on the block axis ----------
+
+/// A box of `text` with `f` applied, inside a wrapper of `outer` px height; its content and
+/// border-box heights. The wrapper is a block formatting context (`flow-root`), so the box's
+/// margins do not collapse with the wrapper's and are all off the stretch-fit size.
+fn height_in(outer: f32, text: &str, f: impl FnOnce(&mut ComputedStyle)) -> (f32, f32) {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let wrap = d.el(
+        body,
+        "section",
+        ComputedStyle {
+            height: LPA::Px(outer),
+            display: Display::FlowRoot,
+            ..block()
+        },
+    );
+    let mut s = block();
+    f(&mut s);
+    let div = d.el(wrap, "div", s);
+    d.text(div, text);
+    let t = d.layout();
+    let b = get(&t, div);
+    (
+        b.dimensions.content.height,
+        b.dimensions.border_box().height,
+    )
+}
+
+/// Like [`height_in`], with a plain block wrapper: the box is its first and last child, so
+/// its start and end margins would collapse with the wrapper's (see [`crate::block::Adjoin`]).
+fn plain_height_in(outer: f32, text: &str, f: impl FnOnce(&mut ComputedStyle)) -> (f32, f32) {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let wrap = d.el(
+        body,
+        "section",
+        ComputedStyle {
+            height: LPA::Px(outer),
+            ..block()
+        },
+    );
+    let mut s = block();
+    f(&mut s);
+    let div = d.el(wrap, "div", s);
+    d.text(div, text);
+    let t = d.layout();
+    let b = get(&t, div);
+    (
+        b.dimensions.content.height,
+        b.dimensions.border_box().height,
+    )
+}
+
+#[test]
+fn stretch_fits_the_containing_block() {
+    // `stretch` is the containing block's height, less the margins, border and padding.
+    let f = |s: &mut ComputedStyle| {
+        s.size_keywords.height = K::Stretch;
+        s.margin = Edges::all(LPA::Px(5.0));
+        s.padding = Edges::all(LP::Px(2.0));
+        s.border_width = Edges::all(3.0);
+    };
+    // 200 - 10 margins - 4 padding - 6 border = 180.
+    assert_eq!(height_in(200.0, SHORT, f), (180.0, 190.0));
+    // A taller `height` is overridden by the keyword, not summed with it.
+    let g = |s: &mut ComputedStyle| {
+        s.size_keywords.height = K::Stretch;
+        s.height = LPA::Px(500.0);
+    };
+    assert_eq!(height_in(200.0, SHORT, g), (200.0, 200.0));
+}
+
+#[test]
+fn stretch_function_takes_its_argument_less_the_margins_and_edges() {
+    // `height: stretch(140px); margin-bottom: 200%` (of a 20px wide containing block).
+    let f = |s: &mut ComputedStyle| {
+        s.size_keywords.height = K::StretchLp(LP::Px(140.0));
+        s.margin.bottom = LPA::Px(40.0);
+    };
+    assert_eq!(height_in(200.0, SHORT, f), (100.0, 100.0));
+    // A negative margin adds space; the box is not shrunk below its padding and border.
+    let g = |s: &mut ComputedStyle| {
+        s.size_keywords.height = K::StretchLp(LP::Px(50.0));
+        s.margin.bottom = LPA::Px(-50.0);
+        s.border_width.top = 100.0;
+    };
+    assert_eq!(height_in(200.0, SHORT, g), (0.0, 100.0));
+    // `box-sizing: border-box` does not change the stretch-fit size: the argument is the
+    // margin box (so the box grows by its padding and border either way).
+    for sizing in [BoxSizing::ContentBox, BoxSizing::BorderBox] {
+        let h = |s: &mut ComputedStyle| {
+            s.size_keywords.height = K::StretchLp(LP::Px(100.0));
+            s.padding.bottom = LP::Px(20.0);
+            s.box_sizing = sizing;
+        };
+        assert_eq!(height_in(200.0, SHORT, h), (80.0, 100.0), "{sizing:?}");
+    }
+    // A percentage is of the containing block's height.
+    let i = |s: &mut ComputedStyle| {
+        s.size_keywords.height = K::StretchLp(LP::Percent(25.0));
+    };
+    assert_eq!(height_in(200.0, SHORT, i), (50.0, 50.0));
+}
+
+#[test]
+fn stretch_is_auto_against_an_indefinite_containing_block() {
+    // No definite containing block height: the property acts as `auto` (the content's height).
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let f = |s: &mut ComputedStyle| {
+        s.size_keywords.height = K::Stretch;
+    };
+    let mut s = block();
+    f(&mut s);
+    let div = d.el(body, "div", s);
+    d.text(div, SHORT);
+    let t = d.layout();
+    // One line of the fake text system.
+    assert_eq!(get(&t, div).dimensions.content.height, 19.2);
+}
+
+#[test]
+fn min_and_max_stretch_clamp_the_height() {
+    // `max-height: stretch` caps a 500px height at the wrapper's height.
+    let f = |s: &mut ComputedStyle| {
+        s.height = LPA::Px(500.0);
+        s.size_keywords.max_height = K::Stretch;
+    };
+    assert_eq!(height_in(100.0, SHORT, f), (100.0, 100.0));
+    // `min-height: stretch` grows a short box to the wrapper's height.
+    let g = |s: &mut ComputedStyle| {
+        s.size_keywords.min_height = K::StretchLp(LP::Px(150.0));
+    };
+    assert_eq!(height_in(200.0, SHORT, g), (150.0, 150.0));
+}
+
+#[test]
+fn a_margin_adjoining_the_parent_does_not_reduce_the_stretch_size() {
+    // A margin that would collapse with the parent's (the parent's sizing properties being
+    // initial) is treated as zero by the stretch-fit size (CSS Box Sizing 4 §4.2).
+    let f = |s: &mut ComputedStyle| {
+        s.size_keywords.max_height = K::Stretch;
+        s.margin.bottom = LPA::Px(50.0);
+    };
+    assert_eq!(plain_height_in(100.0, SHORT, f), (19.2, 19.2));
+    // The margin is only ignored for sizing: a box that fills the wrapper still has it.
+    let g = |s: &mut ComputedStyle| {
+        s.size_keywords.height = K::StretchLp(LP::Px(100.0));
+        s.margin.top = LPA::Px(30.0);
+        s.margin.bottom = LPA::Px(50.0);
+    };
+    assert_eq!(plain_height_in(200.0, SHORT, g), (100.0, 100.0));
+    // In a block formatting context (a float) the margins are not adjoining: they are off the
+    // argument.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let wrap = d.el(
+        body,
+        "section",
+        ComputedStyle {
+            height: LPA::Px(200.0),
+            float: lode_css::Float::Left,
+            ..block()
+        },
+    );
+    let div = d.el(
+        wrap,
+        "div",
+        ComputedStyle {
+            size_keywords: lode_css::SizeKeywords {
+                height: K::StretchLp(LP::Px(140.0)),
+                ..Default::default()
+            },
+            margin: Edges {
+                bottom: LPA::Px(40.0),
+                ..Edges::all(LPA::Px(0.0))
+            },
+            ..block()
+        },
+    );
+    d.text(div, SHORT);
+    let t = d.layout();
+    assert_eq!(get(&t, div).dimensions.content.height, 100.0);
+}
+
+#[test]
+fn stretch_robustness() {
+    // Hostile values resolve without panicking and stay finite.
+    for f in [
+        K::Stretch,
+        K::StretchLp(LP::Px(0.0)),
+        K::StretchLp(LP::Px(1e30)),
+        K::StretchLp(LP::Px(-1e30)),
+        K::StretchLp(LP::Percent(1e30)),
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let wrap = d.el(
+            body,
+            "section",
+            ComputedStyle {
+                height: LPA::Px(200.0),
+                ..block()
+            },
+        );
+        let div = d.el(
+            wrap,
+            "div",
+            ComputedStyle {
+                size_keywords: lode_css::SizeKeywords {
+                    height: f,
+                    min_height: f,
+                    max_height: f,
+                    ..Default::default()
+                },
+                margin: Edges::all(LPA::Px(1e30)),
+                ..block()
+            },
+        );
+        d.text(div, SHORT);
+        let t = d.layout();
+        let b = get(&t, div);
+        assert!(b.dimensions.content.height.is_finite());
+        assert!(b.dimensions.border_box().height.is_finite());
+        assert_finite_box(t.root.as_ref().unwrap());
     }
 }

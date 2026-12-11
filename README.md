@@ -140,7 +140,9 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `::first-letter` and `::first-line` are supported).
   `@import layer()`,
   `url()` border images and `url()` in `mask-image` and `list-style-image` (only gradient `border-image` and `mask-image` sources exist; `background-image: url()` is supported),
-  `env()` and `attr()` outside `content` are not supported. `@media`
+  `env()` and `attr()` outside `content` are not supported. `stretch` and `stretch()` size the
+  block axis (`height`, `min-height`, `max-height`, also through `block-size`) but not the inline
+  axis (`width: stretch` and `width: stretch()` are invalid). `@media`
   has no `scripting`, `update` or `display-mode` features. See the roadmap for the full list.
 - Layout: floats are placed (`float: left | right` for block boxes, at most 128 per block formatting
   context), lines are shortened around them (also in nested blocks), boxes that establish a block

@@ -5601,6 +5601,102 @@ fn size_keywords_resolve_fit_content_lengths_and_calc() {
     ));
 }
 
+#[test]
+fn stretch_parses_on_the_block_axis() {
+    let k = |p: &str, v: &str| {
+        let s = one(&format!("{p}: {v}"));
+        match p {
+            "height" => (s.height, s.size_keywords.height),
+            "min-height" => (s.min_height, s.size_keywords.min_height),
+            _ => (s.max_height, s.size_keywords.max_height),
+        }
+    };
+    for p in ["height", "min-height", "max-height"] {
+        assert_eq!(
+            k(p, "stretch"),
+            (LengthPercentageAuto::Auto, SizeKeyword::Stretch),
+            "{p}"
+        );
+        assert_eq!(
+            k(p, "STRETCH( 25% )"),
+            (
+                LengthPercentageAuto::Auto,
+                SizeKeyword::StretchLp(LengthPercentage::Percent(25.0))
+            ),
+            "{p}"
+        );
+        assert!(matches!(
+            k(p, "stretch(calc(10px + 5%))").1,
+            SizeKeyword::StretchLp(LengthPercentage::Calc(_))
+        ));
+    }
+    // The logical `block-size` maps to `height`.
+    assert_eq!(
+        one("block-size: stretch(50px)").size_keywords.height,
+        SizeKeyword::StretchLp(LengthPercentage::Px(50.0))
+    );
+    assert_eq!(
+        one("block-size: stretch").size_keywords.height,
+        SizeKeyword::Stretch
+    );
+    // A later value replaces the keyword, and the intrinsic keywords are still not stored.
+    let s = one("height: stretch; height: 10px");
+    assert_eq!(s.size_keywords.height, SizeKeyword::None);
+    assert_eq!(s.height, LengthPercentageAuto::Px(10.0));
+    assert_eq!(
+        one("height: min-content").size_keywords.height,
+        SizeKeyword::None
+    );
+}
+
+#[test]
+fn stretch_is_rejected_on_the_inline_axis_and_its_invalid_forms() {
+    // The inline axis: `stretch` and `stretch()` are not supported (`auto` gives a block-level
+    // box the same size, but they are invalid rather than silently ignored).
+    for p in ["width", "min-width", "max-width", "inline-size"] {
+        for v in ["stretch", "stretch(10px)", "stretch(25%)"] {
+            let s = one(&format!("{p}: 7px; {p}: {v}"));
+            let stored = match p {
+                "width" | "inline-size" => (s.width, s.size_keywords.width),
+                "min-width" => (s.min_width, s.size_keywords.min_width),
+                _ => (s.max_width, s.size_keywords.max_width),
+            };
+            assert_eq!(
+                stored,
+                (LengthPercentageAuto::Px(7.0), SizeKeyword::None),
+                "{p}: {v}"
+            );
+        }
+    }
+    for bad in [
+        "stretch()",
+        "stretch(auto)",
+        "stretch(min-content)",
+        "stretch(-5px)",
+        "stretch(1px 2px)",
+        "stretch(1px",
+        "stretch(1px, 2px)",
+        "stretch, 10px",
+        "-webkit-stretch",
+        "stretch()",
+    ] {
+        assert_eq!(
+            one(&format!("height: 3px; height: {bad}")).height,
+            LengthPercentageAuto::Px(3.0),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn stretch_serializes_as_computed() {
+    let s = one("height: stretch; min-height: stretch(2em); max-height: stretch(10%)");
+    let get = |name| computed_property_value(&s, name, None).unwrap();
+    assert_eq!(get("height"), "stretch");
+    assert_eq!(get("min-height"), "stretch(32px)");
+    assert_eq!(get("max-height"), "stretch(10%)");
+}
+
 // ---------- clip-path ----------
 
 fn clip(decl: &str) -> Option<ClipPath> {
@@ -7086,4 +7182,31 @@ fn background_clip_text_parses_for_clip_only() {
     ));
     assert_eq!(s.mask[0].clip, Some(BackgroundBox::BorderBox));
     assert_eq!(s.mask[0].origin, BackgroundBox::BorderBox);
+}
+
+#[test]
+fn stretch_robustness() {
+    // Malformed and hostile values parse (or not) without panicking, and leave the previous
+    // value in place.
+    for bad in [
+        "stretch(",
+        "stretch(((((",
+        "stretch(calc(",
+        "stretch(calc(1px +",
+        "stretch(\u{0})",
+    ] {
+        let s = one(&format!("height: 3px; height: {bad}"));
+        assert_eq!(s.height, LengthPercentageAuto::Px(3.0), "{bad:?}");
+    }
+    // Deeply nested `calc()` is bounded, not a stack overflow.
+    let deep = format!(
+        "height: stretch({}1px{})",
+        "calc(".repeat(10_000),
+        ")".repeat(10_000)
+    );
+    let s = one(&deep);
+    if let SizeKeyword::StretchLp(LengthPercentage::Px(px)) = s.size_keywords.height {
+        assert!(px.is_finite());
+    }
+    assert!(matches!(s.height, LengthPercentageAuto::Auto));
 }
