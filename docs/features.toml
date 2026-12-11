@@ -258,7 +258,7 @@ demo = "tables"
 [[category.feature]]
 name = "`position: relative`"
 status = "supported"
-note = "Block-level boxes, inline elements (text, background and border moved on each line; nested offsets add up), `inline-block`s and replaced inlines; the line box and siblings stay in place; an inline element forms no paint layer of its own"
+note = "Block-level boxes, inline elements (text, background and border moved on each line; nested offsets add up), `inline-block`s, replaced inlines and a block hoisted out of a `position: relative` inline element (which moves with its inline ancestors); the line box and siblings stay in place; an inline element forms no paint layer of its own"
 demo = "effects"
 
 [[category.feature]]
@@ -270,7 +270,7 @@ demo = "layout"
 [[category.feature]]
 name = "`position: sticky`"
 status = "supported"
-note = "Laid out in flow, moved at the current scroll offset within the viewport (or an `overflow` ancestor's padding box, which may be scrolled) and its parent's content box; stacking context and containing block; block-level boxes only (not inline or `inline-block`); the display list is rebuilt on scroll for pages that use it"
+note = "Laid out in flow, moved at the current scroll offset within the viewport (or an `overflow` ancestor's padding box, which may be scrolled) and its parent's content box; stacking context and containing block; an `auto` margin takes no room in the containing-block limit; block-level boxes only (not inline or `inline-block`); the display list is rebuilt on scroll for pages that use it"
 
 [[category.feature]]
 name = "`z-index` and stacking contexts"
@@ -333,7 +333,7 @@ demo = "columns"
 [[category.feature]]
 name = "Tables (CSS table layout)"
 status = "partial"
-note = "`display: table | table-*`, anonymous table objects, automatic column widths, `colspan` / `rowspan`, `border-spacing`, `border-collapse: collapse` (conflict resolution, painted on the grid lines), `caption-side`, `vertical-align` in cells, `empty-cells`, header / footer groups, `table-layout: fixed`, percentage column widths, `<col>` / `<colgroup>` (`width`, `span`, backgrounds, collapsed borders), background layers (column, row group, row); `min-width` / `max-width` (px) on cells and columns in the auto and fixed algorithms (percentages act as `auto`); `direction: rtl` puts the first column at the right; the presentational attributes `cellspacing`, `cellpadding`, `width`, `height` (not `border`, `align`, `valign`, `bgcolor`); collapsed tables have the outer half of their border in the table box, with the captions outside it; cells in an inline element form an `inline-table`; a table that does not fit beside floats moves below them; no table wrapper box"
+note = "`display: table | table-*`, anonymous table objects, automatic column widths, `colspan` / `rowspan`, `border-spacing`, `border-collapse: collapse` (conflict resolution, painted on the grid lines), `caption-side`, `vertical-align` in cells, `empty-cells`, header / footer groups, `table-layout: fixed`, percentage column widths, `<col>` / `<colgroup>` (`width`, `span`, backgrounds, collapsed borders), background layers (column, row group, row); `min-width` / `max-width` (px) on cells and columns in the auto and fixed algorithms (percentages act as `auto`); `direction: rtl` puts the first column at the right; the presentational attributes `cellspacing`, `cellpadding`, `width`, `height` (not `border`, `align`, `valign`, `bgcolor`); collapsed tables have the outer half of their border in the table box, with the captions outside it; cells in an inline element form an `inline-table`; a table that does not fit beside floats moves below them; a `position: relative` row group or row is a containing block for its out-of-flow descendants; no table wrapper box"
 demo = "tables"
 
 [[category]]

@@ -851,7 +851,13 @@ impl<'b> Flowed<'b> {
     }
 
     /// Takes the layout of the next in-flow block child, moved down by `clearance`.
-    fn absorb(&mut self, r: Box<BlockResult<'b>>, child_cb: ContainingBlock, clearance: f32) {
+    fn absorb(
+        &mut self,
+        r: Box<BlockResult<'b>>,
+        child_cb: ContainingBlock,
+        clearance: f32,
+        inline_relative: Option<&[lode_css::Edges<LengthPercentageAuto>]>,
+    ) {
         let r = *r;
         self.abs.extend(r.abs);
         let mut child_box = r.layout;
@@ -877,6 +883,7 @@ impl<'b> Flowed<'b> {
         // After the flow position was taken: siblings and the parent's height
         // do not see the offset.
         apply_relative(&mut child_box, child_cb);
+        apply_inline_relative(&mut child_box, inline_relative, child_cb);
         self.children.push(child_box);
     }
 }
@@ -1917,7 +1924,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             {
                 ready = Some((i + 1, f));
             }
-            st.absorb(r, child_cb, clearance);
+            st.absorb(r, child_cb, clearance, child.inline_relative.as_deref());
         }
         if last_range {
             st.record_abs(b, g, usize::MAX, finite(st.cursor + st.pending.resolve()));
@@ -2161,6 +2168,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
         }
         apply_relative(&mut r.layout, cb);
+        apply_inline_relative(&mut r.layout, child.inline_relative.as_deref(), cb);
         *r
     }
 
@@ -2726,6 +2734,15 @@ pub(crate) fn resolve_inset(v: LengthPercentageAuto, base: Option<f32>) -> Optio
 /// that is indefinite). Both set: `left` wins (`direction` is always `ltr`) and `top` wins.
 /// Only one set: `right` moves the box by `-right`, `bottom` by `-bottom`.
 pub(crate) fn relative_offset(style: &ComputedStyle, cb: ContainingBlock) -> (f32, f32) {
+    inset_offset(style.inset, cb)
+}
+
+/// [`relative_offset`] for a bare `inset` (the resolved offsets a block hoisted out of
+/// `position: relative` inline content inherits from the inline elements around it).
+pub(crate) fn inset_offset(
+    inset: lode_css::Edges<LengthPercentageAuto>,
+    cb: ContainingBlock,
+) -> (f32, f32) {
     let axis = |start: LengthPercentageAuto, end: LengthPercentageAuto, base: Option<f32>| match (
         resolve_inset(start, base),
         resolve_inset(end, base),
@@ -2735,9 +2752,30 @@ pub(crate) fn relative_offset(style: &ComputedStyle, cb: ContainingBlock) -> (f3
         (None, None) => 0.0,
     };
     (
-        axis(style.inset.left, style.inset.right, Some(cb.width)),
-        axis(style.inset.top, style.inset.bottom, cb.height),
+        axis(inset.left, inset.right, Some(cb.width)),
+        axis(inset.top, inset.bottom, cb.height),
     )
+}
+
+/// Moves `b` by the cumulative offset of the `position: relative` inline elements it was
+/// hoisted out of (see [`crate::box_gen::BoxNode::inline_relative`]), resolved against `cb`.
+fn apply_inline_relative(
+    b: &mut LayoutBox,
+    inline_relative: Option<&[lode_css::Edges<LengthPercentageAuto>]>,
+    cb: ContainingBlock,
+) {
+    let Some(insets) = inline_relative else {
+        return;
+    };
+    let (mut dx, mut dy) = (0.0f32, 0.0f32);
+    for &inset in insets {
+        let (x, y) = inset_offset(inset, cb);
+        dx = finite(dx + x);
+        dy = finite(dy + y);
+    }
+    if dx != 0.0 || dy != 0.0 {
+        translate(b, dx, dy);
+    }
 }
 
 /// Moves a `position: relative` box with its whole subtree by its offset. A no-op otherwise.

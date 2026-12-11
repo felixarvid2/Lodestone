@@ -84,6 +84,11 @@ pub(crate) struct BoxNode {
     /// Out-of-flow (`position: absolute | fixed`) child boxes, in tree order. They take no part
     /// in `content`, so normal flow and intrinsic sizing never see them.
     pub abs: Vec<AbsChild>,
+    /// The `inset` of every open `position: relative` inline element this block was hoisted
+    /// out of (block-in-inline), innermost first. Layout moves the block by their cumulative
+    /// offset, so a block inside a relative inline element moves with it (CSS 2.1 §9.4.3, WPT
+    /// `position-relative-001`). `None` for every other box.
+    pub inline_relative: Option<Box<[lode_css::Edges<lode_css::LengthPercentageAuto>]>>,
     /// `::first-line` (see [`crate::first_line`]): set on the block whose inline content holds the
     /// first line of a block with `::first-line` rules.
     pub first_line: Option<Box<FirstLine>>,
@@ -422,6 +427,7 @@ impl Builder<'_> {
                 }))),
                 abs: Vec::new(),
                 first_line: None,
+                inline_relative: None,
             };
         }
         match style.display {
@@ -453,6 +459,7 @@ impl Builder<'_> {
             extra: self.select_arrow(el).map(|m| Box::new(BoxExtra::Decor(m))),
             abs,
             first_line,
+            inline_relative: None,
         }
     }
 
@@ -490,6 +497,7 @@ impl Builder<'_> {
             extra: None,
             abs,
             first_line: None,
+            inline_relative: None,
         }
     }
 
@@ -612,6 +620,7 @@ impl Builder<'_> {
             content: BoxContent::Blocks(boxes),
             extra: None,
             abs,
+            inline_relative: None,
         };
         if level == Level::Table && style.border_collapse == BorderCollapse::Collapse {
             collapse_table(&mut node, self.doc);
@@ -671,6 +680,7 @@ impl Builder<'_> {
             content: BoxContent::Blocks(items),
             extra: None,
             abs,
+            inline_relative: None,
         }
     }
 
@@ -813,6 +823,7 @@ impl Builder<'_> {
                     content,
                     abs,
                     extra: None,
+                    inline_relative: None,
                 });
             }
             return;
@@ -1263,6 +1274,7 @@ impl Builder<'_> {
                     content,
                     abs,
                     extra: None,
+                    inline_relative: None,
                 };
                 out.push(if internal {
                     Child::Table(b, false)
@@ -1284,6 +1296,7 @@ impl Builder<'_> {
                     content,
                     abs,
                     extra: None,
+                    inline_relative: None,
                 };
                 // A generated `inline-table` holds only text: it is an `inline-block`.
                 node.style.display = Display::InlineBlock;
@@ -1315,6 +1328,7 @@ impl Builder<'_> {
                     content: BoxContent::Blocks(items),
                     abs: Vec::new(),
                     extra: None,
+                    inline_relative: None,
                 };
                 if matches!(ps.display, Display::Flex | Display::Grid) {
                     out.push(if is_out_of_flow(ps) {
@@ -1363,6 +1377,7 @@ fn column_leaf(el: NodeId, order: u32, style: &ComputedStyle) -> BoxNode {
         content: BoxContent::Blocks(Vec::new()),
         extra: None,
         abs: Vec::new(),
+        inline_relative: None,
     }
 }
 
@@ -1516,6 +1531,7 @@ fn insert_inside_marker(b: &mut BoxNode, item: InlineItem) {
                             content: BoxContent::Inline(vec![item]),
                             extra: None,
                             abs: Vec::new(),
+                            inline_relative: None,
                         },
                     );
                     // The in-flow blocks before an out-of-flow box now include this one.
@@ -1582,7 +1598,7 @@ fn group(
         }
         let items = std::mem::take(run);
         let blank = |i: &InlineItem| match i {
-            InlineItem::Open(o) => o.abs.is_some(),
+            InlineItem::Open(o) => o.abs.is_some() || !empty_inline_box(o),
             InlineItem::Close => true,
             i => is_collapsible_whitespace_item(i, doc),
         };
@@ -1608,12 +1624,15 @@ fn group(
                 .into_iter()
                 .map(|node| AbsChild { anchor: 0, node })
                 .collect(),
+            inline_relative: None,
         });
     };
     for c in children {
         match c {
             Child::Inline(i) => run.push(i),
-            Child::Block(b) => {
+            Child::Block(mut b) => {
+                // A block hoisted out of `position: relative` inline content moves with it.
+                b.inline_relative = open_relative_insets(&run);
                 flush(&mut run, &mut blocks, &mut abs, &mut run_abs);
                 blocks.push(b);
             }
@@ -1635,6 +1654,41 @@ fn group(
     }
     flush(&mut run, &mut blocks, &mut abs, &mut run_abs);
     (BoxContent::Blocks(blocks), abs)
+}
+
+/// The `inset` of every `position: relative` inline element still open at the end of the inline
+/// run `run`, innermost first: the offsets a block hoisted out of the run moves by (CSS 2.1
+/// §9.4.3, WPT `position-relative-001`). An `Open` item is a marker of an out-of-flow box when
+/// it has an `abs` index; its style is not an element's.
+fn open_relative_insets(
+    run: &[InlineItem],
+) -> Option<Box<[lode_css::Edges<lode_css::LengthPercentageAuto>]>> {
+    let mut open: Vec<usize> = Vec::new();
+    for (i, item) in run.iter().enumerate() {
+        match item {
+            InlineItem::Open(_) => open.push(i),
+            InlineItem::Close => {
+                open.pop();
+            }
+            _ => {}
+        }
+    }
+    let mut insets: Vec<lode_css::Edges<lode_css::LengthPercentageAuto>> = open
+        .into_iter()
+        .filter_map(|i| match &run[i] {
+            InlineItem::Open(o)
+                if o.abs.is_none() && o.style.position == lode_css::Position::Relative =>
+            {
+                Some(o.style.inset)
+            }
+            _ => None,
+        })
+        .collect();
+    if insets.is_empty() {
+        return None;
+    }
+    insets.reverse();
+    Some(insets.into_boxed_slice())
 }
 
 /// Turns the pending text run of a flex container into an anonymous flex item.
@@ -1660,7 +1714,36 @@ fn flush_anonymous(
         content: BoxContent::Inline(taken),
         extra: None,
         abs: Vec::new(),
+        inline_relative: None,
     });
+}
+
+/// Whether the empty inline element `o` has a box that makes its line non-empty: a background,
+/// border, outline, padding or margin of its own (CSS 2.1 §9.4.2: a line box with none of
+/// those, no text and no other content is zero height and treated as not existing). A run of
+/// only such elements generates no anonymous block, so a block hoisted out of them starts at
+/// its block container's content edge (WPT `position-relative-001`).
+fn empty_inline_box(o: &OpenItem) -> bool {
+    let s = &o.style;
+    let (start, end) = crate::inline::edge_widths(s, 0.0, false);
+    let vertical = |v: LengthPercentage| crate::block::resolve_lp(v, 0.0) != 0.0;
+    !s.background_color.is_transparent()
+        || lode_css::paints_background_image(s)
+        || (s.outline_style != lode_css::BorderStyle::None
+            && s.outline_width > 0.0
+            && !s.outline_color.is_transparent())
+        || start != 0.0
+        || end != 0.0
+        || vertical(s.padding.top)
+        || vertical(s.padding.bottom)
+        || [
+            s.border_width.top,
+            s.border_width.right,
+            s.border_width.bottom,
+            s.border_width.left,
+        ]
+        .iter()
+        .any(|w| *w > 0.0)
 }
 
 fn is_collapsible_whitespace_item(item: &InlineItem, doc: &Document) -> bool {
@@ -1746,6 +1829,7 @@ fn anonymous_table_box(
         content,
         extra: None,
         abs,
+        inline_relative: None,
     }
 }
 

@@ -103,7 +103,7 @@ use std::rc::Rc;
 
 use lode_css::{
     BorderCollapse, BorderStyle, CaptionSide, Color, ComputedStyle, Display, Edges, EmptyCells,
-    LengthPercentageAuto, Overflow, TableLayout, VerticalAlign, Visibility,
+    LengthPercentageAuto, Overflow, Position, TableLayout, VerticalAlign, Visibility,
 };
 
 use crate::block::{
@@ -1043,7 +1043,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let ctx = Box::new(self.table_ctx(b, boxes, area));
         let head = self.table_head(&ctx, area);
         let laid = self.table_rows(&ctx, finite(head.grid_top + ctx.sy));
-        Self::table_finish(b, &ctx, laid, area, head)
+        Self::table_finish(self, b, &ctx, laid, area, head)
     }
 
     /// The result so far (the captions above the grid) and where the grid starts. Out of line and
@@ -1082,6 +1082,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     #[allow(clippy::boxed_local)] // moved out inside: the caller keeps only the pointer
     #[inline(never)]
     fn table_finish<'b>(
+        engine: &BlockLayout<'_, T>,
         b: &BoxNode,
         ctx: &TableCtx<'b>,
         laid: Rows<'b>,
@@ -1093,7 +1094,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             bottom,
             grid_top,
         } = *head;
-        table_assemble(b, ctx, laid, area, grid_top, bottom, &mut out);
+        table_assemble(engine, b, ctx, laid, (area, grid_top), bottom, &mut out);
         out
     }
 
@@ -1250,12 +1251,12 @@ fn cell_widths_of(style: &ComputedStyle, c: Intrinsic) -> CellWidths {
 /// positions and alignment, the row and row group boxes, the captions below the grid and the
 /// collapsed border lines. Nothing is laid out here, so it never recurses.
 #[inline(never)]
-fn table_assemble<'b>(
+fn table_assemble<'b, T: TextSystem>(
+    engine: &BlockLayout<'_, T>,
     b: &BoxNode,
     ctx: &TableCtx<'b>,
     laid: Rows<'b>,
-    area: TableArea,
-    grid_top: f32,
+    (area, grid_top): (TableArea, f32),
     mut bottom: BottomCaptions<'b>,
     out: &mut TableOut<'b>,
 ) {
@@ -1402,27 +1403,48 @@ fn table_assemble<'b>(
         rtl: false,
     };
     column_backgrounds(ctx, &tops, &rh, &mut out.children);
+    let mut group_abs: Vec<PendingAbs<'_>> = Vec::new();
     for group in &ctx.g.groups {
         let mut rows_out = Vec::with_capacity(group.rows.len());
         for row in &group.rows {
             let mut children = Vec::new();
+            let mut row_abs: Vec<PendingAbs<'_>> = Vec::new();
             while let Some(mut c) = cells.next_if(|c| c.row + c.rowspan == row.index + 1) {
-                out.abs.append(&mut c.abs);
+                // A positioned cell is a containing block for its out-of-flow descendants
+                // (CSS 2.1 §10.1); the others pass them to the row.
+                if c.layout.style.position == Position::Static {
+                    row_abs.append(&mut c.abs);
+                } else {
+                    let cb = c.layout.dimensions.padding_box();
+                    let rest = engine.claim(
+                        std::mem::take(&mut c.abs),
+                        cb,
+                        &mut c.layout.children,
+                        false,
+                    );
+                    row_abs.extend(rest);
+                }
                 children.push(c.layout);
             }
             let top = tops[row.index];
             for a in &row.node.abs {
-                out.abs.push(PendingAbs::new(&a.node, ctx.grid_x, top));
+                row_abs.push(PendingAbs::new(&a.node, ctx.grid_x, top));
             }
-            rows_out.push(internal_box(
+            let (row_box, rest) = internal_box(
                 row.node,
-                ctx.grid_x,
-                top,
-                grid_w,
-                rh[row.index],
+                Rect {
+                    x: ctx.grid_x,
+                    y: top,
+                    width: grid_w,
+                    height: rh[row.index],
+                },
                 children,
                 cb,
-            ));
+                engine,
+                row_abs,
+            );
+            group_abs.extend(rest);
+            rows_out.push(row_box);
         }
         if rows_out.is_empty() {
             continue;
@@ -1433,17 +1455,23 @@ fn table_assemble<'b>(
             r.dimensions.content.y + r.dimensions.content.height
         });
         for a in &group.node.abs {
-            out.abs.push(PendingAbs::new(&a.node, ctx.grid_x, first));
+            group_abs.push(PendingAbs::new(&a.node, ctx.grid_x, first));
         }
-        out.children.push(internal_box(
+        let (group_box, rest) = internal_box(
             group.node,
-            ctx.grid_x,
-            first,
-            grid_w,
-            finite(last - first),
+            Rect {
+                x: ctx.grid_x,
+                y: first,
+                width: grid_w,
+                height: finite(last - first),
+            },
             rows_out,
             cb,
-        ));
+            engine,
+            std::mem::take(&mut group_abs),
+        );
+        out.abs.extend(rest);
+        out.children.push(group_box);
     }
 
     // The bottom captions lie below the border of a collapsed table.
@@ -1764,34 +1792,37 @@ fn line_box(vertical: bool, line: Line, pos: f32, start: f32, len: f32) -> Layou
 }
 
 /// The box of a row or row group at (`x`, `y`), `width` by `height`, holding `children`.
-fn internal_box(
+fn internal_box<'b, T: TextSystem>(
     node: &BoxNode,
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
-    children: Vec<LayoutBox>,
+    rect: Rect,
+    mut children: Vec<LayoutBox>,
     cb: ContainingBlock,
-) -> LayoutBox {
+    engine: &BlockLayout<'_, T>,
+    abs: Vec<PendingAbs<'b>>,
+) -> (LayoutBox, Vec<PendingAbs<'b>>) {
     let mut b = LayoutBox {
         kind: node.kind,
         node: node.node,
         order: node.order,
         style: internal_style(node),
         dimensions: Dimensions {
-            content: Rect {
-                x,
-                y,
-                width,
-                height,
-            },
+            content: rect,
             ..Dimensions::default()
         },
-        children,
+        children: Vec::new(),
         lines: Vec::new(),
         marker: None,
         replaced: None,
     };
+    // A positioned row group or row is a containing block for its out-of-flow descendants
+    // (CSS 2.1 §10.1). The padding box is taken before the relative offset is applied, so
+    // the claimed boxes (children) move with the box.
+    let rest = if node.style.position == Position::Static {
+        abs
+    } else {
+        engine.claim(abs, b.dimensions.padding_box(), &mut children, false)
+    };
+    b.children = children;
     apply_relative(&mut b, cb);
-    b
+    (b, rest)
 }

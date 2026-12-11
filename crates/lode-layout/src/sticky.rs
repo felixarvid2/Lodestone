@@ -16,7 +16,7 @@ use lode_css::{LengthPercentageAuto, Overflow, Position};
 
 use crate::block::resolve_inset;
 use crate::text_system::finite;
-use crate::{BoxKind, LayoutBox, LayoutTree, Point, Rect, content_origin, placed};
+use crate::{BoxKind, Dimensions, LayoutBox, LayoutTree, Point, Rect, content_origin, placed};
 
 /// The resolved `top`/`right`/`bottom`/`left` of a sticky box; `None` is `auto` (no constraint).
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
@@ -95,6 +95,25 @@ fn insets_of(b: &LayoutBox, port: Rect) -> Insets {
     }
 }
 
+/// The margin box of `b` (`d` at its frame) for the containing-block limit: an `auto` margin
+/// takes no space, since it only distributes free space (WPT `position-sticky-margins-002`).
+fn sticky_margin_box(b: &LayoutBox, d: Dimensions) -> Rect {
+    let border = d.border_box();
+    let used = &d.margin;
+    let m = &b.style.margin;
+    let auto = |v: LengthPercentageAuto| v == LengthPercentageAuto::Auto;
+    let left = if auto(m.left) { 0.0 } else { used.left };
+    let right = if auto(m.right) { 0.0 } else { used.right };
+    let top = if auto(m.top) { 0.0 } else { used.top };
+    let bottom = if auto(m.bottom) { 0.0 } else { used.bottom };
+    Rect {
+        x: finite(border.x - left),
+        y: finite(border.y - top),
+        width: finite(border.width + left + right),
+        height: finite(border.height + top + bottom),
+    }
+}
+
 fn is_sticky(b: &LayoutBox) -> bool {
     b.style.position == Position::Sticky && b.kind != BoxKind::InlineBlock
 }
@@ -140,8 +159,13 @@ pub fn apply_sticky(tree: &LayoutTree, scroll: Point) -> LayoutTree {
     while let Some((b, cb, port, frame)) = stack.pop() {
         if is_sticky(b) {
             let d = placed(b, frame);
-            let (dx, dy) =
-                sticky_offset(port, insets_of(b, port), d.border_box(), d.margin_box(), cb);
+            let (dx, dy) = sticky_offset(
+                port,
+                insets_of(b, port),
+                d.border_box(),
+                sticky_margin_box(b, d),
+                cb,
+            );
             if dx != 0.0 || dy != 0.0 {
                 // Only the box's own offset changes: its content moves with it.
                 b.dimensions.content.x = finite(b.dimensions.content.x + dx);
