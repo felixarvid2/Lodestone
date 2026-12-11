@@ -673,9 +673,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   RTL block truncates at the left end. Caps: embedding depth 125, 4096
   inserted formatting characters per paragraph, 4096 runs per reordered line (see
   `SECURITY_MODEL.md`). Not supported: vertical
-  writing modes and `text-orientation`, `justify-content: left | right` (invalid), the static
-  position of an out-of-flow child of an RTL flex or grid container (still the left start of the
-  content box), justification across
+  writing modes and `text-orientation`, `justify-content: left | right` (invalid), horizontal
+  alignment of the static position of an out-of-flow child of an RTL grid container (it is
+  still the left start of the content box; the flex case follows the direction), justification across
   reordered runs is per run as on LTR lines, the
   `::first-line` / `::first-letter` boxes are not bidi-aware beyond what falls out of the text,
   a forced line break inside an element with `unicode-bidi` restarts the embedding after it, a
@@ -860,7 +860,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   when the free space is negative (`justify-content: stretch` / `normal` act as `flex-start`); `justify-content: left | right` and
   `align-items: self-start | self-end | last baseline` are invalid.
   `position: absolute | fixed` children of a flex container are not items (§4.1): they use the
-  absolute machinery with the start of the container's content box as static position;
+  absolute machinery with a static position aligned as the sole flex item in the container's
+  content box (following its `direction` and axis reversals);
   `::before` / `::after` generate items (generated text an anonymous one); `vertical-align` has
   no effect on items. A flex item with a `z-index` other than `auto` creates a stacking context
   even when it is `position: static` (§4.3; see the `z-index` entry below). Items paint
@@ -977,8 +978,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   and a block-level one is at the container's content edge below the line it follows (or at the
   line's top when nothing precedes it on the line); a flex container's out-of-flow child is
   aligned as the sole flex item (Flexbox §4.1: `justify-content`, `align-self` / `align-items`,
-  reversal, with the shrink-to-fit width limited to the room on the aligned side; `direction` is
-  taken as `ltr`). The root element may itself be `absolute` / `fixed` (laid out against the
+  main-axis and `wrap-reverse` reversal, the container's `direction` for a row's main axis and a
+  column's cross axis, with the shrink-to-fit width limited to the room on the aligned side). The
+  root element may itself be `absolute` / `fixed` (laid out against the
   initial containing block) and a `relative` root is a containing block. A `position: relative`
   inline element is the containing block of the out-of-flow boxes in its own inline content
   (CSS 2.1 §10.1): from the start edge and top of its first line fragment's padding box to the end

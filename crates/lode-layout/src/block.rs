@@ -366,7 +366,8 @@ pub(crate) struct PendingAbs<'b> {
 /// the sole flex item of the container's content box `rect`, aligned by `justify-content` and
 /// `align-self`) or of a grid container (CSS Grid 1 §9.2: aligned in the content box by
 /// `justify-self` and `align-self`). `x` and `y` are the fractions of the free space (in the
-/// horizontal and vertical axis) before the box: 0 start, 0.5 centre, 1 end.
+/// horizontal and vertical axis) before the box: 0 the left / top edge, 0.5 centre, 1 the
+/// right / bottom edge.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct StaticAlign {
     pub rect: Rect,

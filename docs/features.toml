@@ -264,7 +264,7 @@ demo = "effects"
 [[category.feature]]
 name = "`position: absolute`, `fixed`"
 status = "partial"
-note = "Containing block, CSS 2.1 10.3.7/10.6.4 equations, static position, out of flow, painted in z-index order; `fixed` boxes stay in the viewport at any scroll offset and scale (painting, hit testing, links, selection and find highlights; one display list for every offset), except inside a `transform`/`filter` ancestor, which scrolls them with it; a fixed box in an `<iframe>` document scrolls with the frame's document; among inline content the static position is the pen position on the line (inline-level as specified) or below the line (block-level), a flex container's child is aligned as the sole flex item, the root element may be positioned, and a `position: relative` inline element is a containing block (first to last fragment); not inside a block child of a positioned inline, not split by multicol, no vertical writing modes"
+note = "Containing block, CSS 2.1 10.3.7/10.6.4 equations, static position, out of flow, painted in z-index order; `fixed` boxes stay in the viewport at any scroll offset and scale (painting, hit testing, links, selection and find highlights; one display list for every offset), except inside a `transform`/`filter` ancestor, which scrolls them with it; a fixed box in an `<iframe>` document scrolls with the frame's document; among inline content the static position is the pen position on the line (inline-level as specified) or below the line (block-level), a flex container's child is aligned as the sole flex item in the container's direction, the root element may be positioned, and a `position: relative` inline element is a containing block (first to last fragment); not inside a block child of a positioned inline, not split by multicol, no vertical writing modes"
 demo = "layout"
 
 [[category.feature]]
@@ -309,7 +309,7 @@ note = "`baseline`, `sub`, `super`, `text-top`, `text-bottom`, `middle`, `top`, 
 [[category.feature]]
 name = "Flexbox"
 status = "partial"
-note = "`display: flex | inline-flex` with `flex-direction`, `flex-wrap` (multi-line, `wrap-reverse`), `flex-flow`, `flex`, `flex-grow`, `flex-shrink`, `flex-basis` (`auto`, `content`, lengths, percentages), `justify-content`, `align-items`, `align-self`, `align-content`, `order`, `gap` / `row-gap` / `column-gap`, auto margins, min/max clamping and `min-width: auto` (`overflow: clip` does not zero it); an `aspect-ratio` gives an item's auto cross size from its used main size, and `flex-basis: content` with a definite cross size takes the base size from it (single-line containers); inline `::before`/`::after` are blockified items; a flex container can float; a stretched item gives its children a definite height; no `last baseline`; baseline alignment in rows only; `direction: rtl` runs a row right to left and starts a column's cross axis at the right"
+note = "`display: flex | inline-flex` with `flex-direction`, `flex-wrap` (multi-line, `wrap-reverse`), `flex-flow`, `flex`, `flex-grow`, `flex-shrink`, `flex-basis` (`auto`, `content`, lengths, percentages), `justify-content`, `align-items`, `align-self`, `align-content`, `order`, `gap` / `row-gap` / `column-gap`, auto margins, min/max clamping and `min-width: auto` (`overflow: clip` does not zero it); an `aspect-ratio` gives an item's auto cross size from its used main size, and `flex-basis: content` with a definite cross size takes the base size from it (single-line containers); inline `::before`/`::after` are blockified items; a flex container can float; a stretched item gives its children a definite height; no `last baseline`; baseline alignment in rows only; `direction: rtl` runs a row right to left and starts a column's cross axis at the right, and the static position of an out-of-flow child follows the direction and the axis reversals (Flexbox §4.1)"
 demo = "layout"
 
 [[category.feature]]
@@ -476,7 +476,7 @@ demo = "typography"
 [[category.feature]]
 name = "Bidirectional text (RTL)"
 status = "partial"
-note = "UAX #9 per paragraph (unicode-bidi crate), direction, unicode-bidi, dir=ltr|rtl|auto, bdo and bdi, RTL shaping and visual reordering, text-align start/end, `direction: rtl` in flex (row, row-reverse, justify-content, column cross-start, auto margins, gap), grid (column 1 is the rightmost, placement and justify-* mirror) and tables (column order, colspan, collapsed borders), `text-overflow: ellipsis` at the left end of RTL blocks; no vertical text, no `justify-content: left | right`"
+note = "UAX #9 per paragraph (unicode-bidi crate), direction, unicode-bidi, dir=ltr|rtl|auto, bdo and bdi, RTL shaping and visual reordering, text-align start/end, `direction: rtl` in flex (row, row-reverse, justify-content, column cross-start, auto margins, gap, an out-of-flow child's static position), grid (column 1 is the rightmost, placement and justify-* mirror) and tables (column order, colspan, collapsed borders), `text-overflow: ellipsis` at the left end of RTL blocks; no vertical text, no `justify-content: left | right`"
 demo = "bidi"
 
 [[category]]
