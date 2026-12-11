@@ -17,10 +17,11 @@
 //! own. Two boxes that share an edge in layout therefore snap it to the same device pixel,
 //! whichever of them paints there, so boxes that abut or nest meet without an antialiased seam or
 //! an uncovered fringe, and a border does not blend its outer or inner edge with the content or
-//! background underneath it. A border's inner (padding box) edges snap as well, so a painted
-//! border width can differ from its layout width by one device pixel (a width that falls inside
-//! one device pixel paints nothing). Rounded corners ([`DisplayItem::RoundedRect`],
-//! [`DisplayItem::RoundedBorder`]), gradients, images, shadows, list bullets and text decoration
+//! background underneath it. A border's width is snapped as a border width (CSS Values 4: above
+//! zero but under one device pixel becomes one device pixel, a wider one rounds down to whole
+//! device pixels) and its inner (padding box) edges follow from the snapped outer edges, so a
+//! painted border never vanishes and its width never depends on where the box sits. Rounded
+//! corners ([`DisplayItem::RoundedRect`], [`DisplayItem::RoundedBorder`]), gradients, images, shadows, list bullets and text decoration
 //! lines keep exact geometry and are antialiased. Layout itself never snaps. No CSS text
 //! prescribes this; it is this engine's paint-time choice, recorded as a deviation, so that the
 //! result is stable and shared edges are covered exactly.
@@ -3437,13 +3438,37 @@ fn snap_doc(v: f32, scale: f32, scroll: f32) -> f32 {
     if s.is_finite() { s } else { v }
 }
 
-/// A border box `rect` and its border `widths` with every edge moved to the nearest device
-/// pixel: the box's four outer edges and its four inner (padding box) edges, each snapped on
-/// its own (see [`snap_doc`]). A border therefore covers the same device pixels as the
-/// background of its box and as the background or border of a box that shares an edge with
-/// it, so abutting and nested boxes meet without an antialiased seam or an uncovered fringe.
-/// The snapped widths stay non-negative; an over-wide border is clamped to the box, as
-/// [`draw_border`] does. Non-finite or inverted geometry is returned unchanged.
+/// A border `width` (document px) snapped as a border width in device pixels (CSS Values 4
+/// §"snap as a border width", which CSS Backgrounds 3 applies to the computed `border-width`):
+/// a width above zero but under one device pixel becomes one device pixel, a wider one is
+/// rounded down to a whole number of device pixels. Zero and negative widths give zero; a
+/// non-finite width is returned unchanged (and [`draw_border`] drops it).
+fn snap_border_width(width: f32, scale: f32) -> f32 {
+    if !width.is_finite() || !scale.is_finite() || scale <= 0.0 {
+        return width;
+    }
+    if width <= 0.0 {
+        return 0.0;
+    }
+    let d = width * scale;
+    if !d.is_finite() {
+        return width;
+    }
+    // A width that is a whole number of device pixels up to float error stays as it is.
+    let d = if d < 1.0 { 1.0 } else { (d + 1e-3).floor() };
+    d / scale
+}
+
+/// A border box `rect` and its border `widths` snapped to device pixels: the box's four outer
+/// edges move to the nearest whole device pixel, each on its own (see [`snap_doc`]), and each
+/// width is snapped as a border width ([`snap_border_width`]); the inner (padding box) edges
+/// are the snapped outer edges moved in by the snapped widths. A border therefore covers the
+/// same device pixels as the background of its box and as the background or border of a box
+/// that shares an edge with it, so abutting and nested boxes meet without an antialiased seam
+/// or an uncovered fringe, and its painted width does not depend on where the box sits: a
+/// border above zero never vanishes and never changes width while it scrolls. An over-wide
+/// border is clamped to the box, as [`draw_border`] does. Non-finite or inverted geometry is
+/// returned unchanged.
 fn snap_border(rect: Rect, widths: EdgeSizes, scale: f32, scroll: (f32, f32)) -> (Rect, EdgeSizes) {
     let x0 = snap_doc(rect.x, scale, scroll.0);
     let x1 = snap_doc(rect.x + rect.width, scale, scroll.0);
@@ -3453,22 +3478,25 @@ fn snap_border(rect: Rect, widths: EdgeSizes, scale: f32, scroll: (f32, f32)) ->
     {
         return (rect, widths);
     }
-    let ix0 = snap_doc(rect.x + widths.left, scale, scroll.0).clamp(x0, x1);
-    let ix1 = snap_doc(rect.x + rect.width - widths.right, scale, scroll.0).clamp(x0, x1);
-    let iy0 = snap_doc(rect.y + widths.top, scale, scroll.1).clamp(y0, y1);
-    let iy1 = snap_doc(rect.y + rect.height - widths.bottom, scale, scroll.1).clamp(y0, y1);
+    let w = x1 - x0;
+    let h = y1 - y0;
+    // A non-finite width is passed through for `draw_border` to drop.
+    let fit = |width: f32, room: f32| {
+        let s = snap_border_width(width, scale);
+        if s.is_finite() { s.min(room) } else { s }
+    };
     (
         Rect {
             x: x0,
             y: y0,
-            width: x1 - x0,
-            height: y1 - y0,
+            width: w,
+            height: h,
         },
         EdgeSizes {
-            top: iy0 - y0,
-            right: x1 - ix1,
-            bottom: y1 - iy1,
-            left: ix0 - x0,
+            top: fit(widths.top, h),
+            right: fit(widths.right, w),
+            bottom: fit(widths.bottom, h),
+            left: fit(widths.left, w),
         },
     )
 }
@@ -7571,36 +7599,39 @@ mod tests {
 
     #[test]
     fn border_snapping_keeps_odd_widths_at_whole_pixels() {
-        // Edges that both lie in one device pixel snap together, so a border narrower
-        // than a pixel paints nothing (rather than a blended hairline).
-        let l = list(vec![DisplayItem::Border {
-            rect: rect(10.1, 0.0, 5.0, 5.0),
-            widths: EdgeSizes {
-                top: 0.0,
-                right: 0.0,
-                bottom: 0.0,
-                left: 0.2,
-            },
-            colors: Edges::all(RED),
-            styles: Edges::all(BorderStyle::Solid),
-        }]);
-        let img = rasterize(&l, &fonts(), 20, 10, 1.0);
-        assert_eq!(img.pixel(10, 2), [255, 255, 255, 255]);
-        // One that crosses a pixel boundary paints one whole pixel.
-        let l = list(vec![DisplayItem::Border {
-            rect: rect(10.4, 0.0, 5.0, 5.0),
-            widths: EdgeSizes {
-                top: 0.0,
-                right: 0.0,
-                bottom: 0.0,
-                left: 0.5,
-            },
-            colors: Edges::all(RED),
-            styles: Edges::all(BorderStyle::Solid),
-        }]);
-        let img = rasterize(&l, &fonts(), 20, 10, 1.0);
-        assert_eq!(img.pixel(10, 2), [255, 0, 0, 255]);
-        assert_eq!(img.pixel(11, 2), [255, 255, 255, 255]);
+        // Widths snap as a border width (CSS Values 4): a width above zero but under one
+        // device pixel paints one whole device pixel wherever the box sits, and a wider one
+        // rounds down to whole device pixels, so the painted width never depends on position
+        // (a hairline does not vanish or flicker while it scrolls).
+        let one = |x: f32, left: f32, scale: f32| {
+            let l = list(vec![DisplayItem::Border {
+                rect: rect(x, 0.0, 5.0, 5.0),
+                widths: EdgeSizes {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left,
+                },
+                colors: Edges::all(RED),
+                styles: Edges::all(BorderStyle::Solid),
+            }]);
+            let img = rasterize(&l, &fonts(), 40, 10, scale);
+            (0..40)
+                .filter(|&px| img.pixel(px, 2) == [255, 0, 0, 255])
+                .collect::<Vec<u32>>()
+        };
+        for x in [10.0_f32, 10.1, 10.4, 10.5, 10.6, 10.9] {
+            let start = x.round() as u32;
+            // 0.2 px and 0.5 px paint one device pixel at every position.
+            assert_eq!(one(x, 0.2, 1.0), vec![start], "0.2 px at {x}");
+            assert_eq!(one(x, 0.5, 1.0), vec![start], "0.5 px at {x}");
+            // 1.5 px rounds down to one device pixel, 2.7 px to two.
+            assert_eq!(one(x, 1.5, 1.0), vec![start], "1.5 px at {x}");
+            assert_eq!(one(x, 2.7, 1.0), vec![start, start + 1], "2.7 px at {x}");
+        }
+        // At scale 2 a 0.3 px border is still one device pixel and 1.5 px is three.
+        assert_eq!(one(5.0, 0.3, 2.0), vec![10]);
+        assert_eq!(one(5.0, 1.5, 2.0), vec![10, 11, 12]);
     }
 
     #[test]

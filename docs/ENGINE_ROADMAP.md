@@ -1395,12 +1395,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the width, filled even-odd). When all four sides agree the pattern runs unbroken round the
   corners; when sides differ in colour, style or width each side's pattern is cut to its own
   mitre trapezoid (the diagonal from the outer to the inner corner), so patterns of different
-  sides meet on that diagonal and may be out of phase there. A square-cornered border's outer and
-  inner box edges snap to the nearest device pixel, each edge on its own, so a border and the
-  background rectangle of its box, or of a box that shares an edge with it, cover the same device
-  pixels (no antialiased seam or uncovered fringe); the painted widths can therefore differ from
-  the layout widths by one device pixel, and a border narrower than one device pixel may paint
-  nothing. Rounded corners, gradients, images, shadows, bullets and text decoration lines keep exact
+  sides meet on that diagonal and may be out of phase there. A square-cornered border's outer box
+  edges snap to the nearest device pixel, each edge on its own, and its widths snap as a border
+  width (CSS Values 4: above zero but under one device pixel becomes one, wider rounds down to whole
+  device pixels), so a border and the background rectangle of its box, or of a box that shares an
+  edge with it, cover the same device pixels (no antialiased seam or uncovered fringe), a border
+  never vanishes and its painted width does not depend on its position. The snap is at paint time:
+  the computed and layout widths are not snapped yet. Rounded corners, gradients, images, shadows, bullets and text decoration lines keep exact
   geometry and are antialiased. **Deviations:** `groove`, `ridge`,
   `inset` and `outset` are parsed but painted solid (no shading), also on rounded corners; at
   most 10 000 dashes or dots per side (per border when rounded), beyond that it is solid; a

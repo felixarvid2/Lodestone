@@ -1562,12 +1562,19 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   device pixel, each edge on its own, like a rectangle background (a documented paint-time choice,
   in the `lode-paint` docs); a box that shares or nests an edge therefore snaps it to the same
   pixel, so abutting and nested boxes meet without an antialiased seam or an uncovered fringe
-  (`snap_border`). Painted border widths can differ from layout by one device pixel; rounded
+  (`snap_border`). Painted border widths snap as a border width (CSS Values 4: at least one
+  device pixel, else rounded down; fixed in a Claude review, since the first version let a
+  sub-pixel border vanish depending on its position); rounded
   corners, gradients, images, shadows, bullets and text decorations keep exact geometry and are
   antialiased. WPT 799 -> 802 (`inline-formatting-context-005`, `units-005`,
   `flexbox-mbp-horiz-001-rtl`). Tests: five rasterizer tests (background and border edges,
   abutting borders, scale plus scroll, sub-pixel widths, hostile geometry) and an end-to-end
   `borders.rs` render.
+- [ ] Computed `border-width` and `outline-width` snapped as a border width (CSS Backgrounds 3
+  §3.3 "Computed value: absolute length, snapped as a border width"; CSS Values 4 "snap as a border
+  width", with the device pixel ratio as an input to the cascade) so layout uses the same widths
+  that paint snaps to (`snap_border_width` in `lode-paint`). Test: a `0.5px` border takes one
+  device pixel of layout space at scale 1 and at scale 2, and a `1.7px` border one pixel at scale 1.
 - [x] Fixed table layout: a cell whose padding and border exceed its column keeps its border box
   at the column width (padding gives way first, then borders). WPT `fixed-table-layout-025`.
 - [x] Backgrounds the WPT subset showed wrong.
