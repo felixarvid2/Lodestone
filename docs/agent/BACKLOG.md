@@ -1554,10 +1554,26 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   follows. Solid background rectangles snap to device pixels. WPT 625 -> 633. Not done: flex and
   grid items paint like in-flow blocks rather than atomically; outlines paint with their box's
   inline content rather than last (step 10); `margin-collapse-033` still fails.
-- [ ] Paint edge coverage: a border box and a background rect at the same fractional position get
+- [x] Paint edge coverage: a border box and a background rect at the same fractional position get
   different anti-aliasing, and overlapping fractional rects leave a fringe (WPT
   `collapsing-border-model-*`, `border-collapse-offset-002`, `box-shadow-table-border-collapse-001`).
   Decide on pixel snapping for box edges.
+  Done (wave 43): box edges snap to the nearest whole device pixel in the rasterizer (`Snap` in
+  `lode-paint`): solid rectangles and decoration lines (`SolidRect`/`Decoration`), a rounded
+  rectangle's straight sides, a border ring's outer and inner edges, square list markers, a
+  `background` layer's painting area and the area of each of its tiles (the positioning area
+  with `background-size: auto`), and a `border-image`'s painting area. Every border width and
+  border-image piece width snaps too, and keeps at least one device pixel while it is above
+  zero (so a border that paints never vanishes). Only the area a tile paints snaps, not its
+  place, so the number of tiles (`round`, `space`) does not change. An exact rendering
+  anti-aliased each edge where it lay, so a border and the background under it got different
+  coverage and abutting or overlapping boxes blended along their edges; now they cover exactly
+  the pixels between them, in any paint order. Curved edges, text, shadows, `<img>` content and
+  mask layers stay anti-aliased. 13 tests in `crates/lode-paint/src/snap_tests.rs` and 3 in
+  `crates/lodestone/tests/pixel_snapping.rs` (floats that meet at 10.5px, a 4px border over its
+  own background at (10.4, 10.4), collapsed table borders at fractional grid lines). WPT 799 ->
+  804 (`negative-margin-inline-003`/`004`, `inline-formatting-context-005`, `units-005`,
+  `flexbox-mbp-horiz-001-rtl`); the tests the task named already passed.
 - [x] Fixed table layout: a cell whose padding and border exceed its column keeps its border box
   at the column width (padding gives way first, then borders). WPT `fixed-table-layout-025`.
 - [x] Backgrounds the WPT subset showed wrong.

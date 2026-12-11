@@ -166,12 +166,15 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - Rendering: CPU only. GPU rendering (wgpu) is **Planned**. `dashed`, `dotted` and `double` borders
   and `outline` are painted (also on rounded corners; `groove`/`ridge`/`inset`/`outset` borders
   are painted solid). Rounded corners, opacity, `filter`, `clip-path` basic shapes, gradient `mask-image` masks, 2D transforms, text decorations (with `text-decoration-style` and `-thickness`) and `overflow: hidden` clipping (to the
-  padding box, with rounded corners) and `box-shadow` (outer and inset, blur capped at 100 px) and `text-shadow` are implemented; gradient backgrounds are supported, images are not. `overflow-x`/`-y`
+  padding box, with rounded corners) and `box-shadow` (outer and inset, blur capped at 100 px) and `text-shadow` are implemented; gradient backgrounds are supported, images are not. The straight
+  edges of backgrounds, borders (inner edges too), decoration lines and background painting areas
+  snap to device pixels, so boxes that abut do not blend at a fractional position; curved corners,
+  text and images stay anti-aliased. `overflow-x`/`-y`
   clip per axis; `scroll`/`auto` boxes scroll from the wheel, keys and overlay scrollbars (opt-in: `EngineConfig::show_scrollbars`; they take no layout space, no gutter scrollbars or `scrollbar-gutter`), `hidden` by script only. Tab focus and fragment navigation align the target's `scroll-margin`-grown box to each container's and the viewport's `scroll-padding`-inset region (both also as logical properties).
 - No standards compliance is claimed. Parser behaviour is checked against a small set of
   html5lib tree-construction tests (vendored from web-platform-tests, plus 48 hand-written cases
   in the same format: 1877 passed, 0 failed, 0 skipped; see the testing document). A vendored
-  subset of 1000 WPT CSS reftests is rendered and compared with a pass-count floor (799 pass; a
+  subset of 1000 WPT CSS reftests is rendered and compared with a pass-count floor (804 pass; a
   measuring tool, see `tests/wpt/README.md`).
 
 ## Security

@@ -488,6 +488,12 @@ status = "supported"
 demo = "boxmodel"
 
 [[category.feature]]
+name = "Pixel snapping of box edges"
+status = "supported"
+note = "The straight edges of backgrounds, decoration lines, rounded rectangles, border rings (outer and inner edges), square list markers, the painting area and each tile's area of a background layer, and a border-image's painting area and piece widths snap to the nearest whole device pixel; every border width snaps too and keeps at least one device pixel while it is above zero, and so does a box (a border or a box above zero never disappears). Boxes that abut cover exactly the pixels between them and a border and the background under it agree. A tile's place and a gradient's shape are not moved, so the number of tiles does not change. Rounded corners, discs, text, shadows, `<img>` content and mask layers are anti-aliased as drawn"
+demo = "borders"
+
+[[category.feature]]
 name = "Dashed, dotted and double borders"
 status = "supported"
 note = "Also on rounded corners (the pattern follows the curve; sides that differ meet on the corner diagonal); groove, ridge, inset and outset are painted solid; at most 10000 dashes or dots, then solid"

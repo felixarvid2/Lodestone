@@ -127,6 +127,8 @@ css/CSS2/box/ltr-basic.xht
 css/CSS2/box/negative-margin-end-inline-block-no-wrap.html
 css/CSS2/box/negative-margin-inline-001.html
 css/CSS2/box/negative-margin-inline-002.html
+css/CSS2/box/negative-margin-inline-003.html
+css/CSS2/box/negative-margin-inline-004.html
 css/CSS2/box/negative-margin-inline-005.html
 css/CSS2/box/negative-margin-inline-006.html
 css/CSS2/box/negative-margin-inline-007.html
@@ -255,6 +257,7 @@ css/CSS2/linebox/border-padding-bleed-001.xht
 css/CSS2/linebox/empty-inline-003.xht
 css/CSS2/linebox/inline-formatting-context-001.xht
 css/CSS2/linebox/inline-formatting-context-003.xht
+css/CSS2/linebox/inline-formatting-context-005.xht
 css/CSS2/linebox/inline-formatting-context-006.xht
 css/CSS2/linebox/inline-formatting-context-013.xht
 css/CSS2/linebox/line-height-016.xht
@@ -505,6 +508,7 @@ css/CSS2/values/units-001.xht
 css/CSS2/values/units-002.xht
 css/CSS2/values/units-003.xht
 css/CSS2/values/units-004.xht
+css/CSS2/values/units-005.xht
 css/CSS2/values/units-006.xht
 css/CSS2/values/units-008.xht
 css/CSS2/values/units-009.xht
@@ -629,6 +633,7 @@ css/css-flexbox/flexbox-definite-sizes-003.html
 css/css-flexbox/flexbox-gap-position-absolute.html
 css/css-flexbox/flexbox-justify-content-horiz-004.xhtml
 css/css-flexbox/flexbox-margin-auto-horiz-001.xhtml
+css/css-flexbox/flexbox-mbp-horiz-001-rtl.xhtml
 css/css-flexbox/flexbox-safe-overflow-position-006.html
 css/css-flexbox/flexbox-with-pseudo-elements-002.html
 css/css-flexbox/flexbox_columns-flexitems.html

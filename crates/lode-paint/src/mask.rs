@@ -77,6 +77,8 @@ fn layer_coverage(
         stops: &g.stops,
         flat: 1.0,
         max_tiles: MAX_MASK_TILES,
+        // A mask layer is not a box edge: its edges are anti-aliased as drawn.
+        snap: None,
     }
     .draw(scratch, ts);
     for (c, px) in cov.iter_mut().zip(scratch.data().chunks_exact(4)) {

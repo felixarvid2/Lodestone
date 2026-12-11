@@ -1026,7 +1026,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   then its floats in tree order (each as if it were a stacking context, so a float's own nested floats
   and blocks paint inside it while its positioned descendants go to the enclosing context), then the
   inline content (text, markers, atomic inlines, outlines); hit testing follows. A float inside a
-  clipping block stays clipped. Rectangle backgrounds snap to device pixels (as clip edges do).
+  clipping block stays clipped. Box edges snap to device pixels (see "Pixel snapping of box
+  edges" in the paint section).
   Flex and grid items paint atomically like inline blocks at step 7 (Flexbox 1 §4.2, Grid 1 §5.4), in order-modified order, over the block backgrounds of in-flow siblings; a float that is a stacking context (opacity, transform, ...) or positioned paints with the
   layer 0 boxes, as the spec says; outlines paint with the inline content of their box, not above
   everything (step 10). A positioned box with
@@ -1383,6 +1384,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 - Display list: solid rectangles, borders, text runs, images. **Implemented** (minimal scope). `<img>` content paints as `DisplayItem::Image` (bilinear; shown below half size it is first reduced by a 2x2 box filter per level, once per draw, no cache; `image-rendering: pixelated` is nearest neighbour; placed by `object-fit` / `object-position`; clipped like other content, faded by opacity layers, rounded by `border-radius`); other images are gradients only. Text is rendered without
   hinting and with grayscale anti-aliasing.
+- Pixel snapping of box edges: **Implemented**. The straight edges of a background rectangle, a
+  decoration line, a rounded rectangle's straight sides, a border ring's outer and inner edges, a
+  square list marker, a `background` layer's painting area and the area of each of its tiles
+  (their positioning area with `background-size: auto`) and a `border-image`'s painting area snap
+  to the nearest whole device pixel, as clip edges do; every border width and border-image piece
+  width snaps too, and keeps at least one device pixel while it is above zero (a hairline, so a
+  border that paints never vanishes). Only the area a tile paints snaps, not its place or the
+  distance between repeated tiles, so the number of tiles (and a `round` or `space` tiling's
+  whole number) does not change. **Deviation:** an exact rendering would anti-alias each edge at
+  its fractional position, so a border and the background under it got different coverage and
+  overlapping rectangles blended along their edges; snapping makes boxes that abut cover
+  exactly the pixels between them in any paint order. Each edge rounds on its own (an edge moves
+  by less than half a device pixel), and a box above zero that would snap to nothing keeps one
+  device pixel instead of vanishing; curved edges (corners, discs), text, shadows, `<img>`
+  content and mask layers are anti-aliased as drawn.
 - Border styles: `dashed`, `dotted` and `double` are painted on straight edges
   (CSS Backgrounds 3 §4.2 geometry: dots of diameter = width spaced evenly with whole dots at both
   ends; dashes 3x the width with equal gaps, stretched so a side starts and ends with a dash;
