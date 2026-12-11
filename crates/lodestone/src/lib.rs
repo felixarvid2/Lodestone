@@ -912,9 +912,11 @@ struct Page {
     selection: Option<selection::Selection>,
     /// Some fragment of `layout` carries a selection mark that must be cleared.
     selection_marked: bool,
-    /// The find in page in progress (see the `find` module) and whether some fragment of
-    /// `layout` carries a find mark that must be cleared.
+    /// The find in page in progress over the page's and every frame's text (see the `find`
+    /// module), and the page's own share of it.
     find: Option<find::FindState>,
+    find_local: Option<find::LocalFind>,
+    /// Whether some fragment of `layout` carries a find mark that must be cleared.
     find_marked: bool,
     /// The form control whose fragments carry a selection highlight (see the `forms` module).
     field_marked: Option<lode_dom::NodeId>,
@@ -975,9 +977,11 @@ fn pick_favicon(page: &Page) -> Option<Url> {
 
 impl Page {
     /// Brings the nested documents of the `<iframe>`s in line with the layout (see the `frames`
-    /// module).
-    fn sync_frames(&mut self) {
+    /// module). Returns whether a frame's document was laid out (its find matches must then be
+    /// searched again).
+    fn sync_frames(&mut self) -> bool {
         let mut set = std::mem::take(&mut self.subframes);
+        let mut laid_out = false;
         if !set.is_empty() || self.layout.root.is_some() {
             let chain = [frames::without_fragment(&self.url)];
             let owner = frames::Owner {
@@ -993,6 +997,7 @@ impl Page {
             };
             let mut cx = frames::SyncCx::new(&self.frame_env, &self.fonts.ctx);
             set.sync(&self.layout, &self.document, &owner, &mut cx);
+            laid_out = set.take_laid_out();
             for url in cx.blocked {
                 if self.frames_reported.insert(url.clone()) {
                     self.frames_blocked.push(url);
@@ -1000,12 +1005,19 @@ impl Page {
             }
         }
         self.subframes = set;
+        laid_out
     }
 
     /// Rebuilds the display list, its index and the hit map for the viewport scrolled to
     /// `scroll_y`.
     fn rebuild_paint(&mut self, scroll_y: f32) {
-        self.sync_frames();
+        let laid_out = self.sync_frames();
+        // A frame whose text may have moved was laid out: the find searches the page and every
+        // frame again (see the `find` module), and the frames that hold a match paint it again.
+        if laid_out && self.find.is_some() {
+            self.refresh_find();
+            self.sync_frames();
+        }
         self.apply_selection_marks();
         self.apply_find_marks();
         self.apply_field_marks();
@@ -3033,6 +3045,7 @@ impl View {
             selection: None,
             selection_marked: false,
             find: None,
+            find_local: None,
             find_marked: false,
             field_marked: None,
             reveal: None,
@@ -3122,7 +3135,7 @@ impl View {
         if let Some(s) = &page.selection {
             keep.extend([s.anchor.node, s.focus.node]);
         }
-        if let Some(f) = &page.find {
+        if let Some(f) = &page.find_local {
             keep.extend(f.nodes());
         }
         let freed = page.document.collect_keeping(&keep);
