@@ -1719,9 +1719,17 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   the height. `position-absolute-fit-content` passes, and with it
   `div-min-content-block-size.tentative` and `div-max-content-orthogonal-block-size`:
   css-sizing 25 -> 27, WPT 810 -> 813.
-- [ ] Follow-ups from wave 40, part 4: a block inside a relative inline taking the inline's
+- [x] Follow-ups from wave 40, part 4: a block inside a relative inline taking the inline's
   offset (`position-relative-001`), positioned `tbody`/`tr` as containing blocks, and
   `position: sticky` left/right/margins tests.
+  Done (wave 46): a block hoisted out of a `position: relative` inline element takes the
+  cumulative inline offset (a percentage `top`/`left` resolves against the block's definite
+  content height), a positioned row group or row claims its out-of-flow descendants (a
+  positioned cell does), and a sticky box's `auto` margins take no room in the containing-block
+  limit. `position-relative-001`, `position-relative-table-tbody-top-absolute-child`,
+  `position-relative-table-tr-left-absolute-child` and `position-sticky-margins-002` pass:
+  css-position 19 -> 22 of 37, WPT 813 -> 817. Not done: the sticky left/right tests set the
+  scroll position from `onload`, which the script-free harness does not run.
 - [ ] Follow-ups from wave 40, part 5: static positions with `text-wrap: balance` and in
   right-to-left flex containers, subgrid and `grid-lanes` (`column-subgrid-auto-fill-007` passed
   only while `inline grid` was invalid).

@@ -681,13 +681,17 @@ css/css-position/position-absolute-in-inline-005.html
 css/css-position/position-absolute-in-inline-006.html
 css/css-position/position-absolute-semi-replaced-stretch-input.html
 css/css-position/position-absolute-semi-replaced-stretch-other.html
+css/css-position/position-relative-001.html
+css/css-position/position-relative-table-tbody-top-absolute-child.html
 css/css-position/position-relative-table-tbody-top.html
 css/css-position/position-relative-table-td-left.html
 css/css-position/position-relative-table-thead-left.html
+css/css-position/position-relative-table-tr-left-absolute-child.html
 css/css-position/static-position/inline-level-absolute-in-block-level-context-013.html
 css/css-position/static-position/inline-level-absolute-in-block-level-context-014.html
 css/css-position/sticky/position-sticky-fixed-ancestor-003.html
 css/css-position/sticky/position-sticky-in-fixed-container.html
+css/css-position/sticky/position-sticky-margins-002.html
 css/css-position/sticky/position-sticky-rtl.html
 css/css-position/sticky/position-sticky-stacking-context-002.html
 css/css-sizing/aspect-ratio/abspos-007.html

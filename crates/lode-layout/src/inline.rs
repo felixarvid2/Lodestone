@@ -169,6 +169,7 @@ pub(crate) fn layout_inline<T: TextSystem>(
         ellipsis,
         engine,
         (x, y, width),
+        cb_height,
         atomics,
     )
 }
@@ -180,6 +181,7 @@ fn layout_lines<T: TextSystem>(
     ellipsis: bool,
     engine: &BlockLayout<'_, T>,
     (x, y, width): (f32, f32, f32),
+    cb_height: Option<f32>,
     atomics: Vec<Option<Box<PlacedAtomic>>>,
 ) -> (Vec<LineBox>, InlineStatics) {
     // A first-line style matters only when an item has a style of its own for the first line.
@@ -220,6 +222,7 @@ fn layout_lines<T: TextSystem>(
             x,
             y,
             width,
+            cb_height,
             indent: resolve_indent(block_style.text_indent, width),
             lines: Vec::new(),
             box_budget: &engine.inline_box_budget,
@@ -716,6 +719,9 @@ struct InlineContext<'a, T> {
     x: f32,
     y: f32,
     width: f32,
+    /// The definite content height of the block, for percentage `top`/`bottom` of a
+    /// `position: relative` element (`None`: indefinite, so a percentage counts as `auto`).
+    cb_height: Option<f32>,
     /// `text-indent`: applies to the first line of the context only (px, may be negative).
     indent: f32,
     lines: Vec<LineBox>,
@@ -2067,7 +2073,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let cb = ContainingBlock {
             x: 0.0,
             width: self.width,
-            height: None,
+            height: self.cb_height,
             rtl: false,
         };
         let mut rel: Vec<(f32, f32)> = Vec::new();
