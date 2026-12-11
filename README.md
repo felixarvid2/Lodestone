@@ -154,11 +154,11 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   replaced elements other than `<img>` and `<iframe>` (nested documents without scripts; links inside a frame navigate it by `target`, the pointer's `:hover` / `:active` and a press's focus apply there, its focus takes the scroll keys, Enter and Tab across the page's and every frame's focusables, a frame's own scroll covers both axes (wheel and ArrowLeft / ArrowRight, its viewport and scroll containers; it chains horizontally to the page's containers only), and with `EngineConfig::show_scrollbars` a frame shows its own overlay scrollbars for its document's scroll and its scroll containers, no frame history, see `docs/ENGINE_ROADMAP.md`). Multi-column layout (`column-count`, `column-width`, `columns`, `column-gap`, `column-rule*`,
   `column-fill`) cuts between blocks and lines only: `column-span: all` only on direct block children of the container (not promoted from nested blocks), no `break-*`, `orphans` / `widows`, and tables, flex
   and grid containers and inner multicol containers are not cut. Grid supports explicit tracks, `repeat(auto-fill | auto-fit)`, named lines and areas, line, name and `span` placement,
-  row / column and `dense` auto-placement and `justify-content` / `align-content` (`align-items: baseline` supported; no `last baseline`, subgrid or masonry; `grid` and `grid-template` shorthands are supported). Tables support `table-layout: fixed`, percentage column
+  row / column and `dense` auto-placement and `justify-content` / `align-content` (`align-items: baseline` supported; an item's `aspect-ratio` sizes an auto row from its width; no `last baseline`, subgrid or masonry; `grid` and `grid-template` shorthands are supported). Tables support `table-layout: fixed`, percentage column
   widths and `<col>` / `<colgroup>` (`width`, `span`, backgrounds, collapsed borders), `colspan` /
   `rowspan`, `border-collapse`, `caption-side`, `vertical-align` in cells, `empty-cells`
   and `min-width` / `max-width` on cells and columns (no table wrapper box).
-  Flexbox supports `flex-wrap`, `order` and `gap` (baseline alignment in rows only).
+  Flexbox supports `flex-wrap`, `order` and `gap` (baseline alignment in rows only); an item's `aspect-ratio` gives its auto cross size from its main size, and `flex-basis: content` takes it from a definite cross size.
   `list-style-image` is not supported. `text-wrap: pretty | stable`, `line-clamp: auto` and the block-ellipsis forms of `line-clamp` are not supported (`text-wrap: balance` handles blocks of up to 6 lines).
 - Fonts: the bundled DejaVu faces (Sans, Sans Bold, Serif, Sans Mono), plus opt-in system fonts
   (`EngineConfig::system_fonts`, `lode-shell --system-fonts`; named `font-family` entries only, no
@@ -176,7 +176,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - No standards compliance is claimed. Parser behaviour is checked against a small set of
   html5lib tree-construction tests (vendored from web-platform-tests, plus 48 hand-written cases
   in the same format: 1877 passed, 0 failed, 0 skipped; see the testing document). A vendored
-  subset of 1000 WPT CSS reftests is rendered and compared with a pass-count floor (804 pass; a
+  subset of 1000 WPT CSS reftests is rendered and compared with a pass-count floor (810 pass; a
   measuring tool, see `tests/wpt/README.md`).
 
 ## Security

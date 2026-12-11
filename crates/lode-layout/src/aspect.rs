@@ -1,5 +1,6 @@
-//! `aspect-ratio` sizing (CSS Box Sizing 4 §7) for block-level boxes in normal flow and
-//! `inline-block` boxes: the pure maths; [`crate::block`] and [`crate::inline`] call it.
+//! `aspect-ratio` sizing (CSS Box Sizing 4 §7) for block-level boxes in normal flow,
+//! `inline-block` boxes and flex and grid items: the pure maths; [`crate::block`],
+//! [`crate::flex`] and [`crate::inline`] call it.
 //!
 //! The ratio (width / height, see `ComputedStyle::aspect_ratio`) applies to the box that
 //! `box-sizing` selects, so with `border-box` the padding and border count on both axes.
@@ -16,13 +17,18 @@
 //!   (§7.2): the box grows to fit its content unless `overflow-y` is not `visible`, but never
 //!   beyond `max-height` (see `block::ratio_grown_height`).
 //!
+//! Flex and grid items use it too: a box laid out by [`crate::flex`] with an auto cross size
+//! derives that size from its used main size, and `flex-basis: content` with a definite cross
+//! size takes its flex base size from the ratio (CSS Flexbox 1 §9.2 step 3B). A grid item's row
+//! contribution is the ratio-derived height, so its rows grow to it.
+//!
 //! Simplifications: the transferred min / max constraints of §7.2 are implied, not computed:
 //! the width is already clamped by `min-width` / `max-width`, so the ratio-derived height
 //! respects them in the width-definite case, and in the height-definite case the width is
 //! clamped directly (the height is then not re-derived). There is no content-based automatic
 //! minimum width (`min-width: auto` is 0 for a ratio-derived width). `auto && <ratio>` behaves
-//! as `<ratio>` (no replaced element has a natural ratio). Flex items, out-of-flow boxes,
-//! tables and cells ignore `aspect-ratio`, and so do grid items.
+//! as `<ratio>` (no replaced element has a natural ratio). Out-of-flow boxes use it; tables and
+//! table cells ignore `aspect-ratio`.
 
 use lode_css::{BoxSizing, ComputedStyle};
 

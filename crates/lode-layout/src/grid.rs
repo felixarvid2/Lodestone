@@ -68,9 +68,13 @@
 //!   modelled (growth limits are raised on every affected track), and §11.5's "limited
 //!   min-content contribution" is not used.
 //! - The minimum contribution of an item with `min-width: auto` / `min-height: auto` is its
-//!   automatic minimum size (§6.6: the smaller of its definite size and its min-content size; 0
+//!   automatic minimum size (§6.6: in the columns the definite `width` when there is one, else
+//!   the min-content width; in the rows the height of the item's layout at an auto height; 0
 //!   when `overflow` is not `visible`), but only for items that span a track with an `auto`
 //!   minimum and no flexible track (browser rule); every other item uses its `min-*` value.
+//! - An item's auto block size with an `aspect-ratio` is its used inline size over the ratio
+//!   (CSS Box Sizing 4 §7), so a row's contribution to an auto row and the item's own height
+//!   follow the ratio (clamped by `min-height` / `max-height`); see [`crate::aspect`].
 //! - Percentage tracks of an indefinite size behave as `auto` while the tracks are sized; once
 //!   the container's size is known (clamped by `min-height` / `max-height`) the tracks are sized
 //!   again against it, so a percentage row resolves against the used height. In intrinsic sizing
@@ -1571,7 +1575,9 @@ fn column_contribution(st: &ComputedStyle, intr: Intrinsic, ph: f32, margins: f3
     let clips = st.overflow_x.clips() || st.overflow_y.clips();
     let minimum_other = finite(if min_auto { 0.0 } else { lo } + edges);
     let auto_min = min_auto && !clips;
-    let automatic = definite.map_or(intr.min, |w| w.min(intr.min)).min(hi);
+    // The content-based minimum size of a grid item is its specified size suggestion when it
+    // has one (Grid 1 §6.6), not the smaller of it and the min-content size as for flex items.
+    let automatic = definite.unwrap_or(intr.min).min(hi);
     Contrib {
         min_content: finite(clamp(definite.unwrap_or(intr.min)) + edges),
         max_content: finite(clamp(definite.unwrap_or(intr.max)) + edges),

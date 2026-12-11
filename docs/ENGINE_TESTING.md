@@ -2,7 +2,7 @@
 
 ## Status
 
-Last updated: 2026-12-06
+Last updated: 2026-12-11
 
 - Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3722 passed,
   0 failed, 0 ignored.
@@ -69,7 +69,7 @@ Last updated: 2026-12-06
   `lode-html`, including fragment parsing and foreign content; see Robustness below)
 - Fuzzing: **Implemented**. cargo-fuzz targets in `fuzz/`; `lode-fuzz` grammar-aware fuzzer
   (1M+ iterations, 0 failures). CI jobs `fuzz-smoke` and `fuzz-libfuzzer`.
-- WPT CSS reftests (vendored subset, pass-count floor): **Implemented** (1000 tests, 804 pass; see
+- WPT CSS reftests (vendored subset, pass-count floor): **Implemented** (1000 tests, 810 pass; see
   WPT below)
 - CI workflow (`.github/workflows/ci.yml`: fmt, clippy, test, deny, independence check):
   **Implemented**
@@ -253,11 +253,11 @@ compliance is claimed.
   (`maxDifference` and `totalPixels` upper bounds are honoured, lower bounds are not). Four worker
   threads, one engine each; a panic in the engine fails that test only.
 - Gate: `tests/wpt/expected-pass.txt` lists the passing tests. The test fails if a listed test
-  fails, or if fewer than `BASELINE` (804) pass; newly passing tests are printed. After a fix run
+  fails, or if fewer than `BASELINE` (810) pass; newly passing tests are printed. After a fix run
   `LODE_WPT_UPDATE=1 cargo test -p lodestone --test wpt_css -- --nocapture` and raise `BASELINE`
   (never lower it). `LODE_WPT_VERBOSE=1` lists every failure with its pixel difference.
 - Run time: about 40 to 50 s in the debug profile on a loaded 4-core machine (slow tests are listed).
-- Result (2026-12-11): 804 of 1000 pass. History: 336 when the harness landed; 420 after XHTML
+- Result (2026-12-11): 810 of 1000 pass. History: 336 when the harness landed; 420 after XHTML
   parsing and the table fixes (wave 35); 625 after wave 36, mostly from rounding font ascent,
   descent and line gap to whole px (boxes under `line-height: normal` text no longer sit at
   fractional positions, whose anti-aliased edges differed between test and reference). 636 after
@@ -274,7 +274,9 @@ compliance is claimed.
   (`justify-content` with negative free space, flex percentage sizing, floating flex and grid
   containers; hanging spaces, `text-transform` parts, glue around atomic inlines). 804 after
   wave 43 (box edges and border widths snapped to whole device pixels: abutting boxes and a
-  border over its own background no longer blend at a fractional position).
+  border over its own background no longer blend at a fractional position). 810 after wave 44
+  (`aspect-ratio` on flex and grid items, `flex-basis: content` from a definite cross size, and a
+  grid item's content-based minimum keeping its definite `width`).
 
   | Directory | Pass / total |
   |---|---|
@@ -303,7 +305,7 @@ compliance is claimed.
   | css/css-flexbox | 33 / 37 |
   | css/css-grid | 19 / 37 |
   | css/css-position | 17 / 37 |
-  | css/css-sizing | 19 / 37 |
+  | css/css-sizing | 25 / 37 |
   | css/css-text | 28 / 37 |
   | css/css-transforms | 26 / 37 |
   | css/css-values | 21 / 37 |
