@@ -675,6 +675,7 @@ css/css-grid/subgrid/writing-directions-002.html
 css/css-position/overlay/backdrop-outside-top-layer.html
 css/css-position/position-absolute-center-001.html
 css/css-position/position-absolute-center-003.html
+css/css-position/position-absolute-fit-content.html
 css/css-position/position-absolute-in-inline-004.html
 css/css-position/position-absolute-in-inline-005.html
 css/css-position/position-absolute-in-inline-006.html
@@ -708,6 +709,8 @@ css/css-sizing/aspect-ratio/percentage-resolution-002.html
 css/css-sizing/aspect-ratio/replaced-element-001.html
 css/css-sizing/aspect-ratio/replaced-element-012.html
 css/css-sizing/aspect-ratio/zero-or-infinity-003.html
+css/css-sizing/div-max-content-orthogonal-block-size.tentative.html
+css/css-sizing/div-min-content-block-size.tentative.html
 css/css-sizing/fit-content-length-percentage-001.html
 css/css-sizing/fit-content-length-percentage-003.html
 css/css-sizing/fit-content-length-percentage-015.html

@@ -512,6 +512,15 @@ struct Geometry {
     mb: f32,
     min_h: f32,
     max_h: Option<f32>,
+    /// The block-axis intrinsic keywords of `height`, `min-height` and `max-height`, applied
+    /// to the used height once the content's block size is known (see
+    /// [`Geometry::keyword_height`]); ignored unless `keyword_block`.
+    height_kw: SizeKeyword,
+    min_h_kw: SizeKeyword,
+    max_h_kw: SizeKeyword,
+    /// The block flow decides this box's block size, so the keywords above apply (not a
+    /// flex or grid item, a table box or cell, or a replaced box).
+    keyword_block: bool,
     /// The used content height when it is definite.
     specified_height: Option<f32>,
     is_flex: bool,
@@ -539,6 +548,45 @@ impl Geometry {
     fn clamp_h(&self, h: f32) -> f32 {
         let h = self.max_h.map_or(h, |m| h.min(m));
         finite(h.max(self.min_h))
+    }
+
+    /// Whether a block-axis intrinsic keyword applies to this box's used height (see
+    /// [`Geometry::keyword_height`]).
+    fn has_intrinsic_height(&self) -> bool {
+        self.keyword_block
+            && (self.height_kw.is_intrinsic()
+                || self.min_h_kw.is_intrinsic()
+                || self.max_h_kw.is_intrinsic())
+    }
+
+    /// The used content height of a box with a preferred `height` of `height`, once its
+    /// block-axis intrinsic keywords apply: `content` is the content's block size, which is the
+    /// `fit-content` block size of a block container (its min-content block size is its
+    /// max-content block size, CSS Box Sizing 3 §3.2), and therefore also what `min-content`
+    /// and `max-content` give there. `max-height` caps the preferred size and then
+    /// `min-height` floors it (CSS 2.1 §10.7).
+    fn keyword_height(&self, height: f32, content: f32) -> f32 {
+        if !self.has_intrinsic_height() {
+            return height;
+        }
+        let content = finite(content);
+        let mut h = if self.height_kw.is_intrinsic() {
+            self.clamp_h(content)
+        } else {
+            height
+        };
+        // The maximum applies first and then the minimum, which wins when the two conflict.
+        h = if self.max_h_kw.is_intrinsic() {
+            h.min(content)
+        } else {
+            self.max_h.map_or(h, |m| h.min(m))
+        };
+        h = if self.min_h_kw.is_intrinsic() {
+            h.max(content)
+        } else {
+            h.max(self.min_h)
+        };
+        non_negative(h)
     }
 }
 
@@ -574,6 +622,7 @@ fn geometry(
     flow: Flow,
     intr: Option<Intrinsic>,
     adjoin: Adjoin,
+    replaced: bool,
 ) -> Geometry {
     let is_root = !matches!(flow, Flow::Normal);
     let h = horizontal(style, cb, flow, intr);
@@ -625,6 +674,20 @@ fn geometry(
     });
     let max_h = stretch(k.max_height).or_else(|| hsize(style.max_height));
     let hsize = |v: LengthPercentageAuto| stretch(k.height).or_else(|| hsize(v));
+    let is_flex = matches!(style.display, Display::Flex | Display::InlineFlex);
+    let is_grid = matches!(style.display, Display::Grid | Display::InlineGrid);
+    let is_table = style.display.is_table();
+    // The block-axis intrinsic keywords take the content's block size, which a box whose block
+    // size the block flow decides has (not a flex or grid item, a table box or cell, or a
+    // replaced box: their own algorithm decides the size).
+    let keyword_block = !replaced
+        && !is_flex
+        && !is_grid
+        && !is_table
+        && matches!(
+            flow,
+            Flow::Normal | Flow::Root | Flow::Float { .. } | Flow::Abs(_) | Flow::Atomic { .. }
+        );
     let mut g = Geometry {
         h,
         pt,
@@ -635,10 +698,14 @@ fn geometry(
         mb,
         min_h,
         max_h,
+        height_kw: k.height,
+        min_h_kw: k.min_height,
+        max_h_kw: k.max_height,
+        keyword_block,
         specified_height: None,
-        is_flex: matches!(style.display, Display::Flex | Display::InlineFlex),
-        is_grid: matches!(style.display, Display::Grid | Display::InlineGrid),
-        is_table: style.display.is_table(),
+        is_flex,
+        is_grid,
+        is_table,
         table_height: None,
         ratio_grow: false,
         separated_top: false,
@@ -663,6 +730,9 @@ fn geometry(
     if let Some(r) = style.aspect_ratio
         && g.specified_height.is_none()
         && !g.is_table
+        // A `height` keyword that layout applies is not `auto`: the ratio does not derive
+        // the height.
+        && !(keyword_block && k.height.is_intrinsic())
         && matches!(
             flow,
             Flow::Normal | Flow::Atomic { .. } | Flow::Float { .. } | Flow::Flex { .. }
@@ -1363,7 +1433,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             },
             (_, f) => f,
         };
-        let mut g = geometry(&b.style, cb, flow, intr, adjoin);
+        let mut g = geometry(&b.style, cb, flow, intr, adjoin, replaced.is_some());
         if let Some(nat) = replaced {
             self.replaced_height(&b.style, nat, cb, flow, &mut g);
         }
@@ -2282,6 +2352,31 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
             _ => height,
         };
+        // The block-axis intrinsic keywords use the content's block size: the height the box
+        // would have with `height: auto` (a block formatting context as tall as its floats,
+        // size containment ignoring the content), before `min-height` / `max-height` apply
+        // (CSS Box Sizing 3 §3.2).
+        let height = if g.has_intrinsic_height() {
+            let content_h = if contained {
+                0.0
+            } else {
+                let mut h = if g.separated_bottom {
+                    finite(cursor + pending.resolve() - content_y)
+                } else {
+                    // The last child's bottom margin collapses out of the box.
+                    finite(cursor - content_y)
+                };
+                if let Some(bottom) = floats_bottom
+                    && g.specified_height.is_none()
+                {
+                    h = finite(h.max(finite(bottom - content_y)));
+                }
+                non_negative(h)
+            };
+            g.keyword_height(height, content_h)
+        } else {
+            height
+        };
         let border_y = finite(content_y - g.bt - g.pt);
         let dims = dimensions(g, border_y, non_negative(height));
         self.finish(b, dims, st, g, (margin_out, false))
@@ -2523,9 +2618,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let min_h = vsz(style.min_height).unwrap_or(0.0);
         let max_h = vsz(style.max_height);
         let clamp_h = |h: f32| finite(max_h.map_or(h, |m| h.min(m)).max(min_h));
+        // A `height` keyword is a preferred size of its own (the content's block size, see
+        // [`Geometry::keyword_height`]), not `auto`: it is not stretched between two offsets
+        // and no `aspect-ratio` derives it.
+        let height_kw = style.size_keywords.height.is_intrinsic();
         let mut height = vsz(style.height).map(clamp_h);
         // An auto height that is not stretched between two offsets follows from the used width.
-        if height.is_none() && !(top.is_some() && bottom.is_some()) {
+        if height.is_none() && !height_kw && !(top.is_some() && bottom.is_some()) {
             height =
                 crate::aspect::abs_height_from_width(style, width, hedges, vedges).map(clamp_h);
         }
@@ -2541,7 +2640,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
             _ => (mt.unwrap_or(0.0), mb.unwrap_or(0.0)),
         };
-        if let (None, Some(t), Some(bt)) = (height, top, bottom) {
+        if let (None, Some(t), Some(bt)) = (height, top, bottom)
+            && !height_kw
+        {
             // Auto height between two offsets stretches to fill the containing block.
             height = Some(clamp_h(non_negative(cbh - t - bt - mt - mb - vedges)));
         }

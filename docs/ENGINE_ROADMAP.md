@@ -1624,13 +1624,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   against the containing block and as a border-box length under `box-sizing: border-box`) the same way.
   On `min-width` they are floors, on `max-width` caps. A keyword replaces the shrink-to-fit width of an
   `inline-block`. `auto`, negative lengths, `fit-content(auto)`, `fit-content()` and the prefixed
-  `-webkit-` / `-moz-` forms are invalid. On `height` the intrinsic keywords compute to `auto`
-  (Box Sizing 3 §5.1), on `min-height` to `auto` and on `max-height` to `none`: they parse and have
-  no effect. In an intrinsic contribution (an ancestor's shrink-to-fit) `fit-content` and
-  `fit-content(%)` act as `auto`, as the available space is unknown. **Not supported:** grid items,
-  table boxes and cells, and absolutely positioned boxes treat the keywords as `auto` / `0` /
-  `none`; flex items honour them on `width`, `min-width` and `max-width` (row main size, column
-  cross size) but not on `flex-basis`.
+  `-webkit-` / `-moz-` forms are invalid. On the block axis (`height`, `min-height`,
+  `max-height`) all four keywords take the content's block size (CSS Box Sizing 3 §3.2: the
+  min-content block size of a block container is its max-content one, so `fit-content` and
+  `fit-content(L)` are the same size there), applied once the content is laid out: a preferred
+  `height` of that size (the `top` / `bottom` stretch does not apply), a cap on `max-height` and
+  a floor on `min-height`. Block flow, floats, out-of-flow boxes and `inline-block` boxes apply
+  them; flex items, grid items, table boxes and cells and replaced boxes treat them as `auto` /
+  `0` / `none`. In an intrinsic contribution (an ancestor's shrink-to-fit) `fit-content` and
+  `fit-content(%)` act as `auto`, as the available space is unknown. A descendant's percentage
+  height resolves against the height before these keywords clamp it (there is no second layout).
+  **Not supported:** flex items honour the keywords on `width`, `min-width` and `max-width`
+  (row main size, column cross size) but not on `flex-basis`.
 - `stretch` and `stretch(<length-percentage>)` on `height`, `min-height` and `max-height` (and
   through the logical `block-size` forms; CSS Box Sizing 3 §3.2, Box Sizing 4 §4.2):
   **Implemented for block boxes in normal flow.** The stretch-fit size is the argument (or the

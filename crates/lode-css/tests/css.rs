@@ -5650,17 +5650,52 @@ fn size_keywords_reject_invalid_input() {
 }
 
 #[test]
-fn size_keywords_compute_as_auto_on_the_block_axis() {
-    let s = one("height: 5px; min-height: 5px; max-height: 5px;\
-         height: min-content; min-height: max-content; max-height: fit-content(10px)");
+fn size_keywords_are_stored_on_the_block_axis() {
+    let k = |p: &str, v: &str| {
+        let s = one(&format!("{p}: {v}"));
+        match p {
+            "height" => (s.height, s.size_keywords.height),
+            "min-height" => (s.min_height, s.size_keywords.min_height),
+            _ => (s.max_height, s.size_keywords.max_height),
+        }
+    };
+    for p in ["height", "min-height", "max-height"] {
+        assert_eq!(
+            k(p, "min-content"),
+            (LengthPercentageAuto::Auto, SizeKeyword::MinContent),
+            "{p}"
+        );
+        assert_eq!(
+            k(p, "MAX-Content"),
+            (LengthPercentageAuto::Auto, SizeKeyword::MaxContent),
+            "{p}"
+        );
+        assert_eq!(
+            k(p, "fit-content"),
+            (LengthPercentageAuto::Auto, SizeKeyword::FitContent),
+            "{p}"
+        );
+        assert_eq!(
+            k(p, "fit-content(10px)"),
+            (
+                LengthPercentageAuto::Auto,
+                SizeKeyword::FitContentLp(LengthPercentage::Px(10.0))
+            ),
+            "{p}"
+        );
+    }
+    // The computed value keeps the keyword (the length field is `auto` / `none`).
+    let s = one("height: fit-content; min-height: max-content; max-height: min-content");
     assert_eq!(s.height, LengthPercentageAuto::Auto);
     assert_eq!(s.min_height, LengthPercentageAuto::Auto);
     assert_eq!(s.max_height, LengthPercentageAuto::Auto);
-    assert!(!s.size_keywords.any(), "nothing is stored for heights");
-    assert_eq!(
-        one("height: fit-content").height,
-        LengthPercentageAuto::Auto
-    );
+    assert_eq!(s.size_keywords.height, SizeKeyword::FitContent);
+    assert_eq!(s.size_keywords.min_height, SizeKeyword::MaxContent);
+    assert_eq!(s.size_keywords.max_height, SizeKeyword::MinContent);
+    // A later length replaces the keyword.
+    let s = one("height: fit-content; height: 10px");
+    assert_eq!(s.height, LengthPercentageAuto::Px(10.0));
+    assert_eq!(s.size_keywords.height, SizeKeyword::None);
     // Invalid keyword forms are still invalid on heights.
     assert_eq!(
         one("height: 3px; height: fit-content(auto)").height,
@@ -5740,13 +5775,13 @@ fn stretch_parses_on_the_block_axis() {
         one("block-size: stretch").size_keywords.height,
         SizeKeyword::Stretch
     );
-    // A later value replaces the keyword, and the intrinsic keywords are still not stored.
+    // A later value replaces the keyword.
     let s = one("height: stretch; height: 10px");
     assert_eq!(s.size_keywords.height, SizeKeyword::None);
     assert_eq!(s.height, LengthPercentageAuto::Px(10.0));
     assert_eq!(
         one("height: min-content").size_keywords.height,
-        SizeKeyword::None
+        SizeKeyword::MinContent
     );
 }
 
@@ -5796,6 +5831,15 @@ fn stretch_serializes_as_computed() {
     assert_eq!(get("height"), "stretch");
     assert_eq!(get("min-height"), "stretch(32px)");
     assert_eq!(get("max-height"), "stretch(10%)");
+}
+
+#[test]
+fn block_axis_intrinsic_keywords_serialize_as_computed() {
+    let s = one("height: fit-content; min-height: max-content; max-height: fit-content(2em)");
+    let get = |name| computed_property_value(&s, name, None).unwrap();
+    assert_eq!(get("height"), "fit-content");
+    assert_eq!(get("min-height"), "max-content");
+    assert_eq!(get("max-height"), "fit-content(32px)");
 }
 
 // ---------- clip-path ----------
