@@ -31,9 +31,11 @@
 //!   In a frame's document the same goes through the frame's link rules and `target` (see the
 //!   `frames` module).
 //! - With a frame's document focused (see part 3c in the `frames` module) the scroll keys act
-//!   there: the frame's user-scrollable containers and its own vertical scroll, without
-//!   chaining for Home and End; what the relative keys do not take chains to the page's scroll
-//!   containers around the `<iframe>` and the page.
+//!   there: the frame's user-scrollable containers and its own scroll on both axes
+//!   (ArrowLeft / ArrowRight and the horizontal containers for `scroll_x`), without chaining
+//!   for Home and End; what the relative keys do not take chains to the page's scroll
+//!   containers around the `<iframe>` and the page's vertical scroll (the page itself never
+//!   scrolls horizontally, so the horizontal part stops there).
 //!
 //! The ring is the user-agent rule `:focus-visible { outline: 2px solid #1A73E8 }`. No
 //! `FocusChanged` event: the design does not name one; [`View::focused_id`] reports the state.
@@ -325,6 +327,8 @@ impl View {
         match key {
             Key::ArrowDown => self.frame_scroll_by(LINE_PX),
             Key::ArrowUp => self.frame_scroll_by(-LINE_PX),
+            Key::ArrowRight => self.frame_scroll_by_x(LINE_PX),
+            Key::ArrowLeft => self.frame_scroll_by_x(-LINE_PX),
             Key::PageDown => self.frame_scroll_by(page_px),
             Key::PageUp => self.frame_scroll_by(-page_px),
             Key::Space => self.frame_scroll_by(if modifiers.shift { -page_px } else { page_px }),
@@ -358,6 +362,35 @@ impl View {
                 _ => Vec::new(),
             };
             self.key_scroll_by(&chain, rest);
+        }
+    }
+
+    /// Scrolls the focused frame by `dx`; what is left after the frame's horizontal
+    /// containers and its own `scroll_x` goes to the page's containers around the
+    /// `<iframe>` (which may scroll horizontally; the page itself never does, so whatever is
+    /// still left is dropped).
+    fn frame_scroll_by_x(&mut self, dx: f32) {
+        let (rest, changed, iframe) = {
+            let Some(page) = self.page.as_mut() else {
+                return;
+            };
+            let Some((rest, changed)) = page.subframes.key_scroll_by_x(dx) else {
+                return;
+            };
+            if changed {
+                page.frames_stale = true;
+            }
+            (rest, changed, page.subframes.outermost_iframe())
+        };
+        if changed {
+            self.invalidate_frame();
+        }
+        if rest != 0.0 {
+            let chain = match (self.page.as_ref(), iframe) {
+                (Some(page), Some(node)) => page.container_chain(node, false),
+                _ => Vec::new(),
+            };
+            self.scroll_chain(&chain, rest, 0.0);
         }
     }
 

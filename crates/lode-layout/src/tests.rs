@@ -1111,6 +1111,36 @@ fn document_height_covers_content() {
 }
 
 #[test]
+fn document_width_covers_horizontal_overflow() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    // A box's used width fits its containing block, so horizontal overflow comes from a box
+    // that is placed past the viewport's right edge (here an out-of-flow one).
+    d.el(
+        body,
+        "div",
+        ComputedStyle {
+            position: Position::Absolute,
+            width: LPA::Px(1000.0),
+            height: LPA::Px(10.0),
+            inset: Edges {
+                left: LPA::Px(250.0),
+                ..Edges::all(LPA::Auto)
+            },
+            ..block()
+        },
+    );
+    let t = d.layout();
+    assert_eq!(t.document_width, 1250.0);
+    assert_eq!(t.viewport, VIEWPORT);
+    // A document that fits has the viewport's width.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized(100.0));
+    assert_eq!(d.layout().document_width, 800.0);
+}
+
+#[test]
 fn canvas_background_propagates() {
     let blue = Color::rgb(0, 0, 255);
     let green = Color::rgb(0, 255, 0);

@@ -71,6 +71,7 @@ fn list_of(children: Vec<LayoutBox>, size: u32) -> DisplayList {
             height: size,
         },
         document_height: size,
+        document_width: size,
         canvas_background: Color::WHITE,
         scroll_offsets: Default::default(),
     })
@@ -634,6 +635,7 @@ fn a_box_translated_into_view_is_not_culled() {
             height: 100.0,
         },
         document_height: 6000.0,
+        document_width: 100.0,
         canvas_background: Color::WHITE,
         scroll_offsets: Default::default(),
     });

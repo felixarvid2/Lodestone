@@ -1509,16 +1509,20 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   Done (wave 42, I3): header-only `frame-ancestors` is checked against every embedding
   document's origin (`'self'` is the framed document's origin) and supersedes `X-Frame-Options`;
   a blocked frame stays empty and is reported.
-- [ ] `<iframe>` part 3i: horizontal scrolling of a frame: its own `scroll_x` (paint, hit
+- [x] `<iframe>` part 3i: horizontal scrolling of a frame: its own `scroll_x` (paint, hit
   testing, wheel and keys) instead of the frame only scrolling vertically.
-  Notes (wave 43 survey, nothing built): `View` has only `scroll_y` and `InputEvent::WheelAt`
-  carries no modifiers, so Shift+wheel needs an input API addition; the frame scroll keys of
-  part 3c only move vertically. Needed: `scroll_x` on `lode_paint::FrameContent` (`push_frame` translate and visible
-  rect), `FrameDoc`, `FrameHit` and the `FrameSet` hit/wheel/`element_at`/`link_at` paths; a
-  document width for `max_scroll_x` (`LayoutTree` has only `document_height`). Part 3d needs
-  `show_scrollbars` on `FrameEnv`, `make_bar`/`thumb_span` from `scrollbar.rs` made
-  `pub(crate)`, a frame path in `BarDrag` and frame-bar checks in `pointer.rs`, and the root's
-  (else `body`'s) `overflow` read for `hidden | scroll | auto`.
+  Done: `LayoutTree::document_width` (the right edge of the content's scrollable overflow,
+  since a box's used width fits its containing block) and `FrameDoc::max_scroll_x`; the frame's `scroll_x`
+  is clamped after every layout and used by `FrameSet::paint_map` (`FrameContent::scroll_x`,
+  painted as a whole-px translation), every frame hit path, `apply_sticky` and the wheel; the
+  wheel now scrolls the frame on both axes, and ArrowLeft / ArrowRight scroll the frame's
+  horizontal containers and then its own `scroll_x`, chaining to the page's containers around
+  the `<iframe>` (the page itself never scrolls horizontally); the frame's viewport also gets a
+  horizontal overlay bar at the bottom edge (`scrollbar_press` / drag on `scroll_x`), with a
+  corner beside the vertical one and ports that follow both scroll offsets; Tab and find reveal
+  a rect horizontally in the frame too. 12 tests in
+  `crates/lodestone/tests/iframes_horizontal.rs`, a `document_width` layout test and the
+  `document_width` field on the layout tree's test literals.
 - [x] WPT CSS reftest harness.
   Done: `crates/lodestone/tests/wpt_css.rs` renders a vendored 1000-test subset of WPT CSS
   reftests (`tests/wpt/`, WPT commit 5897dd7e, BSD-3-Clause, refresh with `tests/wpt/vendor.py`)

@@ -57,6 +57,7 @@ fn list(root: LayoutBox) -> DisplayList {
             height: 100.0,
         },
         document_height: 100.0,
+        document_width: 100.0,
         canvas_background: Color::WHITE,
         scroll_offsets: Default::default(),
     })
@@ -275,6 +276,7 @@ fn deeply_nested_contexts_do_not_overflow_the_stack() {
             height: 100.0,
         },
         document_height: 100.0,
+        document_width: 100.0,
         canvas_background: Color::WHITE,
         scroll_offsets: Default::default(),
     };
