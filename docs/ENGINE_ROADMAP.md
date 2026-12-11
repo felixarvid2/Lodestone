@@ -1026,7 +1026,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   then its floats in tree order (each as if it were a stacking context, so a float's own nested floats
   and blocks paint inside it while its positioned descendants go to the enclosing context), then the
   inline content (text, markers, atomic inlines, outlines); hit testing follows. A float inside a
-  clipping block stays clipped. Rectangle backgrounds snap to device pixels (as clip edges do).
+  clipping block stays clipped. Rectangle backgrounds and square-cornered borders snap their box
+  edges to device pixels (as clip edges do; see "Border styles").
   Flex and grid items paint atomically like inline blocks at step 7 (Flexbox 1 §4.2, Grid 1 §5.4), in order-modified order, over the block backgrounds of in-flow siblings; a float that is a stacking context (opacity, transform, ...) or positioned paints with the
   layer 0 boxes, as the spec says; outlines paint with the inline content of their box, not above
   everything (step 10). A positioned box with
@@ -1394,7 +1395,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the width, filled even-odd). When all four sides agree the pattern runs unbroken round the
   corners; when sides differ in colour, style or width each side's pattern is cut to its own
   mitre trapezoid (the diagonal from the outer to the inner corner), so patterns of different
-  sides meet on that diagonal and may be out of phase there. **Deviations:** `groove`, `ridge`,
+  sides meet on that diagonal and may be out of phase there. A square-cornered border's outer and
+  inner box edges snap to the nearest device pixel, each edge on its own, so a border and the
+  background rectangle of its box, or of a box that shares an edge with it, cover the same device
+  pixels (no antialiased seam or uncovered fringe); the painted widths can therefore differ from
+  the layout widths by one device pixel, and a border narrower than one device pixel may paint
+  nothing. Rounded corners, gradients, images, shadows, bullets and text decoration lines keep exact
+  geometry and are antialiased. **Deviations:** `groove`, `ridge`,
   `inset` and `outset` are parsed but painted solid (no shading), also on rounded corners; at
   most 10 000 dashes or dots per side (per border when rounded), beyond that it is solid; a
   double border under 3px is solid.
