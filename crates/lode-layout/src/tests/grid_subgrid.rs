@@ -438,3 +438,266 @@ fn a_subgrid_without_a_parent_is_a_plain_auto_grid() {
     let t = d.layout();
     near(rect(&t, n[0]), (0.0, 0.0, 30.0, 5.0));
 }
+
+// ------------------------------------------------------------------------------ track sizing
+
+#[test]
+fn a_column_subgrid_contributes_per_track_to_auto_parent_tracks() {
+    // The parent's columns are `auto`, so they are sized by what a subgrid's items need in
+    // each track (§11.5 through the subgrid), not by the subgrid's whole intrinsic width.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        gd(|s| {
+            // `start` keeps the `auto` tracks at their content sizes (no stretching).
+            s.justify_content = lode_css::JustifyContent::Start;
+            s.grid_template_columns = vec![auto(), auto()];
+        }),
+    );
+    let s = d.el(
+        c,
+        "div",
+        it(|s| {
+            subgrid_columns()(s);
+            s.grid_column = GridPlacement {
+                start: line(1),
+                end: span(2),
+            };
+        }),
+    );
+    let a = d.el(s, "div", item(100.0, 10.0));
+    let b = d.el(s, "div", item(20.0, 10.0));
+    let t = d.layout();
+    near(rect(&t, a), (0.0, 0.0, 100.0, 10.0));
+    near(rect(&t, b), (100.0, 0.0, 20.0, 10.0));
+}
+
+#[test]
+fn a_column_subgrid_contributes_its_own_edges_to_the_edge_tracks() {
+    // The subgrid has 20px of left and 10px of right padding: the parent's edge tracks grow
+    // by them, and the subgrid's own tracks take them off again (CSS Grid 2 §9), so its
+    // content starts at its padding edge.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        gd(|s| {
+            // `start` keeps the `auto` tracks at their content sizes (no stretching).
+            s.justify_content = lode_css::JustifyContent::Start;
+            s.grid_template_columns = vec![auto(), auto()];
+        }),
+    );
+    let s = d.el(
+        c,
+        "div",
+        it(|s| {
+            subgrid_columns()(s);
+            s.padding.left = LP::Px(20.0);
+            s.padding.right = LP::Px(10.0);
+            s.grid_column = GridPlacement {
+                start: line(1),
+                end: span(2),
+            };
+        }),
+    );
+    let a = d.el(s, "div", item(100.0, 10.0));
+    let b = d.el(s, "div", item(30.0, 10.0));
+    let t = d.layout();
+    near(rect(&t, a), (20.0, 0.0, 100.0, 10.0));
+    near(rect(&t, b), (120.0, 0.0, 30.0, 10.0));
+}
+
+#[test]
+fn a_subgrids_edges_size_an_empty_edge_track() {
+    // Nothing of the subgrid starts in its first track, but its 25px of left padding still
+    // needs room there.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        gd(|s| {
+            // `start` keeps the `auto` tracks at their content sizes (no stretching).
+            s.justify_content = lode_css::JustifyContent::Start;
+            s.grid_template_columns = vec![auto(), auto()];
+        }),
+    );
+    let s = d.el(
+        c,
+        "div",
+        it(|s| {
+            subgrid_columns()(s);
+            s.padding.left = LP::Px(25.0);
+            s.grid_column = GridPlacement {
+                start: line(1),
+                end: span(2),
+            };
+        }),
+    );
+    let b = d.el(
+        s,
+        "div",
+        it(|s| {
+            s.width = LPA::Px(40.0);
+            s.height = LPA::Px(10.0);
+            s.grid_column = GridPlacement {
+                start: line(2),
+                end: span(1),
+            };
+        }),
+    );
+    let t = d.layout();
+    near(rect(&t, b), (25.0, 0.0, 40.0, 10.0));
+}
+
+#[test]
+fn nested_column_subgrids_contribute_per_track() {
+    // The outer and the inner subgrid span both of the parent's `auto` columns: the parent's
+    // tracks are sized by the innermost items, one track each.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        gd(|s| {
+            // `start` keeps the `auto` tracks at their content sizes (no stretching).
+            s.justify_content = lode_css::JustifyContent::Start;
+            s.grid_template_columns = vec![auto(), auto()];
+        }),
+    );
+    let outer = d.el(
+        c,
+        "div",
+        it(|s| {
+            subgrid_columns()(s);
+            s.grid_column = GridPlacement {
+                start: line(1),
+                end: span(2),
+            };
+        }),
+    );
+    let inner = d.el(
+        outer,
+        "div",
+        it(|s| {
+            subgrid_columns()(s);
+            s.grid_column = GridPlacement {
+                start: line(1),
+                end: span(2),
+            };
+        }),
+    );
+    let a = d.el(inner, "div", item(60.0, 10.0));
+    let b = d.el(inner, "div", item(40.0, 10.0));
+    let t = d.layout();
+    near(rect(&t, a), (0.0, 0.0, 60.0, 10.0));
+    near(rect(&t, b), (60.0, 0.0, 40.0, 10.0));
+}
+
+#[test]
+fn auto_tracks_take_the_larger_of_a_subgrid_item_and_a_plain_item() {
+    // The first column holds a plain 80px item and the subgrid's first item (120px): the
+    // column is as wide as the larger one.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        gd(|s| {
+            // `start` keeps the `auto` tracks at their content sizes (no stretching).
+            s.justify_content = lode_css::JustifyContent::Start;
+            s.grid_template_columns = vec![auto(), auto()];
+        }),
+    );
+    let p = d.el(
+        c,
+        "div",
+        it(|s| {
+            s.width = LPA::Px(80.0);
+            s.height = LPA::Px(10.0);
+            s.grid_column = GridPlacement {
+                start: line(1),
+                end: span(1),
+            };
+        }),
+    );
+    let s = d.el(
+        c,
+        "div",
+        it(|s| {
+            subgrid_columns()(s);
+            s.grid_column = GridPlacement {
+                start: line(2),
+                end: span(1),
+            };
+        }),
+    );
+    // The subgrid spans the second column, and its own grid only has that one track; its
+    // items therefore fill it.
+    let a = d.el(s, "div", item(120.0, 10.0));
+    let t = d.layout();
+    near(rect(&t, p), (0.0, 0.0, 80.0, 10.0));
+    near(rect(&t, a), (80.0, 0.0, 120.0, 10.0));
+}
+
+#[test]
+fn a_column_subgrid_keeps_a_definite_parent_track() {
+    // Definite tracks are not sized by their items, so the subgrid's items just fill them.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        gd(|s| s.grid_template_columns = vec![px(50.0), px(30.0)]),
+    );
+    let s = d.el(
+        c,
+        "div",
+        it(|s| {
+            subgrid_columns()(s);
+            s.grid_column = GridPlacement {
+                start: line(1),
+                end: span(2),
+            };
+        }),
+    );
+    let a = d.el(s, "div", fill(10.0));
+    let b = d.el(s, "div", fill(10.0));
+    let t = d.layout();
+    near(rect(&t, a), (0.0, 0.0, 50.0, 10.0));
+    near(rect(&t, b), (50.0, 0.0, 30.0, 10.0));
+}
+
+#[test]
+fn a_column_subgrid_with_more_items_than_the_budget_stays_bounded() {
+    // 600 items of one subgrid: past MAX_SUBGRID_ITEMS they stop contributing to the
+    // parent's tracks, and everything is still laid out.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        gd(|s| {
+            s.justify_content = lode_css::JustifyContent::Start;
+            s.grid_template_columns = vec![auto()];
+        }),
+    );
+    let s = d.el(
+        c,
+        "div",
+        it(|s| {
+            subgrid_columns()(s);
+            s.grid_column = GridPlacement {
+                start: line(1),
+                end: span(1),
+            };
+        }),
+    );
+    let items: Vec<NodeId> = (0..600).map(|_| d.el(s, "div", item(10.0, 5.0))).collect();
+    let t = d.layout();
+    near(rect(&t, items[0]), (0.0, 0.0, 10.0, 5.0));
+    near(rect(&t, items[599]), (0.0, 2995.0, 10.0, 5.0));
+}

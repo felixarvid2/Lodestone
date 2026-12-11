@@ -159,7 +159,10 @@ In place or being built:
     and `span <name>` counts are clamped to `MAX_GRID_SPAN`. A subgrid sees at most 1000 of the
     parent's line names per axis (`MAX_GRID_LINE_NAMES`, the parent's names within its span),
     inherits at most `MAX_GRID_TRACKS` parent tracks, and expands its own name repeat to at most
-    `MAX_EXPANDED_LINE_NAMES` (10 000) line names. Dense placement restarts its search for
+    `MAX_EXPANDED_LINE_NAMES` (10 000) line names. While a grid sizes its columns it looks at
+    at most 512 items of its nested subgrids (`MAX_SUBGRID_ITEMS`, each placed into at most
+    `MAX_GRID_TRACKS` tracks) and through at most 16 nested subgrids (`MAX_SUBGRID_DEPTH`);
+    what is left over contributes nothing. Dense placement restarts its search for
     every item, but every occupancy check is charged to the same 4 000 000 step work budget
     (`MAX_GRID_WORK`), after which items are put at the cursor and overlap; `auto-fit` collapsing
     is linear in the items and tracks.
