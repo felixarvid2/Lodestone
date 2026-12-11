@@ -221,6 +221,121 @@ fn a_percentage_width_of_a_flex_item_is_the_same_in_rtl() {
     assert_eq!(w(Direction::Rtl), 200.0);
 }
 
+/// The x of an out-of-flow child (every inset `auto`, 100 px wide) of a 800 px flex container
+/// at its static position (the child is the sole flex item of the content box).
+fn abs_static_x(
+    d: Direction,
+    container: impl FnOnce(&mut ComputedStyle),
+    child: impl FnOnce(&mut ComputedStyle),
+) -> f32 {
+    let (doc, _, n) = grid_of(
+        flex(d, |s| {
+            s.position = Position::Relative;
+            container(s);
+        }),
+        vec![it(|s| {
+            s.position = Position::Absolute;
+            s.width = LPA::Px(100.0);
+            s.height = LPA::Px(20.0);
+            child(s);
+        })],
+    );
+    let t = doc.layout();
+    bb(&t, n[0]).x
+}
+
+#[test]
+fn out_of_flow_children_of_a_flex_container_follow_its_direction() {
+    // A sole flex item: the default `justify-content: normal` packs at the main-start, which is
+    // the right edge of an `rtl` row (Flexbox §4.1).
+    near_all(
+        &[
+            abs_static_x(Direction::Ltr, |_| {}, |_| {}),
+            abs_static_x(Direction::Rtl, |_| {}, |_| {}),
+        ],
+        &[0.0, 700.0],
+    );
+    // `justify-content: start` / `end` follow the inline axis (`direction`) for a row; `flex-*`
+    // follow the reversal of the main axis.
+    for j in [JustifyContent::FlexStart, JustifyContent::Start] {
+        let x = abs_static_x(Direction::Rtl, |s| s.justify_content = j, |_| {});
+        assert!(approx(x, 700.0), "{j:?}: {x}");
+    }
+    for j in [JustifyContent::FlexEnd, JustifyContent::End] {
+        let x = abs_static_x(Direction::Rtl, |s| s.justify_content = j, |_| {});
+        assert!(approx(x, 0.0), "{j:?}: {x}");
+    }
+    let x = abs_static_x(
+        Direction::Rtl,
+        |s| s.justify_content = JustifyContent::Center,
+        |_| {},
+    );
+    assert!(approx(x, 350.0), "center: {x}");
+    // `row-reverse` in `rtl` runs left to right, so `flex-start` is the left side there, while
+    // `start` still packs at the inline-start (the right).
+    let row_reverse = |s: &mut ComputedStyle| s.flex_direction = FlexDirection::RowReverse;
+    let x = abs_static_x(
+        Direction::Rtl,
+        |s| {
+            row_reverse(s);
+            s.justify_content = JustifyContent::FlexStart;
+        },
+        |_| {},
+    );
+    assert!(approx(x, 0.0), "row-reverse flex-start: {x}");
+    let x = abs_static_x(
+        Direction::Rtl,
+        |s| {
+            row_reverse(s);
+            s.justify_content = JustifyContent::Start;
+        },
+        |_| {},
+    );
+    assert!(approx(x, 700.0), "row-reverse start: {x}");
+    // A column's cross axis starts at the right in `rtl`, for `align-self` too.
+    for a in [AlignItems::FlexStart, AlignItems::Start] {
+        let x = abs_static_x(
+            Direction::Rtl,
+            |s| {
+                s.flex_direction = FlexDirection::Column;
+                s.align_items = a;
+            },
+            |_| {},
+        );
+        assert!(approx(x, 700.0), "{a:?}: {x}");
+    }
+    for a in [AlignItems::FlexEnd, AlignItems::End] {
+        let x = abs_static_x(
+            Direction::Rtl,
+            |s| {
+                s.flex_direction = FlexDirection::Column;
+                s.align_items = a;
+            },
+            |_| {},
+        );
+        assert!(approx(x, 0.0), "{a:?}: {x}");
+    }
+    let x = abs_static_x(
+        Direction::Rtl,
+        |s| {
+            s.flex_direction = FlexDirection::Column;
+            s.align_items = AlignItems::Center;
+        },
+        |_| {},
+    );
+    assert!(approx(x, 350.0), "column center: {x}");
+    // The child's own `align-self` wins over `align-items`.
+    let x = abs_static_x(
+        Direction::Rtl,
+        |s| {
+            s.flex_direction = FlexDirection::Column;
+            s.align_items = AlignItems::FlexStart;
+        },
+        |s| s.align_self = Some(AlignItems::FlexEnd),
+    );
+    assert!(approx(x, 0.0), "align-self flex-end: {x}");
+}
+
 // -------------------------------------------------------------------------------------- grid
 
 fn grid_rect(

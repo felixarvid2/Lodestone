@@ -1740,10 +1740,16 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   §5.5). `balance_lines` now returns the winning trial's markers and `position: relative`
   inline containing blocks with its lines; the unbalanced layout's are used when `balance` does
   not apply.
-- [ ] Follow-ups from wave 40, part 5b: static positions of out-of-flow children of
+- [x] Follow-ups from wave 40, part 5b: static positions of out-of-flow children of
   right-to-left flex containers. `StaticAlign` takes the start of the free space as `0.0`, so
   `direction: rtl` (and `row-reverse`) place a child at the wrong end; it is documented as
   taken as `ltr` in the roadmap.
+  Done (wave 48): `static_fractions` places the sole flex item of an `rtl` container at the
+  right end for `justify-content` `flex-start` / `start` (a row's main-start) and for
+  `align-items` / `align-self` `flex-start` / `start` (a column's cross-start), on the left
+  for `flex-end` / `end`, and keeps `start` / `end` on the inline axis when `row-reverse`
+  reverses the main axis; `Stretch` / `Baseline` fall back to `flex-start`. The fractions are
+  physical (0 left / top) again.
 - [ ] Follow-ups from wave 40, part 5c: subgrid (`grid-template-rows: subgrid` and
   `grid-template-columns: subgrid`, with `repeat(auto-fill, ...)` between line names). The
   declarations are dropped today, so a grid's subgrid child is a plain grid; this is the

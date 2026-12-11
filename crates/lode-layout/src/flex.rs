@@ -102,39 +102,103 @@ use crate::translate;
 /// The fractions of the free space before the static position of an out-of-flow child `child`
 /// of the flex container with style `container`, in the horizontal and vertical axis (CSS
 /// Flexbox 1 §4.1: the child is the sole flex item, aligned by `justify-content` in the main
-/// axis and `align-self` in the cross axis; 0 is the start, 1 the end of the content box).
-/// Deviation: like the flex layout itself it takes `direction` as `ltr`.
+/// axis and `align-self` in the cross axis; 0 is the left / top edge of the content box, 1 the
+/// right / bottom one).
 pub(crate) fn static_fractions(container: &ComputedStyle, child: &ComputedStyle) -> (f32, f32) {
     let row = matches!(
         container.flex_direction,
         FlexDirection::Row | FlexDirection::RowReverse
     );
-    let reversed = matches!(
+    let rtl = container.direction == lode_css::Direction::Rtl;
+    // Main-start is at the far end: `row-reverse` / `column-reverse`, or a row in an `rtl`
+    // container (but not both: `row-reverse` in `rtl` runs left to right).
+    let main_reverse = matches!(
         container.flex_direction,
         FlexDirection::RowReverse | FlexDirection::ColumnReverse
-    );
-    let flipped = |v: f32, on: bool| if on { 1.0 - v } else { v };
-    // `space-between` and the like place one item at the start; `flex-*` follow the reversal
-    // of the main axis, `start` / `end` do not.
+    ) != (row && rtl);
+    let wrap_reverse = container.flex_wrap == FlexWrap::WrapReverse;
+    // `space-between` and the like place one item at the start. `flex-*` follow the reversal
+    // of the main axis; `start` / `end` follow the container's inline axis for a row, which
+    // `direction` flips, and its block axis for a column, which it does not.
     let main = match container.justify_content {
         JustifyContent::Center | JustifyContent::SpaceAround | JustifyContent::SpaceEvenly => 0.5,
-        JustifyContent::FlexEnd => flipped(1.0, reversed),
-        JustifyContent::End => 1.0,
-        JustifyContent::Start => 0.0,
+        JustifyContent::FlexEnd => {
+            if main_reverse {
+                0.0
+            } else {
+                1.0
+            }
+        }
+        JustifyContent::Start => {
+            if row && rtl {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        JustifyContent::End => {
+            if row && rtl {
+                0.0
+            } else {
+                1.0
+            }
+        }
         JustifyContent::Normal
         | JustifyContent::Stretch
         | JustifyContent::FlexStart
-        | JustifyContent::SpaceBetween => flipped(0.0, reversed),
+        | JustifyContent::SpaceBetween => {
+            if main_reverse {
+                1.0
+            } else {
+                0.0
+            }
+        }
     };
-    let wrap_reverse = container.flex_wrap == FlexWrap::WrapReverse;
+    // The cross axis of a row is vertical: `start` / `end` are the block start / end, and only
+    // `wrap-reverse` swaps `flex-start` with `flex-end`. The cross axis of a column is
+    // horizontal: cross-start is the inline-start (the right in `rtl`) and `wrap-reverse`
+    // swaps it, while `start` / `end` stay on the inline side.
+    // Whether the cross-start of a column is its left side (the vertical cross axis always
+    // starts at the top).
+    let start_left = if wrap_reverse { rtl } else { !rtl };
     let cross = match child.align_self.unwrap_or(container.align_items) {
         AlignItems::Center => 0.5,
-        AlignItems::FlexEnd => flipped(1.0, wrap_reverse),
-        AlignItems::End => 1.0,
-        AlignItems::Start => 0.0,
+        AlignItems::FlexEnd => {
+            if row {
+                if wrap_reverse { 0.0 } else { 1.0 }
+            } else if start_left {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        AlignItems::End => {
+            if row {
+                1.0
+            } else if rtl {
+                0.0
+            } else {
+                1.0
+            }
+        }
+        AlignItems::Start => {
+            if row {
+                0.0
+            } else if rtl {
+                1.0
+            } else {
+                0.0
+            }
+        }
         // `stretch` and `baseline` fall back to `flex-start`.
         AlignItems::FlexStart | AlignItems::Stretch | AlignItems::Baseline => {
-            flipped(0.0, wrap_reverse)
+            if row {
+                if wrap_reverse { 1.0 } else { 0.0 }
+            } else if start_left {
+                0.0
+            } else {
+                1.0
+            }
         }
     };
     if row { (main, cross) } else { (cross, main) }
