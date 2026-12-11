@@ -36,10 +36,11 @@
 //! track it scrolls one visible size toward the press. Wheel and key input is unchanged.
 //! [`View::scrollbars`] reports the geometry.
 //!
-//! **Frames.** An `<iframe>` document paints its own viewport bar at the right edge of the
-//! frame's content box and a bar for each of its scroll containers (see `frames`); the page's
-//! bars are hit first, then each frame's bars from the outermost inward. A bar is identified by
-//! the [`BarHit`] (the iframe path and the scroll container).
+//! **Frames.** An `<iframe>` document paints its own viewport bars at the right and bottom
+//! edges of the frame's content box (when its document is taller and wider) and a bar for each
+//! of its scroll containers (see `frames`); the page's bars are hit first, then each frame's
+//! bars from the outermost inward. A bar is identified by the [`BarHit`] (the iframe path and
+//! the scroll container).
 
 use std::collections::HashMap;
 

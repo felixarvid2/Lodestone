@@ -779,7 +779,10 @@ impl ListBuilder {
     fn push_frame(&mut self, content: Rect, frame: &FrameContent) {
         let (Some(area), true) = (
             Extent::of_rect(content),
-            content.width > 0.0 && content.height > 0.0 && frame.scroll_y.is_finite(),
+            content.width > 0.0
+                && content.height > 0.0
+                && frame.scroll_y.is_finite()
+                && frame.scroll_x.is_finite(),
         ) else {
             return;
         };
@@ -796,13 +799,13 @@ impl ListBuilder {
             0.0,
             0.0,
             1.0,
-            content.x.round(),
+            (content.x - frame.scroll_x).round(),
             (content.y - frame.scroll_y).round(),
         ];
         self.push_transform(matrix);
         // The group covers the visible region of the nested document.
         let visible = Rect {
-            x: 0.0,
+            x: frame.scroll_x,
             y: frame.scroll_y,
             width: content.width,
             height: content.height,
@@ -1545,9 +1548,12 @@ pub struct FrameContent {
     pub items: Vec<DisplayItem>,
     /// The nested document's canvas colour, filled behind its items.
     pub background: Color,
-    /// The nested document's scroll offset: the frame shows the region of its document that
-    /// starts this far down.
+    /// The nested document's vertical scroll offset: the frame shows the region of its document
+    /// that starts this far down.
     pub scroll_y: f32,
+    /// The nested document's horizontal scroll offset: the frame shows the region of its
+    /// document that starts this far right.
+    pub scroll_x: f32,
 }
 
 /// The nested documents to paint into `<iframe>` boxes, by the iframe element.
@@ -1564,8 +1570,9 @@ pub fn build_display_list_with_images(
 /// [`build_display_list_with_images`] that also paints nested documents into the content boxes
 /// of `<iframe>` elements: for a visible iframe box with an entry in `frames`, the content box
 /// is clipped, filled with the frame's canvas colour and the frame's items are painted inside,
-/// moved so that the frame's scroll position is at the top-left of the content box (the shift is
-/// rounded to whole px so that the frame's text stays sharp). The frame is one offscreen group
+/// moved so that the frame's scroll position (`scroll_x`, `scroll_y`) is at the top-left of the
+/// content box (the shift is rounded to whole px so that the frame's text stays sharp). The
+/// frame is one offscreen group
 /// (a translation, see [`DisplayItem::PushTransform`]). Hit targets of the frame's content are
 /// not recorded: a hit inside the box is a hit on the iframe element.
 pub fn build_display_list_with_frames(
@@ -6994,6 +7001,7 @@ mod tests {
                 height: 100.0,
             },
             document_height: 100.0,
+            document_width: 100.0,
             canvas_background: Color::WHITE,
             scroll_offsets: Default::default(),
         }

@@ -112,6 +112,7 @@ fn tree(children: Vec<LayoutBox>) -> LayoutTree {
             height: 60.0,
         },
         document_height: 60.0,
+        document_width: 60.0,
         canvas_background: Color::WHITE,
         scroll_offsets: Default::default(),
     }

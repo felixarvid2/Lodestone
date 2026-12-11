@@ -4,7 +4,8 @@
 //! px, `width`/`height` attributes and CSS sizing as for `<img>`, UA border `2px inset`). Each
 //! iframe that generated a box owns a *slot* holding its nested document, a [`FrameDoc`]: its own
 //! DOM, author sheets, styles, layout and display list, a viewport equal to the iframe's content
-//! box (so `@media` and viewport units use the frame size) and its own vertical scroll offset.
+//! box (so `@media` and viewport units use the frame size) and its own scroll offset on both
+//! axes (`scroll_x` and `scroll_y`; a document wider than the frame scrolls horizontally).
 //! The page's display list paints the frame's items clipped to the content box
 //! ([`lode_paint::build_display_list_with_frames`]); a frame may hold frames.
 //!
@@ -80,8 +81,9 @@
 //! its `position: sticky` boxes move for the frame's own scroll offset, so painting and hit
 //! testing see the same geometry. The wheel ([`crate::InputEvent::WheelAt`]) at a point inside a
 //! frame scrolls the innermost frame under it, then the scroll containers around the element
-//! under the point (innermost first, on both axes), then that frame itself (vertically); the
-//! part nobody takes continues with the page's containers and its scroll.
+//! under the point (innermost first, on both axes), then that frame itself (on both axes); the
+//! part nobody takes continues with the page's containers and its vertical scroll. The frame's
+//! own horizontal scroll has no page counterpart: the page itself scrolls vertically only.
 //!
 //! Input (part 3b): [`crate::View::hit_test`] reports a point inside a frame's content box as
 //! a hit on the `<iframe>` element, with the element inside the innermost frame in
@@ -96,11 +98,13 @@
 //!
 //! Keyboard input (part 3c), with a frame's document focused by the pointer or by Tab: the
 //! scroll keys act on the frame's user-scrollable containers around the focused element and
-//! then on the frame's own vertical scroll (page size = 90% of the innermost container's
-//! height, else of the frame viewport), clamped; what the relative keys do not take chains to
-//! the page's scroll containers around the `<iframe>` and then the page, while Home and End
-//! never chain. Enter on the focused element's nearest followable `a[href]` goes through the
-//! same rules as a click inside the frame ([`FrameLink`]; see `View::activate_frame_link`).
+//! then on the frame's own scroll, clamped (ArrowUp / ArrowDown and ArrowLeft / ArrowRight by
+//! [`crate::keyboard::LINE_PX`]; PageUp / PageDown / Space by 90% of the innermost
+//! container's height, else of the frame viewport); what the relative keys do not take chains
+//! to the page's scroll containers around the `<iframe>` and then the page's vertical scroll,
+//! while Home and End never chain. Enter on the focused element's nearest followable `a[href]`
+//! goes through the same rules as a click inside the frame ([`FrameLink`]; see
+//! `View::activate_frame_link`).
 //! Tab and Shift+Tab visit the page's and every frame's focusables in one sequence in document
 //! tree order (a frame's at its `<iframe>`, nested frames before the next sibling), positive
 //! `tabindex` values first (ascending across the page and its frames), then `0` and links; the
@@ -109,15 +113,17 @@
 //! simplification: the page does not align the exact element inside a frame). Tab focus matches
 //! `:focus-visible` in the frame and clears the focus of every other document.
 //!
-//! Scrollbars (parts 3d-1 and 3d-2): with [`crate::EngineConfig::show_scrollbars`] on, a frame's
-//! document paints its own overlay scrollbars (the page's overlay geometry and rules). It paints
-//! a viewport bar at the right edge of the frame's content box when the document is taller than
-//! the frame, with the root element's `scrollbar-width` and `scrollbar-color`, and a bar per
-//! axis for each of the frame's scroll containers whose `overflow` is `scroll` or that overflows
-//! with `auto`, with that container's `scrollbar-width`, `scrollbar-color`, corner gap and
-//! transformed-box rule. They are the last items of the frame's display list, so they paint above
-//! the frame's content (nested frames included) and inside the clip the page paints the frame
-//! with; the viewport bar follows the frame's own `scroll_y`, a container's bar its offset. A
+//! Scrollbars (parts 3d-1, 3d-2 and 3i): with [`crate::EngineConfig::show_scrollbars`] on, a
+//! frame's document paints its own overlay scrollbars (the page's overlay geometry and rules). It
+//! paints a viewport bar at the right edge of the frame's content box when the document is
+//! taller than the frame and one at its bottom edge when the document is wider, with the root
+//! element's `scrollbar-width` and `scrollbar-color` (a corner is left between the two bars),
+//! and a bar per axis for each of the frame's scroll containers whose `overflow` is `scroll` or
+//! that overflows with `auto`, with that container's `scrollbar-width`, `scrollbar-color`,
+//! corner gap and transformed-box rule. They are the last items of the frame's display list, so
+//! they paint above the frame's content (nested frames included) and inside the clip the page
+//! paints the frame with; the viewport bars follow the frame's own `scroll_x` and `scroll_y`, a
+//! container's bar its offset. A
 //! press on a bar pages that track or starts a thumb drag on the frame's viewport or container
 //! and never focuses, selects, activates or hovers what is under it; a drag keeps acting on the
 //! bar when the pointer leaves the frame (the bar is stationary in the frame's viewport and the
@@ -158,8 +164,7 @@
 //! nothing: no script runs anywhere, so there is nothing to restrict), `allow`, `loading`,
 //! `<iframe>` content (fallback text) rendering, form keys and form submission inside a frame,
 //! frame history (back and forward), `<area>` links, downloads from a frame's link, a
-//! navigation to a URL's fragment after loading (the fragment is dropped), the horizontal
-//! scroll offset of a frame (its own containers scroll horizontally), and a frame that is
+//! navigation to a URL's fragment after loading (the fragment is dropped), and a frame that is
 //! `display: none` (no box, so no load).
 
 use std::collections::{HashMap, HashSet};
@@ -425,6 +430,9 @@ pub(crate) struct FrameDoc {
     /// The viewport: the iframe's content box in CSS px, and the device pixel ratio.
     size: Size,
     dpr: f32,
+    /// The frame's own scroll offset in the frame's document px; clamped to
+    /// `0..=max_scroll_x` / `0..=max_scroll` after every layout.
+    scroll_x: f32,
     scroll_y: f32,
     /// The layout has `position: sticky` boxes: the display list and hit map are rebuilt from
     /// [`lode_layout::apply_sticky`] for the frame's own scroll offset.
@@ -511,6 +519,8 @@ pub struct FrameHit {
     pub link: Option<Url>,
     /// The frame's vertical scroll offset in CSS px.
     pub scroll_y: f32,
+    /// The frame's horizontal scroll offset in CSS px.
+    pub scroll_x: f32,
 }
 
 /// One element Tab visits: the iframes from the page down to its document (empty for the
@@ -633,6 +643,24 @@ impl FrameSet {
                 return Some(frame.key_scroll_by(&chain, dy));
             }
             if let Some(found) = frame.frames.key_scroll_by(dy) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    /// A horizontal key scroll of the focused frame through its containers and its own
+    /// `scroll_x`. Returns what the frame did not take and whether anything moved.
+    pub(crate) fn key_scroll_by_x(&mut self, dx: f32) -> Option<(f32, bool)> {
+        for slot in self.slots.values_mut() {
+            let Some(frame) = slot.doc.as_mut() else {
+                continue;
+            };
+            if frame.document.focus().is_some() {
+                let chain = frame.key_scroll_chain_x();
+                return Some(frame.key_scroll_by_x(&chain, dx));
+            }
+            if let Some(found) = frame.frames.key_scroll_by_x(dx) {
                 return Some(found);
             }
         }
@@ -863,7 +891,7 @@ impl FrameSet {
         let slot = self.slots.get(&node)?;
         let frame = slot.doc.as_ref()?;
         let (x, y) = (local.0 - slot.inset.0, local.1 - slot.inset.1);
-        let (px, py) = (x, y + frame.scroll_y);
+        let (px, py) = (x + frame.scroll_x, y + frame.scroll_y);
         if let Some((under, under_local)) = frame.hit_node(px, py)
             && frame.frames.inside(under, under_local)
             && let Some((path, sel)) =
@@ -904,7 +932,7 @@ impl FrameSet {
         if x < 0.0 || y < 0.0 || x >= frame.size.width || y >= frame.size.height {
             return None;
         }
-        let (px, py) = (x, y + frame.scroll_y);
+        let (px, py) = (x + frame.scroll_x, y + frame.scroll_y);
         if rest.is_empty() {
             return Some((px, py));
         }
@@ -923,7 +951,7 @@ impl FrameSet {
         let slot = self.slots.get(&node)?;
         let frame = slot.doc.as_ref()?;
         let (x, y) = (local.0 - slot.inset.0, local.1 - slot.inset.1);
-        let (px, py) = (x, y + frame.scroll_y);
+        let (px, py) = (x + frame.scroll_x, y + frame.scroll_y);
         if let Some((under, under_local)) = frame.hit_node(px, py)
             && frame.frames.inside(under, under_local)
         {
@@ -1333,7 +1361,7 @@ impl FrameSet {
         let frame = slot.doc.as_ref()?;
         path.push(node);
         let (x, y) = (local.0 - slot.inset.0, local.1 - slot.inset.1);
-        frame.element_at(x, y + frame.scroll_y, path)
+        frame.element_at(x + frame.scroll_x, y + frame.scroll_y, path)
     }
 
     /// Sets `:hover` or `:active` on the element `node` of the frame at `path` and on the
@@ -1452,7 +1480,7 @@ impl FrameSet {
         let frame = slot.doc.as_ref()?;
         path.push(node);
         let (x, y) = (local.0 - slot.inset.0, local.1 - slot.inset.1);
-        frame.link_at(x, y + frame.scroll_y, path)
+        frame.link_at(x + frame.scroll_x, y + frame.scroll_y, path)
     }
 
     /// The nested documents to paint, by iframe element.
@@ -1466,6 +1494,7 @@ impl FrameSet {
                     lode_paint::FrameContent {
                         items: d.list.items.clone(),
                         background: d.list.background,
+                        scroll_x: d.scroll_x,
                         scroll_y: d.scroll_y,
                     },
                 ))
@@ -1483,7 +1512,7 @@ impl FrameSet {
         if x < 0.0 || y < 0.0 || x >= frame.size.width || y >= frame.size.height {
             return None;
         }
-        frame.hit_at(x, y + frame.scroll_y, depth)
+        frame.hit_at(x + frame.scroll_x, y + frame.scroll_y, depth)
     }
 
     /// The scrollbar under `local` (relative to the border box of the iframe `node`), with the
@@ -1518,7 +1547,7 @@ impl FrameSet {
             return None;
         }
         path.push(node);
-        let (px, py) = (x, y + frame.scroll_y);
+        let (px, py) = (x + frame.scroll_x, y + frame.scroll_y);
         if let Some(found) = frame.bar_at(px, py) {
             return Some(found);
         }
@@ -1545,11 +1574,20 @@ impl FrameSet {
         };
         match hit.owner {
             None => {
-                let to = offset.clamp(0.0, frame.max_scroll());
-                if to == frame.scroll_y {
+                let (before, max) = if hit.vertical {
+                    (frame.scroll_y, frame.max_scroll())
+                } else {
+                    (frame.scroll_x, frame.max_scroll_x())
+                };
+                let to = offset.clamp(0.0, max);
+                if to == before {
                     return false;
                 }
-                frame.scroll_y = to;
+                if hit.vertical {
+                    frame.scroll_y = to;
+                } else {
+                    frame.scroll_x = to;
+                }
             }
             Some(owner) => {
                 let Some(c) = frame.scrollers.get(&owner).copied() else {
@@ -1592,7 +1630,7 @@ impl FrameSet {
         if x < 0.0 || y < 0.0 || x >= frame.size.width || y >= frame.size.height {
             return (dx, dy);
         }
-        frame.wheel_at(x, y + frame.scroll_y, dx, dy)
+        frame.wheel_at(x + frame.scroll_x, y + frame.scroll_y, dx, dy)
     }
 }
 
@@ -2032,6 +2070,53 @@ impl FrameDoc {
         (rest, changed)
     }
 
+    /// The user-scrollable (horizontally) containers around the focused element, innermost
+    /// first.
+    fn key_scroll_chain_x(&self) -> Vec<NodeId> {
+        let Some(focus) = self.document.focus() else {
+            return Vec::new();
+        };
+        let mut chain = self.container_chain(focus, false);
+        chain.retain(|n| self.scrollers.get(n).is_some_and(|c| c.user_x));
+        chain
+    }
+
+    /// Scrolls `chain` (innermost first) and then this frame by `dx`. Returns the part nobody
+    /// took and whether anything moved.
+    fn key_scroll_by_x(&mut self, chain: &[NodeId], dx: f32) -> (f32, bool) {
+        let mut rest = dx;
+        let mut changed = false;
+        for &n in chain {
+            let Some(c) = self.scrollers.get(&n).copied() else {
+                continue;
+            };
+            let (ox, oy) = self.offset(n);
+            if rest != 0.0 && c.user_x && crate::scroll::moves(ox, c.max_x(), rest) {
+                let to = c.clamp((ox + rest, oy));
+                if to != (ox, oy) {
+                    self.set_offset(n, to);
+                    rest = 0.0;
+                    changed = true;
+                }
+            }
+            if rest == 0.0 {
+                break;
+            }
+        }
+        if rest != 0.0 {
+            let to = (self.scroll_x + rest).clamp(0.0, self.max_scroll_x());
+            if to != self.scroll_x {
+                self.scroll_x = to;
+                rest = 0.0;
+                changed = true;
+            }
+        }
+        if changed {
+            self.stale = true;
+        }
+        (rest, changed)
+    }
+
     /// Home / End: the innermost container of `chain` jumps to its start or end (no
     /// chaining); without one this frame does. Returns whether anything moved.
     fn key_scroll_edge(&mut self, chain: &[NodeId], end: bool) -> bool {
@@ -2135,9 +2220,9 @@ impl FrameDoc {
         cur
     }
 
-    /// Scrolls this frame vertically (with the least movement) so that `rect` (see
+    /// Scrolls this frame (with the least movement, on each axis) so that `rect` (see
     /// [`FrameDoc::reveal_in_containers`]) is in the viewport, inset by the root element's
-    /// `scroll-padding`; a rect taller than that region is aligned to its top.
+    /// `scroll-padding`; a rect larger than that region is aligned to its start edge.
     fn scroll_into_view(&mut self, rect: Rect) {
         let pad = self.viewport_padding();
         let p_top = self.scroll_y + pad.top;
@@ -2151,8 +2236,23 @@ impl FrameDoc {
         } else {
             0.0
         };
+        let p_left = self.scroll_x + pad.left;
+        let p_right = self.scroll_x + self.size.width - pad.right;
+        let w = (p_right - p_left).max(0.0);
+        let (left, right) = (rect.x, rect.x + rect.width);
+        let dx = if left < p_left || rect.width > w {
+            left - p_left
+        } else if right > p_right {
+            right - p_right
+        } else {
+            0.0
+        };
         if dy.is_finite() && dy != 0.0 {
             self.scroll_y = (self.scroll_y + dy).clamp(0.0, self.max_scroll());
+            self.stale = true;
+        }
+        if dx.is_finite() && dx != 0.0 {
+            self.scroll_x = (self.scroll_x + dx).clamp(0.0, self.max_scroll_x());
             self.stale = true;
         }
     }
@@ -2171,7 +2271,7 @@ impl FrameDoc {
         let tree = scrolled.as_ref().unwrap_or(&self.layout);
         if self.has_sticky {
             let at = Point {
-                x: 0.0,
+                x: self.scroll_x,
                 y: self.scroll_y,
             };
             f(&lode_layout::apply_sticky(tree, at))
@@ -2436,6 +2536,7 @@ impl FrameDoc {
             layout_cache,
             size,
             dpr: env.dpr,
+            scroll_x: 0.0,
             scroll_y: 0.0,
             has_sticky: false,
             scrollers: HashMap::new(),
@@ -2537,6 +2638,10 @@ impl FrameDoc {
         (self.layout.document_height - self.size.height).max(0.0)
     }
 
+    fn max_scroll_x(&self) -> f32 {
+        (self.layout.document_width - self.size.width).max(0.0)
+    }
+
     /// Resizes to `size` if it changed, synchronises the frames inside and rebuilds the display
     /// list when something changed. Returns whether the display list was rebuilt.
     fn refresh(&mut self, size: Size, cx: &mut SyncCx<'_>) -> bool {
@@ -2561,6 +2666,7 @@ impl FrameDoc {
             );
             images::load_backgrounds(&mut self.images, &self.layout);
             self.refresh_scroll();
+            self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
             self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll());
             self.stale = true;
         }
@@ -2596,7 +2702,7 @@ impl FrameDoc {
         let tree = scrolled.as_ref().unwrap_or(&self.layout);
         let sticky = self.has_sticky.then(|| {
             let at = Point {
-                x: 0.0,
+                x: self.scroll_x,
                 y: self.scroll_y,
             };
             lode_layout::apply_sticky(tree, at)
@@ -2624,13 +2730,14 @@ impl FrameDoc {
         self.stale = false;
     }
 
-    /// The frame's overlay scrollbars for the current layout, offsets and `scroll_y`.
+    /// The frame's overlay scrollbars for the current layout, offsets and scroll offsets.
     ///
     /// A bar per axis for each of the frame's scroll containers whose `overflow` is `scroll` or
     /// that overflows with `auto`, with that container's `scrollbar-width` and
-    /// `scrollbar-color`, then the frame's viewport bar at the right edge of the frame's
-    /// content box when the frame's document is taller than the frame, with the root element's
-    /// `scrollbar-width` and `scrollbar-color` (the page's rule and geometry throughout).
+    /// `scrollbar-color`, then the frame's viewport bars: one at the right edge of the frame's
+    /// content box when the frame's document is taller than the frame and one at its bottom edge
+    /// when it is wider, with the root element's `scrollbar-width` and `scrollbar-color` (the
+    /// page's rule and geometry throughout).
     fn compute_bars(
         &self,
         scroll_frames: &HashMap<NodeId, ScrollFrame>,
@@ -2682,22 +2789,30 @@ impl FrameDoc {
         let Some(thickness) = thickness_of(style.scrollbar_width) else {
             return bars;
         };
-        let height = self.size.height;
-        let doc_h = self.layout.document_height;
-        if doc_h > height && height > 0.0 && self.size.width > 0.0 {
-            let at = Place {
-                owner: None,
-                port: Rect {
-                    x: 0.0,
-                    y: self.scroll_y,
-                    width: self.size.width,
-                    height,
-                },
-                clip: None,
-                thickness,
-                colors: colors(style.scrollbar_color),
-            };
-            bars.extend(make_bar(&at, true, false, self.scroll_y, doc_h - height));
+        let (width, height) = (self.size.width, self.size.height);
+        let (doc_w, doc_h) = (self.layout.document_width, self.layout.document_height);
+        // The frame's viewport bars are stationary in the frame's viewport, which sits in the
+        // document at its scroll offset: a bar is in document coordinates, so its port moves
+        // with the frame's own scroll, like a container's port does with its ancestors'.
+        let at = Place {
+            owner: None,
+            port: Rect {
+                x: self.scroll_x,
+                y: self.scroll_y,
+                width,
+                height,
+            },
+            clip: None,
+            thickness,
+            colors: colors(style.scrollbar_color),
+        };
+        let show_y = doc_h > height && height > 0.0 && width > 0.0;
+        let show_x = doc_w > width && width > 0.0 && height > 0.0;
+        if show_y {
+            bars.extend(make_bar(&at, true, show_x, self.scroll_y, doc_h - height));
+        }
+        if show_x {
+            bars.extend(make_bar(&at, false, show_y, self.scroll_x, doc_w - width));
         }
         bars
     }
@@ -2774,6 +2889,7 @@ impl FrameDoc {
             y: local.1,
             text,
             link: self.link_node(node).map(|(_, url)| url),
+            scroll_x: self.scroll_x,
             scroll_y: self.scroll_y,
         })
     }
@@ -2854,7 +2970,7 @@ impl FrameDoc {
 
     /// The wheel at the document point `(x, y)`: a frame under the point first, then the
     /// scroll containers around the element under it (innermost first), then this frame
-    /// (vertically). Returns the part of `(dx, dy)` nobody took.
+    /// (both axes). Returns the part of `(dx, dy)` nobody took.
     fn wheel_at(&mut self, x: f32, y: f32, dx: f32, dy: f32) -> (f32, f32) {
         if !(dx.is_finite() && dy.is_finite()) {
             return (dx, dy);
@@ -2874,9 +2990,16 @@ impl FrameDoc {
             moved |= (rx, ry) != rest;
             rest = (rx, ry);
         }
+        if rest.0 != 0.0 {
+            let to = (self.scroll_x + rest.0).clamp(0.0, self.max_scroll_x());
+            if to != self.scroll_x {
+                self.scroll_x = to;
+                moved = true;
+                rest.0 = 0.0;
+            }
+        }
         if rest.1 != 0.0 {
-            let max = self.max_scroll();
-            let to = (self.scroll_y + rest.1).clamp(0.0, max);
+            let to = (self.scroll_y + rest.1).clamp(0.0, self.max_scroll());
             if to != self.scroll_y {
                 self.scroll_y = to;
                 moved = true;

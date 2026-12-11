@@ -384,6 +384,11 @@ pub struct LayoutTree {
     pub viewport: Size,
     /// Height of the laid-out content (at least the viewport height).
     pub document_height: f32,
+    /// Width of the laid-out content (at least the viewport width): the right edge of the
+    /// viewport's scrollable overflow area (see [`scrollable_area`]). A box's used width alone
+    /// would not grow it, since it fits its containing block; out-of-flow boxes and over-wide
+    /// content overflow it.
+    pub document_width: f32,
     /// Canvas background, propagated from the root element or `<body>` per CSS
     /// Backgrounds 3 §2.11.2 (white when neither sets one, or when the root
     /// generates no box). The box whose background was propagated (the root box,
@@ -548,11 +553,20 @@ pub(crate) fn layout_images<T: TextSystem>(
         let m = r.dimensions.margin_box();
         m.y + m.height
     });
+    // Horizontal overflow is not limited to the root's margin box (a box's used width fits
+    // its containing block), so the content's right edge is the right edge of the extent of its
+    // descendants (out-of-flow boxes and line fragments included).
+    let content_right = root.as_ref().map_or(0.0, |r| {
+        let own = content_origin(r, Point::default());
+        scroll::content_extent(r, own).map_or(0.0, |(_, _, x1, _)| x1)
+    });
     let document_height = viewport.height.max(non_negative(content_bottom));
+    let document_width = viewport.width.max(non_negative(content_right));
     LayoutTree {
         root,
         viewport,
         document_height,
+        document_width,
         canvas_background,
         scroll_offsets: HashMap::new(),
     }

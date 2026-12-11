@@ -103,8 +103,9 @@ fn add(acc: &mut Option<(f32, f32, f32, f32)>, r: Rect) {
 }
 
 /// The union of the descendants' extents, in document px (see the module documentation). `own`
-/// is the document position of the content-box origin of `root`.
-fn content_extent(root: &LayoutBox, own: Point) -> Option<(f32, f32, f32, f32)> {
+/// is the document position of the content-box origin of `root`; the root's own border box is not
+/// included.
+pub(crate) fn content_extent(root: &LayoutBox, own: Point) -> Option<(f32, f32, f32, f32)> {
     let mut acc = None;
     // (box, document position of its content-box origin)
     let mut stack: Vec<(&LayoutBox, Point)> = vec![(root, own)];
@@ -311,7 +312,7 @@ fn container_of_shifted(
 /// A copy of `tree` with the content of every container in `offsets` moved up and left by its
 /// offset (CSS px, used as given after clamping to `0..=max` of the container; unknown nodes
 /// are ignored). The container's own box, border, background and clip stay where they are.
-/// The document height is unchanged.
+/// The document height and width are unchanged.
 pub fn apply_scroll(tree: &LayoutTree, offsets: &HashMap<NodeId, (f32, f32)>) -> LayoutTree {
     let mut out = tree.clone();
     if offsets.is_empty() {
