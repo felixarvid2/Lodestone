@@ -587,20 +587,27 @@ pub(crate) enum LineHeightValue {
     Calc(Arc<SCalc>),
 }
 
-/// A specified intrinsic size keyword (CSS Box Sizing 3 §2.1).
+/// A specified intrinsic size keyword (CSS Box Sizing 3 §2.1, Box Sizing 4 §3.2).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SpecSize {
     MinContent,
     MaxContent,
     FitContent,
     FitContentLp(Lp),
+    Stretch,
+    StretchLp(Lp),
 }
 
 /// `width`-like value: a length-percentage, `auto`, or an intrinsic size keyword.
-/// `max` makes `none` the keyword instead of `auto`. `-webkit-` / `-moz-` forms are invalid.
-fn parse_size(toks: &[Token], max: bool) -> Option<Value> {
+/// `max` makes `none` the keyword instead of `auto`. `block` is the block axis (`height`,
+/// `min-height`, `max-height`): there the intrinsic keywords compute to `auto` / `auto` / `none`
+/// and only `stretch` and `stretch()` are kept. `-webkit-` / `-moz-` forms are invalid.
+fn parse_size(toks: &[Token], max: bool, block: bool) -> Option<Value> {
     if let [Token::Ident(i)] = toks {
         let k = i.to_ascii_lowercase();
+        if k == "stretch" && block {
+            return Some(Value::Size(SpecSize::Stretch));
+        }
         return Some(Value::Size(match k.as_str() {
             "min-content" => SpecSize::MinContent,
             "max-content" => SpecSize::MaxContent,
@@ -609,14 +616,23 @@ fn parse_size(toks: &[Token], max: bool) -> Option<Value> {
         }));
     }
     if let Some(Token::Function(name)) = toks.first()
-        && name.eq_ignore_ascii_case("fit-content")
+        && (name.eq_ignore_ascii_case("fit-content") || name.eq_ignore_ascii_case("stretch"))
     {
         if toks.last() != Some(&Token::RParen) {
             return None;
         }
+        let stretch = name.eq_ignore_ascii_case("stretch");
+        if stretch && !block {
+            return None;
+        }
         let inner = crate::custom::trim_whitespace(&toks[1..toks.len() - 1]);
         // `auto`, keywords and an empty argument are not a `<length-percentage>`.
-        return Some(Value::Size(SpecSize::FitContentLp(parse_lp(inner, false)?)));
+        let lp = parse_lp(inner, false)?;
+        return Some(Value::Size(if stretch {
+            SpecSize::StretchLp(lp)
+        } else {
+            SpecSize::FitContentLp(lp)
+        }));
     }
     parse_size_lpa(toks, max)
 }
@@ -3572,12 +3588,12 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             };
             spec(out, Prop::ColumnSpan, Value::ColumnSpan(v));
         }
-        "width" => spec(out, Prop::Width, parse_size(toks, false)?),
-        "height" => spec(out, Prop::Height, parse_size(toks, false)?),
-        "min-width" => spec(out, Prop::MinWidth, parse_size(toks, false)?),
-        "min-height" => spec(out, Prop::MinHeight, parse_size(toks, false)?),
-        "max-width" => spec(out, Prop::MaxWidth, parse_size(toks, true)?),
-        "max-height" => spec(out, Prop::MaxHeight, parse_size(toks, true)?),
+        "width" => spec(out, Prop::Width, parse_size(toks, false, false)?),
+        "height" => spec(out, Prop::Height, parse_size(toks, false, true)?),
+        "min-width" => spec(out, Prop::MinWidth, parse_size(toks, false, false)?),
+        "min-height" => spec(out, Prop::MinHeight, parse_size(toks, false, true)?),
+        "max-width" => spec(out, Prop::MaxWidth, parse_size(toks, true, false)?),
+        "max-height" => spec(out, Prop::MaxHeight, parse_size(toks, true, true)?),
         "box-sizing" => {
             let b = match kw(one()?)?.as_str() {
                 "content-box" => BoxSizing::ContentBox,

@@ -389,6 +389,8 @@ fn size_keyword(k: SizeKeyword) -> Option<String> {
         SizeKeyword::MaxContent => Some("max-content".into()),
         SizeKeyword::FitContent => Some("fit-content".into()),
         SizeKeyword::FitContentLp(v) => Some(format!("fit-content({})", lp(v))),
+        SizeKeyword::Stretch => Some("stretch".into()),
+        SizeKeyword::StretchLp(v) => Some(format!("stretch({})", lp(v))),
     }
 }
 
@@ -619,7 +621,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("font-weight", |s, _| s.font_weight.to_string()),
     ("height", |s, u| match u {
         Some(u) => px(u.height),
-        None => lpa(s.height),
+        None => size_keyword(s.size_keywords.height).unwrap_or_else(|| lpa(s.height)),
     }),
     ("hyphens", |s, _| {
         match s.hyphens {
@@ -666,9 +668,11 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("margin-left", |s, u| margin(s, u, 3)),
     ("margin-right", |s, u| margin(s, u, 1)),
     ("margin-top", |s, u| margin(s, u, 0)),
-    ("max-height", |s, _| match s.max_height {
-        LengthPercentageAuto::Auto => "none".into(),
-        v => lpa(v),
+    ("max-height", |s, _| {
+        size_keyword(s.size_keywords.max_height).unwrap_or_else(|| match s.max_height {
+            LengthPercentageAuto::Auto => "none".into(),
+            v => lpa(v),
+        })
     }),
     ("max-width", |s, _| {
         size_keyword(s.size_keywords.max_width).unwrap_or_else(|| match s.max_width {
@@ -676,7 +680,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             v => lpa(v),
         })
     }),
-    ("min-height", |s, _| lpa(s.min_height)),
+    ("min-height", |s, _| {
+        size_keyword(s.size_keywords.min_height).unwrap_or_else(|| lpa(s.min_height))
+    }),
     ("min-width", |s, _| {
         size_keyword(s.size_keywords.min_width).unwrap_or_else(|| lpa(s.min_width))
     }),

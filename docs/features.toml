@@ -224,7 +224,7 @@ demo = "boxmodel"
 [[category.feature]]
 name = "`width`, `height`, `min-*`, `max-*`, `box-sizing`"
 status = "supported"
-note = "For block boxes"
+note = "For block boxes; `stretch` and `stretch()` size the block axis (`height`, `min-height`, `max-height`, also through `block-size`) but are invalid on `width` / `inline-size`"
 demo = "boxmodel"
 
 [[category.feature]]

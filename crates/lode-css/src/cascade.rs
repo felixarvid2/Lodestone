@@ -938,13 +938,15 @@ fn grid_line(a: Act<'_>, inherited: &GridLine) -> GridLine {
     }
 }
 
-/// An intrinsic size keyword. On the block axis they compute to `auto` instead (§5.1).
+/// A size keyword; on the block axis only the stretch keywords are stored.
 fn resolve_size_kw(k: &SpecSize, ctx: &Ctx) -> SizeKeyword {
     match k {
         SpecSize::MinContent => SizeKeyword::MinContent,
         SpecSize::MaxContent => SizeKeyword::MaxContent,
         SpecSize::FitContent => SizeKeyword::FitContent,
         SpecSize::FitContentLp(lp) => SizeKeyword::FitContentLp(resolve_lp(lp, ctx)),
+        SpecSize::Stretch => SizeKeyword::Stretch,
+        SpecSize::StretchLp(lp) => SizeKeyword::StretchLp(resolve_lp(lp, ctx)),
     }
 }
 
@@ -1889,11 +1891,20 @@ fn compute_element(
         Act::Value(Value::Size(k)) => (LengthPercentageAuto::Auto, resolve_size_kw(k, &ctx)),
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
-    s.height = match act(cascaded, Prop::Height) {
-        Act::Inherit => parent.height,
-        Act::Initial => LengthPercentageAuto::Auto,
-        Act::Value(Value::Lpa(v)) => resolve_lpa(v, &ctx),
-        Act::Value(_) => LengthPercentageAuto::Auto,
+    (s.height, s.size_keywords.height) = match act(cascaded, Prop::Height) {
+        Act::Inherit => (parent.height, parent.size_keywords.height),
+        Act::Initial => (LengthPercentageAuto::Auto, SizeKeyword::None),
+        Act::Value(Value::Lpa(v)) => (resolve_lpa(v, &ctx), SizeKeyword::None),
+        // Only `stretch` and `stretch()` are stored on the block axis; the intrinsic keywords
+        // compute to `auto` (§5.1).
+        Act::Value(Value::Size(k)) => (
+            LengthPercentageAuto::Auto,
+            match resolve_size_kw(k, &ctx) {
+                kw @ (SizeKeyword::Stretch | SizeKeyword::StretchLp(_)) => kw,
+                _ => SizeKeyword::None,
+            },
+        ),
+        _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
 
     (s.min_width, s.size_keywords.min_width) = match act(cascaded, Prop::MinWidth) {
@@ -1908,17 +1919,31 @@ fn compute_element(
         Act::Value(Value::Size(k)) => (LengthPercentageAuto::Auto, resolve_size_kw(k, &ctx)),
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
-    s.min_height = match act(cascaded, Prop::MinHeight) {
-        Act::Inherit => parent.min_height,
-        Act::Initial => LengthPercentageAuto::Auto,
-        Act::Value(Value::Lpa(v)) => resolve_lpa(v, &ctx),
-        Act::Value(_) => LengthPercentageAuto::Auto,
+    (s.min_height, s.size_keywords.min_height) = match act(cascaded, Prop::MinHeight) {
+        Act::Inherit => (parent.min_height, parent.size_keywords.min_height),
+        Act::Initial => (LengthPercentageAuto::Auto, SizeKeyword::None),
+        Act::Value(Value::Lpa(v)) => (resolve_lpa(v, &ctx), SizeKeyword::None),
+        Act::Value(Value::Size(k)) => (
+            LengthPercentageAuto::Auto,
+            match resolve_size_kw(k, &ctx) {
+                kw @ (SizeKeyword::Stretch | SizeKeyword::StretchLp(_)) => kw,
+                _ => SizeKeyword::None,
+            },
+        ),
+        _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
-    s.max_height = match act(cascaded, Prop::MaxHeight) {
-        Act::Inherit => parent.max_height,
-        Act::Initial => LengthPercentageAuto::Auto,
-        Act::Value(Value::Lpa(v)) => resolve_lpa(v, &ctx),
-        Act::Value(_) => LengthPercentageAuto::Auto,
+    (s.max_height, s.size_keywords.max_height) = match act(cascaded, Prop::MaxHeight) {
+        Act::Inherit => (parent.max_height, parent.size_keywords.max_height),
+        Act::Initial => (LengthPercentageAuto::Auto, SizeKeyword::None),
+        Act::Value(Value::Lpa(v)) => (resolve_lpa(v, &ctx), SizeKeyword::None),
+        Act::Value(Value::Size(k)) => (
+            LengthPercentageAuto::Auto,
+            match resolve_size_kw(k, &ctx) {
+                kw @ (SizeKeyword::Stretch | SizeKeyword::StretchLp(_)) => kw,
+                _ => SizeKeyword::None,
+            },
+        ),
+        _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
     s.box_sizing = match act(cascaded, Prop::BoxSizing) {
         Act::Inherit => parent.box_sizing,

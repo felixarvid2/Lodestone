@@ -1615,12 +1615,29 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   against the containing block and as a border-box length under `box-sizing: border-box`) the same way.
   On `min-width` they are floors, on `max-width` caps. A keyword replaces the shrink-to-fit width of an
   `inline-block`. `auto`, negative lengths, `fit-content(auto)`, `fit-content()` and the prefixed
-  `-webkit-` / `-moz-` forms are invalid. On `height` they compute to `auto` (Box Sizing 3 §5.1), on
-  `min-height` to `auto` and on `max-height` to `none`: they parse and have no effect. In an intrinsic
-  contribution (an ancestor's shrink-to-fit) `fit-content` and `fit-content(%)` act as `auto`, as the
-  available space is unknown. **Not supported:** grid items, table boxes and cells, and absolutely
-  positioned boxes treat the keywords as `auto` / `0` / `none`; flex items honour them on `width`,
-  `min-width` and `max-width` (row main size, column cross size) but not on `flex-basis`.
+  `-webkit-` / `-moz-` forms are invalid. On `height` the intrinsic keywords compute to `auto`
+  (Box Sizing 3 §5.1), on `min-height` to `auto` and on `max-height` to `none`: they parse and have
+  no effect. In an intrinsic contribution (an ancestor's shrink-to-fit) `fit-content` and
+  `fit-content(%)` act as `auto`, as the available space is unknown. **Not supported:** grid items,
+  table boxes and cells, and absolutely positioned boxes treat the keywords as `auto` / `0` /
+  `none`; flex items honour them on `width`, `min-width` and `max-width` (row main size, column
+  cross size) but not on `flex-basis`.
+- `stretch` and `stretch(<length-percentage>)` on `height`, `min-height` and `max-height` (and
+  through the logical `block-size` forms; CSS Box Sizing 3 §3.2, Box Sizing 4 §4.2):
+  **Implemented for block boxes in normal flow.** The stretch-fit size is the argument (or the
+  containing block's height) minus the margins, border and padding, floored at zero (the inner
+  size is never negative); `box-sizing` does not change it, a percentage is of the containing
+  block's height, and a margin that would be adjoining to the parent's if its sizing properties
+  were initial is treated as zero (a box in a block formatting context subtracts all of them).
+  On `min-height` the size is a floor and on `max-height` a cap; an indefinite containing block
+  height leaves the property `auto`. It applies to the block axis of a box in normal flow, the
+  root, a float and a block-level table (as that table's minimum height). Flex items, grid items,
+  table cells, out-of-flow boxes and `inline-block` boxes treat it as `auto` / `0` / `none` (their
+  own layout algorithm decides the size). **Not
+  supported:** `width`, `min-width`, `max-width` and `inline-size` (`stretch` and `stretch()`
+  are invalid there; for a block in normal flow `auto` is already the stretch-fit inline size).
+  `stretch()` in an orthogonal (vertical) writing mode is not supported, as there is no vertical
+  writing mode.
 - `visibility: visible | hidden | collapse`: **Implemented** (flex items: not supported). Inherited;
   `collapse` computes to `collapse`, paints like `hidden` and, on table rows, row groups, columns
   and column groups, removes the track (CSS 2.1 §17.5.5): it is sized like the others, then takes

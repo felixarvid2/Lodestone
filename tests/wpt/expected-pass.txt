@@ -708,6 +708,8 @@ css/css-sizing/fit-content-length-percentage-001.html
 css/css-sizing/fit-content-length-percentage-003.html
 css/css-sizing/fit-content-length-percentage-015.html
 css/css-sizing/intrinsic-percent-non-replaced-002.html
+css/css-sizing/stretch-function-block-size-margins-001.html
+css/css-sizing/stretch/block-height-010.html
 css/css-text/hyphens/hyphens-auto-control.html
 css/css-text/line-break/line-break-anywhere-and-white-space-002.html
 css/css-text/line-break/line-break-anywhere-overrides-uax-behavior-004.html

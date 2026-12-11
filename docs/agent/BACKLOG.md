@@ -1674,12 +1674,25 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   (CSS 2.1 §10.1), positioned root element, flex static position (Flexbox §4.1; grid shares the
   same aligned-rectangle code), same-colour square borders filled as one ring (no corner seam).
   css/CSS2/abspos 8 -> 15 of 15, css-position 12 -> 17 of 37. WPT 705 -> 759 for the wave.
-- [ ] Follow-ups from wave 40: logical sizing properties (`block-size`, `inline-size`) and
-  `stretch()`; `aspect-ratio` on flex and grid items and `flex-basis: content`; `max-height:
-  fit-content` (`position-absolute-fit-content`); a block inside a relative inline taking the
-  inline's offset (`position-relative-001`); positioned `tbody`/`tr` as containing blocks;
-  `position: sticky` left/right/margins tests; static positions with `text-wrap: balance` and in
-  right-to-left flex containers; subgrid and `grid-lanes` (`column-subgrid-auto-fill-007` passed
+- [x] Follow-ups from wave 40 (split into parts 1 to 5 below).
+- [x] Follow-ups from wave 40, part 1: `stretch()` and `stretch` on the block sizing properties
+  (`height`, `min-height`, `max-height`, also through the logical `block-size` forms).
+  Done (wave 43, S1): the stretch-fit inner size is the argument (or the containing block's
+  height) minus the margins, border and padding, floored at zero, with a margin that would
+  collapse with the parent's treated as zero; `stretch` and `stretch()` are block-axis values
+  only (`width: stretch` and `stretch()` are invalid, documented in the README), and stored
+  separately from the intrinsic keywords (which still compute to `auto` / `auto` / `none`).
+  `css/css-sizing/stretch-function-block-size-margins-001` and `stretch/block-height-010`
+  pass: css-sizing 19 -> 21 of 37, WPT 804 -> 806.
+- [ ] Follow-ups from wave 40, part 2: `aspect-ratio` on flex and grid items and
+  `flex-basis: content`.
+- [ ] Follow-ups from wave 40, part 3: `max-height: fit-content`
+  (`position-absolute-fit-content`).
+- [ ] Follow-ups from wave 40, part 4: a block inside a relative inline taking the inline's
+  offset (`position-relative-001`), positioned `tbody`/`tr` as containing blocks, and
+  `position: sticky` left/right/margins tests.
+- [ ] Follow-ups from wave 40, part 5: static positions with `text-wrap: balance` and in
+  right-to-left flex containers, subgrid and `grid-lanes` (`column-subgrid-auto-fill-007` passed
   only while `inline grid` was invalid).
 - [x] WPT-driven fixes, floats: the failing `css/CSS2/floats` and
   `css/CSS2/floats-clear` tests.

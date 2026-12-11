@@ -201,9 +201,10 @@ pub enum LengthPercentageAuto {
 }
 
 /// An intrinsic sizing keyword on `width`, `min-width` or `max-width` (CSS Box Sizing 3 §2.1,
-/// Box Sizing 4 for `fit-content()`). The matching `width` / `min-width` / `max-width` field of
-/// [`ComputedStyle`] is `Auto` while one is set. On `height`, `min-height` and `max-height` the
-/// keywords compute to `auto` / `auto` / `none` (§5.1) and are not stored.
+/// Box Sizing 4 for `fit-content()` and `stretch()`). The matching `width` / `min-width` /
+/// `max-width` field of [`ComputedStyle`] is `Auto` while one is set. On `height`, `min-height`
+/// and `max-height` only `stretch` and `stretch()` are stored (on the block axis); the intrinsic
+/// keywords still compute to `auto` / `auto` / `none` (§5.1) and are not.
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub enum SizeKeyword {
     /// No keyword: the length-percentage field applies.
@@ -215,6 +216,13 @@ pub enum SizeKeyword {
     FitContent,
     /// `fit-content(<length-percentage>)`: `min(max-content, max(min-content, L))`.
     FitContentLp(LengthPercentage),
+    /// `stretch`: the stretch-fit size (CSS Box Sizing 3 §3.2, Box Sizing 4 §4.2): the containing
+    /// block's size in the axis, minus the box's margins, border and padding. Supported on the
+    /// block axis only (`width: stretch` is invalid; the inline stretch-fit size is what `auto`
+    /// gives a block-level box in normal flow).
+    Stretch,
+    /// `stretch(<length-percentage>)`: the stretch-fit size of that argument.
+    StretchLp(LengthPercentage),
 }
 
 /// The width keywords of a box (see [`SizeKeyword`]).
@@ -223,6 +231,11 @@ pub struct SizeKeywords {
     pub width: SizeKeyword,
     pub min_width: SizeKeyword,
     pub max_width: SizeKeyword,
+    /// The block-axis keywords of `height`, `min-height` and `max-height`:
+    /// [`SizeKeyword::Stretch`] or [`SizeKeyword::StretchLp`] only.
+    pub height: SizeKeyword,
+    pub min_height: SizeKeyword,
+    pub max_height: SizeKeyword,
 }
 
 impl SizeKeywords {

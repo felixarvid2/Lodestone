@@ -558,12 +558,22 @@ fn establishes_bfc(style: &ComputedStyle) -> bool {
         || style.is_multicol()
 }
 
+/// Whether a block's block-start / block-end margin would be adjoining to its parent's if the
+/// parent's sizing properties all had their initial values (CSS Box Sizing 4 §4.2): the
+/// stretch-fit size treats such a margin as zero.
+#[derive(Copy, Clone, Debug, Default)]
+pub(crate) struct Adjoin {
+    pub top: bool,
+    pub bottom: bool,
+}
+
 #[inline(never)]
 fn geometry(
     style: &ComputedStyle,
     cb: ContainingBlock,
     flow: Flow,
     intr: Option<Intrinsic>,
+    adjoin: Adjoin,
 ) -> Geometry {
     let is_root = !matches!(flow, Flow::Normal);
     let h = horizontal(style, cb, flow, intr);
@@ -582,10 +592,39 @@ fn geometry(
     };
     let vedges = pt + pb + bt + bb;
     let hsize = |v| content_size(v, cb.height, vedges, style.box_sizing);
+    // `stretch` / `stretch()` on the block axis (CSS Box Sizing 3 §3.2, 4 §4.2): the stretch-fit
+    // inner size is the argument (or the containing block's height) minus the margins, border and
+    // padding, floored at zero. A margin that would be adjoining to the parent's (see [`Adjoin`])
+    // is treated as zero. An indefinite containing block height leaves the property `auto`. Only
+    // a box whose block-axis size the block flow decides (one in normal flow, the root, a float or
+    // a block-level table) uses it: flex, grid, table cells, out-of-flow boxes and inline-blocks
+    // treat it as `auto` / `0` / `none` (their own algorithm decides the size).
+    let block_flow = matches!(
+        flow,
+        Flow::Normal | Flow::Root | Flow::Float { .. } | Flow::Table { .. }
+    );
+    let stretch = |kw: SizeKeyword| -> Option<f32> {
+        if !block_flow {
+            return None;
+        }
+        let base = match kw {
+            SizeKeyword::Stretch => cb.height?,
+            SizeKeyword::StretchLp(l) => {
+                content_size(lp_to_lpa(l), cb.height, 0.0, BoxSizing::ContentBox)?
+            }
+            _ => return None,
+        };
+        let smt = if adjoin.top { 0.0 } else { mt };
+        let smb = if adjoin.bottom { 0.0 } else { mb };
+        Some(non_negative(base - smt - smb - vedges))
+    };
+    let k = &style.size_keywords;
     // min/max-height (§10.7): a percentage of an indefinite height is none / 0.
-    let min_h =
-        content_min_size(style.min_height, cb.height, vedges, style.box_sizing).unwrap_or(0.0);
-    let max_h = hsize(style.max_height);
+    let min_h = stretch(k.min_height).unwrap_or_else(|| {
+        content_min_size(style.min_height, cb.height, vedges, style.box_sizing).unwrap_or(0.0)
+    });
+    let max_h = stretch(k.max_height).or_else(|| hsize(style.max_height));
+    let hsize = |v: LengthPercentageAuto| stretch(k.height).or_else(|| hsize(v));
     let mut g = Geometry {
         h,
         pt,
@@ -939,6 +978,9 @@ pub(crate) fn keyword_width(
         SizeKeyword::FitContentLp(l) => Some(fit(
             content_size(lp_to_lpa(l), base, edges, sizing).unwrap_or(0.0)
         )),
+        // The block-axis stretch keywords are never an inline-axis `width` keyword (the parser
+        // rejects `width: stretch` and `width: stretch(...)`), so they act as `auto` here.
+        SizeKeyword::Stretch | SizeKeyword::StretchLp(_) => None,
     }
 }
 
@@ -1273,7 +1315,21 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         incoming: CollapsedMargin,
         flow: Flow,
     ) -> Box<BlockResult<'b>> {
-        let mut state = self.begin_block(b, cb, y, incoming, flow);
+        self.layout_block_adjoining(b, cb, y, incoming, flow, Adjoin::default())
+    }
+
+    /// [`Self::layout_block`] for a box whose block-start / block-end margin would be adjoining
+    /// to its parent's (see [`Adjoin`]; the stretch-fit size treats those margins as zero).
+    pub fn layout_block_adjoining<'b>(
+        &self,
+        b: &'b BoxNode,
+        cb: ContainingBlock,
+        y: f32,
+        incoming: CollapsedMargin,
+        flow: Flow,
+        adjoin: Adjoin,
+    ) -> Box<BlockResult<'b>> {
+        let mut state = self.begin_block(b, cb, y, incoming, flow, adjoin);
         self.flow_content(b, &mut state, y);
         self.end_block(b, state, y)
     }
@@ -1289,6 +1345,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         y: f32,
         incoming: CollapsedMargin,
         flow: Flow,
+        adjoin: Adjoin,
     ) -> Box<BlockState<'b>> {
         self.block_layouts.set(self.block_layouts.get() + 1);
         // Only block-level boxes in normal flow take their width from the style, so only they
@@ -1305,7 +1362,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             },
             (_, f) => f,
         };
-        let mut g = geometry(&b.style, cb, flow, intr);
+        let mut g = geometry(&b.style, cb, flow, intr, adjoin);
         if let Some(nat) = replaced {
             self.replaced_height(&b.style, nat, cb, flow, &mut g);
         }
@@ -1749,7 +1806,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
             let mut flow = self.child_flow(child, cb);
             let mut y = finite(st.cursor + clearance);
-            let mut r = self.layout_block(child, cb, y, st.pending, flow);
+            // Whether the box's start/end margin would collapse with its parent's if the
+            // parent's sizing properties were initial (CSS Box Sizing 4 §4.2).
+            let adjoin = Adjoin {
+                top: i == 0 && !floated && clearance == 0.0 && !g.bfc && g.pt == 0.0 && g.bt == 0.0,
+                bottom: !floated
+                    && !g.bfc
+                    && g.pb == 0.0
+                    && g.bb == 0.0
+                    && !boxes[i + 1..].iter().any(|c| !is_float(c)),
+            };
+            let mut r = self.layout_block_adjoining(child, cb, y, st.pending, flow, adjoin);
             if avoiding
                 && self.float_relayouts.get() > 0
                 && let Some((cb2, clearance2)) = self.replace_beside_floats(
@@ -1758,7 +1825,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     child_cb,
                     (cb, clearance),
                     (hypothetical, clear0),
-                    (st.cursor, st.pending),
+                    (st.cursor, st.pending, adjoin),
                 )
             {
                 (cb, clearance) = (cb2, clearance2);
@@ -1974,7 +2041,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         child_cb: ContainingBlock,
         (cb, clearance): (ContainingBlock, f32),
         (hypothetical, clear0): (f32, f32),
-        (cursor, pending): (f32, CollapsedMargin),
+        (cursor, pending, adjoin): (f32, CollapsedMargin, Adjoin),
     ) -> Option<(ContainingBlock, f32)> {
         let h = r.layout.dimensions.border_box().height;
         if h <= FIT_EPSILON {
@@ -1989,7 +2056,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         self.float_relayouts.set(self.float_relayouts.get() - 1);
         let flow = self.child_flow(child, cb2);
         let y = finite(cursor + clearance2);
-        *r = *self.layout_block(child, cb2, y, pending, flow);
+        *r = *self.layout_block_adjoining(child, cb2, y, pending, flow, adjoin);
         Some((cb2, clearance2))
     }
 
