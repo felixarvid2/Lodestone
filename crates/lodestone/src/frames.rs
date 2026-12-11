@@ -1,5 +1,4 @@
-//! `<iframe>`: nested documents in the same process (HTML §4.8.5, parts 1 to 3d-2 and 3f to
-//! 3h).
+//! `<iframe>`: nested documents in the same process (HTML §4.8.5, parts 1 to 3h).
 //!
 //! An `<iframe>` is a replaced box ([`lode_layout::ControlMark::Frame`], natural size 300 x 150
 //! px, `width`/`height` attributes and CSS sizing as for `<img>`, UA border `2px inset`). Each
@@ -148,13 +147,20 @@
 //! blocked frame. A header `frame-ancestors` makes `X-Frame-Options` ignored. `data:`, `file:` and
 //! `srcdoc` frames have no response headers, so nothing is checked for them.
 //!
+//! Find (part 3e-2): the page's find searches a frame's document too (see the `find`
+//! module): the frame keeps its own share of the matches (`FrameDoc::find`, a
+//! [`crate::find::LocalFind`]) and paints it in its own display list, the page orders the
+//! matches of the page and of every frame in tree order and counts them together, and a frame
+//! that is styled and laid out makes the page search again (`FrameSet::sync` reports it), so a
+//! frame's new document or a restyle of it never leaves stale matches.
+//!
 //! Not supported (documented, not hidden): scripts and `sandbox` (the attribute is read by
 //! nothing: no script runs anywhere, so there is nothing to restrict), `allow`, `loading`,
-//! `<iframe>` content (fallback text) rendering, selection and find inside a frame, form keys and
-//! form submission inside a frame, frame history (back and forward), `<area>` links, downloads
-//! from a frame's link, a navigation to a URL's fragment after loading (the fragment is
-//! dropped), the horizontal scroll offset of a frame (its own containers scroll horizontally),
-//! and a frame that is `display: none` (no box, so no load).
+//! `<iframe>` content (fallback text) rendering, form keys and form submission inside a frame,
+//! frame history (back and forward), `<area>` links, downloads from a frame's link, a
+//! navigation to a URL's fragment after loading (the fragment is dropped), the horizontal
+//! scroll offset of a frame (its own containers scroll horizontally), and a frame that is
+//! `display: none` (no box, so no load).
 
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -318,6 +324,8 @@ struct Loaded {
 #[derive(Default)]
 pub(crate) struct FrameSet {
     slots: HashMap<NodeId, Slot>,
+    /// A frame's document was styled and laid out since the last synchronisation.
+    laid_out: bool,
 }
 
 struct Slot {
@@ -397,7 +405,7 @@ enum Step {
 }
 
 /// One nested document with everything its rendering needs.
-struct FrameDoc {
+pub(crate) struct FrameDoc {
     /// The document URL as reported (`about:blank`, `about:srcdoc`, or the response URL).
     url: Url,
     /// What stands for the document in policy checks and as the base fallback.
@@ -455,6 +463,14 @@ struct FrameDoc {
     selection: Option<Selection>,
     /// Some fragment of `layout` carries a selection mark that must be cleared.
     selection_marked: bool,
+    /// The frame's share of the page's find (see the `find` module): its matches and the
+    /// active one.
+    find: Option<crate::find::LocalFind>,
+    /// Some fragment of `layout` carries a find mark that must be cleared.
+    find_marked: bool,
+    /// The document was styled and laid out since the last synchronisation, so the page must
+    /// search its text again (see [`FrameSet::sync`]).
+    laid_out: bool,
 }
 
 /// The pointer state a frame's document keeps (see the module documentation).
@@ -647,7 +663,7 @@ impl FrameSet {
     }
 
     /// The frame document at `path` (the iframes from the page down).
-    fn frame_at(&self, path: &[NodeId]) -> Option<&FrameDoc> {
+    pub(crate) fn frame_at(&self, path: &[NodeId]) -> Option<&FrameDoc> {
         let (first, rest) = path.split_first()?;
         let slot = self.slots.get(first)?;
         if rest.is_empty() {
@@ -697,6 +713,81 @@ impl FrameSet {
     /// Clears the selection of every frame's document. Returns whether any changed.
     pub(crate) fn clear_selection(&mut self) -> bool {
         self.set_selection(&[], None)
+    }
+
+    /// Makes each frame's share of the find the one in `found` (by the frame's path) and clears
+    /// the find of every other frame's document. Returns whether a frame's find changed.
+    pub(crate) fn set_finds(&mut self, found: &[(Vec<NodeId>, crate::find::LocalFind)]) -> bool {
+        let mut changed = false;
+        for slot in self.slots.values_mut() {
+            let Some(frame) = slot.doc.as_mut() else {
+                continue;
+            };
+            let local = found
+                .iter()
+                .find(|(path, _)| *path == frame.path)
+                .map(|(_, local)| local.clone());
+            changed |= frame.set_find(local);
+            changed |= frame.frames.set_finds(found);
+        }
+        changed
+    }
+
+    /// Makes the match `(path, index)` the active one of its document's find and deactivates
+    /// every other match. Returns whether a frame's find changed.
+    pub(crate) fn set_find_active(&mut self, active: Option<&(Vec<NodeId>, usize)>) -> bool {
+        let mut changed = false;
+        for slot in self.slots.values_mut() {
+            let Some(frame) = slot.doc.as_mut() else {
+                continue;
+            };
+            let index = active
+                .filter(|(path, _)| *path == frame.path)
+                .map(|(_, index)| *index);
+            changed |= frame.set_find_active(index);
+            changed |= frame.frames.set_find_active(active);
+        }
+        changed
+    }
+
+    /// The iframes of `doc` that show a document, in document order: the `<iframe>`'s place in
+    /// the document, the element and its document.
+    pub(crate) fn frame_docs<'a>(&'a self, doc: &Document) -> Vec<(usize, NodeId, &'a FrameDoc)> {
+        let mut out = Vec::new();
+        for (i, n) in doc.descendants(doc.root()).enumerate() {
+            if let Some(slot) = self.slots.get(&n)
+                && let Some(frame) = slot.doc.as_deref()
+            {
+                out.push((i, n, frame));
+            }
+        }
+        out
+    }
+
+    /// The y in the page's document px of `y`, a y in the unscrolled layout of the frame at
+    /// `path`; `outer` is the border box of the outermost `<iframe>` in the page's document.
+    /// Each frame's own scroll is taken into account, the page's own and its scroll containers'
+    /// are not (see the `find` module). `None` when a frame is gone.
+    pub(crate) fn page_y(&self, path: &[NodeId], outer: Rect, y: f32) -> Option<f32> {
+        let mut origin = 0.0;
+        let mut rect_y = outer.y;
+        let mut rest = path;
+        let mut frames = self;
+        loop {
+            let (first, tail) = rest.split_first()?;
+            let slot = frames.slots.get(first)?;
+            let frame = slot.doc.as_ref()?;
+            let content_y = origin + rect_y + slot.inset.1;
+            let doc_y = content_y - frame.scroll_y;
+            if tail.is_empty() {
+                return Some(doc_y + y);
+            }
+            let inner = frame.element_rect(tail[0])?;
+            origin = doc_y;
+            rect_y = inner.y;
+            rest = tail;
+            frames = &frame.frames;
+        }
     }
 
     /// Whether some frame's document has a selection (not collapsed).
@@ -920,12 +1011,16 @@ impl FrameSet {
         });
         let before = self.slots.len();
         let mut changed = false;
+        self.laid_out = false;
         if wanted.is_empty() {
             self.slots.clear();
+            self.laid_out = before > 0;
             return before > 0;
         }
         let keep: std::collections::HashSet<NodeId> = wanted.iter().map(|w| w.0).collect();
         self.slots.retain(|n, _| keep.contains(n));
+        // A frame that went away takes its matches with it (the page searches again).
+        self.laid_out |= self.slots.len() != before;
         changed |= self.slots.len() != before;
         for (node, size, inset) in wanted {
             let Some(el) = doc.element(node) else {
@@ -1008,6 +1103,9 @@ impl FrameSet {
                 }
             }
             if let Some(o) = outcome {
+                // The iframe shows another document (or none): the page searches its text
+                // again (see the `find` module).
+                self.laid_out = true;
                 slot.doc = match o {
                     Outcome::Doc(loaded) => Some(Box::new(FrameDoc::build(
                         &desired, *loaded, owner, path, size, cx,
@@ -1025,9 +1123,16 @@ impl FrameSet {
             }
             if let Some(frame) = slot.doc.as_mut() {
                 changed |= frame.refresh(size, cx);
+                self.laid_out |= std::mem::take(&mut frame.laid_out);
             }
         }
         changed
+    }
+
+    /// Whether a frame's document was styled and laid out since the last [`FrameSet::sync`]
+    /// (taking the flag with it).
+    pub(crate) fn take_laid_out(&mut self) -> bool {
+        std::mem::take(&mut self.laid_out)
     }
 
     /// Queues the navigation of the iframe at `path` (the iframes from the page down, see
@@ -2098,6 +2203,60 @@ impl FrameDoc {
         selection::apply_marks(&mut self.layout, &marks);
     }
 
+    /// Sets (or clears) the frame's share of the page's find and repaints the display list at
+    /// the next refresh. Returns whether it changed.
+    fn set_find(&mut self, find: Option<crate::find::LocalFind>) -> bool {
+        if self.find == find {
+            return false;
+        }
+        self.find = find;
+        self.stale = true;
+        true
+    }
+
+    /// Makes `index` the active match of the frame's find. Returns whether it changed.
+    fn set_find_active(&mut self, index: Option<usize>) -> bool {
+        let Some(find) = self.find.as_mut() else {
+            return false;
+        };
+        if find.active() == index {
+            return false;
+        }
+        find.set_active(index);
+        self.stale = true;
+        true
+    }
+
+    /// Sets (or clears) the find marks of the layout from the frame's share of the find.
+    fn apply_find_marks(&mut self) {
+        if self.find.is_none() && !self.find_marked {
+            return;
+        }
+        let marks = self.find.as_ref().map_or_else(Vec::new, |local| {
+            crate::find::compute_marks(&self.document, &self.styles, &self.layout, local)
+        });
+        self.find_marked = marks.iter().any(|m| !m.is_empty());
+        crate::find::apply_marks(&mut self.layout, &marks);
+    }
+
+    /// The text node and box (unscrolled layout coordinates) of the start of the frame's
+    /// active match (see the `find` module).
+    pub(crate) fn find_target(&self) -> Option<(NodeId, Rect)> {
+        let find = self.find.as_ref()?;
+        crate::find::target(&self.document, &self.styles, &self.layout, find)
+    }
+
+    /// The line y of the start of each `(key, node, start)` of `stops` in the frame's painted
+    /// layout (see the `find` module).
+    pub(crate) fn line_ys(&self, stops: &[(usize, NodeId, usize)]) -> Vec<Option<f32>> {
+        self.with_paint_tree(|tree| crate::find::line_ys(&self.document, &self.styles, tree, stops))
+    }
+
+    /// The frame's document, styles, layout and nested frames.
+    pub(crate) fn parts(&self) -> (&Document, &lode_css::StyledDocument, &LayoutTree, &FrameSet) {
+        (&self.document, &self.styles, &self.layout, &self.frames)
+    }
+
     /// The text of the frame's selection (see the `selection` module).
     fn selection_text(&self) -> String {
         match self.selection {
@@ -2141,7 +2300,7 @@ impl FrameDoc {
     }
 
     /// The union of the boxes, fragments and text of each element of `wanted`.
-    fn element_rects(&self, wanted: &HashSet<NodeId>) -> HashMap<NodeId, Rect> {
+    pub(crate) fn element_rects(&self, wanted: &HashSet<NodeId>) -> HashMap<NodeId, Rect> {
         match &self.layout.root {
             Some(root) => crate::keyboard::element_rects(&self.document, wanted, root),
             None => HashMap::new(),
@@ -2299,6 +2458,9 @@ impl FrameDoc {
             bars: Vec::new(),
             selection: None,
             selection_marked: false,
+            find: None,
+            find_marked: false,
+            laid_out: true,
         };
         frame.refresh_scroll();
         frame
@@ -2384,6 +2546,9 @@ impl FrameDoc {
             self.dpr = cx.env.dpr;
         }
         if resized || std::mem::take(&mut self.restyle) {
+            // The text the page searches may have moved: it searches it again (see the `find`
+            // module).
+            self.laid_out = true;
             let viewport = viewport_of(self.size, self.dpr);
             let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
             sheets.extend(self.author.iter());
@@ -2412,6 +2577,7 @@ impl FrameDoc {
             path: &self.path,
         };
         self.stale |= frames.sync(&self.layout, &self.document, &owner, cx);
+        self.laid_out |= frames.take_laid_out();
         self.frames = frames;
         if !self.stale {
             return false;
@@ -2422,6 +2588,7 @@ impl FrameDoc {
 
     fn rebuild_paint(&mut self) {
         self.apply_selection_marks();
+        self.apply_find_marks();
         // Scrolled containers first (their content moves), then the sticky boxes, whose
         // scrollport is the frame's viewport at its own scroll offset.
         let scrolled = (!self.offsets.is_empty())

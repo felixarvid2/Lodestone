@@ -1480,11 +1480,20 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   Ctrl or Meta + A / C, and clears every other document's selection; the view tracks the frame of
   the drag and picks the document Ctrl+A / C act on. 12 tests in
   `crates/lodestone/tests/iframes_selection.rs`.
-- [ ] `<iframe>` part 3e-2: find searching the page's and every frame's rendered text in tree
+- [x] `<iframe>` part 3e-2: find searching the page's and every frame's rendered text in tree
   order (a frame's matches sit at its `<iframe>`), counting them together, highlighting each
   document's share in its own display list, revealing the active match through the frame's scroll
   containers and its own scroll and then the page's around the outermost `<iframe>`, and Next /
   Previous wrapping across the page and all frames.
+  Done: the find is still driven by the page (`Page::find`) but holds the matches of the page
+  and of every frame's document in tree order (each a document and the index of its match
+  there); each document keeps its own matches and active one (`LocalFind`) and paints them in
+  its own display list (`find::compute_marks` / `apply_marks`, shared by the page and the
+  frames). `FrameSet` `frame_docs` / `set_finds` / `set_find_active` / `page_y` and `FrameDoc`
+  `set_find` / `apply_find_marks` / `find_target` / `line_ys`; `Page::set_find_documents`,
+  `apply_find_active` and `stop_finding`, `View::reveal_match`. The find is searched again
+  when a frame's document is styled and laid out (`FrameSet::sync` reports it), not only when
+  the page's is. 19 tests in `crates/lodestone/tests/iframes_find.rs`.
 - [x] `<iframe>` part 3f: a frame's own `@font-face` web fonts, loaded for the frame's document
   and waited for like the page's.
   Done (wave 42, I3): a frame's faces load on the worker pool through the frame's policy, base

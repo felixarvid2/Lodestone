@@ -23,7 +23,7 @@ Last updated: 2026-12-08
 | 3 | CSS and style | **Implemented** (minimal scope) |
 | 4 | Layout | **Implemented** (minimal scope; block and inline layout) |
 | 5 | Paint and render (tiny-skia; wgpu evaluation later) | **Implemented** (minimal scope; CPU only) |
-| 6 | Resource loading, navigation, input, security boundaries | **Implemented** (partial; M3.0 to M3.12 done, including the phase 6 security review M3.12). Loading: async navigation, redirects, MIME sniffing, session history, `http(s)` through `http-client` (the shell enables the network only with `--allow-network`), external style sheets and `@import`, images (PNG, JPEG, GIF first frame, WebP), web fonts (WOFF, WOFF2), an opt-in memory HTTP cache and cookie jar, CSP, CORS and `Referrer-Policy` (partial), mixed content blocking. Input: hit testing, focus and keyboard navigation, `:hover`/`:active`/`:focus-visible` from real state, scroll containers and overlay scrollbars, text selection, form controls with GET and POST submission, find in page, zoom, `<iframe>` (parts 1 to 3d-2, 3e-1 and 3f to 3h). Not done: HTTP `Content-Type` charsets, SVG images, `multipart/form-data`, clipboard and download handling in the shell, `<iframe>` parts 3e-2 and 3i. See [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md) |
+| 6 | Resource loading, navigation, input, security boundaries | **Implemented** (partial; M3.0 to M3.12 done, including the phase 6 security review M3.12). Loading: async navigation, redirects, MIME sniffing, session history, `http(s)` through `http-client` (the shell enables the network only with `--allow-network`), external style sheets and `@import`, images (PNG, JPEG, GIF first frame, WebP), web fonts (WOFF, WOFF2), an opt-in memory HTTP cache and cookie jar, CSP, CORS and `Referrer-Policy` (partial), mixed content blocking. Input: hit testing, focus and keyboard navigation, `:hover`/`:active`/`:focus-visible` from real state, scroll containers and overlay scrollbars, text selection, form controls with GET and POST submission, find in page, zoom, `<iframe>` (parts 1 to 3h). Not done: HTTP `Content-Type` charsets, SVG images, `multipart/form-data`, clipboard and download handling in the shell, `<iframe>` part 3i. See [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md) |
 | 7 | JavaScript (evaluate Boa; DOM bindings) | **Partial**. The Boa gate (D11) passed with caveats; `lodestone` runs inline classic `<script>` elements while parsing behind `EngineConfig::scripting` (off by default, D16) with a minimal `console`, error events and the core DOM bindings (D17: interfaces, lookup, selectors, tree mutation) and CSSOM basics (`getBoundingClientRect`, `getComputedStyle`, a forced flush from script). Timers, `requestAnimationFrame`, `queueMicrotask`, `performance.now()` and unhandled-rejection reports run from `View::pump`. Events: `EventTarget`, `Event` and the mouse/keyboard/focus/input/custom interfaces, listeners and `on*` handlers, input dispatch with `preventDefault`. Not done: external scripts, the rest of the DOM API, the sandbox |
 | 8 | Ferrite integration (opt-in engine after M3, see D14) | **Planned** (not started; the phase 6 security review it waits on is done) |
 
@@ -1328,6 +1328,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `context_info` reports the selection under a point in a frame, and `selected_text` /
     `has_selection` report whichever document selects. A drag that started in a frame stops
     extending when the pointer leaves it (a documented simplification).
+    Part 3e-2: `View::find` searches the page's and every frame's rendered text in tree order
+    (a frame's matches sit at its `<iframe>`, nested frames likewise), counts them together
+    (one cap of 1000 for the whole find) and paints each document's share in its own display
+    list (all yellow, the active one orange). Next and Previous wrap across the page and all
+    frames; the active match is revealed through its document's scroll containers and its own
+    scroll, then each enclosing frame's, and then the page's around the outermost `<iframe>`
+    (the page aligns that iframe, a documented simplification). The find is searched again
+    when a frame is styled and laid out, not only when the page is, so a frame's new document,
+    a resize or a restyle of it never leaves stale matches; `stop_finding` and a navigation
+    clear the frames' matches and highlights too.
     Parts 3d-1 and 3d-2: with `EngineConfig::show_scrollbars` on, a frame's document paints
     its own overlay scrollbars at the page's geometry: a viewport bar at the right edge of the
     frame's content box when the document is taller than the frame, with the root element's
@@ -1352,7 +1362,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - `<iframe>` not supported: scripts and `sandbox` (parsed, no effect: no script runs
     in a frame document, even with `EngineConfig::scripting`), `allow`, frame history, forms
     (submission and keys), `<area>` and downloads from a frame's link, a fragment on a
-    navigated frame's URL (dropped), `loading`, find, the horizontal offset of a
+    navigated frame's URL (dropped), `loading`, the horizontal offset of a
     frame (its own containers scroll horizontally), `frame-ancestors` for `data:`, `file:` and
     `srcdoc` frames (they have no response headers), a `display: none` iframe (no box, no
     load), a frame's own `<link>` sheets on the worker pool (they load on the embedder
@@ -1937,7 +1947,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   All matches are painted `#FFFF00` (alpha 0.6) and the active one `#FF9632` (alpha 0.8) behind the glyphs
   (`TextFragment::find`), coexisting with the selection highlight; the active match is scrolled into view through
   scroll containers and the page (centred); the first find activates the first match at or below the viewport top.
-  Matches are recomputed after every relayout. Not done: regular expressions, diacritic-insensitive matching,
+  Matches are recomputed after every relayout. The page's and every `<iframe>` document's text is
+  searched in one tree order (a frame's matches at its `<iframe>`, counted together, painted in that
+  frame's own display list, revealed through the frame and the page); see the `<iframe>` entry.
+  Not done: regular expressions, diacritic-insensitive matching,
   find in form field values, a shell prompt (Ctrl+F; the shell has no text input).
   `<base href>`: **Implemented** (`crates/lodestone/src/base_url.rs`). The base is the first `<base>` with an `href`
   in tree order (not inside `<template>`), resolved against the document URL; a value that does not parse or whose
@@ -2246,7 +2259,7 @@ Next, in order:
    incremental relayout (today every change but a background colour relays out the whole
    document), needed for scripts and animations.
 3. The remaining phase 6 gaps: HTTP `Content-Type` charsets, SVG images, `multipart/form-data`,
-   `<iframe>` parts 3e-2 and 3i, clipboard and download handling in the shell.
+   `<iframe>` part 3i, clipboard and download handling in the shell.
 4. Ferrite integration (phase 8, D14) as an opt-in engine for static sites, once approved.
 5. Conformance: raise the WPT CSS pass count (weakest: `css-position`, `css-grid`, `css-sizing`,
    `selectors`, `css-transforms`) and add other WPT suites (DOM, HTML).
