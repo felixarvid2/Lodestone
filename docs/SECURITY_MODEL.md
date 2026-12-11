@@ -156,7 +156,10 @@ In place or being built:
     (`MAX_GRID_LINE_NAMES`, also per auto repeat) and the expansion of an auto repeat's names is
     capped at 10 000 (`MAX_EXPANDED_LINE_NAMES`), `grid-template-areas` is invalid with more than
     1000 rows, columns or named areas (`MAX_GRID_AREAS`), a named line is looked up in a hash map
-    and `span <name>` counts are clamped to `MAX_GRID_SPAN`. Dense placement restarts its search for
+    and `span <name>` counts are clamped to `MAX_GRID_SPAN`. A subgrid sees at most 1000 of the
+    parent's line names per axis (`MAX_GRID_LINE_NAMES`, the parent's names within its span),
+    inherits at most `MAX_GRID_TRACKS` parent tracks, and expands its own name repeat to at most
+    `MAX_EXPANDED_LINE_NAMES` (10 000) line names. Dense placement restarts its search for
     every item, but every occupancy check is charged to the same 4 000 000 step work budget
     (`MAX_GRID_WORK`), after which items are put at the cursor and overlap; `auto-fit` collapsing
     is linear in the items and tracks.

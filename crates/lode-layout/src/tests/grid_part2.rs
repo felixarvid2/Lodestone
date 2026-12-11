@@ -23,6 +23,8 @@ fn repeat(fit: bool, at: usize, tracks: Vec<TrackSize>) -> Option<Arc<TemplateEx
             tracks,
             names: Vec::new(),
         }),
+
+        ..TemplateExtra::default()
     }))
 }
 
@@ -512,6 +514,8 @@ fn auto_repeat_counts_are_capped() {
             tracks: vec![px(1.0)],
             names: Vec::new(),
         }),
+
+        ..TemplateExtra::default()
     };
     let t = axis_template(&[], Some(&extra), None, Some(1e9), 0.0);
     assert_eq!(t.tracks.len(), lode_css::MAX_GRID_TEMPLATE_TRACKS);
@@ -524,6 +528,8 @@ fn auto_repeat_counts_are_capped() {
             tracks: vec![px(0.0)],
             names: Vec::new(),
         }),
+
+        ..TemplateExtra::default()
     };
     let t = axis_template(&[], Some(&extra), None, Some(500.0), 0.0);
     assert_eq!(t.tracks.len(), lode_css::MAX_GRID_TEMPLATE_TRACKS);
@@ -538,6 +544,8 @@ fn auto_repeat_counts_are_capped() {
             tracks: vec![px(900.0)],
             names: Vec::new(),
         }),
+
+        ..TemplateExtra::default()
     };
     assert_eq!(
         axis_template(&[], Some(&wide), None, Some(800.0), 0.0)
@@ -672,6 +680,8 @@ fn named(lines: &[(usize, &str)]) -> Option<Arc<TemplateExtra>> {
             .map(|&(l, n)| (l, Arc::from(n), false))
             .collect(),
         repeat: None,
+
+        ..TemplateExtra::default()
     }))
 }
 
@@ -777,6 +787,8 @@ fn named_lines_of_an_auto_repeat_repeat() {
             tracks: vec![px(100.0)],
             names: vec![(0, Arc::from("x"))],
         }),
+
+        ..TemplateExtra::default()
     }));
     let (d, _, n) = grid_of(
         gd(|s| {

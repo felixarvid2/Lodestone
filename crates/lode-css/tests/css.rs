@@ -5219,7 +5219,6 @@ fn invalid_grid_templates_are_dropped() {
         "grid-template-columns: minmax(1px, 2px, 3px)",
         "grid-template-columns: -5px",
         "grid-template-columns: -1fr",
-        "grid-template-columns: subgrid",
         "grid-template-columns: masonry",
         "grid-template-columns: 1 2",
         "grid-template-columns: none 1px",
@@ -5232,6 +5231,62 @@ fn invalid_grid_templates_are_dropped() {
             "{bad} was accepted"
         );
     }
+}
+
+#[test]
+fn subgrid_templates_keep_their_line_names() {
+    use std::sync::Arc;
+    let s = one("grid-template-columns: subgrid [a] [b c]; grid-template-rows: subgrid");
+    assert!(s.grid_template_columns.is_empty());
+    let e = s.grid_columns_extra.as_ref().expect("subgrid extra");
+    assert!(e.subgrid);
+    assert_eq!(
+        e.names,
+        vec![
+            (0, Arc::from("a"), false),
+            (1, Arc::from("b"), false),
+            (1, Arc::from("c"), false)
+        ]
+    );
+    let e = s.grid_rows_extra.as_ref().expect("subgrid extra");
+    assert!(e.subgrid && e.names.is_empty());
+
+    let s = one("grid-template-columns: subgrid repeat(auto-fill, [x] [y])");
+    let e = s.grid_columns_extra.as_ref().expect("subgrid extra");
+    assert!(e.subgrid);
+    assert_eq!(
+        e.auto_names,
+        vec![vec![Arc::from("x")], vec![Arc::from("y")]]
+    );
+
+    // Names before the repeat count from the first line, names after it from the last.
+    let s = one("grid-template-columns: subgrid [a] repeat(auto-fill, [r]) [z]");
+    let e = s.grid_columns_extra.as_ref().expect("subgrid extra");
+    assert_eq!(
+        e.names,
+        vec![(0, Arc::from("a"), false), (0, Arc::from("z"), true)]
+    );
+    assert_eq!(e.auto_names, vec![vec![Arc::from("r")]]);
+
+    // Invalid subgrid forms drop the declaration.
+    for bad in [
+        "grid-template-columns: subgrid [a] 10px",
+        "grid-template-columns: subgrid repeat(2, [a])",
+        "grid-template-columns: subgrid repeat(auto-fill)",
+        "grid-template-columns: subgrid repeat(auto-fill, 10px)",
+        "grid-template-columns: subgrid [a] repeat(2, 1px)",
+        "grid-template-columns: subgrid repeat(auto-fill, [a]) repeat(auto-fill, [b])",
+        "grid-template-columns: subgrid repeat(auto-fit, [a])",
+    ] {
+        let s = one(bad);
+        assert!(
+            s.grid_template_columns.is_empty() && s.grid_columns_extra.is_none(),
+            "{bad} was accepted"
+        );
+    }
+    // The `grid` shorthand carries subgrid through to the longhand.
+    let s = one("grid: auto / subgrid [x]");
+    assert!(s.grid_columns_extra.as_ref().is_some_and(|e| e.subgrid));
 }
 
 #[test]
