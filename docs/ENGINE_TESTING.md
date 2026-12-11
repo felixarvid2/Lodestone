@@ -253,11 +253,11 @@ compliance is claimed.
   (`maxDifference` and `totalPixels` upper bounds are honoured, lower bounds are not). Four worker
   threads, one engine each; a panic in the engine fails that test only.
 - Gate: `tests/wpt/expected-pass.txt` lists the passing tests. The test fails if a listed test
-  fails, or if fewer than `BASELINE` (799) pass; newly passing tests are printed. After a fix run
+  fails, or if fewer than `BASELINE` (804) pass; newly passing tests are printed. After a fix run
   `LODE_WPT_UPDATE=1 cargo test -p lodestone --test wpt_css -- --nocapture` and raise `BASELINE`
   (never lower it). `LODE_WPT_VERBOSE=1` lists every failure with its pixel difference.
 - Run time: about 40 to 50 s in the debug profile on a loaded 4-core machine (slow tests are listed).
-- Result (2026-12-07): 799 of 1000 pass. History: 336 when the harness landed; 420 after XHTML
+- Result (2026-12-11): 804 of 1000 pass. History: 336 when the harness landed; 420 after XHTML
   parsing and the table fixes (wave 35); 625 after wave 36, mostly from rounding font ascent,
   descent and line gap to whole px (boxes under `line-height: normal` text no longer sit at
   fractional positions, whose anti-aliased edges differed between test and reference). 636 after
@@ -272,20 +272,22 @@ compliance is claimed.
   `calc()` with cancelling percentages, in media queries and in positions; `background-clip: text`,
   `local` backgrounds of scroll containers, scaled repeating image tiles). 799 after wave 42
   (`justify-content` with negative free space, flex percentage sizing, floating flex and grid
-  containers; hanging spaces, `text-transform` parts, glue around atomic inlines).
+  containers; hanging spaces, `text-transform` parts, glue around atomic inlines). 804 after
+  wave 43 (box edges and border widths snapped to whole device pixels: abutting boxes and a
+  border over its own background no longer blend at a fractional position).
 
   | Directory | Pass / total |
   |---|---|
   | css/CSS2/abspos | 15 / 15 |
   | css/CSS2/backgrounds | 37 / 37 |
   | css/CSS2/borders | 37 / 37 |
-  | css/CSS2/box | 8 / 16 |
+  | css/CSS2/box | 10 / 16 |
   | css/CSS2/box-display | 34 / 37 |
   | css/CSS2/colors | 19 / 19 |
   | css/CSS2/floats | 33 / 37 |
   | css/CSS2/floats-clear | 34 / 37 |
   | css/CSS2/generated-content | 34 / 37 |
-  | css/CSS2/linebox | 34 / 37 |
+  | css/CSS2/linebox | 35 / 37 |
   | css/CSS2/lists | 32 / 37 |
   | css/CSS2/margin-padding-clear | 37 / 37 |
   | css/CSS2/normal-flow | 34 / 37 |
@@ -293,12 +295,12 @@ compliance is claimed.
   | css/CSS2/stacking-context | 1 / 3 |
   | css/CSS2/tables | 37 / 37 |
   | css/CSS2/text | 32 / 37 |
-  | css/CSS2/values | 17 / 24 |
+  | css/CSS2/values | 18 / 24 |
   | css/css-backgrounds | 19 / 37 |
   | css/css-cascade | 31 / 35 |
   | css/css-color | 35 / 37 |
   | css/css-display | 23 / 37 |
-  | css/css-flexbox | 32 / 37 |
+  | css/css-flexbox | 33 / 37 |
   | css/css-grid | 19 / 37 |
   | css/css-position | 17 / 37 |
   | css/css-sizing | 19 / 37 |

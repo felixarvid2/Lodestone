@@ -3,7 +3,10 @@
 //!
 //! The image is a bilinear-filtered pattern stretched to the tile (`background-size`), painted
 //! only inside the painting area `rect`, through its rounded edge when `border-radius` applies
-//! (an anti-aliased mask, like gradient layers).
+//! (an anti-aliased mask, like gradient layers). The painting area and each tile's area snap to
+//! whole device pixels when the caller passes `tile_snap` (see "Pixel snapping" in the crate
+//! docs), so that the layer's edge does not blend into what is beneath it; the tile's place and
+//! the distance between tiles stay as laid out, so the number of tiles does not change.
 //! - `repeat` and `round` (the tiles touch) are one `SpreadMode::Repeat` pattern over the whole
 //!   area, so the number of tiles does not matter; a scaled image whose tiles all start on device
 //!   pixels (and that has at most 64 per axis) is painted tile by tile instead, so that
@@ -16,7 +19,7 @@
 use lode_image::DecodedImage;
 use tiny_skia::{FilterQuality, Paint, Pattern, Pixmap, PixmapRef, SpreadMode, Transform};
 
-use crate::{CornerRadii, MAX_BACKGROUND_IMAGE_TILES, Rect, Tiling, rounded_rect_path};
+use crate::{CornerRadii, MAX_BACKGROUND_IMAGE_TILES, Rect, Snap, Tiling, rounded_rect_path};
 
 /// Paints the layer; `flat` is the opacity of the flat layer it is in. Skips anything that is
 /// not finite or has no area (tiny-skia's rasterizer can panic on it).
@@ -30,6 +33,8 @@ pub(crate) fn draw(
     image: &DecodedImage,
     radii: &CornerRadii,
     flat: f32,
+    // Whole-device-pixel snapping of each tile's area (the rasterizer passes the frame's).
+    tile_snap: Option<Snap>,
 ) {
     let finite = [
         rect.x,
@@ -117,10 +122,31 @@ pub(crate) fn draw(
             origin_y,
         )
     };
+    // Each tile's area snaps to whole device pixels, except where the painting area (already
+    // snapped by the caller) bounds it: the layer's edge does not blend into what is beneath it.
+    let edges = |(x0, y0, x1, y1): (f32, f32, f32, f32)| match tile_snap {
+        Some(snap) => {
+            // A tile narrower than half a device pixel grows to one: it is kept inside the
+            // painting area.
+            let a = snap.rect(Rect {
+                x: x0,
+                y: y0,
+                width: x1 - x0,
+                height: y1 - y0,
+            });
+            (
+                a.x.max(rect.x),
+                a.y.max(rect.y),
+                (a.x + a.width).min(rect.x + rect.width),
+                (a.y + a.height).min(rect.y + rect.height),
+            )
+        }
+        None => (x0, y0, x1, y1),
+    };
     let fill =
         |pm: &mut Pixmap, region: (f32, f32, f32, f32), spread: SpreadMode, at: Transform| {
-            let Some(area) = tiny_skia::Rect::from_ltrb(region.0, region.1, region.2, region.3)
-            else {
+            let (x0, y0, x1, y1) = edges(region);
+            let Some(area) = tiny_skia::Rect::from_ltrb(x0, y0, x1, y1) else {
                 return;
             };
             let paint = Paint {
