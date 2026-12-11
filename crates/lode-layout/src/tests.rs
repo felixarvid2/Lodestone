@@ -7254,6 +7254,43 @@ mod absolute {
     }
 
     #[test]
+    fn static_position_follows_the_balanced_lines() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        // 10 px text: every character advances 5 px, so "aaaa bbbb cccc" is exactly 70 px.
+        let p = d.el(
+            body,
+            "div",
+            ComputedStyle {
+                width: px(70.0),
+                font_size: 10.0,
+                text_wrap_style: lode_css::TextWrapStyle::Balance,
+                ..block()
+            },
+        );
+        d.text(p, "aaaa bbbb cccc ");
+        // An originally inline-level box: its static position is the pen on its line.
+        let a = d.el(
+            p,
+            "div",
+            ComputedStyle {
+                position: Position::Absolute,
+                inline_origin: true,
+                ..block()
+            },
+        );
+        d.text(p, "dddd");
+        let t = d.layout();
+        let pb = get(&t, p);
+        // Without balancing the first line would hold three words and the marker would sit on
+        // it; balancing evens the lines out and the marker moves to the second.
+        assert_eq!(line_texts(pb), ["aaaa bbbb", "cccc dddd"]);
+        let second = &pb.lines[1];
+        assert_eq!(content(&t, a).y, second.rect.y);
+        assert_eq!(content(&t, a).x, 25.0);
+    }
+
+    #[test]
     fn inline_level_box_with_absolute_position_is_out_of_flow() {
         let mut d = Doc::new();
         let (_, body) = d.html_body();

@@ -985,8 +985,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   edge and bottom of its last. Deviations: the marker belongs to the anonymous block or block
   container whose inline content holds it, so an out-of-flow box inside a block child of a
   positioned inline does not see that inline as its containing block; fragmentation by multicol
-  does not split an inline containing block; `text-wrap: balance` positions are those of the
-  unbalanced lines; vertical writing modes are not supported; `fixed` is laid out against the initial containing block
+  does not split an inline containing block; with `text-wrap: balance` the positions follow the
+  balanced lines; vertical writing modes are not supported; `fixed` is laid out against the initial containing block
   (the viewport at the canvas origin) and stays in the viewport when the page scrolls (see below); an `inline-block` is treated as
   a containing block for its out-of-flow descendants (so are block-level boxes and `position:
   relative` inline elements, see above); the box is appended to its containing block's
@@ -1807,7 +1807,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   lines (`MAX_BALANCE_LINES`, the cap Chrome uses): the block is laid out again at the narrowest
   width, found by 12 bisection steps, that keeps the line count (each trial stops once it has more
   lines), and the lines are aligned within the full width (`text-align` and `direction` as usual),
-  also inside the range left beside floats. Over 6 lines, `text-align: justify`, a block with
+  also inside the range left beside floats. The static positions of the block's out-of-flow
+  children are those of the balanced lines (a marker that moves to another line moves its box).
+  Over 6 lines, `text-align: justify`, a block with
   atomic inlines and `nowrap` blocks wrap as with `auto`. `stable` and `pretty` are invalid (not
   treated as `auto`).
 - `white-space-collapse: collapse | preserve | preserve-breaks | preserve-spaces | break-spaces`

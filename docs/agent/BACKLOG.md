@@ -1730,9 +1730,27 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   `position-relative-table-tr-left-absolute-child` and `position-sticky-margins-002` pass:
   css-position 19 -> 22 of 37, WPT 813 -> 817. Not done: the sticky left/right tests set the
   scroll position from `onload`, which the script-free harness does not run.
-- [ ] Follow-ups from wave 40, part 5: static positions with `text-wrap: balance` and in
+- [x] Follow-ups from wave 40, part 5: static positions with `text-wrap: balance` and in
   right-to-left flex containers, subgrid and `grid-lanes` (`column-subgrid-auto-fill-007` passed
-  only while `inline grid` was invalid).
+  only while `inline grid` was invalid). Split into parts 5a to 5d below.
+- [x] Follow-ups from wave 40, part 5a: static positions with `text-wrap: balance`.
+  Done (wave 47): the static positions of out-of-flow boxes in inline content are taken from
+  the balanced lines instead of the unbalanced ones, so a box whose marker moves to another
+  line stays with the text it follows (`text-wrap: balance` only moves line breaks, CSS Text 4
+  §5.5). `balance_lines` now returns the winning trial's markers and `position: relative`
+  inline containing blocks with its lines; the unbalanced layout's are used when `balance` does
+  not apply.
+- [ ] Follow-ups from wave 40, part 5b: static positions of out-of-flow children of
+  right-to-left flex containers. `StaticAlign` takes the start of the free space as `0.0`, so
+  `direction: rtl` (and `row-reverse`) place a child at the wrong end; it is documented as
+  taken as `ltr` in the roadmap.
+- [ ] Follow-ups from wave 40, part 5c: subgrid (`grid-template-rows: subgrid` and
+  `grid-template-columns: subgrid`, with `repeat(auto-fill, ...)` between line names). The
+  declarations are dropped today, so a grid's subgrid child is a plain grid; this is the
+  bulk of the `css/css-grid/subgrid` and `grid-lanes/.../subgrid` failures.
+- [ ] Follow-ups from wave 40, part 5d: `grid-lanes` (`display: inline grid-lanes |
+  grid-lanes`, with `grid-template-*` lanes and `column-fill: auto | balance`). The display
+  keywords are invalid today, so the `css/css-grid/grid-lanes` tests render as blocks.
 - [x] WPT-driven fixes, floats: the failing `css/CSS2/floats` and
   `css/CSS2/floats-clear` tests.
   Done (wave 41, F1 and the lead): lines with atomics taller than their strut matched against the
