@@ -259,21 +259,27 @@ fn layout_lines<T: TextSystem>(
     for p in &paragraphs {
         cx.layout_paragraph(p);
     }
-    // Deviation: with `text-wrap: balance` the positions are those of the unbalanced layout.
-    let statics = InlineStatics {
-        positions: std::mem::take(&mut cx.statics),
-        containing: std::mem::take(&mut cx.cbs)
-            .into_iter()
-            .map(|c| (c.node, c.rect()))
-            .collect(),
-    };
-    let lines = balance_lines(
+    let statics = take_statics(&mut cx);
+    let (lines, balanced) = balance_lines(
         &make,
         &paragraphs,
         std::mem::take(&mut cx.lines),
         (items, block_style, width),
     );
-    (lines, statics)
+    // The static positions follow the balanced lines when `text-wrap: balance` re-broke them;
+    // otherwise they are those of the layout above (CSS Text 4 §5.5: balance only moves breaks).
+    (lines, balanced.unwrap_or(statics))
+}
+
+/// Takes the static positions and containing blocks recorded in `cx` (see [`InlineStatics`]).
+fn take_statics<T: TextSystem>(cx: &mut InlineContext<'_, T>) -> InlineStatics {
+    InlineStatics {
+        positions: std::mem::take(&mut cx.statics),
+        containing: std::mem::take(&mut cx.cbs)
+            .into_iter()
+            .map(|c| (c.node, c.rect()))
+            .collect(),
+    }
 }
 
 /// Where an out-of-flow box in inline content would have been (its marker, see
@@ -370,7 +376,7 @@ fn balance_lines<'a, T: TextSystem + 'a>(
     paragraphs: &[Paragraph],
     lines: Vec<LineBox>,
     (items, block_style, width): (&[InlineItem], &ComputedStyle, f32),
-) -> Vec<LineBox> {
+) -> (Vec<LineBox>, Option<InlineStatics>) {
     // Only with no atomic inline in the way (they are laid out once and consumed) and a block of
     // 2 to `MAX_BALANCE_LINES` lines.
     let balance = block_style.text_wrap_style == lode_css::TextWrapStyle::Balance
@@ -380,11 +386,12 @@ fn balance_lines<'a, T: TextSystem + 'a>(
         && !items.iter().any(|i| matches!(i, InlineItem::Atomic(_)))
         && (2..=lode_css::MAX_BALANCE_LINES).contains(&lines.len());
     if !balance {
-        return lines;
+        return (lines, None);
     }
     let target = lines.len();
     let (mut lo, mut hi) = (0.0f32, width);
     let mut best = lines;
+    let mut statics = None;
     for _ in 0..BALANCE_STEPS {
         let mid = finite((lo + hi) / 2.0);
         let mut trial = make(Vec::new(), false);
@@ -395,12 +402,15 @@ fn balance_lines<'a, T: TextSystem + 'a>(
         }
         if trial.lines.len() == target {
             hi = mid;
-            best = trial.lines;
+            best = std::mem::take(&mut trial.lines);
+            // The markers' positions and the containing blocks of the winning trial: the
+            // out-of-flow boxes follow the balanced lines (CSS Text 4 §5.5).
+            statics = Some(take_statics(&mut trial));
         } else {
             lo = mid;
         }
     }
-    best
+    (best, statics)
 }
 
 /// The index of the item behind `item`, which is `items.len() + index` for the first-line style
