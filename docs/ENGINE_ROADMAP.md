@@ -116,7 +116,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - WPT CSS reftest harness: a vendored, script-free subset (1000 tests, pinned commit, `tests/wpt/`)
   is rendered through the public API and compared with its `rel=match` reference (exact, or
   `<meta name=fuzzy>`), with a checked-in pass list and a pass-count floor
-  (`crates/lodestone/tests/wpt_css.rs`). 799 pass today. A measuring tool, not a compliance claim;
+  (`crates/lodestone/tests/wpt_css.rs`). 804 pass today. A measuring tool, not a compliance claim;
   no script, `reftest-wait`, `rel=mismatch` or server tests. **Done**.
 - Foreign-content html5lib cases: **Done** (SVG and MathML insertion, adjustments, breakout,
   integration points, CDATA and fragment contexts all run).
@@ -1026,8 +1026,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   then its floats in tree order (each as if it were a stacking context, so a float's own nested floats
   and blocks paint inside it while its positioned descendants go to the enclosing context), then the
   inline content (text, markers, atomic inlines, outlines); hit testing follows. A float inside a
-  clipping block stays clipped. Rectangle backgrounds and square-cornered borders snap their box
-  edges to device pixels (as clip edges do; see "Border styles").
+  clipping block stays clipped. Box edges snap to device pixels (see "Pixel snapping of box
+  edges" in the paint section).
   Flex and grid items paint atomically like inline blocks at step 7 (Flexbox 1 §4.2, Grid 1 §5.4), in order-modified order, over the block backgrounds of in-flow siblings; a float that is a stacking context (opacity, transform, ...) or positioned paints with the
   layer 0 boxes, as the spec says; outlines paint with the inline content of their box, not above
   everything (step 10). A positioned box with
@@ -1384,6 +1384,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 - Display list: solid rectangles, borders, text runs, images. **Implemented** (minimal scope). `<img>` content paints as `DisplayItem::Image` (bilinear; shown below half size it is first reduced by a 2x2 box filter per level, once per draw, no cache; `image-rendering: pixelated` is nearest neighbour; placed by `object-fit` / `object-position`; clipped like other content, faded by opacity layers, rounded by `border-radius`); other images are gradients only. Text is rendered without
   hinting and with grayscale anti-aliasing.
+- Pixel snapping of box edges: **Implemented**. The straight edges of a background rectangle, a
+  decoration line, a rounded rectangle's straight sides, a border ring's outer and inner edges, a
+  square list marker, a `background` layer's painting area and the area of each of its tiles
+  (their positioning area with `background-size: auto`) and a `border-image`'s painting area snap
+  to the nearest whole device pixel, as clip edges do; every border width and border-image piece
+  width snaps too, and keeps at least one device pixel while it is above zero (a hairline, so a
+  border that paints never vanishes). Only the area a tile paints snaps, not its place or the
+  distance between repeated tiles, so the number of tiles (and a `round` or `space` tiling's
+  whole number) does not change. **Deviation:** an exact rendering would anti-alias each edge at
+  its fractional position, so a border and the background under it got different coverage and
+  overlapping rectangles blended along their edges; snapping makes boxes that abut cover
+  exactly the pixels between them in any paint order. Each edge rounds on its own (an edge moves
+  by less than half a device pixel), and a box above zero that would snap to nothing keeps one
+  device pixel instead of vanishing; curved edges (corners, discs), text, shadows, `<img>`
+  content and mask layers are anti-aliased as drawn.
 - Border styles: `dashed`, `dotted` and `double` are painted on straight edges
   (CSS Backgrounds 3 §4.2 geometry: dots of diameter = width spaced evenly with whole dots at both
   ends; dashes 3x the width with equal gaps, stretched so a side starts and ends with a dash;
@@ -1395,13 +1410,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the width, filled even-odd). When all four sides agree the pattern runs unbroken round the
   corners; when sides differ in colour, style or width each side's pattern is cut to its own
   mitre trapezoid (the diagonal from the outer to the inner corner), so patterns of different
-  sides meet on that diagonal and may be out of phase there. A square-cornered border's outer and
-  inner box edges snap to the nearest device pixel, each edge on its own, so a border and the
-  background rectangle of its box, or of a box that shares an edge with it, cover the same device
-  pixels (no antialiased seam or uncovered fringe); the painted widths can therefore differ from
-  the layout widths by one device pixel, and a border narrower than one device pixel may paint
-  nothing. Rounded corners, gradients, images, shadows, bullets and text decoration lines keep exact
-  geometry and are antialiased. **Deviations:** `groove`, `ridge`,
+  sides meet on that diagonal and may be out of phase there. **Deviations:** `groove`, `ridge`,
   `inset` and `outset` are parsed but painted solid (no shading), also on rounded corners; at
   most 10 000 dashes or dots per side (per border when rounded), beyond that it is solid; a
   double border under 3px is solid.
@@ -2263,7 +2272,7 @@ are D10 to D14 in [DECISIONS.md](DECISIONS.md).
 Done since milestone M1 (2026-12-08): steps 2, 4, 5 and 6 of the invalidation design (mutation
 log and dirty bits, node ids with generations, parent-relative layout, incremental restyle with
 change kinds), resize timings and the shaping cache, the html5lib conformance floor (1877 pass),
-the WPT CSS reftest subset (799 of 1000 pass), the fuzzers, and phase 6 (loading, input and
+the WPT CSS reftest subset (804 of 1000 pass), the fuzzers, and phase 6 (loading, input and
 security boundaries, M3.0 to M3.12; see the status table).
 
 Next, in order:

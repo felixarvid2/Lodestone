@@ -193,29 +193,3 @@ fn invalid_outline_values_are_ignored() {
     let g = render(&page("outline:4px solid #f00;outline-width:-2px"), 200, 120);
     assert_eq!(px(&g, 17, 40), RED);
 }
-
-#[test]
-fn fractional_edges_snap_to_device_pixels() {
-    // A box at a fractional position, with a background and a border: both snap their box
-    // edges to the same device pixels, so the border's outer edge is not blended with the
-    // page and its inner edge is not blended with the background.
-    let f = render(
-        "<!DOCTYPE html><style>body{margin:0;background:#fff}\
-         div{position:absolute;left:20.4px;top:20.4px;width:20px;height:20px;\
-         background:#00f;border:4px solid #f00}</style><div></div>",
-        80,
-        80,
-    );
-    // The border box 20.4..48.4 snaps to 20..48 and the inner edge 24.4 to 24.
-    assert_eq!(px(&f, 19, 30), WHITE);
-    assert_eq!(px(&f, 20, 30), RED);
-    assert_eq!(px(&f, 23, 30), RED);
-    assert_eq!(px(&f, 24, 30), BLUE);
-    assert_eq!(px(&f, 43, 30), BLUE);
-    assert_eq!(px(&f, 44, 30), RED);
-    assert_eq!(px(&f, 47, 30), RED);
-    assert_eq!(px(&f, 48, 30), WHITE);
-    assert_eq!(px(&f, 30, 19), WHITE);
-    assert_eq!(px(&f, 30, 20), RED);
-    assert_eq!(px(&f, 30, 24), BLUE);
-}

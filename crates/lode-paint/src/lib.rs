@@ -12,19 +12,6 @@
 //! layer applies to that layer's content. Display-list building also drops items wholly
 //! outside the open clips.
 //!
-//! Box edge snapping: the square edges of a background rectangle ([`DisplayItem::SolidRect`]) and
-//! of a border ([`DisplayItem::Border`]) snap to the nearest whole device pixel, each edge on its
-//! own. Two boxes that share an edge in layout therefore snap it to the same device pixel,
-//! whichever of them paints there, so boxes that abut or nest meet without an antialiased seam or
-//! an uncovered fringe, and a border does not blend its outer or inner edge with the content or
-//! background underneath it. A border's inner (padding box) edges snap as well, so a painted
-//! border width can differ from its layout width by one device pixel (a width that falls inside
-//! one device pixel paints nothing). Rounded corners ([`DisplayItem::RoundedRect`],
-//! [`DisplayItem::RoundedBorder`]), gradients, images, shadows, list bullets and text decoration
-//! lines keep exact geometry and are antialiased. Layout itself never snaps. No CSS text
-//! prescribes this; it is this engine's paint-time choice, recorded as a deviation, so that the
-//! result is stable and shared edges are covered exactly.
-//!
 //! Transforms: a box with a 2D `transform` is wrapped in `PushTransform`/`PopTransform`. The
 //! rasterizer paints the group untransformed into an offscreen surface (so text, clips and
 //! nested groups work unchanged) and composites it with the matrix; clips of ancestors apply
@@ -72,6 +59,26 @@
 //! and borders first (step 4), then the floats of the context in tree order (step 5, each as if
 //! it were a stacking context of its own), then the inline content (text, list markers, atomic
 //! inline boxes, outlines; step 7). Hit testing follows the same order.
+//!
+//! Pixel snapping: the straight edges of every box that paints (a background rectangle, a
+//! decoration line, a rounded rectangle's straight sides, a border ring's outer and inner edges,
+//! a square list marker, and the painting area of a `background` layer and the area of each of
+//! its tiles, which is the positioning area with `background-size: auto`) snap to the nearest
+//! whole device pixel, as clip edges do, and so does every border width and `border-image` piece
+//! width (at least one device pixel while it is above zero, so that a border that paints never
+//! disappears).
+//!
+//! This is a deliberate deviation from an exact rendering, which anti-aliases each edge at its
+//! fractional position: a border and the background under it there get different coverage, and
+//! overlapping rectangles blend into each other along their edges. With snapping, boxes that
+//! abut cover exactly the pixels between them, in any paint order. Each edge rounds on its own,
+//! so an edge moves by less than half a device pixel and a box can be one device pixel bigger
+//! or smaller than layout. Only the area a tile paints snaps: the tile's place, the distance
+//! between repeated tiles and a gradient's shape stay as laid out, so the number of tiles (and a
+//! `round` or `space` tiling's whole number of them) does not change. Curved edges (corners,
+//! discs), text, shadows, `<img>` content and mask layers are not snapped: they are
+//! anti-aliased as drawn. Inside a transform, filter, mask or clip-path group the snapping is
+//! to that group's surface, which has the same scale as the frame.
 
 mod background;
 mod background_image;
@@ -3424,55 +3431,6 @@ fn border_work_rect(
     (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
 }
 
-/// `v` (a document px coordinate) with its device position snapped to the nearest whole
-/// device pixel, so that a box edge shared in layout by two boxes is the same device pixel
-/// for both, whichever of them paints it. No CSS text prescribes this choice; see the module
-/// documentation. `v` unchanged when the device position is not finite.
-fn snap_doc(v: f32, scale: f32, scroll: f32) -> f32 {
-    let d = (v - scroll) * scale;
-    if !d.is_finite() {
-        return v;
-    }
-    let s = d.round() / scale + scroll;
-    if s.is_finite() { s } else { v }
-}
-
-/// A border box `rect` and its border `widths` with every edge moved to the nearest device
-/// pixel: the box's four outer edges and its four inner (padding box) edges, each snapped on
-/// its own (see [`snap_doc`]). A border therefore covers the same device pixels as the
-/// background of its box and as the background or border of a box that shares an edge with
-/// it, so abutting and nested boxes meet without an antialiased seam or an uncovered fringe.
-/// The snapped widths stay non-negative; an over-wide border is clamped to the box, as
-/// [`draw_border`] does. Non-finite or inverted geometry is returned unchanged.
-fn snap_border(rect: Rect, widths: EdgeSizes, scale: f32, scroll: (f32, f32)) -> (Rect, EdgeSizes) {
-    let x0 = snap_doc(rect.x, scale, scroll.0);
-    let x1 = snap_doc(rect.x + rect.width, scale, scroll.0);
-    let y0 = snap_doc(rect.y, scale, scroll.1);
-    let y1 = snap_doc(rect.y + rect.height, scale, scroll.1);
-    if !(x0.is_finite() && x1.is_finite() && y0.is_finite() && y1.is_finite()) || x1 < x0 || y1 < y0
-    {
-        return (rect, widths);
-    }
-    let ix0 = snap_doc(rect.x + widths.left, scale, scroll.0).clamp(x0, x1);
-    let ix1 = snap_doc(rect.x + rect.width - widths.right, scale, scroll.0).clamp(x0, x1);
-    let iy0 = snap_doc(rect.y + widths.top, scale, scroll.1).clamp(y0, y1);
-    let iy1 = snap_doc(rect.y + rect.height - widths.bottom, scale, scroll.1).clamp(y0, y1);
-    (
-        Rect {
-            x: x0,
-            y: y0,
-            width: x1 - x0,
-            height: y1 - y0,
-        },
-        EdgeSizes {
-            top: iy0 - y0,
-            right: x1 - ix1,
-            bottom: y1 - iy1,
-            left: ix0 - x0,
-        },
-    )
-}
-
 /// Draws a border; with `clip` (`[x0, y0, x1, y1]` in the target's device px) only the part
 /// inside it is painted. Rounded borders ignore `clip` (the caller clips those through a
 /// scratch pixmap). Dashed, dotted and double borders follow the rounded path (see
@@ -4121,6 +4079,87 @@ impl DRect {
             y1: self.y1.min(c.y1 as f32),
         };
         (r.x1 > r.x0 && r.y1 > r.y0).then_some(r)
+    }
+}
+
+/// Snaps box edges to whole device pixels (see "Pixel snapping" in the module docs): `scale`
+/// is device pixels per CSS px and `scroll` is the document scroll, as the rasterizer paints
+/// with.
+#[derive(Copy, Clone)]
+pub(crate) struct Snap {
+    scale: f32,
+    scroll: (f32, f32),
+}
+
+/// `v` (document px, one axis) at the nearest whole device pixel: `d` device px per CSS px,
+/// `s` the document scroll on that axis. Non-finite input and output are left alone.
+fn snap_coord(v: f32, d: f32, s: f32) -> f32 {
+    let at = (v - s) * d;
+    if at.is_finite() {
+        at.round() / d + s
+    } else {
+        v
+    }
+}
+
+impl Snap {
+    /// `rect` with each of its four edges on a whole device pixel, so that boxes that abut at
+    /// a fractional position cover exactly the pixels between them: no gap and no blend. A box
+    /// that is above zero but narrower (or shorter) than half a device pixel keeps one device
+    /// pixel, so that it does not disappear.
+    fn rect(self, rect: Rect) -> Rect {
+        let (d, (sx, sy)) = (self.scale, self.scroll);
+        // The length of one device pixel.
+        let one = 1.0 / d;
+        let x = snap_coord(rect.x, d, sx);
+        let y = snap_coord(rect.y, d, sy);
+        let width = (snap_coord(rect.x + rect.width, d, sx) - x).max(0.0);
+        let height = (snap_coord(rect.y + rect.height, d, sy) - y).max(0.0);
+        Rect {
+            x,
+            y,
+            width: if rect.width > 0.0 && width <= 0.0 {
+                one
+            } else {
+                width
+            },
+            height: if rect.height > 0.0 && height <= 0.0 {
+                one
+            } else {
+                height
+            },
+        }
+    }
+
+    /// A border `width` on whole device pixels: at least one device pixel when it is above
+    /// zero, because a border that paints never disappears (a hairline) even when it is
+    /// narrower than a device pixel or snaps to zero. The inner edge of the side, the snapped
+    /// edge moved in by this width, is a whole device pixel too.
+    fn width(self, width: f32) -> f32 {
+        if width.is_nan() || width <= 0.0 {
+            return width;
+        }
+        let d = width * self.scale;
+        if d.is_finite() {
+            d.round().max(1.0) / self.scale
+        } else {
+            width
+        }
+    }
+
+    fn widths(self, widths: EdgeSizes) -> EdgeSizes {
+        EdgeSizes {
+            top: self.width(widths.top),
+            right: self.width(widths.right),
+            bottom: self.width(widths.bottom),
+            left: self.width(widths.left),
+        }
+    }
+
+    /// Four side widths (top, right, bottom, left) on whole device pixels, as for
+    /// [`Snap::width`].
+    fn sides(self, widths: [f32; 4]) -> [f32; 4] {
+        widths.map(|w| self.width(w))
     }
 }
 
@@ -5380,6 +5419,9 @@ struct GradientDraw<'a> {
     flat: f32,
     /// Most tiles painted; beyond it only the first tile paints.
     max_tiles: usize,
+    /// Whole-device-pixel snapping of each tile's area (the rasterizer passes the frame's; a
+    /// mask layer's gradient is not a box edge and passes `None`).
+    snap: Option<Snap>,
 }
 
 impl GradientDraw<'_> {
@@ -5477,6 +5519,25 @@ impl GradientDraw<'_> {
                 let x1 = (tile.x + dx + tile.width).min(rect.x + rect.width);
                 let y1 = (tile.y + dy + tile.height).min(rect.y + rect.height);
                 r += 1.0;
+                let (x0, y0, x1, y1) = match self.snap {
+                    Some(snap) => {
+                        // A tile narrower than half a device pixel grows to one: it is kept
+                        // inside the painting area.
+                        let a = snap.rect(Rect {
+                            x: x0,
+                            y: y0,
+                            width: x1 - x0,
+                            height: y1 - y0,
+                        });
+                        (
+                            a.x.max(rect.x),
+                            a.y.max(rect.y),
+                            (a.x + a.width).min(rect.x + rect.width),
+                            (a.y + a.height).min(rect.y + rect.height),
+                        )
+                    }
+                    None => (x0, y0, x1, y1),
+                };
                 let Some(area) = tiny_skia::Rect::from_ltrb(x0, y0, x1, y1) else {
                     continue;
                 };
@@ -6457,6 +6518,11 @@ fn rasterize_inner(
         };
         let to_dev =
             |x0: f32, y0: f32, x1: f32, y1: f32| DRect::from_doc(x0, y0, x1, y1, scale, (sx, sy));
+        // Box edges land on whole device pixels (see [`Snap`]).
+        let snap = Snap {
+            scale,
+            scroll: (sx, sy),
+        };
         match item {
             DisplayItem::PushLayer { .. }
             | DisplayItem::PopLayer
@@ -6477,19 +6543,20 @@ fn rasterize_inner(
             DisplayItem::SolidRect { rect, color }
             | DisplayItem::Decoration { rect, color, .. } => {
                 let color = fade(*color, flat);
+                // The rectangle is a box edge: it snaps, like the border box around it, so
+                // that boxes that abut at a fractional edge cover exactly the pixels between
+                // them, whatever order they paint in, and a border ring and the background
+                // under it agree.
+                let rect = snap.rect(*rect);
                 if color.is_transparent()
                     || !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
                     || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
                 {
                     continue;
                 }
+                let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height).rounded();
                 match clip {
-                    None if matches!(item, DisplayItem::SolidRect { .. }) => {
-                        // A background rectangle snaps to device pixels (like a clip edge), so
-                        // that boxes that abut at a fractional edge do not blend into each
-                        // other, whatever order they paint in.
-                        let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height)
-                            .rounded();
+                    None => {
                         if let Some(r) = tiny_skia::Rect::from_ltrb(
                             d.x0 - ox as f32,
                             d.y0 - oy as f32,
@@ -6499,20 +6566,8 @@ fn rasterize_inner(
                             target.fill_rect(r, &paint_for(color), Transform::identity(), None);
                         }
                     }
-                    None => {
-                        if let Some(r) =
-                            tiny_skia::Rect::from_xywh(rect.x, rect.y, rect.width, rect.height)
-                        {
-                            target.fill_rect(r, &paint_for(color), ts, None);
-                        }
-                    }
                     Some(c) => {
                         // Rectangles are clipped exactly by intersecting them with the clip.
-                        let mut d =
-                            to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
-                        if matches!(item, DisplayItem::SolidRect { .. }) {
-                            d = d.rounded();
-                        }
                         if let Some(d) = d.clipped(c)
                             && let Some(r) = tiny_skia::Rect::from_ltrb(
                                 d.x0 - ox as f32,
@@ -6641,6 +6696,9 @@ fn rasterize_inner(
                     continue;
                 }
                 let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+                // The painting area and each tile (the positioning area, a box edge with
+                // `background-size: auto`) snap (see [`Snap`]).
+                let rect = snap.rect(*rect);
                 // A fixed layer's tile is in viewport coordinates: the page scroll moves it back
                 // to the viewport.
                 let tile = if *fixed {
@@ -6649,7 +6707,17 @@ fn rasterize_inner(
                     *tile
                 };
                 let draw = |pm: &mut Pixmap, ts: Transform| {
-                    background_image::draw(pm, ts, *rect, tile, *tiling, img, radii, flat);
+                    background_image::draw(
+                        pm,
+                        ts,
+                        rect,
+                        tile,
+                        *tiling,
+                        img,
+                        radii,
+                        flat,
+                        Some(snap),
+                    );
                 };
                 match place(clip, d, surface) {
                     Place::Skip => {}
@@ -6690,12 +6758,14 @@ fn rasterize_inner(
                 {
                     continue;
                 }
+                // A square marker is a box; the disc and circle shapes keep their curves.
+                let rect = snap.rect(*rect);
                 let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
                 match place(clip, d, surface) {
                     Place::Skip => {}
-                    Place::Direct => draw_bullet(target, ts, *shape, *rect, color),
+                    Place::Direct => draw_bullet(target, ts, *shape, rect, color),
                     Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
-                        draw_bullet(pm, ts, *shape, *rect, color);
+                        draw_bullet(pm, ts, *shape, rect, color);
                     }),
                 }
             }
@@ -6710,9 +6780,11 @@ fn rasterize_inner(
                 {
                     continue;
                 }
-                // A square-cornered border's box edges snap to device pixels, like the
-                // background rectangles of the same box (see `snap_border`).
-                let (rect, widths) = snap_border(*rect, *widths, scale, (sx, sy));
+                // The border box and the inner (padding) edges snap to whole device pixels,
+                // and so does each width, so that the ring and the background it sits on
+                // cover the same pixels as the boxes that abut them.
+                let rect = snap.rect(*rect);
+                let widths = snap.widths(*widths);
                 let faded = fade_edges(*colors, flat);
                 let mut local_clip = None;
                 if let Some(c) = clip {
@@ -6748,7 +6820,9 @@ fn rasterize_inner(
                 {
                     continue;
                 }
-                let Some(path) = rounded_rect_path(*rect, radii) else {
+                // The straight edges snap; the corners stay curved (and anti-aliased).
+                let rect = snap.rect(*rect);
+                let Some(path) = rounded_rect_path(rect, radii) else {
                     continue;
                 };
                 let paint = paint_for(color);
@@ -6787,7 +6861,12 @@ fn rasterize_inner(
                     (*tile, *shape)
                 };
                 let g = GradientDraw {
-                    rect: *rect,
+                    // The painting area and each tile (the positioning area, which with
+                    // `background-size: auto` is a box edge too) snap, like the border ring
+                    // over them, so that they do not leave a blend at the edge. The gradient's
+                    // shape and the tiles' places keep their own coordinates, so the number
+                    // of tiles does not change.
+                    rect: snap.rect(*rect),
                     tile,
                     tiling: *tiling,
                     radii,
@@ -6796,6 +6875,7 @@ fn rasterize_inner(
                     stops,
                     flat,
                     max_tiles: MAX_GRADIENT_TILES,
+                    snap: Some(snap),
                 };
                 let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
                 match place(clip, d, surface) {
@@ -6823,9 +6903,13 @@ fn rasterize_inner(
                 }
                 let g = border_image::BorderImageDraw {
                     geometry: border_image::Geometry {
-                        area: *rect,
+                        // The border image area is the border box grown by the outset: a box
+                        // edge, so it snaps like the border ring inside it, and so do the
+                        // widths of its pieces (they are the border widths). The slices keep
+                        // their places in the image.
+                        area: snap.rect(*rect),
                         slice: *slice,
-                        widths: *widths,
+                        widths: snap.sides(*widths),
                         fill: *fill,
                         repeat: *repeat,
                     },
@@ -6855,15 +6939,18 @@ fn rasterize_inner(
                 {
                     continue;
                 }
+                // The box and the inner edges snap; the corners stay curved.
+                let rect = snap.rect(*rect);
+                let widths = snap.widths(*widths);
                 let faded = fade_edges(*colors, flat);
                 let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
                 match place(clip, d, surface) {
                     Place::Skip => {}
                     Place::Direct => {
-                        draw_border(target, ts, *rect, *widths, faded, *styles, radii, None);
+                        draw_border(target, ts, rect, widths, faded, *styles, radii, None);
                     }
                     Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
-                        draw_border(pm, ts, *rect, *widths, faded, *styles, radii, None);
+                        draw_border(pm, ts, rect, widths, faded, *styles, radii, None);
                     }),
                 }
             }
@@ -7466,177 +7553,6 @@ mod tests {
         assert_eq!(img.pixel(20, 2), [255, 255, 255, 255]);
         assert_eq!(img.pixel(20, 37), [255, 255, 255, 255]);
         assert_eq!(img.pixel(2, 20), [255, 0, 0, 255]);
-    }
-
-    #[test]
-    fn border_snaps_to_the_background_edges() {
-        // A blue background with a red border around it, at a fractional position: both
-        // snap their box edges to the same device pixels, so the border's outer and inner
-        // edges are not blended with what is underneath or outside.
-        let r = rect(10.4, 10.4, 20.0, 20.0);
-        let widths = EdgeSizes {
-            top: 2.0,
-            right: 2.0,
-            bottom: 2.0,
-            left: 2.0,
-        };
-        let l = list(vec![
-            DisplayItem::SolidRect {
-                rect: r,
-                color: BLUE,
-            },
-            DisplayItem::Border {
-                rect: r,
-                widths,
-                colors: Edges::all(RED),
-                styles: Edges::all(BorderStyle::Solid),
-            },
-        ]);
-        let img = rasterize(&l, &fonts(), 40, 40, 1.0);
-        // Outer edge 10.4: pixel 10 is solid, pixel 9 empty.
-        assert_eq!(img.pixel(9, 20), [255, 255, 255, 255]);
-        assert_eq!(img.pixel(10, 20), [255, 0, 0, 255]);
-        // Inner edge 12.4: the border covers pixels 10 and 11, the background starts at 12.
-        assert_eq!(img.pixel(11, 20), [255, 0, 0, 255]);
-        assert_eq!(img.pixel(12, 20), [0, 0, 255, 255]);
-        // Outer edge 30.4: the last pixels of the border are solid, 30 is empty.
-        assert_eq!(img.pixel(29, 20), [255, 0, 0, 255]);
-        assert_eq!(img.pixel(30, 20), [255, 255, 255, 255]);
-    }
-
-    #[test]
-    fn abutting_borders_share_the_snapped_edge() {
-        // Two borders meeting at 20.4: each edges its own box, and both snap the shared
-        // edge to pixel 20, so no column blends the two colours.
-        let l = list(vec![
-            DisplayItem::Border {
-                rect: rect(0.4, 0.0, 20.0, 10.0),
-                widths: EdgeSizes {
-                    top: 0.0,
-                    right: 2.0,
-                    bottom: 0.0,
-                    left: 0.0,
-                },
-                colors: Edges::all(RED),
-                styles: Edges::all(BorderStyle::Solid),
-            },
-            DisplayItem::Border {
-                rect: rect(20.4, 0.0, 20.0, 10.0),
-                widths: EdgeSizes {
-                    top: 0.0,
-                    right: 0.0,
-                    bottom: 0.0,
-                    left: 2.0,
-                },
-                colors: Edges::all(GREEN),
-                styles: Edges::all(BorderStyle::Solid),
-            },
-        ]);
-        let img = rasterize(&l, &fonts(), 40, 10, 1.0);
-        assert_eq!(img.pixel(18, 5), [255, 0, 0, 255]);
-        assert_eq!(img.pixel(19, 5), [255, 0, 0, 255]);
-        assert_eq!(img.pixel(20, 5), [0, 255, 0, 255]);
-        assert_eq!(img.pixel(21, 5), [0, 255, 0, 255]);
-        assert_eq!(img.pixel(22, 5), [255, 255, 255, 255]);
-    }
-
-    #[test]
-    fn border_snaps_in_device_pixels_when_scaled_and_scrolled() {
-        // At scale 2 and scroll 0.5, the left edge 10.4 is at device 19.8: it snaps to
-        // pixel 20 (the background rectangle snaps there too).
-        let r = rect(10.4, 0.0, 5.0, 10.0);
-        let l = list(vec![
-            DisplayItem::SolidRect {
-                rect: r,
-                color: BLUE,
-            },
-            DisplayItem::Border {
-                rect: r,
-                widths: EdgeSizes {
-                    top: 0.0,
-                    right: 0.0,
-                    bottom: 0.0,
-                    left: 2.0,
-                },
-                colors: Edges::all(RED),
-                styles: Edges::all(BorderStyle::Solid),
-            },
-        ]);
-        let img = rasterize_viewport(&l, &fonts(), 40, 20, 2.0, Point { x: 0.5, y: 0.0 });
-        assert_eq!(img.pixel(19, 10), [255, 255, 255, 255]);
-        assert_eq!(img.pixel(20, 10), [255, 0, 0, 255]);
-        assert_eq!(img.pixel(23, 10), [255, 0, 0, 255]);
-        assert_eq!(img.pixel(24, 10), [0, 0, 255, 255]);
-    }
-
-    #[test]
-    fn border_snapping_keeps_odd_widths_at_whole_pixels() {
-        // Edges that both lie in one device pixel snap together, so a border narrower
-        // than a pixel paints nothing (rather than a blended hairline).
-        let l = list(vec![DisplayItem::Border {
-            rect: rect(10.1, 0.0, 5.0, 5.0),
-            widths: EdgeSizes {
-                top: 0.0,
-                right: 0.0,
-                bottom: 0.0,
-                left: 0.2,
-            },
-            colors: Edges::all(RED),
-            styles: Edges::all(BorderStyle::Solid),
-        }]);
-        let img = rasterize(&l, &fonts(), 20, 10, 1.0);
-        assert_eq!(img.pixel(10, 2), [255, 255, 255, 255]);
-        // One that crosses a pixel boundary paints one whole pixel.
-        let l = list(vec![DisplayItem::Border {
-            rect: rect(10.4, 0.0, 5.0, 5.0),
-            widths: EdgeSizes {
-                top: 0.0,
-                right: 0.0,
-                bottom: 0.0,
-                left: 0.5,
-            },
-            colors: Edges::all(RED),
-            styles: Edges::all(BorderStyle::Solid),
-        }]);
-        let img = rasterize(&l, &fonts(), 20, 10, 1.0);
-        assert_eq!(img.pixel(10, 2), [255, 0, 0, 255]);
-        assert_eq!(img.pixel(11, 2), [255, 255, 255, 255]);
-    }
-
-    #[test]
-    fn border_snapping_handles_hostile_geometry() {
-        let sides = |left: f32| EdgeSizes {
-            top: 1.0,
-            right: 1.0,
-            bottom: 1.0,
-            left,
-        };
-        for (r, w) in [
-            (rect(f32::NAN, 0.0, 5.0, 5.0), sides(1.0)),
-            (rect(0.0, 0.0, f32::INFINITY, 5.0), sides(1.0)),
-            (rect(0.0, 0.0, 5.0, 5.0), sides(f32::NAN)),
-            (rect(0.0, 0.0, 5.0, 5.0), sides(f32::INFINITY)),
-            (rect(0.0, 0.0, 5.0, 5.0), sides(-3.0)),
-            (rect(1e30, 1e30, 5.0, 5.0), sides(1.0)),
-        ] {
-            let l = list(vec![DisplayItem::Border {
-                rect: r,
-                widths: w,
-                colors: Edges::all(RED),
-                styles: Edges::all(BorderStyle::Solid),
-            }]);
-            let _ = rasterize(&l, &fonts(), 20, 20, 1.0);
-        }
-        // A negative border width paints nothing.
-        let l = list(vec![DisplayItem::Border {
-            rect: rect(0.0, 0.0, 10.0, 10.0),
-            widths: sides(-3.0),
-            colors: Edges::all(RED),
-            styles: Edges::all(BorderStyle::Solid),
-        }]);
-        let img = rasterize(&l, &fonts(), 12, 12, 1.0);
-        assert_eq!(img.pixel(0, 5), [255, 255, 255, 255]);
-        assert_eq!(img.pixel(5, 0), [255, 0, 0, 255]);
     }
 
     #[test]
@@ -11306,3 +11222,6 @@ mod clip_path_tests;
 
 #[cfg(test)]
 mod mask_tests;
+
+#[cfg(test)]
+mod snap_tests;

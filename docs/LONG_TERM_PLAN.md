@@ -28,7 +28,7 @@ Status on 2026-12-08 (4429 tests pass; details in [ENGINE_ROADMAP.md](ENGINE_ROA
   flex, grid, tables, multi-column, positioning including `sticky` and `fixed`. Every change but a
   background colour still relays out the whole document (invalidation step 7 is not done).
 - Paint: tiny-skia with borders, radii, shadows, gradients, filters, masks, `border-image`, the
-  CSS 2.1 Appendix E paint order (flex and grid items atomic). WPT CSS reftest subset: 799 of 1000.
+  CSS 2.1 Appendix E paint order (flex and grid items atomic). WPT CSS reftest subset: 804 of 1000.
 - Text: shaping with harfrust, bundled fonts with per-cluster fallback, opt-in system fonts,
   `@font-face` with WOFF and WOFF2, synthesized bold (serif, mono) and oblique.
 - Networking (phase B): done in substance. `lode-net` policy, the ureq + rustls fetcher (opt-in
@@ -124,7 +124,7 @@ scripts, in a sandboxed renderer. Estimated 7 to 9 months from today.
 
 ### G. Conformance (continuous)
 
-Status: html5lib parsing (1877 pass) and a 1000-test WPT CSS reftest subset (799 pass) run in CI
+Status: html5lib parsing (1877 pass) and a 1000-test WPT CSS reftest subset (804 pass) run in CI
 with pass-count floors; no other WPT suites yet.
 
 - Run the relevant web-platform-tests directories (CSS, DOM, HTML parsing, fetch) in CI and

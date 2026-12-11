@@ -1558,16 +1558,22 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   different anti-aliasing, and overlapping fractional rects leave a fringe (WPT
   `collapsing-border-model-*`, `border-collapse-offset-002`, `box-shadow-table-border-collapse-001`).
   Decide on pixel snapping for box edges.
-  Done: a square-cornered border's outer and inner (padding box) edges snap to the nearest whole
-  device pixel, each edge on its own, like a rectangle background (a documented paint-time choice,
-  in the `lode-paint` docs); a box that shares or nests an edge therefore snaps it to the same
-  pixel, so abutting and nested boxes meet without an antialiased seam or an uncovered fringe
-  (`snap_border`). Painted border widths can differ from layout by one device pixel; rounded
-  corners, gradients, images, shadows, bullets and text decorations keep exact geometry and are
-  antialiased. WPT 799 -> 802 (`inline-formatting-context-005`, `units-005`,
-  `flexbox-mbp-horiz-001-rtl`). Tests: five rasterizer tests (background and border edges,
-  abutting borders, scale plus scroll, sub-pixel widths, hostile geometry) and an end-to-end
-  `borders.rs` render.
+  Done (wave 43): box edges snap to the nearest whole device pixel in the rasterizer (`Snap` in
+  `lode-paint`): solid rectangles and decoration lines (`SolidRect`/`Decoration`), a rounded
+  rectangle's straight sides, a border ring's outer and inner edges, square list markers, a
+  `background` layer's painting area and the area of each of its tiles (the positioning area
+  with `background-size: auto`), and a `border-image`'s painting area. Every border width and
+  border-image piece width snaps too, and keeps at least one device pixel while it is above
+  zero (so a border that paints never vanishes). Only the area a tile paints snaps, not its
+  place, so the number of tiles (`round`, `space`) does not change. An exact rendering
+  anti-aliased each edge where it lay, so a border and the background under it got different
+  coverage and abutting or overlapping boxes blended along their edges; now they cover exactly
+  the pixels between them, in any paint order. Curved edges, text, shadows, `<img>` content and
+  mask layers stay anti-aliased. 14 tests in `crates/lode-paint/src/snap_tests.rs` and 3 in
+  `crates/lodestone/tests/pixel_snapping.rs` (floats that meet at 10.5px, a 4px border over its
+  own background at (10.4, 10.4), collapsed table borders at fractional grid lines). WPT 799 ->
+  804 (`negative-margin-inline-003`/`004`, `inline-formatting-context-005`, `units-005`,
+  `flexbox-mbp-horiz-001-rtl`); the tests the task named already passed.
 - [x] Fixed table layout: a cell whose padding and border exceed its column keeps its border box
   at the column width (padding gives way first, then borders). WPT `fixed-table-layout-025`.
 - [x] Backgrounds the WPT subset showed wrong.

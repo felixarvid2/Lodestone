@@ -485,13 +485,18 @@ name = "Painting"
 [[category.feature]]
 name = "Background colors and solid borders (per-side colors)"
 status = "supported"
-note = "A background rectangle and a square-cornered border snap their box edges to the nearest device pixel (each edge on its own), so boxes that abut or nest meet without an antialiased seam or an uncovered fringe; rounded corners keep exact geometry"
 demo = "boxmodel"
+
+[[category.feature]]
+name = "Pixel snapping of box edges"
+status = "supported"
+note = "The straight edges of backgrounds, decoration lines, rounded rectangles, border rings (outer and inner edges), square list markers, the painting area and each tile's area of a background layer, and a border-image's painting area and piece widths snap to the nearest whole device pixel; every border width snaps too and keeps at least one device pixel while it is above zero, and so does a box (a border or a box above zero never disappears). Boxes that abut cover exactly the pixels between them and a border and the background under it agree. A tile's place and a gradient's shape are not moved, so the number of tiles does not change. Rounded corners, discs, text, shadows, `<img>` content and mask layers are anti-aliased as drawn"
+demo = "borders"
 
 [[category.feature]]
 name = "Dashed, dotted and double borders"
 status = "supported"
-note = "Also on rounded corners (the pattern follows the curve; sides that differ meet on the corner diagonal); square-cornered box edges snap to device pixels like a background; groove, ridge, inset and outset are painted solid; at most 10000 dashes or dots, then solid"
+note = "Also on rounded corners (the pattern follows the curve; sides that differ meet on the corner diagonal); groove, ridge, inset and outset are painted solid; at most 10000 dashes or dots, then solid"
 demo = "borders"
 
 [[category.feature]]
@@ -719,7 +724,7 @@ note = "The layout tree stores every position relative to the content-box origin
 [[category.feature]]
 name = "WPT CSS reftests (conformance measurement)"
 status = "partial"
-note = "A vendored, script-free subset of web-platform-tests CSS reftests (1000 tests from 30 directories, pinned WPT commit in `tests/wpt/COMMIT`) is rendered at 800x600 and compared with the `rel=match` reference, exactly or within `<meta name=fuzzy>`. 799 of 1000 pass today; the passing list and a pass-count floor are checked in so the number can only go up. A measuring tool, not a compliance claim: `.xht` files are parsed as XML; the remaining failures are layout and style gaps. No script, `reftest-wait`, `rel=mismatch` or server-side tests"
+note = "A vendored, script-free subset of web-platform-tests CSS reftests (1000 tests from 30 directories, pinned WPT commit in `tests/wpt/COMMIT`) is rendered at 800x600 and compared with the `rel=match` reference, exactly or within `<meta name=fuzzy>`. 804 of 1000 pass today; the passing list and a pass-count floor are checked in so the number can only go up. A measuring tool, not a compliance claim: `.xht` files are parsed as XML; the remaining failures are layout and style gaps. No script, `reftest-wait`, `rel=mismatch` or server-side tests"
 
 [[category.feature]]
 name = "CSSOM basics and forced flush (script)"

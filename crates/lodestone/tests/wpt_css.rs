@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use lodestone::{AllowAll, Engine, EngineConfig, Frame, Url, ViewConfig, ViewEvent};
 
 /// Non-regression floor: the number of vendored tests that pass today. Only ever raised.
-const BASELINE: usize = 802;
+const BASELINE: usize = 804;
 
 /// Worker threads (each has its own engine).
 const THREADS: usize = 4;
