@@ -69,7 +69,7 @@ Last updated: 2026-12-06
   `lode-html`, including fragment parsing and foreign content; see Robustness below)
 - Fuzzing: **Implemented**. cargo-fuzz targets in `fuzz/`; `lode-fuzz` grammar-aware fuzzer
   (1M+ iterations, 0 failures). CI jobs `fuzz-smoke` and `fuzz-libfuzzer`.
-- WPT CSS reftests (vendored subset, pass-count floor): **Implemented** (1000 tests, 799 pass; see
+- WPT CSS reftests (vendored subset, pass-count floor): **Implemented** (1000 tests, 804 pass; see
   WPT below)
 - CI workflow (`.github/workflows/ci.yml`: fmt, clippy, test, deny, independence check):
   **Implemented**

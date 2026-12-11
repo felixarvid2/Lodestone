@@ -385,6 +385,44 @@ fn snapping_is_to_device_pixels_at_any_scale() {
 }
 
 #[test]
+fn snapping_follows_the_document_scroll() {
+    // At two device pixels per CSS px and a scroll of 0.5 CSS px, the left edge 10.4 is at
+    // device 19.8 and snaps to 20, and the right edge 15.4 (device 29.8) to 30. The 2px left
+    // border is four device pixels: columns 20..24, with the background from 24.
+    let rect = r(10.4, 0.0, 5.0, 10.0);
+    let img = rasterize_viewport(
+        &DisplayList {
+            background: CANVAS,
+            items: vec![
+                solid(rect, BLUE),
+                framed(
+                    rect,
+                    EdgeSizes {
+                        top: 0.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: 2.0,
+                    },
+                    Color::BLACK,
+                ),
+            ],
+        },
+        &FontContext::with_bundled_fonts(),
+        40,
+        20,
+        2.0,
+        Point { x: 0.5, y: 0.0 },
+    );
+    assert_eq!(img.pixel(19, 10), CANVAS_PX);
+    assert_eq!(img.pixel(20, 10), BLACK_PX);
+    assert_eq!(img.pixel(23, 10), BLACK_PX);
+    assert_eq!(img.pixel(24, 10), BLUE_PX);
+    assert_eq!(img.pixel(29, 10), BLUE_PX);
+    assert_eq!(img.pixel(30, 10), CANVAS_PX);
+    assert_eq!(colors(&img), BTreeSet::from([BLACK_PX, BLUE_PX, CANVAS_PX]));
+}
+
+#[test]
 fn a_decoration_line_snaps() {
     let img = render(
         vec![DisplayItem::Decoration {

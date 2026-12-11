@@ -116,7 +116,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - WPT CSS reftest harness: a vendored, script-free subset (1000 tests, pinned commit, `tests/wpt/`)
   is rendered through the public API and compared with its `rel=match` reference (exact, or
   `<meta name=fuzzy>`), with a checked-in pass list and a pass-count floor
-  (`crates/lodestone/tests/wpt_css.rs`). 799 pass today. A measuring tool, not a compliance claim;
+  (`crates/lodestone/tests/wpt_css.rs`). 804 pass today. A measuring tool, not a compliance claim;
   no script, `reftest-wait`, `rel=mismatch` or server tests. **Done**.
 - Foreign-content html5lib cases: **Done** (SVG and MathML insertion, adjustments, breakout,
   integration points, CDATA and fragment contexts all run).
@@ -2272,7 +2272,7 @@ are D10 to D14 in [DECISIONS.md](DECISIONS.md).
 Done since milestone M1 (2026-12-08): steps 2, 4, 5 and 6 of the invalidation design (mutation
 log and dirty bits, node ids with generations, parent-relative layout, incremental restyle with
 change kinds), resize timings and the shaping cache, the html5lib conformance floor (1877 pass),
-the WPT CSS reftest subset (799 of 1000 pass), the fuzzers, and phase 6 (loading, input and
+the WPT CSS reftest subset (804 of 1000 pass), the fuzzers, and phase 6 (loading, input and
 security boundaries, M3.0 to M3.12; see the status table).
 
 Next, in order:

@@ -1569,7 +1569,7 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   anti-aliased each edge where it lay, so a border and the background under it got different
   coverage and abutting or overlapping boxes blended along their edges; now they cover exactly
   the pixels between them, in any paint order. Curved edges, text, shadows, `<img>` content and
-  mask layers stay anti-aliased. 13 tests in `crates/lode-paint/src/snap_tests.rs` and 3 in
+  mask layers stay anti-aliased. 14 tests in `crates/lode-paint/src/snap_tests.rs` and 3 in
   `crates/lodestone/tests/pixel_snapping.rs` (floats that meet at 10.5px, a 4px border over its
   own background at (10.4, 10.4), collapsed table borders at fractional grid lines). WPT 799 ->
   804 (`negative-margin-inline-003`/`004`, `inline-formatting-context-005`, `units-005`,
