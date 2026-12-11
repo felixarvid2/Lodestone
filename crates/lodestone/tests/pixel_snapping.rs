@@ -29,13 +29,13 @@ fn colors(f: &Frame) -> BTreeSet<[u8; 4]> {
     set
 }
 
-fn render_at(body: &str, width: u32, height: u32) -> Frame {
+fn render_at_scale(body: &str, width: u32, height: u32, scale_factor: f32) -> Frame {
     let engine = Engine::new(EngineConfig::default());
     let mut view = engine.create_view(
         ViewConfig {
             width,
             height,
-            scale_factor: 1.0,
+            scale_factor,
         },
         Box::new(AllowAll),
     );
@@ -44,6 +44,10 @@ fn render_at(body: &str, width: u32, height: u32) -> Frame {
         Url::parse("https://example.test/").unwrap(),
     );
     view.render()
+}
+
+fn render_at(body: &str, width: u32, height: u32) -> Frame {
+    render_at_scale(body, width, height, 1.0)
 }
 
 fn render(body: &str) -> Frame {
@@ -108,4 +112,53 @@ fn collapsed_table_borders_leave_no_fringe() {
         colors.is_subset(&BTreeSet::from([BLACK, RED, BLUE, GREEN])),
         "a border edge blended into a fringe: {colors:?}"
     );
+}
+
+#[test]
+fn a_sub_pixel_border_takes_one_device_pixel_of_layout_space() {
+    // The cascade snaps a computed border width as a line width, so layout allocates the
+    // width paint draws. Each box is 19px of content plus its border, and the blue float
+    // starts after that: at 21 (CSS) with a 1px border, at 20 with the unsnapped 0.5px border,
+    // whose ring paint still drew one device pixel wide.
+    let boxes = "<div style='float:left;width:19px;height:10px;background:#000;\
+                 border:0.5px solid #fff'></div>\
+                 <div style='float:left;width:10px;height:10px;background:#00f'></div>";
+    let frame = render_at(boxes, 40, 10);
+    assert_eq!(px(&frame, 19, 5), BLACK, "the first box's background");
+    assert_eq!(
+        px(&frame, 20, 5),
+        WHITE,
+        "one CSS px (one device px) of border"
+    );
+    assert_eq!(px(&frame, 21, 5), BLUE, "the second box starts at 21");
+    assert_eq!(colors(&frame), BTreeSet::from([BLACK, WHITE, BLUE, GREEN]));
+
+    // At two device pixels per CSS px the same 0.5px border is already one device pixel of
+    // layout space, so the second box starts at 20 CSS px (device 40).
+    let frame = render_at_scale(boxes, 80, 20, 2.0);
+    assert_eq!(px(&frame, 38, 10), BLACK, "the first box's background");
+    assert_eq!(px(&frame, 39, 10), WHITE, "its right border");
+    assert_eq!(
+        px(&frame, 40, 10),
+        BLUE,
+        "the second box starts at device 40"
+    );
+    assert_eq!(colors(&frame), BTreeSet::from([BLACK, WHITE, BLUE, GREEN]));
+
+    // A 1.7px border is one pixel at scale 1: the second box starts at 21, not at 22.
+    let frame = render_at(
+        "<div style='float:left;width:19px;height:10px;background:#000;\
+         border:1.7px solid #fff'></div>\
+         <div style='float:left;width:10px;height:10px;background:#00f'></div>",
+        40,
+        10,
+    );
+    assert_eq!(px(&frame, 19, 5), BLACK);
+    assert_eq!(
+        px(&frame, 20, 5),
+        WHITE,
+        "one CSS px (one device px) of border"
+    );
+    assert_eq!(px(&frame, 21, 5), BLUE, "the second box starts at 21");
+    assert_eq!(colors(&frame), BTreeSet::from([BLACK, WHITE, BLUE, GREEN]));
 }

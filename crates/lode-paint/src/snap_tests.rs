@@ -215,6 +215,62 @@ fn a_border_width_rounds_down_to_whole_device_pixels() {
 }
 
 #[test]
+fn the_cascade_snaps_border_widths_with_the_same_function() {
+    // Layout allocates the widths the cascade computed, and paint draws the widths `Snap`
+    // gives: the two must agree, so a computed width snapping again is a no-op.
+    for scale in [
+        0.0,
+        f32::NAN,
+        f32::INFINITY,
+        -1.0,
+        0.5,
+        1.0,
+        1.5,
+        2.0,
+        3.25,
+        10.0,
+    ] {
+        let snap = Snap {
+            scale,
+            scroll: (3.7, -1.2),
+        };
+        for w in [
+            0.0,
+            -1.0,
+            f32::NAN,
+            0.01,
+            0.2,
+            0.4,
+            0.5,
+            0.7,
+            0.75,
+            1.0,
+            1.2,
+            1.6,
+            2.0,
+            1e7,
+        ] {
+            let a = snap.width(w);
+            let b = lode_css::snap_line_width(w, scale);
+            assert_eq!(a.to_bits(), b.to_bits(), "{w} at {scale}");
+            // A width above zero is a whole number of device pixels, at least one, and a
+            // fixed point of snapping.
+            if w > 0.0 && w.is_finite() {
+                let d = a * if scale.is_finite() && scale > 0.0 {
+                    scale
+                } else {
+                    1.0
+                };
+                assert!((d - d.round()).abs() < 1e-3, "{w} at {scale}: {d}");
+                assert!(d >= 1.0, "{w} at {scale}: {d}");
+                let again = lode_css::snap_line_width(a, scale);
+                assert!((again - a).abs() < 1e-4, "{w} at {scale}: {a} -> {again}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_box_narrower_than_a_device_pixel_keeps_a_hairline() {
     // 0.4px wide from 10.6: both edges round to 11, so the box keeps one device pixel
     // (11..12) instead of vanishing; 20.8px tall from 10.6 snaps to 11..31.
