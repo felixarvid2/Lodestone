@@ -170,6 +170,51 @@ fn border_widths_snap_and_a_thin_border_keeps_a_hairline() {
 }
 
 #[test]
+fn a_border_width_rounds_down_to_whole_device_pixels() {
+    // CSS Values 4 "snap a length as a line width": under one device pixel becomes one, a
+    // wider one rounds down. The painted width does not depend on where the box sits.
+    for (w, px) in [
+        (0.2, 1),
+        (0.5, 1),
+        (1.0, 1),
+        (1.5, 1),
+        (1.9, 1),
+        (2.0, 2),
+        (2.7, 2),
+    ] {
+        for pos in [10.0_f32, 10.2, 10.4, 10.5, 10.6, 10.9] {
+            let img = render(
+                vec![framed(r(pos, pos, 30.0, 20.0), widths(w), Color::BLACK)],
+                60,
+                50,
+            );
+            let x0 = pos.round() as u32;
+            assert_eq!(img.pixel(x0 - 1, 25), CANVAS_PX, "{w} at {pos}");
+            for x in x0..x0 + px {
+                assert_eq!(img.pixel(x, 25), BLACK_PX, "{w} at {pos}, column {x}");
+            }
+            assert_eq!(img.pixel(x0 + px, 25), CANVAS_PX, "{w} at {pos}");
+            assert_eq!(colors(&img), BTreeSet::from([BLACK_PX, CANVAS_PX]));
+        }
+    }
+    // In device pixels at any scale: 1.3px at two device pixels per px is 2.6, so two.
+    let snap = Snap {
+        scale: 2.0,
+        scroll: (0.0, 0.0),
+    };
+    assert_eq!(snap.width(1.3), 1.0);
+    assert_eq!(snap.width(0.2), 0.5);
+    // A whole number of device pixels up to float error stays that number: 0.7px at ten
+    // device pixels per px is seven, not six.
+    let snap = Snap {
+        scale: 10.0,
+        scroll: (0.0, 0.0),
+    };
+    assert!((snap.width(0.7) - 0.7).abs() < 1e-6);
+    assert!((snap.width(0.75) - 0.7).abs() < 1e-6);
+}
+
+#[test]
 fn a_box_narrower_than_a_device_pixel_keeps_a_hairline() {
     // 0.4px wide from 10.6: both edges round to 11, so the box keeps one device pixel
     // (11..12) instead of vanishing; 20.8px tall from 10.6 snaps to 11..31.
