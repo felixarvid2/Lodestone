@@ -662,9 +662,10 @@ fn geometry(
     };
     if let Some(r) = style.aspect_ratio
         && g.specified_height.is_none()
+        && !g.is_table
         && matches!(
             flow,
-            Flow::Normal | Flow::Atomic { .. } | Flow::Float { .. }
+            Flow::Normal | Flow::Atomic { .. } | Flow::Float { .. } | Flow::Flex { .. }
         )
     {
         apply_ratio_height(style, &mut g, r);

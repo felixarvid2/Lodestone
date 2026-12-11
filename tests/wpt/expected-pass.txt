@@ -697,7 +697,11 @@ css/css-sizing/aspect-ratio/block-aspect-ratio-050.html
 css/css-sizing/aspect-ratio/block-aspect-ratio-058.html
 css/css-sizing/aspect-ratio/block-aspect-ratio-with-margin-collapsing-002.html
 css/css-sizing/aspect-ratio/fieldset-element-002.html
+css/css-sizing/aspect-ratio/flex-aspect-ratio-020.html
+css/css-sizing/aspect-ratio/flex-aspect-ratio-022.html
 css/css-sizing/aspect-ratio/grid-aspect-ratio-009.html
+css/css-sizing/aspect-ratio/grid-aspect-ratio-017.html
+css/css-sizing/aspect-ratio/grid-aspect-ratio-022.html
 css/css-sizing/aspect-ratio/intrinsic-size-012.html
 css/css-sizing/aspect-ratio/intrinsic-size-015.html
 css/css-sizing/aspect-ratio/percentage-resolution-002.html

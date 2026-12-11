@@ -2,7 +2,7 @@
 
 ## Status
 
-Last updated: 2026-12-08
+Last updated: 2026-12-11
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope). Most of
   the scope of **M2 (static web)** and **M3 (interactive static web)** from
@@ -116,7 +116,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - WPT CSS reftest harness: a vendored, script-free subset (1000 tests, pinned commit, `tests/wpt/`)
   is rendered through the public API and compared with its `rel=match` reference (exact, or
   `<meta name=fuzzy>`), with a checked-in pass list and a pass-count floor
-  (`crates/lodestone/tests/wpt_css.rs`). 804 pass today. A measuring tool, not a compliance claim;
+  (`crates/lodestone/tests/wpt_css.rs`). 810 pass today. A measuring tool, not a compliance claim;
   no script, `reftest-wait`, `rel=mismatch` or server tests. **Done**.
 - Foreign-content html5lib cases: **Done** (SVG and MathML insertion, adjustments, breakout,
   integration points, CDATA and fragment contexts all run).
@@ -1054,7 +1054,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   follows CSS Grid 1 §11 (spanning items by span, flexible tracks, fr expansion, stretch of `auto`
   tracks); percentage tracks of an indefinite size behave as `auto`. Simplifications are listed in the
   module doc (`align-items: baseline` shares first baselines per start row, `last baseline` and `justify-*: baseline` are invalid, overflow alignment is unsafe, no `fit-content()`, no subgrid or masonry
-  (`grid-lanes`), `aspect-ratio` is ignored on grid items (`css/css-sizing/aspect-ratio/grid-aspect-ratio-*`); auto repeats need fixed sizes and count once without a definite size;
+  (`grid-lanes`); auto repeats need fixed sizes and count once without a definite size;
   `span <name>` without a definite other side counts plain tracks). Caps: 1000 template tracks and line names,
   1000 area rows / columns / names, line numbers clamped to ±10 000, 10 000 tracks per axis, 4 000 000 work units,
   see SECURITY_MODEL.md.
@@ -1590,7 +1590,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   surface below with normal blending, so its content still shows but neither blends nor isolates; blending
   is done on premultiplied colour by tiny-skia; the page background is the backdrop of top-level groups
   (no separate canvas group). Hit testing is unaffected.
-- `aspect-ratio` (CSS Box Sizing 4 §7): **Implemented for block and `inline-block` boxes** (not inherited).
+- `aspect-ratio` (CSS Box Sizing 4 §7): **Implemented for block, `inline-block`, flex and grid
+  items** (not inherited).
   `auto`, `<ratio>` (`16 / 9`, `1.5`) and `auto && <ratio>` in either order; negative, zero (except the
   degenerate `0 / 0`, which is `auto`), non-numeric and `calc()` parts are invalid, and the computed ratio is
   clamped to 1e-6..1e6. `@supports (aspect-ratio: 1)` is true. With `height: auto` the height is
@@ -1602,9 +1603,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   height and an auto height from the used width. `box-sizing` selects the box the ratio applies
   to, except for `auto && <ratio>`, which applies to the content box. When the height came from the ratio, `min-height: auto` is the automatic minimum size: the box grows
   to fit taller content unless `overflow-y` is not `visible`, and never beyond `max-height`.
+  A flex item's auto cross size follows from its used main size (rows take the height, columns the
+  width), and a content `flex-basis` with a definite cross size takes the flex base size from the
+  ratio (CSS Flexbox 1 §9.2 step 3B, single-line containers). A grid item's row contribution is
+  the ratio-derived height, so an auto row grows to it (§11.5).
   **Simplifications:** the transferred min/max constraints of §7.2 are implied (the width is already
   clamped, so the derived height respects `min-` / `max-width`; a clamped height does not re-derive the
-  width), there is no content-based minimum width, and no `min-height: auto` growth for out-of-flow boxes. Flex and grid items, tables and cells
+  width), there is no content-based minimum width, and no `min-height: auto` growth for out-of-flow boxes. Tables and table cells
   ignore the property.
 - `width` / `min-width` / `max-width` keywords `min-content`, `max-content`, `fit-content` and
   `fit-content(<length-percentage>)` (CSS Box Sizing 3 §2.1, Box Sizing 4): **Implemented for block and
@@ -2289,7 +2294,7 @@ are D10 to D14 in [DECISIONS.md](DECISIONS.md).
 Done since milestone M1 (2026-12-08): steps 2, 4, 5 and 6 of the invalidation design (mutation
 log and dirty bits, node ids with generations, parent-relative layout, incremental restyle with
 change kinds), resize timings and the shaping cache, the html5lib conformance floor (1877 pass),
-the WPT CSS reftest subset (804 of 1000 pass), the fuzzers, and phase 6 (loading, input and
+the WPT CSS reftest subset (810 of 1000 pass), the fuzzers, and phase 6 (loading, input and
 security boundaries, M3.0 to M3.12; see the status table).
 
 Next, in order:

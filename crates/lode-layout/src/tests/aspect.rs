@@ -360,22 +360,20 @@ fn hostile_values_stay_finite() {
 }
 
 #[test]
-fn flex_items_and_tables_ignore_the_ratio_and_out_of_flow_boxes_use_it() {
-    // A flex item keeps its content height (aspect-ratio is not applied to flex items).
+fn tables_ignore_the_ratio_and_out_of_flow_boxes_use_it() {
+    // A table's own sizing rules decide its height; the ratio does not apply.
     let mut d = Doc::new();
     let (_, body) = d.html_body();
-    let flex = d.el(
+    let table = d.el(
         body,
-        "div",
-        ComputedStyle {
-            display: Display::Flex,
-            align_items: lode_css::AlignItems::FlexStart,
-            ..ComputedStyle::default()
-        },
+        "table",
+        ratio_block(2.0, |s| {
+            s.display = Display::Table;
+            s.width = LPA::Px(100.0);
+        }),
     );
-    let item = d.el(flex, "div", ratio_block(2.0, |s| s.width = LPA::Px(100.0)));
     let t = d.layout();
-    assert_eq!(get(&t, item).dimensions.content.height, 0.0);
+    assert_eq!(get(&t, table).dimensions.content.height, 0.0);
     // An absolutely positioned box does use it: height from the width.
     let mut d = Doc::new();
     let (_, body) = d.html_body();
@@ -389,4 +387,106 @@ fn flex_items_and_tables_ignore_the_ratio_and_out_of_flow_boxes_use_it() {
     );
     let t = d.layout();
     assert_eq!(get(&t, abs).dimensions.content.height, 50.0);
+}
+
+#[test]
+fn flex_items_derive_their_cross_size_from_the_ratio() {
+    // A row item's auto height is its used width over the ratio (CSS Box Sizing 4 §7).
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let flex = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            display: Display::Flex,
+            align_items: lode_css::AlignItems::FlexStart,
+            ..ComputedStyle::default()
+        },
+    );
+    let item = d.el(flex, "div", ratio_block(2.0, |s| s.width = LPA::Px(100.0)));
+    let t = d.layout();
+    assert_eq!(get(&t, item).dimensions.content.height, 50.0);
+    assert_eq!(get(&t, flex).dimensions.content.height, 50.0);
+    // `align-self: stretch` still fills the line, which the ratio made 50 tall.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let flex = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            display: Display::Flex,
+            ..ComputedStyle::default()
+        },
+    );
+    let item = d.el(flex, "div", ratio_block(2.0, |s| s.width = LPA::Px(100.0)));
+    let t = d.layout();
+    assert_eq!(get(&t, item).dimensions.content.height, 50.0);
+}
+
+#[test]
+fn a_content_flex_basis_in_a_column_follows_the_ratio() {
+    // §9.2 step 3B: with `flex-basis: content` a definite cross size (the width) and the
+    // ratio give the flex base size, whatever the main size property says.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let flex = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            display: Display::Flex,
+            flex_direction: lode_css::FlexDirection::Column,
+            ..ComputedStyle::default()
+        },
+    );
+    let item = d.el(
+        flex,
+        "div",
+        ratio_block(1.0, |s| {
+            s.width = LPA::Px(100.0);
+            s.height = LPA::Px(20.0);
+            s.flex_basis = lode_css::FlexBasis::Content;
+            s.min_height = LPA::Px(0.0);
+        }),
+    );
+    let t = d.layout();
+    assert_eq!(get(&t, item).dimensions.content.height, 100.0);
+    assert_eq!(get(&t, flex).dimensions.content.height, 100.0);
+}
+
+#[test]
+fn grid_items_size_their_rows_from_the_ratio() {
+    // A grid item's row contribution transfers its width through the ratio, clamped by
+    // `min-height` / `max-height` (CSS Box Sizing 4 §7).
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let grid = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            display: Display::Grid,
+            ..ComputedStyle::default()
+        },
+    );
+    let a = d.el(grid, "div", ratio_block(2.0, |s| s.width = LPA::Px(100.0)));
+    let b = d.el(
+        grid,
+        "div",
+        ratio_block(1.0, |s| {
+            s.width = LPA::Px(100.0);
+            s.max_height = LPA::Px(25.0);
+        }),
+    );
+    let c = d.el(
+        grid,
+        "div",
+        ratio_block(10.0, |s| {
+            s.width = LPA::Px(100.0);
+            s.min_height = LPA::Px(25.0);
+        }),
+    );
+    let t = d.layout();
+    assert_eq!(get(&t, a).dimensions.content.height, 50.0);
+    assert_eq!(get(&t, b).dimensions.content.height, 25.0);
+    assert_eq!(get(&t, c).dimensions.content.height, 25.0);
+    assert_eq!(get(&t, grid).dimensions.content.height, 100.0);
 }

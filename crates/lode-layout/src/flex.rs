@@ -14,20 +14,23 @@
 //!    width; auto margins are tracked separately).
 //! 2. Flex base size: a definite `flex-basis` (or, for `auto`, the item's `width` / `height`),
 //!    else the content size: the max-content width in a row, the height of a layout of the item
-//!    at its cross size in a column. The hypothetical main size clamps it by the item's `min-*`
-//!    and `max-*`; `min-width: auto` is the content-based minimum (the smaller of the item's
-//!    definite main size and its min-content size, clamped by `max-*`; `0` when the item's
-//!    `overflow` is `hidden`, `scroll` or `auto`).
+//!    at its cross size in a column. With a content basis, a definite cross size and an
+//!    `aspect-ratio`, the flex base size comes from the cross size instead (§9.2 step 3B,
+//!    single-line containers only; see [`crate::aspect`]). The hypothetical main size clamps it
+//!    by the item's `min-*` and `max-*`; `min-width: auto` is the content-based minimum (the
+//!    smaller of the item's definite main size and its min-content size, clamped by `max-*`;
+//!    `0` when the item's `overflow` is `hidden`, `scroll` or `auto`).
 //! 3. The container's main size is its definite `width` / `height`; an auto-height column uses
 //!    the sum of the items' outer hypothetical main sizes (clamped by `min-height` /
 //!    `max-height`).
 //! 4. Resolving flexible lengths (§9.7) with the freeze loop: at most one pass per item, since
 //!    every pass freezes at least one.
-//! 5. Cross sizes: a row lays each item out at its main size and reads its height; a column
-//!    sizes the item's width without a layout (definite width, stretch, or fit-content). The
-//!    line's cross size is the container's definite cross size, else the largest outer cross
-//!    size (with baseline-aligned items taken together), clamped by `min-height` /
-//!    `max-height`.
+//! 5. Cross sizes: a row lays each item out at its main size and reads its height (an auto
+//!    height with an `aspect-ratio` is the main size over the ratio, §7 of CSS Box Sizing 4); a
+//!    column sizes the item's width without a layout (definite width, stretch, or
+//!    fit-content). The line's cross size is the container's definite cross size, else the
+//!    largest outer cross size (with baseline-aligned items taken together), clamped by
+//!    `min-height` / `max-height`.
 //! 6. Main-axis alignment (auto margins, then `justify-content`; `space-around` and
 //!    `space-evenly` act as `safe center` (flex-start) and `space-between` as `flex-start` when the free space is
 //!    negative), then cross-axis alignment. The reverse directions place the items from the
@@ -267,6 +270,9 @@ struct Item<'a> {
     stretch_pending: bool,
     /// Content-box cross size (a row learns it from the layout).
     cross: f32,
+    /// Whether `cross` is definite (a column's width from a definite `width` or a single-line
+    /// `stretch`): then a content `flex-basis` follows from the aspect ratio (§9.2 step 3B).
+    cross_definite: bool,
     /// A column item's content height (its layout at the cross size).
     natural: Option<f32>,
     /// The item's content min-/max-content widths, once measured.
@@ -301,6 +307,20 @@ impl Item<'_> {
         } else {
             self.node.style.flex_shrink
         }
+    }
+}
+
+/// The item's inner (content-box) cross size when it is definite (§9.2 step 3B): a column's
+/// used width (see [`Item::cross_definite`]), or a row's `height` clamped by `min-height` /
+/// `max-height` (an auto or percentage height of an indefinite container is not definite).
+fn cross_size(it: &Item, axis: Axis, area: FlexArea) -> Option<f32> {
+    if axis.row {
+        let st = &it.node.style;
+        let h = content_size(st.height, area.height, it.cross_pb, st.box_sizing)?;
+        let limits = size_limits(st, st.min_height, st.max_height, area.height, it.cross_pb);
+        Some(clamp_size(h, limits))
+    } else {
+        it.cross_definite.then_some(it.cross)
     }
 }
 
@@ -1074,7 +1094,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     fn flex_resolve(&self, fl: &mut FlexState<'_>, area: FlexArea) {
         let (axis, cbw) = (fl.axis, area.width);
         for it in &mut fl.items {
-            self.size_item(it, axis, area);
+            self.size_item(it, axis, area, fl.wrap);
         }
 
         let clamp_height =
@@ -1175,6 +1195,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
 
         // Column: the cross size (width) needs no layout.
         let mut cross = 0.0;
+        let mut cross_definite = false;
         let mut intrinsic = None;
         let mut stretch_pending = false;
         if !axis.row {
@@ -1193,9 +1214,15 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let w = match sizes.width {
                 Some(w) => {
                     stretch_pending = false;
+                    cross_definite = true;
                     w
                 }
-                None if stretch => avail,
+                // A single-line column's line is as wide as the container: definite (§9.2
+                // step 3B).
+                None if stretch => {
+                    cross_definite = true;
+                    avail
+                }
                 None => {
                     let i = self.content_intrinsic(node);
                     intrinsic = Some(i);
@@ -1218,6 +1245,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             align,
             stretch_pending,
             cross,
+            cross_definite,
             natural: None,
             intrinsic,
             measured_width: 0.0,
@@ -1229,7 +1257,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// The item's flex base size, min and max main sizes and hypothetical main size (§9.2
     /// step 3, §4.5). No layout (a column's content height was measured already).
     #[inline(never)]
-    fn size_item(&self, it: &mut Item, axis: Axis, area: FlexArea) {
+    fn size_item(&self, it: &mut Item, axis: Axis, area: FlexArea, wrap: bool) {
         let st = &it.node.style;
         let main_base = if axis.row {
             Some(area.width)
@@ -1262,6 +1290,31 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             FlexBasis::Auto => main_size,
             FlexBasis::Size(lp) => size(lp_to_lpa(lp)),
         };
+        // §9.2 step 3B: a content basis (`content`, or `auto` with an auto main size) with a
+        // definite cross size and an aspect ratio takes the flex base size from the cross size.
+        // Only in a single-line container: the line of a wrapping one decides the cross size.
+        let ratio_base = match (basis, st.aspect_ratio) {
+            (None, Some(r)) if !wrap => cross_size(it, axis, area).map(|cross| {
+                if axis.row {
+                    crate::aspect::width_from_height(
+                        r,
+                        cross,
+                        it.main_pb,
+                        it.cross_pb,
+                        crate::aspect::ratio_box(st),
+                    )
+                } else {
+                    crate::aspect::height_from_width(
+                        r,
+                        cross,
+                        it.cross_pb,
+                        it.main_pb,
+                        crate::aspect::ratio_box(st),
+                    )
+                }
+            }),
+            _ => None,
+        };
         let max = non_negative(
             ws.as_ref()
                 .map_or_else(|| size(max_prop), |w| w.max)
@@ -1277,7 +1330,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // The content size (max-content width in a row, height in a column) and its minimum.
         let content_max = it.natural.or(it.intrinsic.map(|i| i.max)).unwrap_or(0.0);
         let content_min = it.natural.or(it.intrinsic.map(|i| i.min)).unwrap_or(0.0);
-        let base = non_negative(finite(basis.unwrap_or(content_max)));
+        let base = non_negative(finite(basis.or(ratio_base).unwrap_or(content_max)));
         let min = if min_auto {
             if !st.overflow_x.is_scrollable() && !st.overflow_y.is_scrollable() {
                 // Content-based minimum (§4.5).

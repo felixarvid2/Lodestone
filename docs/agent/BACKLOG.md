@@ -1684,8 +1684,13 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   separately from the intrinsic keywords (which still compute to `auto` / `auto` / `none`).
   `css/css-sizing/stretch-function-block-size-margins-001` and `stretch/block-height-010`
   pass: css-sizing 19 -> 21 of 37, WPT 804 -> 806.
-- [ ] Follow-ups from wave 40, part 2: `aspect-ratio` on flex and grid items and
-  `flex-basis: content`.
+- [x] Follow-ups from wave 40, part 2: `aspect-ratio` on flex and grid items and
+  `flex-basis: content`. Done (wave 44): a flex or grid item's auto cross size follows its
+  used main size (height from width in a row, width from height in a column), `flex-basis:
+  content` with a definite cross size takes the flex base size from the ratio (Flexbox §9.2
+  step 3B, single-line), grid rows grow to the ratio-derived height, and a grid item's
+  content-based minimum keeps a definite `width` (Grid §6.6) so `width: min-content` grids are
+  as wide as their items: css-sizing 21 -> 25, WPT 806 -> 810.
 - [ ] Follow-ups from wave 40, part 3: `max-height: fit-content`
   (`position-absolute-fit-content`).
 - [ ] Follow-ups from wave 40, part 4: a block inside a relative inline taking the inline's

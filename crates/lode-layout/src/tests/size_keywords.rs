@@ -633,3 +633,22 @@ fn stretch_robustness() {
         assert_finite_box(t.root.as_ref().unwrap());
     }
 }
+
+#[test]
+fn grid_min_content_width_counts_a_definite_item_width() {
+    // A grid item's content-based minimum size is its specified size suggestion when it has
+    // one (Grid 1 §6.6), so the column keeps a 100px item's width even with no content.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let mut s = ComputedStyle {
+        display: Display::Grid,
+        ..ComputedStyle::default()
+    };
+    s.size_keywords.width = K::MinContent;
+    let grid = d.el(body, "div", s);
+    let mut item = block();
+    item.width = LPA::Px(100.0);
+    d.el(grid, "div", item);
+    let t = d.layout();
+    assert_eq!(get(&t, grid).dimensions.content.width, 100.0);
+}
