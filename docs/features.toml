@@ -485,12 +485,13 @@ name = "Painting"
 [[category.feature]]
 name = "Background colors and solid borders (per-side colors)"
 status = "supported"
+note = "A background rectangle and a square-cornered border snap their box edges to the nearest device pixel (each edge on its own), so boxes that abut or nest meet without an antialiased seam or an uncovered fringe; rounded corners keep exact geometry"
 demo = "boxmodel"
 
 [[category.feature]]
 name = "Dashed, dotted and double borders"
 status = "supported"
-note = "Also on rounded corners (the pattern follows the curve; sides that differ meet on the corner diagonal); groove, ridge, inset and outset are painted solid; at most 10000 dashes or dots, then solid"
+note = "Also on rounded corners (the pattern follows the curve; sides that differ meet on the corner diagonal); square-cornered box edges snap to device pixels like a background; groove, ridge, inset and outset are painted solid; at most 10000 dashes or dots, then solid"
 demo = "borders"
 
 [[category.feature]]

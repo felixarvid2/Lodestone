@@ -1554,10 +1554,20 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   follows. Solid background rectangles snap to device pixels. WPT 625 -> 633. Not done: flex and
   grid items paint like in-flow blocks rather than atomically; outlines paint with their box's
   inline content rather than last (step 10); `margin-collapse-033` still fails.
-- [ ] Paint edge coverage: a border box and a background rect at the same fractional position get
+- [x] Paint edge coverage: a border box and a background rect at the same fractional position get
   different anti-aliasing, and overlapping fractional rects leave a fringe (WPT
   `collapsing-border-model-*`, `border-collapse-offset-002`, `box-shadow-table-border-collapse-001`).
   Decide on pixel snapping for box edges.
+  Done: a square-cornered border's outer and inner (padding box) edges snap to the nearest whole
+  device pixel, each edge on its own, like a rectangle background (a documented paint-time choice,
+  in the `lode-paint` docs); a box that shares or nests an edge therefore snaps it to the same
+  pixel, so abutting and nested boxes meet without an antialiased seam or an uncovered fringe
+  (`snap_border`). Painted border widths can differ from layout by one device pixel; rounded
+  corners, gradients, images, shadows, bullets and text decorations keep exact geometry and are
+  antialiased. WPT 799 -> 802 (`inline-formatting-context-005`, `units-005`,
+  `flexbox-mbp-horiz-001-rtl`). Tests: five rasterizer tests (background and border edges,
+  abutting borders, scale plus scroll, sub-pixel widths, hostile geometry) and an end-to-end
+  `borders.rs` render.
 - [x] Fixed table layout: a cell whose padding and border exceed its column keeps its border box
   at the column width (padding gives way first, then borders). WPT `fixed-table-layout-025`.
 - [x] Backgrounds the WPT subset showed wrong.
