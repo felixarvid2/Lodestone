@@ -562,6 +562,13 @@ pub struct TemplateExtra {
     /// the line at the repeat's position.
     pub names: Vec<(usize, Arc<str>, bool)>,
     pub repeat: Option<AutoRepeat>,
+    /// `grid-template-*: subgrid` (CSS Grid 2 §7.2.5, §9): the tracks are the parent's tracks
+    /// across the item's span, so the template itself has no tracks. `names` are the subgrid's
+    /// own line names.
+    pub subgrid: bool,
+    /// The line-name pattern of a subgrid's `repeat(auto-fill, <line-names>+)`: names are added
+    /// to every line of the subgrid, one pattern entry per line.
+    pub auto_names: Vec<Vec<Arc<str>>>,
 }
 
 /// One named area of `grid-template-areas`, in 0-based grid lines (`row_start..row_end`).

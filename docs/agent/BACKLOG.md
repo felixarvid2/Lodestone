@@ -1750,10 +1750,21 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   for `flex-end` / `end`, and keeps `start` / `end` on the inline axis when `row-reverse`
   reverses the main axis; `Stretch` / `Baseline` fall back to `flex-start`. The fractions are
   physical (0 left / top) again.
-- [ ] Follow-ups from wave 40, part 5c: subgrid (`grid-template-rows: subgrid` and
+- [x] Follow-ups from wave 40, part 5c: subgrid (`grid-template-rows: subgrid` and
   `grid-template-columns: subgrid`, with `repeat(auto-fill, ...)` between line names). The
   declarations are dropped today, so a grid's subgrid child is a plain grid; this is the
   bulk of the `css/css-grid/subgrid` and `grid-lanes/.../subgrid` failures.
+  Done (wave 49): the declarations parse (`subgrid`, its own `[line names]` and
+  `repeat(auto-fill | auto-fit, [names]+)`, also in the `grid` shorthand). A subgrid item's
+  axis takes the parent's used tracks across its grid area, the parent's gap and the parent's
+  line names within the span (read in the subgrid's line numbering, flipped when its
+  `direction` differs); the subgrid's own margin, border and padding are taken off its first
+  and last track so its inner lines stay on the parent's. Items of the subgrid are placed in
+  those tracks, nested subgrids chain, and an `rtl` subgrid maps its lines to the parent's.
+  Not done: the subgrid's items contribute their whole intrinsic size to the parent's track
+  sizing rather than per track, and `grid-template-areas` on a subgrid is ignored.
+- [ ] Subgrid track sizing follow-up: make a subgrid's items contribute to the parent's tracks
+  per track (§11.5 through the subgrid), and `grid-template-areas` names on a subgrid.
 - [ ] Follow-ups from wave 40, part 5d: `grid-lanes` (`display: inline grid-lanes |
   grid-lanes`, with `grid-template-*` lanes and `column-fill: auto | balance`). The display
   keywords are invalid today, so the `css/css-grid/grid-lanes` tests render as blocks.

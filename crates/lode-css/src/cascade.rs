@@ -912,8 +912,10 @@ fn template(
             tracks,
             names,
             repeat,
+            subgrid,
+            auto_names,
         })) => {
-            let extra = (repeat.is_some() || !names.is_empty()).then(|| {
+            let extra = (repeat.is_some() || !names.is_empty() || *subgrid).then(|| {
                 Arc::new(TemplateExtra {
                     names: names.clone(),
                     repeat: repeat.as_ref().map(|r| AutoRepeat {
@@ -922,6 +924,8 @@ fn template(
                         tracks: r.tracks.iter().map(|t| track_size(t, ctx)).collect(),
                         names: r.names.clone(),
                     }),
+                    subgrid: *subgrid,
+                    auto_names: auto_names.clone(),
                 })
             });
             (tracks.iter().map(|t| track_size(t, ctx)).collect(), extra)
