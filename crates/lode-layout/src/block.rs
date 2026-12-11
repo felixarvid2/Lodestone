@@ -927,6 +927,9 @@ pub(crate) struct BlockLayout<'a, T> {
     /// Tracks grid containers may still create in this layout pass
     /// ([`crate::grid::MAX_GRID_TRACK_BUDGET`]).
     pub grid_track_budget: Cell<usize>,
+    /// The parent tracks of the subgrid boxes being laid out, innermost last
+    /// ([`crate::grid::SubgridContext`]).
+    pub subgrid: std::cell::RefCell<Vec<crate::grid::SubgridContext>>,
     /// Inline box fragments this layout pass may still create
     /// ([`crate::inline::MAX_INLINE_BOX_FRAGMENTS`]).
     pub inline_box_budget: Cell<usize>,

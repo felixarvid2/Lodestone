@@ -879,6 +879,11 @@ pub(crate) struct SpecTemplate {
     /// (line in `0..=tracks.len()`, name, written after the auto repeat).
     pub(crate) names: Vec<(usize, Arc<str>, bool)>,
     pub(crate) repeat: Option<SpecRepeat>,
+    /// `subgrid`: the tracks come from the parent grid (CSS Grid 2 §7.2.5).
+    pub(crate) subgrid: bool,
+    /// The line names of a subgrid's `repeat(auto-fill, <line-names>+)`, one pattern entry per
+    /// line.
+    pub(crate) auto_names: Vec<Vec<Arc<str>>>,
 }
 
 /// A specified `repeat(auto-fill | auto-fit, ...)`.
@@ -2148,15 +2153,104 @@ fn parse_simple_list(toks: &[Token], max: usize) -> Option<TemplateParts> {
     Some(parts)
 }
 
-/// `grid-template-columns` / `-rows`: `none`, or a track list with line names, `repeat(<integer>,
-/// ...)` and one `repeat(auto-fill | auto-fit, ...)` whose tracks (and all others then) are
-/// fixed sizes. The list stops at `max` tracks. `fit-content()`, `subgrid` and `masonry` are
-/// invalid.
+/// `subgrid <line-name-list>?` (CSS Grid 2 §7.2.5): a subgrid has no tracks of its own; the
+/// line names apply to its lines. Each `[names]` block before a name repeat names the next
+/// line, each block after it names one of the last lines, and `repeat(auto-fill, [names]+)`
+/// (the keyword written first or last) names the lines between them in a repeating pattern.
+/// The list is truncated to the subgrid's used tracks at layout time.
+fn parse_subgrid(toks: &[Token]) -> Option<SpecTemplate> {
+    let mut out = SpecTemplate {
+        subgrid: true,
+        ..SpecTemplate::default()
+    };
+    // Line-name blocks before the name repeat number lines from the start; the blocks written
+    // after it name the last lines and count from the end (§7.2.5 truncates the list to the
+    // subgrid's used tracks).
+    let mut line = 0usize;
+    let mut tail = 0usize;
+    let mut after = false;
+    let mut i = 1;
+    while i < toks.len() {
+        match &toks[i] {
+            Token::LBracket => {
+                let (names, next) = parse_line_names(toks, i)?;
+                let at = if after {
+                    let at = tail;
+                    tail += 1;
+                    at
+                } else {
+                    let at = line;
+                    line += 1;
+                    at
+                };
+                for n in names {
+                    if out.names.len() < MAX_GRID_LINE_NAMES {
+                        out.names.push((at, n, after));
+                    }
+                }
+                i = next;
+            }
+            Token::Function(name) if name.eq_ignore_ascii_case("repeat") => {
+                let (end, closed) = skip_block(toks, i);
+                if !closed || end < i + 2 {
+                    return None;
+                }
+                let args = split_commas(&toks[i + 1..end - 1]);
+                let mut pattern: Vec<Vec<Arc<str>>> = Vec::new();
+                let mut auto = false;
+                for &arg in &args {
+                    if let [Token::Ident(k)] = arg {
+                        // A name repeat takes `auto-fill` (not `auto-fit`), once.
+                        if !k.eq_ignore_ascii_case("auto-fill") {
+                            return None;
+                        }
+                        if auto {
+                            return None;
+                        }
+                        auto = true;
+                        continue;
+                    }
+                    let mut j = 0;
+                    if arg.is_empty() {
+                        return None;
+                    }
+                    while j < arg.len() {
+                        if arg[j] != Token::LBracket {
+                            return None;
+                        }
+                        let (names, next) = parse_line_names(arg, j)?;
+                        if pattern.len() >= MAX_GRID_LINE_NAMES {
+                            return None;
+                        }
+                        pattern.push(names);
+                        j = next;
+                    }
+                }
+                if !auto || pattern.is_empty() || after {
+                    return None;
+                }
+                out.auto_names = pattern;
+                after = true;
+                i = end;
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+/// `grid-template-columns` / `-rows`: `none`, `subgrid <line-name-list>?`, or a track list with
+/// line names, `repeat(<integer>, ...)` and one `repeat(auto-fill | auto-fit, ...)` whose
+/// tracks (and all others then) are fixed sizes. The list stops at `max` tracks.
+/// `fit-content()` and `masonry` are invalid.
 fn parse_template(toks: &[Token], max: usize) -> Option<SpecTemplate> {
     if let [t] = toks
         && kw(t).as_deref() == Some("none")
     {
         return Some(SpecTemplate::default());
+    }
+    if toks.first().and_then(kw).is_some_and(|k| k == "subgrid") {
+        return parse_subgrid(toks);
     }
     let mut out = SpecTemplate::default();
     let mut i = 0;
