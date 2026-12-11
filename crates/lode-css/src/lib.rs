@@ -3503,6 +3503,37 @@ pub fn compute_styles_with_fonts(
     cascade::run(doc, sheets, viewport, containers, fonts)
 }
 
+/// How far below a whole number of device pixels a line width may fall, from float error, and
+/// still count as that number (see [`snap_line_width`]).
+const LINE_WIDTH_SNAP_SLACK: f32 = 1e-3;
+
+/// `width`, a line width in CSS px, snapped as a line width (CSS Values 4 §"snap a length as a
+/// line width"): a width above zero but under one device pixel becomes one device pixel, so a
+/// border that paints never disappears, and a wider width rounds down to whole device pixels.
+/// CSS Backgrounds 3 §3.3 makes this the computed value of `border-width`, so layout and paint
+/// allocate and draw the same widths. `scale` is the device pixel ratio (device pixels per CSS
+/// px); a non-finite or non-positive one counts as 1, as the `resolution` media feature
+/// measures it. A width that is a whole number of device pixels up to float error (0.7px at ten
+/// device pixels per px is 6.9999995) stays that number, so snapping again changes nothing.
+///
+/// A non-finite or non-positive width is left alone; the cascade only passes finite widths.
+pub fn snap_line_width(width: f32, scale: f32) -> f32 {
+    if width.is_nan() || width <= 0.0 {
+        return width;
+    }
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let device = width * scale;
+    if device.is_finite() {
+        (device + LINE_WIDTH_SNAP_SLACK).floor().max(1.0) / scale
+    } else {
+        width
+    }
+}
+
 /// Where the cascade gets the metrics behind `ch` and `ex` (this crate has no font code; the
 /// embedder implements this on its text system).
 pub trait FontMetricsSource {

@@ -27,6 +27,9 @@ pub(crate) struct Ctx {
     /// `cqi` is `cqw` and `cqb` is `cqh`.
     pub cqw: f32,
     pub cqh: f32,
+    /// Device pixels per CSS px, which a computed line width snaps at (a non-finite or
+    /// non-positive ratio counts as 1; see [`crate::snap_line_width`]).
+    pub dpr: f32,
 }
 
 impl Ctx {
@@ -59,6 +62,11 @@ impl Ctx {
             vh: vp.height,
             cqw: vp.width / 100.0,
             cqh: vp.height / 100.0,
+            dpr: if vp.device_pixel_ratio.is_finite() && vp.device_pixel_ratio > 0.0 {
+                vp.device_pixel_ratio
+            } else {
+                1.0
+            },
         }
     }
     /// This context with `cq` units resolving against `cq` instead of the viewport.

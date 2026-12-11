@@ -3314,6 +3314,107 @@ fn outline_is_not_inherited_but_inherit_works() {
 }
 
 #[test]
+fn computed_border_and_outline_widths_snap_as_line_widths() {
+    let at = |css: &str, dpr: f32| {
+        let (mut d, _, _, body) = skeleton("");
+        let n = el(&mut d, body, "div", &[("style", css)]);
+        let viewport = Viewport {
+            width: 800.0,
+            height: 600.0,
+            device_pixel_ratio: dpr,
+        };
+        compute_styles_with_viewport(&d, &[], viewport)
+            .get(n)
+            .unwrap()
+            .clone()
+    };
+
+    // A 0.5px border is one device pixel of layout space at scale 1 and at scale 2; a 1.7px
+    // border is one pixel at scale 1, and 3.4 device pixels round down to 3 (1.5 CSS px).
+    assert_eq!(
+        at("border-style: solid; border-width: 0.5px", 1.0).border_width,
+        Edges::all(1.0)
+    );
+    assert_eq!(
+        at("border-style: solid; border-width: 0.5px", 2.0).border_width,
+        Edges::all(0.5)
+    );
+    assert_eq!(
+        at("border-style: solid; border-width: 1.7px", 1.0).border_width,
+        Edges::all(1.0)
+    );
+    assert_eq!(
+        at("border-style: solid; border-width: 1.7px", 2.0).border_width,
+        Edges::all(1.5)
+    );
+    // Each side snaps on its own, in device pixels.
+    assert_eq!(
+        at(
+            "border-style: solid; border-width: 0.5px 1.7px 2.6px 4px",
+            2.0
+        )
+        .border_width,
+        Edges {
+            top: 0.5,
+            right: 1.5,
+            bottom: 2.5,
+            left: 4.0,
+        }
+    );
+    // `border-style: none` still zeroes the value, but `inherit` takes the snapped width.
+    assert_eq!(
+        at("border-style: none; border-width: 0.5px", 2.0).border_width,
+        Edges::all(0.0)
+    );
+    let (mut d, _, _, body) = skeleton("");
+    let parent = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "border-style: solid; border-width: 0.5px")],
+    );
+    let child = el(
+        &mut d,
+        parent,
+        "div",
+        &[("style", "border-style: solid; border-width: inherit")],
+    );
+    let viewport = Viewport {
+        width: 800.0,
+        height: 600.0,
+        device_pixel_ratio: 2.0,
+    };
+    let st = compute_styles_with_viewport(&d, &[], viewport);
+    assert_eq!(st.get(child).unwrap().border_width, Edges::all(0.5));
+
+    // `outline-width` snaps the same way, `calc()` included.
+    assert_eq!(
+        at("outline-style: solid; outline-width: 0.5px", 1.0).outline_width,
+        1.0
+    );
+    assert_eq!(
+        at("outline-style: solid; outline-width: 0.5px", 2.0).outline_width,
+        0.5
+    );
+    assert_eq!(
+        at(
+            "outline-style: solid; outline-width: calc(0.5px + 0.25px)",
+            1.0
+        )
+        .outline_width,
+        1.0
+    );
+    assert_eq!(
+        at(
+            "outline-style: solid; outline-width: calc(0.5px + 0.25px)",
+            2.0
+        )
+        .outline_width,
+        0.5
+    );
+}
+
+#[test]
 fn visibility_values_inherit_and_reject_invalid() {
     use lode_css::Visibility;
     assert_eq!(one("").visibility, Visibility::Visible);

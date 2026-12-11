@@ -1575,12 +1575,19 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   own background at (10.4, 10.4), collapsed table borders at fractional grid lines). WPT 799 ->
   804 (`negative-margin-inline-003`/`004`, `inline-formatting-context-005`, `units-005`,
   `flexbox-mbp-horiz-001-rtl`); the tests the task named already passed.
-- [ ] Computed `border-width` and `outline-width` snapped as a line width (CSS Backgrounds 3
+- [x] Computed `border-width` and `outline-width` snapped as a line width (CSS Backgrounds 3
   §3.3 "Computed value: absolute length, snapped as a border width"; CSS Values 4 §"snap a
   length as a line width", with the device pixel ratio as an input to the cascade), so layout
   uses the same widths that paint snaps to (`Snap::width` in `lode-paint`). Test: a `0.5px`
   border takes one device pixel of layout space at scale 1 and at scale 2, and a `1.7px` border
   one pixel at scale 1.
+  Done: `lode_css::snap_line_width` (one formula, with the viewport's device pixel ratio in
+  `Ctx`), used by the cascade for each computed `border-*-width` (and the raw width kept for
+  `inherit`) and `outline-width`; `Snap::width` in `lode-paint` calls the same function, so
+  snapping a computed width again is a no-op. Tests:
+  `computed_border_and_outline_widths_snap_as_line_widths` in `lode-css`,
+  `the_cascade_snaps_border_widths_with_the_same_function` in `lode-paint`, and
+  `a_sub_pixel_border_takes_one_device_pixel_of_layout_space` in `lodestone`.
 - [x] Fixed table layout: a cell whose padding and border exceed its column keeps its border box
   at the column width (padding gives way first, then borders). WPT `fixed-table-layout-025`.
 - [x] Backgrounds the WPT subset showed wrong.

@@ -1997,7 +1997,9 @@ fn compute_element(
             Act::Value(Value::BorderWidth(l)) => resolve_border_width(l, &ctx),
             Act::Value(_) => MEDIUM_BORDER_WIDTH,
         };
-        let raw = clamp_non_negative(raw);
+        // The computed value is snapped as a line width (CSS Backgrounds 3 §3.3), so layout
+        // uses the width that paint draws.
+        let raw = crate::snap_line_width(clamp_non_negative(raw), ctx.dpr);
         x.raw_border_width[i] = raw;
         *pick(&mut s.border_width, side) = if style.paints() { raw } else { 0.0 };
         let bit = 1u8 << (i + 1);
@@ -2027,9 +2029,11 @@ fn compute_element(
     }
     s.outline_width = match act(cascaded, Prop::OutlineWidth) {
         Act::Inherit => parent.outline_width,
-        Act::Initial => MEDIUM_BORDER_WIDTH,
-        Act::Value(Value::BorderWidth(l)) => clamp_non_negative(resolve_border_width(l, &ctx)),
-        Act::Value(_) => MEDIUM_BORDER_WIDTH,
+        Act::Initial => crate::snap_line_width(MEDIUM_BORDER_WIDTH, ctx.dpr),
+        Act::Value(Value::BorderWidth(l)) => {
+            crate::snap_line_width(clamp_non_negative(resolve_border_width(l, &ctx)), ctx.dpr)
+        }
+        Act::Value(_) => crate::snap_line_width(MEDIUM_BORDER_WIDTH, ctx.dpr),
     };
     s.outline_style = match act(cascaded, Prop::OutlineStyle) {
         Act::Inherit => parent.outline_style,

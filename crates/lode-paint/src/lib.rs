@@ -67,7 +67,9 @@
 //! whole device pixel, as clip edges do. Every border width and `border-image` piece width snaps
 //! as a line width (CSS Values 4 §"snap a length as a line width"): at least one device pixel
 //! while it is above zero, so that a border that paints never disappears, and otherwise rounded
-//! down to whole device pixels. Layout still uses the unsnapped widths.
+//! down to whole device pixels. The cascade already snaps a computed `border-width` and
+//! `outline-width` with the same function ([`lode_css::snap_line_width`]), so layout
+//! allocates the widths this paints.
 //!
 //! This is a deliberate deviation from an exact rendering, which anti-aliases each edge at its
 //! fractional position: a border and the background under it there get different coverage, and
@@ -4092,10 +4094,6 @@ pub(crate) struct Snap {
     scroll: (f32, f32),
 }
 
-/// How far below a whole number of device pixels a border width may fall, from float error,
-/// and still count as that number (see [`Snap::width`]).
-const WIDTH_SNAP_SLACK: f32 = 1e-3;
-
 /// `v` (document px, one axis) at the nearest whole device pixel: `d` device px per CSS px,
 /// `s` the document scroll on that axis. Non-finite input and output are left alone.
 fn snap_coord(v: f32, d: f32, s: f32) -> f32 {
@@ -4140,19 +4138,12 @@ impl Snap {
     /// width", which CSS Backgrounds 3 §3.3 applies to `border-width`): a width above zero but
     /// under one device pixel becomes one device pixel, so a border that paints never
     /// disappears, and a wider one rounds down to whole device pixels. The inner edge of the
-    /// side, the snapped edge moved in by this width, is a whole device pixel too.
+    /// side, the snapped edge moved in by this width, is a whole device pixel too. The cascade
+    /// snaps a computed `border-width` with the same function
+    /// ([`lode_css::snap_line_width`]), so this is a no-op on a width that came from a
+    /// computed style.
     fn width(self, width: f32) -> f32 {
-        if width.is_nan() || width <= 0.0 {
-            return width;
-        }
-        let d = width * self.scale;
-        if d.is_finite() {
-            // A width that is a whole number of device pixels up to float error (0.7px at ten
-            // device pixels per px is 6.9999995) stays that number.
-            (d + WIDTH_SNAP_SLACK).floor().max(1.0) / self.scale
-        } else {
-            width
-        }
+        lode_css::snap_line_width(width, self.scale)
     }
 
     fn widths(self, widths: EdgeSizes) -> EdgeSizes {
