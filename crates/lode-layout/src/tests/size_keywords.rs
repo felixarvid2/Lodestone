@@ -1,6 +1,7 @@
 //! `min-content`, `max-content` and `fit-content` on `width`, `min-width` and `max-width`
-//! (CSS Box Sizing 3 §2.1, Box Sizing 4 for `fit-content()`), and their `auto` behaviour on the
-//! block axis.
+//! (CSS Box Sizing 3 §2.1, Box Sizing 4 for `fit-content()`), and on the block axis
+//! (`height`, `min-height`, `max-height`), where they take the content's block size, along
+//! with `stretch` and `stretch()` on the block axis.
 //!
 //! The fake text system makes every character 8px wide and every line 19.2px tall at 16px.
 //! `"aa bbbb c"` is 72px max-content and 32px min-content (`"bbbb"`).
@@ -309,15 +310,39 @@ fn flex_items_use_width_keywords_as_their_basis() {
 }
 
 #[test]
-fn height_keywords_compute_as_auto() {
-    // The cascade turns them into plain auto heights (nothing is stored), so the layout of a
-    // box with them is the layout of a box without.
+fn block_axis_keywords_give_the_content_height_in_normal_flow() {
+    // `height: max-content` is the content's block size, which is what `auto` gives a block
+    // in normal flow; `max-height: min-content` caps a 100px `height` at the same size.
     let mut d = Doc::new();
     let (_, body) = d.html_body();
-    let div = d.el(body, "div", block());
-    d.text(div, SHORT);
+    let auto_kw = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            size_keywords: lode_css::SizeKeywords {
+                height: K::MaxContent,
+                ..Default::default()
+            },
+            ..block()
+        },
+    );
+    d.text(auto_kw, SHORT);
+    let capped = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            height: LPA::Px(100.0),
+            size_keywords: lode_css::SizeKeywords {
+                max_height: K::MinContent,
+                ..Default::default()
+            },
+            ..block()
+        },
+    );
+    d.text(capped, SHORT);
     let t = d.layout();
-    assert!((get(&t, div).dimensions.content.height - 19.2).abs() < 0.01);
+    assert!((get(&t, auto_kw).dimensions.content.height - 19.2).abs() < 0.01);
+    assert!((get(&t, capped).dimensions.content.height - 19.2).abs() < 0.01);
 }
 
 #[test]
@@ -540,6 +565,183 @@ fn min_and_max_stretch_clamp_the_height() {
         s.size_keywords.min_height = K::StretchLp(LP::Px(150.0));
     };
     assert_eq!(height_in(200.0, SHORT, g), (150.0, 150.0));
+}
+
+// ---------- `min-content`, `max-content` and `fit-content` on the block axis ----------
+
+/// A box of `inner` px content with `f` applied, absolutely positioned across a relative
+/// wrapper of `outer` px height (its containing block), so that `top: 0; bottom: 0` would
+/// stretch it; its content height.
+fn abs_height_in(outer: f32, inner: f32, f: impl FnOnce(&mut ComputedStyle)) -> f32 {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let wrap = d.el(
+        body,
+        "section",
+        ComputedStyle {
+            position: Position::Relative,
+            width: LPA::Px(100.0),
+            height: LPA::Px(outer),
+            ..block()
+        },
+    );
+    let mut s = block();
+    s.position = Position::Absolute;
+    s.inset = Edges {
+        top: LPA::Px(0.0),
+        right: LPA::Px(0.0),
+        bottom: LPA::Px(0.0),
+        left: LPA::Px(0.0),
+    };
+    f(&mut s);
+    let div = d.el(wrap, "div", s);
+    d.el(div, "div", sized(inner));
+    let t = d.layout();
+    let b = get(&t, div);
+    assert!(b.dimensions.content.height.is_finite());
+    b.dimensions.content.height
+}
+
+#[test]
+fn block_axis_intrinsic_keywords_are_the_content_block_size() {
+    // For a block container the min-content block size equals the max-content one, which is
+    // the content's block size (CSS Box Sizing 3 §3.2): all four keywords give the same.
+    let kws = [
+        K::MinContent,
+        K::MaxContent,
+        K::FitContent,
+        K::FitContentLp(LP::Px(10.0)),
+    ];
+    for kw in kws {
+        // `max-height: <keyword>` caps the 200px stretch-fit size at the 100px content.
+        let f = move |s: &mut ComputedStyle| s.size_keywords.max_height = kw;
+        assert_eq!(abs_height_in(200.0, 100.0, f), 100.0, "{kw:?}");
+        // A cap above the stretched size does not bite.
+        let g = move |s: &mut ComputedStyle| s.size_keywords.max_height = kw;
+        assert_eq!(abs_height_in(200.0, 300.0, g), 200.0, "{kw:?}");
+        // `min-height: <keyword>` floors the preferred size.
+        let h = move |s: &mut ComputedStyle| {
+            s.height = LPA::Px(20.0);
+            s.size_keywords.min_height = kw;
+        };
+        assert_eq!(abs_height_in(200.0, 100.0, h), 100.0, "{kw:?}");
+        // `height: <keyword>` is a preferred size: the content's block size, not the
+        // stretch-fit size between the two offsets.
+        let i = move |s: &mut ComputedStyle| s.size_keywords.height = kw;
+        assert_eq!(abs_height_in(200.0, 100.0, i), 100.0, "{kw:?}");
+        assert_eq!(abs_height_in(200.0, 300.0, i), 300.0, "{kw:?}");
+    }
+}
+
+#[test]
+fn max_height_fit_content_caps_a_fixed_height_in_normal_flow() {
+    // A block in normal flow: `max-height` caps a 100px `height` at the 40px content, and
+    // `min-height` floors a 10px one, while a 20px content keeps both as they are.
+    let f = |s: &mut ComputedStyle| {
+        s.height = LPA::Px(100.0);
+        s.size_keywords.max_height = K::FitContent;
+    };
+    assert_eq!(height_in(300.0, SHORT, f), (19.2, 19.2));
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let tall = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            height: LPA::Px(100.0),
+            size_keywords: lode_css::SizeKeywords {
+                max_height: K::FitContent,
+                ..Default::default()
+            },
+            ..block()
+        },
+    );
+    d.el(tall, "div", sized(40.0));
+    let short = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            height: LPA::Px(10.0),
+            size_keywords: lode_css::SizeKeywords {
+                min_height: K::FitContent,
+                ..Default::default()
+            },
+            ..block()
+        },
+    );
+    d.el(short, "div", sized(40.0));
+    // `min-height` wins over the `max-height` keyword (CSS 2.1 §10.7): 20px of content caps
+    // a 200px `height` at 20, then the 100px floor raises it.
+    let floored = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            height: LPA::Px(200.0),
+            min_height: LPA::Px(100.0),
+            size_keywords: lode_css::SizeKeywords {
+                max_height: K::FitContent,
+                ..Default::default()
+            },
+            ..block()
+        },
+    );
+    d.el(floored, "div", sized(20.0));
+    let t = d.layout();
+    assert_eq!(get(&t, tall).dimensions.content.height, 40.0);
+    assert_eq!(get(&t, short).dimensions.content.height, 40.0);
+    assert_eq!(get(&t, floored).dimensions.content.height, 100.0);
+}
+
+#[test]
+fn block_axis_intrinsic_keywords_are_robust() {
+    // Hostile content sizes and arguments stay finite.
+    for kw in [
+        K::MinContent,
+        K::MaxContent,
+        K::FitContent,
+        K::FitContentLp(LP::Px(1e30)),
+    ] {
+        for inner in [0.0, 1e30] {
+            let f = move |s: &mut ComputedStyle| {
+                s.size_keywords.height = kw;
+                s.size_keywords.min_height = kw;
+                s.size_keywords.max_height = kw;
+            };
+            let h = abs_height_in(200.0, inner, f);
+            assert!(h >= 0.0 && h.is_finite(), "{kw:?}, {inner}");
+        }
+    }
+}
+
+#[test]
+fn flex_items_treat_block_axis_intrinsic_keywords_as_auto() {
+    // A flex item's block size comes from the flex algorithm: `max-height: fit-content`
+    // does not clamp it there (see `lode_layout::block`).
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let flex = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            display: Display::Flex,
+            flex_direction: lode_css::FlexDirection::Column,
+            ..block()
+        },
+    );
+    let item = d.el(
+        flex,
+        "div",
+        ComputedStyle {
+            size_keywords: lode_css::SizeKeywords {
+                max_height: K::FitContent,
+                ..Default::default()
+            },
+            ..block()
+        },
+    );
+    d.el(item, "div", sized(100.0));
+    let t = d.layout();
+    assert_eq!(get(&t, item).dimensions.content.height, 100.0);
 }
 
 #[test]

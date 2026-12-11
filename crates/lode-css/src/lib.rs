@@ -203,8 +203,8 @@ pub enum LengthPercentageAuto {
 /// An intrinsic sizing keyword on `width`, `min-width` or `max-width` (CSS Box Sizing 3 §2.1,
 /// Box Sizing 4 for `fit-content()` and `stretch()`). The matching `width` / `min-width` /
 /// `max-width` field of [`ComputedStyle`] is `Auto` while one is set. On `height`, `min-height`
-/// and `max-height` only `stretch` and `stretch()` are stored (on the block axis); the intrinsic
-/// keywords still compute to `auto` / `auto` / `none` (§5.1) and are not.
+/// and `max-height` (the block axis) every keyword is stored too, and the layout that decides a
+/// block's size applies it (see [`SizeKeyword::is_intrinsic`]).
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub enum SizeKeyword {
     /// No keyword: the length-percentage field applies.
@@ -225,14 +225,28 @@ pub enum SizeKeyword {
     StretchLp(LengthPercentage),
 }
 
+impl SizeKeyword {
+    /// Whether this is one of the `min-content`, `max-content`, `fit-content` and
+    /// `fit-content(<length-percentage>)` keywords.
+    pub fn is_intrinsic(self) -> bool {
+        matches!(
+            self,
+            SizeKeyword::MinContent
+                | SizeKeyword::MaxContent
+                | SizeKeyword::FitContent
+                | SizeKeyword::FitContentLp(_)
+        )
+    }
+}
+
 /// The width keywords of a box (see [`SizeKeyword`]).
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub struct SizeKeywords {
     pub width: SizeKeyword,
     pub min_width: SizeKeyword,
     pub max_width: SizeKeyword,
-    /// The block-axis keywords of `height`, `min-height` and `max-height`:
-    /// [`SizeKeyword::Stretch`] or [`SizeKeyword::StretchLp`] only.
+    /// The block-axis keywords of `height`, `min-height` and `max-height` (any keyword; the
+    /// layout that decides the block size applies them).
     pub height: SizeKeyword,
     pub min_height: SizeKeyword,
     pub max_height: SizeKeyword,

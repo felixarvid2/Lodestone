@@ -600,8 +600,8 @@ pub(crate) enum SpecSize {
 
 /// `width`-like value: a length-percentage, `auto`, or an intrinsic size keyword.
 /// `max` makes `none` the keyword instead of `auto`. `block` is the block axis (`height`,
-/// `min-height`, `max-height`): there the intrinsic keywords compute to `auto` / `auto` / `none`
-/// and only `stretch` and `stretch()` are kept. `-webkit-` / `-moz-` forms are invalid.
+/// `min-height`, `max-height`), the only axis that accepts `stretch`; its keywords are stored
+/// and applied by layout. `-webkit-` / `-moz-` forms are invalid.
 fn parse_size(toks: &[Token], max: bool, block: bool) -> Option<Value> {
     if let [Token::Ident(i)] = toks {
         let k = i.to_ascii_lowercase();

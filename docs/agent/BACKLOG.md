@@ -1705,8 +1705,20 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   step 3B, single-line), grid rows grow to the ratio-derived height, and a grid item's
   content-based minimum keeps a definite `width` (Grid §6.6) so `width: min-content` grids are
   as wide as their items: css-sizing 21 -> 25, WPT 806 -> 810.
-- [ ] Follow-ups from wave 40, part 3: `max-height: fit-content`
+- [x] Follow-ups from wave 40, part 3: `max-height: fit-content`
   (`position-absolute-fit-content`).
+  Done (wave 45): the block-axis intrinsic keywords (`min-content`, `max-content`,
+  `fit-content`, `fit-content(L)`) compute to themselves instead of `auto` / `auto` / `none`
+  and apply once the content is laid out. For a block container the min-content block size is
+  the max-content one, which is the content's block size (CSS Box Sizing 3 §3.2): they size a
+  preferred `height`, then cap `max-height` and floor `min-height`
+  (`Geometry::keyword_height`, from the content height `close_block` has). Block flow, floats,
+  out-of-flow boxes and inline-blocks apply them; flex items, grid items, table boxes and
+  cells and replaced boxes treat them as `auto` / `0` / `none`. An out-of-flow box with a
+  `height` keyword is not stretched between `top` and `bottom` and no `aspect-ratio` derives
+  the height. `position-absolute-fit-content` passes, and with it
+  `div-min-content-block-size.tentative` and `div-max-content-orthogonal-block-size`:
+  css-sizing 25 -> 27, WPT 810 -> 813.
 - [ ] Follow-ups from wave 40, part 4: a block inside a relative inline taking the inline's
   offset (`position-relative-001`), positioned `tbody`/`tr` as containing blocks, and
   `position: sticky` left/right/margins tests.
