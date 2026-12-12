@@ -648,8 +648,8 @@ pub struct GridLanesDirection {
 
 /// `fit-tolerance` (CSS Grid 3 §"Placement Precision"): how far apart two lanes may be and
 /// still count as "the same height" when an auto-placed item chooses its lane. Not inherited;
-/// it applies to `grid-lanes` containers, whose lanes are not laid out yet, so layout does not
-/// read it.
+/// it applies to `grid-lanes` containers. Layout does not read it yet: every auto item goes
+/// to the lane run with the lowest running position only (a tolerance of 0).
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub enum FitTolerance {
     /// `normal`: a used value of `1em` in a `grid-lanes` container.
@@ -2571,6 +2571,33 @@ impl Default for ComputedStyle {
 }
 
 impl ComputedStyle {
+    /// Whether this is a `grid-lanes` container whose grid axis is the inline axis (column
+    /// lanes): `grid-lanes-direction: column`, or `normal` unless only `grid-template-rows` has
+    /// tracks (`subgrid` counts as tracks). Row lanes are not laid out yet.
+    pub fn is_column_lanes(&self) -> bool {
+        if !matches!(self.display, Display::GridLanes | Display::InlineGridLanes) {
+            return false;
+        }
+        match self.grid_lanes_direction.axis {
+            LanesAxis::Column => true,
+            LanesAxis::Row => false,
+            LanesAxis::Normal => {
+                let has = |t: &[TrackSize], e: &Option<Arc<TemplateExtra>>| {
+                    !t.is_empty() || e.as_ref().is_some_and(|e| e.subgrid || e.repeat.is_some())
+                };
+                let cols = has(&self.grid_template_columns, &self.grid_columns_extra);
+                let rows = has(&self.grid_template_rows, &self.grid_rows_extra);
+                cols || !rows
+            }
+        }
+    }
+
+    /// Whether the box lays its children out with the grid algorithm: `grid`, `inline-grid`, or
+    /// a `grid-lanes` container in column lanes.
+    pub fn is_grid_layout(&self) -> bool {
+        matches!(self.display, Display::Grid | Display::InlineGrid) || self.is_column_lanes()
+    }
+
     /// Soft wrapping is allowed (`text-wrap-mode: wrap`).
     pub fn wraps(&self) -> bool {
         self.text_wrap_mode == TextWrapMode::Wrap

@@ -141,8 +141,9 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `@import layer()`,
   `url()` border images and `url()` in `mask-image` and `list-style-image` (only gradient `border-image` and `mask-image` sources exist; `background-image: url()` is supported),
   `env()` and `attr()` outside `content` are not supported. `display: grid-lanes | inline-grid-lanes`,
-  `grid-lanes-direction` and `fit-tolerance` parse and compute; the lanes themselves are not
-  laid out yet (a `grid-lanes` container lays out as a block container). `stretch` and `stretch()` size the
+  `grid-lanes-direction` and `fit-tolerance` parse and compute; column lanes are laid out (placement in the
+  lowest lane run, stacking, `track-reverse`, `fill-reverse`, `align-content`; `fit-tolerance` is not used yet, and row lanes
+  lay out as a block container). `stretch` and `stretch()` size the
   block axis (`height`, `min-height`, `max-height`, also through `block-size`) but not the inline
   axis (`width: stretch` and `width: stretch()` are invalid). `@media`
   has no `scripting`, `update` or `display-mode` features. See the roadmap for the full list.

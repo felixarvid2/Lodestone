@@ -437,6 +437,10 @@ impl Builder<'_> {
             Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid => {
                 return self.flex_container(kind, el, style, depth);
             }
+            // A `grid-lanes` container in column lanes has grid items (row lanes: a block).
+            Display::GridLanes | Display::InlineGridLanes if style.is_column_lanes() => {
+                return self.flex_container(kind, el, style, depth);
+            }
             Display::Table | Display::InlineTable => {
                 return self.table_box(kind, el, style, depth, Level::Table);
             }
@@ -842,6 +846,7 @@ impl Builder<'_> {
                     node.style.display = match node.style.display {
                         Display::InlineFlex => Display::Flex,
                         Display::InlineGrid => Display::Grid,
+                        Display::InlineGridLanes => Display::GridLanes,
                         _ => Display::Block,
                     };
                     items.push(node);
@@ -875,6 +880,7 @@ impl Builder<'_> {
             Display::Inline | Display::InlineBlock => Display::Block,
             Display::InlineFlex => Display::Flex,
             Display::InlineGrid => Display::Grid,
+            Display::InlineGridLanes => Display::GridLanes,
             Display::InlineTable => Display::Table,
             Display::TableRowGroup
             | Display::TableHeaderGroup
