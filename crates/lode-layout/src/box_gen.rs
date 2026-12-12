@@ -18,9 +18,10 @@
 //!   is the list of its flex items: each element child (blockified), and one anonymous block per
 //!   contiguous run of text. `inline-flex` is atomic like `inline-block`. A grid container
 //!   (`grid`, `inline-grid`; see [`crate::grid`]) generates its grid items exactly the same way.
-//!   A `grid-lanes` container (`grid-lanes`, `inline-grid-lanes`; CSS Grid 3) generates a block
-//!   container for now: its lanes are not implemented, so `grid-lanes` lays out like `block` and
-//!   `inline-grid-lanes` like `inline-block`.
+//!   A `grid-lanes` container (`grid-lanes`, `inline-grid-lanes`; CSS Grid 3) whose grid axis is
+//!   the inline axis is a grid container too, so its lanes are its grid columns; one whose lanes
+//!   are the rows generates a block container for now, so it lays out like `block` (and
+//!   `inline-grid-lanes` like `inline-block`).
 //! - Tables (CSS 2.1 §17.2.1): `table`, `inline-table`, the row groups, rows and cells generate boxes
 //!   whose children are fixed up while the tree is built ([`fix_children`]): children that are
 //!   not proper for their parent (a cell directly in a table, text in a row, ...) are wrapped
@@ -437,6 +438,12 @@ impl Builder<'_> {
             Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid => {
                 return self.flex_container(kind, el, style, depth);
             }
+            // A `grid-lanes` container whose grid axis is the inline axis is a grid container:
+            // its lanes are its grid columns (CSS Grid 3). A row lanes container stays a block
+            // container for now.
+            Display::GridLanes | Display::InlineGridLanes if style.is_column_lanes() => {
+                return self.flex_container(kind, el, style, depth);
+            }
             Display::Table | Display::InlineTable => {
                 return self.table_box(kind, el, style, depth, Level::Table);
             }
@@ -842,6 +849,10 @@ impl Builder<'_> {
                     node.style.display = match node.style.display {
                         Display::InlineFlex => Display::Flex,
                         Display::InlineGrid => Display::Grid,
+                        // An inline-level column lanes container is a block-level one.
+                        Display::InlineGridLanes if node.style.is_column_lanes() => {
+                            Display::GridLanes
+                        }
                         _ => Display::Block,
                     };
                     items.push(node);
@@ -875,6 +886,10 @@ impl Builder<'_> {
             Display::Inline | Display::InlineBlock => Display::Block,
             Display::InlineFlex => Display::Flex,
             Display::InlineGrid => Display::Grid,
+            // An inline-level `grid-lanes` container: a column lanes one is blockified to a
+            // block-level one (a grid container), a row lanes one to a block.
+            Display::InlineGridLanes if cs.is_column_lanes() => Display::GridLanes,
+            Display::InlineGridLanes => Display::Block,
             Display::InlineTable => Display::Table,
             Display::TableRowGroup
             | Display::TableHeaderGroup
@@ -1039,8 +1054,8 @@ impl Builder<'_> {
                         // No box: the children (and `::before` / `::after`) are laid out as
                         // children of `parent`, with the contents element's inherited style.
                         Display::Contents => self.collect(c, cs, alpha, depth + 1, out),
-                        // A `grid-lanes` container is a block container for now: its lanes
-                        // are not implemented (see the roadmap).
+                        // A row lanes container (and every other `grid-lanes` one that is
+                        // not a grid container) is a block container for now.
                         Display::Block | Display::FlowRoot | Display::GridLanes => {
                             self.push_block(c, cs, depth + 1, None, out);
                         }

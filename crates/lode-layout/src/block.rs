@@ -676,7 +676,8 @@ fn geometry(
     let max_h = stretch(k.max_height).or_else(|| hsize(style.max_height));
     let hsize = |v: LengthPercentageAuto| stretch(k.height).or_else(|| hsize(v));
     let is_flex = matches!(style.display, Display::Flex | Display::InlineFlex);
-    let is_grid = matches!(style.display, Display::Grid | Display::InlineGrid);
+    // A `grid-lanes` container whose grid axis is the inline axis is a grid container too.
+    let is_grid = style.is_grid_layout();
     let is_table = style.display.is_table();
     // The block-axis intrinsic keywords take the content's block size, which a box whose block
     // size the block flow decides has (not a flex or grid item, a table box or cell, or a
@@ -1300,10 +1301,8 @@ fn avoids_floats(child: &BoxNode) -> bool {
     child.style.float == Float::None
         && (child.replaced().is_some()
             || establishes_bfc(&child.style)
-            || matches!(
-                child.style.display,
-                Display::Flex | Display::Grid | Display::Table
-            ))
+            || child.style.is_grid_layout()
+            || matches!(child.style.display, Display::Flex | Display::Table))
 }
 
 /// Whether `child` is laid out as a float: a block-level block, flex or grid container with
@@ -1312,15 +1311,14 @@ fn avoids_floats(child: &BoxNode) -> bool {
 /// deviation).
 fn is_float(child: &BoxNode) -> bool {
     child.style.float != Float::None
-        && matches!(
+        && (matches!(
             child.style.display,
             Display::Block
                 | Display::FlowRoot
                 | Display::ListItem
                 | Display::FlowRootListItem
                 | Display::Flex
-                | Display::Grid
-        )
+        ) || child.style.is_grid_layout())
 }
 
 /// A block-level in-flow child with `column-span: all` (a float is not a spanner).
@@ -1582,18 +1580,21 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let start = st.content_y.unwrap_or(y);
         let first_abs = st.abs.len();
         st.record_abs(b, g, usize::MAX, start);
-        let out = self.layout_grid(
-            b,
-            boxes,
-            FlexArea {
-                x: g.h.content_x,
-                y: start,
-                width: g.h.width,
-                height: g.specified_height,
-                min_height: g.min_h,
-                max_height: g.max_h,
-            },
-        );
+        let area = FlexArea {
+            x: g.h.content_x,
+            y: start,
+            width: g.h.width,
+            height: g.specified_height,
+            min_height: g.min_h,
+            max_height: g.max_h,
+        };
+        // A `grid-lanes` container whose grid axis is the inline axis stacks its items in its
+        // lanes instead of placing them in a grid.
+        let out = if b.style.is_column_lanes() {
+            self.layout_lanes(b, boxes, area)
+        } else {
+            self.layout_grid(b, boxes, area)
+        };
         let content = Rect {
             x: g.h.content_x,
             y: start,

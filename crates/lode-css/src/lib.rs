@@ -648,8 +648,8 @@ pub struct GridLanesDirection {
 
 /// `fit-tolerance` (CSS Grid 3 §"Placement Precision"): how far apart two lanes may be and
 /// still count as "the same height" when an auto-placed item chooses its lane. Not inherited;
-/// it applies to `grid-lanes` containers, whose lanes are not laid out yet, so layout does not
-/// read it.
+/// only the lanes of a `grid-lanes` container whose grid axis is the inline axis read it (see
+/// `lode-layout`'s grid module).
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub enum FitTolerance {
     /// `normal`: a used value of `1em` in a `grid-lanes` container.
@@ -2606,6 +2606,36 @@ impl ComputedStyle {
     /// `column-width` is not `auto`.
     pub fn is_multicol(&self) -> bool {
         self.column_count.is_some() || self.column_width.is_some()
+    }
+
+    /// Whether this is a `grid-lanes` container (`display: grid-lanes | inline-grid-lanes`,
+    /// CSS Grid 3).
+    pub fn is_lanes(&self) -> bool {
+        matches!(self.display, Display::GridLanes | Display::InlineGridLanes)
+    }
+
+    /// Whether the grid axis of a `grid-lanes` container is the inline axis, so its lanes are
+    /// laid out as columns (`normal`: the templates decide, namely the rows only when the
+    /// columns have no tracks).
+    pub fn is_column_lanes(&self) -> bool {
+        if !self.is_lanes() {
+            return false;
+        }
+        match self.grid_lanes_direction.axis {
+            LanesAxis::Column => true,
+            LanesAxis::Row => false,
+            // `normal`: the block axis only when the columns have no tracks and the rows do.
+            LanesAxis::Normal => {
+                !(self.grid_template_columns.is_empty() && !self.grid_template_rows.is_empty())
+            }
+        }
+    }
+
+    /// Whether the box is laid out by the grid layout algorithm: `display: grid | inline-grid`,
+    /// or a `grid-lanes` container whose grid axis is the inline axis (`grid-lanes` containers
+    /// whose lanes are the rows are laid out as block containers for now).
+    pub fn is_grid_layout(&self) -> bool {
+        matches!(self.display, Display::Grid | Display::InlineGrid) || self.is_column_lanes()
     }
 
     /// The style of an anonymous box / text run inside `parent`: inherited
