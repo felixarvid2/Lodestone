@@ -54,16 +54,20 @@
 //! within `fit-tolerance` of that position ties (`normal` is 1em of the container's font, a
 //! percentage of the grid-axis content width, `infinite` ties every run; see
 //! [`lanes_tolerance`]), and the item takes the first tied run at or after the auto-placement
-//! cursor, else the first. It stacks below it at its own height. `fill-reverse` stacks
-//! from the block end (with `align-content` `normal` the block sits at the end of a definite
-//! height), `align-content` moves the block as a whole, `track-reverse` runs the lanes from the
-//! inline end. `justify-items` / `justify-self` align an item in its lane, and
-//! `align-items` / `align-self` in the stacking axis ([`lanes_stack_align`]: only an item
-//! placed immediately before a spanning item, or last in a lane, has free space to align
-//! in). In both axes `flow-start` / `flow-end` are the start and end of the placement
-//! direction — [`flow_relative`] in the lanes, the fill direction in the stacking axis — and
-//! outside a `grid-lanes` container they act as `start` / `end` (a flex container has no
-//! placement direction of its own).
+//! cursor, else the first. It stacks below it at its own height. `grid-auto-flow: dense`
+//! backtracks into a space the layout skipped ([`lanes_dense`]: the first path of track
+//! openings the item fits into, within the tie threshold of the lowest one and before the
+//! item's normal position, over tracks of the same total used size). `fill-reverse` stacks from the block
+//! end (with `align-content` `normal` the block sits at the end of a definite height),
+//! `align-content` moves the block as a whole, `track-reverse` runs the lanes from the inline
+//! end. `justify-items` / `justify-self` align an item in its lane, and
+//! `align-items` / `align-self` in the stacking axis: the alignment container of an item is
+//! its margin box plus the [`Opening`] below it, so an item whose lane leaves room below it
+//! (the space a spanning item skipped, or the end of the lane) moves through that space, and
+//! `stretch` grows the item over it. In both axes `flow-start` / `flow-end` are the start and
+//! end of the placement direction — [`flow_relative`] in the lanes, the fill direction in the
+//! stacking axis — and outside a `grid-lanes` container they act as `start` / `end` (a flex
+//! container has no placement direction of its own).
 //!
 //! Deviations (each deliberate and bounded):
 //! - `justify-content` / `align-content`: `left` / `right` and the `safe` / `unsafe` keywords
@@ -79,12 +83,12 @@
 //!   `last baseline` is invalid at parse time. `justify-items` / `justify-self` do not accept
 //!   `baseline` (it would need vertical writing modes). `flex-start` / `flex-end` act as `start`
 //!   / `end`. Overflowing items are aligned "unsafe" (they may overflow on the start side).
-//! - Stacking-axis self-alignment: a spanning item is not aligned, and auto block margins
-//!   do not take the free space (such an item stays packed). `stretch` and `baseline` act as
-//!   the start of the fill direction (`baseline` is not supported in the stacking axis). The
-//!   alignment container of a last item reaches the furthest last item of any lane *in the
-//!   fill direction*, so `fill-reverse` mirrors it rather than the "lowest bottom edge" of
-//!   the draft (which predates a reversed fill).
+//! - Stacking-axis self-alignment: auto block margins do not take the free space (such an
+//!   item stays packed). `baseline` acts as the start of the fill direction (baseline
+//!   alignment is not supported in the stacking axis). A last item's alignment container
+//!   reaches the furthest last item of any lane *in the fill direction*, so `fill-reverse`
+//!   mirrors it rather than the "lowest bottom edge" of the draft (which predates a
+//!   reversed fill).
 //! - `fit-content()` is invalid at parse time, so it never reaches layout. A
 //!   `grid-lanes` container in row lanes lays out as a block container for now. The tracks of an auto repeat (and every other
 //!   track of the same list) must be fixed sizes, as in the grammar. In the intrinsic sizing of
@@ -2028,75 +2032,229 @@ fn lanes_place(
         .unwrap_or(0)
 }
 
-/// The stacking-axis self-alignment of the items of a `grid-lanes` container in column lanes
-/// (CSS Grid 3, "Stacking-axis Self Alignment"). Only an item placed immediately before a
-/// spanning item, or last in a lane, has an alignment container larger than its margin box:
-/// its own box plus the adjacent gap, and a last item's also reaches the furthest last item
-/// of any lane in the fill direction. Every other item is packed at its own position and
-/// does not move, and a spanning item is not aligned. The alignment subject is the item's
-/// margin box; `flow-start` / `flow-end` follow the fill direction and `center` is of the
-/// free space; `stretch` and `baseline` act as the start of the fill direction (`baseline`
-/// alignment is not supported in the stacking axis). `tops` holds the position of every item
-/// from the fill start and its outer height, and is shifted in place. Auto block margins do
-/// not take the free space here: such an item stays packed.
-fn lanes_stack_align(
-    tops: &mut [(f32, f32)],
-    items: &[GItem<'_>],
-    after: &[Option<usize>],
-    lane_last: &[usize],
-    aligns: &[AlignItems],
-    spans: &[usize],
-    (row_gap, fill_reverse): (f32, bool),
-) {
-    let lowest = lane_last
-        .iter()
-        .filter(|&&i| i != usize::MAX)
-        .filter_map(|&i| tops.get(i))
-        .fold(0.0f32, |m, &(top, h)| m.max(top + h));
-    for i in 0..tops.len() {
-        let (top, h) = tops[i];
-        let (Some(align), Some(&span)) = (aligns.get(i), spans.get(i)) else {
-            break;
-        };
-        if span != 1 {
-            continue;
-        }
-        // The item's box plus the adjacent gap, or for a last item the lowest bottom edge of
-        // the last items of every lane. The gap is placed before the alignment, so only the
-        // extension of a last item is free space.
-        let end = match after.get(i).copied().flatten() {
-            Some(n) if spans.get(n).is_some_and(|&s| s > 1) => top + h + row_gap,
-            None => lowest,
-            _ => continue,
-        };
-        let it = &items[i];
-        if it.margins[0].is_none() || it.margins[2].is_none() {
-            continue;
-        }
-        // The free space is measured from the fill start, so `start` and `end` swap with
-        // `fill-reverse`.
-        let free = non_negative(end - (top + h));
-        let shift = match align {
-            AlignItems::FlowEnd => free,
-            AlignItems::Center => free / 2.0,
-            AlignItems::Start | AlignItems::FlexStart => {
-                if fill_reverse {
-                    free
-                } else {
-                    0.0
-                }
+/// A track opening of a `grid-lanes` container in column lanes (CSS Grid 3 §4.4): the space
+/// between two items of a lane. `above` is the item directly above the opening, whose
+/// alignment container the opening bounds. The last opening of a lane is the open end of the
+/// lane (`end` = infinity): its `start` is the lane's running position, gap included.
+#[derive(Clone, Copy)]
+struct Opening {
+    start: f32,
+    end: f32,
+    above: Option<usize>,
+}
+
+/// The first path of adjacent track openings of the `span` lanes at `start_lane` that a
+/// `needed` tall item fits into (CSS Grid 3 §4.4): the openings are tried in lane and
+/// opening order (backtracking when a lane has none left), and the path's position is the
+/// largest start position of its openings (its lowest running position), its end the lowest
+/// end. Returns the position and the end (which is finite only when at least one opening is
+/// bounded), with the chosen opening of every lane in `indices`. The search is charged to
+/// `work` ([`MAX_GRID_WORK`]): one unit per opening it inspects, never one per space.
+fn lanes_dense_path(
+    openings: &[Vec<Opening>],
+    start_lane: usize,
+    span: usize,
+    needed: f32,
+    indices: &mut Vec<usize>,
+    saved: &mut Vec<(f32, f32)>,
+    work: &mut usize,
+) -> Option<(f32, f32)> {
+    indices.clear();
+    indices.resize(span, 0);
+    saved.clear();
+    let (mut lo, mut hi) = (0.0f32, f32::INFINITY);
+    let mut lane = 0usize;
+    while lane < span {
+        let ops = &openings[start_lane + lane];
+        let mut found = None;
+        while indices[lane] < ops.len() {
+            if *work >= MAX_GRID_WORK {
+                return None;
             }
-            AlignItems::End | AlignItems::FlexEnd => {
-                if fill_reverse {
-                    0.0
-                } else {
-                    free
-                }
+            *work = work.saturating_add(1);
+            let o = &ops[indices[lane]];
+            let (l, h) = (lo.max(o.start), hi.min(o.end));
+            if h - l >= needed {
+                found = Some((l, h));
+                break;
             }
-            AlignItems::FlowStart | AlignItems::Stretch | AlignItems::Baseline => 0.0,
-        };
-        tops[i].0 = finite(top + shift);
+            indices[lane] += 1;
+        }
+        match found {
+            Some((l, h)) => {
+                saved.push((lo, hi));
+                (lo, hi) = (l, h);
+                lane += 1;
+            }
+            None => {
+                // No opening of this lane fits: undo the lane above and try its next one.
+                indices[lane] = 0;
+                let &(plo, phi) = saved.last()?;
+                saved.pop();
+                (lo, hi) = (plo, phi);
+                lane -= 1;
+                indices[lane] += 1;
+            }
+        }
     }
+    Some((lo, hi))
+}
+
+/// The free space a `dense` item moves by in the stacking axis (CSS Grid 3 §6.4): `flow-start` /
+/// `flow-end` follow the fill direction, `center` takes half of it, and `stretch` / `baseline`
+/// stay at the start of the fill direction (`baseline` is not supported in the stacking axis).
+/// The space is measured from the fill start, so `start` and `end` swap with
+/// `fill-reverse`.
+fn lanes_align_shift(align: AlignItems, free: f32, fill_reverse: bool) -> f32 {
+    match align {
+        AlignItems::FlowEnd => free,
+        AlignItems::Center => free / 2.0,
+        AlignItems::Start | AlignItems::FlexStart => {
+            if fill_reverse {
+                free
+            } else {
+                0.0
+            }
+        }
+        AlignItems::End | AlignItems::FlexEnd => {
+            if fill_reverse {
+                0.0
+            } else {
+                free
+            }
+        }
+        AlignItems::FlowStart | AlignItems::Stretch | AlignItems::Baseline => 0.0,
+    }
+}
+
+/// Where the `dense` packing of the item `item` at `top` (`needed` tall, gap included) goes
+/// instead of its normal placement (CSS Grid 3 §4.4): the first skipped space (a path of track
+/// openings it fits into, not the open end of a lane) whose start is within the tie threshold
+/// of the lowest one and before the item's normal position, or at it but earlier in the fill
+/// direction. The space must span tracks of the same total used size as the item's own span.
+/// Returns the item's new
+/// start lane and position; the openings of the chosen path are split and the alignment
+/// spaces of the items above and below it are updated. Bounded by `work`; the search stops
+/// (and the item keeps its normal placement) once the budget is spent.
+#[allow(clippy::too_many_arguments)]
+fn lanes_dense(
+    openings: &mut [Vec<Opening>],
+    running: &mut [f32],
+    spaces: &mut [f32],
+    col_sizes: &[f32],
+    item: usize,
+    (start_lane, span): (usize, usize),
+    needed: f32,
+    (top, tolerance): (f32, f32),
+    auto_placed: bool,
+    work: &mut usize,
+) -> Option<(usize, f32)> {
+    let lanes = openings.len();
+    let last_start = lanes.checked_sub(span)?;
+    let used = lanes_used(col_sizes, start_lane, span);
+    let mut candidates: Vec<(usize, f32)> = Vec::new();
+    let mut indices: Vec<usize> = Vec::new();
+    let mut saved: Vec<(f32, f32)> = Vec::new();
+    let mut lowest = f32::INFINITY;
+    for start in 0..=last_start {
+        if !auto_placed && start != start_lane {
+            continue;
+        }
+        if (lanes_used(col_sizes, start, span) - used).abs() > 0.01 {
+            continue;
+        }
+        let Some((pos, end)) = lanes_dense_path(
+            openings,
+            start,
+            span,
+            needed,
+            &mut indices,
+            &mut saved,
+            work,
+        ) else {
+            continue;
+        };
+        // The open end of a lane is not a skipped space: packing there changes nothing.
+        if end.is_infinite() {
+            continue;
+        }
+        candidates.push((start, pos));
+        lowest = lowest.min(pos);
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+    let largest = lowest + tolerance;
+    let chosen = candidates.iter().position(|&(start, pos)| {
+        pos <= largest && (pos < top || (pos == top && start < start_lane))
+    })?;
+    let (start, pos) = candidates[chosen];
+    lanes_dense_path(
+        openings,
+        start,
+        span,
+        needed,
+        &mut indices,
+        &mut saved,
+        work,
+    )?;
+    let dense_end = finite(pos + needed);
+    for lane in (start..start + span).rev() {
+        let at = lane - start;
+        let idx = indices[at];
+        let o = openings[lane][idx];
+        let above = o.start < pos;
+        let below = dense_end < o.end;
+        if above {
+            // The item above the opening no longer has the part of it the dense item takes.
+            if let Some(a) = o.above {
+                spaces[a] = spaces[a].min(pos - o.start);
+            }
+            if below {
+                openings[lane].insert(
+                    idx,
+                    Opening {
+                        start: o.start,
+                        end: pos,
+                        above: o.above,
+                    },
+                );
+                let lower = &mut openings[lane][idx + 1];
+                lower.start = dense_end;
+                lower.above = Some(item);
+                if !lower.end.is_infinite() {
+                    spaces[item] = spaces[item].min(lower.end - lower.start);
+                }
+            } else {
+                // Only the space above the dense item is left; it keeps its item.
+                openings[lane][idx].end = pos;
+            }
+        } else if below {
+            let lower = &mut openings[lane][idx];
+            lower.start = dense_end;
+            lower.above = Some(item);
+            if !lower.end.is_infinite() {
+                spaces[item] = spaces[item].min(lower.end - lower.start);
+            }
+        } else {
+            // The item exactly fills the opening.
+            if let Some(a) = o.above {
+                spaces[a] = spaces[a].min(0.0);
+            }
+            openings[lane].remove(idx);
+        }
+        if let Some(last) = openings[lane].last() {
+            running[lane] = last.start;
+        }
+    }
+    Some((start, pos))
+}
+
+/// The used total size of the `span` tracks at `start`.
+fn lanes_used(sizes: &[f32], start: usize, span: usize) -> f32 {
+    sizes
+        .get(start..start.saturating_add(span).min(sizes.len()))
+        .map_or(0.0, |s| s.iter().sum())
 }
 
 /// `flow-start` / `flow-end` resolved against a direction: they are the start and end of the
@@ -2361,8 +2519,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// Lays out the items of a `grid-lanes` container in column lanes (CSS Grid 3 §4, see the
     /// module documentation): the lanes are the columns of the explicit grid, sized like grid
     /// columns; every item goes into a lane run chosen by [`lanes_place`] and stacks below it
-    /// at its own height. Each item becomes a one-item row of its own for the final pass, so
-    /// [`Self::grid_place_pass`] aligns and lays it out like a grid item.
+    /// at its own height. With `grid-auto-flow: dense` an item that fits into a skipped space
+    /// of the layout goes there instead ([`lanes_dense`]). Each item becomes a one-item row of
+    /// its own for the final pass, so [`Self::grid_place_pass`] aligns and lays it out like a
+    /// grid item; the stacking-axis alignment space of every item is its track opening below
+    /// it ([`Opening`]).
     #[inline(never)]
     fn layout_lanes<'b>(
         &self,
@@ -2389,17 +2550,24 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         }
         let row_gap = setup.gaps.1;
         let tolerance = lanes_tolerance(cs.fit_tolerance, cs, area.width);
+        let dense = cs.grid_auto_flow.is_dense();
         let mut running = vec![0.0f32; lanes];
         let mut windows: Vec<f32> = Vec::new();
         let mut cursor = 0usize;
         let mut bottom = 0.0f32;
+        // The openings of every lane (§4.4), the alignment space of every item (§6.4), the
+        // position of every item from the fill start and its outer (margin box) height, and
+        // the resolved `align-items` / `align-self` of the stacking axis.
+        let mut openings: Vec<Vec<Opening>> = vec![
+            vec![Opening {
+                start: 0.0,
+                end: f32::INFINITY,
+                above: None,
+            }];
+            lanes
+        ];
+        let mut spaces = vec![f32::INFINITY; setup.items.len()];
         let mut tops: Vec<(f32, f32)> = Vec::with_capacity(setup.items.len());
-        // The item placed after each item in its lane, the last item of every lane, the spans
-        // and the resolved `align-items` / `align-self` of the stacking axis, for the
-        // stacking-axis alignment below.
-        let mut after: Vec<Option<usize>> = Vec::with_capacity(setup.items.len());
-        let mut lane_last = vec![usize::MAX; lanes];
-        let mut spans: Vec<usize> = Vec::with_capacity(setup.items.len());
         let mut aligns: Vec<AlignItems> = Vec::with_capacity(setup.items.len());
         let env = SubgridEnv {
             col_lines: &setup.col_lines,
@@ -2417,7 +2585,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 resolve_axis(&it.node.style.grid_column, env.col_lines),
                 Axis::Definite { .. }
             );
-            let start = lanes_place(
+            let normal = lanes_place(
                 &running,
                 span,
                 definite.then_some(it.area.col),
@@ -2426,12 +2594,20 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 &mut windows,
                 &mut setup.work,
             );
-            if !definite {
-                cursor = start + span;
-            }
-            let top = running[start..start + span]
+            let mut start = normal;
+            let mut top = running[start..start + span]
                 .iter()
                 .fold(0.0f32, |m, &p| m.max(p));
+            // `flow-start` / `flow-end` follow the placement direction in the lanes; the
+            // stacking axis resolves them with the fill direction (see `lanes_align_shift`).
+            let st = &it.node.style;
+            it.justify = flow_relative(
+                st.justify_self.unwrap_or(cs.justify_items),
+                dir.track_reverse,
+            );
+            it.align = AlignItems::Start;
+            it.pct_height = false;
+            aligns.push(st.align_self.unwrap_or(cs.align_items));
             // The lanes in physical order, then one measure at the final lane width.
             let physical = if dir.track_reverse {
                 lanes - (start + span)
@@ -2444,42 +2620,85 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 row: i,
                 rows: 1,
             };
-            it.align = AlignItems::Start;
-            it.pct_height = false;
-            // `flow-start` / `flow-end` follow the placement direction in the lanes; the
-            // stacking axis resolves them with the fill direction (see `lanes_stack_align`).
-            let st = &it.node.style;
-            it.justify = flow_relative(
-                st.justify_self.unwrap_or(cs.justify_items),
-                dir.track_reverse,
-            );
-            aligns.push(st.align_self.unwrap_or(cs.align_items));
-            spans.push(span);
-            after.push(None);
-            for l in start..start + span {
-                if lane_last[l] != usize::MAX {
-                    after[lane_last[l]] = Some(i);
-                }
-                lane_last[l] = i;
-            }
             self.grid_measure_item(it, &setup.col_sizes, &setup.col_pos, &env);
             let height = finite(non_negative(it.natural) + it.pv + it.margin_sum(0, 2));
+            // `dense` backtracks into a space the layout skipped, if one matches; the
+            // openings it splits already moved the running positions.
+            let mut moved = false;
+            if dense
+                && setup.work < MAX_GRID_WORK
+                && let Some((lane, pos)) = lanes_dense(
+                    &mut openings,
+                    &mut running,
+                    &mut spaces,
+                    &setup.col_sizes,
+                    i,
+                    (start, span),
+                    finite(non_negative(height) + row_gap),
+                    (top, tolerance),
+                    !definite,
+                    &mut setup.work,
+                )
+            {
+                start = lane;
+                top = pos;
+                moved = true;
+                it.area.col = if dir.track_reverse {
+                    lanes - (start + span)
+                } else {
+                    start
+                };
+            }
+            // A `dense` item does not move the auto-placement cursor (§4.4 rewinds it); the
+            // next auto item searches from where this one's normal placement was.
+            if !moved && !definite {
+                cursor = normal + span;
+            }
             let end = finite(top + height);
-            for p in &mut running[start..start + span] {
-                *p = finite(end + row_gap);
+            // A normally placed item at or above its lane's running position simply moves it;
+            // otherwise a new opening is left below the item above. A `dense` item already
+            // split the openings of its lanes.
+            for l in start..start + span {
+                if moved {
+                    break;
+                }
+                let ops = &mut openings[l];
+                let last = ops.last_mut().expect("every lane has an opening");
+                let cur = last.start;
+                let new_running = finite(end + row_gap);
+                if cur < top {
+                    if let Some(a) = last.above {
+                        spaces[a] = spaces[a].min(top - cur);
+                    }
+                    last.end = top;
+                    ops.push(Opening {
+                        start: new_running,
+                        end: f32::INFINITY,
+                        above: None,
+                    });
+                } else {
+                    last.start = new_running;
+                }
+                if let Some(last) = ops.last_mut() {
+                    last.above = Some(i);
+                    running[l] = last.start;
+                }
             }
             bottom = bottom.max(end);
             tops.push((top, height));
         }
-        lanes_stack_align(
-            &mut tops,
-            &setup.items,
-            &after,
-            &lane_last,
-            &aligns,
-            &spans,
-            (row_gap, dir.fill_reverse),
-        );
+        // The last item of every lane reaches the furthest last item of any lane in the
+        // fill direction, which is the end of the block of items.
+        for ops in &mut openings {
+            let Some(last) = ops.last_mut() else {
+                continue;
+            };
+            let start = finite(last.start - row_gap);
+            last.start = start;
+            if let Some(a) = last.above {
+                spaces[a] = spaces[a].min(bottom - start);
+            }
+        }
         let height = match area.height {
             Some(h) => non_negative(h),
             None => bottom
@@ -2493,16 +2712,58 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             (a, _) => distribute_of_align(a),
         };
         let (lead, _) = distribute_free(d, height - bottom, 1);
-        let mut row_sizes = Vec::with_capacity(tops.len());
-        let mut row_pos = Vec::with_capacity(tops.len());
-        for &(top, h) in &tops {
+        // Every item is packed at its own position; an item with an alignment space in the
+        // stacking axis moves through it, and `stretch` grows over it.
+        let mut row_sizes = vec![0.0f32; tops.len()];
+        let mut row_pos = vec![0.0f32; tops.len()];
+        for (i, &(top, outer)) in tops.iter().enumerate() {
             let y = if dir.fill_reverse {
-                bottom - (top + h)
+                bottom - (top + outer)
             } else {
                 top
             };
-            row_sizes.push(h);
-            row_pos.push(finite(lead + y));
+            row_sizes[i] = outer;
+            row_pos[i] = finite(lead + y);
+        }
+        let mut done = vec![false; tops.len()];
+        for lane in &openings {
+            for o in lane {
+                let Some(a) = o.above else {
+                    continue;
+                };
+                if std::mem::replace(&mut done[a], true) {
+                    continue;
+                }
+                let space = spaces[a];
+                let it = &setup.items[a];
+                if !(space.is_finite() && space > 0.0)
+                    || it.margins[0].is_none()
+                    || it.margins[2].is_none()
+                {
+                    continue;
+                }
+                let (top, outer) = tops[a];
+                let y = if dir.fill_reverse {
+                    bottom - (top + outer)
+                } else {
+                    top
+                };
+                if aligns[a] == AlignItems::Stretch
+                    && matches!(it.node.style.height, LengthPercentageAuto::Auto)
+                {
+                    // `stretch` grows the item over the space, toward the block start in
+                    // `fill-reverse`. [`Self::grid_place_pass`] lays it out again at it.
+                    row_sizes[a] = finite(outer + space);
+                    row_pos[a] = finite(lead + y - if dir.fill_reverse { space } else { 0.0 });
+                    setup.items[a].align = AlignItems::Stretch;
+                } else {
+                    // The free space is measured from the fill start, so a shift moves the
+                    // item away from it: down, or up in `fill-reverse`.
+                    let shift = lanes_align_shift(aligns[a], space, dir.fill_reverse);
+                    let shift = if dir.fill_reverse { -shift } else { shift };
+                    row_pos[a] = finite(lead + y + shift);
+                }
+            }
         }
         let child_cb = ContainingBlock {
             x: area.x,

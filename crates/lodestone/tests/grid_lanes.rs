@@ -113,3 +113,35 @@ fn infinite_places_the_items_strictly_in_order() {
     assert_eq!(bounds(&f, RED), Some((0, 99, 0, 99)));
     assert_eq!(bounds(&f, BLUE), Some((0, 99, 100, 109)));
 }
+
+#[test]
+fn dense_packing_fills_a_skipped_space() {
+    // Item 3 spans both lanes at 100, and item 4 fits the space above it in lane 2
+    // (20..100). `dense` packs it there, and `align-items: end` moves it to the bottom of
+    // that space: 90..100.
+    let html = |align: &str| {
+        format!(
+            "<div style='display:grid-lanes;grid-lanes-direction:column;grid-auto-flow:dense;\
+             align-items:{align};width:200px;grid-template-columns:repeat(2,100px)'>\
+             <div style='height:100px'></div>\
+             <div style='height:20px'></div>\
+             <div style='height:40px;background:#f00;grid-column:span 2'></div>\
+             <div style='height:10px;background:#00f'></div></div>"
+        )
+    };
+    let f = render(&html("end"), 200);
+    assert_eq!(bounds(&f, RED), Some((0, 199, 100, 139)));
+    assert_eq!(bounds(&f, BLUE), Some((100, 199, 90, 99)));
+    // Without `dense` the item stacks below the spanning item at 140 in lane 1 (the cursor
+    // is past the lanes, so the first run wins).
+    let f = render(
+        "<div style='display:grid-lanes;grid-lanes-direction:column;align-items:end;\
+         width:200px;grid-template-columns:repeat(2,100px)'>\
+         <div style='height:100px'></div>\
+         <div style='height:20px'></div>\
+         <div style='height:40px;background:#f00;grid-column:span 2'></div>\
+         <div style='height:10px;background:#00f'></div></div>",
+        200,
+    );
+    assert_eq!(bounds(&f, BLUE), Some((0, 99, 140, 149)));
+}

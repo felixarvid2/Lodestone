@@ -171,9 +171,13 @@ In place or being built:
     run without scanning. Its `fit-tolerance` is resolved once per container (`normal` is the
     container's font size, a percentage is of the content width), and every run is compared with
     the minimum within one subtraction, so an `infinite` tolerance costs no more than any other.
-    Each item is measured once at its final lane width. The stacking-axis self-alignment
-    is one pass over the items and the lanes (each item looks at the item after it in its
-    lane and at the last item of every lane), linear in the items and the lanes.
+    Each item is measured once at its final lane width. With `grid-auto-flow: dense` an item
+    searches the spans of its size for a skipped space: each span is tried once, and the
+    opening path of a span is charged one unit per opening it inspects (the recursion over the
+    lanes backtracks against the same budget), so once `MAX_GRID_WORK` is spent the remaining
+    items keep their normal run. The track openings are linear in the items and the lanes, and
+    the stacking-axis self-alignment is one pass over the openings and the items (each opening
+    yields the item above it once), linear in the items and the lanes.
   - Multi-column layout (`lode_css`, `lode_layout::multicol`): `column-count` (also in `columns`)
     is clamped to 1000 (`MAX_COLUMN_COUNT`), and so is the used count from a tiny `column-width`;
     a container lays out at most 1000 columns in all (`MAX_COLUMNS`), overflow columns of a fixed

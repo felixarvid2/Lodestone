@@ -1895,15 +1895,32 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   `grid-lanes` container (a flex, a grid) they act as `start` / `end`. 7 new unit tests
   (`grid_lanes.rs`, `grid_tests.rs`), a CSS parse test, an e2e test, and 5 newly passing
   WPT tests (`grid-lanes` 24 of 37).
-- [ ] Follow-ups from wave 40, part 5d-2d: column lanes `dense` packing and the out-of-flow static
+- [x] Follow-ups from wave 40, part 5d-2d: column lanes `dense` packing and the out-of-flow static
   position in the stacking axis. Targets `alignment/column-dense-packing-align-items-multi-span-003`,
   `alignment/column-fill-reverse-align-content-001`,
   `abspos/column-grid-lanes-oof-align-content-002` and
   `track-sizing/grid-lanes-track-sizing-span-row`.
-  Bounds (no Claude review gates agent PRs now, so the tests must show them): a `dense`
-  search over the skipped spaces is charged to `MAX_GRID_WORK` by the spaces and lanes it
-  inspects, never 1 per space, and the normal placement keeps the sliding-window maximum. Robustness
-  test: `dense` with 10 000 lanes and many mixed-span items.
+  Done (wave 52): `grid-auto-flow: dense` packs an item into a skipped space (CSS Grid 3
+  §4.3–4.4). `layout_lanes` keeps the track openings of every lane (`Opening`: the space
+  between two items, the last one open at the lane's running position) and an alignment
+  space per item. After the normal placement of an item, `lanes_dense` tries every span of
+  the item's size (only its own span when it has a definite `grid-column`), skips spans whose
+  tracks have another total used size, and finds the first path of adjacent openings a
+  `needed`-tall item fits into (the openings are tried in lane order with backtracking; a
+  path may not end in the open end of a lane). It takes the first path within
+  `fit-tolerance` of the lowest path position and before the item's normal position (or at
+  it but earlier in the fill direction), splits the openings of that path and leaves the
+  item's alignment space at the opening below it. The stacking-axis self-alignment now uses
+  those openings: an item's alignment container is its margin box plus the opening below
+  it, so `align-items` / `align-self` moves it through the space a spanning item skipped or
+  the end of the lane, and `stretch` grows the item over it. The out-of-flow static
+  position stays the content box start of the stacking axis, so `align-content` does not
+  move it. Every opening inspected is charged to `MAX_GRID_WORK` (never one per space) and
+  the normal placement keeps its sliding-window maximum; `dense` with 1000 mixed-span items
+  over 10 000 lanes stays bounded (new robustness test). `column-dense-packing-align-items-multi-span-003`
+  passes: `grid-lanes` 25 of 37. The other three targets already passed and stay. Not
+  done: lane sizing from the final placement, and the stacking-axis lines of grid-aligned
+  out-of-flow children (only the two edges exist, which are the content box edges).
 - [ ] Follow-ups from wave 40, part 5d-3: the row lanes layout (the grid axis is the block
   axis): lanes from `grid-template-rows` / `grid-auto-rows`, stacking in the inline axis,
   `align-items` / `align-self` in the lanes, `justify-content` / `justify-self` and

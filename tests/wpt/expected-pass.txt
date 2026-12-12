@@ -666,6 +666,7 @@ css/css-grid/grid-items/grid-item-percentage-sizes-002.html
 css/css-grid/grid-items/grid-layout-z-order-a.html
 css/css-grid/grid-lanes/abspos/column-grid-lanes-oof-align-content-002.html
 css/css-grid/grid-lanes/alignment/column-align-items-017.tentative.html
+css/css-grid/grid-lanes/alignment/column-dense-packing-align-items-multi-span-003.html
 css/css-grid/grid-lanes/alignment/column-fill-reverse-align-content-001.tentative.html
 css/css-grid/grid-lanes/alignment/column-fill-reverse-justify-items-indefinite-size-001.tentative.html
 css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/track-sizing/row-auto-placed-subgrid-standalone-columns-001.html

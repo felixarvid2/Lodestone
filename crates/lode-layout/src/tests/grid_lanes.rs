@@ -498,9 +498,10 @@ fn stacking_axis_alignment_moves_only_the_last_item_of_a_lane() {
 }
 
 #[test]
-fn stacking_axis_alignment_of_an_item_before_a_spanning_item() {
-    // Item 0 is immediately before the spanning item 1, so its alignment container is its
-    // box plus the 7 px gap between them; item 1 itself is not aligned.
+fn the_row_gap_is_not_free_space_in_the_stacking_axis() {
+    // Item 0 is immediately before the spanning item 1, and the 7 px row gap is between
+    // them. The gap is placed before the self alignment, so item 0 has no free space and
+    // stays where it is, and the spanning item stacks below the gap.
     let y = |a: AlignItems| {
         let mut wide = item(200.0, 10.0);
         wide.grid_column = lode_css::GridPlacement {
@@ -518,14 +519,190 @@ fn stacking_axis_alignment_of_an_item_before_a_spanning_item() {
         let t = d.layout();
         (rect(&t, it[0]).1, rect(&t, it[1]).1)
     };
-    for (align, first) in [
-        (AlignItems::Start, 0.0),
-        (AlignItems::End, 7.0),
-        (AlignItems::Center, 3.5),
-    ] {
+    for align in [AlignItems::Start, AlignItems::End, AlignItems::Center] {
         let (a, b) = y(align);
-        assert!(approx(a, first) && approx(b, 27.0), "{align:?}: {a}, {b}");
+        assert!(approx(a, 0.0) && approx(b, 27.0), "{align:?}: {a}, {b}");
     }
+}
+
+fn dense(s: &mut ComputedStyle) {
+    s.grid_auto_flow = lode_css::GridAutoFlow::RowDense;
+}
+
+#[test]
+fn dense_packing_fills_a_skipped_space() {
+    // Item 0 fills lane 1 up to 10 and the spanning item 1 sits at 10, so lane 2 skips 0..10.
+    // Item 2's normal run is 10 (after item 0), but it fits the skipped space, so it goes
+    // there instead.
+    let mut wide = item(200.0, 10.0);
+    wide.grid_column = lode_css::GridPlacement {
+        start: span(2),
+        end: lode_css::GridLine::Auto,
+    };
+    let (d, _, it) = grid_of(
+        lanes(|s| {
+            dense(s);
+            s.grid_template_columns = vec![px(100.0), px(100.0)];
+        }),
+        vec![item(100.0, 10.0), wide, item(100.0, 10.0)],
+    );
+    let t = d.layout();
+    near(rect(&t, it[0]), (0.0, 0.0, 100.0, 10.0));
+    near(rect(&t, it[1]), (0.0, 10.0, 200.0, 10.0));
+    near(rect(&t, it[2]), (100.0, 0.0, 100.0, 10.0));
+}
+
+#[test]
+fn dense_packing_keeps_the_total_size_of_the_tracks() {
+    // Item 3 spans all three lanes at 50, which leaves lane 2 (10..50) and lane 3 (10..50)
+    // open. Item 4 spans two lanes: over lanes 1 and 2 the used size is 200, like the span
+    // it would take normally, so it is packed at 10. When lane 3 is only 50 px wide, the
+    // span over lanes 2 and 3 is 150 px instead, and item 4 keeps its normal run at 60.
+    let run = |cols: Vec<lode_css::TrackSize>| {
+        let mut wide = item(200.0, 10.0);
+        wide.grid_column = lode_css::GridPlacement {
+            start: span(3),
+            end: lode_css::GridLine::Auto,
+        };
+        let mut two = item(200.0, 10.0);
+        two.grid_column = lode_css::GridPlacement {
+            start: span(2),
+            end: lode_css::GridLine::Auto,
+        };
+        let mut first = item(100.0, 50.0);
+        first.grid_column = lode_css::GridPlacement {
+            start: lode_css::GridLine::Line(1),
+            end: lode_css::GridLine::Auto,
+        };
+        let mut second = item(100.0, 10.0);
+        second.grid_column = lode_css::GridPlacement {
+            start: lode_css::GridLine::Line(2),
+            end: lode_css::GridLine::Auto,
+        };
+        let mut third = item(100.0, 10.0);
+        third.grid_column = lode_css::GridPlacement {
+            start: lode_css::GridLine::Line(3),
+            end: lode_css::GridLine::Auto,
+        };
+        let (d, _, it) = grid_of(
+            lanes(|s| {
+                dense(s);
+                s.grid_template_columns = cols;
+            }),
+            vec![first, second, third, wide, two],
+        );
+        let t = d.layout();
+        rect(&t, it[4])
+    };
+    near(
+        run(vec![px(100.0), px(100.0), px(50.0)]),
+        (0.0, 60.0, 200.0, 10.0),
+    );
+    near(
+        run(vec![px(100.0), px(100.0), px(100.0)]),
+        (100.0, 10.0, 200.0, 10.0),
+    );
+}
+
+#[test]
+fn dense_packing_does_not_pack_into_the_open_end_of_a_lane() {
+    // Lane 2 is empty, so item 1's normal run (10) is also the open end of the lane: there
+    // is no skipped space and the item stays at 10.
+    let (d, _, it) = grid_of(
+        lanes(|s| {
+            dense(s);
+            s.grid_template_columns = vec![px(100.0), px(100.0)];
+        }),
+        vec![item(100.0, 10.0), item(100.0, 10.0), item(100.0, 10.0)],
+    );
+    let t = d.layout();
+    near(rect(&t, it[0]), (0.0, 0.0, 100.0, 10.0));
+    near(rect(&t, it[1]), (100.0, 0.0, 100.0, 10.0));
+    near(rect(&t, it[2]), (0.0, 10.0, 100.0, 10.0));
+}
+
+#[test]
+fn stacking_axis_alignment_of_a_dense_item_fills_its_opening() {
+    // Item 3 spans both lanes at 100, and item 4 fits the space above it in lane 2
+    // (20..100): the space is the item's alignment container, so `end` moves it to its
+    // bottom (90) and `center` to its middle (60).
+    let y = |a: AlignItems| {
+        let mut wide = item(200.0, 40.0);
+        wide.grid_column = lode_css::GridPlacement {
+            start: span(2),
+            end: lode_css::GridLine::Auto,
+        };
+        let (d, _, it) = grid_of(
+            lanes(|s| {
+                dense(s);
+                s.align_items = a;
+                s.grid_template_columns = vec![px(100.0), px(100.0)];
+            }),
+            vec![
+                item(100.0, 100.0),
+                item(100.0, 20.0),
+                wide,
+                item(100.0, 10.0),
+            ],
+        );
+        let t = d.layout();
+        (rect(&t, it[2]).1, rect(&t, it[3]).1)
+    };
+    assert_eq!(y(AlignItems::Start), (100.0, 20.0));
+    assert_eq!(y(AlignItems::End), (100.0, 90.0));
+    assert_eq!(y(AlignItems::Center), (100.0, 55.0));
+}
+
+#[test]
+fn stretch_grows_a_dense_item_over_its_opening() {
+    // The same items with `stretch`: item 4 has an auto height, so it grows from 20 to the
+    // bottom of its opening (100).
+    let mut wide = item(200.0, 40.0);
+    wide.grid_column = lode_css::GridPlacement {
+        start: span(2),
+        end: lode_css::GridLine::Auto,
+    };
+    let mut last = item(100.0, 0.0);
+    last.height = LPA::Auto;
+    let (d, _, it) = grid_of(
+        lanes(|s| {
+            dense(s);
+            s.grid_template_columns = vec![px(100.0), px(100.0)];
+        }),
+        vec![item(100.0, 100.0), item(100.0, 20.0), wide, last],
+    );
+    let t = d.layout();
+    near(rect(&t, it[3]), (100.0, 20.0, 100.0, 80.0));
+}
+
+#[test]
+fn dense_packing_over_many_lanes_is_bounded() {
+    // 10 000 lanes with many mixed spans and `dense`: the search for a skipped space is
+    // charged to the work budget by the openings and lanes it inspects, so it stops early
+    // and the remaining items keep their normal run.
+    let styles: Vec<ComputedStyle> = (0..1000)
+        .map(|i| {
+            let mut s = item(1.0, 1.0 + (i % 7) as f32);
+            if i % 3 == 0 {
+                s.grid_column = lode_css::GridPlacement {
+                    start: span(50),
+                    end: lode_css::GridLine::Auto,
+                };
+            }
+            s
+        })
+        .collect();
+    let (d, _, _) = grid_of(
+        lanes(|s| {
+            dense(s);
+            s.grid_template_columns = vec![px(1.0); 10_000];
+        }),
+        styles,
+    );
+    let start = std::time::Instant::now();
+    let t = d.layout();
+    finite_boxes(t.root.as_ref().unwrap());
+    assert!(start.elapsed() < std::time::Duration::from_secs(20));
 }
 
 #[test]
