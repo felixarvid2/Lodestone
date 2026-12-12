@@ -239,7 +239,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     .unwrap_or_default()
             }
             BoxContent::Blocks(children)
-                if matches!(b.style.display, Display::Grid | Display::InlineGrid) =>
+                if crate::grid::is_grid_display(b.style.display, &b.style) =>
             {
                 self.grid_intrinsic(b, children)
             }

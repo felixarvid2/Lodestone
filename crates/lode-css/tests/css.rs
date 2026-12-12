@@ -4412,6 +4412,37 @@ fn flex_properties_parse_and_compute() {
 }
 
 #[test]
+fn flow_relative_alignment_keywords() {
+    use lode_css::AlignItems;
+    // `flow-start` / `flow-end` are accepted by both item alignment properties and kept.
+    assert_eq!(
+        one("align-items: flow-start").align_items,
+        AlignItems::FlowStart
+    );
+    assert_eq!(
+        one("align-items: flow-end").align_items,
+        AlignItems::FlowEnd
+    );
+    assert_eq!(
+        one("align-self: flow-start").align_self,
+        Some(AlignItems::FlowStart)
+    );
+    assert_eq!(
+        one("justify-items: flow-end").justify_items,
+        AlignItems::FlowEnd
+    );
+    assert_eq!(
+        one("justify-self: flow-start").justify_self,
+        Some(AlignItems::FlowStart)
+    );
+    // Any other value is invalid and leaves the initial `stretch`.
+    assert_eq!(
+        one("align-items: flow-start; align-items: flow-middle").align_items,
+        AlignItems::FlowStart
+    );
+}
+
+#[test]
 fn invalid_flex_values_are_dropped() {
     use lode_css::{AlignItems, FlexBasis, FlexDirection, JustifyContent};
     // Each last declaration is invalid, so the earlier valid one stays.

@@ -1803,7 +1803,7 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   <length-percentage [0,∞]>` (a negative `calc()` clamps to 0) parse, compute and inherit.
   A `grid-lanes` container generates a block container for now (a block box, not a grid), so
   the WPT grid-lanes tests keep rendering as blocks and the passing tests are unchanged.
-- [ ] Follow-ups from wave 40, part 5d-2: the column lanes layout. A `grid-lanes` container
+- [x] Follow-ups from wave 40, part 5d-2: the column lanes layout. A `grid-lanes` container
   whose grid axis is the inline axis (from `grid-lanes-direction: column`, else the templates)
   takes its lanes from `grid-template-columns` / `grid-auto-columns` (sized like grid columns),
   places each item into the shortest lane (`fit-tolerance` ties, spans, `dense`, and
@@ -1819,6 +1819,19 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   `alignment/column-dense-packing-align-items-multi-span-003`,
   `alignment/column-align-items-017`, `abspos/column-grid-lanes-oof-align-content-002` and
   `track-sizing/grid-lanes-track-sizing-span-row`.
+  Done (wave 52): a `grid-lanes` container whose grid axis is the inline axis generates a
+  grid container and lays out in column lanes from `grid-template-columns` /
+  `grid-auto-columns` (sized by §11 with the items' column contributions); each item takes
+  a definite `grid-column` or the shortest run of lanes (`fit-tolerance`, `track-reverse`),
+  its lane stacks items at their own heights with a gap before every item but the first
+  (`fill-reverse` from the block-end), `align-content` places the block, and
+  `justify-items` / `justify-self` align items across the lane. `align-items` /
+  `align-self` `flow-start` / `flow-end` parse and compute (they act as `start` / `end`
+  everywhere but the lanes stacking axis, where they follow the fill direction). The
+  stacking axis has no tracks, so alignment along it does not move items (left to 5d-4),
+  and lane subgrids and `repeat(auto-fill)` on lanes are not laid out. Four WPT tests
+  newly pass, including `column-fill-reverse-align-content-001` and
+  `grid-lanes-track-sizing-span-row`.
 - [ ] Follow-ups from wave 40, part 5d-3: the row lanes layout (the grid axis is the block
   axis): lanes from `grid-template-rows` / `grid-auto-rows`, stacking in the inline axis,
   `align-items` / `align-self` in the lanes, `justify-content` / `justify-self` and

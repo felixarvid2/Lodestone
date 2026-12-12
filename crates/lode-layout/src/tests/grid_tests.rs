@@ -1756,3 +1756,65 @@ fn nested_stretching_grids_are_bounded() {
     });
     assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
 }
+
+// ------------------------------------------------------------------------------- lanes
+
+fn lanes(f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
+    gd(|s| {
+        s.display = Display::GridLanes;
+        s.grid_template_columns = vec![px(100.0), px(100.0)];
+        s.column_gap = lode_css::Gap::Size(LengthPercentage::Px(10.0));
+        s.row_gap = lode_css::Gap::Size(LengthPercentage::Px(10.0));
+        s.width = LPA::Px(210.0);
+        f(s);
+    })
+}
+
+#[test]
+fn column_lanes_place_items_in_the_shortest_lane() {
+    let (d, c, n) = grid_of(
+        lanes(|_| {}),
+        vec![
+            item(40.0, 20.0),
+            item(40.0, 20.0),
+            item(40.0, 50.0),
+            item(40.0, 40.0),
+        ],
+    );
+    let t = d.layout();
+    near(rect(&t, n[0]), (0.0, 0.0, 40.0, 20.0));
+    near(rect(&t, n[1]), (110.0, 0.0, 40.0, 20.0));
+    // Both lanes tie at 20 px: the first one wins, and the gap comes before the item.
+    near(rect(&t, n[2]), (0.0, 30.0, 40.0, 50.0));
+    near(rect(&t, n[3]), (110.0, 30.0, 40.0, 40.0));
+    assert_eq!(bb(&t, c).height, 80.0);
+}
+
+#[test]
+fn column_lanes_stack_from_the_block_end_with_fill_reverse() {
+    let (d, c, n) = grid_of(
+        lanes(|s| {
+            s.grid_lanes_direction.fill_reverse = true;
+            s.height = LPA::Px(100.0);
+            s.align_content = AlignContent::End;
+        }),
+        vec![item(40.0, 20.0), item(40.0, 20.0), item(40.0, 30.0)],
+    );
+    let t = d.layout();
+    // Lane 1 is 20 + 10 + 30 tall: item 1 sits at its end, item 3 above it; the block of
+    // 60 px is at the end of the 100 px content box.
+    near(rect(&t, n[0]), (0.0, 80.0, 40.0, 20.0));
+    near(rect(&t, n[2]), (0.0, 40.0, 40.0, 30.0));
+    near(rect(&t, n[1]), (110.0, 80.0, 40.0, 20.0));
+    assert_eq!(bb(&t, c).height, 100.0);
+}
+
+#[test]
+fn column_lanes_align_items_across_their_lane() {
+    let (d, _, n) = grid_of(
+        lanes(|s| s.justify_items = AlignItems::Center),
+        vec![item(40.0, 20.0)],
+    );
+    let t = d.layout();
+    near(rect(&t, n[0]), (30.0, 0.0, 40.0, 20.0));
+}

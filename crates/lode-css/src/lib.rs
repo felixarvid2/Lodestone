@@ -716,6 +716,13 @@ pub enum AlignItems {
     Baseline,
     Start,
     End,
+    /// `flow-start` (CSS Grid 3 §"Alignment"): the start edge of the stacking axis in a
+    /// `grid-lanes` container, which `fill-reverse` turns into the block-end edge. Everywhere
+    /// else it acts as `start`.
+    FlowStart,
+    /// `flow-end`: the end edge of the stacking axis in a `grid-lanes` container (the
+    /// block-start edge with `fill-reverse`); everywhere else it acts as `end`.
+    FlowEnd,
 }
 
 /// The computed `flex-basis` (CSS Flexbox 1 §7.2.3). `min-content`, `max-content`,
