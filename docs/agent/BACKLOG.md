@@ -1801,24 +1801,38 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   or floated); `grid-lanes-direction: [ row | column ] || track-reverse || fill-reverse`
   (`normal` picks the grid axis from the templates) and `fit-tolerance: normal | infinite |
   <length-percentage [0,∞]>` (a negative `calc()` clamps to 0) parse, compute and inherit.
-  A `grid-lanes` container generates a block container for now (a block box, not a grid), so
-  the WPT grid-lanes tests keep rendering as blocks and the passing tests are unchanged.
-- [ ] Follow-ups from wave 40, part 5d-2: the column lanes layout. A `grid-lanes` container
-  whose grid axis is the inline axis (from `grid-lanes-direction: column`, else the templates)
-  takes its lanes from `grid-template-columns` / `grid-auto-columns` (sized like grid columns),
-  places each item into the shortest lane (`fit-tolerance` ties, spans, `dense`, and
-  `track-reverse`), stacks the items in the block axis at their own heights with a gap before
-  each item except the first in a lane (`fill-reverse` stacks from the block-end) with
-  `align-content` moving the block as a whole, aligns items in their lane with
-  `justify-items` / `justify-self` and in the stacking axis with `align-items` / `align-self`
-  (`flow-start` / `flow-end` follow the fill direction), and gives an out-of-flow child the
-  static position the stacking axis gives it. Changes: `lode-layout/src/grid.rs` (or a new
-  `lanes.rs`), `box_gen.rs`, `block.rs`, `align-items` / `justify-items` values
-  `flow-start` / `flow-end`. Targets `alignment/column-fill-reverse-align-content-001`,
-  `alignment/column-fill-reverse-justify-items-indefinite-size-001`,
+  A `grid-lanes` container whose grid axis is the block axis generates a block container for
+  now (a block box, not a grid), so the row lane WPT tests keep rendering as blocks.
+- [x] Follow-ups from wave 40, part 5d-2a: the column lanes core. A `grid-lanes` container
+  whose grid axis is the inline axis (from `grid-lanes-direction: column`, else the
+  templates) generates grid items and takes its lanes from `grid-template-columns` /
+  `grid-auto-columns` (sized by §11 with the items' column contributions, an auto item
+  cycling through the lanes as its lane is known only after sizing), places each item in
+  order into the shortest run of lanes (`fit-tolerance` ties, spans, `track-reverse`) or in
+  the lanes of a definite `grid-column` (negative lines add implicit lanes in front),
+  stacks the items at their own heights with the row gap before each item except the first
+  in a lane, aligns them in their lane with `justify-items` / `justify-self` (`rtl`
+  mirrored), and is as tall as its tallest lane.
+  Done (wave 52): `ComputedStyle::is_lanes` / `is_column_lanes` / `is_grid_layout`;
+  `layout_lanes` with `lanes_setup`, `pick_lane_run`, `lanes_place_pass` and
+  `lanes_intrinsic` in `lode-layout/src/grid.rs`; box generation, the BFC, intrinsic size,
+  multicol and paint checks use `is_grid_layout`. The sizing deviation (cycling) is
+  documented in the module doc. Row lanes still generate a block container.
+- [ ] Follow-ups from wave 40, part 5d-2b: the column lanes fill and stacking-axis
+  alignment. `fill-reverse` stacks the items from the block-end (the last item of a lane is
+  at its end edge), `align-content` moves the whole stack (normal, start, end, center,
+  space-between / -around / -evenly) in the block axis, and an out-of-flow child's static
+  position follows the stacking axis the fill direction gives it. Targets
+  `alignment/column-fill-reverse-align-content-001`,
+  `alignment/column-fill-reverse-justify-items-indefinite-size-001` and
+  `abspos/column-grid-lanes-oof-align-content-002`.
+- [ ] Follow-ups from wave 40, part 5d-2c: `dense` and auto lane sizing for column lanes.
+  `dense` restarts the shortest-run search for every item, the stacking-axis alignment
+  (`align-items` / `align-self`, with `flow-start` / `flow-end` following the fill
+  direction) lets an item fill its run, and `auto` lanes are sized from the final
+  placement rather than from the items cycling through the lanes. Targets
   `alignment/column-dense-packing-align-items-multi-span-003`,
-  `alignment/column-align-items-017`, `abspos/column-grid-lanes-oof-align-content-002` and
-  `track-sizing/grid-lanes-track-sizing-span-row`.
+  `alignment/column-align-items-017` and `track-sizing/grid-lanes-track-sizing-span-row`.
 - [ ] Follow-ups from wave 40, part 5d-3: the row lanes layout (the grid axis is the block
   axis): lanes from `grid-template-rows` / `grid-auto-rows`, stacking in the inline axis,
   `align-items` / `align-self` in the lanes, `justify-content` / `justify-self` and

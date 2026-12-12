@@ -165,7 +165,11 @@ In place or being built:
     what is left over contributes nothing. Dense placement restarts its search for
     every item, but every occupancy check is charged to the same 4 000 000 step work budget
     (`MAX_GRID_WORK`), after which items are put at the cursor and overlap; `auto-fit` collapsing
-    is linear in the items and tracks.
+    is linear in the items and tracks. A `grid-lanes` container whose grid axis is the inline
+    axis sizes at most `MAX_GRID_TRACKS` lanes and charges the shortest-run search of every
+    auto item (each candidate run of lanes) to the same 4 000 000 step work budget
+    (`MAX_GRID_WORK`); past it the item takes the first run (the last one with
+    `track-reverse`), so a hostile span over many lanes stays linear-time.
   - Multi-column layout (`lode_css`, `lode_layout::multicol`): `column-count` (also in `columns`)
     is clamped to 1000 (`MAX_COLUMN_COUNT`), and so is the used count from a tiny `column-width`;
     a container lays out at most 1000 columns in all (`MAX_COLUMNS`), overflow columns of a fixed

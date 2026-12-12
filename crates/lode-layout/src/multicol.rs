@@ -162,7 +162,8 @@ fn monolithic(b: &LayoutBox) -> bool {
                 || matches!(
                     s.display,
                     Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid
-                )))
+                )
+                || s.is_column_lanes()))
         || s.overflow_x != Overflow::Visible
         || s.overflow_y != Overflow::Visible
         || s.is_multicol()

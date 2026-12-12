@@ -374,8 +374,9 @@ pub enum Display {
     Grid,
     /// An atomic inline-level grid container (laid out like `inline-block`).
     InlineGrid,
-    /// A block-level grid lanes container (CSS Grid 3). The container lays out as a block
-    /// container for now: the lanes themselves are not implemented (see the roadmap).
+    /// A block-level grid lanes container (CSS Grid 3): a grid container whose grid axis is the
+    /// inline axis (see `lode-layout`'s column lanes); row lanes lay out as a block container
+    /// for now (see the roadmap).
     GridLanes,
     /// An atomic inline-level grid lanes container (laid out like `inline-block`).
     InlineGridLanes,
@@ -413,6 +414,11 @@ impl Display {
     /// `table` or `inline-table`.
     pub fn is_table(self) -> bool {
         matches!(self, Display::Table | Display::InlineTable)
+    }
+
+    /// A `grid-lanes` container (`grid-lanes` or `inline-grid-lanes`).
+    pub fn is_lanes(self) -> bool {
+        matches!(self, Display::GridLanes | Display::InlineGridLanes)
     }
 }
 
@@ -648,8 +654,7 @@ pub struct GridLanesDirection {
 
 /// `fit-tolerance` (CSS Grid 3 §"Placement Precision"): how far apart two lanes may be and
 /// still count as "the same height" when an auto-placed item chooses its lane. Not inherited;
-/// it applies to `grid-lanes` containers, whose lanes are not laid out yet, so layout does not
-/// read it.
+/// it applies to `grid-lanes` containers (see `lode-layout`'s column lanes).
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub enum FitTolerance {
     /// `normal`: a used value of `1em` in a `grid-lanes` container.
@@ -2572,6 +2577,34 @@ impl ComputedStyle {
     /// Soft wrapping is allowed (`text-wrap-mode: wrap`).
     pub fn wraps(&self) -> bool {
         self.text_wrap_mode == TextWrapMode::Wrap
+    }
+
+    /// A `grid-lanes` container (`display: grid-lanes | inline-grid-lanes`).
+    pub fn is_lanes(&self) -> bool {
+        self.display.is_lanes()
+    }
+
+    /// The grid axis of a `grid-lanes` container is the inline axis (CSS Grid 3): it is when
+    /// `grid-lanes-direction: column` says so, or under `normal` (`row` takes the block axis)
+    /// unless only `grid-template-rows` has tracks. A lanes container whose grid axis is the
+    /// block axis is a block container for now (see `docs/ENGINE_ROADMAP.md`).
+    pub fn is_column_lanes(&self) -> bool {
+        self.is_lanes()
+            && match self.grid_lanes_direction.axis {
+                LanesAxis::Column => true,
+                LanesAxis::Row => false,
+                // `normal`: the axis is the one the templates have tracks in, the inline axis
+                // when both or neither do.
+                LanesAxis::Normal => {
+                    !(self.grid_template_columns.is_empty() && !self.grid_template_rows.is_empty())
+                }
+            }
+    }
+
+    /// A grid container (`display: grid | inline-grid`) or a `grid-lanes` container whose grid
+    /// axis is the inline axis: its children are grid items.
+    pub fn is_grid_layout(&self) -> bool {
+        matches!(self.display, Display::Grid | Display::InlineGrid) || self.is_column_lanes()
     }
 
     /// The number of lines this box clamps its content to, if it is a clamping block container:
