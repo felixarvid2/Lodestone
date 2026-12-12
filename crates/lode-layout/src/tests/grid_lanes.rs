@@ -6,7 +6,8 @@
 use super::grid_tests::{gd, grid_of, item, near, px, rect, span};
 use super::*;
 use lode_css::{
-    AlignContent, FitTolerance, Gap, GridLanesDirection, LanesAxis, LengthPercentage, TrackSize,
+    AlignContent, FitTolerance, Float, Gap, GridLanesDirection, JustifyContent, LanesAxis,
+    LengthPercentage, TrackSize,
 };
 
 fn lanes(f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
@@ -308,6 +309,110 @@ fn an_infinite_tolerance_over_many_lanes_is_bounded() {
     finite_boxes(t.root.as_ref().unwrap());
     assert!(start.elapsed() < std::time::Duration::from_secs(20));
     assert!(approx(rect(&t, it[0]).0, 0.0));
+}
+
+#[test]
+fn track_reverse_mirrors_the_place_of_the_lanes() {
+    // Two 100 px lanes in an 800 px box: `justify-content` places the block of lanes as
+    // usual and `track-reverse` runs them from the inline end, so the lanes land at the
+    // mirrored positions and inside the container.
+    let x = |justify: JustifyContent, i: usize| {
+        let (d, _, it) = grid_of(
+            lanes(|s| {
+                reverse(true, false)(s);
+                s.justify_content = justify;
+                s.width = LPA::Px(800.0);
+                s.grid_template_columns = vec![px(100.0), px(100.0)];
+            }),
+            heights(&[10.0, 10.0]),
+        );
+        let t = d.layout();
+        rect(&t, it[i])
+    };
+    // `end` puts the block at 600..800: lane 0 is at the inline end (700), lane 1 at 600.
+    near(x(JustifyContent::End, 0), (700.0, 0.0, 100.0, 10.0));
+    near(x(JustifyContent::End, 1), (600.0, 0.0, 100.0, 10.0));
+    near(x(JustifyContent::Center, 0), (400.0, 0.0, 100.0, 10.0));
+    near(x(JustifyContent::Center, 1), (300.0, 0.0, 100.0, 10.0));
+    near(
+        x(JustifyContent::SpaceBetween, 0),
+        (700.0, 0.0, 100.0, 10.0),
+    );
+    near(x(JustifyContent::SpaceBetween, 1), (0.0, 0.0, 100.0, 10.0));
+}
+
+#[test]
+fn wide_spans_over_many_lanes_are_bounded() {
+    // 1000 items with a span of 5000 (or all 10 000) lanes: the run of a candidate is the
+    // largest position of its lanes, so a scan must cost one sliding-window pass, not one
+    // pass per lane of the span (about 10^10 steps with 10 000 lanes).
+    for (tolerance, cols) in [
+        (FitTolerance::Size(LengthPercentage::Px(0.0)), 5000),
+        (FitTolerance::Size(LengthPercentage::Px(0.0)), 10_000),
+        (FitTolerance::Normal, 5000),
+        (FitTolerance::Infinite, 5000),
+    ] {
+        let styles: Vec<ComputedStyle> = (0..1000)
+            .map(|i| {
+                let mut s = item(1.0, 1.0 + (i % 7) as f32);
+                s.grid_column = lode_css::GridPlacement {
+                    start: span(cols),
+                    end: lode_css::GridLine::Auto,
+                };
+                s
+            })
+            .collect();
+        let (d, _, _) = grid_of(
+            lanes(|s| {
+                s.grid_template_columns = vec![px(1.0); 10_000];
+                s.fit_tolerance = tolerance;
+            }),
+            styles,
+        );
+        let start = std::time::Instant::now();
+        let t = d.layout();
+        finite_boxes(t.root.as_ref().unwrap());
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(20),
+            "{tolerance:?} / {cols}: {:?}",
+            start.elapsed()
+        );
+    }
+}
+
+#[test]
+fn a_floated_lanes_container_sizes_and_places_like_a_float() {
+    // A floated column lanes container of a 100 px and a 50 px lane holding 10 and 20 px
+    // items shrinks to its lanes (150 px wide) and stacks them; one in row lanes is a block
+    // container and shrinks to its widest item (100 px, 30 tall). Both floats sit at the flow
+    // position, beside each other.
+    let floated = |column: bool| {
+        gd(|s| {
+            s.display = Display::GridLanes;
+            s.float = Float::Left;
+            if column {
+                s.grid_template_columns = vec![px(100.0), px(50.0)];
+            } else {
+                s.grid_template_rows = vec![px(50.0)];
+            }
+        })
+    };
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let a = d.el(body, "div", floated(true));
+    let a0 = d.el(a, "div", item(100.0, 10.0));
+    let a1 = d.el(a, "div", item(50.0, 20.0));
+    let b = d.el(body, "div", floated(false));
+    let b0 = d.el(b, "div", item(100.0, 10.0));
+    let b1 = d.el(b, "div", item(50.0, 20.0));
+    let t = d.layout();
+    assert_eq!(rect(&t, a), (0.0, 0.0, 150.0, 20.0));
+    assert_eq!(rect(&t, a0), (0.0, 0.0, 100.0, 10.0));
+    assert_eq!(rect(&t, a1), (100.0, 0.0, 50.0, 20.0));
+    // A row lanes container is a block container: its items stack, 100 px wide.
+    assert_eq!(rect(&t, b), (150.0, 0.0, 100.0, 30.0));
+    assert_eq!(rect(&t, b0), (150.0, 0.0, 100.0, 10.0));
+    assert_eq!(rect(&t, b1), (150.0, 10.0, 50.0, 20.0));
 }
 
 #[test]

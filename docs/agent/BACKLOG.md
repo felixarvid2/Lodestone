@@ -1848,7 +1848,7 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   `align-content`; scans and spans are charged to `MAX_GRID_WORK`; one measure per item. Tests in
   `tests/grid_lanes.rs` (placement, ties, spans, gap, both reverses, `align-content`, 3000 items x
   10 000 lanes, nested lanes).
-- [ ] Follow-ups from wave 40, part 5d-2a-tests: tests the column lanes core (5d-2a, #144) does
+- [x] Follow-ups from wave 40, part 5d-2a-tests: tests the column lanes core (5d-2a, #144) does
   not have yet, in `lode-layout/src/tests/grid_lanes.rs`; fix `layout_lanes` / `lanes_place` if
   one fails. (1) `track-reverse` with `justify-content: end`, `center` and `space-between`: two
   100px lanes in an 800px container land inside the container at the mirrored positions (with
@@ -1858,6 +1858,9 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   that costs its span per run (about 10^10 steps here) would not; also with `fit-tolerance` 0,
   `normal` and `infinite`. (3) A floated `grid-lanes` container (column and row) sizes and
   places like a floated block of that width.
+  Done: three new tests in `lode-layout/src/tests/grid_lanes.rs`; the core passed all of them, so
+  no layout change was needed (`track_reverse_mirrors_the_place_of_the_lanes`,
+  `wide_spans_over_many_lanes_are_bounded`, `a_floated_lanes_container_sizes_and_places_like_a_float`).
 - [x] Follow-ups from wave 40, part 5d-2b: `fit-tolerance` in column lanes placement (CSS Grid 3).
   Compute the minimum running position over the candidate runs first; the runs whose position
   is `<= minimum + tolerance` tie, and the item takes the first of them (in lane order, after
