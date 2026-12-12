@@ -168,6 +168,8 @@ pub(crate) enum Prop {
     GridAutoColumns,
     GridAutoRows,
     GridAutoFlow,
+    GridLanesDirection,
+    FitTolerance,
     GridColumnStart,
     GridColumnEnd,
     GridRowStart,
@@ -361,6 +363,8 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::GridAutoColumns,
     Prop::GridAutoRows,
     Prop::GridAutoFlow,
+    Prop::GridLanesDirection,
+    Prop::FitTolerance,
     Prop::GridColumnStart,
     Prop::GridColumnEnd,
     Prop::GridRowStart,
@@ -769,6 +773,8 @@ pub(crate) enum Value {
     /// `grid-template-areas`: `None` is `none`.
     GridAreas(Option<GridTemplateAreas>),
     GridAutoFlow(GridAutoFlow),
+    GridLanesDirection(crate::GridLanesDirection),
+    FitTolerance(SpecFitTolerance),
     GridLine(GridLine),
     /// `mask-image` layers, top-most first; `None` is a `none` layer (gradients only).
     BackgroundImage(Vec<Option<SpecGradient>>),
@@ -1222,6 +1228,8 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "grid-auto-columns" => vec![Prop::GridAutoColumns],
         "grid-auto-rows" => vec![Prop::GridAutoRows],
         "grid-auto-flow" => vec![Prop::GridAutoFlow],
+        "grid-lanes-direction" => vec![Prop::GridLanesDirection],
+        "fit-tolerance" => vec![Prop::FitTolerance],
         "grid-column-start" => vec![Prop::GridColumnStart],
         "grid-column-end" => vec![Prop::GridColumnEnd],
         "grid-row-start" => vec![Prop::GridRowStart],
@@ -2744,6 +2752,58 @@ fn parse_grid_auto_flow(toks: &[Token]) -> Option<GridAutoFlow> {
     })
 }
 
+/// `grid-lanes-direction`: `normal | [ row | column ] || track-reverse || fill-reverse`. The
+/// keywords come in any order, each at most once; one of `row` and `column` is needed unless
+/// the value is `normal`.
+fn parse_grid_lanes_direction(toks: &[Token]) -> Option<crate::GridLanesDirection> {
+    if let [t] = toks
+        && kw(t).as_deref() == Some("normal")
+    {
+        return Some(crate::GridLanesDirection::default());
+    }
+    if toks.is_empty() || toks.len() > 3 {
+        return None;
+    }
+    let mut d = crate::GridLanesDirection::default();
+    let mut axis = None;
+    for t in toks {
+        match kw(t)?.as_str() {
+            k @ ("row" | "column") if axis.is_none() => {
+                axis = Some(if k == "row" {
+                    crate::LanesAxis::Row
+                } else {
+                    crate::LanesAxis::Column
+                });
+            }
+            "track-reverse" if !d.track_reverse => d.track_reverse = true,
+            "fill-reverse" if !d.fill_reverse => d.fill_reverse = true,
+            _ => return None,
+        }
+    }
+    d.axis = axis?;
+    Some(d)
+}
+
+/// A specified `fit-tolerance`: `normal | infinite | <length-percentage [0,∞]>`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SpecFitTolerance {
+    Normal,
+    Infinite,
+    Size(Lp),
+}
+
+/// `fit-tolerance`: `normal | infinite | <length-percentage [0,∞]>`.
+fn parse_fit_tolerance(toks: &[Token]) -> Option<SpecFitTolerance> {
+    if let [t] = toks {
+        match kw(t).as_deref() {
+            Some("normal") => return Some(SpecFitTolerance::Normal),
+            Some("infinite") => return Some(SpecFitTolerance::Infinite),
+            _ => {}
+        }
+    }
+    Some(SpecFitTolerance::Size(parse_lp(toks, false)?))
+}
+
 /// `justify-items` / `justify-self` keyword: like [`align_keyword`] without `baseline`.
 fn justify_keyword(toks: &[Token]) -> Option<AlignItems> {
     align_keyword(toks).filter(|a| *a != AlignItems::Baseline)
@@ -3160,7 +3220,7 @@ fn parse_display_pair(toks: &[Token]) -> Option<Display> {
                     return None;
                 }
             }
-            k @ ("flow" | "flow-root" | "table" | "flex" | "grid") => {
+            k @ ("flow" | "flow-root" | "table" | "flex" | "grid" | "grid-lanes") => {
                 if inside.replace(k.to_owned()).is_some() {
                     return None;
                 }
@@ -3197,6 +3257,8 @@ fn parse_display_pair(toks: &[Token]) -> Option<Display> {
         (true, "flex") => Display::InlineFlex,
         (false, "grid") => Display::Grid,
         (true, "grid") => Display::InlineGrid,
+        (false, "grid-lanes") => Display::GridLanes,
+        (true, "grid-lanes") => Display::InlineGridLanes,
         _ => return None,
     })
 }
@@ -3218,6 +3280,8 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                     "block" | "-webkit-box" => Display::Block,
                     "grid" => Display::Grid,
                     "inline-grid" => Display::InlineGrid,
+                    "grid-lanes" => Display::GridLanes,
+                    "inline-grid-lanes" => Display::InlineGridLanes,
                     "flow-root" => Display::FlowRoot,
                     "table" => Display::Table,
                     "inline-table" => Display::InlineTable,
@@ -4668,6 +4732,20 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 out,
                 Prop::GridAutoFlow,
                 Value::GridAutoFlow(parse_grid_auto_flow(toks)?),
+            );
+        }
+        "grid-lanes-direction" => {
+            spec(
+                out,
+                Prop::GridLanesDirection,
+                Value::GridLanesDirection(parse_grid_lanes_direction(toks)?),
+            );
+        }
+        "fit-tolerance" => {
+            spec(
+                out,
+                Prop::FitTolerance,
+                Value::FitTolerance(parse_fit_tolerance(toks)?),
             );
         }
         "grid-column-start" | "grid-column-end" | "grid-row-start" | "grid-row-end" => {

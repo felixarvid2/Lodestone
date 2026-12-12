@@ -319,6 +319,12 @@ note = "`display: grid | inline-grid`; `grid-template-columns/rows` (lengths, pe
 demo = "grid"
 
 [[category.feature]]
+name = "Grid lanes"
+status = "partial"
+note = "`display: grid-lanes | inline-grid-lanes` (CSS Grid 3), `grid-lanes-direction: [ row | column ] || track-reverse || fill-reverse` (`normal` picks the grid axis from the templates) and `fit-tolerance: normal | infinite | <length-percentage [0,∞]>` (a percentage of the grid-axis content size; `normal` is `1em`) parse and compute. The lanes themselves are not laid out yet: a `grid-lanes` container generates a block container (like `block`), so the items stack as blocks, and `inline-grid-lanes` is atomic like `inline-block`. Not done: lane placement (shortest lane, `fit-tolerance` ties, `dense`), stacking-axis placement and gaps, `align-content` / `justify-content` on the stacking axis, `align-items` / `justify-items` `flow-start` / `flow-end`, lane track sizing, subgrids and baselines"
+demo = "grid"
+
+[[category.feature]]
 name = "Logical properties and place-* shorthands"
 status = "partial"
 note = "`margin-`, `padding-`, `inset-` and `border-` `inline` / `block` (`-start` / `-end`, `-width` / `-style` / `-color`), `inline-size` / `block-size` with `min-` / `max-`, and the `inset` shorthand; the inline axis follows the computed `direction` (`rtl` swaps left and right), the block axis is top to bottom (writing mode is always horizontal-tb), mapped in cascade order against physical declarations. `place-items`, `place-content`, `place-self`, `scroll-margin-` and `scroll-padding-` `inline` / `block` (`-start` / `-end`). On `dir=auto` elements without a declared `direction` logical properties use the inherited direction; a `direction` set through `var()` counts as inherited; no `overflow-*`, `border-*-radius` (`border-start-start-radius`), `contain-intrinsic-*` or other `*-inline`/`-block` forms, no vertical writing modes"

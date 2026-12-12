@@ -164,6 +164,8 @@ fn display(d: Display) -> &'static str {
         Display::InlineFlex => "inline-flex",
         Display::Grid => "grid",
         Display::InlineGrid => "inline-grid",
+        Display::GridLanes => "grid-lanes",
+        Display::InlineGridLanes => "inline-grid-lanes",
         Display::ListItem => "list-item",
         Display::FlowRootListItem => "flow-root list-item",
         Display::Contents => "contents",

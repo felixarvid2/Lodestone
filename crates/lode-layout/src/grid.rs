@@ -60,8 +60,9 @@
 //!   `last baseline` is invalid at parse time. `justify-items` / `justify-self` do not accept
 //!   `baseline` (it would need vertical writing modes). `flex-start` / `flex-end` act as `start`
 //!   / `end`. Overflowing items are aligned "unsafe" (they may overflow on the start side).
-//! - `fit-content()` and masonry (`grid-lanes`) are invalid at
-//!   parse time, so they never reach layout. The tracks of an auto repeat (and every other
+//! - `fit-content()` is invalid at parse time, so it never reaches layout. Neither does a
+//!   `grid-lanes` container: `display: grid-lanes` lays out as a block container for now (the
+//!   lanes are not implemented; see `docs/ENGINE_ROADMAP.md`). The tracks of an auto repeat (and every other
 //!   track of the same list) must be fixed sizes, as in the grammar. In the intrinsic sizing of
 //!   an `inline-grid` and without a definite container size an auto repeat counts once.
 //! - Subgrid (CSS Grid 2 §9) fixes the tracks of the subgridded axis to the parent's used
