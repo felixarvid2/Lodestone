@@ -57,7 +57,13 @@
 //! cursor, else the first. It stacks below it at its own height. `fill-reverse` stacks
 //! from the block end (with `align-content` `normal` the block sits at the end of a definite
 //! height), `align-content` moves the block as a whole, `track-reverse` runs the lanes from the
-//! inline end. Items are aligned in the stacking axis as `start`.
+//! inline end. `justify-items` / `justify-self` align an item in its lane, and
+//! `align-items` / `align-self` in the stacking axis ([`lanes_stack_align`]: only an item
+//! placed immediately before a spanning item, or last in a lane, has free space to align
+//! in). In both axes `flow-start` / `flow-end` are the start and end of the placement
+//! direction — [`flow_relative`] in the lanes, the fill direction in the stacking axis — and
+//! outside a `grid-lanes` container they act as `start` / `end` (a flex container has no
+//! placement direction of its own).
 //!
 //! Deviations (each deliberate and bounded):
 //! - `justify-content` / `align-content`: `left` / `right` and the `safe` / `unsafe` keywords
@@ -73,6 +79,12 @@
 //!   `last baseline` is invalid at parse time. `justify-items` / `justify-self` do not accept
 //!   `baseline` (it would need vertical writing modes). `flex-start` / `flex-end` act as `start`
 //!   / `end`. Overflowing items are aligned "unsafe" (they may overflow on the start side).
+//! - Stacking-axis self-alignment: a spanning item is not aligned, and auto block margins
+//!   do not take the free space (such an item stays packed). `stretch` and `baseline` act as
+//!   the start of the fill direction (`baseline` is not supported in the stacking axis). The
+//!   alignment container of a last item reaches the furthest last item of any lane *in the
+//!   fill direction*, so `fill-reverse` mirrors it rather than the "lowest bottom edge" of
+//!   the draft (which predates a reversed fill).
 //! - `fit-content()` is invalid at parse time, so it never reaches layout. A
 //!   `grid-lanes` container in row lanes lays out as a block container for now. The tracks of an auto repeat (and every other
 //!   track of the same list) must be fixed sizes, as in the grammar. In the intrinsic sizing of
@@ -158,12 +170,12 @@ use lode_css::{
 use crate::LayoutBox;
 use crate::block::{
     BlockLayout, ContainingBlock, apply_relative, clamp_size, content_size, horizontal_edges,
-    resolve_lp, resolve_margin, size_limits,
+    resolve_lp, resolve_margin, size_limits, width_sizes,
 };
 use crate::box_gen::{AbsChild, BoxContent, BoxNode};
 use crate::flex::{FlexArea, FlexOutput, Measured, gap_px, vertical_edges};
 use crate::intrinsic::Intrinsic;
-use crate::text_system::{TextSystem, finite, non_negative};
+use crate::text_system::{MAX_COORD, TextSystem, finite, non_negative};
 use crate::translate;
 
 /// Most tracks per axis, explicit and implicit together. Items that would go past the last
@@ -2016,6 +2028,88 @@ fn lanes_place(
         .unwrap_or(0)
 }
 
+/// The stacking-axis self-alignment of the items of a `grid-lanes` container in column lanes
+/// (CSS Grid 3, "Stacking-axis Self Alignment"). Only an item placed immediately before a
+/// spanning item, or last in a lane, has an alignment container larger than its margin box:
+/// its own box plus the adjacent gap, and a last item's also reaches the furthest last item
+/// of any lane in the fill direction. Every other item is packed at its own position and
+/// does not move, and a spanning item is not aligned. The alignment subject is the item's
+/// margin box; `flow-start` / `flow-end` follow the fill direction and `center` is of the
+/// free space; `stretch` and `baseline` act as the start of the fill direction (`baseline`
+/// alignment is not supported in the stacking axis). `tops` holds the position of every item
+/// from the fill start and its outer height, and is shifted in place. Auto block margins do
+/// not take the free space here: such an item stays packed.
+fn lanes_stack_align(
+    tops: &mut [(f32, f32)],
+    items: &[GItem<'_>],
+    after: &[Option<usize>],
+    lane_last: &[usize],
+    aligns: &[AlignItems],
+    spans: &[usize],
+    (row_gap, fill_reverse): (f32, bool),
+) {
+    let lowest = lane_last
+        .iter()
+        .filter(|&&i| i != usize::MAX)
+        .filter_map(|&i| tops.get(i))
+        .fold(0.0f32, |m, &(top, h)| m.max(top + h));
+    for i in 0..tops.len() {
+        let (top, h) = tops[i];
+        let (Some(align), Some(&span)) = (aligns.get(i), spans.get(i)) else {
+            break;
+        };
+        if span != 1 {
+            continue;
+        }
+        // The item's box plus the adjacent gap, or for a last item the lowest bottom edge of
+        // the last items of every lane. The gap is placed before the alignment, so only the
+        // extension of a last item is free space.
+        let end = match after.get(i).copied().flatten() {
+            Some(n) if spans.get(n).is_some_and(|&s| s > 1) => top + h + row_gap,
+            None => lowest,
+            _ => continue,
+        };
+        let it = &items[i];
+        if it.margins[0].is_none() || it.margins[2].is_none() {
+            continue;
+        }
+        // The free space is measured from the fill start, so `start` and `end` swap with
+        // `fill-reverse`.
+        let free = non_negative(end - (top + h));
+        let shift = match align {
+            AlignItems::FlowEnd => free,
+            AlignItems::Center => free / 2.0,
+            AlignItems::Start | AlignItems::FlexStart => {
+                if fill_reverse {
+                    free
+                } else {
+                    0.0
+                }
+            }
+            AlignItems::End | AlignItems::FlexEnd => {
+                if fill_reverse {
+                    0.0
+                } else {
+                    free
+                }
+            }
+            AlignItems::FlowStart | AlignItems::Stretch | AlignItems::Baseline => 0.0,
+        };
+        tops[i].0 = finite(top + shift);
+    }
+}
+
+/// `flow-start` / `flow-end` resolved against a direction: they are the start and end of the
+/// placement direction, so with `reverse` (the lanes run from the inline end) the two swap.
+/// Without one they act as `start` / `end`.
+fn flow_relative(a: AlignItems, reverse: bool) -> AlignItems {
+    match (a, reverse) {
+        (AlignItems::FlowStart, false) | (AlignItems::FlowEnd, true) => AlignItems::Start,
+        (AlignItems::FlowEnd, false) | (AlignItems::FlowStart, true) => AlignItems::End,
+        (a, _) => a,
+    }
+}
+
 /// The position of line `i` of tracks at `pos` with `size`: the outer lines are the container's
 /// content edges, an inner one is in the middle of the gutter (CSS Grid 1 §9.2).
 fn line_position(sizes: &[f32], pos: &[f32], i: usize) -> f32 {
@@ -2080,7 +2174,7 @@ fn align_axis(a: AlignItems, free: f32, start: Option<f32>, end: Option<f32>) ->
     } else {
         let offset = match a {
             AlignItems::Center => free / 2.0,
-            AlignItems::End | AlignItems::FlexEnd => free,
+            AlignItems::End | AlignItems::FlexEnd | AlignItems::FlowEnd => free,
             _ => 0.0,
         };
         (finite(offset), start.unwrap_or(0.0), end.unwrap_or(0.0))
@@ -2088,13 +2182,19 @@ fn align_axis(a: AlignItems, free: f32, start: Option<f32>, end: Option<f32>) ->
 }
 
 /// The used content width of an item in an area `area_w` wide (§6.2, CSS Box Alignment).
+/// An intrinsic size keyword (`width: min-content`, `max-content`, `fit-content(...)`) takes
+/// the item's content measure (§6.2); `width: auto` is `stretch` or, aligned by another
+/// value, the smaller of its max-content width and the area (§6.2 with the area as the
+/// available space, as a grid item with an auto width).
 fn used_width(it: &GItem, area_w: f32) -> f32 {
     let st = &it.node.style;
-    let limits = size_limits(st, st.min_width, st.max_width, Some(area_w), it.ph);
-    let w = match content_size(st.width, Some(area_w), it.ph, st.box_sizing) {
+    let avail = non_negative(area_w - it.ph - it.margin_sum(1, 3));
+    let keywords = st.size_keywords.any().then_some(it.intr);
+    let sizes = width_sizes(st, Some(area_w), it.ph, Some(avail), keywords);
+    let limits = (sizes.min.unwrap_or(0.0), sizes.max.unwrap_or(MAX_COORD));
+    let w = match sizes.width {
         Some(w) => w,
         None => {
-            let avail = non_negative(area_w - it.ph - it.margin_sum(1, 3));
             let auto_margin = it.margins[1].is_none() || it.margins[3].is_none();
             if it.justify == AlignItems::Stretch && !auto_margin {
                 avail
@@ -2294,6 +2394,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let mut cursor = 0usize;
         let mut bottom = 0.0f32;
         let mut tops: Vec<(f32, f32)> = Vec::with_capacity(setup.items.len());
+        // The item placed after each item in its lane, the last item of every lane, the spans
+        // and the resolved `align-items` / `align-self` of the stacking axis, for the
+        // stacking-axis alignment below.
+        let mut after: Vec<Option<usize>> = Vec::with_capacity(setup.items.len());
+        let mut lane_last = vec![usize::MAX; lanes];
+        let mut spans: Vec<usize> = Vec::with_capacity(setup.items.len());
+        let mut aligns: Vec<AlignItems> = Vec::with_capacity(setup.items.len());
         let env = SubgridEnv {
             col_lines: &setup.col_lines,
             row_lines: &setup.row_lines,
@@ -2339,6 +2446,22 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             };
             it.align = AlignItems::Start;
             it.pct_height = false;
+            // `flow-start` / `flow-end` follow the placement direction in the lanes; the
+            // stacking axis resolves them with the fill direction (see `lanes_stack_align`).
+            let st = &it.node.style;
+            it.justify = flow_relative(
+                st.justify_self.unwrap_or(cs.justify_items),
+                dir.track_reverse,
+            );
+            aligns.push(st.align_self.unwrap_or(cs.align_items));
+            spans.push(span);
+            after.push(None);
+            for l in start..start + span {
+                if lane_last[l] != usize::MAX {
+                    after[lane_last[l]] = Some(i);
+                }
+                lane_last[l] = i;
+            }
             self.grid_measure_item(it, &setup.col_sizes, &setup.col_pos, &env);
             let height = finite(non_negative(it.natural) + it.pv + it.margin_sum(0, 2));
             let end = finite(top + height);
@@ -2348,6 +2471,15 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             bottom = bottom.max(end);
             tops.push((top, height));
         }
+        lanes_stack_align(
+            &mut tops,
+            &setup.items,
+            &after,
+            &lane_last,
+            &aligns,
+            &spans,
+            (row_gap, dir.fill_reverse),
+        );
         let height = match area.height {
             Some(h) => non_negative(h),
             None => bottom
@@ -2706,8 +2838,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             intr,
             col: column_contribution(st, intr, ph, m),
             row: Contrib::default(),
-            justify: st.justify_self.unwrap_or(cs.justify_items),
-            align: st.align_self.unwrap_or(cs.align_items),
+            justify: flow_relative(st.justify_self.unwrap_or(cs.justify_items), false),
+            align: flow_relative(st.align_self.unwrap_or(cs.align_items), false),
             width: 0.0,
             pct_height: is_pct(st.height) || is_pct(st.min_height) || is_pct(st.max_height),
             base: None,

@@ -2829,6 +2829,8 @@ fn align_keyword(toks: &[Token]) -> Option<AlignItems> {
         ["baseline"] | ["first", "baseline"] => AlignItems::Baseline,
         ["start"] => AlignItems::Start,
         ["end"] => AlignItems::End,
+        ["flow-start"] => AlignItems::FlowStart,
+        ["flow-end"] => AlignItems::FlowEnd,
         _ => return None,
     })
 }

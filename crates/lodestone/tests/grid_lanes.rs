@@ -74,6 +74,32 @@ fn normal_is_one_em_of_the_container_font() {
 }
 
 #[test]
+fn flow_start_follows_the_fill_direction() {
+    // Two 100px lanes and a 40px and a 10px item in an 100px block. With `fill-reverse`
+    // the stack starts at the block end (60..100), so the block sits at 60 and the first
+    // items at the bottom (60..100 and 90..100).
+    let lanes = |align: &str| {
+        format!(
+            "<div style='display:grid-lanes;grid-lanes-direction:column fill-reverse;\
+             align-items:{align};width:200px;height:100px;\
+             grid-template-columns:repeat(2,100px)'>\
+             <div style='height:40px;background:#f00'></div>\
+             <div style='height:10px;background:#00f'></div></div>"
+        )
+    };
+    // `flow-start` is the start of the fill (the block end): the last item of the shallow
+    // lane stays at the bottom.
+    let f = render(&lanes("flow-start"), 150);
+    assert_eq!(bounds(&f, RED), Some((0, 99, 60, 99)));
+    assert_eq!(bounds(&f, BLUE), Some((100, 199, 90, 99)));
+    // `flow-end` is its end: the item moves up to the block start of its extended
+    // alignment container (which reaches the last item of the other lane at 60).
+    let f = render(&lanes("flow-end"), 150);
+    assert_eq!(bounds(&f, RED), Some((0, 99, 60, 99)));
+    assert_eq!(bounds(&f, BLUE), Some((100, 199, 60, 69)));
+}
+
+#[test]
 fn infinite_places_the_items_strictly_in_order() {
     // Every lane ties: the items go into lanes 1, 2, 3 and then 1 again.
     let f = render(

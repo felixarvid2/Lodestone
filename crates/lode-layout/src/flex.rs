@@ -190,6 +190,26 @@ pub(crate) fn static_fractions(container: &ComputedStyle, child: &ComputedStyle)
                 0.0
             }
         }
+        // A flex container has no placement direction of its own: `flow-start` / `flow-end`
+        // act as `start` / `end`.
+        AlignItems::FlowStart => {
+            if row {
+                0.0
+            } else if rtl {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        AlignItems::FlowEnd => {
+            if row {
+                1.0
+            } else if rtl {
+                0.0
+            } else {
+                1.0
+            }
+        }
         // `stretch` and `baseline` fall back to `flex-start`.
         AlignItems::FlexStart | AlignItems::Stretch | AlignItems::Baseline => {
             if row {
@@ -701,6 +721,10 @@ fn plan_item(it: &mut Item, f: &Frame, offset: f32) -> Placement {
             }
             AlignItems::Start => {}
             AlignItems::End => cross_offset = free_cross,
+            // A flex container has no placement direction of its own: `flow-start` /
+            // `flow-end` act as `start` / `end`.
+            AlignItems::FlowStart => {}
+            AlignItems::FlowEnd => cross_offset = free_cross,
             AlignItems::Center => cross_offset = free_cross / 2.0,
             AlignItems::Baseline => {
                 if axis.row {

@@ -4409,6 +4409,23 @@ fn flex_properties_parse_and_compute() {
         Some(AlignItems::Center)
     );
     assert_eq!(one("align-self: auto").align_self, None);
+    // `flow-start` / `flow-end` (CSS Grid 3, grid-lanes) parse and compute as themselves.
+    assert_eq!(
+        one("align-items: flow-start").align_items,
+        AlignItems::FlowStart
+    );
+    assert_eq!(
+        one("align-items: flow-end").align_items,
+        AlignItems::FlowEnd
+    );
+    assert_eq!(
+        one("align-self: flow-end").align_self,
+        Some(AlignItems::FlowEnd)
+    );
+    assert_eq!(
+        one("align-items: flow-start; align-items: flowy").align_items,
+        AlignItems::FlowStart
+    );
 }
 
 #[test]
@@ -5423,6 +5440,12 @@ fn justify_items_and_self() {
         let s = one(&format!("justify-items: {bad}; justify-self: {bad}"));
         assert_eq!((s.justify_items, s.justify_self), (Stretch, None), "{bad}");
     }
+    // `flow-start` / `flow-end` are the start and end of the placement direction.
+    let s = one("justify-items: flow-start; justify-self: flow-end");
+    assert_eq!(
+        (s.justify_items, s.justify_self),
+        (FlowStart, Some(FlowEnd))
+    );
 }
 
 #[test]
