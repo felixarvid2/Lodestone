@@ -1855,9 +1855,10 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   `end` and `track-reverse` the first lane is at x = 700, the second at 600), never at a
   negative x. (2) Wide spans: 10 000 lanes and 1000 items with `grid-column: span 5000` (and
   `span 10000`) finish within the wall-clock limit of `many_lanes_and_items_are_bounded`; a scan
-  that costs its span per run (about 10^10 steps here) would not. (3) A floated `grid-lanes` container (column and row) sizes and places like
-  a floated block of that width.
-- [ ] Follow-ups from wave 40, part 5d-2b: `fit-tolerance` in column lanes placement (CSS Grid 3).
+  that costs its span per run (about 10^10 steps here) would not; also with `fit-tolerance` 0,
+  `normal` and `infinite`. (3) A floated `grid-lanes` container (column and row) sizes and
+  places like a floated block of that width.
+- [x] Follow-ups from wave 40, part 5d-2b: `fit-tolerance` in column lanes placement (CSS Grid 3).
   Compute the minimum running position over the candidate runs first; the runs whose position
   is `<= minimum + tolerance` tie, and the item takes the first of them (in lane order, after
   `track-reverse`) at or after the auto-placement cursor, or the first of them if none is (CSS
@@ -1868,10 +1869,12 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   0. Tests: lanes at 100 / 70 / 40 with the cursor at the first lane and tolerance 35 pick the
   70 lane; with `infinite`, three lanes and items 100, 10, 10, 10 px tall go to lanes 1, 2, 3,
   1 (with `0` the fourth goes to lane 2); `normal`; a percentage.
-  Bounds (no Claude review gates agent PRs now, so the tests must show them): keep a candidate
-  scan O(lanes) per item with the sliding-window maximum in `lanes_place`, or charge each run
-  scan to `MAX_GRID_WORK` by the lanes it inspects (its span), never 1 per run; add a
-  robustness test with `span 5000` items in 10 000 lanes for each tolerance value.
+  Done: `lanes_tolerance` in `lode-layout/src/grid.rs` (`normal` = the container's font size, a
+  percentage of the content width, `infinite` = `f32::INFINITY`) and `lanes_place` now takes it:
+  the runs within `w - minimum <= tolerance` tie and the first tied run at or after the cursor
+  wins, else the first; the scan is still one sliding-window pass charged to `MAX_GRID_WORK`.
+  5 new unit tests (35 / 0 px, `normal` at 16 and 50 px, `infinite`, a percentage, 10 000
+  lanes with `infinite`) and 3 e2e tests in `crates/lodestone/tests/grid_lanes.rs`.
 - [ ] Follow-ups from wave 40, part 5d-2c: column lanes item alignment: `justify-items` /
   `justify-self` in the lane, `align-items` / `align-self` in the stacking axis, with
   `flow-start` / `flow-end` following the fill direction. Targets

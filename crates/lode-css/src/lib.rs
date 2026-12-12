@@ -646,13 +646,13 @@ pub struct GridLanesDirection {
     pub fill_reverse: bool,
 }
 
-/// `fit-tolerance` (CSS Grid 3 §"Placement Precision"): how far apart two lanes may be and
-/// still count as "the same height" when an auto-placed item chooses its lane. Not inherited;
-/// it applies to `grid-lanes` containers. Layout does not read it yet: every auto item goes
-/// to the lane run with the lowest running position only (a tolerance of 0).
+/// `fit-tolerance` (CSS Grid 3 §4.2): how far apart two lanes may be and still count as "the
+/// same height" when an auto-placed item of a `grid-lanes` container chooses its lane. Not
+/// inherited. Layout reads it in column lanes only (row lanes lay out as block containers yet,
+/// so the property has no effect there).
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub enum FitTolerance {
-    /// `normal`: a used value of `1em` in a `grid-lanes` container.
+    /// `normal`: a used value of 1em (the container's own font size).
     #[default]
     Normal,
     /// `infinite`: an infinite tie threshold, so every lane ties and items are placed strictly
@@ -660,7 +660,8 @@ pub enum FitTolerance {
     /// first lane), without considering the lanes' lengths (CSS Grid 3 §4.2, §4.4). Not a
     /// tolerance of 0, which makes only the shortest lane a candidate.
     Infinite,
-    /// A non-negative length-percentage; a percentage is of the grid-axis content size.
+    /// A non-negative length-percentage; a percentage is of the grid-axis content size (the
+    /// content width in column lanes).
     Size(LengthPercentage),
 }
 
