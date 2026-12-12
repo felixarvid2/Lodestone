@@ -12,29 +12,34 @@ Progress page: <https://felixarvid2.github.io/Lodestone/> (backlog, tests, agent
 
 ## Status
 
-Last updated: 2026-12-07
+Last updated: 2026-12-12
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope; see the
   roadmap for what is not included)
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4698 passed,
-  0 failed, 0 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
-  and `cargo deny check bans licenses sources` pass.
+- Test results (2026-12-12, Linux x86_64, Rust 1.97, `cargo test --workspace` on `main` at
+  `0477caa`): 4867 passed, 0 failed, 0 ignored. `cargo fmt --all --check` and
+  `cargo clippy --workspace --all-targets -- -D warnings` pass; `cargo deny check bans licenses
+  sources` passes in CI.
+- Test counts in the table below are all tests of a crate (unit, integration and doc tests) in
+  that run.
 - Detailed status and verified results: [docs/ENGINE_ROADMAP.md](docs/ENGINE_ROADMAP.md)
 
 | Crate | Purpose | Status |
 |---|---|---|
-| `lode-dom` | Arena DOM (`Document`, `NodeId`) | **Implemented** (9 unit tests) |
-| `lode-html` | HTML tokenizer and tree builder | **Implemented** (79 tests: 39 unit, 39 robustness, 1 html5lib conformance harness) |
-| `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 412 tests) |
-| `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 13 tests) |
-| `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes (`box-decoration-break: slice | clone`), `position: relative | absolute | fixed | sticky`, flexbox, grid, tables | **Implemented** (minimal scope; 662 tests) |
-| `lode-image` | Bounded image decoding (PNG, JPEG, GIF, WebP) to premultiplied RGBA8 | **Implemented** |
-| `lode-js` | Boa evaluation gate (D11): bounded context, limits, benchmarks; phase 7 groundwork (event loop, DOM wrappers, core DOM bindings: interfaces, lookup, selectors, tree mutation, `DOMException`, D17). Wired into `lodestone` behind the opt-in `EngineConfig::scripting` (off by default, D16): inline classic scripts only | **Partial** (inline scripts, minimal `console`; core DOM; timers, `requestAnimationFrame` and microtasks on `pump`; events and listeners; CSSOM basics; no external scripts yet) (see [docs/design/JS_GATE.md](docs/design/JS_GATE.md)) |
-| `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 329 tests) |
-| `lodestone` | Public embedding API | **Implemented** (minimal scope; 418 tests) |
-| `lode-shell` | Test host (render a file to PNG, or show it in a window) | **Implemented** (minimal scope; 13 tests) |
+| `lode-dom` | Arena DOM (`Document`, `NodeId`) | **Implemented** (64 tests) |
+| `lode-html` | HTML tokenizer and tree builder | **Implemented** (132 tests, including the html5lib conformance harness) |
+| `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 866 tests) |
+| `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 68 tests) |
+| `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes (`box-decoration-break: slice | clone`), `position: relative | absolute | fixed | sticky`, flexbox, grid (with subgrid), `grid-lanes` column lanes, tables, multi-column | **Implemented** (minimal scope; 989 tests) |
+| `lode-image` | Bounded image decoding (PNG, JPEG, GIF, WebP) to premultiplied RGBA8 | **Implemented** (11 tests) |
+| `lode-net` | URL policy, origins, fetch types, limits, `data:` and `file:` loading, opt-in cookie jar (no transport of its own) | **Implemented** (minimal scope; 238 tests) |
+| `lode-js` | Boa evaluation gate (D11): bounded context, limits, benchmarks; phase 7 groundwork (event loop, DOM wrappers, core DOM bindings: interfaces, lookup, selectors, tree mutation, `DOMException`, D17). Wired into `lodestone` behind the opt-in `EngineConfig::scripting` (off by default, D16): inline classic scripts only | **Partial** (inline scripts, minimal `console`; core DOM; timers, `requestAnimationFrame` and microtasks on `pump`; events and listeners; CSSOM basics; no external scripts yet; 185 tests) (see [docs/design/JS_GATE.md](docs/design/JS_GATE.md)) |
+| `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 423 tests) |
+| `lodestone` | Public embedding API | **Implemented** (minimal scope; 1829 tests) |
+| `lode-shell` | Test host (render a file to PNG, or show it in a window) | **Implemented** (minimal scope; 31 tests) |
+| `lode-fuzz` | Fuzzing entry points, generators and a stable-toolchain fuzz driver | **Implemented** (31 tests) |
 
 ## Pipeline
 
@@ -157,7 +162,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   replaced elements other than `<img>` and `<iframe>` (nested documents without scripts; links inside a frame navigate it by `target`, the pointer's `:hover` / `:active` and a press's focus apply there, its focus takes the scroll keys, Enter and Tab across the page's and every frame's focusables, a frame's own scroll covers both axes (wheel and ArrowLeft / ArrowRight, its viewport and scroll containers; it chains horizontally to the page's containers only), and with `EngineConfig::show_scrollbars` a frame shows its own overlay scrollbars for its document's scroll and its scroll containers, no frame history, see `docs/ENGINE_ROADMAP.md`). Multi-column layout (`column-count`, `column-width`, `columns`, `column-gap`, `column-rule*`,
   `column-fill`) cuts between blocks and lines only: `column-span: all` only on direct block children of the container (not promoted from nested blocks), no `break-*`, `orphans` / `widows`, and tables, flex
   and grid containers and inner multicol containers are not cut. Grid supports explicit tracks, `repeat(auto-fill | auto-fit)`, named lines and areas, line, name and `span` placement,
-  row / column and `dense` auto-placement and `justify-content` / `align-content` (`align-items: baseline` supported; an item's `aspect-ratio` sizes an auto row from its width; `grid-template-rows/columns: subgrid` takes the parent's tracks across the item's span with the parent's gap and line names, subtracts the subgrid's own edges, and its items size the parent's tracks per track on both axes (its own `grid-template-areas` name its lines); no `last baseline` or masonry (`grid-lanes`: a `grid-lanes` container lays out as a block container for now); `grid` and `grid-template` shorthands are supported). Tables support `table-layout: fixed`, percentage column
+  row / column and `dense` auto-placement and `justify-content` / `align-content` (`align-items: baseline` supported; an item's `aspect-ratio` sizes an auto row from its width; `grid-template-rows/columns: subgrid` takes the parent's tracks across the item's span with the parent's gap and line names, subtracts the subgrid's own edges, and its items size the parent's tracks per track on both axes (its own `grid-template-areas` name its lines); no `last baseline`; `grid-lanes` column lanes are laid out, row lanes are not yet (see CSS above); `grid` and `grid-template` shorthands are supported). Tables support `table-layout: fixed`, percentage column
   widths and `<col>` / `<colgroup>` (`width`, `span`, backgrounds, collapsed borders), `colspan` /
   `rowspan`, `border-collapse`, `caption-side`, `vertical-align` in cells, `empty-cells`
   and `min-width` / `max-width` on cells and columns (no table wrapper box).
@@ -180,7 +185,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - No standards compliance is claimed. Parser behaviour is checked against a small set of
   html5lib tree-construction tests (vendored from web-platform-tests, plus 48 hand-written cases
   in the same format: 1877 passed, 0 failed, 0 skipped; see the testing document). A vendored
-  subset of 1000 WPT CSS reftests is rendered and compared with a pass-count floor (810 pass; a
+  subset of 1000 WPT CSS reftests is rendered and compared with a pass-count floor (817 pass; a
   measuring tool, see `tests/wpt/README.md`).
 
 ## Security
@@ -196,6 +201,7 @@ in its current state.
 - [docs/ENGINE_TESTING.md](docs/ENGINE_TESTING.md): test types and commands
 - [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md): threat model and controls
 - [docs/DECISIONS.md](docs/DECISIONS.md): design decisions and their consequences
+- [docs/agent/README.md](docs/agent/README.md): the DeepSeek coding agent that works through `docs/agent/BACKLOG.md`
 - [docs/COMPETITIVE_ENGINE_PLAN.md](docs/COMPETITIVE_ENGINE_PLAN.md): proposed plan from today to an engine that competes with Chromium
 
 ## Relationship to Ferrite
