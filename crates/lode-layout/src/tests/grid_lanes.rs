@@ -1,15 +1,20 @@
-//! `grid-lanes` in column lanes (CSS Grid 3 §4): placement, stacking and robustness. The lanes
-//! are the columns of the explicit grid; `fit-tolerance` is not used yet (tolerance 0).
+//! `grid-lanes` in column lanes (CSS Grid 3 §4): placement, stacking, `fit-tolerance` and
+//! robustness. The lanes are the columns of the explicit grid. [`lanes`] sets a zero
+//! `fit-tolerance`, so the tests that use it are about the placement order alone; the tests
+//! below that set the property themselves cover the tolerance.
 
 use super::grid_tests::{gd, grid_of, item, near, px, rect, span};
 use super::*;
-use lode_css::{AlignContent, Gap, GridLanesDirection, LanesAxis, LengthPercentage, TrackSize};
+use lode_css::{
+    AlignContent, FitTolerance, Gap, GridLanesDirection, LanesAxis, LengthPercentage, TrackSize,
+};
 
 fn lanes(f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
     let mut s = gd(|s| {
         s.display = Display::GridLanes;
         s.width = LPA::Px(300.0);
         s.grid_template_columns = vec![px(100.0); 3];
+        s.fit_tolerance = FitTolerance::Size(LengthPercentage::Px(0.0));
     });
     f(&mut s);
     s
@@ -125,6 +130,88 @@ fn align_content_moves_the_block_as_a_whole() {
 }
 
 #[test]
+fn the_tolerance_ties_the_runs_within_it() {
+    // Lanes at 100, 70 and 40 and the cursor past the last lane. With a 35 px tolerance the
+    // 100 lane is out (100 > 40 + 35) while the 70 and 40 lanes tie, so the 70 lane wins.
+    let fourth = |t: FitTolerance| {
+        let (d, _, it) = grid_of(
+            lanes(|s| s.fit_tolerance = t),
+            heights(&[100.0, 70.0, 40.0, 10.0]),
+        );
+        let layout = d.layout();
+        rect(&layout, it[3])
+    };
+    near(
+        fourth(FitTolerance::Size(LengthPercentage::Px(35.0))),
+        (100.0, 70.0, 100.0, 10.0),
+    );
+    // A tolerance of 0 leaves only the lowest lane (40).
+    near(
+        fourth(FitTolerance::Size(LengthPercentage::Px(0.0))),
+        (200.0, 40.0, 100.0, 10.0),
+    );
+}
+
+#[test]
+fn normal_is_one_em_of_the_container_font() {
+    // The same lanes. 1em of the default 16 px font is 16 px, so only the 40 lane ties
+    // (40 + 16 < 70); at 50 px it is 50 px, so the 70 lane ties too.
+    let fourth = |font: f32| {
+        let (d, _, it) = grid_of(
+            lanes(|s| {
+                s.font_size = font;
+                s.fit_tolerance = FitTolerance::Normal;
+            }),
+            heights(&[100.0, 70.0, 40.0, 10.0]),
+        );
+        let layout = d.layout();
+        rect(&layout, it[3])
+    };
+    near(fourth(16.0), (200.0, 40.0, 100.0, 10.0));
+    near(fourth(50.0), (100.0, 70.0, 100.0, 10.0));
+}
+
+#[test]
+fn infinite_places_the_items_strictly_in_order() {
+    // Every lane ties, so each item takes the run at the cursor, wrapping to the first lane.
+    let (d, _, it) = grid_of(
+        lanes(|s| s.fit_tolerance = FitTolerance::Infinite),
+        heights(&[100.0, 10.0, 10.0, 10.0]),
+    );
+    let t = d.layout();
+    near(rect(&t, it[0]), (0.0, 0.0, 100.0, 100.0));
+    near(rect(&t, it[1]), (100.0, 0.0, 100.0, 10.0));
+    near(rect(&t, it[2]), (200.0, 0.0, 100.0, 10.0));
+    near(rect(&t, it[3]), (0.0, 100.0, 100.0, 10.0));
+}
+
+#[test]
+fn a_percentage_tolerance_is_of_the_content_width() {
+    // The same lanes in a 300 px content box: 10% is 30 px, so the 70 and 40 lanes tie; 20%
+    // is 60 px, so the 100 lane ties too and the first lane wins.
+    let fourth = |t: FitTolerance| {
+        let (d, _, it) = grid_of(
+            lanes(|s| s.fit_tolerance = t),
+            heights(&[100.0, 70.0, 40.0, 10.0]),
+        );
+        let layout = d.layout();
+        rect(&layout, it[3])
+    };
+    near(
+        fourth(FitTolerance::Size(LengthPercentage::Percent(10.0))),
+        (100.0, 70.0, 100.0, 10.0),
+    );
+    near(
+        fourth(FitTolerance::Size(LengthPercentage::Px(30.0))),
+        (100.0, 70.0, 100.0, 10.0),
+    );
+    near(
+        fourth(FitTolerance::Size(LengthPercentage::Percent(20.0))),
+        (0.0, 100.0, 100.0, 10.0),
+    );
+}
+
+#[test]
 fn lanes_without_explicit_columns_are_one_lane() {
     let (d, _, it) = grid_of(
         lanes(|s| s.grid_template_columns = Vec::new()),
@@ -191,6 +278,36 @@ fn many_lanes_and_items_are_bounded() {
     let t = d.layout();
     finite_boxes(t.root.as_ref().unwrap());
     assert!(start.elapsed() < std::time::Duration::from_secs(20));
+}
+
+#[test]
+fn an_infinite_tolerance_over_many_lanes_is_bounded() {
+    // Every run ties, so each auto item takes the run at the cursor: one linear scan of the
+    // lanes per item, all charged to the work budget, and no box is left non-finite.
+    let styles: Vec<ComputedStyle> = (0..100)
+        .map(|i| {
+            let mut s = item(1.0, 1.0 + (i % 7) as f32);
+            if i % 10 == 0 {
+                s.grid_column = lode_css::GridPlacement {
+                    start: span(5),
+                    end: lode_css::GridLine::Auto,
+                };
+            }
+            s
+        })
+        .collect();
+    let (d, _, it) = grid_of(
+        lanes(|s| {
+            s.grid_template_columns = vec![px(1.0); 10_000];
+            s.fit_tolerance = FitTolerance::Infinite;
+        }),
+        styles,
+    );
+    let start = std::time::Instant::now();
+    let t = d.layout();
+    finite_boxes(t.root.as_ref().unwrap());
+    assert!(start.elapsed() < std::time::Duration::from_secs(20));
+    assert!(approx(rect(&t, it[0]).0, 0.0));
 }
 
 #[test]

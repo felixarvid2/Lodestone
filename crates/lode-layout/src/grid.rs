@@ -50,9 +50,11 @@
 //! are the columns of the explicit grid, sized by the code above with the items placed as grid
 //! items would be (cycling through the lanes in order; a documented deviation, as an auto item's
 //! lane is only known once the lanes are sized). An item then goes to the lane run with the
-//! lowest running position ([`lanes_place`]; a run never extends past the last lane; ties take
-//! the first run at or after the auto-placement cursor, else the first; `fit-tolerance` is not
-//! used, so the tolerance is 0) and stacks below it at its own height. `fill-reverse` stacks
+//! lowest running position ([`lanes_place`]; a run never extends past the last lane). Every run
+//! within `fit-tolerance` of that position ties (`normal` is 1em of the container's font, a
+//! percentage of the grid-axis content width, `infinite` ties every run; see
+//! [`lanes_tolerance`]), and the item takes the first tied run at or after the auto-placement
+//! cursor, else the first. It stacks below it at its own height. `fill-reverse` stacks
 //! from the block end (with `align-content` `normal` the block sits at the end of a definite
 //! height), `align-content` moves the block as a whole, `track-reverse` runs the lanes from the
 //! inline end. Items are aligned in the stacking axis as `start`.
@@ -148,9 +150,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use lode_css::{
-    AlignContent, AlignItems, ComputedStyle, Display, Gap, GridAutoFlow, GridLine, GridPlacement,
-    GridTemplateAreas, JustifyContent, LengthPercentage, LengthPercentageAuto, MAX_GRID_SPAN,
-    MAX_GRID_TEMPLATE_TRACKS, TemplateExtra, TrackBreadth, TrackSize,
+    AlignContent, AlignItems, ComputedStyle, Display, FitTolerance, Gap, GridAutoFlow, GridLine,
+    GridPlacement, GridTemplateAreas, JustifyContent, LengthPercentage, LengthPercentageAuto,
+    MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, TemplateExtra, TrackBreadth, TrackSize,
 };
 
 use crate::LayoutBox;
@@ -1947,19 +1949,33 @@ impl GItem<'_> {
     }
 }
 
+/// The used `fit-tolerance` of a `grid-lanes` container in column lanes in px (CSS Grid 3
+/// §4.2): `normal` is 1em of the container's own font, a percentage is of the grid-axis content
+/// box (`width`, as the grid axis is the inline axis). Never negative or non-finite (a length
+/// that is not counts 0, like every other length in layout).
+fn lanes_tolerance(t: FitTolerance, style: &ComputedStyle, width: f32) -> f32 {
+    match t {
+        FitTolerance::Normal => non_negative(finite(style.font_size)),
+        FitTolerance::Infinite => f32::INFINITY,
+        FitTolerance::Size(lp) => finite(resolve_lp(lp, width)),
+    }
+}
+
 /// The lane run for one item of a `grid-lanes` container in column lanes (CSS Grid 3 §4.4): the
 /// run of `span` lanes (never past the last lane) with the lowest running position, where the
-/// position of a run is the largest position of its lanes. Among the runs at exactly that
-/// position the first one at or after the auto-placement `cursor` wins, else the first one
-/// (`fit-tolerance` is not used yet: the tolerance is 0). `definite` is the first lane of an item
-/// with a `grid-column`, which fixes the run. Every candidate scan and every span is charged to
-/// `work` ([`MAX_GRID_WORK`]); once it is spent the item goes into the first run (or its
-/// definite one) without scanning. `windows` is scratch space.
+/// position of a run is the largest position of its lanes. Every run within `tolerance` of that
+/// minimum ties (with `tolerance` 0, only the shortest runs); the item takes the first tied run
+/// at or after the auto-placement `cursor`, else the first tied one — never by walking the runs
+/// in order. `definite` is the first lane of an item with a `grid-column`, which fixes the
+/// run. Every candidate scan and every span is charged to `work` ([`MAX_GRID_WORK`]); once it
+/// is spent the item goes into the first run (or its definite one) without scanning.
+/// `windows` is scratch space.
 fn lanes_place(
     running: &[f32],
     span: usize,
     definite: Option<usize>,
     cursor: usize,
+    tolerance: f32,
     windows: &mut Vec<f32>,
     work: &mut usize,
 ) -> usize {
@@ -1991,7 +2007,9 @@ fn lanes_place(
         }
     }
     let lowest = windows.iter().copied().fold(f32::INFINITY, f32::min);
-    let tied = |s: &usize| windows.get(*s).is_some_and(|&w| w == lowest);
+    // A run ties with the lowest one within the tolerance. `w - lowest` is 0 for the lowest run
+    // and finite (the positions are), so an infinite tolerance ties every run, as §4.2 says.
+    let tied = |s: &usize| windows.get(*s).is_some_and(|&w| w - lowest <= tolerance);
     (cursor..=last_start)
         .find(tied)
         .or_else(|| (0..=last_start).find(tied))
@@ -2270,6 +2288,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             );
         }
         let row_gap = setup.gaps.1;
+        let tolerance = lanes_tolerance(cs.fit_tolerance, cs, area.width);
         let mut running = vec![0.0f32; lanes];
         let mut windows: Vec<f32> = Vec::new();
         let mut cursor = 0usize;
@@ -2296,6 +2315,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 span,
                 definite.then_some(it.area.col),
                 cursor,
+                tolerance,
                 &mut windows,
                 &mut setup.work,
             );

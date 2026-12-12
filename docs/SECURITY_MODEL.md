@@ -168,7 +168,10 @@ In place or being built:
     is linear in the items and tracks. A `grid-lanes` container in column lanes charges every
     lane-run scan (one per auto item, linear in the lanes) and every definite item's span to the
     same `MAX_GRID_WORK` budget; once it is spent the remaining auto items go into the first lane
-    run without scanning. Each item is measured once at its final lane width.
+    run without scanning. Its `fit-tolerance` is resolved once per container (`normal` is the
+    container's font size, a percentage is of the content width), and every run is compared with
+    the minimum within one subtraction, so an `infinite` tolerance costs no more than any other.
+    Each item is measured once at its final lane width.
   - Multi-column layout (`lode_css`, `lode_layout::multicol`): `column-count` (also in `columns`)
     is clamped to 1000 (`MAX_COLUMN_COUNT`), and so is the used count from a tiny `column-width`;
     a container lays out at most 1000 columns in all (`MAX_COLUMNS`), overflow columns of a fixed
