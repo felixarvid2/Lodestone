@@ -1788,9 +1788,47 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   on a subgrid adds its areas' line names to its own lines (never tracks, so a name past its
   tracks is dropped). Bounded by `MAX_SUBGRID_ITEMS` and `MAX_SUBGRID_DEPTH`, shared with
   the columns. A row subgrid's items take no part in its start row's first-baseline group.
-- [ ] Follow-ups from wave 40, part 5d: `grid-lanes` (`display: inline grid-lanes |
+- [x] Follow-ups from wave 40, part 5d: `grid-lanes` (`display: inline grid-lanes |
   grid-lanes`, with `grid-template-*` lanes and `column-fill: auto | balance`). The display
   keywords are invalid today, so the `css/css-grid/grid-lanes` tests render as blocks.
+  Split into parts 5d-1 to 5d-4 below (the vendored tests now use `grid-lanes-direction:
+  row | column [track-reverse] [fill-reverse]` and `fit-tolerance`, not `column-fill`; the
+  lanes are not laid out in one run).
+- [x] Follow-ups from wave 40, part 5d-1: `display: grid-lanes | inline grid-lanes` with
+  `grid-lanes-direction` and `fit-tolerance`.
+  Done: the display keywords parse and compute (`grid-lanes`, `inline-grid-lanes`,
+  also as the pairs `block grid-lanes` / `inline grid-lanes`, and blockified when out of flow
+  or floated); `grid-lanes-direction: [ row | column ] || track-reverse || fill-reverse`
+  (`normal` picks the grid axis from the templates) and `fit-tolerance: normal | infinite |
+  <length-percentage [0,∞]>` (a negative `calc()` clamps to 0) parse, compute and inherit.
+  A `grid-lanes` container generates a block container for now (a block box, not a grid), so
+  the WPT grid-lanes tests keep rendering as blocks and the passing tests are unchanged.
+- [ ] Follow-ups from wave 40, part 5d-2: the column lanes layout. A `grid-lanes` container
+  whose grid axis is the inline axis (from `grid-lanes-direction: column`, else the templates)
+  takes its lanes from `grid-template-columns` / `grid-auto-columns` (sized like grid columns),
+  places each item into the shortest lane (`fit-tolerance` ties, spans, `dense`, and
+  `track-reverse`), stacks the items in the block axis at their own heights with a gap before
+  each item except the first in a lane (`fill-reverse` stacks from the block-end) with
+  `align-content` moving the block as a whole, aligns items in their lane with
+  `justify-items` / `justify-self` and in the stacking axis with `align-items` / `align-self`
+  (`flow-start` / `flow-end` follow the fill direction), and gives an out-of-flow child the
+  static position the stacking axis gives it. Changes: `lode-layout/src/grid.rs` (or a new
+  `lanes.rs`), `box_gen.rs`, `block.rs`, `align-items` / `justify-items` values
+  `flow-start` / `flow-end`. Targets `alignment/column-fill-reverse-align-content-001`,
+  `alignment/column-fill-reverse-justify-items-indefinite-size-001`,
+  `alignment/column-dense-packing-align-items-multi-span-003`,
+  `alignment/column-align-items-017`, `abspos/column-grid-lanes-oof-align-content-002` and
+  `track-sizing/grid-lanes-track-sizing-span-row`.
+- [ ] Follow-ups from wave 40, part 5d-3: the row lanes layout (the grid axis is the block
+  axis): lanes from `grid-template-rows` / `grid-auto-rows`, stacking in the inline axis,
+  `align-items` / `align-self` in the lanes, `justify-content` / `justify-self` and
+  `flow-start` / `flow-end` in the stacking axis. Targets `tentative/item-placement/row-*`,
+  `alignment/row-*`, `abspos/row-*`, `baseline/row-*` and
+  `track-sizing/grid-lanes-percentage-rows-indefinite-height-002`.
+- [ ] Follow-ups from wave 40, part 5d-4: grid lanes subgrids (`grid-template-columns` /
+  `rows: subgrid` on a lanes container, subgridding a grid or a lanes container on either
+  axis), `repeat(auto-fill, ...)` with intrinsic lane sizes, and baseline alignment in the
+  grid-axis tracks. Targets the `subgrid/...` and `track-sizing/auto-repeat/...` tests.
 - [x] WPT-driven fixes, floats: the failing `css/CSS2/floats` and
   `css/CSS2/floats-clear` tests.
   Done (wave 41, F1 and the lead): lines with atomics taller than their strut matched against the

@@ -37,18 +37,19 @@ use crate::{
     BackgroundSizeDim, BlendMode, BorderCollapse, BorderImage, BorderImageOutset, BorderImageSlice,
     BorderImageWidth, BorderStyle, BoxShadow, BoxSizing, Calc, CaptionSide, Clear, Color,
     ComputedStyle, CornerRadius, Cursor, Direction, Display, Edges, EmptyCells, FilterFunction,
-    FlexBasis, FlexDirection, FlexWrap, Float, FontKerning, FontSizeAdjust, FontStyle,
-    FontVariantCaps, FontVariantLigatures, FontVariantNumeric, Gap, Gradient, GradientPoint,
-    GridAutoFlow, GridLine, GridPlacement, Hyphens, ImageRendering, JustifyContent,
-    LengthPercentage, LengthPercentageAuto, LineBreak, LineHeight, Linear, MaskComposite,
-    MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin, Overflow, OverflowClipBox, OverflowWrap,
-    PointerEvents, Position, PseudoElement, ScrollbarColor, ScrollbarWidth, SelectionStyle,
-    SizeKeyword, StyledDocument, Stylesheet, TabSize, TableLayout, TemplateExtra, TextAlign,
-    TextDecoration, TextDecorationLine, TextDecorationStyle, TextDecorationThickness,
-    TextEmphasisPosition, TextEmphasisStyle, TextOverflow, TextShadow, TextTransform,
-    TextTransformExtra, TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle,
-    TrackBreadth, TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, UserSelect,
-    VerticalAlign, Viewport, Visibility, WhiteSpaceCollapse, WordBreak, accumulate_decorations,
+    FitTolerance, FlexBasis, FlexDirection, FlexWrap, Float, FontKerning, FontSizeAdjust,
+    FontStyle, FontVariantCaps, FontVariantLigatures, FontVariantNumeric, Gap, Gradient,
+    GradientPoint, GridAutoFlow, GridLanesDirection, GridLine, GridPlacement, Hyphens,
+    ImageRendering, JustifyContent, LengthPercentage, LengthPercentageAuto, LineBreak, LineHeight,
+    Linear, MaskComposite, MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin, Overflow,
+    OverflowClipBox, OverflowWrap, PointerEvents, Position, PseudoElement, ScrollbarColor,
+    ScrollbarWidth, SelectionStyle, SizeKeyword, StyledDocument, Stylesheet, TabSize, TableLayout,
+    TemplateExtra, TextAlign, TextDecoration, TextDecorationLine, TextDecorationStyle,
+    TextDecorationThickness, TextEmphasisPosition, TextEmphasisStyle, TextOverflow, TextShadow,
+    TextTransform, TextTransformExtra, TextUnderlineOffset, TextUnderlinePosition, TextWrapMode,
+    TextWrapStyle, TrackBreadth, TrackSize, TransformFunction, TransformOrigin, UnicodeBidi,
+    UserSelect, VerticalAlign, Viewport, Visibility, WhiteSpaceCollapse, WordBreak,
+    accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -1491,12 +1492,14 @@ fn compute_element(
                 | Display::InlineBlock
                 | Display::InlineFlex
                 | Display::InlineGrid
+                | Display::InlineGridLanes
                 | Display::InlineTable
         );
         match s.display {
             Display::Inline | Display::InlineBlock => s.display = Display::Block,
             Display::InlineFlex => s.display = Display::Flex,
             Display::InlineGrid => s.display = Display::Grid,
+            Display::InlineGridLanes => s.display = Display::GridLanes,
             Display::InlineTable => s.display = Display::Table,
             d if d.is_table_internal() => s.display = Display::Block,
             _ => {}
@@ -1632,6 +1635,30 @@ fn compute_element(
         Act::Inherit => parent.grid_auto_flow,
         Act::Value(Value::GridAutoFlow(v)) => *v,
         Act::Initial | Act::Value(_) => GridAutoFlow::Row,
+    };
+    s.grid_lanes_direction = match act(cascaded, Prop::GridLanesDirection) {
+        Act::Inherit => parent.grid_lanes_direction,
+        Act::Value(Value::GridLanesDirection(v)) => *v,
+        Act::Initial | Act::Value(_) => GridLanesDirection::default(),
+    };
+    s.fit_tolerance = match act(cascaded, Prop::FitTolerance) {
+        Act::Inherit => parent.fit_tolerance,
+        Act::Value(Value::FitTolerance(v)) => match v {
+            crate::properties::SpecFitTolerance::Normal => FitTolerance::Normal,
+            crate::properties::SpecFitTolerance::Infinite => FitTolerance::Infinite,
+            crate::properties::SpecFitTolerance::Size(lp) => {
+                // `<<length-percentage [0,∞]>>`: a `calc()` that goes below zero is
+                // clamped (CSS Values 4 §10.1).
+                FitTolerance::Size(match resolve_lp(lp, &ctx) {
+                    LengthPercentage::Px(p) => LengthPercentage::Px(clamp_non_negative(p)),
+                    LengthPercentage::Percent(p) => {
+                        LengthPercentage::Percent(clamp_non_negative(p))
+                    }
+                    c @ LengthPercentage::Calc(_) => c,
+                })
+            }
+        },
+        Act::Initial | Act::Value(_) => FitTolerance::Normal,
     };
     s.grid_column = GridPlacement {
         start: grid_line(
@@ -3118,6 +3145,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 }
                 Display::InlineFlex => style.display = Display::Flex,
                 Display::InlineGrid => style.display = Display::Grid,
+                Display::InlineGridLanes => style.display = Display::GridLanes,
                 Display::InlineTable => style.display = Display::Table,
                 d if d.is_table_internal() => style.display = Display::Block,
                 _ => {}

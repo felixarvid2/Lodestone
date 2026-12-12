@@ -374,6 +374,11 @@ pub enum Display {
     Grid,
     /// An atomic inline-level grid container (laid out like `inline-block`).
     InlineGrid,
+    /// A block-level grid lanes container (CSS Grid 3). The container lays out as a block
+    /// container for now: the lanes themselves are not implemented (see the roadmap).
+    GridLanes,
+    /// An atomic inline-level grid lanes container (laid out like `inline-block`).
+    InlineGridLanes,
     /// A block box with an outside list marker (see `list-style-type`).
     ListItem,
     /// `flow-root list-item`: a list item that also establishes a new block formatting context.
@@ -610,6 +615,52 @@ pub const MAX_GRID_SPAN: u32 = 1000;
 /// `column-count` (and `columns`) is clamped to this, and so is the number of columns a
 /// multicol container lays out (see `docs/SECURITY_MODEL.md`).
 pub const MAX_COLUMN_COUNT: u32 = 1000;
+
+/// The grid axis of a `grid-lanes` container (CSS Grid 3 §"Orienting Grid Lanes Layout"): the
+/// axis whose tracks are the lanes the items are placed into. The stacking axis is the other
+/// one; it has no tracks, and the items stack along it in order.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum LanesAxis {
+    /// `normal`: the grid axis is taken from the templates (the block axis when
+    /// `grid-template-columns` is `none` and `grid-template-rows` is not, the inline axis
+    /// otherwise).
+    #[default]
+    Normal,
+    /// `row`: the block axis (the rows are the lanes).
+    Row,
+    /// `column`: the inline axis (the columns are the lanes).
+    Column,
+}
+
+/// `grid-lanes-direction`: the grid axis of a `grid-lanes` container, and whether the lanes
+/// (`track-reverse`) or the stacking order (`fill-reverse`) run backwards. The value comes
+/// from a proposal in CSS Grid 3 (issue 12803) and is not in the specification yet.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub struct GridLanesDirection {
+    pub axis: LanesAxis,
+    /// `track-reverse`: the lanes run from the end of the grid axis (the first lane is the
+    /// last track).
+    pub track_reverse: bool,
+    /// `fill-reverse`: the items stack from the end of the stacking axis (the first item in a
+    /// lane is at its end edge).
+    pub fill_reverse: bool,
+}
+
+/// `fit-tolerance` (CSS Grid 3 §"Placement Precision"): how far apart two lanes may be and
+/// still count as "the same height" when an auto-placed item chooses its lane. Not inherited;
+/// it applies to `grid-lanes` containers, whose lanes are not laid out yet, so layout does not
+/// read it.
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub enum FitTolerance {
+    /// `normal`: a used value of `1em` in a `grid-lanes` container.
+    #[default]
+    Normal,
+    /// `infinite`: lanes never tie, so items are placed into the shortest lane (the first
+    /// one on a tie).
+    Infinite,
+    /// A non-negative length-percentage; a percentage is of the grid-axis content size.
+    Size(LengthPercentage),
+}
 
 /// `column-fill` (CSS Multicol 1 §7.1).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
@@ -2251,6 +2302,11 @@ pub struct ComputedStyle {
     pub grid_auto_columns: Vec<TrackSize>,
     pub grid_auto_rows: Vec<TrackSize>,
     pub grid_auto_flow: GridAutoFlow,
+    /// `grid-lanes-direction` (not inherited): the grid axis of a `grid-lanes` container and
+    /// whether its lanes or its fill run backwards.
+    pub grid_lanes_direction: GridLanesDirection,
+    /// `fit-tolerance` (not inherited; `grid-lanes` containers only).
+    pub fit_tolerance: FitTolerance,
     /// `grid-column` / `grid-row` of a grid item (not inherited).
     pub grid_column: GridPlacement,
     pub grid_row: GridPlacement,
@@ -2472,6 +2528,8 @@ impl Default for ComputedStyle {
             grid_auto_columns: Vec::new(),
             grid_auto_rows: Vec::new(),
             grid_auto_flow: GridAutoFlow::Row,
+            grid_lanes_direction: GridLanesDirection::default(),
+            fit_tolerance: FitTolerance::Normal,
             grid_column: GridPlacement::default(),
             grid_row: GridPlacement::default(),
             justify_items: AlignItems::Stretch,
