@@ -172,7 +172,7 @@ pub(crate) fn static_fractions(container: &ComputedStyle, child: &ComputedStyle)
                 0.0
             }
         }
-        AlignItems::End => {
+        AlignItems::End | AlignItems::FlowEnd => {
             if row {
                 1.0
             } else if rtl {
@@ -181,7 +181,7 @@ pub(crate) fn static_fractions(container: &ComputedStyle, child: &ComputedStyle)
                 1.0
             }
         }
-        AlignItems::Start => {
+        AlignItems::Start | AlignItems::FlowStart => {
             if row {
                 0.0
             } else if rtl {
@@ -699,8 +699,8 @@ fn plan_item(it: &mut Item, f: &Frame, offset: f32) -> Placement {
                     cross_offset = free_cross;
                 }
             }
-            AlignItems::Start => {}
-            AlignItems::End => cross_offset = free_cross,
+            AlignItems::Start | AlignItems::FlowStart => {}
+            AlignItems::End | AlignItems::FlowEnd => cross_offset = free_cross,
             AlignItems::Center => cross_offset = free_cross / 2.0,
             AlignItems::Baseline => {
                 if axis.row {

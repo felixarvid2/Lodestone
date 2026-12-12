@@ -165,6 +165,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 st.display,
                 Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid
             )
+            || crate::grid::is_column_lanes(st)
         {
             return single;
         }
@@ -239,7 +240,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     .unwrap_or_default()
             }
             BoxContent::Blocks(children)
-                if matches!(b.style.display, Display::Grid | Display::InlineGrid) =>
+                if matches!(b.style.display, Display::Grid | Display::InlineGrid)
+                    || crate::grid::is_column_lanes(&b.style) =>
             {
                 self.grid_intrinsic(b, children)
             }

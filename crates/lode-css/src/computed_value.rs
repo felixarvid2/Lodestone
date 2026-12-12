@@ -207,6 +207,8 @@ fn align_items(a: AlignItems) -> &'static str {
         AlignItems::Baseline => "baseline",
         AlignItems::Start => "start",
         AlignItems::End => "end",
+        AlignItems::FlowStart => "flow-start",
+        AlignItems::FlowEnd => "flow-end",
     }
 }
 

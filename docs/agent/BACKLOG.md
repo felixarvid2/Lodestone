@@ -1803,7 +1803,7 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   <length-percentage [0,∞]>` (a negative `calc()` clamps to 0) parse, compute and inherit.
   A `grid-lanes` container generates a block container for now (a block box, not a grid), so
   the WPT grid-lanes tests keep rendering as blocks and the passing tests are unchanged.
-- [ ] Follow-ups from wave 40, part 5d-2: the column lanes layout. A `grid-lanes` container
+- [x] Follow-ups from wave 40, part 5d-2: the column lanes layout. A `grid-lanes` container
   whose grid axis is the inline axis (from `grid-lanes-direction: column`, else the templates)
   takes its lanes from `grid-template-columns` / `grid-auto-columns` (sized like grid columns),
   places each item into the shortest lane (`fit-tolerance` ties, spans, `dense`, and
@@ -1819,6 +1819,19 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   `alignment/column-dense-packing-align-items-multi-span-003`,
   `alignment/column-align-items-017`, `abspos/column-grid-lanes-oof-align-content-002` and
   `track-sizing/grid-lanes-track-sizing-span-row`.
+  Done (wave 52): a `grid-lanes` container whose grid axis is the inline axis generates a grid
+  container and lays its items out in lanes (`grid.rs` `layout_lanes` / `place_lanes`): the lanes are
+  sized like grid columns (§11), each item goes into the shortest run of lanes (`fit-tolerance`
+  ties, first run on a tie, a definite `grid-column` span below every lane it spans,
+  `track-reverse` mirrors the lanes), the items of a lane stack along the block axis with the gap
+  before each but the first (`fill-reverse` stacks from the block-end), `align-content` moves the
+  block, `justify-items` / `justify-self` align items in their lane and `align-items` /
+  `align-self` `flow-start` / `flow-end` follow the fill direction; out-of-flow children keep the
+  content box as their static position (`fill-reverse` puts it at the block-end); a row lanes
+  container is still a block container (part 5d-3). Not done: `dense` holes, `stretch` into a
+  hole, lane subgrids and an `auto-fit` collapse, the container's first baseline. 13 layout tests,
+  1 CSS test; `column-grid-lanes-oof-align-content-002` and
+  `column-fill-reverse-align-content-001` pass (BASELINE 819).
 - [ ] Follow-ups from wave 40, part 5d-3: the row lanes layout (the grid axis is the block
   axis): lanes from `grid-template-rows` / `grid-auto-rows`, stacking in the inline axis,
   `align-items` / `align-self` in the lanes, `justify-content` / `justify-self` and

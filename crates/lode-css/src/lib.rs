@@ -374,8 +374,9 @@ pub enum Display {
     Grid,
     /// An atomic inline-level grid container (laid out like `inline-block`).
     InlineGrid,
-    /// A block-level grid lanes container (CSS Grid 3). The container lays out as a block
-    /// container for now: the lanes themselves are not implemented (see the roadmap).
+    /// A block-level grid lanes container (CSS Grid 3). A container whose grid axis is the
+    /// inline axis lays out in column lanes; the block-axis lanes are not implemented yet (the
+    /// container lays out as a block container; see the roadmap).
     GridLanes,
     /// An atomic inline-level grid lanes container (laid out like `inline-block`).
     InlineGridLanes,
@@ -648,8 +649,7 @@ pub struct GridLanesDirection {
 
 /// `fit-tolerance` (CSS Grid 3 §"Placement Precision"): how far apart two lanes may be and
 /// still count as "the same height" when an auto-placed item chooses its lane. Not inherited;
-/// it applies to `grid-lanes` containers, whose lanes are not laid out yet, so layout does not
-/// read it.
+/// it applies to `grid-lanes` containers (see `lode_layout`'s column lanes).
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub enum FitTolerance {
     /// `normal`: a used value of `1em` in a `grid-lanes` container.
@@ -705,7 +705,9 @@ pub enum JustifyContent {
 
 /// `align-items` / `align-self` (CSS Flexbox 1 §8.3; `normal` computes to `Stretch`).
 /// `first baseline` is accepted as `baseline`; `last baseline`, `self-start` and `self-end`
-/// are not supported (invalid).
+/// are not supported (invalid). `flow-start` / `flow-end` (CSS Grid 3 §"Alignment") are the
+/// start / end of the stacking flow, which only a `grid-lanes` container has: everywhere else
+/// they act as `start` / `end`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum AlignItems {
     #[default]
@@ -716,6 +718,10 @@ pub enum AlignItems {
     Baseline,
     Start,
     End,
+    /// `flow-start`: the start of the fill direction (the block-end with `fill-reverse`).
+    FlowStart,
+    /// `flow-end`: the end of the fill direction (the block-start with `fill-reverse`).
+    FlowEnd,
 }
 
 /// The computed `flex-basis` (CSS Flexbox 1 §7.2.3). `min-content`, `max-content`,

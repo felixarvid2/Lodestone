@@ -383,8 +383,8 @@ impl StaticAlign {
         use lode_css::AlignItems as A;
         match align {
             A::Center => 0.5,
-            A::End | A::FlexEnd => 1.0,
-            A::Stretch | A::FlexStart | A::Start | A::Baseline => 0.0,
+            A::End | A::FlexEnd | A::FlowEnd => 1.0,
+            A::Stretch | A::FlexStart | A::Start | A::Baseline | A::FlowStart => 0.0,
         }
     }
 }
@@ -676,7 +676,8 @@ fn geometry(
     let max_h = stretch(k.max_height).or_else(|| hsize(style.max_height));
     let hsize = |v: LengthPercentageAuto| stretch(k.height).or_else(|| hsize(v));
     let is_flex = matches!(style.display, Display::Flex | Display::InlineFlex);
-    let is_grid = matches!(style.display, Display::Grid | Display::InlineGrid);
+    let is_grid = matches!(style.display, Display::Grid | Display::InlineGrid)
+        || crate::grid::is_column_lanes(style);
     let is_table = style.display.is_table();
     // The block-axis intrinsic keywords take the content's block size, which a box whose block
     // size the block flow decides has (not a flex or grid item, a table box or cell, or a
@@ -1609,7 +1610,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             } else {
                 StaticAlign::fraction(s.justify_self.unwrap_or(b.style.justify_items))
             };
-            let y = StaticAlign::fraction(s.align_self.unwrap_or(b.style.align_items));
+            let mut y = StaticAlign::fraction(s.align_self.unwrap_or(b.style.align_items));
+            // In a column lanes container the stacking flow starts at the block-end under
+            // `fill-reverse`, so the static position of its out-of-flow children does too
+            // (CSS Grid 3 §abspos).
+            if crate::grid::is_column_lanes(&b.style) && b.style.grid_lanes_direction.fill_reverse {
+                y = 1.0 - y;
+            }
             a.aligned(StaticAlign {
                 rect: content,
                 x,

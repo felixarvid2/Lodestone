@@ -1,6 +1,6 @@
 //! Grid lanes (CSS Grid 3): the `grid-lanes` display keywords, `grid-lanes-direction` and
-//! `fit-tolerance`. Parsing, invalid values and the cascade. The layout of a `grid-lanes`
-//! container is not implemented yet (it lays out as a block container).
+//! `fit-tolerance`. Parsing, invalid values and the cascade. The column lanes layout is in
+//! `lode-layout` (`crates/lode-layout/src/grid.rs`).
 
 use lode_css::*;
 use lode_dom::{Attribute, Document, NodeId};
@@ -213,6 +213,47 @@ fn grid_lanes_properties_are_not_inherited() {
     let s = st.get(child).unwrap();
     assert_eq!(s.grid_lanes_direction, GridLanesDirection::default());
     assert_eq!(s.fit_tolerance, FitTolerance::Normal);
+}
+
+#[test]
+fn flow_start_and_flow_end_are_align_items_values() {
+    assert_eq!(
+        one("align-items: flow-start").align_items,
+        AlignItems::FlowStart
+    );
+    assert_eq!(
+        one("align-items: flow-end").align_items,
+        AlignItems::FlowEnd
+    );
+    assert_eq!(
+        one("justify-items: flow-start").justify_items,
+        AlignItems::FlowStart
+    );
+    assert_eq!(
+        one("align-self: flow-end").align_self,
+        Some(AlignItems::FlowEnd)
+    );
+    assert_eq!(
+        one("justify-self: flow-start").justify_self,
+        Some(AlignItems::FlowStart)
+    );
+    // Every other container treats them as the start / end of its flow.
+    assert_eq!(one("align-items: start").align_items, AlignItems::Start);
+    // `baseline` stays invalid for `justify-items`, `flow-start` and `flow-end` are not.
+    assert_eq!(
+        one("justify-items: baseline").justify_items,
+        AlignItems::Stretch
+    );
+    assert_eq!(
+        one("align-items: flow-start flow-end").align_items,
+        AlignItems::Stretch
+    );
+    // The computed value serializes back to the keyword.
+    let s = one("align-items: flow-start");
+    assert_eq!(
+        computed_property_value(&s, "align-items", None).as_deref(),
+        Some("flow-start")
+    );
 }
 
 #[test]

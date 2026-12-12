@@ -1,5 +1,5 @@
-# WPT CSS reftests that pass (see crates/lodestone/tests/wpt_css.rs). Regenerate with
 # LODE_WPT_UPDATE=1 cargo test -p lodestone --test wpt_css -- --nocapture
+# WPT CSS reftests that pass (see crates/lodestone/tests/wpt_css.rs). Regenerate with
 css/CSS2/abspos/abspos-containing-block-initial-004a.xht
 css/CSS2/abspos/abspos-containing-block-initial-004b.xht
 css/CSS2/abspos/abspos-containing-block-initial-004c.xht
@@ -664,7 +664,9 @@ css/css-grid/grid-items/grid-inline-order-property-painting-003.html
 css/css-grid/grid-items/grid-inline-z-axis-ordering-004.html
 css/css-grid/grid-items/grid-item-percentage-sizes-002.html
 css/css-grid/grid-items/grid-layout-z-order-a.html
+css/css-grid/grid-lanes/abspos/column-grid-lanes-oof-align-content-002.html
 css/css-grid/grid-lanes/alignment/column-align-items-017.tentative.html
+css/css-grid/grid-lanes/alignment/column-fill-reverse-align-content-001.tentative.html
 css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/track-sizing/row-auto-placed-subgrid-standalone-columns-001.html
 css/css-grid/grid-model/grid-areas-overflowing-grid-container-007.html
 css/css-grid/grid-model/grid-inline-multicol-001.html
