@@ -1824,7 +1824,7 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   comment in `lode-css` said so until it was corrected), and others picked lanes with a greedy
   walk, left the placement loops without a work cap, measured items twice, or gave an auto item
   a lane range past the last lane.
-- [ ] Follow-ups from wave 40, part 5d-2a: column lanes placement and stacking only. Lanes from
+- [x] Follow-ups from wave 40, part 5d-2a: column lanes placement and stacking only. Lanes from
   `grid-template-columns` / `grid-auto-columns` (sized like grid columns); each auto item goes to
   the lane run with the lowest running position (the largest running position of the lanes it
   would span; a run never extends past the last lane), spans included, and `track-reverse`;
@@ -1840,6 +1840,14 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   lane width; a second measure only when the estimate width differs). Tests: placement,
   spans, `track-reverse`, `fill-reverse`, a hostile robustness test with 10 000 lanes and many
   items, and a nested `grid-lanes` test like `nested_stretching_grids_are_bounded`.
+  Done: `ComputedStyle::is_column_lanes` / `is_grid_layout` (box generation, BFC, intrinsic size,
+  multicol and paint treat a column lanes container as a grid container; row lanes stay a block);
+  `layout_lanes` and `lanes_place` in `lode-layout/src/grid.rs`: lanes are the grid columns, each auto
+  item takes the lane run with the lowest running position (sliding-window maximum, first tie at or
+  after the cursor, else the first; never past the last lane), `track-reverse`, row gap, `fill-reverse`,
+  `align-content`; scans and spans are charged to `MAX_GRID_WORK`; one measure per item. Tests in
+  `tests/grid_lanes.rs` (placement, ties, spans, gap, both reverses, `align-content`, 3000 items x
+  10 000 lanes, nested lanes).
 - [ ] Follow-ups from wave 40, part 5d-2b: `fit-tolerance` in column lanes placement (CSS Grid 3).
   Compute the minimum running position over the candidate runs first; the runs whose position
   is `<= minimum + tolerance` tie, and the item takes the first of them (in lane order, after

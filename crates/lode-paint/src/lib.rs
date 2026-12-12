@@ -1253,19 +1253,14 @@ fn is_item_context(parent: &lode_layout::LayoutBox, c: &lode_layout::LayoutBox) 
     use lode_css::Display;
     c.style.z_index.is_some()
         && c.style.position == lode_css::Position::Static
-        && matches!(
-            parent.style.display,
-            Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid
-        )
+        && (parent.style.is_grid_layout()
+            || matches!(parent.style.display, Display::Flex | Display::InlineFlex))
 }
 
 /// Whether `b` lays out its in-flow children as flex or grid items.
 fn is_item_container(b: &lode_layout::LayoutBox) -> bool {
     use lode_css::Display;
-    matches!(
-        b.style.display,
-        Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid
-    )
+    b.style.is_grid_layout() || matches!(b.style.display, Display::Flex | Display::InlineFlex)
 }
 
 /// [`is_layered`], also true for a flex or grid item of `parent` with a `z-index`.

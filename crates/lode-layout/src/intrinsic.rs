@@ -161,10 +161,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let st = &b.style;
         if !st.is_multicol()
             || st.display.is_table()
-            || matches!(
-                st.display,
-                Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid
-            )
+            || st.is_grid_layout()
+            || matches!(st.display, Display::Flex | Display::InlineFlex)
         {
             return single;
         }
@@ -238,9 +236,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 self.flex_column_wrap_intrinsic(&b.style, children)
                     .unwrap_or_default()
             }
-            BoxContent::Blocks(children)
-                if matches!(b.style.display, Display::Grid | Display::InlineGrid) =>
-            {
+            BoxContent::Blocks(children) if b.style.is_grid_layout() => {
                 self.grid_intrinsic(b, children)
             }
             // A float takes no space in the flow, so it adds nothing to the widths of its
