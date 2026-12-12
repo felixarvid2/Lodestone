@@ -36,6 +36,8 @@ class ReviewTest(unittest.TestCase):
             with mock.patch.dict(os.environ, {**env, "GITHUB_OUTPUT": gh_out}, clear=False):
                 if "ANTHROPIC_API_KEY" not in env:
                     os.environ.pop("ANTHROPIC_API_KEY", None)
+                if "CLAUDE_REVIEW" not in env:
+                    os.environ.pop("CLAUDE_REVIEW", None)
                 review.main(["--agent-out", tmp, "--prompt", prompt, "--out", out], caller=caller)
             with open(os.path.join(out, "verdict.txt")) as f:
                 verdict = f.read().strip()
@@ -51,6 +53,21 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(verdict, "skipped")
         self.assertEqual(gh, "verdict=skipped\n")
         self.assertEqual(called, [])
+
+    def test_skipped_when_turned_off(self):
+        called = []
+        verdict, md, gh = self.run_review(lambda m, model: called.append(1),
+                                          {"ANTHROPIC_API_KEY": "x", "CLAUDE_REVIEW": "off"})
+        self.assertEqual(verdict, "skipped")
+        self.assertEqual(gh, "verdict=skipped\n")
+        self.assertIn("turned off", md)
+        self.assertEqual(called, [])
+
+    def test_runs_when_turned_on(self):
+        data = {"verdict": "approve", "summary": "Fine.", "issues": []}
+        verdict, _, _ = self.run_review(lambda m, model: data,
+                                        {"ANTHROPIC_API_KEY": "x", "CLAUDE_REVIEW": "on"})
+        self.assertEqual(verdict, "approve")
 
     def test_approve(self):
         data = {"verdict": "approve", "summary": "Fine.", "issues": [

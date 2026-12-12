@@ -26,8 +26,11 @@ produced nothing does not chain, and the schedule takes over.
    - The job turns the result into a patch artifact. This job has no write access.
 2. **review** job (read-only): `.github/deepseek/review.py` sends the patch, the PR text and the
    check results to Claude (Sonnet 5.5) as data, with no tools, and gets a structured verdict:
-   `approve` or `request_changes` (any blocking issue means `request_changes`). Without an
-   `ANTHROPIC_API_KEY` secret the verdict is `skipped`. The review goes into the PR body.
+   `approve` or `request_changes` (any blocking issue means `request_changes`). The review is
+   **off** unless the repository variable `DEEPSEEK_CLAUDE_REVIEW` is `on` (turned off by the
+   owner on 2026-12-12); while it is off, or without an `ANTHROPIC_API_KEY` secret, the verdict
+   is `skipped` and the change merges on the guard and CI alone. The review goes into the PR
+   body. The scheduled Claude review of merged changes (below) still runs.
 3. **publish** job (write access, fresh runner; it never runs the agent's code):
    - `.github/deepseek/guard.sh` rejects any change that:
      - touches a protected path (`.github/`, `deny.toml`, `rust-toolchain.toml`, licences,

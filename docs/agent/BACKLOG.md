@@ -1848,6 +1848,16 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   `align-content`; scans and spans are charged to `MAX_GRID_WORK`; one measure per item. Tests in
   `tests/grid_lanes.rs` (placement, ties, spans, gap, both reverses, `align-content`, 3000 items x
   10 000 lanes, nested lanes).
+- [ ] Follow-ups from wave 40, part 5d-2a-tests: tests the column lanes core (5d-2a, #144) does
+  not have yet, in `lode-layout/src/tests/grid_lanes.rs`; fix `layout_lanes` / `lanes_place` if
+  one fails. (1) `track-reverse` with `justify-content: end`, `center` and `space-between`: two
+  100px lanes in an 800px container land inside the container at the mirrored positions (with
+  `end` and `track-reverse` the first lane is at x = 700, the second at 600), never at a
+  negative x. (2) Wide spans: 10 000 lanes and 1000 items with `grid-column: span 5000` (and
+  `span 10000`) finish within the wall-clock limit of `many_lanes_and_items_are_bounded`; a scan
+  that costs its span per run (about 10^10 steps here) would not; also with `fit-tolerance` 0,
+  `normal` and `infinite`. (3) A floated `grid-lanes` container (column and row) sizes and
+  places like a floated block of that width.
 - [x] Follow-ups from wave 40, part 5d-2b: `fit-tolerance` in column lanes placement (CSS Grid 3).
   Compute the minimum running position over the candidate runs first; the runs whose position
   is `<= minimum + tolerance` tie, and the item takes the first of them (in lane order, after
@@ -1869,12 +1879,17 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   `justify-self` in the lane, `align-items` / `align-self` in the stacking axis, with
   `flow-start` / `flow-end` following the fill direction. Targets
   `alignment/column-fill-reverse-justify-items-indefinite-size-001`,
-  `alignment/column-align-items-017`.
+  `alignment/column-align-items-017`. Tests also with `track-reverse` and `fill-reverse` and a
+  non-start `justify-content`, so items stay inside their lanes.
 - [ ] Follow-ups from wave 40, part 5d-2d: column lanes `dense` packing and the out-of-flow static
   position in the stacking axis. Targets `alignment/column-dense-packing-align-items-multi-span-003`,
   `alignment/column-fill-reverse-align-content-001`,
   `abspos/column-grid-lanes-oof-align-content-002` and
   `track-sizing/grid-lanes-track-sizing-span-row`.
+  Bounds (no Claude review gates agent PRs now, so the tests must show them): a `dense`
+  search over the skipped spaces is charged to `MAX_GRID_WORK` by the spaces and lanes it
+  inspects, never 1 per space, and the normal placement keeps the sliding-window maximum. Robustness
+  test: `dense` with 10 000 lanes and many mixed-span items.
 - [ ] Follow-ups from wave 40, part 5d-3: the row lanes layout (the grid axis is the block
   axis): lanes from `grid-template-rows` / `grid-auto-rows`, stacking in the inline axis,
   `align-items` / `align-self` in the lanes, `justify-content` / `justify-self` and
