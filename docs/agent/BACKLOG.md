@@ -1824,7 +1824,7 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   comment in `lode-css` said so until it was corrected), and others picked lanes with a greedy
   walk, left the placement loops without a work cap, measured items twice, or gave an auto item
   a lane range past the last lane.
-- [ ] Follow-ups from wave 40, part 5d-2a: column lanes placement and stacking only. Lanes from
+- [x] Follow-ups from wave 40, part 5d-2a: column lanes placement and stacking only. Lanes from
   `grid-template-columns` / `grid-auto-columns` (sized like grid columns); each auto item goes to
   the lane run with the lowest running position (the largest running position of the lanes it
   would span; a run never extends past the last lane), spans included, and `track-reverse`;
@@ -1840,6 +1840,26 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   lane width; a second measure only when the estimate width differs). Tests: placement,
   spans, `track-reverse`, `fill-reverse`, a hostile robustness test with 10 000 lanes and many
   items, and a nested `grid-lanes` test like `nested_stretching_grids_are_bounded`.
+  Done (wave 42): `ComputedStyle::is_column_lanes` and `is_grid_layout` (a `grid-lanes`
+  container in column lanes is a grid container; `normal` takes the block axis only when the
+  columns have no tracks, `subgrid` included). Box generation, the BFC, intrinsic-size and
+  multicol checks use them. `layout_lanes` and `lanes_place_pass` in
+  `crates/lode-layout/src/grid.rs`: the lanes are the grid columns (explicit, implicit and
+  lead), sized by §11 with the auto items cycling through them in order (documented
+  deviation); each auto item goes into the run of lanes at the lowest running position, the
+  first such run at or after the auto-placement cursor, else the first one, and the cursor is
+  its end line; items stack in their lanes at their own heights with the `row-gap`,
+  `fill-reverse` mirrors the stack in its block, `align-content` moves the lanes' block and
+  `justify-content` distributes the lanes; `track-reverse` runs the search from the end.
+  Not done: `fit-tolerance` and `dense` (5d-2b), in-lane and stacking-axis item alignment
+  (5d-2c), the out-of-flow static position (5d-2d). A `grid-lanes` container in row lanes is
+  still a block container, and a lanes subgrid is laid out as plain `auto` tracks.
+  Tests: `crates/lode-layout/src/tests/grid_lanes.rs` (12: shortest lane, spanning item,
+  definite column, `track-reverse`, `fill-reverse`, `row-gap`, `align-content`,
+  `justify-content`, `column-gap`, the axis from the templates, row lanes unchanged, 10 000
+  lanes with 300 items). Four WPT reftests newly pass (`column-fill-reverse-align-content-001`,
+  `column-grid-lanes-oof-align-content-002`, `column-auto-placed-subgrid-inherited-tracks-002`,
+  `grid-lanes-track-sizing-span-row`).
 - [ ] Follow-ups from wave 40, part 5d-2b: `fit-tolerance` in column lanes placement (CSS Grid 3).
   Compute the minimum running position over the candidate runs first; the runs whose position
   is `<= minimum + tolerance` tie, and the item takes the first of them (in lane order, after

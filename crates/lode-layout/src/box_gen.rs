@@ -18,9 +18,10 @@
 //!   is the list of its flex items: each element child (blockified), and one anonymous block per
 //!   contiguous run of text. `inline-flex` is atomic like `inline-block`. A grid container
 //!   (`grid`, `inline-grid`; see [`crate::grid`]) generates its grid items exactly the same way.
-//!   A `grid-lanes` container (`grid-lanes`, `inline-grid-lanes`; CSS Grid 3) generates a block
-//!   container for now: its lanes are not implemented, so `grid-lanes` lays out like `block` and
-//!   `inline-grid-lanes` like `inline-block`.
+//!   A `grid-lanes` container in column lanes (`grid-lanes`, `inline-grid-lanes`; CSS Grid 3)
+//!   is a grid container too, so its items are generated the same way. In row lanes it is a
+//!   block container for now (its lanes are not laid out yet), so `grid-lanes` generates boxes
+//!   like `block` and `inline-grid-lanes` like `inline-block`.
 //! - Tables (CSS 2.1 §17.2.1): `table`, `inline-table`, the row groups, rows and cells generate boxes
 //!   whose children are fixed up while the tree is built ([`fix_children`]): children that are
 //!   not proper for their parent (a cell directly in a table, text in a row, ...) are wrapped
@@ -432,6 +433,11 @@ impl Builder<'_> {
                 first_line: None,
                 inline_relative: None,
             };
+        }
+        // A `grid-lanes` container in column lanes is a grid container (CSS Grid 3); one in
+        // row lanes is a block container for now.
+        if style.is_column_lanes() {
+            return self.flex_container(kind, el, style, depth);
         }
         match style.display {
             Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid => {
@@ -875,6 +881,7 @@ impl Builder<'_> {
             Display::Inline | Display::InlineBlock => Display::Block,
             Display::InlineFlex => Display::Flex,
             Display::InlineGrid => Display::Grid,
+            Display::InlineGridLanes => Display::GridLanes,
             Display::InlineTable => Display::Table,
             Display::TableRowGroup
             | Display::TableHeaderGroup

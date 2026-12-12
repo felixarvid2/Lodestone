@@ -648,8 +648,8 @@ pub struct GridLanesDirection {
 
 /// `fit-tolerance` (CSS Grid 3 §"Placement Precision"): how far apart two lanes may be and
 /// still count as "the same height" when an auto-placed item chooses its lane. Not inherited;
-/// it applies to `grid-lanes` containers, whose lanes are not laid out yet, so layout does not
-/// read it.
+/// it applies to `grid-lanes` containers. Layout does not read it yet: it places every auto
+/// item in the lane run at the lowest position only (a tolerance of 0).
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub enum FitTolerance {
     /// `normal`: a used value of `1em` in a `grid-lanes` container.
@@ -2602,6 +2602,39 @@ impl ComputedStyle {
         } else {
             0.0
         }
+    }
+
+    /// Whether this is a `grid-lanes` container whose grid axis is the inline axis (CSS Grid 3
+    /// §"Orienting Grid Lanes Layout"): the axis `grid-lanes-direction` names, or `normal`,
+    /// which takes the block axis only when `grid-template-columns` is `none` and
+    /// `grid-template-rows` is not (the inline axis otherwise).
+    pub fn is_column_lanes(&self) -> bool {
+        if !matches!(self.display, Display::GridLanes | Display::InlineGridLanes) {
+            return false;
+        }
+        match self.grid_lanes_direction.axis {
+            LanesAxis::Column => true,
+            LanesAxis::Row => false,
+            // `subgrid` has its tracks in the parent's grid, so it has tracks here too.
+            LanesAxis::Normal => {
+                let none = |tracks: &[TrackSize], extra: Option<&TemplateExtra>| {
+                    tracks.is_empty() && !extra.is_some_and(|e| e.subgrid)
+                };
+                !(none(
+                    &self.grid_template_columns,
+                    self.grid_columns_extra.as_deref(),
+                ) && !none(&self.grid_template_rows, self.grid_rows_extra.as_deref()))
+            }
+        }
+    }
+
+    /// Whether this box is laid out as a grid container: `grid`, `inline-grid`, or a `grid-lanes`
+    /// container in column lanes (see [`Self::is_column_lanes`]). The block axis is the lanes'
+    /// grid axis. Layout, box generation and the block formatting context checks use this.
+    /// A `grid-lanes` container in row lanes is a block container for now (CSS Grid 3; the row
+    /// lanes are a follow-up).
+    pub fn is_grid_layout(&self) -> bool {
+        matches!(self.display, Display::Grid | Display::InlineGrid) || self.is_column_lanes()
     }
 
     /// Whether this is a multi-column container (CSS Multicol 1 §2): `column-count` or
