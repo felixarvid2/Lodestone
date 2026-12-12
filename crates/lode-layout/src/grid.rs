@@ -65,14 +65,15 @@
 //!   track of the same list) must be fixed sizes, as in the grammar. In the intrinsic sizing of
 //!   an `inline-grid` and without a definite container size an auto repeat counts once.
 //! - Subgrid (CSS Grid 2 §9) fixes the tracks of the subgridded axis to the parent's used
-//!   tracks across the span. On the columns a column subgrid's own items contribute to the
-//!   parent's tracks per track (§11.5 through the subgrid, nested subgrids included), and the
-//!   subgrid's own inline-start / inline-end edges raise the first / last track they sit on.
-//!   The parent's rows still see the subgrid's whole intrinsic block size instead (exact for
-//!   definite parent rows). Implicit tracks in the subgridded axis are sized by the
+//!   tracks across the span. A subgrid's own items contribute to the parent's tracks per
+//!   track on both axes (§11.5 through the subgrid, nested subgrids included), and the
+//!   subgrid's own start / end edges raise the first / last track they sit on. The rows need
+//!   the items at their used widths, so a row subgrid's own columns are sized when its items
+//!   contribute to the parent's rows. Implicit tracks in the subgridded axis are sized by the
 //!   subgrid's own `grid-auto-*`. A subgrid whose parent is not a grid container is laid out
-//!   as a plain grid with auto tracks. `grid-template-areas` on a subgrid is ignored (it
-//!   adds neither tracks nor line names).
+//!   as a plain grid with auto tracks. `grid-template-areas` on a subgrid adds line names to
+//!   its own lines (its areas add no tracks, so a name past its tracks is dropped). Items of
+//!   a row subgrid take no part in its start rows' first-baseline sharing group.
 //! - `span <name>` with no definite opposite side counts plain tracks (`span <n>`). A name that
 //!   no line has resolves to the first implicit line after the explicit grid (§8.3). The tracks
 //!   that `grid-template-areas` adds beyond the template are sized by `grid-auto-*`.
@@ -273,9 +274,15 @@ fn subgrid_names(
 }
 
 /// The explicit tracks of a subgrid axis: the parent's tracks as fixed sizes, with the
-/// subgrid's own line names on top of the parent's.
+/// subgrid's own line names on top of the parent's. `areas` is the subgrid's own
+/// `grid-template-areas` (`true` for the columns): its areas add line names to the subgrid's
+/// lines, never tracks (CSS Grid 2 §9).
 #[inline(never)]
-fn subgrid_template(axis: &SubgridAxis, extra: Option<&TemplateExtra>) -> AxisTemplate {
+fn subgrid_template(
+    axis: &SubgridAxis,
+    extra: Option<&TemplateExtra>,
+    areas: Option<(&GridTemplateAreas, bool)>,
+) -> AxisTemplate {
     let n = axis.sizes.len();
     let tracks = axis
         .sizes
@@ -341,6 +348,29 @@ fn subgrid_template(axis: &SubgridAxis, extra: Option<&TemplateExtra>) -> AxisTe
             }
         }
     }
+    if let Some((a, columns)) = areas {
+        // The subgrid's own areas name its own lines (`<area>-start` / `<area>-end`), in
+        // its own line numbering; an area past its tracks names no line here.
+        let mut added = 0usize;
+        for area in &a.areas {
+            if added + 2 > MAX_EXPANDED_LINE_NAMES {
+                break;
+            }
+            let (s, e) = if columns {
+                (area.col_start, area.col_end)
+            } else {
+                (area.row_start, area.row_end)
+            };
+            if s <= n {
+                lines.add(Arc::from(format!("{}-start", area.name)), s);
+                added += 1;
+            }
+            if e <= n {
+                lines.add(Arc::from(format!("{}-end", area.name)), e);
+                added += 1;
+            }
+        }
+    }
     AxisTemplate {
         tracks,
         lines,
@@ -379,6 +409,16 @@ fn is_column_subgrid(node: &BoxNode) -> bool {
         && node
             .style
             .grid_columns_extra
+            .as_deref()
+            .is_some_and(|e| e.subgrid)
+}
+
+/// Whether `node` takes the parent's rows (`grid-template-rows: subgrid`, CSS Grid 2 §7.2.5).
+fn is_row_subgrid(node: &BoxNode) -> bool {
+    matches!(node.style.display, Display::Grid | Display::InlineGrid)
+        && node
+            .style
+            .grid_rows_extra
             .as_deref()
             .is_some_and(|e| e.subgrid)
 }
@@ -2039,16 +2079,6 @@ fn grid_templates(
     )
 }
 
-fn sizing_items(items: impl Iterator<Item = (Area, Contrib)>, columns: bool) -> Vec<SItem> {
-    items
-        .map(|(a, c)| SItem {
-            start: if columns { a.col } else { a.row },
-            span: if columns { a.cols } else { a.rows }.max(1),
-            c,
-        })
-        .collect()
-}
-
 /// What [`BlockLayout::grid_setup`] decides before the items are measured.
 struct GridSetup<'b> {
     items: Vec<GItem<'b>>,
@@ -2181,11 +2211,20 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 .map(|m| non_negative(m).max(area.min_height)))
             .or((area.min_height > 0.0).then_some(area.min_height));
         let (mut col_t, mut row_t) = grid_templates(cs, Some(cbw), row_avail, col_gap, row_gap);
+        let areas = cs.grid_template_areas.as_deref();
         if let Some(axis) = sub.as_ref().and_then(|s| s.columns.as_ref()) {
-            col_t = subgrid_template(axis, cs.grid_columns_extra.as_deref());
+            col_t = subgrid_template(
+                axis,
+                cs.grid_columns_extra.as_deref(),
+                areas.map(|a| (a, true)),
+            );
         }
         if let Some(axis) = sub.as_ref().and_then(|s| s.rows.as_ref()) {
-            row_t = subgrid_template(axis, cs.grid_rows_extra.as_deref());
+            row_t = subgrid_template(
+                axis,
+                cs.grid_rows_extra.as_deref(),
+                areas.map(|a| (a, false)),
+            );
         }
         let (plan, col_defs, row_defs) = {
             let styles: Vec<&ComputedStyle> = ordered.iter().map(|b| &*b.style).collect();
@@ -2278,7 +2317,16 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let mut row_gap = if deferred_gap { 0.0 } else { setup.gaps.1 };
         let row_defs = &setup.row_defs;
         let work = &mut setup.work;
-        let row_items = sizing_items(setup.items.iter().map(|i| (i.area, i.row)), false);
+        // A row subgrid's own items contribute to these rows per track (§9), so they are
+        // looked at instead of the subgrid's whole intrinsic height.
+        let env = SubgridEnv {
+            col_lines: &setup.col_lines,
+            row_lines: &setup.row_lines,
+            lead: setup.lead,
+            gaps: setup.gaps,
+            rtl: cs.direction == lode_css::Direction::Rtl,
+        };
+        let row_items = self.grid_row_items(&setup.items, (&setup.col_sizes, &setup.col_pos), &env);
         let stretch_rows = stretches_rows(cs);
         let (sizes, height) = match area.height {
             Some(h) => {
@@ -2577,7 +2625,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             gap: env.gaps.0,
             names: subgrid_names(span, base, env.lead.0, env.col_lines, flip),
         };
-        let col_t = subgrid_template(&col_axis, st.grid_columns_extra.as_deref());
+        let areas = st.grid_template_areas.as_deref();
+        let col_t = subgrid_template(
+            &col_axis,
+            st.grid_columns_extra.as_deref(),
+            areas.map(|a| (a, true)),
+        );
         let row_t = match st.grid_rows_extra.as_deref().filter(|e| e.subgrid) {
             Some(extra) => {
                 let rows = SubgridAxis {
@@ -2591,7 +2644,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                         false,
                     ),
                 };
-                subgrid_template(&rows, Some(extra))
+                subgrid_template(&rows, Some(extra), areas.map(|a| (a, false)))
             }
             None => axis_template(
                 &st.grid_template_rows,
@@ -2681,6 +2734,232 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
             if end_edge > 0.0 {
                 out.push((last, 1, edge_contrib(end_edge)));
+            }
+        }
+        out
+    }
+
+    /// The items the parent's row sizing sees: a row subgrid contributes its own items per
+    /// track (§9), every other item its whole row contribution.
+    #[inline(never)]
+    fn grid_row_items(
+        &self,
+        items: &[GItem<'_>],
+        (col_sizes, col_pos): (&[f32], &[f32]),
+        env: &SubgridEnv<'_>,
+    ) -> Vec<SItem> {
+        let mut out = Vec::with_capacity(items.len());
+        let mut budget = MAX_SUBGRID_ITEMS;
+        for it in items {
+            if is_row_subgrid(it.node) {
+                let inner = self.subgrid_row_items(it, col_sizes, col_pos, env, 0, &mut budget);
+                out.extend(
+                    inner
+                        .into_iter()
+                        .map(|(start, span, c)| SItem { start, span, c }),
+                );
+            } else {
+                out.push(SItem {
+                    start: it.area.row,
+                    span: it.area.rows.max(1),
+                    c: it.row,
+                });
+            }
+        }
+        out
+    }
+
+    /// §9: the items of the row subgrid `it` contribute to the parent's rows per track
+    /// (§11.5 through the subgrid) instead of as one whole intrinsic height. Returns (start,
+    /// span, contribution) in the parent's rows, including the subgrid's own block-start and
+    /// block-end edges on the first and last row they sit on. The subgrid's own columns are
+    /// sized so its items are measured at their used widths. `depth` bounds nested row
+    /// subgrids and `budget` the items looked at.
+    #[inline(never)]
+    fn subgrid_row_items(
+        &self,
+        it: &GItem<'_>,
+        col_sizes: &[f32],
+        col_pos: &[f32],
+        env: &SubgridEnv<'_>,
+        depth: usize,
+        budget: &mut usize,
+    ) -> Vec<(usize, usize, Contrib)> {
+        let st = &it.node.style;
+        let base = it.area.row;
+        let span = it.area.rows;
+        if span == 0 || depth >= MAX_SUBGRID_DEPTH {
+            return Vec::new();
+        }
+        let child_rtl = st.direction == lode_css::Direction::Rtl;
+        let ((start_edge, end_edge), _) = subgrid_edges(it, false, child_rtl, env.rtl);
+        // The subgrid's own rows are the parent's rows across its span, so its items are
+        // placed in its own line numbering and mapped back below.
+        let row_axis = SubgridAxis {
+            sizes: vec![0.0; span],
+            gap: env.gaps.1,
+            names: subgrid_names(span, base, env.lead.1, env.row_lines, false),
+        };
+        let areas = st.grid_template_areas.as_deref();
+        let row_t = subgrid_template(
+            &row_axis,
+            st.grid_rows_extra.as_deref(),
+            areas.map(|a| (a, false)),
+        );
+        // The subgrid's items are measured at their used widths, so its own grid area's width
+        // is taken from the parent's columns (which are sized) and its columns are sized
+        // against it, exactly as the parent sized them.
+        // The subgrid's own content width (its edges are not part of its tracks), which is
+        // what its columns are sized against.
+        let (_, area_w) = extent(col_sizes, col_pos, it.area.col, it.area.cols);
+        let content_w = non_negative(area_w - it.ph);
+        let sub_ctx = self.item_subgrid_context(it, col_sizes, None, env);
+        let col_axis = sub_ctx.as_ref().and_then(|c| c.columns.as_ref());
+        let col_gap = col_axis.map_or_else(|| gap_px(st.column_gap, Some(content_w)), |a| a.gap);
+        let col_t = match col_axis {
+            Some(axis) => subgrid_template(
+                axis,
+                st.grid_columns_extra.as_deref(),
+                areas.map(|a| (a, true)),
+            ),
+            None => axis_template(
+                &st.grid_template_columns,
+                st.grid_columns_extra.as_deref(),
+                areas.map(|a| (a, true)),
+                Some(content_w),
+                col_gap,
+            ),
+        };
+        let children = match &it.node.content {
+            BoxContent::Blocks(boxes) => boxes,
+            BoxContent::Inline(_) => return Vec::new(),
+        };
+        let mut ordered: Vec<&BoxNode> = children.iter().collect();
+        ordered.sort_by_key(|b| b.style.order);
+        let styles: Vec<&ComputedStyle> = ordered.iter().map(|b| &*b.style).collect();
+        let mut plan = place_items_capped(
+            &styles,
+            &col_t.lines,
+            &row_t.lines,
+            st.grid_auto_flow,
+            MAX_GRID_TRACKS,
+        );
+        let mut col_defs = track_list(
+            &col_t.tracks,
+            &st.grid_auto_columns,
+            plan.lead_columns,
+            plan.columns,
+        );
+        let mut row_defs = track_list(&row_t.tracks, &st.grid_auto_rows, plan.lead_rows, plan.rows);
+        if let Some(f) = &col_t.fit {
+            collapse_tracks(
+                &mut plan.areas,
+                &mut col_defs,
+                &mut plan.columns,
+                plan.lead_columns,
+                f,
+                true,
+            );
+        }
+        if let Some(f) = &row_t.fit {
+            collapse_tracks(
+                &mut plan.areas,
+                &mut row_defs,
+                &mut plan.rows,
+                plan.lead_rows,
+                f,
+                false,
+            );
+        }
+        let mut items: Vec<GItem<'_>> = ordered
+            .iter()
+            .zip(&plan.areas)
+            .map(|(&node, &area)| self.grid_prepare_item(node, area, st, content_w))
+            .collect();
+        let inner_env = SubgridEnv {
+            col_lines: &col_t.lines,
+            row_lines: &row_t.lines,
+            lead: (plan.lead_columns, plan.lead_rows),
+            gaps: env.gaps,
+            rtl: child_rtl,
+        };
+        let mut work = 0usize;
+        let col_items = self.grid_column_items(&items, &inner_env, content_w);
+        let (cols, _) = size_tracks(
+            &col_defs,
+            &col_items,
+            col_gap,
+            Space::Definite(content_w),
+            stretches_columns(st),
+            &mut work,
+        );
+        let col_pos = offsets(&cols, col_gap).0;
+        // §11.5 through the subgrid: every item is measured at its used width, which is what
+        // its block contribution needs.
+        let lead = plan.lead_rows;
+        let mut inner = Vec::with_capacity(items.len());
+        for item in &mut items {
+            if *budget == 0 {
+                break;
+            }
+            *budget = budget.saturating_sub(1);
+            let (_, item_w) = extent(&cols, &col_pos, item.area.col, item.area.cols);
+            item.width = used_width(item, item_w);
+            let c = if is_row_subgrid(item.node) {
+                self.subgrid_row_items(item, &cols, &col_pos, &inner_env, depth + 1, budget)
+            } else {
+                // An item that is itself a column subgrid takes the subgrid's columns, as it
+                // would when the subgrid is laid out.
+                let ctx = self.item_subgrid_context(item, &cols, None, &inner_env);
+                let (size, _) = self.with_subgrid(ctx, || {
+                    self.measure_auto(item.node, item.width, item_w, None)
+                });
+                let natural = non_negative(size.height);
+                let c = row_contribution(&item.node.style, natural, item.pv, item.margin_sum(0, 2));
+                vec![(item.area.row, item.area.rows.max(1), c)]
+            };
+            inner.extend(c);
+        }
+        // A track of the subgrid's implicit grid as one of the parent's; `None` outside the
+        // parent's span (the subgrid's own implicit tracks have no parent track).
+        let map = |s: usize, n: usize| -> Option<(usize, usize)> {
+            let s = s.checked_sub(lead)?;
+            if s >= span {
+                return None;
+            }
+            let end = (s + n.max(1)).min(span);
+            Some((base + s, end - s))
+        };
+        let mut out = Vec::with_capacity(inner.len() + 2);
+        for (s, n, c) in inner {
+            let Some((at, len)) = map(s, n) else { continue };
+            // The subgrid's own edges sit on its first and last row.
+            let mut edge = 0.0;
+            if s == lead {
+                edge += start_edge;
+            }
+            if s + n >= lead + span {
+                edge += end_edge;
+            }
+            let c = if edge > 0.0 {
+                shift_contrib(c, edge)
+            } else {
+                c
+            };
+            out.push((at, len, c));
+        }
+        // The subgrid's own edges, even where no item starts or ends.
+        if span == 1 {
+            let e = start_edge + end_edge;
+            if e > 0.0 {
+                out.push((base, 1, edge_contrib(e)));
+            }
+        } else {
+            if start_edge > 0.0 {
+                out.push((base, 1, edge_contrib(start_edge)));
+            }
+            if end_edge > 0.0 {
+                out.push((base + span - 1, 1, edge_contrib(end_edge)));
             }
         }
         out
