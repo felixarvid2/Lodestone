@@ -1,6 +1,6 @@
-//! Grid lanes (CSS Grid 3): the `grid-lanes` display keywords, `grid-lanes-direction` and
-//! `fit-tolerance`. Parsing, invalid values and the cascade. The layout of a `grid-lanes`
-//! container is not implemented yet (it lays out as a block container).
+//! Grid lanes (CSS Grid 3): the `grid-lanes` display keywords, `grid-lanes-direction`,
+//! `fit-tolerance` and the `flow-start` / `flow-end` alignment keywords. Parsing, invalid
+//! values and the cascade (the layout lives in `lode-layout`).
 
 use lode_css::*;
 use lode_dom::{Attribute, Document, NodeId};
@@ -213,6 +213,43 @@ fn grid_lanes_properties_are_not_inherited() {
     let s = st.get(child).unwrap();
     assert_eq!(s.grid_lanes_direction, GridLanesDirection::default());
     assert_eq!(s.fit_tolerance, FitTolerance::Normal);
+}
+
+#[test]
+fn flow_relative_alignment_keywords() {
+    // `flow-start` / `flow-end` follow the placement direction of the axis (CSS Grid 3 §6.2).
+    assert_eq!(
+        one("align-items: flow-start").align_items,
+        AlignItems::FlowStart
+    );
+    assert_eq!(
+        one("align-items: flow-end").align_items,
+        AlignItems::FlowEnd
+    );
+    assert_eq!(
+        one("align-self: flow-start").align_self,
+        Some(AlignItems::FlowStart)
+    );
+    assert_eq!(
+        one("justify-items: flow-end").justify_items,
+        AlignItems::FlowEnd
+    );
+    assert_eq!(
+        one("justify-self: flow-start").justify_self,
+        Some(AlignItems::FlowStart)
+    );
+    // `place-items` takes one value for both axes; `baseline` is not a `justify-items` value.
+    let s = one("place-items: flow-start flow-end");
+    assert_eq!(s.align_items, AlignItems::FlowStart);
+    assert_eq!(s.justify_items, AlignItems::FlowEnd);
+    assert_eq!(
+        one("align-items: center; align-items: flow-start flow-end").align_items,
+        AlignItems::Center
+    );
+    assert_eq!(
+        one("justify-items: center; justify-items: baseline").justify_items,
+        AlignItems::Center
+    );
 }
 
 #[test]

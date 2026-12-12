@@ -378,13 +378,13 @@ pub(crate) struct StaticAlign {
 impl StaticAlign {
     /// The fraction of the free space before a box that `align` places in one axis of a
     /// static position rectangle: 0 start, 0.5 centre, 1 end (`normal`, `stretch` and
-    /// `baseline` act as `start`).
+    /// `baseline` act as `start`, and so does `flow-start`; `flow-end` acts as `end`).
     pub(crate) fn fraction(align: lode_css::AlignItems) -> f32 {
         use lode_css::AlignItems as A;
         match align {
             A::Center => 0.5,
-            A::End | A::FlexEnd => 1.0,
-            A::Stretch | A::FlexStart | A::Start | A::Baseline => 0.0,
+            A::End | A::FlexEnd | A::FlowEnd => 1.0,
+            A::Stretch | A::FlexStart | A::Start | A::FlowStart | A::Baseline => 0.0,
         }
     }
 }

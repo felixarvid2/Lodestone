@@ -1,12 +1,13 @@
-//! `grid-lanes` in column lanes (CSS Grid 3 §4): placement, stacking, `fit-tolerance` and
-//! robustness. The lanes are the columns of the explicit grid. [`lanes`] sets a zero
-//! `fit-tolerance`, so the tests that use it are about the placement order alone; the tests
-//! below that set the property themselves cover the tolerance.
+//! `grid-lanes` in column lanes (CSS Grid 3 §4): placement, stacking, item alignment,
+//! `fit-tolerance` and robustness. The lanes are the columns of the explicit grid. [`lanes`]
+//! sets a zero `fit-tolerance`, so the tests that use it are about the placement order
+//! alone; the tests below that set the property themselves cover the tolerance.
 
-use super::grid_tests::{gd, grid_of, item, near, px, rect, span};
+use super::grid_tests::{gd, grid_of, it, item, near, px, rect, span};
 use super::*;
 use lode_css::{
-    AlignContent, FitTolerance, Gap, GridLanesDirection, LanesAxis, LengthPercentage, TrackSize,
+    AlignContent, AlignItems, FitTolerance, Gap, GridLanesDirection, LanesAxis, LengthPercentage,
+    TrackSize,
 };
 
 fn lanes(f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
@@ -112,6 +113,142 @@ fn fill_reverse_stacks_from_the_block_end() {
     let t = d.layout();
     near(rect(&t, it[0]), (0.0, 150.0, 100.0, 50.0));
     near(rect(&t, it[1]), (0.0, 120.0, 100.0, 30.0));
+}
+
+#[test]
+fn justify_items_align_the_item_in_its_lane() {
+    let x = |j: AlignItems| {
+        let (d, _, it) = grid_of(
+            lanes(|s| {
+                s.grid_template_columns = vec![px(100.0), px(100.0)];
+                s.justify_items = j;
+            }),
+            vec![item(20.0, 10.0)],
+        );
+        let t = d.layout();
+        rect(&t, it[0]).0
+    };
+    assert!(approx(x(AlignItems::Start), 0.0));
+    assert!(approx(x(AlignItems::Center), 40.0));
+    assert!(approx(x(AlignItems::End), 80.0));
+    // `justify-self` wins over `justify-items`.
+    let mut style = item(20.0, 10.0);
+    style.justify_self = Some(AlignItems::End);
+    let (d, _, it) = grid_of(
+        lanes(|s| {
+            s.grid_template_columns = vec![px(100.0)];
+            s.justify_items = AlignItems::Start;
+        }),
+        vec![style],
+    );
+    let t = d.layout();
+    assert!(approx(rect(&t, it[0]).0, 80.0));
+    // `flow-start` follows the lane direction: backwards with `track-reverse`.
+    let reverse_start = lanes(|s| {
+        reverse(true, false)(s);
+        s.grid_template_columns = vec![px(100.0), px(100.0)];
+        s.justify_items = AlignItems::FlowStart;
+    });
+    let (d, _, it) = grid_of(reverse_start, vec![item(20.0, 10.0)]);
+    let t = d.layout();
+    assert!(approx(rect(&t, it[0]).0, 180.0));
+}
+
+#[test]
+fn the_last_item_of_a_lane_reaches_the_last_items_edge() {
+    // Lane 1 runs to 80 and lane 2 to 84 (40 px items at 0 and 44): `end` moves the first
+    // item down by the 4 px its lane is short of the last item of the other lane.
+    let (d, _, it) = grid_of(
+        lanes(|s| {
+            s.grid_template_columns = vec![px(100.0), px(100.0)];
+            s.row_gap = Gap::Size(LengthPercentage::Px(4.0));
+            s.align_items = AlignItems::End;
+        }),
+        heights(&[80.0, 40.0, 40.0]),
+    );
+    let t = d.layout();
+    near(rect(&t, it[0]), (0.0, 4.0, 100.0, 80.0));
+    near(rect(&t, it[1]), (100.0, 0.0, 100.0, 40.0));
+    near(rect(&t, it[2]), (100.0, 44.0, 100.0, 40.0));
+}
+
+#[test]
+fn an_item_before_a_spanning_item_fills_the_gap_before_it() {
+    // The 60 px item pushes the spanning item to 64, so the 10 px item of lane 1 has its
+    // box plus the 4 px gutter before the spanning item (from 24 to 64) to move in.
+    let mut wide = it(|s| s.height = LPA::Px(10.0));
+    wide.grid_column = lode_css::GridPlacement {
+        start: span(2),
+        end: lode_css::GridLine::Auto,
+    };
+    let (d, _, it) = grid_of(
+        lanes(|s| {
+            s.grid_template_columns = vec![px(100.0), px(100.0)];
+            s.row_gap = Gap::Size(LengthPercentage::Px(4.0));
+            s.align_items = AlignItems::End;
+        }),
+        vec![
+            item(100.0, 10.0),
+            item(100.0, 60.0),
+            item(100.0, 10.0),
+            wide,
+        ],
+    );
+    let t = d.layout();
+    // Every other item is followed by its gutter alone, so it stays put.
+    near(rect(&t, it[0]), (0.0, 0.0, 100.0, 10.0));
+    near(rect(&t, it[1]), (100.0, 0.0, 100.0, 60.0));
+    near(rect(&t, it[2]), (0.0, 50.0, 100.0, 10.0));
+    near(rect(&t, it[3]), (0.0, 64.0, 200.0, 10.0));
+}
+
+#[test]
+fn fill_reverse_points_flow_start_at_the_block_end() {
+    // Lanes of 100 px in a 100 px box. Lane 1's last item ends at 40 and lane 2's at 64
+    // (its second item at 24), so lane 1 is 24 px short: `flow-start` (the block end,
+    // which the last item is already on) keeps it, `flow-end` (the block start) moves it
+    // to the end of its container, and `start` / `end` stay on their physical edge.
+    let y = |a: AlignItems| {
+        let mut styles = heights(&[40.0, 20.0, 40.0]);
+        styles[0].align_self = Some(a);
+        let (d, _, it) = grid_of(
+            lanes(|s| {
+                reverse(false, true)(s);
+                s.grid_template_columns = vec![px(100.0), px(100.0)];
+                s.row_gap = Gap::Size(LengthPercentage::Px(4.0));
+                s.height = LPA::Px(100.0);
+            }),
+            styles,
+        );
+        let t = d.layout();
+        rect(&t, it[0]).1
+    };
+    assert!(approx(y(AlignItems::FlowStart), 60.0));
+    assert!(approx(y(AlignItems::FlowEnd), 36.0));
+    assert!(approx(y(AlignItems::Start), 36.0));
+    assert!(approx(y(AlignItems::End), 60.0));
+    assert!(approx(y(AlignItems::Center), 48.0));
+    // `normal` / `stretch` act as the flow start.
+    assert!(approx(y(AlignItems::Stretch), 60.0));
+}
+
+#[test]
+fn auto_margins_keep_their_item_in_place() {
+    // The free space of an auto margin takes precedence over the alignment (CSS Box
+    // Alignment 3 §4.2), and layout measures such a margin as 0.
+    let mut styles = heights(&[80.0, 40.0, 40.0]);
+    styles[0].margin = Edges::all(LPA::Px(0.0));
+    styles[0].margin.top = LPA::Auto;
+    let (d, _, it) = grid_of(
+        lanes(|s| {
+            s.grid_template_columns = vec![px(100.0), px(100.0)];
+            s.row_gap = Gap::Size(LengthPercentage::Px(4.0));
+            s.align_items = AlignItems::End;
+        }),
+        styles,
+    );
+    let t = d.layout();
+    near(rect(&t, it[0]), (0.0, 0.0, 100.0, 80.0));
 }
 
 #[test]
@@ -272,6 +409,37 @@ fn many_lanes_and_items_are_bounded() {
         .collect();
     let (d, _, _) = grid_of(
         lanes(|s| s.grid_template_columns = vec![px(1.0); 10_000]),
+        styles,
+    );
+    let start = std::time::Instant::now();
+    let t = d.layout();
+    finite_boxes(t.root.as_ref().unwrap());
+    assert!(start.elapsed() < std::time::Duration::from_secs(20));
+}
+
+#[test]
+fn aligning_many_items_over_many_lanes_is_bounded() {
+    // The pass over the items and their spans is charged to the work budget; whatever it
+    // skips, no box is left non-finite and the layout stays fast.
+    let styles: Vec<ComputedStyle> = (0..3000)
+        .map(|i| {
+            let mut s = item(1.0, 1.0 + (i % 7) as f32);
+            if i % 3 == 0 {
+                s.grid_column = lode_css::GridPlacement {
+                    start: span(50),
+                    end: lode_css::GridLine::Auto,
+                };
+            }
+            s.align_self = Some(AlignItems::Center);
+            s
+        })
+        .collect();
+    let (d, _, _) = grid_of(
+        lanes(|s| {
+            reverse(false, true)(s);
+            s.grid_template_columns = vec![px(1.0); 10_000];
+            s.align_items = AlignItems::End;
+        }),
         styles,
     );
     let start = std::time::Instant::now();

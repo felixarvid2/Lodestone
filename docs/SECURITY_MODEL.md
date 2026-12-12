@@ -171,7 +171,9 @@ In place or being built:
     run without scanning. Its `fit-tolerance` is resolved once per container (`normal` is the
     container's font size, a percentage is of the content width), and every run is compared with
     the minimum within one subtraction, so an `infinite` tolerance costs no more than any other.
-    Each item is measured once at its final lane width.
+    Self-alignment in the stacking axis walks the items and their spans once more, charged to the
+    same budget; once it is spent the items stack without alignment. Each item is measured once
+    at its final lane width.
   - Multi-column layout (`lode_css`, `lode_layout::multicol`): `column-count` (also in `columns`)
     is clamped to 1000 (`MAX_COLUMN_COUNT`), and so is the used count from a tiny `column-width`;
     a container lays out at most 1000 columns in all (`MAX_COLUMNS`), overflow columns of a fixed

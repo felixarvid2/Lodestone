@@ -1865,11 +1865,26 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   wins, else the first; the scan is still one sliding-window pass charged to `MAX_GRID_WORK`.
   5 new unit tests (35 / 0 px, `normal` at 16 and 50 px, `infinite`, a percentage, 10 000
   lanes with `infinite`) and 3 e2e tests in `crates/lodestone/tests/grid_lanes.rs`.
-- [ ] Follow-ups from wave 40, part 5d-2c: column lanes item alignment: `justify-items` /
+- [x] Follow-ups from wave 40, part 5d-2c: column lanes item alignment: `justify-items` /
   `justify-self` in the lane, `align-items` / `align-self` in the stacking axis, with
   `flow-start` / `flow-end` following the fill direction. Targets
   `alignment/column-fill-reverse-justify-items-indefinite-size-001`,
   `alignment/column-align-items-017`.
+  Done: `AlignItems::FlowStart` / `FlowEnd` parse (`align-items`, `align-self`,
+  `justify-items`, `justify-self`, `place-items`) and compute; `layout_lanes` resolves them
+  along the lane direction (`track-reverse`) for `justify-*` and the fill (`fill-reverse`)
+  for `align-*`, and `lanes_align` moves an item with empty space after it in the stacking
+  axis (before a spanning item, or the last item of a lane, whose container reaches the
+  farthest flow end of the last items of all lanes; the gutter belongs to the item after
+  it; an auto block margin keeps the item in place; the pass is charged to
+  `MAX_GRID_WORK`). A grid or lane item now honors an intrinsic `width` / `min-width` /
+  `max-width` keyword (the test's `width: min-content`), and `justify-items` / `justify-self`
+  place the item in its lane. Both target tests pass, and so do
+  `abspos/column-grid-lanes-oof-align-content-002`,
+  `alignment/column-fill-reverse-align-content-001` and two further grid-lanes tests.
+  Unit tests in `lode-layout/src/tests/grid_lanes.rs` (lane alignment, the last item,
+  an item before a spanning item, both reversed directions, auto margins, 3000 items over
+  10 000 lanes) and e2e tests in `crates/lodestone/tests/grid_lanes.rs`.
 - [ ] Follow-ups from wave 40, part 5d-2d: column lanes `dense` packing and the out-of-flow static
   position in the stacking axis. Targets `alignment/column-dense-packing-align-items-multi-span-003`,
   `alignment/column-fill-reverse-align-content-001`,

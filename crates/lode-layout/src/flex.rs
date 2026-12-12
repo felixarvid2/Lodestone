@@ -80,6 +80,8 @@
 //! - Baseline alignment applies in rows only (a column falls back to `flex-start`); an item
 //!   without a baseline of its own uses the bottom of its border box. `last baseline` does not
 //!   exist.
+//! - `flow-start` / `flow-end` are invalid on a flex container (CSS Grid 3 §6.2); they act as
+//!   `flex-start` / `flex-end`.
 //! - The first baseline of a flex container is that of its first baseline-aligned item, else of
 //!   its first item.
 
@@ -163,7 +165,7 @@ pub(crate) fn static_fractions(container: &ComputedStyle, child: &ComputedStyle)
     let start_left = if wrap_reverse { rtl } else { !rtl };
     let cross = match child.align_self.unwrap_or(container.align_items) {
         AlignItems::Center => 0.5,
-        AlignItems::FlexEnd => {
+        AlignItems::FlexEnd | AlignItems::FlowEnd => {
             if row {
                 if wrap_reverse { 0.0 } else { 1.0 }
             } else if start_left {
@@ -190,8 +192,11 @@ pub(crate) fn static_fractions(container: &ComputedStyle, child: &ComputedStyle)
                 0.0
             }
         }
-        // `stretch` and `baseline` fall back to `flex-start`.
-        AlignItems::FlexStart | AlignItems::Stretch | AlignItems::Baseline => {
+        // `stretch`, `baseline` and `flow-start` fall back to `flex-start`.
+        AlignItems::FlexStart
+        | AlignItems::FlowStart
+        | AlignItems::Stretch
+        | AlignItems::Baseline => {
             if row {
                 if wrap_reverse { 1.0 } else { 0.0 }
             } else if start_left {
@@ -689,12 +694,12 @@ fn plan_item(it: &mut Item, f: &Frame, offset: f32) -> Placement {
                     cross_offset = finite(f.line_cross - it.outer_cross());
                 }
             }
-            AlignItems::FlexStart => {
+            AlignItems::FlexStart | AlignItems::FlowStart => {
                 if f.flip {
                     cross_offset = free_cross;
                 }
             }
-            AlignItems::FlexEnd => {
+            AlignItems::FlexEnd | AlignItems::FlowEnd => {
                 if !f.flip {
                     cross_offset = free_cross;
                 }

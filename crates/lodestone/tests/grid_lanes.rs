@@ -1,5 +1,6 @@
 //! End to end: `grid-lanes` containers in column lanes (CSS Grid 3 §4) through parse, cascade,
-//! layout and paint, in particular `fit-tolerance` choosing the lane of an auto item.
+//! layout and paint, in particular `fit-tolerance` choosing the lane of an auto item and the
+//! item alignment of the two axes (`flow-start` / `flow-end` included).
 
 use lodestone::{AllowAll, Engine, EngineConfig, Frame, Url, ViewConfig};
 
@@ -86,4 +87,72 @@ fn infinite_places_the_items_strictly_in_order() {
     );
     assert_eq!(bounds(&f, RED), Some((0, 99, 0, 99)));
     assert_eq!(bounds(&f, BLUE), Some((0, 99, 100, 109)));
+}
+
+#[test]
+fn justify_items_align_the_item_in_its_lane() {
+    let body = |j: &str| {
+        format!(
+            "<div style='display:grid-lanes;grid-lanes-direction:column;width:300px;\
+             grid-template-columns:repeat(3,100px);justify-items:{j}'>\
+             <div style='width:20px;height:20px;background:#f00'></div></div>"
+        )
+    };
+    assert_eq!(
+        bounds(&render(&body("start"), 40), RED),
+        Some((0, 19, 0, 19))
+    );
+    assert_eq!(
+        bounds(&render(&body("center"), 40), RED),
+        Some((40, 59, 0, 19))
+    );
+    assert_eq!(
+        bounds(&render(&body("end"), 40), RED),
+        Some((80, 99, 0, 19))
+    );
+}
+
+#[test]
+fn a_min_content_item_is_not_stretched() {
+    // `width: min-content` is the width of the longest word, not the lane's, so `end` puts
+    // the item's end at the lane's end while the item stays narrower than the lane.
+    let body = "<div style='display:grid-lanes;grid-lanes-direction:column;width:200px;\
+        grid-template-columns:repeat(2,100px);justify-items:end'>\
+        <div style='width:min-content;height:20px;background:#f00'>mmmmmm</div></div>";
+    let (x0, x1, _, _) = bounds(&render(body, 40), RED).expect("the item is painted");
+    assert_eq!(x1, 99);
+    assert!(x0 > 0, "the item fills the lane ({x0}..{x1})");
+}
+
+#[test]
+fn flow_start_follows_the_fill_direction() {
+    // Two 100px lanes in a 100px box stacked from the block end. The red item (lane 1, 40px)
+    // is the last of its lane and 24px short of lane 2's last item (64px), so `flow-start`
+    // (the block end) keeps it at the bottom while `flow-end` moves it up by 24px.
+    let body = |a: &str| {
+        format!(
+            "<div style='display:grid-lanes;grid-lanes-direction:column fill-reverse;\
+             width:200px;height:100px;grid-template-columns:repeat(2,100px);\
+             row-gap:4px;align-items:{a}'>\
+             <div style='height:40px;background:#f00'></div>\
+             <div style='height:20px'></div><div style='height:40px'></div></div>"
+        )
+    };
+    assert_eq!(
+        bounds(&render(&body("flow-start"), 120), RED),
+        Some((0, 99, 60, 99))
+    );
+    assert_eq!(
+        bounds(&render(&body("flow-end"), 120), RED),
+        Some((0, 99, 36, 75))
+    );
+    // `start` / `end` stay on their physical edge: the block start is the flow end.
+    assert_eq!(
+        bounds(&render(&body("start"), 120), RED),
+        Some((0, 99, 36, 75))
+    );
+    assert_eq!(
+        bounds(&render(&body("end"), 120), RED),
+        Some((0, 99, 60, 99))
+    );
 }

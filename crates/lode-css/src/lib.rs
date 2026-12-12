@@ -708,7 +708,11 @@ pub enum JustifyContent {
 
 /// `align-items` / `align-self` (CSS Flexbox 1 §8.3; `normal` computes to `Stretch`).
 /// `first baseline` is accepted as `baseline`; `last baseline`, `self-start` and `self-end`
-/// are not supported (invalid).
+/// are not supported (invalid). `flow-start` / `flow-end` (CSS Box Alignment 3 §4.1) follow
+/// the placement direction of a `grid-lanes` container (CSS Grid 3 §6.2 / §6.4): in the grid
+/// axis the lanes (`track-reverse`), in the stacking axis the fill (`fill-reverse`). Elsewhere
+/// they act as `start` / `end` (a flex container, where they are invalid, as `flex-start` /
+/// `flex-end`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum AlignItems {
     #[default]
@@ -719,6 +723,8 @@ pub enum AlignItems {
     Baseline,
     Start,
     End,
+    FlowStart,
+    FlowEnd,
 }
 
 /// The computed `flex-basis` (CSS Flexbox 1 §7.2.3). `min-content`, `max-content`,
