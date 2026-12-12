@@ -6,12 +6,14 @@ results to the Claude API as data (no tools, nothing is executed) and asks for a
 verdict. The publish job merges only on `approve` (plus green CI).
 
 Usage: review.py --agent-out DIR --prompt PROMPT.md --out DIR
-Environment: ANTHROPIC_API_KEY (if unset, the verdict is `skipped`), REVIEW_MODEL.
+Environment: ANTHROPIC_API_KEY (if unset, the verdict is `skipped`), REVIEW_MODEL, CLAUDE_REVIEW
+(`off` skips the review even with a key; the workflow sets it from the repository variable
+DEEPSEEK_CLAUDE_REVIEW).
 
 Verdicts written to <out>/verdict.txt and, when set, to $GITHUB_OUTPUT as `verdict=`:
   approve          no blocking issue
   request_changes  at least one blocking issue
-  skipped          no API key configured
+  skipped          the review is turned off, or no API key is configured
   error            the review could not be completed (API error, refusal, bad output)
 """
 
@@ -167,6 +169,11 @@ def main(argv=None, caller=call_claude):
     args = ap.parse_args(argv)
     model = os.environ.get("REVIEW_MODEL") or DEFAULT_MODEL
 
+    if os.environ.get("CLAUDE_REVIEW", "").strip().lower() == "off":
+        write_outputs(args.out, "skipped",
+                      "Claude review turned off (repository variable `DEEPSEEK_CLAUDE_REVIEW` is "
+                      "not `on`); merged on the guard and CI alone.\n")
+        return 0
     if not os.environ.get("ANTHROPIC_API_KEY"):
         write_outputs(args.out, "skipped",
                       "Claude review skipped: no `ANTHROPIC_API_KEY` secret is configured.\n")

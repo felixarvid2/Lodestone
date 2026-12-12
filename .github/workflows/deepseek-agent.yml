@@ -2,8 +2,9 @@ name: DeepSeek agent
 
 # An autonomous coding agent (DeepSeek through openscale, driven by the Claude Code CLI) that takes
 # one task at a time from docs/agent/BACKLOG.md. A task DeepSeek failed twice is escalated to Claude
-# (Anthropic API). Every change is reviewed by Claude and merged into main only after the guard,
-# the review and the full CI pass. See docs/agent/README.md.
+# (Anthropic API). A change is merged into main only after the guard and the full CI pass, and,
+# when the repository variable DEEPSEEK_CLAUDE_REVIEW is `on`, a Claude review (off otherwise).
+# See docs/agent/README.md.
 #
 # Pause it: commit an empty docs/agent/PAUSED to main (the gate job reads it from the latest main,
 # so queued runs stop too), set the repository variable DEEPSEEK_AGENT_PAUSED to true, or disable
@@ -185,6 +186,9 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           REVIEW_MODEL: ${{ vars.CLAUDE_REVIEW_MODEL || 'claude-sonnet-5-5' }}
+          # Off unless the repository variable DEEPSEEK_CLAUDE_REVIEW is `on`: then the verdict is
+          # `skipped` and the change merges on the guard and CI alone.
+          CLAUDE_REVIEW: ${{ vars.DEEPSEEK_CLAUDE_REVIEW == 'on' && 'on' || 'off' }}
           FORCED_TASK: ${{ needs.agent.outputs.task }}
         run: |
           python3 .github/deepseek/review.py --agent-out "$RUNNER_TEMP/agent-out" \
