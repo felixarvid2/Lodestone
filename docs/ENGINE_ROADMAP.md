@@ -236,10 +236,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   text-align, white-space. **Implemented** (minimal scope).
   - Lengths are clamped to ±1e7 px; font-size is limited to 0..=10 000 px.
   - `display: grid | inline-grid` lay out as grid containers (Layout, "Grid"); `display: grid-lanes |
-    inline-grid-lanes` (CSS Grid 3) parse and compute, but a `grid-lanes` container lays out as a block
-    container for now (the lanes are not implemented; see the backlog); `grid-lanes-direction: [ row |
-    column ] || track-reverse || fill-reverse` and `fit-tolerance: normal | infinite |
-    <length-percentage [0,∞]>` parse and compute and are not used by layout yet; `display: flow-root` is a block that establishes a block formatting context; `display: contents` generates no box (the children and the `::before` / `::after` text take part in the parent's layout; computes to `none` behaviour on `br`, `img`, form controls, `iframe`, media, `canvas`, `meter`, `progress`, `hr`, `wbr`; on the root it is `block`); multi-keyword `display` (`block flow`, `inline flex`, `flow-root list-item`, ...) maps to the legacy values, while `run-in`, `ruby` and `inline list-item` are invalid (not supported); `inline-block`, `inline-flex`, `inline-grid` and `inline-table` are atomic
+    inline-grid-lanes` (CSS Grid 3) lay out in column lanes when their grid axis is the inline axis
+    (shortest-lane placement with spans and `track-reverse`, `fill-reverse` and `align-content`;
+    `grid-lanes-direction: [ row | column ] || track-reverse || fill-reverse`), and a `grid-lanes`
+    container in row lanes lays out as a block container for now (part 5d-3; see the backlog);
+    `fit-tolerance` parses and computes and is not used by layout yet (part 5d-2b); `display: flow-root` is a block that establishes a block formatting context; `display: contents` generates no box (the children and the `::before` / `::after` text take part in the parent's layout; computes to `none` behaviour on `br`, `img`, form controls, `iframe`, media, `canvas`, `meter`, `progress`, `hr`, `wbr`; on the root it is `block`); multi-keyword `display` (`block flow`, `inline flex`, `flow-root list-item`, ...) maps to the legacy values, while `run-in`, `ruby` and `inline list-item` are invalid (not supported); `inline-block`, `inline-flex`, `inline-grid` and `inline-table` are atomic
     inlines (see Layout). `table`, `inline-table` and the
     `table-*` values (row groups, header / footer groups, row, column (group), cell, caption) are
     their own computed values (Layout, Tables); `border-spacing` (one or two non-negative lengths,
@@ -1065,7 +1066,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   follows CSS Grid 1 §11 (spanning items by span, flexible tracks, fr expansion, stretch of `auto`
   tracks); percentage tracks of an indefinite size behave as `auto`. Simplifications are listed in the
   module doc (`align-items: baseline` shares first baselines per start row, `last baseline` and `justify-*: baseline` are invalid, overflow alignment is unsafe, no `fit-content()`, and no masonry
-  (`grid-lanes` lays out as a block container for now, not as a grid); a row subgrid's items take no part in its start row's first-baseline group, and a subgrid
+  (a `grid-lanes` container in column lanes is laid out; row lanes, `dense`, `fit-tolerance` ties and
+  the item alignment are backlog parts 5d-2b to 5d-3); a row subgrid's items take no part in its start row's first-baseline group, and a subgrid
   outside a grid parent is a plain grid; auto repeats need fixed sizes and count once without a definite size;
   `span <name>` without a definite other side counts plain tracks). Caps: 1000 template tracks and line names,
   1000 area rows / columns / names, line numbers clamped to ±10 000, 10 000 tracks per axis, 4 000 000 work units,

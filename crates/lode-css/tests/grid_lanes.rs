@@ -1,6 +1,6 @@
 //! Grid lanes (CSS Grid 3): the `grid-lanes` display keywords, `grid-lanes-direction` and
-//! `fit-tolerance`. Parsing, invalid values and the cascade. The layout of a `grid-lanes`
-//! container is not implemented yet (it lays out as a block container).
+//! `fit-tolerance`. Parsing, invalid values and the cascade, and which container is a grid
+//! container (column lanes) rather than a block container (row lanes, not laid out yet).
 
 use lode_css::*;
 use lode_dom::{Attribute, Document, NodeId};
@@ -47,6 +47,38 @@ fn display_grid_lanes() {
             "{position}"
         );
     }
+}
+
+#[test]
+fn a_grid_lanes_container_in_column_lanes_is_a_grid_container() {
+    let column = |css: &str| one(&format!("display: grid-lanes; {css}")).is_column_lanes();
+    // `normal` takes the grid axis from the templates: only the rows having tracks means row
+    // lanes, so a container without templates has column lanes (CSS Grid 3).
+    assert!(column(""));
+    assert!(column("grid-template-columns: 10px"));
+    assert!(!column("grid-template-rows: 10px"));
+    assert!(column(
+        "grid-template-rows: 10px; grid-template-columns: 10px"
+    ));
+    assert!(column("grid-template-columns: repeat(auto-fill, 10px)"));
+    // A subgrid template counts as tracks (its parent supplies them).
+    assert!(!column("grid-template-rows: subgrid"));
+    assert!(column("grid-template-columns: subgrid"));
+    // `grid-lanes-direction` overrides the templates.
+    assert!(column(
+        "grid-template-rows: 10px; grid-lanes-direction: column"
+    ));
+    assert!(!column(
+        "grid-template-columns: 10px; grid-lanes-direction: row"
+    ));
+    // An atomic inline container is in column lanes too, and both lay out as grids.
+    assert!(one("display: inline-grid-lanes").is_column_lanes());
+    assert!(one("display: inline-grid-lanes").is_grid_layout());
+    assert!(one("display: grid-lanes").is_grid_layout());
+    assert!(one("display: grid").is_grid_layout());
+    assert!(!one("display: grid-lanes; grid-template-rows: 10px").is_grid_layout());
+    assert!(!one("display: block; grid-template-columns: 10px").is_column_lanes());
+    assert!(!one("display: block; grid-template-columns: 10px").is_grid_layout());
 }
 
 #[test]

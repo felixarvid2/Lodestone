@@ -1693,7 +1693,7 @@ fn area_default_is_empty() {
 }
 
 /// Runs `build` on a 2 MiB stack (nesting must not overflow) and returns the time it took.
-fn on_small_stack(build: impl FnOnce() -> Doc + Send + 'static) -> std::time::Duration {
+pub(super) fn on_small_stack(build: impl FnOnce() -> Doc + Send + 'static) -> std::time::Duration {
     let handle = std::thread::Builder::new()
         .stack_size(2 * 1024 * 1024)
         .spawn(move || {

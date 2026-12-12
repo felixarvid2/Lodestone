@@ -52,6 +52,7 @@ mod font_size_adjust;
 mod forms;
 mod generated;
 mod grid_baseline;
+mod grid_lanes;
 mod grid_part2;
 mod grid_subgrid;
 mod grid_tests;
@@ -3510,6 +3511,8 @@ fn maximum_nesting_fits_in_a_two_mib_stack() {
         Display::InlineFlex,
         Display::Grid,
         Display::InlineGrid,
+        Display::GridLanes,
+        Display::InlineGridLanes,
         Display::Block,
         Display::Table,
         Display::InlineTable,

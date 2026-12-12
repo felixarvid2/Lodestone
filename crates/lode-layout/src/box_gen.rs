@@ -18,9 +18,10 @@
 //!   is the list of its flex items: each element child (blockified), and one anonymous block per
 //!   contiguous run of text. `inline-flex` is atomic like `inline-block`. A grid container
 //!   (`grid`, `inline-grid`; see [`crate::grid`]) generates its grid items exactly the same way.
-//!   A `grid-lanes` container (`grid-lanes`, `inline-grid-lanes`; CSS Grid 3) generates a block
-//!   container for now: its lanes are not implemented, so `grid-lanes` lays out like `block` and
-//!   `inline-grid-lanes` like `inline-block`.
+//!   A `grid-lanes` container (`grid-lanes`, `inline-grid-lanes`; CSS Grid 3) whose grid axis is
+//!   the inline axis (`is_column_lanes`) generates its grid items like a grid container; the other
+//!   ones generate a block container for now: their row lanes are not implemented (part 5d-3), so
+//!   they lay out like `block` and `inline-block`.
 //! - Tables (CSS 2.1 §17.2.1): `table`, `inline-table`, the row groups, rows and cells generate boxes
 //!   whose children are fixed up while the tree is built ([`fix_children`]): children that are
 //!   not proper for their parent (a cell directly in a table, text in a row, ...) are wrapped
@@ -437,6 +438,11 @@ impl Builder<'_> {
             Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid => {
                 return self.flex_container(kind, el, style, depth);
             }
+            // A column lanes container has grid items like a grid container; one in row lanes
+            // falls through and lays out as a block container (part 5d-3).
+            Display::GridLanes | Display::InlineGridLanes if style.is_column_lanes() => {
+                return self.flex_container(kind, el, style, depth);
+            }
             Display::Table | Display::InlineTable => {
                 return self.table_box(kind, el, style, depth, Level::Table);
             }
@@ -842,6 +848,7 @@ impl Builder<'_> {
                     node.style.display = match node.style.display {
                         Display::InlineFlex => Display::Flex,
                         Display::InlineGrid => Display::Grid,
+                        Display::InlineGridLanes => Display::GridLanes,
                         _ => Display::Block,
                     };
                     items.push(node);
@@ -875,6 +882,7 @@ impl Builder<'_> {
             Display::Inline | Display::InlineBlock => Display::Block,
             Display::InlineFlex => Display::Flex,
             Display::InlineGrid => Display::Grid,
+            Display::InlineGridLanes => Display::GridLanes,
             Display::InlineTable => Display::Table,
             Display::TableRowGroup
             | Display::TableHeaderGroup
@@ -992,6 +1000,60 @@ impl Builder<'_> {
         }))
     }
 
+    /// The generated text of `el`'s pseudo-element `ps` as the one (anonymous) flex or grid
+    /// item of its container.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn generated_items(
+        &self,
+        el: NodeId,
+        which: PseudoElement,
+        ps: &ComputedStyle,
+        alpha: f32,
+        parent_style: &ComputedStyle,
+        run: &impl Fn(f32) -> Vec<Child>,
+        out: &mut Vec<Child>,
+    ) {
+        let mut items = Vec::new();
+        let mut pending = run(1.0)
+            .into_iter()
+            .filter_map(|c| match c {
+                Child::Inline(i) => Some(i),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        flush_anonymous(&mut pending, &mut items, ps, self.doc);
+        let mut node = BoxNode {
+            first_line: None,
+            kind: BoxKind::Block,
+            node: None,
+            order: self.pseudo_order(el, which),
+            style: boxed_clone(ps),
+            content: BoxContent::Blocks(items),
+            abs: Vec::new(),
+            extra: None,
+            inline_relative: None,
+        };
+        if matches!(
+            ps.display,
+            Display::Flex | Display::Grid | Display::GridLanes
+        ) {
+            out.push(if is_out_of_flow(ps) {
+                Child::Abs(node)
+            } else {
+                Child::Block(node)
+            });
+        } else {
+            node.kind = BoxKind::InlineBlock;
+            node.style.opacity = ps.opacity.clamp(0.0, 1.0) * alpha;
+            out.push(Child::Inline(InlineItem::Atomic(Box::new(AtomicItem {
+                node,
+                wrap: parent_style.wraps(),
+                intrinsic: Cell::new(None),
+            }))));
+        }
+    }
+
     /// For a closed `<details>` (HTML §15.5.4 "The details and summary elements"): `Some(summary)`
     /// where `summary` is its first `summary` child, the only child that generates boxes (the
     /// slot model of the spec: the summary slot is rendered, the content slot is not, as if it
@@ -1039,8 +1101,9 @@ impl Builder<'_> {
                         // No box: the children (and `::before` / `::after`) are laid out as
                         // children of `parent`, with the contents element's inherited style.
                         Display::Contents => self.collect(c, cs, alpha, depth + 1, out),
-                        // A `grid-lanes` container is a block container for now: its lanes
-                        // are not implemented (see the roadmap).
+                        // A `grid-lanes` container in row lanes is a block container for
+                        // now (part 5d-3); one in column lanes was generated by
+                        // `container` like a grid container.
                         Display::Block | Display::FlowRoot | Display::GridLanes => {
                             self.push_block(c, cs, depth + 1, None, out);
                         }
@@ -1246,6 +1309,11 @@ impl Builder<'_> {
             Display::None => {}
             // The generated content is a text run in the parent (CSS Display 3 §2.5).
             Display::Contents => out.extend(run(alpha)),
+            // A generated column lanes container has grid items like a grid container; one in
+            // row lanes is a block box (it lays out as a block container, part 5d-3).
+            Display::GridLanes if ps.is_column_lanes() => {
+                self.generated_items(el, which, ps, alpha, parent_style, &run, out);
+            }
             Display::Block
             | Display::FlowRoot
             | Display::GridLanes
@@ -1316,42 +1384,7 @@ impl Builder<'_> {
                 }))));
             }
             Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid => {
-                // The generated text is the container's one (anonymous) flex or grid item.
-                let mut items = Vec::new();
-                let mut pending = run(1.0)
-                    .into_iter()
-                    .filter_map(|c| match c {
-                        Child::Inline(i) => Some(i),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>();
-                flush_anonymous(&mut pending, &mut items, ps, self.doc);
-                let mut node = BoxNode {
-                    first_line: None,
-                    kind: BoxKind::Block,
-                    node: None,
-                    order: self.pseudo_order(el, which),
-                    style: boxed_clone(ps),
-                    content: BoxContent::Blocks(items),
-                    abs: Vec::new(),
-                    extra: None,
-                    inline_relative: None,
-                };
-                if matches!(ps.display, Display::Flex | Display::Grid) {
-                    out.push(if is_out_of_flow(ps) {
-                        Child::Abs(node)
-                    } else {
-                        Child::Block(node)
-                    });
-                } else {
-                    node.kind = BoxKind::InlineBlock;
-                    node.style.opacity = ps.opacity.clamp(0.0, 1.0) * alpha;
-                    out.push(Child::Inline(InlineItem::Atomic(Box::new(AtomicItem {
-                        node,
-                        wrap: parent_style.wraps(),
-                        intrinsic: Cell::new(None),
-                    }))));
-                }
+                self.generated_items(el, which, ps, alpha, parent_style, &run, out);
             }
             Display::Inline => {
                 let a = alpha * ps.opacity.clamp(0.0, 1.0);
