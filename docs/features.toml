@@ -321,7 +321,7 @@ demo = "grid"
 [[category.feature]]
 name = "Grid lanes"
 status = "partial"
-note = "`display: grid-lanes | inline-grid-lanes` (CSS Grid 3), `grid-lanes-direction: [ row | column ] || track-reverse || fill-reverse` (`normal` picks the grid axis from the templates) and `fit-tolerance: normal | infinite | <length-percentage [0,∞]>` (a percentage of the grid-axis content size; `normal` is `1em`) parse and compute. The lanes themselves are not laid out yet: a `grid-lanes` container generates a block container (like `block`), so the items stack as blocks, and `inline-grid-lanes` is atomic like `inline-block`. Not done: lane placement (shortest lane, `fit-tolerance` ties, `dense`), stacking-axis placement and gaps, `align-content` / `justify-content` on the stacking axis, `align-items` / `justify-items` `flow-start` / `flow-end`, lane track sizing, subgrids and baselines"
+note = "`display: grid-lanes | inline-grid-lanes` (CSS Grid 3), `grid-lanes-direction` and `fit-tolerance` parse and compute. Column lanes (the grid axis is the inline axis) are laid out: lanes are the grid columns, items go into the shortest lane (`fit-tolerance` ties, spans, definite `grid-column`, `track-reverse`), stack at their own heights with the row gap, `fill-reverse` stacks from the block end and `align-content` moves the block. Not done: row lanes (laid out as a block container), `dense`, `flow-start` / `flow-end`, stacking-axis alignment, sizing lanes from their final items, subgrids and baselines"
 demo = "grid"
 
 [[category.feature]]

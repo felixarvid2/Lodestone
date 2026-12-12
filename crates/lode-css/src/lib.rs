@@ -2602,6 +2602,32 @@ impl ComputedStyle {
         }
     }
 
+    /// Whether this is a `grid-lanes` container laid out in column lanes (CSS Grid 3 §"Orienting
+    /// Grid Lanes Layout"): the grid axis is the inline axis, from `grid-lanes-direction: column`
+    /// or, for `normal`, unless `grid-template-rows` has tracks and `grid-template-columns` has
+    /// none. Row lanes are not laid out yet; they lay out as a block container.
+    pub fn is_column_lanes(&self) -> bool {
+        matches!(self.display, Display::GridLanes | Display::InlineGridLanes)
+            && match self.grid_lanes_direction.axis {
+                LanesAxis::Column => true,
+                LanesAxis::Row => false,
+                LanesAxis::Normal => {
+                    !(self.grid_template_columns.is_empty()
+                        && self
+                            .grid_columns_extra
+                            .as_ref()
+                            .is_none_or(|e| e.repeat.is_none())
+                        && !self.grid_template_rows.is_empty())
+                }
+            }
+    }
+
+    /// Whether the box lays out its children as a grid: a grid container or a `grid-lanes`
+    /// container in column lanes (see [`Self::is_column_lanes`]).
+    pub fn is_grid_layout(&self) -> bool {
+        matches!(self.display, Display::Grid | Display::InlineGrid) || self.is_column_lanes()
+    }
+
     /// Whether this is a multi-column container (CSS Multicol 1 §2): `column-count` or
     /// `column-width` is not `auto`.
     pub fn is_multicol(&self) -> bool {

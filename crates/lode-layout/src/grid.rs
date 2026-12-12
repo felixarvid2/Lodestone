@@ -138,9 +138,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use lode_css::{
-    AlignContent, AlignItems, ComputedStyle, Display, Gap, GridAutoFlow, GridLine, GridPlacement,
-    GridTemplateAreas, JustifyContent, LengthPercentage, LengthPercentageAuto, MAX_GRID_SPAN,
-    MAX_GRID_TEMPLATE_TRACKS, TemplateExtra, TrackBreadth, TrackSize,
+    AlignContent, AlignItems, ComputedStyle, Display, FitTolerance, Gap, GridAutoFlow, GridLine,
+    GridPlacement, GridTemplateAreas, JustifyContent, LengthPercentage, LengthPercentageAuto,
+    MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, TemplateExtra, TrackBreadth, TrackSize,
 };
 
 use crate::LayoutBox;
@@ -2052,6 +2052,42 @@ fn stretches_rows(cs: &ComputedStyle) -> bool {
     cs.align_content == AlignContent::Stretch
 }
 
+/// CSS Grid 3 §"Grid Lanes Layout": the first lane of the run of `span` lanes that an auto-placed
+/// item goes into. `ends` are the used stacking-axis extents of the lanes (a lane's items and
+/// the gaps after them); the shortest run (the tallest lane in it counts) wins, and every run
+/// within `tolerance` of it ties, the first of those winning: the first lane, or the last one
+/// when the lanes run `reverse`d. Looking at every run costs `lanes * span`, which is charged to
+/// `work`; once that is spent the item takes the first run without looking.
+fn pick_lane_run(
+    ends: &[f32],
+    span: usize,
+    tolerance: f32,
+    reverse: bool,
+    work: &mut usize,
+) -> usize {
+    let n = ends.len();
+    if n == 0 {
+        return 0;
+    }
+    let span = span.clamp(1, n);
+    let count = n - span + 1;
+    let first = if reverse { count - 1 } else { 0 };
+    let cost = count.saturating_mul(span);
+    if cost > *work {
+        return first;
+    }
+    *work -= cost;
+    let run = |s: usize| ends[s..s + span].iter().fold(0.0f32, |m, &e| m.max(e));
+    let shortest = (0..count).map(run).fold(f32::INFINITY, f32::min);
+    let limit = shortest + non_negative(tolerance) + 0.001;
+    let mut order: Box<dyn Iterator<Item = usize>> = if reverse {
+        Box::new((0..count).rev())
+    } else {
+        Box::new(0..count)
+    };
+    order.find(|&s| run(s) <= limit).unwrap_or(first)
+}
+
 /// The explicit grids of both axes of a grid container (`col_avail` / `row_avail` are the sizes
 /// that auto repeats fill, when definite).
 fn grid_templates(
@@ -2126,6 +2162,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let cbw = area.width;
         let rtl = cs.direction == lode_css::Direction::Rtl;
         let mut setup = self.grid_setup(container, boxes, &container.abs, cs, area);
+        if cs.is_column_lanes() {
+            return self.layout_lanes(setup, cs, area);
+        }
         {
             let env = SubgridEnv {
                 col_lines: &setup.col_lines,
@@ -2169,6 +2208,138 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             &mut out,
             (&setup.col_sizes, &setup.col_pos),
             (&rows.sizes, &rows.pos),
+            area,
+            (child_cb, rtl),
+            &env,
+        );
+        out
+    }
+
+    /// CSS Grid 3 §"Grid Lanes Layout" for column lanes: the lanes are the columns of the
+    /// explicit grid (sized by [`Self::grid_setup`] like grid columns); the items are placed in
+    /// order, each into the shortest run of lanes (see [`pick_lane_run`]) or at its definite
+    /// `grid-column`, and stacked in the block axis at their own heights below the items already
+    /// in the lanes they span, with the row gap between them. The items are then aligned and laid
+    /// out by the grid place pass, each in an "area" that is its own margin box.
+    #[inline(never)]
+    fn layout_lanes<'b>(
+        &self,
+        mut setup: Box<GridSetup<'b>>,
+        cs: &ComputedStyle,
+        area: FlexArea,
+    ) -> FlexOutput<'b> {
+        let cbw = area.width;
+        let rtl = cs.direction == lode_css::Direction::Rtl;
+        let lanes = setup.col_sizes.len();
+        let row_gap = setup.gaps.1;
+        let dir = cs.grid_lanes_direction;
+        let tolerance = match cs.fit_tolerance {
+            FitTolerance::Normal => non_negative(cs.font_size),
+            FitTolerance::Infinite => 0.0,
+            FitTolerance::Size(lp) => resolve_lp(lp, cbw),
+        };
+        let env = SubgridEnv {
+            col_lines: &setup.col_lines,
+            row_lines: &setup.row_lines,
+            lead: setup.lead,
+            gaps: setup.gaps,
+            rtl,
+        };
+        let mut ends = vec![0.0f32; lanes];
+        let mut work = MAX_GRID_WORK;
+        let count = setup.items.len();
+        let mut ys = Vec::with_capacity(count);
+        let mut hs = Vec::with_capacity(count);
+        for (i, it) in setup.items.iter_mut().enumerate() {
+            if lanes == 0 {
+                break;
+            }
+            let (start, span) = match resolve_axis(&it.node.style.grid_column, &setup.col_lines) {
+                Axis::Definite { .. } => {
+                    let span = it.area.cols.clamp(1, lanes);
+                    (it.area.col.min(lanes - span), span)
+                }
+                Axis::Auto { span } => {
+                    let span = span.clamp(1, lanes);
+                    (
+                        pick_lane_run(&ends, span, tolerance, dir.track_reverse, &mut work),
+                        span,
+                    )
+                }
+            };
+            it.area = Area {
+                col: start,
+                cols: span,
+                row: i,
+                rows: 1,
+            };
+            self.grid_measure_item(it, &setup.col_sizes, &setup.col_pos, &env);
+            let h = finite(it.natural + it.pv + it.margin_sum(0, 2));
+            let run = &mut ends[start..start + span];
+            let y = run.iter().fold(0.0f32, |m, &e| m.max(e));
+            run.fill(finite(y + h + row_gap));
+            ys.push(y);
+            hs.push(h);
+        }
+        let used = ends.iter().fold(0.0f32, |m, &e| m.max(e));
+        let total = if count == 0 || lanes == 0 {
+            0.0
+        } else {
+            non_negative(used - row_gap)
+        };
+        let height = match area.height {
+            Some(h) => non_negative(h),
+            None => total
+                .min(area.max_height.unwrap_or(f32::INFINITY))
+                .max(area.min_height),
+        };
+        // `align-content` moves the block of lanes as a whole; `fill-reverse` stacks every lane
+        // from the end of that block.
+        let lead =
+            distributed_offsets(&[total], 0.0, distribute_of_align(cs.align_content), height)
+                .first()
+                .copied()
+                .unwrap_or(0.0);
+        for (y, h) in ys.iter_mut().zip(&hs) {
+            *y = finite(
+                lead + if dir.fill_reverse {
+                    total - (*y + h)
+                } else {
+                    *y
+                },
+            );
+        }
+        let child_cb = ContainingBlock {
+            x: area.x,
+            width: cbw,
+            height: area.height,
+            rtl: false,
+        };
+        // The static position and the grid area of an out-of-flow child span the lanes it
+        // names (columns) and the whole container (rows).
+        let abs_lines: Vec<[Option<usize>; 4]> = setup
+            .abs_lines
+            .iter()
+            .map(|&[c0, c1, _, _]| [c0, c1, None, None])
+            .collect();
+        let mut out = FlexOutput {
+            children: Vec::with_capacity(count),
+            height,
+            first_baseline: None,
+            abs: Vec::new(),
+            abs_areas: grid_abs_areas(
+                &abs_lines,
+                (&setup.col_sizes, &setup.col_pos),
+                (&[height], &[0.0]),
+                area,
+                rtl,
+            ),
+        };
+        self.grid_place_pass(
+            &mut setup.items,
+            &mut out,
+            (&setup.col_sizes, &setup.col_pos),
+            (&hs, &ys),
             area,
             (child_cb, rtl),
             &env,
@@ -2966,6 +3137,36 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         out
     }
 
+    /// Lays one item out at its used width (auto height) and records its row contribution.
+    #[inline(never)]
+    fn grid_measure_item(
+        &self,
+        it: &mut GItem<'_>,
+        col_sizes: &[f32],
+        col_pos: &[f32],
+        env: &SubgridEnv<'_>,
+    ) {
+        let (_, area_w) = extent(col_sizes, col_pos, it.area.col, it.area.cols);
+        it.width = used_width(it, area_w);
+        // The parent's columns are sized, so a column subgrid can already take them.
+        let ctx = self.item_subgrid_context(it, col_sizes, None, env);
+        let (size, m) =
+            self.with_subgrid(ctx, || self.measure_auto(it.node, it.width, area_w, None));
+        let natural = non_negative(size.height);
+        it.natural = natural;
+        it.row = row_contribution(&it.node.style, natural, it.pv, it.margin_sum(0, 2));
+        // First-baseline sharing (Box Alignment 3 §9.3): an item with `align-self: baseline`
+        // and no auto block margins joins the group of its start row. Without a baseline of
+        // its own it uses the bottom of its border box (as flex items do).
+        if it.align == AlignItems::Baseline && it.margins[0].is_some() && it.margins[2].is_some() {
+            it.base = Some(
+                size.baseline
+                    .map_or_else(|| finite(size.border_bottom), finite),
+            );
+        }
+        it.measured = m;
+    }
+
     /// Lays every item out at its used width (auto height) and records its row contributions.
     #[inline(never)]
     fn grid_measure_items(
@@ -2976,28 +3177,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         env: &SubgridEnv<'_>,
     ) {
         for it in items.iter_mut() {
-            let (_, area_w) = extent(col_sizes, col_pos, it.area.col, it.area.cols);
-            it.width = used_width(it, area_w);
-            // The parent's columns are sized, so a column subgrid can already take them.
-            let ctx = self.item_subgrid_context(it, col_sizes, None, env);
-            let (size, m) =
-                self.with_subgrid(ctx, || self.measure_auto(it.node, it.width, area_w, None));
-            let natural = non_negative(size.height);
-            it.natural = natural;
-            it.row = row_contribution(&it.node.style, natural, it.pv, it.margin_sum(0, 2));
-            // First-baseline sharing (Box Alignment 3 §9.3): an item with `align-self: baseline`
-            // and no auto block margins joins the group of its start row. Without a baseline of
-            // its own it uses the bottom of its border box (as flex items do).
-            if it.align == AlignItems::Baseline
-                && it.margins[0].is_some()
-                && it.margins[2].is_some()
-            {
-                it.base = Some(
-                    size.baseline
-                        .map_or_else(|| finite(size.border_bottom), finite),
-                );
-            }
-            it.measured = m;
+            self.grid_measure_item(it, col_sizes, col_pos, env);
         }
         // The largest baseline offset per start row; every member is shifted down to it, and its
         // row contribution grows by that shift so the row is tall enough (§11.5 "baseline-shared").

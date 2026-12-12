@@ -1803,7 +1803,7 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   <length-percentage [0,∞]>` (a negative `calc()` clamps to 0) parse, compute and inherit.
   A `grid-lanes` container generates a block container for now (a block box, not a grid), so
   the WPT grid-lanes tests keep rendering as blocks and the passing tests are unchanged.
-- [ ] Follow-ups from wave 40, part 5d-2: the column lanes layout. A `grid-lanes` container
+- [x] Follow-ups from wave 40, part 5d-2: the column lanes layout. A `grid-lanes` container
   whose grid axis is the inline axis (from `grid-lanes-direction: column`, else the templates)
   takes its lanes from `grid-template-columns` / `grid-auto-columns` (sized like grid columns),
   places each item into the shortest lane (`fit-tolerance` ties, spans, `dense`, and
@@ -1819,6 +1819,18 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   `alignment/column-dense-packing-align-items-multi-span-003`,
   `alignment/column-align-items-017`, `abspos/column-grid-lanes-oof-align-content-002` and
   `track-sizing/grid-lanes-track-sizing-span-row`.
+  Done (partly): a `grid-lanes` container in column lanes (`ComputedStyle::is_column_lanes`)
+  generates grid items and lays out through `grid.rs::layout_lanes`: lanes are the grid columns
+  (sized by the grid track sizing, with items counted at their ordinary auto-placement), each item
+  goes into the shortest run of lanes (`fit-tolerance` ties, spans, definite `grid-column`,
+  `track-reverse`) and stacks at its own height with the row gap; `fill-reverse` and
+  `align-content` act on the block of lanes. Not done, split into 5d-2b below: `dense`,
+  `flow-start` / `flow-end`, stacking-axis alignment, lane sizes from the final placement, and the
+  listed WPT targets were not checked.
+- [ ] Follow-ups from wave 40, part 5d-2b: the rest of column lanes: `flow-start` / `flow-end`
+  for `align-items` / `justify-items`, `dense` packing, stacking-axis alignment with a definite
+  item area, and sizing auto lanes from the items' final placement. Targets the WPT
+  `grid-lanes/alignment/column-*` tests.
 - [ ] Follow-ups from wave 40, part 5d-3: the row lanes layout (the grid axis is the block
   axis): lanes from `grid-template-rows` / `grid-auto-rows`, stacking in the inline axis,
   `align-items` / `align-self` in the lanes, `justify-content` / `justify-self` and

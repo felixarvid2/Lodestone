@@ -676,7 +676,7 @@ fn geometry(
     let max_h = stretch(k.max_height).or_else(|| hsize(style.max_height));
     let hsize = |v: LengthPercentageAuto| stretch(k.height).or_else(|| hsize(v));
     let is_flex = matches!(style.display, Display::Flex | Display::InlineFlex);
-    let is_grid = matches!(style.display, Display::Grid | Display::InlineGrid);
+    let is_grid = style.is_grid_layout();
     let is_table = style.display.is_table();
     // The block-axis intrinsic keywords take the content's block size, which a box whose block
     // size the block flow decides has (not a flex or grid item, a table box or cell, or a
@@ -1300,6 +1300,7 @@ fn avoids_floats(child: &BoxNode) -> bool {
     child.style.float == Float::None
         && (child.replaced().is_some()
             || establishes_bfc(&child.style)
+            || child.style.is_column_lanes()
             || matches!(
                 child.style.display,
                 Display::Flex | Display::Grid | Display::Table
