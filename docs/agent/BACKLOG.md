@@ -1803,7 +1803,7 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   <length-percentage [0,∞]>` (a negative `calc()` clamps to 0) parse, compute and inherit.
   A `grid-lanes` container generates a block container for now (a block box, not a grid), so
   the WPT grid-lanes tests keep rendering as blocks and the passing tests are unchanged.
-- [ ] Follow-ups from wave 40, part 5d-2: the column lanes layout. A `grid-lanes` container
+- [x] Follow-ups from wave 40, part 5d-2: the column lanes layout. A `grid-lanes` container
   whose grid axis is the inline axis (from `grid-lanes-direction: column`, else the templates)
   takes its lanes from `grid-template-columns` / `grid-auto-columns` (sized like grid columns),
   places each item into the shortest lane (`fit-tolerance` ties, spans, `dense`, and
@@ -1818,6 +1818,48 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   `alignment/column-fill-reverse-justify-items-indefinite-size-001`,
   `alignment/column-dense-packing-align-items-multi-span-003`,
   `alignment/column-align-items-017`, `abspos/column-grid-lanes-oof-align-content-002` and
+  `track-sizing/grid-lanes-track-sizing-span-row`.
+  Split into parts 5d-2a to 5d-2d below after failed attempts (#135, #136, #137, #139, #140):
+  most mapped `fit-tolerance: infinite` to a tolerance of 0 (the `FitTolerance::Infinite` doc
+  comment in `lode-css` said so until it was corrected), and others picked lanes with a greedy
+  walk, left the placement loops without a work cap, measured items twice, or gave an auto item
+  a lane range past the last lane.
+- [ ] Follow-ups from wave 40, part 5d-2a: column lanes placement and stacking only. Lanes from
+  `grid-template-columns` / `grid-auto-columns` (sized like grid columns); each auto item goes to
+  the lane run with the lowest running position (the largest running position of the lanes it
+  would span; a run never extends past the last lane), spans included, and `track-reverse`;
+  among runs at exactly that position it takes the first one at or after the auto-placement
+  cursor, else the first one, and the cursor then moves to the item's end line (CSS Grid 3
+  §4.4; an item with a definite lane leaves the cursor alone); items stack
+  in the block axis at their own heights with the gap between items of a lane, `fill-reverse`
+  from the block-end, and `align-content` moves the block as a whole. In this part every lane
+  ties by position only with `fit-tolerance: 0` semantics, and `normal` / lengths / `infinite`
+  are documented as not used yet. Bounds: charge every candidate run scan, every definite item's
+  span and every fill to the existing `MAX_GRID_WORK` counter (also after it runs out, so the
+  rest are placed in the first run without scanning), and measure each item once (at its final
+  lane width; a second measure only when the estimate width differs). Tests: placement,
+  spans, `track-reverse`, `fill-reverse`, a hostile robustness test with 10 000 lanes and many
+  items, and a nested `grid-lanes` test like `nested_stretching_grids_are_bounded`.
+- [ ] Follow-ups from wave 40, part 5d-2b: `fit-tolerance` in column lanes placement (CSS Grid 3).
+  Compute the minimum running position over the candidate runs first; the runs whose position
+  is `<= minimum + tolerance` tie, and the item takes the first of them (in lane order, after
+  `track-reverse`) at or after the auto-placement cursor, or the first of them if none is (CSS
+  Grid 3 §4.4); never a greedy walk. `normal` is `1em`; a percentage resolves against the
+  grid-axis content box size; `infinite` is an unbounded tolerance (§4.2: every run ties, so
+  items go strictly in order, each into the run at the cursor, wrapping to the first lane,
+  whatever the lane lengths; use `f32::INFINITY` and keep the comparison finite-safe), never
+  0. Tests: lanes at 100 / 70 / 40 with the cursor at the first lane and tolerance 35 pick the
+  70 lane; with `infinite`, three lanes and items 100, 10, 10, 10 px tall go to lanes 1, 2, 3,
+  1 (with `0` the fourth goes to lane 2); `normal`; a percentage.
+- [ ] Follow-ups from wave 40, part 5d-2c: column lanes item alignment: `justify-items` /
+  `justify-self` in the lane, `align-items` / `align-self` in the stacking axis, with
+  `flow-start` / `flow-end` following the fill direction. Targets
+  `alignment/column-fill-reverse-justify-items-indefinite-size-001`,
+  `alignment/column-align-items-017`.
+- [ ] Follow-ups from wave 40, part 5d-2d: column lanes `dense` packing and the out-of-flow static
+  position in the stacking axis. Targets `alignment/column-dense-packing-align-items-multi-span-003`,
+  `alignment/column-fill-reverse-align-content-001`,
+  `abspos/column-grid-lanes-oof-align-content-002` and
   `track-sizing/grid-lanes-track-sizing-span-row`.
 - [ ] Follow-ups from wave 40, part 5d-3: the row lanes layout (the grid axis is the block
   axis): lanes from `grid-template-rows` / `grid-auto-rows`, stacking in the inline axis,
