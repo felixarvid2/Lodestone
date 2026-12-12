@@ -3,7 +3,9 @@
 
 use super::grid_tests::*;
 use super::*;
-use lode_css::{Display, GridLine, GridPlacement, TemplateExtra};
+use lode_css::{
+    AutoRepeat, Display, GridLine, GridPlacement, GridTemplateAreas, NamedArea, TemplateExtra,
+};
 use std::sync::Arc;
 
 fn subgrid() -> Option<Arc<TemplateExtra>> {
@@ -700,4 +702,522 @@ fn a_column_subgrid_with_more_items_than_the_budget_stays_bounded() {
     let t = d.layout();
     near(rect(&t, items[0]), (0.0, 0.0, 10.0, 5.0));
     near(rect(&t, items[599]), (0.0, 2995.0, 10.0, 5.0));
+}
+
+#[test]
+fn a_row_subgrid_contributes_per_track_to_auto_parent_rows() {
+    // The parent's rows are `auto`, so they are sized by what a subgrid's items need in each
+    // track (§11.5 through the subgrid), not by the subgrid's whole intrinsic height (110px
+    // over both rows, i.e. 55px each).
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        gd(|s| {
+            // `start` keeps the `auto` rows at their content sizes (no stretching).
+            s.align_content = lode_css::AlignContent::Start;
+            s.grid_template_columns = vec![px(100.0)];
+            s.grid_template_rows = vec![auto(), auto()];
+        }),
+    );
+    let s = d.el(
+        c,
+        "div",
+        it(|s| {
+            subgrid_rows()(s);
+            s.grid_row = GridPlacement {
+                start: line(1),
+                end: span(2),
+            };
+        }),
+    );
+    let a = d.el(s, "div", item(100.0, 40.0));
+    let b = d.el(s, "div", item(100.0, 70.0));
+    let t = d.layout();
+    near(rect(&t, a), (0.0, 0.0, 100.0, 40.0));
+    near(rect(&t, b), (0.0, 40.0, 100.0, 70.0));
+}
+
+#[test]
+fn a_row_subgrid_contributes_its_own_edges_to_the_edge_rows() {
+    // The subgrid has 5px of top and bottom padding: the parent's first and last rows grow by
+    // them, and the subgrid's own rows take them off again (CSS Grid 2 §9).
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        gd(|s| {
+            s.align_content = lode_css::AlignContent::Start;
+            s.grid_template_columns = vec![px(100.0)];
+            s.grid_template_rows = vec![auto(), auto()];
+        }),
+    );
+    let s = d.el(
+        c,
+        "div",
+        it(|s| {
+            subgrid_rows()(s);
+            s.padding.top = LP::Px(5.0);
+            s.padding.bottom = LP::Px(5.0);
+            s.grid_row = GridPlacement {
+                start: line(1),
+                end: span(2),
+            };
+        }),
+    );
+    let a = d.el(s, "div", item(100.0, 40.0));
+    let b = d.el(s, "div", item(100.0, 70.0));
+    let t = d.layout();
+    near(rect(&t, a), (0.0, 5.0, 100.0, 40.0));
+    near(rect(&t, b), (0.0, 45.0, 100.0, 70.0));
+}
+
+#[test]
+fn a_row_subgrids_edge_sizes_an_empty_edge_row() {
+    // Nothing of the subgrid starts in its first row, but its 25px of top padding still needs
+    // room there.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        gd(|s| {
+            s.align_content = lode_css::AlignContent::Start;
+            s.grid_template_columns = vec![px(100.0)];
+            s.grid_template_rows = vec![auto(), auto()];
+        }),
+    );
+    let s = d.el(
+        c,
+        "div",
+        it(|s| {
+            subgrid_rows()(s);
+            s.padding.top = LP::Px(25.0);
+            s.grid_row = GridPlacement {
+                start: line(1),
+                end: span(2),
+            };
+        }),
+    );
+    let b = d.el(
+        s,
+        "div",
+        it(|s| {
+            s.width = LPA::Px(100.0);
+            s.height = LPA::Px(10.0);
+            s.grid_row = GridPlacement {
+                start: line(2),
+                end: span(1),
+            };
+        }),
+    );
+    let t = d.layout();
+    near(rect(&t, b), (0.0, 25.0, 100.0, 10.0));
+}
+
+#[test]
+fn a_row_subgrid_item_spanning_rows_contributes_to_each() {
+    // The subgrid's item spans both of the parent's `auto` rows: its second item needs 70px in
+    // the second row, and the spanning item's remaining 20px are shared by the two rows.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        gd(|s| {
+            s.align_content = lode_css::AlignContent::Start;
+            s.grid_template_columns = vec![px(100.0)];
+            s.grid_template_rows = vec![auto(), auto()];
+        }),
+    );
+    let s = d.el(
+        c,
+        "div",
+        it(|s| {
+            subgrid_rows()(s);
+            s.grid_row = GridPlacement {
+                start: line(1),
+                end: span(2),
+            };
+        }),
+    );
+    let a = d.el(
+        s,
+        "div",
+        it(|s| {
+            s.width = LPA::Px(100.0);
+            s.height = LPA::Px(90.0);
+            s.grid_column = GridPlacement {
+                start: line(1),
+                end: span(1),
+            };
+            s.grid_row = GridPlacement {
+                start: line(1),
+                end: span(2),
+            };
+        }),
+    );
+    let b = d.el(
+        s,
+        "div",
+        it(|s| {
+            s.width = LPA::Px(100.0);
+            s.height = LPA::Px(70.0);
+            s.grid_column = GridPlacement {
+                start: line(1),
+                end: span(1),
+            };
+            s.grid_row = GridPlacement {
+                start: line(2),
+                end: span(1),
+            };
+        }),
+    );
+    let t = d.layout();
+    // The 70px item sizes its own row first (§11.5); the spanning item's remaining 20px are
+    // shared equally by the two rows, so they are 10px and 80px tall.
+    near(rect(&t, a), (0.0, 0.0, 100.0, 90.0));
+    near(rect(&t, b), (0.0, 10.0, 100.0, 70.0));
+}
+
+#[test]
+fn a_row_subgrid_sizes_its_items_at_their_used_widths() {
+    // The subgrid's rows are sized from its items' heights at their used widths. The item is a
+    // grid of `repeat(auto-fill, 50px)` columns: at the subgrid's 150px it has three tracks,
+    // so six 10px items take two rows (20px tall); at an intrinsic width (one repetition) they
+    // would take six.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        gd(|s| {
+            s.align_content = lode_css::AlignContent::Start;
+            s.grid_template_columns = vec![px(150.0)];
+            s.grid_template_rows = vec![auto()];
+        }),
+    );
+    let s = d.el(
+        c,
+        "div",
+        it(|s| {
+            subgrid_rows()(s);
+            s.grid_row = GridPlacement {
+                start: line(1),
+                end: span(1),
+            };
+        }),
+    );
+    let a = d.el(
+        s,
+        "div",
+        gd(|s| {
+            s.grid_template_columns = vec![px(50.0)];
+            s.grid_columns_extra = Some(Arc::new(TemplateExtra {
+                repeat: Some(AutoRepeat {
+                    fit: false,
+                    at: 0,
+                    tracks: vec![px(50.0)],
+                    names: Vec::new(),
+                }),
+                ..TemplateExtra::default()
+            }));
+        }),
+    );
+    for _ in 0..6 {
+        d.el(a, "div", item(10.0, 10.0));
+    }
+    let t = d.layout();
+    near(rect(&t, a), (0.0, 0.0, 150.0, 20.0));
+}
+
+#[test]
+fn nested_row_subgrids_contribute_per_track() {
+    // The outer and the inner subgrid span both of the parent's `auto` rows: the parent's rows
+    // are sized by the innermost items, one row each.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        gd(|s| {
+            s.align_content = lode_css::AlignContent::Start;
+            s.grid_template_columns = vec![px(100.0)];
+            s.grid_template_rows = vec![auto(), auto()];
+        }),
+    );
+    let outer = d.el(
+        c,
+        "div",
+        it(|s| {
+            subgrid_rows()(s);
+            s.grid_row = GridPlacement {
+                start: line(1),
+                end: span(2),
+            };
+        }),
+    );
+    let inner = d.el(
+        outer,
+        "div",
+        it(|s| {
+            subgrid_rows()(s);
+            s.grid_row = GridPlacement {
+                start: line(1),
+                end: span(2),
+            };
+        }),
+    );
+    let a = d.el(inner, "div", item(100.0, 40.0));
+    let b = d.el(inner, "div", item(100.0, 70.0));
+    let t = d.layout();
+    near(rect(&t, a), (0.0, 0.0, 100.0, 40.0));
+    near(rect(&t, b), (0.0, 40.0, 100.0, 70.0));
+}
+
+#[test]
+fn auto_rows_take_the_larger_of_a_row_subgrid_item_and_a_plain_item() {
+    // The first row holds a plain 30px item (in the second column) and the subgrid's first
+    // item (40px): the row is as tall as the larger one, and the second row is the subgrid's
+    // second item (70px).
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        gd(|s| {
+            s.align_content = lode_css::AlignContent::Start;
+            s.grid_template_columns = vec![px(100.0), px(100.0)];
+            s.grid_template_rows = vec![auto(), auto()];
+        }),
+    );
+    let p = d.el(
+        c,
+        "div",
+        it(|s| {
+            s.height = LPA::Px(30.0);
+            s.grid_column = GridPlacement {
+                start: line(2),
+                end: span(1),
+            };
+            s.grid_row = GridPlacement {
+                start: line(1),
+                end: span(1),
+            };
+        }),
+    );
+    let s = d.el(
+        c,
+        "div",
+        it(|s| {
+            subgrid_rows()(s);
+            s.grid_row = GridPlacement {
+                start: line(1),
+                end: span(2),
+            };
+        }),
+    );
+    let a = d.el(
+        s,
+        "div",
+        it(|s| {
+            s.width = LPA::Px(100.0);
+            s.height = LPA::Px(40.0);
+            s.grid_column = GridPlacement {
+                start: line(1),
+                end: span(1),
+            };
+        }),
+    );
+    let b = d.el(s, "div", item(100.0, 70.0));
+    let t = d.layout();
+    near(rect(&t, p), (100.0, 0.0, 100.0, 30.0));
+    near(rect(&t, a), (0.0, 0.0, 100.0, 40.0));
+    near(rect(&t, b), (0.0, 40.0, 100.0, 70.0));
+}
+
+#[test]
+fn a_row_subgrid_keeps_a_definite_parent_row() {
+    // Definite rows are not sized by their items, so the subgrid's items just fill them.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        gd(|s| {
+            s.grid_template_columns = vec![px(100.0)];
+            s.grid_template_rows = vec![px(20.0), px(40.0)];
+        }),
+    );
+    let s = d.el(
+        c,
+        "div",
+        it(|s| {
+            subgrid_rows()(s);
+            s.grid_row = GridPlacement {
+                start: line(1),
+                end: span(2),
+            };
+        }),
+    );
+    let a = d.el(s, "div", it(|s| s.width = LPA::Px(100.0)));
+    let b = d.el(s, "div", it(|s| s.width = LPA::Px(100.0)));
+    let t = d.layout();
+    near(rect(&t, a), (0.0, 0.0, 100.0, 20.0));
+    near(rect(&t, b), (0.0, 20.0, 100.0, 40.0));
+}
+
+#[test]
+fn a_row_subgrid_with_more_items_than_the_budget_stays_bounded() {
+    // 600 items of one subgrid: past MAX_SUBGRID_ITEMS they stop contributing to the
+    // parent's rows, and everything is still laid out.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        gd(|s| {
+            s.align_content = lode_css::AlignContent::Start;
+            s.grid_template_columns = vec![px(100.0)];
+            s.grid_template_rows = vec![auto()];
+        }),
+    );
+    let s = d.el(
+        c,
+        "div",
+        it(|s| {
+            subgrid_rows()(s);
+            s.grid_row = GridPlacement {
+                start: line(1),
+                end: span(1),
+            };
+        }),
+    );
+    // The subgrid's rows are the parent's: every item goes into its one row.
+    let items: Vec<NodeId> = (0..600).map(|_| d.el(s, "div", item(100.0, 5.0))).collect();
+    let t = d.layout();
+    near(rect(&t, items[0]), (0.0, 0.0, 100.0, 5.0));
+    near(rect(&t, items[599]), (0.0, 0.0, 100.0, 5.0));
+}
+
+#[test]
+fn a_subgrid_template_areas_name_its_lines() {
+    // The subgrid's own `grid-template-areas` names its lines (no tracks): `a` covers its
+    // first two columns and `b` the third one.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        gd(|s| {
+            s.grid_template_columns = vec![px(50.0), px(60.0), px(30.0)];
+            s.grid_template_rows = vec![px(20.0)];
+        }),
+    );
+    let s = d.el(
+        c,
+        "div",
+        it(|s| {
+            subgrid_columns()(s);
+            s.grid_column = GridPlacement {
+                start: line(1),
+                end: span(3),
+            };
+            s.grid_template_areas = Some(Arc::new(GridTemplateAreas {
+                rows: 1,
+                cols: 3,
+                areas: vec![
+                    NamedArea {
+                        name: Arc::from("a"),
+                        row_start: 0,
+                        row_end: 1,
+                        col_start: 0,
+                        col_end: 2,
+                    },
+                    NamedArea {
+                        name: Arc::from("b"),
+                        row_start: 0,
+                        row_end: 1,
+                        col_start: 2,
+                        col_end: 3,
+                    },
+                ],
+            }));
+        }),
+    );
+    let a = d.el(
+        s,
+        "div",
+        it(|s| {
+            s.grid_column = GridPlacement {
+                start: ident("a"),
+                end: ident("a"),
+            };
+        }),
+    );
+    let b = d.el(
+        s,
+        "div",
+        it(|s| {
+            s.grid_column = GridPlacement {
+                start: ident("b"),
+                end: ident("b"),
+            };
+        }),
+    );
+    let t = d.layout();
+    near(rect(&t, a), (0.0, 0.0, 110.0, 20.0));
+    near(rect(&t, b), (110.0, 0.0, 30.0, 20.0));
+}
+
+#[test]
+fn a_subgrid_template_areas_add_no_tracks() {
+    // The areas of a subgrid name no line past its own tracks: its two tracks are the
+    // parent's first two columns, so `c` (a third area column) is ignored and the plain
+    // auto-placed item is in the first track.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        gd(|s| s.grid_template_columns = vec![px(50.0), px(60.0), px(30.0)]),
+    );
+    let s = d.el(
+        c,
+        "div",
+        it(|s| {
+            subgrid_columns()(s);
+            s.grid_column = GridPlacement {
+                start: line(1),
+                end: span(2),
+            };
+            s.grid_template_areas = Some(Arc::new(GridTemplateAreas {
+                rows: 1,
+                cols: 3,
+                areas: vec![NamedArea {
+                    name: Arc::from("c"),
+                    row_start: 0,
+                    row_end: 1,
+                    col_start: 2,
+                    col_end: 3,
+                }],
+            }));
+        }),
+    );
+    let a = d.el(
+        s,
+        "div",
+        it(|s| {
+            s.grid_column = GridPlacement {
+                start: ident("c"),
+                end: ident("c"),
+            };
+        }),
+    );
+    let t = d.layout();
+    // The name resolves to the first implicit line after the subgrid's two tracks, which
+    // has no room (the parent's third column is not part of the subgrid).
+    near(rect(&t, a), (110.0, 0.0, 0.0, 0.0));
 }

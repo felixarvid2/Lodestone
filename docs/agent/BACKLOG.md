@@ -1775,9 +1775,19 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   track. Bounded by `MAX_SUBGRID_ITEMS` (512 items over all levels) and
   `MAX_SUBGRID_DEPTH` (16). A row subgrid's columns still contribute its whole intrinsic
   width, and its rows still its whole intrinsic height.
-- [ ] Subgrid track sizing follow-up, part 2: make a row subgrid's items contribute to the
+- [x] Subgrid track sizing follow-up, part 2: make a row subgrid's items contribute to the
   parent's row tracks per track (§11.5 through the subgrid, which needs its items measured
   at their used widths), and `grid-template-areas` names on a subgrid.
+  Done (wave 51): while a grid sizes its rows, a `grid-template-rows: subgrid` item
+  contributes its own items' row contributions (start and span in the parent's rows)
+  instead of its whole intrinsic height, recursively through nested row subgrids. Its own
+  columns are sized against its grid area's width (or taken from the parent's columns when
+  it is a column subgrid too) so its items are measured at their used widths; an item that
+  starts at the subgrid's first row carries its block-start edge and one that ends at its
+  last row its block-end edge, and an edge alone sizes an empty edge row. `grid-template-areas`
+  on a subgrid adds its areas' line names to its own lines (never tracks, so a name past its
+  tracks is dropped). Bounded by `MAX_SUBGRID_ITEMS` and `MAX_SUBGRID_DEPTH`, shared with
+  the columns. A row subgrid's items take no part in its start row's first-baseline group.
 - [ ] Follow-ups from wave 40, part 5d: `grid-lanes` (`display: inline grid-lanes |
   grid-lanes`, with `grid-template-*` lanes and `column-fill: auto | balance`). The display
   keywords are invalid today, so the `css/css-grid/grid-lanes` tests render as blocks.

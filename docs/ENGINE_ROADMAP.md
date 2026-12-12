@@ -1043,8 +1043,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `repeat(auto-fill | auto-fit, <fixed sizes>)` with `auto-fit` collapsing empty repetitions, line names in `[...]`),
   `grid-template-rows/columns: subgrid` (CSS Grid 2 §9: the subgridded axis takes the parent's used tracks across the
   item's span, the parent's gap and its line names, with the subgrid's margin / border / padding taken off its edge
-  tracks; the subgrid's items are placed in those tracks, and on the columns they contribute to the parent's
-  tracks per track),
+  tracks; the subgrid's items are placed in those tracks, and they contribute to the parent's tracks per track on
+  both axes — the rows take the subgrid's items at their used widths, so a row subgrid's own columns are sized
+  first — with the subgrid's own `grid-template-areas` naming its lines),
   `grid-template-areas`, `grid-column` / `grid-row` / `grid-area` (line numbers, negative lines, `span`, area
   names, `<area>-start` / `-end`, `name`, `name N`, `span name`), auto-placement with `grid-auto-flow: row | column`
   and `dense`, `grid-auto-rows/columns`, `gap`, `justify-content` / `align-content` (`start`, `end`, `center`,
@@ -1060,7 +1061,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   follows CSS Grid 1 §11 (spanning items by span, flexible tracks, fr expansion, stretch of `auto`
   tracks); percentage tracks of an indefinite size behave as `auto`. Simplifications are listed in the
   module doc (`align-items: baseline` shares first baselines per start row, `last baseline` and `justify-*: baseline` are invalid, overflow alignment is unsafe, no `fit-content()` or masonry
-  (`grid-lanes`); a row subgrid's items contribute their whole intrinsic height rather than per parent row track, and a subgrid
+  (`grid-lanes`); a row subgrid's items take no part in its start row's first-baseline group, and a subgrid
   outside a grid parent is a plain grid; auto repeats need fixed sizes and count once without a definite size;
   `span <name>` without a definite other side counts plain tracks). Caps: 1000 template tracks and line names,
   1000 area rows / columns / names, line numbers clamped to ±10 000, 10 000 tracks per axis, 4 000 000 work units,
