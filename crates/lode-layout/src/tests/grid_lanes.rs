@@ -6,8 +6,8 @@
 use super::grid_tests::{gd, grid_of, item, near, px, rect, span};
 use super::*;
 use lode_css::{
-    AlignContent, FitTolerance, Float, Gap, GridLanesDirection, JustifyContent, LanesAxis,
-    LengthPercentage, TrackSize,
+    AlignContent, AlignItems, FitTolerance, Float, Gap, GridLanesDirection, JustifyContent,
+    LanesAxis, LengthPercentage, SizeKeyword, TrackSize,
 };
 
 fn lanes(f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
@@ -339,6 +339,271 @@ fn track_reverse_mirrors_the_place_of_the_lanes() {
         (700.0, 0.0, 100.0, 10.0),
     );
     near(x(JustifyContent::SpaceBetween, 1), (0.0, 0.0, 100.0, 10.0));
+}
+
+#[test]
+fn justify_items_aligns_an_item_in_its_lane() {
+    // A 40 px item in the first of three 100 px lanes.
+    let x = |j: AlignItems| {
+        let (d, _, it) = grid_of(lanes(|s| s.justify_items = j), vec![item(40.0, 10.0)]);
+        let t = d.layout();
+        rect(&t, it[0]).0
+    };
+    near((x(AlignItems::Start), 0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0));
+    near(
+        (x(AlignItems::Center), 0.0, 0.0, 0.0),
+        (30.0, 0.0, 0.0, 0.0),
+    );
+    near((x(AlignItems::End), 0.0, 0.0, 0.0), (60.0, 0.0, 0.0, 0.0));
+    // `flow-start` / `flow-end` follow the placement direction, which is the inline
+    // direction here.
+    near(
+        (x(AlignItems::FlowStart), 0.0, 0.0, 0.0),
+        (0.0, 0.0, 0.0, 0.0),
+    );
+    near(
+        (x(AlignItems::FlowEnd), 0.0, 0.0, 0.0),
+        (60.0, 0.0, 0.0, 0.0),
+    );
+}
+
+#[test]
+fn flow_start_follows_the_track_direction() {
+    // `track-reverse` runs the lanes from the inline end, so the first logical lane is the
+    // last physical one (at 200): its `flow-start` is its inline end.
+    let x = |j: AlignItems| {
+        let (d, _, it) = grid_of(
+            lanes(|s| {
+                reverse(true, false)(s);
+                s.justify_items = j;
+            }),
+            vec![item(40.0, 10.0)],
+        );
+        let t = d.layout();
+        rect(&t, it[0]).0
+    };
+    near(
+        (x(AlignItems::Start), 0.0, 0.0, 0.0),
+        (200.0, 0.0, 0.0, 0.0),
+    );
+    near((x(AlignItems::End), 0.0, 0.0, 0.0), (260.0, 0.0, 0.0, 0.0));
+    near(
+        (x(AlignItems::FlowStart), 0.0, 0.0, 0.0),
+        (260.0, 0.0, 0.0, 0.0),
+    );
+    near(
+        (x(AlignItems::FlowEnd), 0.0, 0.0, 0.0),
+        (200.0, 0.0, 0.0, 0.0),
+    );
+}
+
+#[test]
+fn an_item_intrinsic_width_is_its_content_measure() {
+    // The lanes are 100 px wide and the item holds "aa bbbb c" (8 px per character): its
+    // min-content width is 32 px ("bbbb") and its max-content width 72 px.
+    let width = |kw: SizeKeyword, j: AlignItems| {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(body, "div", lanes(|s| s.justify_items = j));
+        let mut s = item(0.0, 10.0);
+        s.width = LPA::Auto;
+        s.size_keywords.width = kw;
+        let it = d.el(c, "div", s);
+        d.text(it, "aa bbbb c");
+        let t = d.layout();
+        let r = get(&t, it).dimensions.content;
+        (r.x, r.width)
+    };
+    let start = AlignItems::Stretch;
+    near(
+        (width(SizeKeyword::MinContent, start).0, 0.0, 0.0, 0.0),
+        (0.0, 0.0, 0.0, 0.0),
+    );
+    assert!(approx(width(SizeKeyword::MinContent, start).1, 32.0));
+    assert!(approx(width(SizeKeyword::MaxContent, start).1, 72.0));
+    assert!(approx(width(SizeKeyword::FitContent, start).1, 72.0));
+    // `auto` and `stretch` (no keyword) fill the lane.
+    assert!(
+        approx(width(SizeKeyword::None, start).1, 100.0),
+        "{:?}",
+        width(SizeKeyword::None, start)
+    );
+    // A `min-content` item is aligned in its lane like any other.
+    near(
+        (
+            width(SizeKeyword::MinContent, AlignItems::Center).0,
+            0.0,
+            0.0,
+            0.0,
+        ),
+        (34.0, 0.0, 0.0, 0.0),
+    );
+}
+
+#[test]
+fn stacking_axis_alignment_extends_a_last_item_to_the_lowest_lane() {
+    // Lane 1 ends at 50 px and lane 2 at 20 px, so only the last item of lane 2 has free
+    // space: its alignment container reaches the lowest bottom edge of the last items (50).
+    let y = |a: AlignItems| {
+        let (d, _, it) = grid_of(
+            lanes(|s| {
+                s.height = LPA::Px(200.0);
+                s.align_items = a;
+                s.grid_template_columns = vec![px(100.0), px(100.0)];
+            }),
+            heights(&[50.0, 20.0]),
+        );
+        let t = d.layout();
+        (rect(&t, it[0]).1, rect(&t, it[1]).1)
+    };
+    for (align, first, second) in [
+        (AlignItems::Start, 0.0, 0.0),
+        (AlignItems::End, 0.0, 30.0),
+        (AlignItems::Center, 0.0, 15.0),
+        (AlignItems::FlexEnd, 0.0, 30.0),
+    ] {
+        let (a, b) = y(align);
+        assert!(approx(a, first) && approx(b, second), "{align:?}: {a}, {b}");
+    }
+}
+
+#[test]
+fn stacking_axis_alignment_moves_only_the_last_item_of_a_lane() {
+    // Two 100 px lanes: items 0 and 2 are packed between other items of lane 1, so only item
+    // 3 (its last item) and item 1 (the last item of lane 2) can move.
+    let r = |a: AlignItems| {
+        let (d, _, it) = grid_of(
+            lanes(|s| {
+                s.align_items = a;
+                s.grid_template_columns = vec![px(100.0), px(100.0)];
+            }),
+            heights(&[10.0, 40.0, 10.0, 10.0]),
+        );
+        let t = d.layout();
+        let r: Vec<(f32, f32, f32, f32)> = it.iter().map(|&n| rect(&t, n)).collect();
+        r
+    };
+    let start = r(AlignItems::Start);
+    near(start[0], (0.0, 0.0, 100.0, 10.0));
+    near(start[1], (100.0, 0.0, 100.0, 40.0));
+    near(start[2], (0.0, 10.0, 100.0, 10.0));
+    near(start[3], (0.0, 20.0, 100.0, 10.0));
+    // Lane 1 ends at 30 px and lane 2 at 40 px: item 3 has 10 px of free space, item 1 is
+    // already at the lowest bottom edge.
+    let end = r(AlignItems::End);
+    near(end[0], start[0]);
+    near(end[1], start[1]);
+    near(end[2], start[2]);
+    near(end[3], (0.0, 30.0, 100.0, 10.0));
+}
+
+#[test]
+fn stacking_axis_alignment_of_an_item_before_a_spanning_item() {
+    // Item 0 is immediately before the spanning item 1, so its alignment container is its
+    // box plus the 7 px gap between them; item 1 itself is not aligned.
+    let y = |a: AlignItems| {
+        let mut wide = item(200.0, 10.0);
+        wide.grid_column = lode_css::GridPlacement {
+            start: span(2),
+            end: lode_css::GridLine::Auto,
+        };
+        let (d, _, it) = grid_of(
+            lanes(|s| {
+                s.align_items = a;
+                s.row_gap = Gap::Size(LengthPercentage::Px(7.0));
+                s.grid_template_columns = vec![px(100.0), px(100.0)];
+            }),
+            vec![item(100.0, 20.0), wide],
+        );
+        let t = d.layout();
+        (rect(&t, it[0]).1, rect(&t, it[1]).1)
+    };
+    for (align, first) in [
+        (AlignItems::Start, 0.0),
+        (AlignItems::End, 7.0),
+        (AlignItems::Center, 3.5),
+    ] {
+        let (a, b) = y(align);
+        assert!(approx(a, first) && approx(b, 27.0), "{align:?}: {a}, {b}");
+    }
+}
+
+#[test]
+fn stacking_axis_alignment_follows_the_fill_direction() {
+    // `fill-reverse` stacks the items from the block end, so `flow-start` is the end of the
+    // fill (the block end) and `flow-end` its start. Item 1, the last item of the shallow
+    // lane, reaches the lowest bottom edge of the last items (50 px): 30 px of free space.
+    let y = |a: AlignItems| {
+        let (d, _, it) = grid_of(
+            lanes(|s| {
+                reverse(false, true)(s);
+                s.height = LPA::Px(200.0);
+                s.align_items = a;
+                s.grid_template_columns = vec![px(100.0), px(100.0)];
+            }),
+            heights(&[50.0, 20.0]),
+        );
+        let t = d.layout();
+        (rect(&t, it[0]).1, rect(&t, it[1]).1)
+    };
+    // The block sits at the block end (150 px) and the first items at the bottom.
+    for (align, first, second) in [
+        // The start of the fill is the block end, so `flow-start` and `end` leave item 1
+        // at the bottom and `flow-end` and `start` move it up to the block start.
+        (AlignItems::FlowStart, 150.0, 180.0),
+        (AlignItems::End, 150.0, 180.0),
+        (AlignItems::FlowEnd, 150.0, 150.0),
+        (AlignItems::Start, 150.0, 150.0),
+        (AlignItems::Center, 150.0, 165.0),
+    ] {
+        let (a, b) = y(align);
+        assert!(approx(a, first) && approx(b, second), "{align:?}: {a}, {b}");
+    }
+}
+
+#[test]
+fn stacking_axis_alignment_over_many_lanes_is_bounded() {
+    // 10 000 lanes with mixed spans: the pass looks at the item after each item and the
+    // last item of every lane once, so it stays linear in the items and the lanes.
+    let styles: Vec<ComputedStyle> = (0..1000)
+        .map(|i| {
+            let mut s = item(1.0, 1.0 + (i % 7) as f32);
+            if i % 10 == 0 {
+                s.grid_column = lode_css::GridPlacement {
+                    start: span(5),
+                    end: lode_css::GridLine::Auto,
+                };
+            }
+            s
+        })
+        .collect();
+    let (d, _, _) = grid_of(
+        lanes(|s| {
+            s.grid_template_columns = vec![px(1.0); 10_000];
+            s.align_items = AlignItems::Center;
+        }),
+        styles,
+    );
+    let start = std::time::Instant::now();
+    let t = d.layout();
+    finite_boxes(t.root.as_ref().unwrap());
+    assert!(start.elapsed() < std::time::Duration::from_secs(20));
+}
+
+#[test]
+fn an_item_align_self_overrides_the_stacking_axis_alignment() {
+    let mut centred = item(100.0, 20.0);
+    centred.align_self = Some(AlignItems::Center);
+    let (d, _, it) = grid_of(
+        lanes(|s| {
+            s.align_items = AlignItems::End;
+            s.grid_template_columns = vec![px(100.0), px(100.0)];
+        }),
+        vec![item(100.0, 50.0), centred],
+    );
+    let t = d.layout();
+    near(rect(&t, it[0]), (0.0, 0.0, 100.0, 50.0));
+    near(rect(&t, it[1]), (100.0, 15.0, 100.0, 20.0));
 }
 
 #[test]

@@ -1878,12 +1878,23 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   wins, else the first; the scan is still one sliding-window pass charged to `MAX_GRID_WORK`.
   5 new unit tests (35 / 0 px, `normal` at 16 and 50 px, `infinite`, a percentage, 10 000
   lanes with `infinite`) and 3 e2e tests in `crates/lodestone/tests/grid_lanes.rs`.
-- [ ] Follow-ups from wave 40, part 5d-2c: column lanes item alignment: `justify-items` /
+- [x] Follow-ups from wave 40, part 5d-2c: column lanes item alignment: `justify-items` /
   `justify-self` in the lane, `align-items` / `align-self` in the stacking axis, with
   `flow-start` / `flow-end` following the fill direction. Targets
   `alignment/column-fill-reverse-justify-items-indefinite-size-001`,
   `alignment/column-align-items-017`. Tests also with `track-reverse` and `fill-reverse` and a
   non-start `justify-content`, so items stay inside their lanes.
+  Done: `justify-items` / `justify-self` align an item in its lane (`used_width` now takes the
+  item's intrinsic width keywords, so `width: min-content` is its content measure and not the
+  whole lane); `align-items` / `align-self` apply in the stacking axis only to the items with
+  an alignment container larger than their box — an item immediately before a spanning item
+  (its box plus the gap) or last in a lane (extended to the furthest last item of any lane,
+  in the fill direction) — and a spanning item, a packed item and an item with an auto block
+  margin do not move. `flow-start` / `flow-end` parse (`AlignItems`) and resolve with the
+  placement direction in the lane and the fill direction in the stacking axis; outside a
+  `grid-lanes` container (a flex, a grid) they act as `start` / `end`. 7 new unit tests
+  (`grid_lanes.rs`, `grid_tests.rs`), a CSS parse test, an e2e test, and 5 newly passing
+  WPT tests (`grid-lanes` 24 of 37).
 - [ ] Follow-ups from wave 40, part 5d-2d: column lanes `dense` packing and the out-of-flow static
   position in the stacking axis. Targets `alignment/column-dense-packing-align-items-multi-span-003`,
   `alignment/column-fill-reverse-align-content-001`,

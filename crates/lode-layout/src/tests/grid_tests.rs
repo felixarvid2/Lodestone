@@ -6,7 +6,7 @@ use crate::Rect;
 use crate::grid::{Area, Contrib, SItem, Space, place_items, size_tracks};
 use lode_css::{
     AlignContent, AlignItems, GridLine, GridPlacement, JustifyContent, LengthPercentage,
-    TrackBreadth, TrackSize,
+    SizeKeyword, TrackBreadth, TrackSize,
 };
 
 pub(super) fn gd(f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
@@ -945,6 +945,42 @@ fn auto_sized_items_shrink_to_fit_when_not_stretched() {
     let t = d.layout();
     // Fit-content: the 32px text, centred in 200.
     near(rect(&t, a), (84.0, 0.0, 32.0, 19.2));
+}
+
+#[test]
+fn an_item_width_keyword_takes_its_content_measure() {
+    // `width: min-content` on a grid item is the min-content width of its content (32 px
+    // for "abcd"), not the whole 200 px column.
+    let width = |kw: SizeKeyword| {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            gd(|s| s.grid_template_columns = vec![px(200.0)]),
+        );
+        let a = d.el(
+            c,
+            "div",
+            it(|s| {
+                s.width = LPA::Auto;
+                s.size_keywords.width = kw;
+            }),
+        );
+        d.text(a, "abcd");
+        let t = d.layout();
+        get(&t, a).dimensions.content
+    };
+    let min = width(SizeKeyword::MinContent);
+    near(
+        (min.x, min.y, min.width, min.height),
+        (0.0, 0.0, 32.0, 19.2),
+    );
+    let max = width(SizeKeyword::MaxContent);
+    near(
+        (max.x, max.y, max.width, max.height),
+        (0.0, 0.0, 32.0, 19.2),
+    );
 }
 
 #[test]

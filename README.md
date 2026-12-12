@@ -143,7 +143,8 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `env()` and `attr()` outside `content` are not supported. `display: grid-lanes | inline-grid-lanes`,
   `grid-lanes-direction` and `fit-tolerance` parse and compute; column lanes are laid out (placement in the
   lowest lane run within the `fit-tolerance`, stacking, `track-reverse`, `fill-reverse`, `align-content`,
-  and row lanes lay out as a block container). `stretch` and `stretch()` size the
+  `justify-items` / `justify-self` in the lane and `align-items` / `align-self` in the stacking axis,
+  with `flow-start` / `flow-end`; row lanes lay out as a block container). `stretch` and `stretch()` size the
   block axis (`height`, `min-height`, `max-height`, also through `block-size`) but not the inline
   axis (`width: stretch` and `width: stretch()` are invalid). `@media`
   has no `scripting`, `update` or `display-mode` features. See the roadmap for the full list.

@@ -7820,6 +7820,10 @@ mod flex_tests {
         assert_eq!(aligned(AlignItems::FlexEnd), [(100.0, 0.0), (80.0, 20.0)]);
         assert_eq!(aligned(AlignItems::End), [(100.0, 0.0), (80.0, 20.0)]);
         assert_eq!(aligned(AlignItems::Center), [(50.0, 0.0), (40.0, 20.0)]);
+        // A flex container has no placement direction of its own: `flow-start` / `flow-end`
+        // act as `start` / `end`.
+        assert_eq!(aligned(AlignItems::FlowStart), aligned(AlignItems::Start));
+        assert_eq!(aligned(AlignItems::FlowEnd), aligned(AlignItems::End));
     }
 
     #[test]
