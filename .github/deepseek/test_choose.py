@@ -101,5 +101,35 @@ class ChooseTest(unittest.TestCase):
         self.assertEqual(self.decide(["junk", {"labels": "x"}, {}])[0], "deepseek")
 
 
+class CompletionTest(unittest.TestCase):
+    def test_infers_actual_task_when_the_first_was_skipped(self):
+        done = BACKLOG.replace("[ ] Fragment", "[x] Fragment")
+        self.assertEqual(choose.completed_task(BACKLOG, done), "Fragment parsing.")
+        with self.assertRaisesRegex(ValueError, "escalated"):
+            choose.completed_task(BACKLOG, done, forced=TASK)
+        with self.assertRaisesRegex(ValueError, "TASK.txt"):
+            choose.completed_task(BACKLOG, done, reported=TASK)
+
+    def test_split_retains_parent_key_and_accepts_child_report(self):
+        done = BACKLOG.replace("[ ] `template`", "[x] `template`")
+        done += "- [x] Part one.\n- [ ] Part two.\n"
+        self.assertEqual(choose.completed_task(BACKLOG, done, "Part one.", TASK), TASK)
+
+    def test_missing_deleted_or_multiple_tasks(self):
+        for after in (BACKLOG, BACKLOG.replace("- [ ] Fragment parsing.", ""),
+                      BACKLOG.replace("[ ]", "[x]")):
+            with self.subTest(after=after), self.assertRaises(ValueError):
+                choose.completed_task(BACKLOG, after)
+
+    def test_reserved_and_blocked_tasks(self):
+        for marker in ("(claimed: claude)", "(claude session)", "(after: foo)"):
+            before = f"- [ ] {marker} Task\n- [ ] (tag: foo) Foundation\n"
+            with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "reserved"):
+                choose.completed_task(before, before.replace("[ ]", "[x]", 1))
+
+    def test_roadmap_refill(self):
+        self.assertEqual(choose.completed_task("- [x] Old", "- [x] Old\n- [x] New\n- [ ] Later"), "New")
+
+
 if __name__ == "__main__":
     unittest.main()

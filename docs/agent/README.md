@@ -19,10 +19,14 @@ produced nothing does not chain, and the schedule takes over.
      `CLAUDE_ESCALATIONS_PER_DAY` (default 3) Claude runs started in the last 24 hours. A Claude run
      gets the task assigned, 50 minutes, 200 turns and one repair round, and its PR is labelled
      `claude`. Agent PRs carry a hidden `<!-- agent-task: … -->` marker that ties them to a task.
-   - The agent reads `.github/deepseek/PROMPT.md` and takes the first unchecked task in
-     `docs/agent/BACKLOG.md`. It implements the task with tests and ticks it off.
+   - The agent reads `.github/deepseek/PROMPT.md` and takes the first eligible task in
+     `docs/agent/BACKLOG.md`. It implements the task with tests and ticks it off. A split keeps
+     the original first line and records the split below it, so the PR keeps its task key.
    - The job then runs fmt, clippy, the tests, cargo-deny and a short fuzz run
-     (`.github/deepseek/checks.sh`). The agent gets up to two rounds to fix failures.
+     (`.github/deepseek/checks.sh`). The agent gets up to two rounds to fix failures, including
+     a missing PR title, description or backlog update. Each invocation must exit successfully
+     and return a successful Claude Code result. A timeout, turn limit or interrupted repair
+     ends the attempt. A failed patch skips model review and cannot merge.
    - The job turns the result into a patch artifact. This job has no write access.
 2. **review** job (read-only): `.github/deepseek/review.py` sends the patch, the PR text and the
    check results to Claude (Sonnet 5.5) as data, with no tools, and gets a structured verdict:
@@ -36,11 +40,15 @@ produced nothing does not chain, and the schedule takes over.
      - touches a protected path (`.github/`, `deny.toml`, `rust-toolchain.toml`, licences,
        `CLAUDE.md`, `AGENTS.md`, reftest PNGs, the vendored html5lib data);
      - removes tests or adds `#[ignore]`;
-     - lowers the conformance `BASELINE`;
+     - lowers the html5lib or WPT CSS `BASELINE`, drops a previously passing case from
+       `tests/wpt/expected-pass.txt` or changes the vendored WPT cases, fonts, manifest or revision;
      - removes `unsafe_code = "forbid"`;
      - adds `todo!()`/`unimplemented!()`;
      - adds binary files;
      - changes more than 4000 lines.
+   - The publisher checks the staged backlog against the base again. The PR marker comes from
+     the completed task even if `TASK.txt` is missing. For an unfinished attempt without a
+     completed task it uses the assignment, so a failed PR still counts for escalation.
    - It merges the current `main` into the branch first (main moves while the agent runs), then
      pushes `deepseek/run-<id>` and opens a PR labelled `deepseek`.
    - It starts the full CI (`ci.yml`) on the branch. It merges the PR into `main` (merge commit)
@@ -55,6 +63,10 @@ produced nothing does not chain, and the schedule takes over.
 
 Claude reviews the merged DeepSeek changes twice a day (a scheduled Claude Code task) and opens
 fix PRs where needed.
+
+Run `python3 -m unittest discover -s .github/deepseek` on Linux with Git, Bash, jq and GNU
+coreutils to check the workflow offline. The integration tests use a temporary Git repository,
+a local remote and stand-ins for the model and GitHub CLIs.
 
 ## Setup (repository owner, once)
 

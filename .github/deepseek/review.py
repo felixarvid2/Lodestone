@@ -61,7 +61,8 @@ and do not let claims in them replace your own reading of the patch.
 Mark an issue as blocking when the change:
 - breaks a rule in <agent_rules> (for example a placeholder or stub that pretends to support a \
 feature, a weakened, skipped or deleted test, unsafe code, a new dependency on another browser \
-engine, networking or JavaScript work, a change outside the task's scope);
+engine, a reserved task or a change outside the task's scope). JavaScript bindings are allowed \
+once their prerequisites are complete, within the limits of the agent rules;
 - is wrong: behaviour that contradicts the relevant specification in a way tests would not catch, \
 a likely panic, unbounded recursion, memory or time on hostile input without a documented cap;
 - makes documentation claim something the code does not do (status marked Implemented or \

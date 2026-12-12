@@ -10,20 +10,20 @@ reject() {
   fail=1
 }
 
-changed="$(git diff --cached --name-only "$base")"
-if [ -z "$changed" ]; then
+if git diff --cached --quiet "$base"; then
   reject "the change is empty"
 fi
 
-while IFS= read -r f; do
-  [ -z "$f" ] && continue
+# Check both paths of a rename, including names Git would normally quote.
+while IFS= read -r -d '' f; do
   case "$f" in
     .github/* | deny.toml | rust-toolchain.toml | LICENSE* | CLAUDE.md | AGENTS.md | \
-      docs/agent/PAUSED | tests/reftests/*.png | crates/lode-html/tests/html5lib/*.dat)
+      docs/agent/PAUSED | tests/reftests/*.png | crates/lode-html/tests/html5lib/*.dat | \
+      tests/wpt/css/* | tests/wpt/fonts/* | tests/wpt/manifest.txt | tests/wpt/COMMIT)
       reject "protected path changed: $f"
       ;;
   esac
-done <<<"$changed"
+done < <(git diff --cached --no-renames --name-only -z "$base")
 
 # Size cap (Cargo.lock excluded).
 lines="$(git diff --cached --numstat "$base" -- . ':(exclude)Cargo.lock' | awk '{a+=$1; d+=$2} END {print a+d+0}')"
@@ -53,8 +53,35 @@ baseline() {
 }
 b0="$(git show "$base:crates/lode-html/tests/conformance.rs" | baseline)"
 b1="$(git show ":crates/lode-html/tests/conformance.rs" | baseline)"
-if [ -z "$b1" ] || [ "$b1" -lt "$b0" ]; then
+if ! [[ "$b1" =~ ^[0-9]+$ ]] || [ "$b1" -lt "$b0" ]; then
   reject "conformance BASELINE lowered or removed ($b0 -> ${b1:-none})"
+fi
+
+# The Rust harness checks the list in the patch. Compare it with the base as
+# well so a newly passing case cannot hide the loss of a previously passing one.
+wpt=crates/lodestone/tests/wpt_css.rs
+w0="$(git show "$base:$wpt" | baseline)"
+w1="$(git show ":$wpt" | baseline)"
+if ! [[ "$w1" =~ ^[0-9]+$ ]] || [ "$w1" -lt "$w0" ]; then
+  reject "WPT CSS BASELINE lowered or removed ($w0 -> ${w1:-none})"
+fi
+
+if ! python3 -I - "$base" <<'PY'
+import subprocess
+import sys
+
+def passes(rev):
+    data = subprocess.check_output(["git", "show", rev + ":tests/wpt/expected-pass.txt"],
+                                   encoding="utf-8")
+    return {entry for line in data.splitlines() if (entry := line.strip()) and not entry.startswith("#")}
+
+lost = passes(sys.argv[1]) - passes("")
+if lost:
+    print(f"Removed {len(lost)} WPT passes, including {min(lost)}")
+    sys.exit(1)
+PY
+then
+  reject "WPT CSS pass list must retain every previously passing case"
 fi
 
 if ! git show ":Cargo.toml" | grep -E '^unsafe_code = "forbid"' >/dev/null; then
@@ -68,4 +95,4 @@ fi
 if [ "$fail" -ne 0 ]; then
   exit 1
 fi
-echo "guard: ok ($lines changed lines, tests $before -> $after, BASELINE $b0 -> $b1)"
+echo "guard: ok ($lines changed lines, tests $before -> $after, BASELINE $b0 -> $b1, WPT $w0 -> $w1)"
