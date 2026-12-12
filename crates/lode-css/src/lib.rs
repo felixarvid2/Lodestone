@@ -655,8 +655,10 @@ pub enum FitTolerance {
     /// `normal`: a used value of `1em` in a `grid-lanes` container.
     #[default]
     Normal,
-    /// `infinite`: lanes never tie, so items are placed into the shortest lane (the first
-    /// one on a tie).
+    /// `infinite`: an infinite tie threshold, so every lane ties and items are placed strictly
+    /// in order (each into the first lane at or after the auto-placement cursor, wrapping to the
+    /// first lane), without considering the lanes' lengths (CSS Grid 3 §4.2, §4.4). Not a
+    /// tolerance of 0, which makes only the shortest lane a candidate.
     Infinite,
     /// A non-negative length-percentage; a percentage is of the grid-axis content size.
     Size(LengthPercentage),
