@@ -1,6 +1,5 @@
 //! Grid lanes (CSS Grid 3): the `grid-lanes` display keywords, `grid-lanes-direction` and
-//! `fit-tolerance`. Parsing, invalid values and the cascade. The layout of a `grid-lanes`
-//! container is not implemented yet (it lays out as a block container).
+//! `fit-tolerance`. Parsing, invalid values, the cascade and the grid axis of the container.
 
 use lode_css::*;
 use lode_dom::{Attribute, Document, NodeId};
@@ -230,4 +229,38 @@ fn grid_lanes_values_are_bounded() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn the_grid_axis_of_a_grid_lanes_container() {
+    // `normal` takes the grid axis from the templates: only the rows having tracks makes the
+    // block axis the lanes.
+    assert_eq!(one("display: grid-lanes").lanes_axis(), LanesAxis::Column);
+    assert_eq!(
+        one("display: grid-lanes; grid-template-rows: 10px").lanes_axis(),
+        LanesAxis::Row
+    );
+    assert_eq!(
+        one("display: grid-lanes; grid-template-columns: 10px; grid-template-rows: 10px")
+            .lanes_axis(),
+        LanesAxis::Column
+    );
+    // An explicit `grid-lanes-direction` wins over the templates.
+    assert_eq!(
+        one("display: grid-lanes; grid-lanes-direction: column; grid-template-rows: 10px")
+            .lanes_axis(),
+        LanesAxis::Column
+    );
+    assert_eq!(
+        one("display: grid-lanes; grid-lanes-direction: row; grid-template-columns: 10px")
+            .lanes_axis(),
+        LanesAxis::Row
+    );
+    // Only a `grid-lanes` container has lanes: a grid's display is neither.
+    assert!(!one("display: grid").is_lanes());
+    assert!(!one("display: grid").is_column_lanes());
+    // A row lanes container still lays out as a block container.
+    assert!(one("display: grid-lanes").is_grid_layout());
+    assert!(!one("display: grid-lanes; grid-lanes-direction: row").is_grid_layout());
+    assert!(one("display: inline-grid-lanes").is_grid_layout());
 }

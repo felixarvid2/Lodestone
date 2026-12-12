@@ -1824,7 +1824,7 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   comment in `lode-css` said so until it was corrected), and others picked lanes with a greedy
   walk, left the placement loops without a work cap, measured items twice, or gave an auto item
   a lane range past the last lane.
-- [ ] Follow-ups from wave 40, part 5d-2a: column lanes placement and stacking only. Lanes from
+- [x] Follow-ups from wave 40, part 5d-2a: column lanes placement and stacking only. Lanes from
   `grid-template-columns` / `grid-auto-columns` (sized like grid columns); each auto item goes to
   the lane run with the lowest running position (the largest running position of the lanes it
   would span; a run never extends past the last lane), spans included, and `track-reverse`;
@@ -1840,6 +1840,20 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   lane width; a second measure only when the estimate width differs). Tests: placement,
   spans, `track-reverse`, `fill-reverse`, a hostile robustness test with 10 000 lanes and many
   items, and a nested `grid-lanes` test like `nested_stretching_grids_are_bounded`.
+  Done: `ComputedStyle::is_lanes` / `lanes_axis` / `is_column_lanes` / `is_grid_layout`; a column
+  lanes container is generated like a grid container (box generation, blockification, BFC,
+  intrinsic, multicol and paint use `is_grid_layout()`); `layout_lanes` in
+  `crates/lode-layout/src/grid.rs` with `lane_templates`, `place_lanes`, `lane_cycle`,
+  `pick_lane_run`, `lane_remeasure` and `lane_final_item`: the lanes from
+  `grid-template-columns` (one `auto` lane without explicit columns), §11 sizing with the
+  items cycling through the lanes, placement by the lowest running position (ties by position
+  only, cursor, spans, `track-reverse`), stacking at the items' own heights with a `row-gap`,
+  `fill-reverse`, `align-content`, `justify-content` / `justify-items` / `justify-self`, a
+  second measure only when the estimate width differs, and `MAX_GRID_WORK` for every scan;
+  `lanes_intrinsic` for the intrinsic width. `fit-tolerance` ties, `dense`, stacking-axis
+  alignment, out-of-flow static positions and `grid-template-areas` are not done (5d-2b to
+  5d-2d). Tests: `crates/lode-layout/src/tests/grid_lanes.rs` (16), `crates/lode-css/tests/
+  grid_lanes.rs` (1 new), `crates/lodestone/tests/grid_lanes.rs` (4).
 - [ ] Follow-ups from wave 40, part 5d-2b: `fit-tolerance` in column lanes placement (CSS Grid 3).
   Compute the minimum running position over the candidate runs first; the runs whose position
   is `<= minimum + tolerance` tie, and the item takes the first of them (in lane order, after

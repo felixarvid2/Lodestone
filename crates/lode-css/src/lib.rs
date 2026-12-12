@@ -374,8 +374,9 @@ pub enum Display {
     Grid,
     /// An atomic inline-level grid container (laid out like `inline-block`).
     InlineGrid,
-    /// A block-level grid lanes container (CSS Grid 3). The container lays out as a block
-    /// container for now: the lanes themselves are not implemented (see the roadmap).
+    /// A block-level grid lanes container (CSS Grid 3). A column lanes container lays out its
+    /// items in lanes; a row lanes container still lays out as a block container (see the
+    /// roadmap).
     GridLanes,
     /// An atomic inline-level grid lanes container (laid out like `inline-block`).
     InlineGridLanes,
@@ -648,8 +649,8 @@ pub struct GridLanesDirection {
 
 /// `fit-tolerance` (CSS Grid 3 §"Placement Precision"): how far apart two lanes may be and
 /// still count as "the same height" when an auto-placed item chooses its lane. Not inherited;
-/// it applies to `grid-lanes` containers, whose lanes are not laid out yet, so layout does not
-/// read it.
+/// it applies to `grid-lanes` containers. Layout does not read it yet: every lane ties only by
+/// position (the semantics of a tolerance of `0`); see the backlog.
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub enum FitTolerance {
     /// `normal`: a used value of `1em` in a `grid-lanes` container.
@@ -2608,6 +2609,41 @@ impl ComputedStyle {
     /// `column-width` is not `auto`.
     pub fn is_multicol(&self) -> bool {
         self.column_count.is_some() || self.column_width.is_some()
+    }
+
+    /// Whether this is a `grid-lanes` container (`display: grid-lanes | inline-grid-lanes`,
+    /// CSS Grid 3).
+    pub fn is_lanes(&self) -> bool {
+        matches!(self.display, Display::GridLanes | Display::InlineGridLanes)
+    }
+
+    /// The grid axis of this `grid-lanes` container: `grid-lanes-direction` when it names one,
+    /// else the templates (`normal`: the block axis only when `grid-template-columns` is `none`
+    /// and `grid-template-rows` is not, the inline axis otherwise).
+    pub fn lanes_axis(&self) -> LanesAxis {
+        match self.grid_lanes_direction.axis {
+            LanesAxis::Normal => {
+                if self.grid_template_columns.is_empty() && !self.grid_template_rows.is_empty() {
+                    LanesAxis::Row
+                } else {
+                    LanesAxis::Column
+                }
+            }
+            axis => axis,
+        }
+    }
+
+    /// Whether this is a `grid-lanes` container whose grid axis is the inline axis: its columns
+    /// are the lanes and its items stack in the block axis (part 5d-3 lays out row lanes).
+    pub fn is_column_lanes(&self) -> bool {
+        self.is_lanes() && self.lanes_axis() == LanesAxis::Column
+    }
+
+    /// Whether the contents of this box are laid out by the grid algorithm: a grid container,
+    /// or a `grid-lanes` container whose grid axis is the inline axis. A row lanes container
+    /// still lays out as a block container (part 5d-3).
+    pub fn is_grid_layout(&self) -> bool {
+        matches!(self.display, Display::Grid | Display::InlineGrid) || self.is_column_lanes()
     }
 
     /// The style of an anonymous box / text run inside `parent`: inherited

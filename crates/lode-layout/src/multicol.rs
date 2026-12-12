@@ -159,10 +159,8 @@ fn monolithic(b: &LayoutBox) -> bool {
         || (b.kind == BoxKind::Block
             && (s.display.is_table()
                 || s.display.is_table_internal()
-                || matches!(
-                    s.display,
-                    Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid
-                )))
+                || s.is_grid_layout()
+                || matches!(s.display, Display::Flex | Display::InlineFlex)))
         || s.overflow_x != Overflow::Visible
         || s.overflow_y != Overflow::Visible
         || s.is_multicol()

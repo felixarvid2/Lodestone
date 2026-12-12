@@ -17,10 +17,11 @@
 //! - A flex container (`flex`, `inline-flex`; see [`crate::flex`]) generates a box whose content
 //!   is the list of its flex items: each element child (blockified), and one anonymous block per
 //!   contiguous run of text. `inline-flex` is atomic like `inline-block`. A grid container
-//!   (`grid`, `inline-grid`; see [`crate::grid`]) generates its grid items exactly the same way.
-//!   A `grid-lanes` container (`grid-lanes`, `inline-grid-lanes`; CSS Grid 3) generates a block
-//!   container for now: its lanes are not implemented, so `grid-lanes` lays out like `block` and
-//!   `inline-grid-lanes` like `inline-block`.
+//!   (`grid`, `inline-grid`; see [`crate::grid`]) generates its grid items exactly the same way,
+//!   and so does a column lanes container (`grid-lanes`, `inline-grid-lanes`; CSS Grid 3). A row
+//!   lanes container still generates a block container for now (the lanes of the block axis are
+//!   not implemented: `grid-lanes` lays out like `block`, `inline-grid-lanes` like
+//!   `inline-block`).
 //! - Tables (CSS 2.1 §17.2.1): `table`, `inline-table`, the row groups, rows and cells generate boxes
 //!   whose children are fixed up while the tree is built ([`fix_children`]): children that are
 //!   not proper for their parent (a cell directly in a table, text in a row, ...) are wrapped
@@ -434,7 +435,12 @@ impl Builder<'_> {
             };
         }
         match style.display {
-            Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid => {
+            Display::Flex
+            | Display::InlineFlex
+            | Display::Grid
+            | Display::InlineGrid
+            | Display::GridLanes
+            | Display::InlineGridLanes => {
                 return self.flex_container(kind, el, style, depth);
             }
             Display::Table | Display::InlineTable => {
@@ -842,6 +848,7 @@ impl Builder<'_> {
                     node.style.display = match node.style.display {
                         Display::InlineFlex => Display::Flex,
                         Display::InlineGrid => Display::Grid,
+                        Display::InlineGridLanes => Display::GridLanes,
                         _ => Display::Block,
                     };
                     items.push(node);
@@ -875,6 +882,7 @@ impl Builder<'_> {
             Display::Inline | Display::InlineBlock => Display::Block,
             Display::InlineFlex => Display::Flex,
             Display::InlineGrid => Display::Grid,
+            Display::InlineGridLanes => Display::GridLanes,
             Display::InlineTable => Display::Table,
             Display::TableRowGroup
             | Display::TableHeaderGroup
@@ -1039,8 +1047,8 @@ impl Builder<'_> {
                         // No box: the children (and `::before` / `::after`) are laid out as
                         // children of `parent`, with the contents element's inherited style.
                         Display::Contents => self.collect(c, cs, alpha, depth + 1, out),
-                        // A `grid-lanes` container is a block container for now: its lanes
-                        // are not implemented (see the roadmap).
+                        // A column lanes container generates a grid container like `grid`;
+                        // a row lanes one is a block container for now (see the roadmap).
                         Display::Block | Display::FlowRoot | Display::GridLanes => {
                             self.push_block(c, cs, depth + 1, None, out);
                         }
@@ -1248,7 +1256,6 @@ impl Builder<'_> {
             Display::Contents => out.extend(run(alpha)),
             Display::Block
             | Display::FlowRoot
-            | Display::GridLanes
             | Display::ListItem
             | Display::FlowRootListItem
             | Display::Table
@@ -1292,7 +1299,7 @@ impl Builder<'_> {
                 });
             }
             Display::TableColumn | Display::TableColumnGroup => {}
-            Display::InlineBlock | Display::InlineGridLanes | Display::InlineTable => {
+            Display::InlineBlock | Display::InlineTable => {
                 let (content, abs) = group(run(1.0), ps, self.doc);
                 let mut node = BoxNode {
                     first_line: None,
@@ -1315,7 +1322,12 @@ impl Builder<'_> {
                     intrinsic: Cell::new(None),
                 }))));
             }
-            Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid => {
+            Display::Flex
+            | Display::InlineFlex
+            | Display::Grid
+            | Display::InlineGrid
+            | Display::GridLanes
+            | Display::InlineGridLanes => {
                 // The generated text is the container's one (anonymous) flex or grid item.
                 let mut items = Vec::new();
                 let mut pending = run(1.0)
@@ -1337,7 +1349,10 @@ impl Builder<'_> {
                     extra: None,
                     inline_relative: None,
                 };
-                if matches!(ps.display, Display::Flex | Display::Grid) {
+                if matches!(
+                    ps.display,
+                    Display::Flex | Display::Grid | Display::GridLanes
+                ) {
                     out.push(if is_out_of_flow(ps) {
                         Child::Abs(node)
                     } else {
