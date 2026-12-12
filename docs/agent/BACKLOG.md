@@ -1848,7 +1848,7 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   `align-content`; scans and spans are charged to `MAX_GRID_WORK`; one measure per item. Tests in
   `tests/grid_lanes.rs` (placement, ties, spans, gap, both reverses, `align-content`, 3000 items x
   10 000 lanes, nested lanes).
-- [ ] Follow-ups from wave 40, part 5d-2b: `fit-tolerance` in column lanes placement (CSS Grid 3).
+- [x] Follow-ups from wave 40, part 5d-2b: `fit-tolerance` in column lanes placement (CSS Grid 3).
   Compute the minimum running position over the candidate runs first; the runs whose position
   is `<= minimum + tolerance` tie, and the item takes the first of them (in lane order, after
   `track-reverse`) at or after the auto-placement cursor, or the first of them if none is (CSS
@@ -1859,6 +1859,12 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   0. Tests: lanes at 100 / 70 / 40 with the cursor at the first lane and tolerance 35 pick the
   70 lane; with `infinite`, three lanes and items 100, 10, 10, 10 px tall go to lanes 1, 2, 3,
   1 (with `0` the fourth goes to lane 2); `normal`; a percentage.
+  Done: `lanes_tolerance` in `lode-layout/src/grid.rs` (`normal` = the container's font size, a
+  percentage of the content width, `infinite` = `f32::INFINITY`) and `lanes_place` now takes it:
+  the runs within `w - minimum <= tolerance` tie and the first tied run at or after the cursor
+  wins, else the first; the scan is still one sliding-window pass charged to `MAX_GRID_WORK`.
+  5 new unit tests (35 / 0 px, `normal` at 16 and 50 px, `infinite`, a percentage, 10 000
+  lanes with `infinite`) and 3 e2e tests in `crates/lodestone/tests/grid_lanes.rs`.
 - [ ] Follow-ups from wave 40, part 5d-2c: column lanes item alignment: `justify-items` /
   `justify-self` in the lane, `align-items` / `align-self` in the stacking axis, with
   `flow-start` / `flow-end` following the fill direction. Targets
