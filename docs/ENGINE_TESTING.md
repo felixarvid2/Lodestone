@@ -167,7 +167,7 @@ viewport, fully opaque, `document_height()` finite and >= 0, `scroll_y()` within
 
 - Stable driver (grammar-aware generators plus byte mutation of `tests/fixtures` and
   `tests/reftests`; catches panics; flags inputs slower than 2 s):
-  `cargo run --release -p lode-fuzz -- <html|css|style_attr|pipeline|decode|data_url|image_decode|woff2|sniff|redirects|url_policy|http_headers|csp|all> --iterations 20000 --seed 1`
+  `cargo run --release -p lode-fuzz -- <html|css|style_attr|pipeline|decode|data_url|image_decode|woff2|sniff|redirects|url_policy|http_headers|csp|script|all> --iterations 20000 --seed 1`
   (also `--max-len`, `--slow-ms`, `--artifacts`). A failing input is written to
   `fuzz/artifacts/<target>/` and the exit code is non-zero. `--replay FILE` (repeatable) runs saved
   inputs once each and prints the time per input, which separates a real slow input from a
@@ -185,6 +185,14 @@ viewport, fully opaque, `document_height()` finite and >= 0, `scroll_y()` within
   `#[ignore = "BUG: ..."]` until fixed). The file also holds hand-picked adversarial inputs for
   the features above (deep calc, var() cycles and fallback chains, 3000 nested
   overflow/opacity boxes, huge radii and offsets, huge `<ol start>`).
+
+The `script` target selects up to 24 operations from a fixed set of JavaScript statements.
+Each input starts with a fresh document and event loop. The generator combines DOM edits
+and form values with dispatched events, microtasks, and timers on a simulated clock.
+It checks callback counts, checkbox state, queue limits, tree links and reachability after
+collection. Only the document wrapper and its pin should remain. Run
+`cargo run --release -p lode-fuzz -- script --iterations 20000 --seed 1` or use `all`.
+A matching libFuzzer target is available locally. Its inclusion in the nightly CI job is pending.
 
 Image decoding has the `image_decode` target (`lode_fuzz::fuzz_image_decode`: PNG, JPEG, GIF and WebP
 under small limits, checking that a success matches the probed size and is premultiplied), seeded

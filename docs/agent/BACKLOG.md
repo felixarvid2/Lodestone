@@ -2339,11 +2339,14 @@ part 17 instead of working around it.
 - [ ] (after: js-modules) Module details: `nomodule`, `import.meta.url` and `import.meta.resolve`,
   `<link rel=modulepreload>` through the core's loader, and the `error` event at a module script
   whose graph fails. Tests with the fake fetcher.
-- [ ] Fuzzing scripts: a `lode-fuzz` target (registered in `lode-fuzz all` like the others) that
+- [x] Fuzzing scripts: a `lode-fuzz` target (registered in `lode-fuzz all` like the others) that
   runs generated scripts against a small document through the bindings (DOM mutation, events,
   timers) and checks the invariants (no panic, the limits hold, the document stays consistent,
   wrappers and pins balance after a sweep), plus a matching file in `fuzz/fuzz_targets`. Do not edit
   `.github/workflows`; a Claude session adds it to the CI list (part 17).
+  Done: `script` in the stable driver and `fuzz/fuzz_targets/script.rs` run bounded
+  sequences of DOM and form edits, events, microtasks and timers. They check callback
+  counts, queue limits, reachability, tree links, wrappers and pins after collection.
 - [x] M4 end-to-end, part 1: a TodoMVC-style page (vanilla JS, no framework, written in the test)
   that adds, toggles, edits, filters (with buttons) and deletes items through simulated clicks and
   typing in the `lodestone` API, checked by DOM state and pixels. Fix what it finds in the bindings;

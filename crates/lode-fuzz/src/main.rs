@@ -1,6 +1,6 @@
 //! Stable-toolchain fuzz driver.
 //!
-//! `lode-fuzz <html|xhtml|css|style_attr|pipeline|decode|data_url|image_decode|woff2|sniff|redirects|url_policy|http_headers|csp|all> [--iterations N] [--seed S] [--max-len L]
+//! `lode-fuzz <html|xhtml|css|style_attr|pipeline|decode|data_url|image_decode|woff2|sniff|redirects|url_policy|http_headers|csp|script|all> [--iterations N] [--seed S] [--max-len L]
 //! [--slow-ms MS] [--artifacts DIR]`
 //!
 //! Runs generated and byte-mutated inputs; on a panic or a slow input it writes the input to
@@ -153,7 +153,7 @@ fn corpus(target: &str) -> Vec<Vec<u8>> {
         "woff2" => (0..8)
             .map(|i| generate::woff2(&mut Rng::new(i), 4096))
             .collect(),
-        "sniff" | "redirects" | "url_policy" | "http_headers" | "csp" => (0..16)
+        "sniff" | "redirects" | "url_policy" | "http_headers" | "csp" | "script" => (0..16)
             .map(|i| generated(target, &mut Rng::new(0x5eed + i), 4096))
             .collect(),
         "style_attr" => STYLE_SNIPPETS
@@ -206,6 +206,10 @@ fn generated(target: &str, rng: &mut Rng, max_len: usize) -> Vec<u8> {
         "url_policy" => generate::url_policy(rng),
         "http_headers" => generate::http_headers(rng),
         "csp" => generate::csp(rng),
+        "script" => {
+            let len = (1 + rng.below(24) as usize).min(max_len);
+            (0..len).map(|_| rng.next_u32() as u8).collect()
+        }
         "image_decode" => {
             // A format signature (or none) followed by random bytes: each decoder is chosen by
             // the real format sniffing and fed noise.
@@ -370,7 +374,7 @@ fn main() -> ExitCode {
         Ok(a) => a,
         Err(e) => {
             eprintln!(
-                "error: {e}\nusage: lode-fuzz <html|xhtml|css|style_attr|pipeline|decode|data_url|image_decode|woff2|sniff|redirects|url_policy|http_headers|csp|all> [--iterations N] [--seed S] [--max-len L] [--slow-ms MS] [--artifacts DIR] [--replay FILE]..."
+                "error: {e}\nusage: lode-fuzz <html|xhtml|css|style_attr|pipeline|decode|data_url|image_decode|woff2|sniff|redirects|url_policy|http_headers|csp|script|all> [--iterations N] [--seed S] [--max-len L] [--slow-ms MS] [--artifacts DIR] [--replay FILE]..."
             );
             return ExitCode::from(2);
         }

@@ -1322,6 +1322,7 @@ dependencies = [
  "lode-dom",
  "lode-html",
  "lode-image",
+ "lode-js",
  "lode-net",
  "lode-text",
  "lodestone",
