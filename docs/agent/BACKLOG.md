@@ -2426,9 +2426,9 @@ part 17 instead of working around it.
   `sessionStorage` per View. Tests, including that two origins never see each other's data.
   The core includes length, key, clear, quota exceptions and isolation. Named properties and
   enumeration remain open.
-- [ ] (after: js-modules) Module details: `nomodule`, `import.meta.url` and `import.meta.resolve`,
-  `<link rel=modulepreload>` through the core's loader, and the `error` event at a module script
-  whose graph fails. Tests with the fake fetcher.
+- [ ] (after: js-modules) Module details: `<link rel=modulepreload>` through the core's graph
+  fetcher (`lodestone/src/script_modules.rs`), so a later module script reuses the fetched module.
+  Tests with the fake fetcher. (`nomodule`, `import.meta` and the `error` event are done.)
 - [x] Fuzzing scripts: a `lode-fuzz` target (registered in `lode-fuzz all` like the others) that
   runs generated scripts against a small document through the bindings (DOM mutation, events,
   timers) and checks the invariants (no panic, the limits hold, the document stays consistent,
