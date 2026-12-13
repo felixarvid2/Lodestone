@@ -774,6 +774,16 @@ impl ListBuilder {
         self.items.push(item);
     }
 
+    /// [`ListBuilder::push`] with the extent computed only when an open clip or layer needs it.
+    fn push_lazy(&mut self, item: DisplayItem, extent: impl FnOnce() -> Option<Extent>) {
+        let extent = if self.clips.is_empty() && self.open.is_empty() {
+            None
+        } else {
+            extent()
+        };
+        self.push(item, extent);
+    }
+
     fn push_clip(&mut self, rect: Rect) {
         // An empty (or non-finite) clip is stored as a zero-area extent, which culls everything.
         let empty = Extent {
@@ -1844,7 +1854,7 @@ fn build_lists(
                 }
             }
             Work::Text(f, line, at) => {
-                if f.visible && f.hittable && f.width > 0.0 {
+                if out.record_hits && f.visible && f.hittable && f.width > 0.0 {
                     let rect = Rect {
                         x: at.x + f.origin.x,
                         y: line.y,
@@ -3223,17 +3233,19 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
     {
         decoration(out, d);
     }
-    let advance: f32 = f.glyphs.iter().map(|g| g.x_advance).sum();
-    let size = f.font_size;
     // Generous: glyphs overshoot their advance box a little and rise up to about an em.
-    let lean = skew_reach(f.skew, size);
-    let extent = Extent::of(
-        origin.x - 0.5 * size - lean,
-        origin.y - 1.5 * size,
-        origin.x + advance + 0.5 * size + lean,
-        origin.y + 0.75 * size,
-    );
-    out.push(
+    let extent = || {
+        let advance: f32 = f.glyphs.iter().map(|g| g.x_advance).sum();
+        let size = f.font_size;
+        let lean = skew_reach(f.skew, size);
+        Extent::of(
+            origin.x - 0.5 * size - lean,
+            origin.y - 1.5 * size,
+            origin.x + advance + 0.5 * size + lean,
+            origin.y + 0.75 * size,
+        )
+    };
+    out.push_lazy(
         DisplayItem::Text {
             origin,
             font: f.font,
@@ -3251,9 +3263,8 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
             x: at.x + m.origin.x,
             y: at.y + m.origin.y,
         };
-        let advance: f32 = m.glyphs.iter().map(|g| g.x_advance).sum();
         if !color.is_transparent() && !m.glyphs.is_empty() {
-            out.push(
+            out.push_lazy(
                 DisplayItem::Text {
                     origin: m_origin,
                     font: m.font,
@@ -3262,12 +3273,15 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
                     glyphs: m.glyphs.as_slice().into(),
                     skew: 0.0,
                 },
-                Extent::of(
-                    m_origin.x - 0.5 * m.font_size,
-                    m_origin.y - 1.5 * m.font_size,
-                    m_origin.x + advance + 0.5 * m.font_size,
-                    m_origin.y + 0.75 * m.font_size,
-                ),
+                || {
+                    let advance: f32 = m.glyphs.iter().map(|g| g.x_advance).sum();
+                    Extent::of(
+                        m_origin.x - 0.5 * m.font_size,
+                        m_origin.y - 1.5 * m.font_size,
+                        m_origin.x + advance + 0.5 * m.font_size,
+                        m_origin.y + 0.75 * m.font_size,
+                    )
+                },
             );
         }
     }
