@@ -160,8 +160,13 @@
 //! that is styled and laid out makes the page search again (`FrameSet::sync` reports it), so a
 //! frame's new document or a restyle of it never leaves stale matches.
 //!
-//! Not supported (documented, not hidden): scripts and `sandbox` (the attribute is read by
-//! nothing: no script runs anywhere, so there is nothing to restrict), `allow`, `loading`,
+//! Scripts and `sandbox`: a frame document runs its scripts in a context of its own (the
+//! `frame_script` module) with the origin and sandbox flags of [`FrameDoc`]. `sandbox` without
+//! `allow-scripts` runs no script (the document is parsed with the scripting flag off, so its
+//! `noscript` content renders); without `allow-same-origin` the document has an opaque origin.
+//! Nested frames inherit the flags. The CSP `sandbox` directive is not honoured.
+//!
+//! Not supported (documented, not hidden): `allow`, `loading`,
 //! `<iframe>` content (fallback text) rendering, form keys and form submission inside a frame,
 //! frame history (back and forward), `<area>` links, downloads from a frame's link, a
 //! navigation to a URL's fragment after loading (the fragment is dropped), and a frame that is
@@ -224,6 +229,58 @@ pub(crate) struct FrameEnv {
     /// module): the frame's viewport bar and its scroll containers' bars, which the pointer
     /// can page and drag.
     pub show_scrollbars: bool,
+    /// What frame scripts fetch with; `None` when the engine runs no scripts (see the
+    /// `frame_script` module).
+    pub script: Option<crate::net::ScriptNet>,
+    /// The view's window tree, when the page runs scripts (see the `windows` module).
+    pub windows: Option<crate::windows::Tree>,
+}
+
+/// The `sandbox` attribute of an iframe, as far as this engine honours it (HTML, "parse a
+/// sandboxing directive"): a sandboxed frame runs no script unless `allow-scripts` is given,
+/// and gets an opaque origin unless `allow-same-origin` is given. The flags are read when the
+/// frame's document is built and a nested frame inherits its parent's. The other tokens
+/// (forms, popups, top navigation, ...) need nothing here: a frame cannot submit forms, open
+/// windows or navigate its parent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Sandbox {
+    /// A `sandbox` attribute applies (this frame's or an ancestor's).
+    pub active: bool,
+    /// Scripts may run (every sandbox on the way allows them).
+    pub scripts: bool,
+    /// The document keeps its origin (every sandbox on the way allows it).
+    pub same_origin: bool,
+}
+
+impl Sandbox {
+    /// The flags for a frame of `el` whose owner runs under `self`.
+    pub(crate) fn for_frame(self, el: &lode_dom::ElementData) -> Sandbox {
+        let Some(attr) = el.attr("sandbox") else {
+            return self;
+        };
+        let has = |token: &str| {
+            attr.split_ascii_whitespace()
+                .any(|t| t.eq_ignore_ascii_case(token))
+        };
+        let (scripts, same_origin) = (has("allow-scripts"), has("allow-same-origin"));
+        if self.active {
+            Sandbox {
+                active: true,
+                scripts: self.scripts && scripts,
+                same_origin: self.same_origin && same_origin,
+            }
+        } else {
+            Sandbox {
+                active: true,
+                scripts,
+                same_origin,
+            }
+        }
+    }
+
+    pub(crate) fn allows_scripts(self) -> bool {
+        !self.active || self.scripts
+    }
 }
 
 /// What a worker needs to fetch frame documents, cloned from the view's network state.
@@ -251,6 +308,11 @@ fn next_id() -> u64 {
 
 /// What the owner of a set of frames (the page or a frame) gives its iframes.
 pub(crate) struct Owner<'a> {
+    /// The owner document's origin: a frame that inherits it (`srcdoc`, `about:blank`) gets this
+    /// value, never one recomputed from a URL (an opaque origin is only equal to itself).
+    pub origin: &'a lode_net::Origin,
+    /// The sandboxing flags the owner document runs under; its frames inherit them.
+    pub sandbox: Sandbox,
     /// The URL that stands for the document in policy checks (the owner's URL, or the parent's
     /// for `about:blank` and `about:srcdoc`).
     pub origin_url: &'a Url,
@@ -270,6 +332,8 @@ pub(crate) struct Owner<'a> {
     /// The iframe elements from the page down to the owner: empty for the page; each element is
     /// in the document of the one before it.
     pub path: &'a [NodeId],
+    /// The owner's window, when it has one (see the `windows` module).
+    pub window: Option<lode_js::dom::windows::WindowId>,
 }
 
 /// What one synchronisation shares between all frames of a page.
@@ -282,6 +346,9 @@ pub(crate) struct SyncCx<'a> {
     /// depth and count caps), for `ViewEvent::ResourceBlocked`.
     pub blocked: Vec<Url>,
     deadline: Instant,
+    /// Frame documents with a script context so far (see
+    /// [`crate::frame_script::MAX_SCRIPTED_FRAMES`]).
+    pub scripted: usize,
 }
 
 impl<'a> SyncCx<'a> {
@@ -292,6 +359,7 @@ impl<'a> SyncCx<'a> {
             count: 0,
             blocked: Vec::new(),
             deadline: Instant::now() + FETCH_BUDGET,
+            scripted: 0,
         }
     }
 
@@ -415,6 +483,16 @@ pub(crate) struct FrameDoc {
     url: Url,
     /// What stands for the document in policy checks and as the base fallback.
     origin_url: Url,
+    /// The document's origin: the response URL's, the owner's for `srcdoc` and `about:blank`,
+    /// and a new opaque origin for `data:` and for a sandbox without `allow-same-origin`.
+    origin: lode_net::Origin,
+    /// The sandboxing flags of the document (inherited by its frames).
+    sandbox: Sandbox,
+    /// The document's scripts (see the `frame_script` module); `None` without scripting.
+    script: Option<crate::frame_script::FrameScript>,
+    /// The document's place in the view's window tree (see the `windows` module); `None` when
+    /// the page runs no scripts.
+    window: Option<crate::windows::WindowHandle>,
     base: Url,
     csp: Arc<Csp>,
     policy: Option<Arc<dyn ResourcePolicy>>,
@@ -1135,9 +1213,17 @@ impl FrameSet {
                 // again (see the `find` module).
                 self.laid_out = true;
                 slot.doc = match o {
-                    Outcome::Doc(loaded) => Some(Box::new(FrameDoc::build(
-                        &desired, *loaded, owner, path, size, cx,
-                    ))),
+                    Outcome::Doc(loaded) => {
+                        let sandbox = owner.sandbox.for_frame(el);
+                        Some(Box::new(FrameDoc::build(
+                            &desired,
+                            *loaded,
+                            owner,
+                            (path, sandbox),
+                            size,
+                            cx,
+                        )))
+                    }
                     Outcome::Blocked => {
                         if let Source::Url(url) = &desired {
                             cx.blocked.push(url.clone());
@@ -1230,6 +1316,117 @@ impl FrameSet {
             .sum()
     }
 
+    /// Runs the scripts of every frame document (nested ones included) that has any, see the
+    /// `frame_script` module. A frame whose document changed is styled and laid out again by the
+    /// next synchronisation; `run.mutated` says whether there was one.
+    /// Runs the frames' due scripts within `run`'s budget: first the frames that last ran in
+    /// `run.oldest`, then the others (see [`FrameSet::oldest_script_turn`]).
+    pub(crate) fn run_scripts(&mut self, now: Instant, run: &mut crate::frame_script::FrameRun) {
+        self.run_scripts_pass(now, run, true);
+        self.run_scripts_pass(now, run, false);
+    }
+
+    /// The oldest `last_turn` of the frames that run scripts, at any depth.
+    pub(crate) fn oldest_script_turn(&self) -> Option<u64> {
+        self.slots
+            .values()
+            .filter_map(|s| s.doc.as_deref())
+            .flat_map(|d| {
+                let own = d.script.as_ref().map(|s| s.last_turn);
+                own.into_iter().chain(d.frames.oldest_script_turn())
+            })
+            .min()
+    }
+
+    fn run_scripts_pass(
+        &mut self,
+        now: Instant,
+        run: &mut crate::frame_script::FrameRun,
+        oldest: bool,
+    ) {
+        for slot in self.slots.values_mut() {
+            let Some(d) = slot.doc.as_deref_mut() else {
+                continue;
+            };
+            if let Some(script) = d.script.as_mut()
+                && (script.last_turn == run.oldest) == oldest
+                && script.last_turn != run.turn
+            {
+                if run.ran_one && Instant::now() >= run.deadline {
+                    run.skipped = true;
+                    d.frames.run_scripts_pass(now, run, oldest);
+                    continue;
+                }
+                run.ran_one = true;
+                script.last_turn = run.turn;
+                let one = script.run(&mut d.document, now);
+                if one.loaded
+                    && let Some(window) = &d.window
+                {
+                    window.iframe_loaded();
+                }
+                if one.mutated {
+                    d.restyle = true;
+                    run.mutated = true;
+                }
+                if let Some(at) = one.next_wakeup {
+                    run.next_wakeup = Some(run.next_wakeup.map_or(at, |w: Instant| w.min(at)));
+                }
+                run.events
+                    .extend(one.events.into_iter().map(|e| (d.url.clone(), e)));
+            }
+            d.frames.run_scripts_pass(now, run, oldest);
+        }
+    }
+
+    /// Hands `event` to the context of the frame document whose window is `window` (at any
+    /// depth). The second value is the frame document's URL.
+    pub(crate) fn deliver_to_window(
+        &mut self,
+        window: lode_js::dom::windows::WindowId,
+        target: lode_js::dom::HostTarget,
+        event: &lode_js::dom::HostEvent,
+    ) -> Option<(crate::frame_script::Delivery, Url)> {
+        for slot in self.slots.values_mut() {
+            let Some(d) = slot.doc.as_deref_mut() else {
+                continue;
+            };
+            if d.window.as_ref().map(crate::windows::WindowHandle::id) == Some(window) {
+                let delivery = match d.script.as_mut() {
+                    Some(script) => script.deliver(&mut d.document, target, event),
+                    None => crate::frame_script::Delivery::Gone,
+                };
+                if let crate::frame_script::Delivery::Done { mutated: true, .. } = delivery {
+                    d.restyle = true;
+                }
+                return Some((delivery, d.url.clone()));
+            }
+            if let Some(found) = d.frames.deliver_to_window(window, target, event) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    /// A frame document's parsed scripts have not run yet.
+    pub(crate) fn has_unstarted_scripts(&self) -> bool {
+        self.slots
+            .values()
+            .filter_map(|s| s.doc.as_deref())
+            .any(|d| {
+                d.script.as_ref().is_some_and(|s| s.unstarted()) || d.frames.has_unstarted_scripts()
+            })
+    }
+
+    /// Script work of the frame documents that holds the page's `LoadFinished`.
+    pub(crate) fn pending_scripts(&self) -> usize {
+        self.slots
+            .values()
+            .filter_map(|s| s.doc.as_deref())
+            .map(|d| d.script.as_ref().map_or(0, |s| s.pending()) + d.frames.pending_scripts())
+            .sum()
+    }
+
     /// Gives up every load that is not finished (`View::stop`): the frame keeps what it shows.
     /// Returns whether there were any.
     pub(crate) fn cancel_pending(&mut self) -> bool {
@@ -1242,6 +1439,9 @@ impl FrameSet {
             slot.arrived = None;
             if let Some(d) = slot.doc.as_mut() {
                 any |= d.frames.cancel_pending();
+                if let Some(script) = d.script.as_mut() {
+                    script.cancel(&mut d.document);
+                }
                 if d.images.pending() > 0 || d.fonts.pending() > 0 {
                     // The images stay broken and the faces unloaded.
                     d.images.cancel_pending();
@@ -2435,7 +2635,7 @@ impl FrameDoc {
         source: &Source,
         loaded: Loaded,
         owner: &Owner<'_>,
-        path: Vec<NodeId>,
+        (path, sandbox): (Vec<NodeId>, Sandbox),
         size: Size,
         cx: &mut SyncCx<'_>,
     ) -> FrameDoc {
@@ -2451,7 +2651,33 @@ impl FrameDoc {
         } else {
             loaded.url.clone()
         };
-        let mut document = crate::net::parse_source(&loaded.html, loaded.xml, &loaded.url).document;
+        let origin = if sandbox.active && !sandbox.same_origin {
+            lode_net::Origin::opaque()
+        } else if inherits {
+            owner.origin.clone()
+        } else {
+            lode_net::Origin::of(&loaded.url)
+        };
+        // A frame runs scripts when the engine does, the sandbox allows it, the document is
+        // HTML and the page's count of scripted frames is not reached.
+        let script_net = env.script.as_ref().filter(|_| {
+            !loaded.xml
+                && sandbox.allows_scripts()
+                && cx.scripted < crate::frame_script::MAX_SCRIPTED_FRAMES
+        });
+        let mut parsed_scripts = Vec::new();
+        let mut document = match script_net {
+            Some(_) => {
+                cx.scripted += 1;
+                lode_html::parse_document_with_script_hook(
+                    &loaded.html,
+                    lode_html::ParserOptions { scripting: true },
+                    &mut |_, node| parsed_scripts.push(node),
+                )
+                .document
+            }
+            None => crate::net::parse_source(&loaded.html, loaded.xml, &loaded.url).document,
+        };
         details::ensure_exclusivity(&mut document);
         // `about:blank` and `about:srcdoc` documents keep the policies of their parent.
         let header_csp = if inherits {
@@ -2459,6 +2685,29 @@ impl FrameDoc {
         } else {
             loaded.csp
         };
+        // The frame's window, when the page runs scripts (see the `windows` module).
+        let window = match (&env.windows, owner.window, path.last()) {
+            (Some(tree), Some(parent), Some(&iframe)) => Some(
+                crate::windows::WindowTree::register(tree, Some((parent, iframe)), origin.clone()),
+            ),
+            _ => None,
+        };
+        // A frame's requests are third-party unless same-site with the top-level page.
+        let top_level = owner.chain.first();
+        let script = script_net.map(|net| {
+            crate::frame_script::FrameScript::new(
+                window.as_ref().map(crate::windows::WindowHandle::context),
+                &crate::net::ScriptNet {
+                    top_level: top_level.cloned(),
+                    ..net.clone()
+                },
+                origin.clone(),
+                origin_url.clone(),
+                header_csp.clone(),
+                loaded.referrer_policy,
+                parsed_scripts,
+            )
+        });
         let csp = Arc::new(csp::document_csp(&document, header_csp));
         csp::apply_to_document(&csp, &mut document);
         let policy = csp::wrap(&csp, env.policy.clone());
@@ -2469,6 +2718,7 @@ impl FrameDoc {
             &document,
             &stylesheets::SheetServices {
                 document_url: &origin_url,
+                top_level_url: top_level,
                 base_url: &base,
                 allow_file: env.allow_file,
                 fetcher: env.fetcher.as_ref(),
@@ -2520,9 +2770,20 @@ impl FrameDoc {
         chain.push(without_fragment(&loaded.url));
         let mut origins = owner.origins.to_vec();
         origins.push(without_fragment(&origin_url));
+        if script.is_some() {
+            // From here on a script's change is recorded, so the frame is laid out again.
+            document.enable_mutation_log();
+        } else if let Some(window) = &window {
+            // Without scripts the document is loaded now (its iframe's `load` event).
+            window.iframe_loaded();
+        }
         let mut frame = FrameDoc {
             url: loaded.url,
             origin_url,
+            origin,
+            sandbox,
+            script,
+            window,
             base,
             csp,
             policy,
@@ -2672,6 +2933,8 @@ impl FrameDoc {
         }
         let mut frames = std::mem::take(&mut self.frames);
         let owner = Owner {
+            origin: &self.origin,
+            sandbox: self.sandbox,
             origin_url: &self.origin_url,
             base: &self.base,
             csp: &self.csp,
@@ -2681,6 +2944,7 @@ impl FrameDoc {
             origins: &self.origins,
             depth: self.depth,
             path: &self.path,
+            window: self.window.as_ref().map(crate::windows::WindowHandle::id),
         };
         self.stale |= frames.sync(&self.layout, &self.document, &owner, cx);
         self.laid_out |= frames.take_laid_out();

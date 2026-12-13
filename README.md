@@ -113,7 +113,9 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   The loader checks CSP, SRI and `crossorigin`. See the [security model](docs/SECURITY_MODEL.md).
   Module scripts (`type=module`, static and literal dynamic `import`, import maps) load the
   whole graph first with module CORS, CSP and the strict MIME check.
-  Not supported: scripts in `<iframe>` and XHTML documents, `mouseover`-style and `input` / `change` events, `SubmitEvent`,
+  `<iframe>` documents run scripts in a context of their own, with the frame's origin and
+  `sandbox`; windows talk through `postMessage` only (`parent`, `top`, `contentWindow` are stubs).
+  Not supported: scripts in XHTML documents, `mouseover`-style and `input` / `change` events, `SubmitEvent`,
   most DOM APIs, a sandbox (not a security boundary).
 - No sandbox. The engine runs in a single process.
 - Loads are synchronous. Input: wheel scrolling and pointer events (hover, `:hover` / `:active`,

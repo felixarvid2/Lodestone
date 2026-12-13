@@ -1,0 +1,513 @@
+//! Scripts in `<iframe>` documents: one context per frame, the frame's origin and sandbox.
+
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use lode_net::MockFetcher;
+use lodestone::{
+    AllowAll, CancelToken, Destination, Engine, EngineConfig, FetchError, FetchRequest,
+    FetchResponse, Fetcher, FindOptions, LoadMode, Url, View, ViewConfig, ViewEvent, ViewServices,
+};
+
+const PAGE: &str = "https://a.test/page";
+const HTML: (&str, &str) = ("Content-Type", "text/html");
+const JS: (&str, &str) = ("Content-Type", "text/javascript");
+const TEXT: (&str, &str) = ("Content-Type", "text/plain");
+
+fn big_stack(body: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(body)
+        .expect("script thread")
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+fn page(html: &str) -> Arc<MockFetcher> {
+    let mock = Arc::new(MockFetcher::new());
+    mock.respond(PAGE, 200, &[HTML], html.as_bytes()).respond(
+        "https://a.test/data.txt",
+        200,
+        &[TEXT],
+        b"same origin data",
+    );
+    mock
+}
+
+fn view(fetcher: Arc<dyn Fetcher>, mode: LoadMode) -> View {
+    let e = Engine::new(EngineConfig {
+        scripting: true,
+        ..Default::default()
+    });
+    let mut v = e.create_view_with(
+        ViewConfig::default(),
+        ViewServices {
+            delegate: Box::new(AllowAll),
+            fetcher: Some(fetcher),
+            policy: None,
+        },
+    );
+    v.set_load_mode(mode);
+    v.load_url(PAGE);
+    v
+}
+
+fn settle(v: &mut View) -> Vec<ViewEvent> {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut events = Vec::new();
+    loop {
+        v.pump(Instant::now());
+        events.extend(v.drain_events());
+        if v.pending_subresources() == 0
+            && events
+                .iter()
+                .any(|e| matches!(e, ViewEvent::LoadFinished { .. }))
+        {
+            // One more pump for what the last one queued (timers due now).
+            v.pump(Instant::now());
+            events.extend(v.drain_events());
+            return events;
+        }
+        assert!(Instant::now() < deadline, "still pending: {events:?}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn run(mock: Arc<MockFetcher>) -> (View, Vec<ViewEvent>) {
+    let mut v = view(mock, LoadMode::Deferred);
+    let events = settle(&mut v);
+    (v, events)
+}
+
+fn console(events: &[ViewEvent]) -> Vec<&str> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ViewEvent::Console { message, .. } => Some(message.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn errors(events: &[ViewEvent]) -> Vec<&str> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ViewEvent::ScriptError { message } => Some(message.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn sorted(events: &[ViewEvent]) -> Vec<&str> {
+    let mut lines = console(events);
+    lines.sort_unstable();
+    lines
+}
+
+fn srcdoc(text: &str) -> String {
+    text.replace('&', "&amp;").replace('"', "&quot;")
+}
+
+fn found(v: &mut View, text: &str) -> usize {
+    v.find(text, FindOptions::default()).matches
+}
+
+#[test]
+fn a_frame_runs_in_its_own_context_and_sees_only_its_own_document() {
+    big_stack(|| {
+        let frame = r#"<p id=inner>frame</p><script>
+            globalThis.mine = 'frame';
+            console.log('frame', document.getElementById('inner') !== null,
+                document.getElementById('outer') === null, typeof secret,
+                parent === window, parent.document, parent.secret, typeof localStorage);
+        </script>"#;
+        let mock = page(&format!(
+            r#"<p id=outer>page</p><script>globalThis.secret = 1</script>
+            <iframe srcdoc="{}"></iframe>
+            <script>
+              setTimeout(() => console.log('page', typeof mine,
+                document.querySelector('iframe').contentWindow.mine,
+                document.querySelector('iframe').contentWindow.document,
+                document.querySelector('iframe').contentDocument), 50);
+            </script>"#,
+            srcdoc(frame)
+        ));
+        let (mut v, mut events) = run(mock);
+        let start = Instant::now();
+        while console(&events).len() < 2 && start.elapsed() < Duration::from_secs(2) {
+            v.pump(Instant::now());
+            events.extend(v.drain_events());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(
+            sorted(&events),
+            [
+                // The other window is a stub: nothing of its document or globals.
+                "frame true true undefined false undefined undefined undefined",
+                "page undefined undefined undefined undefined"
+            ]
+        );
+    });
+}
+
+#[test]
+fn a_frame_script_change_is_rendered_and_noscript_is_not() {
+    big_stack(|| {
+        let frame = r#"<noscript>hidden fallback</noscript><div id=d></div><script>
+            document.getElementById('d').textContent = 'written by the frame';
+            document.addEventListener('DOMContentLoaded', () => console.log('dcl'));
+            window.addEventListener('load', () => console.log('load'));
+        </script>"#;
+        let mock = page(&format!(r#"<iframe srcdoc="{}"></iframe>"#, srcdoc(frame)));
+        let (mut v, events) = run(mock);
+        assert_eq!(console(&events), ["dcl", "load"], "{events:?}");
+        assert_eq!(found(&mut v, "written by the frame"), 1);
+        assert_eq!(found(&mut v, "hidden fallback"), 0);
+    });
+}
+
+#[test]
+fn timers_in_a_frame_run_and_change_its_rendering() {
+    big_stack(|| {
+        let frame = r#"<div id=d>before</div><script>
+            setTimeout(() => { document.getElementById('d').textContent = 'after timer'; console.log('timer') }, 20);
+        </script>"#;
+        let mock = page(&format!(r#"<iframe srcdoc="{}"></iframe>"#, srcdoc(frame)));
+        let (mut v, mut events) = run(mock);
+        let start = Instant::now();
+        while !console(&events).contains(&"timer") && start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(5));
+            v.pump(Instant::now());
+            events.extend(v.drain_events());
+        }
+        assert_eq!(console(&events), ["timer"]);
+        assert_eq!(found(&mut v, "after timer"), 1);
+    });
+}
+
+#[test]
+fn a_sandbox_without_allow_scripts_runs_nothing_and_renders_noscript() {
+    big_stack(|| {
+        let frame = r#"<noscript>fallback shown</noscript><script>console.log('ran')</script>
+            <iframe srcdoc="<script>console.log('nested ran')</script>" sandbox="allow-scripts"></iframe>"#;
+        let mock = page(&format!(
+            r#"<iframe sandbox srcdoc="{0}"></iframe>
+            <iframe sandbox="allow-same-origin allow-forms" srcdoc="{0}"></iframe>"#,
+            srcdoc(frame)
+        ));
+        let (mut v, events) = run(mock);
+        assert!(console(&events).is_empty(), "{events:?}");
+        assert_eq!(found(&mut v, "fallback shown"), 2);
+    });
+}
+
+#[test]
+fn origins_follow_the_source_and_the_sandbox() {
+    big_stack(|| {
+        let probe = |name: &str| {
+            srcdoc(&format!(
+                r#"<script>fetch('/data.txt').then(r => r.text()).then(
+                    t => console.log('{name}', t), e => console.log('{name}', e.name))</script>"#
+            ))
+        };
+        let data = "data:text/html,<script>fetch('https://a.test/data.txt').then(()=>console.log('data ok'),e=>console.log('data',e.name))</script>";
+        let mock = page(&format!(
+            r#"<iframe srcdoc="{same}"></iframe>
+            <iframe sandbox="allow-scripts" srcdoc="{opaque}"></iframe>
+            <iframe sandbox="allow-scripts allow-same-origin" srcdoc="{kept}"></iframe>
+            <iframe sandbox="allow-scripts" srcdoc="{nested}"></iframe>
+            <iframe src="{data}"></iframe>"#,
+            same = probe("same"),
+            opaque = probe("opaque"),
+            kept = probe("kept"),
+            nested = srcdoc(&format!(
+                r#"<iframe srcdoc="{}"></iframe>"#,
+                probe("nested")
+            )),
+        ));
+        let (mut v, mut events) = run(mock);
+        let start = Instant::now();
+        while console(&events).len() < 5 && start.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(5));
+            v.pump(Instant::now());
+            events.extend(v.drain_events());
+        }
+        assert_eq!(
+            sorted(&events),
+            [
+                "data TypeError",
+                "kept same origin data",
+                "nested TypeError",
+                "opaque TypeError",
+                "same same origin data"
+            ],
+            "{events:?}"
+        );
+    });
+}
+
+#[test]
+fn srcdoc_frames_of_an_opaque_page_stay_opaque() {
+    big_stack(|| {
+        let mock = Arc::new(MockFetcher::new());
+        mock.respond("https://a.test/data.txt", 200, &[TEXT], b"leak");
+        let mut v = view(mock.clone(), LoadMode::Deferred);
+        let frame = srcdoc(
+            "<script>fetch('https://a.test/data.txt').then(()=>console.log('fetched'),e=>console.log(e.name))</script>",
+        );
+        v.load_html(
+            &format!(r#"<iframe srcdoc="{frame}"></iframe>"#),
+            Url::parse("https://a.test/").unwrap(),
+        );
+        let mut events = settle(&mut v);
+        let start = Instant::now();
+        while console(&events).is_empty() && start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(5));
+            v.pump(Instant::now());
+            events.extend(v.drain_events());
+        }
+        assert_eq!(console(&events), ["TypeError"], "{events:?}");
+        assert!(mock.calls().iter().all(|c| c.url.path() != "/data.txt"));
+    });
+}
+
+#[test]
+fn a_cross_origin_frame_runs_under_its_own_csp_and_loads_its_own_scripts() {
+    big_stack(|| {
+        let mock = page(
+            r#"<iframe src="https://b.test/frame"></iframe>
+               <iframe src="https://b.test/locked"></iframe>"#,
+        );
+        mock.respond(
+            "https://b.test/frame",
+            200,
+            &[HTML],
+            b"<script src=lib.js></script><script>console.log('frame', libValue, location === undefined)</script>",
+        )
+        .respond("https://b.test/lib.js", 200, &[JS], b"var libValue = 'lib';")
+        .respond(
+            "https://b.test/locked",
+            200,
+            &[HTML, ("Content-Security-Policy", "script-src 'none'")],
+            b"<script>console.log('never')</script>",
+        );
+        let (_v, events) = run(mock.clone());
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(console(&events), ["frame lib false"], "{events:?}");
+        assert!(events.iter().any(|e| matches!(
+            e,
+            ViewEvent::ResourceBlocked { url, destination: Destination::Script, .. }
+                if url.as_str() == "https://b.test/locked"
+        )));
+        let lib = mock
+            .calls()
+            .into_iter()
+            .find(|c| c.url.as_str() == "https://b.test/lib.js")
+            .unwrap();
+        assert_eq!(
+            lib.initiator.map(|o| o.ascii_serialization()),
+            Some("https://b.test".into())
+        );
+    });
+}
+
+#[test]
+fn a_cross_site_frame_is_never_the_top_level_site_of_its_requests() {
+    // Cookies go only with requests same-site with the top-level page: a frame's own requests
+    // (scripts, modules, `fetch()`, sheets) carry the page's URL, so a frame of b.test in a page
+    // of a.test is third-party even to b.test.
+    big_stack(|| {
+        let mock = page(r#"<iframe src="https://b.test/frame"></iframe>"#);
+        mock.respond(
+            "https://b.test/frame",
+            200,
+            &[HTML],
+            br#"<link rel=stylesheet href=s.css>
+                <script src=lib.js></script>
+                <script type=module src=m.js></script>
+                <script>fetch('/api', {credentials: 'include'})
+                    .then(r => r.text()).then(t => console.log('fetched', t), e => console.log(e.name))</script>"#,
+        )
+        .respond("https://b.test/s.css", 200, &[("Content-Type", "text/css")], b"")
+        .respond("https://b.test/lib.js", 200, &[JS], b"")
+        .respond("https://b.test/m.js", 200, &[JS], b"console.log('module')")
+        .respond(
+            "https://b.test/api",
+            200,
+            &[TEXT, ("Access-Control-Allow-Origin", "https://b.test")],
+            b"ok",
+        );
+        let (mut v, mut events) = run(mock.clone());
+        // A `fetch()` in flight does not hold the load: wait for its answer.
+        let start = Instant::now();
+        while console(&events).len() < 2 && start.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(5));
+            v.pump(Instant::now());
+            events.extend(v.drain_events());
+        }
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(sorted(&events), ["fetched ok", "module"], "{events:?}");
+        let calls: Vec<_> = mock
+            .calls()
+            .into_iter()
+            .filter(|c| c.url.host_str() == Some("b.test"))
+            .collect();
+        assert_eq!(calls.len(), 5, "{calls:?}");
+        for call in calls {
+            assert_eq!(
+                call.top_level_url.as_ref().map(Url::as_str),
+                Some(PAGE),
+                "{}",
+                call.url
+            );
+            assert_eq!(
+                lode_net::cookies::site_context(&call),
+                lode_net::SiteContext::CrossSite,
+                "{}",
+                call.url
+            );
+        }
+    });
+}
+
+#[test]
+fn x_frame_options_blocked_frames_never_get_a_context() {
+    big_stack(|| {
+        let mock = page(r#"<iframe src="https://b.test/deny"></iframe>"#);
+        mock.respond(
+            "https://b.test/deny",
+            200,
+            &[HTML, ("X-Frame-Options", "DENY")],
+            b"<script>console.log('never')</script>",
+        );
+        let (_v, events) = run(mock);
+        assert!(console(&events).is_empty(), "{events:?}");
+    });
+}
+
+#[test]
+fn a_runaway_frame_ends_only_its_own_scripting() {
+    big_stack(|| {
+        let mock = page(&format!(
+            r#"<iframe srcdoc="{}"></iframe>
+            <script>setTimeout(() => console.log('page still runs'), 30)</script>"#,
+            srcdoc(
+                "<script>setTimeout(() => console.log('frame timer'), 10); for (;;) {}</script>"
+            )
+        ));
+        let (mut v, mut events) = run(mock);
+        let start = Instant::now();
+        while !console(&events).contains(&"page still runs")
+            && start.elapsed() < Duration::from_secs(3)
+        {
+            std::thread::sleep(Duration::from_millis(5));
+            v.pump(Instant::now());
+            events.extend(v.drain_events());
+        }
+        assert_eq!(console(&events), ["page still runs"], "{events:?}");
+        let errors = errors(&events);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("scripting is disabled"), "{errors:?}");
+    });
+}
+
+#[test]
+fn at_most_sixteen_frames_of_a_page_run_scripts() {
+    big_stack(|| {
+        let frames: String = (0..18)
+            .map(|i| {
+                format!(
+                    r#"<iframe srcdoc="{}"></iframe>"#,
+                    srcdoc(&format!("<script>console.log('f{i}')</script>"))
+                )
+            })
+            .collect();
+        let (_v, events) = run(page(&frames));
+        assert_eq!(
+            console(&events).len(),
+            lodestone::MAX_SCRIPTED_FRAMES,
+            "{events:?}"
+        );
+    });
+}
+
+#[test]
+fn javascript_urls_never_run_in_frames() {
+    big_stack(|| {
+        let frame = srcdoc(
+            r#"<a id=a href="javascript:console.log('link')">x</a>
+            <iframe src="javascript:console.log('nested src')"></iframe>
+            <script>try { location.href = 'javascript:console.log(1)' } catch (e) { console.log(e.name) }</script>"#,
+        );
+        let mock = page(&format!(
+            r#"<iframe src="javascript:console.log('src')"></iframe><iframe srcdoc="{frame}"></iframe>"#
+        ));
+        let (_v, events) = run(mock);
+        assert_eq!(console(&events), ["SecurityError"], "{events:?}");
+    });
+}
+
+/// Holds `/slow.js` until it is cancelled.
+struct Hang {
+    mock: Arc<MockFetcher>,
+    entered: AtomicBool,
+    cancelled: AtomicBool,
+}
+
+impl Fetcher for Hang {
+    fn fetch(&self, req: &FetchRequest, cancel: &CancelToken) -> Result<FetchResponse, FetchError> {
+        if req.url.path() == "/slow.js" {
+            self.entered.store(true, Ordering::SeqCst);
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(8) {
+                if cancel.is_cancelled() {
+                    self.cancelled.store(true, Ordering::SeqCst);
+                    return Err(FetchError::Cancelled);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        self.mock.fetch(req, cancel)
+    }
+}
+
+#[test]
+fn removing_a_frame_cancels_its_script_loads() {
+    big_stack(|| {
+        let mock = page(&format!(
+            r#"<iframe srcdoc="{}"></iframe>"#,
+            srcdoc("<script async src=/slow.js></script>")
+        ));
+        let hang = Arc::new(Hang {
+            mock,
+            entered: AtomicBool::new(false),
+            cancelled: AtomicBool::new(false),
+        });
+        let mut v = view(hang.clone(), LoadMode::Deferred);
+        let start = Instant::now();
+        while !hang.entered.load(Ordering::SeqCst) {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            v.pump(Instant::now());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(v.pending_subresources() > 0);
+        assert!(v.evaluate_script("document.querySelector('iframe').remove()"));
+        v.pump(Instant::now());
+        let start = Instant::now();
+        while !hang.cancelled.load(Ordering::SeqCst) {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "the fetch was not cancelled"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(v.pending_subresources(), 0);
+    });
+}

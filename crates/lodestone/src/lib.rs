@@ -73,6 +73,7 @@ mod find;
 mod fonts;
 mod forms;
 mod fragment;
+mod frame_script;
 mod frames;
 mod image_document;
 mod images;
@@ -94,6 +95,7 @@ mod selection;
 mod storage;
 mod stylesheets;
 mod submit;
+mod windows;
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -122,6 +124,7 @@ use lode_text::FontContext;
 pub use context::{ContextImage, ContextInfo, ContextLink};
 pub use find::{FindOptions, FindResult};
 pub use fonts::FontStats;
+pub use frame_script::MAX_SCRIPTED_FRAMES;
 pub use frames::FrameHit;
 pub use images::ImageStats;
 pub use keyboard::Key;
@@ -244,6 +247,8 @@ impl Engine {
         } = services;
         View {
             engine_config: self.config.clone(),
+            windows: windows::WindowTree::new_tree(),
+            frame_turn: 0,
             local_storage: self.storage.clone(),
             session_storage: self.storage.session(),
             fonts: Arc::clone(&self.fonts),
@@ -956,6 +961,8 @@ struct Page {
     csp: Arc<lode_net::Csp>,
     /// The nested documents of the page's `<iframe>`s (see the `frames` module).
     subframes: frames::FrameSet,
+    /// The page's place in the view's window tree; `None` without scripts.
+    window: Option<windows::WindowHandle>,
     frame_env: frames::FrameEnv,
     /// Frame URLs reported through `ResourceBlocked` (once per URL and page), and those not yet
     /// sent.
@@ -1001,6 +1008,8 @@ impl Page {
         if !set.is_empty() || self.layout.root.is_some() {
             let chain = [frames::without_fragment(&self.url)];
             let owner = frames::Owner {
+                origin: &self.origin,
+                sandbox: frames::Sandbox::default(),
                 origin_url: &self.url,
                 base: &self.base,
                 csp: &self.csp,
@@ -1010,6 +1019,7 @@ impl Page {
                 origins: &chain,
                 depth: 0,
                 path: &[],
+                window: self.window.as_ref().map(windows::WindowHandle::id),
             };
             let mut cx = frames::SyncCx::new(&self.frame_env, &self.fonts.ctx);
             set.sync(&self.layout, &self.document, &owner, &mut cx);
@@ -1440,6 +1450,10 @@ impl PendingNavigation {
 /// One browsing context: a document, its session history and its viewport.
 pub struct View {
     engine_config: EngineConfig,
+    /// Counts the pumps that ran frame scripts (see `frame_script::FrameRun::turn`).
+    frame_turn: u64,
+    /// The page's and its frames' windows as script sees them (see the `windows` module).
+    windows: windows::Tree,
     local_storage: Rc<storage::Partition>,
     session_storage: Rc<storage::Partition>,
     fonts: Arc<FontContext>,
@@ -1682,7 +1696,23 @@ impl View {
         if let Some(wake) = self.script_tick(now) {
             next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
         }
+        if let Some(wake) = self.frame_scripts(now) {
+            next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
+        }
+        if self.deliver_windows() {
+            next_wakeup = Some(now);
+        }
         self.flush_rendering(true);
+        // Frames built by this rendering update run their scripts at the next pump, and the
+        // `load` events of their iframes are delivered then.
+        if self
+            .page
+            .as_ref()
+            .is_some_and(|p| p.subframes.has_unstarted_scripts())
+            || self.windows.borrow().has_work()
+        {
+            next_wakeup = Some(now);
+        }
         self.collect_garbage();
         // The first paint of a page waits for its pending sheets, but not past the deadline.
         if let Some(page) = &mut self.page
@@ -1706,6 +1736,120 @@ impl View {
             next_wakeup,
             wants_frame: self.frame_wanted,
         }
+    }
+
+    /// Runs the scripts of the page's frame documents (see the `frame_script` module), queues
+    /// their events and returns when they want a pump again. Never inside a page script.
+    fn frame_scripts(&mut self, now: Instant) -> Option<Instant> {
+        self.frame_turn += 1;
+        let page = self.page.as_mut()?;
+        if page.subframes.is_empty() {
+            return None;
+        }
+        let oldest = page.subframes.oldest_script_turn().unwrap_or(0);
+        let mut run = frame_script::FrameRun::new(self.frame_turn, oldest);
+        page.subframes.run_scripts(now, &mut run);
+        if run.skipped {
+            run.next_wakeup = Some(now);
+        }
+        page.frames_stale |= run.mutated;
+        self.frame_events(run.events);
+        run.next_wakeup
+    }
+
+    /// Queues what frame scripts reported: view events, and blocked scripts as
+    /// `ResourceBlocked` (an inline one with the frame document's URL).
+    fn frame_events(&mut self, events: Vec<(Url, script::ScriptEvent)>) {
+        let nav = self.page.as_ref().and_then(|p| p.nav);
+        for (url, event) in events {
+            match event {
+                script::ScriptEvent::View(event) => self.events.push_back(event),
+                script::ScriptEvent::InlineBlocked | script::ScriptEvent::ExternalBlocked(_) => {
+                    let url = match event {
+                        script::ScriptEvent::ExternalBlocked(u) => u,
+                        _ => url,
+                    };
+                    if let Some(nav) = nav {
+                        self.events.push_back(ViewEvent::ResourceBlocked {
+                            nav,
+                            url,
+                            destination: Destination::Script,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Delivers queued messages and iframe `load` events to their windows' contexts (see the
+    /// `windows` module), at most [`windows::MAX_DELIVERED_PER_PUMP`] and for at most the frame
+    /// script budget per pump (at least one). Returns whether work is left.
+    fn deliver_windows(&mut self) -> bool {
+        use lode_js::dom::{HostEvent, HostTarget};
+        let Some(own) = self
+            .page
+            .as_ref()
+            .and_then(|p| p.window.as_ref())
+            .map(windows::WindowHandle::id)
+        else {
+            return false;
+        };
+        let work = self.windows.borrow_mut().take_work();
+        // Counted from here: the page's and the frames' scripts ran before in this pump.
+        let deadline = Instant::now() + frame_script::FRAME_PUMP_BUDGET;
+        let mut held = Vec::new();
+        let mut work = work.into_iter();
+        let mut delivered = false;
+        for item in work.by_ref() {
+            if delivered && Instant::now() >= deadline {
+                held.push(item);
+                break;
+            }
+            let (window, target, event) = match &item {
+                windows::Work::Message { .. } => {
+                    let Some((window, init)) = self.windows.borrow().message_for(&item) else {
+                        continue;
+                    };
+                    let mut event = HostEvent::new("message", false, false);
+                    event.message = Some(init);
+                    (window, HostTarget::Window, event)
+                }
+                windows::Work::IframeLoad { parent, iframe } => (
+                    *parent,
+                    HostTarget::Node(*iframe),
+                    HostEvent::new("load", false, false),
+                ),
+            };
+            if window == own {
+                delivered = true;
+                self.run_in_page(|host, doc| {
+                    let live = match target {
+                        HostTarget::Node(id) => doc.get(id).is_some(),
+                        HostTarget::Window => true,
+                    };
+                    if live {
+                        host.dispatch(doc, target, &event);
+                    }
+                });
+                continue;
+            }
+            let Some(page) = self.page.as_mut() else {
+                break;
+            };
+            match page.subframes.deliver_to_window(window, target, &event) {
+                Some((frame_script::Delivery::Done { mutated, events }, url)) => {
+                    delivered = true;
+                    page.frames_stale |= mutated;
+                    self.frame_events(events.into_iter().map(|e| (url.clone(), e)).collect());
+                }
+                Some((frame_script::Delivery::NotReady, _)) => held.push(item),
+                Some((frame_script::Delivery::Gone, _)) | None => {}
+            }
+        }
+        held.extend(work);
+        let mut tree = self.windows.borrow_mut();
+        tree.hold(held);
+        tree.has_work()
     }
 
     /// Runs the current page's due timers and animation frame (see the `script_loop` module),
@@ -2178,6 +2322,7 @@ impl View {
                 + p.script
                     .as_ref()
                     .map_or(0, script::ScriptHost::pending_loads)
+                + p.subframes.pending_scripts()
         })
     }
 
@@ -2977,21 +3122,25 @@ impl View {
         // Scripts run while the page is parsed (HTML only; an XHTML document runs none).
         let mut script = (self.engine_config.scripting && !xml)
             .then(|| script::ScriptHost::new(header_csp.clone()));
+        let window = script
+            .is_some()
+            .then(|| windows::WindowTree::register(&self.windows, None, origin.clone()));
         let parsed = match script.as_mut() {
             Some(host) => {
+                host.windows = window.as_ref().map(windows::WindowHandle::context);
                 host.loader = script_loader::Loader::new(
-                    &self.net,
+                    &self.net.script_net(),
                     origin.clone(),
                     self.header_referrer_policy,
                 );
                 host.modules = Some(script_modules::Modules::new(
-                    &self.net,
+                    &self.net.script_net(),
                     origin.clone(),
                     self.header_referrer_policy,
                 ));
                 host.storage = Some(Rc::new(storage::PageStorage::new(self, origin.clone())));
                 host.fetch = Some(Rc::new(script_fetch::ScriptFetch::new(
-                    &self.net,
+                    &self.net.script_net(),
                     origin.clone(),
                     self.header_referrer_policy,
                 )));
@@ -3043,6 +3192,7 @@ impl View {
             &document,
             &stylesheets::SheetServices {
                 document_url: &url,
+                top_level_url: None,
                 base_url: &base,
                 allow_file: self.engine_config.allow_file_urls,
                 fetcher: self.net.fetcher.as_ref(),
@@ -3127,6 +3277,8 @@ impl View {
             net: (self.load_mode == LoadMode::Deferred && self.net.fetcher.is_some())
                 .then(|| self.net.frame_net()),
             show_scrollbars: self.engine_config.show_scrollbars,
+            script: (self.engine_config.scripting && !xml).then(|| self.net.script_net()),
+            windows: window.as_ref().map(|_| self.windows.clone()),
         };
         let mut page = Page {
             url,
@@ -3183,6 +3335,7 @@ impl View {
             csp,
             policy,
             subframes: frames::FrameSet::default(),
+            window,
             frames_reported: Default::default(),
             frames_blocked: Vec::new(),
             frame_env,
@@ -3419,6 +3572,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             &page.document,
             &stylesheets::SheetServices {
                 document_url: &page.url,
+                top_level_url: None,
                 base_url: &page.base,
                 allow_file: env.allow_file,
                 fetcher: env.fetcher.as_ref(),

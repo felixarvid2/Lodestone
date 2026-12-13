@@ -2317,6 +2317,11 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `sandbox` without `allow-scripts` disables scripting, `postMessage` with origin checks, and
   `javascript:` URLs (blocked or run under CSP, decided and documented). Update the threat model in
   `docs/SECURITY_MODEL.md` and review the change with the `ferrite-security` checklist. Tests.
+  Done: one context per frame document with the frame's origin, `sandbox` (`allow-scripts`,
+  `allow-same-origin`, inherited), `javascript:` blocked (D18, `lodestone/src/frame_script.rs`,
+  `tests/iframe_scripts.rs`); `parent`/`top`/`contentWindow` stubs, `postMessage` with origin
+  checks and the iframe `load` event (`lodestone/src/windows.rs`, `tests/iframe_messages.rs`).
+  Open: input events inside frames; synchronous same-origin access is not planned (D18).
 - [x] (claude session) Add the `lode-fuzz` script target of part 20 to the libFuzzer list in
   `.github/workflows/ci.yml` once it is merged (the agent does not edit CI).
   Done: `fuzz-libfuzzer` runs `script` for 60 seconds on nightly in addition to the stable

@@ -22,7 +22,7 @@ pub(crate) fn valid_url(url: &Url) -> bool {
 
 pub(super) fn build(
     input: Request,
-    source: &Url,
+    top_level: &Url,
     origin: Origin,
     policy: ReferrerPolicy,
 ) -> Result<FetchRequest, Failure> {
@@ -42,7 +42,7 @@ pub(super) fn build(
     };
     req.method = method(&input.method)?;
     req.initiator = Some(origin);
-    req.top_level_url = Some(source.clone());
+    req.top_level_url = Some(top_level.clone());
     req.referrer_policy = policy;
     req.body = input.body;
     for (name, value) in input.headers {
@@ -63,6 +63,8 @@ pub(super) struct Client {
     pub origin: Origin,
     pub fetcher: Arc<dyn Fetcher>,
     pub policy: Option<Arc<dyn ResourcePolicy>>,
+    /// The page's URL for a frame's requests (see `ScriptNet::top_level`).
+    pub top_level: Option<Url>,
 }
 
 impl Client {

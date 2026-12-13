@@ -21,7 +21,7 @@ use lode_js::dom::fetch::{Completion, Failure, FetchHost, Request};
 use lode_net::{CancelToken, Csp, Method, Origin, ReferrerPolicy, Url};
 
 use crate::{
-    net::{NetState, WakeHub, WorkerPool},
+    net::{ScriptNet, WakeHub, WorkerPool},
     referrer,
 };
 
@@ -43,7 +43,7 @@ pub(crate) struct ScriptFetch {
 }
 
 impl ScriptFetch {
-    pub(crate) fn new(net: &NetState, origin: Origin, header_policy: ReferrerPolicy) -> Self {
+    pub(crate) fn new(net: &ScriptNet, origin: Origin, header_policy: ReferrerPolicy) -> Self {
         let (tx, rx) = mpsc::channel();
         Self {
             pool: net.pool.clone(),
@@ -56,6 +56,7 @@ impl ScriptFetch {
                     origin,
                     fetcher: fetcher.clone(),
                     policy: net.policy.clone(),
+                    top_level: net.top_level.clone(),
                 }),
             header_policy,
             policy: RefCell::new((Arc::new(Csp::default()), None)),
@@ -181,7 +182,12 @@ impl FetchHost for ScriptFetch {
         }
         let (csp, policy) = self.policy.borrow().clone();
         let policy = policy.unwrap_or_else(|| referrer::document_policy(doc, self.header_policy));
-        let req = network::build(request, source, client.origin.clone(), policy)?;
+        let req = network::build(
+            request,
+            client.top_level.as_ref().unwrap_or(source),
+            client.origin.clone(),
+            policy,
+        )?;
         let source = source.clone();
         let tx = self.tx.clone();
         let hub = self.hub.clone();

@@ -404,3 +404,37 @@ could emit calls to them.
 costs are conversions and error messages written by hand (the guide lists the patterns), no check
 that a binding matches the IDL, and the indexed access of collections going through a `Proxy`
 because Boa offers no exotic-object hook to a crate that forbids `unsafe`.
+
+## D18: One script context per frame document
+
+Date: 2026-12-13
+
+**Context.** `<iframe>` documents rendered but never ran scripts. Running them needs a decision on
+how a frame's script relates to the page's: HTML puts same-origin frames in one agent, where one
+document's script can reach another's objects synchronously, and cross-origin frames behind
+`WindowProxy` and `Location` objects that expose only a few members.
+
+**Decision.** Every frame document that runs scripts gets **its own `ScriptHost`**: its own Boa
+context, event loop, module map and loaders, created for the frame's own origin. **No
+JavaScript object or value ever crosses two contexts.** `parent`, `top`, `contentWindow` and
+`event.source` are stubs made in the caller's own realm that carry only a window id, with
+message data copied as plain data and delivered as a queued task after an origin check against
+the host's origin values. Synchronous same-origin access (`contentDocument`,
+`parent.document`) is not offered. `javascript:` URLs stay blocked everywhere: as an iframe
+`src`, as a link inside a frame, and through `location` (it throws `SecurityError`). Frame
+scripts run from `View::pump`, never inside another script.
+
+**Alternatives.** Several realms in one Boa context (`Context::create_realm`): it would allow
+same-origin access, but the DOM host is attached per context, so every binding would have to
+find its document through the realm; a mistake there would let one document's script write
+another's tree. Sharing one context between same-origin frames: same problem, and a runaway in
+one frame would stop the others.
+
+**Revisit** when real pages need synchronous same-origin frame access (frameworks that write
+into a same-origin iframe), or when the engine moves to process isolation (D12).
+
+**Consequences.** A frame cannot reach the page and the page cannot reach a frame, whatever the
+origins; pages that rely on same-origin access see `undefined`. Each frame context costs a Boa
+context (16 at most per page). A frame script sees the whole frame document when it runs, not
+the part parsed before it.
+

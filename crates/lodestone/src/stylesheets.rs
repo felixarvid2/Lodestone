@@ -337,6 +337,9 @@ impl SheetCache {
 pub(crate) struct SheetServices<'a> {
     /// The document's URL: the initiator of requests (policy, mixed content, `file:` rule).
     pub document_url: &'a Url,
+    /// The top-level page's URL for a frame's sheets: cookies go only with requests same-site
+    /// with it. `None` for the page, whose document URL it is.
+    pub top_level_url: Option<&'a Url>,
     /// The document base URL (`<base href>`, see `crate::base_url`): what `<link href>`, the
     /// `@import` of `<style>` elements and the `url()` of `<style>` elements resolve against.
     pub base_url: &'a Url,
@@ -615,7 +618,7 @@ impl Loader<'_, '_> {
                 match fetch_network_body(
                     fetcher.as_ref(),
                     policy,
-                    doc,
+                    (doc, self.services.top_level_url.unwrap_or(doc)),
                     &fetch_url,
                     Some(remaining),
                     (CancelToken::new(), referrer, cors),
@@ -676,7 +679,7 @@ fn sheet_job(
             match fetch_network_body(
                 &*fetcher,
                 policy.as_deref(),
-                &document_url,
+                (&document_url, &document_url),
                 &fetch_url,
                 None,
                 (cancel.clone(), &referrer, cors),
@@ -700,13 +703,13 @@ fn sheet_job(
     })
 }
 
-/// Fetches an `http(s)` sheet through `fetcher` (redirects followed, `policy` asked for every
-/// hop). `timeout` replaces the default total timeout. `Err(true)` when the resource policy
+/// Fetches an `http(s)` sheet for the document at `doc.0` in the page at `doc.1` through
+/// `fetcher` (redirects followed, `policy` asked for every hop). `timeout` replaces the default total timeout. `Err(true)` when the resource policy
 /// blocked a redirect hop, `Err(false)` for any other failure (status, type, size, network).
 fn fetch_network_body(
     fetcher: &dyn Fetcher,
     policy: Option<&dyn ResourcePolicy>,
-    doc: &Url,
+    (doc, top_level): (&Url, &Url),
     url: &Url,
     timeout: Option<Duration>,
     (cancel, referrer, cors): (CancelToken, &NavReferrer, CrossOrigin),
@@ -717,7 +720,7 @@ fn fetch_network_body(
     let mut request = FetchRequest::new(url.clone(), Destination::Style);
     request.referrer_policy = referrer.policy;
     request.initiator = Some(lode_net::Origin::of(doc));
-    request.top_level_url = Some(doc.clone());
+    request.top_level_url = Some(top_level.clone());
     // `<link crossorigin>`: `cors` mode (after the initiator is set).
     let mut request = cors.apply(request);
     request
@@ -816,6 +819,7 @@ mod tests {
         let csp = lode_net::Csp::default();
         let services = SheetServices {
             document_url: &doc_url,
+            top_level_url: None,
             base_url: &doc_url,
             allow_file: false,
             fetcher: Some(&fetcher),

@@ -615,23 +615,27 @@ fn csp_header_blocks_an_inline_script() {
 }
 
 #[test]
-fn a_script_in_an_iframe_document_does_not_run() {
+fn a_script_in_an_iframe_document_runs_at_the_next_pump_in_its_own_context() {
     big_stack(|| {
         let html = "<body style='margin:0'>\
             <iframe style='display:block;border:0;width:100px;height:100px' srcdoc=\"\
             <body style='margin:0;background:red'>\
-            <script>document.body.setAttribute('style','margin:0;background:blue'); console.log('in frame')</script>\
+            <script>document.body.setAttribute('style','margin:0;background:blue'); console.log('in frame', typeof inPage)</script>\
             <style>noscript{display:block}</style>\
             <noscript><div style='height:40px;background:green'></div></noscript>\"></iframe>\
-            <script>console.log('in page')</script>";
-        let (mut v, events) = load(true, html);
+            <script>var inPage = 1; console.log('in page')</script>";
+        let (mut v, mut events) = load(true, html);
+        // The parse runs the page's scripts; the frame's wait for the pump.
         assert_eq!(messages(&events), ["in page"]);
+        v.pump(std::time::Instant::now());
+        events.extend(v.drain_events());
+        assert_eq!(messages(&events), ["in page", "in frame undefined"]);
         assert!(errors(&events).is_empty());
         let f = v.render();
-        // The frame's script did not run (red, not blue); its `noscript` renders, because a
-        // frame document is parsed with the scripting flag off.
-        assert!(is(&f, 50, 80, RED), "{:?}", px(&f, 50, 80));
-        assert!(is(&f, 50, 10, GREEN), "{:?}", px(&f, 50, 10));
+        // The frame's script ran (blue) and its `noscript` does not render: a frame document
+        // with scripting is parsed with the scripting flag on.
+        assert!(is(&f, 50, 80, BLUE), "{:?}", px(&f, 50, 80));
+        assert!(is(&f, 50, 10, BLUE), "{:?}", px(&f, 50, 10));
     });
 }
 
