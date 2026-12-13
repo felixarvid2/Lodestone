@@ -1637,7 +1637,7 @@ fn group(
         children
     };
     if !children.iter().any(|c| matches!(c, Child::Block(_))) {
-        let mut items = Vec::new();
+        let mut items = Vec::with_capacity(children.len());
         for c in children {
             match c {
                 Child::Inline(i) => items.push(i),

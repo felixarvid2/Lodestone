@@ -1875,6 +1875,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         st: &mut Flowed<'b>,
     ) {
         let last_range = range.end >= boxes.len();
+        // One box per child: growing the vector would move the (large) boxes again and again.
+        st.children
+            .reserve(range.end.min(boxes.len()).saturating_sub(range.start));
         let child_cb = ContainingBlock {
             x: g.h.content_x,
             width: g.h.width,
