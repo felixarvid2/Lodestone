@@ -445,9 +445,10 @@ longer part of the key, and the tree-order key is copied from the box instead of
 compared (an insert or removal shifts it for every later box). An edit that changes
 the height of one paragraph in a page of 100 sections with 8 paragraphs each now
 lays out 103 blocks per pass instead of 551 (release: 18.5 to 9.7 ms for box
-generation and layout). Full layouts change by at most an ulp in some positions:
-of the 21 demo pages, `columns` and `nesting` differ in 2 and 8 anti-aliased pixels
-(at most 14/255), the rest are byte-identical. Floats in the current
+generation and layout). Full layouts change by a few ulps in some positions: on the
+`columns` and `nesting` demo pages the box and line structure is identical and the
+largest change is 3e-4 px; there, 2 and 8 edge pixels differ by at most 14/255. The
+other 19 demo pages are byte-identical. Floats in the current
 formatting context, mixed inline content, generated text, out-of-flow descendants,
 first-line styling, multicolumn layout and oversized inputs take the regular path.
 
@@ -458,8 +459,9 @@ covers movement, memory caps and fallback cases. `DebugCounters::reused_text_blo
 records hits during mutation flushes, and `DebugCounters::last_laid_out_blocks` the
 blocks the last mutation flush laid out itself. Remaining work: skipping box
 generation, and keeping unchanged containers instead of laying out each one and
-copying its reused text blocks (a pass over a clean page still costs about 9 ms for
-900 text blocks, mostly box generation, the copies and dropping the old tree).
+copying its reused text blocks: a pass over a page of 900 text blocks still costs
+about 9.5 ms in release, a third of it box generation; the profile before this change
+put most of the rest in copying the reused blocks and dropping the old tree.
 
 ## 6. Risks
 

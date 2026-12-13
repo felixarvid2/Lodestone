@@ -192,6 +192,9 @@ fn nested_edits(seed: u64, steps: usize) -> (u64, u64) {
         .inl { display: inline-block; width: 40px }
         .mb { margin-bottom: 6.5px }
         .base { display: flex; align-items: baseline }
+        .clamp { line-clamp: 3 }
+        .cols { column-count: 2; column-gap: 3.3px }
+        .ell { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
         td { vertical-align: baseline }
         </style><body>",
     );
@@ -214,6 +217,14 @@ fn nested_edits(seed: u64, steps: usize) -> (u64, u64) {
         }
         if s == 4 {
             html.push_str("<div class=flex><p>flex a</p><p>flex b</p></div>");
+        }
+        if s == 2 {
+            html.push_str(
+                "<div class=cols><p>col one</p><p>col two text</p><p>col three</p></div>",
+            );
+            html.push_str(
+                "<div class=clamp><p>clamped one</p><p>clamped two</p><p>three</p><p>four</p></div>",
+            );
         }
         if s % 2 == 1 {
             // Baselines of text blocks feed baseline alignment around them.
@@ -248,6 +259,9 @@ fn nested_edits(seed: u64, steps: usize) -> (u64, u64) {
         "wide tall",
         "mb",
         "mb pad",
+        "clamp",
+        "cols",
+        "ell",
     ];
     let texts = [
         "x",
