@@ -439,6 +439,18 @@ from 4959 to 4095 ms. A hit costs about 0.2 microseconds (hash, text compare, gl
 is the rise of "block/inline/flex/grid". What remains on a resize of the 540 KB page: cascade 34,
 layout 98 (line filling, boxes), display list 10 ms.
 
+**Shaping plans (2026-12-13).** `lode-text` built a harfrust shaping plan for every shaped run,
+which compiles the font's feature lookups and cost more than shaping a short run. Each face now
+keeps its plans (at most 32, reused only where harfrust's `ShapePlanKey` matches, so the glyphs
+are unchanged: the 21 demo pages and the hello fixture render byte-identically). Same command and
+machine type, back to back, ms:
+
+| Stage | 540 KB full, before | 540 KB full, after | 540 KB resize, before | 540 KB resize, after | 5.4 MB full, before | 5.4 MB full, after | 5.4 MB resize, before | 5.4 MB resize, after |
+|---|---|---|---|---|---|---|---|---|
+| shaping | 510 | 92 | 15 | 3 | 4231 | 772 | 2478 | 461 |
+| layout total | 778 | 323 | 235 | 189 | 6446 | 2728 | 4280 | 2142 |
+| style + layout + display list | 877 | 409 | 324 | 275 | 7346 | 3588 | 5182 | 3022 |
+
 ## Commands
 
 ```sh

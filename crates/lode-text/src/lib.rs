@@ -19,7 +19,7 @@
 //!   oblique is applied by the painter with [`GlyphOutline::skewed`].
 
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// The most face runs one [`FontContext::shape`] call splits a text into. Once a text would need
@@ -350,7 +350,14 @@ struct Face {
     /// Coverage cache: sorted, merged, inclusive codepoint ranges that map to a real glyph.
     /// Built on first use (the ASCII fast path never needs it).
     coverage: OnceLock<Vec<(u32, u32)>>,
+    /// Shaping plans built for this face (see [`Face::plan`]), at most [`MAX_SHAPE_PLANS`].
+    plans: Mutex<Vec<Arc<harfrust::ShapePlan>>>,
 }
+
+/// Most shaping plans kept per face. A plan depends on the direction, script, language and
+/// features of a run, so a page has a handful per face; `font-feature-settings` lets a page ask
+/// for more, which are then built for each run and not kept.
+const MAX_SHAPE_PLANS: usize = 32;
 
 impl Face {
     fn parse(data: &'static [u8]) -> Option<Face> {
@@ -364,7 +371,39 @@ impl Face {
             font,
             units_per_em: if upem > 0.0 { upem } else { 1000.0 },
             coverage: OnceLock::new(),
+            plans: Mutex::new(Vec::new()),
         })
+    }
+
+    /// The shaping plan for a run with these properties: building one compiles the font's
+    /// feature lookups, which costs more than shaping a short run, so plans are kept. A plan is
+    /// used only where harfrust's own [`harfrust::ShapePlanKey`] says it matches, so the glyphs
+    /// are the ones a fresh plan gives.
+    fn plan(
+        &self,
+        direction: harfrust::Direction,
+        script: Option<harfrust::Script>,
+        language: Option<&harfrust::Language>,
+        features: &[harfrust::Feature],
+    ) -> Arc<harfrust::ShapePlan> {
+        let key = harfrust::ShapePlanKey::new(&self.font, script, direction)
+            .language(language)
+            .features(features);
+        if let Ok(plans) = self.plans.lock()
+            && let Some(plan) = plans.iter().find(|p| key.matches(p))
+        {
+            return Arc::clone(plan);
+        }
+        // Built without the lock held.
+        let plan = Arc::new(harfrust::ShapePlan::new(
+            &self.font, direction, script, language, features,
+        ));
+        if let Ok(mut plans) = self.plans.lock()
+            && plans.len() < MAX_SHAPE_PLANS
+        {
+            plans.push(Arc::clone(&plan));
+        }
+        plan
     }
 
     /// Whether the face has a glyph (other than `.notdef`) for `c`.
@@ -1108,10 +1147,18 @@ impl FontContext {
         });
         // Shaping runs in font units; advances and offsets are scaled below.
         let shaper_font = harfrust::ShaperFont::new(&face.font);
+        let plan = face.plan(
+            buffer.direction(),
+            buffer.script(),
+            buffer.language(),
+            features,
+        );
         if harfrust::shape(
             &shaper_font,
             &mut buffer,
-            harfrust::ShapeOptions::new().features(features),
+            harfrust::ShapeOptions::new()
+                .features(features)
+                .plan(Some(&plan)),
         )
         .is_err()
         {
@@ -1403,6 +1450,43 @@ mod tests {
         // Unknown font id falls back to face 0.
         let m = ctx.decoration_metrics(FontId(99), 16.0);
         assert_eq!(m, ctx.decoration_metrics(FontId(0), 16.0));
+    }
+
+    #[test]
+    fn shaping_plans_are_reused_and_capped() {
+        // The same runs shaped by a context that kept its plans and by fresh contexts (which
+        // build every plan anew) give the same glyphs, also past the cap on kept plans.
+        let ctx = FontContext::with_bundled_fonts();
+        let runs = |i: u32| {
+            let features = [(*b"liga", i % 2), (*b"kern", (i / 2) % 2), (*b"ss01", i)];
+            let text = [
+                "office affluent",
+                "AVATAR To.",
+                "\u{5e9}\u{5dc}\u{5d5}\u{5dd} 12",
+            ][i as usize % 3];
+            (features, text, i % 3 == 2)
+        };
+        for round in 0..2 {
+            for i in 0..(MAX_SHAPE_PLANS as u32 + 8) {
+                let (features, text, rtl) = runs(i);
+                let kept = ctx.shape_features(FontId(0), 16.0, text, rtl, &features);
+                let fresh = FontContext::with_bundled_fonts().shape_features(
+                    FontId(0),
+                    16.0,
+                    text,
+                    rtl,
+                    &features,
+                );
+                assert_eq!(kept, fresh, "run {i}, round {round}");
+            }
+        }
+        let face = ctx.face(FontId(0)).unwrap();
+        let kept = face.plans.lock().unwrap().len();
+        assert_eq!(kept, MAX_SHAPE_PLANS);
+        // Kerning on and off really are different plans with different glyphs.
+        let on = ctx.shape_features(FontId(0), 16.0, "AVATAR", false, &[(*b"kern", 1)]);
+        let off = ctx.shape_features(FontId(0), 16.0, "AVATAR", false, &[(*b"kern", 0)]);
+        assert_ne!(on.width, off.width);
     }
 
     #[test]
