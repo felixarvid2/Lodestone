@@ -435,8 +435,19 @@ context stays fixed for the lifetime of the cache.
 A match reuses the block geometry, lines, baselines, outgoing margin and collapse
 state, and charges the same work to the flex/grid limits. The copy is made before
 relative placement and the usual conversion to parent-relative coordinates. A
-later selection, find highlight or scroll cannot mutate a cached entry. A moved
-block is laid out again to preserve floating-point rounding. Floats in the current
+later selection, find highlight or scroll cannot mutate a cached entry.
+
+**Moved blocks (2026-12-13).** Such a block is laid out in its own frame: at y = 0,
+then moved down to its place with `translate`, and its baselines with it. This
+happens in every layout, with or without a cache, so a block reused at a new
+position equals a fresh layout there bit for bit. The vertical position is no
+longer part of the key, and the tree-order key is copied from the box instead of
+compared (an insert or removal shifts it for every later box). An edit that changes
+the height of one paragraph in a page of 100 sections with 8 paragraphs each now
+lays out 103 blocks per pass instead of 551 (release: 18.5 to 9.7 ms for box
+generation and layout). Full layouts change by at most an ulp in some positions:
+of the 21 demo pages, `columns` and `nesting` differ in 2 and 8 anti-aliased pixels
+(at most 14/255), the rest are byte-identical. Floats in the current
 formatting context, mixed inline content, generated text, out-of-flow descendants,
 first-line styling, multicolumn layout and oversized inputs take the regular path.
 
@@ -444,8 +455,11 @@ first-line styling, multicolumn layout and oversized inputs take the regular pat
 to an uncached pass after each of 160 deterministic edits and resizes. It also
 checks a geometry read during a script turn. `lode-layout/src/tests/block_reuse.rs`
 covers movement, memory caps and fallback cases. `DebugCounters::reused_text_blocks`
-records hits during mutation flushes. Remaining work includes skipping box generation,
-reusing whole nested subtrees and reusing blocks whose position changed.
+records hits during mutation flushes, and `DebugCounters::last_laid_out_blocks` the
+blocks the last mutation flush laid out itself. Remaining work: skipping box
+generation, and keeping unchanged containers instead of laying out each one and
+copying its reused text blocks (a pass over a clean page still costs about 9 ms for
+900 text blocks, mostly box generation, the copies and dropping the old tree).
 
 ## 6. Risks
 

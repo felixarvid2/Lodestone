@@ -31,8 +31,9 @@ fn placement_and_text_style_must_still_match() {
     let mut large = block();
     large.font_size = 29.;
     d.styles.set(first, large);
-    // The following block moved even though its own style stayed the same.
-    compare(&d, &cache, 201., 0);
+    // The following block moved: it is laid out in its own frame, so it is reused at its new
+    // position, bit for bit equal to a fresh layout there.
+    compare(&d, &cache, 201., 1);
     compare(&d, &cache, 201., 2);
     let mut adjusted = block();
     adjusted.width = LPA::Px(123.);

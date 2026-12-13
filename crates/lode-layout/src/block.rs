@@ -1413,25 +1413,30 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         flow: Flow,
         adjoin: Adjoin,
     ) -> Box<BlockResult<'b>> {
-        let pass = || {
+        let pass = |y: f32| {
             let mut state = self.begin_block(b, cb, y, incoming, flow, adjoin);
             self.flow_content(b, &mut state, y);
             self.end_block(b, state, y)
         };
-        if let Some(blocks) = self.cache.and_then(|cache| cache.blocks.as_ref())
-            && matches!(flow, Flow::Normal)
-            && let BoxContent::Inline(items) = &b.content
-            && matches!(items.as_slice(), [crate::box_gen::InlineItem::Text { .. }])
+        if matches!(flow, Flow::Normal)
+            && let Some(leaf) = crate::block_cache::own_frame(self, b)
         {
-            let placement = crate::block_cache::Placement {
-                cb,
-                y,
-                incoming,
-                adjoin,
+            let local = || pass(0.0);
+            let mut result = match self.cache.and_then(|cache| cache.blocks.as_ref()) {
+                Some(blocks) => {
+                    let placement = crate::block_cache::Placement {
+                        cb,
+                        incoming,
+                        adjoin,
+                    };
+                    crate::block_cache::layout(self, blocks, b, leaf, placement, local)
+                }
+                None => local(),
             };
-            return crate::block_cache::layout(self, blocks, b, placement, pass);
+            crate::block_cache::place(&mut result, y);
+            return result;
         }
-        pass()
+        pass(y)
     }
 
     /// The geometry and flow state of `b`, boxed: the state lives across the recursive layout of

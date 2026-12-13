@@ -398,7 +398,8 @@ In place or being built:
     estimated owned data for reuse. Each text input is at most 16 KiB. Entries share
     reference-counted style data with the page. Unused entries are evicted after
     each layout pass and a font-context change starts a fresh cache. Reuse requires
-    equal node generations, styles, placement inputs and text. A hit charges the same
+    equal node generations, styles, placement inputs (not the vertical position: such a
+    block is always laid out at y = 0 and then moved) and text. A hit charges the same
     block work as a fresh layout to preserve the flex and grid work limits.
 - `file:` access (**Implemented**):
   - Off by default (`EngineConfig::allow_file_urls`). The shell enables it because it is a local
