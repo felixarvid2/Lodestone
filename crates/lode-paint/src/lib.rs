@@ -7127,7 +7127,7 @@ mod tests {
             order: 0,
             kind: BoxKind::Block,
             node: None,
-            style: Box::new(style),
+            style: lode_css::SharedStyle::new(style),
             dimensions: Dimensions {
                 content: rect,
                 ..Default::default()

@@ -165,7 +165,8 @@ fn in_items(
         }
         let boxed = has_inline_box(&fl);
         if boxed {
-            out.push(open_item(el, &fl, alpha, fl_in_line.as_ref()));
+            let shared = lode_css::SharedStyle::new(fl.clone());
+            out.push(open_item(el, &shared, alpha, fl_in_line.as_ref()));
         }
         for (n, t) in letter {
             out.push(InlineItem::Text {

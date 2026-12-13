@@ -399,7 +399,7 @@ In place or being built:
     is not stored. The cache is dropped with the page (a rebuild starts empty).
   - Top-level pages also retain up to 8192 normal-flow text blocks and at most 32 MiB
     estimated owned data for reuse. Each text input is at most 16 KiB. Entries share
-    reference-counted style data with the page. Unused entries are evicted after
+    reference-counted styles with the page but are charged for each at its full size. Unused entries are evicted after
     each layout pass and a font-context change starts a fresh cache. Reuse requires
     equal node generations, styles, placement inputs (not the vertical position: such a
     block is always laid out at y = 0 and then moved) and text. A hit charges the same

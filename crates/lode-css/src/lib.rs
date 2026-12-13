@@ -2061,6 +2061,48 @@ pub struct Gradient {
     pub items: Vec<GradientItem>,
 }
 
+/// A computed style shared by reference count. Cloning shares the style; writing through it
+/// copies the style first when another holder shares it (copy on write), so a holder never sees
+/// another one's writes. Two shared styles are equal when they are the same allocation or their
+/// styles are equal.
+#[derive(Clone, Debug, Default)]
+pub struct SharedStyle(Arc<ComputedStyle>);
+
+impl SharedStyle {
+    pub fn new(style: ComputedStyle) -> Self {
+        Self(Arc::new(style))
+    }
+    /// Whether `a` and `b` share one allocation (then they are equal without a comparison).
+    pub fn ptr_eq(a: &Self, b: &Self) -> bool {
+        Arc::ptr_eq(&a.0, &b.0)
+    }
+}
+
+impl From<ComputedStyle> for SharedStyle {
+    fn from(style: ComputedStyle) -> Self {
+        Self::new(style)
+    }
+}
+
+impl std::ops::Deref for SharedStyle {
+    type Target = ComputedStyle;
+    fn deref(&self) -> &ComputedStyle {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for SharedStyle {
+    fn deref_mut(&mut self) -> &mut ComputedStyle {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl PartialEq for SharedStyle {
+    fn eq(&self, other: &Self) -> bool {
+        Self::ptr_eq(self, other) || *self.0 == *other.0
+    }
+}
+
 /// Computed values of the supported properties for one element.
 /// `Default` gives the CSS initial values (with `display: inline`).
 #[derive(Clone, Debug, PartialEq)]
@@ -2725,10 +2767,10 @@ pub enum Origin {
 pub struct StyledDocument {
     /// Per element (by arena slot), tagged with the generation of the node it was computed for:
     /// a reused slot never shows the old owner's style.
-    styles: Vec<Option<(u32, ComputedStyle)>>,
+    styles: Vec<Option<(u32, SharedStyle)>>,
     /// Styles of generated boxes by `(element, which)`; only pseudo-elements that
     /// generate a box (`content` is a string and `display` is not `none`) are present.
-    pseudo: HashMap<(NodeId, PseudoElement), ComputedStyle>,
+    pseudo: HashMap<(NodeId, PseudoElement), SharedStyle>,
     /// `::first-letter` styles by element: the style computed against the element, and the
     /// longhands the `::first-letter` rules declared (see [`StyledDocument::first_letter_style`]).
     first_letter: HashMap<NodeId, FirstLetterEntry>,
@@ -2776,11 +2818,23 @@ impl PseudoSet {
 /// The generated-box styles of one element (see [`StyledDocument::pseudos`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct PseudoSet {
-    before: Option<ComputedStyle>,
-    after: Option<ComputedStyle>,
-    marker: Option<ComputedStyle>,
+    before: Option<SharedStyle>,
+    after: Option<SharedStyle>,
+    marker: Option<SharedStyle>,
     first_letter: Option<FirstLetterEntry>,
     selection: Option<SelectionStyle>,
+}
+
+impl PseudoSet {
+    /// The style of the generated box `which` (`::before`, `::after` or `::marker`).
+    pub(crate) fn get(&self, which: PseudoElement) -> Option<&SharedStyle> {
+        match which {
+            PseudoElement::Before => self.before.as_ref(),
+            PseudoElement::After => self.after.as_ref(),
+            PseudoElement::Marker => self.marker.as_ref(),
+            _ => None,
+        }
+    }
 }
 
 /// What a `::selection` rule declares (CSS Pseudo-Elements 4 §3.2; only these two properties
@@ -2857,7 +2911,7 @@ impl StyledDocument {
             }
         };
         self.styles.iter().flatten().for_each(|(_, s)| add(s));
-        self.pseudo.values().for_each(&mut add);
+        self.pseudo.values().for_each(|s| add(s));
         self.first_letter.values().for_each(|e| add(&e.style));
         self.first_line.values().for_each(&mut add);
         self.first_line_pseudo.values().for_each(&mut add);
@@ -3088,25 +3142,50 @@ impl StyledDocument {
     }
     /// The style of the generated box of `which` on element `id`, if it generates one.
     pub fn pseudo(&self, id: NodeId, which: PseudoElement) -> Option<&ComputedStyle> {
+        self.pseudo_shared(id, which).map(|s| &**s)
+    }
+    /// The style of the generated box of `which` on element `id`, shared (see
+    /// [`shared`](Self::shared)).
+    pub fn pseudo_shared(&self, id: NodeId, which: PseudoElement) -> Option<&SharedStyle> {
         self.pseudo.get(&(id, which))
     }
     pub fn set_pseudo(&mut self, id: NodeId, which: PseudoElement, style: ComputedStyle) {
+        self.pseudo.insert((id, which), SharedStyle::new(style));
+    }
+    /// Stores `style` for `which` on `id`, keeping the allocation of `prev` (the style it had
+    /// before the restyle) when the two are equal.
+    pub(crate) fn keep_pseudo(
+        &mut self,
+        id: NodeId,
+        which: PseudoElement,
+        style: ComputedStyle,
+        prev: Option<&SharedStyle>,
+    ) {
+        let style = match prev {
+            Some(p) if **p == style => p.clone(),
+            _ => SharedStyle::new(style),
+        };
         self.pseudo.insert((id, which), style);
     }
     /// The computed style of the element `id`. `None` for a node without a style and for a stale
     /// id: the entry of a reused slot belongs to another generation.
     pub fn get(&self, id: NodeId) -> Option<&ComputedStyle> {
+        self.shared(id).map(|s| &**s)
+    }
+    /// The computed style of the element `id` as [`get`](Self::get) gives it, shared: a clone
+    /// shares the allocation, and a restyle that computes an equal style keeps it.
+    pub fn shared(&self, id: NodeId) -> Option<&SharedStyle> {
         match self.styles.get(id.index()) {
             Some(Some((g, s))) if *g == id.generation() => Some(s),
             _ => None,
         }
     }
     pub fn set(&mut self, id: NodeId, style: ComputedStyle) {
-        self.replace(id, style);
+        self.replace(id, SharedStyle::new(style));
     }
 
     /// Stores `style` and returns the one it replaces.
-    pub(crate) fn replace(&mut self, id: NodeId, style: ComputedStyle) -> Option<ComputedStyle> {
+    pub(crate) fn replace(&mut self, id: NodeId, style: SharedStyle) -> Option<SharedStyle> {
         if id.index() >= self.styles.len() {
             self.styles.resize(id.index() + 1, None);
         }

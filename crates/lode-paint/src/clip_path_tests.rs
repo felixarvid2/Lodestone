@@ -36,7 +36,7 @@ fn lbox(rect: Rect, bg: Color) -> LayoutBox {
         order: 0,
         kind: BoxKind::Block,
         node: None,
-        style: Box::new(ComputedStyle {
+        style: lode_css::SharedStyle::new(ComputedStyle {
             background_color: bg,
             ..Default::default()
         }),

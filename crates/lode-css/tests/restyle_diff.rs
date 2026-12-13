@@ -331,3 +331,54 @@ fn bigger_documents_and_longer_sequences() {
         run(seed, FULL_SHEET, 120, 60);
     }
 }
+
+/// A restyle keeps the stored allocation of a style it recomputes to an equal value, so layout
+/// finds the style by pointer; a style that changes gets a new one. A write through a shared
+/// style copies it and leaves the other holders alone.
+#[test]
+fn equal_styles_keep_their_allocation_across_a_restyle() {
+    let mut doc = Document::new();
+    let html = doc.create_element("html", vec![]);
+    let body = doc.create_element("body", vec![]);
+    doc.append_child(doc.root(), html).unwrap();
+    doc.append_child(html, body).unwrap();
+    let a = doc.create_element("p", vec![Attribute::new("class", "a")]);
+    let b = doc.create_element("p", vec![]);
+    doc.append_child(body, a).unwrap();
+    doc.append_child(body, b).unwrap();
+    doc.enable_mutation_log();
+    let sheet = parse_stylesheet(
+        ".a { color: red } .b { color: blue } li::marker { color: green }",
+        Origin::Author,
+    );
+    let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &sheet];
+    let mut styled = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+    let (before_a, before_b, before_body) = (
+        styled.shared(a).unwrap().clone(),
+        styled.shared(b).unwrap().clone(),
+        styled.shared(body).unwrap().clone(),
+    );
+
+    // `b` gets a class that changes its colour; `a` and `body` are visited but unchanged.
+    doc.set_attribute(b, "class", "b");
+    doc.set_attribute(a, "data-unused", "1");
+    let batch = doc.take_mutations();
+    let roots = roots_from_mutations(&doc, &batch).unwrap();
+    restyle(&doc, &sheets, VP, &mut styled, &roots).expect("incremental");
+    assert!(SharedStyle::ptr_eq(styled.shared(a).unwrap(), &before_a));
+    assert!(SharedStyle::ptr_eq(
+        styled.shared(body).unwrap(),
+        &before_body
+    ));
+    assert!(!SharedStyle::ptr_eq(styled.shared(b).unwrap(), &before_b));
+    assert_ne!(styled.get(b).unwrap().color, before_b.color);
+
+    // Copy on write: the document's style is untouched by a write through a clone.
+    let mut copy = before_a.clone();
+    copy.color = Color::rgb(1, 2, 3);
+    assert!(!SharedStyle::ptr_eq(&copy, &before_a));
+    assert_eq!(styled.get(a).unwrap().color, before_a.color);
+    assert_ne!(copy.color, before_a.color);
+    // Equal values compare equal without sharing an allocation.
+    assert_eq!(SharedStyle::new((*before_a).clone()), before_a);
+}

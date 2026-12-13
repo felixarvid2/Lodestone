@@ -19,7 +19,7 @@ fn node(id: u8, rect: Rect) -> LayoutBox {
         order: 0,
         kind: BoxKind::Block,
         node: None,
-        style: Box::new(ComputedStyle {
+        style: lode_css::SharedStyle::new(ComputedStyle {
             background_color: Color::rgb(id, 0, 0),
             ..Default::default()
         }),

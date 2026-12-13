@@ -397,7 +397,7 @@ pub fn restyle_with_fonts(
             all: false,
             influence: false,
         }];
-        let mut changed: Vec<(NodeId, crate::PseudoSet, Option<crate::ComputedStyle>)> = Vec::new();
+        let mut changed: Vec<(NodeId, crate::PseudoSet, Option<crate::SharedStyle>)> = Vec::new();
         // Template contents met on the way, walked after the tree that holds them (as the full
         // cascade does): visiting them in place would empty the ancestor path that the elements
         // after the `<template>` need.
@@ -459,7 +459,7 @@ pub fn restyle_with_fonts(
         // Classify after the walk: the pass holds the styled document.
         let ok = !capped;
         for (node, old_pseudos, old) in changed {
-            let k = classify_visit(styled, node, old.as_ref(), &old_pseudos);
+            let k = classify_visit(styled, node, old.as_deref(), &old_pseudos);
             if k != ChangeKind::None {
                 out_changes.push((node, k));
                 kind = kind.max(k);

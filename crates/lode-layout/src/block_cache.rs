@@ -20,7 +20,7 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
-use lode_css::{ComputedStyle, Display};
+use lode_css::{ComputedStyle, Display, SharedStyle};
 use lode_dom::{NodeData, NodeId};
 
 use crate::{
@@ -48,7 +48,7 @@ struct Entry {
     placement: Placement,
     text_id: NodeId,
     text: String,
-    text_style: Box<ComputedStyle>,
+    text_style: SharedStyle,
     layout: LayoutBox,
     baseline: Option<f32>,
     first_baseline: Option<f32>,
@@ -97,8 +97,9 @@ impl Store {
     }
 }
 
-// Don't retain arbitrarily large lists from author styles. ComputedStyle
-// itself is boxed both in a layout and on the text item.
+// Don't retain arbitrarily large lists from author styles. The styles of the layout and of the
+// text item are shared with the page, but an entry can be the last holder of both, so `cost`
+// charges them at full size.
 fn simple(s: &ComputedStyle) -> bool {
     s.font_feature_settings.is_empty()
         && s.background_image.is_empty()
@@ -150,7 +151,7 @@ fn cost(layout: &LayoutBox, text: &str) -> Option<usize> {
 pub(crate) struct Leaf<'b> {
     id: NodeId,
     text_id: NodeId,
-    text_style: &'b ComputedStyle,
+    text_style: &'b SharedStyle,
 }
 
 /// Whether `b` is a plain text block that is laid out in its own frame: at y = 0, then moved to
@@ -232,7 +233,7 @@ pub(crate) fn layout<'b, T: TextSystem>(
             && e.text_id == text_id
             && e.text == *text
             && e.layout.style == b.style
-            && *e.text_style == *text_style
+            && e.text_style == *text_style
         {
             // Flex and grid bound the work of repeated layouts. A hit
             // must charge the same amount as an uncached pass.
@@ -271,7 +272,7 @@ pub(crate) fn layout<'b, T: TextSystem>(
             placement,
             text_id,
             text: text.clone(),
-            text_style: Box::new(text_style.clone()),
+            text_style: text_style.clone(),
             layout: result.layout.clone(),
             baseline: result.baseline,
             first_baseline: result.first_baseline,

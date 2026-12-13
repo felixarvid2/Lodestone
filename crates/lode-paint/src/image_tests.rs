@@ -178,7 +178,7 @@ fn replaced_box(rect: Rect, image: Option<Arc<DecodedImage>>) -> LayoutBox {
         order: 0,
         kind: BoxKind::InlineBlock,
         node: None,
-        style: Box::new(ComputedStyle::default()),
+        style: lode_css::SharedStyle::new(ComputedStyle::default()),
         dimensions: Dimensions {
             content: rect,
             ..Default::default()
