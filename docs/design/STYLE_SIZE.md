@@ -1,6 +1,6 @@
 # The size of `ComputedStyle`
 
-Status: analysis.
+Status: analysis, with step B1 (below) implemented.
 
 ## Why it matters
 
@@ -68,7 +68,7 @@ length-percentage slots:
 | 9 | `width`, `height`, `min_*`, `max_*` (6 fields) | 6 x 80 | `width` / `max-width` common; `min-*` / `max-height` uncommon |
 | 10 | `text_indent`, `vertical_align`, `row_gap`, `column_gap`, `flex_basis`, `fit_tolerance` | 6 x 80 | `vertical-align` on table cells and images; gaps on flex/grid containers; `fit-tolerance` essentially never |
 | 11 | `grid_column`, `grid_row` | 2 x 48 | Grid items only |
-| 12 | 17 `Vec`s (`background_*` 3, shadows 2, `text_decorations`, grid tracks 4, `transform`, `filter`, `mask`, `container_name`, counters 3, `font_feature_settings`) and `quotes`, `list_style_type`, `text_emphasis_style` | 20 x 24 | `background_layers` and `text_decorations` common; the rest rare |
+| 12 | 18 `Vec`s (`background_*` 3, shadows 2, `text_decorations`, grid tracks 4, `transform`, `filter`, `mask`, `container_name`, counters 3, `font_feature_settings`) and `quotes`, `list_style_type`, `text_emphasis_style` | 21 x 24 | `background_layers` and `text_decorations` common; the rest rare |
 | | Everything else (about 110 scalar / enum fields) | about 300 | |
 
 The groups that are rare *and* commonly named for a Servo-style split are small on their own:
@@ -132,7 +132,7 @@ Order, by bytes saved today and risk:
 
 | Step | Group | Saves today | Saves after track A | Risk |
 | --- | --- | ---: | ---: | --- |
-| **B1** | `border_image` | 448 | about 190 | Lowest: 2 write sites, not `Copy` |
+| **B1 (done)** | `border_image` | 448 | about 190 | Lowest: 2 write sites, not `Copy` |
 | B2 | `size_keywords` | 496 | about 140 | `Copy` with about 126 uses (mostly tests) |
 | B3 | `scroll_padding` + `scroll_margin` | 328 | about 72 | Low; used by scrolling only |
 | B4 | Grid (tracks, areas, placement, `fit_tolerance`, lanes) | about 300 | about 240 | Medium: read in many grid paths |
@@ -147,7 +147,7 @@ they are 128 and 64 bytes and no longer matter.
 
 - Track A alone: about 1,900 bytes.
 - Track A plus B1 to B7: about 1,000 bytes.
-- Then: `Vec<T>` (24 bytes) to `Arc<[T]>` (16) or a thin pointer (8) for the 17 rarely
+- Then: `Vec<T>` (24 bytes) to `Arc<[T]>` (16) or a thin pointer (8) for the 18 rarely
   non-empty lists, and grouping the remaining inherited text properties (Servo's
   `InheritedText` / `Font` structs, which children share with the parent by pointer):
   about 700 bytes.
@@ -158,3 +158,19 @@ they are 128 and 64 bytes and no longer matter.
 massif page, more than the elements). All text items of one element with the same opacity
 could share one `SharedStyle` (cache the last `(parent pointer, alpha)` in box generation).
 That removes most of those copies whatever the struct size.
+
+## Results of step B1
+
+| | `size_of::<ComputedStyle>()` |
+| --- | ---: |
+| Before | 4,992 |
+| After B1 (`border_image: StyleGroup<BorderImage>`) | 4,544 (-448, -9.0 %) |
+
+On the massif page that is about 11,000 styles x 448 bytes, about 4.9 MB, before the
+text-item sharing above.
+
+Checks: `cargo test -p lode-css -p lode-layout -p lode-paint` and `-p lodestone` pass (two
+wall-clock timing asserts in `lode-css` failed under a load average of about 32 on 4 cores;
+one is pure selector matching and still misses its 10 s limit by 0.1 s alone under that load, the other passes when run alone); clippy `-D warnings` is
+clean; the 21 demo pages render byte-identical PNGs (release `lode-shell --png
+--full-page`) before and after, `borders.html` (which uses `border-image`) included.
