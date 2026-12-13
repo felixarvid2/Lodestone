@@ -1691,6 +1691,11 @@ pub fn csp(rng: &mut Rng) -> Vec<u8> {
 /// layout has to notice (text transforms, `white-space`, floats, `display: contents`, generated
 /// content, opacity, inline formatting, first-letter and first-line styles, `:lang()`), plus
 /// geometry that moves blocks around (margins, widths, positioning).
+///
+/// Known gap, left out until fixed: `content: attr(title)` keeps the old text when `title`
+/// changes (`attr_in_generated_content_follows_the_attribute` in
+/// `crates/lodestone/tests/incremental_relayout.rs`), so the generated content here reads no
+/// attribute.
 pub const RELAYOUT_CSS: &str = "
 body { margin: 2px; line-height: 1.3; font-size: 14px }
 p { margin: 1.1px 0 -0.4px }
@@ -1704,7 +1709,7 @@ li { margin: 0.5px 0 }
 .dc { display: contents } .ib { display: inline-block; width: 41px } .il { display: inline }
 .blk { display: block } .none { display: none } .li { display: list-item }
 .op { opacity: .5 } .op0 { opacity: 0 }
-.bef::before { content: \"B \" } .aft::after { content: \" \" attr(title) \" A\" }
+.bef::before { content: \"B \" } .aft::after { content: \" A\" }
 .q::before { content: open-quote } .q::after { content: close-quote }
 .cnt { counter-increment: n } .cnt::before { content: counter(n) \". \" }
 .big { font-size: 19px } .sm { font-size: 11.5px } .ls { letter-spacing: 1.5px }
