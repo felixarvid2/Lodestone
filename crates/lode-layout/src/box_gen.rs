@@ -998,7 +998,7 @@ impl Builder<'_> {
     ) -> InlineItem {
         let mut node = self.container(BoxKind::InlineBlock, el, style, depth);
         // The opacity of the inline elements around the box applies to it as a whole.
-        node.style.opacity = style.opacity.clamp(0.0, 1.0) * alpha;
+        set_opacity(&mut node.style, style.opacity.clamp(0.0, 1.0) * alpha);
         InlineItem::Atomic(Box::new(AtomicItem {
             node,
             wrap,
@@ -1157,7 +1157,7 @@ impl Builder<'_> {
                 debug_assert!(
                     cached
                         .as_ref()
-                        .is_none_or(|c| **c == text_style(style, alpha))
+                        .is_none_or(|c| equal_or_nan(c, &text_style(style, alpha)))
                 );
                 (
                     cached.unwrap_or_else(|| shared_text_style(style, alpha)),
@@ -1347,7 +1347,7 @@ impl Builder<'_> {
                 // A generated `inline-table` holds only text: it is an `inline-block`.
                 node.style.display = Display::InlineBlock;
                 // The opacity of the inline elements around the box applies to it as a whole.
-                node.style.opacity = ps.opacity.clamp(0.0, 1.0) * alpha;
+                set_opacity(&mut node.style, ps.opacity.clamp(0.0, 1.0) * alpha);
                 out.push(Child::Inline(InlineItem::Atomic(Box::new(AtomicItem {
                     node,
                     wrap: parent_style.wraps(),
@@ -1384,7 +1384,7 @@ impl Builder<'_> {
                     });
                 } else {
                     node.kind = BoxKind::InlineBlock;
-                    node.style.opacity = ps.opacity.clamp(0.0, 1.0) * alpha;
+                    set_opacity(&mut node.style, ps.opacity.clamp(0.0, 1.0) * alpha);
                     out.push(Child::Inline(InlineItem::Atomic(Box::new(AtomicItem {
                         node,
                         wrap: parent_style.wraps(),
@@ -1481,6 +1481,20 @@ pub(crate) fn open_item(
         first_line: first_line.map(boxed_copy),
         abs: None,
     }))
+}
+
+/// `a == b`, or `b` holds a NaN (then it is not equal to itself and there is nothing to compare).
+#[allow(clippy::eq_op)]
+fn equal_or_nan(a: &ComputedStyle, b: &ComputedStyle) -> bool {
+    a == b || b != b
+}
+
+/// Sets the `opacity` of a box style. Writing through a shared style copies it, so the style
+/// stays shared when the value is already the one wanted (the usual opacity 1 in an opaque run).
+fn set_opacity(style: &mut SharedStyle, opacity: f32) {
+    if style.opacity.to_bits() != opacity.to_bits() {
+        style.opacity = opacity;
+    }
 }
 
 /// Heap copies of styles, out of line so the large `ComputedStyle` temporary lives in
