@@ -694,13 +694,69 @@ impl PieceText {
     }
 }
 
+/// The glyphs of a [`Piece`]: one, held inline (a space or a tab, the most common pieces after
+/// words), or any number.
+#[derive(Clone, Debug)]
+enum PieceGlyphs {
+    One(ShapedGlyph),
+    Many(Vec<ShapedGlyph>),
+}
+
+impl Default for PieceGlyphs {
+    fn default() -> Self {
+        PieceGlyphs::Many(Vec::new())
+    }
+}
+
+impl From<Vec<ShapedGlyph>> for PieceGlyphs {
+    fn from(glyphs: Vec<ShapedGlyph>) -> Self {
+        PieceGlyphs::Many(glyphs)
+    }
+}
+
+impl std::ops::Deref for PieceGlyphs {
+    type Target = [ShapedGlyph];
+    fn deref(&self) -> &[ShapedGlyph] {
+        match self {
+            PieceGlyphs::One(g) => std::slice::from_ref(g),
+            PieceGlyphs::Many(v) => v,
+        }
+    }
+}
+
+impl std::ops::DerefMut for PieceGlyphs {
+    fn deref_mut(&mut self) -> &mut [ShapedGlyph] {
+        match self {
+            PieceGlyphs::One(g) => std::slice::from_mut(g),
+            PieceGlyphs::Many(v) => v,
+        }
+    }
+}
+
+impl PieceGlyphs {
+    /// The glyphs of `run`, inline when there is one.
+    fn of_run(run: &lode_text::ShapedRun) -> Self {
+        match run.glyphs.as_slice() {
+            [one] => PieceGlyphs::One(*one),
+            many => PieceGlyphs::Many(many.to_vec()),
+        }
+    }
+
+    fn into_shared(self) -> std::sync::Arc<[ShapedGlyph]> {
+        match self {
+            PieceGlyphs::One(g) => std::sync::Arc::from([g]),
+            PieceGlyphs::Many(v) => v.into(),
+        }
+    }
+}
+
 /// A shaped slice of a paragraph belonging to one inline item.
 #[derive(Debug)]
 struct Piece {
     edge: Edge,
     item: usize,
     text: PieceText,
-    glyphs: Vec<ShapedGlyph>,
+    glyphs: PieceGlyphs,
     width: f32,
     /// Synthesized small capitals: shaped and drawn at `SMALL_CAPS_SCALE` of the item's size.
     small: bool,
@@ -740,7 +796,7 @@ struct InlineContext<'a, T> {
     para_tabs: bool,
     /// The shaping of a lone space by `item * 2 + rtl` (see [`Self::shape_segment`]), filled on
     /// first use (empty until then).
-    space_runs: Vec<Option<lode_text::ShapedRun>>,
+    space_runs: Vec<Option<(PieceGlyphs, f32)>>,
     /// `Open` items whose `Close` has not been shaped yet (to size the end edge).
     shaping_open: Vec<usize>,
     /// `Open` items of the elements open at the end of the lines finished so far.
@@ -1351,7 +1407,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             item,
             text: PieceText::Fixed(text),
             width: non_negative(shaped.width),
-            glyphs: shaped.glyphs,
+            glyphs: shaped.glyphs.into(),
             small: false,
             hang: false,
             keep: false,
@@ -1418,7 +1474,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                         edge: Edge::None,
                         item: run.item,
                         text: PieceText::Fixed(OBJECT_REPLACEMENT_STR),
-                        glyphs: Vec::new(),
+                        glyphs: PieceGlyphs::default(),
                         width,
                         small: false,
                         hang,
@@ -1469,7 +1525,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
                             if memo.is_some() && spaces.is_empty() {
                                 spaces.resize(self.items.len() * 4, None);
                             }
-                            let shaped = match memo.and_then(|k| spaces.get(k).cloned().flatten()) {
+                            let (glyphs, width) = match memo
+                                .and_then(|k| spaces.get(k).cloned().flatten())
+                            {
                                 Some(hit) => hit,
                                 None => {
                                     let shaped = self.shape_cached(
@@ -1481,18 +1539,18 @@ impl<T: TextSystem> InlineContext<'_, T> {
                                         (level % 2 == 1, &features),
                                     );
                                     if let Some(slot) = memo.and_then(|k| spaces.get_mut(k)) {
-                                        *slot = Some(shaped.clone());
+                                        *slot = Some((PieceGlyphs::of_run(&shaped), shaped.width));
                                     }
-                                    shaped
+                                    (shaped.glyphs.into(), shaped.width)
                                 }
                             };
-                            let width = non_negative(shaped.width);
+                            let width = non_negative(width);
                             x = finite(x + width);
                             pieces.push(Piece {
                                 edge: Edge::None,
                                 item: run.item,
                                 text: PieceText::Para(body_at..body_at + body.len()),
-                                glyphs: shaped.glyphs,
+                                glyphs,
                                 width,
                                 small: run.small,
                                 hang,
@@ -1508,7 +1566,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                                 edge: Edge::None,
                                 item: run.item,
                                 text: PieceText::Fixed("\t"),
-                                glyphs: vec![ctx.glyph(width)],
+                                glyphs: PieceGlyphs::One(ctx.glyph(width)),
                                 width,
                                 small: false,
                                 hang,
@@ -1603,7 +1661,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             edge: if open { Edge::Open } else { Edge::Close },
             item,
             text: PieceText::Fixed(""),
-            glyphs: Vec::new(),
+            glyphs: PieceGlyphs::default(),
             width,
             small: false,
             hang: false,
@@ -2147,7 +2205,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     RunText::Owned(joined)
                 }
             };
-            runs.push((item, text, glyphs, width, small, level));
+            runs.push((item, text, glyphs.into(), width, small, level));
         }
         pieces.clear();
         self.line_spare = pieces;
@@ -2371,7 +2429,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 },
                 color: style.color,
                 origin: Point { x: pen, y: base },
-                glyphs: glyphs.into(),
+                glyphs: glyphs.into_shared(),
                 width,
                 decorations,
                 shadows: style.text_shadow.clone(),
@@ -2579,7 +2637,7 @@ fn inline_outline(s: &ComputedStyle) -> Option<crate::InlineOutline> {
 }
 
 /// A merged run of a line: `(item, text, glyphs, width, small capitals, bidi level)`.
-type LineRun = (usize, RunText, Vec<ShapedGlyph>, f32, bool, u8);
+type LineRun = (usize, RunText, PieceGlyphs, f32, bool, u8);
 
 /// The text of a [`LineRun`]: that of its only piece, or of several pieces that are not one range
 /// of the paragraph, joined.
