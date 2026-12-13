@@ -340,9 +340,7 @@ pub fn apply_scroll(tree: &LayoutTree, offsets: &HashMap<NodeId, (f32, f32)>) ->
             children, lines, ..
         } = b;
         stack.extend(children.iter_mut().map(|c| (c, own)));
-        for l in lines.iter_mut() {
-            stack.extend(l.atomics.iter_mut().map(|a| (&mut a.layout, own)));
-        }
+        stack.extend(lines.atomics_mut().map(|a| (&mut a.layout, own)));
     }
     out
 }

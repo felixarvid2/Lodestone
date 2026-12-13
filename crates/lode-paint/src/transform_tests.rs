@@ -36,7 +36,7 @@ fn lbox(rect: Rect, bg: Color) -> LayoutBox {
             ..Default::default()
         },
         children: vec![],
-        lines: vec![],
+        lines: Default::default(),
         marker: None,
         replaced: None,
     }

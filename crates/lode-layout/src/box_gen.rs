@@ -232,10 +232,14 @@ pub(crate) fn is_out_of_flow(s: &ComputedStyle) -> bool {
 }
 
 /// Builds the box of the root element, or `None` when it generates no box.
+///
+/// `blocks` is the block cache of the previous pass, if any: the text items of the blocks it holds
+/// share their styles with it.
 pub(crate) fn build_root(
     doc: &Document,
     styles: &StyledDocument,
     images: &ImageMap,
+    blocks: Option<&RefCell<crate::block_cache::Store>>,
 ) -> Option<BoxNode> {
     let root = doc.document_element()?;
     let style = styles.shared(root)?;
@@ -248,6 +252,7 @@ pub(crate) fn build_root(
         images,
         counters: RefCell::new(Counters::with_styles(styles.counter_styles().clone())),
         orders: tree_order_keys(doc, root),
+        blocks,
     };
     builder.enter(root, style);
     Some(builder.block(root, style, 1))
@@ -364,6 +369,8 @@ struct Builder<'a> {
     counters: RefCell<Counters>,
     /// The tree-order keys of the elements (see [`tree_order_keys`]), by node slot.
     orders: Vec<[u32; 3]>,
+    /// The block cache of the previous pass (see [`build_root`]).
+    blocks: Option<&'a RefCell<crate::block_cache::Store>>,
 }
 
 impl Builder<'_> {
@@ -991,7 +998,7 @@ impl Builder<'_> {
     ) -> InlineItem {
         let mut node = self.container(BoxKind::InlineBlock, el, style, depth);
         // The opacity of the inline elements around the box applies to it as a whole.
-        node.style.opacity = style.opacity.clamp(0.0, 1.0) * alpha;
+        set_opacity(&mut node.style, style.opacity.clamp(0.0, 1.0) * alpha);
         InlineItem::Atomic(Box::new(AtomicItem {
             node,
             wrap,
@@ -1141,8 +1148,19 @@ impl Builder<'_> {
     ) {
         let (style, first_line) = text
             .get_or_insert_with(|| {
+                // The text of a cached block: its item style is the one the cache holds, which
+                // equals a new derivation (same parent allocation and opacity) without building
+                // one.
+                let cached = self
+                    .blocks
+                    .and_then(|b| b.borrow().text_style(parent, node, style, alpha));
+                debug_assert!(
+                    cached
+                        .as_ref()
+                        .is_none_or(|c| equal_or_nan(c, &text_style(style, alpha)))
+                );
                 (
-                    shared_text_style(style, alpha),
+                    cached.unwrap_or_else(|| shared_text_style(style, alpha)),
                     self.first_line_text(parent, alpha),
                 )
             })
@@ -1329,7 +1347,7 @@ impl Builder<'_> {
                 // A generated `inline-table` holds only text: it is an `inline-block`.
                 node.style.display = Display::InlineBlock;
                 // The opacity of the inline elements around the box applies to it as a whole.
-                node.style.opacity = ps.opacity.clamp(0.0, 1.0) * alpha;
+                set_opacity(&mut node.style, ps.opacity.clamp(0.0, 1.0) * alpha);
                 out.push(Child::Inline(InlineItem::Atomic(Box::new(AtomicItem {
                     node,
                     wrap: parent_style.wraps(),
@@ -1366,7 +1384,7 @@ impl Builder<'_> {
                     });
                 } else {
                     node.kind = BoxKind::InlineBlock;
-                    node.style.opacity = ps.opacity.clamp(0.0, 1.0) * alpha;
+                    set_opacity(&mut node.style, ps.opacity.clamp(0.0, 1.0) * alpha);
                     out.push(Child::Inline(InlineItem::Atomic(Box::new(AtomicItem {
                         node,
                         wrap: parent_style.wraps(),
@@ -1463,6 +1481,20 @@ pub(crate) fn open_item(
         first_line: first_line.map(boxed_copy),
         abs: None,
     }))
+}
+
+/// `a == b`, or `b` holds a NaN (then it is not equal to itself and there is nothing to compare).
+#[allow(clippy::eq_op)]
+fn equal_or_nan(a: &ComputedStyle, b: &ComputedStyle) -> bool {
+    a == b || b != b
+}
+
+/// Sets the `opacity` of a box style. Writing through a shared style copies it, so the style
+/// stays shared when the value is already the one wanted (the usual opacity 1 in an opaque run).
+fn set_opacity(style: &mut SharedStyle, opacity: f32) {
+    if style.opacity.to_bits() != opacity.to_bits() {
+        style.opacity = opacity;
+    }
 }
 
 /// Heap copies of styles, out of line so the large `ComputedStyle` temporary lives in
@@ -1619,7 +1651,7 @@ fn group(
         children
     };
     if !children.iter().any(|c| matches!(c, Child::Block(_))) {
-        let mut items = Vec::new();
+        let mut items = Vec::with_capacity(children.len());
         for c in children {
             match c {
                 Child::Inline(i) => items.push(i),

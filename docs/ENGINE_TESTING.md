@@ -491,6 +491,17 @@ to 188.9 million instructions. The full and resize timings of the 540 KB page ar
 within noise, except the display list (about 10 to 7.5 ms); the demo pages render
 byte-identically.
 
+**Shared lines of reused blocks (2026-12-13).** A block cache hit copied the stored line boxes
+and fragments, moved them to the block's place and then to parent-relative coordinates, and the
+next pass dropped them. `LayoutBox::lines` is now `lode_layout::Lines`, a list of its own or one
+shared (reference counted) with the cache; a write copies a shared list first. A block placed at
+the same `y` as on the last pass gets the stored placed lines and their stored parent-relative
+conversion, so it copies nothing; the stored copies are the same arithmetic done once, so the
+tree is bit for bit the one a fresh layout gives (the 21 demo pages render byte-identically). A
+block that moves still copies its lines once. The cache charges its entries for three copies of
+the lines. Same measurement: 187.9 to 170.6 million instructions (`LayoutBox` clone 19.8 to 1.8
+million, line list clone 18.1 to 6.6 million).
+
 **Shaping cache key hash (2026-12-13).** Measured on the code before the shared styles. Under callgrind (`lode-shell --timings 540000
 --timings-iterations 1`, one full pass and one resize), hashing the `LayoutCache` key cost
 375M of 4 360M instructions (8.6 percent, about 530 per hash): the derived `Hash` made one

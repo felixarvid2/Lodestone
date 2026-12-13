@@ -324,7 +324,7 @@ fn boxed(color: u8, rect: Rect) -> lode_layout::LayoutBox {
             ..Default::default()
         },
         children: vec![],
-        lines: vec![],
+        lines: Default::default(),
         marker: None,
         replaced: None,
     }

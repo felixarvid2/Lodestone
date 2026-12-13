@@ -185,10 +185,8 @@ pub fn apply_sticky(tree: &LayoutTree, scroll: Point) -> LayoutTree {
         for c in children.iter_mut() {
             stack.push((c, content, port, own));
         }
-        for l in lines.iter_mut() {
-            for a in &mut l.atomics {
-                stack.push((&mut a.layout, content, port, own));
-            }
+        for a in lines.atomics_mut() {
+            stack.push((&mut a.layout, content, port, own));
         }
     }
     out

@@ -802,6 +802,26 @@ pub(crate) fn compute_marks(
 /// Sets (or clears) the find marks of `layout` from `marks`.
 pub(crate) fn apply_marks(layout: &mut LayoutTree, marks: &[Vec<TextSelection>]) {
     fn apply(b: &mut lode_layout::LayoutBox, marks: &[Vec<TextSelection>], next: &mut usize) {
+        // Lines without a change are left alone: a write would copy lines shared with the
+        // layout cache.
+        let mut i = *next;
+        let same = b.lines.iter().all(|l| {
+            l.atomics.is_empty()
+                && l.fragments.iter().all(|f| {
+                    i += 1;
+                    f.find.as_slice() == marks.get(i - 1).map_or(&[][..], Vec::as_slice)
+                })
+        });
+        if same {
+            *next = i;
+        } else {
+            apply_lines(b, marks, next);
+        }
+        for c in &mut b.children {
+            apply(c, marks, next);
+        }
+    }
+    fn apply_lines(b: &mut lode_layout::LayoutBox, marks: &[Vec<TextSelection>], next: &mut usize) {
         for line in &mut b.lines {
             for f in &mut line.fragments {
                 f.find = marks.get(*next).cloned().unwrap_or_default();
@@ -810,9 +830,6 @@ pub(crate) fn apply_marks(layout: &mut LayoutTree, marks: &[Vec<TextSelection>])
             for a in &mut line.atomics {
                 apply(&mut a.layout, marks, next);
             }
-        }
-        for c in &mut b.children {
-            apply(c, marks, next);
         }
     }
     let mut next = 0;

@@ -96,8 +96,6 @@ fn visit(tree: &mut LayoutTree, f: &mut dyn FnMut(&mut LayoutBox)) {
             children, lines, ..
         } = b;
         stack.extend(children.iter_mut());
-        for l in lines.iter_mut() {
-            stack.extend(l.atomics.iter_mut().map(|a| &mut a.layout));
-        }
+        stack.extend(lines.atomics_mut().map(|a| &mut a.layout));
     }
 }
