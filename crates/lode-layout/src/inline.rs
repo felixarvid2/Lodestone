@@ -1521,11 +1521,13 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let Some((cache, key)) = key else {
             return shape_spaced(self.text, font, size, body, spacing, rtl, features);
         };
-        if let Some(hit) = cache.get(&key, body) {
+        // Hashed once for the lookup and, on a miss, the store.
+        let key = cache.hash_key(key);
+        if let Some(hit) = cache.get_hashed(&key, body) {
             return hit;
         }
         let shaped = shape_spaced(self.text, font, size, body, spacing, rtl, features);
-        cache.put(key, body, &shaped);
+        cache.put_hashed(key, body, &shaped);
         shaped
     }
 
