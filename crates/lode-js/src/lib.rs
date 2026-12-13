@@ -269,7 +269,14 @@ impl JsContext {
     /// Adds the fetched source of the module at `url` to the module map (the first source added
     /// for a URL stays). The host adds inline module scripts under keys of its own.
     pub fn add_module_source(&mut self, url: &str, source: &str) {
-        self.modules.add_source(url, source);
+        self.modules.add_source(url, url, source);
+    }
+
+    /// Like [`JsContext::add_module_source`] for a module whose fetch was redirected: imports of
+    /// `key` load this source, and its `import.meta.url` (the base of its own imports) is
+    /// `response_url`.
+    pub fn add_module_source_at(&mut self, key: &str, response_url: &str, source: &str) {
+        self.modules.add_source(key, response_url, source);
     }
 
     /// Whether the module map has a source for `url`.

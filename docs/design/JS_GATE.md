@@ -480,7 +480,9 @@ map per page, keyed by URL without the fragment, so a module is fetched and eval
   import maps, and module workers. A top-level `await` that waits on a timer finishes later,
   in a later task.
 
-Module bodies run under the same limits as classic scripts. The import jobs are ready when
+Module bodies run under the loop-iteration, recursion and stack limits of classic scripts and
+count against the page's script count, bytes and time; the wall-clock deadline is checked
+between promise jobs. A runaway module ends scripting for the page. The import jobs are ready when
 they are polled, so they share the capped microtask FIFO; nothing waits on the network inside
 the engine.
 

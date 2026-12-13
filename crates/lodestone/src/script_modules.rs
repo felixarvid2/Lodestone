@@ -70,6 +70,8 @@ enum Entry {
 
 struct Module {
     source: Rc<str>,
+    /// The response URL (after redirects): `import.meta.url` and the base of its imports.
+    base: String,
     /// The resolved keys of the static and the literal dynamic imports. Specifiers that do not
     /// resolve are left out: the engine throws for them when it links.
     statics: Vec<String>,
@@ -102,7 +104,8 @@ pub(crate) enum Settled {
     Ready {
         root: String,
         meta: String,
-        sources: Vec<(String, Rc<str>)>,
+        /// Key, response URL and source of every module the graph reaches.
+        sources: Vec<(String, String, Rc<str>)>,
     },
     /// A statically imported module could not be fetched (or the wait ran out).
     Failed,
@@ -313,6 +316,7 @@ impl Modules {
         let dynamics = keys(requests.dynamics);
         Module {
             source,
+            base: base.to_owned(),
             statics,
             dynamics,
         }
@@ -411,17 +415,22 @@ impl Modules {
     }
 
     fn received(&mut self, (key, outcome): (String, Outcome)) {
+        // A completion that raced a timeout or a cancel finds its entry settled: ignore it.
+        if !matches!(self.entries.get(&key), Some(Entry::Fetching { .. })) {
+            return;
+        }
         let Some(Entry::Fetching { options, .. }) = self.entries.remove(&key) else {
             return;
         };
         self.in_flight -= 1;
         self.dirty = true;
         let entry = match outcome {
-            Outcome::Loaded { source, .. }
-                if self.bytes.saturating_add(source.len()) <= MAX_SCRIPT_BYTES_PER_PAGE =>
-            {
+            Outcome::Loaded {
+                source, mut url, ..
+            } if self.bytes.saturating_add(source.len()) <= MAX_SCRIPT_BYTES_PER_PAGE => {
                 self.bytes += source.len();
-                Entry::Fetched(self.scan(source.into(), &key, &options))
+                url.set_fragment(None);
+                Entry::Fetched(self.scan(source.into(), url.as_str(), &options))
             }
             Outcome::Blocked(url) => {
                 self.blocked.push(url);
@@ -447,8 +456,9 @@ impl Modules {
                     order.push(key.to_owned());
                     todo.extend(m.statics.iter().chain(&m.dynamics).map(String::as_str));
                 }
-                Some(Entry::Failed) => {}
-                Some(Entry::Queued(..) | Entry::Fetching { .. }) | None => return None,
+                // A missing entry cannot happen; it counts as failed rather than loading forever.
+                Some(Entry::Failed) | None => {}
+                Some(Entry::Queued(..) | Entry::Fetching { .. }) => return None,
             }
         }
         // Static edges only: one failed module fails the graph.
@@ -474,15 +484,19 @@ impl Modules {
         let graph = self.graphs.remove(index);
         let result = match settled {
             Some((keys, false)) => Settled::Ready {
+                // An external root's `import.meta.url` is its response URL.
+                meta: match self.entries.get(&graph.root) {
+                    Some(Entry::Fetched(m)) if !graph.root.starts_with("inline:") => m.base.clone(),
+                    _ => graph.meta,
+                },
                 sources: keys
                     .into_iter()
                     .filter_map(|k| match self.entries.get(&k) {
-                        Some(Entry::Fetched(m)) => Some((k, m.source.clone())),
+                        Some(Entry::Fetched(m)) => Some((k, m.base.clone(), m.source.clone())),
                         _ => None,
                     })
                     .collect(),
                 root: graph.root,
-                meta: graph.meta,
             },
             _ => Settled::Failed,
         };

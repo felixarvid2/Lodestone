@@ -35,7 +35,12 @@ const MAX_REQUESTS: usize = 64;
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) enum Outcome {
-    Loaded { source: String, muted: bool },
+    /// `url` is the response URL, after redirects.
+    Loaded {
+        source: String,
+        muted: bool,
+        url: Url,
+    },
     Blocked(Url),
     Failed,
 }
@@ -134,6 +139,7 @@ impl Request {
         Outcome::Loaded {
             source: String::from_utf8_lossy(bytes).into_owned(),
             muted,
+            url: result.url.clone(),
         }
     }
 }

@@ -316,6 +316,8 @@ struct LoaderState {
     base: String,
     sources: HashMap<String, Rc<str>>,
     modules: HashMap<String, Module>,
+    /// The response URL of each source whose fetch was redirected (by key).
+    response_urls: HashMap<String, String>,
     /// `import.meta.url` of each parsed module, which is also the base its imports resolve
     /// against.
     urls: HashMap<Module, String>,
@@ -365,13 +367,18 @@ impl WebModuleLoader {
         self.state.borrow().resolver.is_some()
     }
 
-    /// Adds a fetched source; the first source for a URL wins (the module map).
-    pub(crate) fn add_source(&self, url: &str, source: &str) {
-        self.state
-            .borrow_mut()
-            .sources
-            .entry(url.to_owned())
-            .or_insert_with(|| Rc::from(source));
+    /// Adds a fetched source under `key` with its response URL; the first source for a key wins
+    /// (the module map).
+    pub(crate) fn add_source(&self, key: &str, response_url: &str, source: &str) {
+        let mut s = self.state.borrow_mut();
+        if s.sources.contains_key(key) {
+            return;
+        }
+        s.sources.insert(key.to_owned(), Rc::from(source));
+        if key != response_url {
+            s.response_urls
+                .insert(key.to_owned(), response_url.to_owned());
+        }
     }
 
     pub(crate) fn has_source(&self, url: &str) -> bool {
@@ -443,7 +450,8 @@ impl WebModuleLoader {
         let url = self
             .resolve(&base, specifier)
             .map_err(|e| JsNativeError::typ().with_message(e))?;
-        self.module(&url, &url, context)
+        let meta = self.state.borrow().response_urls.get(&url).cloned();
+        self.module(&url, meta.as_deref().unwrap_or(&url), context)
     }
 }
 

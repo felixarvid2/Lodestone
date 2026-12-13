@@ -611,7 +611,7 @@ impl ScriptHost {
 
     fn completed(&mut self, doc: &mut Document, (id, outcome): Completion) {
         let event = match outcome {
-            Outcome::Loaded { source, muted } => {
+            Outcome::Loaded { source, muted, .. } => {
                 self.execute(doc, id, &source, muted);
                 "load"
             }
@@ -707,7 +707,7 @@ impl ScriptHost {
         doc: &mut Document,
         root: &str,
         meta: &str,
-        sources: Vec<(String, Rc<str>)>,
+        sources: Vec<(String, String, Rc<str>)>,
     ) {
         let base = self.document_urls(doc).map(|(_, base)| base);
         let resolver = self.modules.as_ref().map(Modules::resolver);
@@ -717,8 +717,8 @@ impl ScriptHost {
         let Some(el) = self.el.as_ref() else { return };
         let new: usize = sources
             .iter()
-            .filter(|(k, _)| !el.js().has_module_source(k))
-            .map(|(_, s)| s.len())
+            .filter(|(k, _, _)| !el.js().has_module_source(k))
+            .map(|(_, _, s)| s.len())
             .sum();
         if self.scripts >= MAX_SCRIPTS_PER_PAGE
             || self.bytes.saturating_add(new) > MAX_SCRIPT_BYTES_PER_PAGE
@@ -735,8 +735,8 @@ impl ScriptHost {
         self.bytes += new;
         self.run_task(doc, false, |el| {
             let js = el.js_mut();
-            for (key, source) in &sources {
-                js.add_module_source(key, source);
+            for (key, url, source) in &sources {
+                js.add_module_source_at(key, url, source);
             }
             if let (Some(resolver), Some(base)) = (resolver, base)
                 && !js.has_module_resolver()
