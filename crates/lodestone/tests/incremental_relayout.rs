@@ -177,3 +177,20 @@ fn text_without_dir_auto_lays_out_without_restyling() {
     assert_eq!(after.restyles, before.restyles);
     assert_eq!(after.relayouts, before.relayouts + 1);
 }
+
+/// A sticky box with a `bottom` inset below the fold is painted at the bottom of the viewport:
+/// the check paints the layout from scratch with the same sticky offsets.
+#[test]
+fn a_sticky_box_moved_at_the_scroll_position_matches_a_layout_from_scratch() {
+    let mut v = loaded(
+        "<div style='height:300px'></div><p>a</p>\
+         <p style='position: sticky; bottom: 2px'>b</p>",
+    );
+    v.mutate(|d| {
+        let p = d.elements_by_tag("p")[0];
+        let t = d.children(p)[0];
+        d.set_text(t, "a longer text");
+    });
+    v.pump(Instant::now());
+    v.debug_check_incremental_layout().unwrap();
+}
