@@ -482,7 +482,7 @@ pub fn fuzz_relayout(data: &[u8]) {
 }
 
 /// The texts, `style` attributes and widths the edits of [`fuzz_relayout`] choose from.
-const RELAYOUT_STYLES: [&str; 14] = [
+const RELAYOUT_STYLES: [&str; 26] = [
     "",
     "text-transform:uppercase",
     "text-transform:capitalize",
@@ -497,9 +497,22 @@ const RELAYOUT_STYLES: [&str; 14] = [
     "font-size:13px",
     "letter-spacing:2px",
     "word-spacing:-1px;text-align:right",
+    "display:flex",
+    "display:grid;grid-template-columns:1fr 1fr",
+    "display:table-cell",
+    "display:inline-block",
+    "display:none",
+    "position:absolute;right:0",
+    "column-count:2",
+    "list-style:decimal inside",
+    "counter-reset:n 5",
+    "white-space:pre-wrap;text-indent:-3px",
+    "overflow:hidden;height:9px",
+    "line-height:0",
 ];
-const RELAYOUT_TAGS: [&str; 10] = [
-    "p", "div", "span", "section", "article", "b", "em", "li", "ul", "body",
+const RELAYOUT_TAGS: [&str; 14] = [
+    "p", "div", "span", "section", "article", "b", "em", "li", "ul", "body", "ol", "table", "td",
+    "tr",
 ];
 
 /// [`fuzz_relayout`]; returns the number of text blocks the cache reused, so that a test can
@@ -602,7 +615,7 @@ pub fn relayout_run(data: &[u8]) -> u64 {
                     }
                     8 => {
                         // A new paragraph or inline, at any position.
-                        let new_tag = *rng.pick(&["p", "p", "span", "div"]);
+                        let new_tag = *rng.pick(&["p", "p", "span", "div", "li", "td"]);
                         let fresh = d.create_element(new_tag);
                         let class = generate::relayout_class(&mut rng);
                         if !class.is_empty() {
@@ -729,10 +742,44 @@ mod tests {
         for css in [
             generate::RELAYOUT_CSS,
             generate::RELAYOUT_HAS_CSS,
+            generate::RELAYOUT_COMBINATOR_CSS,
             ".fln::first-line { letter-spacing: 2px }",
         ] {
             let sheet = lode_css::parse_stylesheet(css, lode_css::Origin::Author);
             assert_eq!(sheet.diagnostics(), &[] as &[String], "{css}");
+        }
+    }
+
+    #[test]
+    fn a_class_edit_in_a_relayout_document_restyles_incrementally() {
+        // The sheets must leave the incremental restyle on, or the target compares a full
+        // restyle with itself.
+        for extra in [
+            "",
+            generate::RELAYOUT_HAS_CSS,
+            generate::RELAYOUT_COMBINATOR_CSS,
+        ] {
+            let html = format!(
+                "<style>{}{extra}</style><div><p class=up>hello</p><p>world <b>x</b></p></div>",
+                generate::RELAYOUT_CSS
+            );
+            let mut view = Engine::new(EngineConfig::default()).create_view(
+                ViewConfig {
+                    width: 300,
+                    height: 150,
+                    scale_factor: 1.0,
+                },
+                Box::new(AllowAll),
+            );
+            view.load_html(&html, Url::parse("https://fuzz.test/").expect("static url"));
+            let before = view.debug_counters().restyles;
+            view.mutate(|d| {
+                let p = d.elements_by_tag("p")[0];
+                d.set_attribute(p, "class", "cap");
+            });
+            view.pump(std::time::Instant::now());
+            view.debug_check_incremental_layout().unwrap();
+            assert_eq!(view.debug_counters().restyles, before, "{extra}");
         }
     }
 
