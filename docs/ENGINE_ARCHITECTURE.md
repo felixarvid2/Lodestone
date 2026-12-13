@@ -162,9 +162,10 @@ These are open problems. They are not decisions.
   (`lode-layout/src/coords.rs`, step 5 of the invalidation design); `build_display_list` and the
   other walks accumulate the offsets, and `LayoutTree::into_absolute` gives the whole tree in
   document coordinates.
-- `load_html` documents report an opaque `View::document_origin()` (M3.5), but nothing consults
-  it yet: subresource requests still use the base URL as initiator. Subresource `file:`
-  access is therefore still gated by configuration and the delegate, not by the document's origin.
+- `load_html` and error pages get an opaque `View::document_origin()` before parsing.
+  Storage and script cookie access check that identity. Images and stylesheets still use
+  the base URL as initiator. Subresource `file:` access remains gated by configuration and
+  the delegate.
 - The tokenizer uses about 12 bytes of memory per input byte.
 - `NodeId { index, generation }`: freeing a detached subtree (`Document::collect`, run by the engine at
   the end of a rendering update, keeping what it pins) bumps the slot's generation and puts the slot

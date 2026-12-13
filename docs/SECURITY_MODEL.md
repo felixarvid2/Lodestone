@@ -787,8 +787,10 @@ documents is not consulted, by design).
 - Cookies (`lode_net::CookieJar`, opt-in through `HttpFetcher::with_cookie_jar`; `lode-shell
   --cookies`): in memory only, never written to disk, gone with the process, `clear()` empties
   it. RFC 6265bis parsing and matching (domain, default-path, path, `Secure`, `__Secure-` and
-  `__Host-` prefixes, `SameSite`; `HttpOnly` is stored but there is no script, so it has no
-  effect; no `document.cookie`, no CHIPS). **Third-party cookies are blocked**: a request sends
+  `__Host-` prefixes, `SameSite`, `HttpOnly`, no CHIPS). `document.cookie` sees only the
+  current document URL's visible cookies. Script writes cannot create, replace, expire or
+  evict `HttpOnly` cookies. Without a jar, reads are empty and writes are ignored.
+  **Third-party cookies are blocked**: a request sends
   and stores cookies only if it is same-site with the top-level document (`top_level_url`, or
   the initiator when that is missing; no context at all counts as a top-level navigation).
   Sites are scheme plus full host (no public suffix list), so subdomains of one registrable
@@ -937,11 +939,10 @@ for M3.2.
 
 Planned, for the phases that need them:
 
-- Subresource `file:` access gated by configuration and the delegate, not by the document's scheme
-  (phase 6). Any `load_html` base URL, including `file:`, becomes the document origin.
+- Enforce opaque origin checks for all remaining subresource types. A `load_html`
+  document has an opaque origin regardless of its base URL.
 - Permission decisions delegated to the embedder through `EmbedderDelegate` (phase 6)
-- Cookie and storage isolation per origin and per embedder-chosen context, including private
-  browsing (phase 6)
+- Full private browsing support, including the embedder transport, HTTP cache and cookie jar.
 - Script isolation (phase 7)
 - Process isolation, evaluated in phases 6 to 8
 
@@ -1425,6 +1426,15 @@ these facts:
   `'unsafe-inline'` is required and a nonce or hash source turns it off for every script (they
   are not evaluated yet). A block is reported once per page as `ResourceBlocked` with
   `Destination::Script`.
+- **Web storage.** Only a tuple origin can use `localStorage`, `sessionStorage` and the script
+  cookie accessor. An opaque document, including HTML from the embedder or an error page,
+  cannot access the base URL's data even in its first script. A DOMParser document has no
+  storage host. The engine partitions local storage by origin and each view owns a separate
+  session partition. Quotas count UTF-16 bytes of keys and values, with 1 MiB by default,
+  5 MiB maximum and 4096 entries per origin and area. Each area holds at most 64 origins.
+  The optional backend must apply updates atomically. The engine checks limits before
+  calling it and commits successful updates only. Private Web Storage never accesses the
+  backend. Embedders should supply a separate network context for private browsing.
 - **Script navigation.** A location assignment or form submission uses the view's navigation
   delegate and document URL checks. A web page cannot navigate to a file. `javascript:`
   locations are refused. `form-action` constrains both the initial action and every redirect,

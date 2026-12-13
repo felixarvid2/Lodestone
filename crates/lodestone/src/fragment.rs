@@ -295,19 +295,10 @@ impl View {
         (y - self.viewport_padding().top).max(0.0)
     }
 
-    /// Gives the current page an opaque origin (`load_html`, error pages).
-    pub(crate) fn mark_opaque(&mut self) {
-        if let Some(p) = self.page.as_mut() {
-            p.origin = Origin::opaque();
-        }
-    }
-
     /// The current document's origin: that of its URL, except for HTML given to
     /// [`View::load_html`] and for error pages, which are opaque whatever their URL says
-    /// (design D10: `load_html` is a string, not the site its base URL names). It is reported,
-    /// not enforced yet: stylesheet and image requests still use the document URL as initiator,
-    /// and `file:` access stays gated by [`crate::EngineConfig::allow_file_urls`] and the
-    /// delegate, so nothing a page may load changed.
+    /// (design D10). This identity gates web storage and cookies before parsing starts.
+    /// Stylesheet and image requests still use the document URL as initiator.
     pub fn document_origin(&self) -> Option<&Origin> {
         self.page.as_ref().map(|p| &p.origin)
     }
@@ -323,9 +314,17 @@ impl View {
         self.next_navigation += 1;
         self.abort_inflight();
         let entry = HistoryEntry::new(failed_url.clone(), Source::Url);
-        self.commit_page(id, failed_url, Rc::from(html), Encoding::Utf8, false);
-        self.mark_opaque();
-        self.record_history(NavTarget::Push(entry), None, None);
+        let target = NavTarget::Push(entry);
+        self.prepare_script_position(&target);
+        self.commit_page(
+            id,
+            failed_url,
+            Rc::from(html),
+            Encoding::Utf8,
+            Origin::opaque(),
+            false,
+        );
+        self.record_history(target, None, None);
         id
     }
 }

@@ -890,6 +890,10 @@ impl<F: Fetcher> CachingFetcher<F> {
 }
 
 impl<F: Fetcher> Fetcher for CachingFetcher<F> {
+    fn cookie_jar(&self) -> Option<&crate::CookieJar> {
+        self.inner.cookie_jar()
+    }
+
     fn fetch(&self, req: &FetchRequest, cancel: &CancelToken) -> Result<FetchResponse, FetchError> {
         if cancel.is_cancelled() {
             return Err(FetchError::Cancelled);

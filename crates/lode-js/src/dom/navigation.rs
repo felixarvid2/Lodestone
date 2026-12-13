@@ -492,6 +492,10 @@ fn history_members(b: &mut Builder<'_>) {
     });
 }
 
+pub(super) fn document_url(s: &Shared) -> Option<Url> {
+    Some(s.navigation.borrow().as_ref()?.borrow().url.clone())
+}
+
 pub(super) fn document_members(b: &mut Builder<'_>) {
     accessor(
         b,

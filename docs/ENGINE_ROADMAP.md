@@ -2124,7 +2124,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   ring and the platform verifier, gzip/deflate/br) behind the non-default feature `http-client`,
   no way to disable certificate verification; HTTP/1.1 only, no proxy; an opt-in memory HTTP cache (`CachingFetcher`, RFC 9111 as a private cache, see `docs/SECURITY_MODEL.md`; on with `lode-shell --allow-network`, `--no-cache` turns it off; reload revalidates; no disk cache, no `stale-while-revalidate`, no ranges); cookies are
   opt-in (`CookieJar`, RFC 6265bis, in memory, third-party cookies blocked, no public suffix list:
-  see `docs/SECURITY_MODEL.md`; `lode-shell --cookies`; no `document.cookie`, persistence or CHIPS);
+  see `docs/SECURITY_MODEL.md`; `lode-shell --cookies`; the document accessor respects `HttpOnly`. No cookie persistence or CHIPS);
   `lode-shell --allow-network` gives the shell view an `HttpFetcher` (compiled into the shell
   binary, unused without the flag). M3.5 is **partly Implemented**: `EngineConfig::error_pages`
   (off by default) shows a built-in minimal error page for a failed top-level navigation (failed
@@ -2305,7 +2305,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   16 KiB per call. Inputs and textareas expose live and default values. Inputs also expose
   live and default checkedness. A vanilla JavaScript task list passes the first M4 end-to-end
   test. Script navigation now covers `location`, the History API with bounded plain-data state,
-  `popstate`, `hashchange` and form submission with CSP `form-action`. The framework test remains
+  `popstate`, `hashchange` and form submission with CSP `form-action`. Web Storage is partitioned
+  by origin, with optional local persistence. `document.cookie` uses the opt-in jar. The framework test remains
   open. Remaining work includes `<script src>` loading and ordering,
   `DocumentFragment`, `Attr`, `parentElement`, `childNodes`, `children`,
   `lastChild`, `previousSibling`, `id` / `className` / `classList`, `style`,

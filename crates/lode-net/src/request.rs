@@ -337,6 +337,12 @@ impl CancelToken {
 /// The engine runs URL policy before calling it and follows redirects itself, so an
 /// implementation never needs to enforce the policy again. It is called from worker threads.
 pub trait Fetcher: Send + Sync {
+    /// The jar this transport uses for HTTP requests and responses, if enabled.
+    /// The active document sees only its script-visible subset.
+    fn cookie_jar(&self) -> Option<&crate::CookieJar> {
+        None
+    }
+
     /// Performs one request. Must not follow redirects: 3xx responses go back to the engine.
     /// Should return [`FetchError::Cancelled`] soon after `cancel` is set.
     fn fetch(&self, req: &FetchRequest, cancel: &CancelToken) -> Result<FetchResponse, FetchError>;
