@@ -3389,13 +3389,22 @@ impl StyledDocument {
 
     /// Removes and returns the generated-box styles of `id`.
     pub(crate) fn take_pseudos(&mut self, id: NodeId) -> PseudoSet {
+        /// `map.remove(key)`, without hashing the key when the map is empty (most documents
+        /// have no generated boxes, and the cascade takes them for every element).
+        fn take<K: std::hash::Hash + Eq, V>(map: &mut HashMap<K, V>, key: &K) -> Option<V> {
+            if map.is_empty() {
+                None
+            } else {
+                map.remove(key)
+            }
+        }
         let i = id;
         PseudoSet {
-            before: self.pseudo.remove(&(i, PseudoElement::Before)),
-            after: self.pseudo.remove(&(i, PseudoElement::After)),
-            marker: self.pseudo.remove(&(i, PseudoElement::Marker)),
-            first_letter: self.first_letter.remove(&i),
-            selection: self.selection.remove(&i),
+            before: take(&mut self.pseudo, &(i, PseudoElement::Before)),
+            after: take(&mut self.pseudo, &(i, PseudoElement::After)),
+            marker: take(&mut self.pseudo, &(i, PseudoElement::Marker)),
+            first_letter: take(&mut self.first_letter, &i),
+            selection: take(&mut self.selection, &i),
         }
     }
 
