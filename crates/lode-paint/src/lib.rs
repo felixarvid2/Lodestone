@@ -792,12 +792,12 @@ impl ListBuilder {
 
     /// [`ListBuilder::push`] with the extent computed only when an open clip or layer needs it.
     fn push_lazy(&mut self, item: DisplayItem, extent: impl FnOnce() -> Option<Extent>) {
-        let extent = if self.clips.is_empty() && self.open.is_empty() {
-            None
+        if self.clips.is_empty() && self.open.is_empty() {
+            // What `push` does without clips and layers.
+            self.items.push(item);
         } else {
-            extent()
-        };
-        self.push(item, extent);
+            self.push(item, extent());
+        }
     }
 
     fn push_clip(&mut self, rect: Rect) {
@@ -1521,17 +1521,24 @@ fn collect_entries(
             arena.push((overflow_clip(b, &lode_layout::placed(b, frame)), chain));
             below = Some(arena.len() - 1);
         }
-        let at = stack.len();
+        // `content_boxes(b)` pushed in reverse, so that they pop in order.
         let own = lode_layout::content_origin(b, frame);
-        stack.extend(content_boxes(b).map(|(c, inline)| Visit {
+        let visit = |c, inline| Visit {
             b: c,
             chain: below,
             parent: b,
             frame: own,
             inline,
             nested,
-        }));
-        stack[at..].reverse();
+        };
+        for c in b.children.iter().rev() {
+            stack.push(visit(c, false));
+        }
+        for line in b.lines.iter().rev() {
+            for a in line.atomics.iter().rev() {
+                stack.push(visit(&a.layout, true));
+            }
+        }
     }
     out
 }
@@ -2281,32 +2288,33 @@ fn push_content<'a>(
 ) {
     // What `b` holds is relative to its own content-box origin.
     let own = lode_layout::content_origin(b, frame);
-    let items = is_item_container(b);
-    let children =
-        b.children
-            .iter()
-            .rev()
-            .filter_map(|c| match (placement_in(b, items, c, false), phase) {
+    // Pushed in reverse: children last, lines first (the block step has no lines).
+    if !b.children.is_empty() {
+        let items = is_item_container(b);
+        stack.extend(b.children.iter().rev().filter_map(|c| {
+            match (placement_in(b, items, c, false), phase) {
                 (Placement::Flow, Phase::Block) => Some(Work::Block(c, own)),
                 (Placement::Item, Phase::Inline) => Some(Work::Pseudo(c, own)),
                 (Placement::Flow, _) => Some(Work::Inline(c, own)),
                 _ => None,
-            });
+            }
+        }));
+    }
     if phase == Phase::Block {
-        stack.extend(children);
         return;
     }
-    // Pushed in reverse: children last, lines first.
-    stack.extend(children);
     for line in b.lines.iter().rev() {
         // Outline rings of the line's inline elements paint after everything on the line.
-        stack.extend(
-            line.inline_boxes
-                .iter()
-                .rev()
-                .filter(|f| f.outline.is_some())
-                .map(|f| Work::InlineOutline(f, own)),
-        );
+        // (The empty checks here and below only save the calls for the common plain line.)
+        if !line.inline_boxes.is_empty() {
+            stack.extend(
+                line.inline_boxes
+                    .iter()
+                    .rev()
+                    .filter(|f| f.outline.is_some())
+                    .map(|f| Work::InlineOutline(f, own)),
+            );
+        }
         let mut atomics = line.atomics.iter().rev().peekable();
         let mut boxes = line.inline_boxes.iter().rev().peekable();
         let flow = |a: &'a lode_layout::AtomicInline| {
@@ -2321,8 +2329,12 @@ fn push_content<'a>(
             }
             stack.push(Work::Text(f, moved(line.rect, own), own));
         }
-        stack.extend(atomics.filter_map(flow));
-        stack.extend(boxes.map(|b| Work::InlineBox(b, own)));
+        for a in atomics {
+            stack.extend(flow(a));
+        }
+        for b in boxes {
+            stack.push(Work::InlineBox(b, own));
+        }
     }
     if b.marker.is_some() {
         stack.push(Work::Marker(b, own));
