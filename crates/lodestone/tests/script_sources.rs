@@ -1,0 +1,661 @@
+//! Classic script loading through the page, its real worker pool and an
+//! in-memory transport. Control responses explicitly instead of assuming
+//! that a parser task finishes before or after a network task.
+
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use lode_net::MockFetcher;
+use lodestone::{
+    AllowAll, CancelToken, CredentialsMode, Destination, Engine, EngineConfig, FetchError,
+    FetchRequest, FetchResponse, Fetcher, RequestMode, ResourceDecision, ResourcePolicy,
+    ResourceRequest, View, ViewConfig, ViewEvent, ViewServices,
+};
+
+const PAGE: &str = "https://a.test/dir/page";
+const SOURCE: &str = "https://a.test/dir/code";
+const CDN: &str = "https://b.test/cdn";
+const JS: (&str, &str) = ("Content-Type", "text/javascript; charset=utf-8");
+const CORS: (&str, &str) = ("Access-Control-Allow-Origin", "https://a.test");
+const HASH: &str = "sha256-z45zR03J8fjhB+XZI75tfFNuEulXqY6Qn0ZMYwFwVws=";
+const HASH384: &str = "sha384-us70yumzLF2TpSodT8MxNxbLn5LCPNNUhaDDHTqXZZcBW+y9KnFu0zoe9CWl0mvS";
+const HASH512: &str = "sha512-L0f2kfE/U38inYgrrMqCfObR7DjTWHnnjQImXpfCC/D+Y+M7PRr/Gyb4i6XbttDPi0G1Es1FDvk8+qSZ3n/2Mg==";
+
+fn big_stack(body: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(body)
+        .expect("script thread")
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+fn view(fetcher: Arc<dyn Fetcher>, policy: Option<Arc<dyn ResourcePolicy>>) -> View {
+    let e = Engine::new(EngineConfig {
+        scripting: true,
+        ..Default::default()
+    });
+    let mut v = e.create_view_with(
+        ViewConfig::default(),
+        ViewServices {
+            delegate: Box::new(AllowAll),
+            fetcher: Some(fetcher),
+            policy,
+        },
+    );
+    v.load_url(PAGE);
+    v
+}
+
+fn setup(html: &str, csp: &str) -> Arc<MockFetcher> {
+    let mock = Arc::new(MockFetcher::new());
+    mock.respond(
+        PAGE,
+        200,
+        &[
+            ("Content-Type", "text/html"),
+            ("Content-Security-Policy", csp),
+        ],
+        html.as_bytes(),
+    )
+    .respond(SOURCE, 200, &[JS], b"console.log('ok')")
+    .respond(CDN, 200, &[JS], b"console.log('cdn')");
+    mock
+}
+
+fn settle(v: &mut View) -> Vec<ViewEvent> {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while v.pending_subresources() > 0 {
+        assert!(Instant::now() < deadline, "script still pending");
+        v.pump(Instant::now());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    v.drain_events()
+}
+
+fn lines(events: &[ViewEvent]) -> Vec<&str> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ViewEvent::Console { message, .. } => Some(message.as_str()),
+            ViewEvent::ScriptError { message } => panic!("unexpected script error: {message}"),
+            ViewEvent::LoadFailed { error, .. } => panic!("unexpected load error: {error:?}"),
+            _ => None,
+        })
+        .collect()
+}
+
+fn check(mock: Arc<MockFetcher>, expected: &[&str]) {
+    let mut v = view(mock, None);
+    let events = settle(&mut v);
+    assert_eq!(lines(&events), expected, "{events:?}");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, ViewEvent::LoadFinished { .. }))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn blocking_script_sees_the_partial_tree_and_runs_before_the_next_script() {
+    big_stack(|| {
+        let mock = setup(
+            r#"<base href="/scripts/"><script src="first#x" onload="console.log('loaded')">console.log('wrong')</script>
+        <p id=later></p><script>console.log(flag,!!document.getElementById("later"))</script>"#,
+            "",
+        );
+        mock.respond(
+            "https://a.test/scripts/first",
+            200,
+            &[JS],
+            b"var flag='ok'; console.log(document.getElementById('later')===null)",
+        );
+        check(mock.clone(), &["true", "loaded", "ok true"]);
+        let calls = mock.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1].destination, Destination::Script);
+        assert_eq!(calls[1].mode, RequestMode::NoCors);
+        assert_eq!(calls[1].credentials, CredentialsMode::Include);
+        assert_eq!(calls[1].url.as_str(), "https://a.test/scripts/first");
+    });
+}
+
+#[test]
+fn defer_runs_in_order_after_parse_before_dom_content_loaded_and_load() {
+    big_stack(|| {
+        let mock = setup(
+            r#"<script defer src=code></script><script defer src=second></script>
+        <script defer>console.log('inline');document.addEventListener('DOMContentLoaded',()=>console.log('dom'));
+        window.addEventListener('load',()=>console.log('load'))</script><div id=later></div>"#,
+            "",
+        );
+        mock.respond(
+            SOURCE,
+            200,
+            &[JS],
+            b"console.log(!!document.getElementById('later'));var flag='first'",
+        )
+        .respond(
+            "https://a.test/dir/second",
+            200,
+            &[JS],
+            b"console.log(flag,'second')",
+        );
+        check(mock, &["inline", "true", "first second", "dom", "load"]);
+    });
+}
+
+struct Slow {
+    mock: Arc<MockFetcher>,
+    release: AtomicBool,
+    entered: AtomicBool,
+    cancelled: AtomicBool,
+}
+impl Slow {
+    fn new(html: &str) -> Arc<Self> {
+        Arc::new(Self {
+            mock: setup(html, ""),
+            release: AtomicBool::new(false),
+            entered: AtomicBool::new(false),
+            cancelled: AtomicBool::new(false),
+        })
+    }
+}
+impl Fetcher for Slow {
+    fn fetch(&self, req: &FetchRequest, cancel: &CancelToken) -> Result<FetchResponse, FetchError> {
+        if req.url.as_str() == SOURCE {
+            self.entered.store(true, Ordering::SeqCst);
+            let start = Instant::now();
+            while !self.release.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(8) {
+                if cancel.is_cancelled() {
+                    self.cancelled.store(true, Ordering::SeqCst);
+                    return Err(FetchError::Cancelled);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        self.mock.fetch(req, cancel)
+    }
+}
+fn until(flag: &AtomicBool) {
+    let start = Instant::now();
+    while !flag.load(Ordering::SeqCst) {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn slow_async_wins_over_defer_and_holds_only_load() {
+    big_stack(|| {
+        let slow = Slow::new(
+            r#"<script async defer src=code onload="console.log('element')"></script>
+        <script>console.log('inline');document.addEventListener('DOMContentLoaded',()=>console.log('dom'));
+        window.addEventListener('load',()=>console.log('window'))</script>"#,
+        );
+        let mut v = view(slow.clone(), None);
+        until(&slow.entered);
+        assert_eq!(v.pending_subresources(), 1);
+        let early = v.drain_events();
+        assert_eq!(lines(&early), ["inline", "dom"]);
+        assert!(
+            !early
+                .iter()
+                .any(|e| matches!(e, ViewEvent::LoadFinished { .. }))
+        );
+        slow.release.store(true, Ordering::SeqCst);
+        let later = settle(&mut v);
+        assert_eq!(lines(&later), ["ok", "element", "window"]);
+        assert_eq!(
+            later
+                .iter()
+                .filter(|e| matches!(e, ViewEvent::LoadFinished { .. }))
+                .count(),
+            1
+        );
+        v.pump(Instant::now());
+        assert!(lines(&v.drain_events()).is_empty());
+    });
+}
+
+#[test]
+fn stop_unpins_and_cancels_an_async_only_document() {
+    big_stack(|| {
+        let slow = Slow::new("<script async src=code></script>");
+        let mut v = view(slow.clone(), None);
+        until(&slow.entered);
+        v.stop();
+        until(&slow.cancelled);
+        assert_eq!(v.pending_subresources(), 0);
+        v.pump(Instant::now());
+        let events = v.drain_events();
+        assert!(lines(&events).is_empty());
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, ViewEvent::LoadFinished { .. }))
+        );
+    });
+}
+
+#[test]
+fn async_only_document_gets_a_realm_when_the_response_arrives() {
+    big_stack(|| {
+        let slow = Slow::new("<script async src=code></script>");
+        let mut v = view(slow.clone(), None);
+        until(&slow.entered);
+        assert_eq!(v.pending_subresources(), 1);
+        slow.release.store(true, Ordering::SeqCst);
+        assert_eq!(lines(&settle(&mut v)), ["ok"]);
+    });
+}
+
+#[test]
+fn dynamic_scripts_are_one_shot_and_fragments_stay_inert() {
+    big_stack(|| {
+        let mock = setup(
+            r#"<body><div id=x></div><script>
+            let s=document.createElement("SCRIPT");
+            s.src="code";console.log(s instanceof HTMLScriptElement,s.async,s.src);
+            s.onload=()=>console.log("done");
+            document.body.appendChild(s); document.getElementById("x").appendChild(s);
+            let i=document.createElement("script"); i.text="console.log('inline')";
+            document.body.appendChild(i);
+            let div=document.createElement('div');
+            div.innerHTML="<script src=code><\/script>";
+            document.body.appendChild(div);
+            let parsed=new DOMParser().parseFromString("<script src=code><\/script>","text/html");
+            console.log("end");
+        </script>"#,
+            "",
+        );
+        check(
+            mock.clone(),
+            &[
+                "true true https://a.test/dir/code",
+                "end",
+                "inline",
+                "ok",
+                "done",
+            ],
+        );
+        assert_eq!(mock.calls().len(), 2);
+    });
+}
+
+#[test]
+fn dynamic_async_false_keeps_insertion_order() {
+    big_stack(|| {
+        let slow = Slow::new(
+            r#"<body><script>
+          for (let src of ['code','https://b.test/cdn']) {
+            let s=document.createElement("script"); s.async=false; s.src=src; document.body.appendChild(s);
+          }
+        </script>"#,
+        );
+        let mut v = view(slow.clone(), None);
+        until(&slow.entered);
+        v.pump(Instant::now());
+        assert_eq!(v.pending_subresources(), 2);
+        slow.release.store(true, Ordering::SeqCst);
+        assert_eq!(lines(&settle(&mut v)), ["ok", "cdn"]);
+    });
+}
+
+#[test]
+fn csp_checks_self_hosts_fallback_and_each_redirect_before_fetching() {
+    big_stack(|| {
+        for (csp, expected) in [
+            ("default-src 'none'; script-src 'self'", vec!["ok"]),
+            ("script-src https://b.test", vec!["cdn"]),
+            ("script-src 'none'; script-src-elem 'self'", vec!["ok"]),
+            ("default-src 'none'", vec![]),
+            ("script-src 'self' https://b.test", vec!["ok", "cdn", "cdn"]),
+            ("script-src 'self', script-src https://b.test", vec![]),
+        ] {
+            let mock = setup(
+                "<script src=code></script><script src='https://b.test/cdn'></script><script src=jump></script>",
+                csp,
+            );
+            mock.respond("https://a.test/dir/jump", 302, &[("Location", CDN)], b"");
+            let mut v = view(mock.clone(), None);
+            let e = settle(&mut v);
+            assert_eq!(lines(&e), expected, "{csp}");
+            assert_eq!(
+                mock.calls()
+                    .iter()
+                    .filter(|r| r.url.as_str() == CDN)
+                    .count(),
+                expected.iter().filter(|s| **s == "cdn").count()
+            );
+            assert_eq!(
+                e.iter()
+                    .filter(|e| matches!(
+                        e,
+                        ViewEvent::ResourceBlocked {
+                            destination: Destination::Script,
+                            ..
+                        }
+                    ))
+                    .count(),
+                3 - expected.len(),
+                "{csp}"
+            );
+        }
+    });
+}
+
+struct NoRedirect;
+impl ResourcePolicy for NoRedirect {
+    fn resource_request(&self, req: &ResourceRequest) -> ResourceDecision {
+        if req.destination == Destination::Script && req.redirected {
+            ResourceDecision::Block
+        } else {
+            ResourceDecision::Allow
+        }
+    }
+}
+
+#[test]
+fn embedder_can_deny_scripts_on_redirect() {
+    big_stack(|| {
+        let mock = setup(
+            r#"<script src=code onerror="console.log('blocked')"></script>"#,
+            "",
+        );
+        mock.respond(SOURCE, 302, &[("Location", CDN)], b"");
+        let mut v = view(mock.clone(), Some(Arc::new(NoRedirect)));
+        let events = settle(&mut v);
+        assert!(events.iter().any(|e| matches!(e, ViewEvent::ResourceBlocked{url, destination:Destination::Script,..} if url.as_str()==CDN)));
+        assert_eq!(lines(&events), ["blocked"]);
+        assert_eq!(mock.calls().len(), 2);
+    });
+}
+
+#[test]
+fn nonce_is_case_sensitive_for_both_inline_and_external_sources() {
+    big_stack(|| {
+        let mock = setup(
+            r#"<script nonce="ABC123">console.log("wrong")</script>
+        <script nonce="abc123">console.log("right")</script><script>console.log("wrong")</script>
+        <script nonce=ABC123 src=code></script><script nonce=abc123 src=code></script>"#,
+            "script-src 'unsafe-inline' 'nonce-abc123'",
+        );
+        check(mock.clone(), &["right", "ok"]);
+        assert_eq!(mock.calls().len(), 2);
+    });
+}
+
+#[test]
+fn hash_grant_requires_exact_inline_bytes_and_all_external_hashes() {
+    big_stack(|| {
+        for hash in [HASH, HASH384, HASH512] {
+            let other = if hash == HASH { HASH384 } else { HASH };
+            let mock = setup(
+                &format!(
+                    r#"<script>console.log('ok')</script>
+                <script> console.log('ok')</script>
+                <script src=code></script><script src=code integrity="{hash}"></script>
+                <script src=code integrity="{hash} {other}"></script>"#
+                ),
+                &format!("script-src '{hash}' 'unsafe-inline'"),
+            );
+            check(mock.clone(), &["ok", "ok"]);
+            assert_eq!(mock.calls().len(), 2);
+        }
+    });
+}
+
+#[test]
+fn sri_uses_the_strongest_supported_algorithm_and_verifies_before_decoding() {
+    big_stack(|| {
+        let wrong512 = HASH512.replacen("L0", "A0", 1);
+        let bom_hash = "sha256-N6/I+xRphpeILZ3tEoCfW1oIXIdW9PhZsF7W89vXxy0=";
+        let mock = setup(
+            &format!(
+                r#"
+            <script src=code integrity="{HASH} {wrong512}" onerror="console.log('strong')"></script>
+            <script src=code integrity="{wrong512} {HASH512}"></script>
+            <script src=bom integrity="{HASH}" onerror="console.log('bytes')"></script>
+            <script src=bom integrity="{bom_hash}"></script>
+            <script src=code integrity="sha256-invalid" onerror="console.log('invalid')"></script>"#
+            ),
+            "",
+        );
+        mock.respond(
+            "https://a.test/dir/bom",
+            200,
+            &[JS],
+            b"\xef\xbb\xbfconsole.log('ok')",
+        );
+        check(mock, &["strong", "ok", "bytes", "ok", "invalid"]);
+    });
+}
+
+#[test]
+fn cors_filters_errors_and_opaque_sri_never_executes() {
+    big_stack(|| {
+        let mock = setup(
+            &format!(
+                r#"<script src="{CDN}"></script>
+            <script src="{CDN}" crossorigin=anonymous></script>
+            <script src="{CDN}" crossorigin=use-credentials onerror="console.log('credential check')"></script>
+            <script src="{CDN}" integrity="{HASH}" onerror="console.log('opaque')"></script>"#
+            ),
+            "",
+        );
+        mock.respond(CDN, 200, &[JS, CORS], b"throw new Error('test detail')");
+        let mut v = view(mock.clone(), None);
+        let events = settle(&mut v);
+        let errors: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                ViewEvent::ScriptError { message } => Some(message.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(errors.len(), 2, "{events:?}");
+        assert_eq!(errors[0], "Script error.");
+        assert!(errors[1].contains("test detail"));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e,ViewEvent::Console{message,..} if message=="credential check"))
+        );
+        let calls = mock.calls();
+        assert_eq!(calls[2].mode, RequestMode::Cors);
+        assert_eq!(calls[2].credentials, CredentialsMode::SameOrigin);
+        assert_eq!(calls[3].credentials, CredentialsMode::Include);
+        mock.respond(CDN, 200, &[JS, CORS], b"console.log('ok')");
+        mock.respond(
+            PAGE,
+            200,
+            &[("Content-Type", "text/html")],
+            format!(
+                r#"
+            <script src="{CDN}" integrity="{HASH}" onerror="console.log('opaque')"></script>
+            <script src="{CDN}" crossorigin integrity="{HASH}"></script>"#
+            )
+            .as_bytes(),
+        );
+        check(mock, &["opaque", "ok"]);
+    });
+}
+
+#[test]
+fn dynamic_scripts_from_timers_use_the_same_csp_and_sri() {
+    big_stack(|| {
+        let mock = setup(
+            &format!(
+                r#"<body><script nonce=abc>
+        setTimeout(()=>{{
+          for (let [src,integrity] of [['{CDN}', ''],['code','{HASH384}'],['bad','{HASH}']]) {{
+              let s=document.createElement('script'); s.async=false;
+              s.integrity=integrity; s.src=src; s.onerror=()=>console.log('blocked',src);
+              document.body.appendChild(s);
+          }}
+        }},0);
+        </script>"#
+            ),
+            "script-src 'nonce-abc' 'self'",
+        );
+        mock.respond("https://a.test/dir/bad", 200, &[JS], b"console.log('bad')");
+        let mut v = view(mock.clone(), None);
+        v.pump(Instant::now());
+        let events = settle(&mut v);
+        assert_eq!(
+            lines(&events),
+            ["blocked https://b.test/cdn", "ok", "blocked bad"]
+        );
+        assert!(!mock.calls().iter().any(|r| r.url.as_str() == CDN));
+    });
+}
+
+#[test]
+fn eval_and_function_follow_script_src_independently_of_element_and_handler_policy() {
+    big_stack(|| {
+        let html = r#"<body onload="console.log('handler')"><script>
+            try { console.log(eval("6*7")) } catch (e) { console.log(e.name) }
+            try { console.log(Function("return 99")()) } catch(e) {console.log(e.name)}
+            try { console.log((0,eval)("7+7")) } catch(e) { console.log(e.name) }
+            </script>"#;
+        check(
+            setup(html, "script-src 'unsafe-inline'"),
+            &["EvalError", "EvalError", "EvalError", "handler"],
+        );
+        check(
+            setup(html, "default-src 'none'; script-src-elem 'unsafe-inline'"),
+            &["EvalError", "EvalError", "EvalError"],
+        );
+        check(
+            setup(
+                html,
+                "script-src 'unsafe-eval' 'unsafe-inline'; script-src-attr 'none'",
+            ),
+            &["42", "99", "14"],
+        );
+    });
+}
+
+#[test]
+fn rejects_bad_status_mime_nosniff_oversize_and_non_network_sources() {
+    big_stack(|| {
+        let mock = setup(
+            r#"<script src=missing onerror="console.log('missing')"></script>
+            <script src=nosniff onerror="console.log('nosniff')"></script>
+            <script src=html onerror="console.log('html')"></script>
+            <script src=big onerror="console.log('big')"></script>
+            <script src="data:text/javascript,console.log('data')" onerror="console.log('data blocked')"></script>
+            <script src=code></script>"#,
+            "",
+        );
+        mock.respond(
+            "https://a.test/dir/missing",
+            404,
+            &[JS],
+            b"console.log('wrong')",
+        )
+        .respond(
+            "https://a.test/dir/nosniff",
+            200,
+            &[("X-Content-Type-Options", "nosniff")],
+            b"console.log('wrong')",
+        )
+        .respond(
+            "https://a.test/dir/html",
+            200,
+            &[("Content-Type", "text/html")],
+            b"console.log('wrong')",
+        )
+        .respond(
+            "https://a.test/dir/big",
+            200,
+            &[JS],
+            &vec![b' '; (1 << 20) + 1],
+        );
+        check(
+            mock.clone(),
+            &["missing", "nosniff", "html", "big", "data blocked", "ok"],
+        );
+        assert_eq!(mock.calls().len(), 6);
+    });
+}
+
+#[test]
+fn current_script_is_scoped_to_the_element_and_cleared_before_jobs() {
+    big_stack(|| {
+        let mock = setup(
+            r#"<script id=first>
+          console.log(document.currentScript===document.getElementById('first'));
+          Promise.resolve().then(()=>console.log(document.currentScript===null));
+        </script>
+        <script src=code defer nomodule onload="console.log(document.currentScript===null)"></script>"#,
+            "",
+        );
+        mock.respond(
+            SOURCE,
+            200,
+            &[JS],
+            br#"
+            let cur=document.currentScript;
+            console.log(cur.src,cur.noModule,cur.defer,cur.async);
+            cur.remove();
+            console.log(cur===document.currentScript)"#,
+        );
+        check(
+            mock,
+            &[
+                "true",
+                "true",
+                "https://a.test/dir/code true true false",
+                "true",
+                "true",
+            ],
+        );
+    });
+}
+
+#[test]
+fn script_start_is_one_shot_even_if_no_network_is_allowed() {
+    big_stack(|| {
+        let mock = setup(
+            r#"<body><script nonce=abc>
+            let s=document.createElement("script"); s.src="code";
+            s.onerror=()=>console.log("error",s.async);
+            document.body.appendChild(s);
+            setTimeout(()=>{s.nonce='abc';document.body.appendChild(s)},0)
+        </script>"#,
+            "script-src 'nonce-abc'",
+        );
+        let mut v = view(mock.clone(), None);
+        let first = settle(&mut v);
+        assert_eq!(lines(&first), ["error true"]);
+        v.pump(Instant::now());
+        assert!(lines(&settle(&mut v)).is_empty());
+        assert_eq!(mock.calls().len(), 1);
+    });
+}
+
+#[test]
+fn a_nonce_does_not_authorize_string_compilation_or_handlers() {
+    big_stack(|| {
+        let mock = setup(
+            r#"<head>
+          <meta id=c http-equiv="Content-Security-Policy" content="script-src 'nonce-abc'">
+          <script nonce=abc>document.getElementById('c').remove()</script>
+          <script nonce=abc>try {Function('return 1')} catch(e) {console.log(e.name)}</script>
+          <script src=code></script>
+          </head><body onload="console.log('unsafe')">"#,
+            "",
+        );
+        check(mock.clone(), &["EvalError"]);
+        assert_eq!(mock.calls().len(), 1);
+    });
+}

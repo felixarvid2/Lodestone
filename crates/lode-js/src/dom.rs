@@ -94,6 +94,7 @@ mod lookup;
 mod markup;
 pub mod navigation;
 mod node;
+mod scripts;
 pub mod storage;
 mod tree;
 
@@ -207,6 +208,7 @@ struct Protos {
     input: JsObject,
     textarea: JsObject,
     form: JsObject,
+    script: JsObject,
     text: JsObject,
     comment: JsObject,
     document: JsObject,
@@ -227,6 +229,7 @@ pub(crate) struct Shared {
     map: RefCell<HashMap<NodeId, WeakGc<WrapCell>>>,
     /// Nodes whose wrapper (or collection) was finalized and whose pin is still held.
     released: RefCell<Vec<NodeId>>,
+    scripts: RefCell<scripts::Created>,
     protos: Rc<Protos>,
     /// Only the page has a registry. Inert documents share its prototypes,
     /// but have independent node ids, wrappers and pin release queues.
@@ -253,6 +256,7 @@ impl Shared {
             doc,
             map: RefCell::new(HashMap::new()),
             released: RefCell::new(Vec::new()),
+            scripts: RefCell::default(),
             protos,
             parsed: active.then(RefCell::default),
             layout: RefCell::new(None),
@@ -473,6 +477,7 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
                 "input" => &p.input,
                 "textarea" => &p.textarea,
                 "form" => &p.form,
+                "script" => &p.script,
                 _ => &p.html_element,
             },
             Some(NodeData::Element(_)) => &p.element,

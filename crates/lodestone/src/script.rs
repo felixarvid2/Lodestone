@@ -6,14 +6,13 @@
 //! A page with scripting on is parsed with the scripting flag set and a **script hook**
 //! ([`lode_html::parse_document_with_script_hook`]): the parser calls it right after it finished a
 //! parser-inserted HTML `script` element, before the markup after it exists, so a script sees
-//! exactly the tree up to its own end tag. The hook runs the element if it is a classic inline
-//! script ([`classify`]) and the page's CSP allows inline scripts. Everything else is reported or
-//! skipped:
+//! exactly the tree up to its own end tag. The hook classifies each script ([`classify`]),
+//! applies CSP and hands external sources to the bounded classic script loader.
 //!
 //! | Element | What happens |
 //! |---|---|
 //! | no `type` (or empty), a JavaScript MIME type, or no `type` and no or a JavaScript `language` | runs (inline) |
-//! | the same with a `src` attribute | not run, not fetched: a `Console` warning "external scripts are not supported yet" |
+//! | the same with a `src` attribute | fetched on HTTP(S) pages with a transport, blocking unless `async` or `defer` |
 //! | `type=module`, `importmap`, any other type (a data block) | not run, silently |
 //!
 //! `nomodule` is ignored: this engine has no modules, so every classic script runs. XHTML
@@ -72,7 +71,10 @@ use lode_js::{
 };
 use lode_net::Csp;
 
-use crate::ViewEvent;
+use crate::{
+    ViewEvent,
+    script_loader::{Completion, Loader, Outcome},
+};
 
 /// Scripts run per page; later ones are not run.
 pub(crate) const MAX_SCRIPTS_PER_PAGE: usize = 1000;
@@ -95,6 +97,7 @@ pub(crate) const MAX_TASK_ERRORS: usize = 1000;
 pub(crate) enum ScriptEvent {
     View(ViewEvent),
     InlineBlocked,
+    ExternalBlocked(lode_net::Url),
 }
 
 /// The events of a page and the counters that bound them. Shared with the `console` callback.
@@ -171,6 +174,7 @@ impl Drop for Lease<'_> {
 
 /// The script state of one page.
 pub(crate) struct ScriptHost {
+    pub(crate) loader: Option<Loader>,
     pub(crate) navigation: Option<crate::script_navigation::ScriptNavigation>,
     pub(crate) storage: Option<Rc<crate::storage::PageStorage>>,
     pub(crate) fetch: Option<Rc<crate::script_fetch::ScriptFetch>>,
@@ -218,7 +222,7 @@ impl std::fmt::Debug for ScriptHost {
 pub(crate) enum Kind {
     /// A classic script with this source.
     Inline(String),
-    /// A classic script with a `src`: not fetched yet.
+    /// A classic script with a `src` attribute.
     External,
     /// Not run: a module, an import map, or a data block.
     Skip,
@@ -226,7 +230,7 @@ pub(crate) enum Kind {
 
 /// `JavaScript MIME type essence match` (WHATWG MIME Sniffing): the essences below, ASCII
 /// case-insensitively and with nothing else (no parameters).
-fn is_javascript_type(s: &str) -> bool {
+pub(crate) fn is_javascript_type(s: &str) -> bool {
     const ESSENCES: [&str; 16] = [
         "application/ecmascript",
         "application/javascript",
@@ -294,6 +298,7 @@ impl ScriptHost {
     pub(crate) fn new(header_csp: Csp) -> Self {
         ScriptHost {
             el: None,
+            loader: None,
             navigation: None,
             storage: None,
             fetch: None,
@@ -334,7 +339,7 @@ impl ScriptHost {
         if self.disabled {
             return false;
         }
-        self.run(doc, source);
+        self.run(doc, source, false, None);
         true
     }
 
@@ -345,27 +350,52 @@ impl ScriptHost {
 
     /// The parser finished the `script` element `script` of `doc`: run it if it is to run.
     pub(crate) fn script_ended(&mut self, doc: &mut Document, script: NodeId) {
-        if self.disabled {
+        self.run_async(doc, Duration::from_millis(4));
+        self.prepare(doc, script, None);
+        self.schedule_inserted(doc);
+    }
+
+    fn prepare(&mut self, doc: &mut Document, script: NodeId, inserted: Option<bool>) {
+        if self.disabled || !doc.contains(script) || doc.in_template_contents(script) {
             return;
         }
-        let source = match classify(doc, script) {
-            Kind::Skip => return,
-            Kind::External => {
-                self.out.console(
-                    ConsoleLevel::Warn,
-                    "external scripts are not supported yet".into(),
-                );
-                return;
-            }
-            Kind::Inline(s) => s,
-        };
+        let kind = classify(doc, script);
+        if kind == Kind::Skip {
+            return;
+        }
         let mut policy = crate::csp::csp_so_far(doc, &self.header_csp);
         policy.retain_constraints(&self.observed_csp);
         self.observed_csp = policy.clone();
         if let Some(fetch) = &self.fetch {
             fetch.set_policy(policy.clone(), None);
         }
-        if !policy.allows_inline_script() {
+        self.inline_ok = policy.allows_inline_handler();
+        if let Some(el) = self.el.as_mut() {
+            el.js_mut().set_eval_allowed(policy.allows_eval());
+            el.js_mut().set_inline_handlers_allowed(self.inline_ok);
+        }
+        let Kind::Inline(source) = kind else {
+            let (Some(loader), Some(nav)) = (&mut self.loader, &self.navigation) else {
+                self.out.console(
+                    ConsoleLevel::Warn,
+                    "external script needs a network document and a fetcher".into(),
+                );
+                self.script_event(doc, script, "error");
+                return;
+            };
+            let result = loader.start(doc, nav.model.borrow().url(), script, &policy, inserted);
+            match result {
+                Ok(Some(done)) => self.completed(doc, done),
+                Ok(None) => {}
+                Err(()) => self.script_event(doc, script, "error"),
+            }
+            return;
+        };
+        if !crate::script_integrity::inline(
+            &policy,
+            doc.element(script).and_then(|el| el.attr("nonce")),
+            &source,
+        ) {
             if !self.blocked_reported {
                 self.blocked_reported = true;
                 self.out
@@ -375,6 +405,10 @@ impl ScriptHost {
             }
             return;
         }
+        self.execute(doc, script, &source, false);
+    }
+
+    fn execute(&mut self, doc: &mut Document, id: NodeId, source: &str, muted: bool) {
         if self.scripts >= MAX_SCRIPTS_PER_PAGE
             || self.bytes.saturating_add(source.len()) > MAX_SCRIPT_BYTES_PER_PAGE
         {
@@ -388,7 +422,71 @@ impl ScriptHost {
         }
         self.scripts += 1;
         self.bytes += source.len();
-        self.run(doc, &source);
+        self.run(doc, source, muted, Some(id));
+    }
+
+    fn script_event(&mut self, doc: &mut Document, id: NodeId, ty: &str) {
+        if self.el.is_none()
+            && doc
+                .element(id)
+                .is_some_and(|e| e.attr(&format!("on{ty}")).is_some())
+        {
+            let _ = self.event_loop();
+        }
+        self.dispatch(doc, HostTarget::Node(id), &HostEvent::new(ty, false, false));
+    }
+
+    fn completed(&mut self, doc: &mut Document, (id, outcome): Completion) {
+        let event = match outcome {
+            Outcome::Loaded { source, muted } => {
+                self.execute(doc, id, &source, muted);
+                "load"
+            }
+            Outcome::Blocked(url) => {
+                self.out
+                    .events
+                    .borrow_mut()
+                    .push(ScriptEvent::ExternalBlocked(url));
+                "error"
+            }
+            Outcome::Failed => "error",
+        };
+        self.script_event(doc, id, event);
+        doc.unpin(id);
+    }
+
+    /// Keep a script that appends another script off the Rust call stack.
+    /// The DOM registry and the page's normal script caps bound this loop.
+    pub(crate) fn schedule_inserted(&mut self, doc: &mut Document) {
+        while !self.disabled {
+            let Some(el) = &self.el else { break };
+            let added = el.js().take_inserted_scripts();
+            if added.is_empty() {
+                break;
+            }
+            for (id, force_async) in added {
+                self.prepare(doc, id, Some(force_async));
+            }
+        }
+        if self.disabled
+            && let Some(loader) = &mut self.loader
+        {
+            loader.cancel(doc);
+        }
+    }
+
+    pub(crate) fn run_async(&mut self, doc: &mut Document, budget: Duration) -> bool {
+        let start = Instant::now();
+        let mut ran = false;
+        while !self.disabled && start.elapsed() < budget {
+            let Some(done) = self.loader.as_mut().and_then(Loader::next) else {
+                break;
+            };
+            self.completed(doc, done);
+            self.schedule_inserted(doc);
+            ran = true;
+        }
+        ran
     }
 
     /// The context, created (with its `console` and the document cell) on first use.
@@ -419,19 +517,29 @@ impl ScriptHost {
                 self.disabled = true;
                 return None;
             }
+            el.js_mut()
+                .set_eval_allowed(self.observed_csp.allows_eval());
+            el.js_mut().set_inline_handlers_allowed(self.inline_ok);
             self.el = Some(el);
         }
         self.el.as_mut()
     }
 
     /// Runs `source` with `doc` leased to the context and reports what came of it.
-    fn run(&mut self, doc: &mut Document, source: &str) {
+    fn run(&mut self, doc: &mut Document, source: &str, muted: bool, script: Option<NodeId>) {
         let cell = self.cell.clone();
+        let eval = self.observed_csp.allows_eval();
+        let inline = self.inline_ok;
         let Some(el) = self.event_loop() else { return };
+        el.js_mut().set_eval_allowed(eval);
+        el.js_mut().set_inline_handlers_allowed(inline);
         let start = Instant::now();
         let report = {
             let _lease = Lease::new(&cell, doc);
-            el.run_script_now(source)
+            match script {
+                Some(id) => el.run_script_element_now(source, id),
+                None => el.run_script_now(source),
+            }
         };
         let poisoned = el.is_poisoned();
         let rejections = el.take_unhandled_rejections();
@@ -444,11 +552,14 @@ impl ScriptHost {
             }
         };
         if let Err(e) = result {
-            self.report_failure(e, poisoned, false);
+            self.report_script_failure(e, poisoned, false, muted);
         }
         for message in rejections {
-            self.out
-                .task_error(format!("Uncaught (in promise) {message}"));
+            self.out.task_error(if muted {
+                "Script error.".into()
+            } else {
+                format!("Uncaught (in promise) {message}")
+            });
         }
         self.check_budget();
     }
@@ -457,7 +568,18 @@ impl ScriptHost {
     /// poisoned context end scripting for the page; `after_parse` routes the message through the
     /// capped error channel of timers and frames.
     pub(crate) fn report_failure(&mut self, e: JsError, poisoned: bool, after_parse: bool) {
+        self.report_script_failure(e, poisoned, after_parse, false);
+    }
+
+    fn report_script_failure(
+        &mut self,
+        e: JsError,
+        poisoned: bool,
+        after_parse: bool,
+        muted: bool,
+    ) {
         let report = |out: &Out, m: String| {
+            let m = if muted { "Script error.".into() } else { m };
             if after_parse {
                 out.task_error(m);
             } else {
@@ -518,10 +640,21 @@ impl ScriptHost {
         let mut policy = crate::csp::csp_so_far(doc, &self.header_csp);
         policy.retain_constraints(&self.observed_csp);
         self.observed_csp = policy.clone();
-        self.inline_ok = policy.allows_inline_script();
+        self.inline_ok = policy.allows_inline_handler();
+        if let Some(el) = self.el.as_mut() {
+            el.js_mut().set_eval_allowed(policy.allows_eval());
+            el.js_mut().set_inline_handlers_allowed(self.inline_ok);
+        }
         if let Some(fetch) = &self.fetch {
             fetch.set_policy(policy, Some(doc));
         }
+        while !self.disabled
+            && let Some(done) = self.loader.as_mut().and_then(Loader::deferred)
+        {
+            self.completed(doc, done);
+            self.schedule_inserted(doc);
+        }
+        self.run_async(doc, Duration::from_millis(4));
         if self.el.is_none() && !self.disabled && has_handler_attribute(doc) {
             // A page with `on*` attributes and no script gets its context now.
             let _ = self.event_loop();
@@ -532,6 +665,7 @@ impl ScriptHost {
             let root = doc.root();
             self.dispatch(doc, HostTarget::Node(root), &event);
         }
+        self.schedule_inserted(doc);
         // The parse is over: its layout host (the partial document's) goes.
         *self.layout.borrow_mut() = None;
         let cell = self.cell.clone();

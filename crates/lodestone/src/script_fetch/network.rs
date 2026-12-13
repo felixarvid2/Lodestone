@@ -13,7 +13,7 @@ use lode_net::{
 use super::{MAX_RESPONSE_BYTES, headers, method};
 use crate::{ResourceDecision, ResourcePolicy, ResourceRequest};
 
-pub(super) fn valid_url(url: &Url) -> bool {
+pub(crate) fn valid_url(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https")
         && url.username().is_empty()
         && url.password().is_none()

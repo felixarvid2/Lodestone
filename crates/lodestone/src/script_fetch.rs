@@ -4,6 +4,7 @@
 
 mod headers;
 mod network;
+pub(crate) use network::valid_url;
 
 use std::{
     cell::{Cell, RefCell},

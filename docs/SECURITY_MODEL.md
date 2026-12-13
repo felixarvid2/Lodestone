@@ -955,12 +955,12 @@ applies. Every policy must allow. Enforced: `default-src`, `style-src`, `style-s
 `style-src-attr`, `img-src`, `font-src`, `frame-src` and `child-src` for stylesheets, images (including CSS images and the
 favicon URLs offered to the embedder), fonts and `<iframe>` documents, and inline styles (`'unsafe-inline'`,
 `'nonce-...'` for `<style>`; a blocked `<style>` is not parsed, blocked `style` attributes are
-ignored by the cascade). `script-src-elem`, `script-src` and `default-src` are parsed for one
-question only, may an inline `<script>` run (see "Scripting in `lodestone`"); the other script
-directives are unknown and ignored. The check wraps the embedder's `ResourcePolicy`, so it runs
+ignored by the cascade). Classic scripts, handler attributes and dynamic compilation follow
+`script-src-elem`, `script-src-attr` and `script-src` with `default-src` fallback. See “Scripting in
+`lodestone`” below. The check runs before the embedder's `ResourcePolicy` and
 before every request, for `data:` and `file:` loads too, and on every redirect hop (the final URL
 is the last hop); a blocked load makes no request. Not enforced: `-Report-Only` headers and any
-reporting, hash sources (they never match; their presence still disables `'unsafe-inline'` for
+reporting, style hash sources (they never match and their presence still disables `'unsafe-inline'` for
 `<style>`, so the failure is closed), `nonce` on `<link>`, `upgrade-insecure-requests`
 (recognised, not applied). A `<meta>` policy applies to the whole document.
 
@@ -1418,14 +1418,29 @@ these facts:
   the native stack. Enable it only for trusted pages until the sandboxed renderer (D12, phase F).
   The view must run on a thread with a **64 MiB or larger stack** (`lode-shell
   --enable-javascript` uses 256 MiB, headless only).
-- **What runs:** classic inline scripts of an HTML document, in document order, while the parser
-  reaches them. Not run: `src` scripts (nothing is fetched; one `Console` warning each), modules
-  and data blocks, XHTML documents, SVG and `template` scripts, scripts of `<iframe>` documents.
-  Inline scripts obey CSP `script-src-elem`, `script-src`, `default-src` (the policy as far as
-  the parser has built `<head>`, so a later `<meta>` policy does not apply to an earlier script);
-  `'unsafe-inline'` is required and a nonce or hash source turns it off for every script (they
-  are not evaluated yet). A block is reported once per page as `ResourceBlocked` with
-  `Destination::Script`.
+- **Classic scripts.** The top-level HTML parser can run inline scripts. HTTP(S) pages with
+  a fetcher can load external scripts. Modules, data blocks, XHTML, SVG scripts, templates,
+  iframe documents, HTML fragments and DOMParser documents remain inert. The host prepares
+  explicit `createElement("script")` insertions at the end of the current script turn.
+- **Script CSP.** Each policy observed up to the element must grant access. `script-src-elem`
+  falls back to `script-src` then `default-src`. A nonce or hash disables the blanket
+  `'unsafe-inline'` grant. External grants can use URLs, a nonce or a list covering all
+  supported integrity digests. SHA-256, SHA-384 and SHA-512 cover UTF-8 inline text or raw
+  external bytes. `'strict-dynamic'` disables host grants without propagating trust.
+  `script-src-attr` controls handler attributes separately. `eval` and `Function` require
+  `'unsafe-eval'` under `script-src` or its default fallback.
+- **Script transport.** Only HTTP(S) sources without embedded credentials are accepted.
+  The host checks CSP and embedder policy on each hop. A supplied MIME type must be
+  JavaScript, and `nosniff` requires one. The loader decodes UTF-8 after checking SRI
+  against the strongest supported algorithm. Invalid or unsupported-only integrity
+  metadata fails closed. `crossorigin` enables CORS and `use-credentials` includes cookies.
+  A cross-origin no-CORS response cannot satisfy SRI. Its evaluation errors and immediate
+  unhandled rejections report only `Script error.` to the embedder.
+- **Script bounds.** Each page can start 64 external loads with 16 pending at once and
+  1 MiB per body. Parser-blocking and deferred waits share 10 seconds. Each async
+  request has a 10 second deadline. `View::stop` and page destruction cancel pending
+  work. The host tracks at most 1000 script elements created by script. Integrity
+  metadata is capped at 16 KiB and 64 tokens.
 - **Script Fetch.** Available to HTTP(S) documents with a transport. Opaque pages have no client.
   Only HTTP(S) URLs without embedded credentials are accepted. Each hop is constrained by URL
   policy, `connect-src` with `default-src` fallback and the embedder's resource policy.

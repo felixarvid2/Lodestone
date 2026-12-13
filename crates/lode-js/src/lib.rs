@@ -387,6 +387,8 @@ impl JsContext {
     /// jobs are drained afterwards under the same limits.
     pub fn eval(&mut self, source: &str) -> Result<Value, JsError> {
         let result = self.eval_inner(source);
+        // Also clear it on syntax errors and early limits.
+        self.set_current_script(None);
         // A runaway unwinds past the event driver without closing its dispatches.
         if let Some(d) = &self.dom {
             dom::host::abort(d);
@@ -426,6 +428,7 @@ impl JsContext {
                 }
             }
         };
+        self.set_current_script(None);
         // Promise reactions are script too, and the microtask checkpoint runs even when the
         // script threw. Under an event loop they are bounded in number and checked against the
         // deadline between jobs; otherwise only the loop and recursion limits apply (see the

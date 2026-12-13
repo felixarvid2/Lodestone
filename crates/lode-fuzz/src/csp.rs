@@ -40,6 +40,8 @@ pub fn fuzz_csp(data: &[u8]) {
     let _ = csp.allows_inline(InlineStyle::Element {
         nonce: Some(&nonce),
     });
+    let _ = csp.allows_inline_script_with(Some(&nonce), |_| false);
+    let _ = csp.allows_script_url(&target, &doc, false, Some(&nonce), &[]);
     let _ = csp.upgrade_insecure_requests();
     assert!(csp.allows_url(Destination::Document, &target, &doc, false));
 
@@ -52,9 +54,15 @@ pub fn fuzz_csp(data: &[u8]) {
         c.extend(Csp::parse_meta(&meta));
         c
     };
+    let denied = strict("script-src-elem");
+    assert!(!denied.allows_inline_script_with(Some(&nonce), |_| true));
+    assert!(!denied.allows_script_url(&target, &doc, true, Some(&nonce), &[]));
+    assert!(!strict("script-src-attr").allows_inline_handler());
+    assert!(!strict("script-src").allows_eval());
     for (directive, dest) in [
         ("img-src", Destination::Image),
         ("font-src", Destination::Font),
+        ("script-src-elem", Destination::Script),
         ("style-src-elem", Destination::Style),
     ] {
         let c = strict(directive);

@@ -56,7 +56,7 @@
 //! scrolling; rendering to an RGBA frame; hit testing ([`View::hit_test`]); `http(s)` documents through
 //! an embedder [`Fetcher`] (with redirects and MIME sniffing), an optional built-in error page
 //! ([`EngineConfig::error_pages`]), pointer input (hover, cursor, link clicks; see
-//! [`InputEvent`]). keyboard input (scroll keys, focus, Tab, Enter on links), form control editing and toggling (see the `forms` module), form submission, reset and `<label>` activation (see the `submit` module). Events reach scripts (see the `dom_events` module). JavaScript only behind the opt-in [`EngineConfig::scripting`] (inline classic scripts, see the `script` module). Subresources: `<img>` (`data:`, `file:`) and external stylesheets
+//! [`InputEvent`]). keyboard input (scroll keys, focus, Tab, Enter on links), form control editing and toggling (see the `forms` module), form submission, reset and `<label>` activation (see the `submit` module). Events reach scripts (see the `dom_events` module). JavaScript only behind the opt-in [`EngineConfig::scripting`] (classic scripts, see the `script` module). Subresources: `<img>` (`data:`, `file:`) and external stylesheets
 //! (`<link rel=stylesheet>`, `@import`; `data:`, `file:` and the fetcher; `http(s)` sheets load on the worker pool in deferred mode,
 //! see `docs/design/PHASE6_NETWORK_INPUT.md` M3.6).
 
@@ -83,6 +83,8 @@ mod refresh;
 mod responsive;
 mod script;
 mod script_fetch;
+mod script_integrity;
+mod script_loader;
 mod script_loop;
 mod script_navigation;
 mod scroll;
@@ -157,8 +159,8 @@ pub struct EngineConfig {
     /// default, so a page renders exactly as its layout says and full-page comparisons do not
     /// get a scrollbar; an embedder with a window turns it on.
     pub show_scrollbars: bool,
-    /// Whether pages run JavaScript: inline classic `<script>` elements of an HTML page run while
-    /// the parser reaches them (see the `script` module and decision D16). Off by default: no
+    /// Whether HTML pages run classic scripts. External scripts require an HTTP(S) document
+    /// and fetcher (see the `script` module and decision D16). Off by default: no
     /// script context is created, `<noscript>` renders, and nothing about a page changes. With it
     /// on, documents are parsed with the scripting flag (`<noscript>` content is not rendered),
     /// `console.log` and friends become [`ViewEvent::Console`] and uncaught errors
@@ -170,8 +172,8 @@ pub struct EngineConfig {
     /// 8 MiB stack can overflow, and a stack overflow aborts the process.
     ///
     /// Not a security boundary: script runs in the embedder's process (see `SECURITY_MODEL.md`);
-    /// do not enable it for untrusted pages before the sandbox of phase 12. Not run: external
-    /// scripts (`src`), modules, scripts in `<iframe>` documents and in XHTML documents.
+    /// do not enable it for untrusted pages before the sandbox of phase 12. Modules, scripts in
+    /// `<iframe>` documents and scripts in XHTML documents remain inert.
     ///
     /// Timers (`setTimeout`, `setInterval`), `queueMicrotask`, `requestAnimationFrame`,
     /// `performance.now()` and unhandled promise rejections run from [`View::pump`] on the clock
@@ -1589,6 +1591,9 @@ impl View {
         // The document's pending images are given up and stay broken; the load counts as
         // finished (`LoadFinished` is queued if it was waiting for them).
         if let Some(page) = &mut self.page {
+            if let Some(loader) = page.script.as_mut().and_then(|s| s.loader.as_mut()) {
+                loader.cancel(&mut page.document);
+            }
             page.images.cancel_pending();
             page.fonts.cancel_pending();
             if page.subframes.cancel_pending() {
@@ -2154,7 +2159,7 @@ impl View {
             .unwrap_or_default()
     }
 
-    /// How many `http(s)` image and stylesheet URLs of the current page are still being fetched
+    /// How many classic scripts, images and stylesheets of the current page are still being fetched
     /// or wait for a free fetch slot, plus the `<iframe>` documents still loading in
     /// [`LoadMode::Deferred`] (0 without a page). Those images are broken, and those
     /// sheets not applied, until `pump()` applies them. `LoadFinished` is queued once this
@@ -2166,6 +2171,10 @@ impl View {
                 + p.sheet_cache.pending()
                 + p.fonts.pending()
                 + p.subframes.pending_count()
+                + p.script
+                    .as_ref()
+                    .and_then(|s| s.loader.as_ref())
+                    .map_or(0, script_loader::Loader::pending)
         })
     }
 
@@ -2888,6 +2897,11 @@ impl View {
         for event in script_events {
             self.events.push_back(match event {
                 script::ScriptEvent::View(event) => event,
+                script::ScriptEvent::ExternalBlocked(url) => ViewEvent::ResourceBlocked {
+                    nav,
+                    url,
+                    destination: Destination::Script,
+                },
                 script::ScriptEvent::InlineBlocked => ViewEvent::ResourceBlocked {
                     nav,
                     url: url.clone(),
@@ -2962,6 +2976,11 @@ impl View {
             .then(|| script::ScriptHost::new(header_csp.clone()));
         let parsed = match script.as_mut() {
             Some(host) => {
+                host.loader = script_loader::Loader::new(
+                    &self.net,
+                    origin.clone(),
+                    self.header_referrer_policy,
+                );
                 host.storage = Some(Rc::new(storage::PageStorage::new(self, origin.clone())));
                 host.fetch = Some(Rc::new(script_fetch::ScriptFetch::new(
                     &self.net,

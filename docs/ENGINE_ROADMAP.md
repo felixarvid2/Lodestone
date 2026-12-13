@@ -7,7 +7,7 @@ Last updated: 2026-12-12
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope). Most of
   the scope of **M2 (static web)** and **M3 (interactive static web)** from
   [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md) is implemented (phase 6 below; networking is opt-in in the
-  shell). Next: **M4 (scripted basics)**, phase 7: inline classic scripts run only behind the opt-in `EngineConfig::scripting` flag (off by default); timers, `requestAnimationFrame` and microtasks run from `pump`; trusted DOM events (click, mouse, key, focus, submit, reset, `DOMContentLoaded`, `load`) reach listeners and `on*` attributes; CSSOM basics; most DOM APIs are still to do.
+  shell). Next: **M4 (scripted basics)**, phase 7: classic scripts run only behind the opt-in `EngineConfig::scripting` flag (off by default); timers, `requestAnimationFrame` and microtasks run from `pump`; trusted DOM events (click, mouse, key, focus, submit, reset, `DOMContentLoaded`, `load`) reach listeners and `on*` attributes; CSSOM basics; most DOM APIs are still to do.
 - Test results (2026-12-08, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4429 passed, 0
   failed, 0 ignored. Per crate: lode-css 835, lode-dom 64, lode-fuzz 31, lode-html 111,
   lode-layout 923, lode-net 236, lode-image 11, lode-paint 407, lode-text 68, lode-js 66,
@@ -24,7 +24,7 @@ Last updated: 2026-12-12
 | 4 | Layout | **Implemented** (minimal scope; block and inline layout) |
 | 5 | Paint and render (tiny-skia; wgpu evaluation later) | **Implemented** (minimal scope; CPU only) |
 | 6 | Resource loading, navigation, input, security boundaries | **Implemented** (partial; M3.0 to M3.12 done, including the phase 6 security review M3.12). Loading: async navigation, redirects, MIME sniffing, session history, `http(s)` through `http-client` (the shell enables the network only with `--allow-network`), external style sheets and `@import`, images (PNG, JPEG, GIF first frame, WebP), web fonts (WOFF, WOFF2), an opt-in memory HTTP cache and cookie jar, CSP, CORS and `Referrer-Policy` (partial), mixed content blocking. Input: hit testing, focus and keyboard navigation, `:hover`/`:active`/`:focus-visible` from real state, scroll containers and overlay scrollbars, text selection, form controls with GET and POST submission, find in page, zoom, `<iframe>` (parts 1 to 3i). Not done: HTTP `Content-Type` charsets, SVG images, `multipart/form-data`, clipboard and download handling in the shell. See [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md) |
-| 7 | JavaScript (evaluate Boa; DOM bindings) | **Partial**. The Boa gate (D11) passed with caveats; `lodestone` runs inline classic `<script>` elements while parsing behind `EngineConfig::scripting` (off by default, D16) with a minimal `console`, error events and the core DOM bindings (D17: interfaces, lookup, selectors, tree mutation) and CSSOM basics (`getBoundingClientRect`, `getComputedStyle`, a forced flush from script). Timers, `requestAnimationFrame`, `queueMicrotask`, `performance.now()` and unhandled-rejection reports run from `View::pump`. Events: `EventTarget`, `Event` and the mouse/keyboard/focus/input/custom interfaces, listeners and `on*` handlers, input dispatch with `preventDefault`. Not done: external scripts, the rest of the DOM API, the sandbox |
+| 7 | JavaScript (evaluate Boa; DOM bindings) | **Partial**. The Boa gate (D11) passed with caveats; `lodestone` runs inline classic `<script>` elements while parsing behind `EngineConfig::scripting` (off by default, D16) with a minimal `console`, error events and the core DOM bindings (D17: interfaces, lookup, selectors, tree mutation) and CSSOM basics (`getBoundingClientRect`, `getComputedStyle`, a forced flush from script). Timers, `requestAnimationFrame`, `queueMicrotask`, `performance.now()` and unhandled-rejection reports run from `View::pump`. Events: `EventTarget`, `Event` and the mouse/keyboard/focus/input/custom interfaces, listeners and `on*` handlers, input dispatch with `preventDefault`. HTTP(S) classic script loading supports blocking, async and deferred execution. Remaining work includes modules, more DOM APIs and the sandbox |
 | 8 | Ferrite integration (opt-in engine after M3, see D14) | **Planned** (not started; the phase 6 security review it waits on is done) |
 
 ## Milestone 1: minimal pipeline
@@ -2056,8 +2056,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   redirect hop (path ignored on hops, per CSP3) through the same hook as the embedder's
   `ResourcePolicy`; a blocked load makes no request, fails like any failed load and queues
   `ResourceBlocked`. Favicon URLs offered to the embedder go through `img-src`. Not supported:
-  script directives other than `script-src`, `script-src-elem` and their `default-src` fallback (these decide inline scripts only: no `'unsafe-eval'`, no nonce or hash match, external scripts are not matched), `Content-Security-Policy-Report-Only` and
-  reporting (never enforced), hash sources (`'sha256-...'` parse but never match, and they disable
+  `Content-Security-Policy-Report-Only` and reporting, style hash sources (`'sha256-...'` parse but never match, and they disable
   `'unsafe-inline'` for `<style>` as in the spec), `nonce` on `<link>`, `'unsafe-hashes'`,
   `upgrade-insecure-requests` (recognised, URLs are not rewritten), `navigate-to`, `frame-*`,
   `sandbox`, `Trusted Types`; a `<meta>` policy applies to the whole document, not only to what
@@ -2253,12 +2252,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `lode_html::parse_document_with_script_hook`, called after each parser-inserted HTML `script`
   end tag: a script sees the tree up to itself and may change it). The page keeps its `Document`
   by value; the context sees a leased `Rc<RefCell<Document>>` that is empty between runs. `type`
-  and `language` pick classic scripts; `type=module`, other types and `<script src>` do not run
-  (a `src` script gives a `Console` warning, nothing is fetched); `nomodule` scripts run;
-  XHTML documents, SVG scripts, `template` scripts, scripts of `<iframe>` documents and a script
-  at the end of the file do not run. Inline scripts obey CSP `script-src-elem`, `script-src` and
-  `default-src` (`'unsafe-inline'` only; a nonce or hash source blocks them, they are not
-  evaluated yet; a block is `ResourceBlocked` with `Destination::Script`, once per page).
+  and `language` pick classic scripts. HTTP(S) pages with a fetcher can run `src` scripts
+  in blocking, async or deferred order. Script insertion, `document.currentScript` and
+  element `load`/`error` events are supported. `nomodule` scripts run. Modules, XHTML,
+  SVG, template contents and iframe documents stay inert. The host checks CSP (including
+  nonces, hashes and `'unsafe-eval'`), SRI and `crossorigin`. See `SECURITY_MODEL.md`.
   `console.log` / `info` / `warn` / `error` / `debug` give `ViewEvent::Console` (`String()`
   conversion, no format specifiers, 4 KiB per message, 1000 per page), an uncaught error or syntax
   error gives `ViewEvent::ScriptError` and the next script runs; a script that hits the loop
@@ -2277,7 +2275,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   string timer handlers throw, no `rejectionhandled` / `unhandledrejection` events, no
   throttling of timers in background pages, a microtask callback's long native work is only
   bounded by the loop limit.
-  Not done: external, `async`, `defer` and module scripts, events and listeners, the DOM APIs beyond the core bindings below. Caveats that phase 7 must solve: no interrupt for long native calls, no heap cap
+  Remaining work includes modules and the DOM APIs beyond the core bindings below. Caveats that phase 7 must solve: no interrupt for long native calls, no heap cap
   (allocation failure aborts), a recursive parser that needs a nesting guard and a large
   script-thread stack.
   Phase 7 groundwork in `lode-js`, used by `lodestone` behind the scripting flag (see "Phase 7 groundwork" in
@@ -2307,7 +2305,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   test. Script navigation now covers `location`, the History API with bounded plain-data state,
   `popstate`, `hashchange` and form submission with CSP `form-action`. Web Storage is partitioned
   by origin, with optional local persistence. `document.cookie` uses the opt-in jar. The framework test remains
-  open. Remaining work includes `<script src>` loading and ordering,
+  open. Remaining work includes modules,
   `DocumentFragment`, `Attr`, `parentElement`, `childNodes`, `children`,
   `lastChild`, `previousSibling`, `id` / `className` / `classList`, `style`,
   `cloneNode`, `matches` / `closest`, named collection access and string timer handlers.
@@ -2327,10 +2325,8 @@ security boundaries, M3.0 to M3.12; see the status table).
 
 Next, in order:
 
-1. Phase 7, JavaScript (milestone M4): inline scripts are wired in (D16, opt-in); next `<script src>`
-   loading (classic, `async`, `defer`), `window`, events (timers, `requestAnimationFrame` and
-   microtasks already run on the view's pump),
-   then the DOM APIs in [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md) phase D.
+1. Phase 7, JavaScript (milestone M4). Classic scripts are wired in (D16, opt-in).
+   Continue with modules, frame isolation and the DOM APIs in [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md) phase D.
 2. Step 7 of [design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md):
    incremental relayout (today every change but a background colour relays out the whole
    document), needed for scripts and animations.

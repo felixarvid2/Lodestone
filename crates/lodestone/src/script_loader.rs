@@ -1,0 +1,369 @@
+//! Classic script requests. Workers see only a policy and a request, never
+//! the DOM or the realm. The parser waits for blocking scripts and joins
+//! deferred requests in tree order. Async completions use the view's pump.
+
+use std::{
+    collections::{HashMap, VecDeque},
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, Sender},
+    },
+    time::{Duration, Instant},
+};
+
+use lode_dom::{Document, NodeId};
+use lode_net::{
+    CancelToken, CredentialsMode, Csp, Destination, FetchRequest, Fetcher, Initiator, Origin,
+    ReferrerPolicy, RequestMode, Url,
+    redirect::{FetchLimits, HopDecision, PolicyContext, fetch_with_redirects},
+    sniff::mime_essence,
+};
+
+use crate::{
+    ResourceDecision, ResourcePolicy, ResourceRequest,
+    base_url::document_base,
+    net::{NetState, WakeHub, WorkerPool},
+    referrer,
+    script::is_javascript_type,
+    script_fetch::valid_url,
+    script_integrity,
+};
+
+const MAX_PENDING: usize = 16;
+const MAX_REQUESTS: usize = 64;
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+pub(crate) enum Outcome {
+    Loaded { source: String, muted: bool },
+    Blocked(Url),
+    Failed,
+}
+
+pub(crate) type Completion = (NodeId, Outcome);
+
+struct Request {
+    document: Url,
+    origin: Origin,
+    fetcher: Arc<dyn Fetcher>,
+    policy: Option<Arc<dyn ResourcePolicy>>,
+    csp: Csp,
+    nonce: Option<String>,
+    hashes: Vec<String>,
+    mode: RequestMode,
+}
+
+impl Request {
+    fn allowed(&self, url: &Url, redirected: bool) -> bool {
+        valid_url(url)
+            && self.csp.allows_script_url(
+                url,
+                &self.document,
+                redirected,
+                self.nonce.as_deref(),
+                &self.hashes,
+            )
+            && self.policy.as_ref().is_none_or(|policy| {
+                policy.resource_request(&ResourceRequest {
+                    destination: Destination::Script,
+                    url: url.clone(),
+                    document_url: self.document.clone(),
+                    initiator: self.origin.clone(),
+                    redirected,
+                    mode: self.mode,
+                }) == ResourceDecision::Allow
+            })
+    }
+
+    fn fetch(self, req: FetchRequest, token: &CancelToken) -> Outcome {
+        if !self.allowed(&req.url, false) {
+            return Outcome::Blocked(req.url);
+        }
+        let mut policy = PolicyContext::new(Initiator::Document(&self.document));
+        policy.referrer_source = Some(&self.document);
+        let mut limits = FetchLimits::new(
+            lode_js::Limits::default().max_source_bytes as u64,
+            token.clone(),
+        );
+        limits.timeout = TIMEOUT;
+        let mut blocked = None;
+        let result = fetch_with_redirects(
+            &*self.fetcher,
+            req,
+            policy,
+            &mut |hop| {
+                if self.allowed(hop.to, true) {
+                    HopDecision::Follow
+                } else {
+                    blocked = Some(hop.to.clone());
+                    HopDecision::Deny
+                }
+            },
+            &limits,
+        );
+        let Ok(mut result) = result else {
+            return blocked.map_or(Outcome::Failed, Outcome::Blocked);
+        };
+        let muted = self.mode == RequestMode::NoCors
+            && result
+                .chain
+                .iter()
+                .chain(std::iter::once(&result.url))
+                .any(|url| Origin::of(url) != self.origin);
+        // No integrity oracle on opaque responses. Accept an absent type only
+        // without nosniff. A supplied type must be a JavaScript MIME type.
+        if !(200..300).contains(&result.response.status)
+            || (muted && !self.hashes.is_empty())
+            || match result.content_type() {
+                Some(ty) => !mime_essence(ty).is_some_and(|s| is_javascript_type(&s)),
+                None => result.nosniff(),
+            }
+        {
+            return Outcome::Failed;
+        }
+        let Ok(bytes) = result.read_body() else {
+            return Outcome::Failed;
+        };
+        if !script_integrity::matches(&self.hashes, &bytes) {
+            return Outcome::Failed;
+        }
+        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+        Outcome::Loaded {
+            source: String::from_utf8_lossy(bytes).into_owned(),
+            muted,
+        }
+    }
+}
+
+struct Pending {
+    token: CancelToken,
+    deadline: Instant,
+    asynchronous: bool,
+    outcome: Option<Outcome>,
+}
+
+pub(crate) struct Loader {
+    pool: Arc<WorkerPool>,
+    hub: Arc<WakeHub>,
+    origin: Origin,
+    fetcher: Arc<dyn Fetcher>,
+    policy: Option<Arc<dyn ResourcePolicy>>,
+    referrer: ReferrerPolicy,
+    tx: Sender<Completion>,
+    rx: Receiver<Completion>,
+    waiting: HashMap<NodeId, Pending>,
+    deferred: VecDeque<NodeId>,
+    ordered: VecDeque<NodeId>,
+    ready: VecDeque<NodeId>,
+    started: usize,
+    wait_left: Duration,
+}
+
+impl Loader {
+    pub(crate) fn new(net: &NetState, origin: Origin, referrer: ReferrerPolicy) -> Option<Self> {
+        if origin.is_opaque() {
+            return None;
+        }
+        let (tx, rx) = mpsc::channel();
+        Some(Self {
+            pool: net.pool.clone(),
+            hub: net.hub.clone(),
+            origin,
+            fetcher: net.fetcher.clone()?,
+            policy: net.policy.clone(),
+            referrer,
+            tx,
+            rx,
+            waiting: HashMap::new(),
+            deferred: VecDeque::new(),
+            ordered: VecDeque::new(),
+            ready: VecDeque::new(),
+            started: 0,
+            wait_left: TIMEOUT,
+        })
+    }
+
+    pub(crate) fn start(
+        &mut self,
+        doc: &mut Document,
+        document: &Url,
+        id: NodeId,
+        csp: &Csp,
+        inserted: Option<bool>,
+    ) -> Result<Option<Completion>, ()> {
+        if self.started >= MAX_REQUESTS
+            || self.waiting.len() >= MAX_PENDING
+            || !self.origin.same_origin(&Origin::of(document))
+            || !valid_url(document)
+        {
+            return Err(());
+        }
+        let el = doc.element(id).ok_or(())?;
+        let src = el.attr("src").ok_or(())?.trim();
+        if src.is_empty() || src.len() > lode_js::dom::navigation::MAX_URL_BYTES {
+            return Err(());
+        }
+        let mut url = document_base(doc, document).join(src).map_err(|_| ())?;
+        url.set_fragment(None);
+        let mut req = FetchRequest::new(url, Destination::Script);
+        req.initiator = Some(self.origin.clone());
+        req.top_level_url = Some(document.clone());
+        req.referrer_policy =
+            referrer::element_policy(el, referrer::document_policy(doc, self.referrer));
+        if let Some(value) = el.attr("crossorigin") {
+            req.mode = RequestMode::Cors;
+            if !value.eq_ignore_ascii_case("use-credentials") {
+                req.credentials = CredentialsMode::SameOrigin;
+            }
+        }
+        let request = Request {
+            document: document.clone(),
+            origin: self.origin.clone(),
+            fetcher: self.fetcher.clone(),
+            policy: self.policy.clone(),
+            csp: csp.clone(),
+            nonce: el.attr("nonce").map(str::to_owned),
+            hashes: script_integrity::parse(el.attr("integrity").unwrap_or("")).ok_or(())?,
+            mode: req.mode,
+        };
+        let asynchronous = inserted.is_some() || el.attr("async").is_some();
+        let ordered = inserted == Some(false) && el.attr("async").is_none();
+        let defer = el.attr("defer").is_some();
+        let tx = self.tx.clone();
+        let hub = self.hub.clone();
+        let token = CancelToken::new();
+        let cancel = token.clone();
+        self.pool
+            .submit(Box::new(move || {
+                let outcome = catch_unwind(AssertUnwindSafe(|| request.fetch(req, &cancel)))
+                    .unwrap_or(Outcome::Failed);
+                if !cancel.is_cancelled() && tx.send((id, outcome)).is_ok() && asynchronous {
+                    hub.wake();
+                }
+            }))
+            .map_err(|_| ())?;
+        self.started += 1;
+        doc.pin(id);
+        self.waiting.insert(
+            id,
+            Pending {
+                token,
+                deadline: Instant::now() + TIMEOUT,
+                asynchronous,
+                outcome: None,
+            },
+        );
+        if ordered {
+            self.ordered.push_back(id);
+        }
+        if !asynchronous {
+            if !defer {
+                return Ok(Some(self.wait(id)));
+            }
+            self.deferred.push_back(id);
+        }
+        Ok(None)
+    }
+
+    fn received(&mut self, (id, outcome): Completion) {
+        if let Some(p) = self.waiting.get_mut(&id) {
+            p.outcome = Some(outcome);
+            if p.asynchronous && !self.ordered.contains(&id) {
+                self.ready.push_back(id);
+            }
+        }
+    }
+
+    fn take(&mut self, id: NodeId) -> Completion {
+        let Some(pending) = self.waiting.remove(&id) else {
+            return (id, Outcome::Failed);
+        };
+        pending.token.cancel();
+        (id, pending.outcome.unwrap_or(Outcome::Failed))
+    }
+
+    // One shared blocking budget, even with many slow or broken fetchers.
+    fn wait(&mut self, id: NodeId) -> Completion {
+        let start = Instant::now();
+        while let Some(p) = self.waiting.get(&id) {
+            if p.outcome.is_some() {
+                break;
+            }
+            let deadline = p.deadline.min(start + self.wait_left);
+            let Ok(done) = self
+                .rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            else {
+                break;
+            };
+            self.received(done);
+        }
+        self.wait_left = self.wait_left.saturating_sub(start.elapsed());
+        self.take(id)
+    }
+
+    pub(crate) fn deferred(&mut self) -> Option<Completion> {
+        let id = self.deferred.pop_front()?;
+        Some(self.wait(id))
+    }
+
+    pub(crate) fn next(&mut self) -> Option<Completion> {
+        while let Ok(done) = self.rx.try_recv() {
+            self.received(done);
+        }
+        if let Some(&id) = self.ordered.front()
+            && self
+                .waiting
+                .get(&id)
+                .is_some_and(|p| p.outcome.is_some() || p.deadline <= Instant::now())
+        {
+            self.ordered.pop_front();
+            return Some(self.take(id));
+        }
+        let id = self.ready.pop_front().or_else(|| {
+            self.waiting
+                .iter()
+                .find(|(id, p)| {
+                    p.asynchronous && !self.ordered.contains(id) && p.deadline <= Instant::now()
+                })
+                .map(|(&id, _)| id)
+        })?;
+        Some(self.take(id))
+    }
+
+    pub(crate) fn pending(&self) -> usize {
+        self.waiting.len()
+    }
+
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        if !self.ready.is_empty()
+            || self
+                .ordered
+                .front()
+                .and_then(|id| self.waiting.get(id))
+                .is_some_and(|p| p.outcome.is_some())
+        {
+            return Some(Instant::now());
+        }
+        self.waiting.values().map(|p| p.deadline).min()
+    }
+
+    pub(crate) fn cancel(&mut self, doc: &mut Document) {
+        for (id, pending) in self.waiting.drain() {
+            pending.token.cancel();
+            doc.unpin(id);
+        }
+        self.deferred.clear();
+        self.ordered.clear();
+        self.ready.clear();
+        while self.rx.try_recv().is_ok() {}
+    }
+}
+
+impl Drop for Loader {
+    fn drop(&mut self) {
+        for p in self.waiting.values() {
+            p.token.cancel();
+        }
+    }
+}

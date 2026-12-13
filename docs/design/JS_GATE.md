@@ -287,9 +287,18 @@ behind the opt-in `EngineConfig::scripting` flag (off by default; see "Wired in 
 `<script>` elements run while the parser reaches them (`lode_html::parse_document_with_script_hook`),
 `console` becomes `ViewEvent::Console`, errors `ViewEvent::ScriptError`, and the page keeps its
 `Document` by value while the context sees a leased `Rc<RefCell<Document>>` (empty between runs).
-See `crates/lodestone/src/script.rs` and D16 in [../DECISIONS.md](../DECISIONS.md). Not done:
-`src` scripts, `async` / `defer`, modules, scripts in `<iframe>` and XHTML documents, and
-everything in the next list.
+See `crates/lodestone/src/script.rs` and D16 in [../DECISIONS.md](../DECISIONS.md).
+
+On HTTP(S) pages with a fetcher, `script_loader.rs` loads classic external scripts. The
+parser waits for blocking scripts and joins deferred scripts in document order before
+`DOMContentLoaded`. Async completions run at script boundaries and from `View::pump`.
+Pending requests count towards `load` and `View::pending_subresources`. The host prepares
+scripts created with `document.createElement` at the end of the current script turn,
+including turns started by timers and listeners. External insertions default to async.
+Setting `async = false` before insertion preserves insertion order. Fragment parsing
+and `DOMParser` do not create executable scripts. `document.currentScript` is cleared
+before the microtask checkpoint. Errors are reported to the embedder. Window `ErrorEvent`
+delivery remains open.
 
 ### Timers and the frame loop (`View::pump`)
 
@@ -436,7 +445,7 @@ construction, XMLHttpRequest and service workers remain unsupported.
 
 ### What does not exist
 
-`<script src>` fetching, `async` / `defer` ordering and modules, the `signal`
+Modules, scripts in `<iframe>` and XHTML documents, the `signal`
 option of `addEventListener`, `SubmitEvent`, `mouseover` / `mouseout` / `mouseenter` /
 `mouseleave` / `focusin` / `focusout` / `input` / `change` / `scroll` events, `wheel` and touch
 events, `DocumentFragment` and `template.content`, `Attr` and `attributes`,
@@ -447,7 +456,7 @@ events, `DocumentFragment` and `template.content`, `Attr` and `attributes`,
 string timer handlers (they throw), `rejectionhandled` / `unhandledrejection` events, a full
 `console` (only `log`, `info`, `warn`, `error`, `debug`, without format
 specifiers), and any process or sandbox boundary. `features.toml`
-lists JavaScript as "partial" (inline classic scripts behind an engine flag, off by default).
+lists JavaScript as "partial" (classic scripts behind an engine flag, off by default).
 
 ## Reproduce
 

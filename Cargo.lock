@@ -1417,6 +1417,7 @@ dependencies = [
 name = "lodestone"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "lode-css",
  "lode-dom",
  "lode-html",
@@ -1427,6 +1428,7 @@ dependencies = [
  "lode-paint",
  "lode-text",
  "png",
+ "ring",
  "unicode-segmentation",
  "url",
 ]

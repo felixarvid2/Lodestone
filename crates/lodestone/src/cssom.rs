@@ -477,6 +477,7 @@ impl View {
             return None;
         };
         let result = f(host, doc);
+        host.schedule_inserted(doc);
         drop(run);
         self.apply_script_history();
         Some(result)
@@ -511,11 +512,16 @@ impl Drop for Run<'_> {
         for event in events {
             match event {
                 crate::script::ScriptEvent::View(event) => self.view.events.push_back(event),
-                crate::script::ScriptEvent::InlineBlocked => {
+                blocked => {
                     if let Some(nav) = nav {
+                        let url = if let crate::script::ScriptEvent::ExternalBlocked(u) = blocked {
+                            u
+                        } else {
+                            url.clone()
+                        };
                         self.view.events.push_back(ViewEvent::ResourceBlocked {
                             nav,
-                            url: url.clone(),
+                            url,
                             destination: crate::Destination::Script,
                         });
                     }

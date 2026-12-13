@@ -339,12 +339,11 @@ testing, `DomEditor`) borrows it directly.
   the spec says. The script runs through `EventLoop::run_script_now`, not the task queue: a
   parser-inserted script runs at a point the HTML Standard fixes, and no due timer may run
   before or after it.
-- **What runs.** Classic inline scripts (no `src`; `type` absent, empty or a JavaScript MIME type
-  essence, or `language` absent, empty or a JavaScript language). `src` scripts are not fetched
-  (a console warning), `type=module` and data blocks are not run, `nomodule` scripts run (no
-  modules yet), scripts of `<iframe>` documents and XHTML documents do not run. The page's CSP
-  decides inline scripts (`script-src-elem`, `script-src`, `default-src`; `'unsafe-inline'`, and a
-  nonce or hash source blocks them: neither is evaluated yet).
+- **What runs.** Classic scripts run inline or, on HTTP(S) pages with a fetcher, from `src`.
+  The parser waits for blocking scripts. Deferred scripts run before `DOMContentLoaded` and
+  async scripts hold `load`. The host checks CSP, SRI and CORS as described in
+  [the security model](SECURITY_MODEL.md). `nomodule` scripts run. Modules, data blocks,
+  iframe documents and XHTML documents stay inert.
 - **Errors and runaways.** `console` (`log`, `info`, `warn`, `error`, `debug`; `String()`
   conversion, no format specifiers) becomes `ViewEvent::Console`, an uncaught exception or syntax
   error `ViewEvent::ScriptError`, and the next script runs. A script that hits the loop-iteration
