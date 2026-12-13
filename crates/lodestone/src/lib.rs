@@ -3727,9 +3727,13 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     };
     // Whether the whole document is restyled (and laid out) or only laid out again.
     let mut full = match &outcome {
-        // Container queries restyle against the sizes of the layout before them, so a
-        // layout alone is only enough for a document without any.
-        None => restyle || lode_css::needs_container_pass(&page.document, &sheets),
+        // An incremental restyle that gave up asks for a full one, also for text edits alone
+        // (the text below `dir=auto` sets its direction). Container queries restyle against
+        // the sizes of the layout before them, so a layout alone is only enough for a document
+        // without any.
+        None => {
+            restyle || !roots.is_empty() || lode_css::needs_container_pass(&page.document, &sheets)
+        }
         Some(_) => false,
     };
     if let Some(o) = &outcome {

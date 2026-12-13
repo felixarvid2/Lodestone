@@ -141,3 +141,39 @@ fn an_attribute_that_generated_content_does_not_read_lays_out_nothing() {
     );
     assert_eq!(n, 0);
 }
+
+/// `dir=auto` takes the direction from the text, so a text edit below it changes the element's
+/// style. In a document the incremental restyle does not handle (here a `::first-line` rule) the
+/// restyle gives up, and that must restyle everything although the edit was text only.
+#[test]
+fn text_under_dir_auto_restyles_where_the_incremental_restyle_gives_up() {
+    for extra in ["p::first-line { color: red }", ""] {
+        let html = format!("<style>{extra}</style><div dir=auto><p>abc</p></div><p>x</p>");
+        let mut v = loaded(&html);
+        v.mutate(|d| {
+            let p = d.elements_by_tag("p")[0];
+            let t = d.children(p)[0];
+            d.set_text(t, "שלום");
+        });
+        v.pump(Instant::now());
+        v.debug_check_incremental_layout().unwrap();
+    }
+}
+
+/// A text edit that no style reads restyles nothing, even in a document the incremental restyle
+/// does not handle.
+#[test]
+fn text_without_dir_auto_lays_out_without_restyling() {
+    let mut v = loaded("<style>p::first-line { color: red }</style><p>abc</p><p>x</p>");
+    let before = v.debug_counters();
+    v.mutate(|d| {
+        let p = d.elements_by_tag("p")[0];
+        let t = d.children(p)[0];
+        d.set_text(t, "שלום");
+    });
+    v.pump(Instant::now());
+    v.debug_check_incremental_layout().unwrap();
+    let after = v.debug_counters();
+    assert_eq!(after.restyles, before.restyles);
+    assert_eq!(after.relayouts, before.relayouts + 1);
+}

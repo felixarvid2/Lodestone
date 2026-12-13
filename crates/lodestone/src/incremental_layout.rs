@@ -1030,6 +1030,8 @@ struct StyleRun {
     incremental_restyles: u64,
     full_restyles: u64,
     paint_only: u64,
+    /// Edits of the script that only replace text.
+    text_edits: u64,
 }
 
 /// Loads `html`, applies `edits` and checks after every one; the error names the failing edit.
@@ -1047,6 +1049,10 @@ fn run_style_edits(html: &str, edits: &[StyleEdit]) -> Result<StyleRun, String> 
         incremental_restyles: end.incremental_restyles - start.incremental_restyles,
         full_restyles: end.restyles - start.restyles,
         paint_only: end.paint_only_updates - start.paint_only_updates,
+        text_edits: edits
+            .iter()
+            .filter(|e| matches!(e, StyleEdit::Text(..)))
+            .count() as u64,
     })
 }
 
@@ -1094,6 +1100,7 @@ fn style_edit_seeds(first_line: bool, seeds: &[u64], steps: usize) -> StyleRun {
                 total.incremental_restyles += run.incremental_restyles;
                 total.full_restyles += run.full_restyles;
                 total.paint_only += run.paint_only;
+                total.text_edits += run.text_edits;
             }
             Err(e) => {
                 let small = shrink_style_edits(&html, &edits);
@@ -1119,9 +1126,10 @@ fn style_edits_match_a_full_restyle_and_layout() {
 #[test]
 fn style_edits_with_first_line_rules_match_a_full_layout() {
     // A `::first-line` rule makes every restyle a full one: all styles are new allocations,
-    // compared field by field, while the block cache keeps its entries.
+    // compared field by field, while the block cache keeps its entries. Only a text edit that
+    // no style reads takes the incremental path, which recomputes nothing for it.
     let run = style_edit_seeds(true, &[7, 8], 60);
-    assert_eq!(run.incremental_restyles, 0, "{run:?}");
+    assert!(run.incremental_restyles <= run.text_edits, "{run:?}");
     assert!(run.full_restyles > 50, "{run:?}");
     assert!(run.reused > 100, "{run:?}");
 }
