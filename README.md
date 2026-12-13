@@ -181,8 +181,9 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `justify-self` in the stacking axis (the opening after it, the last one
   reaching the inline content end), but an item's percentage height, `justify-content` and
   stacking-axis `stretch` there, `last baseline`, and lane sizing from the final placement, are not
-  supported; a row
-  lanes container with `grid-template-rows: subgrid` lays out as a block container). `stretch` and `stretch()` size the
+  supported; a `grid-lanes` row subgrid (`grid-template-rows: subgrid`) takes the parent's rows as
+  its lanes, at the parent's gap and merged line names, its items contributing per track and its
+  auto inline size stretched over its lane run). `stretch` and `stretch()` size the
   block axis (`height`, `min-height`, `max-height`, also through `block-size`) but not the inline
   axis (`width: stretch` and `width: stretch()` are invalid). `@media`
   has no `scripting`, `update` or `display-mode` features. See the roadmap for the full list.
