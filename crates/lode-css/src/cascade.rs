@@ -594,6 +594,21 @@ fn compute_mask(
         .collect()
 }
 
+/// The cascaded value of every longhand of one element or generated box (`None`: no
+/// declaration won). With a slot per longhand it is tens of KB, so it lives on the heap and is
+/// built in place there: moving or returning it by value would copy all of it.
+type Cascaded = Box<[Option<DeclValue>; PROP_COUNT]>;
+
+/// A [`Cascaded`] with every slot empty.
+fn empty_cascaded() -> Cascaded {
+    let slots: Box<[Option<DeclValue>]> = (0..PROP_COUNT).map(|_| None).collect();
+    match slots.try_into() {
+        Ok(slots) => slots,
+        // The iterator yields exactly `PROP_COUNT` slots.
+        Err(_) => unreachable!("PROP_COUNT slots"),
+    }
+}
+
 enum Act<'a> {
     Inherit,
     Initial,
@@ -2459,7 +2474,7 @@ struct FirstLineFrame {
     extra: Extra,
     /// The declared `::first-line` properties of the nearest block with rules; a block inside
     /// it that continues the first line applies them to its own style.
-    decls: std::rc::Rc<[Option<DeclValue>; PROP_COUNT]>,
+    decls: std::rc::Rc<Cascaded>,
     /// Index into the per-root counters.
     root: usize,
 }
@@ -2696,7 +2711,7 @@ fn cascade_declarations(
     env: &VarEnv<'_>,
     hasher: &RandomState,
     var_budget: &mut Budget,
-) -> ([Option<DeclValue>; PROP_COUNT], VarMap) {
+) -> (Cascaded, VarMap) {
     // (level, specificity, sheet, rule, declaration index) -> declaration
     let mut applicable: Vec<(CascadeKey, &Declaration, i64)> = Vec::new();
     for &(si, ri, spec, prox) in matched {
@@ -2844,7 +2859,7 @@ fn cascade_declarations(
         }
         compute_element_vars(parent_vars, &base, &custom, &rc, hasher, var_budget)
     };
-    let mut cascaded: [Option<DeclValue>; PROP_COUNT] = std::array::from_fn(|_| None);
+    let mut cascaded = empty_cascaded();
     let mut pending_cache: PendingCache = Vec::new();
     let mut budget_started = !custom.is_empty();
     // Only slots with a winning declaration are written (most elements set few).
@@ -3189,7 +3204,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &*hasher,
                     &mut *var_budget,
                 );
-                let mut allowed: [Option<DeclValue>; PROP_COUNT] = std::array::from_fn(|_| None);
+                let mut allowed = empty_cascaded();
                 for p in &FIRST_LINE_PROPS {
                     allowed[*p as usize] = pc[*p as usize].take();
                 }
@@ -3330,7 +3345,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &*hasher,
                     &mut *var_budget,
                 );
-                let mut allowed: [Option<DeclValue>; PROP_COUNT] = std::array::from_fn(|_| None);
+                let mut allowed = empty_cascaded();
                 for p in MARKER_PROPS {
                     allowed[p as usize] = pc[p as usize].take();
                 }
@@ -3396,7 +3411,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &*hasher,
                     &mut *var_budget,
                 );
-                let mut allowed: [Option<DeclValue>; PROP_COUNT] = std::array::from_fn(|_| None);
+                let mut allowed = empty_cascaded();
                 let mut declared = Vec::new();
                 for p in &FIRST_LETTER_PROPS {
                     if let Some(v) = pc[*p as usize].take() {
@@ -3442,7 +3457,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &*hasher,
                     &mut *var_budget,
                 );
-                let mut allowed: [Option<DeclValue>; PROP_COUNT] = std::array::from_fn(|_| None);
+                let mut allowed = empty_cascaded();
                 let color = pc[Prop::Color as usize].take();
                 let background = pc[Prop::BackgroundColor as usize].take();
                 let (has_color, has_background) = (color.is_some(), background.is_some());
