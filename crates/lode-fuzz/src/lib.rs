@@ -582,7 +582,7 @@ pub fn relayout_run(data: &[u8]) -> u64 {
                 }
                 let (tag, i, el) = *rng.pick(&els);
                 let name = format!("{tag}[{i}]");
-                match rng.below(14) {
+                match rng.below(15) {
                     0 | 1 => {
                         let class = generate::relayout_class(&mut rng);
                         d.set_attribute(el, "class", &class);
@@ -664,6 +664,27 @@ pub fn relayout_run(data: &[u8]) -> u64 {
                             let v = *rng.pick(values);
                             d.set_attribute(el, attr, v);
                             ops.push(format!("{name}.{attr} = {v:?}"));
+                        }
+                    }
+                    13 => {
+                        // Attributes that layout reads directly or that map to styles (table
+                        // spans, list numbering, `hidden`, alignment and width hints).
+                        let (attr, value) = *rng.pick(&[
+                            ("colspan", "2"),
+                            ("rowspan", "2"),
+                            ("start", "5"),
+                            ("value", "3"),
+                            ("reversed", ""),
+                            ("hidden", ""),
+                            ("align", "center"),
+                            ("width", "40"),
+                        ]);
+                        if rng.chance(30) {
+                            d.remove_attribute(el, attr);
+                            ops.push(format!("{name}: remove {attr}"));
+                        } else {
+                            d.set_attribute(el, attr, value);
+                            ops.push(format!("{name}.{attr} = {value:?}"));
                         }
                     }
                     _ => {
