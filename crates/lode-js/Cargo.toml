@@ -23,3 +23,5 @@ lode-html.workspace = true
 # Selector parsing and matching for `querySelector` (the cascade's own matcher).
 lode-css.workspace = true
 url.workspace = true
+# Import maps are JSON (already in the tree through Boa).
+serde_json.workspace = true

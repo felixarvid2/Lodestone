@@ -111,7 +111,9 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   scripts run in place. Deferred scripts run before `DOMContentLoaded`. Async scripts and
   scripts made with `document.createElement("script")` use the worker pool and `View::pump`.
   The loader checks CSP, SRI and `crossorigin`. See the [security model](docs/SECURITY_MODEL.md).
-  Not supported: module scripts, scripts in `<iframe>` and XHTML documents, `mouseover`-style and `input` / `change` events, `SubmitEvent`,
+  Module scripts (`type=module`, static and literal dynamic `import`, import maps) load the
+  whole graph first with module CORS, CSP and the strict MIME check.
+  Not supported: scripts in `<iframe>` and XHTML documents, `mouseover`-style and `input` / `change` events, `SubmitEvent`,
   most DOM APIs, a sandbox (not a security boundary).
 - No sandbox. The engine runs in a single process.
 - Loads are synchronous. Input: wheel scrolling and pointer events (hover, `:hover` / `:active`,

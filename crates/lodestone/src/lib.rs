@@ -86,6 +86,7 @@ mod script_fetch;
 mod script_integrity;
 mod script_loader;
 mod script_loop;
+mod script_modules;
 mod script_navigation;
 mod scroll;
 mod scrollbar;
@@ -1594,8 +1595,8 @@ impl View {
         // The document's pending images are given up and stay broken; the load counts as
         // finished (`LoadFinished` is queued if it was waiting for them).
         if let Some(page) = &mut self.page {
-            if let Some(loader) = page.script.as_mut().and_then(|s| s.loader.as_mut()) {
-                loader.cancel(&mut page.document);
+            if let Some(script) = page.script.as_mut() {
+                script.cancel_loads(&mut page.document);
             }
             page.images.cancel_pending();
             page.fonts.cancel_pending();
@@ -2176,8 +2177,7 @@ impl View {
                 + p.subframes.pending_count()
                 + p.script
                     .as_ref()
-                    .and_then(|s| s.loader.as_ref())
-                    .map_or(0, script_loader::Loader::pending)
+                    .map_or(0, script::ScriptHost::pending_loads)
         })
     }
 
@@ -2984,6 +2984,11 @@ impl View {
                     origin.clone(),
                     self.header_referrer_policy,
                 );
+                host.modules = Some(script_modules::Modules::new(
+                    &self.net,
+                    origin.clone(),
+                    self.header_referrer_policy,
+                ));
                 host.storage = Some(Rc::new(storage::PageStorage::new(self, origin.clone())));
                 host.fetch = Some(Rc::new(script_fetch::ScriptFetch::new(
                     &self.net,

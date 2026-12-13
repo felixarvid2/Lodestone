@@ -105,7 +105,7 @@ impl ScriptHost {
     pub(crate) fn tick(&mut self, doc: &mut Document, now: Instant) -> Tick {
         let mut tick = Tick {
             ran: self.run_async(doc, TICK_BUDGET),
-            next_wakeup: self.loader.as_ref().and_then(|loader| loader.deadline()),
+            next_wakeup: self.load_deadline(),
         };
         if self.disabled {
             return tick;
@@ -204,7 +204,7 @@ impl ScriptHost {
                     .task_error(format!("Uncaught (in promise) {message}")),
             }
         }
-        if let Some(deadline) = self.loader.as_ref().and_then(|loader| loader.deadline()) {
+        if let Some(deadline) = self.load_deadline() {
             tick.next_wakeup = Some(tick.next_wakeup.map_or(deadline, |at| at.min(deadline)));
         }
         if self.disabled {

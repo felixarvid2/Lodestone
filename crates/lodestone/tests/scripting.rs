@@ -424,7 +424,7 @@ fn unbounded_recursion_is_an_ordinary_error() {
 }
 
 #[test]
-fn other_types_and_external_scripts_in_opaque_pages_do_not_run() {
+fn data_blocks_and_external_scripts_in_opaque_pages_do_not_run() {
     big_stack(|| {
         let html = "<script type=module>console.log('module')</script>\
                     <script type='text/plain'>console.log('plain')</script>\
@@ -442,7 +442,13 @@ fn other_types_and_external_scripts_in_opaque_pages_do_not_run() {
                     ConsoleLevel::Warn,
                     "external script needs a network document and a fetcher".to_string()
                 ),
+                (
+                    ConsoleLevel::Warn,
+                    "external script needs a network document and a fetcher".to_string()
+                ),
                 (ConsoleLevel::Log, "ran".to_string()),
+                // An inline module needs no fetch; it is deferred like a module from a URL.
+                (ConsoleLevel::Log, "module".to_string()),
             ]
         );
         assert!(errors(&events).is_empty());
@@ -459,7 +465,8 @@ fn javascript_types_and_languages_run() {
                     <script nomodule>console.log(5)</script>\
                     <script language=vbscript>console.log(6)</script>";
         let (_v, events) = load(true, html);
-        assert_eq!(messages(&events), ["1", "2", "3", "4", "5"]);
+        // `nomodule`: a browser with modules skips the classic fallback.
+        assert_eq!(messages(&events), ["1", "2", "3", "4"]);
     });
 }
 
