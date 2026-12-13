@@ -118,6 +118,10 @@ Run `cargo test -p lodestone --test script_navigation` for Location and History,
 events, scroll restoration, bounded state cloning, form submission and CSP redirects. These
 tests use `MockFetcher`, including for deferred loads.
 
+Run `cargo test -p lodestone --test script_sources` for classic script loading. A mock fetcher
+and a gated worker check parser order, `DOMContentLoaded`, `load`, cancellation, insertion,
+redirect policy, CSP, SRI, CORS, error muting and `document.currentScript`.
+
 Run `cargo test -p lodestone --test script_storage --test script_fetch` for origin isolation,
 cookie visibility, asynchronous requests, cancellation, CSP, CORS and preflights. The HTTP
 transport tests in `lode-net` with `http-client` use loopback sockets.

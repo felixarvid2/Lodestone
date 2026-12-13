@@ -2,11 +2,9 @@
 //! `Content-Security-Policy` header and `<meta http-equiv>` parsers and the source-list
 //! matching for stylesheets, images, fonts and `<iframe>` documents, plus the inline-style checks.
 //!
-//! The script directives (`script-src`, `script-src-elem`, with the `default-src` fallback) are
-//! parsed for one question only, [`Csp::allows_inline_script`] (may an inline `<script>` run).
-//! Like `frame-ancestors` they are kept apart from the load checks: a policy that only has them
-//! is [empty](Csp::is_empty) for those, and external scripts are not matched against them (the
-//! engine fetches none yet).
+//! Classic elements use [`Csp::allows_script_url`] with nonce and integrity metadata or
+//! [`Csp::allows_inline_script_with`] with a digest callback. The host checks SRI against
+//! the response bytes. Handler attributes and dynamic compilation have separate checks.
 //!
 //! `frame-ancestors` is parsed for header policies only ([`Csp::allows_ancestors`]; a `<meta>`
 //! policy never carries one, CSP 3 §3.3). It is kept apart from the load checks, so a policy that
@@ -19,7 +17,7 @@
 //! `'none'` (an empty list), `'self'`, scheme sources (`https:`), host sources (optional scheme,
 //! `*.` wildcard, `*` or numeric port, path) and `*`; `'unsafe-inline'` and `'nonce-...'` for
 //! inline `<style>` elements and `style` attributes. Hash sources (`'sha256-...'`) are parsed
-//! but never match (no hash function in the tree): they still count as present, so a policy
+//! but never match for styles. They still count as present, so a policy
 //! with a hash source does not fall back to `'unsafe-inline'` for `<style>` elements (fail
 //! closed). `upgrade-insecure-requests` is recognised ([`Csp::upgrade_insecure_requests`]); the
 //! engine does not rewrite URLs for it.
@@ -89,9 +87,11 @@ enum PortPattern {
 struct SourceList {
     sources: Vec<Source>,
     unsafe_inline: bool,
+    unsafe_eval: bool,
+    strict_dynamic: bool,
     nonces: Vec<String>,
     /// A `'sha256-...'`, `'sha384-...'` or `'sha512-...'` token was present.
-    hashes: bool,
+    hashes: Vec<String>,
 }
 
 impl SourceList {
@@ -123,9 +123,9 @@ impl SourceList {
                 "unsafe-inline" => self.unsafe_inline = true,
                 // Script-only or unsupported keywords have no effect on style, image or font
                 // loads.
-                "unsafe-eval"
-                | "wasm-unsafe-eval"
-                | "strict-dynamic"
+                "unsafe-eval" => self.unsafe_eval = true,
+                "strict-dynamic" => self.strict_dynamic = true,
+                "wasm-unsafe-eval"
                 | "unsafe-hashes"
                 | "report-sample"
                 | "unsafe-allow-redirects" => {}
@@ -141,7 +141,7 @@ impl SourceList {
                         .any(|p| lower.starts_with(p))
                         && is_base64(&inner[7..])
                     {
-                        self.hashes = true;
+                        self.hashes.push(canonical_hash(inner));
                     }
                 }
             }
@@ -166,6 +166,22 @@ impl SourceList {
             .iter()
             .any(|s| source_matches(s, url, document, redirected))
     }
+}
+
+/// Canonical digest token, without base64 padding. Only the algorithm
+/// name is case-insensitive. CSP accepts the URL-safe alphabet as well.
+fn canonical_hash(token: &str) -> String {
+    let Some((algorithm, value)) = token.split_once('-') else {
+        return String::new();
+    };
+    format!(
+        "{}-{}",
+        algorithm.to_ascii_lowercase(),
+        value
+            .trim_end_matches('=')
+            .replace('-', "+")
+            .replace('_', "/")
+    )
 }
 
 fn is_base64(s: &str) -> bool {
@@ -402,6 +418,7 @@ struct Policy {
     /// counts); [`Csp`] moves the effective list to its own list when the policy is added.
     script_src: Option<SourceList>,
     script_src_elem: Option<SourceList>,
+    script_src_attr: Option<SourceList>,
 }
 
 impl Policy {
@@ -416,6 +433,7 @@ impl Policy {
             frame_ancestors: Some(SourceList::none()),
             script_src: None,
             script_src_elem: None,
+            script_src_attr: None,
         }
     }
 
@@ -449,11 +467,11 @@ impl Policy {
                     policy.upgrade_insecure_requests = true;
                     continue;
                 }
-                "script-src" | "script-src-elem" => {
-                    let slot = if name == "script-src" {
-                        &mut policy.script_src
-                    } else {
-                        &mut policy.script_src_elem
+                "script-src" | "script-src-elem" | "script-src-attr" => {
+                    let slot = match name.as_str() {
+                        "script-src" => &mut policy.script_src,
+                        "script-src-attr" => &mut policy.script_src_attr,
+                        _ => &mut policy.script_src_elem,
                     };
                     if slot.is_none() {
                         let tokens: Vec<&str> = tokens.collect();
@@ -485,7 +503,7 @@ impl Policy {
         policy
     }
 
-    /// The source list that governs an inline `<script>`: `script-src-elem`, else `script-src`,
+    /// The source list that governs a `<script>` element: `script-src-elem`, else `script-src`,
     /// else `default-src` (CSP 3 §6.7.2.1); `None` when the policy has none of them.
     fn inline_script_list(&self) -> Option<SourceList> {
         self.script_src_elem
@@ -541,7 +559,7 @@ impl Policy {
             return true;
         }
         // For elements a nonce or hash source makes `'unsafe-inline'` ineffective.
-        let overridden = element.is_some() && (!list.nonces.is_empty() || list.hashes);
+        let overridden = element.is_some() && (!list.nonces.is_empty() || !list.hashes.is_empty());
         list.unsafe_inline && !overridden
     }
 }
@@ -556,6 +574,8 @@ pub struct Csp {
     /// For each policy that governs inline scripts (see [`Policy::inline_script_list`]), that
     /// source list. Never more than [`MAX_POLICIES`] + 1 entries.
     scripts: Vec<SourceList>,
+    eval_blocked: bool,
+    handlers_blocked: bool,
 }
 
 impl Csp {
@@ -583,6 +603,8 @@ impl Csp {
         if value.len() > MAX_HEADER_BYTES {
             self.push_ancestors(Some(SourceList::none()));
             self.push_script(Some(SourceList::none()));
+            self.eval_blocked = true;
+            self.handlers_blocked = true;
             self.push(Policy::block_all());
             return;
         }
@@ -592,8 +614,21 @@ impl Csp {
             }
             let mut policy = Policy::parse(text);
             self.push_ancestors(policy.frame_ancestors.take());
+            let script = policy
+                .script_src
+                .as_ref()
+                .or_else(|| policy.list(&[Directive::Default]));
+            self.eval_blocked |= script.is_some_and(|s| !s.unsafe_eval);
+            self.handlers_blocked |= policy.script_src_attr.as_ref().or(script).is_some_and(|s| {
+                !s.unsafe_inline || s.strict_dynamic || !s.nonces.is_empty() || !s.hashes.is_empty()
+            });
             self.push_script(policy.inline_script_list());
-            if policy.directives.is_empty() && !policy.upgrade_insecure_requests {
+            if policy.directives.is_empty()
+                && policy.script_src.is_none()
+                && policy.script_src_elem.is_none()
+                && policy.script_src_attr.is_none()
+                && !policy.upgrade_insecure_requests
+            {
                 continue;
             }
             self.push(policy);
@@ -611,13 +646,17 @@ impl Csp {
         }
     }
 
-    /// Keeps the inline-script list of a policy; past [`MAX_POLICIES`] one `'none'` list stands
+    /// Keeps the script element list of a policy; past [`MAX_POLICIES`] one `'none'` list stands
     /// for all the rest.
     fn push_script(&mut self, list: Option<SourceList>) {
         let Some(list) = list else { return };
         match self.scripts.len() {
             n if n < MAX_POLICIES => self.scripts.push(list),
-            MAX_POLICIES => self.scripts.push(SourceList::none()),
+            MAX_POLICIES => {
+                self.scripts.push(SourceList::none());
+                self.eval_blocked = true;
+                self.handlers_blocked = true;
+            }
             _ => {}
         }
     }
@@ -633,6 +672,8 @@ impl Csp {
     /// Adds the policies of `other` (a meta policy after the header ones), within the cap. Its
     /// `frame-ancestors` lists are not taken: only a header can set them.
     pub fn extend(&mut self, other: Csp) {
+        self.eval_blocked |= other.eval_blocked;
+        self.handlers_blocked |= other.handlers_blocked;
         for l in other.scripts {
             self.push_script(Some(l));
         }
@@ -645,6 +686,8 @@ impl Csp {
     /// removes the corresponding meta element. Repeated snapshots do not
     /// consume the policy budget. Ancestor checks are header-only.
     pub fn retain_constraints(&mut self, earlier: &Csp) {
+        self.eval_blocked |= earlier.eval_blocked;
+        self.handlers_blocked |= earlier.handlers_blocked;
         for p in &earlier.policies {
             if !self.policies.contains(p) {
                 self.push(p.clone());
@@ -704,6 +747,9 @@ impl Csp {
         document: &Url,
         redirected: bool,
     ) -> bool {
+        if destination == Destination::Script {
+            return self.allows_script_url(url, document, redirected, None, &[]);
+        }
         self.policies
             .iter()
             .all(|p| p.allows_url(destination, url, document, redirected))
@@ -718,15 +764,56 @@ impl Csp {
         })
     }
 
-    /// Whether an inline `<script>` may run: every policy that has `script-src-elem`,
-    /// `script-src` or `default-src` must list `'unsafe-inline'`, and a nonce or a hash source in
-    /// the list turns `'unsafe-inline'` off (CSP 3 §8.3). A matching nonce or hash would allow
-    /// the script, but neither is evaluated yet, so a list that has one blocks every inline
-    /// script (fail closed). No policy, or none with a script-governing directive: allowed.
+    /// An inline script without a matching nonce or hash.
     pub fn allows_inline_script(&self) -> bool {
-        self.scripts
-            .iter()
-            .all(|l| l.unsafe_inline && l.nonces.is_empty() && !l.hashes)
+        self.allows_inline_script_with(None, |_| false)
+    }
+
+    /// The caller computes digests only for algorithms the policy uses.
+    pub fn allows_inline_script_with(
+        &self,
+        nonce: Option<&str>,
+        mut matches_hash: impl FnMut(&str) -> bool,
+    ) -> bool {
+        self.scripts.iter().all(|list| {
+            (list.unsafe_inline
+                && !list.strict_dynamic
+                && list.nonces.is_empty()
+                && list.hashes.is_empty())
+                || nonce.is_some_and(|n| list.nonces.iter().any(|v| v == n))
+                || list.hashes.iter().any(|hash| matches_hash(hash))
+        })
+    }
+
+    /// CSP script-src-elem with script-src and default-src fallback.
+    /// An integrity grant requires every supported digest in the attribute.
+    /// The caller must additionally check the bytes against those digests.
+    pub fn allows_script_url(
+        &self,
+        url: &Url,
+        document: &Url,
+        redirected: bool,
+        nonce: Option<&str>,
+        integrity: &[String],
+    ) -> bool {
+        self.scripts.iter().all(|list| {
+            nonce.is_some_and(|n| list.nonces.iter().any(|v| v == n))
+                || (!integrity.is_empty()
+                    && integrity
+                        .iter()
+                        .all(|h| list.hashes.contains(&canonical_hash(h))))
+                || (!list.strict_dynamic && list.matches(url, document, redirected))
+        })
+    }
+
+    /// Inline event attribute checks have their own script-src-attr fallback.
+    pub fn allows_inline_handler(&self) -> bool {
+        !self.handlers_blocked
+    }
+
+    /// eval and Function use script-src or default-src, independent of script-src-elem.
+    pub fn allows_eval(&self) -> bool {
+        !self.eval_blocked
     }
 
     /// Whether every policy allows `inline`.
@@ -773,7 +860,7 @@ mod tests {
     #[test]
     fn empty_and_unknown_directives_restrict_nothing() {
         assert!(Csp::parse_headers(["", "  ", ";;"]).is_empty());
-        let c = csp("script-src 'none'; frame-ancestors 'none'; sandbox; report-uri /r");
+        let c = csp("frame-ancestors 'none'; sandbox; report-uri /r");
         assert!(c.is_empty());
         assert!(img(&c, "https://evil.test/x.png"));
     }
@@ -1254,7 +1341,7 @@ mod tests {
         // The first duplicate counts; directive names are case-insensitive.
         assert!(!csp("script-src 'self'; script-src 'unsafe-inline'").allows_inline_script());
         assert!(csp("SCRIPT-SRC 'unsafe-inline'").allows_inline_script());
-        // A nonce or a hash turns 'unsafe-inline' off, and neither is evaluated yet.
+        // A nonce or a hash disables the blanket 'unsafe-inline' grant.
         assert!(!csp("script-src 'unsafe-inline' 'nonce-abc'").allows_inline_script());
         assert!(!csp("script-src 'unsafe-inline' 'sha256-abcdefg='").allows_inline_script());
         // Every policy must allow, headers and meta alike.
@@ -1262,8 +1349,11 @@ mod tests {
         let mut c = csp("script-src 'unsafe-inline'");
         c.extend(Csp::parse_meta("script-src 'self'"));
         assert!(!c.allows_inline_script());
-        // Script directives alone do not make the policy restrict loads.
-        assert!(csp("script-src 'none'").is_empty());
+        let only_scripts = csp("script-src 'none'");
+        assert!(!only_scripts.is_empty());
+        let target = u("https://a.test/code");
+        assert!(!only_scripts.allows_url(Destination::Script, &target, &target, false));
+        assert!(only_scripts.allows_url(Destination::Image, &target, &target, false));
         assert!(!csp("default-src 'self'; script-src 'unsafe-inline'").is_empty());
     }
 

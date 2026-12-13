@@ -99,6 +99,11 @@ impl Navigation {
             submitting: false,
         }
     }
+    /// Current document URL, including synchronous same-document edits.
+    pub fn url(&self) -> &Url {
+        &self.url
+    }
+
     pub fn take_edits(&mut self) -> Vec<Edit> {
         std::mem::take(&mut self.edits)
     }

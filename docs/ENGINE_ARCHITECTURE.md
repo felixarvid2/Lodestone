@@ -7,7 +7,7 @@ Last updated: 2026-12-12
 - Crate layout and data flow: **Implemented** (minimal scope, milestone 1)
 - The embedding API supports local files, HTML strings, opt-in networking, subresources,
   history, pointer and keyboard input. See the roadmap for phase 6 limitations.
-- JavaScript is **partial** (phase 7). The embedder can enable inline classic scripts, timers,
+- JavaScript is **partial** (phase 7). The embedder can enable inline and external classic scripts, timers,
   events, navigation, Web Storage, Fetch, core DOM methods and CSSOM reads with
   `EngineConfig::scripting`.
 - Ferrite integration: **Planned** (phase 8, requires explicit approval)

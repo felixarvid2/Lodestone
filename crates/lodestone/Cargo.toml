@@ -21,6 +21,8 @@ lode-net.workspace = true
 lode-image.workspace = true
 lode-js.workspace = true
 url.workspace = true
+base64.workspace = true
+ring.workspace = true
 unicode-segmentation.workspace = true
 
 [dev-dependencies]

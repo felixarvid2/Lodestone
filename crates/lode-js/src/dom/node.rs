@@ -53,7 +53,7 @@ fn node_name(data: &NodeData) -> String {
     }
 }
 
-fn text_content(doc: &Document, id: NodeId) -> Option<String> {
+pub(super) fn text_content(doc: &Document, id: NodeId) -> Option<String> {
     match doc.data(id) {
         NodeData::Document | NodeData::Doctype { .. } => None,
         NodeData::Element(_) | NodeData::TemplateContents => Some(doc.text_content(id)),
@@ -177,6 +177,9 @@ pub(super) fn set_named_attribute(
             .into());
     }
     doc.set_attribute(id, name, value);
+    if name.eq_ignore_ascii_case("src") {
+        shared.scripts.borrow_mut().consider(&doc, id);
+    }
     drop(doc);
     // An `on*` content attribute replaces the event handler.
     super::event_handlers::attribute_changed(shared, id, name, Some(value));
@@ -216,6 +219,11 @@ pub(super) fn document_body(doc: &Document) -> Option<NodeId> {
 
 /// `Document.prototype`: `documentElement`, `head` and `body`.
 pub(super) fn document_members(b: &mut Builder<'_>) {
+    getter(b, "currentScript", |this, _, _| {
+        let (_, shared) = this_document(this)?;
+        let current = shared.scripts.borrow().current;
+        wrap_opt(&shared, current)
+    });
     getter(b, "documentElement", |this, _, _| {
         let (id, shared) = this_document(this)?;
         let el = read(&shared, id, Document::document_element)?;

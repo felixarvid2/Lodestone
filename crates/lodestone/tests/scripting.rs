@@ -424,7 +424,7 @@ fn unbounded_recursion_is_an_ordinary_error() {
 }
 
 #[test]
-fn other_script_types_and_external_scripts_do_not_run() {
+fn other_types_and_external_scripts_in_opaque_pages_do_not_run() {
     big_stack(|| {
         let html = "<script type=module>console.log('module')</script>\
                     <script type='text/plain'>console.log('plain')</script>\
@@ -440,7 +440,7 @@ fn other_script_types_and_external_scripts_do_not_run() {
             [
                 (
                     ConsoleLevel::Warn,
-                    "external scripts are not supported yet".to_string()
+                    "external script needs a network document and a fetcher".to_string()
                 ),
                 (ConsoleLevel::Log, "ran".to_string()),
             ]
@@ -516,12 +516,12 @@ fn csp_unsafe_inline_allows_an_inline_script() {
 }
 
 #[test]
-fn csp_default_src_without_script_src_blocks_and_a_nonce_or_hash_blocks_too() {
+fn csp_fallback_and_mismatched_script_nonces_or_hashes_block() {
     big_stack(|| {
         for policy in [
             "default-src 'self'",
             "default-src 'none'; script-src 'self'",
-            "script-src 'unsafe-inline' 'nonce-abc123'",
+            "script-src 'unsafe-inline' 'nonce-other'",
             "script-src 'unsafe-inline' 'sha256-abcdefg='",
             "script-src-elem 'none'",
         ] {

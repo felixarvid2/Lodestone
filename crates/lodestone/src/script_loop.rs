@@ -103,7 +103,10 @@ impl ScriptHost {
     /// documentation) with `doc` leased to the context. Does nothing for a page whose scripting
     /// ended or that never ran a script.
     pub(crate) fn tick(&mut self, doc: &mut Document, now: Instant) -> Tick {
-        let mut tick = Tick::default();
+        let mut tick = Tick {
+            ran: self.run_async(doc, TICK_BUDGET),
+            next_wakeup: self.loader.as_ref().and_then(|loader| loader.deadline()),
+        };
         if self.disabled {
             return tick;
         }
@@ -200,6 +203,9 @@ impl ScriptHost {
                     .out
                     .task_error(format!("Uncaught (in promise) {message}")),
             }
+        }
+        if let Some(deadline) = self.loader.as_ref().and_then(|loader| loader.deadline()) {
+            tick.next_wakeup = Some(tick.next_wakeup.map_or(deadline, |at| at.min(deadline)));
         }
         if self.disabled {
             tick.next_wakeup = None;

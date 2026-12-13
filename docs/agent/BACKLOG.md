@@ -2168,9 +2168,9 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   context (O(1) swap, restored by a guard); `console` and `ScriptError` as `ViewEvent`s; CSP
   `script-src` for inline scripts; a loop-limit, deadline or microtask-cap stop ends scripting for
   the page; caps per page (1000 scripts, 4 MiB source, 5 s, 1000 console events, 4 KiB messages);
-  `lode-shell --enable-javascript` (headless, 256 MiB thread). Not done: external, `async`,
-  `defer` and module scripts, iframe and XHTML scripts (separate items).
-- [ ] (claude session) (tag: js-scripts) External classic scripts: fetch `<script src>` through the
+  `lode-shell --enable-javascript` (headless, 256 MiB thread). External scripts are covered below.
+  Module, iframe and XHTML scripts are separate items.
+- [x] (claude session) (tag: js-scripts) External classic scripts: fetch `<script src>` through the
   `Fetcher` with CSP `script-src` (`'self'`, hosts, nonces, hashes, `'unsafe-inline'`,
   `'unsafe-eval'` for `eval` and `Function`), `integrity` (SRI), `crossorigin` (a cross-origin
   script fetched without CORS is marked muted: its errors report only `Script error.`), and the
@@ -2178,6 +2178,9 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   them. Also the path that runs a script element inserted by script (async by default, the same CSP
   and SRI checks), which part 20 builds on. Tests with a fake fetcher for each order case and each
   CSP decision.
+  Done for HTTP(S) pages with an opt-in fetcher. See `script_loader.rs`, `script_integrity.rs`
+  and `tests/script_sources.rs`. Insertions are prepared after the current turn. Modules and
+  iframe documents remain separate. Load limits and MIME rules are in `SECURITY_MODEL.md`.
 - [x] (claude session) (tag: js-core) The `window` global and core DOM: `window`/`self`/`globalThis`,
   `document`, `Node`/`Element`/`HTMLElement`/`Text` interfaces with `instanceof`, `getElementById`,
   `getElementsByTagName`/`ClassName`, `querySelector(All)` through the `lode-css` selector engine,
@@ -2370,6 +2373,8 @@ part 17 instead of working around it.
   `ErrorEvent` at `window` and `window.onerror` (`message`, `filename`, `lineno`, `colno`, `error`;
   muted scripts report only `Script error.`, as the core marks them). Tests through `lodestone` with
   the fake fetcher.
+  Partial: `HTMLScriptElement` properties, `document.currentScript` and element `load`/`error`
+  are wired in. The window `ErrorEvent`, `onerror` arguments and full reflection semantics remain.
 - [x] (after: js-nav) Markup from script: `innerHTML` and `outerHTML` getters (the HTML fragment
   serialization algorithm, with escaping and void elements), the `outerHTML` setter,
   `insertAdjacentHTML`/`insertAdjacentElement`/`insertAdjacentText` (positions and their errors),

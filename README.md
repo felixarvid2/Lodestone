@@ -35,7 +35,7 @@ Last updated: 2026-12-12
 | `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes (`box-decoration-break: slice | clone`), `position: relative | absolute | fixed | sticky`, flexbox, grid (with subgrid), `grid-lanes` column and row lanes, tables, multi-column | **Implemented** (minimal scope; 989 tests) |
 | `lode-image` | Bounded image decoding (PNG, JPEG, GIF, WebP) to premultiplied RGBA8 | **Implemented** (11 tests) |
 | `lode-net` | URL policy, origins, fetch types, limits, `data:` and `file:` loading, opt-in cookie jar (no transport of its own) | **Implemented** (minimal scope; 238 tests) |
-| `lode-js` | Boa evaluation gate (D11): bounded context, limits, benchmarks; phase 7 groundwork (event loop, DOM wrappers, core DOM bindings: interfaces, lookup, selectors, tree mutation, `DOMException`, D17). Wired into `lodestone` behind the opt-in `EngineConfig::scripting` (off by default, D16): inline classic scripts only | **Partial** (inline scripts, minimal `console`; core DOM; timers, `requestAnimationFrame` and microtasks on `pump`; events and listeners; CSSOM basics; no external scripts yet; 185 tests) (see [docs/design/JS_GATE.md](docs/design/JS_GATE.md)) |
+| `lode-js` | Boa evaluation gate (D11): bounded context, limits, benchmarks; phase 7 groundwork (event loop, DOM wrappers, core DOM bindings: interfaces, lookup, selectors, tree mutation, `DOMException`, D17). Wired into `lodestone` behind the opt-in `EngineConfig::scripting` (off by default, D16): classic scripts | **Partial** (inline and external scripts, core DOM, timers, events, navigation, storage, Fetch and CSSOM basics) (see [docs/design/JS_GATE.md](docs/design/JS_GATE.md)) |
 | `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 423 tests) |
 | `lodestone` | Public embedding API | **Implemented** (minimal scope; 1829 tests) |
 | `lode-shell` | Test host (render a file to PNG, or show it in a window) | **Implemented** (minimal scope; 31 tests) |
@@ -95,7 +95,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   classic `<script>` elements run while the page is parsed (Boa, `lode-js`; the view needs a thread with a
   64 MiB or larger stack) and `noscript` contents are raw text (`ParserOptions::scripting`).
   Scripts can read and write `innerHTML` and `outerHTML`, insert adjacent nodes, and parse separate
-  inert HTML documents with `DOMParser` (16 KiB of HTML per call). Inserted script elements do not run.
+  inert HTML documents with `DOMParser` (16 KiB of HTML per call). Scripts parsed from HTML fragments stay inert.
   Scripts can also read and set live input and textarea values and input checkedness.
   `location`, `history`, `popstate` and `hashchange` support client-side routing. History edits take
   effect immediately. `View::pump` runs pending loads, traversals and form submissions. Forms expose
@@ -107,8 +107,11 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   CSP, CORS, preflight, credentials and cancellation. Drive `View::pump` to settle promises.
   `Response` supports status, filtered headers and UTF-8 text. `AbortController` and
   `AbortSignal.timeout` can cancel requests.
-  Not supported: external,
-  `async`, `defer` and module scripts, scripts in `<iframe>` and XHTML documents, `mouseover`-style and `input` / `change` events, `SubmitEvent`,
+  With the same opt-ins, HTTP(S) pages can load classic `<script src>` elements. Parser-blocking
+  scripts run in place. Deferred scripts run before `DOMContentLoaded`. Async scripts and
+  scripts made with `document.createElement("script")` use the worker pool and `View::pump`.
+  The loader checks CSP, SRI and `crossorigin`. See the [security model](docs/SECURITY_MODEL.md).
+  Not supported: module scripts, scripts in `<iframe>` and XHTML documents, `mouseover`-style and `input` / `change` events, `SubmitEvent`,
   most DOM APIs, a sandbox (not a security boundary).
 - No sandbox. The engine runs in a single process.
 - Loads are synchronous. Input: wheel scrolling and pointer events (hover, `:hover` / `:active`,

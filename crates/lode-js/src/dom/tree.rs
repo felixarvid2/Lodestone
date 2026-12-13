@@ -250,7 +250,9 @@ pub(super) fn pre_insert(
     live(shared, &doc, &[Some(parent), Some(node), child])?;
     validate(&doc, parent, node, child, false).map_err(|f| fail(shared, f))?;
     doc.insert_before(parent, node, child)
-        .map_err(|e| dom_error(shared, e))
+        .map_err(|e| dom_error(shared, e))?;
+    shared.scripts.borrow_mut().inserted(&doc, parent, node);
+    Ok(())
 }
 
 fn append_child(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
@@ -316,7 +318,9 @@ fn replace(shared: &Shared, parent: NodeId, node: NodeId, child: NodeId) -> JsRe
     }
     doc.detach(child);
     doc.insert_before(parent, node, reference)
-        .map_err(|e| dom_error(shared, e))
+        .map_err(|e| dom_error(shared, e))?;
+    shared.scripts.borrow_mut().inserted(&doc, parent, node);
+    Ok(())
 }
 
 pub(super) fn set_body(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
@@ -400,6 +404,7 @@ pub(super) fn set_text_content(
             if !text.is_empty() {
                 let t = doc.create_text(text);
                 doc.append_child(id, t).map_err(|e| dom_error(&shared, e))?;
+                shared.scripts.borrow_mut().consider(&doc, id);
             }
         }
         Kind::Text | Kind::Comment => {
@@ -468,7 +473,13 @@ fn create_element(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
     valid_element_name(&name).map_err(|m| invalid_character(&shared, m))?;
     // An HTML document lower-cases the name of an HTML element.
     let lower = name.to_ascii_lowercase();
-    create(&shared, |d| d.create_element(&lower, vec![]))
+    create(&shared, |d| {
+        let id = d.create_element(&lower, vec![]);
+        if lower == "script" && shared.scripting() {
+            shared.scripts.borrow_mut().created(id);
+        }
+        id
+    })
 }
 
 fn create_text_node(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {

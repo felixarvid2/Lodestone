@@ -47,6 +47,7 @@ pub const HANDLER_EVENTS: &[&str] = &[
     "submit",
     "reset",
     "load",
+    "error",
     "popstate",
     "hashchange",
 ];
@@ -244,7 +245,12 @@ fn compile(shared: &Rc<Shared>, ctx: &mut Context, src: &str) -> Option<JsObject
         JsValue::from(js_string!("event")),
         JsValue::from(JsString::from(src)),
     ];
-    match function.construct(&args, None, ctx) {
+    // The host checked the handler source and its own script-src-attr
+    // policy above. No page-controlled conversions run on these strings.
+    crate::event_loop::compiling_handler(ctx, true);
+    let result = function.construct(&args, None, ctx);
+    crate::event_loop::compiling_handler(ctx, false);
+    match result {
         Ok(f) => Some(f),
         Err(e) => {
             let message = match crate::convert_error(e) {

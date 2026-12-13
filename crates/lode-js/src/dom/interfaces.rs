@@ -79,6 +79,12 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         Some(&element),
         event_handlers::handler_members,
     )?;
+    let script = define(
+        ctx,
+        "HTMLScriptElement",
+        Some(&html_element),
+        super::scripts::members,
+    )?;
     let input = define(
         ctx,
         "HTMLInputElement",
@@ -124,6 +130,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         input: input.proto,
         textarea: textarea.proto,
         form: form.proto,
+        script: script.proto,
         text: text.proto,
         comment: comment.proto,
         document: document.proto,

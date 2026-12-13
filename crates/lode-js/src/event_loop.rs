@@ -271,7 +271,75 @@ pub(crate) struct Rejections {
     tracked: RefCell<Vec<JsObject<Promise>>>,
 }
 
+/// Script compilation policy of a page. An already authorized event
+/// handler gets a single use of the intrinsic Function constructor.
+pub(crate) struct Compilation {
+    enabled: bool,
+    handler: Cell<bool>,
+    limits: Limits,
+}
+
+impl JsContext {
+    /// Set the page's eval and Function policy, enforced by Boa's host hook.
+    pub fn set_eval_allowed(&mut self, enabled: bool) {
+        self.ctx.insert_data(Compilation {
+            enabled,
+            handler: Cell::new(false),
+            limits: self.limits,
+        });
+    }
+}
+
+pub(crate) fn compiling_handler(ctx: &Context, value: bool) {
+    if let Some(policy) = ctx.get_data::<Compilation>() {
+        policy.handler.set(value)
+    }
+}
+
 impl HostHooks for Rejections {
+    fn ensure_can_compile_strings(
+        &self,
+        _: boa_engine::realm::Realm,
+        parameters: &[boa_engine::JsString],
+        body: &boa_engine::JsString,
+        _: bool,
+        ctx: &mut Context,
+    ) -> JsResult<()> {
+        let Some(policy) = ctx.get_data::<Compilation>() else {
+            return Ok(());
+        };
+        if policy.handler.replace(false) {
+            return Ok(());
+        }
+        if !policy.enabled {
+            return Err(JsNativeError::eval()
+                .with_message("CSP blocks dynamic code compilation")
+                .into());
+        }
+        let mut left = policy.limits.max_source_bytes;
+        for text in parameters.iter().chain(std::iter::once(body)) {
+            if text.len() > left {
+                return Err(JsNativeError::eval()
+                    .with_message("dynamic source too large")
+                    .into());
+            }
+            let source = text.to_std_string_lossy();
+            if source.len() > left
+                || !crate::check_nesting(
+                    &source,
+                    policy.limits.max_nesting,
+                    policy.limits.max_operator_run,
+                )
+            {
+                return Err(JsNativeError::eval()
+                    .with_message("dynamic source exceeds limits")
+                    .into());
+            }
+            left -= source.len();
+        }
+        Ok(())
+    }
+
     fn promise_rejection_tracker(
         &self,
         promise: &JsObject<Promise>,
@@ -744,6 +812,20 @@ impl EventLoop {
             source: TaskSource::Script,
             result,
         })
+    }
+
+    /// Evaluate a classic element with document.currentScript set until
+    /// the script returns or throws, before the microtask checkpoint.
+    pub fn run_script_element_now(
+        &mut self,
+        source: &str,
+        id: lode_dom::NodeId,
+    ) -> Result<TaskReport, QueueError> {
+        if self.js.is_poisoned() {
+            return Err(QueueError::Poisoned);
+        }
+        self.js.set_current_script(Some(id));
+        self.run_script_now(source)
     }
 
     /// Tasks waiting (due timers are counted once they were moved into the queue).
