@@ -92,6 +92,14 @@ impl Store {
         });
     }
 
+    /// The block style and the text style the entry of block `id` holds.
+    #[cfg(test)]
+    pub(crate) fn styles(&self, id: NodeId) -> Option<(&SharedStyle, &SharedStyle)> {
+        self.entries
+            .get(&id)
+            .map(|e| (&e.layout.style, &e.text_style))
+    }
+
     fn remove(&mut self, id: NodeId) {
         if let Some(old) = self.entries.remove(&id) {
             self.bytes -= old.bytes;
@@ -124,13 +132,35 @@ fn simple(s: &ComputedStyle) -> bool {
         && s.counter_set.is_empty()
 }
 
+/// Whether the text style is derived from a style other than the block's, such as that of a
+/// `display: contents` element: an entry then also holds that style.
+fn foreign_origin(text_style: &SharedStyle, style: &SharedStyle) -> bool {
+    text_style
+        .origin()
+        .is_some_and(|o| !SharedStyle::ptr_eq(o, style))
+}
+
+/// Whether `a` and `b` were derived from one allocation.
+fn same_origin(a: &SharedStyle, b: &SharedStyle) -> bool {
+    matches!((a.origin(), b.origin()), (Some(x), Some(y)) if SharedStyle::ptr_eq(x, y))
+}
+
+/// [`simple`] for the style the text style was derived from, when an entry would hold it too.
+fn simple_origin(text_style: &SharedStyle, style: &SharedStyle) -> bool {
+    match text_style.origin() {
+        Some(o) if !SharedStyle::ptr_eq(o, style) => simple(o),
+        _ => true,
+    }
+}
+
 fn cost(layout: &LayoutBox, text: &str, text_style: &SharedStyle) -> Option<usize> {
     if !layout.children.is_empty() || layout.marker.is_some() || layout.replaced.is_some() {
         return None;
     }
-    let styles = match text_style.origin() {
-        Some(o) if !SharedStyle::ptr_eq(o, &layout.style) => 3,
-        _ => 2,
+    let styles = if foreign_origin(text_style, &layout.style) {
+        3
+    } else {
+        2
     };
     let mut bytes = size_of::<Entry>()
         + styles * (size_of::<ComputedStyle>() + size_of::<lode_css::BackgroundLayerStyle>())
@@ -194,6 +224,7 @@ pub(crate) fn own_frame<'b, T: TextSystem>(
         || !engine.floats.borrow().is_empty()
         || !simple(&b.style)
         || !simple(style)
+        || !simple_origin(style, &b.style)
     {
         return None;
     }
@@ -251,6 +282,8 @@ pub(crate) fn layout<'b, T: TextSystem>(
             && e.layout.style == b.style
             && e.text_style == *text_style
             && e.greek == greek
+            // The number of styles `cost` charged for.
+            && foreign_origin(&e.text_style, &e.layout.style) == foreign_origin(text_style, &b.style)
         {
             // Flex and grid bound the work of repeated layouts. A hit
             // must charge the same amount as an uncached pass.
@@ -258,6 +291,18 @@ pub(crate) fn layout<'b, T: TextSystem>(
                 .block_layouts
                 .set(engine.block_layouts.get().saturating_add(e.work));
             e.used = true;
+            // Equal styles from a restyle: hold the current ones, so the entry does not keep the
+            // replaced allocations (and what they were derived from) alive. A text style derived
+            // from the same allocation is rebuilt with every box tree and only the entry keeps
+            // either, so the held one stays.
+            if !SharedStyle::ptr_eq(&e.text_style, text_style)
+                && !same_origin(&e.text_style, text_style)
+            {
+                e.text_style = text_style.clone();
+            }
+            if !SharedStyle::ptr_eq(&e.layout.style, &b.style) {
+                e.layout.style = b.style.clone();
+            }
             let mut layout = e.layout.clone();
             // The tree-order key moves when an earlier node is inserted or removed; nothing else
             // in a text block's layout depends on it.
