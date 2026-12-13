@@ -2708,12 +2708,6 @@ fn emergency_allowed(p: &Paragraph, offset: usize) -> bool {
     }
 }
 
-/// Whether `c` is a word separator that justification may stretch (CSS Text 3 §6.4.1; of the
-/// word-separator characters only U+0020 and U+00A0 are handled).
-fn is_word_separator(c: char) -> bool {
-    c == ' ' || c == '\u{a0}'
-}
-
 /// Distributes the free space of a line `avail` px wide equally over its justification
 /// opportunities by widening the glyph advance of each separator cluster (the last glyph of the
 /// cluster). Does nothing when the line overflows, is full or has no opportunity, and skips
@@ -2721,39 +2715,51 @@ fn is_word_separator(c: char) -> bool {
 fn justify(pieces: &mut [Piece], avail: f32) {
     let used: f32 = pieces.iter().filter(|p| !p.hung).map(|p| p.width).sum();
     let free = finite(avail - used);
-    // The glyph that takes the extra space of each separator cluster.
-    let slots = |p: &Piece| -> Vec<usize> {
-        if p.hung {
-            return Vec::new();
-        }
-        let mut out = Vec::new();
-        for (i, g) in p.glyphs.iter().enumerate() {
-            let ends_cluster = p.glyphs.get(i + 1).is_none_or(|n| n.cluster != g.cluster);
-            let sep = usize::try_from(g.cluster)
-                .ok()
-                .and_then(|c| p.text.get(c..))
-                .and_then(|t| t.chars().next())
-                .is_some_and(is_word_separator);
-            if ends_cluster && sep {
-                out.push(i);
-            }
-        }
-        out
-    };
-    let count: usize = pieces.iter().map(|p| slots(p).len()).sum();
-    if free <= FIT_EPSILON || count == 0 {
+    if free <= FIT_EPSILON {
+        return;
+    }
+    let count: usize = pieces
+        .iter()
+        .map(|p| (0..p.glyphs.len()).filter(|&i| justify_slot(p, i)).count())
+        .sum();
+    if count == 0 {
         return;
     }
     let extra = finite(free / count as f32);
     for p in pieces.iter_mut() {
-        let slots = slots(p);
-        for &i in &slots {
-            if let Some(g) = p.glyphs.get_mut(i) {
+        let mut slots = 0usize;
+        for i in 0..p.glyphs.len() {
+            if justify_slot(p, i) {
+                let g = &mut p.glyphs[i];
                 g.x_advance = finite(g.x_advance + extra);
+                slots += 1;
             }
         }
-        p.width = finite(p.width + extra * slots.len() as f32);
+        p.width = finite(p.width + extra * slots as f32);
     }
+}
+
+/// Whether glyph `i` of `p` takes the extra space of a separator cluster in [`justify`]: it is
+/// the last glyph of a cluster that starts with a word separator, in a piece that does not hang
+/// (CSS Text 3 §6.4.1; of the word-separator characters only U+0020 and U+00A0 are handled).
+/// Only the cluster's first byte(s) are looked at: U+0020 is the byte 0x20 and U+00A0 the bytes
+/// 0xC2 0xA0, and neither byte starts a character otherwise (an offset inside a character, or
+/// past the text, is no separator).
+fn justify_slot(p: &Piece, i: usize) -> bool {
+    if p.hung {
+        return false;
+    }
+    let Some(g) = p.glyphs.get(i) else {
+        return false;
+    };
+    if p.glyphs.get(i + 1).is_some_and(|n| n.cluster == g.cluster) {
+        return false;
+    }
+    let Ok(c) = usize::try_from(g.cluster) else {
+        return false;
+    };
+    let bytes = p.text.as_bytes();
+    bytes.get(c) == Some(&b' ') || bytes.get(c..c.saturating_add(2)) == Some(&[0xC2, 0xA0][..])
 }
 
 /// The hyphen of a soft hyphen break: U+2010 if the font has a glyph for it, else U+002D.
