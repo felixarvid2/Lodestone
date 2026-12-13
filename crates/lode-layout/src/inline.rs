@@ -208,6 +208,8 @@ fn layout_lines<T: TextSystem>(
             fonts: vec![None; items.len() * 2],
             features: vec![None; items.len() * 2],
             spare: Vec::new(),
+            line_spare: Vec::new(),
+            para_tabs: true,
             shaping_open: Vec::new(),
             open: Vec::new(),
             carry: Vec::new(),
@@ -730,6 +732,11 @@ struct InlineContext<'a, T> {
     features: Vec<Option<FeatureList>>,
     /// An emptied piece buffer for [`Self::shape_segment`] to reuse.
     spare: Vec<Piece>,
+    /// An emptied line buffer for [`Self::finish_line`] to hand back as the next line.
+    line_spare: Vec<Piece>,
+    /// Whether the text of the paragraph being laid out holds a tab (see
+    /// [`Self::layout_paragraph`]).
+    para_tabs: bool,
     /// `Open` items whose `Close` has not been shaped yet (to size the end edge).
     shaping_open: Vec<usize>,
     /// `Open` items of the elements open at the end of the lines finished so far.
@@ -981,18 +988,30 @@ impl<T: TextSystem> InlineContext<'_, T> {
         f
     }
 
-    /// The OpenType features of `item`'s style (none without a style), computed once per item.
-    fn item_features(&mut self, item: usize) -> FeatureList {
-        if let Some(Some(f)) = self.features.get(item) {
-            return f.clone();
+    /// Computes the OpenType features of `item`'s style for [`Self::item_features`], once per
+    /// item.
+    fn load_features(&mut self, item: usize) {
+        if !matches!(self.features.get(item), Some(None)) {
+            return;
         }
         let f = self
             .item_style(item)
             .map_or_else(Vec::new, |s| s.font_features());
         if let Some(slot) = self.features.get_mut(item) {
-            *slot = Some(f.clone());
+            *slot = Some(f);
         }
-        f
+    }
+
+    /// The OpenType features of `item`'s style (none without a style): borrowed once
+    /// [`Self::load_features`] has computed them.
+    fn item_features(&self, item: usize) -> std::borrow::Cow<'_, [([u8; 4], u32)]> {
+        match self.features.get(item) {
+            Some(Some(f)) => std::borrow::Cow::Borrowed(f),
+            _ => std::borrow::Cow::Owned(
+                self.item_style(item)
+                    .map_or_else(Vec::new, |s| s.font_features()),
+            ),
+        }
     }
 
     /// The decoration lines of one fragment with font `f` on `baseline`, whole px.
@@ -1100,6 +1119,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         // Tabs are laid out against their position on the line, so a segment that holds one is
         // shaped again when it moves to a new line.
         let tabs = p.text.contains('\t');
+        self.para_tabs = tabs;
         for &(end, mandatory) in &cuts {
             if self.lines.len() > self.abort_after {
                 return;
@@ -1207,7 +1227,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
             line_width += full;
             pending_hyphen = shy_item;
             if mandatory {
-                self.finish_line(&p.text, std::mem::take(&mut line), false);
+                // Nothing is carried past a forced break: `line` gets an empty buffer back.
+                line = self.finish_line(&p.text, std::mem::take(&mut line), false);
                 if self.probe_hit(end) {
                     return;
                 }
@@ -1411,9 +1432,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     .map_or(((0.0, 0.0), TabSize::Count(8.0)), |s| {
                         ((s.letter_spacing, s.word_spacing), s.tab_size)
                     });
+                self.load_features(run.item);
                 let features = self.item_features(run.item);
-                let tab_ctx = p.text[lo..hi]
-                    .contains('\t')
+                let tab_ctx = (self.para_tabs && p.text[lo..hi].contains('\t'))
                     .then(|| TabContext::new(self.text, f.font, f.size, spacing, &features));
                 // One level at a time: a run is shaped in the direction of its level.
                 let mut at = lo;
@@ -1959,9 +1980,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
             }
             !p.hang || !trailing || p.keep
         });
-        let mut carried = Vec::new();
+        // The returned line reuses the buffer of an earlier one.
+        let mut carried = std::mem::take(&mut self.line_spare);
         if carry && let Some(k) = pieces.iter().rposition(|p| p.edge != Edge::Open) {
-            carried = pieces.split_off(k + 1);
+            carried.extend(pieces.drain(k + 1..));
         }
         // The start edge of a `position: relative` element that moves to the next line still
         // has a (zero-width) fragment here: the first one of its containing block.
@@ -2105,6 +2127,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
             };
             runs.push((item, text, glyphs, width, small, level));
         }
+        pieces.clear();
+        self.line_spare = pieces;
         let content_width = non_negative(finite(
             runs.iter().map(|r| r.3).sum::<f32>() + clone_start + clone_end - hanging,
         ));
