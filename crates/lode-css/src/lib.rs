@@ -648,8 +648,8 @@ pub struct GridLanesDirection {
 
 /// `fit-tolerance` (CSS Grid 3 §4.2): how far apart two lanes may be and still count as "the
 /// same height" when an auto-placed item of a `grid-lanes` container chooses its lane. Not
-/// inherited. Layout reads it in column lanes only (row lanes lay out as block containers yet,
-/// so the property has no effect there).
+/// inherited. Layout reads it in column lanes only for now (row lanes tie by position only
+/// until part 5d-3b).
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub enum FitTolerance {
     /// `normal`: a used value of 1em (the container's own font size).
@@ -2578,7 +2578,7 @@ impl Default for ComputedStyle {
 impl ComputedStyle {
     /// Whether this is a `grid-lanes` container whose grid axis is the inline axis (column
     /// lanes): `grid-lanes-direction: column`, or `normal` unless only `grid-template-rows` has
-    /// tracks (`subgrid` counts as tracks). Row lanes are not laid out yet.
+    /// tracks (`subgrid` counts as tracks).
     pub fn is_column_lanes(&self) -> bool {
         if !matches!(self.display, Display::GridLanes | Display::InlineGridLanes) {
             return false;
@@ -2597,10 +2597,21 @@ impl ComputedStyle {
         }
     }
 
+    /// Whether this is a `grid-lanes` container whose grid axis is the block axis (row
+    /// lanes): the other way round from [`Self::is_column_lanes`]. A `grid-template-rows:
+    /// subgrid` row lanes container is not one yet (lane subgrids are not supported).
+    pub fn is_row_lanes(&self) -> bool {
+        matches!(self.display, Display::GridLanes | Display::InlineGridLanes)
+            && self.grid_rows_extra.as_deref().is_none_or(|e| !e.subgrid)
+            && !self.is_column_lanes()
+    }
+
     /// Whether the box lays its children out with the grid algorithm: `grid`, `inline-grid`, or
-    /// a `grid-lanes` container in column lanes.
+    /// a `grid-lanes` container in either lanes direction.
     pub fn is_grid_layout(&self) -> bool {
-        matches!(self.display, Display::Grid | Display::InlineGrid) || self.is_column_lanes()
+        matches!(self.display, Display::Grid | Display::InlineGrid)
+            || self.is_column_lanes()
+            || self.is_row_lanes()
     }
 
     /// Soft wrapping is allowed (`text-wrap-mode: wrap`).

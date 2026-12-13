@@ -3,7 +3,7 @@
 //! `fit-tolerance`, so the tests that use it are about the placement order alone; the tests
 //! below that set the property themselves cover the tolerance.
 
-use super::grid_tests::{gd, grid_of, item, near, px, rect, span};
+use super::grid_tests::{gd, grid_of, it, item, near, px, rect, span};
 use super::*;
 use lode_css::{
     AlignContent, AlignItems, FitTolerance, Float, Gap, GridLanesDirection, JustifyContent,
@@ -58,6 +58,88 @@ fn ties_take_the_first_run_at_or_after_the_cursor() {
     // Lanes at 10, 10, 10 all tie, the cursor is at the end, so the first lane.
     near(rect(&t, it[3]), (0.0, 10.0, 100.0, 10.0));
     assert!(approx(rect(&t, c).3, 20.0));
+}
+
+fn rows(f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
+    let mut s = gd(|s| {
+        s.display = Display::GridLanes;
+        s.width = LPA::Px(300.0);
+        s.grid_template_rows = vec![px(100.0); 3];
+        s.grid_lanes_direction = GridLanesDirection {
+            axis: LanesAxis::Row,
+            track_reverse: false,
+            fill_reverse: false,
+        };
+    });
+    f(&mut s);
+    s
+}
+
+#[test]
+fn row_lanes_put_items_in_the_row_with_the_lowest_position() {
+    let (d, c, n) = grid_of(
+        rows(|_| {}),
+        vec![
+            item(50.0, 20.0),
+            item(40.0, 30.0),
+            item(60.0, 10.0),
+            item(30.0, 25.0),
+        ],
+    );
+    let t = d.layout();
+    near(rect(&t, n[0]), (0.0, 0.0, 50.0, 20.0));
+    near(rect(&t, n[1]), (0.0, 100.0, 40.0, 30.0));
+    near(rect(&t, n[2]), (0.0, 200.0, 60.0, 10.0));
+    // The runs' positions are 50, 40 and 60; the second row is lowest, so the item stacks
+    // after the first item of that row, at x = 40.
+    near(rect(&t, n[3]), (40.0, 100.0, 30.0, 25.0));
+    // The container's height is its rows' 3 x 100.
+    near(rect(&t, c), (0.0, 0.0, 300.0, 300.0));
+}
+
+#[test]
+fn row_lanes_track_reverse_runs_the_rows_from_the_block_end() {
+    let dir = |s: &mut ComputedStyle| {
+        s.grid_template_rows = vec![px(80.0); 2];
+        s.grid_lanes_direction = GridLanesDirection {
+            axis: LanesAxis::Row,
+            track_reverse: true,
+            fill_reverse: false,
+        };
+    };
+    let (d, _, n) = grid_of(
+        rows(dir),
+        vec![item(40.0, 10.0), item(40.0, 10.0), item(40.0, 10.0)],
+    );
+    let t = d.layout();
+    // Lane 1 (the first logical row) is the bottom row, lane 2 the top one.
+    near(rect(&t, n[0]), (0.0, 80.0, 40.0, 10.0));
+    near(rect(&t, n[1]), (0.0, 0.0, 40.0, 10.0));
+    near(rect(&t, n[2]), (40.0, 80.0, 40.0, 10.0));
+}
+
+#[test]
+fn an_auto_width_item_is_as_wide_as_its_content() {
+    let (mut d, _, n) = grid_of(
+        rows(|s| s.grid_template_rows = vec![px(60.0)]),
+        vec![it(|_| {}), item(30.0, 20.0)],
+    );
+    d.text(n[0], "abc"); // 3 characters at 8px, one 19.2px line
+    let t = d.layout();
+    near(rect(&t, n[0]), (0.0, 0.0, 24.0, 19.2));
+    near(rect(&t, n[1]), (24.0, 0.0, 30.0, 20.0));
+}
+
+#[test]
+fn row_lanes_stack_a_spanning_item_after_its_row() {
+    let (d, _, n) = grid_of(
+        rows(|s| s.grid_template_rows = vec![px(40.0); 2]),
+        vec![item(30.0, 20.0), item(30.0, 20.0), item(30.0, 20.0)],
+    );
+    let t = d.layout();
+    near(rect(&t, n[0]), (0.0, 0.0, 30.0, 20.0));
+    near(rect(&t, n[1]), (0.0, 40.0, 30.0, 20.0));
+    near(rect(&t, n[2]), (30.0, 0.0, 30.0, 20.0));
 }
 
 #[test]
@@ -224,7 +306,7 @@ fn lanes_without_explicit_columns_are_one_lane() {
 }
 
 #[test]
-fn row_lanes_stay_a_block_container() {
+fn row_lanes_place_items_in_their_rows() {
     let (d, _, it) = grid_of(
         lanes(|s| {
             s.grid_template_columns = Vec::new();
@@ -233,7 +315,8 @@ fn row_lanes_stay_a_block_container() {
         heights(&[10.0, 10.0]),
     );
     let t = d.layout();
-    near(rect(&t, it[1]), (0.0, 10.0, 100.0, 10.0));
+    // The first item's row is 50 px tall: the second item stacks beside it in that row.
+    near(rect(&t, it[1]), (100.0, 0.0, 100.0, 10.0));
 }
 
 #[test]
@@ -242,11 +325,11 @@ fn the_direction_decides_the_axis() {
     assert!(s.is_column_lanes() && s.is_grid_layout());
     s.grid_template_columns = Vec::new();
     s.grid_template_rows = vec![px(10.0)];
-    assert!(!s.is_column_lanes() && !s.is_grid_layout());
+    assert!(!s.is_column_lanes() && s.is_row_lanes() && s.is_grid_layout());
     reverse(false, false)(&mut s);
-    assert!(s.is_column_lanes());
+    assert!(s.is_column_lanes() && !s.is_row_lanes());
     s.grid_lanes_direction.axis = LanesAxis::Row;
-    assert!(!s.is_column_lanes());
+    assert!(!s.is_column_lanes() && s.is_row_lanes());
 }
 
 fn finite_boxes(b: &LayoutBox) {
@@ -851,10 +934,11 @@ fn a_floated_lanes_container_sizes_and_places_like_a_float() {
     assert_eq!(rect(&t, a), (0.0, 0.0, 150.0, 20.0));
     assert_eq!(rect(&t, a0), (0.0, 0.0, 100.0, 10.0));
     assert_eq!(rect(&t, a1), (100.0, 0.0, 50.0, 20.0));
-    // A row lanes container is a block container: its items stack, 100 px wide.
-    assert_eq!(rect(&t, b), (150.0, 0.0, 100.0, 30.0));
+    // A row lanes container puts its items in its one 50 px row: the 100 px and 50 px items
+    // side by side, so the float shrinks to their 150 px.
+    assert_eq!(rect(&t, b), (150.0, 0.0, 150.0, 50.0));
     assert_eq!(rect(&t, b0), (150.0, 0.0, 100.0, 10.0));
-    assert_eq!(rect(&t, b1), (150.0, 10.0, 50.0, 20.0));
+    assert_eq!(rect(&t, b1), (250.0, 0.0, 50.0, 20.0));
 }
 
 #[test]

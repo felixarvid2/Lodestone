@@ -437,8 +437,8 @@ impl Builder<'_> {
             Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid => {
                 return self.flex_container(kind, el, style, depth);
             }
-            // A `grid-lanes` container in column lanes has grid items (row lanes: a block).
-            Display::GridLanes | Display::InlineGridLanes if style.is_column_lanes() => {
+            // A `grid-lanes` container has grid items in either lanes direction.
+            Display::GridLanes | Display::InlineGridLanes if style.is_grid_layout() => {
                 return self.flex_container(kind, el, style, depth);
             }
             Display::Table | Display::InlineTable => {
@@ -1045,8 +1045,8 @@ impl Builder<'_> {
                         // No box: the children (and `::before` / `::after`) are laid out as
                         // children of `parent`, with the contents element's inherited style.
                         Display::Contents => self.collect(c, cs, alpha, depth + 1, out),
-                        // A `grid-lanes` container is a block container for now: its lanes
-                        // are not implemented (see the roadmap).
+                        // A block-level `grid-lanes` container is a block here: this collects
+                        // inline content, and the container's own items are its children.
                         Display::Block | Display::FlowRoot | Display::GridLanes => {
                             self.push_block(c, cs, depth + 1, None, out);
                         }

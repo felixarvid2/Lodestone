@@ -1921,11 +1921,41 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   passes: `grid-lanes` 25 of 37. The other three targets already passed and stay. Not
   done: lane sizing from the final placement, and the stacking-axis lines of grid-aligned
   out-of-flow children (only the two edges exist, which are the content box edges).
-- [ ] Follow-ups from wave 40, part 5d-3: the row lanes layout (the grid axis is the block
+- [x] Follow-ups from wave 40, part 5d-3: the row lanes layout (the grid axis is the block
   axis): lanes from `grid-template-rows` / `grid-auto-rows`, stacking in the inline axis,
   `align-items` / `align-self` in the lanes, `justify-content` / `justify-self` and
   `flow-start` / `flow-end` in the stacking axis. Targets `tentative/item-placement/row-*`,
   `alignment/row-*`, `abspos/row-*`, `baseline/row-*` and
+  `track-sizing/grid-lanes-percentage-rows-indefinite-height-002`.
+  Split into parts 5d-3a to 5d-3d (the whole was too large for one run):
+- [x] Follow-ups from wave 40, part 5d-3a: row lanes core. A `grid-lanes` container whose
+  grid axis is the block axis detects as a grid container (`is_row_lanes`), generates grid
+  items, is a grid container for the box formatting context, intrinsic size, multicol and
+  paint; the lanes are the rows of the explicit grid (an auto repeat expanded against a
+  definite height, one `auto` lane without explicit rows), sized by the §11 row sizing from
+  the items measured at their own shrink-to-fit inline size. Each auto item goes into the lane
+  run with the lowest running position, ties by position only (`fit-tolerance` 0) with the
+  cursor rule, stacking after the items of the run in the inline axis at the inline start,
+  with the `column-gap` between items; `track-reverse` runs the rows from the block end,
+  `align-content` distributes the rows and a definite height sizes them, and the intrinsic
+  inline size is the widest lane run. A row lanes container with `grid-template-rows:
+  subgrid` is not row lanes yet (lane subgrids are not supported): it stays a block
+  container like before. Bounds: charged to `MAX_GRID_WORK`. Tests:
+  `lode-layout/src/tests/grid_lanes.rs` (placement, `track-reverse`, shrink-to-fit width,
+  spans, the updated box/float/direction tests) and a `lodestone` e2e test. Not yet: the
+  stacking-axis distribution (`justify-content`), item alignment (`align-items` /
+  `justify-items` / self), `fit-tolerance`, `dense`, `fill-reverse`, baselines, out-of-flow
+  static positions and percentage rows (parts 5d-3b to 5d-3d below).
+- [ ] Follow-ups from wave 40, part 5d-3b: `fit-tolerance` and `dense` in row lanes. Reads
+  `fit-tolerance` like column lanes (runs within the tolerance of the lowest position tie) and
+  `grid-auto-flow: dense` packs an item into a skipped row-run space (the `Opening` machinery
+  of the stacking axis, mirrored: openings of every lane row along the inline axis).
+- [ ] Follow-ups from wave 40, part 5d-3c: row lanes item alignment (`align-items` /
+  `align-self` in the lanes, `justify-items` / `justify-self` and `flow-start` / `flow-end`
+  in the stacking axis). Targets `alignment/row-justify-items-009`.
+- [ ] Follow-ups from wave 40, part 5d-3d: row lanes baselines, the out-of-flow static
+  position and percentage rows. Targets `baseline/row-grid-lanes-item-baseline-001`,
+  `abspos/row-grid-lanes-oof-track-reverse-003` and
   `track-sizing/grid-lanes-percentage-rows-indefinite-height-002`.
 - [ ] Follow-ups from wave 40, part 5d-4: grid lanes subgrids (`grid-template-columns` /
   `rows: subgrid` on a lanes container, subgridding a grid or a lanes container on either

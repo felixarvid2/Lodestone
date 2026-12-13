@@ -89,8 +89,11 @@
 //!   reaches the furthest last item of any lane *in the fill direction*, so `fill-reverse`
 //!   mirrors it rather than the "lowest bottom edge" of the draft (which predates a
 //!   reversed fill).
-//! - `fit-content()` is invalid at parse time, so it never reaches layout. A
-//!   `grid-lanes` container in row lanes lays out as a block container for now. The tracks of an auto repeat (and every other
+//! - `fit-content()` is invalid at parse time, so it never reaches layout. In row lanes
+//!   (the grid axis is the block axis, [`BlockLayout::layout_row_lanes`]) an item's auto
+//!   width is its shrink-to-fit width (never stretched), `fit-tolerance` ties every lane
+//!   (`dense` and `fill-reverse` are not supported yet), items stack at the inline start,
+//!   and the intrinsic inline size is the widest lane run. The tracks of an auto repeat (and every other
 //!   track of the same list) must be fixed sizes, as in the grammar. In the intrinsic sizing of
 //!   an `inline-grid` and without a definite container size an auto repeat counts once.
 //! - Subgrid (CSS Grid 2 §9) fixes the tracks of the subgridded axis to the parent's used
@@ -2463,6 +2466,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         if cs.is_column_lanes() {
             return self.layout_lanes(container, boxes, area);
         }
+        if cs.is_row_lanes() {
+            return self.layout_row_lanes(container, boxes, area);
+        }
         let cbw = area.width;
         let rtl = cs.direction == lode_css::Direction::Rtl;
         let mut setup = self.grid_setup(container, boxes, &container.abs, cs, area);
@@ -2787,6 +2793,234 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             (child_cb, rtl),
             &env,
         );
+        out
+    }
+
+    /// Lays out the items of a `grid-lanes` container in row lanes (CSS Grid 3 §4, see the
+    /// module documentation): the lanes are the rows of the explicit grid, sized like grid rows by
+    /// the items measured at their own inline size; every item goes into a lane run chosen by
+    /// [`lanes_place`] (ties by position only, `fit-tolerance` 0) and stacks after the items of
+    /// that run in the inline axis, at the inline start.
+    #[inline(never)]
+    fn layout_row_lanes<'b>(
+        &self,
+        container: &'b BoxNode,
+        boxes: &'b [BoxNode],
+        area: FlexArea,
+    ) -> FlexOutput<'b> {
+        let cs = &container.style;
+        let cbw = area.width;
+        let rtl = cs.direction == lode_css::Direction::Rtl;
+        let mut ordered: Vec<&'b BoxNode> = boxes.iter().collect();
+        ordered.sort_by_key(|b| b.style.order);
+        let col_gap = gap_px(cs.column_gap, Some(cbw));
+        let row_gap = gap_px(cs.row_gap, area.height);
+        let row_avail = area
+            .height
+            .map(non_negative)
+            .or(area
+                .max_height
+                .map(|m| non_negative(m).max(area.min_height)))
+            .or((area.min_height > 0.0).then_some(area.min_height));
+        let row_t = axis_template(
+            &cs.grid_template_rows,
+            cs.grid_rows_extra.as_deref(),
+            cs.grid_template_areas.as_deref().map(|a| (a, false)),
+            row_avail,
+            row_gap,
+        );
+        // The inline axis has no tracks: every item starts in its only implicit column. Rows are
+        // the major axis of the placement, so the items cycle through the lanes in order.
+        let col_lines = AxisLines::new(1);
+        let styles: Vec<&ComputedStyle> = ordered.iter().map(|b| &*b.style).collect();
+        let plan = place_items_capped(
+            &styles,
+            &col_lines,
+            &row_t.lines,
+            GridAutoFlow::Column,
+            MAX_GRID_TRACKS,
+        );
+        let mut lanes = plan.lead_rows + row_t.tracks.len();
+        for (&node, a) in ordered.iter().zip(&plan.areas) {
+            if matches!(
+                resolve_axis(&node.style.grid_row, &row_t.lines),
+                Axis::Definite { .. }
+            ) {
+                lanes = lanes.max(a.row + a.rows.max(1));
+            }
+        }
+        let lanes = lanes.clamp(1, MAX_GRID_TRACKS);
+        let row_defs = track_list(&row_t.tracks, &cs.grid_auto_rows, plan.lead_rows, lanes);
+        let mut work = 0usize;
+        // Each item is measured at its own inline size: the stacking axis has no tracks, so an
+        // auto width is its shrink-to-fit width, never the container's.
+        let mut items: Vec<GItem<'b>> = ordered
+            .iter()
+            .zip(&plan.areas)
+            .map(|(&node, &a)| {
+                self.grid_prepare_item(
+                    node,
+                    Area {
+                        col: 0,
+                        cols: 1,
+                        row: a.row,
+                        rows: a.rows.max(1),
+                    },
+                    cs,
+                    cbw,
+                )
+            })
+            .collect();
+        let mut row_items = Vec::with_capacity(items.len());
+        for it in &mut items {
+            it.justify = AlignItems::Start;
+            it.width = used_width(it, cbw);
+            let (size, m) = self.measure_auto(it.node, it.width, cbw, None);
+            it.natural = non_negative(size.height);
+            it.row = row_contribution(&it.node.style, it.natural, it.pv, it.margin_sum(0, 2));
+            it.measured = m;
+            row_items.push(SItem {
+                start: it.area.row,
+                span: it.area.rows,
+                c: it.row,
+            });
+        }
+        let stretch = stretches_rows(cs);
+        let (row_sizes, height) = match area.height {
+            Some(h) => {
+                let h = non_negative(h);
+                let (s, _) = size_tracks(
+                    &row_defs,
+                    &row_items,
+                    row_gap,
+                    Space::Definite(h),
+                    stretch,
+                    &mut work,
+                );
+                (s, h)
+            }
+            None => {
+                let (s, percent) = size_tracks(
+                    &row_defs,
+                    &row_items,
+                    row_gap,
+                    Space::MaxContent,
+                    stretch,
+                    &mut work,
+                );
+                let (_, total) = offsets(&s, row_gap);
+                let max = area.max_height.unwrap_or(f32::INFINITY);
+                let h = total.min(max).max(area.min_height);
+                if percent || h != total {
+                    let (s, _) = size_tracks(
+                        &row_defs,
+                        &row_items,
+                        row_gap,
+                        Space::Definite(h),
+                        stretch,
+                        &mut work,
+                    );
+                    (s, h)
+                } else {
+                    (s, h)
+                }
+            }
+        };
+        let dir = cs.grid_lanes_direction;
+        // `track-reverse` runs the lanes from the block end: the sizes are reversed here, the
+        // placement below stays in logical lane order.
+        let row_sizes = if dir.track_reverse {
+            let mut reversed = row_sizes;
+            reversed.reverse();
+            reversed
+        } else {
+            row_sizes
+        };
+        let row_pos = distributed_offsets(
+            &row_sizes,
+            row_gap,
+            distribute_of_align(cs.align_content),
+            height,
+        );
+        let mut running = vec![0.0f32; lanes];
+        let mut windows: Vec<f32> = Vec::new();
+        let mut cursor = 0usize;
+        let child_cb = ContainingBlock {
+            x: area.x,
+            width: cbw,
+            height: area.height,
+            rtl: false,
+        };
+        let mut out = FlexOutput {
+            children: Vec::with_capacity(items.len()),
+            height: non_negative(height),
+            first_baseline: None,
+            abs: Vec::new(),
+            abs_areas: vec![[None; 4]; container.abs.len()],
+        };
+        for it in &mut items {
+            if lanes == 0 {
+                break;
+            }
+            let span = it.area.rows.clamp(1, lanes);
+            let definite = matches!(
+                resolve_axis(&it.node.style.grid_row, &row_t.lines),
+                Axis::Definite { .. }
+            );
+            let start = lanes_place(
+                &running,
+                span,
+                definite.then_some(it.area.row),
+                cursor,
+                // `fit-tolerance` is not read yet (part 5d-3b): every lane ties by position.
+                0.0,
+                &mut windows,
+                &mut work,
+            );
+            let top = running[start..start + span]
+                .iter()
+                .fold(0.0f32, |m, &p| m.max(p));
+            let outer = finite(non_negative(it.width) + it.ph + it.margin_sum(1, 3));
+            for r in running.iter_mut().skip(start).take(span) {
+                *r = finite(top + outer + col_gap);
+            }
+            if !definite {
+                cursor = start + span;
+            }
+            it.area.row = if dir.track_reverse {
+                lanes - (start + span)
+            } else {
+                start
+            };
+            it.area.rows = span;
+            let Some(mut m) = it.measured.take() else {
+                continue;
+            };
+            let (ry, _) = extent(&row_sizes, &row_pos, it.area.row, span);
+            let x = if rtl {
+                finite(area.x + area.width - (top + outer))
+            } else {
+                finite(area.x + top)
+            };
+            let margin = crate::EdgeSizes {
+                top: it.margins[0].unwrap_or(0.0),
+                right: it.margins[1].unwrap_or(0.0),
+                bottom: it.margins[2].unwrap_or(0.0),
+                left: it.margins[3].unwrap_or(0.0),
+            };
+            let y = finite(area.y + ry + margin.top);
+            let old = m.layout.dimensions.margin;
+            let (dx, dy) = (x + margin.left - old.left, y - old.top);
+            translate(&mut m.layout, dx, dy);
+            for a in &mut m.abs {
+                a.shift(dx, dy);
+            }
+            m.layout.dimensions.margin = margin;
+            out.abs.append(&mut m.abs);
+            let mut layout: LayoutBox = m.layout;
+            apply_relative(&mut layout, child_cb);
+            out.children.push(layout);
+        }
         out
     }
 
@@ -3784,6 +4018,51 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // A percentage column gap cannot be resolved here and counts 0; auto repeats count 1.
         let gap = gap_px(cs.column_gap, Some(0.0));
         let (col_t, row_t) = grid_templates(cs, None, None, gap, 0.0);
+        // A row lanes container is as wide as its widest lane run: the items at their
+        // max-content widths go into the run with the lowest position, in order (definite
+        // `grid-row` starts are honoured; sizing ignores `fit-tolerance` and does not cycle the
+        // items through the lanes as placement does, a documented deviation).
+        if cs.is_row_lanes() {
+            let lanes = row_t.tracks.len().max(1);
+            let mut running = vec![0.0f32; lanes];
+            let mut windows: Vec<f32> = Vec::new();
+            let mut work = 0usize;
+            let mut cursor = 0usize;
+            let mut max = 0.0f32;
+            for node in &ordered {
+                let st = &node.style;
+                let ph = horizontal_edges(st, 0.0);
+                let m = resolve_margin(st.margin.left, 0.0).unwrap_or(0.0)
+                    + resolve_margin(st.margin.right, 0.0).unwrap_or(0.0);
+                let intr = self.content_intrinsic(node);
+                let outer = column_contribution(st, intr, ph, m).max_content;
+                let (span, definite) = match resolve_axis(&st.grid_row, &row_t.lines) {
+                    Axis::Definite { start, span } => (span, Some(start.max(0) as usize)),
+                    Axis::Auto { span } => (span, None),
+                };
+                let span = span.clamp(1, lanes);
+                let start = lanes_place(
+                    &running,
+                    span,
+                    definite,
+                    cursor,
+                    0.0,
+                    &mut windows,
+                    &mut work,
+                );
+                let top = running[start..start + span]
+                    .iter()
+                    .fold(0.0f32, |m, &p| m.max(p));
+                for r in running.iter_mut().skip(start).take(span) {
+                    *r = finite(top + outer);
+                }
+                if definite.is_none() {
+                    cursor = start + span;
+                }
+                max = max.max(top + outer);
+            }
+            return Intrinsic::new(max, max);
+        }
         let (plan, defs, _) = self.grid_plan(cs, &styles, &col_t, &row_t);
         let items: Vec<SItem> = ordered
             .iter()
