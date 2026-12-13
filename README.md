@@ -171,7 +171,8 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   lane and `align-items` / `align-self` in the stacking axis (each item's opening below it is its
   alignment space, so `stretch` grows over it), with `flow-start` / `flow-end`; an out-of-flow child's
   static position is the content box start of the stacking axis, not moved by `align-content` (with
-  `track-reverse` it is the end of the lanes axis instead); in row
+  `track-reverse` it is the end of the lanes axis instead); a row subgrid's own row is the lanes'
+  stacking row it takes, sized only by its items in that row (its whole content overflows); in row
   lanes the runs tie within the `fit-tolerance`, `dense` packs into a skipped space, `fill-reverse`
   mirrors the items from the inline end, `align-items` / `align-self` align an item in the rows it
   spans (`first baseline` shares the baseline of its start lane) and `justify-items` /

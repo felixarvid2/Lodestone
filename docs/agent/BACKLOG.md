@@ -2008,11 +2008,21 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   widths against its content box. Done (wave 56): `stretched_height` leaves such an item at
   its measured height (the row still stretches, the item is aligned in it); a unit case in
   `tests/grid_tests.rs`.
-- [ ] Follow-ups from wave 40, part 5d-4b: a grid subgrid whose parent is a column lanes
+- [x] Follow-ups from wave 40, part 5d-4b: a grid subgrid whose parent is a column lanes
   container (`grid-template-columns: subgrid` on `display: grid` inside `display:
   grid-lanes`): its own block-axis tracks from the parent's rows (the lanes' stacking
   axis) and `repeat(auto-fill, <line-names>)` in a subgrid template. Targets
   `grid-subgridded-to-grid-lanes/track-sizing/column-subgrid-auto-fill-007`.
+  Done (wave 57): `BlockLayout::lanes_subgrid_row` sizes the lanes' stacking row from the
+  row subgrid's own items per track (§11.5 through the subgrid, with
+  `subgrid_row_items` and the auto row sizing) instead of from the subgrid's whole
+  content, so the row (and the subgrid) only grows by the content of its subgridded
+  row; an item in a leading implicit row overflows and grows nothing. The final pass
+  (`grid_place_pass`) already gave the subgrid its row context, so its own layout now
+  follows a grid parent's; the test passes (`BASELINE` 829 -> 830). Numeric
+  `repeat(<integer>, <line-names>)` in a subgrid template is still invalid at parse
+  time (5d-4c and 5d-4d stay open); those declarations fall back to plain grid items,
+  which happens to render like the reference.
 - [ ] Follow-ups from wave 40, part 5d-4c: a lanes container as a row subgrid
   (`grid-template-rows: subgrid` on `display: grid-lanes` inside a grid or a lanes
   container): the lanes are the parent's rows across its span, at the parent's gap, with
