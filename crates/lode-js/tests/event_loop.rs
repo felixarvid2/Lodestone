@@ -337,6 +337,43 @@ fn run_until_idle_stops_at_the_per_run_cap() {
 }
 
 #[test]
+fn dynamic_import_rejects_once_and_leaves_no_jobs_pending() {
+    let mut l = new_loop();
+    let report = run(
+        &mut l,
+        r#"
+        var log = [];
+        for (const spec of ["./module.js", "https://a.test/m.js", "bare"]) {
+            import(spec).then(() => log.push('loaded'), e => log.push(e.name));
+        }
+        log.push('sync');
+    "#,
+    );
+    assert!(report.result.is_ok());
+    assert_eq!(log(&mut l), "sync,TypeError,TypeError,TypeError");
+    assert_eq!(l.queued_microtasks(), 0);
+    assert!(l.take_unhandled_rejections().is_empty());
+}
+
+#[test]
+fn dynamic_import_jobs_share_the_microtask_queue_cap() {
+    let mut l = EventLoop::new(
+        Limits::default(),
+        LoopLimits {
+            max_microtasks: 4,
+            ..LoopLimits::default()
+        },
+    );
+    let r = run(&mut l, "for(let i=0;i<8;i++) import('./module.js')");
+    assert_eq!(
+        r.result,
+        Err(JsError::LimitExceeded(LimitKind::MicrotaskQueue))
+    );
+    assert!(l.is_poisoned());
+    assert_eq!(l.queued_microtasks(), 0);
+}
+
+#[test]
 fn the_microtask_queue_is_capped_and_overflow_poisons() {
     let mut l = EventLoop::new(
         Limits::default(),

@@ -2256,6 +2256,9 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
 - [ ] (claude session) (tag: js-modules) Modules, the core: `<script type=module>` (always deferred,
   `async` allowed), static and dynamic `import` through the `Fetcher` with module CORS and CSP, the
   module map, cycles, and import maps. Tests for load order, cycles and errors.
+  Current boundary: `IdleModuleLoader` prevents working-directory resolution in either
+  context. Dynamic imports reject with `TypeError` under the page job limits. Replace
+  that policy only with an origin-aware loader. Module execution remains open.
 - [ ] (claude session) Frames and security: a separate script context per iframe document with
   same-origin `contentWindow`/`contentDocument`/`parent`/`top` access and cross-origin blocking,
   `sandbox` without `allow-scripts` disables scripting, `postMessage` with origin checks, and

@@ -659,3 +659,24 @@ fn a_nonce_does_not_authorize_string_compilation_or_handlers() {
         assert_eq!(mock.calls().len(), 1);
     });
 }
+
+#[test]
+fn unsupported_imports_reject_without_touching_the_classic_script_transport() {
+    big_stack(|| {
+        let mock = setup(
+            r#"
+            <script type=module src=code></script>
+            <script>
+                import("./code").catch(e=>console.log(e.name));
+                import("https://b.test/cdn").catch(e=>console.log(e.name));
+                console.log("sync");
+            </script>
+            <script src=code></script>"#,
+            "",
+        );
+        check(mock.clone(), &["sync", "TypeError", "TypeError", "ok"]);
+        let calls = mock.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1].url.as_str(), SOURCE);
+    });
+}

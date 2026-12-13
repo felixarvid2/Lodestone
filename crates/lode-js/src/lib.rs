@@ -61,6 +61,7 @@ use std::time::{Duration, Instant};
 use boa_engine::builtins::promise::PromiseState;
 use boa_engine::context::ContextBuilder;
 use boa_engine::error::{EngineError, RuntimeLimitError};
+use boa_engine::module::IdleModuleLoader;
 use boa_engine::object::builtins::JsPromise;
 use boa_engine::value::JsVariant;
 use boa_engine::{Context, JsError as BoaError, JsValue, Script, Source};
@@ -195,13 +196,24 @@ impl std::fmt::Debug for JsContext {
 impl JsContext {
     /// A fresh context with the given limits.
     pub fn new(limits: Limits) -> Self {
-        Self::with_context(Context::default(), limits, None)
+        let ctx = Self::builder()
+            .host_hooks(Rc::new(event_loop::Rejections::default()))
+            .build()
+            .expect("a default context builds");
+        Self::with_context(ctx, limits, None)
+    }
+
+    /// Boa's default can resolve imports against the embedder's working
+    /// directory. A web module loader must instead go through document URL,
+    /// CSP and CORS checks. Disable resolution explicitly in both contexts.
+    fn builder() -> ContextBuilder {
+        ContextBuilder::new().module_loader(Rc::new(IdleModuleLoader))
     }
 
     /// A context whose promise jobs go to `micro` (the event loop's bounded queue).
     pub(crate) fn with_microtasks(limits: Limits, micro: Rc<event_loop::Microtasks>) -> Self {
-        let rejections = Rc::new(event_loop::Rejections::default());
-        let ctx = ContextBuilder::new()
+        let rejections = Rc::new(event_loop::Rejections::tracking());
+        let ctx = Self::builder()
             .job_executor(micro.clone())
             .host_hooks(rejections.clone())
             .build()
@@ -559,6 +571,31 @@ mod tests {
 
     fn quick() -> JsContext {
         JsContext::new(Limits::default())
+    }
+
+    #[test]
+    fn both_context_kinds_install_the_disabled_module_loader() {
+        let c = quick();
+        let event_loop = EventLoop::new(Limits::default(), LoopLimits::default());
+        for context in [&c, event_loop.js()] {
+            assert!(
+                context
+                    .ctx
+                    .downcast_module_loader::<IdleModuleLoader>()
+                    .is_some()
+            );
+        }
+    }
+
+    #[test]
+    fn standalone_string_compilation_obeys_host_policy() {
+        let mut c = quick();
+        c.set_eval_allowed(false);
+        for src in ["eval('1')", "Function('return 2')()"] {
+            assert!(matches!(c.eval(src),Err(JsError::Thrown(m)) if m.contains("EvalError")));
+        }
+        c.set_eval_allowed(true);
+        assert_eq!(c.eval("eval('3')"), Ok(Value::Number(3.0)));
     }
 
     #[test]
