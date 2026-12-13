@@ -1263,6 +1263,43 @@ fn ellipsis_and_clamped_text_edited_and_resized() {
 }
 
 #[test]
+fn first_line_rules_and_inline_boxes_toggled_around_cached_text() {
+    // `::first-line` on and off on a paragraph and on its section, and inline boxes (an
+    // inline-block, a padded span) put around text and taken away again.
+    let html = format!(
+        "{}<body><section><p>first paragraph that wraps when narrow</p>\
+         <p><span>second</span> paragraph</p><p>third</p></section><p>after</p>",
+        style_edit_sheet(true)
+    );
+    let mut edits = vec![];
+    for (at, class) in [
+        (At("p", 0), "fline"),
+        (At("section", 0), "fline"),
+        (At("p", 0), ""),
+        (At("section", 0), "on fline"),
+        (At("section", 0), ""),
+        (At("p", 2), "fline c"),
+        (At("p", 2), "fline c"),
+        (At("p", 2), ""),
+    ] {
+        edits.push(StyleEdit::Class(at, class));
+        edits.push(StyleEdit::Text(At("p", 3), class));
+    }
+    for class in ["ib", "pad", ""] {
+        edits.push(StyleEdit::Insert(At("p", 0), class));
+        edits.push(StyleEdit::Text(At("p", 3), class));
+        edits.push(StyleEdit::Detach(At("span", 1)));
+        edits.push(StyleEdit::Wrap(At("p", 2), class));
+        edits.push(StyleEdit::Text(At("p", 3), "x"));
+        edits.push(StyleEdit::Unwrap(1));
+        edits.push(StyleEdit::Detach(At("span", 0)));
+        edits.push(StyleEdit::Insert(At("p", 1), class));
+    }
+    let run = assert_style_edits(&html, &edits);
+    assert!(run.reused > 5, "{run:?}");
+}
+
+#[test]
 #[ignore = "reproduces a stale reused text block after a lang change (Greek uppercase)"]
 fn a_lang_change_on_greek_uppercase_text() {
     // `text-transform: uppercase` drops the tonos of Greek text, which layout decides from the
