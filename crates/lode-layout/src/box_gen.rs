@@ -257,6 +257,7 @@ pub(crate) fn build_root(
         counters: RefCell::new(Counters::with_styles(styles.counter_styles().clone())),
         orders: tree_order_keys(doc, root),
         blocks,
+        spare: RefCell::new(Vec::new()),
     };
     builder.enter(root, style);
     Some(builder.block(root, style, 1))
@@ -379,7 +380,16 @@ struct Builder<'a> {
     orders: Vec<[u32; 3]>,
     /// The block cache of the previous pass (see [`build_root`]).
     blocks: Option<&'a RefCell<crate::block_cache::Store>>,
+    /// Emptied child lists of finished containers (see [`Builder::container`]): the next
+    /// container collects into one of them instead of allocating its own. At most
+    /// [`MAX_SPARE_LISTS`] lists of at most [`MAX_SPARE_CHILDREN`] slots each are kept.
+    spare: RefCell<Vec<Vec<Child>>>,
 }
+
+/// Most emptied child lists a [`Builder`] keeps for reuse.
+const MAX_SPARE_LISTS: usize = 64;
+/// Largest capacity of an emptied child list a [`Builder`] keeps for reuse.
+const MAX_SPARE_CHILDREN: usize = 4 * RESERVED_CHILDREN;
 
 impl Builder<'_> {
     /// The tree-order key of the box of element `el`.
@@ -466,15 +476,28 @@ impl Builder<'_> {
             Display::TableRow => return self.table_box(kind, el, style, depth, Level::Row),
             _ => {}
         }
-        // About one child per DOM child (more when inline elements are flattened into the list):
-        // growing the vector would move the (large) child boxes again at every doubling. Capped,
-        // so that many children without boxes (comments, `display: none`) reserve nothing large.
-        let mut children =
-            Vec::with_capacity(self.doc.children(el).take(RESERVED_CHILDREN).count());
+        // A list a finished container emptied (the borrow ends before `collect` recurses), else
+        // a new one with about one slot per DOM child (more when inline elements are flattened
+        // into the list): growing the vector would move the (large) child boxes again at every
+        // doubling. Capped, so that many children without boxes (comments, `display: none`)
+        // reserve nothing large.
+        let spare = self.spare.borrow_mut().pop();
+        let mut children = spare.unwrap_or_else(|| {
+            Vec::with_capacity(self.doc.children(el).take(RESERVED_CHILDREN).count())
+        });
         if !self.control_children(el, style, &mut children) {
             self.collect(el, style, 1.0, depth, &mut children);
         }
-        let (mut content, abs) = group(children, style, self.doc);
+        let (mut content, abs) = group_from(&mut children, style, self.doc);
+        // `group_from` emptied the list: keep it for the next container.
+        let mut spare = self.spare.borrow_mut();
+        if children.is_empty()
+            && children.capacity() <= MAX_SPARE_CHILDREN
+            && spare.len() < MAX_SPARE_LISTS
+        {
+            spare.push(children);
+        }
+        drop(spare);
         crate::first_letter::apply(self.doc, self.styles, el, &mut content);
         let first_line = crate::first_line::apply(self.doc, self.styles, el, &mut content);
         BoxNode {
@@ -1659,21 +1682,29 @@ fn insert_inside_marker(b: &mut BoxNode, item: InlineItem) {
 /// Turns a mixed child list into block content, wrapping inline runs in
 /// anonymous blocks when there are block siblings. Out of line to keep the
 /// recursive frames small.
-#[inline(never)]
 fn group(
-    children: Vec<Child>,
+    mut children: Vec<Child>,
+    style: &ComputedStyle,
+    doc: &Document,
+) -> (BoxContent, Vec<AbsChild>) {
+    group_from(&mut children, style, doc)
+}
+
+/// [`group`] that takes the children out of `children`, leaving the list empty (with its
+/// allocation) for reuse.
+#[inline(never)]
+fn group_from(
+    children: &mut Vec<Child>,
     style: &ComputedStyle,
     doc: &Document,
 ) -> (BoxContent, Vec<AbsChild>) {
     let mut abs: Vec<AbsChild> = Vec::new();
-    let children = if children.iter().any(|c| matches!(c, Child::Table(..))) {
-        wrap_in_tables(children, style, doc)
-    } else {
-        children
-    };
+    if children.iter().any(|c| matches!(c, Child::Table(..))) {
+        *children = wrap_in_tables(std::mem::take(children), style, doc);
+    }
     if !children.iter().any(|c| matches!(c, Child::Block(_))) {
         let mut items = Vec::with_capacity(children.len());
-        for c in children {
+        for c in children.drain(..) {
             match c {
                 Child::Inline(i) => items.push(i),
                 Child::Abs(node) => {
@@ -1694,7 +1725,7 @@ fn group(
     // growing the vector would move the (large) boxes again at every doubling.
     let mut blocks = Vec::with_capacity({
         let (mut n, mut in_run) = (0, false);
-        for c in &children {
+        for c in children.iter() {
             match c {
                 Child::Block(_) => (n, in_run) = (n + 1, false),
                 Child::Inline(_) if !in_run => (n, in_run) = (n + 1, true),
@@ -1746,7 +1777,7 @@ fn group(
             inline_relative: None,
         });
     };
-    for c in children {
+    for c in children.drain(..) {
         match c {
             Child::Inline(i) => run.push(i),
             Child::Block(mut b) => {
