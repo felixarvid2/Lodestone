@@ -1352,6 +1352,7 @@ dependencies = [
  "lode-css",
  "lode-dom",
  "lode-html",
+ "serde_json",
  "url",
 ]
 

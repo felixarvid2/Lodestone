@@ -47,6 +47,7 @@
 pub mod console;
 pub mod dom;
 pub mod event_loop;
+pub mod modules;
 
 pub use console::ConsoleLevel;
 pub use dom::cssom::{LayoutError, LayoutHost, LayoutSlot, Pseudo};
@@ -61,7 +62,6 @@ use std::time::{Duration, Instant};
 use boa_engine::builtins::promise::PromiseState;
 use boa_engine::context::ContextBuilder;
 use boa_engine::error::{EngineError, RuntimeLimitError};
-use boa_engine::module::IdleModuleLoader;
 use boa_engine::object::builtins::JsPromise;
 use boa_engine::value::JsVariant;
 use boa_engine::{Context, JsError as BoaError, JsValue, Script, Source};
@@ -182,6 +182,8 @@ pub struct JsContext {
     /// Promises rejected without a handler (only under an [`EventLoop`]).
     rejections: Option<Rc<event_loop::Rejections>>,
     pub(crate) dom: Option<Rc<dom::Shared>>,
+    /// The module loader (see the `modules` module); shared with Boa.
+    modules: Rc<modules::WebModuleLoader>,
 }
 
 impl std::fmt::Debug for JsContext {
@@ -196,29 +198,32 @@ impl std::fmt::Debug for JsContext {
 impl JsContext {
     /// A fresh context with the given limits.
     pub fn new(limits: Limits) -> Self {
-        let ctx = Self::builder()
+        let modules = Rc::new(modules::WebModuleLoader::new(limits));
+        let ctx = Self::builder(&modules)
             .host_hooks(Rc::new(event_loop::Rejections::default()))
             .build()
             .expect("a default context builds");
-        Self::with_context(ctx, limits, None)
+        Self::with_context(ctx, limits, None, modules)
     }
 
-    /// Boa's default can resolve imports against the embedder's working
-    /// directory. A web module loader must instead go through document URL,
-    /// CSP and CORS checks. Disable resolution explicitly in both contexts.
-    fn builder() -> ContextBuilder {
-        ContextBuilder::new().module_loader(Rc::new(IdleModuleLoader))
+    /// Boa's default can resolve imports against the embedder's working directory. A web module
+    /// loader must instead go through the document URL, CSP and CORS checks, so both context
+    /// kinds get [`modules::WebModuleLoader`], which only loads sources the host fetched and,
+    /// without a resolver from the host, refuses every import.
+    fn builder(modules: &Rc<modules::WebModuleLoader>) -> ContextBuilder {
+        ContextBuilder::new().module_loader(modules.clone())
     }
 
     /// A context whose promise jobs go to `micro` (the event loop's bounded queue).
     pub(crate) fn with_microtasks(limits: Limits, micro: Rc<event_loop::Microtasks>) -> Self {
         let rejections = Rc::new(event_loop::Rejections::tracking());
-        let ctx = Self::builder()
+        let modules = Rc::new(modules::WebModuleLoader::new(limits));
+        let ctx = Self::builder(&modules)
             .job_executor(micro.clone())
             .host_hooks(rejections.clone())
             .build()
             .expect("a default context builds");
-        let mut js = Self::with_context(ctx, limits, Some(micro));
+        let mut js = Self::with_context(ctx, limits, Some(micro), modules);
         js.rejections = Some(rejections);
         js
     }
@@ -227,6 +232,7 @@ impl JsContext {
         mut ctx: Context,
         limits: Limits,
         micro: Option<Rc<event_loop::Microtasks>>,
+        modules: Rc<modules::WebModuleLoader>,
     ) -> Self {
         let rt = ctx.runtime_limits_mut();
         rt.set_loop_iteration_limit(limits.loop_iteration_limit);
@@ -239,7 +245,85 @@ impl JsContext {
             micro,
             rejections: None,
             dom: None,
+            modules,
         }
+    }
+
+    /// Turns module loading on: `resolver` resolves a specifier against its referrer's URL (the
+    /// page's import map and URL rules), `base` is the URL classic scripts and event handlers
+    /// import from.
+    pub fn set_module_resolver(&mut self, base: &str, resolver: modules::Resolver) {
+        self.modules.set_resolver(base.to_owned(), resolver);
+    }
+
+    /// Whether [`JsContext::set_module_resolver`] was called.
+    pub fn has_module_resolver(&self) -> bool {
+        self.modules.has_resolver()
+    }
+
+    /// Sets the URL classic scripts and event handlers import from (the document's base URL).
+    pub fn set_module_base(&mut self, base: &str) {
+        self.modules.set_base(base.to_owned());
+    }
+
+    /// Adds the fetched source of the module at `url` to the module map (the first source added
+    /// for a URL stays). The host adds inline module scripts under keys of its own.
+    pub fn add_module_source(&mut self, url: &str, source: &str) {
+        self.modules.add_source(url, source);
+    }
+
+    /// Whether the module map has a source for `url`.
+    pub fn has_module_source(&self, url: &str) -> bool {
+        self.modules.has_source(url)
+    }
+
+    /// Resolves `specifier` as imported by the module or document at `base` (the host's
+    /// resolver), for the host's own graph fetching.
+    pub fn resolve_module_specifier(&self, base: &str, specifier: &str) -> Result<String, String> {
+        self.modules.resolve(base, specifier)
+    }
+
+    /// Loads, links and evaluates the module graph whose root is the source added under `key`,
+    /// with `meta_url` as the root's `import.meta.url` and the base of its imports. Promise jobs
+    /// are drained afterwards under the same limits as [`JsContext::eval`]. A module whose
+    /// top-level `await` is still pending is not an error. A failed load, link or evaluation is
+    /// returned (and its promise is marked handled, so it is not also an unhandled rejection).
+    ///
+    /// Module bodies run to completion in one call: the loop-iteration, recursion and stack
+    /// limits apply, but the wall-clock deadline is only checked between promise jobs.
+    pub fn eval_module(&mut self, key: &str, meta_url: &str) -> Result<(), JsError> {
+        let result = self.eval_module_inner(key, meta_url);
+        self.set_current_script(None);
+        if let Some(d) = &self.dom {
+            dom::host::abort(d);
+        }
+        result
+    }
+
+    fn eval_module_inner(&mut self, key: &str, meta_url: &str) -> Result<(), JsError> {
+        if self.poisoned {
+            return Err(JsError::Poisoned);
+        }
+        self.set_current_script(None);
+        let module = self
+            .modules
+            .module(key, meta_url, &mut self.ctx)
+            .map_err(convert_error)?;
+        let deadline = self.limits.deadline.map(|d| Instant::now() + d);
+        let promise = module.load_link_evaluate(&mut self.ctx);
+        let drained = self.drain_jobs(deadline);
+        let result = match promise.state() {
+            PromiseState::Rejected(reason) => {
+                let handled =
+                    boa_engine::NativeFunction::from_fn_ptr(|_, _, _| Ok(JsValue::undefined()))
+                        .to_js_function(self.ctx.realm());
+                let _ = promise.catch(handled, &mut self.ctx);
+                Err(convert_error(BoaError::from_opaque(reason)))
+            }
+            _ => Ok(()),
+        };
+        drained?;
+        result
     }
 
     /// The messages of the promises that are rejected and still have no handler, oldest first,
@@ -574,16 +658,17 @@ mod tests {
     }
 
     #[test]
-    fn both_context_kinds_install_the_disabled_module_loader() {
+    fn both_context_kinds_install_the_web_module_loader() {
         let c = quick();
         let event_loop = EventLoop::new(Limits::default(), LoopLimits::default());
         for context in [&c, event_loop.js()] {
             assert!(
                 context
                     .ctx
-                    .downcast_module_loader::<IdleModuleLoader>()
+                    .downcast_module_loader::<modules::WebModuleLoader>()
                     .is_some()
             );
+            assert!(!context.has_module_resolver());
         }
     }
 
