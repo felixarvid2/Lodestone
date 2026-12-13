@@ -171,15 +171,15 @@ viewport, fully opaque, `document_height()` finite and >= 0, `scroll_y()` within
 
 - Stable driver (grammar-aware generators plus byte mutation of `tests/fixtures` and
   `tests/reftests`; catches panics; flags inputs slower than 2 s):
-  `cargo run --release -p lode-fuzz -- <html|css|style_attr|pipeline|decode|data_url|image_decode|woff2|sniff|redirects|url_policy|http_headers|csp|script|all> --iterations 20000 --seed 1`
+  `cargo run --release -p lode-fuzz -- <html|xhtml|css|style_attr|pipeline|restyle|decode|data_url|image_decode|woff2|sniff|redirects|url_policy|http_headers|csp|script|all> --iterations 20000 --seed 1`
   (also `--max-len`, `--slow-ms`, `--artifacts`). A failing input is written to
   `fuzz/artifacts/<target>/` and the exit code is non-zero. `--replay FILE` (repeatable) runs saved
   inputs once each and prints the time per input, which separates a real slow input from a
   machine that was busy when it was flagged. CI runs this as `fuzz-smoke`.
 - libFuzzer (coverage-guided, needs nightly and `cargo install cargo-fuzz --locked`). The root
   `rust-toolchain.toml` pins stable, so name nightly explicitly:
-  `cd fuzz && cargo +nightly fuzz run html -- -max_total_time=60` (targets: `html`, `css`,
-  `style_attr`, `pipeline`). CI runs this as `fuzz-libfuzzer`.
+  `cd fuzz && cargo +nightly fuzz run script -- -max_total_time=60`.
+  The `fuzz-libfuzzer` job in `.github/workflows/ci.yml` lists the targets it runs.
 - The generators cover the newer features too: `calc()`/`min()`/`max()`/`clamp()` (including
   division by zero and overflow), `var()` chains and cycles, `@media` queries and nesting,
   `:is()`/`:not()`/`+`/`~` selectors, `border-radius`, `opacity`, `overflow`, `position` offsets,
@@ -196,11 +196,11 @@ and form values with dispatched events, microtasks, and timers on a simulated cl
 It checks callback counts, checkbox state, queue limits, tree links and reachability after
 collection. Only the document wrapper and its pin should remain. Run
 `cargo run --release -p lode-fuzz -- script --iterations 20000 --seed 1` or use `all`.
-A matching libFuzzer target is available locally. Its inclusion in the nightly CI job is pending.
+CI also runs the matching libFuzzer target on nightly for 60 seconds.
 
 Image decoding has the `image_decode` target (`lode_fuzz::fuzz_image_decode`: PNG, JPEG, GIF and WebP
 under small limits, checking that a success matches the probed size and is premultiplied), seeded
-with 1x1 images and signature-prefixed noise. CI's libFuzzer list needs `image_decode` added.
+with 1x1 images and signature-prefixed noise. Both CI drivers include `image_decode`.
 
 Networking targets (phase 6 M3.12), each with a structure-aware generator in `crates/lode-fuzz/src/generate.rs`
 (inputs use the length-prefixed byte format of `lode_fuzz::wire`, so any byte string is valid) and checks beyond
