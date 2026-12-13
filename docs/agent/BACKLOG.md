@@ -2023,11 +2023,42 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   `repeat(<integer>, <line-names>)` in a subgrid template is still invalid at parse
   time (5d-4c and 5d-4d stay open); those declarations fall back to plain grid items,
   which happens to render like the reference.
-- [ ] Follow-ups from wave 40, part 5d-4c: a lanes container as a row subgrid
+- [x] Follow-ups from wave 40, part 5d-4c: a lanes container as a row subgrid
   (`grid-template-rows: subgrid` on `display: grid-lanes` inside a grid or a lanes
   container): the lanes are the parent's rows across its span, at the parent's gap, with
   the merged line names, and its items contribute to the parent's rows per track (§11.5
   through the subgrid). Targets
+  `grid-lanes-subgridded-to-grid-lanes/line-names/row-line-names-004`.
+  Split after an attempt (wave 58) into 5d-4c-1 and 5d-4c-2 below. The subgrid itself
+  lays out (the lanes, the parent's gap, the merged names, the per-track contributions,
+  the intrinsic width from its widest lane run) and `row-line-names-004`'s test and
+  reference then render the same. But `display: grid` subgrids with a row lanes parent
+  must take the parent's rows too (the target's reference is a `display: grid` subgrid),
+  and once every subgrid has real rows,
+  `row-auto-placed-subgrid-standalone-columns-001` renders its 2 px auto column and its
+  row/column stretches, which a `grid-lanes` stacking axis does not apply: the case
+  regresses by 2 px on each stacking-axis `stretch` (the reference stretches an auto
+  width into its lane, the lanes layout keeps the item's content width). 5d-4c-1 must
+  land first.
+- [ ] Follow-ups from wave 40, part 5d-4c-1: `stretch` in the stacking axis of a
+  `grid-lanes` container (CSS Grid 3 §6.4, Box Alignment 3 §5.2): `justify-items: normal`
+  / `stretch` and `justify-self: stretch` grow an auto-sized item through its alignment
+  space (the [`Opening`] after it, the last one reaching the inline content end, also in
+  `fill-reverse`) up to its `min-width` / `max-width`. In row lanes this is the inline
+  (width) axis, so the item is laid out again at the stretched width; the sizing already
+  reads the item's content width, so the case that needs it is a subgrid whose items
+  stretch. Targets the 2 px `row-auto-placed-subgrid-standalone-columns-001` needs from
+  its `.outer`, `.middle` and `.inner`. `stretch` in the stacking axis is not supported
+  today (the row and column lanes docs say so).
+- [ ] Follow-ups from wave 40, part 5d-4c-2: a lanes container as a row subgrid (as
+  5d-4c above, after 5d-4c-1). A `grid-lanes` container with `grid-template-rows:
+  subgrid` becomes row lanes (`is_row_lanes` counts a subgrid template as tracks), takes
+  the parent's rows through `SubgridContext` at both the measuring and the final pass,
+  sizes its lanes from them without `align-content`, keeps its own `track-reverse` from
+  moving them, gets its items' per-track contributions below
+  (`subgrid_lanes_row_items`), and its intrinsic width places its items into its span of
+  lanes so it is as wide as its widest lane run. A `display: grid` subgrid with a row
+  lanes parent takes the parent's rows in the final pass too. Targets
   `grid-lanes-subgridded-to-grid-lanes/line-names/row-line-names-004`.
 - [ ] Follow-ups from wave 40, part 5d-4d: `repeat(auto-fill, ...)` / `repeat(auto-fit,
   ...)` with intrinsic lane sizes in a lanes container: the number of repetitions that fit
