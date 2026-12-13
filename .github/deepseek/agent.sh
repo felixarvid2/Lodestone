@@ -92,3 +92,13 @@ echo "$status" >"$AGENT_OUT/status"
 git add -A
 git diff --cached --binary "$BASE_SHA" >"$AGENT_OUT/change.patch"
 echo "status: $status, patch bytes: $(wc -c <"$AGENT_OUT/change.patch")"
+
+# A session can return success after reverting its work. There is no patch
+# for the publisher to close, so surface the failure here. The workflow still
+# uploads the diagnostics under always() and waits for the regular schedule.
+if [ ! -s "$AGENT_OUT/change.patch" ] && [ -n "${FORCED_TASK:-}${NEXT_TASK:-}" ]; then
+  reason="The assigned task produced no patch. No PR was opened. See the agent-out artifact."
+  echo "$reason" >>"$AGENT_OUT/checks.md"
+  echo "::error::$reason"
+  exit 1
+fi

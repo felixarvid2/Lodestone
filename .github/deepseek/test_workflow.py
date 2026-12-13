@@ -85,8 +85,8 @@ class WorkflowTest(unittest.TestCase):
     def git(self, *args):
         return self.command("git", *args)
 
-    def agent(self, expected):
-        self.command("bash", TOOLS / "agent.sh")
+    def agent(self, expected, *, ok=True):
+        self.command("bash", TOOLS / "agent.sh", ok=ok)
         self.assertEqual((self.out / "status").read_text().strip(), expected)
 
     def publish(self, ok):
@@ -113,8 +113,24 @@ class WorkflowTest(unittest.TestCase):
 
     def test_turn_limit_even_on_zero_exit(self):
         self.stub("claude", """echo '{"type":"result","subtype":"error_max_turns","is_error":false}'""")
-        self.agent("failed")
+        self.agent("failed", ok=False)
         self.assertIn("without a successful result", (self.out / "checks.md").read_text())
+
+    def test_reverted_task_fails_without_checking_main_or_spending_a_repair(self):
+        self.env["AGENT_REPAIR_ROUNDS"] = "2"
+        with (self.bin / "claude").open("a") as script:
+            script.write("git restore docs/agent/BACKLOG.md\n")
+        self.agent("failed", ok=False)
+        self.assertEqual((self.out / "change.patch").read_bytes(), b"")
+        self.assertEqual(len((self.out / "agent-exits.txt").read_text().splitlines()), 1)
+        checks = (self.out / "checks.md").read_text()
+        self.assertIn("assigned task produced no patch", checks)
+        self.assertNotIn("ok: checks", checks)
+
+    def test_empty_patch_for_escalated_task_fails_too(self):
+        self.env["FORCED_TASK"] = self.env.pop("NEXT_TASK")
+        self.stub("claude", """echo '{"type":"result","subtype":"success","is_error":false}'""")
+        self.agent("failed", ok=False)
 
     def test_repair_needs_its_own_result(self):
         self.env["AGENT_REPAIR_ROUNDS"] = "1"
