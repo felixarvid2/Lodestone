@@ -1686,3 +1686,211 @@ pub fn csp(rng: &mut Rng) -> Vec<u8> {
     w.u8(rng.below(4) as u8);
     w.0
 }
+
+/// The style sheet of [`relayout_doc`] documents: a class per property that the incremental
+/// layout has to notice (text transforms, `white-space`, floats, `display: contents`, generated
+/// content, opacity, inline formatting, first-letter and first-line styles, `:lang()`), plus
+/// geometry that moves blocks around (margins, widths, positioning).
+pub const RELAYOUT_CSS: &str = "
+body { margin: 2px; line-height: 1.3; font-size: 14px }
+p { margin: 1.1px 0 -0.4px }
+section, article { margin: 2px 1px; padding: 1.5px }
+li { margin: 0.5px 0 }
+.up { text-transform: uppercase } .cap { text-transform: capitalize }
+.low { text-transform: lowercase } .fw { text-transform: full-width }
+.pre { white-space: pre } .pw { white-space: pre-wrap } .nw { white-space: nowrap }
+.pl { white-space: pre-line } .bs { white-space: break-spaces }
+.fl { float: left; width: 31px } .fr { float: right; width: 22% } .clr { clear: both }
+.dc { display: contents } .ib { display: inline-block; width: 41px } .il { display: inline }
+.blk { display: block } .none { display: none } .li { display: list-item }
+.op { opacity: .5 } .op0 { opacity: 0 }
+.bef::before { content: \"B \" } .aft::after { content: \" \" attr(title) \" A\" }
+.q::before { content: open-quote } .q::after { content: close-quote }
+.cnt { counter-increment: n } .cnt::before { content: counter(n) \". \" }
+.big { font-size: 19px } .sm { font-size: 11.5px } .ls { letter-spacing: 1.5px }
+.ws { word-spacing: 3.25px } .ti { text-indent: 7.5px } .ctr { text-align: center }
+.jus { text-align: justify } .rtl { direction: rtl } .hy { hyphens: auto }
+.pad { padding: 2.5px 1px } .w { width: 60% } .nar { width: 47px } .mb { margin-bottom: 6.5px }
+.abs { position: absolute; top: 3px; left: 5px } .rel { position: relative; top: 1.5px }
+.flt::first-letter { font-size: 150%; float: left }
+.ul { text-decoration: underline } .sh { text-shadow: 1px 1px red }
+:lang(tr) { word-spacing: 2px } :lang(de) .up { letter-spacing: 1px } :lang(el) { color: navy }
+[title] { margin-left: 1.5px }
+";
+
+/// The classes [`RELAYOUT_CSS`] defines.
+pub const RELAYOUT_CLASSES: &[&str] = &[
+    "up", "cap", "low", "fw", "pre", "pw", "nw", "pl", "bs", "fl", "fr", "clr", "dc", "ib", "il",
+    "blk", "none", "li", "op", "op0", "bef", "aft", "q", "cnt", "big", "sm", "ls", "ws", "ti",
+    "ctr", "jus", "rtl", "hy", "pad", "w", "nar", "mb", "abs", "rel", "flt", "fln", "ul", "sh",
+];
+
+/// Words for [`relayout_text`]: case mappings that depend on the language or change the length
+/// (`ß`, the dotted and dotless i, ligatures), collapsible and preserved white space, soft
+/// hyphens, right-to-left and combining text.
+const RELAYOUT_WORDS: &[&str] = &[
+    "hello",
+    "world",
+    "a",
+    "lorem ipsum dolor",
+    "straße",
+    "istanbul ılık İi",
+    "ﬁne ﬂow",
+    "  two  spaces ",
+    "line\nbreak",
+    "\ttab",
+    "super\u{ad}cali\u{ad}fragi\u{ad}listic",
+    "supercalifragilisticexpialidocious",
+    "שלום 12",
+    "A\u{301}e\u{301}",
+    "日本語",
+    "x-y-z",
+    "\u{a0}nbsp\u{a0}",
+];
+
+/// Greek with the tonos, which `text-transform: uppercase` drops in `lang=el` text only.
+const GREEK_WORDS: &[&str] = &["άλφα ώρα", "Ήλιος ποτέ", "ΐ ϊ ό"];
+
+/// A short text for [`relayout_doc`]; `greek` allows Greek with the tonos.
+pub fn relayout_text(rng: &mut Rng, greek: bool) -> String {
+    let mut s = String::new();
+    for i in 0..1 + rng.below(3) {
+        if i > 0 {
+            s.push(' ');
+        }
+        if greek && rng.chance(25) {
+            s.push_str(rng.pick(GREEK_WORDS));
+        } else {
+            s.push_str(rng.pick(RELAYOUT_WORDS));
+        }
+    }
+    s
+}
+
+/// One or two classes of [`RELAYOUT_CLASSES`], or none.
+pub fn relayout_class(rng: &mut Rng) -> String {
+    match rng.below(5) {
+        0 => String::new(),
+        1 => format!(
+            "{} {}",
+            rng.pick(RELAYOUT_CLASSES),
+            rng.pick(RELAYOUT_CLASSES)
+        ),
+        _ => (*rng.pick(RELAYOUT_CLASSES)).to_owned(),
+    }
+}
+
+fn relayout_open(rng: &mut Rng, out: &mut String, tag: &str, langs: &[&str]) {
+    out.push('<');
+    out.push_str(tag);
+    if rng.chance(55) {
+        out.push_str(" class=\"");
+        out.push_str(&relayout_class(rng));
+        out.push('"');
+    }
+    if rng.chance(15) {
+        out.push_str(" lang=");
+        out.push_str(rng.pick(langs));
+    }
+    if rng.chance(8) {
+        out.push_str(" title=t");
+    }
+    out.push('>');
+}
+
+/// A document for differential layout tests: the [`RELAYOUT_CSS`] sheet and a body of a few
+/// blocks, mostly plain text paragraphs (the blocks the layout cache reuses) between nested
+/// sections, inline formatting, floats, lists, `display: contents` wrappers and generated
+/// content. At most about 60 elements. `langs` are the `lang` values to use; `greek` allows
+/// Greek text with the tonos (see [`relayout_text`]).
+pub fn relayout_doc(rng: &mut Rng, langs: &[&str], greek: bool) -> String {
+    let mut s = String::from("<!DOCTYPE html><style>");
+    s.push_str(RELAYOUT_CSS);
+    // A `::first-line` rule turns the incremental restyle off for the whole document: only
+    // in some documents, so that most edits take the incremental paths.
+    if rng.chance(15) {
+        s.push_str(".fln::first-line { letter-spacing: 2px }");
+    }
+    s.push_str("</style><body");
+    if rng.chance(30) {
+        s.push_str(" lang=");
+        s.push_str(rng.pick(langs));
+    }
+    s.push('>');
+    for _ in 0..2 + rng.below(6) {
+        relayout_block(rng, &mut s, langs, greek, 2);
+    }
+    s
+}
+
+fn relayout_block(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool, depth: u32) {
+    match rng.below(if depth == 0 { 4 } else { 9 }) {
+        // Plain text paragraphs, the common case and what the cache reuses.
+        0..=2 => {
+            relayout_open(rng, s, "p", langs);
+            s.push_str(&relayout_text(rng, greek));
+            s.push_str("</p>");
+        }
+        3 => {
+            // Inline formatting.
+            relayout_open(rng, s, "p", langs);
+            s.push_str(&relayout_text(rng, greek));
+            for _ in 0..1 + rng.below(2) {
+                s.push(' ');
+                let tag = *rng.pick(&["span", "b", "em", "span"]);
+                relayout_open(rng, s, tag, langs);
+                s.push_str(&relayout_text(rng, greek));
+                s.push_str("</");
+                s.push_str(tag);
+                s.push_str("> ");
+                s.push_str(&relayout_text(rng, greek));
+            }
+            s.push_str("</p>");
+        }
+        4..=5 => {
+            let tag = *rng.pick(&["section", "div", "article", "div"]);
+            relayout_open(rng, s, tag, langs);
+            for _ in 0..1 + rng.below(4) {
+                relayout_block(rng, s, langs, greek, depth - 1);
+            }
+            s.push_str("</");
+            s.push_str(tag);
+            s.push('>');
+        }
+        6 => {
+            // A float and the text that flows around it.
+            let (open, close) = *rng.pick(&[
+                ("<div class=fl>", "</div>"),
+                ("<div class=fr>", "</div>"),
+                ("<span class=fl>", "</span>"),
+            ]);
+            s.push_str(open);
+            s.push_str(&relayout_text(rng, greek));
+            s.push_str(close);
+            relayout_open(rng, s, "p", langs);
+            s.push_str(&relayout_text(rng, greek));
+            s.push_str("</p>");
+        }
+        7 => {
+            relayout_open(rng, s, "ul", langs);
+            for _ in 0..1 + rng.below(3) {
+                relayout_open(rng, s, "li", langs);
+                s.push_str(&relayout_text(rng, greek));
+                s.push_str("</li>");
+            }
+            s.push_str("</ul>");
+        }
+        _ => {
+            // A `display: contents` wrapper or generated content around plain paragraphs.
+            s.push_str(rng.pick(&[
+                "<div class=dc>",
+                "<div class=bef>",
+                "<div class=\"aft q\" title=t>",
+            ]));
+            for _ in 0..1 + rng.below(3) {
+                relayout_block(rng, s, langs, greek, depth - 1);
+            }
+            s.push_str("</div>");
+        }
+    }
+}
