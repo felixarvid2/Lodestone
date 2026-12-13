@@ -350,13 +350,20 @@ struct Face {
     /// Coverage cache: sorted, merged, inclusive codepoint ranges that map to a real glyph.
     /// Built on first use (the ASCII fast path never needs it).
     coverage: OnceLock<Vec<(u32, u32)>>,
-    /// Shaping plans built for this face (see [`Face::plan`]), at most [`MAX_SHAPE_PLANS`].
+    /// Shaping plans built for this face (see [`Face::plan`]), most recently used first, at
+    /// most [`MAX_SHAPE_PLANS`].
     plans: Mutex<Vec<Arc<harfrust::ShapePlan>>>,
+    /// Whether plans are kept. Only for the bundled and system fonts: a plan's size follows the
+    /// font's lookup lists, which a web font controls (one listing every lookup in every
+    /// feature makes each plan megabytes), and the number of kept plans is all the cap bounds.
+    keep_plans: bool,
 }
 
 /// Most shaping plans kept per face. A plan depends on the direction, script, language and
 /// features of a run, so a page has a handful per face; `font-feature-settings` lets a page ask
-/// for more, which are then built for each run and not kept.
+/// for more. The least recently used plan makes room, so runs that keep asking for other
+/// features (from any page: the bundled and system faces are shared) cannot take every place
+/// for good.
 const MAX_SHAPE_PLANS: usize = 32;
 
 impl Face {
@@ -372,7 +379,15 @@ impl Face {
             units_per_em: if upem > 0.0 { upem } else { 1000.0 },
             coverage: OnceLock::new(),
             plans: Mutex::new(Vec::new()),
+            keep_plans: true,
         })
+    }
+
+    /// The face of an untrusted (web) font: its shaping plans are built per run and not kept
+    /// (see [`Face::keep_plans`]).
+    pub(crate) fn untrusted(mut self) -> Face {
+        self.keep_plans = false;
+        self
     }
 
     /// The shaping plan for a run with these properties: building one compiles the font's
@@ -386,22 +401,29 @@ impl Face {
         language: Option<&harfrust::Language>,
         features: &[harfrust::Feature],
     ) -> Arc<harfrust::ShapePlan> {
+        let build = || {
+            Arc::new(harfrust::ShapePlan::new(
+                &self.font, direction, script, language, features,
+            ))
+        };
+        if !self.keep_plans {
+            return build();
+        }
         let key = harfrust::ShapePlanKey::new(&self.font, script, direction)
             .language(language)
             .features(features);
-        if let Ok(plans) = self.plans.lock()
-            && let Some(plan) = plans.iter().find(|p| key.matches(p))
+        if let Ok(mut plans) = self.plans.lock()
+            && let Some(i) = plans.iter().position(|p| key.matches(p))
         {
-            return Arc::clone(plan);
+            // Most recently used first.
+            plans[..=i].rotate_right(1);
+            return Arc::clone(&plans[0]);
         }
         // Built without the lock held.
-        let plan = Arc::new(harfrust::ShapePlan::new(
-            &self.font, direction, script, language, features,
-        ));
-        if let Ok(mut plans) = self.plans.lock()
-            && plans.len() < MAX_SHAPE_PLANS
-        {
-            plans.push(Arc::clone(&plan));
+        let plan = build();
+        if let Ok(mut plans) = self.plans.lock() {
+            plans.truncate(MAX_SHAPE_PLANS - 1);
+            plans.insert(0, Arc::clone(&plan));
         }
         plan
     }
@@ -1483,6 +1505,27 @@ mod tests {
         let face = ctx.face(FontId(0)).unwrap();
         let kept = face.plans.lock().unwrap().len();
         assert_eq!(kept, MAX_SHAPE_PLANS);
+        // The least recently used plan makes room: a plan in use survives a flood of others.
+        let hot = [(*b"kern", 1)];
+        let tag = |i: u32| {
+            let n = i.to_be_bytes();
+            [
+                b'x',
+                b'a' + n[2] % 26,
+                b'a' + n[3] / 26 % 26,
+                b'a' + n[3] % 26,
+            ]
+        };
+        ctx.shape_features(FontId(0), 16.0, "hot", false, &hot);
+        let hot_plan = Arc::clone(&face.plans.lock().unwrap()[0]);
+        for i in 0..(4 * MAX_SHAPE_PLANS as u32) {
+            ctx.shape_features(FontId(0), 16.0, "junk", false, &[(tag(i), 1)]);
+            ctx.shape_features(FontId(0), 16.0, "hot", false, &hot);
+        }
+        let plans = face.plans.lock().unwrap();
+        assert_eq!(plans.len(), MAX_SHAPE_PLANS);
+        assert!(Arc::ptr_eq(&plans[0], &hot_plan));
+        drop(plans);
         // Kerning on and off really are different plans with different glyphs.
         let on = ctx.shape_features(FontId(0), 16.0, "AVATAR", false, &[(*b"kern", 1)]);
         let off = ctx.shape_features(FontId(0), 16.0, "AVATAR", false, &[(*b"kern", 0)]);

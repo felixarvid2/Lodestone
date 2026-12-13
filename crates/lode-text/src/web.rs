@@ -95,7 +95,9 @@ impl WebFont {
             Some(_) => return Err(WebFontError::TooLarge),
             None => return Err(WebFontError::Invalid),
         };
-        let face = Face::from_source(sfnt, 0).ok_or(WebFontError::Invalid)?;
+        let face = Face::from_source(sfnt, 0)
+            .ok_or(WebFontError::Invalid)?
+            .untrusted();
         // A font is only usable with a character map that maps something, and vertical metrics
         // (the line box needs them).
         let maps_something = face.font.charmap().unicodes().any(|(_, g)| g.to_u32() != 0);
@@ -426,5 +428,21 @@ mod tests {
         ] {
             assert!(WebFont::parse(data).is_err());
         }
+    }
+
+    #[test]
+    fn web_fonts_keep_no_shaping_plans() {
+        // A plan's size follows the font's lookup lists, which a web font controls: its plans are
+        // built per run and dropped. The bundled faces keep theirs.
+        let web = WebFont::parse(crate::SANS.to_vec()).unwrap();
+        let features = [harfrust::Feature::new(harfrust::Tag::new(b"liga"), 1, ..)];
+        for _ in 0..3 {
+            web.face
+                .plan(harfrust::Direction::LeftToRight, None, None, &features);
+        }
+        assert!(web.face.plans.lock().unwrap().is_empty());
+        let bundled = Face::parse(crate::SANS).unwrap();
+        bundled.plan(harfrust::Direction::LeftToRight, None, None, &features);
+        assert_eq!(bundled.plans.lock().unwrap().len(), 1);
     }
 }

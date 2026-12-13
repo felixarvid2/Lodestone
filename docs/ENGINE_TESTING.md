@@ -441,8 +441,10 @@ layout 98 (line filling, boxes), display list 10 ms.
 
 **Shaping plans (2026-12-13).** `lode-text` built a harfrust shaping plan for every shaped run,
 which compiles the font's feature lookups and cost more than shaping a short run. Each face now
-keeps its plans (at most 32, reused only where harfrust's `ShapePlanKey` matches, so the glyphs
-are unchanged: the 21 demo pages and the hello fixture render byte-identically). Same command and
+keeps its plans (at most 32, least recently used dropped first, reused only where harfrust's
+`ShapePlanKey` matches, so the glyphs are unchanged: the 21 demo pages and the hello fixture render
+byte-identically). Web fonts keep none, because a hostile font can make each plan megabytes large;
+the timings below use bundled fonts. Same command and
 machine type, back to back, ms:
 
 | Stage | 540 KB full, before | 540 KB full, after | 540 KB resize, before | 540 KB resize, after | 5.4 MB full, before | 5.4 MB full, after | 5.4 MB resize, before | 5.4 MB resize, after |

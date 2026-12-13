@@ -433,10 +433,11 @@ In place or being built:
   list makes the declaration invalid, so no partial list is kept); the shaper takes at most 64
   features per call (`lode_text::MAX_SHAPE_FEATURES`, the variants add at most 14 to the 32).
   Tags are exactly four printable ASCII characters and values saturate at `u32::MAX`; the feature
-  list is cloned per style and per shaped run, so its cost is bounded by those caps. Each face keeps
-  at most 32 shaping plans (one per direction, script, language and feature list in use,
-  `MAX_SHAPE_PLANS` in `lode-text`); a page that asks for more feature lists gets a plan built for
-  each further run and not kept, so memory stays bounded and output is the same.
+  list is cloned per style and per shaped run, so its cost is bounded by those caps. A bundled or
+  system face keeps at most 32 shaping plans (one per direction, script, language and feature list
+  in use, `MAX_SHAPE_PLANS` in `lode-text`), dropping the least recently used one when full; output
+  is the same either way. A plan's size depends on the font's lookups, so a web font keeps no plans:
+  each shaped run builds its own and frees it, as every face did before the cache.
 - `text-emphasis-*`: a `<string>` mark is its first grapheme cluster and at most 8 characters
   (`lode_css::MAX_EMPHASIS_MARK_CHARS`; longer makes the declaration invalid). A text fragment
   carries at most 4096 marks (`lode_layout::MAX_EMPHASIS_MARKS`; later characters get none), one
