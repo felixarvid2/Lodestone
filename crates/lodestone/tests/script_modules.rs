@@ -1,0 +1,686 @@
+//! Module scripts and import maps through the page, its worker pool and an in-memory transport.
+
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use lode_net::MockFetcher;
+use lodestone::{
+    AllowAll, CancelToken, CredentialsMode, Destination, Engine, EngineConfig, FetchError,
+    FetchRequest, FetchResponse, Fetcher, RequestMode, View, ViewConfig, ViewEvent, ViewServices,
+};
+
+const PAGE: &str = "https://a.test/app/page";
+const JS: (&str, &str) = ("Content-Type", "text/javascript");
+const CORS: (&str, &str) = ("Access-Control-Allow-Origin", "https://a.test");
+/// `sha256` of `console.log('ok')`.
+const HASH: &str = "sha256-z45zR03J8fjhB+XZI75tfFNuEulXqY6Qn0ZMYwFwVws=";
+
+fn big_stack(body: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(body)
+        .expect("script thread")
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+fn page(html: &str, csp: &str) -> Arc<MockFetcher> {
+    let mock = Arc::new(MockFetcher::new());
+    mock.respond(
+        PAGE,
+        200,
+        &[
+            ("Content-Type", "text/html"),
+            ("Content-Security-Policy", csp),
+        ],
+        html.as_bytes(),
+    );
+    mock
+}
+
+fn js(mock: &MockFetcher, path: &str, source: &str) {
+    mock.respond(
+        &format!("https://a.test{path}"),
+        200,
+        &[JS],
+        source.as_bytes(),
+    );
+}
+
+fn run(mock: Arc<MockFetcher>) -> Vec<ViewEvent> {
+    let mut v = start(mock);
+    settle(&mut v)
+}
+
+fn start(fetcher: Arc<dyn Fetcher>) -> View {
+    let e = Engine::new(EngineConfig {
+        scripting: true,
+        ..Default::default()
+    });
+    let mut v: View = e.create_view_with(
+        ViewConfig::default(),
+        ViewServices {
+            delegate: Box::new(AllowAll),
+            fetcher: Some(fetcher),
+            policy: None,
+        },
+    );
+    v.load_url(PAGE);
+    v
+}
+
+fn settle(v: &mut View) -> Vec<ViewEvent> {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while v.pending_subresources() > 0 {
+        assert!(Instant::now() < deadline, "module still pending");
+        v.pump(Instant::now());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    v.drain_events()
+}
+
+fn console(events: &[ViewEvent]) -> Vec<&str> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ViewEvent::Console { message, .. } => Some(message.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn errors(events: &[ViewEvent]) -> Vec<&str> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ViewEvent::ScriptError { message } => Some(message.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn blocked(events: &[ViewEvent]) -> usize {
+    events
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                ViewEvent::ResourceBlocked {
+                    destination: Destination::Script,
+                    ..
+                }
+            )
+        })
+        .count()
+}
+
+#[test]
+fn modules_are_deferred_in_document_order_and_dependencies_run_first() {
+    big_stack(|| {
+        let mock = page(
+            r#"<script type=module src=main.js onload="console.log('load main')"></script>
+            <script defer src=classic.js></script>
+            <script type=module>import {b} from './b.js'; console.log('inline', b, document.getElementById('end') !== null)</script>
+            <script>console.log('parse'); document.addEventListener('DOMContentLoaded', () => console.log('dcl'))</script>
+            <script nomodule>console.log('nomodule')</script>
+            <p id=end></p>"#,
+            "",
+        );
+        js(
+            &mock,
+            "/app/main.js",
+            "import {a} from './a.js'; console.log('main', a, document.currentScript)",
+        );
+        js(
+            &mock,
+            "/app/a.js",
+            "import {b} from '/app/b.js'; console.log('a'); export const a = 'A' + b;",
+        );
+        js(
+            &mock,
+            "/app/b.js",
+            "console.log('b'); export const b = 'B';",
+        );
+        js(&mock, "/app/classic.js", "console.log('classic')");
+        let events = run(mock.clone());
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(
+            console(&events),
+            [
+                "parse",
+                "b",
+                "a",
+                "main AB null",
+                "load main",
+                "classic",
+                "inline B true",
+                "dcl"
+            ]
+        );
+        // Each module is fetched once, as a CORS request with same-origin credentials.
+        let calls = mock.calls();
+        let b: Vec<_> = calls
+            .iter()
+            .filter(|c| c.url.path() == "/app/b.js")
+            .collect();
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].mode, RequestMode::Cors);
+        assert_eq!(b[0].credentials, CredentialsMode::SameOrigin);
+        assert_eq!(b[0].destination, Destination::Script);
+    });
+}
+
+#[test]
+fn async_and_inserted_modules_run_when_ready() {
+    big_stack(|| {
+        let mock = page(
+            r#"<script type=module async src=x.js></script>
+            <script>
+              const s = document.createElement('script');
+              s.type = 'module';
+              s.src = 'y.js';
+              s.onload = () => console.log('y loaded');
+              document.head.appendChild(s);
+            </script>"#,
+            "",
+        );
+        js(&mock, "/app/x.js", "console.log('x')");
+        js(&mock, "/app/y.js", "console.log('y', import.meta.url)");
+        let events = run(mock);
+        let mut lines = console(&events);
+        lines.sort_unstable();
+        assert_eq!(lines, ["x", "y https://a.test/app/y.js", "y loaded"]);
+    });
+}
+
+#[test]
+fn cycles_link_and_each_module_runs_once() {
+    big_stack(|| {
+        let mock = page(
+            r#"<script type=module>import './p.js'; import './q.js';</script>"#,
+            "",
+        );
+        // `q` runs first and sees `p`'s hoisted function, not its uninitialized `const`.
+        js(
+            &mock,
+            "/app/p.js",
+            "import {q} from './q.js'; export function p() {} export const c = 1; console.log('p', q)",
+        );
+        js(
+            &mock,
+            "/app/q.js",
+            "import {p, c} from './p.js'; export const q = 2; console.log('q', typeof p); try { c } catch (e) { console.log(e.name) }",
+        );
+        let events = run(mock);
+        assert_eq!(
+            console(&events),
+            ["q function", "ReferenceError", "p 2"],
+            "{events:?}"
+        );
+    });
+}
+
+#[test]
+fn a_failed_static_import_fails_the_graph_and_fires_error() {
+    big_stack(|| {
+        let mock = page(
+            r#"<script type=module src=root.js onerror="console.log('error')" onload="console.log('load')"></script>
+            <script type=module onerror="console.log('inline error')">import './gone.js'; console.log('never')</script>"#,
+            "",
+        );
+        js(
+            &mock,
+            "/app/root.js",
+            "import './ok.js'; import './gone.js'; console.log('never')",
+        );
+        js(&mock, "/app/ok.js", "console.log('never either')");
+        mock.respond("https://a.test/app/gone.js", 404, &[JS], b"");
+        let events = run(mock);
+        assert_eq!(console(&events), ["error", "inline error"], "{events:?}");
+        assert!(errors(&events).is_empty());
+    });
+}
+
+#[test]
+fn a_failed_dynamic_import_only_rejects_that_import() {
+    big_stack(|| {
+        let mock = page(
+            r#"<script type=module>
+              import('./gone.js').catch(e => console.log('caught', e.name));
+              import('./lazy.js').then(m => console.log('lazy', m.v));
+              const name = './computed.js';
+              import(name).catch(e => console.log('computed', e.name));
+            </script>"#,
+            "",
+        );
+        mock.respond("https://a.test/app/gone.js", 404, &[JS], b"");
+        js(&mock, "/app/lazy.js", "export const v = 7;");
+        js(&mock, "/app/computed.js", "export const v = 8;");
+        let events = run(mock.clone());
+        let mut lines = console(&events);
+        lines.sort_unstable();
+        assert_eq!(lines, ["caught TypeError", "computed TypeError", "lazy 7"]);
+        // Only literal specifiers are prefetched.
+        assert!(
+            mock.calls()
+                .iter()
+                .all(|c| c.url.path() != "/app/computed.js")
+        );
+    });
+}
+
+#[test]
+fn syntax_errors_and_throws_are_script_errors_and_external_load_still_fires() {
+    big_stack(|| {
+        let mock = page(
+            r#"<script type=module src=bad.js onload="console.log('load')" onerror="console.log('error')"></script>
+            <script type=module>throw new Error('thrown at top level')</script>
+            <script type=module>console.log('next')</script>"#,
+            "",
+        );
+        js(&mock, "/app/bad.js", "import './dep.js';");
+        js(&mock, "/app/dep.js", "export const = ;");
+        let events = run(mock);
+        assert_eq!(console(&events), ["load", "next"], "{events:?}");
+        let errors = errors(&events);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(errors[0].contains("SyntaxError"), "{errors:?}");
+        assert!(errors[1].contains("thrown at top level"), "{errors:?}");
+    });
+}
+
+#[test]
+fn modules_need_cors_and_a_javascript_mime_type() {
+    big_stack(|| {
+        let mock = page(
+            r#"<script type=module src="https://b.test/nocors.js" onerror="console.log('nocors')"></script>
+            <script type=module src="https://b.test/cors.js" crossorigin=use-credentials></script>
+            <script type=module src=notype.js onerror="console.log('notype')"></script>
+            <script type=module src=plain.js onerror="console.log('plain')"></script>"#,
+            "",
+        );
+        mock.respond(
+            "https://b.test/nocors.js",
+            200,
+            &[JS],
+            b"console.log('leak')",
+        );
+        mock.respond(
+            "https://b.test/cors.js",
+            200,
+            &[JS, CORS, ("Access-Control-Allow-Credentials", "true")],
+            b"console.log('cors')",
+        );
+        mock.respond(
+            "https://a.test/app/notype.js",
+            200,
+            &[],
+            b"console.log('notype ran')",
+        );
+        mock.respond(
+            "https://a.test/app/plain.js",
+            200,
+            &[("Content-Type", "text/plain")],
+            b"console.log('plain ran')",
+        );
+        let events = run(mock.clone());
+        assert_eq!(
+            console(&events),
+            ["nocors", "cors", "notype", "plain"],
+            "{events:?}"
+        );
+        let cors = mock
+            .calls()
+            .into_iter()
+            .find(|c| c.url.as_str() == "https://b.test/cors.js")
+            .unwrap();
+        assert_eq!(cors.credentials, CredentialsMode::Include);
+    });
+}
+
+#[test]
+fn csp_covers_inline_modules_and_every_module_of_the_graph() {
+    big_stack(|| {
+        let mock = page(
+            r#"<script type=module>import './ok.js'; import 'https://b.test/evil.js';</script>
+            <script type=module>import './ok2.js'</script>"#,
+            "script-src 'self' 'unsafe-inline'",
+        );
+        js(&mock, "/app/ok.js", "console.log('never')");
+        js(&mock, "/app/ok2.js", "console.log('ok2')");
+        mock.respond(
+            "https://b.test/evil.js",
+            200,
+            &[JS, CORS],
+            b"console.log('evil')",
+        );
+        let events = run(mock.clone());
+        assert_eq!(console(&events), ["ok2"], "{events:?}");
+        assert_eq!(blocked(&events), 1, "{events:?}");
+        assert!(
+            mock.calls()
+                .iter()
+                .all(|c| c.url.host_str() != Some("b.test"))
+        );
+    });
+}
+
+#[test]
+fn a_nonce_authorizes_the_inline_module_and_passes_to_its_imports() {
+    big_stack(|| {
+        let mock = page(
+            r#"<script type=module nonce=n1>import 'https://b.test/lib.js';</script>
+            <script type=module>console.log('no nonce')</script>
+            <script type=module nonce=N1>console.log('nonce is case-sensitive')</script>"#,
+            "script-src 'nonce-n1'",
+        );
+        mock.respond(
+            "https://b.test/lib.js",
+            200,
+            &[JS, CORS],
+            b"console.log('lib')",
+        );
+        let events = run(mock);
+        assert_eq!(console(&events), ["lib"], "{events:?}");
+        assert_eq!(blocked(&events), 1, "reported once per page: {events:?}");
+    });
+}
+
+#[test]
+fn integrity_applies_to_the_root() {
+    big_stack(|| {
+        let mock = page(
+            &format!(
+                r#"<script type=module src=good.js integrity="{HASH}"></script>
+                <script type=module src=bad.js integrity="{HASH}" onerror="console.log('sri')"></script>"#
+            ),
+            "",
+        );
+        js(&mock, "/app/good.js", "console.log('ok')");
+        js(&mock, "/app/bad.js", "console.log('tampered')");
+        let events = run(mock);
+        assert_eq!(console(&events), ["ok", "sri"], "{events:?}");
+    });
+}
+
+#[test]
+fn import_maps_map_bare_specifiers_and_only_the_first_counts() {
+    big_stack(|| {
+        let mock = page(
+            r#"<script type=importmap>{"imports": {"lib": "/lib/index.js", "lib/": "/lib/", "blocked": null},
+               "scopes": {"/app/": {"lib/util.js": "/app/local-util.js"}}}</script>
+            <script type=module>
+              import {v} from 'lib';
+              import {u} from 'lib/util.js';
+              console.log(v, u, import.meta.resolve('lib/x.js'));
+              import('blocked').catch(e => console.log('blocked', e.name));
+              import('unmapped').catch(e => console.log('unmapped', e.name));
+            </script>
+            <script type=importmap onerror="console.log('late map')">{"imports": {"lib": "/other.js"}}</script>
+            <script type=importmap src=map.json onerror="console.log('external map')"></script>"#,
+            "",
+        );
+        js(&mock, "/lib/index.js", "export const v = 'lib';");
+        js(&mock, "/app/local-util.js", "export const u = 'scoped';");
+        let events = run(mock);
+        assert!(errors(&events).is_empty(), "{events:?}");
+        let lines = console(&events);
+        assert!(lines.contains(&"late map"), "{lines:?}");
+        assert!(lines.contains(&"external map"), "{lines:?}");
+        assert!(
+            lines.contains(&"lib scoped https://a.test/lib/x.js"),
+            "{lines:?}"
+        );
+        assert!(lines.contains(&"blocked TypeError"), "{lines:?}");
+        assert!(lines.contains(&"unmapped TypeError"), "{lines:?}");
+    });
+}
+
+#[test]
+fn an_invalid_import_map_is_a_script_error() {
+    big_stack(|| {
+        let mock = page(
+            r#"<script type=importmap>{"imports": </script>
+            <script type=module>import('x').catch(e => console.log(e.name))</script>"#,
+            "",
+        );
+        let events = run(mock);
+        assert_eq!(errors(&events).len(), 1, "{events:?}");
+        assert_eq!(console(&events), ["TypeError"]);
+    });
+}
+
+#[test]
+fn classic_scripts_can_import_modules_a_graph_fetched() {
+    big_stack(|| {
+        let mock = page(
+            r#"<script type=module>import './shared.js';</script>
+            <script>
+              document.addEventListener('DOMContentLoaded', () =>
+                import('./shared.js').then(m => console.log('classic got', m.n)));
+            </script>"#,
+            "",
+        );
+        js(&mock, "/app/shared.js", "export const n = 3;");
+        let events = run(mock);
+        assert_eq!(console(&events), ["classic got 3"], "{events:?}");
+    });
+}
+
+#[test]
+fn modules_never_fetch_non_http_urls() {
+    big_stack(|| {
+        let mock = page(
+            r#"<script type=module>
+              import('file:///etc/passwd').catch(e => console.log('file', e.name));
+              import('data:text/javascript,console.log(1)').catch(e => console.log('data', e.name));
+            </script>"#,
+            "",
+        );
+        let events = run(mock.clone());
+        let mut lines = console(&events);
+        lines.sort_unstable();
+        assert_eq!(lines, ["data TypeError", "file TypeError"]);
+        assert_eq!(mock.calls().len(), 1);
+    });
+}
+
+#[test]
+fn a_redirected_module_resolves_its_imports_against_the_response_url() {
+    big_stack(|| {
+        let mock = page(r#"<script type=module src=r.js></script>"#, "");
+        mock.respond(
+            "https://a.test/app/r.js",
+            302,
+            &[("Location", "/lib/v2/r.js")],
+            b"",
+        );
+        js(
+            &mock,
+            "/lib/v2/r.js",
+            "import {d} from './dep.js'; console.log(d, import.meta.url)",
+        );
+        js(&mock, "/lib/v2/dep.js", "export const d = 'v2';");
+        js(&mock, "/app/dep.js", "export const d = 'wrong';");
+        let events = run(mock);
+        assert_eq!(
+            console(&events),
+            ["v2 https://a.test/lib/v2/r.js"],
+            "{events:?}"
+        );
+    });
+}
+
+#[test]
+fn csp_checks_every_redirect_hop_of_a_module() {
+    big_stack(|| {
+        let mock = page(
+            r#"<script type=module onerror="console.log('error')">import './jump.js'; console.log('never')</script>"#,
+            "script-src 'self' 'unsafe-inline'",
+        );
+        mock.respond(
+            "https://a.test/app/jump.js",
+            302,
+            &[("Location", "https://b.test/x.js")],
+            b"",
+        );
+        mock.respond(
+            "https://b.test/x.js",
+            200,
+            &[JS, CORS],
+            b"console.log('evil')",
+        );
+        let events = run(mock.clone());
+        assert_eq!(console(&events), ["error"], "{events:?}");
+        assert_eq!(blocked(&events), 1, "{events:?}");
+        assert!(
+            mock.calls()
+                .iter()
+                .all(|c| c.url.host_str() != Some("b.test"))
+        );
+    });
+}
+
+#[test]
+fn a_runaway_module_ends_scripting_and_the_load_finishes() {
+    big_stack(|| {
+        let mock = page(
+            r#"<script type=module>for (;;) {}</script>
+            <script type=module src=later.js></script>"#,
+            "",
+        );
+        js(&mock, "/app/later.js", "console.log('later')");
+        let events = run(mock);
+        assert!(console(&events).is_empty(), "{events:?}");
+        let errors = errors(&events);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("scripting is disabled"), "{errors:?}");
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, ViewEvent::LoadFinished { .. }))
+        );
+    });
+}
+
+#[test]
+fn the_module_count_and_byte_budget_are_capped_per_page() {
+    big_stack(|| {
+        let imports = |prefix: &str, n: usize| -> String {
+            (0..n)
+                .map(|i| format!("import './{prefix}{i}.js';"))
+                .collect()
+        };
+        let html = format!(
+            r#"<script type=module>{} console.log('first')</script>
+            <script type=module onerror="console.log('over the count')">{} console.log('never')</script>
+            <script type=module async onerror="console.log('over the bytes')">import './big.js'</script>"#,
+            imports("m", 200),
+            imports("n", 100),
+        );
+        let mock = page(&html, "");
+        for i in 0..200 {
+            js(&mock, &format!("/app/m{i}.js"), "");
+        }
+        for i in 0..100 {
+            js(&mock, &format!("/app/n{i}.js"), "");
+        }
+        // Page modules are capped before the byte budget is reached.
+        js(&mock, "/app/big.js", "");
+        let events = run(mock.clone());
+        let mut lines = console(&events);
+        lines.sort_unstable();
+        assert_eq!(
+            lines,
+            ["first", "over the bytes", "over the count"],
+            "{events:?}"
+        );
+        assert!(mock.calls().len() <= 1 + 256);
+
+        // Five sources of 900 KB go over the page's 4 MiB of script.
+        let pad = format!("/*{}*/", "x".repeat(900_000));
+        let mock = page(
+            r#"<script type=module onerror="console.log('over the bytes')">
+              import './b0.js'; import './b1.js'; import './b2.js'; import './b3.js'; import './b4.js';
+              console.log('never')
+            </script>"#,
+            "",
+        );
+        for i in 0..5 {
+            js(&mock, &format!("/app/b{i}.js"), &pad);
+        }
+        let events = run(mock);
+        assert_eq!(console(&events), ["over the bytes"], "{events:?}");
+    });
+}
+
+/// Holds the response for `/app/slow.js` until it is cancelled.
+struct Hang {
+    mock: Arc<MockFetcher>,
+    entered: AtomicBool,
+    cancelled: AtomicBool,
+}
+
+impl Fetcher for Hang {
+    fn fetch(&self, req: &FetchRequest, cancel: &CancelToken) -> Result<FetchResponse, FetchError> {
+        if req.url.path() == "/app/slow.js" {
+            self.entered.store(true, Ordering::SeqCst);
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(8) {
+                if cancel.is_cancelled() {
+                    self.cancelled.store(true, Ordering::SeqCst);
+                    return Err(FetchError::Cancelled);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        self.mock.fetch(req, cancel)
+    }
+}
+
+fn until(flag: &AtomicBool) {
+    let start = Instant::now();
+    while !flag.load(Ordering::SeqCst) {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn stop_cancels_a_pending_graph_and_a_new_graph_still_settles() {
+    big_stack(|| {
+        let mock = page(r#"<script type=module async src=slow.js></script>"#, "");
+        js(&mock, "/app/slow.js", "console.log('slow')");
+        js(&mock, "/app/other.js", "console.log('other')");
+        let hang = Arc::new(Hang {
+            mock,
+            entered: AtomicBool::new(false),
+            cancelled: AtomicBool::new(false),
+        });
+        let mut v = start(hang.clone());
+        until(&hang.entered);
+        assert_eq!(v.pending_subresources(), 1);
+        v.stop();
+        until(&hang.cancelled);
+        assert_eq!(v.pending_subresources(), 0);
+        v.pump(Instant::now());
+        // A graph started after the stop that imports the cancelled module fails at once.
+        assert!(v.evaluate_script(
+            "const s = document.createElement('script'); s.type = 'module';\
+             s.textContent = \"import './slow.js'\";\
+             s.onerror = () => console.log('failed');\
+             document.body.appendChild(s);\
+             import('./other.js').catch(e => console.log(e.name));"
+        ));
+        let events = settle(&mut v);
+        let mut lines = console(&events);
+        lines.sort_unstable();
+        assert_eq!(lines, ["TypeError", "failed"], "{events:?}");
+        assert_eq!(v.pending_subresources(), 0);
+    });
+}

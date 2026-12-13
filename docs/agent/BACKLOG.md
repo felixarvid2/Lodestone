@@ -2264,12 +2264,11 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   Session storage is view-local. `script_fetch` runs HTTP(S) Fetch on the worker pool with
   preflight, redirect checks, filtered headers and cancellation. Tests in `script_storage.rs`,
   `script_fetch.rs` and `lode-net/tests/http.rs`. See `docs/design/JS_GATE.md` for the subset.
-- [ ] (claude session) (tag: js-modules) Modules, the core: `<script type=module>` (always deferred,
+- [x] (claude session) (tag: js-modules) Modules, the core: `<script type=module>` (always deferred,
   `async` allowed), static and dynamic `import` through the `Fetcher` with module CORS and CSP, the
   module map, cycles, and import maps. Tests for load order, cycles and errors.
-  Current boundary: `IdleModuleLoader` prevents working-directory resolution in either
-  context. Dynamic imports reject with `TypeError` under the page job limits. Replace
-  that policy only with an origin-aware loader. Module execution remains open.
+  Done: `WebModuleLoader` in `lode-js` and the graph fetcher in
+  `lodestone/src/script_modules.rs`, tests in `tests/script_modules.rs`. See `docs/design/JS_GATE.md`.
 - [ ] (claude session) Frames and security: a separate script context per iframe document with
   same-origin `contentWindow`/`contentDocument`/`parent`/`top` access and cross-origin blocking,
   `sandbox` without `allow-scripts` disables scripting, `postMessage` with origin checks, and
@@ -2427,9 +2426,9 @@ part 17 instead of working around it.
   `sessionStorage` per View. Tests, including that two origins never see each other's data.
   The core includes length, key, clear, quota exceptions and isolation. Named properties and
   enumeration remain open.
-- [ ] (after: js-modules) Module details: `nomodule`, `import.meta.url` and `import.meta.resolve`,
-  `<link rel=modulepreload>` through the core's loader, and the `error` event at a module script
-  whose graph fails. Tests with the fake fetcher.
+- [ ] (after: js-modules) Module details: `<link rel=modulepreload>` through the core's graph
+  fetcher (`lodestone/src/script_modules.rs`), so a later module script reuses the fetched module.
+  Tests with the fake fetcher. (`nomodule`, `import.meta` and the `error` event are done.)
 - [x] Fuzzing scripts: a `lode-fuzz` target (registered in `lode-fuzz all` like the others) that
   runs generated scripts against a small document through the bindings (DOM mutation, events,
   timers) and checks the invariants (no panic, the limits hold, the document stays consistent,

@@ -596,7 +596,7 @@ fn current_script_is_scoped_to_the_element_and_cleared_before_jobs() {
           console.log(document.currentScript===document.getElementById('first'));
           Promise.resolve().then(()=>console.log(document.currentScript===null));
         </script>
-        <script src=code defer nomodule onload="console.log(document.currentScript===null)"></script>"#,
+        <script src=code defer onload="console.log(document.currentScript===null)"></script>"#,
             "",
         );
         mock.respond(
@@ -614,7 +614,7 @@ fn current_script_is_scoped_to_the_element_and_cleared_before_jobs() {
             &[
                 "true",
                 "true",
-                "https://a.test/dir/code true true false",
+                "https://a.test/dir/code false true false",
                 "true",
                 "true",
             ],
@@ -661,7 +661,7 @@ fn a_nonce_does_not_authorize_string_compilation_or_handlers() {
 }
 
 #[test]
-fn unsupported_imports_reject_without_touching_the_classic_script_transport() {
+fn classic_imports_of_unfetched_modules_reject_and_modules_use_cors() {
     big_stack(|| {
         let mock = setup(
             r#"
@@ -674,9 +674,15 @@ fn unsupported_imports_reject_without_touching_the_classic_script_transport() {
             <script src=code></script>"#,
             "",
         );
-        check(mock.clone(), &["sync", "TypeError", "TypeError", "ok"]);
+        // The classic script runs while parsing; the deferred module after it.
+        check(
+            mock.clone(),
+            &["sync", "TypeError", "TypeError", "ok", "ok"],
+        );
         let calls = mock.calls();
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls[1].url.as_str(), SOURCE);
+        assert_eq!(calls.len(), 3);
+        assert!(calls[1..].iter().all(|c| c.url.as_str() == SOURCE));
+        let modes: Vec<_> = calls[1..].iter().map(|c| c.mode).collect();
+        assert!(modes.contains(&RequestMode::Cors) && modes.contains(&RequestMode::NoCors));
     });
 }

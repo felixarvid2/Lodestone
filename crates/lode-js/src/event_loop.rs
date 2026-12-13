@@ -852,6 +852,25 @@ impl EventLoop {
         self.run_script_now(source)
     }
 
+    /// Evaluates the module graph whose root source was added under `key` **now**, like
+    /// [`EventLoop::run_script_now`] (`document.currentScript` is null for a module). See
+    /// [`JsContext::eval_module`](crate::JsContext::eval_module).
+    pub fn run_module_now(&mut self, key: &str, meta_url: &str) -> Result<TaskReport, QueueError> {
+        if self.js.is_poisoned() {
+            return Err(QueueError::Poisoned);
+        }
+        self.state.nesting.set(0);
+        let result = self
+            .js
+            .eval_module(key, meta_url)
+            .map(|()| Value::Undefined);
+        self.end_of_task();
+        Ok(TaskReport {
+            source: TaskSource::Script,
+            result,
+        })
+    }
+
     /// Tasks waiting (due timers are counted once they were moved into the queue).
     pub fn queued_tasks(&self) -> usize {
         self.tasks.len()
