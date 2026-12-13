@@ -1730,8 +1730,11 @@ impl View {
         if page.subframes.is_empty() {
             return None;
         }
-        let mut run = frame_script::FrameRun::default();
+        let mut run = frame_script::FrameRun::new(now);
         page.subframes.run_scripts(now, &mut run);
+        if run.skipped {
+            run.next_wakeup = Some(now);
+        }
         page.frames_stale |= run.mutated;
         let nav = page.nav;
         for (url, event) in run.events {

@@ -1318,6 +1318,12 @@ impl FrameSet {
                 continue;
             };
             if let Some(script) = d.script.as_mut() {
+                if run.ran_one && Instant::now() >= run.deadline {
+                    run.skipped = true;
+                    d.frames.run_scripts(now, run);
+                    continue;
+                }
+                run.ran_one = true;
                 let one = script.run(&mut d.document, now);
                 if one.mutated {
                     d.restyle = true;

@@ -16,7 +16,8 @@
 //! external scripts are waited for, `defer` scripts and modules run after them), then dispatches
 //! `DOMContentLoaded` and, once its script loads are done, `load` at the frame's `window`. A
 //! frame script therefore sees the whole frame document, not the part parsed before it. Later
-//! pumps run the frame's timers and animation frames.
+//! pumps run the frame's timers and animation frames. One pump spends about 16 ms on frame
+//! scripts; the frames it does not reach run at the next pump, which comes at once.
 //!
 //! # Limits and what a frame has
 //!
@@ -48,6 +49,22 @@ use crate::{
 /// Frame documents of one page (nested ones included) that run scripts.
 pub const MAX_SCRIPTED_FRAMES: usize = 16;
 
+/// Time one pump spends starting and ticking frame scripts before the rest wait for the next.
+pub(crate) const FRAME_PUMP_BUDGET: std::time::Duration = std::time::Duration::from_millis(16);
+
+impl FrameRun {
+    pub(crate) fn new(now: Instant) -> Self {
+        FrameRun {
+            deadline: now + FRAME_PUMP_BUDGET,
+            ran_one: false,
+            skipped: false,
+            mutated: false,
+            next_wakeup: None,
+            events: Vec::new(),
+        }
+    }
+}
+
 /// The script side of one frame document.
 pub(crate) struct FrameScript {
     host: ScriptHost,
@@ -64,8 +81,13 @@ pub(crate) struct OneRun {
 }
 
 /// What one run of the scripts of a page's frames came to.
-#[derive(Default)]
 pub(crate) struct FrameRun {
+    /// After this, frames that have not run in this pump wait for the next one.
+    pub deadline: Instant,
+    /// A frame ran in this pump (the first one always may, so every pump makes progress).
+    pub ran_one: bool,
+    /// A frame was skipped for the deadline: the next pump must come at once.
+    pub skipped: bool,
     /// The document may have changed: the frame must be styled and laid out again.
     pub mutated: bool,
     pub next_wakeup: Option<Instant>,
