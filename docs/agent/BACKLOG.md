@@ -2329,7 +2329,7 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   random edits on nested pages (four seeds) and resizes. Box generation reuse and keeping
   unchanged containers remain open.
 - [ ] (claude session) Ferrite integration opt-in (phase H, decision D14; needs the owner's
-  approval before it starts): a Ferrite build option that renders pages with Lodestone instead of
+  approval before it starts; for now the owner chose a separate alpha download instead, D19): a Ferrite build option that renders pages with Lodestone instead of
   CEF for an allow-list of URLs, scripting off. Ferrite keeps CEF as the default.
 
 ## JavaScript bindings, part 19
