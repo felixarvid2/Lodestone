@@ -668,7 +668,7 @@ pub fn is_default(doc: &Document, node: NodeId) -> bool {
 }
 
 /// A submit button: `input type=submit`, or a `button` whose type is not `button` / `reset`.
-fn is_submit_button(d: &ElementData) -> bool {
+pub fn is_submit_button(d: &ElementData) -> bool {
     match d.name.as_str() {
         "input" => input_type(d) == Some(InputType::Submit),
         "button" => {

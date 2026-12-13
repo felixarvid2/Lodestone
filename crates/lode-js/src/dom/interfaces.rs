@@ -32,7 +32,7 @@ fn illegal_constructor(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<
 
 /// Defines the interface `name` below `parent` (`Object.prototype` and `Function.prototype`
 /// when `None`), lets `members` add its properties and registers the global.
-fn define(
+pub(super) fn define(
     ctx: &mut Context,
     name: &'static str,
     parent: Option<&Interface>,
@@ -91,10 +91,18 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         Some(&html_element),
         forms::textarea_members,
     )?;
+    let form = define(
+        ctx,
+        "HTMLFormElement",
+        Some(&html_element),
+        super::navigation::form_members,
+    )?;
+    super::navigation::install_request_submit(ctx, &form.proto)?;
     let text = define(ctx, "Text", Some(&character_data), |_| {})?;
     let comment = define(ctx, "Comment", Some(&character_data), |_| {})?;
     let document = define(ctx, "Document", Some(&node), |b| {
         node::document_members(b);
+        super::navigation::document_members(b);
         lookup::document_members(b);
         tree::document_members(b);
         event_handlers::handler_members(b);
@@ -114,6 +122,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         html_element: html_element.proto,
         input: input.proto,
         textarea: textarea.proto,
+        form: form.proto,
         text: text.proto,
         comment: comment.proto,
         document: document.proto,

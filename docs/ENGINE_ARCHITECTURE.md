@@ -8,7 +8,7 @@ Last updated: 2026-12-12
 - The embedding API supports local files, HTML strings, opt-in networking, subresources,
   history, pointer and keyboard input. See the roadmap for phase 6 limitations.
 - JavaScript is **partial** (phase 7). The embedder can enable inline classic scripts, timers,
-  events, core DOM methods and CSSOM reads with `EngineConfig::scripting`.
+  events, navigation, core DOM methods and CSSOM reads with `EngineConfig::scripting`.
 - Ferrite integration: **Planned** (phase 8, requires explicit approval)
 
 ## Goals and non-goals
@@ -132,7 +132,13 @@ Errors (`LoadError`): `InvalidUrl`, `UnsupportedScheme`, `FileAccessDisabled`, `
 delegate refused), `TooLarge`, `Io` (includes `not a regular file` for directories, devices and
 FIFOs).
 
-Back and forward restore the scroll position each history entry had when it was left (a
+When scripting is enabled, `script_navigation` gives the realm a copy of the active history
+position. It applies synchronous History API changes when the document lease ends. The initial
+parse and load handlers can already see those changes before the first history commit. The
+view runs the latest queued script navigation once per pump through its normal navigation path.
+This avoids re-entering the JavaScript VM or recursively loading a page from its script.
+
+With automatic scroll restoration, back and forward restore the last position of each entry (a
 re-fetched page after layout; fragment entries without a rebuild). Reload and new navigations
 start at the top or at the URL's fragment target. A navigation that only changes the fragment
 is same-document: no fetch, no rebuild, `UrlChanged` only (no `NavigationStarted` or

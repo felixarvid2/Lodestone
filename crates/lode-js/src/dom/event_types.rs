@@ -214,6 +214,10 @@ pub struct HostEvent {
     pub repeat: bool,
     /// `relatedTarget` of a mouse or focus event.
     pub related: Option<NodeId>,
+    /// A submit button when requestSubmit dispatched this event.
+    pub submitter: Option<NodeId>,
+    /// The two document URLs for a hashchange event.
+    pub hash_urls: Option<(String, String)>,
 }
 
 impl HostEvent {
@@ -231,7 +235,7 @@ impl HostEvent {
 /// Builds the event object of a [`HostEvent`] (trusted).
 pub(super) fn create_host_event(
     shared: &Rc<Shared>,
-    _ctx: &mut Context,
+    ctx: &mut Context,
     h: &HostEvent,
 ) -> JsResult<JsObject> {
     let kind = match h.kind {
@@ -279,10 +283,28 @@ pub(super) fn create_host_event(
     }
     let data = EventData::new(st);
     *data.related.borrow_mut() = related;
-    Ok(JsObject::from_proto_and_data(
-        shared.protos.events.of(kind).clone(),
-        data,
-    ))
+    let obj = JsObject::from_proto_and_data(shared.protos.events.of(kind).clone(), data);
+    if h.type_ == "popstate" {
+        let state = super::navigation::current_state(ctx)?;
+        obj.create_data_property_or_throw(boa_engine::js_string!("state"), state, ctx)?;
+    }
+    if let Some((old, new)) = &h.hash_urls {
+        obj.create_data_property_or_throw(
+            boa_engine::js_string!("oldURL"),
+            JsString::from(old.as_str()),
+            ctx,
+        )?;
+        obj.create_data_property_or_throw(
+            boa_engine::js_string!("newURL"),
+            JsString::from(new.as_str()),
+            ctx,
+        )?;
+    }
+    if h.type_ == "submit" {
+        let value = super::wrap_opt(shared, h.submitter)?;
+        obj.create_data_property_or_throw(boa_engine::js_string!("submitter"), value, ctx)?;
+    }
+    Ok(obj)
 }
 
 // ---- receivers ----

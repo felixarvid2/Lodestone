@@ -127,7 +127,7 @@ impl View {
     }
 
     /// Whether the page has a script context at all: input events are only built when it has.
-    fn dom_listening(&self) -> bool {
+    pub(crate) fn dom_listening(&self) -> bool {
         self.page.as_ref().is_some_and(|p| p.script.is_some())
     }
 
@@ -258,11 +258,22 @@ impl View {
     }
 
     /// `submit` (or `reset`) at `form`; `true` when not canceled.
-    pub(crate) fn dom_form_event(&mut self, ty: &str, form: NodeId) -> bool {
+    pub(crate) fn dom_form_event(
+        &mut self,
+        ty: &str,
+        form: NodeId,
+        submitter: Option<NodeId>,
+    ) -> bool {
         if !self.dom_listening() {
             return true;
         }
-        self.dom_dispatch(HostTarget::Node(form), &HostEvent::new(ty, true, true))
+        self.dom_dispatch(
+            HostTarget::Node(form),
+            &HostEvent {
+                submitter,
+                ..HostEvent::new(ty, true, true)
+            },
+        )
     }
 
     /// `load` at `window`, once per page, right before `LoadFinished`.

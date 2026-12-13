@@ -476,7 +476,10 @@ impl View {
         let (Some(host), Some(doc)) = (run.host.as_mut(), run.doc.as_mut()) else {
             return None;
         };
-        Some(f(host, doc))
+        let result = f(host, doc);
+        drop(run);
+        self.apply_script_history();
+        Some(result)
     }
 }
 

@@ -57,7 +57,7 @@
 //! without `for`, the first labelable descendant. A checkbox toggles and a radio is checked, a
 //! text field, `select` or `textarea` takes focus, a button is clicked (a submit button
 //! submits). A disabled control does nothing. Not done: `output`, `meter`, `progress` as
-//! labeled elements; `submit` and `reset` events and `requestSubmit` (no scripting); constraint
+//! labeled elements; constraint
 //! validation (`required`, `pattern`, ... never block a submission); `novalidate`; target
 //! browsing contexts; `<input type=image>` coordinates; `dirname`.
 
@@ -80,6 +80,8 @@ pub(crate) struct Submission {
 pub enum SubmissionBlocked {
     /// The action is not a URL.
     InvalidAction,
+    /// A Content Security Policy disallows the action.
+    ContentSecurityPolicy,
     /// The action's scheme is not navigated to (`javascript:`, `mailto:`, `data:`, ...).
     UnsupportedScheme(String),
     /// A `POST` to something other than `http(s)`.
@@ -97,6 +99,9 @@ pub enum SubmissionBlocked {
 impl std::fmt::Display for SubmissionBlocked {
     fn fmt(&self, fm: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            SubmissionBlocked::ContentSecurityPolicy => {
+                fm.write_str("content security policy disallows the form action")
+            }
             SubmissionBlocked::InvalidAction => fm.write_str("the form action is not a valid URL"),
             SubmissionBlocked::UnsupportedScheme(s) => {
                 write!(fm, "forms cannot be submitted to {s}: URLs")
@@ -222,18 +227,19 @@ fn parse_enctype(v: &str) -> Enctype {
 }
 
 /// What a submission does, decided from the document; the view then navigates or reports.
-enum Plan {
+pub(crate) enum Plan {
     Navigate(HistoryEntry),
     Blocked(SubmissionBlocked),
 }
 
 /// Builds the plan for submitting `form` with `submitter`.
-fn plan(
+pub(crate) fn plan(
     doc: &Document,
     document_url: &Url,
     base: &Url,
     form_node: NodeId,
     submitter: Option<NodeId>,
+    policy: lode_net::ReferrerPolicy,
 ) -> Plan {
     let attr = |n: NodeId, name: &str| doc.element(n).and_then(|e| e.attr(name));
     // The submitter's attributes win; only buttons are submitters.
@@ -318,6 +324,7 @@ fn plan(
             entry = HistoryEntry::new(url, Source::Url);
         }
     }
+    entry.referrer = crate::referrer::navigation_referrer(doc, form_node, document_url, policy);
     Plan::Navigate(entry)
 }
 
@@ -326,21 +333,34 @@ impl View {
     /// submission of a form without one). See the module documentation.
     pub(crate) fn submit_form(&mut self, form_node: NodeId, submitter: Option<NodeId>) {
         // A `submit` listener that cancels the event ends the submission: nothing goes out.
-        if !self.dom_form_event("submit", form_node) {
+        if !self.dom_form_event("submit", form_node, submitter) {
             return;
         }
         let Some(page) = self.page.as_ref() else {
             return;
         };
-        match plan(&page.document, &page.url, &page.base, form_node, submitter) {
-            Plan::Navigate(mut entry) => {
-                if let Some(page) = &self.page {
-                    entry.referrer = crate::referrer::navigation_referrer(
-                        &page.document,
-                        form_node,
-                        &page.url,
-                        page.referrer_policy,
-                    );
+        let plan = plan(
+            &page.document,
+            &page.url,
+            &page.base,
+            form_node,
+            submitter,
+            page.referrer_policy,
+        );
+        self.apply_form_plan(form_node, plan);
+    }
+
+    pub(crate) fn apply_form_plan(&mut self, form_node: NodeId, plan: Plan) {
+        match plan {
+            Plan::Navigate(entry) => {
+                if let Some(page) = &self.page
+                    && !page.csp.allows_form_action(&entry.url, &page.url, false)
+                {
+                    self.events.push_back(ViewEvent::FormSubmissionBlocked {
+                        form: NodeHandle::of(form_node),
+                        reason: SubmissionBlocked::ContentSecurityPolicy,
+                    });
+                    return;
                 }
                 self.request(NavigationCause::FormSubmit, NavTarget::Push(entry));
             }
@@ -355,7 +375,7 @@ impl View {
 
     /// Clears the user state of the controls of `form_node`.
     pub(crate) fn reset_form(&mut self, form_node: NodeId) {
-        if !self.dom_form_event("reset", form_node) {
+        if !self.dom_form_event("reset", form_node, None) {
             return;
         }
         let Some(page) = self.page.as_mut() else {

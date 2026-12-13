@@ -22,3 +22,4 @@ lode-dom.workspace = true
 lode-html.workspace = true
 # Selector parsing and matching for `querySelector` (the cascade's own matcher).
 lode-css.workspace = true
+url.workspace = true

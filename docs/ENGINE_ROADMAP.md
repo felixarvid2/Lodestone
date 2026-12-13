@@ -2240,7 +2240,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   clear the user state of the form's controls. A click on a `<label>` (`for` or the first labelable
   descendant) toggles a checkbox or radio, focuses a field or clicks a button. Not done:
   `<input type=file>` (left out of the entry list) and `type=image`, `multipart/form-data`, the
-  `submit` / `reset` events and `requestSubmit`, constraint validation (`required` does not block),
+  constraint validation (`required` does not block),
   `novalidate`, target browsing contexts, `dirname`, a "confirm resubmission" prompt, the parser's
   form-element pointer (nearest ancestor `<form>` is the owner), radio groups across the `form`
   attribute.
@@ -2304,7 +2304,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `DOMParser.parseFromString` supports inert HTML documents only. The HTML input cap is
   16 KiB per call. Inputs and textareas expose live and default values. Inputs also expose
   live and default checkedness. A vanilla JavaScript task list passes the first M4 end-to-end
-  test. The framework and history test remains open. Remaining work includes `<script src>` loading and ordering,
+  test. Script navigation now covers `location`, the History API with bounded plain-data state,
+  `popstate`, `hashchange` and form submission with CSP `form-action`. The framework test remains
+  open. Remaining work includes `<script src>` loading and ordering,
   `DocumentFragment`, `Attr`, `parentElement`, `childNodes`, `children`,
   `lastChild`, `previousSibling`, `id` / `className` / `classList`, `style`,
   `cloneNode`, `matches` / `closest`, named collection access and string timer handlers.
