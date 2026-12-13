@@ -20,8 +20,9 @@
 //! `<label>` does not synthesize a second `click` at the control, and Space or Enter on a focused
 //! button or checkbox activates it without a `click` event: documented gaps. `keydown` carries the
 //! `key` and `code` of the [`Key`] (a character key as itself, `KeyA` / `Digit1` style codes for
-//! ASCII letters and digits, empty otherwise); modifiers come from the event's [`Modifiers`]. A
-//! frame's document has no scripts, so input inside an `<iframe>` dispatches nothing.
+//! ASCII letters and digits, empty otherwise); modifiers come from the event's [`Modifiers`].
+//! Input inside an `<iframe>` dispatches nothing yet, even when the frame runs scripts (see the
+//! `frame_script` module).
 //!
 //! Everything here is a no-op, one `Option` check, for a page without a script host (scripting
 //! off, XHTML, or no script and no `on*` attribute). After a dispatch the page's document may have

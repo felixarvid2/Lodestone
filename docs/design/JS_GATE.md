@@ -488,7 +488,7 @@ the engine.
 
 ### What does not exist
 
-Scripts in `<iframe>` and XHTML documents, the `signal`
+XHTML documents, cross-frame access (`contentWindow`, `parent`, `postMessage`), the `signal`
 option of `addEventListener`, `SubmitEvent`, `mouseover` / `mouseout` / `mouseenter` /
 `mouseleave` / `focusin` / `focusout` / `input` / `change` / `scroll` events, `wheel` and touch
 events, `DocumentFragment` and `template.content`, `Attr` and `attributes`,

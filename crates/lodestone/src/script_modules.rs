@@ -33,7 +33,7 @@ use lode_net::{
 
 use crate::{
     ResourcePolicy,
-    net::{NetState, WakeHub, WorkerPool},
+    net::{ScriptNet, WakeHub, WorkerPool},
     referrer,
     script::MAX_SCRIPT_BYTES_PER_PAGE,
     script_fetch::valid_url,
@@ -85,6 +85,8 @@ struct Net {
     origin: Origin,
     fetcher: Arc<dyn Fetcher>,
     policy: Option<Arc<dyn ResourcePolicy>>,
+    /// The page's URL for a frame's requests (see `ScriptNet::top_level`).
+    top_level: Option<Url>,
     tx: Sender<(String, Outcome)>,
     rx: Receiver<(String, Outcome)>,
 }
@@ -148,7 +150,7 @@ fn resolve(map: &ImportMap, specifier: &str, base: &str) -> Result<String, Strin
 }
 
 impl Modules {
-    pub(crate) fn new(net: &NetState, origin: Origin, referrer: ReferrerPolicy) -> Self {
+    pub(crate) fn new(net: &ScriptNet, origin: Origin, referrer: ReferrerPolicy) -> Self {
         let net = (!origin.is_opaque())
             .then(|| net.fetcher.clone())
             .flatten()
@@ -160,6 +162,7 @@ impl Modules {
                     origin,
                     fetcher,
                     policy: net.policy.clone(),
+                    top_level: net.top_level.clone(),
                     tx,
                     rx,
                 }
@@ -373,7 +376,7 @@ impl Modules {
         req.mode = RequestMode::Cors;
         req.credentials = options.credentials;
         req.initiator = Some(net.origin.clone());
-        req.top_level_url = Some(options.document.clone());
+        req.top_level_url = Some(net.top_level.as_ref().unwrap_or(&options.document).clone());
         req.referrer_policy = options.referrer_policy;
         let request = Request {
             document: options.document.clone(),
