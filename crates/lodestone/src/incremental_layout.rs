@@ -385,6 +385,42 @@ fn text_blocks_in_their_own_frame_keep_their_baselines() {
 }
 
 #[test]
+fn a_paragraph_that_grows_relays_out_only_its_ancestors() {
+    let mut html = String::from("<style>section { margin: 3.3px; padding: 1.7px }</style>");
+    for s in 0..10 {
+        html.push_str(&format!("<section><h2>Head {s}</h2>"));
+        for p in 0..5 {
+            html.push_str(&format!("<p>Paragraph {p} of section {s}</p>"));
+        }
+        html.push_str("</section>");
+    }
+    let mut v = loaded(&html);
+    let mut grow = |v: &mut View, text: &str| {
+        let before = v.debug_counters().reused_text_blocks;
+        v.mutate(|d| {
+            let p = d.elements_by_tag("p")[12];
+            let t = d.children(p)[0];
+            d.set_text(t, text);
+        });
+        v.pump(Instant::now());
+        verify(v, 0);
+        (
+            v.debug_counters().reused_text_blocks - before,
+            v.debug_counters().last_laid_out_blocks,
+        )
+    };
+    let long = "a much longer text that wraps onto several lines at this width, with more words \
+        to break, and more, and still more of them, until it is several lines tall";
+    for text in [long, "short", long] {
+        let (reused, laid_out) = grow(&mut v, text);
+        // Everything after the paragraph moved; only it and its ancestors (the root, the body,
+        // the ten sections) are laid out again.
+        assert_eq!(reused, 59, "{text}");
+        assert!(laid_out <= 13, "{laid_out} blocks laid out");
+    }
+}
+
+#[test]
 fn nested_random_edits_match_a_full_layout() {
     for seed in [1, 2, 3, 0xdecaf] {
         let (reused, laid_out) = nested_edits(seed, 120);
