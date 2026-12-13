@@ -5215,7 +5215,6 @@ fn invalid_grid_templates_are_dropped() {
         "grid-template-columns: [span] 1px",
         "grid-template-columns: [a 1px] 2px",
         "grid-template-columns: repeat(auto-fill, 1fr)",
-        "grid-template-columns: repeat(auto-fit, auto)",
         "grid-template-columns: repeat(auto-fill, 10px) repeat(auto-fit, 10px)",
         "grid-template-columns: repeat(auto-fill, 10px) 1fr",
         "grid-template-columns: repeat(auto-fill, 10px) auto",
@@ -6075,6 +6074,37 @@ fn auto_repeat_parses_with_fixed_tracks_and_names() {
     // `minmax(auto, 10px)` is a fixed size.
     let s = one("grid-template-columns: repeat(auto-fill, minmax(auto, 10px))");
     assert!(s.grid_columns_extra.is_some());
+}
+
+#[test]
+fn content_sized_tracks_parse_in_an_auto_repeat() {
+    // CSS Grid 3 §3.1.1: a track of an auto repeat may be content-sized.
+    for good in [
+        "grid-template-columns: repeat(auto-fit, auto)",
+        "grid-template-columns: repeat(auto-fill, auto)",
+        "grid-template-columns: 100px repeat(auto-fit, auto auto)",
+        "grid-template-columns: repeat(auto-fill, minmax(min-content, max-content))",
+        "grid-template-columns: repeat(auto-fill, minmax(auto, 10px))",
+    ] {
+        let s = one(good);
+        assert!(s.grid_columns_extra.is_some(), "{good}");
+    }
+    let s = one("grid-template-columns: 100px repeat(auto-fit, auto)");
+    assert_eq!(s.grid_template_columns.len(), 1);
+    let e = s.grid_columns_extra.unwrap();
+    let r = e.repeat.as_ref().unwrap();
+    assert!(r.fit);
+    assert_eq!(r.at, 1);
+    // One content-sized track, and the 100px lane is not part of the repeat.
+    assert_eq!(r.tracks.len(), 1);
+    // A flexible track has no content-based size: it stays invalid.
+    for bad in [
+        "grid-template-columns: repeat(auto-fill, 1fr)",
+        "grid-template-columns: repeat(auto-fill, minmax(auto, 1fr))",
+        "grid-template-columns: repeat(auto-fill, auto 10px) auto",
+    ] {
+        assert!(one(bad).grid_template_columns.is_empty(), "{bad}");
+    }
 }
 
 #[test]

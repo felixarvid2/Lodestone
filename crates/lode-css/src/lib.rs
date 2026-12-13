@@ -545,14 +545,14 @@ impl GridAutoFlow {
 }
 
 /// The `repeat(auto-fill | auto-fit, <fixed track list>)` of a `grid-template-columns` / `-rows`
-/// value (CSS Grid 1 §7.2.3.2).
+/// value (CSS Grid 1 §7.2.3.2; CSS Grid 3 §3.1.1 also allows content-sized tracks in it).
 #[derive(Clone, Debug, PartialEq)]
 pub struct AutoRepeat {
     /// `auto-fit`: repeated tracks without items collapse.
     pub fit: bool,
     /// The number of tracks of the template that come before the repeat.
     pub at: usize,
-    /// The repeated tracks (fixed sizes, at least one).
+    /// The repeated tracks (at least one; a fixed size or a content-sized track).
     pub tracks: Vec<TrackSize>,
     /// Line names inside the repeat: (line `0..=tracks.len()` within one repetition, name).
     pub names: Vec<(usize, Arc<str>)>,

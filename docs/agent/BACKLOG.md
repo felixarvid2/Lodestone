@@ -2034,11 +2034,20 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   context and lays a row subgrid item out again with them (also a `grid` item of a row
   lanes container, which the reference of the target uses), stretched over its lane run;
   its items contribute to the lanes per track. `BASELINE` 830 -> 831.
-- [ ] Follow-ups from wave 40, part 5d-4d: `repeat(auto-fill, ...)` / `repeat(auto-fit,
+- [x] Follow-ups from wave 40, part 5d-4d: `repeat(auto-fill, ...)` / `repeat(auto-fit,
   ...)` with intrinsic lane sizes in a lanes container: the number of repetitions that fit
   a definite size from the items' content. Targets
   `track-sizing/auto-repeat/intrinsic-auto-repeat/column-auto-repeat-auto-019` and
   `row-auto-repeat-auto-025`.
+  Done (wave 59): `lode-css` accepts a content-sized track (`auto`, `min-content`,
+  `max-content`) in an auto repeat (CSS Grid 3 §3.1.1; a `fr` track stays invalid).
+  `hypothetical_repeat` gives each entry of the repeat the largest max-content contribution
+  of its items along the grid axis (explicit placement ignored, item `i` reaching entry
+  `(i - at) % len`), and `repeat_count` counts the repetitions from it. The columns of every
+  grid and the lanes of both axes of a `grid-lanes` container take it (a row lanes container
+  measures its items before the lanes are known, so its items also feed the count); a grid
+  container's rows and a subgrid item's own repeat count once. A row lanes container now
+  collapses its empty `auto-fit` repetitions too. Both targets pass (`BASELINE` 831 -> 833).
 - [ ] Follow-ups from wave 40, part 5d-4e: first/last baseline alignment in the grid-axis
   tracks of a lanes container, and a lanes container's first/last baseline from the items
   of a subgrid child. Targets

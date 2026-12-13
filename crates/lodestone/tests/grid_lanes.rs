@@ -282,6 +282,42 @@ fn a_row_subgrid_of_a_column_lanes_container_is_sized_like_a_grid_parents() {
 }
 
 #[test]
+fn an_auto_fit_repeat_counts_its_auto_lanes_from_the_items() {
+    // CSS Grid 3 §3.1.1: 300px of inline space, a 100px lane and 100px items give two `auto`
+    // repetitions (100 + 100 + 100). The items are placed at column 3, so the first repetition
+    // (column 2) stays empty and `auto-fit` collapses it.
+    let f = render(
+        "<div style='display:grid-lanes;width:300px;height:200px;fit-tolerance:0;\
+         grid-template-columns:100px repeat(auto-fit,auto)'>\
+         <div style='width:100px;height:100px;background:#f00;grid-column:3'></div>\
+         <div style='width:100px;height:100px;background:#00f;grid-column:3'></div>\
+         </div>",
+        300,
+    );
+    assert_eq!(bounds(&f, RED), Some((100, 199, 0, 99)));
+    assert_eq!(bounds(&f, BLUE), Some((100, 199, 100, 199)));
+}
+
+#[test]
+fn an_auto_fill_repeat_counts_its_auto_lanes_from_the_items() {
+    // The same for the lanes of row lanes: 210px of block space and 10px gaps give two 100px
+    // `auto` lanes, so the third item goes beside the first instead of into a lane of its own.
+    let f = render(
+        "<div style='display:grid-lanes;width:300px;height:210px;row-gap:10px;\
+         grid-template-rows:repeat(auto-fill,auto)'>\
+         <div style='width:50px;height:100px;background:#f00'></div>\
+         <div style='width:50px;height:100px;background:#00f'></div>\
+         <div style='width:50px;height:100px;background:#0f0'></div>\
+         </div>",
+        400,
+    );
+    assert_eq!(bounds(&f, RED), Some((0, 49, 0, 99)));
+    assert_eq!(bounds(&f, BLUE), Some((0, 49, 110, 209)));
+    let green = bounds(&f, [0, 255, 0]);
+    assert_eq!(green, Some((50, 99, 0, 99)));
+}
+
+#[test]
 fn a_row_subgrid_takes_the_parents_rows() {
     // `grid-template-rows: subgrid` on a lanes container takes the parent's rows as its
     // lanes, at the parent's gap, exactly as on a `grid`; the items fill their rows.
