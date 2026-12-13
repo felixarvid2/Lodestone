@@ -1,0 +1,176 @@
+//! HTML §13.3, serializing HTML fragments. Only the HTML namespace has void
+//! and raw-text elements. DOMParser documents have scripting off.
+
+use std::fmt::{self, Write};
+
+use lode_dom::{Document, ElementData, Namespace, NodeData, NodeId};
+
+use super::MAX_FRAGMENT_BYTES;
+
+struct Output(String);
+
+impl Write for Output {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        if s.len() > MAX_FRAGMENT_BYTES - self.0.len() {
+            return Err(fmt::Error);
+        }
+        self.0.push_str(s);
+        Ok(())
+    }
+}
+
+impl Output {
+    fn escape(&mut self, s: &str, attribute: bool) -> fmt::Result {
+        // Reject oversized text before scanning or constructing any expanded copy.
+        if s.len() > MAX_FRAGMENT_BYTES - self.0.len() {
+            return Err(fmt::Error);
+        }
+        let mut start = 0;
+        for (i, c) in s.char_indices() {
+            let entity = match c {
+                '&' => "&amp;",
+                '\u{a0}' => "&nbsp;",
+                '"' if attribute => "&quot;",
+                '<' => "&lt;",
+                '>' => "&gt;",
+                _ => continue,
+            };
+            self.write_str(&s[start..i])?;
+            self.write_str(entity)?;
+            start = i + c.len_utf8();
+        }
+        self.write_str(&s[start..])
+    }
+
+    fn start_tag(&mut self, element: &ElementData) -> fmt::Result {
+        write!(self, "<{}", element.name)?;
+        for attr in &element.attrs {
+            self.write_char(' ')?;
+            if let Some(prefix) = &attr.prefix {
+                write!(self, "{prefix}:")?;
+            }
+            write!(self, "{}=\"", attr.name)?;
+            self.escape(&attr.value, true)?;
+            self.write_char('"')?;
+        }
+        self.write_char('>')
+    }
+}
+
+fn void(element: &ElementData) -> bool {
+    element.namespace == Namespace::Html
+        && matches!(
+            element.name.as_str(),
+            "area"
+                | "base"
+                | "basefont"
+                | "bgsound"
+                | "br"
+                | "col"
+                | "embed"
+                | "frame"
+                | "hr"
+                | "img"
+                | "input"
+                | "keygen"
+                | "link"
+                | "meta"
+                | "param"
+                | "source"
+                | "track"
+                | "wbr"
+        )
+}
+
+fn raw_text(doc: &Document, id: NodeId, scripting: bool) -> bool {
+    doc.node(id)
+        .parent()
+        .and_then(|p| doc.element(p))
+        .is_some_and(|p| {
+            p.namespace == Namespace::Html
+                && ((scripting && p.name == "noscript")
+                    || matches!(
+                        p.name.as_str(),
+                        "style"
+                            | "script"
+                            | "xmp"
+                            | "iframe"
+                            | "noembed"
+                            | "noframes"
+                            | "plaintext"
+                    ))
+        })
+}
+
+fn first(doc: &Document, id: NodeId) -> Option<NodeId> {
+    let parent = if doc.is_html_element(id) && doc.is_element(id, "template") {
+        doc.template_contents(id)?
+    } else {
+        id
+    };
+    doc.node(parent).first_child()
+}
+
+/// Keep only the next sibling and pending end tags on the stack, even for
+/// documents built by the host with many siblings or very deep trees.
+pub(super) fn serialize(
+    doc: &Document,
+    id: NodeId,
+    outer: bool,
+    scripting: bool,
+) -> Result<String, fmt::Error> {
+    enum Step<'a> {
+        Node(NodeId),
+        Siblings(NodeId),
+        Close(&'a str),
+    }
+    let mut out = Output(String::new());
+    let mut stack = Vec::new();
+    if outer {
+        stack.push(Step::Node(id));
+    } else if !doc.element(id).is_some_and(void)
+        && let Some(child) = first(doc, id)
+    {
+        stack.push(Step::Siblings(child));
+    }
+    while let Some(step) = stack.pop() {
+        let n = match step {
+            Step::Close(name) => {
+                write!(out, "</{name}>")?;
+                continue;
+            }
+            Step::Siblings(n) => {
+                if let Some(next) = doc.node(n).next_sibling() {
+                    stack.push(Step::Siblings(next));
+                }
+                n
+            }
+            Step::Node(n) => n,
+        };
+        match doc.data(n) {
+            NodeData::Element(e) => {
+                out.start_tag(e)?;
+                if void(e) {
+                    continue;
+                }
+                stack.push(Step::Close(&e.name));
+                if let Some(child) = first(doc, n) {
+                    stack.push(Step::Siblings(child));
+                }
+            }
+            NodeData::Text(s) if raw_text(doc, n, scripting) => out.write_str(s)?,
+            NodeData::Text(s) => out.escape(s, false)?,
+            NodeData::Comment(s) => write!(out, "<!--{s}-->")?,
+            NodeData::ProcessingInstruction { target, data } => {
+                write!(out, "<?{target}")?;
+                if !data.is_empty() {
+                    write!(out, " {data}")?;
+                }
+                out.write_str("?>")?;
+            }
+            NodeData::Doctype { name, .. } => write!(out, "<!DOCTYPE {name}>")?,
+            NodeData::TemplateContents | NodeData::Document => {}
+        }
+    }
+    Ok(out.0)
+}

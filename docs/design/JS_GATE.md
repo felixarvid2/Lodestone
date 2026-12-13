@@ -368,16 +368,25 @@ that captures the detached node it is registered on keeps both until the context
 (link following, toggles, form submission and reset, focus on press, the text of a key). The
 `click` of a checkbox is dispatched before it toggles and a canceled click leaves it as it was.
 
+### HTML from script
+
+`Element.innerHTML`, `outerHTML` and `insertAdjacentHTML` use the fragment parser with the
+element's context and no script hook. `insertAdjacentElement` moves an existing element and
+`insertAdjacentText` inserts literal text. `DOMParser.parseFromString(input, "text/html")`
+returns a separate inert document. Its nodes support the tree and query methods, including
+`ownerDocument`, `document.body` and `document.head`. Event dispatch, layout, adoption between
+documents and XML parsing through this API remain unsupported.
+
 ### What does not exist
 
 `<script src>` fetching, `async` / `defer` ordering and modules, `AbortSignal` (so no `signal`
 option of `addEventListener`), `SubmitEvent`, `mouseover` / `mouseout` / `mouseenter` /
 `mouseleave` / `focusin` / `focusout` / `input` / `change` / `scroll` events, `wheel` and touch
-events, `DocumentFragment` and `template.content`, `Attr` and `attributes`, `ownerDocument`,
+events, `DocumentFragment` and `template.content`, `Attr` and `attributes`,
 `parentElement`, `childNodes`, `children`, `lastChild`, `previousSibling`, `cloneNode`, `contains`,
-`matches`, `closest`, `innerHTML`, `id` / `className` / `classList`, `element.style`
+`matches`, `closest`, `id` / `className` / `classList`, `element.style`
 (writes through the CSSOM; `getComputedStyle` is read-only and exists, see below), `offsetWidth` and the other geometry properties, `getClientRects`,
-`document.body` / `head` / `title`, named access on collections, `Object.keys` on collections,
+`document.title`, named access on collections, `Object.keys` on collections,
 string timer handlers (they throw), `rejectionhandled` / `unhandledrejection` events, a full
 `console` (only `log`, `info`, `warn`, `error`, `debug`, without format
 specifiers), `fetch`, `document.cookie`, and any process or sandbox boundary. `features.toml`

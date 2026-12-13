@@ -89,12 +89,13 @@ mod event_types;
 mod events;
 mod interfaces;
 mod lookup;
+mod markup;
 mod node;
 mod tree;
 
 use std::cell::{Ref, RefCell, RefMut};
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use boa_engine::object::ConstructorBuilder;
 use boa_engine::property::Attribute;
@@ -132,6 +133,12 @@ pub const MAX_TEXT_BYTES: usize = 1 << 24;
 pub const MAX_TREE_DEPTH: usize = 512;
 /// Longest selector text `querySelector` and `querySelectorAll` accept, in bytes.
 pub const MAX_SELECTOR_BYTES: usize = 1 << 16;
+/// Maximum UTF-8 input to one HTML fragment insertion.
+pub const MAX_MARKUP_BYTES: usize = 1 << 14;
+/// Maximum bytes in one serialized HTML string or the expanded data of one fragment.
+pub const MAX_FRAGMENT_BYTES: usize = 1 << 20;
+/// Maximum live documents created by DOMParser in one realm.
+pub const MAX_PARSED_DOCUMENTS: usize = 16;
 
 /// What the host needs from the event machinery (see `events.rs`), as plain functions so that
 /// `JsContext` does not reach into [`Shared`].
@@ -213,7 +220,10 @@ pub(crate) struct Shared {
     map: RefCell<HashMap<NodeId, WeakGc<WrapCell>>>,
     /// Nodes whose wrapper (or collection) was finalized and whose pin is still held.
     released: RefCell<Vec<NodeId>>,
-    protos: Protos,
+    protos: Rc<Protos>,
+    /// Only the page has a registry. Inert documents share its prototypes,
+    /// but have independent node ids, wrappers and pin release queues.
+    parsed: Option<RefCell<Vec<Weak<Shared>>>>,
     /// The page lease for geometry and computed style (see [`cssom`]); unset until the host
     /// attaches a slot.
     layout: RefCell<Option<cssom::LayoutSlot>>,
@@ -222,8 +232,43 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
+    fn new(
+        ctx: &Context,
+        doc: Rc<RefCell<Document>>,
+        protos: Rc<Protos>,
+        active: bool,
+    ) -> Rc<Self> {
+        let events = events::EventsShared::new(ctx);
+        events.set_inline_allowed(active);
+        Rc::new(Self {
+            doc,
+            map: RefCell::new(HashMap::new()),
+            released: RefCell::new(Vec::new()),
+            protos,
+            parsed: active.then(RefCell::default),
+            layout: RefCell::new(None),
+            events,
+        })
+    }
+
+    fn scripting(&self) -> bool {
+        self.parsed.is_some()
+    }
+
     /// Releases the pins of finalized wrappers and drops dead identity-map entries.
     pub(crate) fn sweep(&self) {
+        if let Some(parsed) = &self.parsed {
+            parsed.borrow_mut().retain(|weak| {
+                let Some(child) = weak.upgrade() else {
+                    return false;
+                };
+                child.sweep();
+                if let Ok(mut doc) = child.doc.try_borrow_mut() {
+                    doc.collect();
+                }
+                true
+            });
+        }
         events::purge_stale(self, false);
         let ids = std::mem::take(&mut *self.released.borrow_mut());
         if ids.is_empty() {
@@ -526,15 +571,8 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
             )
         })?
         .root();
-    let protos = interfaces::install(ctx)?;
-    let shared = Rc::new(Shared {
-        doc,
-        map: RefCell::new(HashMap::new()),
-        released: RefCell::new(Vec::new()),
-        protos,
-        layout: RefCell::new(None),
-        events: events::EventsShared::new(ctx),
-    });
+    let protos = Rc::new(interfaces::install(ctx)?);
+    let shared = Shared::new(ctx, doc, protos, true);
     events::finish_install(ctx, &shared)?;
     let doc_obj = wrap(&shared, root)?;
     ctx.register_global_property(

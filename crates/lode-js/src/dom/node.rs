@@ -92,6 +92,9 @@ pub(super) fn node_members(b: &mut Builder<'_>) {
     getter(b, "parentNode", |this, _, _| {
         link(this, |d, id| d.node(id).parent())
     });
+    getter(b, "ownerDocument", |this, _, _| {
+        link(this, |d, id| (id != d.root()).then_some(d.root()))
+    });
     getter(b, "firstChild", |this, _, _| {
         link(this, |d, id| {
             d.node(id)
@@ -190,11 +193,42 @@ pub(super) fn element_members(b: &mut Builder<'_>) {
     method(b, "removeAttribute", 1, remove_attribute);
 }
 
-/// `Document.prototype`: `documentElement`.
+/// The first HTML body or frameset directly under the HTML root.
+pub(super) fn document_body(doc: &Document) -> Option<NodeId> {
+    let root = doc.document_element()?;
+    if !doc.is_element(root, "html") {
+        return None;
+    }
+    doc.children(root).find(|&n| {
+        doc.is_html_element(n) && (doc.is_element(n, "body") || doc.is_element(n, "frameset"))
+    })
+}
+
+/// `Document.prototype`: `documentElement`, `head` and `body`.
 pub(super) fn document_members(b: &mut Builder<'_>) {
     getter(b, "documentElement", |this, _, _| {
         let (id, shared) = this_document(this)?;
         let el = read(&shared, id, Document::document_element)?;
         wrap_opt(&shared, el)
     });
+    getter(b, "head", |this, _, _| {
+        let (id, shared) = this_document(this)?;
+        let head = read(&shared, id, |doc| {
+            let root = doc.document_element()?;
+            doc.children(root).find(|&n| {
+                doc.is_element(root, "html") && doc.is_html_element(n) && doc.is_element(n, "head")
+            })
+        })?;
+        wrap_opt(&shared, head)
+    });
+    super::accessor(
+        b,
+        "body",
+        |this, _, _| {
+            let (id, shared) = this_document(this)?;
+            let body = read(&shared, id, document_body)?;
+            wrap_opt(&shared, body)
+        },
+        tree::set_body,
+    );
 }

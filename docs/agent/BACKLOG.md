@@ -2180,6 +2180,7 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   View's navigation; `javascript:` URLs refused until the frames task decides them;
   `form.submit()`/`requestSubmit()` through the form submission path (CSP `form-action`); and the
   `innerHTML` setter through the fragment parser (scripts inserted this way never run). Tests.
+  The markup part is complete (see part 20). Navigation, history and form submission remain open.
 - [ ] (claude session) (tag: js-net) Networking from script, the core: one internal script-fetch entry
   in `lodestone` (request in, response or network error out) that applies CORS (modes, credentials,
   preflight, exposed headers), CSP `connect-src`, the referrer policy, the forbidden request headers
@@ -2236,6 +2237,7 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
   `forms`, `images`, `links`, `scripts`, `getElementsByName`, `readyState` with
   `readystatechange`, `URL`, `characterSet`, `compatMode`, `activeElement`, `hasFocus`,
   `visibilityState`/`hidden`. Tests.
+  `documentElement`, `head` and `body` (including replacement) are available.
 - [ ] (after: js-core) Form control APIs: `value`, `defaultValue`, `checked`, `defaultChecked`,
   `selected`, `selectedIndex`, `options`, `disabled`, `readOnly`, `required`, `name`, `type`,
   `placeholder`, `form`, `labels`, `form.elements`, `form.reset()`, `select()`,
@@ -2304,11 +2306,15 @@ part 17 instead of working around it.
   `ErrorEvent` at `window` and `window.onerror` (`message`, `filename`, `lineno`, `colno`, `error`;
   muted scripts report only `Script error.`, as the core marks them). Tests through `lodestone` with
   the fake fetcher.
-- [ ] (after: js-nav) Markup from script: `innerHTML` and `outerHTML` getters (the HTML fragment
+- [x] (after: js-nav) Markup from script: `innerHTML` and `outerHTML` getters (the HTML fragment
   serialization algorithm, with escaping and void elements), the `outerHTML` setter,
   `insertAdjacentHTML`/`insertAdjacentElement`/`insertAdjacentText` (positions and their errors),
   and `DOMParser.parseFromString` for `text/html` (an inert document; scripts never run), all
   through the core's fragment parser entry. Tests, including round trips and a cap on input size.
+  Done: `lode-js/src/dom/markup.rs` uses the element's HTML fragment context, checks the
+  replacement before modifying the DOM and serializes with escaping. `DOMParser` creates
+  separate inert HTML documents. Tested in `lode-js/tests/markup.rs` and
+  `lodestone/tests/scripting.rs`, including rendering, timers and script suppression.
 - [ ] (after: js-nav) `location` and `history` details: the read-only parts of `location`
   (`protocol`, `host`, `hostname`, `port`, `pathname`, `search`, `origin`, `toString`), the setters
   of `search`, `pathname` and `hash` building a URL and going through the core's `assign`,

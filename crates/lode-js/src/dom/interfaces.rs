@@ -13,7 +13,7 @@ use boa_engine::property::Attribute;
 use boa_engine::{Context, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction};
 
 use super::{
-    Builder, Protos, collections, cssom, errors, event_handlers, events, lookup, node, tree,
+    Builder, Protos, collections, cssom, errors, event_handlers, events, lookup, markup, node, tree,
 };
 
 /// A defined interface: its global constructor and its prototype.
@@ -60,6 +60,7 @@ fn define(
 /// Builds every interface and returns the prototypes the wrappers use.
 pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
     let dom_exception = errors::install(ctx)?;
+    markup::install_parser(ctx)?;
     // `EventTarget` and the event interfaces; `Node` and `window` inherit from `EventTarget`.
     let (event_target, event_protos) = events::install_interfaces(ctx)?;
     let node = define(ctx, "Node", Some(&event_target), node::node_members)?;
@@ -67,6 +68,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
     let element = define(ctx, "Element", Some(&node), |b| {
         node::element_members(b);
         lookup::element_members(b);
+        markup::element_members(b);
         tree::child_node_members(b);
         cssom::element_members(b);
     })?;

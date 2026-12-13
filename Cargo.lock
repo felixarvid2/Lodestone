@@ -1350,6 +1350,7 @@ dependencies = [
  "boa_gc",
  "lode-css",
  "lode-dom",
+ "lode-html",
 ]
 
 [[package]]

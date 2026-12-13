@@ -158,7 +158,7 @@ fn validate(
 }
 
 /// Nodes on the longest path below `root`, `root` included; stops counting above `limit`.
-fn subtree_height(doc: &Document, root: NodeId, limit: usize) -> usize {
+pub(super) fn subtree_height(doc: &Document, root: NodeId, limit: usize) -> usize {
     let mut max = 1;
     let mut depth = 1;
     let mut cur = root;
@@ -230,7 +230,7 @@ fn fail(shared: &Shared, f: Fail) -> boa_engine::JsError {
     shared.exc(f.0, f.1)
 }
 
-fn dom_error(shared: &Shared, e: DomError) -> boa_engine::JsError {
+pub(super) fn dom_error(shared: &Shared, e: DomError) -> boa_engine::JsError {
     match e {
         DomError::NotFound => shared.exc("NotFoundError", "the child is not a child of this node"),
         DomError::HierarchyRequest | DomError::InvalidNode => {
@@ -240,7 +240,7 @@ fn dom_error(shared: &Shared, e: DomError) -> boa_engine::JsError {
 }
 
 /// "Pre-insert" `node` into `parent` before `child`.
-fn pre_insert(
+pub(super) fn pre_insert(
     shared: &Shared,
     parent: NodeId,
     node: NodeId,
@@ -301,9 +301,14 @@ fn replace_child(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<
     }
     let node = arg_node(&shared, &args[0], "parameter 1")?;
     let child = arg_node(&shared, &args[1], "parameter 2")?;
+    replace(&shared, parent, node, child)?;
+    Ok(args[1].clone())
+}
+
+fn replace(shared: &Shared, parent: NodeId, node: NodeId, child: NodeId) -> JsResult<()> {
     let mut doc = shared.doc_mut()?;
-    live(&shared, &doc, &[Some(parent), Some(node), Some(child)])?;
-    validate(&doc, parent, node, Some(child), true).map_err(|f| fail(&shared, f))?;
+    live(shared, &doc, &[Some(parent), Some(node), Some(child)])?;
+    validate(&doc, parent, node, Some(child), true).map_err(|f| fail(shared, f))?;
     // The reference is the child's next sibling, or the node's when the node is that sibling.
     let mut reference = doc.node(child).next_sibling();
     if reference == Some(node) {
@@ -311,8 +316,41 @@ fn replace_child(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<
     }
     doc.detach(child);
     doc.insert_before(parent, node, reference)
-        .map_err(|e| dom_error(&shared, e))?;
-    Ok(args[1].clone())
+        .map_err(|e| dom_error(shared, e))
+}
+
+pub(super) fn set_body(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (_, shared) = super::this_document(this)?;
+    let invalid = || {
+        shared.exc(
+            "HierarchyRequestError",
+            "expected a body or frameset and a root element",
+        )
+    };
+    let value = args
+        .first()
+        .filter(|v| !v.is_null_or_undefined())
+        .ok_or_else(invalid)?;
+    let new = arg_node(&shared, value, "body")?;
+    let (parent, old) = {
+        let doc = shared.doc()?;
+        if !doc.is_html_element(new) {
+            return Err(type_error("body must be an HTMLElement"));
+        }
+        if !doc.is_element(new, "body") && !doc.is_element(new, "frameset") {
+            return Err(invalid());
+        }
+        (
+            doc.document_element().ok_or_else(invalid)?,
+            super::node::document_body(&doc),
+        )
+    };
+    match old {
+        Some(old) if new == old => {}
+        Some(old) => replace(&shared, parent, new, old)?,
+        None => pre_insert(&shared, parent, new, None)?,
+    }
+    Ok(JsValue::undefined())
 }
 
 /// `ChildNode.remove()`.

@@ -2,14 +2,13 @@
 
 ## Status
 
-Last updated: 2026-12-05
+Last updated: 2026-12-12
 
 - Crate layout and data flow: **Implemented** (minimal scope, milestone 1)
-- Embedding API (`lodestone` crate): **Implemented** (minimal scope: synchronous loads of local
-  files and HTML strings, no networking, no input other than wheel scrolling)
-- Resource loading, navigation, input: navigation (history) **Implemented**; networking, subresources
-  and pointer or keyboard input **Planned** (phase 6)
-- JavaScript: **Planned** (phase 7)
+- The embedding API supports local files, HTML strings, opt-in networking, subresources,
+  history, pointer and keyboard input. See the roadmap for phase 6 limitations.
+- JavaScript is **partial** (phase 7). The embedder can enable inline classic scripts, timers,
+  events, core DOM methods and CSSOM reads with `EngineConfig::scripting`.
 - Ferrite integration: **Planned** (phase 8, requires explicit approval)
 
 ## Goals and non-goals
@@ -17,7 +16,7 @@ Last updated: 2026-12-05
 Goal: a small, understandable engine written in this repository, with each stage testable on its
 own and output that is deterministic enough for reference-image tests.
 
-Non-goals for now: web compatibility, JavaScript, networking, a sandbox, GPU rendering.
+Full web compatibility, a sandbox and GPU rendering remain future work.
 
 ## Crates
 
@@ -29,15 +28,13 @@ Non-goals for now: web compatibility, JavaScript, networking, a sandbox, GPU ren
 | `lode-text` | Bundled DejaVu faces, font selection, shaping (harfrust), metrics and glyph outlines (skrifa), UAX #14 line-break opportunities (unicode-linebreak), right-to-left shaping. | **Implemented** (minimal scope) |
 | `lode-layout` | Box generation (anonymous blocks), CSS 2.1 block layout with margin collapsing, inline text with greedy line breaking, whitespace processing, `text-align`. | **Implemented** (minimal scope) |
 | `lode-image` | Bounded image decoding (PNG, JPEG, GIF first frame, WebP) to premultiplied RGBA8 with `image` 0.25 (no default features, D10); size limits checked from the header before allocating. | **Implemented** (phase 6 M3.7 part 1) |
-| `lode-js` | JavaScript evaluation gate (D11): a bounded Boa 0.22 context (`JsContext`, `Limits`), used only by its tests and benchmark examples. **Not a dependency of `lodestone` or `lode-shell`; pages run no script.** See `docs/design/JS_GATE.md`. | **Evaluation only** (phase 7 gate passed with caveats) |
+| `lode-js` | Bounded Boa 0.22 context, event loop and DOM bindings (D11, D16, D17). See `docs/design/JS_GATE.md`. | **Partial**, off by default |
 | `lode-paint` | Display list (solid rectangles, borders, text runs), CPU rasterization with tiny-skia to RGBA, PNG encode/decode, image diff for reftests. | **Implemented** (minimal scope) |
 | `lode-net` | Network policy without transport (phase 6, M3.1): `Origin`/`Site`, URL policy (schemes per destination, bad ports, mixed content, `file:` and `data:` gating), `FetchRequest`/`FetchResponse`/`Fetcher`, `CancelToken`, `MockFetcher`, bounded body reading, `data:` decoding, the `file:` loader, referrer policy, limits. Plus the redirect driver, MIME sniffing and `HttpFetcher` (feature `http-client`, ureq + rustls). `lodestone` uses its `Fetcher` for async navigation (M3.2); the redirect driver and `HttpFetcher` are not wired in yet. | **Implemented** (M3.1–M3.4) |
 | `lodestone` | Public embedding API: `Engine`, `EngineConfig`, `View`, `ViewConfig`, `EmbedderDelegate`, `ViewEvent`, `Frame`. Re-exports `Url`. | **Implemented** (minimal scope) |
 | `lode-shell` (in `shell/`) | Test host: render a file to PNG, or show it in a window (winit and softbuffer). | **Implemented** (minimal scope) |
 
-Crates intentionally not created yet: `lode-platform` (windowing and
-platform glue; the shell currently holds the window code), `lode-js` (JavaScript). They are added
-when phases 6 and 7 need them.
+The shell still holds the window code planned for `lode-platform`.
 
 ## Pipeline
 
@@ -56,6 +53,7 @@ HTML text
 
 - `lode-dom` <- `lode-html`
 - `lode-dom` <- `lode-css`
+- `lode-dom`, `lode-css`, `lode-html` <- `lode-js` (DOM mutations, selector matching and inert HTML parsing)
 - `lode-text` (standalone)
 - `image` <- `lode-image`
 - `lode-dom`, `lode-css`, `lode-text`, `lode-image` <- `lode-layout`

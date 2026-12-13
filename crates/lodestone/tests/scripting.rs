@@ -186,6 +186,64 @@ fn variables_persist_between_scripts_of_a_page_but_not_between_pages() {
 }
 
 #[test]
+fn markup_insertion_paints_and_does_not_run_fragment_scripts() {
+    big_stack(|| {
+        let html = r#"<style>body{margin:0} .box{height:40px;background:blue}</style>
+            <main><b>replace me</b></main>
+            <script>
+              const m = document.querySelector('main');
+              m.innerHTML = '<div class=box></div><script>console.log("unexpected")<\/script>';
+              m.insertAdjacentHTML('beforeend', '<script src="unused.js"><\/script>');
+              console.log(m.firstChild.getBoundingClientRect().height);
+            </script>
+            <script>console.log(document.querySelector('.box').nodeName)</script>"#;
+        let (mut v, events) = load(true, html);
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(messages(&events), ["40", "DIV"]);
+        assert!(is(&v.render(), 10, 10, BLUE));
+        let (mut off, events) = load(false, html);
+        assert!(messages(&events).is_empty());
+        assert!(!has_color(&off.render(), BLUE));
+    });
+}
+
+#[test]
+fn dom_parser_does_not_run_scripts_or_replace_the_active_document() {
+    big_stack(|| {
+        let html = r#"<main>live</main><script>
+            const other = new DOMParser().parseFromString(
+                '<main>parsed</main><script>console.log("unexpected")<\/script>', 'text/html');
+            console.log(other.body.firstChild.textContent);
+            console.log(document.body.firstChild.textContent);
+        </script>"#;
+        let (_, events) = load(true, html);
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(messages(&events), ["parsed", "live"]);
+    });
+}
+
+#[test]
+fn markup_changes_from_a_timer_invalidate_the_rendered_page() {
+    big_stack(|| {
+        let html = r#"<style>body{margin:0} div{height:40px;background:red} .b{background:blue}</style>
+            <div></div><script>
+              setTimeout(() => {
+                document.querySelector('div').outerHTML = '<div class=b></div>';
+                console.log(document.querySelector('.b').nodeName);
+              }, 0)
+            </script>"#;
+        let (mut v, events) = load(true, html);
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert!(is(&v.render(), 10, 10, RED));
+        v.pump(Instant::now());
+        let events = v.drain_events();
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(messages(&events), ["DIV"]);
+        assert!(is(&v.render(), 10, 10, BLUE));
+    });
+}
+
+#[test]
 fn a_script_cannot_see_an_element_after_it() {
     big_stack(|| {
         let html = "<body><script>console.log(document.getElementById('later'));\
