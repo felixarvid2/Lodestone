@@ -87,6 +87,7 @@ mod script_navigation;
 mod scroll;
 mod scrollbar;
 mod selection;
+mod storage;
 mod stylesheets;
 mod submit;
 
@@ -100,12 +101,14 @@ use std::time::Instant;
 mod dirty;
 mod net;
 use dirty::DirtySet;
+pub use lode_js::dom::storage::{StorageChange, StorageError};
 pub use lode_net::{
     CancelToken, CredentialsMode, Destination, FetchError, FetchRequest, FetchResponse, Fetcher,
     Origin, RequestMode,
 };
 use net::{NetState, WorkerPool};
 pub use net::{ResourceDecision, ResourcePolicy, ResourceRequest, ViewServices};
+pub use storage::{StorageBackend, StorageConfig, StorageEntry};
 
 use lode_layout::Size;
 use lode_text::FontContext;
@@ -193,6 +196,7 @@ impl Default for EngineConfig {
 #[derive(Debug)]
 pub struct Engine {
     config: EngineConfig,
+    storage: Rc<storage::Partition>,
     fonts: Arc<FontContext>,
     /// The worker pool shared by this engine's views (threads start on the first network load).
     pool: Arc<WorkerPool>,
@@ -211,6 +215,7 @@ impl Engine {
             config,
             fonts: Arc::new(fonts),
             pool: Arc::new(WorkerPool::new()),
+            storage: Rc::new(storage::Partition::new(StorageConfig::default())),
             _not_send: PhantomData,
         }
     }
@@ -233,6 +238,8 @@ impl Engine {
         } = services;
         View {
             engine_config: self.config.clone(),
+            local_storage: self.storage.clone(),
+            session_storage: self.storage.session(),
             fonts: Arc::clone(&self.fonts),
             delegate,
             viewport: config.sanitized(),
@@ -1426,6 +1433,8 @@ impl PendingNavigation {
 /// One browsing context: a document, its session history and its viewport.
 pub struct View {
     engine_config: EngineConfig,
+    local_storage: Rc<storage::Partition>,
+    session_storage: Rc<storage::Partition>,
     fonts: Arc<FontContext>,
     delegate: Box<dyn EmbedderDelegate>,
     /// The viewport as layout sees it: `scale_factor` is the effective scale (the embedder's
@@ -2683,9 +2692,12 @@ impl View {
         } else {
             html
         };
-        self.commit_load(nav, url.clone(), html, encoding);
+        // A supplied HTML string does not own its base URL's origin.
+        // Establish that before the first parser-blocking script can run.
         if matches!(entry.source, Source::Html(_)) {
-            self.mark_opaque();
+            self.commit_page(nav, url.clone(), html, encoding, Origin::opaque(), true);
+        } else {
+            self.commit_load(nav, url.clone(), html, encoding);
         }
         LoadOutcome::Committed(url)
     }
@@ -2806,8 +2818,14 @@ impl View {
             let page_url = e.url.clone();
             let html = net::error_page_html(&url, &error);
             self.next_script_position = None;
-            self.commit_page(nav, page_url, Rc::from(html), Encoding::Utf8, false);
-            self.mark_opaque();
+            self.commit_page(
+                nav,
+                page_url,
+                Rc::from(html),
+                Encoding::Utf8,
+                Origin::opaque(),
+                false,
+            );
             self.record_history(target, None, None);
         }
     }
@@ -2815,7 +2833,8 @@ impl View {
     /// Builds and installs the page for `nav` and queues the commit events, ending with
     /// `LoadFinished`.
     fn commit_load(&mut self, nav: NavigationId, url: Url, html: Rc<str>, encoding: Encoding) {
-        self.commit_page(nav, url, html, encoding, true);
+        let origin = Origin::of(&url);
+        self.commit_page(nav, url, html, encoding, origin, true);
     }
 
     /// [`View::commit_load`]; `finished` is false for an error page, which is not a finished
@@ -2826,11 +2845,13 @@ impl View {
         url: Url,
         html: Rc<str>,
         encoding: Encoding,
+        origin: Origin,
         finished: bool,
     ) {
         let old_title = self.title();
         self.save_scroll();
-        let (mut page, mut html_errors, css_errors) = self.build_page(url.clone(), html, encoding);
+        let (mut page, mut html_errors, css_errors) =
+            self.build_page(url.clone(), html, encoding, origin);
         page.nav = Some(nav);
         page.refresh = refresh::discover(
             &page.document,
@@ -2918,7 +2939,13 @@ impl View {
     }
 
     /// Builds the page; also returns the (HTML, CSS) diagnostic counts.
-    fn build_page(&mut self, url: Url, html: Rc<str>, encoding: Encoding) -> (Page, usize, usize) {
+    fn build_page(
+        &mut self,
+        url: Url,
+        html: Rc<str>,
+        encoding: Encoding,
+        origin: Origin,
+    ) -> (Page, usize, usize) {
         let xml = std::mem::take(&mut self.next_is_xml);
         let header_csp = std::mem::take(&mut self.header_csp);
         // Scripts run while the page is parsed (HTML only; an XHTML document runs none).
@@ -2926,6 +2953,7 @@ impl View {
             .then(|| script::ScriptHost::new(header_csp.clone()));
         let parsed = match script.as_mut() {
             Some(host) => {
+                host.storage = Some(Rc::new(storage::PageStorage::new(self, origin.clone())));
                 host.navigation = Some(script_navigation::ScriptNavigation::new(
                     url.clone(),
                     self.next_script_position.take(),
@@ -3042,7 +3070,6 @@ impl View {
         let pointer_rules = author.iter().any(|s| s.uses_pointer_state());
         let html_errors = parsed.errors.len();
         let title = document.title();
-        let origin = Origin::of(&url);
         let frame_env = frames::FrameEnv {
             fetcher: self.net.fetcher.clone(),
             policy: self.net.policy.clone(),

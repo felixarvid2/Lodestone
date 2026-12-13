@@ -100,6 +100,9 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `location`, `history`, `popstate` and `hashchange` support client-side routing. History edits take
   effect immediately. `View::pump` runs pending loads, traversals and form submissions. Forms expose
   `submit()` and `requestSubmit()` and follow CSP `form-action`, including on redirects.
+  Web origins get in-memory `localStorage` per engine and `sessionStorage` per view. Configure
+  persistence and private storage with `Engine::with_web_storage`. `document.cookie` uses the
+  transport's opt-in jar. HTML strings and error pages have opaque origins and no site data.
   Not supported: external,
   `async`, `defer` and module scripts, scripts in `<iframe>` and XHTML documents, `mouseover`-style and `input` / `change` events, `SubmitEvent`, `AbortSignal`,
   most DOM APIs, a sandbox (not a security boundary).

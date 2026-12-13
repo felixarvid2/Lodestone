@@ -1160,7 +1160,8 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   SameSite with `Lax` default, 400-day cap, injectable clock), `HttpFetcher::with_cookie_jar`
   (redirect hops included), `site_context` blocks third-party cookies (site = scheme + host);
   caps 4096 bytes per cookie, 50 per domain, 3000 total, 64 `Set-Cookie` per response, 8 KiB
-  header; `lode-shell --cookies`. Not done: persistence, `document.cookie`, CHIPS, a full public
+  header; `lode-shell --cookies`. The js-net work adds `document.cookie`. Not done: cookie
+  persistence, CHIPS, a full public
   suffix list (small built-in heuristic), cookie UI, a `lodestone`-level option.
 - [x] Overlay scrollbars for the viewport and scroll containers (thumb drag, track
   paging, `scrollbar-width`, `scrollbar-color`).
@@ -2255,6 +2256,9 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   embedder storage trait with a per-origin partition and quota (in-memory default; private mode
   never persists) with `localStorage`/`sessionStorage` `getItem`/`setItem`/`removeItem`. Tests with
   a fake fetcher, including cross-origin reads that must fail.
+  Done so far: `document.cookie` uses the transport jar, and Web Storage uses optional
+  `StorageBackend` persistence for local storage only. Private mode bypasses the backend.
+  Session storage is view-local. Tests in `script_storage.rs`. The fetch path remains open.
 - [ ] (claude session) (tag: js-modules) Modules, the core: `<script type=module>` (always deferred,
   `async` allowed), static and dynamic `import` through the `Fetcher` with module CORS and CSP, the
   module map, cycles, and import maps. Tests for load order, cycles and errors.
@@ -2405,6 +2409,8 @@ part 17 instead of working around it.
 - [ ] (after: js-net) The rest of `Storage` on the core's storage trait: `length`, `key()`,
   `clear()`, named property get/set/delete and enumeration, `QuotaExceededError` at the quota, and
   `sessionStorage` per View. Tests, including that two origins never see each other's data.
+  The core includes length, key, clear, quota exceptions and isolation. Named properties and
+  enumeration remain open.
 - [ ] (after: js-modules) Module details: `nomodule`, `import.meta.url` and `import.meta.resolve`,
   `<link rel=modulepreload>` through the core's loader, and the `error` event at a module script
   whose graph fails. Tests with the fake fetcher.

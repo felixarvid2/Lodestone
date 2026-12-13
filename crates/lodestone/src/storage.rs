@@ -1,0 +1,296 @@
+//! Origin-keyed web storage. Local storage belongs to an engine, session
+//! storage to a view. Only local storage can reach the embedder backend.
+//! A script receives a handle for the page's actual origin before parsing.
+
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    fmt,
+    rc::Rc,
+};
+
+use lode_js::dom::storage::{Area, MAX_STORAGE_BYTES, StorageHost};
+use lode_net::CookieJar;
+
+use crate::{Engine, Origin, StorageChange, StorageError, Url};
+
+const MAX_ORIGINS: usize = 64;
+const MAX_ENTRIES: usize = 4096;
+
+/// A key and value in UTF-16 code units. This representation preserves the
+/// complete DOMString domain, including unpaired surrogates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StorageEntry {
+    pub key: Vec<u16>,
+    pub value: Vec<u16>,
+}
+
+/// Optional local storage persistence on the embedding thread. An engine
+/// reads each non-empty origin once and applies changes synchronously.
+/// Implementations must scope both operations to the entire supplied origin,
+/// preserve key order and leave the previous data intact when an update fails.
+/// Use one engine per live store. Callbacks must not re-enter the view.
+pub trait StorageBackend: fmt::Debug {
+    fn load(&self, origin: &Origin) -> Result<Vec<StorageEntry>, StorageError>;
+    fn apply(&self, origin: &Origin, change: StorageChange<'_>) -> Result<(), StorageError>;
+}
+
+/// Web storage options for an engine. The default keeps everything in memory.
+#[derive(Clone, Debug)]
+pub struct StorageConfig {
+    /// Maximum bytes of UTF-16 keys and values per origin and area. Capped at 5 MiB.
+    pub quota_bytes: usize,
+    /// When true the backend is never read, written or retained.
+    pub private: bool,
+    /// Optional persistence for local storage only.
+    pub backend: Option<Rc<dyn StorageBackend>>,
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            quota_bytes: 1024 * 1024,
+            private: false,
+            backend: None,
+        }
+    }
+}
+
+impl Engine {
+    /// Configure web storage for subsequently created views. A fresh
+    /// configuration starts a new set of in-memory partitions.
+    pub fn with_web_storage(mut self, config: StorageConfig) -> Self {
+        self.storage = Rc::new(Partition::new(config));
+        self
+    }
+}
+
+#[derive(Default)]
+struct Values {
+    entries: Vec<StorageEntry>,
+    units: usize,
+}
+
+impl Values {
+    fn load(entries: Vec<StorageEntry>, limit: usize) -> Result<Self, StorageError> {
+        if entries.len() > MAX_ENTRIES {
+            return Err(StorageError::QuotaExceeded);
+        }
+        let mut keys = HashSet::new();
+        let mut units = 0usize;
+        for entry in &entries {
+            units = units
+                .saturating_add(entry.key.len())
+                .saturating_add(entry.value.len());
+            if units > limit {
+                return Err(StorageError::QuotaExceeded);
+            }
+            if !keys.insert(&entry.key) {
+                return Err(StorageError::Unavailable);
+            }
+        }
+        Ok(Self { entries, units })
+    }
+
+    fn index(&self, key: &[u16]) -> Option<usize> {
+        self.entries.iter().position(|item| item.key == key)
+    }
+
+    fn change(
+        &mut self,
+        change: StorageChange<'_>,
+        limit: usize,
+        persist: impl FnOnce() -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        match change {
+            StorageChange::Set { key, value } => {
+                let index = self.index(key);
+                let units = if let Some(i) = index {
+                    if self.entries[i].value == value {
+                        return Ok(());
+                    }
+                    self.units - self.entries[i].value.len() + value.len()
+                } else {
+                    if self.entries.len() >= MAX_ENTRIES {
+                        return Err(StorageError::QuotaExceeded);
+                    }
+                    self.units + key.len() + value.len()
+                };
+                if units > limit {
+                    return Err(StorageError::QuotaExceeded);
+                }
+                persist()?;
+                if let Some(i) = index {
+                    self.entries[i].value = value.to_vec();
+                } else {
+                    self.entries.push(StorageEntry {
+                        key: key.to_vec(),
+                        value: value.to_vec(),
+                    });
+                }
+                self.units = units;
+            }
+            StorageChange::Remove { key } => {
+                if let Some(i) = self.index(key) {
+                    persist()?;
+                    let old = self.entries.remove(i);
+                    self.units -= old.key.len() + old.value.len();
+                }
+            }
+            StorageChange::Clear => {
+                if !self.entries.is_empty() {
+                    persist()?;
+                    *self = Self::default();
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct Partition {
+    origins: RefCell<HashMap<Origin, Values>>,
+    limit: usize,
+    backend: Option<Rc<dyn StorageBackend>>,
+}
+
+impl fmt::Debug for Partition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Partition")
+            .field("limit", &self.limit)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Partition {
+    pub(crate) fn new(config: StorageConfig) -> Self {
+        Self {
+            origins: RefCell::default(),
+            limit: config.quota_bytes.min(MAX_STORAGE_BYTES) / 2,
+            backend: if config.private { None } else { config.backend },
+        }
+    }
+
+    pub(crate) fn session(&self) -> Rc<Self> {
+        Rc::new(Self {
+            origins: RefCell::default(),
+            limit: self.limit,
+            backend: None,
+        })
+    }
+
+    fn with<T>(
+        &self,
+        origin: &Origin,
+        f: impl FnOnce(&mut Values) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        if origin.is_opaque() {
+            return Err(StorageError::Unavailable);
+        }
+        let mut origins = self
+            .origins
+            .try_borrow_mut()
+            .map_err(|_| StorageError::Unavailable)?;
+        if !origins.contains_key(origin) {
+            if origins.len() >= MAX_ORIGINS {
+                return Err(StorageError::QuotaExceeded);
+            }
+            let values = match &self.backend {
+                Some(backend) => Values::load(backend.load(origin)?, self.limit)?,
+                None => Values::default(),
+            };
+            origins.insert(origin.clone(), values);
+        }
+        let values = origins.get_mut(origin).ok_or(StorageError::Unavailable)?;
+        let result = f(values);
+        if values.entries.is_empty() {
+            origins.remove(origin);
+        }
+        result
+    }
+}
+
+/// Only the host knows how to obtain the cookie jar. A page with a disabled
+/// jar gets an empty cookie string and writes are ignored.
+pub(crate) struct PageStorage {
+    origin: Origin,
+    local: Rc<Partition>,
+    session: Rc<Partition>,
+    cookies: Option<CookieJar>,
+}
+
+impl PageStorage {
+    pub(crate) fn new(view: &crate::View, origin: Origin) -> Self {
+        let cookies = view
+            .net
+            .fetcher
+            .as_ref()
+            .and_then(|f| f.cookie_jar())
+            .cloned();
+        Self {
+            origin,
+            cookies,
+            local: view.local_storage.clone(),
+            session: view.session_storage.clone(),
+        }
+    }
+
+    fn partition(&self, area: Area) -> &Partition {
+        match area {
+            Area::Local => &self.local,
+            Area::Session => &self.session,
+        }
+    }
+
+    fn jar(&self, url: &Url) -> Option<&CookieJar> {
+        self.cookies
+            .as_ref()
+            .filter(|_| self.origin.same_origin(&Origin::of(url)))
+    }
+}
+
+impl StorageHost for PageStorage {
+    fn allowed(&self) -> bool {
+        !self.origin.is_opaque()
+    }
+
+    fn len(&self, area: Area) -> Result<usize, StorageError> {
+        self.partition(area)
+            .with(&self.origin, |v| Ok(v.entries.len()))
+    }
+
+    fn key(&self, area: Area, index: usize) -> Result<Option<Vec<u16>>, StorageError> {
+        self.partition(area).with(&self.origin, |v| {
+            Ok(v.entries.get(index).map(|e| e.key.clone()))
+        })
+    }
+
+    fn get(&self, area: Area, key: &[u16]) -> Result<Option<Vec<u16>>, StorageError> {
+        self.partition(area).with(&self.origin, |v| {
+            Ok(v.index(key).map(|i| v.entries[i].value.clone()))
+        })
+    }
+
+    fn change(&self, area: Area, change: StorageChange<'_>) -> Result<(), StorageError> {
+        let partition = self.partition(area);
+        partition.with(&self.origin, |values| {
+            values.change(change, partition.limit, || {
+                if let Some(backend) = &partition.backend {
+                    backend.apply(&self.origin, change)?;
+                }
+                Ok(())
+            })
+        })
+    }
+
+    fn cookie(&self, url: &Url) -> String {
+        self.jar(url)
+            .map_or_else(String::new, |jar| jar.document_cookie(url))
+    }
+
+    fn set_cookie(&self, url: &Url, value: &str) {
+        if let Some(jar) = self.jar(url) {
+            jar.set_document_cookie(url, value);
+        }
+    }
+}

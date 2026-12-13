@@ -144,6 +144,10 @@ fn map_error(e: UreqError) -> FetchError {
 }
 
 impl Fetcher for HttpFetcher {
+    fn cookie_jar(&self) -> Option<&CookieJar> {
+        self.jar.as_ref()
+    }
+
     fn fetch(&self, req: &FetchRequest, cancel: &CancelToken) -> Result<FetchResponse, FetchError> {
         if cancel.is_cancelled() {
             return Err(FetchError::Cancelled);

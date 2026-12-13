@@ -408,6 +408,15 @@ controls and submitter overrides are captured before returning to the caller. Th
 queued request runs on the next pump. `stop()` or a newer embedder navigation cancels it.
 Constraint validation and dedicated event constructors remain open.
 
+### Web storage
+
+`localStorage` and `sessionStorage` implement `length`, `key`, `getItem`, `setItem`,
+`removeItem` and `clear`. Named property access and storage events are still open.
+String keys and values preserve UTF-16 code units. An optional `StorageBackend` provides
+local persistence. Private storage and session storage stay in memory.
+`document.cookie` reads and writes through the transport's `CookieJar`. The host checks
+the active page's origin and uses its current URL, including same-document URL changes.
+
 ### What does not exist
 
 `<script src>` fetching, `async` / `defer` ordering and modules, `AbortSignal` (so no `signal`
@@ -420,7 +429,7 @@ events, `DocumentFragment` and `template.content`, `Attr` and `attributes`,
 `document.title`, named access on collections, `Object.keys` on collections,
 string timer handlers (they throw), `rejectionhandled` / `unhandledrejection` events, a full
 `console` (only `log`, `info`, `warn`, `error`, `debug`, without format
-specifiers), `fetch`, `document.cookie`, and any process or sandbox boundary. `features.toml`
+specifiers), `fetch`, and any process or sandbox boundary. `features.toml`
 lists JavaScript as "partial" (inline classic scripts behind an engine flag, off by default).
 
 ## Reproduce
