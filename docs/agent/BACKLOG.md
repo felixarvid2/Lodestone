@@ -2264,10 +2264,10 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   Session storage is view-local. `script_fetch` runs HTTP(S) Fetch on the worker pool with
   preflight, redirect checks, filtered headers and cancellation. Tests in `script_storage.rs`,
   `script_fetch.rs` and `lode-net/tests/http.rs`. See `docs/design/JS_GATE.md` for the subset.
-- [ ] (claude session) (tag: js-modules) Modules, the core: `<script type=module>` (always deferred,
+- [x] (claude session) (tag: js-modules) Modules, the core: `<script type=module>` (always deferred,
   `async` allowed), static and dynamic `import` through the `Fetcher` with module CORS and CSP, the
   module map, cycles, and import maps. Tests for load order, cycles and errors.
-  In review: `WebModuleLoader` in `lode-js` and the graph fetcher in
+  Done: `WebModuleLoader` in `lode-js` and the graph fetcher in
   `lodestone/src/script_modules.rs`, tests in `tests/script_modules.rs`. See `docs/design/JS_GATE.md`.
 - [ ] (claude session) Frames and security: a separate script context per iframe document with
   same-origin `contentWindow`/`contentDocument`/`parent`/`top` access and cross-origin blocking,
