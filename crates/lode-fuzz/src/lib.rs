@@ -636,8 +636,11 @@ pub fn relayout_run(data: &[u8]) -> u64 {
                     }
                     _ => {
                         if rng.chance(50) {
-                            d.set_attribute(el, "title", "tt");
-                            ops.push(format!("{name}.title = \"tt\""));
+                            // Values of different lengths: `attr(title)` generated content
+                            // shows them.
+                            let title = *rng.pick(&["t", "tt", "a longer title"]);
+                            d.set_attribute(el, "title", title);
+                            ops.push(format!("{name}.title = {title:?}"));
                         } else {
                             d.remove_attribute(el, "title");
                             ops.push(format!("{name}: remove title"));

@@ -3623,7 +3623,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     }
     if page.document.has_pending_mutations() {
         let batch = page.document.take_mutations();
-        page.dirty.absorb(&page.document, &batch);
+        page.dirty.absorb(&page.document, &page.styles, &batch);
         // A `<base>` that changed re-resolves images, sheets (dirtied with the `<base>`
         // mutation itself) and links.
         let mut base_changed = false;
@@ -3698,7 +3698,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             page.document.set_hover(hover);
             page.document.set_active(active);
             let batch = page.document.take_mutations();
-            page.dirty.absorb(&page.document, &batch);
+            page.dirty.absorb(&page.document, &page.styles, &batch);
         }
     }
     if let (Some(nav), false) = (page.nav, blocked.is_empty()) {

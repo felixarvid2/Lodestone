@@ -3300,6 +3300,24 @@ impl StyledDocument {
     pub fn pseudo_shared(&self, id: NodeId, which: PseudoElement) -> Option<&SharedStyle> {
         self.pseudo.get(&(id, which))
     }
+    /// Whether the `content` of a generated box of `id` (`::before`, `::after` or `::marker`)
+    /// reads the attribute `name` with `attr()`. Box generation resolves `attr()` against the
+    /// element, while the computed style keeps only the reference: a change of that attribute
+    /// restyles to the same styles but changes the generated text, so it needs a layout.
+    pub fn generated_content_reads_attr(&self, id: NodeId, name: &str) -> bool {
+        if self.pseudo.is_empty() {
+            return false;
+        }
+        [
+            PseudoElement::Before,
+            PseudoElement::After,
+            PseudoElement::Marker,
+        ]
+        .into_iter()
+        .filter_map(|which| self.pseudo.get(&(id, which))?.content.as_ref())
+        .flat_map(|items| items.iter())
+        .any(|item| matches!(item, ContentItem::Attr(n) if n.eq_ignore_ascii_case(name)))
+    }
     pub fn set_pseudo(&mut self, id: NodeId, which: PseudoElement, style: ComputedStyle) {
         self.pseudo.insert((id, which), SharedStyle::new(style));
     }

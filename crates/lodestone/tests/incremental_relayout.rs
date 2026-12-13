@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use lodestone::{AllowAll, Engine, EngineConfig, Url, View, ViewConfig};
+use lodestone::{AllowAll, DomEditor, Engine, EngineConfig, NodeHandle, Url, View, ViewConfig};
 
 fn loaded(html: &str) -> View {
     let e = Engine::new(EngineConfig::default());
@@ -22,10 +22,9 @@ fn loaded(html: &str) -> View {
 }
 
 /// `content: attr(title)` reads the attribute when boxes are generated, but the computed style
-/// holds only the reference: the restyle finds the styles unchanged and the rendering update
-/// stops without a layout, so the old generated text stays.
+/// holds only the reference: the restyle finds the styles unchanged, so the attribute change
+/// itself must ask for a layout, or the old generated text stays.
 #[test]
-#[ignore = "an attribute read by attr() in generated content does not invalidate layout"]
 fn attr_in_generated_content_follows_the_attribute() {
     let mut v = loaded("<style>p::after { content: attr(title) }</style><p title=t>x</p>");
     v.mutate(|d| {
@@ -34,4 +33,111 @@ fn attr_in_generated_content_follows_the_attribute() {
     });
     v.pump(Instant::now());
     v.debug_check_incremental_layout().unwrap();
+}
+
+/// Loads `html`, applies `edit` to its first `tag` element, renders, checks the kept layout
+/// against one from scratch and returns how many layouts the edit caused.
+fn relayouts_after(
+    html: &str,
+    tag: &str,
+    edit: impl FnOnce(&mut DomEditor<'_>, NodeHandle),
+) -> u64 {
+    let mut v = loaded(html);
+    let before = v.debug_counters().relayouts;
+    v.mutate(|d| {
+        let el = d.elements_by_tag(tag)[0];
+        edit(d, el);
+    });
+    v.pump(Instant::now());
+    v.debug_check_incremental_layout().unwrap();
+    v.debug_counters().relayouts - before
+}
+
+#[test]
+fn attr_in_before_follows_a_style_only_attribute() {
+    // `class`, `id` and `data-*` only restyle, and no selector reads these values.
+    for (name, value) in [("class", "longer"), ("id", "other"), ("data-x", "longer")] {
+        let html =
+            format!("<style>p::before {{ content: attr({name}) \" \" }}</style><p {name}=v>x</p>");
+        let n = relayouts_after(&html, "p", |d, p| {
+            d.set_attribute(p, name, value);
+        });
+        assert_eq!(n, 1, "{name}");
+    }
+}
+
+#[test]
+fn attr_of_the_style_attribute_follows_it() {
+    // The new declaration changes no computed value, so only the generated text differs.
+    let n = relayouts_after(
+        "<style>p::after { content: attr(style) }</style><p style='display: block'>x</p>",
+        "p",
+        |d, p| {
+            d.set_attribute(p, "style", "display: block; ");
+        },
+    );
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn attr_in_marker_follows_the_attribute() {
+    for position in ["outside", "inside"] {
+        let html = format!(
+            "<style>li {{ list-style-position: {position} }} li::marker {{ content: attr(title) }}\
+             </style><ul><li title=t>x</li></ul>"
+        );
+        let n = relayouts_after(&html, "li", |d, li| {
+            d.set_attribute(li, "title", "a longer marker");
+        });
+        assert_eq!(n, 1, "{position}");
+    }
+}
+
+#[test]
+fn attr_in_generated_content_follows_an_added_or_removed_attribute() {
+    let css = "<style>p::after { content: \"[\" attr(title) \"]\" }</style>";
+    let n = relayouts_after(&format!("{css}<p>x</p>"), "p", |d, p| {
+        d.set_attribute(p, "title", "added");
+    });
+    assert_eq!(n, 1, "added");
+    let n = relayouts_after(&format!("{css}<p title=gone>x</p>"), "p", |d, p| {
+        d.remove_attribute(p, "title");
+    });
+    assert_eq!(n, 1, "removed");
+}
+
+#[test]
+fn attr_in_generated_content_with_a_paint_only_change_in_the_same_update() {
+    let n = relayouts_after(
+        "<style>p::after { content: attr(title) }</style><div>y</div><p title=t>x</p>",
+        "p",
+        |d, p| {
+            d.set_attribute(p, "title", "tt");
+            let div = d.elements_by_tag("div")[0];
+            d.set_attribute(div, "style", "background-color: red");
+        },
+    );
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn an_attribute_that_generated_content_does_not_read_lays_out_nothing() {
+    let n = relayouts_after(
+        "<style>p::after { content: attr(title) }</style><p title=t data-y=1>x</p>",
+        "p",
+        |d, p| {
+            d.set_attribute(p, "data-y", "2");
+            d.set_attribute(p, "id", "i");
+        },
+    );
+    assert_eq!(n, 0);
+    // Another element's attribute of the same name.
+    let n = relayouts_after(
+        "<style>p::after { content: attr(title) }</style><p>x</p><div title=t>y</div>",
+        "div",
+        |d, div| {
+            d.set_attribute(div, "title", "tt");
+        },
+    );
+    assert_eq!(n, 0);
 }
