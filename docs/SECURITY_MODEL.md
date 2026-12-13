@@ -1031,7 +1031,8 @@ list; 64 KiB and 2048 properties, else `DataCloneError` or `QuotaExceededError`)
 (`lodestone::windows`) queues it; `View::pump` delivers it as a `message` event, never inside
 another script. The `targetOrigin` is checked at delivery against the target document's origin
 value as the host computed it (a URL's origin, `/` for the sender's own, `*` for any; an opaque
-target matches only `*`), and `event.origin` is the sender's origin value (`"null"` when opaque),
+target matches `*`, and `/` only from a sender with that very opaque origin: itself, or a
+`srcdoc` / `about:blank` document of an opaque page, which inherits it), and `event.origin` is the sender's origin value (`"null"` when opaque),
 never one derived from a document URL. Messages to a window that is gone (its frame removed or
 its document replaced), that runs no scripts, or that fail the check are dropped. Caps: 256
 queued messages and iframe `load` events per view (more are dropped), 64 delivered per pump and
