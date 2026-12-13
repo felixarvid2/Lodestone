@@ -510,9 +510,9 @@ const RELAYOUT_STYLES: [&str; 26] = [
     "overflow:hidden;height:9px",
     "line-height:0",
 ];
-const RELAYOUT_TAGS: [&str; 14] = [
+const RELAYOUT_TAGS: [&str; 15] = [
     "p", "div", "span", "section", "article", "b", "em", "li", "ul", "body", "ol", "table", "td",
-    "tr",
+    "tr", "html",
 ];
 
 /// [`fuzz_relayout`]; returns the number of text blocks the cache reused, so that a test can
@@ -633,7 +633,7 @@ pub fn relayout_run(data: &[u8]) -> u64 {
                         }
                     }
                     9 => {
-                        if tag != "body" {
+                        if tag != "body" && tag != "html" {
                             d.detach(el);
                             ops.push(format!("{name}: remove"));
                         }
