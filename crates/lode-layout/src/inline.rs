@@ -210,6 +210,7 @@ fn layout_lines<T: TextSystem>(
             spare: Vec::new(),
             line_spare: Vec::new(),
             para_tabs: true,
+            space_runs: Vec::new(),
             shaping_open: Vec::new(),
             open: Vec::new(),
             carry: Vec::new(),
@@ -737,6 +738,9 @@ struct InlineContext<'a, T> {
     /// Whether the text of the paragraph being laid out holds a tab (see
     /// [`Self::layout_paragraph`]).
     para_tabs: bool,
+    /// The shaping of a lone space by `item * 2 + rtl` (see [`Self::shape_segment`]), filled on
+    /// first use (empty until then).
+    space_runs: Vec<Option<lode_text::ShapedRun>>,
     /// `Open` items whose `Close` has not been shaped yet (to size the end edge).
     shaping_open: Vec<usize>,
     /// `Open` items of the elements open at the end of the lines finished so far.
@@ -1371,6 +1375,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let body_end = p.hang_start(range.start, range.end);
         let mut pieces = std::mem::take(&mut self.spare);
         pieces.clear();
+        let mut spaces = std::mem::take(&mut self.space_runs);
         // Element edges, emitted in front of the first run starting at or after their offset.
         let marks: Vec<(usize, usize, bool)> = p
             .segment_marks(range.start, range.end)
@@ -1457,14 +1462,30 @@ impl<T: TextSystem> InlineContext<'_, T> {
                             None => (chunk, false),
                         };
                         if !body.is_empty() {
-                            let shaped = self.shape_cached(
-                                run.item,
-                                body_at,
-                                body,
-                                (f.font, f.size),
-                                spacing,
-                                (level % 2 == 1, &features),
-                            );
+                            // A lone space (most often the one after a word) is shaped once
+                            // per item and direction: its shaping depends on nothing else.
+                            let memo = (body == " " && !run.small)
+                                .then(|| run.item * 2 + usize::from(level % 2 == 1));
+                            if memo.is_some() && spaces.is_empty() {
+                                spaces.resize(self.items.len() * 4, None);
+                            }
+                            let shaped = match memo.and_then(|k| spaces.get(k).cloned().flatten()) {
+                                Some(hit) => hit,
+                                None => {
+                                    let shaped = self.shape_cached(
+                                        run.item,
+                                        body_at,
+                                        body,
+                                        (f.font, f.size),
+                                        spacing,
+                                        (level % 2 == 1, &features),
+                                    );
+                                    if let Some(slot) = memo.and_then(|k| spaces.get_mut(k)) {
+                                        *slot = Some(shaped.clone());
+                                    }
+                                    shaped
+                                }
+                            };
                             let width = non_negative(shaped.width);
                             x = finite(x + width);
                             pieces.push(Piece {
@@ -1503,6 +1524,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         for &(offset, item, open) in &marks[next_mark..] {
             pieces.push(self.edge_piece(item, open, offset));
         }
+        self.space_runs = spaces;
         pieces
     }
 
