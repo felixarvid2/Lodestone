@@ -105,6 +105,10 @@ fn a_web_face_wins_over_the_bundled_ones_for_its_family() {
     // Metrics and outlines work for a web id.
     assert!(ctx.metrics(web, 20.0).ascent > 0.0);
     let g = ctx.shape(web, 20.0, "H").glyphs[0].glyph_id;
+    // A web face shapes with a buffer of its own: the thread's shared one is not kept.
+    SHAPE_BUFFER.with(|b| b.borrow_mut().take());
+    ctx.shape(web, 20.0, "Hamburgefonts");
+    assert!(SHAPE_BUFFER.with(|b| b.borrow().is_none()));
     assert!(ctx.glyph_outline(web, g, 20.0).is_some());
     // Other names in the list still reach the bundled faces.
     assert_eq!(ctx.select_named(&q(400, false), &["Nope"]), plain);
