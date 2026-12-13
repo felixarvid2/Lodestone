@@ -1300,13 +1300,11 @@ fn first_line_rules_and_inline_boxes_toggled_around_cached_text() {
 }
 
 #[test]
-#[ignore = "reproduces a stale reused text block after a lang change (Greek uppercase)"]
 fn a_lang_change_on_greek_uppercase_text() {
     // `text-transform: uppercase` drops the tonos of Greek text, which layout decides from the
     // nearest `lang` attribute (`whitespace::lang_is_greek`). No computed style changes with
-    // it, so the block cache finds its key equal and reuses "ΆΛΦΑ" where a full layout gives
-    // "ΑΛΦΑ". The same happens with `lang` set on an inline ancestor of the text or on a block
-    // around the paragraph.
+    // it, so the block cache keys on it separately; without that it reused "ΆΛΦΑ" where a full
+    // layout gives "ΑΛΦΑ".
     let html = "<style>p { text-transform: uppercase }</style><p>άλφα</p>";
     assert_style_edits(html, &[StyleEdit::Attr(At("p", 0), "lang", "el")]);
 }
