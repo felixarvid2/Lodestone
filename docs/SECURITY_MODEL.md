@@ -183,6 +183,9 @@ In place or being built:
     The track openings are linear in the items and the lanes, and the stacking-axis
     self-alignment is one pass over the openings and the items (each opening yields the item
     before it once), linear in the items and the lanes, in both lanes directions.
+    First-baseline sharing of a row lanes container is one pass over the items and one over
+    the lanes of their start lanes, both linear, and an out-of-flow child's static position is
+    resolved per child without a scan.
   - Multi-column layout (`lode_css`, `lode_layout::multicol`): `column-count` (also in `columns`)
     is clamped to 1000 (`MAX_COLUMN_COUNT`), and so is the used count from a tiny `column-width`;
     a container lays out at most 1000 columns in all (`MAX_COLUMNS`), overflow columns of a fixed

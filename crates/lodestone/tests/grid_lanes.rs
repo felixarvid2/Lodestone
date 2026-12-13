@@ -220,3 +220,39 @@ fn row_lanes_justify_items_aligns_an_item_in_the_inline_axis() {
     assert_eq!(bounds(&f, RED), Some((0, 39, 0, 9)));
     assert_eq!(bounds(&f, BLUE), Some((240, 299, 0, 9)));
 }
+
+#[test]
+fn row_lanes_baseline_items_line_up() {
+    // A 32 px item and a 16 px item in one row lane: `align-items: first baseline` moves the
+    // smaller one down, so its box no longer starts at the top of the row.
+    let body = |a: &str| {
+        format!(
+            "<div style='display:grid-lanes;grid-template-rows:100px;width:300px;\
+             align-items:{a}'>\
+             <div style='width:100px;font-size:32px;background:#f00'>x</div>\
+             <div style='width:100px;font-size:16px;background:#00f'>x</div></div>"
+        )
+    };
+    let top = |f: &Frame, rgb: [u8; 3]| bounds(f, rgb).map(|b| b.2);
+    let f = render(&body("first baseline"), 200);
+    assert_eq!(top(&f, RED), Some(0));
+    assert!(top(&f, BLUE) > Some(0));
+    // `start` leaves both at the top of the row.
+    let f = render(&body("start"), 200);
+    assert_eq!(top(&f, RED), Some(0));
+    assert_eq!(top(&f, BLUE), Some(0));
+}
+
+#[test]
+fn a_track_reverse_row_lanes_container_puts_out_of_flow_children_at_the_block_end() {
+    // The lanes run from the block end, so the static position of the out-of-flow child is at
+    // the bottom of the 200 px content box.
+    let f = render(
+        "<div style='display:grid-lanes;grid-lanes-direction:row track-reverse;\
+         grid-template-rows:80px;width:200px;height:200px;position:relative'>\
+         <div style='position:absolute;left:0;width:20px;height:20px;background:#f00'></div>\
+         </div>",
+        300,
+    );
+    assert_eq!(bounds(&f, RED), Some((0, 19, 180, 199)));
+}

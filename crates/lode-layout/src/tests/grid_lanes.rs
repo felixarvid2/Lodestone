@@ -1318,3 +1318,198 @@ fn row_lanes_alignment_over_many_rows_is_bounded() {
     finite_boxes(t.root.as_ref().unwrap());
     assert!(start.elapsed() < std::time::Duration::from_secs(20));
 }
+
+/// A row lanes container of `lanes` lanes, each `lane` px tall, with items styled by `styles`
+/// (their font sizes differ for the baseline tests).
+fn row_lanes_texts(
+    lanes: f32,
+    lane: f32,
+    f: impl FnOnce(&mut ComputedStyle),
+    sizes: &[f32],
+) -> (LayoutTree, Vec<NodeId>, NodeId) {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        rows(|s| {
+            s.grid_template_rows = vec![px(lane); lanes as usize];
+            f(s);
+        }),
+    );
+    let ids: Vec<NodeId> = sizes
+        .iter()
+        .map(|&fs| {
+            let n = d.el(c, "div", it(|s| s.font_size = fs));
+            d.text(n, "x");
+            n
+        })
+        .collect();
+    (d.layout(), ids, c)
+}
+
+fn line_baseline(t: &LayoutTree, n: NodeId) -> f32 {
+    get_any(t, n).lines[0].baseline
+}
+
+#[test]
+fn row_lanes_align_items_baseline_shares_the_first_baseline() {
+    // Font sizes 16 and 40 px in one 100 px lane: the first baseline of the 40 px item is
+    // lower, so the 16 px item is shifted down to it.
+    let (t, n, c) = row_lanes_texts(
+        1.0,
+        100.0,
+        |s| s.align_items = AlignItems::Baseline,
+        &[16.0, 40.0],
+    );
+    assert!(approx(line_baseline(&t, n[0]), line_baseline(&t, n[1])));
+    // The larger item stays at the top of the lane and the smaller one moved down.
+    assert!(approx(rect(&t, n[1]).1, 0.0));
+    assert!(rect(&t, n[0]).1 > 1.0);
+    // The definite lane stays 100 px tall; the block of items is the lanes'.
+    assert!(approx(rect(&t, c).3, 100.0));
+}
+
+#[test]
+fn row_lanes_align_items_baseline_ignores_other_lanes() {
+    // One item per lane: a first-baseline sharing group is a start lane, so neither moves.
+    let (t, n, _) = row_lanes_texts(
+        2.0,
+        100.0,
+        |s| s.align_items = AlignItems::Baseline,
+        &[16.0, 40.0],
+    );
+    assert!(approx(rect(&t, n[0]).1, 0.0) && approx(rect(&t, n[1]).1, 100.0));
+}
+
+#[test]
+fn row_lanes_an_auto_block_margin_leaves_the_baseline_group() {
+    // A baseline item with an auto block margin takes the free space of its lane instead.
+    let (mut d, _, n) = grid_of(
+        rows(|s| {
+            s.grid_template_rows = vec![px(100.0)];
+            s.align_items = AlignItems::Baseline;
+        }),
+        vec![
+            it(|s| {
+                s.font_size = 16.0;
+                s.margin.top = LPA::Auto;
+                s.margin.bottom = LPA::Auto;
+            }),
+            it(|s| s.font_size = 40.0),
+        ],
+    );
+    d.text(n[0], "x");
+    d.text(n[1], "x");
+    let t = d.layout();
+    assert!(!approx(line_baseline(&t, n[0]), line_baseline(&t, n[1])));
+}
+
+#[test]
+fn row_lanes_baseline_sharing_grows_an_auto_lane() {
+    // The 16 px item wraps over three lines (57.6 px tall) and the 40 px item's first
+    // baseline is 21.6 px lower, so the shifted item is 79.2 px tall: the auto lane grows.
+    let (mut d, c, n) = grid_of(
+        rows(|s| {
+            s.grid_template_rows = vec![];
+            s.align_items = AlignItems::Baseline;
+        }),
+        vec![
+            it(|s| {
+                s.font_size = 16.0;
+                s.width = LPA::Px(8.0);
+            }),
+            it(|s| s.font_size = 40.0),
+        ],
+    );
+    d.text(n[0], "x x x");
+    d.text(n[1], "x");
+    let t = d.layout();
+    assert!(approx(line_baseline(&t, n[0]), line_baseline(&t, n[1])));
+    assert!(approx(rect(&t, n[0]).1, 21.6), "{:?}", rect(&t, n[0]));
+    assert!(approx(rect(&t, c).3, 79.2), "{:?}", rect(&t, c));
+}
+
+/// A positioned container styled by `container` with an out-of-flow child styled by `oof`.
+fn lanes_oof(container: ComputedStyle, oof: ComputedStyle) -> (LayoutTree, NodeId, NodeId) {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(body, "div", container);
+    let n = d.el(c, "div", oof);
+    (d.layout(), n, c)
+}
+
+/// A 20 x 20 px positioned child.
+fn oof() -> ComputedStyle {
+    it(|s| {
+        s.position = Position::Absolute;
+        s.width = LPA::Px(20.0);
+        s.height = LPA::Px(20.0);
+    })
+}
+
+#[test]
+fn a_track_reverse_row_lanes_container_starts_its_out_of_flow_children_at_the_block_end() {
+    // The lanes run from the block end, so the static position is at the bottom of the
+    // 200 px content box (`align-self` `start` is the start of that direction).
+    let (t, n, _) = lanes_oof(
+        rows(|s| {
+            s.width = LPA::Px(200.0);
+            s.height = LPA::Px(200.0);
+            s.position = Position::Relative;
+            s.grid_lanes_direction.track_reverse = true;
+        }),
+        oof(),
+    );
+    near(rect(&t, n), (0.0, 180.0, 20.0, 20.0));
+}
+
+#[test]
+fn a_track_reverse_row_lanes_static_position_follows_align_self() {
+    // `start` and `end` swap with the placement direction; `center` keeps the middle.
+    let y = |a: AlignItems| {
+        let (t, n, _) = lanes_oof(
+            rows(|s| {
+                s.width = LPA::Px(200.0);
+                s.height = LPA::Px(200.0);
+                s.position = Position::Relative;
+                s.grid_lanes_direction.track_reverse = true;
+                s.align_items = a;
+            }),
+            oof(),
+        );
+        rect(&t, n).1
+    };
+    assert_eq!(y(AlignItems::Start), 180.0);
+    assert_eq!(y(AlignItems::FlowStart), 180.0);
+    assert_eq!(y(AlignItems::End), 0.0);
+    assert_eq!(y(AlignItems::FlowEnd), 0.0);
+    assert_eq!(y(AlignItems::Center), 90.0);
+}
+
+#[test]
+fn a_track_reverse_column_lanes_container_starts_its_out_of_flow_children_at_the_inline_end() {
+    let (t, n, _) = lanes_oof(
+        lanes(|s| {
+            s.height = LPA::Px(200.0);
+            s.position = Position::Relative;
+            s.grid_lanes_direction.track_reverse = true;
+        }),
+        oof(),
+    );
+    near(rect(&t, n), (280.0, 0.0, 20.0, 20.0));
+}
+
+#[test]
+fn a_row_lanes_static_position_ignores_the_lanes_direction_without_track_reverse() {
+    let (t, n, _) = lanes_oof(
+        rows(|s| {
+            s.width = LPA::Px(200.0);
+            s.height = LPA::Px(200.0);
+            s.position = Position::Relative;
+            s.grid_lanes_direction.fill_reverse = true;
+        }),
+        oof(),
+    );
+    near(rect(&t, n), (0.0, 0.0, 20.0, 20.0));
+}

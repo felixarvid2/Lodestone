@@ -1975,10 +1975,21 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   Tests: 7 unit cases in `tests/grid_lanes.rs` (including a bounded one over 10 000 rows),
   an e2e case in `crates/lodestone/tests/grid_lanes.rs`; `row-justify-items-009` and
   `grid-lanes-percentage-rows-indefinite-height-002` now pass (`BASELINE` 826).
-- [ ] Follow-ups from wave 40, part 5d-3d: row lanes baselines, the out-of-flow static
+- [x] Follow-ups from wave 40, part 5d-3d: row lanes baselines, the out-of-flow static
   position and percentage rows. Targets `baseline/row-grid-lanes-item-baseline-001`,
   `abspos/row-grid-lanes-oof-track-reverse-003` and
   `track-sizing/grid-lanes-percentage-rows-indefinite-height-002`.
+  Done (wave 55): `row_lanes_baselines` shares the first baseline of a row lanes
+  container's start lane (items with `align-items` / `align-self: baseline` and no auto
+  block margins shift down to the largest baseline offset, and their lane contributions
+  grow by the shift); the static position of an out-of-flow child of a `grid-lanes`
+  container starts at the start of the placement direction, so `track-reverse` puts it at
+  the end of the lanes axis (the block end in row lanes, the inline end in column lanes;
+  an `rtl` container keeps the left edge). A percentage row of a row lanes container
+  already resolved against its used height, so `grid-lanes-percentage-rows-indefinite-height-002`
+  passed; `row-grid-lanes-item-baseline-001` and `row-grid-lanes-oof-track-reverse-003` now
+  pass (`BASELINE` 828). Tests: 8 unit cases in `tests/grid_lanes.rs` and 2 e2e cases in
+  `crates/lodestone/tests/grid_lanes.rs`.
 - [ ] Follow-ups from wave 40, part 5d-4: grid lanes subgrids (`grid-template-columns` /
   `rows: subgrid` on a lanes container, subgridding a grid or a lanes container on either
   axis), `repeat(auto-fill, ...)` with intrinsic lane sizes, and baseline alignment in the
