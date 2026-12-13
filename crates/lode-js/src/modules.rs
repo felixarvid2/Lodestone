@@ -52,13 +52,22 @@ pub const MAX_REQUESTS_PER_MODULE: usize = 256;
 /// One specifier map: keys (longest first) and their addresses (`None`: blocked).
 type SpecifierMap = Vec<(String, Option<Url>)>;
 
-/// Resolves a specifier against a base URL (the referrer's), or says why it cannot.
+/// Resolves a specifier (second argument) against a base URL (first argument, the referrer's),
+/// or says why it cannot.
 pub type Resolver = Rc<dyn Fn(&str, &str) -> Result<String, String>>;
 
-/// The module requests of `source`: static imports and re-exports, then dynamic `import()` calls
-/// whose argument is a string literal, each once, in source order. `Err` is a syntax error (or a
-/// source over the limits), in which case the module will fail when it is evaluated.
-pub fn module_requests(source: &str, limits: &Limits) -> Result<Vec<String>, String> {
+/// What one module source asks for, each specifier once, in source order.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Requests {
+    /// Static imports and re-exports: the module cannot link without them.
+    pub statics: Vec<String>,
+    /// Dynamic `import()` calls whose argument is a string literal (and not also static).
+    pub dynamics: Vec<String>,
+}
+
+/// The module requests of `source`. `Err` is a syntax error (or a source over the limits), in
+/// which case the module will fail when it is evaluated.
+pub fn module_requests(source: &str, limits: &Limits) -> Result<Requests, String> {
     if source.len() > limits.max_source_bytes {
         return Err("module source is too large".into());
     }
@@ -69,14 +78,12 @@ pub fn module_requests(source: &str, limits: &Limits) -> Result<Vec<String>, Str
     let module = Parser::new(Source::from_bytes(source.as_bytes()))
         .parse_module(&Scope::new_global(), &mut interner)
         .map_err(|e| e.to_string())?;
-    let mut out: Vec<String> = Vec::new();
-    let mut push = |s: String| {
-        if !out.contains(&s) {
-            out.push(s);
-        }
-    };
+    let mut out = Requests::default();
     for sym in module.items().requests() {
-        push(interner.resolve_expect(sym).to_string());
+        let s = interner.resolve_expect(sym).to_string();
+        if !out.statics.contains(&s) {
+            out.statics.push(s);
+        }
     }
     let mut dynamic = DynamicImports {
         interner: &interner,
@@ -84,9 +91,11 @@ pub fn module_requests(source: &str, limits: &Limits) -> Result<Vec<String>, Str
     };
     let _ = module.visit_with(&mut dynamic);
     for s in dynamic.found {
-        push(s);
+        if !out.statics.contains(&s) && !out.dynamics.contains(&s) {
+            out.dynamics.push(s);
+        }
     }
-    if out.len() > MAX_REQUESTS_PER_MODULE {
+    if out.statics.len() + out.dynamics.len() > MAX_REQUESTS_PER_MODULE {
         return Err(format!(
             "a module may request at most {MAX_REQUESTS_PER_MODULE} modules"
         ));
@@ -516,9 +525,11 @@ mod tests {
     #[test]
     fn requests_are_static_then_literal_dynamic() {
         let src = "import a from './a.js'; export { b } from \"/b.js\"; import './a.js';\n\
-                   const x = 'c'; import(x); import('./d.js').then(() => {});";
+                   const x = 'c'; import(x); import('./d.js').then(() => {});\n\
+                   import('./a.js');";
         let r = module_requests(src, &Limits::default()).unwrap();
-        assert_eq!(r, ["./a.js", "/b.js", "./d.js"]);
+        assert_eq!(r.statics, ["./a.js", "/b.js"]);
+        assert_eq!(r.dynamics, ["./d.js"]);
     }
 
     #[test]

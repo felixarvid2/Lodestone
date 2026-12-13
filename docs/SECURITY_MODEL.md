@@ -1428,13 +1428,17 @@ these facts:
   The view must run on a thread with a **64 MiB or larger stack** (`lode-shell
   --enable-javascript` uses 256 MiB, headless only).
 - **Classic scripts.** The top-level HTML parser can run inline scripts. HTTP(S) pages with
-  a fetcher can load external scripts. Modules, data blocks, XHTML, SVG scripts, templates,
+  a fetcher can load external scripts. Data blocks, XHTML, SVG scripts, templates,
   iframe documents, HTML fragments and DOMParser documents remain inert. The host prepares
   explicit `createElement("script")` insertions at the end of the current script turn.
-- **Module imports.** Both JS entry points explicitly disable Boa's filesystem module
-  loader. Module elements remain inert. A dynamic import rejects with `TypeError` without
-  consulting the filesystem or the classic script fetcher. The page counts that job
-  against its microtask limits.
+- **Module scripts.** The engine's module loader never fetches and never reads the
+  filesystem; it only returns sources the host fetched. The host fetches a module graph with
+  CORS, the strict JavaScript MIME check, the page's CSP and resource policy on every request
+  and redirect, and the root's nonce. Only HTTP(S) URLs resolve (no `data:`, `blob:` or
+  `file:`). Caps: 256 modules per page, 16 fetches in flight, 256 requests per module, the
+  page's script byte budget, a 10 s timeout per fetch and a shared 10 s wait for deferred
+  graphs. Import maps: 256 KiB and 4096 entries. Import jobs are ready when polled and count
+  against the page's microtask limits.
 - **Script CSP.** Each policy observed up to the element must grant access. `script-src-elem`
   falls back to `script-src` then `default-src`. A nonce or hash disables the blanket
   `'unsafe-inline'` grant. External grants can use URLs, a nonce or a list covering all

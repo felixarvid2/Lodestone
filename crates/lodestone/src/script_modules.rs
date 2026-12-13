@@ -1,0 +1,605 @@
+//! Module scripts (`<script type=module>`) and the page's import map.
+//!
+//! The engine never fetches (see `lode_js::modules`). This host fetches a module graph before
+//! any of it runs: it scans each source for its static imports and its dynamic `import()` calls
+//! with a string literal, resolves them with the page's import map, and fetches what is new.
+//! Every fetch is a CORS request for a script with the root script's nonce and credentials mode,
+//! under the page's CSP and resource policy, and the response must have a JavaScript MIME type.
+//! A graph is ready when every module it reaches has settled; it fails when a module that it
+//! imports statically could not be fetched. A dynamic import whose fetch failed only makes that
+//! `import()` reject.
+//!
+//! Workers only fetch; the scan (a parse) runs on the script thread. Graphs share one module map
+//! per page, keyed by URL without the fragment, so a module is fetched and evaluated once.
+
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet, VecDeque},
+    panic::{AssertUnwindSafe, catch_unwind},
+    rc::Rc,
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, Sender},
+    },
+    time::{Duration, Instant},
+};
+
+use lode_dom::{Document, NodeId};
+use lode_js::modules::{ImportMap, Resolver, module_requests};
+use lode_net::{
+    CancelToken, CredentialsMode, Csp, Destination, FetchRequest, Fetcher, Origin, ReferrerPolicy,
+    RequestMode, Url,
+};
+
+use crate::{
+    ResourcePolicy,
+    net::{NetState, WakeHub, WorkerPool},
+    referrer,
+    script::MAX_SCRIPT_BYTES_PER_PAGE,
+    script_fetch::valid_url,
+    script_loader::{Outcome, Request, TIMEOUT},
+};
+
+/// Modules fetched per page (inline module scripts are not counted); later ones fail.
+pub(crate) const MAX_MODULES_PER_PAGE: usize = 256;
+/// Module fetches in flight at once; the rest wait their turn.
+const MAX_IN_FLIGHT: usize = 16;
+
+/// The fetch options a graph passes down to every module it fetches (HTML, "descendant script
+/// fetch options"): the root's nonce, credentials mode and referrer policy, and the CSP when the
+/// root was prepared. Integrity only applies to the root.
+#[derive(Clone)]
+pub(crate) struct Options {
+    pub(crate) document: Url,
+    pub(crate) csp: Csp,
+    pub(crate) nonce: Option<String>,
+    pub(crate) credentials: CredentialsMode,
+    pub(crate) referrer_policy: ReferrerPolicy,
+}
+
+enum Entry {
+    Queued(Options, Vec<String>),
+    Fetching {
+        token: CancelToken,
+        deadline: Instant,
+        options: Options,
+    },
+    Fetched(Module),
+    Failed,
+}
+
+struct Module {
+    source: Rc<str>,
+    /// The resolved keys of the static and the literal dynamic imports. Specifiers that do not
+    /// resolve are left out: the engine throws for them when it links.
+    statics: Vec<String>,
+    dynamics: Vec<String>,
+}
+
+/// The network side, absent on a page without a transport (inline modules still run then).
+struct Net {
+    pool: Arc<WorkerPool>,
+    hub: Arc<WakeHub>,
+    origin: Origin,
+    fetcher: Arc<dyn Fetcher>,
+    policy: Option<Arc<dyn ResourcePolicy>>,
+    tx: Sender<(String, Outcome)>,
+    rx: Receiver<(String, Outcome)>,
+}
+
+struct Graph {
+    id: NodeId,
+    root: String,
+    /// The root's `import.meta.url`.
+    meta: String,
+    asynchronous: bool,
+}
+
+/// What became of a graph.
+pub(crate) enum Settled {
+    /// Every module is there: add these sources (the root's key first is not required), then
+    /// evaluate `root`.
+    Ready {
+        root: String,
+        meta: String,
+        sources: Vec<(String, Rc<str>)>,
+    },
+    /// A statically imported module could not be fetched (or the wait ran out).
+    Failed,
+}
+
+/// The module graphs and the module map of one page.
+pub(crate) struct Modules {
+    net: Option<Net>,
+    /// The `Referrer-Policy` header of the document.
+    referrer: ReferrerPolicy,
+    map: Rc<RefCell<ImportMap>>,
+    /// An import map can no longer be registered: one was, or a module graph started.
+    map_frozen: bool,
+    entries: HashMap<String, Entry>,
+    queue: VecDeque<String>,
+    in_flight: usize,
+    fetched: usize,
+    bytes: usize,
+    inline: usize,
+    graphs: Vec<Graph>,
+    ready: VecDeque<NodeId>,
+    /// Entries changed since the async graphs were last checked.
+    dirty: bool,
+    blocked: Vec<Url>,
+    wait_left: Duration,
+}
+
+/// Resolves `specifier` from a module or document at `base` with `map`, as the engine and the
+/// fetcher both must: only HTTP(S) URLs without credentials, and without the fragment.
+fn resolve(map: &ImportMap, specifier: &str, base: &str) -> Result<String, String> {
+    let base = Url::parse(base).map_err(|_| format!("invalid base URL for {specifier:?}"))?;
+    let mut url = map.resolve(specifier, &base)?;
+    url.set_fragment(None);
+    if !valid_url(&url) {
+        return Err(format!(
+            "cannot import {url}: only http and https modules load"
+        ));
+    }
+    Ok(url.into())
+}
+
+impl Modules {
+    pub(crate) fn new(net: &NetState, origin: Origin, referrer: ReferrerPolicy) -> Self {
+        let net = (!origin.is_opaque())
+            .then(|| net.fetcher.clone())
+            .flatten()
+            .map(|fetcher| {
+                let (tx, rx) = mpsc::channel();
+                Net {
+                    pool: net.pool.clone(),
+                    hub: net.hub.clone(),
+                    origin,
+                    fetcher,
+                    policy: net.policy.clone(),
+                    tx,
+                    rx,
+                }
+            });
+        Modules {
+            net,
+            referrer,
+            map: Rc::default(),
+            map_frozen: false,
+            entries: HashMap::new(),
+            queue: VecDeque::new(),
+            in_flight: 0,
+            fetched: 0,
+            bytes: 0,
+            inline: 0,
+            graphs: Vec::new(),
+            ready: VecDeque::new(),
+            dirty: false,
+            blocked: Vec::new(),
+            wait_left: TIMEOUT,
+        }
+    }
+
+    /// The fetch options of the module script `id` of `doc` at `document`, under `csp`. `None`
+    /// when the document is not the one this page's fetches are for.
+    pub(crate) fn options(
+        &self,
+        doc: &Document,
+        id: NodeId,
+        document: &Url,
+        csp: &Csp,
+    ) -> Option<Options> {
+        if self
+            .net
+            .as_ref()
+            .is_some_and(|net| !net.origin.same_origin(&Origin::of(document)))
+        {
+            return None;
+        }
+        let el = doc.element(id)?;
+        Some(Options {
+            document: document.clone(),
+            csp: csp.clone(),
+            nonce: el.attr("nonce").map(str::to_owned),
+            credentials: match el.attr("crossorigin") {
+                Some(v) if v.eq_ignore_ascii_case("use-credentials") => CredentialsMode::Include,
+                _ => CredentialsMode::SameOrigin,
+            },
+            referrer_policy: referrer::element_policy(
+                el,
+                referrer::document_policy(doc, self.referrer),
+            ),
+        })
+    }
+
+    /// The resolver the engine uses: the same import map and rules as the fetcher.
+    pub(crate) fn resolver(&self) -> Resolver {
+        let map = self.map.clone();
+        Rc::new(move |base, specifier| resolve(&map.borrow(), specifier, base))
+    }
+
+    /// Whether module scripts can be fetched on this page (a transport and a tuple origin).
+    pub(crate) fn has_network(&self) -> bool {
+        self.net.is_some()
+    }
+
+    /// Whether an import map may still be registered.
+    pub(crate) fn import_map_allowed(&self) -> bool {
+        !self.map_frozen
+    }
+
+    /// Registers the text of an inline `<script type=importmap>`. `Ok` holds the warnings of
+    /// the parse. Only the first import map before any module script counts.
+    pub(crate) fn set_import_map(&mut self, text: &str, base: &Url) -> Result<Vec<String>, String> {
+        if self.map_frozen {
+            return Err(
+                "an import map after the first one or after a module script is ignored".into(),
+            );
+        }
+        self.map_frozen = true;
+        let (map, warnings) = ImportMap::parse(text, base)?;
+        *self.map.borrow_mut() = map;
+        Ok(warnings)
+    }
+
+    /// Starts the graph of an external module script whose resolved URL is `url`.
+    pub(crate) fn start_external(
+        &mut self,
+        id: NodeId,
+        url: Url,
+        options: Options,
+        hashes: Vec<String>,
+        asynchronous: bool,
+    ) -> Result<(), ()> {
+        let mut url = url;
+        url.set_fragment(None);
+        if !valid_url(&url) {
+            return Err(());
+        }
+        self.map_frozen = true;
+        let key: String = url.into();
+        self.enqueue(&key, &options, hashes);
+        self.graphs.push(Graph {
+            id,
+            meta: key.clone(),
+            root: key,
+            asynchronous,
+        });
+        self.dirty = true;
+        self.pump();
+        Ok(())
+    }
+
+    /// Starts the graph of an inline module script with `source`, whose imports resolve
+    /// against the document's base URL `base`.
+    pub(crate) fn start_inline(
+        &mut self,
+        id: NodeId,
+        source: &str,
+        base: &Url,
+        options: Options,
+        asynchronous: bool,
+    ) {
+        self.map_frozen = true;
+        self.inline += 1;
+        let key = format!("inline:{}", self.inline);
+        let module = self.scan(source.into(), base.as_str(), &options);
+        self.entries.insert(key.clone(), Entry::Fetched(module));
+        self.graphs.push(Graph {
+            id,
+            root: key,
+            meta: base.as_str().to_owned(),
+            asynchronous,
+        });
+        self.dirty = true;
+        self.pump();
+    }
+
+    fn scan(&mut self, source: Rc<str>, base: &str, options: &Options) -> Module {
+        // A syntax error leaves the requests empty: the engine reports it when it links.
+        let requests = module_requests(&source, &lode_js::Limits::default()).unwrap_or_default();
+        let map = self.map.clone();
+        let mut keys = |specifiers: Vec<String>| -> Vec<String> {
+            let keys: Vec<String> = specifiers
+                .iter()
+                .filter_map(|s| resolve(&map.borrow(), s, base).ok())
+                .collect();
+            for key in &keys {
+                self.enqueue(key, options, Vec::new());
+            }
+            keys
+        };
+        let statics = keys(requests.statics);
+        let dynamics = keys(requests.dynamics);
+        Module {
+            source,
+            statics,
+            dynamics,
+        }
+    }
+
+    fn enqueue(&mut self, key: &str, options: &Options, hashes: Vec<String>) {
+        if self.entries.contains_key(key) {
+            return;
+        }
+        if self.fetched >= MAX_MODULES_PER_PAGE || self.net.is_none() {
+            self.entries.insert(key.to_owned(), Entry::Failed);
+            return;
+        }
+        self.fetched += 1;
+        self.entries
+            .insert(key.to_owned(), Entry::Queued(options.clone(), hashes));
+        self.queue.push_back(key.to_owned());
+    }
+
+    /// Takes in finished fetches, scans them, times out stuck ones and starts queued ones.
+    fn pump(&mut self) {
+        while let Some(done) = self.net.as_ref().and_then(|n| n.rx.try_recv().ok()) {
+            self.received(done);
+        }
+        let now = Instant::now();
+        for entry in self.entries.values_mut() {
+            if let Entry::Fetching {
+                token, deadline, ..
+            } = entry
+                && *deadline <= now
+            {
+                token.cancel();
+                *entry = Entry::Failed;
+                self.in_flight -= 1;
+                self.dirty = true;
+            }
+        }
+        while self.in_flight < MAX_IN_FLIGHT
+            && let Some(key) = self.queue.pop_front()
+        {
+            self.fetch(key);
+        }
+    }
+
+    fn fetch(&mut self, key: String) {
+        let Some(Entry::Queued(options, hashes)) = self.entries.remove(&key) else {
+            return;
+        };
+        let (Some(net), Ok(url)) = (&self.net, Url::parse(&key)) else {
+            self.entries.insert(key, Entry::Failed);
+            return;
+        };
+        let mut req = FetchRequest::new(url, Destination::Script);
+        req.mode = RequestMode::Cors;
+        req.credentials = options.credentials;
+        req.initiator = Some(net.origin.clone());
+        req.top_level_url = Some(options.document.clone());
+        req.referrer_policy = options.referrer_policy;
+        let request = Request {
+            document: options.document.clone(),
+            origin: net.origin.clone(),
+            fetcher: net.fetcher.clone(),
+            policy: net.policy.clone(),
+            csp: options.csp.clone(),
+            nonce: options.nonce.clone(),
+            hashes,
+            mode: RequestMode::Cors,
+            module: true,
+        };
+        let token = CancelToken::new();
+        let cancel = token.clone();
+        let tx = net.tx.clone();
+        let hub = net.hub.clone();
+        let sent_key = key.clone();
+        let submitted = net.pool.submit(Box::new(move || {
+            let outcome = catch_unwind(AssertUnwindSafe(|| request.fetch(req, &cancel)))
+                .unwrap_or(Outcome::Failed);
+            if !cancel.is_cancelled() && tx.send((sent_key, outcome)).is_ok() {
+                hub.wake();
+            }
+        }));
+        if submitted.is_err() {
+            self.entries.insert(key, Entry::Failed);
+            self.dirty = true;
+            return;
+        }
+        self.in_flight += 1;
+        self.entries.insert(
+            key,
+            Entry::Fetching {
+                token,
+                deadline: Instant::now() + TIMEOUT,
+                options,
+            },
+        );
+    }
+
+    fn received(&mut self, (key, outcome): (String, Outcome)) {
+        let Some(Entry::Fetching { options, .. }) = self.entries.remove(&key) else {
+            return;
+        };
+        self.in_flight -= 1;
+        self.dirty = true;
+        let entry = match outcome {
+            Outcome::Loaded { source, .. }
+                if self.bytes.saturating_add(source.len()) <= MAX_SCRIPT_BYTES_PER_PAGE =>
+            {
+                self.bytes += source.len();
+                Entry::Fetched(self.scan(source.into(), &key, &options))
+            }
+            Outcome::Blocked(url) => {
+                self.blocked.push(url);
+                Entry::Failed
+            }
+            Outcome::Loaded { .. } | Outcome::Failed => Entry::Failed,
+        };
+        self.entries.insert(key, entry);
+    }
+
+    /// The modules `root` reaches (through static and dynamic imports) when all of them have
+    /// settled, with whether one it imports statically failed; `None` while one is fetching.
+    fn settle(&self, root: &str) -> Option<(Vec<String>, bool)> {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut order = Vec::new();
+        let mut todo = vec![root];
+        while let Some(key) = todo.pop() {
+            if !seen.insert(key) {
+                continue;
+            }
+            match self.entries.get(key) {
+                Some(Entry::Fetched(m)) => {
+                    order.push(key.to_owned());
+                    todo.extend(m.statics.iter().chain(&m.dynamics).map(String::as_str));
+                }
+                Some(Entry::Failed) => {}
+                Some(Entry::Queued(..) | Entry::Fetching { .. }) | None => return None,
+            }
+        }
+        // Static edges only: one failed module fails the graph.
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut todo = vec![root];
+        let mut failed = false;
+        while let Some(key) = todo.pop() {
+            if !seen.insert(key) {
+                continue;
+            }
+            match self.entries.get(key) {
+                Some(Entry::Fetched(m)) => todo.extend(m.statics.iter().map(String::as_str)),
+                _ => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        Some((order, failed))
+    }
+
+    fn take(&mut self, index: usize, settled: Option<(Vec<String>, bool)>) -> (NodeId, Settled) {
+        let graph = self.graphs.remove(index);
+        let result = match settled {
+            Some((keys, false)) => Settled::Ready {
+                sources: keys
+                    .into_iter()
+                    .filter_map(|k| match self.entries.get(&k) {
+                        Some(Entry::Fetched(m)) => Some((k, m.source.clone())),
+                        _ => None,
+                    })
+                    .collect(),
+                root: graph.root,
+                meta: graph.meta,
+            },
+            _ => Settled::Failed,
+        };
+        (graph.id, result)
+    }
+
+    /// Waits (blocking, with one shared budget per page) for the deferred graph of `id`.
+    pub(crate) fn wait(&mut self, id: NodeId) -> Option<(NodeId, Settled)> {
+        let index = self.graphs.iter().position(|g| g.id == id)?;
+        let start = Instant::now();
+        loop {
+            self.pump();
+            let root = &self.graphs[index].root;
+            if let Some(settled) = self.settle(root) {
+                self.wait_left = self.wait_left.saturating_sub(start.elapsed());
+                return Some(self.take(index, Some(settled)));
+            }
+            let budget = start + self.wait_left;
+            let fetching = self
+                .entries
+                .values()
+                .filter_map(|e| match e {
+                    Entry::Fetching { deadline, .. } => Some(*deadline),
+                    _ => None,
+                })
+                .min();
+            let now = Instant::now();
+            let got = match (&self.net, fetching) {
+                (Some(net), Some(deadline)) if now < budget => net
+                    .rx
+                    .recv_timeout(deadline.min(budget).saturating_duration_since(now))
+                    .ok(),
+                _ => None,
+            };
+            match got {
+                Some(done) => self.received(done),
+                // Nothing left to wait for, or the budget is spent: the graph fails.
+                None if fetching.is_none() || Instant::now() >= budget => {
+                    self.wait_left = self.wait_left.saturating_sub(start.elapsed());
+                    return Some(self.take(index, None));
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// The next asynchronous graph that settled.
+    pub(crate) fn next(&mut self) -> Option<(NodeId, Settled)> {
+        self.pump();
+        if self.dirty {
+            self.dirty = false;
+            for g in &self.graphs {
+                if g.asynchronous && !self.ready.contains(&g.id) && self.settle(&g.root).is_some() {
+                    self.ready.push_back(g.id);
+                }
+            }
+        }
+        let id = self.ready.pop_front()?;
+        let index = self.graphs.iter().position(|g| g.id == id)?;
+        let settled = self.settle(&self.graphs[index].root);
+        Some(self.take(index, settled))
+    }
+
+    /// URLs a CSP or the resource policy blocked since the last call.
+    pub(crate) fn take_blocked(&mut self) -> Vec<Url> {
+        std::mem::take(&mut self.blocked)
+    }
+
+    /// Graphs that have not run yet.
+    pub(crate) fn pending(&self) -> usize {
+        self.graphs.len()
+    }
+
+    /// When the pump should look again: now if something settled, else the next fetch deadline.
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        if !self.ready.is_empty() || (self.dirty && self.graphs.iter().any(|g| g.asynchronous)) {
+            return Some(Instant::now());
+        }
+        if self.graphs.is_empty() {
+            return None;
+        }
+        self.entries
+            .values()
+            .filter_map(|e| match e {
+                Entry::Fetching { deadline, .. } => Some(*deadline),
+                _ => None,
+            })
+            .min()
+    }
+
+    /// Gives up every graph and fetch; returns the script elements to unpin.
+    pub(crate) fn cancel(&mut self) -> Vec<NodeId> {
+        for entry in self.entries.values_mut() {
+            if let Entry::Fetching { token, .. } = entry {
+                token.cancel();
+                *entry = Entry::Failed;
+            }
+            if matches!(entry, Entry::Queued(..)) {
+                *entry = Entry::Failed;
+            }
+        }
+        self.queue.clear();
+        self.in_flight = 0;
+        self.ready.clear();
+        if let Some(net) = &self.net {
+            while net.rx.try_recv().is_ok() {}
+        }
+        self.graphs.drain(..).map(|g| g.id).collect()
+    }
+}
+
+impl Drop for Modules {
+    fn drop(&mut self) {
+        for entry in self.entries.values() {
+            if let Entry::Fetching { token, .. } = entry {
+                token.cancel();
+            }
+        }
+    }
+}

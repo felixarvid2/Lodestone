@@ -32,7 +32,7 @@ use crate::{
 
 const MAX_PENDING: usize = 16;
 const MAX_REQUESTS: usize = 64;
-const TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) enum Outcome {
     Loaded { source: String, muted: bool },
@@ -42,15 +42,18 @@ pub(crate) enum Outcome {
 
 pub(crate) type Completion = (NodeId, Outcome);
 
-struct Request {
-    document: Url,
-    origin: Origin,
-    fetcher: Arc<dyn Fetcher>,
-    policy: Option<Arc<dyn ResourcePolicy>>,
-    csp: Csp,
-    nonce: Option<String>,
-    hashes: Vec<String>,
-    mode: RequestMode,
+/// One script fetch, classic or module, as a worker runs it.
+pub(crate) struct Request {
+    pub(crate) document: Url,
+    pub(crate) origin: Origin,
+    pub(crate) fetcher: Arc<dyn Fetcher>,
+    pub(crate) policy: Option<Arc<dyn ResourcePolicy>>,
+    pub(crate) csp: Csp,
+    pub(crate) nonce: Option<String>,
+    pub(crate) hashes: Vec<String>,
+    pub(crate) mode: RequestMode,
+    /// A module script: the response must have a JavaScript MIME type (no type fails too).
+    pub(crate) module: bool,
 }
 
 impl Request {
@@ -75,7 +78,7 @@ impl Request {
             })
     }
 
-    fn fetch(self, req: FetchRequest, token: &CancelToken) -> Outcome {
+    pub(crate) fn fetch(self, req: FetchRequest, token: &CancelToken) -> Outcome {
         if !self.allowed(&req.url, false) {
             return Outcome::Blocked(req.url);
         }
@@ -111,12 +114,12 @@ impl Request {
                 .chain(std::iter::once(&result.url))
                 .any(|url| Origin::of(url) != self.origin);
         // No integrity oracle on opaque responses. Accept an absent type only
-        // without nosniff. A supplied type must be a JavaScript MIME type.
+        // without nosniff, and never for a module. A supplied type must be a JavaScript MIME type.
         if !(200..300).contains(&result.response.status)
             || (muted && !self.hashes.is_empty())
             || match result.content_type() {
                 Some(ty) => !mime_essence(ty).is_some_and(|s| is_javascript_type(&s)),
-                None => result.nosniff(),
+                None => self.module || result.nosniff(),
             }
         {
             return Outcome::Failed;
@@ -225,6 +228,7 @@ impl Loader {
             nonce: el.attr("nonce").map(str::to_owned),
             hashes: script_integrity::parse(el.attr("integrity").unwrap_or("")).ok_or(())?,
             mode: req.mode,
+            module: false,
         };
         let asynchronous = inserted.is_some() || el.attr("async").is_some();
         let ordered = inserted == Some(false) && el.attr("async").is_none();

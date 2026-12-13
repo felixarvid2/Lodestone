@@ -443,17 +443,50 @@ The embedding page must have a web origin. See the [security model](../SECURITY_
 for limits. Streams, multipart bodies, JSON helpers, the full Headers interface, response
 construction, XMLHttpRequest and service workers remain unsupported.
 
-### Module boundary
+### Modules
 
-Both standalone contexts and page event loops select Boa's `IdleModuleLoader` explicitly.
-The filesystem is never a fallback for module resolution. A dynamic `import()` rejects
-with `TypeError`. Its ready native job shares the capped microtask FIFO and is polled
-once. A pending native future cannot block the checkpoint. A future module loader
-must schedule its network work through the view and settle it on the owning thread.
+`<script type=module>` runs on HTTP(S) pages (`crates/lode-js/src/modules.rs`,
+`crates/lodestone/src/script_modules.rs`). The engine never fetches and never touches the
+filesystem: both standalone contexts and page event loops use `WebModuleLoader`, which only
+looks up sources the host added. Without a resolver every import is a `TypeError`.
+
+The host fetches the whole graph before any of it runs. It scans each source for its static
+imports and for `import()` calls with a string literal, resolves them, and fetches what is new.
+A module fetch is a CORS request for a script with the root's nonce, credentials mode
+(`same-origin` unless `crossorigin=use-credentials`) and referrer policy. The page's CSP and
+resource policy apply to every module and every redirect. The response must have a JavaScript
+MIME type; a missing type fails. `integrity` applies to the root only. Graphs share one module
+map per page, keyed by URL without the fragment, so a module is fetched and evaluated once.
+
+- Parser-inserted modules without `async` are deferred and run in document order together with
+  classic `defer` scripts, before `DOMContentLoaded`. `async` modules and modules inserted by
+  script run when their graph is ready. Inline modules resolve against the document base URL.
+- A static import that fails to fetch fails the graph: `error` fires at the script element and
+  nothing runs. A failed dynamic import only rejects that `import()` with `TypeError`. A syntax
+  error, a link error or a throw is a `ScriptError`; an external root still gets `load`.
+- An `import()` whose specifier is not a string literal, or whose module no graph fetched,
+  rejects with `TypeError`. A classic script can import a module that a graph already fetched.
+- Only `http` and `https` URLs resolve. `data:`, `blob:` and `file:` imports reject.
+- `import.meta.url` and `import.meta.resolve()` work. `document.currentScript` is null.
+- Import maps: the first inline `<script type=importmap>` before any module script is the
+  page's map (top-level `imports`, `scopes`, prefix keys ending in `/`, `null` addresses). A
+  later or an external map fires `error`. An invalid map is a `ScriptError`. The map is capped
+  at 256 KiB and 4096 entries.
+- Limits: 256 fetched modules per page, 16 fetches in flight, 256 requests per module, the
+  page's script byte budget for all module sources, and the 10 s fetch timeout. The parser's
+  waits for deferred graphs share one 10 s budget per page.
+- A classic script with `nomodule` does not run.
+- Not supported: JSON and CSS modules (import attributes), `modulepreload`, merging several
+  import maps, and module workers. A top-level `await` that waits on a timer finishes later,
+  in a later task.
+
+Module bodies run under the same limits as classic scripts. The import jobs are ready when
+they are polled, so they share the capped microtask FIFO; nothing waits on the network inside
+the engine.
 
 ### What does not exist
 
-Modules, scripts in `<iframe>` and XHTML documents, the `signal`
+Scripts in `<iframe>` and XHTML documents, the `signal`
 option of `addEventListener`, `SubmitEvent`, `mouseover` / `mouseout` / `mouseenter` /
 `mouseleave` / `focusin` / `focusout` / `input` / `change` / `scroll` events, `wheel` and touch
 events, `DocumentFragment` and `template.content`, `Attr` and `attributes`,

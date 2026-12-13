@@ -13,9 +13,11 @@
 //! |---|---|
 //! | no `type` (or empty), a JavaScript MIME type, or no `type` and no or a JavaScript `language` | runs (inline) |
 //! | the same with a `src` attribute | fetched on HTTP(S) pages with a transport, blocking unless `async` or `defer` |
-//! | `type=module`, `importmap`, any other type (a data block) | not run, silently |
+//! | `type=module` | a module graph (the `script_modules` module): deferred unless `async` |
+//! | `type=importmap` (inline) | the page's import map if it is the first, before any module |
+//! | `nomodule` on a classic script, any other type (a data block) | not run, silently |
 //!
-//! `nomodule` is ignored: this engine has no modules, so every classic script runs. XHTML
+//! XHTML
 //! documents, SVG `script` elements, scripts inside `template` contents and scripts of `<iframe>`
 //! documents are never run (a frame document's own scripting is a later security task; its
 //! parse keeps the scripting flag off, so its `noscript` content renders).
@@ -59,6 +61,7 @@
 //! runs under the context's deadline.
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -74,6 +77,7 @@ use lode_net::Csp;
 use crate::{
     ViewEvent,
     script_loader::{Completion, Loader, Outcome},
+    script_modules::{Modules, Settled},
 };
 
 /// Scripts run per page; later ones are not run.
@@ -175,6 +179,11 @@ impl Drop for Lease<'_> {
 /// The script state of one page.
 pub(crate) struct ScriptHost {
     pub(crate) loader: Option<Loader>,
+    /// Module graphs and the import map; absent only in unit tests without a page.
+    pub(crate) modules: Option<Modules>,
+    /// Deferred scripts in document order: classic `defer` scripts (`false`) and parser-inserted
+    /// module scripts without `async` (`true`). They run when the parse is over.
+    deferred: VecDeque<(NodeId, bool)>,
     pub(crate) navigation: Option<crate::script_navigation::ScriptNavigation>,
     pub(crate) storage: Option<Rc<crate::storage::PageStorage>>,
     pub(crate) fetch: Option<Rc<crate::script_fetch::ScriptFetch>>,
@@ -224,7 +233,11 @@ pub(crate) enum Kind {
     Inline(String),
     /// A classic script with a `src` attribute.
     External,
-    /// Not run: a module, an import map, or a data block.
+    /// A module script: its inline source, or `None` with a `src` attribute.
+    Module(Option<String>),
+    /// An import map: its inline text, or `None` with a `src` attribute (not supported).
+    ImportMap(Option<String>),
+    /// Not run: a classic script with `nomodule`, `speculationrules` or a data block.
     Skip,
 }
 
@@ -267,20 +280,31 @@ pub(crate) fn classify(doc: &Document, script: NodeId) -> Kind {
         (Some(_), _) | (None, None | Some("")) => "text/javascript".to_string(),
         (None, Some(l)) => format!("text/{l}"),
     };
-    if !is_javascript_type(&type_string) {
-        // `module`, `importmap`, `speculationrules` and every data block: not run.
+    let text = || {
+        let mut source = String::new();
+        for c in doc.children(script) {
+            if let NodeData::Text(t) = doc.data(c) {
+                source.push_str(t);
+            }
+        }
+        source
+    };
+    let src = el.attr("src").is_some();
+    if type_string.eq_ignore_ascii_case("module") {
+        return Kind::Module((!src).then(text));
+    }
+    if type_string.eq_ignore_ascii_case("importmap") {
+        return Kind::ImportMap((!src).then(text));
+    }
+    // `speculationrules` and every data block: not run. A browser with modules skips classic
+    // scripts marked `nomodule`.
+    if !is_javascript_type(&type_string) || el.attr("nomodule").is_some() {
         return Kind::Skip;
     }
-    if el.attr("src").is_some() {
+    if src {
         return Kind::External;
     }
-    let mut source = String::new();
-    for c in doc.children(script) {
-        if let NodeData::Text(t) = doc.data(c) {
-            source.push_str(t);
-        }
-    }
-    Kind::Inline(source)
+    Kind::Inline(text())
 }
 
 /// Whether any element of `doc` has an event handler content attribute (`onclick`, ...).
@@ -299,6 +323,8 @@ impl ScriptHost {
         ScriptHost {
             el: None,
             loader: None,
+            modules: None,
+            deferred: VecDeque::new(),
             navigation: None,
             storage: None,
             fetch: None,
@@ -374,27 +400,54 @@ impl ScriptHost {
             el.js_mut().set_eval_allowed(policy.allows_eval());
             el.js_mut().set_inline_handlers_allowed(self.inline_ok);
         }
-        let Kind::Inline(source) = kind else {
-            let (Some(loader), Some(nav)) = (&mut self.loader, &self.navigation) else {
-                self.out.console(
-                    ConsoleLevel::Warn,
-                    "external script needs a network document and a fetcher".into(),
-                );
-                self.script_event(doc, script, "error");
-                return;
-            };
-            let result = loader.start(doc, nav.model.borrow().url(), script, &policy, inserted);
-            match result {
-                Ok(Some(done)) => self.completed(doc, done),
-                Ok(None) => {}
-                Err(()) => self.script_event(doc, script, "error"),
+        let source = match kind {
+            Kind::Inline(source) => source,
+            Kind::Module(source) => {
+                return self.prepare_module(doc, script, source, &policy, inserted);
             }
-            return;
+            Kind::ImportMap(text) => return self.import_map(doc, script, text, &policy),
+            Kind::Skip => return,
+            Kind::External => {
+                let (Some(loader), Some(nav)) = (&mut self.loader, &self.navigation) else {
+                    self.out.console(
+                        ConsoleLevel::Warn,
+                        "external script needs a network document and a fetcher".into(),
+                    );
+                    self.script_event(doc, script, "error");
+                    return;
+                };
+                let deferred = inserted.is_none()
+                    && doc
+                        .element(script)
+                        .is_some_and(|e| e.attr("defer").is_some() && e.attr("async").is_none());
+                let result = loader.start(doc, nav.model.borrow().url(), script, &policy, inserted);
+                match result {
+                    Ok(Some(done)) => self.completed(doc, done),
+                    Ok(None) if deferred => self.deferred.push_back((script, false)),
+                    Ok(None) => {}
+                    Err(()) => self.script_event(doc, script, "error"),
+                }
+                return;
+            }
         };
+        if !self.inline_allowed(&policy, doc, script, &source) {
+            return;
+        }
+        self.execute(doc, script, &source, false);
+    }
+
+    /// The CSP check of an inline script, module or import map; reports the first block.
+    fn inline_allowed(
+        &mut self,
+        policy: &Csp,
+        doc: &Document,
+        script: NodeId,
+        source: &str,
+    ) -> bool {
         if !crate::script_integrity::inline(
-            &policy,
+            policy,
             doc.element(script).and_then(|el| el.attr("nonce")),
-            &source,
+            source,
         ) {
             if !self.blocked_reported {
                 self.blocked_reported = true;
@@ -403,9 +456,129 @@ impl ScriptHost {
                     .borrow_mut()
                     .push(ScriptEvent::InlineBlocked);
             }
+            return false;
+        }
+        true
+    }
+
+    /// The document URL and its base URL, for module scripts and import maps.
+    fn document_urls(&self, doc: &Document) -> Option<(lode_net::Url, lode_net::Url)> {
+        let document = self.navigation.as_ref()?.model.borrow().url().clone();
+        let base = crate::base_url::document_base(doc, &document);
+        Some((document, base))
+    }
+
+    /// Starts the graph of a module script. Parser-inserted ones without `async` are deferred;
+    /// the others run as soon as their graph is there.
+    fn prepare_module(
+        &mut self,
+        doc: &mut Document,
+        script: NodeId,
+        source: Option<String>,
+        policy: &Csp,
+        inserted: Option<bool>,
+    ) {
+        let urls = self.document_urls(doc);
+        let (Some(modules), Some((document, base))) = (&mut self.modules, urls) else {
+            self.out.console(
+                ConsoleLevel::Warn,
+                "module script needs a page document".into(),
+            );
+            self.script_event(doc, script, "error");
+            return;
+        };
+        let Some(el) = doc.element(script) else {
+            return;
+        };
+        let asynchronous = inserted.is_some() || el.attr("async").is_some();
+        let Some(options) = modules.options(doc, script, &document, policy) else {
+            self.script_event(doc, script, "error");
+            return;
+        };
+        match source {
+            Some(source) => {
+                if !self.inline_allowed(policy, doc, script, &source) {
+                    return;
+                }
+                let Some(modules) = &mut self.modules else {
+                    return;
+                };
+                modules.start_inline(script, &source, &base, options, asynchronous);
+            }
+            None => {
+                if !modules.has_network() {
+                    self.out.console(
+                        ConsoleLevel::Warn,
+                        "external script needs a network document and a fetcher".into(),
+                    );
+                    self.script_event(doc, script, "error");
+                    return;
+                }
+                let src = el.attr("src").unwrap_or("").trim();
+                let url = (!src.is_empty() && src.len() <= lode_js::dom::navigation::MAX_URL_BYTES)
+                    .then(|| base.join(src).ok())
+                    .flatten();
+                let hashes = crate::script_integrity::parse(el.attr("integrity").unwrap_or(""));
+                let started = match (url, hashes) {
+                    (Some(url), Some(hashes)) => {
+                        modules.start_external(script, url, options, hashes, asynchronous)
+                    }
+                    _ => Err(()),
+                };
+                if started.is_err() {
+                    self.script_event(doc, script, "error");
+                    return;
+                }
+            }
+        }
+        doc.pin(script);
+        if !asynchronous {
+            self.deferred.push_back((script, true));
+        }
+    }
+
+    /// An inline `<script type=importmap>`: the first one before any module script is the
+    /// page's import map. An external one, or one too late, fires `error`.
+    fn import_map(
+        &mut self,
+        doc: &mut Document,
+        script: NodeId,
+        text: Option<String>,
+        policy: &Csp,
+    ) {
+        let Some(text) = text else {
+            self.out.console(
+                ConsoleLevel::Warn,
+                "external import maps are not supported".into(),
+            );
+            self.script_event(doc, script, "error");
+            return;
+        };
+        if !self.inline_allowed(policy, doc, script, &text) {
             return;
         }
-        self.execute(doc, script, &source, false);
+        let urls = self.document_urls(doc);
+        let (Some(modules), Some((_, base))) = (&mut self.modules, urls) else {
+            return;
+        };
+        if !modules.import_map_allowed() {
+            self.out.console(
+                ConsoleLevel::Warn,
+                "import map ignored: only the first one, before any module script, counts".into(),
+            );
+            self.script_event(doc, script, "error");
+            return;
+        }
+        match modules.set_import_map(&text, &base) {
+            Ok(warnings) => {
+                for w in warnings {
+                    self.out.console(ConsoleLevel::Warn, w);
+                }
+            }
+            Err(e) => self
+                .out
+                .error(format!("TypeError: invalid import map: {e}")),
+        }
     }
 
     fn execute(&mut self, doc: &mut Document, id: NodeId, source: &str, muted: bool) {
@@ -468,21 +641,123 @@ impl ScriptHost {
                 self.prepare(doc, id, Some(force_async));
             }
         }
-        if self.disabled
-            && let Some(loader) = &mut self.loader
-        {
+        if self.disabled {
+            self.cancel_loads(doc);
+        }
+    }
+
+    /// Gives up every script and module fetch of the page.
+    pub(crate) fn cancel_loads(&mut self, doc: &mut Document) {
+        if let Some(loader) = &mut self.loader {
             loader.cancel(doc);
         }
+        if let Some(modules) = &mut self.modules {
+            for id in modules.cancel() {
+                doc.unpin(id);
+            }
+        }
+        self.deferred.clear();
+    }
+
+    /// Script and module loads that have not finished.
+    pub(crate) fn pending_loads(&self) -> usize {
+        self.loader.as_ref().map_or(0, Loader::pending)
+            + self.modules.as_ref().map_or(0, Modules::pending)
+    }
+
+    /// When the pump must look at the loads again.
+    pub(crate) fn load_deadline(&self) -> Option<Instant> {
+        let a = self.loader.as_ref().and_then(Loader::deadline);
+        let b = self.modules.as_ref().and_then(Modules::deadline);
+        match (a, b) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// A module graph settled: run it, or fire `error` at its script.
+    fn module_settled(&mut self, doc: &mut Document, (id, settled): (NodeId, Settled)) {
+        if let Some(modules) = &mut self.modules {
+            for url in modules.take_blocked() {
+                self.out
+                    .events
+                    .borrow_mut()
+                    .push(ScriptEvent::ExternalBlocked(url));
+            }
+        }
+        match settled {
+            Settled::Failed => self.script_event(doc, id, "error"),
+            Settled::Ready {
+                root,
+                meta,
+                sources,
+            } => {
+                let external = !root.starts_with("inline:");
+                self.execute_module(doc, &root, &meta, sources);
+                if external {
+                    self.script_event(doc, id, "load");
+                }
+            }
+        }
+        doc.unpin(id);
+    }
+
+    fn execute_module(
+        &mut self,
+        doc: &mut Document,
+        root: &str,
+        meta: &str,
+        sources: Vec<(String, Rc<str>)>,
+    ) {
+        let base = self.document_urls(doc).map(|(_, base)| base);
+        let resolver = self.modules.as_ref().map(Modules::resolver);
+        if self.event_loop().is_none() {
+            return;
+        }
+        let Some(el) = self.el.as_ref() else { return };
+        let new: usize = sources
+            .iter()
+            .filter(|(k, _)| !el.js().has_module_source(k))
+            .map(|(_, s)| s.len())
+            .sum();
+        if self.scripts >= MAX_SCRIPTS_PER_PAGE
+            || self.bytes.saturating_add(new) > MAX_SCRIPT_BYTES_PER_PAGE
+        {
+            if !std::mem::replace(&mut self.limit_noted, true) {
+                self.out.error(format!(
+                    "script not run: a page may run at most {MAX_SCRIPTS_PER_PAGE} scripts \
+                     and {MAX_SCRIPT_BYTES_PER_PAGE} bytes of script"
+                ));
+            }
+            return;
+        }
+        self.scripts += 1;
+        self.bytes += new;
+        self.run_task(doc, false, |el| {
+            let js = el.js_mut();
+            for (key, source) in &sources {
+                js.add_module_source(key, source);
+            }
+            if let (Some(resolver), Some(base)) = (resolver, base)
+                && !js.has_module_resolver()
+            {
+                js.set_module_resolver(base.as_str(), resolver);
+            }
+            el.run_module_now(root, meta)
+        });
     }
 
     pub(crate) fn run_async(&mut self, doc: &mut Document, budget: Duration) -> bool {
         let start = Instant::now();
         let mut ran = false;
         while !self.disabled && start.elapsed() < budget {
-            let Some(done) = self.loader.as_mut().and_then(Loader::next) else {
+            if let Some(done) = self.loader.as_mut().and_then(Loader::next) {
+                self.completed(doc, done);
+            } else if let Some(done) = self.modules.as_mut().and_then(Modules::next) {
+                self.module_settled(doc, done);
+            } else {
                 break;
-            };
-            self.completed(doc, done);
+            }
             self.schedule_inserted(doc);
             ran = true;
         }
@@ -527,6 +802,19 @@ impl ScriptHost {
 
     /// Runs `source` with `doc` leased to the context and reports what came of it.
     fn run(&mut self, doc: &mut Document, source: &str, muted: bool, script: Option<NodeId>) {
+        self.run_task(doc, muted, |el| match script {
+            Some(id) => el.run_script_element_now(source, id),
+            None => el.run_script_now(source),
+        });
+    }
+
+    /// Runs `task` with `doc` leased to the context and reports what came of it.
+    fn run_task(
+        &mut self,
+        doc: &mut Document,
+        muted: bool,
+        task: impl FnOnce(&mut EventLoop) -> Result<TaskReport, QueueError>,
+    ) {
         let cell = self.cell.clone();
         let eval = self.observed_csp.allows_eval();
         let inline = self.inline_ok;
@@ -536,10 +824,7 @@ impl ScriptHost {
         let start = Instant::now();
         let report = {
             let _lease = Lease::new(&cell, doc);
-            match script {
-                Some(id) => el.run_script_element_now(source, id),
-                None => el.run_script_now(source),
-            }
+            task(el)
         };
         let poisoned = el.is_poisoned();
         let rejections = el.take_unhandled_rejections();
@@ -649,9 +934,16 @@ impl ScriptHost {
             fetch.set_policy(policy, Some(doc));
         }
         while !self.disabled
-            && let Some(done) = self.loader.as_mut().and_then(Loader::deferred)
+            && let Some((id, module)) = self.deferred.pop_front()
         {
-            self.completed(doc, done);
+            if module {
+                if let Some(done) = self.modules.as_mut().and_then(|m| m.wait(id)) {
+                    self.module_settled(doc, done);
+                }
+            } else if let Some(done) = self.loader.as_mut().and_then(Loader::deferred) {
+                debug_assert_eq!(done.0, id, "classic deferred scripts keep document order");
+                self.completed(doc, done);
+            }
             self.schedule_inserted(doc);
         }
         self.run_async(doc, Duration::from_millis(4));
@@ -747,6 +1039,10 @@ mod tests {
         match classify(&doc, script) {
             Kind::Inline(_) => "inline",
             Kind::External => "external",
+            Kind::Module(Some(_)) => "module",
+            Kind::Module(None) => "external module",
+            Kind::ImportMap(Some(_)) => "importmap",
+            Kind::ImportMap(None) => "external importmap",
             Kind::Skip => "skip",
         }
     }
@@ -768,7 +1064,6 @@ mod tests {
             "language='javascript'",
             "language='JScript'",
             "language='javascript1.2'",
-            "nomodule",
             // `language` is ignored when `type` is there and not empty... and a non-empty
             // `type` that is a JavaScript type wins over a foreign `language`.
             "type='text/javascript' language='vbscript'",
@@ -780,11 +1075,28 @@ mod tests {
     }
 
     #[test]
-    fn other_types_are_data_blocks_modules_or_unknown() {
+    fn modules_and_import_maps_are_their_own_kinds() {
+        assert_eq!(kind("type=module"), "module");
+        assert_eq!(kind("type=' MODULE '"), "module");
+        // `nomodule` only concerns classic scripts; `language` is ignored with a `type`.
+        assert_eq!(kind("type=module nomodule language=vbscript"), "module");
+        assert_eq!(kind("type=module src=m.js"), "external module");
+        assert_eq!(kind("type=ImportMap"), "importmap");
+        assert_eq!(kind("type=importmap src=m.json"), "external importmap");
+        assert_eq!(kind("type='module; x'"), "skip");
+    }
+
+    #[test]
+    fn nomodule_classic_scripts_are_skipped() {
+        assert_eq!(kind("nomodule"), "skip");
+        assert_eq!(kind("nomodule src=a.js"), "skip");
+        assert_eq!(kind("type=text/javascript nomodule"), "skip");
+    }
+
+    #[test]
+    fn other_types_are_data_blocks_or_unknown() {
         for a in [
-            "type=module",
-            "type=MODULE",
-            "type=importmap",
+            "type=speculationrules",
             "type=text/plain",
             "type='application/json'",
             "type='text/javascript; charset=utf-8'",
@@ -802,8 +1114,7 @@ mod tests {
         assert_eq!(kind("src=a.js"), "external");
         assert_eq!(kind("src=''"), "external");
         assert_eq!(kind("type=text/javascript src=a.js"), "external");
-        // Not a classic script: nothing to fetch and nothing to warn about.
-        assert_eq!(kind("type=module src=a.js"), "skip");
+        // A data block: nothing to fetch and nothing to warn about.
         assert_eq!(kind("type=text/plain src=a.js"), "skip");
     }
 
