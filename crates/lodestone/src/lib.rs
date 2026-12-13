@@ -3094,6 +3094,7 @@ impl View {
             &document,
             &stylesheets::SheetServices {
                 document_url: &url,
+                top_level_url: None,
                 base_url: &base,
                 allow_file: self.engine_config.allow_file_urls,
                 fetcher: self.net.fetcher.as_ref(),
@@ -3471,6 +3472,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             &page.document,
             &stylesheets::SheetServices {
                 document_url: &page.url,
+                top_level_url: None,
                 base_url: &page.base,
                 allow_file: env.allow_file,
                 fetcher: env.fetcher.as_ref(),

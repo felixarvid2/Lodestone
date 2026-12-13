@@ -157,6 +157,8 @@ pub(crate) struct Loader {
     origin: Origin,
     fetcher: Arc<dyn Fetcher>,
     policy: Option<Arc<dyn ResourcePolicy>>,
+    /// The page's URL for a frame's requests (see `ScriptNet::top_level`).
+    top_level: Option<Url>,
     referrer: ReferrerPolicy,
     tx: Sender<Completion>,
     rx: Receiver<Completion>,
@@ -180,6 +182,7 @@ impl Loader {
             origin,
             fetcher: net.fetcher.clone()?,
             policy: net.policy.clone(),
+            top_level: net.top_level.clone(),
             referrer,
             tx,
             rx,
@@ -216,7 +219,7 @@ impl Loader {
         url.set_fragment(None);
         let mut req = FetchRequest::new(url, Destination::Script);
         req.initiator = Some(self.origin.clone());
-        req.top_level_url = Some(document.clone());
+        req.top_level_url = Some(self.top_level.as_ref().unwrap_or(document).clone());
         req.referrer_policy =
             referrer::element_policy(el, referrer::document_policy(doc, self.referrer));
         if let Some(value) = el.attr("crossorigin") {

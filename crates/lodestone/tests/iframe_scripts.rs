@@ -317,6 +317,67 @@ fn a_cross_origin_frame_runs_under_its_own_csp_and_loads_its_own_scripts() {
 }
 
 #[test]
+fn a_cross_site_frame_is_never_the_top_level_site_of_its_requests() {
+    // Cookies go only with requests same-site with the top-level page: a frame's own requests
+    // (scripts, modules, `fetch()`, sheets) carry the page's URL, so a frame of b.test in a page
+    // of a.test is third-party even to b.test.
+    big_stack(|| {
+        let mock = page(r#"<iframe src="https://b.test/frame"></iframe>"#);
+        mock.respond(
+            "https://b.test/frame",
+            200,
+            &[HTML],
+            br#"<link rel=stylesheet href=s.css>
+                <script src=lib.js></script>
+                <script type=module src=m.js></script>
+                <script>fetch('/api', {credentials: 'include'})
+                    .then(r => r.text()).then(t => console.log('fetched', t), e => console.log(e.name))</script>"#,
+        )
+        .respond("https://b.test/s.css", 200, &[("Content-Type", "text/css")], b"")
+        .respond("https://b.test/lib.js", 200, &[JS], b"")
+        .respond("https://b.test/m.js", 200, &[JS], b"console.log('module')")
+        .respond(
+            "https://b.test/api",
+            200,
+            &[TEXT, ("Access-Control-Allow-Origin", "https://b.test")],
+            b"ok",
+        );
+        let (mut v, mut events) = run(mock.clone());
+        // A `fetch()` in flight does not hold the load: wait for its answer.
+        let start = Instant::now();
+        while console(&events).len() < 2 && start.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(5));
+            v.pump(Instant::now());
+            events.extend(v.drain_events());
+        }
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(sorted(&events), ["fetched ok", "module"], "{events:?}");
+        let calls: Vec<_> = mock
+            .calls()
+            .into_iter()
+            .filter(|c| c.url.host_str() == Some("b.test"))
+            .collect();
+        assert_eq!(calls.len(), 5, "{calls:?}");
+        for call in calls {
+            assert_eq!(
+                call.top_level_url.as_ref().map(Url::as_str),
+                Some(PAGE),
+                "{}",
+                call.url
+            );
+            if call.destination != Destination::Document {
+                assert_eq!(
+                    lode_net::cookies::site_context(&call),
+                    lode_net::SiteContext::CrossSite,
+                    "{}",
+                    call.url
+                );
+            }
+        }
+    });
+}
+
+#[test]
 fn x_frame_options_blocked_frames_never_get_a_context() {
     big_stack(|| {
         let mock = page(r#"<iframe src="https://b.test/deny"></iframe>"#);

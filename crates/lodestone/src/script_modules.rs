@@ -85,6 +85,8 @@ struct Net {
     origin: Origin,
     fetcher: Arc<dyn Fetcher>,
     policy: Option<Arc<dyn ResourcePolicy>>,
+    /// The page's URL for a frame's requests (see `ScriptNet::top_level`).
+    top_level: Option<Url>,
     tx: Sender<(String, Outcome)>,
     rx: Receiver<(String, Outcome)>,
 }
@@ -160,6 +162,7 @@ impl Modules {
                     origin,
                     fetcher,
                     policy: net.policy.clone(),
+                    top_level: net.top_level.clone(),
                     tx,
                     rx,
                 }
@@ -373,7 +376,7 @@ impl Modules {
         req.mode = RequestMode::Cors;
         req.credentials = options.credentials;
         req.initiator = Some(net.origin.clone());
-        req.top_level_url = Some(options.document.clone());
+        req.top_level_url = Some(net.top_level.as_ref().unwrap_or(&options.document).clone());
         req.referrer_policy = options.referrer_policy;
         let request = Request {
             document: options.document.clone(),

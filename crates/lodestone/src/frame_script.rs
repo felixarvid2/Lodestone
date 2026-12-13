@@ -28,8 +28,9 @@
 //! tuple origin), classic and module scripts, and a `location` and `history` that read the
 //! frame's URL (the parent's for `srcdoc` and `about:blank`). A navigation a frame script asks
 //! for (`location.href = ...`, `history.back()`, `form.submit()`) is dropped; a `javascript:`
-//! URL throws. A frame has no storage or cookies, and input inside a frame does not dispatch
-//! DOM events yet.
+//! URL throws. A frame has no storage or `document.cookie`, its requests carry the top-level
+//! page's URL (third-party cookies are blocked for them), and input inside a frame does not
+//! dispatch DOM events yet.
 
 use std::time::Instant;
 

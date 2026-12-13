@@ -2616,9 +2616,14 @@ impl FrameDoc {
         } else {
             loaded.csp
         };
+        // A frame's requests are third-party unless same-site with the top-level page.
+        let top_level = owner.chain.first();
         let script = script_net.map(|net| {
             crate::frame_script::FrameScript::new(
-                net,
+                &crate::net::ScriptNet {
+                    top_level: top_level.cloned(),
+                    ..net.clone()
+                },
                 origin.clone(),
                 origin_url.clone(),
                 header_csp.clone(),
@@ -2636,6 +2641,7 @@ impl FrameDoc {
             &document,
             &stylesheets::SheetServices {
                 document_url: &origin_url,
+                top_level_url: top_level,
                 base_url: &base,
                 allow_file: env.allow_file,
                 fetcher: env.fetcher.as_ref(),

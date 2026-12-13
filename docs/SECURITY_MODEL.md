@@ -1032,7 +1032,10 @@ frame's own CSP (header and `<meta>`, or the parent's for `srcdoc` and `about:bl
 embedder's `ResourcePolicy`. `sandbox` without `allow-scripts` runs nothing; nested frames inherit
 the flags; the other sandbox tokens need nothing (a frame cannot submit forms, open windows or
 navigate its parent), and the CSP `sandbox` directive is not honoured. A frame has no storage and
-no cookies, and the navigations a frame script asks for are dropped (`javascript:` URLs throw).
+no `document.cookie`. Its requests (document, sheets, images, fonts, scripts, modules, `fetch()`)
+carry the top-level page's URL, so the third-party cookie rule applies to them: a frame of another
+site sends and stores no cookies, even towards its own site. The navigations a frame script asks
+for are dropped (`javascript:` URLs throw).
 Frame scripts never run inside a page script: a frame built during a forced layout runs its
 scripts at the next `View::pump`. Caps: 16 frame documents per page run scripts (later ones
 render without); each frame context has the per-document limits of a page (1000 scripts, 4 MiB

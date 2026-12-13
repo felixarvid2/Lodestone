@@ -245,7 +245,6 @@ pub(crate) struct NetResult {
     pub outcome: Result<FetchedDocument, LoadError>,
 }
 
-/// The per-view networking state.
 /// The network handles of one document's script loaders: the page's, or a frame's.
 #[derive(Clone)]
 pub(crate) struct ScriptNet {
@@ -253,8 +252,12 @@ pub(crate) struct ScriptNet {
     pub(crate) hub: Arc<WakeHub>,
     pub(crate) fetcher: Option<Arc<dyn Fetcher>>,
     pub(crate) policy: Option<Arc<dyn ResourcePolicy>>,
+    /// The URL of the top-level page, for a frame's requests: cookies are sent and stored only
+    /// for a request same-site with it. `None` for the page itself, whose document URL it is.
+    pub(crate) top_level: Option<Url>,
 }
 
+/// The per-view networking state.
 pub(crate) struct NetState {
     pub(crate) pool: Arc<WorkerPool>,
     pub fetcher: Option<Arc<dyn Fetcher>>,
@@ -311,6 +314,7 @@ impl NetState {
             hub: Arc::clone(&self.hub),
             fetcher: self.fetcher.clone(),
             policy: self.policy.clone(),
+            top_level: None,
         }
     }
 
