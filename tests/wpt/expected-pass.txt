@@ -678,6 +678,8 @@ css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/column-item-percen
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/column-auto-placed-subgrid-inherited-tracks-002.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/column-subgrid-auto-fill-007.html
 css/css-grid/grid-lanes/tentative/item-placement/row-reverse-002.html
+css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/column-auto-repeat-auto-019.html
+css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-auto-025.html
 css/css-grid/grid-lanes/track-sizing/grid-lanes-percentage-rows-indefinite-height-002.html
 css/css-grid/grid-lanes/track-sizing/grid-lanes-track-sizing-span-row.html
 css/css-grid/grid-model/grid-areas-overflowing-grid-container-007.html

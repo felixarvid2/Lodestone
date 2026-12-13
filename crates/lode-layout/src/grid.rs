@@ -2,7 +2,8 @@
 //!
 //! Implemented: `grid-template-columns` / `grid-template-rows` (lengths, percentages, `fr`,
 //! `auto`, `min-content`, `max-content`, `minmax()`, `repeat(<integer>, ...)`,
-//! `repeat(auto-fill | auto-fit, <fixed sizes>)`, line names in `[...]`),
+//! `repeat(auto-fill | auto-fit, ...)` (fixed sizes, and content-sized tracks whose count
+//! comes from the items' content, CSS Grid 3 §3.1.1), line names in `[...]`),
 //! `grid-template-areas`, `grid-template-rows: subgrid` / `grid-template-columns: subgrid`
 //! (CSS Grid 2 §9: the subgrid's tracks of that axis are the parent's tracks across its span,
 //! at the parent's gap; the parent's line names within the span are visible, and the subgrid's
@@ -18,9 +19,13 @@
 //!
 //! The steps, as in the spec:
 //! 0. The explicit grid ([`axis_template`]): an `auto-fill` / `auto-fit` repeat is expanded to
-//!    the number of repetitions that fit the definite size (§7.2.3.2); the explicit grid has as
-//!    many tracks as the template or the areas, and every named line (template names, the
-//!    `<area>-start` / `<area>-end` lines of areas) is collected per axis ([`AxisLines`]).
+//!    the number of repetitions that fit the definite size (§7.2.3.2); a content-sized track of
+//!    the repeat counts for its hypothetical size from the items' content (CSS Grid 3 §3.1.1,
+//!    [`hypothetical_repeat`]: the columns of every grid and the lanes of a `grid-lanes`
+//!    container; a grid container's rows and a subgrid item's own repeat count once). The
+//!    explicit grid has as many tracks as the template or the areas, and every named line
+//!    (template names, the `<area>-start` / `<area>-end` lines of areas) is collected per axis
+//!    ([`AxisLines`]).
 //! 1. §8.5 placement ([`place_items`]): items are taken in order-modified document order; items
 //!    with both axes definite are placed first, then items with a definite row (a per-row cursor
 //!    keeps them in order), then the implicit columns are counted, and the remaining items are
@@ -1122,6 +1127,40 @@ fn repeat_size(t: &TrackSize, avail: f32) -> f64 {
     breadth(t.max).or(breadth(t.min)).unwrap_or(0.0).max(0.0)
 }
 
+/// Whether a track has a definite size (§7.2.3.2): a length or percentage (a flex track never
+/// reaches an auto repeat, see `lode-css`).
+fn is_definite(t: &TrackSize) -> bool {
+    matches!(t.max, TrackBreadth::Length(_)) || matches!(t.min, TrackBreadth::Length(_))
+}
+
+/// CSS Grid 3 §3.1.1: the size each track of an auto repeat with content-sized tracks counts
+/// for, per entry of one repetition, from the items' content. Explicit item placement is
+/// ignored (§7.2.3.2), so item `i` is auto-placed at track `i`: it reaches entry
+/// `(i - at) % len` of the repeat (`at` tracks precede it), and an entry takes the largest
+/// max-content contribution along the grid axis among its items. That is the size the track
+/// would get alongside its items, as an approximation of the spec's hypothetical size.
+/// `None` when there is no auto repeat or every track of it has a definite size.
+#[inline(never)]
+pub(crate) fn hypothetical_repeat(
+    extra: Option<&TemplateExtra>,
+    contributions: impl Iterator<Item = f32>,
+) -> Option<Vec<f64>> {
+    let rep = extra?.repeat.as_ref()?;
+    let len = rep.tracks.len().max(1);
+    if rep.tracks.iter().all(is_definite) {
+        return None;
+    }
+    let mut sizes = vec![0.0f64; len];
+    for (i, c) in contributions.enumerate() {
+        let Some(rest) = i.checked_sub(rep.at) else {
+            continue;
+        };
+        let e = &mut sizes[rest % len];
+        *e = e.max(f64::from(finite(non_negative(c))));
+    }
+    Some(sizes)
+}
+
 /// §7.2.3.2: the number of repetitions of an auto repeat that fit in `avail` (1 when the size
 /// is indefinite or even one repetition overflows), at most what the track cap allows.
 fn repeat_count(
@@ -1129,6 +1168,7 @@ fn repeat_count(
     extra: &TemplateExtra,
     avail: Option<f32>,
     gap: f32,
+    hypothetical: Option<&[f64]>,
 ) -> usize {
     let Some(rep) = &extra.repeat else { return 1 };
     let len = rep.tracks.len().max(1);
@@ -1138,7 +1178,26 @@ fn repeat_count(
     };
     let gap = f64::from(gap);
     let fixed: f64 = tracks.iter().map(|t| repeat_size(t, avail)).sum();
-    let each: f64 = rep.tracks.iter().map(|t| repeat_size(t, avail)).sum();
+    // A track without a definite size counts for its hypothetical size, which the items'
+    // content gives in a `grid-lanes` container (CSS Grid 3 §3.1.1, see
+    // [`hypothetical_repeat`]); without one it counts for nothing.
+    let each: f64 = rep
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            if is_definite(t) {
+                repeat_size(t, avail)
+            } else {
+                hypothetical.and_then(|h| h.get(i).copied()).unwrap_or(0.0)
+            }
+        })
+        .sum();
+    if hypothetical.is_none() && rep.tracks.iter().any(|t| !is_definite(t)) {
+        // Without the items' content a content-sized track has no size to count: one
+        // repetition (a grid container, which measures no items before its rows are placed).
+        return 1;
+    }
     let outer = tracks.len() as f64;
     let num = f64::from(avail) - fixed - (outer - 1.0) * gap;
     let den = each + len as f64 * gap;
@@ -1155,6 +1214,8 @@ fn repeat_count(
 
 /// Builds the explicit grid of one axis from the template (`tracks` and `extra`), the areas
 /// (`area_tracks` tracks, and the lines of the named areas) and the size the repeat fills.
+/// `hypothetical` is the size of the repeat's tracks from the items' content, when it has
+/// content-sized tracks (see [`hypothetical_repeat`]).
 #[inline(never)]
 pub(crate) fn axis_template(
     template: &[TrackSize],
@@ -1162,11 +1223,12 @@ pub(crate) fn axis_template(
     areas: Option<(&GridTemplateAreas, bool)>,
     avail: Option<f32>,
     gap: f32,
+    hypothetical: Option<&[f64]>,
 ) -> AxisTemplate {
     let mut names: Vec<(usize, Arc<str>)> = Vec::new();
     let (tracks, fit) = match extra {
         Some(extra) => {
-            let k = repeat_count(template, extra, avail, gap);
+            let k = repeat_count(template, extra, avail, gap, hypothetical);
             let (at, len) = extra
                 .repeat
                 .as_ref()
@@ -2485,6 +2547,7 @@ fn grid_templates(
     row_avail: Option<f32>,
     col_gap: f32,
     row_gap: f32,
+    col_hypothetical: Option<&[f64]>,
 ) -> (AxisTemplate, AxisTemplate) {
     let areas = cs.grid_template_areas.as_deref();
     (
@@ -2494,6 +2557,7 @@ fn grid_templates(
             areas.map(|a| (a, true)),
             col_avail,
             col_gap,
+            col_hypothetical,
         ),
         axis_template(
             &cs.grid_template_rows,
@@ -2501,6 +2565,7 @@ fn grid_templates(
             areas.map(|a| (a, false)),
             row_avail,
             row_gap,
+            None,
         ),
     )
 }
@@ -2927,76 +2992,29 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let sub = self.subgrid_context(container);
         let row_axis = sub.as_ref().and_then(|s| s.rows.clone());
         let areas = cs.grid_template_areas.as_deref();
-        let row_t = match &row_axis {
-            Some(axis) => subgrid_template(
-                axis,
-                cs.grid_rows_extra.as_deref(),
-                areas.map(|a| (a, false)),
-            ),
-            None => axis_template(
-                &cs.grid_template_rows,
-                cs.grid_rows_extra.as_deref(),
-                areas.map(|a| (a, false)),
-                row_avail,
-                row_gap,
-            ),
-        };
-        let row_gap = row_axis.as_ref().map_or(row_gap, |a| a.gap);
-        // The inline axis has no tracks: every item starts in its only implicit column. Rows are
-        // the major axis of the placement, so the items cycle through the lanes in order.
-        let col_lines = AxisLines::new(1);
-        let styles: Vec<&ComputedStyle> = ordered.iter().map(|b| &*b.style).collect();
-        let plan = place_items_capped(
-            &styles,
-            &col_lines,
-            &row_t.lines,
-            GridAutoFlow::Column,
-            MAX_GRID_TRACKS,
-        );
-        let mut lanes = plan.lead_rows + row_t.tracks.len();
-        for (&node, a) in ordered.iter().zip(&plan.areas) {
-            if matches!(
-                resolve_axis(&node.style.grid_row, &row_t.lines),
-                Axis::Definite { .. }
-            ) {
-                lanes = lanes.max(a.row + a.rows.max(1));
-            }
-        }
-        let lanes = lanes.clamp(1, MAX_GRID_TRACKS);
-        let row_defs = track_list(&row_t.tracks, &cs.grid_auto_rows, plan.lead_rows, lanes);
-        let mut work = 0usize;
-        // Each item is measured at its own inline size: the stacking axis has no tracks, so an
-        // auto width is its shrink-to-fit width, never the container's.
+        // Each item is measured at its own inline size before the lanes are known: the stacking
+        // axis has no tracks, so an auto width is its shrink-to-fit width, never the
+        // container's, and that does not depend on the lanes. An auto repeat of the lanes with
+        // content-sized tracks then counts from the items' content (CSS Grid 3 §3.1.1).
         let mut items: Vec<GItem<'b>> = ordered
             .iter()
-            .zip(&plan.areas)
-            .map(|(&node, &a)| {
+            .map(|&node| {
                 self.grid_prepare_item(
                     node,
                     Area {
                         col: 0,
                         cols: 1,
-                        row: a.row,
-                        rows: a.rows.max(1),
+                        row: 0,
+                        rows: 1,
                     },
                     cs,
                     cbw,
                 )
             })
             .collect();
-        let env = SubgridEnv {
-            col_lines: &col_lines,
-            row_lines: &row_t.lines,
-            lead: (0, plan.lead_rows),
-            gaps: (col_gap, row_gap),
-            rtl,
-        };
-        let mut budget = MAX_SUBGRID_ITEMS;
-        let mut row_items = Vec::with_capacity(items.len());
         for it in &mut items {
-            // An item's auto width is its shrink-to-fit width, never the container's (the
-            // stacking axis has no tracks). A row subgrid stretches over its lane run like
-            // a grid item instead, so its own tracks fill it (its rows are the parent's).
+            // A row subgrid stretches over its lane run like a grid item, so its own tracks
+            // fill it (its rows are the parent's).
             it.justify = if is_row_subgrid(it.node) {
                 it.justify
             } else {
@@ -3019,6 +3037,81 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                         .map_or_else(|| finite(size.border_bottom), finite),
                 );
             }
+        }
+        let row_hyp = row_axis.is_none().then(|| {
+            hypothetical_repeat(
+                cs.grid_rows_extra.as_deref(),
+                items.iter().map(|it| it.row.max_content),
+            )
+        });
+        let row_hyp = row_hyp.flatten();
+        let row_t = match &row_axis {
+            Some(axis) => subgrid_template(
+                axis,
+                cs.grid_rows_extra.as_deref(),
+                areas.map(|a| (a, false)),
+            ),
+            None => axis_template(
+                &cs.grid_template_rows,
+                cs.grid_rows_extra.as_deref(),
+                areas.map(|a| (a, false)),
+                row_avail,
+                row_gap,
+                row_hyp.as_deref(),
+            ),
+        };
+        let row_gap = row_axis.as_ref().map_or(row_gap, |a| a.gap);
+        // The inline axis has no tracks: every item starts in its only implicit column. Rows are
+        // the major axis of the placement, so the items cycle through the lanes in order.
+        let col_lines = AxisLines::new(1);
+        let styles: Vec<&ComputedStyle> = ordered.iter().map(|b| &*b.style).collect();
+        let mut plan = place_items_capped(
+            &styles,
+            &col_lines,
+            &row_t.lines,
+            GridAutoFlow::Column,
+            MAX_GRID_TRACKS,
+        );
+        let mut lanes = plan.lead_rows + row_t.tracks.len();
+        for (&node, a) in ordered.iter().zip(&plan.areas) {
+            if matches!(
+                resolve_axis(&node.style.grid_row, &row_t.lines),
+                Axis::Definite { .. }
+            ) {
+                lanes = lanes.max(a.row + a.rows.max(1));
+            }
+        }
+        let mut lanes = lanes.clamp(1, MAX_GRID_TRACKS);
+        let mut row_defs = track_list(&row_t.tracks, &cs.grid_auto_rows, plan.lead_rows, lanes);
+        if let Some(f) = &row_t.fit {
+            collapse_tracks(
+                &mut plan.areas,
+                &mut row_defs,
+                &mut lanes,
+                plan.lead_rows,
+                f,
+                false,
+            );
+        }
+        for (&a, it) in plan.areas.iter().zip(&mut items) {
+            it.area = Area {
+                col: 0,
+                cols: 1,
+                row: a.row,
+                rows: a.rows.max(1),
+            };
+        }
+        let mut work = 0usize;
+        let env = SubgridEnv {
+            col_lines: &col_lines,
+            row_lines: &row_t.lines,
+            lead: (0, plan.lead_rows),
+            gaps: (col_gap, row_gap),
+            rtl,
+        };
+        let mut budget = MAX_SUBGRID_ITEMS;
+        let mut row_items = Vec::with_capacity(items.len());
+        for it in &mut items {
             // A row subgrid contributes its own items to these lanes per track (§9, §11.5
             // through the subgrid) at its used inline size, instead of its whole height.
             if is_row_subgrid(it.node) {
@@ -3385,7 +3478,26 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 .max_height
                 .map(|m| non_negative(m).max(area.min_height)))
             .or((area.min_height > 0.0).then_some(area.min_height));
-        let (mut col_t, mut row_t) = grid_templates(cs, Some(cbw), row_avail, col_gap, row_gap);
+        // An auto repeat of the columns with content-sized tracks counts from the items'
+        // content (CSS Grid 3 §3.1.1), which their max-content contributions give without
+        // laying them out.
+        let col_hyp = hypothetical_repeat(cs.grid_columns_extra.as_deref(), {
+            ordered.iter().map(|b| {
+                let st = &b.style;
+                let m = resolve_margin(st.margin.right, cbw).unwrap_or(0.0)
+                    + resolve_margin(st.margin.left, cbw).unwrap_or(0.0);
+                column_contribution(st, self.content_intrinsic(b), horizontal_edges(st, cbw), m)
+                    .max_content
+            })
+        });
+        let (mut col_t, mut row_t) = grid_templates(
+            cs,
+            Some(cbw),
+            row_avail,
+            col_gap,
+            row_gap,
+            col_hyp.as_deref(),
+        );
         let areas = cs.grid_template_areas.as_deref();
         if let Some(axis) = sub.as_ref().and_then(|s| s.columns.as_ref()) {
             col_t = subgrid_template(
@@ -3870,6 +3982,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 st.grid_template_areas.as_deref().map(|a| (a, false)),
                 None,
                 0.0,
+                None,
             ),
         };
         let children = match &it.node.content {
@@ -4098,6 +4211,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 areas.map(|a| (a, true)),
                 Some(content_w),
                 col_gap,
+                None,
             ),
         };
         let children = match &it.node.content {
@@ -4450,7 +4564,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let styles: Vec<&ComputedStyle> = ordered.iter().map(|c| &*c.style).collect();
         // A percentage column gap cannot be resolved here and counts 0; auto repeats count 1.
         let gap = gap_px(cs.column_gap, Some(0.0));
-        let (col_t, row_t) = grid_templates(cs, None, None, gap, 0.0);
+        let (col_t, row_t) = grid_templates(cs, None, None, gap, 0.0, None);
         // A row lanes container is as wide as its widest lane run: the items at their
         // max-content widths go into the run with the lowest position, in order (definite
         // `grid-row` starts are honoured; sizing ignores `fit-tolerance` and does not cycle the

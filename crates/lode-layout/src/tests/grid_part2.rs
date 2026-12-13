@@ -3,7 +3,7 @@
 
 use super::grid_tests::*;
 use super::*;
-use crate::grid::{AxisLines, axis_template, place_items_capped};
+use crate::grid::{AxisLines, axis_template, hypothetical_repeat, place_items_capped};
 use lode_css::{
     AlignContent, AutoRepeat, Gap, GridAutoFlow, GridLine, GridPlacement, GridTemplateAreas,
     JustifyContent, NamedArea, TemplateExtra, TrackBreadth, TrackSize,
@@ -517,7 +517,7 @@ fn auto_repeat_counts_are_capped() {
 
         ..TemplateExtra::default()
     };
-    let t = axis_template(&[], Some(&extra), None, Some(1e9), 0.0);
+    let t = axis_template(&[], Some(&extra), None, Some(1e9), 0.0, None);
     assert_eq!(t.tracks.len(), lode_css::MAX_GRID_TEMPLATE_TRACKS);
     // Zero-size repetitions do not loop forever either.
     let extra = TemplateExtra {
@@ -531,10 +531,10 @@ fn auto_repeat_counts_are_capped() {
 
         ..TemplateExtra::default()
     };
-    let t = axis_template(&[], Some(&extra), None, Some(500.0), 0.0);
+    let t = axis_template(&[], Some(&extra), None, Some(500.0), 0.0, None);
     assert_eq!(t.tracks.len(), lode_css::MAX_GRID_TEMPLATE_TRACKS);
     // An indefinite size or a repetition wider than the container: one repetition.
-    let t = axis_template(&[], Some(&extra), None, None, 0.0);
+    let t = axis_template(&[], Some(&extra), None, None, 0.0, None);
     assert_eq!(t.tracks.len(), 1);
     let wide = TemplateExtra {
         names: Vec::new(),
@@ -548,18 +548,74 @@ fn auto_repeat_counts_are_capped() {
         ..TemplateExtra::default()
     };
     assert_eq!(
-        axis_template(&[], Some(&wide), None, Some(800.0), 0.0)
+        axis_template(&[], Some(&wide), None, Some(800.0), 0.0, None)
             .tracks
             .len(),
         1
     );
     // NaN-ish sizes stay at one.
     assert_eq!(
-        axis_template(&[], Some(&wide), None, Some(f32::NAN), 0.0)
+        axis_template(&[], Some(&wide), None, Some(f32::NAN), 0.0, None)
             .tracks
             .len(),
         1
     );
+}
+
+#[test]
+fn content_sized_auto_repeats_count_from_the_items() {
+    // CSS Grid 3 §3.1.1: a 100px lane and 100px `auto` tracks fill 300px with three of them.
+    let auto = TrackSize {
+        min: TrackBreadth::Auto,
+        max: TrackBreadth::Auto,
+    };
+    let extra = TemplateExtra {
+        repeat: Some(AutoRepeat {
+            fit: false,
+            at: 1,
+            tracks: vec![auto],
+            names: Vec::new(),
+        }),
+        ..TemplateExtra::default()
+    };
+    let hyp = hypothetical_repeat(Some(&extra), [100.0; 5].into_iter());
+    assert_eq!(hyp, Some(vec![100.0]));
+    let t = axis_template(
+        &[px(100.0)],
+        Some(&extra),
+        None,
+        Some(300.0),
+        0.0,
+        hyp.as_deref(),
+    );
+    assert_eq!(t.tracks.len(), 3);
+    // Without the items' content the track counts for nothing: one repetition.
+    let t = axis_template(&[px(100.0)], Some(&extra), None, Some(300.0), 0.0, None);
+    assert_eq!(t.tracks.len(), 2);
+    // Item `i` reaches entry `i % len` of the repeat (explicit placement is ignored), so a
+    // three-item listing of two tracks puts the first and third item in the first one.
+    let extra = TemplateExtra {
+        repeat: Some(AutoRepeat {
+            fit: false,
+            at: 0,
+            tracks: vec![auto, auto],
+            names: Vec::new(),
+        }),
+        ..TemplateExtra::default()
+    };
+    let hyp = hypothetical_repeat(Some(&extra), [10.0, 20.0, 30.0].into_iter()).unwrap();
+    assert_eq!(hyp, vec![30.0, 20.0]);
+    // A definite track needs no hypothetical size.
+    let extra = TemplateExtra {
+        repeat: Some(AutoRepeat {
+            fit: false,
+            at: 0,
+            tracks: vec![px(10.0)],
+            names: Vec::new(),
+        }),
+        ..TemplateExtra::default()
+    };
+    assert_eq!(hypothetical_repeat(Some(&extra), [30.0].into_iter()), None);
 }
 
 // ------------------------------------------------------------------------------------ areas

@@ -2079,6 +2079,19 @@ fn is_fixed_size(t: &SpecTrack) -> bool {
     matches!(t.min, SpecBreadth::Length(_)) || matches!(t.max, SpecBreadth::Length(_))
 }
 
+/// A track of an auto repeat whose size the items' content gives (CSS Grid 3 §3.1.1): neither
+/// breadth is a length, percentage or flex, so the track has no definite size. Its size comes
+/// from its items (see `axis_template` in `lode-layout`).
+fn is_content_sized(t: &SpecTrack) -> bool {
+    let content = |b: &SpecBreadth| {
+        matches!(
+            b,
+            SpecBreadth::Auto | SpecBreadth::MinContent | SpecBreadth::MaxContent
+        )
+    };
+    content(&t.min) && content(&t.max)
+}
+
 /// `grid-auto-columns` / `grid-auto-rows`: one or more `<track-size>`s, at most `max` (further
 /// tracks are dropped). `repeat()`, line names, `fit-content()`, `subgrid` and `masonry` are
 /// invalid.
@@ -2249,8 +2262,9 @@ fn parse_subgrid(toks: &[Token]) -> Option<SpecTemplate> {
 
 /// `grid-template-columns` / `-rows`: `none`, `subgrid <line-name-list>?`, or a track list with
 /// line names, `repeat(<integer>, ...)` and one `repeat(auto-fill | auto-fit, ...)` whose
-/// tracks (and all others then) are fixed sizes. The list stops at `max` tracks.
-/// `fit-content()` and `masonry` are invalid.
+/// tracks (and all others then) are fixed sizes; a track of the repeat may also be
+/// content-sized (`auto`, `min-content`, `max-content`, CSS Grid 3 §3.1.1). The list stops at
+/// `max` tracks. `fit-content()` and `masonry` are invalid.
 fn parse_template(toks: &[Token], max: usize) -> Option<SpecTemplate> {
     if let [t] = toks
         && kw(t).as_deref() == Some("none")
@@ -2356,8 +2370,17 @@ fn parse_template(toks: &[Token], max: usize) -> Option<SpecTemplate> {
     let n = out.tracks.len();
     out.names.retain(|(line, _, _)| *line <= n);
     if let Some(r) = &out.repeat {
-        // With an auto repeat every track must be a fixed size.
-        if !r.tracks.iter().chain(&out.tracks).all(is_fixed_size) || r.tracks.len() > max {
+        // With an auto repeat every track outside it must be a fixed size. Level 3 (§3.1.1)
+        // allows content-sized tracks in the repeat itself, whose number `lode-layout` counts
+        // from the items' content. A flexible track stays invalid (this engine does not size
+        // an auto repeat from `fr` tracks).
+        if !out.tracks.iter().all(is_fixed_size)
+            || r.tracks.len() > max
+            || !r
+                .tracks
+                .iter()
+                .all(|t| is_fixed_size(t) || is_content_sized(t))
+        {
             return None;
         }
     } else if out.tracks.is_empty() {
