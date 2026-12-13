@@ -389,6 +389,13 @@ more passes. Both paths use the shaping cache. The test alternates which path ru
 first and prints elapsed time and the number of reused blocks including warmup.
 It measures layout only. There is no wall-clock threshold in CI.
 
+`measure_one_edit_in_a_nested_page` (same flags) times one edit in 100 sections of 8
+paragraphs three ways: a text change that keeps the height, one that changes it, and a
+removal and re-insertion. It prints the blocks reused and laid out and the stage timings
+(`LODE_MEASURE_PASSES` sets the number of passes, 20 by default). The measured pass is
+the function `measured_relayout`, so a profiler can select it
+(`valgrind --tool=callgrind --collect-atstart=no --toggle-collect='*measured_relayout*'`).
+
 ### Resize timings
 
 `lode-shell --timings [BYTES] [--resize-width px] [--timings-iterations n] [--width px]` (or
@@ -431,6 +438,18 @@ percent of the document is cached (the start), shaping falls from 3590 to 2150 m
 from 4959 to 4095 ms. A hit costs about 0.2 microseconds (hash, text compare, glyph copy), which
 is the rise of "block/inline/flex/grid". What remains on a resize of the 540 KB page: cascade 34,
 layout 98 (line filling, boxes), display list 10 ms.
+
+**Shaping plans (2026-12-13).** `lode-text` built a harfrust shaping plan for every shaped run,
+which compiles the font's feature lookups and cost more than shaping a short run. Each face now
+keeps its plans (at most 32, reused only where harfrust's `ShapePlanKey` matches, so the glyphs
+are unchanged: the 21 demo pages and the hello fixture render byte-identically). Same command and
+machine type, back to back, ms:
+
+| Stage | 540 KB full, before | 540 KB full, after | 540 KB resize, before | 540 KB resize, after | 5.4 MB full, before | 5.4 MB full, after | 5.4 MB resize, before | 5.4 MB resize, after |
+|---|---|---|---|---|---|---|---|---|
+| shaping | 510 | 92 | 15 | 3 | 4231 | 772 | 2478 | 461 |
+| layout total | 778 | 323 | 235 | 189 | 6446 | 2728 | 4280 | 2142 |
+| style + layout + display list | 877 | 409 | 324 | 275 | 7346 | 3588 | 5182 | 3022 |
 
 ## Commands
 
