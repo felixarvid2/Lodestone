@@ -87,7 +87,9 @@ type OriginBits = (u32, u32);
 
 /// A multiplicative hash of the two words of a [`NodeId`] (the SipHash of `HashMap` costs more
 /// than the lookups it serves here). The keys are arena slots the engine hands out, not chosen
-/// by a page, and distinct slots differ in the low bits a table uses.
+/// by a page. The low bits of a product depend only on the low bits of its input, so `finish`
+/// folds the high half in: slots a power of two apart, or a slot reused with a new generation,
+/// still land in different buckets of the table.
 #[derive(Default)]
 struct NodeHasher(u64);
 
@@ -104,7 +106,7 @@ impl std::hash::Hasher for NodeHasher {
         self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
     }
     fn finish(&self) -> u64 {
-        self.0
+        self.0 ^ (self.0 >> 32)
     }
 }
 
@@ -489,4 +491,35 @@ pub(crate) fn layout<'b, T: TextSystem>(
     }
     place(&mut result, y);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NodeHasher;
+    use std::collections::HashSet;
+    use std::hash::Hasher;
+
+    fn bucket(index: u32, generation: u32) -> u64 {
+        let mut h = NodeHasher::default();
+        h.write_u32(index);
+        h.write_u32(generation);
+        // The low bits a table of 16384 buckets uses.
+        h.finish() & 0x3fff
+    }
+
+    #[test]
+    fn strided_slots_spread_over_the_buckets() {
+        for stride in [1u32, 512, 4096, 1 << 14] {
+            let buckets: HashSet<u64> = (0..8192u32)
+                .map(|i| bucket(i.wrapping_mul(stride), 0))
+                .collect();
+            assert!(
+                buckets.len() > 4000,
+                "stride {stride}: {} buckets",
+                buckets.len()
+            );
+        }
+        let generations: HashSet<u64> = (0..8192u32).map(|g| bucket(7, g << 9)).collect();
+        assert!(generations.len() > 4000, "{} buckets", generations.len());
+    }
 }
