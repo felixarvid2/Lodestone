@@ -316,6 +316,47 @@ fn auto_tracks_stretch_to_fill_the_container() {
 }
 
 #[test]
+fn an_intrinsic_height_keyword_is_not_stretched_by_the_grid() {
+    // `height: min-content` is the item's content block size (CSS Box Sizing 3 §3.2), so the
+    // grid does not stretch it over its tall row; an auto height is stretched (Grid 1 §6.2).
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        gd(|s| {
+            s.grid_template_columns = vec![px(50.0)];
+            s.grid_template_rows = vec![px(200.0)];
+        }),
+    );
+    let row1 = GridPlacement {
+        start: line(1),
+        end: line(2),
+    };
+    let min = d.el(
+        c,
+        "div",
+        it(|s| {
+            s.grid_row = row1.clone();
+            s.size_keywords.height = SizeKeyword::MinContent;
+        }),
+    );
+    d.el(min, "div", item(50.0, 40.0));
+    let auto = d.el(
+        c,
+        "div",
+        it(|s| {
+            s.grid_row = row1;
+        }),
+    );
+    d.el(auto, "div", item(50.0, 40.0));
+    let t = d.layout();
+    near(rect(&t, min), (0.0, 0.0, 50.0, 40.0));
+    assert!(approx(bb(&t, auto).x, 50.0));
+    assert!(approx(bb(&t, auto).height, 200.0));
+}
+
+#[test]
 fn stretching_auto_tracks_is_off_for_other_content_distribution() {
     let (d, _, n) = grid_of(
         gd(|s| {

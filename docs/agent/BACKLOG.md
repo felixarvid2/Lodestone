@@ -1991,10 +1991,43 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   passed; `row-grid-lanes-item-baseline-001` and `row-grid-lanes-oof-track-reverse-003` now
   pass (`BASELINE` 828). Tests: 8 unit cases in `tests/grid_lanes.rs` and 2 e2e cases in
   `crates/lodestone/tests/grid_lanes.rs`.
-- [ ] Follow-ups from wave 40, part 5d-4: grid lanes subgrids (`grid-template-columns` /
+- [x] Follow-ups from wave 40, part 5d-4: grid lanes subgrids (`grid-template-columns` /
   `rows: subgrid` on a lanes container, subgridding a grid or a lanes container on either
   axis), `repeat(auto-fill, ...)` with intrinsic lane sizes, and baseline alignment in the
   grid-axis tracks. Targets the `subgrid/...` and `track-sizing/auto-repeat/...` tests.
+  Split into 5d-4a to 5d-4e below: the six failing tests each need a different part of the
+  lanes code, and the combined change was too large for one run. Done (wave 56, 5d-4a): a
+  grid item's intrinsic `height` keyword keeps its measured content height instead of a
+  stretched one, so the `height: min-content` subgrid of
+  `column-item-percentage-width-001` and its reference render the same; `BASELINE` 828 -> 829.
+- [x] Follow-ups from wave 40, part 5d-4a: a grid item's intrinsic block-axis keyword
+  (`height: min-content` / `max-content` / `fit-content(...)`) is its content's block size,
+  not the stretched size of its area (CSS Box Sizing 3 §3.2), in a grid and in row lanes.
+  Targets `grid-subgridded-to-grid-lanes/column-item-percentage-width-001`, whose subgrid
+  already took the parent lanes container's columns and resolved its items' percentage
+  widths against its content box. Done (wave 56): `stretched_height` leaves such an item at
+  its measured height (the row still stretches, the item is aligned in it); a unit case in
+  `tests/grid_tests.rs`.
+- [ ] Follow-ups from wave 40, part 5d-4b: a grid subgrid whose parent is a column lanes
+  container (`grid-template-columns: subgrid` on `display: grid` inside `display:
+  grid-lanes`): its own block-axis tracks from the parent's rows (the lanes' stacking
+  axis) and `repeat(auto-fill, <line-names>)` in a subgrid template. Targets
+  `grid-subgridded-to-grid-lanes/track-sizing/column-subgrid-auto-fill-007`.
+- [ ] Follow-ups from wave 40, part 5d-4c: a lanes container as a row subgrid
+  (`grid-template-rows: subgrid` on `display: grid-lanes` inside a grid or a lanes
+  container): the lanes are the parent's rows across its span, at the parent's gap, with
+  the merged line names, and its items contribute to the parent's rows per track (§11.5
+  through the subgrid). Targets
+  `grid-lanes-subgridded-to-grid-lanes/line-names/row-line-names-004`.
+- [ ] Follow-ups from wave 40, part 5d-4d: `repeat(auto-fill, ...)` / `repeat(auto-fit,
+  ...)` with intrinsic lane sizes in a lanes container: the number of repetitions that fit
+  a definite size from the items' content. Targets
+  `track-sizing/auto-repeat/intrinsic-auto-repeat/column-auto-repeat-auto-019` and
+  `row-auto-repeat-auto-025`.
+- [ ] Follow-ups from wave 40, part 5d-4e: first/last baseline alignment in the grid-axis
+  tracks of a lanes container, and a lanes container's first/last baseline from the items
+  of a subgrid child. Targets
+  `grid-subgridded-to-grid-lanes/baseline/row-grid-lanes-container-baseline-subgrid-001`.
 - [x] WPT-driven fixes, floats: the failing `css/CSS2/floats` and
   `css/CSS2/floats-clear` tests.
   Done (wave 41, F1 and the lead): lines with atomics taller than their strut matched against the
