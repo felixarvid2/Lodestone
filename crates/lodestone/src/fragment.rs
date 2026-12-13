@@ -153,12 +153,15 @@ impl View {
             return false;
         };
         let (url, traverse) = match target {
-            NavTarget::Push(e)
+            NavTarget::Push(e) | NavTarget::Replace(e)
                 if matches!(
                     cause,
-                    NavigationCause::Embedder | NavigationCause::LinkClick
+                    NavigationCause::Embedder
+                        | NavigationCause::LinkClick
+                        | NavigationCause::Script
                 ) && matches!(e.source, Source::Url)
-                    && e.url.fragment().is_some()
+                    && (e.url.fragment().is_some()
+                        || (cause == NavigationCause::Script && page.url.fragment().is_some()))
                     && same_except_fragment(&page.url, &e.url) =>
             {
                 (e.url.clone(), None)
@@ -182,17 +185,26 @@ impl View {
             self.fail_load(id, url.to_string(), LoadError::Denied);
             return true;
         }
+        let old_url = page.url.clone();
         self.save_scroll();
         let y = match traverse {
             Some(index) => {
                 self.history_index = Some(index);
-                self.history[index].scroll
+                if self.history[index].manual {
+                    self.scroll_y
+                } else {
+                    self.history[index].scroll
+                }
             }
             None => {
                 let current = &self.history[cur];
                 let mut entry = HistoryEntry::new(url.clone(), current.source.clone());
                 entry.doc = current.doc;
-                let replace = current.url == url;
+                entry.manual = current.manual;
+                let replace = current.url == url || matches!(target, NavTarget::Replace(_));
+                if current.url == url {
+                    entry.state = current.state.clone();
+                }
                 let y = self.scroll_to_fragment(url.fragment().unwrap_or(""));
                 if replace {
                     self.history[cur] = entry;
@@ -206,14 +218,18 @@ impl View {
         };
         if let Some(page) = self.page.as_mut() {
             page.url = url.clone();
+            page.base = crate::base_url::document_base(&page.document, &url);
         }
         let before = self.scroll_y;
         self.set_scroll(y);
         if let Some(e) = self.history_index.and_then(|i| self.history.get_mut(i)) {
             e.scroll = self.scroll_y;
         }
-        self.events
-            .push_back(ViewEvent::UrlChanged { nav: id, url });
+        self.events.push_back(ViewEvent::UrlChanged {
+            nav: id,
+            url: url.clone(),
+        });
+        self.same_document_events(old_url, url, traverse.is_some());
         if self.scroll_y != before {
             self.invalidate_frame();
         }

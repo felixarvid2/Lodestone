@@ -2237,13 +2237,15 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   (`DOMRect`), `getComputedStyle` with resolved values for about 95 longhands (new
   `lode_css::computed_value`), reads during the parse from the partial document (capped).
   Remaining serializers are a part 19 task.
-- [ ] (claude session) (tag: js-nav) Navigation and markup from script, the core: `location` (`href`,
+- [x] (claude session) (tag: js-nav) Navigation and markup from script, the core: `location` (`href`,
   `assign`, `replace`, `reload`, `hash`) and `history` (`pushState`/`replaceState` with the
   same-origin rule for the new URL, `back`/`forward`/`go`, `popstate`, `hashchange`) through the
   View's navigation; `javascript:` URLs refused until the frames task decides them;
   `form.submit()`/`requestSubmit()` through the form submission path (CSP `form-action`); and the
   `innerHTML` setter through the fragment parser (scripts inserted this way never run). Tests.
-  The markup part is complete (see part 20). Navigation, history and form submission remain open.
+  Done in `dom/navigation` and `lodestone::script_navigation`. See `tests/script_navigation.rs`
+  for same-document traversal, redirect isolation, CSP and the form submission paths. The
+  markup part is in part 20. Pending script navigations run from `View::pump`.
 - [ ] (claude session) (tag: js-net) Networking from script, the core: one internal script-fetch entry
   in `lodestone` (request in, response or network error out) that applies CORS (modes, credentials,
   preflight, exposed headers), CSP `connect-src`, the referrer policy, the forbidden request headers
@@ -2261,8 +2263,10 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `sandbox` without `allow-scripts` disables scripting, `postMessage` with origin checks, and
   `javascript:` URLs (blocked or run under CSP, decided and documented). Update the threat model in
   `docs/SECURITY_MODEL.md` and review the change with the `ferrite-security` checklist. Tests.
-- [ ] (claude session) Add the `lode-fuzz` script target of part 20 to the libFuzzer list in
+- [x] (claude session) Add the `lode-fuzz` script target of part 20 to the libFuzzer list in
   `.github/workflows/ci.yml` once it is merged (the agent does not edit CI).
+  Done: `fuzz-libfuzzer` runs `script` for 60 seconds on nightly in addition to the stable
+  driver's seeded sequences. Both use the same DOM, form and event-loop checks.
 
 ## Engine work, part 18 (Claude sessions)
 
@@ -2380,11 +2384,13 @@ part 17 instead of working around it.
   replacement before modifying the DOM and serializes with escaping. `DOMParser` creates
   separate inert HTML documents. Tested in `lode-js/tests/markup.rs` and
   `lodestone/tests/scripting.rs`, including rendering, timers and script suppression.
-- [ ] (after: js-nav) `location` and `history` details: the read-only parts of `location`
+- [x] (after: js-nav) `location` and `history` details: the read-only parts of `location`
   (`protocol`, `host`, `hostname`, `port`, `pathname`, `search`, `origin`, `toString`), the setters
   of `search`, `pathname` and `hash` building a URL and going through the core's `assign`,
   `history.length`, `history.state` (a structured clone with a size cap) and
   `history.scrollRestoration`. Tests.
+  Done for bounded plain data (including cycles and sparse arrays). Cloning built-in objects
+  such as Map and Date remains unsupported. See `docs/design/JS_GATE.md`.
 - [ ] (after: js-net) Fetch API surface: `Headers` (all methods, iteration, sorted and combined
   values, the guards), `Request` (constructor, `clone`, properties), `Response` (`json()`,
   `arrayBuffer()`, `clone`, `bodyUsed`, `Response.json`/`error`/`redirect`), string,

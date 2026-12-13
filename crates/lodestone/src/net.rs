@@ -376,7 +376,7 @@ impl NetState {
         nav: NavigationId,
         fetcher: Arc<dyn Fetcher>,
         request: FetchRequest,
-        (referrer, force_download): (Option<NavReferrer>, bool),
+        options: DocumentOptions,
         limit: u64,
         cancel: CancelToken,
     ) -> Result<(), LoadError> {
@@ -385,14 +385,7 @@ impl NetState {
         let job: Job = Box::new(move || {
             // A panicking fetcher must not kill the worker or leave the navigation waiting.
             let outcome = catch_unwind(AssertUnwindSafe(|| {
-                fetch_document(
-                    &*fetcher,
-                    &request,
-                    referrer.as_ref(),
-                    limit,
-                    &cancel,
-                    force_download,
-                )
+                fetch_document(&*fetcher, &request, options, limit, &cancel)
             }))
             .unwrap_or_else(|_| Err(LoadError::Network("the fetcher panicked".into())));
             // The view may be gone; a failed send is fine.
@@ -402,6 +395,13 @@ impl NetState {
         });
         self.pool.submit(job).map_err(LoadError::Network)
     }
+}
+
+/// Page policy travels with the fetch, including for submissions with no referrer.
+pub(crate) struct DocumentOptions {
+    pub referrer: Option<NavReferrer>,
+    pub force_download: bool,
+    pub form_policy: Option<(Arc<lode_net::Csp>, Url)>,
 }
 
 /// Fetches a document through the redirect driver ([`fetch_with_redirects`]) and reads its body
@@ -415,17 +415,16 @@ impl NetState {
 pub(crate) fn fetch_document(
     fetcher: &dyn Fetcher,
     request: &FetchRequest,
-    referrer: Option<&NavReferrer>,
+    options: DocumentOptions,
     limit: u64,
     cancel: &CancelToken,
-    force_download: bool,
 ) -> Result<FetchedDocument, LoadError> {
     let limits = FetchLimits::new(limit, cancel.clone());
     // A page-caused navigation (link, form, refresh) carries the page as referrer source and
     // its policy; the embedder's own requests send none.
     let mut request = request.clone();
     let mut ctx = PolicyContext::new(Initiator::Embedder);
-    if let Some(r) = referrer {
+    if let Some(r) = &options.referrer {
         request.referrer_policy = r.policy;
         ctx.referrer_source = Some(&r.source);
     }
@@ -433,7 +432,14 @@ pub(crate) fn fetch_document(
         fetcher,
         request,
         ctx,
-        &mut |_hop| HopDecision::Follow,
+        &mut |hop| {
+            if let Some((csp, source)) = &options.form_policy
+                && !csp.allows_form_action(hop.to, source, true)
+            {
+                return HopDecision::Deny;
+            }
+            HopDecision::Follow
+        },
         &limits,
     )
     .map_err(load_error_of_fetch)?;
@@ -468,7 +474,7 @@ pub(crate) fn fetch_document(
                 DocumentType::Other(ref o) if is_download_type(o)
             )
     });
-    if force_download
+    if options.force_download
         || disposition.as_deref().is_some_and(download::is_attachment)
         || declared_unrenderable
     {

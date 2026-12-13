@@ -1,0 +1,620 @@
+//! Public-API coverage of page navigation with scripting enabled.
+
+use std::{sync::Arc, time::Instant};
+
+use lode_net::{Method, MockFetcher};
+use lodestone::{
+    AllowAll, EmbedderDelegate, Engine, EngineConfig, LoadMode, NavigationCause,
+    NavigationDecision, NavigationRequest, SubmissionBlocked, Url, View, ViewConfig, ViewEvent,
+    ViewServices,
+};
+
+const PAGE: &str = "https://a.test/dir/page?a=1#start";
+
+fn big_stack(body: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(body)
+        .expect("script thread")
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+fn view(delegate: impl EmbedderDelegate + 'static) -> (View, Arc<MockFetcher>) {
+    let mock = Arc::new(MockFetcher::new());
+    let engine = Engine::new(EngineConfig {
+        scripting: true,
+        ..Default::default()
+    });
+    let v = engine.create_view_with(
+        ViewConfig::default(),
+        ViewServices {
+            delegate: Box::new(delegate),
+            fetcher: Some(mock.clone()),
+            policy: None,
+        },
+    );
+    (v, mock)
+}
+
+fn page(html: &str) -> (View, Arc<MockFetcher>) {
+    let (mut v, mock) = view(AllowAll);
+    v.load_html(&format!("<!doctype html>{html}"), Url::parse(PAGE).unwrap());
+    (v, mock)
+}
+
+fn respond(mock: &MockFetcher, url: &str, body: &str) {
+    mock.respond(url, 200, &[("Content-Type", "text/html")], body.as_bytes());
+}
+
+fn messages(v: &mut View) -> Vec<String> {
+    v.drain_events()
+        .into_iter()
+        .filter_map(|e| match e {
+            ViewEvent::Console { message, .. } => Some(message),
+            ViewEvent::ScriptError { message } => panic!("script failed: {message}"),
+            _ => None,
+        })
+        .collect()
+}
+
+fn run(v: &mut View, script: &str) {
+    assert!(v.evaluate_script(script));
+}
+
+fn pump(v: &mut View) {
+    v.pump(Instant::now());
+}
+
+fn url(v: &View) -> &str {
+    v.url().unwrap().as_str()
+}
+
+#[test]
+fn location_parts_and_history_updates_during_parse_and_load() {
+    big_stack(|| {
+        let (mut v, mock) = page(
+            r#"<base href="/base/"><script>
+            console.log(window.location === document.location, String(location), location.protocol,
+                location.host, location.hostname, location.port === "", location.origin,
+                location.pathname, location.search, location.hash);
+            console.log(history.length, history.state, history.scrollRestoration);
+            history.replaceState({page:1}, "", "one");
+            history.pushState({page:2}, "", "two");
+            console.log(location.href, history.length, history.state.page);
+            window.onload = () => history.replaceState("loaded", "", "three");
+        </script>"#,
+        );
+        assert_eq!(
+            messages(&mut v),
+            [
+                "true https://a.test/dir/page?a=1#start https: a.test a.test true https://a.test /dir/page ?a=1 #start",
+                "1 null auto",
+                "https://a.test/base/two 2 2",
+            ]
+        );
+        assert_eq!(url(&v), "https://a.test/base/three");
+        run(
+            &mut v,
+            "console.log(history.state, history.length, location.href)",
+        );
+        assert_eq!(messages(&mut v), ["loaded 2 https://a.test/base/three"]);
+        v.go_back().unwrap();
+        assert_eq!(url(&v), "https://a.test/base/one");
+        assert!(mock.calls().is_empty());
+    });
+}
+
+#[test]
+fn history_round_trips_cycles_sparse_arrays_and_plain_data_by_value() {
+    big_stack(|| {
+        let (mut v, _) = page("");
+        run(
+            &mut v,
+            r#"
+            const a = {x:[1,,undefined,null,NaN,-0,Infinity], text:"å", flag:true};
+            a.self=a; a.alias=a.x;
+            Object.defineProperty(a, "__proto__", {enumerable:true, value:5});
+            history.pushState(a, "");
+            a.x[0]=42;
+            const b=history.state;
+            history.scrollRestoration="manual";
+            console.log(history.state===b, b!==a, b.self===b, b.alias===b.x, b.x.length,
+                b.x[0], 1 in b.x, 2 in b.x, b.x[2], b.x[3], b.x[4],
+                Object.is(b.x[5],-0), b.x[6], b.text, b.flag, b.__proto__);
+            b.x[0] = 9;
+            history.pushState("next","");
+            window.onpopstate=e=>console.log(e.state===history.state, e.state.x[0], history.scrollRestoration);
+            history.back();
+        "#,
+        );
+        assert_eq!(
+            messages(&mut v),
+            ["true true true true 7 1 false true undefined null NaN true Infinity å true 5"]
+        );
+        pump(&mut v);
+        assert_eq!(messages(&mut v), ["true 1 manual"]);
+    });
+}
+
+#[test]
+fn rejected_urls_and_data_do_not_change_history_or_start_requests() {
+    big_stack(|| {
+        let (mut v, mock) = page("");
+        run(
+            &mut v,
+            r#"
+            for (const url of ["https://b.test/", "http://a.test/", "https://a.test:8080/",
+                    "https://user@a.test/", "javascript:1", "http://["]) {
+                try { history.pushState("secret","",url); } catch(e) { console.log(e.name); }
+            }
+            try { location.href="   JavaScRipt:alert(1)"; } catch(e) { console.log(e.name); }
+            for (const data of [()=>{}, document, Symbol(), {get a(){throw 1}}, new Proxy({}, {})]) {
+                try { history.replaceState(data,""); } catch(e) { console.log(e.name); }
+            }
+            for (const data of ["a".repeat(65536), Array(100000), Array(2100).fill(1)]) {
+                try { history.pushState(data,""); } catch(e) { console.log(e.name); }
+            }
+            console.log(history.length, history.state);
+        "#,
+        );
+        pump(&mut v);
+        let mut expected = vec!["SecurityError"; 7];
+        expected.extend(["DataCloneError"; 5]);
+        expected.extend(["QuotaExceededError"; 3]);
+        expected.push("1 null");
+        assert_eq!(messages(&mut v), expected);
+        assert_eq!(url(&v), PAGE);
+        assert!(mock.calls().is_empty());
+    });
+}
+
+#[test]
+fn traversal_dispatches_state_before_hash_and_keeps_the_realm() {
+    big_stack(|| {
+        let (mut v, mock) = page("");
+        run(
+            &mut v,
+            r##"
+            window.onpopstate=e=>console.log("pop", e.state, history.state, location.hash, e.isTrusted);
+            window.addEventListener("hashchange", e=>console.log("hash",e.oldURL,e.newURL));
+            history.replaceState(1, "", "#a");
+            history.pushState(2, "", "#b");
+            history.pushState(3, "", "#c");
+            history.go(-2);
+        "##,
+        );
+        assert!(messages(&mut v).is_empty());
+        pump(&mut v);
+        assert_eq!(
+            messages(&mut v),
+            [
+                "pop 1 1 #a true",
+                "hash https://a.test/dir/page?a=1#c https://a.test/dir/page?a=1#a",
+            ]
+        );
+        run(&mut v, "history.forward()");
+        pump(&mut v);
+        assert_eq!(messages(&mut v)[0], "pop 2 2 #b true");
+        run(&mut v, "history.pushState(4, '', '/new'); history.go(300)");
+        pump(&mut v);
+        assert_eq!(url(&v), "https://a.test/new");
+        assert!(!v.can_go_forward());
+        assert!(messages(&mut v).is_empty());
+        assert!(mock.calls().is_empty());
+    });
+}
+
+#[test]
+fn hash_updates_replace_or_push_and_removing_a_fragment_does_not_reload() {
+    big_stack(|| {
+        let (mut v, mock) = page("");
+        run(
+            &mut v,
+            "window.onhashchange=()=>console.log(location.href, history.length); location.hash='one two'",
+        );
+        assert_eq!(url(&v), PAGE);
+        pump(&mut v);
+        assert_eq!(
+            messages(&mut v),
+            ["https://a.test/dir/page?a=1#one%20two 2"]
+        );
+        run(&mut v, "location.replace('#next')");
+        pump(&mut v);
+        assert_eq!(messages(&mut v), ["https://a.test/dir/page?a=1#next 2"]);
+        run(&mut v, "location.hash='#next'");
+        pump(&mut v);
+        assert!(messages(&mut v).is_empty());
+        run(&mut v, "location.hash=''");
+        pump(&mut v);
+        assert_eq!(messages(&mut v), ["https://a.test/dir/page?a=1 3"]);
+        assert!(mock.calls().is_empty());
+    });
+}
+
+#[test]
+fn assignments_resolve_at_call_time_and_only_the_latest_navigation_runs() {
+    big_stack(|| {
+        for (command, target) in [
+            ("location.assign('landing')", "https://a.test/other/landing"),
+            ("window.location='/go'", "https://a.test/go"),
+            ("document.location='/go'", "https://a.test/go"),
+            ("location.href='/go'", "https://a.test/go"),
+            ("location.pathname='a b'", "https://a.test/a%20b?a=1#start"),
+            (
+                "location.search='?a=b c'",
+                "https://a.test/dir/page?a=b%20c#start",
+            ),
+        ] {
+            let (mut v, mock) = page("<base href='/other/'>");
+            respond(
+                &mock,
+                target,
+                "<script>console.log(history.length)</script>",
+            );
+            run(&mut v, &format!("location.assign('unused'); {command}"));
+            assert!(mock.calls().is_empty());
+            pump(&mut v);
+            assert_eq!(messages(&mut v), ["2"], "{command}");
+            assert_eq!(url(&v), target);
+            assert_eq!(mock.calls().len(), 1);
+            run(&mut v, "location.replace('/third')");
+            respond(&mock, "https://a.test/third", "third");
+            pump(&mut v);
+            assert_eq!(url(&v), "https://a.test/third");
+            v.go_back().unwrap();
+            assert_eq!(url(&v), PAGE);
+        }
+    });
+}
+
+#[test]
+fn same_origin_state_survives_reload_and_cross_origin_redirects_never_see_it() {
+    big_stack(|| {
+        let (mut v, mock) = view(AllowAll);
+        respond(
+            &mock,
+            PAGE,
+            "<script>console.log(history.length, history.state)</script>",
+        );
+        v.load_url(PAGE);
+        assert_eq!(messages(&mut v), ["1 null"]);
+        run(
+            &mut v,
+            "history.replaceState('private',''); location.reload()",
+        );
+        pump(&mut v);
+        assert_eq!(messages(&mut v), ["1 private"]);
+        run(
+            &mut v,
+            "history.pushState('private','','#two'); history.go(0)",
+        );
+        mock.respond(PAGE, 302, &[("Location", "https://b.test/")], b"");
+        respond(
+            &mock,
+            "https://b.test/",
+            "<script>console.log(history.length, history.state, location.origin)</script>",
+        );
+        pump(&mut v);
+        assert_eq!(messages(&mut v), ["2 null https://b.test"]);
+        respond(
+            &mock,
+            PAGE,
+            "<script>console.log(history.state, location.origin)</script>",
+        );
+        v.go_back().unwrap();
+        assert_eq!(messages(&mut v), ["private https://a.test"]);
+        assert_eq!(mock.calls().len(), 5);
+    });
+}
+
+#[test]
+fn a_script_request_can_be_stopped_superseded_or_denied_by_the_embedder() {
+    struct Delegate;
+    impl EmbedderDelegate for Delegate {
+        fn navigation_request(&self, req: &NavigationRequest) -> NavigationDecision {
+            if req.cause == NavigationCause::Script {
+                NavigationDecision::Deny
+            } else {
+                NavigationDecision::Allow
+            }
+        }
+    }
+    big_stack(|| {
+        let (mut v, mock) = view(Delegate);
+        v.load_html(
+            "<script>location.assign('/blocked')</script>",
+            Url::parse(PAGE).unwrap(),
+        );
+        pump(&mut v);
+        assert!(v.drain_events().iter().any(|e| matches!(
+            e,
+            ViewEvent::LoadFailed {
+                error: lodestone::LoadError::Denied,
+                ..
+            }
+        )));
+        run(&mut v, "location.hash='blocked'");
+        pump(&mut v);
+        assert_eq!(url(&v), PAGE);
+        v.drain_events();
+        run(&mut v, "location.href='/stopped'");
+        v.stop();
+        pump(&mut v);
+        assert!(
+            !v.drain_events()
+                .iter()
+                .any(|e| matches!(e, ViewEvent::LoadFailed { .. }))
+        );
+        assert!(mock.calls().is_empty());
+        run(&mut v, "location.href='/ignored'");
+        v.set_load_mode(LoadMode::Deferred);
+        v.load_html("replacement", Url::parse("https://a.test/new").unwrap());
+        pump(&mut v);
+        assert_eq!(url(&v), "https://a.test/new");
+    });
+}
+
+#[test]
+fn script_reload_is_bounded_to_one_per_pump_and_timers_wake_the_view() {
+    big_stack(|| {
+        let (mut v, mock) = view(AllowAll);
+        respond(&mock, PAGE, "<script>location.reload()</script>");
+        v.load_url(PAGE);
+        assert_eq!(mock.calls().len(), 1);
+        for i in 2..5 {
+            assert!(v.pump(Instant::now()).next_wakeup.is_some());
+            assert_eq!(mock.calls().len(), i);
+        }
+        v.stop();
+        pump(&mut v);
+        assert_eq!(mock.calls().len(), 4);
+        run(&mut v, "setTimeout(()=>{location.hash='timer'},0)");
+        let now = Instant::now() + std::time::Duration::from_secs(1);
+        assert!(v.pump(now).next_wakeup.is_some());
+        v.pump(now);
+        assert_eq!(v.url().unwrap().fragment(), Some("timer"));
+    });
+}
+
+#[test]
+fn manual_scroll_restoration_leaves_the_current_position_alone() {
+    big_stack(|| {
+        for manual in [false, true] {
+            let (mut v, _) = page(
+                "<div style='height:1400px'></div><div id=end style='height:1100px'>end</div>",
+            );
+            if manual {
+                run(&mut v, "history.scrollRestoration='manual'");
+            }
+            run(&mut v, "location.hash='end'");
+            pump(&mut v);
+            let bottom = v.scroll_y();
+            assert!(bottom > 1000.);
+            v.go_back().unwrap();
+            assert_eq!(v.scroll_y(), if manual { bottom } else { 0. });
+        }
+    });
+}
+
+const FORM: &str = "<form id=f method=post action=/send><input id=x name=x value=a>\
+        <button id=go name=b value=1 formaction=/override>go</button></form>";
+const BIND: &str = "const f=document.querySelector('#f'), go=document.querySelector('#go'), x=document.querySelector('#x');";
+
+#[test]
+fn request_submit_dispatches_synchronously_and_snapshots_before_returning() {
+    big_stack(|| {
+        let (mut v, mock) = page(FORM);
+        respond(&mock, "https://a.test/override", "ok");
+        run(&mut v, BIND);
+        run(
+            &mut v,
+            r#"
+            console.log(f instanceof HTMLFormElement);
+            let cancel=true;
+            f.onsubmit=e=>{
+                console.log(e.submitter===go,e.bubbles,e.cancelable);
+                f.requestSubmit();
+                if (cancel) e.preventDefault();
+                x.value="inside";
+            };
+            f.requestSubmit(go);
+            console.log("after");
+        "#,
+        );
+        pump(&mut v);
+        assert_eq!(messages(&mut v), ["true", "true true true", "after"]);
+        assert!(mock.calls().is_empty());
+        run(
+            &mut v,
+            "cancel=false; x.value='before'; f.requestSubmit(go); x.value='after'; go.remove()",
+        );
+        assert_eq!(messages(&mut v), ["true true true"]);
+        assert!(mock.calls().is_empty());
+        pump(&mut v);
+        let calls = mock.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, Method::Post);
+        assert_eq!(calls[0].body.as_deref(), Some(&b"x=inside&b=1"[..]));
+        assert_eq!(url(&v), "https://a.test/override");
+    });
+}
+
+#[test]
+fn submit_skips_the_event_and_request_submit_checks_ownership() {
+    big_stack(|| {
+        let (mut v, mock) = page(&format!(
+            "{FORM}<form><button id=other>other</button></form>"
+        ));
+        respond(&mock, "https://a.test/get?x=a", "ok");
+        run(&mut v, BIND);
+        run(
+            &mut v,
+            r#"
+            for (const b of [x, document.querySelector('#other')]) {
+                try { f.requestSubmit(b); } catch(e) { console.log(e.name); }
+            }
+            f.addEventListener("submit",e=>{console.log(e.submitter===null);e.preventDefault()});
+            f.requestSubmit();
+            f.setAttribute("action", "/get");
+            f.setAttribute("method","get");
+            f.submit();
+            x.value="new";
+        "#,
+        );
+        assert_eq!(messages(&mut v), ["TypeError", "NotFoundError", "true"]);
+        pump(&mut v);
+        assert_eq!(url(&v), "https://a.test/get?x=a");
+        assert_eq!(mock.calls()[0].method, Method::Get);
+    });
+}
+
+#[test]
+fn detached_and_inert_forms_cannot_submit_or_navigate_the_active_document() {
+    big_stack(|| {
+        let (mut v, mock) = page(FORM);
+        run(&mut v, BIND);
+        run(
+            &mut v,
+            r#"
+            f.remove(); f.submit(); f.requestSubmit();
+            const doc=new DOMParser().parseFromString("<form action='/leak'></form>", "text/html");
+            console.log(doc.location===null);
+            doc.querySelector("form").submit();
+            doc.querySelector("form").requestSubmit();
+            doc.location="/inert";
+        "#,
+        );
+        pump(&mut v);
+        assert_eq!(messages(&mut v), ["true"]);
+        assert!(mock.calls().is_empty());
+        assert_eq!(url(&v), PAGE);
+    });
+}
+
+#[test]
+fn meta_csp_form_action_applies_to_script_submissions_and_overrides() {
+    big_stack(|| {
+        let (mut v, mock) = page(&format!(
+            "<meta http-equiv=content-security-policy content=\"form-action 'none'\">{FORM}"
+        ));
+        run(&mut v, BIND);
+        for submit in ["f.requestSubmit(go)", "f.submit()"] {
+            run(&mut v, submit);
+            pump(&mut v);
+            assert!(v.drain_events().iter().any(|e| matches!(
+                e,
+                ViewEvent::FormSubmissionBlocked {
+                    reason: SubmissionBlocked::ContentSecurityPolicy,
+                    ..
+                }
+            )));
+        }
+        assert!(mock.calls().is_empty());
+        assert_eq!(url(&v), PAGE);
+    });
+}
+
+#[test]
+fn csp_rechecks_redirects_in_both_load_modes_even_without_a_referrer() {
+    big_stack(|| {
+        for mode in [LoadMode::Immediate, LoadMode::Deferred] {
+            let (mut v, mock) = view(AllowAll);
+            mock.respond(
+                PAGE,
+                200,
+                &[
+                    ("Content-Type", "text/html"),
+                    ("Content-Security-Policy", "form-action 'self'"),
+                ],
+                b"<form rel=noreferrer method=post action=/send><input name=a value=x></form>",
+            );
+            v.load_url(PAGE);
+            v.drain_events();
+            mock.respond(
+                "https://a.test/send",
+                307,
+                &[("Location", "https://b.test/receive")],
+                b"",
+            );
+            respond(&mock, "https://b.test/receive", "must not load");
+            v.set_load_mode(mode);
+            run(&mut v, "document.querySelector('form').submit()");
+            let deadline = Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                pump(&mut v);
+                if v.drain_events()
+                    .iter()
+                    .any(|e| matches!(e, ViewEvent::LoadFailed { .. }))
+                {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "no blocked navigation for {mode:?}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let calls = mock.calls();
+            assert_eq!(calls.len(), 2);
+            assert_eq!(calls[1].url.as_str(), "https://a.test/send");
+            assert_eq!(calls[1].method, Method::Post);
+        }
+    });
+}
+
+#[test]
+fn quota_failures_are_atomic_and_opaque_urls_cannot_be_rewritten_as_web_urls() {
+    big_stack(|| {
+        let (mut v, _) = page("");
+        run(
+            &mut v,
+            r#"
+          try { for(let i=1;i<=260;i++) history.pushState(i,""); }
+          catch (e) { console.log(e.name,history.length,history.state); }
+          try { location.href="/"+ "a".repeat(17000); } catch (e) { console.log(e.name); }
+        "#,
+        );
+        assert_eq!(
+            messages(&mut v),
+            ["QuotaExceededError 256 255", "QuotaExceededError"]
+        );
+        assert_eq!(url(&v), PAGE);
+        let (mut v, _) = view(AllowAll);
+        v.load_html("<!doctype html>", Url::parse("about:blank").unwrap());
+        run(
+            &mut v,
+            r##"
+          history.replaceState(1, "", "#here");
+          for (const url of ["https://a.test/", "about:other", "about:blank?x"]) {
+            try { history.replaceState(null,"",url); } catch(e) { console.log(e.name); }
+          }
+        "##,
+        );
+        assert_eq!(messages(&mut v), ["SecurityError"; 3]);
+        assert_eq!(url(&v), "about:blank#here");
+    });
+}
+
+#[test]
+fn a_web_page_cannot_navigate_to_a_file_using_location_or_a_form() {
+    big_stack(|| {
+        for script in [
+            "location.href='file:///not-read'",
+            "document.querySelector('form').submit()",
+        ] {
+            let (mut v, mock) = page("<form action='file:///not-read'></form>");
+            v.drain_events();
+            run(&mut v, script);
+            pump(&mut v);
+            assert!(v.drain_events().iter().any(|e| matches!(
+                e,
+                ViewEvent::LoadFailed {
+                    error: lodestone::LoadError::Blocked(_),
+                    ..
+                }
+            )));
+            assert!(mock.calls().is_empty());
+        }
+    });
+}

@@ -97,6 +97,9 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   Scripts can read and write `innerHTML` and `outerHTML`, insert adjacent nodes, and parse separate
   inert HTML documents with `DOMParser` (16 KiB of HTML per call). Inserted script elements do not run.
   Scripts can also read and set live input and textarea values and input checkedness.
+  `location`, `history`, `popstate` and `hashchange` support client-side routing. History edits take
+  effect immediately. `View::pump` runs pending loads, traversals and form submissions. Forms expose
+  `submit()` and `requestSubmit()` and follow CSP `form-action`, including on redirects.
   Not supported: external,
   `async`, `defer` and module scripts, scripts in `<iframe>` and XHTML documents, `mouseover`-style and `input` / `change` events, `SubmitEvent`, `AbortSignal`,
   most DOM APIs, a sandbox (not a security boundary).
@@ -118,7 +121,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `formaction` / `formmethod` / `formenctype`, the `form` attribute, redirects as in Fetch (a POST
   followed by 301, 302 or 303 becomes a GET), reset buttons, and `<label>` clicks that toggle or focus
   the labelled control; reload and back / forward never re-submit. Not supported: `multipart/form-data`
-  and `<input type=file>`, the `submit` event, `requestSubmit`, constraint validation, `target`
+  and `<input type=file>`, constraint validation, `target`
   (always this view), IME, undo, spellcheck, a clipboard API (copy is an event, paste is `InputEvent::Text`),
   `input` / `change` events, bidi-aware caret movement in fields, validation (`:valid` / `:invalid`), list boxes (`multiple`,
   `size` above 1), the select pop-up, `date` / `time` pickers (those types are drawn as text),

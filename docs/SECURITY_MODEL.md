@@ -1180,7 +1180,7 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
   `multipart/form-data` is refused rather than sent in another encoding.
 - A `POST` carries an `Origin` header (`null` for `load_html` documents); callers cannot set `Origin`
   or `Content-Type` through request headers.
-- The POST body is never stored: history entries hold URLs only, so reload and back / forward cannot
+- The POST body is never stored in history, so reload and back / forward cannot
   re-submit a form (they re-request the final URL with `GET`).
 - Scans: the `form` attribute lookup and the control list scan at most 200 000 nodes
   (`MAX_FORM_ID_SCAN`); a label's control search at most 512 nodes; click activation walks at most 64
@@ -1428,6 +1428,19 @@ these facts:
   `'unsafe-inline'` is required and a nonce or hash source turns it off for every script (they
   are not evaluated yet). A block is reported once per page as `ResourceBlocked` with
   `Destination::Script`.
+- **Script navigation.** A location assignment or form submission uses the view's navigation
+  delegate and document URL checks. A web page cannot navigate to a file. `javascript:`
+  locations are refused. `form-action` constrains both the initial action and every redirect,
+  including on the worker and when `rel=noreferrer` is in effect. The policy has no
+  `default-src` fallback. No form body is kept in session history.
+- **History.** Only URLs with unchanged scheme, credentials, host and port can replace the
+  document URL through the History API. File URLs also keep their path and other non-HTTP
+  URLs keep the path and query. Redirects that violate this rule cannot read the previous
+  entry's state or share its same-document entries. Only plain data is copied into history,
+  without retaining VM objects or invoking accessors. The limits are 64 KiB of serialized
+  payload and 2048 properties per state, 16 KiB per script URL, 256 script navigation
+  operations per realm and a 256-entry limit for adding script history state. One script
+  navigation can run per pump. A page may still reload on subsequent pumps.
 - **Document lease.** The page owns its `Document`; the context sees an empty one except while a
   script runs (`Lease`, a swap that a `Drop` guard undoes, also on a panic). A wrapper used
   outside a run throws and touches nothing; pins are released only inside a lease.
