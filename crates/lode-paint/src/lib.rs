@@ -138,7 +138,10 @@ pub struct CornerRadii {
 /// resolution. Cheaper than comparing with [`BorderRadius::ZERO`], which also compares the
 /// `calc()` payloads.
 fn no_radius(style: &BorderRadius) -> bool {
-    let zero = |v: &LengthPercentage| matches!(*v, LengthPercentage::Px(p) | LengthPercentage::Percent(p) if !(p > 0.0));
+    let zero = |v: &LengthPercentage| match *v {
+        LengthPercentage::Px(p) | LengthPercentage::Percent(p) => p <= 0.0 || p.is_nan(),
+        LengthPercentage::Calc(_) => false,
+    };
     [
         &style.top_left,
         &style.top_right,
