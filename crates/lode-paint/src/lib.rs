@@ -7223,7 +7223,7 @@ mod tests {
                 ..Default::default()
             },
             children: vec![],
-            lines: vec![],
+            lines: Default::default(),
             marker: None,
             replaced: None,
         }
@@ -7292,7 +7292,7 @@ mod tests {
             bottom: 2.0,
             left: 2.0,
         };
-        root.lines = vec![LineBox {
+        *root.lines = vec![LineBox {
             rect: rect(0.0, 0.0, 10.0, 10.0),
             baseline: 20.0,
             fragments: vec![fragment("a")],
@@ -7358,7 +7358,7 @@ mod tests {
         // and a second one after the last fragment.
         let mut ib = lbox(rect(10.0, 0.0, 20.0, 20.0), Color::rgb(5, 5, 5));
         ib.kind = BoxKind::InlineBlock;
-        ib.lines = vec![LineBox {
+        *ib.lines = vec![LineBox {
             rect: rect(10.0, 0.0, 20.0, 10.0),
             baseline: 8.0,
             fragments: vec![text(12)],
@@ -7368,7 +7368,7 @@ mod tests {
         ib.children = vec![lbox(rect(10.0, 10.0, 5.0, 5.0), Color::rgb(6, 6, 6))];
         let mut last = lbox(rect(40.0, 0.0, 5.0, 5.0), Color::rgb(7, 7, 7));
         last.style.opacity = 0.5;
-        root.lines = vec![LineBox {
+        *root.lines = vec![LineBox {
             rect: rect(0.0, 0.0, 100.0, 20.0),
             baseline: 15.0,
             fragments: vec![text(10), text(11)],
@@ -7431,7 +7431,7 @@ mod tests {
         inline.hittable = false;
         let mut atomic = lbox(rect(30.0, 2.0, 6.0, 6.0), Color::rgb(9, 9, 9));
         atomic.kind = BoxKind::InlineBlock;
-        mid.lines = vec![LineBox {
+        *mid.lines = vec![LineBox {
             rect: rect(0.0, 0.0, 50.0, 14.0),
             baseline: 12.0,
             fragments: vec![f],
@@ -8953,7 +8953,7 @@ mod tests {
     #[test]
     fn decorations_surround_text_in_paint_order() {
         let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
-        root.lines = vec![LineBox {
+        *root.lines = vec![LineBox {
             rect: rect(0.0, 0.0, 10.0, 10.0),
             baseline: 20.0,
             fragments: vec![decorated_fragment(vec![
@@ -9004,7 +9004,7 @@ mod tests {
         )]);
         let mut empty_width = decorated_fragment(vec![dline(DecorationKind::Underline, 1.0, RED)]);
         empty_width.width = 0.0;
-        root.lines = vec![LineBox {
+        *root.lines = vec![LineBox {
             rect: rect(0.0, 0.0, 10.0, 10.0),
             baseline: 20.0,
             fragments: vec![hidden, transparent, empty_width],
@@ -9029,7 +9029,7 @@ mod tests {
         let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
         let mut f = decorated_fragment(vec![dline(DecorationKind::Underline, 22.0, RED)]);
         f.opacity = 0.5;
-        root.lines = vec![LineBox {
+        *root.lines = vec![LineBox {
             rect: rect(0.0, 0.0, 10.0, 10.0),
             baseline: 20.0,
             fragments: vec![f],
@@ -9516,7 +9516,7 @@ mod tests {
     #[test]
     fn markers_become_display_items_before_the_text() {
         let mut item = lbox(rect(0.0, 0.0, 100.0, 20.0), Color::TRANSPARENT);
-        item.lines = vec![LineBox {
+        *item.lines = vec![LineBox {
             rect: rect(0.0, 0.0, 100.0, 20.0),
             baseline: 16.0,
             fragments: vec![fragment("x")],
@@ -9760,7 +9760,7 @@ mod tests {
         };
         b.style.border_width = Edges::all(2.0);
         b.style.border_style = Edges::all(BorderStyle::Solid);
-        b.lines = vec![LineBox {
+        *b.lines = vec![LineBox {
             rect: rect(20.0, 20.0, 10.0, 10.0),
             baseline: 30.0,
             fragments: vec![{
@@ -10541,7 +10541,7 @@ mod tests {
         inline_boxes: Vec<lode_layout::InlineBoxFragment>,
     ) -> LayoutBox {
         let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
-        root.lines = vec![LineBox {
+        *root.lines = vec![LineBox {
             rect: rect(0.0, 0.0, 100.0, 20.0),
             baseline: 15.0,
             fragments,
@@ -10701,7 +10701,7 @@ mod tests {
         // Layout marks the text of a hidden element as not visible.
         let mut hidden_text = fragment("a");
         hidden_text.visible = false;
-        parent.lines = vec![LineBox {
+        *parent.lines = vec![LineBox {
             rect: rect(0.0, 0.0, 10.0, 10.0),
             baseline: 10.0,
             fragments: vec![hidden_text],

@@ -328,7 +328,7 @@ fn split(b: LayoutBox, breaks: &[f32], depth: usize) -> Vec<(usize, LayoutBox)> 
                 style,
                 dimensions,
                 children: Vec::new(),
-                lines: Vec::new(),
+                lines: Default::default(),
                 marker,
                 replaced,
             },
@@ -345,7 +345,7 @@ fn split(b: LayoutBox, breaks: &[f32], depth: usize) -> Vec<(usize, LayoutBox)> 
             style: style.clone(),
             dimensions,
             children,
-            lines,
+            lines: lines.into(),
             marker: if first { marker.take() } else { None },
             replaced: if first { replaced.clone() } else { None },
         };
@@ -408,7 +408,7 @@ fn column_box(rect: Rect, children: Vec<LayoutBox>, lines: Vec<LineBox>) -> Layo
             ..Dimensions::default()
         },
         children,
-        lines,
+        lines: lines.into(),
         marker: None,
         replaced: None,
     }
@@ -441,7 +441,7 @@ fn rule_box(style: &ComputedStyle, x: f32, y: f32, height: f32) -> LayoutBox {
             ..Dimensions::default()
         },
         children: Vec::new(),
-        lines: Vec::new(),
+        lines: Default::default(),
         marker: None,
         replaced: None,
     }

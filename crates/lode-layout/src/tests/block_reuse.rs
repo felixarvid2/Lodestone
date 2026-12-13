@@ -1,6 +1,6 @@
 use lode_css::{ComputedStyle, Display, SharedStyle};
 
-use super::{Doc, LPA, block, inline, layout_cached_at, uncached_at};
+use super::{Doc, FakeText, LPA, block, inline, layout_cached_at, uncached_at};
 use crate::{
     LayoutCache,
     block_cache::{MAX_ENTRIES, MAX_TEXT},
@@ -157,4 +157,72 @@ fn text_styles_derived_from_display_contents_are_held_only_when_simple() {
     d.styles.set(plain_span, contents());
     compare(&d, &cache, 200., 1);
     holds_current(&d, &cache, plain, plain_span);
+}
+
+fn find_mut(b: &mut crate::LayoutBox, node: lode_dom::NodeId) -> Option<&mut crate::LayoutBox> {
+    if b.node == Some(node) {
+        return Some(b);
+    }
+    b.children.iter_mut().find_map(|c| find_mut(c, node))
+}
+
+fn shared_lines(
+    t: &crate::LayoutTree,
+    node: lode_dom::NodeId,
+) -> Option<std::sync::Arc<Vec<crate::LineBox>>> {
+    let mut out = None;
+    t.for_each_box(|b, _| {
+        if b.node == Some(node) {
+            out = b.lines.as_shared().cloned();
+        }
+    });
+    out
+}
+
+#[test]
+fn a_block_that_stays_put_shares_its_lines_and_a_moved_one_is_copied() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let first = d.el(body, "p", block());
+    d.text(first, "words that stay where they are");
+    let edited = d.el(body, "p", block());
+    let text = d.text(edited, "one");
+    let last = d.el(body, "p", block());
+    d.text(last, "words that move up and down");
+    let cache = LayoutCache::with_block_reuse();
+    let mut previous = None;
+    for i in 0..6 {
+        // The edited block alternates between one line and several, so the last one moves on
+        // every pass while the first stays put.
+        let s = if i % 2 == 0 {
+            "one"
+        } else {
+            "a b c d e f g h i j k l m n o p q r s t"
+        };
+        d.doc.set_text(text, s);
+        // The tree as layout returns it (the test helpers convert it to absolute coordinates).
+        let size = crate::Size {
+            width: 60.,
+            height: 600.,
+        };
+        let mut tree = crate::layout_with(&d.doc, &d.styles, &FakeText, size, Some(&cache));
+        assert!(
+            tree.clone().into_absolute() == uncached_at(&d, 60.),
+            "layout differs in pass {i}"
+        );
+        let now = shared_lines(&tree, first);
+        if i >= 2 {
+            let (Some(now), Some(before)) = (&now, &previous) else {
+                panic!("pass {i}: the lines of the block that stays put are not shared");
+            };
+            assert!(std::sync::Arc::ptr_eq(before, now));
+        }
+        previous = now;
+        // A write to a tree (a selection, say) copies the shared lines: the cache keeps its own.
+        let root = tree.root.as_mut().unwrap();
+        for n in [first, last] {
+            let b = find_mut(root, n).unwrap();
+            b.lines[0].fragments[0].origin.x += 1000.;
+        }
+    }
 }

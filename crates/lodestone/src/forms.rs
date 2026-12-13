@@ -950,11 +950,9 @@ fn find_box_mut(b: &mut LayoutBox, node: NodeId) -> Option<&mut LayoutBox> {
     let LayoutBox {
         children, lines, ..
     } = b;
-    for line in lines.iter_mut() {
-        for a in &mut line.atomics {
-            if let Some(r) = find_box_mut(&mut a.layout, node) {
-                return Some(r);
-            }
+    for a in lines.atomics_mut() {
+        if let Some(r) = find_box_mut(&mut a.layout, node) {
+            return Some(r);
         }
     }
     children.iter_mut().find_map(|c| find_box_mut(c, node))

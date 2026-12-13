@@ -199,7 +199,7 @@ fn round_trip_through_relative_is_the_identity_for_integral_layouts() {
     // Converting back and forth again gives the same document coordinates.
     let again = {
         let mut t = abs.clone();
-        crate::coords::make_relative(t.root.as_mut().unwrap());
+        crate::coords::make_relative(t.root.as_mut().unwrap(), None);
         t.into_absolute()
     };
     assert_eq!(abs, again);

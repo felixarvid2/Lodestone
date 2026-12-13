@@ -285,6 +285,124 @@ pub struct LineBox {
     pub inline_boxes: Vec<InlineBoxFragment>,
 }
 
+/// The line boxes of a [`LayoutBox`]: a list of its own, or one shared (reference counted) with
+/// the layout block cache, which hands the same placed lines of a text block that did not move
+/// to every pass (see `block_cache`). It reads as a `Vec<LineBox>`; a write through it copies a
+/// shared list first, so a write never reaches the cache or another tree. Equality compares the
+/// lines, not how they are held.
+#[derive(Clone, Default)]
+pub struct Lines(LinesRepr);
+
+#[derive(Clone)]
+enum LinesRepr {
+    Own(Vec<LineBox>),
+    Shared(std::sync::Arc<Vec<LineBox>>),
+}
+
+impl Default for LinesRepr {
+    fn default() -> Self {
+        LinesRepr::Own(Vec::new())
+    }
+}
+
+impl Lines {
+    pub(crate) fn shared(lines: std::sync::Arc<Vec<LineBox>>) -> Lines {
+        Lines(LinesRepr::Shared(lines))
+    }
+
+    /// The shared list, when these lines are one.
+    pub(crate) fn as_shared(&self) -> Option<&std::sync::Arc<Vec<LineBox>>> {
+        match &self.0 {
+            LinesRepr::Shared(a) => Some(a),
+            LinesRepr::Own(_) => None,
+        }
+    }
+
+    /// The atomic inline boxes of the lines, for writing. Lines without any are not written to,
+    /// so walks that only descend into these boxes keep a shared list shared.
+    pub fn atomics_mut(&mut self) -> impl Iterator<Item = &mut AtomicInline> {
+        let any = self.iter().any(|l| !l.atomics.is_empty());
+        let lines: &mut [LineBox] = if any { self } else { &mut [] };
+        lines.iter_mut().flat_map(|l| l.atomics.iter_mut())
+    }
+
+    /// The lines as a list of their own (copied when shared).
+    pub fn into_vec(self) -> Vec<LineBox> {
+        match self.0 {
+            LinesRepr::Own(v) => v,
+            LinesRepr::Shared(a) => std::sync::Arc::unwrap_or_clone(a),
+        }
+    }
+}
+
+impl From<Vec<LineBox>> for Lines {
+    fn from(v: Vec<LineBox>) -> Lines {
+        Lines(LinesRepr::Own(v))
+    }
+}
+
+impl std::ops::Deref for Lines {
+    type Target = Vec<LineBox>;
+    fn deref(&self) -> &Vec<LineBox> {
+        match &self.0 {
+            LinesRepr::Own(v) => v,
+            LinesRepr::Shared(a) => a,
+        }
+    }
+}
+
+impl std::ops::DerefMut for Lines {
+    /// Makes a shared list one of its own first (a copy unless this is its last holder), so the
+    /// write never reaches another holder.
+    fn deref_mut(&mut self) -> &mut Vec<LineBox> {
+        if matches!(self.0, LinesRepr::Shared(_))
+            && let LinesRepr::Shared(a) = std::mem::take(&mut self.0)
+        {
+            self.0 = LinesRepr::Own(std::sync::Arc::unwrap_or_clone(a));
+        }
+        match &mut self.0 {
+            LinesRepr::Own(v) => v,
+            LinesRepr::Shared(a) => std::sync::Arc::make_mut(a),
+        }
+    }
+}
+
+impl PartialEq for Lines {
+    fn eq(&self, other: &Lines) -> bool {
+        **self == **other
+    }
+}
+
+impl std::fmt::Debug for Lines {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        (**self).fmt(f)
+    }
+}
+
+impl<'a> IntoIterator for &'a Lines {
+    type Item = &'a LineBox;
+    type IntoIter = std::slice::Iter<'a, LineBox>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Lines {
+    type Item = &'a mut LineBox;
+    type IntoIter = std::slice::IterMut<'a, LineBox>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
+}
+
+impl IntoIterator for Lines {
+    type Item = LineBox;
+    type IntoIter = std::vec::IntoIter<LineBox>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.into_vec().into_iter()
+    }
+}
+
 /// The part of an inline element's box on one line (CSS 2.1 §10.8). With `box-decoration-break:
 /// slice` its start edge (left padding, border) exists only on the element's first fragment and
 /// its end edge only on the last; with `clone` every fragment has both. Only elements that paint
@@ -369,7 +487,7 @@ pub struct LayoutBox {
     pub style: SharedStyle,
     pub dimensions: Dimensions,
     pub children: Vec<LayoutBox>,
-    pub lines: Vec<LineBox>,
+    pub lines: Lines,
     /// The outside list marker of a `display: list-item` box (`None` for
     /// `list-style-type: none` and for other boxes).
     pub marker: Option<ListMarker>,
@@ -540,7 +658,10 @@ pub(crate) fn layout_images<T: TextSystem>(
             (b, r.abs)
         };
         engine.claim(pending, icb, &mut laid_out.children, true);
-        coords::make_relative(&mut laid_out);
+        match cache.and_then(|cache| cache.blocks.as_ref()) {
+            Some(blocks) => coords::make_relative(&mut laid_out, Some(&mut blocks.borrow_mut())),
+            None => coords::make_relative(&mut laid_out, None),
+        }
         if let Some(cache) = cache {
             cache.laid_out_blocks.set(engine.blocks_begun.get());
         }

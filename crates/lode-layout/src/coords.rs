@@ -38,7 +38,7 @@
 //! coordinates cannot make a position non-finite.
 
 use crate::text_system::finite;
-use crate::{Dimensions, LayoutBox, LayoutTree, ListMarker, Point, Rect, TextFragment};
+use crate::{Dimensions, LayoutBox, LayoutTree, LineBox, ListMarker, Point, Rect, TextFragment};
 
 /// Direction of a conversion.
 #[derive(Copy, Clone, PartialEq)]
@@ -74,13 +74,23 @@ pub(crate) fn shift_fragment(f: &mut TextFragment, dx: f32, dy: f32) {
 /// list marker (not its content rectangle, and not its children or atomic inline boxes).
 pub(crate) fn shift_own_content(b: &mut LayoutBox, dx: f32, dy: f32, with_marker: bool) {
     if with_marker {
-        match &mut b.marker {
-            Some(ListMarker::Bullet { rect, .. }) => shift_rect(rect, dx, dy),
-            Some(ListMarker::Text(f)) => shift_fragment(f, dx, dy),
-            None => {}
-        }
+        shift_marker(b, dx, dy);
     }
-    for line in &mut b.lines {
+    shift_lines(&mut b.lines, dx, dy);
+}
+
+fn shift_marker(b: &mut LayoutBox, dx: f32, dy: f32) {
+    match &mut b.marker {
+        Some(ListMarker::Bullet { rect, .. }) => shift_rect(rect, dx, dy),
+        Some(ListMarker::Text(f)) => shift_fragment(f, dx, dy),
+        None => {}
+    }
+}
+
+/// Moves line boxes with their fragments and inline element fragments (not their atomic inline
+/// boxes).
+pub(crate) fn shift_lines(lines: &mut [LineBox], dx: f32, dy: f32) {
+    for line in lines {
         shift_rect(&mut line.rect, dx, dy);
         line.baseline = finite(line.baseline + dy);
         for f in &mut line.fragments {
@@ -95,17 +105,15 @@ pub(crate) fn shift_own_content(b: &mut LayoutBox, dx: f32, dy: f32, with_marker
 /// Moves the child boxes and atomic inline boxes of `b` by changing their offsets (O(children),
 /// the grandchildren follow).
 pub(crate) fn shift_children(b: &mut LayoutBox, dx: f32, dy: f32) {
-    for line in &mut b.lines {
-        for a in &mut line.atomics {
-            shift_rect(&mut a.layout.dimensions.content, dx, dy);
-        }
+    for a in b.lines.atomics_mut() {
+        shift_rect(&mut a.layout.dimensions.content, dx, dy);
     }
     for c in &mut b.children {
         shift_rect(&mut c.dimensions.content, dx, dy);
     }
 }
 
-fn convert(root: &mut LayoutBox, way: Way) {
+fn convert(root: &mut LayoutBox, way: Way, mut blocks: Option<&mut crate::block_cache::Store>) {
     let sign = if way == Way::ToRelative { -1.0 } else { 1.0 };
     // (box, absolute content origin of its parent)
     let mut stack: Vec<(&mut LayoutBox, Point)> = vec![(root, Point::default())];
@@ -124,20 +132,30 @@ fn convert(root: &mut LayoutBox, way: Way) {
                 y: b.dimensions.content.y,
             }
         };
-        shift_own_content(b, sign * frame.x, sign * frame.y, true);
+        // The placed lines of a text block shared with the block cache: their relative copy
+        // comes from there too (the same arithmetic, done once while the block stays put).
+        match blocks
+            .as_deref_mut()
+            .and_then(|s| s.relative_lines(b, frame))
+        {
+            Some(lines) => {
+                shift_marker(b, sign * frame.x, sign * frame.y);
+                b.lines = lines;
+            }
+            None => shift_own_content(b, sign * frame.x, sign * frame.y, true),
+        }
         let LayoutBox {
             children, lines, ..
         } = b;
-        for line in lines.iter_mut() {
-            stack.extend(line.atomics.iter_mut().map(|a| (&mut a.layout, frame)));
-        }
+        stack.extend(lines.atomics_mut().map(|a| (&mut a.layout, frame)));
         stack.extend(children.iter_mut().map(|c| (c, frame)));
     }
 }
 
 /// Converts a tree laid out in document coordinates to the parent-relative contract.
-pub(crate) fn make_relative(root: &mut LayoutBox) {
-    convert(root, Way::ToRelative);
+/// `blocks` is the block cache of the pass, if any (see [`crate::block_cache::Store::relative_lines`]).
+pub(crate) fn make_relative(root: &mut LayoutBox, blocks: Option<&mut crate::block_cache::Store>) {
+    convert(root, Way::ToRelative, blocks);
 }
 
 impl LayoutTree {
@@ -147,7 +165,7 @@ impl LayoutTree {
     /// themselves (see [`LayoutTree::for_each_box`]).
     pub fn into_absolute(mut self) -> LayoutTree {
         if let Some(root) = self.root.as_mut() {
-            convert(root, Way::ToAbsolute);
+            convert(root, Way::ToAbsolute, None);
         }
         self
     }

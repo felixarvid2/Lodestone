@@ -28,7 +28,7 @@ fn node(id: u8, rect: Rect) -> LayoutBox {
             ..Default::default()
         },
         children: vec![],
-        lines: vec![],
+        lines: Default::default(),
         marker: None,
         replaced: None,
     }
@@ -239,7 +239,7 @@ fn layered_inline_blocks_leave_the_line() {
     ib.kind = BoxKind::InlineBlock;
     let mut plain = at(3);
     plain.kind = BoxKind::InlineBlock;
-    root.lines = vec![lode_layout::LineBox {
+    *root.lines = vec![lode_layout::LineBox {
         rect: r(0.0, 0.0, 100.0, 20.0),
         baseline: 15.0,
         fragments: vec![],

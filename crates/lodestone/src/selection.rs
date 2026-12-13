@@ -499,6 +499,26 @@ pub(crate) fn compute_marks(
 /// Sets (or clears) the highlight marks of `tree` from `marks`.
 pub(crate) fn apply_marks(tree: &mut LayoutTree, marks: &[Option<TextSelection>]) {
     fn apply(b: &mut LayoutBox, marks: &[Option<TextSelection>], next: &mut usize) {
+        // Lines without a change are left alone: a write would copy lines shared with the
+        // layout cache.
+        let mut i = *next;
+        let same = b.lines.iter().all(|l| {
+            l.atomics.is_empty()
+                && l.fragments.iter().all(|f| {
+                    i += 1;
+                    f.selection == marks.get(i - 1).copied().flatten()
+                })
+        });
+        if same {
+            *next = i;
+        } else {
+            apply_lines(b, marks, next);
+        }
+        for c in &mut b.children {
+            apply(c, marks, next);
+        }
+    }
+    fn apply_lines(b: &mut LayoutBox, marks: &[Option<TextSelection>], next: &mut usize) {
         for line in &mut b.lines {
             for f in &mut line.fragments {
                 f.selection = marks.get(*next).copied().flatten();
@@ -507,9 +527,6 @@ pub(crate) fn apply_marks(tree: &mut LayoutTree, marks: &[Option<TextSelection>]
             for a in &mut line.atomics {
                 apply(&mut a.layout, marks, next);
             }
-        }
-        for c in &mut b.children {
-            apply(c, marks, next);
         }
     }
     let mut next = 0;

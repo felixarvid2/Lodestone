@@ -398,7 +398,7 @@ fn styled_box(rect: Rect, shadows: Vec<BoxShadow>) -> LayoutBox {
             ..Default::default()
         },
         children: vec![],
-        lines: vec![],
+        lines: Default::default(),
         marker: None,
         replaced: None,
     }
@@ -772,7 +772,7 @@ mod text_shadow {
         let (font, run) = shaped(f, "HH");
         let mut b = styled_box(r(0.0, 0.0, 150.0, 100.0), vec![]);
         b.style.background_color = Color::TRANSPARENT;
-        b.lines = vec![LineBox {
+        *b.lines = vec![LineBox {
             rect: r(20.0, 20.0, run.width, 50.0),
             baseline: ORIGIN.y,
             fragments: vec![TextFragment {

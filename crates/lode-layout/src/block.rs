@@ -823,7 +823,7 @@ impl<'b> Flowed<'b> {
             .then(|| finite(y + top_set.resolve() + g.bt + g.pt));
         Flowed {
             children: Vec::new(),
-            lines: Vec::new(),
+            lines: Default::default(),
             abs: Vec::new(),
             content_y,
             cursor: content_y.unwrap_or(y),
@@ -1422,19 +1422,21 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             && let Some(leaf) = crate::block_cache::own_frame(self, b)
         {
             let local = || pass(0.0);
-            let mut result = match self.cache.and_then(|cache| cache.blocks.as_ref()) {
+            return match self.cache.and_then(|cache| cache.blocks.as_ref()) {
                 Some(blocks) => {
                     let placement = crate::block_cache::Placement {
                         cb,
                         incoming,
                         adjoin,
                     };
-                    crate::block_cache::layout(self, blocks, b, leaf, placement, local)
+                    crate::block_cache::layout(self, blocks, b, leaf, placement, y, local)
                 }
-                None => local(),
+                None => {
+                    let mut result = local();
+                    crate::block_cache::place(&mut result, y);
+                    result
+                }
             };
-            crate::block_cache::place(&mut result, y);
-            return result;
         }
         pass(y)
     }
@@ -1809,7 +1811,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                         &b.style,
                         crate::multicol::Input {
                             children,
-                            lines: Vec::new(),
+                            lines: Default::default(),
                             x: g.h.content_x,
                             top,
                             bottom: st.cursor,
@@ -2456,7 +2458,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 style: b.style.clone(),
                 dimensions: dims,
                 children: st.children,
-                lines: st.lines,
+                lines: st.lines.into(),
                 marker,
                 replaced: b.paint_content(),
             },

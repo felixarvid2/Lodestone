@@ -1520,7 +1520,7 @@ fn background_box(style: &ComputedStyle, rect: Rect) -> LayoutBox {
             ..Dimensions::default()
         },
         children: Vec::new(),
-        lines: Vec::new(),
+        lines: Default::default(),
         marker: None,
         replaced: None,
     }
@@ -1785,7 +1785,7 @@ fn line_box(vertical: bool, line: Line, pos: f32, start: f32, len: f32) -> Layou
         style,
         dimensions,
         children: Vec::new(),
-        lines: Vec::new(),
+        lines: Default::default(),
         marker: None,
         replaced: None,
     }
@@ -1810,7 +1810,7 @@ fn internal_box<'b, T: TextSystem>(
             ..Dimensions::default()
         },
         children: Vec::new(),
-        lines: Vec::new(),
+        lines: Default::default(),
         marker: None,
         replaced: None,
     };

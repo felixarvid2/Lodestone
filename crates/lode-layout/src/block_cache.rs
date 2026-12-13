@@ -10,21 +10,24 @@
 //!
 //! Entries hold the result in the block's own frame, before the parent
 //! applies relative positioning and before conversion to parent-relative
-//! coordinates. A hit makes a
-//! private copy, so neither that conversion nor selection, sticky offsets
-//! or scrolling can modify the cached result. No cached references point
-//! into the DOM or the transient box tree.
+//! coordinates. A hit shares the stored line boxes ([`crate::Lines`]): a write
+//! to them (placing them, that conversion, selection, sticky offsets or
+//! scrolling) copies them first, so it cannot modify the cached result. A block
+//! that stays where it was on the last pass shares its placed and its
+//! parent-relative lines too ([`Placed`]), so it is not copied at all. No cached
+//! references point into the DOM or the transient box tree.
 
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
+    sync::Arc,
 };
 
 use lode_css::{ComputedStyle, Display, SharedStyle, TextTransform};
 use lode_dom::{NodeData, NodeId};
 
 use crate::{
-    BoxKind, LayoutBox,
+    BoxKind, LayoutBox, LineBox, Lines, Point,
     block::{Adjoin, BlockLayout, BlockResult, CollapsedMargin, ContainingBlock},
     box_gen::{BoxContent, BoxNode, InlineItem},
     text_system::{TextSystem, finite},
@@ -51,7 +54,14 @@ struct Entry {
     text_style: SharedStyle,
     /// The text is upper-cased as Greek (see [`greek_uppercase`]).
     greek: bool,
+    /// The layout in the block's own frame. Its lines are shared, so a hit copies them only when
+    /// it moves them ([`place`]).
     layout: LayoutBox,
+    /// The `y` (bits) of the last hit's [`place`].
+    last_y: Option<u32>,
+    /// The lines of a hit placed where the hit before it was too: handed to every hit at that
+    /// `y` unchanged (see [`Placed`]).
+    placed: Option<Box<Placed>>,
     baseline: Option<f32>,
     first_baseline: Option<f32>,
     margin_out: CollapsedMargin,
@@ -59,6 +69,21 @@ struct Entry {
     work: usize,
     bytes: usize,
 }
+
+/// The lines of an entry placed at `y` (bits): what [`place`] makes of the stored lines there,
+/// bit for bit, so a block that stays put shares them with every pass instead of copying and
+/// moving its lines each time. `relative` is the same for the conversion to parent-relative
+/// coordinates ([`crate::coords::make_relative`]), keyed by the absolute content origin (bits) it
+/// subtracts. A shared list is never written to (a write copies it first), so a tree's lines that
+/// are still this `Arc` hold exactly these values.
+struct Placed {
+    y: u32,
+    lines: Arc<Vec<LineBox>>,
+    relative: Option<(OriginBits, Arc<Vec<LineBox>>)>,
+}
+
+/// The bits of an absolute content origin (x, y).
+type OriginBits = (u32, u32);
 
 #[derive(Default)]
 pub(crate) struct Store {
@@ -104,6 +129,29 @@ impl Store {
         if let Some(old) = self.entries.remove(&id) {
             self.bytes -= old.bytes;
         }
+    }
+
+    /// The parent-relative lines of `b`, whose absolute content origin is `origin`, when its lines
+    /// are still the placed lines of its entry: the stored conversion when it subtracted the same
+    /// origin, else the conversion made now (and stored). `None` for any other box.
+    pub(crate) fn relative_lines(&mut self, b: &LayoutBox, origin: Point) -> Option<Lines> {
+        let shared = b.lines.as_shared()?;
+        let placed = self.entries.get_mut(&b.node?)?.placed.as_mut()?;
+        if !Arc::ptr_eq(shared, &placed.lines) {
+            return None;
+        }
+        let key = (origin.x.to_bits(), origin.y.to_bits());
+        if let Some((k, lines)) = &placed.relative
+            && *k == key
+        {
+            return Some(Lines::shared(Arc::clone(lines)));
+        }
+        // The arithmetic of `coords::shift_own_content` on a copy.
+        let mut lines = Vec::clone(&placed.lines);
+        crate::coords::shift_lines(&mut lines, -origin.x, -origin.y);
+        let lines = Arc::new(lines);
+        placed.relative = Some((key, Arc::clone(&lines)));
+        Some(Lines::shared(lines))
     }
 }
 
@@ -162,7 +210,10 @@ fn cost(layout: &LayoutBox, text: &str, text_style: &SharedStyle) -> Option<usiz
     } else {
         2
     };
+    // The lines are held up to three times (own frame, placed, relative; see [`Placed`]), their
+    // text and glyphs once (shared).
     let mut bytes = size_of::<Entry>()
+        + size_of::<Placed>()
         + styles * (size_of::<ComputedStyle>() + size_of::<lode_css::BackgroundLayerStyle>())
         + text.len()
         + 128;
@@ -170,12 +221,12 @@ fn cost(layout: &LayoutBox, text: &str, text_style: &SharedStyle) -> Option<usiz
         if !line.atomics.is_empty() || !line.inline_boxes.is_empty() {
             return None;
         }
-        bytes += size_of_val(line);
+        bytes += 3 * size_of_val(line);
         for f in &line.fragments {
             if f.emphasis.is_some() || !f.shadows.is_empty() || !f.decorations.is_empty() {
                 return None;
             }
-            bytes += size_of_val(f) + f.text.len() + size_of_val(&*f.glyphs);
+            bytes += 3 * size_of_val(f) + f.text.len() + size_of_val(&*f.glyphs);
         }
         if bytes > MAX_BYTES {
             return None;
@@ -241,8 +292,21 @@ pub(crate) fn own_frame<'b, T: TextSystem>(
 /// Moves a block laid out in its own frame down to `y`. Its baselines are document positions.
 pub(crate) fn place(result: &mut BlockResult<'_>, y: f32) {
     crate::translate(&mut result.layout, 0.0, y);
+    place_baselines(result, y);
+}
+
+fn place_baselines(result: &mut BlockResult<'_>, y: f32) {
     result.baseline = result.baseline.map(|b| finite(b + y));
     result.first_baseline = result.first_baseline.map(|b| finite(b + y));
+}
+
+/// [`place`] for a box whose lines are already placed there: what `translate` does to the box
+/// itself (a cacheable box has no children and no marker).
+fn place_box_only(result: &mut BlockResult<'_>, y: f32) {
+    let c = &mut result.layout.dimensions.content;
+    c.x = finite(c.x + 0.0);
+    c.y = finite(c.y + finite(y));
+    place_baselines(result, y);
 }
 
 /// Whether the text of `leaf` is upper-cased as Greek: the one input of the layout that comes from
@@ -253,8 +317,8 @@ fn greek_uppercase(doc: &lode_dom::Document, text_id: NodeId, text_style: &Compu
         && crate::whitespace::lang_is_greek(doc, text_id)
 }
 
-/// The layout of `leaf` in its own frame: a copy of the stored one when every input is equal, else
-/// `pass()`, stored when it fits the caps.
+/// The layout of `leaf` in its own frame, placed at `y` ([`place`]): a copy of the stored one when
+/// every input is equal, else `pass()`, stored when it fits the caps.
 #[inline(never)]
 pub(crate) fn layout<'b, T: TextSystem>(
     engine: &BlockLayout<'_, T>,
@@ -262,6 +326,7 @@ pub(crate) fn layout<'b, T: TextSystem>(
     b: &'b BoxNode,
     leaf: Leaf<'_>,
     placement: Placement,
+    y: f32,
     pass: impl FnOnce() -> Box<BlockResult<'b>>,
 ) -> Box<BlockResult<'b>> {
     let Leaf {
@@ -270,7 +335,9 @@ pub(crate) fn layout<'b, T: TextSystem>(
         text_style,
     } = leaf;
     let NodeData::Text(text) = engine.doc.data(text_id) else {
-        return pass();
+        let mut result = pass();
+        place(&mut result, y);
+        return result;
     };
     let greek = greek_uppercase(engine.doc, text_id, text_style);
     {
@@ -303,11 +370,12 @@ pub(crate) fn layout<'b, T: TextSystem>(
             if !SharedStyle::ptr_eq(&e.layout.style, &b.style) {
                 e.layout.style = b.style.clone();
             }
+            // Shares the stored lines (see `Entry::layout`).
             let mut layout = e.layout.clone();
             // The tree-order key moves when an earlier node is inserted or removed; nothing else
             // in a text block's layout depends on it.
             layout.order = b.order;
-            let hit = Box::new(BlockResult {
+            let mut hit = Box::new(BlockResult {
                 layout,
                 baseline: e.baseline,
                 first_baseline: e.first_baseline,
@@ -315,6 +383,28 @@ pub(crate) fn layout<'b, T: TextSystem>(
                 collapsed_through: e.collapsed_through,
                 abs: vec![],
             });
+            let at = y.to_bits();
+            if let Some(p) = e.placed.as_ref().filter(|p| p.y == at) {
+                hit.layout.lines = Lines::shared(Arc::clone(&p.lines));
+                place_box_only(&mut hit, y);
+            } else {
+                // Copies the lines and moves them.
+                place(&mut hit, y);
+                // A block that stays where the last hit put it keeps these lines for the next
+                // hits; one that moves on every pass (an edit above it alternating) does not pay
+                // for a second copy.
+                e.placed = None;
+                if e.last_y == Some(at) {
+                    let lines = Arc::new(std::mem::take(&mut hit.layout.lines).into_vec());
+                    hit.layout.lines = Lines::shared(Arc::clone(&lines));
+                    e.placed = Some(Box::new(Placed {
+                        y: at,
+                        lines,
+                        relative: None,
+                    }));
+                }
+            }
+            e.last_y = Some(at);
             store.hits = store.hits.saturating_add(1);
             return hit;
         }
@@ -322,13 +412,16 @@ pub(crate) fn layout<'b, T: TextSystem>(
     }
     // Never hold the cache borrow across a call back into layout.
     let before = engine.block_layouts.get();
-    let result = pass();
+    let mut result = pass();
     let mut store = blocks.borrow_mut();
     if store.entries.len() < MAX_ENTRIES
         && result.abs.is_empty()
         && let Some(bytes) = cost(&result.layout, text, text_style)
         && bytes <= MAX_BYTES - store.bytes
     {
+        // The entry and the result share the lines until `place` copies the result's.
+        let lines = std::mem::take(&mut result.layout.lines).into_vec();
+        result.layout.lines = Lines::shared(Arc::new(lines));
         let entry = Box::new(Entry {
             used: true,
             placement,
@@ -337,6 +430,8 @@ pub(crate) fn layout<'b, T: TextSystem>(
             text_style: text_style.clone(),
             greek,
             layout: result.layout.clone(),
+            last_y: Some(y.to_bits()),
+            placed: None,
             baseline: result.baseline,
             first_baseline: result.first_baseline,
             margin_out: result.margin_out,
@@ -347,5 +442,6 @@ pub(crate) fn layout<'b, T: TextSystem>(
         store.bytes += bytes;
         store.entries.insert(id, entry);
     }
+    place(&mut result, y);
     result
 }
