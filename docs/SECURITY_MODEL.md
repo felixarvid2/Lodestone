@@ -1428,6 +1428,10 @@ these facts:
   a fetcher can load external scripts. Modules, data blocks, XHTML, SVG scripts, templates,
   iframe documents, HTML fragments and DOMParser documents remain inert. The host prepares
   explicit `createElement("script")` insertions at the end of the current script turn.
+- **Module imports.** Both JS entry points explicitly disable Boa's filesystem module
+  loader. Module elements remain inert. A dynamic import rejects with `TypeError` without
+  consulting the filesystem or the classic script fetcher. The page counts that job
+  against its microtask limits.
 - **Script CSP.** Each policy observed up to the element must grant access. `script-src-elem`
   falls back to `script-src` then `default-src`. A nonce or hash disables the blanket
   `'unsafe-inline'` grant. External grants can use URLs, a nonce or a list covering all

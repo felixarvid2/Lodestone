@@ -443,6 +443,14 @@ The embedding page must have a web origin. See the [security model](../SECURITY_
 for limits. Streams, multipart bodies, JSON helpers, the full Headers interface, response
 construction, XMLHttpRequest and service workers remain unsupported.
 
+### Module boundary
+
+Both standalone contexts and page event loops select Boa's `IdleModuleLoader` explicitly.
+The filesystem is never a fallback for module resolution. A dynamic `import()` rejects
+with `TypeError`. Its ready native job shares the capped microtask FIFO and is polled
+once. A pending native future cannot block the checkpoint. A future module loader
+must schedule its network work through the view and settle it on the owning thread.
+
 ### What does not exist
 
 Modules, scripts in `<iframe>` and XHTML documents, the `signal`

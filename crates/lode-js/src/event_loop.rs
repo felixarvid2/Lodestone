@@ -171,9 +171,9 @@ pub(crate) enum Stop {
 }
 
 /// Boa's job executor with bounds: a capped FIFO of promise jobs, a per-checkpoint job count, and
-/// a wall-clock deadline checked between jobs. Jobs of other kinds (async jobs, Boa's own timer
-/// jobs, finalization-registry cleanup) are counted and dropped: nothing in this crate creates
-/// them, and `lode-js` has no event source that could complete them.
+/// a wall-clock deadline checked between jobs. The disabled module loader
+/// rejects dynamic imports in an immediately ready native job. Those jobs
+/// share the same FIFO and limits. Boa timers and cleanup jobs stay disabled.
 #[derive(Debug)]
 pub(crate) struct Microtasks {
     queue: RefCell<VecDeque<PromiseJob>>,
@@ -213,16 +213,33 @@ impl Microtasks {
 
 impl JobExecutor for Microtasks {
     fn enqueue_job(self: Rc<Self>, job: Job, _: &mut Context) {
-        match job {
-            Job::PromiseJob(p) => {
-                let mut q = self.queue.borrow_mut();
-                if q.len() >= self.max_queued {
-                    self.stop.set(Some(Stop::QueueFull));
-                } else {
-                    q.push_back(p);
+        let job = match job {
+            Job::PromiseJob(p) => p,
+            Job::AsyncJob(native) => PromiseJob::new(move |ctx| {
+                use std::task::{Context as TaskContext, Poll, Waker};
+                // A disabled import resolves in one poll. Never spin on an
+                // unrelated pending future, or wait inside a JS checkpoint.
+                let cell = RefCell::new(ctx);
+                let mut future = native.call(&cell);
+                match std::pin::Pin::new(&mut future)
+                    .poll(&mut TaskContext::from_waker(Waker::noop()))
+                {
+                    Poll::Ready(result) => result,
+                    Poll::Pending => Err(JsNativeError::typ()
+                        .with_message("unsupported pending native job")
+                        .into()),
                 }
+            }),
+            _ => {
+                self.dropped_other.set(self.dropped_other.get() + 1);
+                return;
             }
-            _ => self.dropped_other.set(self.dropped_other.get() + 1),
+        };
+        let mut q = self.queue.borrow_mut();
+        if q.len() >= self.max_queued {
+            self.stop.set(Some(Stop::QueueFull));
+        } else {
+            q.push_back(job);
         }
     }
 
@@ -268,7 +285,7 @@ const MAX_TRACKED_REJECTIONS: usize = 128;
 /// handler is added or the task ends.
 #[derive(Default)]
 pub(crate) struct Rejections {
-    tracked: RefCell<Vec<JsObject<Promise>>>,
+    tracked: Option<RefCell<Vec<JsObject<Promise>>>>,
 }
 
 /// Script compilation policy of a page. An already authorized event
@@ -346,7 +363,8 @@ impl HostHooks for Rejections {
         operation: OperationType,
         _: &mut Context,
     ) {
-        let mut tracked = self.tracked.borrow_mut();
+        let Some(tracked) = &self.tracked else { return };
+        let mut tracked = tracked.borrow_mut();
         match operation {
             OperationType::Reject => {
                 if tracked.len() < MAX_TRACKED_REJECTIONS {
@@ -359,9 +377,15 @@ impl HostHooks for Rejections {
 }
 
 impl Rejections {
+    pub(crate) fn tracking() -> Self {
+        Self {
+            tracked: Some(RefCell::default()),
+        }
+    }
+
     /// The promises still unhandled, taken (the list is empty afterwards).
     pub(crate) fn take(&self) -> Vec<JsObject<Promise>> {
-        std::mem::take(&mut *self.tracked.borrow_mut())
+        self.tracked.as_ref().map(RefCell::take).unwrap_or_default()
     }
 }
 
