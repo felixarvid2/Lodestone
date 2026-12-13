@@ -6,9 +6,11 @@
 use super::grid_tests::{gd, grid_of, it, item, near, px, rect, span};
 use super::*;
 use lode_css::{
-    AlignContent, AlignItems, FitTolerance, Float, Gap, GridLanesDirection, JustifyContent,
-    LanesAxis, LengthPercentage, SizeKeyword, TrackSize,
+    AlignContent, AlignItems, FitTolerance, Float, Gap, GridLanesDirection, GridLine,
+    GridPlacement, JustifyContent, LanesAxis, LengthPercentage, SizeKeyword, TemplateExtra,
+    TrackSize,
 };
+use std::sync::Arc;
 
 fn lanes(f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
     let mut s = gd(|s| {
@@ -481,6 +483,73 @@ fn lanes_without_explicit_columns_are_one_lane() {
     let t = d.layout();
     assert!(approx(rect(&t, it[0]).0, rect(&t, it[1]).0));
     assert!(approx(rect(&t, it[1]).1, 10.0));
+}
+
+/// A row subgrid item whose own line names are `names` (`[x]` at the lines listed, written
+/// after a name repeat when flagged).
+fn subgrid_rows(names: &[(usize, &str, bool)]) -> ComputedStyle {
+    it(|s| {
+        s.display = Display::Grid;
+        s.grid_rows_extra = Some(Arc::new(TemplateExtra {
+            subgrid: true,
+            names: names
+                .iter()
+                .map(|&(line, name, after)| (line, Arc::from(name), after))
+                .collect(),
+            ..TemplateExtra::default()
+        }));
+    })
+}
+
+/// An item of `w` x `h` px placed between the `x` lines `start` and `end`.
+fn placed_item(w: f32, h: f32, (start, end): (i32, i32)) -> ComputedStyle {
+    let line = |n| GridLine::Named {
+        name: Arc::from("x"),
+        n,
+    };
+    it(|s| {
+        s.width = LPA::Px(w);
+        s.height = LPA::Px(h);
+        s.grid_row = GridPlacement {
+            start: line(start),
+            end: line(end),
+        };
+    })
+}
+
+/// A row subgrid of a column lanes container whose item is placed between the `x` lines:
+/// the subgrid's and the item's rects (in that order).
+fn row_subgrid_lane(
+    names: &[(usize, &str, bool)],
+    (start, end): (i32, i32),
+) -> [(f32, f32, f32, f32); 2] {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(body, "div", lanes(|_| {}));
+    let s = d.el(c, "div", subgrid_rows(names));
+    let a = d.el(s, "div", placed_item(100.0, 10.0, (start, end)));
+    let t = d.layout();
+    [rect(&t, s), rect(&t, a)]
+}
+
+#[test]
+fn a_row_subgrid_of_column_lanes_is_sized_by_its_subgridded_content() {
+    // §11.5 through the subgrid: the item in the subgridded row sizes it, so the lane row
+    // and the subgrid are 10 px tall.
+    let names = [(0, "x", false), (1, "x", false), (2, "x", true)];
+    let [sub, item] = row_subgrid_lane(&names, (-2, -1));
+    near(sub, (0.0, 0.0, 100.0, 10.0));
+    near(item, (0.0, 0.0, 100.0, 10.0));
+}
+
+#[test]
+fn a_row_subgrid_item_outside_its_rows_overflows_without_growing_them() {
+    // Only the `[x]` written after the name repeat names line 2, so `x -2` is a line past
+    // the end: the item spans a leading implicit row and the subgridded row, and its whole
+    // contribution is dropped, so the lane row (and the subgrid) keeps its 0 height.
+    let [sub, item] = row_subgrid_lane(&[(1, "x", true)], (-2, -1));
+    near(sub, (0.0, 0.0, 100.0, 0.0));
+    near(item, (0.0, 0.0, 100.0, 10.0));
 }
 
 #[test]

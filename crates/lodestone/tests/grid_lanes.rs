@@ -256,3 +256,27 @@ fn a_track_reverse_row_lanes_container_puts_out_of_flow_children_at_the_block_en
     );
     assert_eq!(bounds(&f, RED), Some((0, 19, 180, 199)));
 }
+
+#[test]
+fn a_row_subgrid_of_a_column_lanes_container_is_sized_like_a_grid_parents() {
+    // The subgrid's rows are the lanes' stacking rows, so only its item in the subgridded row
+    // sizes that row (§11.5 through the subgrid). Here only the `[x]` written after the name
+    // repeat names the subgrid's last line, so `x -2 / x -1` spans a leading implicit row and
+    // the subgridded row: its contribution is dropped and the row keeps its 0 height, exactly
+    // as when the parent is a grid.
+    let page = |display: &str| {
+        format!(
+            "<div style='display:{display};width:120px;\
+             grid-template-columns:repeat(6,20px);background:#ddd'>\
+             <div style='display:grid;grid-column:2 / span 4;background:#000;\
+             grid-template-rows:subgrid [] [] repeat(auto-fill,[]) [] [x]'>\
+             <div style='height:10px;background:#f00;grid-row:x -2 / x -1'></div>\
+             </div></div>"
+        )
+    };
+    let lanes = render(&page("grid-lanes"), 60);
+    let grid = render(&page("grid"), 60);
+    assert_eq!(lanes.rgba, grid.rgba);
+    // The 10 px item overflows the 0 px high subgrid and paints over its black background.
+    assert_eq!(bounds(&lanes, RED), Some((20, 99, 0, 9)));
+}

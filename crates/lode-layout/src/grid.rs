@@ -64,7 +64,10 @@
 //! `align-items` / `align-self` in the stacking axis: the alignment container of an item is
 //! its margin box plus the [`Opening`] below it, so an item whose lane leaves room below it
 //! (the space a spanning item skipped, or the end of the lane) moves through that space, and
-//! `stretch` grows the item over it. In both axes `flow-start` / `flow-end` are the start and
+//! `stretch` grows the item over it. A row subgrid's own row is the lanes' stacking row it
+//! takes, and only its items in that row size it ([`BlockLayout::lanes_subgrid_row`], §11.5
+//! through the subgrid): its whole content overflows instead of growing the row, as in a
+//! grid parent. In both axes `flow-start` / `flow-end` are the start and
 //! end of the placement direction — [`flow_relative`] in the lanes, the fill direction in the
 //! stacking axis — and outside a `grid-lanes` container they act as `start` / `end` (a flex
 //! container has no placement direction of its own).
@@ -133,10 +136,13 @@
 //!   subgrid's own start / end edges raise the first / last track they sit on. The rows need
 //!   the items at their used widths, so a row subgrid's own columns are sized when its items
 //!   contribute to the parent's rows. Implicit tracks in the subgridded axis are sized by the
-//!   subgrid's own `grid-auto-*`. A subgrid whose parent is not a grid container is laid out
-//!   as a plain grid with auto tracks. `grid-template-areas` on a subgrid adds line names to
-//!   its own lines (its areas add no tracks, so a name past its tracks is dropped). Items of
-//!   a row subgrid take no part in its start rows' first-baseline sharing group.
+//!   subgrid's own `grid-auto-*`. A row subgrid of a column lanes container takes the
+//!   lanes' stacking row as its tracks, sized from its own items in that row
+//!   ([`BlockLayout::lanes_subgrid_row`]). A subgrid whose parent is not a grid container
+//!   (or a row subgrid of a row lanes container) is laid out as a plain grid with auto
+//!   tracks. `grid-template-areas` on a subgrid adds line names to its own lines (its areas
+//!   add no tracks, so a name past its tracks is dropped). Items of a row subgrid take no
+//!   part in its start rows' first-baseline sharing group.
 //! - `span <name>` with no definite opposite side counts plain tracks (`span <n>`). A name that
 //!   no line has resolves to the first implicit line after the explicit grid (§8.3). The tracks
 //!   that `grid-template-areas` adds beyond the template are sized by `grid-auto-*`.
@@ -2628,6 +2634,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let mut windows: Vec<f32> = Vec::new();
         let mut cursor = 0usize;
         let mut bottom = 0.0f32;
+        // The items of the container's row subgrids that the row sizing looks at
+        // ([`MAX_SUBGRID_ITEMS`], all of them together, like a grid parent's rows).
+        let mut budget = MAX_SUBGRID_ITEMS;
         // The openings of every lane (§4.4), the alignment space of every item (§6.4), the
         // position of every item from the fill start and its outer (margin box) height, and
         // the resolved `align-items` / `align-self` of the stacking axis.
@@ -2694,6 +2703,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 rows: 1,
             };
             self.grid_measure_item(it, &setup.col_sizes, &setup.col_pos, &env);
+            // A row subgrid's own row is sized by its items, not by its whole content (which
+            // overflows); §11.5 through the subgrid, like a grid parent's rows.
+            if is_row_subgrid(it.node) {
+                self.lanes_subgrid_row(it, (&setup.col_sizes, &setup.col_pos), &env, &mut budget);
+            }
             let height = finite(non_negative(it.natural) + it.pv + it.margin_sum(0, 2));
             // `dense` backtracks into a space the layout skipped, if one matches; the
             // openings it splits already moved the running positions.
@@ -3849,6 +3863,47 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
         }
         out
+    }
+
+    /// §11.5 through the subgrid for a row subgrid `it` of a column lanes container: its
+    /// items contribute to the lanes' stacking rows per track, so the item's row (the
+    /// subgrid's own track) is only as tall as the content of that track. Sets
+    /// `it.natural` to the subgrid's content height over its subgridded rows; its whole
+    /// content (an item in an implicit row) overflows instead of growing them.
+    #[inline(never)]
+    fn lanes_subgrid_row(
+        &self,
+        it: &mut GItem<'_>,
+        (col_sizes, col_pos): (&[f32], &[f32]),
+        env: &SubgridEnv<'_>,
+        budget: &mut usize,
+    ) {
+        let inner = self.subgrid_row_items(it, col_sizes, col_pos, env, 0, budget);
+        let base = it.area.row;
+        let span = it.area.rows.max(1);
+        let items: Vec<SItem> = inner
+            .into_iter()
+            .filter_map(|(start, n, c)| {
+                let start = start.checked_sub(base)?;
+                (start < span).then(|| SItem {
+                    start,
+                    span: n.min(span - start).max(1),
+                    c,
+                })
+            })
+            .collect();
+        // The lanes' stacking row is `auto` (the items are stacked, not placed into tracks).
+        let mut work = 0usize;
+        let (sizes, _) = size_tracks(
+            &vec![TrackSize::AUTO; span],
+            &items,
+            env.gaps.1,
+            Space::MaxContent,
+            false,
+            &mut work,
+        );
+        let total = sizes.iter().sum::<f32>() + env.gaps.1 * span.saturating_sub(1) as f32;
+        it.natural = non_negative(finite(total) - it.pv - it.margin_sum(0, 2));
     }
 
     /// §9: the items of the row subgrid `it` contribute to the parent's rows per track
