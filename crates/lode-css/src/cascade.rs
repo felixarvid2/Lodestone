@@ -1110,6 +1110,24 @@ fn compute_element(
     fonts: &dyn crate::FontMetricsSource,
 ) -> (ComputedStyle, Extra) {
     let mut s = ComputedStyle::default();
+    let x = compute_element_into(&mut s, cascaded, parent, pextra, rem, vp, cq, fonts);
+    (s, x)
+}
+
+/// [`compute_element`] writing the style into `s`, which must be `ComputedStyle::default()`
+/// (every property this does not set keeps its initial value). A style is several KB: computing
+/// it where it is stored saves copying it there.
+#[allow(clippy::too_many_arguments)]
+fn compute_element_into(
+    s: &mut ComputedStyle,
+    cascaded: &[Option<DeclValue>; PROP_COUNT],
+    parent: &ComputedStyle,
+    pextra: &Extra,
+    rem: f32,
+    vp: Viewport,
+    cq: crate::container::CqUnits,
+    fonts: &dyn crate::FontMetricsSource,
+) -> Extra {
     let mut x = Extra::default();
 
     // font-size first: every other length may depend on it. `ch`/`ex` in it use the parent's font.
@@ -1217,7 +1235,7 @@ fn compute_element(
         Act::Value(Value::FontFamily(v, names)) => (*v, names.clone()),
         Act::Value(_) => (parent.font_family, parent.font_family_names.clone()),
     };
-    let ctx = Ctx::with_ratios(fs, rem, vp, unit_ratios(fonts, &s)).with_cq(cq);
+    let ctx = Ctx::with_ratios(fs, rem, vp, unit_ratios(fonts, s)).with_cq(cq);
     s.direction = match act(cascaded, Prop::Direction) {
         Act::Inherit => parent.direction,
         Act::Initial => Direction::Ltr,
@@ -2331,7 +2349,7 @@ fn compute_element(
         Act::Value(Value::Quotes(q)) => q.clone(),
         Act::Initial | Act::Value(_) => crate::Quotes::Auto,
     };
-    (s, x)
+    x
 }
 
 /// (importance level, element-attached, layer key, specificity, inverted scope proximity, sheet, rule, declaration
@@ -3191,8 +3209,18 @@ impl<'a, 'o> Pass<'a, 'o> {
             &mut *var_budget,
             &mut *spare,
         );
-        let (mut style, extra) =
-            compute_element(&cascaded, parent, pextra, rem, vp, cq.units(vp), fonts);
+        // Computed in the allocation it is stored in (see `compute_element_into`).
+        let mut style = crate::SharedStyle::new(ComputedStyle::default());
+        let extra = compute_element_into(
+            &mut style,
+            &cascaded,
+            parent,
+            pextra,
+            rem,
+            vp,
+            cq.units(vp),
+            fonts,
+        );
         // `dir=auto` and `<bdi>` take their direction from their text (see `bidi.rs`); a
         // `direction` declared by the author wins.
         if crate::bidi::is_auto(data) && cascaded[Prop::Direction as usize].is_none() {
@@ -3540,8 +3568,8 @@ impl<'a, 'o> Pass<'a, 'o> {
         // An equal style keeps the stored allocation, so the layout of a restyled page finds
         // the style it cached by pointer.
         let (same, old) = match out.shared(el) {
-            Some(prev) if **prev == style => (true, Some(prev.clone())),
-            _ => (false, out.replace(el, crate::SharedStyle::new(style))),
+            Some(prev) if **prev == *style => (true, Some(prev.clone())),
+            _ => (false, out.replace(el, style)),
         };
         let influence = !same
             || old_extra.as_ref() != Some(&extra)
