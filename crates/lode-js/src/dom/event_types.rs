@@ -218,6 +218,8 @@ pub struct HostEvent {
     pub submitter: Option<NodeId>,
     /// The two document URLs for a hashchange event.
     pub hash_urls: Option<(String, String)>,
+    /// What a `message` event carries (`data`, `origin`, `source`).
+    pub message: Option<super::windows::MessageEventInit>,
 }
 
 impl HostEvent {
@@ -299,6 +301,9 @@ pub(super) fn create_host_event(
             JsString::from(new.as_str()),
             ctx,
         )?;
+    }
+    if let Some(init) = &h.message {
+        super::windows::message_members(shared, &obj, init, ctx)?;
     }
     if h.type_ == "submit" {
         let value = super::wrap_opt(shared, h.submitter)?;

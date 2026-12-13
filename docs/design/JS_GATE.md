@@ -488,7 +488,9 @@ the engine.
 
 ### What does not exist
 
-XHTML documents, cross-frame access (`contentWindow`, `parent`, `postMessage`), the `signal`
+XHTML documents, synchronous cross-frame access (`contentDocument`, another window's
+`document` or globals: windows talk through `postMessage` only), `MessageEvent` as an interface
+(a `message` event is an `Event` with its members), indexed `window[0]`, the `signal`
 option of `addEventListener`, `SubmitEvent`, `mouseover` / `mouseout` / `mouseenter` /
 `mouseleave` / `focusin` / `focusout` / `input` / `change` / `scroll` events, `wheel` and touch
 events, `DocumentFragment` and `template.content`, `Attr` and `attributes`,

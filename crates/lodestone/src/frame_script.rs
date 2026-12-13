@@ -2,9 +2,9 @@
 //!
 //! A frame document with scripting gets its own [`ScriptHost`] and so its own JavaScript
 //! context, event loop, module map and loaders, created for the frame's origin (see
-//! `frames::FrameDoc::origin`). Nothing connects two contexts: a frame's script sees only its
-//! own `document` and `window`, and the page's scripts cannot reach a frame's document (there
-//! is no `contentWindow`, `contentDocument`, `parent`, `top` or `postMessage` yet).
+//! `frames::FrameDoc::origin`). No object crosses two contexts: a frame's script sees only its
+//! own `document` and `window`, other windows are stubs that can only be posted to (see the
+//! `windows` module), and there is no `contentDocument`.
 //!
 //! # When frame scripts run
 //!
@@ -47,6 +47,28 @@ use crate::{
     script_navigation::ScriptNavigation,
 };
 
+/// What came of handing a host event to a frame's context.
+pub(crate) enum Delivery {
+    Done {
+        mutated: bool,
+        events: Vec<ScriptEvent>,
+    },
+    /// The frame's parsed scripts have not run yet: deliver later.
+    NotReady,
+    /// The window is gone, runs no scripts, or the target node is gone.
+    Gone,
+}
+
+/// Whether script changed `doc`; the frame is then styled and laid out from scratch (the log
+/// only says that it changed).
+fn take_mutated(doc: &mut Document) -> bool {
+    let mutated = doc.has_pending_mutations();
+    if mutated {
+        doc.take_mutations();
+    }
+    mutated
+}
+
 /// Frame documents of one page (nested ones included) that run scripts.
 pub const MAX_SCRIPTED_FRAMES: usize = 16;
 
@@ -54,9 +76,14 @@ pub const MAX_SCRIPTED_FRAMES: usize = 16;
 pub(crate) const FRAME_PUMP_BUDGET: std::time::Duration = std::time::Duration::from_millis(16);
 
 impl FrameRun {
-    pub(crate) fn new(now: Instant) -> Self {
+    /// A run that starts now (the budget is counted from here, not from the pump's start: the
+    /// page's own scripts ran before) as turn `turn`, where frames that last ran in turn
+    /// `oldest` go first.
+    pub(crate) fn new(turn: u64, oldest: u64) -> Self {
         FrameRun {
-            deadline: now + FRAME_PUMP_BUDGET,
+            deadline: Instant::now() + FRAME_PUMP_BUDGET,
+            turn,
+            oldest,
             ran_one: false,
             skipped: false,
             mutated: false,
@@ -72,11 +99,15 @@ pub(crate) struct FrameScript {
     /// The parser-inserted `script` elements in document order, until the first run.
     parsed: Vec<NodeId>,
     started: bool,
+    /// The run (`FrameRun::turn`) this frame's scripts last ran in; 0 before the first.
+    pub(crate) last_turn: u64,
 }
 
 /// What one run of one frame's scripts came to.
 pub(crate) struct OneRun {
     pub mutated: bool,
+    /// The frame's `load` event fired in this run.
+    pub loaded: bool,
     pub next_wakeup: Option<Instant>,
     pub events: Vec<ScriptEvent>,
 }
@@ -85,6 +116,10 @@ pub(crate) struct OneRun {
 pub(crate) struct FrameRun {
     /// After this, frames that have not run in this pump wait for the next one.
     pub deadline: Instant,
+    /// This run's number, and the turn the frames that waited longest last ran in: those go
+    /// first, so no frame starves when the budget runs out every pump.
+    pub turn: u64,
+    pub oldest: u64,
     /// A frame ran in this pump (the first one always may, so every pump makes progress).
     pub ran_one: bool,
     /// A frame was skipped for the deadline: the next pump must come at once.
@@ -101,6 +136,7 @@ impl FrameScript {
     /// its `location` reports: the parent's URL for `srcdoc` and `about:blank`) with
     /// `origin`, under the response's (or the inherited) `header_csp`.
     pub(crate) fn new(
+        windows: Option<std::rc::Rc<dyn lode_js::dom::windows::WindowsHost>>,
         net: &ScriptNet,
         origin: Origin,
         url: Url,
@@ -113,10 +149,12 @@ impl FrameScript {
         host.modules = Some(Modules::new(net, origin.clone(), referrer));
         host.fetch = Some(std::rc::Rc::new(ScriptFetch::new(net, origin, referrer)));
         host.navigation = Some(ScriptNavigation::inert(url));
+        host.windows = windows;
         FrameScript {
             host,
             parsed,
             started: false,
+            last_turn: 0,
         }
     }
 
@@ -134,26 +172,50 @@ impl FrameScript {
             self.host.finish(doc);
         }
         let tick = self.host.tick(doc, now);
+        let mut loaded = false;
         if !self.host.load_fired && !self.host.disabled && self.host.pending_loads() == 0 {
             self.host.load_fired = true;
+            loaded = true;
             self.host.dispatch(
                 doc,
                 HostTarget::Window,
                 &HostEvent::new("load", false, false),
             );
         }
-        let mutated = doc.has_pending_mutations();
-        if mutated {
-            // The frame is styled and laid out from scratch; the log only says that it changed.
-            doc.take_mutations();
-        }
+        let mutated = take_mutated(doc);
         OneRun {
             mutated,
+            loaded,
             next_wakeup: if self.host.disabled {
                 None
             } else {
                 tick.next_wakeup
             },
+            events: self.host.take_events(),
+        }
+    }
+
+    /// Dispatches a host event (a `message`, an iframe's `load`) in the frame's context.
+    pub(crate) fn deliver(
+        &mut self,
+        doc: &mut Document,
+        target: HostTarget,
+        event: &HostEvent,
+    ) -> Delivery {
+        if self.host.disabled {
+            return Delivery::Gone;
+        }
+        if !self.started {
+            return Delivery::NotReady;
+        }
+        if let HostTarget::Node(id) = target
+            && doc.get(id).is_none()
+        {
+            return Delivery::Gone;
+        }
+        self.host.dispatch(doc, target, event);
+        Delivery::Done {
+            mutated: take_mutated(doc),
             events: self.host.take_events(),
         }
     }

@@ -1,0 +1,452 @@
+//! Windows across frames: `parent`, `top`, `contentWindow`, `postMessage` and the iframe `load`
+//! event. Every window keeps its own context; messages are plain data, delivered at a pump.
+
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use lode_net::MockFetcher;
+use lodestone::{
+    AllowAll, Engine, EngineConfig, LoadMode, View, ViewConfig, ViewEvent, ViewServices,
+};
+
+const PAGE: &str = "https://a.test/page";
+const HTML: (&str, &str) = ("Content-Type", "text/html");
+
+fn big_stack(body: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(body)
+        .expect("script thread")
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+fn page(html: &str) -> Arc<MockFetcher> {
+    let mock = Arc::new(MockFetcher::new());
+    mock.respond(PAGE, 200, &[HTML], html.as_bytes());
+    mock
+}
+
+fn view(mock: Arc<MockFetcher>) -> View {
+    let e = Engine::new(EngineConfig {
+        scripting: true,
+        ..Default::default()
+    });
+    let mut v = e.create_view_with(
+        ViewConfig::default(),
+        ViewServices {
+            delegate: Box::new(AllowAll),
+            fetcher: Some(mock),
+            policy: None,
+        },
+    );
+    v.set_load_mode(LoadMode::Deferred);
+    v.load_url(PAGE);
+    v
+}
+
+fn console(events: &[ViewEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ViewEvent::Console { message, .. } => Some(message.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn errors(events: &[ViewEvent]) -> Vec<&str> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ViewEvent::ScriptError { message } => Some(message.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Pumps until the page has loaded and `lines` console lines arrived (or a few seconds passed),
+/// then a little longer, so that a line too many would show.
+fn run_until(v: &mut View, lines: usize) -> Vec<ViewEvent> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut events = Vec::new();
+    loop {
+        v.pump(Instant::now());
+        events.extend(v.drain_events());
+        let loaded = events
+            .iter()
+            .any(|e| matches!(e, ViewEvent::LoadFinished { .. }));
+        if (loaded && console(&events).len() >= lines) || Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    for _ in 0..20 {
+        v.pump(Instant::now());
+        events.extend(v.drain_events());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    events
+}
+
+fn run(html: &str, lines: usize) -> (View, Vec<ViewEvent>) {
+    let mut v = view(page(html));
+    let events = run_until(&mut v, lines);
+    (v, events)
+}
+
+fn srcdoc(text: &str) -> String {
+    text.replace('&', "&amp;").replace('"', "&quot;")
+}
+
+fn sorted(lines: Vec<String>) -> Vec<String> {
+    let mut lines = lines;
+    lines.sort_unstable();
+    lines
+}
+
+#[test]
+fn a_page_and_its_frame_talk_through_post_message() {
+    big_stack(|| {
+        let frame = srcdoc(
+            r#"<script>
+                addEventListener('message', e => console.log('frame got', e.data,
+                    e.origin, e.source === parent, e.source === top, e instanceof Event));
+                parent.postMessage({hi: 'there', list: [1, 2, {deep: true}]}, '*');
+            </script>"#,
+        );
+        let (_v, events) = run(
+            &format!(
+                r#"<iframe srcdoc="{frame}"></iframe>
+                <script>
+                const f = document.querySelector('iframe');
+                onmessage = e => {{
+                    console.log('page got', JSON.stringify(e.data), e.origin,
+                        e.source === f.contentWindow, e.lastEventId === '', e.ports.length);
+                    e.source.postMessage('pong', '*');
+                }};
+                </script>"#
+            ),
+            2,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(
+            console(&events),
+            [
+                r#"page got {"hi":"there","list":[1,2,{"deep":true}]} https://a.test true true 0"#,
+                "frame got pong https://a.test true true true",
+            ],
+            "{events:?}"
+        );
+    });
+}
+
+#[test]
+fn window_references_are_stubs_with_a_stable_identity() {
+    big_stack(|| {
+        let inner = srcdoc(
+            r#"<script>console.log('inner', parent !== top, top.length, parent.length,
+                parent.parent === top, top.top === top, length)</script>"#,
+        );
+        let frame = srcdoc(&format!(
+            r#"<iframe srcdoc="{inner}"></iframe>
+            <script>
+            const p = parent;
+            console.log('frame', p === parent, p === top, p !== window, Object.isFrozen(p),
+                Object.getPrototypeOf(p), p.document, p.location, p.self === p,
+                p.frames === p, p.closed, typeof p.postMessage);
+            </script>"#
+        ));
+        let (_v, events) = run(
+            &format!(
+                r#"<iframe srcdoc="{frame}"></iframe><iframe></iframe>
+                <script>
+                console.log('page', parent === window, top === window, frames === window,
+                    window.length, document.createElement('iframe').contentWindow);
+                </script>"#
+            ),
+            3,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(
+            sorted(console(&events)),
+            [
+                "frame true true true true null undefined undefined true true false function",
+                "inner true 2 1 true true 0",
+                // The page's script ran before its frames existed.
+                "page true true true 0 null",
+            ],
+            "{events:?}"
+        );
+    });
+}
+
+#[test]
+fn iframe_load_fires_in_the_parent_and_content_window_is_then_ready() {
+    big_stack(|| {
+        let mock = page(
+            r#"<iframe id=b src="https://b.test/frame"></iframe>
+            <iframe id=s sandbox srcdoc="<p>no scripts"></iframe>
+            <script>
+            for (const f of document.querySelectorAll('iframe')) {
+                f.onload = () => {
+                    const id = f.getAttribute('id');
+                    console.log('load', id, f.contentWindow !== null);
+                    if (id === 'b') {
+                        // Only the matching origin is delivered.
+                        f.contentWindow.postMessage('wrong', 'https://c.test');
+                        f.contentWindow.postMessage('own', '/');
+                        f.contentWindow.postMessage('right', 'https://b.test/any/path');
+                    }
+                };
+            }
+            onmessage = e => console.log('page got', e.data, e.origin);
+            </script>"#,
+        );
+        mock.respond(
+            "https://b.test/frame",
+            200,
+            &[HTML],
+            br#"<script>onmessage = e => {
+                console.log('b got', e.data, e.origin);
+                e.source.postMessage('to a', 'https://a.test');
+                e.source.postMessage('to b', 'https://b.test');
+            }</script>"#,
+        );
+        let mut v = view(mock);
+        let events = run_until(&mut v, 4);
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(
+            sorted(console(&events)),
+            [
+                "b got right https://a.test",
+                "load b true",
+                "load s true",
+                "page got to a https://b.test",
+            ],
+            "{events:?}"
+        );
+    });
+}
+
+#[test]
+fn opaque_origins_send_null_and_match_only_a_star() {
+    big_stack(|| {
+        let frame = srcdoc(
+            r#"<script>
+            onmessage = e => console.log('sandboxed got', e.data, e.origin);
+            parent.postMessage('hello', 'https://a.test');
+            </script>"#,
+        );
+        let (_v, events) = run(
+            &format!(
+                r#"<iframe sandbox="allow-scripts" srcdoc="{frame}"></iframe>
+                <script>
+                onmessage = e => {{
+                    console.log('page got', e.data, e.origin);
+                    // An opaque window matches no origin, not even the page's own.
+                    e.source.postMessage('to page origin', 'https://a.test');
+                    e.source.postMessage('own', '/');
+                    e.source.postMessage('any', '*');
+                }};
+                </script>"#
+            ),
+            2,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(
+            console(&events),
+            ["page got hello null", "sandboxed got any https://a.test"],
+            "{events:?}"
+        );
+    });
+}
+
+#[test]
+fn messages_to_a_removed_frame_are_dropped() {
+    big_stack(|| {
+        let frame = srcdoc(
+            r#"<script>
+            onmessage = e => console.log('frame got', e.data);
+            parent.postMessage('ready', '*');
+            </script>"#,
+        );
+        let (_v, events) = run(
+            &format!(
+                r#"<iframe srcdoc="{frame}"></iframe>
+                <script>
+                onmessage = e => {{
+                    const w = e.source;
+                    document.querySelector('iframe').remove();
+                    w.postMessage('late', '*');
+                    setTimeout(() => console.log('closed', w.closed, w.length, w.top), 50);
+                }};
+                </script>"#
+            ),
+            1,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(console(&events), ["closed true 0 null"], "{events:?}");
+    });
+}
+
+#[test]
+fn post_message_copies_plain_data_and_checks_its_arguments() {
+    big_stack(|| {
+        let (_v, events) = run(
+            r#"<script>
+            const name = f => { try { f(); return 'ok'; } catch (e) { return e.name; } };
+            console.log(
+                name(() => postMessage(() => 1, '*')),
+                name(() => postMessage({el: document.documentElement}, '*')),
+                name(() => postMessage({get x() { return 1; }}, '*')),
+                name(() => postMessage('x', 'not a url')),
+                name(() => postMessage('x', {targetOrigin: 'https://a.test'})),
+            );
+            const data = {n: 1};
+            onmessage = e => console.log('self got', JSON.stringify(e.data), e.data !== data,
+                e.source === window);
+            postMessage(data);
+            data.n = 2;
+            </script>"#,
+            2,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(
+            console(&events),
+            [
+                "DataCloneError DataCloneError DataCloneError SyntaxError ok",
+                // The second message (the options form) is a string.
+                "self got \"x\" true true",
+                r#"self got {"n":1} true true"#,
+            ],
+            "{events:?}"
+        );
+    });
+}
+
+#[test]
+fn a_flood_of_messages_is_capped() {
+    big_stack(|| {
+        let frame = srcdoc(
+            r#"<script>for (let i = 0; i < 1000; i++) parent.postMessage(i, '*');
+            parent.postMessage('done', '*')</script>"#,
+        );
+        let mut v = view(page(&format!(
+            r#"<iframe srcdoc="{frame}"></iframe>
+            <script>
+            let n = 0, last = -1;
+            onmessage = () => n++;
+            // Report once delivery has stopped (no new message for one interval).
+            const t = setInterval(() => {{
+                if (n > 0 && n === last) {{
+                    console.log('received', n);
+                    clearInterval(t);
+                }}
+                last = n;
+            }}, 100);
+            </script>"#
+        )));
+        let events = run_until(&mut v, 1);
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(console(&events), ["received 256"], "{events:?}");
+    });
+}
+
+#[test]
+fn messages_to_a_frame_without_scripts_are_dropped() {
+    big_stack(|| {
+        let (_v, events) = run(
+            r#"<iframe sandbox srcdoc="<p>inert"></iframe>
+            <script>
+            const f = document.querySelector('iframe');
+            f.onload = () => {
+                f.contentWindow.postMessage('x', '*');
+                setTimeout(() => console.log('still fine', f.contentWindow.closed), 20);
+            };
+            </script>"#,
+            1,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(console(&events), ["still fine false"], "{events:?}");
+    });
+}
+
+#[test]
+fn a_busy_page_does_not_starve_its_frames() {
+    big_stack(|| {
+        // The page uses its whole budget every pump; every frame must still start, and messages
+        // must still arrive.
+        let frame = |name: &str| {
+            srcdoc(&format!(
+                "<script>parent.postMessage('{name}', '*')</script>"
+            ))
+        };
+        let (_v, events) = run(
+            &format!(
+                r#"<iframe srcdoc="{a}"></iframe><iframe srcdoc="{b}"></iframe>
+                <iframe srcdoc="{c}"></iframe>
+                <script>
+                setInterval(() => {{ let x = 0; for (let i = 0; i < 50000; i++) x += i; }}, 0);
+                onmessage = e => console.log('got', e.data);
+                </script>"#,
+                a = frame("a"),
+                b = frame("b"),
+                c = frame("c"),
+            ),
+            3,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(
+            sorted(console(&events)),
+            ["got a", "got b", "got c"],
+            "{events:?}"
+        );
+    });
+}
+
+#[test]
+fn a_new_frame_document_is_a_new_window() {
+    big_stack(|| {
+        let (_v, events) = run(
+            r#"<iframe srcdoc="<script>parent.postMessage('one', '*')</script>"></iframe>
+            <script>
+            const f = document.querySelector('iframe');
+            let first;
+            onmessage = e => {
+                if (e.data === 'one') {
+                    first = e.source;
+                    f.setAttribute('srcdoc', "<script>parent.postMessage('two', '*')<\/script>");
+                    return;
+                }
+                console.log(e.data, first.closed, e.source !== first,
+                    e.source === f.contentWindow);
+                first.postMessage('to the old one', '*');
+            };
+            </script>"#,
+            1,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(console(&events), ["two true true true"], "{events:?}");
+    });
+}
+
+#[test]
+fn page_globals_named_like_window_members_still_work() {
+    big_stack(|| {
+        let (_v, events) = run(
+            r#"<script>
+            var frames = 0; frames++;
+            var length = 'x';
+            var parent = {name: 'mine'};
+            top = 1;
+            console.log(frames, length, parent.name, top === window);
+            </script>"#,
+            1,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(console(&events), ["1 x mine true"], "{events:?}");
+    });
+}

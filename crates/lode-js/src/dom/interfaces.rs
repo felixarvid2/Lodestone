@@ -85,6 +85,12 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         Some(&html_element),
         super::scripts::members,
     )?;
+    let iframe = define(
+        ctx,
+        "HTMLIFrameElement",
+        Some(&html_element),
+        super::windows::iframe_members,
+    )?;
     let input = define(
         ctx,
         "HTMLInputElement",
@@ -131,6 +137,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         textarea: textarea.proto,
         form: form.proto,
         script: script.proto,
+        iframe: iframe.proto,
         text: text.proto,
         comment: comment.proto,
         document: document.proto,

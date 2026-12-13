@@ -185,6 +185,8 @@ pub(crate) struct ScriptHost {
     deferred: VecDeque<(NodeId, bool)>,
     pub(crate) navigation: Option<crate::script_navigation::ScriptNavigation>,
     pub(crate) storage: Option<Rc<crate::storage::PageStorage>>,
+    /// The other windows of the view (see the `windows` module).
+    pub(crate) windows: Option<Rc<dyn lode_js::dom::windows::WindowsHost>>,
     pub(crate) fetch: Option<Rc<crate::script_fetch::ScriptFetch>>,
     /// Created when the first script runs: a page without scripts pays nothing.
     pub(crate) el: Option<EventLoop>,
@@ -326,6 +328,7 @@ impl ScriptHost {
             deferred: VecDeque::new(),
             navigation: None,
             storage: None,
+            windows: None,
             fetch: None,
             cell: Rc::new(RefCell::new(Document::new())),
             out: Rc::new(Out::default()),
@@ -789,6 +792,10 @@ impl ScriptHost {
                 })
                 .and_then(|()| match &self.navigation {
                     Some(nav) => el.js_mut().attach_navigation(nav.model.clone()),
+                    None => Ok(()),
+                })
+                .and_then(|()| match &self.windows {
+                    Some(host) => el.js_mut().attach_windows(host.clone()),
                     None => Ok(()),
                 });
             if let Err(e) = ready {
