@@ -2901,6 +2901,48 @@ fn inline_opacity_multiplies_into_fragments() {
 }
 
 #[test]
+fn text_children_of_one_element_share_their_style() {
+    use crate::box_gen::{BoxContent, InlineItem, build_root};
+    use lode_css::SharedStyle;
+    // `<p>a<em>b</em>c<span style="opacity: .5">d</span>e</p>`
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", block());
+    d.text(p, "a");
+    let em = d.el(p, "em", inline());
+    d.text(em, "b");
+    d.text(p, "c");
+    let faded = d.el(
+        p,
+        "span",
+        ComputedStyle {
+            opacity: 0.5,
+            ..inline()
+        },
+    );
+    d.text(faded, "d");
+    d.text(p, "e");
+    let root = build_root(&d.doc, &d.styles, &crate::replaced::ImageMap::new()).unwrap();
+    let mut boxes = vec![&root];
+    let mut texts = Vec::new();
+    while let Some(b) = boxes.pop() {
+        match &b.content {
+            BoxContent::Blocks(children) => boxes.extend(children),
+            BoxContent::Inline(items) => texts.extend(items.iter().filter_map(|i| match i {
+                InlineItem::Text { style, .. } => Some(style),
+                _ => None,
+            })),
+        }
+    }
+    let [a, b, c, dd, e] = texts[..] else {
+        panic!("{} text items", texts.len());
+    };
+    assert!(SharedStyle::ptr_eq(a, c) && SharedStyle::ptr_eq(a, e));
+    assert!(!SharedStyle::ptr_eq(a, b) && !SharedStyle::ptr_eq(a, dd));
+    assert_eq!((a.opacity, dd.opacity), (1.0, 0.5));
+}
+
+#[test]
 fn opacity_zero_keeps_layout() {
     let mut d = Doc::new();
     let (_, body) = d.html_body();
