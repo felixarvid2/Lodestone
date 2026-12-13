@@ -714,6 +714,9 @@ struct Piece {
     level: u8,
 }
 
+/// OpenType features as `(tag, value)`, in the order they apply.
+type FeatureList = Vec<([u8; 4], u32)>;
+
 struct InlineContext<'a, T> {
     items: &'a [InlineItem],
     text: &'a T,
@@ -724,7 +727,7 @@ struct InlineContext<'a, T> {
     atomics: Vec<Option<Box<PlacedAtomic>>>,
     fonts: Vec<Option<ItemFont>>,
     /// The OpenType features of each item's style, by item index (see [`Self::item_features`]).
-    features: Vec<Option<Vec<([u8; 4], u32)>>>,
+    features: Vec<Option<FeatureList>>,
     /// An emptied piece buffer for [`Self::shape_segment`] to reuse.
     spare: Vec<Piece>,
     /// `Open` items whose `Close` has not been shaped yet (to size the end edge).
@@ -979,7 +982,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
     }
 
     /// The OpenType features of `item`'s style (none without a style), computed once per item.
-    fn item_features(&mut self, item: usize) -> Vec<([u8; 4], u32)> {
+    fn item_features(&mut self, item: usize) -> FeatureList {
         if let Some(Some(f)) = self.features.get(item) {
             return f.clone();
         }
