@@ -692,3 +692,619 @@ fn measure_one_edit_in_a_nested_page() {
         );
     }
 }
+
+// ---- Style edits: shared styles, derived text styles and kept allocations ----
+//
+// The harness below changes what a text block renders through its styles rather than its
+// text: inherited properties toggled on the block, an inline ancestor or a section (and back),
+// opacity on an inline ancestor (the key of the derived text style), pseudo-elements, list
+// markers, ellipsis and clamping, inline boxes appearing around the text and going away, and
+// edits that recompute an equal style (the restyle keeps its allocation). After every flush the
+// kept layout and display list must equal both an uncached layout of the kept styles and an
+// uncached layout of styles computed from scratch (a stale kept style would pass the first
+// comparison, since both sides would read it).
+
+/// An element named by tag and index in tree order (the index wraps around the count).
+#[derive(Clone, Copy, Debug)]
+struct At(&'static str, usize);
+
+#[derive(Clone, Copy, Debug)]
+enum StyleEdit {
+    Class(At, &'static str),
+    Style(At, &'static str),
+    /// Sets another attribute (`lang`, `dir`, ...).
+    Attr(At, &'static str, &'static str),
+    /// Replaces the first text node at or below the element.
+    Text(At, &'static str),
+    /// Moves the first text child of the element into a new `<span class=…>` at its place.
+    Wrap(At, &'static str),
+    /// Replaces a `<span>` with its children.
+    Unwrap(usize),
+    /// Inserts `<span class=…>ib</span>` before the first child of the element.
+    Insert(At, &'static str),
+    Detach(At),
+    Resize(u32),
+}
+
+/// The style sheet of the style edit pages, with `::first-line` rules when `first_line`.
+fn style_edit_sheet(first_line: bool) -> String {
+    let mut html = String::from(
+        "<style>
+        body { margin: 2px; line-height: 1.3; font-size: 15px }
+        section { margin: 2px 1px; padding: 1px }
+        p { margin: 1px 0 }
+        .c { color: #a40 }
+        .c2 { color: rgb(170, 68, 0) }
+        .fs { font-size: 18.5px }
+        .ls { letter-spacing: 1.5px }
+        .wsp { word-spacing: 4px }
+        .op { opacity: 0.5 }
+        .op2 { opacity: 0.25 }
+        .vis { visibility: hidden }
+        .up { text-transform: uppercase }
+        .cap { text-transform: capitalize }
+        .pre { white-space: pre }
+        .nw { white-space: nowrap }
+        .rtl { direction: rtl }
+        .right { text-align: right }
+        .ind { text-indent: 7px }
+        .lh { line-height: 23px }
+        .lhn { line-height: 1.6 }
+        .sc { font-variant: small-caps }
+        .wb { word-break: break-all }
+        .it { font-style: italic }
+        .bold { font-weight: bold }
+        .mono { font-family: monospace }
+        .pad { padding: 0 3px; background: #eee }
+        .ib { display: inline-block; padding: 2px; width: 30px }
+        .contents { display: contents }
+        .ell { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+        .clamp { line-clamp: 2 }
+        .bg { background-color: #eef }
+        .bg2 { background-color: rgb(238, 238, 255) }
+        .u { text-decoration: underline }
+        .sup { vertical-align: super }
+        .relpos { position: relative; top: 2px }
+        .shadow { text-shadow: 1px 1px red }
+        .tab { tab-size: 3; white-space: pre-wrap }
+        .bef::before { content: '» ' }
+        .aft::after { content: ' «'; color: red }
+        .on p::before { content: '*' }
+        .on li::marker { color: green; font-size: 20px }
+        .mk li::marker { content: '- ' }
+        .mk2 li::marker { color: blue }
+        .fl::first-letter { font-size: 25px; color: blue }
+        .on p::first-letter { color: red }
+        .var { --ls: 2px }
+        .usevar p { letter-spacing: var(--ls, 0.5px) }
+        div[data-ell] p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+        div[data-clamp] p { line-clamp: 2 }",
+    );
+    if first_line {
+        // Any `::first-line` rule makes every restyle a full one.
+        html.push_str(
+            "
+        .fline p::first-line { color: blue; font-size: 17px; letter-spacing: 1px }
+        p.fline::first-line { text-transform: uppercase }",
+        );
+    }
+    html.push_str("</style>");
+    html
+}
+
+/// Four sections of text blocks of each kind the edits aim at.
+fn style_edit_page(first_line: bool) -> String {
+    let mut html = style_edit_sheet(first_line) + "<body>";
+    for s in 0..4 {
+        html.push_str(&format!(
+            "<section>\
+             <p>Plain text {s} that wraps when the view is narrow</p>\
+             <p><span>Span text {s} inside a paragraph</span></p>\
+             <p><span><span>Nested spans {s} here</span></span></p>\
+             <p dir=rtl>שלום עולם {s} טקסט ארוך יותר</p>\
+             <div data-ell><p>An ellipsis line {s} that is far too long to fit on one line</p></div>\
+             <div data-ell dir=rtl><p>שלום עולם {s} ellipsis in a right-to-left block, long</p></div>\
+             <div data-clamp><p>Clamped paragraph {s} with enough words to need several lines</p></div>\
+             <ul><li>first {s}</li><li>second item {s}</li></ul>\
+             <ol><li>one</li><li><span>two {s}</span></li></ol>\
+             </section>"
+        ));
+    }
+    html
+}
+
+/// A sequence of `steps` edits picked by `seed`.
+fn style_edit_script(seed: u64, steps: usize, first_line: bool) -> Vec<StyleEdit> {
+    let mut state = seed;
+    let mut next = |n: usize| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((state >> 33) as usize) % n
+    };
+    // Class attribute values, separated by commas.
+    let mut classes: Vec<&str> = "\
+        ,c,c2,fs,ls,wsp,op,op2,vis,up,cap,pre,nw,rtl,right,ind,lh,lhn,sc,wb,it,bold,mono,pad,ib,\
+        contents,noop,ell,clamp,bef,aft,on,mk,mk2,fl,var,usevar,c fs,op up,on mk,var usevar,\
+        ell rtl,bg,bg2,bg c,u,sup,relpos,shadow,tab,contents op"
+        .split(',')
+        .collect();
+    if first_line {
+        classes.extend(["fline", "fline c", "on fline"]);
+    }
+    let styles = [
+        "",
+        "color: inherit",
+        "opacity: 1",
+        "opacity: 0.6",
+        "font-size: 15px",
+        "letter-spacing: normal",
+        "text-transform: none",
+        "margin: 1px 0",
+        "white-space: normal",
+        "letter-spacing: 0.5px",
+        "color: #a40",
+        "--ls: 3px",
+    ];
+    let texts = [
+        "x",
+        "",
+        "a much longer replacement text that wraps onto several lines here",
+        "שלום עולם, טקסט ארוך בעברית שצריך לחתוך",
+        "mixed שלום and English text",
+        "A\u{301}e\u{301} combining marks",
+        "tab\tand  spaces\tagain",
+        "ά έ ή ί ό ύ ώ greek",
+        "same",
+    ];
+    let tags = ["p", "span", "li", "section", "div", "ul", "ol", "body"];
+    (0..steps)
+        .map(|_| {
+            // Half of the edits go to a few elements, so values are toggled back and forth.
+            let i = if next(2) == 0 { next(4) } else { next(1000) };
+            let at = |tag| At(tag, i);
+            let tag = tags[next(tags.len())];
+            match next(16) {
+                0..=4 => StyleEdit::Class(at(tag), classes[next(classes.len())]),
+                5 | 6 => StyleEdit::Style(at(tag), styles[next(styles.len())]),
+                7..=9 => StyleEdit::Text(at("p"), texts[next(texts.len())]),
+                10 => StyleEdit::Wrap(
+                    at(["p", "li"][next(2)]),
+                    ["", "op", "c", "pad", "fs", "noop", "sup", "u"][next(8)],
+                ),
+                11 => StyleEdit::Unwrap(next(1000)),
+                12 => StyleEdit::Insert(at("p"), ["ib", "pad", ""][next(3)]),
+                13 => StyleEdit::Detach(at(["span", "li", "p"][next(3)])),
+                14 if next(2) == 0 => StyleEdit::Resize(150 + next(300) as u32),
+                // `dir=auto` takes its direction from the text, which other edits change.
+                14 => StyleEdit::Attr(at(tag), "dir", ["", "rtl", "ltr", "auto"][next(4)]),
+                _ => StyleEdit::Class(
+                    at(["section", "body", "ul"][next(3)]),
+                    classes[next(classes.len())],
+                ),
+            }
+        })
+        .collect()
+}
+
+fn apply_style_edit(v: &mut View, edit: StyleEdit) {
+    use lode_dom::NodeData;
+    if let StyleEdit::Resize(width) = edit {
+        v.resize(ViewConfig {
+            width,
+            height: 150,
+            scale_factor: 1.0,
+        });
+        return;
+    }
+    v.mutate(|d| {
+        let find = |d: &crate::DomEditor<'_>, At(tag, i): At| {
+            let all = d.elements_by_tag(tag);
+            (!all.is_empty()).then(|| all[i % all.len()])
+        };
+        let is_text = |d: &crate::DomEditor<'_>, n: crate::NodeHandle| {
+            matches!(d.doc.data(n.0), NodeData::Text(_))
+        };
+        match edit {
+            StyleEdit::Class(at, value) | StyleEdit::Style(at, value) => {
+                let name = match edit {
+                    StyleEdit::Class(..) => "class",
+                    _ => "style",
+                };
+                if let Some(el) = find(d, at) {
+                    d.set_attribute(el, name, value);
+                }
+            }
+            StyleEdit::Attr(at, name, value) => {
+                if let Some(el) = find(d, at) {
+                    d.set_attribute(el, name, value);
+                }
+            }
+            StyleEdit::Text(at, text) => {
+                let Some(el) = find(d, at) else { return };
+                let first = d
+                    .doc
+                    .descendants(el.0)
+                    .find(|&n| matches!(d.doc.data(n), NodeData::Text(_)));
+                if let Some(t) = first {
+                    d.set_text(crate::NodeHandle(t), text);
+                }
+            }
+            StyleEdit::Wrap(at, class) => {
+                let Some(el) = find(d, at) else { return };
+                let Some(t) = d.children(el).into_iter().find(|&n| is_text(d, n)) else {
+                    return;
+                };
+                let span = d.create_element("span");
+                d.set_attribute(span, "class", class);
+                d.insert_before(el, span, Some(t));
+                d.append_child(span, t);
+            }
+            StyleEdit::Unwrap(i) => {
+                let Some(span) = find(d, At("span", i)) else {
+                    return;
+                };
+                let Some(parent) = d.doc.node(span.0).parent().map(crate::NodeHandle) else {
+                    return;
+                };
+                for c in d.children(span) {
+                    d.insert_before(parent, c, Some(span));
+                }
+                d.detach(span);
+            }
+            StyleEdit::Insert(at, class) => {
+                let Some(el) = find(d, at) else { return };
+                let span = d.create_element("span");
+                d.set_attribute(span, "class", class);
+                let t = d.create_text("ib");
+                d.append_child(span, t);
+                let first = d.children(el).first().copied();
+                d.insert_before(el, span, first);
+            }
+            StyleEdit::Detach(at) => {
+                if let Some(el) = find(d, at) {
+                    d.detach(el);
+                }
+            }
+            StyleEdit::Resize(_) => unreachable!(),
+        }
+    });
+    v.pump(Instant::now());
+}
+
+/// The first line where the `{:#?}` forms of `a` and `b` differ, with some context.
+fn first_difference(a: &impl std::fmt::Debug, b: &impl std::fmt::Debug) -> String {
+    let (a, b) = (format!("{a:#?}"), format!("{b:#?}"));
+    let (a, b): (Vec<&str>, Vec<&str>) = (a.lines().collect(), b.lines().collect());
+    let at = (0..a.len().max(b.len()))
+        .find(|&i| a.get(i) != b.get(i))
+        .unwrap_or(0);
+    let window =
+        |l: &[&str]| l[at.saturating_sub(12).min(l.len())..(at + 4).min(l.len())].join("\n");
+    format!(
+        "line {at}\n--- kept:\n{}\n--- expected:\n{}",
+        window(&a),
+        window(&b)
+    )
+}
+
+/// [`verify`] against styles computed from scratch, returning what differs. On a difference it
+/// also lays out the kept styles without a cache, to tell a stale kept style (the restyle) from a
+/// stale reused block (the layout cache).
+fn check_against_full(view: &View) -> Result<(), String> {
+    let page = view.page.as_ref().unwrap();
+    let layout = |styles: &lode_css::StyledDocument| {
+        lode_layout::layout_with_images(
+            &page.document,
+            styles,
+            &page.fonts.ctx,
+            view.viewport.css_size(),
+            None,
+            &page.images.by_node,
+        )
+        .0
+    };
+    let mut sheets = vec![lode_css::user_agent_stylesheet()];
+    sheets.extend(page.author.iter());
+    let fresh = lode_css::compute_styles_with_fonts(
+        &page.document,
+        &sheets,
+        view.viewport.style_viewport(),
+        &lode_css::ContainerSizes::new(),
+        &crate::fonts::FontUnits::new(&page.fonts.ctx),
+    );
+    let full = layout(&fresh);
+    if page.layout == full {
+        let list = lode_paint::build_display_list(&full);
+        if page.display_list != list {
+            return Err(format!(
+                "display list differs from a full one at {}",
+                first_difference(&page.display_list, &list)
+            ));
+        }
+        return Ok(());
+    }
+    let uncached = layout(&page.styles);
+    Err(if page.layout != uncached {
+        format!(
+            "layout differs from an uncached layout of the kept styles at {}",
+            first_difference(&page.layout, &uncached)
+        )
+    } else {
+        format!(
+            "kept styles differ from a full restyle; layout at {}",
+            first_difference(&page.layout, &full)
+        )
+    })
+}
+
+/// Counter deltas of one run of a style edit script.
+#[derive(Debug, Default)]
+struct StyleRun {
+    reused: u64,
+    incremental_restyles: u64,
+    full_restyles: u64,
+    paint_only: u64,
+}
+
+/// Loads `html`, applies `edits` and checks after every one; the error names the failing edit.
+fn run_style_edits(html: &str, edits: &[StyleEdit]) -> Result<StyleRun, String> {
+    let mut v = loaded(html);
+    check_against_full(&v).map_err(|e| format!("after loading: {e}"))?;
+    let start = v.debug_counters();
+    for (i, &edit) in edits.iter().enumerate() {
+        apply_style_edit(&mut v, edit);
+        check_against_full(&v).map_err(|e| format!("after edit {i} {edit:?}: {e}"))?;
+    }
+    let end = v.debug_counters();
+    Ok(StyleRun {
+        reused: end.reused_text_blocks - start.reused_text_blocks,
+        incremental_restyles: end.incremental_restyles - start.incremental_restyles,
+        full_restyles: end.restyles - start.restyles,
+        paint_only: end.paint_only_updates - start.paint_only_updates,
+    })
+}
+
+/// A short sub-sequence of the failing `edits` that still fails (greedy delta debugging), for
+/// the report of a failing seed.
+fn shrink_style_edits(html: &str, edits: &[StyleEdit]) -> Vec<StyleEdit> {
+    let fails = |e: &[StyleEdit]| run_style_edits(html, e).is_err();
+    let mut cur = edits.to_vec();
+    // Cut after the first failing edit.
+    if let Err(e) = run_style_edits(html, &cur)
+        && let Some(n) = e
+            .strip_prefix("after edit ")
+            .and_then(|r| r.split(' ').next())
+            .and_then(|n| n.parse::<usize>().ok())
+    {
+        cur.truncate(n + 1);
+    }
+    let mut chunk = cur.len().div_ceil(2).max(1);
+    loop {
+        let mut i = 0;
+        while i < cur.len() {
+            let mut shorter = cur.clone();
+            shorter.drain(i..(i + chunk).min(cur.len()));
+            if fails(&shorter) {
+                cur = shorter;
+            } else {
+                i += chunk;
+            }
+        }
+        if chunk == 1 {
+            return cur;
+        }
+        chunk = chunk.div_ceil(2);
+    }
+}
+
+fn style_edit_seeds(first_line: bool, seeds: &[u64], steps: usize) -> StyleRun {
+    let html = style_edit_page(first_line);
+    let mut total = StyleRun::default();
+    for &seed in seeds {
+        let edits = style_edit_script(seed, steps, first_line);
+        match run_style_edits(&html, &edits) {
+            Ok(run) => {
+                total.reused += run.reused;
+                total.incremental_restyles += run.incremental_restyles;
+                total.full_restyles += run.full_restyles;
+                total.paint_only += run.paint_only;
+            }
+            Err(e) => {
+                let small = shrink_style_edits(&html, &edits);
+                panic!(
+                    "seed {seed}: {e}\nshrunk to {small:#?}\nwhich fails with: {}",
+                    run_style_edits(&html, &small).err().unwrap_or_default()
+                );
+            }
+        }
+    }
+    total
+}
+
+#[test]
+fn style_edits_match_a_full_restyle_and_layout() {
+    let run = style_edit_seeds(false, &[1, 2, 3], 100);
+    // The edits must take the incremental paths, or they prove nothing about them.
+    assert!(run.incremental_restyles > 200, "{run:?}");
+    assert!(run.reused > 2000, "{run:?}");
+    assert!(run.paint_only > 0, "{run:?}");
+}
+
+#[test]
+fn style_edits_with_first_line_rules_match_a_full_layout() {
+    // A `::first-line` rule makes every restyle a full one: all styles are new allocations,
+    // compared field by field, while the block cache keeps its entries.
+    let run = style_edit_seeds(true, &[7, 8], 60);
+    assert_eq!(run.incremental_restyles, 0, "{run:?}");
+    assert!(run.full_restyles > 50, "{run:?}");
+    assert!(run.reused > 100, "{run:?}");
+}
+
+/// Runs `edits` on `html`, panicking with the failing edit and what differs.
+fn assert_style_edits(html: &str, edits: &[StyleEdit]) -> StyleRun {
+    run_style_edits(html, edits).unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[test]
+fn inherited_properties_toggled_on_and_back_off() {
+    // Each class is set, removed, set again and set once more to the same value (an equal
+    // style: the restyle keeps its allocation) on the block, on an inline ancestor of its text
+    // and on a section around both, with a text edit after each so the next pass is a relayout.
+    let html = format!(
+        "{}<body><section><p>Plain text that wraps when narrow</p>\
+         <p><span>Span text inside a paragraph</span></p>\
+         <p><span><span>nested שלום</span></span></p></section><p>after</p>",
+        style_edit_sheet(false)
+    );
+    let mut edits = vec![];
+    let classes = "c,c2,fs,ls,wsp,op,op2,vis,up,cap,pre,nw,rtl,right,ind,lh,lhn,sc,wb,it,bold,\
+        mono,pad,contents,contents op,noop,bg,var usevar,sup,relpos";
+    for class in classes.split(',') {
+        for at in [At("p", 0), At("span", 0), At("span", 1), At("section", 0)] {
+            for value in [class, "", class, class] {
+                edits.push(StyleEdit::Class(at, value));
+                edits.push(StyleEdit::Text(At("p", 3), value));
+            }
+        }
+    }
+    for style in [
+        "opacity: 1",
+        "color: inherit",
+        "font-size: 15px",
+        "letter-spacing: normal",
+        "text-transform: none",
+        "margin: 1px 0",
+        "",
+    ] {
+        for at in [At("p", 0), At("span", 0), At("section", 0)] {
+            edits.push(StyleEdit::Style(at, style));
+            edits.push(StyleEdit::Style(at, style));
+        }
+    }
+    let run = assert_style_edits(&html, &edits);
+    assert!(run.reused > 1000, "{run:?}");
+}
+
+#[test]
+fn pseudo_elements_and_markers_toggled_around_cached_text() {
+    let html = format!(
+        "{}<body><section><p>first paragraph</p><p><span>second</span></p>\
+         <ul><li>item one</li><li>item two</li></ul><ol><li><span>three</span></li></ol>\
+         </section><p>last</p>",
+        style_edit_sheet(false)
+    );
+    let mut edits = vec![];
+    for (at, classes) in [
+        (
+            At("section", 0),
+            &["on", "", "on", "mk", "on mk", "mk2", "", "on"][..],
+        ),
+        (At("ul", 0), &["mk", "mk2", "", "mk", "on", ""][..]),
+        (
+            At("p", 0),
+            &["bef", "aft", "", "fl", "bef aft", "", "bef"][..],
+        ),
+        (At("li", 1), &["bef", "", "fl", "op", ""][..]),
+        (At("span", 0), &["bef", "", "aft", "pad", ""][..]),
+    ] {
+        for &class in classes {
+            edits.push(StyleEdit::Class(at, class));
+            edits.push(StyleEdit::Text(At("p", 2), class));
+            edits.push(StyleEdit::Text(At("li", 0), class));
+        }
+    }
+    let run = assert_style_edits(&html, &edits);
+    assert!(run.reused > 50, "{run:?}");
+}
+
+#[test]
+fn ellipsis_and_clamped_text_edited_and_resized() {
+    let html = format!(
+        "{}<body><div data-ell><p>An ellipsis line that is far too long to fit on one line</p></div>\
+         <div data-ell dir=rtl><p>שלום עולם ellipsis in a right-to-left block, long</p></div>\
+         <div data-ell><p><span>Span in an ellipsis line that is far too long to fit</span></p></div>\
+         <div data-clamp><p>Clamped paragraph with enough words to need several lines</p></div>\
+         <p>plain</p><div class=clamp><p>clamp one</p><p>clamp two</p><p>clamp three</p></div>",
+        style_edit_sheet(false)
+    );
+    let texts = [
+        "short",
+        "a much longer replacement text that wraps onto several lines here and more",
+        "שלום עולם, טקסט ארוך בעברית שצריך לחתוך בסוף השורה הזאת",
+        "mixed שלום and English text that is long enough to be cut",
+        "A\u{301}e\u{301}o\u{301} combining marks repeated A\u{301}e\u{301}o\u{301} to be cut",
+        "",
+    ];
+    let mut edits = vec![];
+    for (n, &text) in texts.iter().enumerate() {
+        for p in 0..4 {
+            edits.push(StyleEdit::Text(At("p", p), text));
+        }
+        edits.push(StyleEdit::Resize(140 + 61 * n as u32));
+        edits.push(StyleEdit::Class(
+            At("span", 0),
+            ["op", "", "pad", "c"][n % 4],
+        ));
+        edits.push(StyleEdit::Class(
+            At("p", n),
+            ["ell rtl", "rtl", "", "clamp"][n % 4],
+        ));
+        edits.push(StyleEdit::Text(At("p", 4), text));
+        edits.push(StyleEdit::Text(At("p", 5 + n % 3), text));
+        edits.push(StyleEdit::Attr(
+            At("p", n),
+            "dir",
+            ["auto", "", "rtl", "ltr"][n % 4],
+        ));
+    }
+    let run = assert_style_edits(&html, &edits);
+    assert!(run.reused > 20, "{run:?}");
+}
+
+#[test]
+fn first_line_rules_and_inline_boxes_toggled_around_cached_text() {
+    // `::first-line` on and off on a paragraph and on its section, and inline boxes (an
+    // inline-block, a padded span) put around text and taken away again.
+    let html = format!(
+        "{}<body><section><p>first paragraph that wraps when narrow</p>\
+         <p><span>second</span> paragraph</p><p>third</p></section><p>after</p>",
+        style_edit_sheet(true)
+    );
+    let mut edits = vec![];
+    for (at, class) in [
+        (At("p", 0), "fline"),
+        (At("section", 0), "fline"),
+        (At("p", 0), ""),
+        (At("section", 0), "on fline"),
+        (At("section", 0), ""),
+        (At("p", 2), "fline c"),
+        (At("p", 2), "fline c"),
+        (At("p", 2), ""),
+    ] {
+        edits.push(StyleEdit::Class(at, class));
+        edits.push(StyleEdit::Text(At("p", 3), class));
+    }
+    for class in ["ib", "pad", ""] {
+        edits.push(StyleEdit::Insert(At("p", 0), class));
+        edits.push(StyleEdit::Text(At("p", 3), class));
+        edits.push(StyleEdit::Detach(At("span", 1)));
+        edits.push(StyleEdit::Wrap(At("p", 2), class));
+        edits.push(StyleEdit::Text(At("p", 3), "x"));
+        edits.push(StyleEdit::Unwrap(1));
+        edits.push(StyleEdit::Detach(At("span", 0)));
+        edits.push(StyleEdit::Insert(At("p", 1), class));
+    }
+    let run = assert_style_edits(&html, &edits);
+    assert!(run.reused > 5, "{run:?}");
+}
+
+#[test]
+fn a_lang_change_on_greek_uppercase_text() {
+    // `text-transform: uppercase` drops the tonos of Greek text, which layout decides from the
+    // nearest `lang` attribute (`whitespace::lang_is_greek`). No computed style changes with
+    // it, so the block cache keys on it separately; without that it reused "ΆΛΦΑ" where a full
+    // layout gives "ΑΛΦΑ".
+    let html = "<style>p { text-transform: uppercase }</style><p>άλφα</p>";
+    assert_style_edits(html, &[StyleEdit::Attr(At("p", 0), "lang", "el")]);
+}
