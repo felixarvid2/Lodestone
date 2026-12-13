@@ -1,6 +1,6 @@
 # The size of `ComputedStyle`
 
-Status: analysis, with step B1 (below) implemented.
+Status: analysis, with step B1 and track A (below) implemented.
 
 ## Why it matters
 
@@ -174,3 +174,31 @@ wall-clock timing asserts in `lode-css` failed under a load average of about 32 
 one is pure selector matching and still misses its 10 s limit by 0.1 s alone under that load, the other passes when run alone); clippy `-D warnings` is
 clean; the 21 demo pages render byte-identical PNGs (release `lode-shell --png
 --full-page`) before and after, `borders.html` (which uses `border-image`) included.
+
+## Results of track A
+
+`LengthPercentage::Calc` and `LengthPercentageAuto::Calc` hold an `Arc<Calc>`. Both types, and
+the values that embed them, are no longer `Copy`: the resolvers in layout and paint take
+references and the other call sites clone. Equality still compares by value (the derived
+`PartialEq` of `Arc<Calc>`; no pointer shortcut, which would make a NaN `calc()` equal to itself).
+
+| | `size_of` |
+| --- | ---: |
+| `LengthPercentage`, `LengthPercentageAuto` | 80 -> 16 |
+| `ComputedStyle` (after B1) | 4,544 -> 1,752 (-2,792, -61.4 %) |
+| `ComputedStyle` (without B1, measured on the branch before it) | 4,992 -> 1,944 (-61.1 %) |
+
+Allocation stays bounded: style computation allocates one fixed 80-byte `Calc` (96 bytes with
+the `Arc` header) per calc-valued slot, only when a `calc()` keeps a percentage, and clones share
+it; the `calc()` nesting and term caps of the parser are unchanged. A slot holding a `calc()` costs
+16 + 96 bytes instead of 80, which only matters for styles that are mostly unshared `calc()`s.
+
+Callgrind (`measure_one_edit_in_a_nested_page`, `LODE_MEASURE_PASSES=4`, `--toggle-collect=
+'*measured_relayout*'`, measured without B1): 190,073,487 instructions before, 182,184,819 after
+(-4.2 %).
+
+Checks: `cargo test -p lode-css -p lode-layout -p lode-paint` and `-p lodestone` pass (the
+`nth_child_of_complex_s_is_bounded_on_many_siblings` wall-clock assert failed under a load
+average of about 30 and passes alone); clippy `-D warnings` is clean; the 21 demo pages render
+byte-identical PNGs (release `lode-shell --png --full-page`) before and after, `boxmodel.html`
+(which uses `calc(100% - 120px)`) included.

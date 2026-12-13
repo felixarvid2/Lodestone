@@ -86,12 +86,12 @@ pub(crate) fn sticky_offset(
 
 fn insets_of(b: &LayoutBox, port: Rect) -> Insets {
     let i = &b.style.inset;
-    let r = |v: LengthPercentageAuto, base: f32| resolve_inset(v, Some(base));
+    let r = |v: &LengthPercentageAuto, base: f32| resolve_inset(v, Some(base));
     Insets {
-        top: r(i.top, port.height),
-        right: r(i.right, port.width),
-        bottom: r(i.bottom, port.height),
-        left: r(i.left, port.width),
+        top: r(&i.top.clone(), port.height),
+        right: r(&i.right.clone(), port.width),
+        bottom: r(&i.bottom.clone(), port.height),
+        left: r(&i.left.clone(), port.width),
     }
 }
 
@@ -102,10 +102,18 @@ fn sticky_margin_box(b: &LayoutBox, d: Dimensions) -> Rect {
     let used = &d.margin;
     let m = &b.style.margin;
     let auto = |v: LengthPercentageAuto| v == LengthPercentageAuto::Auto;
-    let left = if auto(m.left) { 0.0 } else { used.left };
-    let right = if auto(m.right) { 0.0 } else { used.right };
-    let top = if auto(m.top) { 0.0 } else { used.top };
-    let bottom = if auto(m.bottom) { 0.0 } else { used.bottom };
+    let left = if auto(m.left.clone()) { 0.0 } else { used.left };
+    let right = if auto(m.right.clone()) {
+        0.0
+    } else {
+        used.right
+    };
+    let top = if auto(m.top.clone()) { 0.0 } else { used.top };
+    let bottom = if auto(m.bottom.clone()) {
+        0.0
+    } else {
+        used.bottom
+    };
     Rect {
         x: finite(border.x - left),
         y: finite(border.y - top),

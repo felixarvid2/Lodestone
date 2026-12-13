@@ -309,7 +309,7 @@ fn geometry_outset_widths_and_slices() {
 #[test]
 fn geometry_scales_oversized_widths_together() {
     let mut s = BorderImage {
-        width: [BorderImageWidth::Length(LengthPercentage::Px(80.0)); 4],
+        width: [const { BorderImageWidth::Length(LengthPercentage::Px(80.0)) }; 4],
         ..BorderImage::default()
     };
     let g = geometry(&s, rect(0.0, 0.0, 100.0, 60.0), edges(1.0)).unwrap();

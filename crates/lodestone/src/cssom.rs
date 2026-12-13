@@ -330,8 +330,8 @@ fn relative_inset(style: &ComputedStyle, width: f32, height: f32) -> [f32; 4] {
         (None, Some(e)) => (-e, e),
         (None, None) => (0.0, 0.0),
     };
-    let (top, bottom) = pair(style.inset.top, style.inset.bottom, height);
-    let (left, right) = pair(style.inset.left, style.inset.right, width);
+    let (top, bottom) = pair(style.inset.top.clone(), style.inset.bottom.clone(), height);
+    let (left, right) = pair(style.inset.left.clone(), style.inset.right.clone(), width);
     [top, right, bottom, left]
 }
 

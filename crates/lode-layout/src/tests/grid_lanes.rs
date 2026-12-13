@@ -1137,7 +1137,7 @@ fn wide_spans_over_many_lanes_are_bounded() {
         let (d, _, _) = grid_of(
             lanes(|s| {
                 s.grid_template_columns = vec![px(1.0); 10_000];
-                s.fit_tolerance = tolerance;
+                s.fit_tolerance = tolerance.clone();
             }),
             styles,
         );

@@ -84,8 +84,8 @@ pub(crate) fn width_from_height(
 
 /// Padding plus border above and below (percentages against `cbw`).
 pub(crate) fn vertical_edges(style: &ComputedStyle, cbw: f32) -> f32 {
-    resolve_lp(style.padding.top, cbw)
-        + resolve_lp(style.padding.bottom, cbw)
+    resolve_lp(&style.padding.top, cbw)
+        + resolve_lp(&style.padding.bottom, cbw)
         + non_negative(style.border_width.top)
         + non_negative(style.border_width.bottom)
 }
@@ -101,8 +101,14 @@ pub(crate) fn abs_width_from_height(
     cbh: f32,
 ) -> Option<f32> {
     let r = style.aspect_ratio.filter(|_| !style.display.is_table())?;
-    let h = content_size(style.height, Some(cbh), vedges, style.box_sizing)?;
-    let limits = size_limits(style, style.min_height, style.max_height, Some(cbh), vedges);
+    let h = content_size(&style.height, Some(cbh), vedges, style.box_sizing)?;
+    let limits = size_limits(
+        style,
+        style.min_height.clone(),
+        style.max_height.clone(),
+        Some(cbh),
+        vedges,
+    );
     Some(width_from_height(
         r,
         clamp_size(h, limits),
@@ -146,8 +152,14 @@ pub(crate) fn atomic_width_from_height(
         return None;
     }
     let vedges = vertical_edges(style, cbw);
-    let h = content_size(style.height, cbh, vedges, style.box_sizing)?;
-    let limits = size_limits(style, style.min_height, style.max_height, cbh, vedges);
+    let h = content_size(&style.height, cbh, vedges, style.box_sizing)?;
+    let limits = size_limits(
+        style,
+        style.min_height.clone(),
+        style.max_height.clone(),
+        cbh,
+        vedges,
+    );
     let h = clamp_size(h, limits);
     Some(width_from_height(
         ratio,

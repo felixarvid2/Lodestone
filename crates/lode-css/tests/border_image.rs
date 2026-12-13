@@ -31,7 +31,7 @@ fn initial_values() {
     assert!(b.source.is_none());
     assert_eq!(b.slice, [Percent(100.0); 4]);
     assert!(!b.fill);
-    assert_eq!(b.width, [BorderImageWidth::Number(1.0); 4]);
+    assert_eq!(b.width, [const { BorderImageWidth::Number(1.0) }; 4]);
     assert_eq!(b.outset, [BorderImageOutset::Number(0.0); 4]);
     assert_eq!(b.repeat, [Stretch, Stretch]);
 }
@@ -128,11 +128,14 @@ fn slice_invalid() {
 #[test]
 fn width_values() {
     use BorderImageWidth::{Auto, Length, Number};
-    assert_eq!(bi("border-image-width: 2").width, [Number(2.0); 4]);
-    assert_eq!(bi("border-image-width: auto").width, [Auto; 4]);
+    assert_eq!(
+        bi("border-image-width: 2").width,
+        [const { Number(2.0) }; 4]
+    );
+    assert_eq!(bi("border-image-width: auto").width, [const { Auto }; 4]);
     assert_eq!(
         bi("border-image-width: 10px").width,
-        [Length(LengthPercentage::Px(10.0)); 4]
+        [const { Length(LengthPercentage::Px(10.0)) }; 4]
     );
     assert_eq!(
         bi("border-image-width: 10% 2em auto 3").width,
@@ -143,17 +146,23 @@ fn width_values() {
             Number(3.0)
         ]
     );
-    assert_eq!(bi("border-image-width: 0").width, [Number(0.0); 4]);
+    assert_eq!(
+        bi("border-image-width: 0").width,
+        [const { Number(0.0) }; 4]
+    );
     for bad in ["-1", "-1px", "1 2 3 4 5", "none", ""] {
         let b = bi(&format!("border-image-width: 3; border-image-width: {bad}"));
-        assert_eq!(b.width, [Number(3.0); 4], "{bad}");
+        assert_eq!(b.width, [const { Number(3.0) }; 4], "{bad}");
     }
 }
 
 #[test]
 fn outset_values() {
     use BorderImageOutset::{Number, Px};
-    assert_eq!(bi("border-image-outset: 2").outset, [Number(2.0); 4]);
+    assert_eq!(
+        bi("border-image-outset: 2").outset,
+        [const { Number(2.0) }; 4]
+    );
     assert_eq!(bi("border-image-outset: 5px").outset, [Px(5.0); 4]);
     assert_eq!(
         bi("border-image-outset: 1 5px 2 1em").outset,
@@ -211,7 +220,7 @@ fn shorthand_full_form() {
     assert_eq!(b.slice, [Number(30.0); 4]);
     assert_eq!(
         b.width,
-        [BorderImageWidth::Length(LengthPercentage::Px(10.0)); 4]
+        [const { BorderImageWidth::Length(LengthPercentage::Px(10.0)) }; 4]
     );
     assert_eq!(b.outset, [BorderImageOutset::Px(5.0); 4]);
     assert_eq!(b.repeat, [Round, Stretch]);
@@ -223,7 +232,7 @@ fn shorthand_forms_and_order() {
     let b = bi(&format!("border-image: {G}"));
     assert!(b.source.is_some());
     assert_eq!(b.slice, [Percent(100.0); 4]);
-    assert_eq!(b.width, [BorderImageWidth::Number(1.0); 4]);
+    assert_eq!(b.width, [const { BorderImageWidth::Number(1.0) }; 4]);
     // `none` resets the source.
     assert!(
         bi(&format!("border-image-source: {G}; border-image: none"))
@@ -241,10 +250,10 @@ fn shorthand_forms_and_order() {
     assert_eq!(b.repeat, [Space, Repeat]);
     // Width only, outset only (`//`), width and outset.
     let b = bi("border-image: 10 / 3");
-    assert_eq!(b.width, [BorderImageWidth::Number(3.0); 4]);
+    assert_eq!(b.width, [const { BorderImageWidth::Number(3.0) }; 4]);
     assert_eq!(b.outset, [BorderImageOutset::Number(0.0); 4]);
     let b = bi("border-image: 10 // 4px");
-    assert_eq!(b.width, [BorderImageWidth::Number(1.0); 4]);
+    assert_eq!(b.width, [const { BorderImageWidth::Number(1.0) }; 4]);
     assert_eq!(b.outset, [BorderImageOutset::Px(4.0); 4]);
     let b = bi("border-image: 10 1 2 3 / 4 1 2 / 3 4 5 6px");
     assert_eq!(
@@ -261,7 +270,7 @@ fn shorthand_forms_and_order() {
         ]
     );
     let b = bi("border-image: 10 / auto");
-    assert_eq!(b.width, [BorderImageWidth::Auto; 4]);
+    assert_eq!(b.width, [const { BorderImageWidth::Auto }; 4]);
 }
 
 #[test]
@@ -272,7 +281,7 @@ fn shorthand_resets_omitted_longhands() {
     ));
     assert!(!b.fill);
     assert_eq!(b.slice, [Percent(100.0); 4]);
-    assert_eq!(b.width, [BorderImageWidth::Number(1.0); 4]);
+    assert_eq!(b.width, [const { BorderImageWidth::Number(1.0) }; 4]);
     assert_eq!(b.outset, [BorderImageOutset::Number(0.0); 4]);
     assert_eq!(b.repeat, [Stretch, Stretch]);
 }
@@ -366,8 +375,8 @@ fn huge_values_are_finite() {
         BorderImageOutset::Px(v) => assert!(v.is_finite() && v <= 1e7),
         o => panic!("{o:?}"),
     }
-    match b.width[0] {
-        BorderImageWidth::Length(LengthPercentage::Px(v)) => assert!(v.is_finite() && v <= 1e7),
+    match &b.width[0] {
+        BorderImageWidth::Length(LengthPercentage::Px(v)) => assert!(v.is_finite() && *v <= 1e7),
         o => panic!("{o:?}"),
     }
 }

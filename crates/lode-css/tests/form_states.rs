@@ -141,7 +141,7 @@ fn style_of(tag: &str, attrs: &[(&str, &str)]) -> ComputedStyle {
 
 /// The computed width in px (`ch` is resolved at computed-value time).
 fn width_px(s: &ComputedStyle) -> f32 {
-    match s.width {
+    match s.width.clone() {
         LengthPercentageAuto::Px(v) => v,
         other => panic!("width is {other:?}, not a length"),
     }
@@ -176,7 +176,7 @@ fn textarea_cols_and_rows() {
     let s = style_of("textarea", &[("cols", "30"), ("rows", "4")]);
     let s2 = style_of("textarea", &[]);
     assert!((width_px(&s) / 30.0 - width_px(&s2) / 20.0).abs() < 0.01);
-    let h = |s: &ComputedStyle| match s.height {
+    let h = |s: &ComputedStyle| match s.height.clone() {
         LengthPercentageAuto::Px(v) => v,
         other => panic!("{other:?}"),
     };

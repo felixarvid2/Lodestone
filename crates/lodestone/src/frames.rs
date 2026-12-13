@@ -2361,10 +2361,13 @@ impl FrameDoc {
             .document_element()
             .and_then(|root| self.styles.get(root))
             .map_or(Edges::all(0.0), |s| Edges {
-                top: crate::scroll::padding_px(s.scroll_padding.top, self.size.height),
-                right: crate::scroll::padding_px(s.scroll_padding.right, self.size.width),
-                bottom: crate::scroll::padding_px(s.scroll_padding.bottom, self.size.height),
-                left: crate::scroll::padding_px(s.scroll_padding.left, self.size.width),
+                top: crate::scroll::padding_px(s.scroll_padding.top.clone(), self.size.height),
+                right: crate::scroll::padding_px(s.scroll_padding.right.clone(), self.size.width),
+                bottom: crate::scroll::padding_px(
+                    s.scroll_padding.bottom.clone(),
+                    self.size.height,
+                ),
+                left: crate::scroll::padding_px(s.scroll_padding.left.clone(), self.size.width),
             })
     }
 

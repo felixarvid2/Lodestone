@@ -42,7 +42,7 @@ fn px(v: f32) -> LengthPercentageAuto {
 
 fn calc_of(v: LengthPercentageAuto) -> Calc {
     match v {
-        LengthPercentageAuto::Calc(c) => c,
+        LengthPercentageAuto::Calc(c) => *c,
         other => panic!("expected a Calc, got {other:?}"),
     }
 }
@@ -730,4 +730,40 @@ fn nested_round_family_is_bounded() {
         one(&format!("line-height: round({many})")).line_height,
         LineHeight::Normal
     );
+}
+
+/// A computed `calc()` is stored out of line, so a length slot of a style is 16 bytes, not the
+/// 80 of a full [`Calc`] (`docs/design/STYLE_SIZE.md`). Printed with `--nocapture`.
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn length_values_keep_calc_out_of_line() {
+    use std::mem::size_of;
+    assert_eq!(size_of::<LengthPercentage>(), 16);
+    assert_eq!(size_of::<LengthPercentageAuto>(), 16);
+    println!(
+        "size_of::<ComputedStyle>() = {}",
+        size_of::<ComputedStyle>()
+    );
+}
+
+/// Equality of a `calc()` value is by value, not by pointer.
+#[test]
+fn calc_values_compare_by_value() {
+    let c = Calc {
+        value: Linear {
+            px: 10.0,
+            percent: 50.0,
+        },
+        ..Default::default()
+    };
+    assert_eq!(LengthPercentage::calc(c), LengthPercentage::calc(c));
+    assert_eq!(LengthPercentageAuto::calc(c), LengthPercentageAuto::calc(c));
+    let other = Calc {
+        value: Linear {
+            px: 11.0,
+            percent: 50.0,
+        },
+        ..Default::default()
+    };
+    assert_ne!(LengthPercentage::calc(c), LengthPercentage::calc(other));
 }

@@ -629,20 +629,20 @@ fn geometry(
     let is_root = !matches!(flow, Flow::Normal);
     let h = horizontal(style, cb, flow, intr);
     let cbw = cb.width;
-    let pt = resolve_lp(style.padding.top, cbw);
-    let pb = resolve_lp(style.padding.bottom, cbw);
+    let pt = resolve_lp(&style.padding.top, cbw);
+    let pb = resolve_lp(&style.padding.bottom, cbw);
     let bt = non_negative(style.border_width.top);
     let bb = non_negative(style.border_width.bottom);
     let (mt, mb) = match flow {
         Flow::Abs(a) => a.margin_v,
         Flow::Cell { .. } => (0.0, 0.0),
         _ => (
-            resolve_margin(style.margin.top, cbw).unwrap_or(0.0),
-            resolve_margin(style.margin.bottom, cbw).unwrap_or(0.0),
+            resolve_margin(&style.margin.top, cbw).unwrap_or(0.0),
+            resolve_margin(&style.margin.bottom, cbw).unwrap_or(0.0),
         ),
     };
     let vedges = pt + pb + bt + bb;
-    let hsize = |v| content_size(v, cb.height, vedges, style.box_sizing);
+    let hsize = |v: &LengthPercentageAuto| content_size(v, cb.height, vedges, style.box_sizing);
     // `stretch` / `stretch()` on the block axis (CSS Box Sizing 3 §3.2, 4 §4.2): the stretch-fit
     // inner size is the argument (or the containing block's height) minus the margins, border and
     // padding, floored at zero. A margin that would be adjoining to the parent's (see [`Adjoin`])
@@ -654,14 +654,14 @@ fn geometry(
         flow,
         Flow::Normal | Flow::Root | Flow::Float { .. } | Flow::Table { .. }
     );
-    let stretch = |kw: SizeKeyword| -> Option<f32> {
+    let stretch = |kw: &SizeKeyword| -> Option<f32> {
         if !block_flow {
             return None;
         }
-        let base = match kw {
+        let base = match *kw {
             SizeKeyword::Stretch => cb.height?,
-            SizeKeyword::StretchLp(l) => {
-                content_size(lp_to_lpa(l), cb.height, 0.0, BoxSizing::ContentBox)?
+            SizeKeyword::StretchLp(ref l) => {
+                content_size(&lp_to_lpa(l), cb.height, 0.0, BoxSizing::ContentBox)?
             }
             _ => return None,
         };
@@ -671,11 +671,11 @@ fn geometry(
     };
     let k = &style.size_keywords;
     // min/max-height (§10.7): a percentage of an indefinite height is none / 0.
-    let min_h = stretch(k.min_height).unwrap_or_else(|| {
-        content_min_size(style.min_height, cb.height, vedges, style.box_sizing).unwrap_or(0.0)
+    let min_h = stretch(&k.min_height).unwrap_or_else(|| {
+        content_min_size(&style.min_height, cb.height, vedges, style.box_sizing).unwrap_or(0.0)
     });
-    let max_h = stretch(k.max_height).or_else(|| hsize(style.max_height));
-    let hsize = |v: LengthPercentageAuto| stretch(k.height).or_else(|| hsize(v));
+    let max_h = stretch(&k.max_height).or_else(|| hsize(&style.max_height));
+    let hsize = |v: &LengthPercentageAuto| stretch(&k.height).or_else(|| hsize(v));
     let is_flex = matches!(style.display, Display::Flex | Display::InlineFlex);
     let is_grid = style.is_grid_layout();
     let is_table = style.display.is_table();
@@ -700,9 +700,9 @@ fn geometry(
         mb,
         min_h,
         max_h,
-        height_kw: k.height,
-        min_h_kw: k.min_height,
-        max_h_kw: k.max_height,
+        height_kw: k.height.clone(),
+        min_h_kw: k.min_height.clone(),
+        max_h_kw: k.max_height.clone(),
         keyword_block,
         specified_height: None,
         is_flex,
@@ -719,7 +719,7 @@ fn geometry(
     g.table_height = match flow {
         Flow::Flex { height, .. } => height,
         Flow::Abs(a) => a.height,
-        _ => hsize(style.height),
+        _ => hsize(&style.height.clone()),
     };
     g.specified_height = match flow {
         _ if g.is_table || matches!(flow, Flow::Cell { .. }) => None,
@@ -727,7 +727,7 @@ fn geometry(
             height: Some(h), ..
         } => Some(non_negative(h)),
         Flow::Abs(a) => a.height,
-        _ => hsize(style.height).map(|h| g.clamp_h(h)),
+        _ => hsize(&style.height.clone()).map(|h| g.clamp_h(h)),
     };
     if let Some(r) = style.aspect_ratio
         && g.specified_height.is_none()
@@ -962,31 +962,31 @@ pub(crate) struct BlockLayout<'a, T> {
         std::cell::RefCell<std::collections::HashMap<usize, std::rc::Rc<TableMetrics>>>,
 }
 
-pub(crate) fn resolve_lp(v: LengthPercentage, base: f32) -> f32 {
-    match v {
+pub(crate) fn resolve_lp(v: &LengthPercentage, base: f32) -> f32 {
+    match *v {
         LengthPercentage::Px(px) => non_negative(px),
         LengthPercentage::Percent(p) => non_negative(p / 100.0 * base),
-        LengthPercentage::Calc(c) => non_negative(c.resolve(base)),
+        LengthPercentage::Calc(ref c) => non_negative(c.resolve(base)),
     }
 }
 
 /// Margins: auto resolves to `None` (decided by the caller), percentages
 /// against the containing block width; negative values are allowed.
-pub(crate) fn resolve_margin(v: LengthPercentageAuto, base: f32) -> Option<f32> {
-    match v {
+pub(crate) fn resolve_margin(v: &LengthPercentageAuto, base: f32) -> Option<f32> {
+    match *v {
         LengthPercentageAuto::Px(px) => Some(finite(px)),
         LengthPercentageAuto::Percent(p) => Some(finite(p / 100.0 * base)),
-        LengthPercentageAuto::Calc(c) => Some(finite(c.resolve(base))),
+        LengthPercentageAuto::Calc(ref c) => Some(finite(c.resolve(base))),
         LengthPercentageAuto::Auto => None,
     }
 }
 
-pub(crate) fn resolve_size(v: LengthPercentageAuto, base: Option<f32>) -> Option<f32> {
-    match v {
+pub(crate) fn resolve_size(v: &LengthPercentageAuto, base: Option<f32>) -> Option<f32> {
+    match *v {
         LengthPercentageAuto::Px(px) => Some(non_negative(px)),
         LengthPercentageAuto::Percent(p) => base.map(|b| non_negative(p / 100.0 * b)),
         // Like a percentage, a calc() with one is `auto` when the basis is unknown.
-        LengthPercentageAuto::Calc(c) => base.map(|b| non_negative(c.resolve(b))),
+        LengthPercentageAuto::Calc(ref c) => base.map(|b| non_negative(c.resolve(b))),
         LengthPercentageAuto::Auto => None,
     }
 }
@@ -1009,7 +1009,7 @@ struct Horizontal {
 /// unknown basis counts as 0 (so `calc(5em - 0%)` is still 5em; CSS Sizing 3 §5.2.1).
 #[inline(never)]
 pub(crate) fn content_min_size(
-    v: LengthPercentageAuto,
+    v: &LengthPercentageAuto,
     base: Option<f32>,
     edges: f32,
     sizing: BoxSizing,
@@ -1018,7 +1018,7 @@ pub(crate) fn content_min_size(
 }
 
 pub(crate) fn content_size(
-    v: LengthPercentageAuto,
+    v: &LengthPercentageAuto,
     base: Option<f32>,
     edges: f32,
     sizing: BoxSizing,
@@ -1031,11 +1031,11 @@ pub(crate) fn content_size(
 }
 
 /// `lp` as a [`LengthPercentageAuto`], for the shared size resolution.
-pub(crate) fn lp_to_lpa(v: LengthPercentage) -> LengthPercentageAuto {
-    match v {
+pub(crate) fn lp_to_lpa(v: &LengthPercentage) -> LengthPercentageAuto {
+    match *v {
         LengthPercentage::Px(p) => LengthPercentageAuto::Px(p),
         LengthPercentage::Percent(p) => LengthPercentageAuto::Percent(p),
-        LengthPercentage::Calc(c) => LengthPercentageAuto::Calc(c),
+        LengthPercentage::Calc(ref c) => LengthPercentageAuto::Calc(c.clone()),
     }
 }
 
@@ -1045,7 +1045,7 @@ pub(crate) fn lp_to_lpa(v: LengthPercentage) -> LengthPercentageAuto {
 /// for `fit-content`; without one (intrinsic contributions) it and `fit-content(%)` against an
 /// unknown `base` act as `auto` (`None`).
 pub(crate) fn keyword_width(
-    kw: SizeKeyword,
+    kw: &SizeKeyword,
     c: Intrinsic,
     avail: Option<f32>,
     base: Option<f32>,
@@ -1053,16 +1053,18 @@ pub(crate) fn keyword_width(
     sizing: BoxSizing,
 ) -> Option<f32> {
     let fit = |limit: f32| finite(c.max.min(c.min.max(limit)));
-    match kw {
+    match *kw {
         SizeKeyword::None => None,
         SizeKeyword::MinContent => Some(c.min),
         SizeKeyword::MaxContent => Some(c.max),
         SizeKeyword::FitContent => avail.map(fit),
         // A percentage of an unknown base (an intrinsic contribution) counts 0, so the result is
         // the min-content width (CSS Box Sizing 3 §5.2.1).
-        SizeKeyword::FitContentLp(l) => Some(fit(
-            content_size(lp_to_lpa(l), base, edges, sizing).unwrap_or(0.0)
-        )),
+        SizeKeyword::FitContentLp(ref l) => {
+            Some(fit(
+                content_size(&lp_to_lpa(l), base, edges, sizing).unwrap_or(0.0)
+            ))
+        }
         // The block-axis stretch keywords are never an inline-axis `width` keyword (the parser
         // rejects `width: stretch` and `width: stretch(...)`), so they act as `auto` here.
         SizeKeyword::Stretch | SizeKeyword::StretchLp(_) => None,
@@ -1085,19 +1087,19 @@ pub(crate) fn width_sizes(
     avail: Option<f32>,
     c: Option<Intrinsic>,
 ) -> WidthSizes {
-    let one = |v: LengthPercentageAuto, kw: SizeKeyword| match (kw, c) {
-        (SizeKeyword::None, _) => content_size(v, base, edges, style.box_sizing),
+    let one = |v: LengthPercentageAuto, kw: &SizeKeyword| match (kw, c) {
+        (SizeKeyword::None, _) => content_size(&v, base, edges, style.box_sizing),
         (kw, Some(c)) => keyword_width(kw, c, avail, base, edges, style.box_sizing),
         (_, None) => None,
     };
     let k = &style.size_keywords;
     WidthSizes {
-        width: one(style.width, k.width),
-        min: match (k.min_width, style.min_width) {
-            (SizeKeyword::None, v) => content_min_size(v, base, edges, style.box_sizing),
+        width: one(style.width.clone(), &k.width),
+        min: match (&k.min_width, style.min_width.clone()) {
+            (SizeKeyword::None, v) => content_min_size(&v, base, edges, style.box_sizing),
             (kw, v) => one(v, kw),
         },
-        max: one(style.max_width, k.max_width),
+        max: one(style.max_width.clone(), &k.max_width),
     }
 }
 
@@ -1111,8 +1113,8 @@ pub(crate) fn size_limits(
     base: Option<f32>,
     edges: f32,
 ) -> (f32, f32) {
-    let lo = content_min_size(min, base, edges, style.box_sizing).unwrap_or(0.0);
-    let hi = content_size(max, base, edges, style.box_sizing).unwrap_or(MAX_COORD);
+    let lo = content_min_size(&min, base, edges, style.box_sizing).unwrap_or(0.0);
+    let hi = content_size(&max, base, edges, style.box_sizing).unwrap_or(MAX_COORD);
     (lo, hi)
 }
 
@@ -1124,8 +1126,8 @@ pub(crate) fn clamp_size(v: f32, (lo, hi): (f32, f32)) -> f32 {
 
 /// Horizontal padding plus border of a box (percentages against `cbw`).
 pub(crate) fn horizontal_edges(style: &ComputedStyle, cbw: f32) -> f32 {
-    resolve_lp(style.padding.left, cbw)
-        + resolve_lp(style.padding.right, cbw)
+    resolve_lp(&style.padding.left, cbw)
+        + resolve_lp(&style.padding.right, cbw)
         + non_negative(style.border_width.left)
         + non_negative(style.border_width.right)
 }
@@ -1198,20 +1200,20 @@ fn horizontal(
 ) -> Horizontal {
     let cbw = cb.width;
     if let Flow::Atomic { width } | Flow::Flex { width, .. } | Flow::Float { width } = flow {
-        let pl = resolve_lp(style.padding.left, cbw);
+        let pl = resolve_lp(&style.padding.left, cbw);
         let bl = non_negative(style.border_width.left);
-        let ml = resolve_margin(style.margin.left, cbw).unwrap_or(0.0);
+        let ml = resolve_margin(&style.margin.left, cbw).unwrap_or(0.0);
         return Horizontal {
             content_x: finite(cb.x + ml + bl + pl),
             width: non_negative(width),
-            padding: (pl, resolve_lp(style.padding.right, cbw)),
+            padding: (pl, resolve_lp(&style.padding.right, cbw)),
             border: (bl, non_negative(style.border_width.right)),
-            margin: (ml, resolve_margin(style.margin.right, cbw).unwrap_or(0.0)),
+            margin: (ml, resolve_margin(&style.margin.right, cbw).unwrap_or(0.0)),
         };
     }
     if let Flow::Cell { width } = flow {
-        let pl = resolve_lp(style.padding.left, cbw);
-        let pr = resolve_lp(style.padding.right, cbw);
+        let pl = resolve_lp(&style.padding.left, cbw);
+        let pr = resolve_lp(&style.padding.right, cbw);
         let bl = non_negative(style.border_width.left);
         let br = non_negative(style.border_width.right);
         // A column narrower than the cell's padding and border (a `table-layout: fixed` column
@@ -1239,22 +1241,22 @@ fn horizontal(
         };
     }
     if let Flow::Abs(a) = flow {
-        let pl = resolve_lp(style.padding.left, cbw);
+        let pl = resolve_lp(&style.padding.left, cbw);
         let bl = non_negative(style.border_width.left);
         return Horizontal {
             content_x: finite(a.x + a.margin_h.0 + bl + pl),
             width: a.width,
-            padding: (pl, resolve_lp(style.padding.right, cbw)),
+            padding: (pl, resolve_lp(&style.padding.right, cbw)),
             border: (bl, non_negative(style.border_width.right)),
             margin: a.margin_h,
         };
     }
-    let pl = resolve_lp(style.padding.left, cbw);
-    let pr = resolve_lp(style.padding.right, cbw);
+    let pl = resolve_lp(&style.padding.left, cbw);
+    let pr = resolve_lp(&style.padding.right, cbw);
     let bl = non_negative(style.border_width.left);
     let br = non_negative(style.border_width.right);
-    let ml = resolve_margin(style.margin.left, cbw);
-    let mr = resolve_margin(style.margin.right, cbw);
+    let ml = resolve_margin(&style.margin.left, cbw);
+    let mr = resolve_margin(&style.margin.right, cbw);
     let edges = pl + pr + bl + br;
     // `fit-content` fills the space left by the margins (auto ones count 0).
     let avail = non_negative(cbw - edges - ml.unwrap_or(0.0) - mr.unwrap_or(0.0));
@@ -1343,8 +1345,8 @@ fn float_width<T: TextSystem>(
 ) -> f32 {
     let style = &child.style;
     let edges = horizontal_edges(style, cbw);
-    let margins = resolve_margin(style.margin.left, cbw).unwrap_or(0.0)
-        + resolve_margin(style.margin.right, cbw).unwrap_or(0.0);
+    let margins = resolve_margin(&style.margin.left, cbw).unwrap_or(0.0)
+        + resolve_margin(&style.margin.right, cbw).unwrap_or(0.0);
     let available = non_negative(cbw - margins - edges);
     let sizes = width_sizes(
         style,
@@ -1730,7 +1732,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         st: &mut Flowed<'b>,
     ) {
         let style = &b.style;
-        let gap = match style.column_gap {
+        let gap = match &style.column_gap {
             lode_css::Gap::Normal => non_negative(finite(style.font_size)),
             lode_css::Gap::Size(lp) => non_negative(resolve_lp(lp, g.h.width)),
         };
@@ -1892,7 +1894,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             // `clear` moves the box below the floats it clears (CSS 2.1 §9.5.2). Its
             // hypothetical top border edge is where it would be without `clear`: its top
             // margin collapses with the preceding margins in flow, but not around a float.
-            let mt = resolve_margin(child.style.margin.top, child_cb.width).unwrap_or(0.0);
+            let mt = resolve_margin(&child.style.margin.top, child_cb.width).unwrap_or(0.0);
             let hypothetical = if floated {
                 finite(st.cursor + st.pending.resolve() + mt)
             } else {
@@ -2055,8 +2057,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let used = if hi > lo { finite(hi - lo) } else { 0.0 };
         let style = &next.style;
         let (ml, mr) = (
-            resolve_margin(style.margin.left, cb.width).unwrap_or(0.0),
-            resolve_margin(style.margin.right, cb.width).unwrap_or(0.0),
+            resolve_margin(&style.margin.left, cb.width).unwrap_or(0.0),
+            resolve_margin(&style.margin.right, cb.width).unwrap_or(0.0),
         );
         let margins = ml + mr;
         let w = float_width(self, next, cb.width, cb.height)
@@ -2086,8 +2088,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let floats = self.floats.borrow();
         let edges = horizontal_edges(style, cb.width);
         let (ml, mr) = (
-            resolve_margin(style.margin.left, cb.width).unwrap_or(0.0),
-            resolve_margin(style.margin.right, cb.width).unwrap_or(0.0),
+            resolve_margin(&style.margin.left, cb.width).unwrap_or(0.0),
+            resolve_margin(&style.margin.right, cb.width).unwrap_or(0.0),
         );
         let margins = ml + mr;
         let sizes = width_sizes(style, Some(cb.width), edges, None, None);
@@ -2564,25 +2566,31 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let node = p.node;
         let style = &node.style;
         let (cbw, cbh) = (non_negative(cb.width), non_negative(cb.height));
-        let pl = resolve_lp(style.padding.left, cbw);
-        let pr = resolve_lp(style.padding.right, cbw);
-        let pt = resolve_lp(style.padding.top, cbw);
-        let pb = resolve_lp(style.padding.bottom, cbw);
+        let pl = resolve_lp(&style.padding.left, cbw);
+        let pr = resolve_lp(&style.padding.right, cbw);
+        let pt = resolve_lp(&style.padding.top, cbw);
+        let pb = resolve_lp(&style.padding.bottom, cbw);
         let bw = style.border_width;
         let hedges = pl + pr + non_negative(bw.left) + non_negative(bw.right);
         let vedges = pt + pb + non_negative(bw.top) + non_negative(bw.bottom);
-        let ml = resolve_margin(style.margin.left, cbw);
-        let mr = resolve_margin(style.margin.right, cbw);
-        let mt = resolve_margin(style.margin.top, cbw);
-        let mb = resolve_margin(style.margin.bottom, cbw);
+        let ml = resolve_margin(&style.margin.left, cbw);
+        let mr = resolve_margin(&style.margin.right, cbw);
+        let mt = resolve_margin(&style.margin.top, cbw);
+        let mb = resolve_margin(&style.margin.bottom, cbw);
         let inset = |v| resolve_inset(v, Some(cbw));
-        let (left, right) = (inset(style.inset.left), inset(style.inset.right));
+        let (left, right) = (
+            inset(&style.inset.left.clone()),
+            inset(&style.inset.right.clone()),
+        );
         let vinset = |v| resolve_inset(v, Some(cbh));
-        let (top, bottom) = (vinset(style.inset.top), vinset(style.inset.bottom));
+        let (top, bottom) = (
+            vinset(&style.inset.top.clone()),
+            vinset(&style.inset.bottom.clone()),
+        );
 
         // Horizontal (§10.3.7, with the §10.4 min/max re-runs).
         let wsz = |v| content_size(v, Some(cbw), hedges, style.box_sizing);
-        let intrinsic: Option<Intrinsic> = (wsz(style.width).is_none()
+        let intrinsic: Option<Intrinsic> = (wsz(&style.width).is_none()
             && !(left.is_some() && right.is_some()))
         .then(|| self.box_intrinsic(node));
         // Static left edge, relative to the containing block.
@@ -2640,18 +2648,18 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 (Some(l), Some(w), Some(_)) => (l, w, ml, mr),
             }
         };
-        let ratio_width = if wsz(style.width).is_none() && !(left.is_some() && right.is_some()) {
+        let ratio_width = if wsz(&style.width).is_none() && !(left.is_some() && right.is_some()) {
             crate::aspect::abs_width_from_height(style, hedges, vedges, cbh)
         } else {
             None
         };
-        let mut solved = solve_h(wsz(style.width).or(ratio_width));
-        if let Some(max) = wsz(style.max_width)
+        let mut solved = solve_h(wsz(&style.width).or(ratio_width));
+        if let Some(max) = wsz(&style.max_width)
             && solved.1 > max
         {
             solved = solve_h(Some(max));
         }
-        let min = wsz(style.min_width).unwrap_or(0.0);
+        let min = wsz(&style.min_width).unwrap_or(0.0);
         if solved.1 < min {
             solved = solve_h(Some(min));
         }
@@ -2668,14 +2676,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
 
         // Vertical (§10.6.4).
         let vsz = |v| content_size(v, Some(cbh), vedges, style.box_sizing);
-        let min_h = vsz(style.min_height).unwrap_or(0.0);
-        let max_h = vsz(style.max_height);
+        let min_h = vsz(&style.min_height).unwrap_or(0.0);
+        let max_h = vsz(&style.max_height);
         let clamp_h = |h: f32| finite(max_h.map_or(h, |m| h.min(m)).max(min_h));
         // A `height` keyword is a preferred size of its own (the content's block size, see
         // [`Geometry::keyword_height`]), not `auto`: it is not stretched between two offsets
         // and no `aspect-ratio` derives it.
         let height_kw = style.size_keywords.height.is_intrinsic();
-        let mut height = vsz(style.height).map(clamp_h);
+        let mut height = vsz(&style.height).map(clamp_h);
         // An auto height that is not stretched between two offsets follows from the used width.
         if height.is_none() && !height_kw && !(top.is_some() && bottom.is_some()) {
             height =
@@ -2765,11 +2773,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
 
 /// An inset (`top`/`right`/`bottom`/`left`) in px; `None` for `auto`, and for a percentage
 /// (or `calc()` with one) of an indefinite basis, which computes to `auto`.
-pub(crate) fn resolve_inset(v: LengthPercentageAuto, base: Option<f32>) -> Option<f32> {
-    match v {
+pub(crate) fn resolve_inset(v: &LengthPercentageAuto, base: Option<f32>) -> Option<f32> {
+    match *v {
         LengthPercentageAuto::Px(px) => Some(finite(px)),
         LengthPercentageAuto::Percent(p) => base.map(|b| finite(p / 100.0 * b)),
-        LengthPercentageAuto::Calc(c) => base.map(|b| finite(c.resolve(b))),
+        LengthPercentageAuto::Calc(ref c) => base.map(|b| finite(c.resolve(b))),
         LengthPercentageAuto::Auto => None,
     }
 }
@@ -2779,16 +2787,16 @@ pub(crate) fn resolve_inset(v: LengthPercentageAuto, base: Option<f32>) -> Optio
 /// that is indefinite). Both set: `left` wins (`direction` is always `ltr`) and `top` wins.
 /// Only one set: `right` moves the box by `-right`, `bottom` by `-bottom`.
 pub(crate) fn relative_offset(style: &ComputedStyle, cb: ContainingBlock) -> (f32, f32) {
-    inset_offset(style.inset, cb)
+    inset_offset(&style.inset, cb)
 }
 
 /// [`relative_offset`] for a bare `inset` (the resolved offsets a block hoisted out of
 /// `position: relative` inline content inherits from the inline elements around it).
 pub(crate) fn inset_offset(
-    inset: lode_css::Edges<LengthPercentageAuto>,
+    inset: &lode_css::Edges<LengthPercentageAuto>,
     cb: ContainingBlock,
 ) -> (f32, f32) {
-    let axis = |start: LengthPercentageAuto, end: LengthPercentageAuto, base: Option<f32>| match (
+    let axis = |start: &LengthPercentageAuto, end: &LengthPercentageAuto, base: Option<f32>| match (
         resolve_inset(start, base),
         resolve_inset(end, base),
     ) {
@@ -2797,8 +2805,8 @@ pub(crate) fn inset_offset(
         (None, None) => 0.0,
     };
     (
-        axis(inset.left, inset.right, Some(cb.width)),
-        axis(inset.top, inset.bottom, cb.height),
+        axis(&inset.left, &inset.right, Some(cb.width)),
+        axis(&inset.top, &inset.bottom, cb.height),
     )
 }
 
@@ -2813,7 +2821,7 @@ fn apply_inline_relative(
         return;
     };
     let (mut dx, mut dy) = (0.0f32, 0.0f32);
-    for &inset in insets {
+    for inset in insets {
         let (x, y) = inset_offset(inset, cb);
         dx = finite(dx + x);
         dy = finite(dy + y);

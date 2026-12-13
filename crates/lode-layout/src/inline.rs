@@ -227,7 +227,7 @@ fn layout_lines<T: TextSystem>(
             y,
             width,
             cb_height,
-            indent: resolve_indent(block_style.text_indent, width),
+            indent: resolve_indent(&block_style.text_indent, width),
             lines: Vec::new(),
             box_budget: &engine.inline_box_budget,
             range: (x, finite(x + width)),
@@ -464,11 +464,11 @@ fn layout_atomics<T: TextSystem>(
 
 /// `text-indent` in px against the block container's content width `base`; negative values are
 /// kept (unlike [`crate::block::resolve_lp`]).
-pub(crate) fn resolve_indent(v: LengthPercentage, base: f32) -> f32 {
-    finite(match v {
+pub(crate) fn resolve_indent(v: &LengthPercentage, base: f32) -> f32 {
+    finite(match *v {
         LengthPercentage::Px(px) => px,
         LengthPercentage::Percent(p) => p / 100.0 * base,
-        LengthPercentage::Calc(c) => c.resolve(base),
+        LengthPercentage::Calc(ref c) => c.resolve(base),
     })
 }
 
@@ -535,12 +535,12 @@ pub(crate) fn vertical_metrics<T: TextSystem>(text: &T, style: &ComputedStyle) -
 /// negative.
 pub(crate) fn edge_widths(style: &ComputedStyle, cbw: f32, flipped: bool) -> (f32, f32) {
     let margin = |m| resolve_margin(m, cbw).unwrap_or(0.0);
-    let start = resolve_lp(style.padding.left, cbw)
+    let start = resolve_lp(&style.padding.left, cbw)
         + non_negative(style.border_width.left)
-        + margin(style.margin.left);
-    let end = resolve_lp(style.padding.right, cbw)
+        + margin(&style.margin.left);
+    let end = resolve_lp(&style.padding.right, cbw)
         + non_negative(style.border_width.right)
-        + margin(style.margin.right);
+        + margin(&style.margin.right);
     if flipped {
         (finite(end), finite(start))
     } else {
@@ -601,8 +601,8 @@ fn atomic_width<T: TextSystem>(
         return crate::replaced::used_size(style, r.natural(), Some(cbw), cb_height).0;
     }
     let edges = horizontal_edges(style, cbw);
-    let margins = resolve_margin(style.margin.left, cbw).unwrap_or(0.0)
-        + resolve_margin(style.margin.right, cbw).unwrap_or(0.0);
+    let margins = resolve_margin(&style.margin.left, cbw).unwrap_or(0.0)
+        + resolve_margin(&style.margin.right, cbw).unwrap_or(0.0);
     let available = non_negative(cbw - margins - edges);
     // An intrinsic size keyword (CSS Box Sizing 3 §2.1) overrides the shrink-to-fit width.
     let sizes = width_sizes(
@@ -1715,10 +1715,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let m = self.text.metrics(f.font, f.size);
         let (ascent, descent) = (finite(m.ascent), finite(m.descent));
         let padding = EdgeSizes {
-            top: resolve_lp(s.padding.top, self.width),
-            right: resolve_lp(s.padding.right, self.width),
-            bottom: resolve_lp(s.padding.bottom, self.width),
-            left: resolve_lp(s.padding.left, self.width),
+            top: resolve_lp(&s.padding.top, self.width),
+            right: resolve_lp(&s.padding.right, self.width),
+            bottom: resolve_lp(&s.padding.bottom, self.width),
+            left: resolve_lp(&s.padding.left, self.width),
         };
         let border = EdgeSizes {
             top: non_negative(bw.top),
@@ -1727,7 +1727,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             left: if first { non_negative(bw.left) } else { 0.0 },
         };
         let margin_left = if first {
-            resolve_margin(s.margin.left, self.width).unwrap_or(0.0)
+            resolve_margin(&s.margin.left, self.width).unwrap_or(0.0)
         } else {
             0.0
         };
@@ -1813,11 +1813,11 @@ impl<T: TextSystem> InlineContext<'_, T> {
                                 (f.above, f.below) = (placed.above, placed.below);
                                 (f.ascent, f.descent, f.line_height) =
                                     (placed.above, placed.below, lh);
-                                (f, a.node.style.vertical_align)
+                                (f, a.node.style.vertical_align.clone())
                             }
                             _ => (self.item_font(*item), VerticalAlign::Baseline),
                         };
-                    let place = place_box(va, &own, stack.last().unwrap_or(&(strut, 0, 0.0)));
+                    let place = place_box(&va, &own, stack.last().unwrap_or(&(strut, 0, 0.0)));
                     let (frame, dy) = match place {
                         Place::Shift(frame, dy) => (frame, dy),
                         Place::Aligned(kind) => {
@@ -1849,7 +1849,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }
         let root_baseline = finite(self.y + above);
         for f in &mut frames {
-            f.baseline = match (f.top_bottom, f.extent) {
+            f.baseline = match (&f.top_bottom, f.extent) {
                 (Some(VerticalAlign::Top), Some((a, _))) => finite(self.y + a),
                 (Some(_), Some((_, b))) => finite(self.y + height - b),
                 _ => root_baseline,
@@ -1877,7 +1877,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         };
         let own = vertical_metrics(self.text, style);
         let parent = stack.last().copied().unwrap_or((self.cur_strut(), 0, 0.0));
-        match place_box(style.vertical_align, &own, &parent) {
+        match place_box(&style.vertical_align, &own, &parent) {
             Place::Shift(frame, dy) => (own, frame, dy),
             Place::Aligned(kind) => {
                 frames.push(Frame {
@@ -2262,7 +2262,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                         && let Some(os) = self.open_style(open)
                     {
                         let right = non_negative(os.border_width.right);
-                        let pad = resolve_lp(os.padding.right, self.width);
+                        let pad = resolve_lp(&os.padding.right, self.width);
                         b.border.right = right;
                         b.rect.width = finite(pen + pad + right - b.rect.x);
                     }
@@ -2359,7 +2359,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             {
                 // The fragment ends after its padding and border; the right margin stays
                 // outside its border box (as on the closing fragment).
-                let margin = resolve_margin(os.margin.right, self.width).unwrap_or(0.0);
+                let margin = resolve_margin(&os.margin.right, self.width).unwrap_or(0.0);
                 if let Some(b) = boxes.get_mut(slot) {
                     b.rect.width = finite(pen - margin - b.rect.x);
                     b.border.right = non_negative(os.border_width.right);
@@ -2380,7 +2380,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     continue;
                 };
                 let margin = |m| resolve_margin(m, self.width).unwrap_or(0.0);
-                let (ml, mr) = (margin(os.margin.left), margin(os.margin.right));
+                let (ml, mr) = (margin(&os.margin.left), margin(&os.margin.right));
                 let bw = os.border_width;
                 let (left, right);
                 if sp.rtl {
@@ -2526,7 +2526,7 @@ fn inline_outline(s: &ComputedStyle) -> Option<crate::InlineOutline> {
         offset: s.outline_offset,
         style: s.outline_style,
         color: s.outline_color,
-        radius: s.border_radius,
+        radius: s.border_radius.clone(),
     })
 }
 
@@ -2622,20 +2622,20 @@ const SUPER_SHIFT: f32 = 0.34;
 
 /// Where a box with metrics `own` and `vertical-align: va` goes inside `parent` (its font, frame
 /// and baseline offset in that frame). Offsets are y-down: positive lowers the box.
-fn place_box(va: VerticalAlign, own: &ItemFont, parent: &(ItemFont, usize, f32)) -> Place {
+fn place_box(va: &VerticalAlign, own: &ItemFont, parent: &(ItemFont, usize, f32)) -> Place {
     let (pf, frame, pdy) = parent;
-    let shift = match va {
-        VerticalAlign::Top | VerticalAlign::Bottom => return Place::Aligned(va),
+    let shift = match *va {
+        VerticalAlign::Top | VerticalAlign::Bottom => return Place::Aligned(va.clone()),
         VerticalAlign::Baseline => 0.0,
         VerticalAlign::Sub => pf.size * SUB_SHIFT,
         VerticalAlign::Super => -pf.size * SUPER_SHIFT,
         VerticalAlign::TextTop => own.ascent - pf.ascent,
         VerticalAlign::TextBottom => pf.descent - own.descent,
         VerticalAlign::Middle => -pf.x_height / 2.0 - (own.below - own.above) / 2.0,
-        VerticalAlign::Length(lp) => -match lp {
+        VerticalAlign::Length(ref lp) => -match *lp {
             LengthPercentage::Px(px) => px,
             LengthPercentage::Percent(p) => p / 100.0 * own.line_height,
-            LengthPercentage::Calc(c) => c.resolve(own.line_height),
+            LengthPercentage::Calc(ref c) => c.resolve(own.line_height),
         },
     };
     Place::Shift(*frame, finite(pdy + finite(shift)))

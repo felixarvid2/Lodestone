@@ -557,7 +557,7 @@ fn many_redeclared_variables_on_many_elements_are_bounded() {
     for l in leaves {
         // Either resolved (a 12-token value: invalid width, so auto) or over budget (auto too,
         // or the fallback): never a panic or a hang.
-        let w = st.get(l).unwrap().width;
+        let w = &st.get(l).unwrap().width.clone();
         assert!(
             matches!(w, LengthPercentageAuto::Auto | LengthPercentageAuto::Px(_)),
             "{w:?}"

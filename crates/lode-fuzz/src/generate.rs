@@ -1689,13 +1689,9 @@ pub fn csp(rng: &mut Rng) -> Vec<u8> {
 
 /// The style sheet of [`relayout_doc`] documents: a class per property that the incremental
 /// layout has to notice (text transforms, `white-space`, floats, `display: contents`, generated
-/// content, opacity, inline formatting, first-letter and first-line styles, `:lang()`), plus
-/// geometry that moves blocks around (margins, widths, positioning).
-///
-/// Known gap, left out until fixed: `content: attr(title)` keeps the old text when `title`
-/// changes (`attr_in_generated_content_follows_the_attribute` in
-/// `crates/lodestone/tests/incremental_relayout.rs`), so the generated content here reads no
-/// attribute.
+/// content, `attr()` in generated content, opacity, inline formatting, first-letter and
+/// first-line styles, `:lang()`), plus geometry that moves blocks around (margins, widths,
+/// positioning).
 pub const RELAYOUT_CSS: &str = "
 body { margin: 2px; line-height: 1.3; font-size: 14px }
 p { margin: 1.1px 0 -0.4px }
@@ -1709,9 +1705,12 @@ li { margin: 0.5px 0 }
 .dc { display: contents } .ib { display: inline-block; width: 41px } .il { display: inline }
 .blk { display: block } .none { display: none } .li { display: list-item }
 .op { opacity: .5 } .op0 { opacity: 0 }
+[title]::after { content: attr(title) } li[title]::marker { content: attr(title) \". \" }
 .bef::before { content: \"B \" } .aft::after { content: \" A\" }
 .q::before { content: open-quote } .q::after { content: close-quote }
 .cnt { counter-increment: n } .cnt::before { content: counter(n) \". \" }
+.at::after { content: \" \" attr(title) } .atc::before { content: attr(class) \" \" }
+.atl::after { content: \"/\" attr(lang) } .atm::marker { content: attr(title) \") \" }
 .big { font-size: 19px } .sm { font-size: 11.5px } .ls { letter-spacing: 1.5px }
 .ws { word-spacing: 3.25px } .ti { text-indent: 7.5px } .ctr { text-align: center }
 .jus { text-align: justify } .rtl { direction: rtl } .hy { hyphens: auto }
@@ -1728,6 +1727,7 @@ pub const RELAYOUT_CLASSES: &[&str] = &[
     "up", "cap", "low", "fw", "pre", "pw", "nw", "pl", "bs", "fl", "fr", "clr", "dc", "ib", "il",
     "blk", "none", "li", "op", "op0", "bef", "aft", "q", "cnt", "big", "sm", "ls", "ws", "ti",
     "ctr", "jus", "rtl", "hy", "pad", "w", "nar", "mb", "abs", "rel", "flt", "fln", "ul", "sh",
+    "at", "atc", "atl", "atm",
 ];
 
 /// Words for [`relayout_text`]: case mappings that depend on the language or change the length

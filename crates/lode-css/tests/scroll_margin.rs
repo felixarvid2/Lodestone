@@ -66,10 +66,10 @@ fn margins(s: &ComputedStyle) -> [f32; 4] {
 
 fn paddings(s: &ComputedStyle) -> [LengthPercentageAuto; 4] {
     [
-        s.scroll_padding.top,
-        s.scroll_padding.right,
-        s.scroll_padding.bottom,
-        s.scroll_padding.left,
+        s.scroll_padding.top.clone(),
+        s.scroll_padding.right.clone(),
+        s.scroll_padding.bottom.clone(),
+        s.scroll_padding.left.clone(),
     ]
 }
 
@@ -106,7 +106,7 @@ fn shorthand_expands_to_the_four_sides() {
     );
     assert_eq!(
         paddings(&p_style("scroll-padding: 1px")),
-        [LengthPercentageAuto::Px(1.0); 4]
+        [const { LengthPercentageAuto::Px(1.0) }; 4]
     );
     assert_eq!(
         paddings(&p_style("scroll-padding: 1px 10%")),
@@ -174,7 +174,7 @@ fn scroll_padding_is_not_negative() {
     // `auto` and `0` are accepted and distinct.
     assert_eq!(
         paddings(&p_style("scroll-padding: 0")),
-        [LengthPercentageAuto::Px(0.0); 4]
+        [const { LengthPercentageAuto::Px(0.0) }; 4]
     );
     assert_eq!(p_style("scroll-padding: auto").scroll_padding.top, AUTO);
 }
@@ -203,7 +203,7 @@ fn invalid_values_are_dropped() {
         let (p, _, _) = compute(&format!("div {{ scroll-padding: 7px; {bad} }}"));
         assert_eq!(
             paddings(&p),
-            [LengthPercentageAuto::Px(7.0); 4],
+            [const { LengthPercentageAuto::Px(7.0) }; 4],
             "{bad} is invalid"
         );
     }
@@ -277,7 +277,10 @@ fn not_inherited() {
          span { scroll-margin: inherit; scroll-padding: inherit }",
     );
     assert_eq!(margins(&span), [6.0; 4]);
-    assert_eq!(paddings(&span), [LengthPercentageAuto::Px(6.0); 4]);
+    assert_eq!(
+        paddings(&span),
+        [const { LengthPercentageAuto::Px(6.0) }; 4]
+    );
 }
 
 #[test]

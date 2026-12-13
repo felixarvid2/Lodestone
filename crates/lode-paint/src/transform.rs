@@ -188,11 +188,11 @@ impl Matrix {
     }
 }
 
-fn resolve(lp: LengthPercentage, base: f32) -> f64 {
-    f64::from(match lp {
+fn resolve(lp: &LengthPercentage, base: f32) -> f64 {
+    f64::from(match *lp {
         LengthPercentage::Px(v) => v,
         LengthPercentage::Percent(p) => p / 100.0 * base,
-        LengthPercentage::Calc(c) => c.resolve(base),
+        LengthPercentage::Calc(ref c) => c.resolve(base),
     })
 }
 
@@ -200,7 +200,9 @@ fn resolve(lp: LengthPercentage, base: f32) -> f64 {
 pub fn function_matrix(f: &TransformFunction, w: f32, h: f32) -> Matrix {
     match *f {
         TransformFunction::Matrix(m) => Matrix::from_f32(m),
-        TransformFunction::Translate(x, y) => Matrix::translate(resolve(x, w), resolve(y, h)),
+        TransformFunction::Translate(ref x, ref y) => {
+            Matrix::translate(resolve(x, w), resolve(y, h))
+        }
         TransformFunction::Scale(x, y) => Matrix::scale(f64::from(x), f64::from(y)),
         TransformFunction::Rotate(a) => Matrix::rotate(f64::from(a)),
         TransformFunction::Skew(x, y) => Matrix::skew(f64::from(x), f64::from(y)),
@@ -217,8 +219,8 @@ pub fn box_matrix(style: &ComputedStyle, border_box: Rect) -> Option<Matrix> {
     for f in &style.transform {
         m = m.compose(function_matrix(f, w, h));
     }
-    let ox = f64::from(border_box.x) + resolve(style.transform_origin.x, w);
-    let oy = f64::from(border_box.y) + resolve(style.transform_origin.y, h);
+    let ox = f64::from(border_box.x) + resolve(&style.transform_origin.x, w);
+    let oy = f64::from(border_box.y) + resolve(&style.transform_origin.y, h);
     let full = Matrix::translate(ox, oy)
         .compose(m)
         .compose(Matrix::translate(-ox, -oy));

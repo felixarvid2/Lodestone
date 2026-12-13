@@ -137,12 +137,12 @@ pub struct Edges<T> {
     pub left: T,
 }
 
-impl<T: Copy> Edges<T> {
+impl<T: Clone> Edges<T> {
     pub fn all(v: T) -> Self {
         Edges {
-            top: v,
-            right: v,
-            bottom: v,
+            top: v.clone(),
+            right: v.clone(),
+            bottom: v.clone(),
             left: v,
         }
     }
@@ -150,17 +150,28 @@ impl<T: Copy> Edges<T> {
 
 /// A computed length that may still be a percentage (resolved against the
 /// containing block during layout). `em`, `rem`, `vw` etc. are already resolved to px.
-#[derive(Copy, Clone, Debug, PartialEq)]
+///
+/// 16 bytes: the rare `calc()` is stored out of line, so the many length slots of a
+/// [`ComputedStyle`] stay small (`docs/design/STYLE_SIZE.md`). Equality compares by value.
+#[derive(Clone, Debug, PartialEq)]
 pub enum LengthPercentage {
     Px(f32),
     Percent(f32),
-    /// A `calc()` / `min()` / `max()` / `clamp()` mixing px and percentages.
-    Calc(Calc),
+    /// A `calc()` / `min()` / `max()` / `clamp()` mixing px and percentages. Shared, so a
+    /// clone of a style does not copy it.
+    Calc(Arc<Calc>),
+}
+
+impl LengthPercentage {
+    /// A `calc()` value.
+    pub fn calc(c: Calc) -> Self {
+        LengthPercentage::Calc(Arc::new(c))
+    }
 }
 
 /// The computed radii of one corner (CSS Backgrounds 3 §5.1). Percentages are of the border
 /// box width (`horizontal`) and height (`vertical`); both are non-negative.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CornerRadius {
     pub horizontal: LengthPercentage,
     pub vertical: LengthPercentage,
@@ -174,7 +185,7 @@ impl CornerRadius {
 }
 
 /// The four computed corner radii (`border-radius`), before overlap scaling (§5.5).
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BorderRadius {
     pub top_left: CornerRadius,
     pub top_right: CornerRadius,
@@ -191,13 +202,21 @@ impl BorderRadius {
     };
 }
 
-#[derive(Copy, Clone, Debug, PartialEq)]
+/// Like [`LengthPercentage`], 16 bytes with the `calc()` out of line.
+#[derive(Clone, Debug, PartialEq)]
 pub enum LengthPercentageAuto {
     Px(f32),
     Percent(f32),
     /// See [`LengthPercentage::Calc`].
-    Calc(Calc),
+    Calc(Arc<Calc>),
     Auto,
+}
+
+impl LengthPercentageAuto {
+    /// A `calc()` value.
+    pub fn calc(c: Calc) -> Self {
+        LengthPercentageAuto::Calc(Arc::new(c))
+    }
 }
 
 /// An intrinsic sizing keyword on `width`, `min-width` or `max-width` (CSS Box Sizing 3 §2.1,
@@ -205,7 +224,7 @@ pub enum LengthPercentageAuto {
 /// `max-width` field of [`ComputedStyle`] is `Auto` while one is set. On `height`, `min-height`
 /// and `max-height` (the block axis) every keyword is stored too, and the layout that decides a
 /// block's size applies it (see [`SizeKeyword::is_intrinsic`]).
-#[derive(Copy, Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub enum SizeKeyword {
     /// No keyword: the length-percentage field applies.
     #[default]
@@ -228,7 +247,7 @@ pub enum SizeKeyword {
 impl SizeKeyword {
     /// Whether this is one of the `min-content`, `max-content`, `fit-content` and
     /// `fit-content(<length-percentage>)` keywords.
-    pub fn is_intrinsic(self) -> bool {
+    pub fn is_intrinsic(&self) -> bool {
         matches!(
             self,
             SizeKeyword::MinContent
@@ -240,7 +259,7 @@ impl SizeKeyword {
 }
 
 /// The width keywords of a box (see [`SizeKeyword`]).
-#[derive(Copy, Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct SizeKeywords {
     pub width: SizeKeyword,
     pub min_width: SizeKeyword,
@@ -455,7 +474,7 @@ pub enum AlignContent {
 }
 
 /// `row-gap` / `column-gap` (CSS Box Alignment 3 §8). `normal` is 0 in a flex container.
-#[derive(Copy, Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub enum Gap {
     #[default]
     Normal,
@@ -465,7 +484,7 @@ pub enum Gap {
 }
 
 /// One track breadth of a grid track size (CSS Grid 1 §7.2.3).
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum TrackBreadth {
     /// A length or percentage (a percentage of an indefinite size behaves as `auto`).
     Length(LengthPercentage),
@@ -479,7 +498,7 @@ pub enum TrackBreadth {
 /// A computed grid track size: `min` and `max` are the two arguments of `minmax()`. A single
 /// length is `minmax(len, len)`, `auto` is `minmax(auto, auto)`, `min-content` and `max-content`
 /// repeat, and `<flex>` is `minmax(auto, <flex>)`. `fit-content()` is not supported (invalid).
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TrackSize {
     pub min: TrackBreadth,
     pub max: TrackBreadth,
@@ -650,7 +669,7 @@ pub struct GridLanesDirection {
 /// same height" when an auto-placed item of a `grid-lanes` container chooses its lane. Not
 /// inherited. Layout reads it in column lanes only for now (row lanes tie by position only
 /// until part 5d-3b).
-#[derive(Copy, Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub enum FitTolerance {
     /// `normal`: a used value of 1em (the container's own font size).
     #[default]
@@ -727,7 +746,7 @@ pub enum AlignItems {
 
 /// The computed `flex-basis` (CSS Flexbox 1 §7.2.3). `min-content`, `max-content`,
 /// `fit-content` and `stretch` are not supported (invalid).
-#[derive(Copy, Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub enum FlexBasis {
     /// Use the item's `width` / `height`, else its content size.
     #[default]
@@ -1013,7 +1032,7 @@ pub enum UnicodeBidi {
 /// `vertical-align` (CSS 2.1 §10.8.1; not inherited). `Length` is the computed
 /// `<length>` / `<percentage>` (a percentage is of the element's own `line-height`), raising the
 /// box when positive and lowering it when negative.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum VerticalAlign {
     Baseline,
     Sub,
@@ -1636,7 +1655,7 @@ pub const MAX_TEXT_DECORATIONS: usize = 8;
 /// One computed 2D transform function (CSS Transforms 1 §10); `translate*()` lengths may still
 /// be percentages of the border box, angles are degrees. `translateX()`, `scaleX()`, `skewX()`
 /// and the like compute to the two-axis forms with the other axis neutral.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum TransformFunction {
     /// `matrix(a, b, c, d, e, f)`: `x' = a*x + c*y + e`, `y' = b*x + d*y + f`.
     Matrix([f32; 6]),
@@ -1650,7 +1669,7 @@ pub enum TransformFunction {
 
 /// The computed `transform-origin` (x, y) relative to the border box's top-left corner. The z
 /// component is accepted by the parser and dropped (2D only).
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TransformOrigin {
     pub x: LengthPercentage,
     pub y: LengthPercentage,
@@ -1676,7 +1695,7 @@ pub enum GeometryBox {
 
 /// A `<shape-radius>` of `circle()` / `ellipse()` (CSS Shapes 1 §3.1). A percentage is of the
 /// reference box (see the paint stage for the basis).
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ShapeRadius {
     Length(LengthPercentage),
     ClosestSide,
@@ -1870,7 +1889,7 @@ pub enum BorderImageSlice {
 }
 
 /// One `border-image-width` side (CSS Backgrounds 3 §6.3).
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum BorderImageWidth {
     /// A multiple of the side's `border-width`.
     Number(f32),
@@ -1918,7 +1937,7 @@ static INITIAL_BORDER_IMAGE: BorderImage = BorderImage {
     source: None,
     slice: [BorderImageSlice::Percent(100.0); 4],
     fill: false,
-    width: [BorderImageWidth::Number(1.0); 4],
+    width: [const { BorderImageWidth::Number(1.0) }; 4],
     outset: [BorderImageOutset::Number(0.0); 4],
     repeat: [BorderImageRepeat::Stretch; 2],
 };
@@ -2869,7 +2888,7 @@ impl ComputedStyle {
             border_collapse: parent.border_collapse,
             caption_side: parent.caption_side,
             empty_cells: parent.empty_cells,
-            text_indent: parent.text_indent,
+            text_indent: parent.text_indent.clone(),
             list_style_type: parent.list_style_type.clone(),
             list_style_position: parent.list_style_position,
             quotes: parent.quotes.clone(),
@@ -3190,7 +3209,7 @@ impl StyledDocument {
                     s.text_underline_position = fl.text_underline_position
                 }
                 Prop::TextShadow => s.text_shadow = fl.text_shadow.clone(),
-                Prop::VerticalAlign => s.vertical_align = fl.vertical_align,
+                Prop::VerticalAlign => s.vertical_align = fl.vertical_align.clone(),
                 Prop::TextDecorationLine
                 | Prop::TextDecorationColor
                 | Prop::TextDecorationStyle
@@ -3204,14 +3223,14 @@ impl StyledDocument {
                 | Prop::BackgroundAttachment
                 | Prop::BackgroundPositionX
                 | Prop::BackgroundPositionY => background = true,
-                Prop::MarginTop => s.margin.top = fl.margin.top,
-                Prop::MarginRight => s.margin.right = fl.margin.right,
-                Prop::MarginBottom => s.margin.bottom = fl.margin.bottom,
-                Prop::MarginLeft => s.margin.left = fl.margin.left,
-                Prop::PaddingTop => s.padding.top = fl.padding.top,
-                Prop::PaddingRight => s.padding.right = fl.padding.right,
-                Prop::PaddingBottom => s.padding.bottom = fl.padding.bottom,
-                Prop::PaddingLeft => s.padding.left = fl.padding.left,
+                Prop::MarginTop => s.margin.top = fl.margin.top.clone(),
+                Prop::MarginRight => s.margin.right = fl.margin.right.clone(),
+                Prop::MarginBottom => s.margin.bottom = fl.margin.bottom.clone(),
+                Prop::MarginLeft => s.margin.left = fl.margin.left.clone(),
+                Prop::PaddingTop => s.padding.top = fl.padding.top.clone(),
+                Prop::PaddingRight => s.padding.right = fl.padding.right.clone(),
+                Prop::PaddingBottom => s.padding.bottom = fl.padding.bottom.clone(),
+                Prop::PaddingLeft => s.padding.left = fl.padding.left.clone(),
                 Prop::BorderTopWidth => s.border_width.top = fl.border_width.top,
                 Prop::BorderRightWidth => s.border_width.right = fl.border_width.right,
                 Prop::BorderBottomWidth => s.border_width.bottom = fl.border_width.bottom,
@@ -3224,15 +3243,17 @@ impl StyledDocument {
                 Prop::BorderRightColor => s.border_color.right = fl.border_color.right,
                 Prop::BorderBottomColor => s.border_color.bottom = fl.border_color.bottom,
                 Prop::BorderLeftColor => s.border_color.left = fl.border_color.left,
-                Prop::BorderTopLeftRadius => s.border_radius.top_left = fl.border_radius.top_left,
+                Prop::BorderTopLeftRadius => {
+                    s.border_radius.top_left = fl.border_radius.top_left.clone()
+                }
                 Prop::BorderTopRightRadius => {
-                    s.border_radius.top_right = fl.border_radius.top_right
+                    s.border_radius.top_right = fl.border_radius.top_right.clone()
                 }
                 Prop::BorderBottomRightRadius => {
-                    s.border_radius.bottom_right = fl.border_radius.bottom_right
+                    s.border_radius.bottom_right = fl.border_radius.bottom_right.clone()
                 }
                 Prop::BorderBottomLeftRadius => {
-                    s.border_radius.bottom_left = fl.border_radius.bottom_left
+                    s.border_radius.bottom_left = fl.border_radius.bottom_left.clone()
                 }
                 _ => {}
             }
@@ -3278,6 +3299,24 @@ impl StyledDocument {
     /// [`shared`](Self::shared)).
     pub fn pseudo_shared(&self, id: NodeId, which: PseudoElement) -> Option<&SharedStyle> {
         self.pseudo.get(&(id, which))
+    }
+    /// Whether the `content` of a generated box of `id` (`::before`, `::after` or `::marker`)
+    /// reads the attribute `name` with `attr()`. Box generation resolves `attr()` against the
+    /// element, while the computed style keeps only the reference: a change of that attribute
+    /// restyles to the same styles but changes the generated text, so it needs a layout.
+    pub fn generated_content_reads_attr(&self, id: NodeId, name: &str) -> bool {
+        if self.pseudo.is_empty() {
+            return false;
+        }
+        [
+            PseudoElement::Before,
+            PseudoElement::After,
+            PseudoElement::Marker,
+        ]
+        .into_iter()
+        .filter_map(|which| self.pseudo.get(&(id, which))?.content.as_ref())
+        .flat_map(|items| items.iter())
+        .any(|item| matches!(item, ContentItem::Attr(n) if n.eq_ignore_ascii_case(name)))
     }
     pub fn set_pseudo(&mut self, id: NodeId, which: PseudoElement, style: ComputedStyle) {
         self.pseudo.insert((id, which), SharedStyle::new(style));

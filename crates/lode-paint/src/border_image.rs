@@ -89,9 +89,9 @@ pub(crate) fn geometry(
         finite_pos(v).min(dim(i))
     });
     let mut widths: [f32; 4] = std::array::from_fn(|i| {
-        finite_pos(match style.width[i] {
+        finite_pos(match &style.width[i] {
             BorderImageWidth::Number(n) => n * bw[i],
-            BorderImageWidth::Length(LengthPercentage::Px(p)) => p,
+            BorderImageWidth::Length(LengthPercentage::Px(p)) => *p,
             BorderImageWidth::Length(LengthPercentage::Percent(p)) => p / 100.0 * dim(i),
             BorderImageWidth::Length(LengthPercentage::Calc(c)) => c.resolve(dim(i)),
             // A gradient has no intrinsic size: `border-width`.

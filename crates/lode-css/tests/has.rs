@@ -57,7 +57,7 @@ fn page() -> Page {
 }
 
 fn width(st: &StyledDocument, n: NodeId) -> LengthPercentageAuto {
-    st.get(n).unwrap().width
+    st.get(n).unwrap().width.clone()
 }
 
 #[test]

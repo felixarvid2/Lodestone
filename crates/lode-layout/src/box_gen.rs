@@ -1440,7 +1440,7 @@ fn is_column(display: Display) -> bool {
 /// content is moved by the offset on each line), or sets up a bidi embedding, isolate or override
 /// (`unicode-bidi` other than `normal`).
 pub(crate) fn has_inline_box(s: &ComputedStyle) -> bool {
-    let zero_lp = |v: LengthPercentage| matches!(v, LengthPercentage::Px(p) if p == 0.0);
+    let zero_lp = |v: &LengthPercentage| matches!(*v, LengthPercentage::Px(p) if p == 0.0);
     let zero_m = |v: LengthPercentageAuto| {
         matches!(v, LengthPercentageAuto::Auto)
             || matches!(v, LengthPercentageAuto::Px(p) if p == 0.0)
@@ -1459,10 +1459,10 @@ pub(crate) fn has_inline_box(s: &ComputedStyle) -> bool {
         || b.right > 0.0
         || b.bottom > 0.0
         || b.left > 0.0
-        || !zero_lp(s.padding.left)
-        || !zero_lp(s.padding.right)
-        || !zero_m(s.margin.left)
-        || !zero_m(s.margin.right)
+        || !zero_lp(&s.padding.left)
+        || !zero_lp(&s.padding.right)
+        || !zero_m(s.margin.left.clone())
+        || !zero_m(s.margin.right.clone())
 }
 
 /// The `Open` item of an inline element; out of line so the style copy stays off the
@@ -1765,7 +1765,7 @@ fn open_relative_insets(
             InlineItem::Open(o)
                 if o.abs.is_none() && o.style.position == lode_css::Position::Relative =>
             {
-                Some(o.style.inset)
+                Some(o.style.inset.clone())
             }
             _ => None,
         })
@@ -1812,7 +1812,7 @@ fn flush_anonymous(
 fn empty_inline_box(o: &OpenItem) -> bool {
     let s = &o.style;
     let (start, end) = crate::inline::edge_widths(s, 0.0, false);
-    let vertical = |v: LengthPercentage| crate::block::resolve_lp(v, 0.0) != 0.0;
+    let vertical = |v: &LengthPercentage| crate::block::resolve_lp(v, 0.0) != 0.0;
     !s.background_color.is_transparent()
         || lode_css::paints_background_image(s)
         || (s.outline_style != lode_css::BorderStyle::None
@@ -1820,8 +1820,8 @@ fn empty_inline_box(o: &OpenItem) -> bool {
             && !s.outline_color.is_transparent())
         || start != 0.0
         || end != 0.0
-        || vertical(s.padding.top)
-        || vertical(s.padding.bottom)
+        || vertical(&s.padding.top)
+        || vertical(&s.padding.bottom)
         || [
             s.border_width.top,
             s.border_width.right,

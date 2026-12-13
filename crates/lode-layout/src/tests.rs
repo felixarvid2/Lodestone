@@ -2639,7 +2639,7 @@ fn calc_percent_plus_px_resolves_against_containing_block() {
         "div",
         ComputedStyle {
             // 50% - 100px of the 800px viewport.
-            width: LPA::Calc(calc_lp(-100.0, 50.0)),
+            width: LPA::calc(calc_lp(-100.0, 50.0)),
             ..block()
         },
     );
@@ -2648,13 +2648,13 @@ fn calc_percent_plus_px_resolves_against_containing_block() {
         "div",
         ComputedStyle {
             // 100% - 20px of the 300px parent content width.
-            width: LPA::Calc(calc_lp(-20.0, 100.0)),
+            width: LPA::calc(calc_lp(-20.0, 100.0)),
             padding: Edges {
-                left: LP::Calc(calc_lp(5.0, 10.0)),
+                left: LP::calc(calc_lp(5.0, 10.0)),
                 ..Edges::all(LP::Px(0.0))
             },
             margin: Edges {
-                left: LPA::Calc(calc_lp(-10.0, 10.0)),
+                left: LPA::calc(calc_lp(-10.0, 10.0)),
                 ..Edges::all(LPA::Px(0.0))
             },
             ..block()
@@ -2683,7 +2683,7 @@ fn calc_min_max_clamp_use_the_layout_basis() {
         body,
         "div",
         ComputedStyle {
-            width: LPA::Calc(min),
+            width: LPA::calc(min),
             ..block()
         },
     );
@@ -2699,7 +2699,7 @@ fn calc_min_max_clamp_use_the_layout_basis() {
         narrow_parent,
         "div",
         ComputedStyle {
-            width: LPA::Calc(min),
+            width: LPA::calc(min),
             ..block()
         },
     );
@@ -2717,7 +2717,7 @@ fn calc_height_with_percent_is_auto_when_the_basis_is_unknown() {
         auto_parent,
         "div",
         ComputedStyle {
-            height: LPA::Calc(calc_lp(10.0, 50.0)),
+            height: LPA::calc(calc_lp(10.0, 50.0)),
             ..block()
         },
     );
@@ -2733,9 +2733,9 @@ fn calc_extremes_never_produce_non_finite_boxes() {
         body,
         "div",
         ComputedStyle {
-            width: LPA::Calc(calc_lp(f32::MAX, f32::MAX)),
-            margin: Edges::all(LPA::Calc(calc_lp(f32::NAN, f32::INFINITY))),
-            padding: Edges::all(LP::Calc(calc_lp(-1e30, 1e30))),
+            width: LPA::calc(calc_lp(f32::MAX, f32::MAX)),
+            margin: Edges::all(LPA::calc(calc_lp(f32::NAN, f32::INFINITY))),
+            padding: Edges::all(LP::calc(calc_lp(-1e30, 1e30))),
             ..block()
         },
     );
@@ -3742,10 +3742,10 @@ fn calc_offsets_resolve_like_other_lengths() {
         ..Default::default()
     };
     let (t, _, _, b, _) = abc(relative(
-        LPA::Calc(calc),
+        LPA::calc(calc),
         LPA::Auto,
         LPA::Auto,
-        LPA::Calc(calc),
+        LPA::calc(calc),
     ));
     let bb = get(&t, b).dimensions.content;
     // Left: 10 + 50% of 800; top has an indefinite basis and is auto.
@@ -3880,10 +3880,10 @@ fn huge_and_non_finite_offsets_stay_finite() {
         ..Default::default()
     };
     let (t, _, _, b, _) = abc(relative(
-        LPA::Calc(calc),
+        LPA::calc(calc),
         LPA::Auto,
         LPA::Auto,
-        LPA::Calc(calc),
+        LPA::calc(calc),
     ));
     let bb = get(&t, b).dimensions.content;
     assert!(bb.x.is_finite() && bb.y.is_finite());
@@ -4382,7 +4382,7 @@ fn text_indent_negative_and_percentage() {
         body,
         "p",
         text_block(200.0, |s| {
-            s.text_indent = LP::Calc(lode_css::Calc {
+            s.text_indent = LP::calc(lode_css::Calc {
                 value: lode_css::Linear {
                     px: 10.0,
                     percent: 5.0,
@@ -6859,7 +6859,7 @@ mod vertical_align {
         let (_, body) = d.html_body();
         let p = d.el(body, "p", block());
         for i in 0..2000 {
-            let va = [VA::Top, VA::Bottom, VA::Super, VA::Middle][i % 4];
+            let va = [VA::Top, VA::Bottom, VA::Super, VA::Middle][i % 4].clone();
             let s = d.el(p, "span", span(va));
             d.text(s, "a ");
         }
@@ -7521,11 +7521,19 @@ mod absolute {
     #[test]
     fn hostile_values_stay_finite() {
         let big = px(f32::MAX);
-        let (t, _, a) = in_container(absolute((big, big, big, big), big, big));
+        let (t, _, a) = in_container(absolute(
+            (big.clone(), big.clone(), big.clone(), big.clone()),
+            big.clone(),
+            big,
+        ));
         let r = content(&t, a);
         assert!(r.x.is_finite() && r.y.is_finite() && r.width.is_finite() && r.height.is_finite());
         let nan = px(f32::NAN);
-        let (t, _, a) = in_container(absolute((nan, nan, nan, nan), nan, nan));
+        let (t, _, a) = in_container(absolute(
+            (nan.clone(), nan.clone(), nan.clone(), nan.clone()),
+            nan.clone(),
+            nan,
+        ));
         let r = content(&t, a);
         assert!(r.x.is_finite() && r.y.is_finite() && r.width.is_finite() && r.height.is_finite());
     }
@@ -9267,8 +9275,8 @@ mod flex_tests {
         let big = Gap::Size(LengthPercentage::Px(f32::MAX));
         let (d, c, n) = row_of(
             wrapping(700.0, |s| {
-                s.column_gap = big;
-                s.row_gap = big;
+                s.column_gap = big.clone();
+                s.row_gap = big.clone();
             }),
             three(300.0, 20.0),
         );

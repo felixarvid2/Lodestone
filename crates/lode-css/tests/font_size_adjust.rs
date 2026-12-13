@@ -144,7 +144,7 @@ fn supports_reports_the_supported_forms() {
             Origin::Author,
         );
         let st = compute_styles(&d, &[&sheet]);
-        st.get(p).unwrap().width
+        st.get(p).unwrap().width.clone()
     };
     for q in [
         "(font-size-adjust: none)",

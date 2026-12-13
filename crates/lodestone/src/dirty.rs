@@ -152,7 +152,13 @@ impl DirtySet {
 
     /// Turns the records of `batch` into dirty bits. Mutations of nodes that are not in the
     /// document tree any more (a detached subtree being edited) are ignored: nothing renders them.
-    pub(crate) fn absorb(&mut self, doc: &Document, batch: &MutationBatch) {
+    /// `styles` are the styles of the last rendering update, from before these mutations.
+    pub(crate) fn absorb(
+        &mut self,
+        doc: &Document,
+        styles: &lode_css::StyledDocument,
+        batch: &MutationBatch,
+    ) {
         if batch.overflowed {
             self.everything();
             return;
@@ -165,12 +171,12 @@ impl DirtySet {
                     }
                     if is_sheet_source(doc, *node) {
                         self.everything();
-                    } else if name == "style" {
-                        self.mark(doc, *node, STYLE_SELF);
-                        self.root(*node).add_attr(name);
                     } else {
-                        // `class`, `id` and the rest: a descendant combinator may depend on them.
-                        let bits = if style_only_attribute(name) {
+                        let mut bits = if name == "style" {
+                            STYLE_SELF
+                        } else if style_only_attribute(name) {
+                            // `class`, `id` and the rest: a descendant combinator may depend on
+                            // them.
                             STYLE_SUBTREE
                         } else {
                             // Layout and painting read other attributes directly (a form
@@ -178,6 +184,13 @@ impl DirtySet {
                             // restyle finding no style difference proves nothing for them.
                             STYLE_SUBTREE | LAYOUT_SELF
                         };
+                        // Generated content that reads the attribute with `attr()` changes
+                        // although the styles stay the same. The styles are those before the
+                        // mutation: a restyle that starts or stops reading it changes `content`,
+                        // which the restyle reports as a layout change itself.
+                        if styles.generated_content_reads_attr(*node, name) {
+                            bits |= LAYOUT_SELF;
+                        }
                         self.mark(doc, *node, bits);
                         self.root(*node).add_attr(name);
                     }
@@ -240,7 +253,8 @@ impl DirtySet {
 }
 
 /// Attributes that only reach rendering through selectors and the `style` attribute: a change
-/// that restyles to the same styles needs no layout. Not `lang`: layout reads it directly
+/// that restyles to the same styles needs no layout, unless generated content reads the
+/// attribute through `attr()` (see [`DirtySet::absorb`]). Not `lang`: layout reads it directly
 /// (`text-transform: uppercase` drops the Greek tonos).
 fn style_only_attribute(name: &str) -> bool {
     matches!(name, "class" | "id" | "style" | "title") || name.starts_with("data-")
@@ -294,7 +308,7 @@ mod tests {
     fn dirty(d: &mut Document) -> DirtySet {
         let mut s = DirtySet::default();
         let batch = d.take_mutations();
-        s.absorb(d, &batch);
+        s.absorb(d, &lode_css::StyledDocument::default(), &batch);
         s
     }
 

@@ -614,20 +614,20 @@ fn block_axis_intrinsic_keywords_are_the_content_block_size() {
     ];
     for kw in kws {
         // `max-height: <keyword>` caps the 200px stretch-fit size at the 100px content.
-        let f = move |s: &mut ComputedStyle| s.size_keywords.max_height = kw;
+        let f = |s: &mut ComputedStyle| s.size_keywords.max_height = kw.clone();
         assert_eq!(abs_height_in(200.0, 100.0, f), 100.0, "{kw:?}");
         // A cap above the stretched size does not bite.
-        let g = move |s: &mut ComputedStyle| s.size_keywords.max_height = kw;
+        let g = |s: &mut ComputedStyle| s.size_keywords.max_height = kw.clone();
         assert_eq!(abs_height_in(200.0, 300.0, g), 200.0, "{kw:?}");
         // `min-height: <keyword>` floors the preferred size.
-        let h = move |s: &mut ComputedStyle| {
+        let h = |s: &mut ComputedStyle| {
             s.height = LPA::Px(20.0);
-            s.size_keywords.min_height = kw;
+            s.size_keywords.min_height = kw.clone();
         };
         assert_eq!(abs_height_in(200.0, 100.0, h), 100.0, "{kw:?}");
         // `height: <keyword>` is a preferred size: the content's block size, not the
         // stretch-fit size between the two offsets.
-        let i = move |s: &mut ComputedStyle| s.size_keywords.height = kw;
+        let i = |s: &mut ComputedStyle| s.size_keywords.height = kw.clone();
         assert_eq!(abs_height_in(200.0, 100.0, i), 100.0, "{kw:?}");
         assert_eq!(abs_height_in(200.0, 300.0, i), 300.0, "{kw:?}");
     }
@@ -702,10 +702,10 @@ fn block_axis_intrinsic_keywords_are_robust() {
         K::FitContentLp(LP::Px(1e30)),
     ] {
         for inner in [0.0, 1e30] {
-            let f = move |s: &mut ComputedStyle| {
-                s.size_keywords.height = kw;
-                s.size_keywords.min_height = kw;
-                s.size_keywords.max_height = kw;
+            let f = |s: &mut ComputedStyle| {
+                s.size_keywords.height = kw.clone();
+                s.size_keywords.min_height = kw.clone();
+                s.size_keywords.max_height = kw.clone();
             };
             let h = abs_height_in(200.0, inner, f);
             assert!(h >= 0.0 && h.is_finite(), "{kw:?}, {inner}");
@@ -818,8 +818,8 @@ fn stretch_robustness() {
             "div",
             ComputedStyle {
                 size_keywords: lode_css::SizeKeywords {
-                    height: f,
-                    min_height: f,
+                    height: f.clone(),
+                    min_height: f.clone(),
                     max_height: f,
                     ..Default::default()
                 },
