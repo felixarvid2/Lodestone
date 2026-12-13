@@ -179,9 +179,10 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   mirrors the items from the inline end, `align-items` / `align-self` align an item in the rows it
   spans (`first baseline` shares the baseline of its start lane) and `justify-items` /
   `justify-self` in the stacking axis (the opening after it, the last one
-  reaching the inline content end), but an item's percentage height, `justify-content` and
-  stacking-axis `stretch` there, `last baseline`, and lane sizing from the final placement, are not
-  supported; a `grid-lanes` row subgrid (`grid-template-rows: subgrid`) takes the parent's rows as
+  reaching the inline content end), the container's own first baseline is that of the first item
+  of its first non-empty lane (a subgrid's items included), but an item's percentage height,
+  `justify-content` and stacking-axis `stretch` there, `last baseline`, and lane sizing from the
+  final placement, are not supported; a `grid-lanes` row subgrid (`grid-template-rows: subgrid`) takes the parent's rows as
   its lanes, at the parent's gap and merged line names, its items contributing per track and its
   auto inline size stretched over its lane run). `stretch` and `stretch()` size the
   block axis (`height`, `min-height`, `max-height`, also through `block-size`) but not the inline

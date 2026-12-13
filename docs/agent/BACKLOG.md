@@ -2048,10 +2048,18 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   measures its items before the lanes are known, so its items also feed the count); a grid
   container's rows and a subgrid item's own repeat count once. A row lanes container now
   collapses its empty `auto-fit` repetitions too. Both targets pass (`BASELINE` 831 -> 833).
-- [ ] Follow-ups from wave 40, part 5d-4e: first/last baseline alignment in the grid-axis
+- [x] Follow-ups from wave 40, part 5d-4e: first/last baseline alignment in the grid-axis
   tracks of a lanes container, and a lanes container's first/last baseline from the items
   of a subgrid child. Targets
   `grid-subgridded-to-grid-lanes/baseline/row-grid-lanes-container-baseline-subgrid-001`.
+  Done (wave 60): a row lanes container gives its items their block-start margin (like a
+  grid, so its margin box is the lane start) and its own first baseline in the block axis is
+  the grid container's (§11.6 in that axis): the shared baseline of the first non-empty
+  lane's first-baseline group, else the first item there with a baseline in grid order, else
+  the first item's; a row subgrid's items count through its own first baseline. `last
+  baseline` stays invalid, so no last baseline set is generated. The target passes
+  (`BASELINE` 834). Tests: 3 unit cases in `tests/grid_lanes.rs` and an e2e case in
+  `crates/lodestone/tests/grid_lanes.rs`.
 - [x] WPT-driven fixes, floats: the failing `css/CSS2/floats` and
   `css/CSS2/floats-clear` tests.
   Done (wave 41, F1 and the lead): lines with atomics taller than their strut matched against the

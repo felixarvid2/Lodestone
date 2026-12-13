@@ -88,7 +88,9 @@
 //! smallest over its lanes), and `align-items` / `align-self` align it in its rows, where
 //! `stretch` grows an auto height over them and `baseline` shares the first baseline of its
 //! start lane ([`row_lanes_baselines`]), which shifts the item down by the largest baseline
-//! offset of the lane. The intrinsic inline size is the widest lane run. A row subgrid
+//! offset of the lane. Its own first baseline in the block axis, which is its grid axis, is
+//! the grid container's (§11.6 through the subgrids, [`row_lanes_first_baseline`]). The
+//! intrinsic inline size is the widest lane run. A row subgrid
 //! (`grid-template-rows: subgrid`, on a `grid-lanes` or a `grid` item) takes the parent's
 //! rows as its lanes, at the parent's gap, with the merged line names, and its items
 //! contribute to the parent's rows per track (§11.5 through the subgrid); it is laid out
@@ -106,9 +108,12 @@
 //!   (largest baseline offset in the group minus its own); an item without a baseline uses the
 //!   bottom of its border box. The shift is added to the item's row contributions (all four), so
 //!   the row grows by it, but the group's extra space is not modelled as a separate §11.5 pass.
-//!   `last baseline` is invalid at parse time. `justify-items` / `justify-self` do not accept
-//!   `baseline` (it would need vertical writing modes). `flex-start` / `flex-end` act as `start`
-//!   / `end`. Overflowing items are aligned "unsafe" (they may overflow on the start side).
+//!   `last baseline` is invalid at parse time, so that deviation covers both the items and
+//!   the container (a regular grid's last baseline set is not generated either).
+//!   `justify-items` / `justify-self` do not accept `baseline` (it would need vertical
+//!   writing modes, and the stacking-axis baseline set of a lanes container is not
+//!   generated). `flex-start` / `flex-end` act as `start` / `end`. Overflowing items are
+//!   aligned "unsafe" (they may overflow on the start side).
 //! - A grid item's `height: min-content` / `max-content` / `fit-content(...)` keeps its
 //!   measured content block size (the max-content one) instead of being stretched over its
 //!   area (Box Sizing 3 §3.2); the row is still stretched, so the item is aligned in it.
@@ -200,8 +205,11 @@
 //! - A stretched item (auto size, `stretch`) whose final height differs from its measured one is
 //!   laid out again; those re-layouts share the budget of [`crate::flex::MAX_FLEX_RELAYOUTS`] per
 //!   layout pass, after which only the box's content height is set.
-//! - The first baseline of a grid container is that of its first item in row-major order; a
-//!   `grid-lanes` container has none (the block layer then uses its bottom edge).
+//! - The first baseline of a grid container is that of its first item in row-major order. A
+//!   row lanes container takes it from the items intersecting its first non-empty lane, as a
+//!   grid does in that (block) axis, its subgrid items included; a column lanes container's
+//!   block axis is its stacking axis, where a baseline set is not generated, so it has none
+//!   (the block layer then uses its bottom edge).
 //!
 //! Per layout pass, [`MAX_GRID_TRACK_BUDGET`] tracks may be created by all grids together
 //! (afterwards [`FALLBACK_TRACKS`] per axis) and the stretch re-layouts may spend
@@ -2273,6 +2281,51 @@ fn row_lanes_baselines(items: &mut [GItem<'_>], row_items: &mut [SItem]) {
     }
 }
 
+/// An item's first baseline for the first baseline of its row lanes container: the lane it
+/// starts in (`row`, after `track-reverse`), whether it takes part in its lane's first-baseline
+/// sharing group, whether it has a baseline of its own, its first baseline (the bottom of its
+/// border box without one) and its inline position (`x`).
+#[derive(Clone, Copy)]
+struct LanesBaseline {
+    row: usize,
+    shared: bool,
+    has_baseline: bool,
+    baseline: f32,
+    x: f32,
+}
+
+/// The first baseline of a row lanes container in its block axis, which is its grid axis (CSS
+/// Grid 3 §6.5 with CSS Grid 2 §11.6): from the items intersecting its first
+/// (block-start-most) non-empty lane, in the first available of:
+///
+/// 1. the shared alignment baseline of the lane's first-baseline sharing group, when an item
+///    there takes part in it (§9.3, already applied by [`row_lanes_baselines`]);
+/// 2. an item's own first baseline, from the first of them in grid order — row-major, along
+///    the inline axis from the inline start;
+/// 3. the bottom of the border box of the first item in grid order, without any baseline.
+///
+/// An item spans multiple lanes only if it starts in the first one (a lane before it would be
+/// the first non-empty one). `last baseline` is not supported (`last baseline` is invalid at
+/// parse time), so no last baseline set is generated. Linear in items.
+fn row_lanes_first_baseline(items: &[LanesBaseline], rtl: bool) -> Option<f32> {
+    let first = items.iter().map(|i| i.row).min()?;
+    // Grid order: the earliest row, then the inline start (the right one in an `rtl` grid),
+    // and the order-modified document order of the items for a tie (their position in the
+    // slice, which `min_by` keeps on the first).
+    let order = |a: &&LanesBaseline, b: &&LanesBaseline| {
+        let key = |i: &LanesBaseline| if rtl { -i.x } else { i.x };
+        a.row.cmp(&b.row).then(key(a).total_cmp(&key(b)))
+    };
+    let first_lane = || items.iter().filter(move |i| i.row == first);
+    if let Some(it) = first_lane().find(|i| i.shared) {
+        return Some(it.baseline);
+    }
+    if let Some(it) = first_lane().filter(|i| i.has_baseline).min_by(order) {
+        return Some(it.baseline);
+    }
+    items.iter().min_by(order).map(|i| i.baseline)
+}
+
 /// Where the `dense` packing of the item `item` at `top` (`needed` long along the stacking
 /// axis, gap included) goes instead of its normal placement (CSS Grid 3 §4.4): the first
 /// skipped space (a path of track openings it fits into, not the open end of a lane) whose
@@ -3226,6 +3279,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // The stacking position and the outer (margin box) inline size of every item, from the
         // fill start.
         let mut tops: Vec<(f32, f32)> = Vec::with_capacity(items.len());
+        // The first baseline of every item and its lane, for the container's own first
+        // baseline (see [`row_lanes_first_baseline`]).
+        let mut row_bases: Vec<LanesBaseline> = Vec::with_capacity(items.len());
         // The logical lane start of every item, for the subgrid context of its rows
         // (`track-reverse` places it at the other end of the lanes axis).
         let mut bases: Vec<usize> = Vec::with_capacity(items.len());
@@ -3429,17 +3485,36 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let mut m =
                 self.with_subgrid(ctx, || self.grid_final_item(it, forced, cbw, None, subgrid));
             let old = m.layout.dimensions.margin;
-            let (dx, dy) = (x + margin.left - old.left, y - old.top);
+            let (dx, dy) = (x + margin.left - old.left, y + margin.top - old.top);
             translate(&mut m.layout, dx, dy);
             for a in &mut m.abs {
                 a.shift(dx, dy);
             }
             m.layout.dimensions.margin = margin;
+            // The item's first baseline, else the bottom of its border box, for the
+            // container's own first baseline (§11.6 in the grid axis).
+            let baseline = m.baseline.map_or_else(
+                || {
+                    let bb = m.layout.dimensions.border_box();
+                    finite(bb.y + bb.height)
+                },
+                |b| finite(b + dy),
+            );
+            row_bases.push(LanesBaseline {
+                row: it.area.row,
+                shared: it.base.is_some(),
+                has_baseline: m.baseline.is_some(),
+                baseline,
+                x,
+            });
             out.abs.append(&mut m.abs);
             let mut layout: LayoutBox = m.layout;
             apply_relative(&mut layout, child_cb);
             out.children.push(layout);
         }
+        // The container's first baseline in its block axis, which is its grid axis (§6.5, CSS
+        // Grid 2 §11.6): from the items intersecting its first non-empty lane.
+        out.first_baseline = row_lanes_first_baseline(&row_bases, rtl);
         out
     }
 

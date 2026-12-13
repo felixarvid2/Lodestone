@@ -340,3 +340,36 @@ fn a_row_subgrid_takes_the_parents_rows() {
     assert_eq!(bounds(&lanes, RED), Some((0, 19, 0, 9)));
     assert_eq!(bounds(&lanes, BLUE), Some((0, 19, 44, 53)));
 }
+
+#[test]
+fn a_row_lanes_container_baseline_comes_from_a_subgrid_child() {
+    // The outer flex aligns its items by their first baselines. The row lanes container's
+    // first baseline is that of the first item of its subgrid child (a `grid` subgrid), as
+    // for a plain grid container, even though the subgrid and its items have a margin, a
+    // border and padding; the same content in a `grid` renders the same.
+    let page = |display: &str| {
+        format!(
+            "<div style='display:flex;align-items:first baseline;gap:20px;font:16px/1 monospace;\
+             width:600px;border:2px solid #00f;padding:10px'>\
+             <div style='width:60px'>Reference text</div>\
+             <div style='display:{display};grid-template-rows:repeat(2,60px);gap:10px;\
+             border:1px solid #f00'>\
+             <div style='display:grid;grid-template-rows:subgrid;grid-row:1 / -1;\
+             grid-auto-flow:column;column-gap:10px;margin-block-start:15px;\
+             border:9px solid #0f0;padding:6px'>\
+             <div style='margin-block-start:12px;width:40px;height:20px;background:#00f'></div>\
+             <div style='margin-block-start:12px;width:40px;height:20px;background:#0f0'></div>\
+             </div></div>\
+             <div style='width:60px'>Reference text</div></div>"
+        )
+    };
+    let lanes = render(&page("grid-lanes"), 600);
+    let grid = render(&page("grid"), 600);
+    // The subgrid's 15px margin-block-start is applied inside the lanes, so its border
+    // starts 15px below the lanes' content top (12 + 15 + 1).
+    assert_eq!(bounds(&grid, [0, 255, 0]).map(|b| b.2), Some(28));
+    assert_eq!(bounds(&lanes, [0, 255, 0]).map(|b| b.2), Some(28));
+    for rgb in [RED, BLUE, [0, 255, 0]] {
+        assert_eq!(bounds(&lanes, rgb), bounds(&grid, rgb), "{rgb:?}");
+    }
+}
