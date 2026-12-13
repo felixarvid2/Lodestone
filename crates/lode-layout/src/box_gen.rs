@@ -359,6 +359,10 @@ fn reorder_items(items: &mut [BoxNode]) {
     }
 }
 
+/// Most child slots a container reserves before collecting its children (see
+/// [`Builder::container`]); more grow the vector as usual.
+const RESERVED_CHILDREN: usize = 256;
+
 struct Builder<'a> {
     doc: &'a Document,
     styles: &'a StyledDocument,
@@ -458,7 +462,11 @@ impl Builder<'_> {
             Display::TableRow => return self.table_box(kind, el, style, depth, Level::Row),
             _ => {}
         }
-        let mut children = Vec::new();
+        // About one child per DOM child (more when inline elements are flattened into the list):
+        // growing the vector would move the (large) child boxes again at every doubling. Capped,
+        // so that many children without boxes (comments, `display: none`) reserve nothing large.
+        let mut children =
+            Vec::with_capacity(self.doc.children(el).take(RESERVED_CHILDREN).count());
         if !self.control_children(el, style, &mut children) {
             self.collect(el, style, 1.0, depth, &mut children);
         }
@@ -539,11 +547,13 @@ impl Builder<'_> {
                 _ => {}
             }
         }
+        // Only an `<input>` gets past here: its state is looked up then, not for every element.
+        let ty = lode_dom::forms::input_type(d)?;
         let (checked, disabled) = (
             lode_dom::forms::is_checked(self.doc, el),
             lode_dom::forms::is_disabled(self.doc, el),
         );
-        match lode_dom::forms::input_type(d)? {
+        match ty {
             lode_dom::forms::InputType::Checkbox => {
                 Some(ControlMark::Checkbox { checked, disabled })
             }
@@ -1669,7 +1679,19 @@ fn group(
         }
         return (BoxContent::Inline(items), abs);
     }
-    let mut blocks = Vec::new();
+    // At most one box per block child and one anonymous block per inline run between them:
+    // growing the vector would move the (large) boxes again at every doubling.
+    let mut blocks = Vec::with_capacity({
+        let (mut n, mut in_run) = (0, false);
+        for c in &children {
+            match c {
+                Child::Block(_) => (n, in_run) = (n + 1, false),
+                Child::Inline(_) if !in_run => (n, in_run) = (n + 1, true),
+                _ => {}
+            }
+        }
+        n
+    });
     let mut run: Vec<InlineItem> = Vec::new();
     // Out-of-flow boxes met while an inline run was pending: each has a marker in the run, and
     // belongs to the anonymous block the run becomes (its static position is on the line).
