@@ -397,11 +397,12 @@ In place or being built:
     spacing and direction equal the ones being shaped, so a stale entry cannot change output.
     A slice of more than 65 535 bytes or glyphs, a glyph with an offset or a cluster beyond 65 535
     is not stored. The cache is dropped with the page (a rebuild starts empty).
-  - Top-level pages also retain up to 512 normal-flow text blocks and at most 8 MiB
+  - Top-level pages also retain up to 8192 normal-flow text blocks and at most 32 MiB
     estimated owned data for reuse. Each text input is at most 16 KiB. Entries share
     reference-counted style data with the page. Unused entries are evicted after
     each layout pass and a font-context change starts a fresh cache. Reuse requires
-    equal node generations, styles, placement inputs and text. A hit charges the same
+    equal node generations, styles, placement inputs (not the vertical position: such a
+    block is always laid out at y = 0 and then moved) and text. A hit charges the same
     block work as a fresh layout to preserve the flex and grid work limits.
 - `file:` access (**Implemented**):
   - Off by default (`EngineConfig::allow_file_urls`). The shell enables it because it is a local

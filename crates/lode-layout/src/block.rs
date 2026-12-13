@@ -919,6 +919,8 @@ pub(crate) struct BlockLayout<'a, T> {
     /// Work done so far in this pass (boxes laid out, plus the text of their lines); the flex
     /// and grid re-layouts are charged by it.
     pub block_layouts: Cell<usize>,
+    /// Blocks laid out by a pass of their own (cache hits are not counted).
+    pub blocks_begun: Cell<usize>,
     /// Work the flex item re-layouts may still spend
     /// ([`crate::flex::MAX_FLEX_RELAYOUT_WORK`]).
     pub flex_relayout_work: Cell<usize>,
@@ -1411,25 +1413,30 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         flow: Flow,
         adjoin: Adjoin,
     ) -> Box<BlockResult<'b>> {
-        let pass = || {
+        let pass = |y: f32| {
             let mut state = self.begin_block(b, cb, y, incoming, flow, adjoin);
             self.flow_content(b, &mut state, y);
             self.end_block(b, state, y)
         };
-        if let Some(blocks) = self.cache.and_then(|cache| cache.blocks.as_ref())
-            && matches!(flow, Flow::Normal)
-            && let BoxContent::Inline(items) = &b.content
-            && matches!(items.as_slice(), [crate::box_gen::InlineItem::Text { .. }])
+        if matches!(flow, Flow::Normal)
+            && let Some(leaf) = crate::block_cache::own_frame(self, b)
         {
-            let placement = crate::block_cache::Placement {
-                cb,
-                y,
-                incoming,
-                adjoin,
+            let local = || pass(0.0);
+            let mut result = match self.cache.and_then(|cache| cache.blocks.as_ref()) {
+                Some(blocks) => {
+                    let placement = crate::block_cache::Placement {
+                        cb,
+                        incoming,
+                        adjoin,
+                    };
+                    crate::block_cache::layout(self, blocks, b, leaf, placement, local)
+                }
+                None => local(),
             };
-            return crate::block_cache::layout(self, blocks, b, placement, pass);
+            crate::block_cache::place(&mut result, y);
+            return result;
         }
-        pass()
+        pass(y)
     }
 
     /// The geometry and flow state of `b`, boxed: the state lives across the recursive layout of
@@ -1446,6 +1453,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         adjoin: Adjoin,
     ) -> Box<BlockState<'b>> {
         self.block_layouts.set(self.block_layouts.get() + 1);
+        self.blocks_begun.set(self.blocks_begun.get() + 1);
         // Only block-level boxes in normal flow take their width from the style, so only they
         // need the content measure for a keyword (memoized, see `content_intrinsic`).
         let intr = (b.style.size_keywords.any() && matches!(flow, Flow::Normal | Flow::Root))

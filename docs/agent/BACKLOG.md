@@ -2334,11 +2334,12 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   boxes, with a test harness that compares incremental and full layout after random mutations.
   Needed before script-driven pages are fast.
   Partial: `lode-layout/src/block_cache.rs` reuses unchanged single-text blocks in normal
-  flow when the placement is identical. `lodestone/src/incremental_layout.rs` checks
-  layout and display list equality after 160 edits and resizes. General dirty-subtree
-  layout, box generation reuse and re-placement remain open.
+  flow, also after they moved (they are laid out in their own frame, so the reuse is exact).
+  `lodestone/src/incremental_layout.rs` checks layout and display list equality after
+  random edits on nested pages (four seeds) and resizes. Box generation reuse and keeping
+  unchanged containers remain open.
 - [ ] (claude session) Ferrite integration opt-in (phase H, decision D14; needs the owner's
-  approval before it starts): a Ferrite build option that renders pages with Lodestone instead of
+  approval before it starts; for now the owner chose a separate alpha download instead, D19): a Ferrite build option that renders pages with Lodestone instead of
   CEF for an allow-list of URLs, scripting off. Ferrite keeps CEF as the default.
 
 ## JavaScript bindings, part 19

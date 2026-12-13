@@ -1372,6 +1372,9 @@ pub struct DebugCounters {
     pub relayouts: u64,
     /// Unchanged plain text blocks reused during mutation-triggered layouts.
     pub reused_text_blocks: u64,
+    /// Block boxes the most recent mutation-triggered layout laid out itself (reused blocks and
+    /// their contents are not counted): what incremental layout keeps small.
+    pub last_laid_out_blocks: u64,
     /// Incremental restyles (see `lode_css::restyle`): only what the mutations can have changed
     /// was recomputed. A flush that falls back to a full restyle counts in `restyles` instead.
     pub incremental_restyles: u64,
@@ -3706,6 +3709,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
         )
         .0;
         env.counters.reused_text_blocks += page.layout_cache.reused_blocks() - before;
+        env.counters.last_laid_out_blocks = page.layout_cache.laid_out_blocks() as u64;
     }
     env.counters.relayouts += 1;
     images::load_backgrounds(&mut page.images, &page.layout);

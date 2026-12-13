@@ -389,6 +389,13 @@ more passes. Both paths use the shaping cache. The test alternates which path ru
 first and prints elapsed time and the number of reused blocks including warmup.
 It measures layout only. There is no wall-clock threshold in CI.
 
+`measure_one_edit_in_a_nested_page` (same flags) times one edit in 100 sections of 8
+paragraphs three ways: a text change that keeps the height, one that changes it, and a
+removal and re-insertion. It prints the blocks reused and laid out and the stage timings
+(`LODE_MEASURE_PASSES` sets the number of passes, 20 by default). The measured pass is
+the function `measured_relayout`, so a profiler can select it
+(`valgrind --tool=callgrind --collect-atstart=no --toggle-collect='*measured_relayout*'`).
+
 ### Resize timings
 
 `lode-shell --timings [BYTES] [--resize-width px] [--timings-iterations n] [--width px]` (or

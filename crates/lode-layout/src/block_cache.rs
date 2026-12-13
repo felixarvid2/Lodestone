@@ -1,11 +1,16 @@
 //! Exact reuse of a plain text block in normal flow. Box generation and
 //! ancestor layout still run. At the point where a parent would lay out
-//! the leaf, all its inputs are available, including collapsed margins
-//! and the position in document coordinates. An earlier sibling growing
-//! moves the leaf and therefore misses, avoiding a rounding difference.
+//! the leaf, all its inputs are available, including collapsed margins.
 //!
-//! Entries hold the result before the parent applies relative positioning
-//! and before conversion to parent-relative coordinates. A hit makes a
+//! Such a block is laid out in its own frame, at y = 0, and then moved to
+//! its place ([`own_frame`], [`place`]), with or without a cache. So its
+//! layout does not depend on its position, bit for bit: an earlier sibling
+//! that grew or was removed moves the block, and the stored layout is
+//! reused at the new position with the same arithmetic a fresh layout uses.
+//!
+//! Entries hold the result in the block's own frame, before the parent
+//! applies relative positioning and before conversion to parent-relative
+//! coordinates. A hit makes a
 //! private copy, so neither that conversion nor selection, sticky offsets
 //! or scrolling can modify the cached result. No cached references point
 //! into the DOM or the transient box tree.
@@ -22,19 +27,18 @@ use crate::{
     BoxKind, LayoutBox,
     block::{Adjoin, BlockLayout, BlockResult, CollapsedMargin, ContainingBlock},
     box_gen::{BoxContent, BoxNode, InlineItem},
-    text_system::TextSystem,
+    text_system::{TextSystem, finite},
 };
 
 // Separate from the viewport-independent glyph cache. Limit both retained
 // elements and estimated owned bytes, checking before making any copies.
-pub(crate) const MAX_ENTRIES: usize = 512;
-const MAX_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_ENTRIES: usize = 8192;
+const MAX_BYTES: usize = 32 * 1024 * 1024;
 pub(crate) const MAX_TEXT: usize = 16 * 1024;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Placement {
     pub cb: ContainingBlock,
-    pub y: f32,
     pub incoming: CollapsedMargin,
     pub adjoin: Adjoin,
 }
@@ -142,16 +146,23 @@ fn cost(layout: &LayoutBox, text: &str) -> Option<usize> {
     Some(bytes)
 }
 
-#[inline(never)]
-pub(crate) fn layout<'b, T: TextSystem>(
+/// A text block laid out in its own frame (see [`own_frame`]).
+pub(crate) struct Leaf<'b> {
+    id: NodeId,
+    text_id: NodeId,
+    text_style: &'b ComputedStyle,
+}
+
+/// Whether `b` is a plain text block that is laid out in its own frame: at y = 0, then moved to
+/// its place with [`place`]. The choice depends on the box and the float state only, never on the
+/// cache, so a cached and an uncached layout take the same arithmetic path and a block reused at
+/// a new position is bit for bit what a fresh layout there gives.
+pub(crate) fn own_frame<'b, T: TextSystem>(
     engine: &BlockLayout<'_, T>,
-    blocks: &RefCell<Store>,
     b: &'b BoxNode,
-    placement: Placement,
-    pass: impl FnOnce() -> Box<BlockResult<'b>>,
-) -> Box<BlockResult<'b>> {
+) -> Option<Leaf<'b>> {
     let (Some(id), BoxContent::Inline(items)) = (b.node, &b.content) else {
-        return pass();
+        return None;
     };
     let [
         InlineItem::Text {
@@ -162,7 +173,7 @@ pub(crate) fn layout<'b, T: TextSystem>(
         },
     ] = items.as_slice()
     else {
-        return pass();
+        return None;
     };
     if b.kind != BoxKind::Block
         || b.style.display != Display::Block
@@ -176,23 +187,52 @@ pub(crate) fn layout<'b, T: TextSystem>(
         || !simple(&b.style)
         || !simple(style)
     {
-        return pass();
+        return None;
     }
-    let NodeData::Text(text) = engine.doc.data(*node) else {
+    match engine.doc.data(*node) {
+        NodeData::Text(text) if text.len() <= MAX_TEXT => Some(Leaf {
+            id,
+            text_id: *node,
+            text_style: style,
+        }),
+        _ => None,
+    }
+}
+
+/// Moves a block laid out in its own frame down to `y`. Its baselines are document positions.
+pub(crate) fn place(result: &mut BlockResult<'_>, y: f32) {
+    crate::translate(&mut result.layout, 0.0, y);
+    result.baseline = result.baseline.map(|b| finite(b + y));
+    result.first_baseline = result.first_baseline.map(|b| finite(b + y));
+}
+
+/// The layout of `leaf` in its own frame: a copy of the stored one when every input is equal, else
+/// `pass()`, stored when it fits the caps.
+#[inline(never)]
+pub(crate) fn layout<'b, T: TextSystem>(
+    engine: &BlockLayout<'_, T>,
+    blocks: &RefCell<Store>,
+    b: &'b BoxNode,
+    leaf: Leaf<'_>,
+    placement: Placement,
+    pass: impl FnOnce() -> Box<BlockResult<'b>>,
+) -> Box<BlockResult<'b>> {
+    let Leaf {
+        id,
+        text_id,
+        text_style,
+    } = leaf;
+    let NodeData::Text(text) = engine.doc.data(text_id) else {
         return pass();
     };
-    if text.len() > MAX_TEXT {
-        return pass();
-    }
     {
         let mut store = blocks.borrow_mut();
         if let Some(e) = store.entries.get_mut(&id)
             && e.placement == placement
-            && e.layout.order == b.order
-            && e.text_id == *node
+            && e.text_id == text_id
             && e.text == *text
             && e.layout.style == b.style
-            && e.text_style == *style
+            && *e.text_style == *text_style
         {
             // Flex and grid bound the work of repeated layouts. A hit
             // must charge the same amount as an uncached pass.
@@ -200,8 +240,12 @@ pub(crate) fn layout<'b, T: TextSystem>(
                 .block_layouts
                 .set(engine.block_layouts.get().saturating_add(e.work));
             e.used = true;
+            let mut layout = e.layout.clone();
+            // The tree-order key moves when an earlier node is inserted or removed; nothing else
+            // in a text block's layout depends on it.
+            layout.order = b.order;
             let hit = Box::new(BlockResult {
-                layout: e.layout.clone(),
+                layout,
                 baseline: e.baseline,
                 first_baseline: e.first_baseline,
                 margin_out: e.margin_out,
@@ -225,9 +269,9 @@ pub(crate) fn layout<'b, T: TextSystem>(
         let entry = Box::new(Entry {
             used: true,
             placement,
-            text_id: *node,
+            text_id,
             text: text.clone(),
-            text_style: style.clone(),
+            text_style: Box::new(text_style.clone()),
             layout: result.layout.clone(),
             baseline: result.baseline,
             first_baseline: result.first_baseline,

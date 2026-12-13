@@ -26,6 +26,8 @@ revised by adding a new entry that supersedes it; old entries are kept.
 | D15 | `unicode-bidi` for UAX #9 | Accepted |
 | D16 | Scripting wiring: document lease, parse-time scripts, off by default | Accepted |
 | D17 | JavaScript bindings: hand-written over Boa's builders, with a small helper layer | Accepted |
+| D18 | One script context per frame document | Accepted |
+| D19 | Ferrite gets Lodestone first as a separate alpha download | Accepted (narrows D14 for now) |
 
 ## D1: Separate repository, no Ferrite dependency
 
@@ -438,3 +440,26 @@ origins; pages that rely on same-origin access see `undefined`. Each frame conte
 context (16 at most per page). A frame script sees the whole frame document when it runs, not
 the part parsed before it.
 
+## D19: Ferrite Lodestone alpha
+
+Date: 2026-12-13
+
+**Context.** D14 planned Lodestone as an opt-in engine inside Ferrite, behind a setting. On
+2026-12-13 the owner asked for Lodestone to ship as a separate alpha release instead.
+
+**Decision.** Ferrite builds and publishes "Ferrite Lodestone alpha" as a download of its own
+(Ferrite's `lodestone-alpha/` and `.github/workflows/lodestone-alpha.yml`): Lodestone's
+`lode-shell` at a pinned commit of `main`, with a one-page launcher (network on, cookies in
+memory, no JavaScript), released as the prerelease `lodestone-alpha-v<version>`. Ferrite's own
+code, packages and updates do not change, and CEF stays Ferrite's engine. JavaScript stays off
+(D12): `lode-shell` cannot run scripts in a window.
+
+**Alternatives.** The opt-in engine of D14: it needs Lodestone inside Ferrite's build (edition
+2024 and Rust 1.97 against Ferrite's toolchain and lockfile) and a Ferrite UI for a second
+engine, and it would run unsandboxed pages inside the browser people use every day.
+
+**Revisit** when the engine has a renderer sandbox (D12) or the owner wants the setting of D14.
+
+**Consequences.** People can try the engine without touching Ferrite. The release notes must
+say what it is: a test host with no sandbox and no JavaScript, one process, HTTP/1.1, no
+address bar. A new Lodestone in the alpha is a change of the pinned commit in Ferrite.
