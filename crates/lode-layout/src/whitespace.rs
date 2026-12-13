@@ -300,7 +300,7 @@ struct Transform {
 }
 
 /// Whether the nearest `lang` attribute at or above `node` names Greek (`el`, `el-GR`, ...).
-fn lang_is_greek(doc: &Document, node: lode_dom::NodeId) -> bool {
+pub(crate) fn lang_is_greek(doc: &Document, node: lode_dom::NodeId) -> bool {
     let mut at = Some(node);
     while let Some(id) = at {
         if let Some(lang) = doc.element(id).and_then(|e| e.attr("lang")) {

@@ -240,9 +240,10 @@ impl DirtySet {
 }
 
 /// Attributes that only reach rendering through selectors and the `style` attribute: a change
-/// that restyles to the same styles needs no layout.
+/// that restyles to the same styles needs no layout. Not `lang`: layout reads it directly
+/// (`text-transform: uppercase` drops the Greek tonos).
 fn style_only_attribute(name: &str) -> bool {
-    matches!(name, "class" | "id" | "style" | "lang" | "title") || name.starts_with("data-")
+    matches!(name, "class" | "id" | "style" | "title") || name.starts_with("data-")
 }
 
 /// Whether `node` is in the document tree (its ancestors reach the document node).
