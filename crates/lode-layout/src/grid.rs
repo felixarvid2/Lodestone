@@ -96,6 +96,9 @@
 //!   `last baseline` is invalid at parse time. `justify-items` / `justify-self` do not accept
 //!   `baseline` (it would need vertical writing modes). `flex-start` / `flex-end` act as `start`
 //!   / `end`. Overflowing items are aligned "unsafe" (they may overflow on the start side).
+//! - A grid item's `height: min-content` / `max-content` / `fit-content(...)` keeps its
+//!   measured content block size (the max-content one) instead of being stretched over its
+//!   area (Box Sizing 3 §3.2); the row is still stretched, so the item is aligned in it.
 //! - Stacking-axis self-alignment: auto block margins do not take the free space (such an
 //!   item stays packed). `baseline` acts as the start of the fill direction (baseline
 //!   alignment is not supported in the stacking axis), and in row lanes `stretch` does too
@@ -2428,10 +2431,14 @@ fn used_width(it: &GItem, area_w: f32) -> f32 {
 }
 
 /// The forced content height of a stretched item in an area `area_h` tall, if it is stretched.
+/// An intrinsic block-axis keyword (`height: min-content`, `max-content`, `fit-content(...)`)
+/// makes the height its content's block size (see [`crate::block::Geometry`]'s block-axis
+/// keywords), so it is not stretched.
 fn stretched_height(it: &GItem, area_h: f32) -> Option<f32> {
     let st = &it.node.style;
     let stretched = it.align == AlignItems::Stretch
         && matches!(st.height, LengthPercentageAuto::Auto)
+        && !st.size_keywords.height.is_intrinsic()
         && it.margins[0].is_some()
         && it.margins[2].is_some();
     stretched.then(|| {
