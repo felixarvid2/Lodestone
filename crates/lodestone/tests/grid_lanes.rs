@@ -1,5 +1,6 @@
-//! End to end: `grid-lanes` containers in column lanes (CSS Grid 3 §4) through parse, cascade,
-//! layout and paint, in particular `fit-tolerance` choosing the lane of an auto item.
+//! End to end: `grid-lanes` containers in column and row lanes (CSS Grid 3 §4) through parse,
+//! cascade, layout and paint, in particular `fit-tolerance` choosing the lane of an auto item and
+//! the item alignment of both axes.
 
 use lodestone::{AllowAll, Engine, EngineConfig, Frame, Url, ViewConfig};
 
@@ -202,4 +203,20 @@ fn dense_packing_fills_a_skipped_space() {
         200,
     );
     assert_eq!(bounds(&f, BLUE), Some((0, 99, 140, 149)));
+}
+
+#[test]
+fn row_lanes_justify_items_aligns_an_item_in_the_inline_axis() {
+    // A (40 px) and B (60 px) stack from the inline start with a 5 px gutter between them, so
+    // only B (last in its lane) has free space: `justify-items: end` moves it to the end of the
+    // 300 px content box (to 240).
+    let f = render(
+        "<div style='display:grid-lanes;grid-lanes-direction:row;width:300px;\
+         grid-template-rows:50px;gap:5px;justify-items:end'>\
+         <div style='width:40px;height:10px;background:#f00'></div>\
+         <div style='width:60px;height:10px;background:#00f'></div></div>",
+        100,
+    );
+    assert_eq!(bounds(&f, RED), Some((0, 39, 0, 9)));
+    assert_eq!(bounds(&f, BLUE), Some((240, 299, 0, 9)));
 }

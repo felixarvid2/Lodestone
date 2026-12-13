@@ -156,9 +156,12 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   lane and `align-items` / `align-self` in the stacking axis (each item's opening below it is its
   alignment space, so `stretch` grows over it), with `flow-start` / `flow-end`; an out-of-flow child's
   static position is the content box start of the stacking axis, not moved by `align-content`; in row
-  lanes the runs tie within the `fit-tolerance` and `dense` packs into a skipped space too, but
-  `fill-reverse` and stacking-axis alignment there, and lane sizing from the final placement, are not
-  supported; a row lanes container with `grid-template-rows: subgrid` lays out as a block container). `stretch` and `stretch()` size the
+  lanes the runs tie within the `fit-tolerance`, `dense` packs into a skipped space, `fill-reverse`
+  mirrors the items from the inline end, `align-items` / `align-self` align an item in the rows it
+  spans and `justify-items` / `justify-self` in the stacking axis (the opening after it, the last one
+  reaching the inline content end), but an item's percentage height, `justify-content`, `baseline` and
+  stacking-axis `stretch` there, and lane sizing from the final placement, are not supported; a row
+  lanes container with `grid-template-rows: subgrid` lays out as a block container). `stretch` and `stretch()` size the
   block axis (`height`, `min-height`, `max-height`, also through `block-size`) but not the inline
   axis (`width: stretch` and `width: stretch()` are invalid). `@media`
   has no `scripting`, `update` or `display-mode` features. See the roadmap for the full list.
@@ -172,7 +175,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   replaced elements other than `<img>` and `<iframe>` (nested documents without scripts; links inside a frame navigate it by `target`, the pointer's `:hover` / `:active` and a press's focus apply there, its focus takes the scroll keys, Enter and Tab across the page's and every frame's focusables, a frame's own scroll covers both axes (wheel and ArrowLeft / ArrowRight, its viewport and scroll containers; it chains horizontally to the page's containers only), and with `EngineConfig::show_scrollbars` a frame shows its own overlay scrollbars for its document's scroll and its scroll containers, no frame history, see `docs/ENGINE_ROADMAP.md`). Multi-column layout (`column-count`, `column-width`, `columns`, `column-gap`, `column-rule*`,
   `column-fill`) cuts between blocks and lines only: `column-span: all` only on direct block children of the container (not promoted from nested blocks), no `break-*`, `orphans` / `widows`, and tables, flex
   and grid containers and inner multicol containers are not cut. Grid supports explicit tracks, `repeat(auto-fill | auto-fit)`, named lines and areas, line, name and `span` placement,
-  row / column and `dense` auto-placement and `justify-content` / `align-content` (`align-items: baseline` supported; an item's `aspect-ratio` sizes an auto row from its width; `grid-template-rows/columns: subgrid` takes the parent's tracks across the item's span with the parent's gap and line names, subtracts the subgrid's own edges, and its items size the parent's tracks per track on both axes (its own `grid-template-areas` name its lines); no `last baseline`; `grid-lanes` column and row (core) lanes are laid out (see CSS above); `grid` and `grid-template` shorthands are supported). Tables support `table-layout: fixed`, percentage column
+  row / column and `dense` auto-placement and `justify-content` / `align-content` (`align-items: baseline` supported; an item's `aspect-ratio` sizes an auto row from its width; `grid-template-rows/columns: subgrid` takes the parent's tracks across the item's span with the parent's gap and line names, subtracts the subgrid's own edges, and its items size the parent's tracks per track on both axes (its own `grid-template-areas` name its lines); no `last baseline`; `grid-lanes` column and row lanes are laid out (see CSS above); `grid` and `grid-template` shorthands are supported). Tables support `table-layout: fixed`, percentage column
   widths and `<col>` / `<colgroup>` (`width`, `span`, backgrounds, collapsed borders), `colspan` /
   `rowspan`, `border-collapse`, `caption-side`, `vertical-align` in cells, `empty-cells`
   and `min-width` / `max-width` on cells and columns (no table wrapper box).

@@ -69,6 +69,17 @@
 //! stacking axis — and outside a `grid-lanes` container they act as `start` / `end` (a flex
 //! container has no placement direction of its own).
 //!
+//! Row lanes (`grid-lanes-direction: row`, [`BlockLayout::layout_row_lanes`]): the lanes are
+//! the rows of the explicit grid, sized by the §11 code above from the items measured at
+//! their shrink-to-fit inline size. An item goes into the lane run with the lowest running
+//! position ([`lanes_place`], the same tie threshold) and stacks after the items of that run
+//! in the inline axis at its own inline size. `grid-auto-flow: dense` backtracks into a
+//! skipped space ([`lanes_dense`]), `track-reverse` runs the rows from the block end,
+//! `align-content` distributes them, and `fill-reverse` stacks the items from the inline end.
+//! `justify-items` / `justify-self` move an item through the [`Opening`] after it (the
+//! smallest over its lanes), and `align-items` / `align-self` align it in its rows, where
+//! `stretch` grows an auto height over them. The intrinsic inline size is the widest lane run.
+//!
 //! Deviations (each deliberate and bounded):
 //! - `justify-content` / `align-content`: `left` / `right` and the `safe` / `unsafe` keywords
 //!   are invalid at parse time. `flex-start` / `flex-end` act as `start` / `end`. `center` and
@@ -85,16 +96,25 @@
 //!   / `end`. Overflowing items are aligned "unsafe" (they may overflow on the start side).
 //! - Stacking-axis self-alignment: auto block margins do not take the free space (such an
 //!   item stays packed). `baseline` acts as the start of the fill direction (baseline
-//!   alignment is not supported in the stacking axis). A last item's alignment container
-//!   reaches the furthest last item of any lane *in the fill direction*, so `fill-reverse`
-//!   mirrors it rather than the "lowest bottom edge" of the draft (which predates a
-//!   reversed fill).
+//!   alignment is not supported in the stacking axis), and in row lanes `stretch` does too
+//!   (its item is not laid out again at its opening's width). A column lanes container's
+//!   last item reaches the furthest last item of any lane *in the fill direction*, so
+//!   `fill-reverse` mirrors it rather than the "lowest bottom edge" of the draft (which
+//!   predates a reversed fill); in row lanes the last item reaches the container's inline
+//!   content size, like the end of the lane. A subgrid item of a row lanes container keeps
+//!   its measured block size (it would need its parent's tracks to be laid out again).
 //! - `fit-content()` is invalid at parse time, so it never reaches layout. In row lanes
 //!   (the grid axis is the block axis, [`BlockLayout::layout_row_lanes`]) an item's auto
-//!   width is its shrink-to-fit width (never stretched), a run ties within `fit-tolerance`
-//!   of the lowest position (a percentage is of the block-axis content height), `dense`
-//!   packs an item into a skipped space, items stack at the inline start (`fill-reverse`
-//!   is not supported yet), and the intrinsic inline size is the widest lane run. The
+//!   width is its shrink-to-fit width (never stretched in the stacking axis), a run ties
+//!   within `fit-tolerance` of the lowest position (a percentage is of the block-axis
+//!   content height), `dense` packs an item into a skipped space, items stack at the inline
+//!   start (`fill-reverse` mirrors them from the inline end), `align-items` / `align-self`
+//!   align an item in the lanes and `justify-items` / `justify-self` in the stacking axis
+//!   (see [`Opening`]), and the intrinsic inline size is the widest lane run. In row lanes an
+//!   item's percentage height stays auto (the item is laid out at its measured height, not at
+//!   its area's), `justify-content` in the stacking axis and `baseline` in the lanes act as
+//!   `start` (no baseline sharing there), and `stretch` in the stacking axis acts as its
+//!   start. The
 //!   tracks of an auto repeat (and every other
 //!   track of the same list) must be fixed sizes, as in the grammar. In the intrinsic sizing of
 //!   an `inline-grid` and without a definite container size an auto repeat counts once.
@@ -2106,7 +2126,7 @@ fn lanes_dense_path(
     Some((lo, hi))
 }
 
-/// The free space a `dense` item moves by in the stacking axis (CSS Grid 3 §6.4): `flow-start` /
+/// The free space an item moves by in the stacking axis (CSS Grid 3 §6.4): `flow-start` /
 /// `flow-end` follow the fill direction, `center` takes half of it, and `stretch` / `baseline`
 /// stay at the start of the fill direction (`baseline` is not supported in the stacking axis).
 /// The space is measured from the fill start, so `start` and `end` swap with
@@ -2803,9 +2823,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// module documentation): the lanes are the rows of the explicit grid, sized like grid rows by
     /// the items measured at their own inline size; every item goes into a lane run chosen by
     /// [`lanes_place`] (a run ties within `fit-tolerance` of the lowest position) and stacks
-    /// after the items of that run in the inline axis, at the inline start. With
-    /// `grid-auto-flow: dense` an item that fits into a skipped space of the layout goes there
-    /// instead ([`lanes_dense`]).
+    /// after the items of that run in the inline axis. With `grid-auto-flow: dense` an item that
+    /// fits into a skipped space of the layout goes there instead ([`lanes_dense`]).
+    /// `fill-reverse` stacks them from the inline end, `justify-items` / `justify-self` move an
+    /// item through the [`Opening`] after it (§6.4: the smallest over its lanes, the last one
+    /// reaching the inline content end), and `align-items` / `align-self` align it in the span of
+    /// lanes, `flow-start` / `flow-end` following `track-reverse`, where `stretch` grows an auto
+    /// height over the rows.
     #[inline(never)]
     fn layout_row_lanes<'b>(
         &self,
@@ -2964,22 +2988,23 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let mut running = vec![0.0f32; lanes];
         let mut windows: Vec<f32> = Vec::new();
         let mut cursor = 0usize;
-        let mut right = 0.0f32;
-        // The openings of every lane and its alignment space per item, for `dense` only (see
-        // the column lanes code for the same machinery).
-        let mut openings: Vec<Vec<Opening>> = Vec::new();
-        let mut spaces: Vec<f32> = Vec::new();
-        if dense {
-            openings = vec![
-                vec![Opening {
-                    start: 0.0,
-                    end: f32::INFINITY,
-                    before: None,
-                }];
-                lanes
-            ];
-            spaces = vec![f32::INFINITY; items.len()];
-        }
+        // The openings of every lane along the inline axis (§4.4), their end being the
+        // container's inline content size; every item's alignment space in the stacking axis
+        // (the smallest opening after it, §6.4), and its resolved `justify-items` /
+        // `justify-self` (see the column lanes code for the same machinery mirrored).
+        let mut openings: Vec<Vec<Opening>> = vec![
+            vec![Opening {
+                start: 0.0,
+                end: f32::INFINITY,
+                before: None,
+            }];
+            lanes
+        ];
+        let mut spaces = vec![f32::INFINITY; items.len()];
+        let mut justifies: Vec<AlignItems> = Vec::with_capacity(items.len());
+        // The stacking position and the outer (margin box) inline size of every item, from the
+        // fill start.
+        let mut tops: Vec<(f32, f32)> = Vec::with_capacity(items.len());
         let child_cb = ContainingBlock {
             x: area.x,
             width: cbw,
@@ -3016,6 +3041,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 .iter()
                 .fold(0.0f32, |m, &p| m.max(p));
             let outer = finite(non_negative(it.width) + it.ph + it.margin_sum(1, 3));
+            // The lanes are the block axis, so `flow-start` / `flow-end` follow the
+            // placement direction (`track-reverse` runs them from the block end); the
+            // stacking axis resolves them with the fill direction below.
+            let st = &it.node.style;
+            it.align = flow_relative(st.align_self.unwrap_or(cs.align_items), dir.track_reverse);
+            it.justify = AlignItems::Start;
+            justifies.push(st.justify_self.unwrap_or(cs.justify_items));
             // `dense` backtracks into a space the layout skipped, if one matches; the
             // openings it splits already moved the running positions.
             let mut moved = false;
@@ -3045,60 +3077,109 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
             let end = finite(top + outer);
             // A normally placed item at or after its lane's running position simply moves the
-            // lane along; otherwise it leaves a new opening behind it. A `dense` item already
-            // split the openings of its lanes.
-            if !moved && dense {
-                for l in start..start + span {
-                    let ops = &mut openings[l];
-                    let last = ops.last_mut().expect("every lane has an opening");
-                    let cur = last.start;
-                    let new_running = finite(end + col_gap);
-                    if cur < top {
-                        if let Some(a) = last.before {
-                            spaces[a] = spaces[a].min(top - cur);
-                        }
-                        last.end = top;
-                        ops.push(Opening {
-                            start: new_running,
-                            end: f32::INFINITY,
-                            before: None,
-                        });
-                    } else {
-                        last.start = new_running;
-                    }
-                    if let Some(last) = ops.last_mut() {
-                        last.before = Some(i);
-                        running[l] = last.start;
-                    }
+            // lane along; otherwise it leaves a new opening behind it (the space between the
+            // previous item and this one, the gap of this item excluded). A `dense` item
+            // already split the openings of its lanes.
+            for l in start..start + span {
+                if moved {
+                    break;
                 }
-            } else if !moved {
-                for r in running.iter_mut().skip(start).take(span) {
-                    *r = finite(end + col_gap);
+                let ops = &mut openings[l];
+                let last = ops.last_mut().expect("every lane has an opening");
+                let cur = last.start;
+                let new_running = finite(end + col_gap);
+                if cur < top {
+                    if let Some(a) = last.before {
+                        spaces[a] = spaces[a].min(top - cur);
+                    }
+                    last.end = top;
+                    ops.push(Opening {
+                        start: new_running,
+                        end: f32::INFINITY,
+                        before: None,
+                    });
+                } else {
+                    last.start = new_running;
+                }
+                if let Some(last) = ops.last_mut() {
+                    last.before = Some(i);
+                    running[l] = last.start;
                 }
             }
-            right = right.max(end);
             it.area.row = if dir.track_reverse {
                 lanes - (start + span)
             } else {
                 start
             };
             it.area.rows = span;
-            let Some(mut m) = it.measured.take() else {
+            tops.push((top, outer));
+        }
+        // The alignment container of the last item of a lane reaches the container's inline
+        // content size (the stacking axis, §6.4), which is where a spanning item before it or
+        // the end of the lane leaves the free space; the trailing gap is behind the item.
+        for ops in &mut openings {
+            let Some(last) = ops.last_mut() else {
                 continue;
             };
-            let (ry, _) = extent(&row_sizes, &row_pos, it.area.row, span);
-            let x = if rtl {
-                finite(area.x + area.width - (top + outer))
+            let start = finite(last.start - col_gap);
+            last.start = start;
+            if let Some(a) = last.before {
+                spaces[a] = spaces[a].min(cbw - start);
+            }
+        }
+        // Each item is placed at its own stacking position, `justify-items` / `justify-self`
+        // moving it through the free space after it; `align-items` / `align-self` align it in
+        // the span of lanes and `stretch` grows it over their height.
+        for (i, it) in items.iter_mut().enumerate() {
+            let (top, outer) = tops[i];
+            let span = it.area.rows.max(1);
+            // The alignment space is the smallest opening after the item over its lanes
+            // (§6.4); `stretch` and `baseline` stay at the start of the fill direction
+            // (`stretch` is not supported in the stacking axis).
+            let space = spaces[i];
+            let d = if space.is_finite() && space > 0.0 {
+                finite(top + lanes_align_shift(justifies[i], space, dir.fill_reverse))
             } else {
-                finite(area.x + top)
+                top
             };
+            // The item's distance `d` is measured from the fill start: the inline start,
+            // else the inline end with `fill-reverse`; `rtl` mirrors the inline axis too.
+            let x = if rtl != dir.fill_reverse {
+                finite(area.x + area.width - (d + outer))
+            } else {
+                finite(area.x + d)
+            };
+            let (ry, ah) = extent(&row_sizes, &row_pos, it.area.row, span);
+            // A subgrid item needs its parent's tracks to be laid out again, so it keeps its
+            // measured size (subgrids are not supported in row lanes yet).
+            let sub = it
+                .node
+                .style
+                .grid_rows_extra
+                .as_deref()
+                .is_some_and(|e| e.subgrid)
+                || it
+                    .node
+                    .style
+                    .grid_columns_extra
+                    .as_deref()
+                    .is_some_and(|e| e.subgrid);
+            let forced = (!sub).then(|| stretched_height(it, ah)).flatten();
+            let content_h = forced.unwrap_or(it.natural);
+            let (oy, mt, mb) = align_axis(
+                it.align,
+                ah - (content_h + it.pv + it.margin_sum(0, 2)),
+                it.margins[0],
+                it.margins[2],
+            );
             let margin = crate::EdgeSizes {
-                top: it.margins[0].unwrap_or(0.0),
+                top: mt,
                 right: it.margins[1].unwrap_or(0.0),
-                bottom: it.margins[2].unwrap_or(0.0),
+                bottom: mb,
                 left: it.margins[3].unwrap_or(0.0),
             };
-            let y = finite(area.y + ry + margin.top);
+            let y = finite(area.y + ry + oy);
+            let mut m = self.grid_final_item(it, forced, cbw, None, false);
             let old = m.layout.dimensions.margin;
             let (dx, dy) = (x + margin.left - old.left, y - old.top);
             translate(&mut m.layout, dx, dy);
@@ -3110,18 +3191,6 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let mut layout: LayoutBox = m.layout;
             apply_relative(&mut layout, child_cb);
             out.children.push(layout);
-        }
-        // The last item of every lane reaches the furthest last item of any lane in the fill
-        // direction, which is the end of the block of items.
-        for ops in &mut openings {
-            let Some(last) = ops.last_mut() else {
-                continue;
-            };
-            let start = finite(last.start - col_gap);
-            last.start = start;
-            if let Some(a) = last.before {
-                spaces[a] = spaces[a].min(right - start);
-            }
         }
         out
     }
@@ -4031,7 +4100,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 .as_deref()
                 .is_some_and(|e| e.subgrid);
             let mut m = self.with_subgrid(ctx, || {
-                self.grid_final_item(it, forced, aw, ah, row_subgrid)
+                self.grid_final_item(it, forced, aw, Some(ah), row_subgrid)
             });
             let margin = crate::EdgeSizes {
                 top: mt,
@@ -4074,24 +4143,27 @@ impl<T: TextSystem> BlockLayout<'_, T> {
 
     /// The item's final layout: the measured one unless its height is forced to something else
     /// or it needs its area's height for percentages (see [`crate::flex::MAX_FLEX_RELAYOUTS`]).
-    /// The decision uses the measured height, so an item whose measured layout was not kept
-    /// (see [`BlockLayout::measure_auto`]) is laid out once, not first at an auto height again.
+    /// `area_h` is the item's area height; a row lanes container passes `None`, so an item's
+    /// percentage height stays auto there. The decision uses the measured height, so an item
+    /// whose measured layout was not kept (see [`BlockLayout::measure_auto`]) is laid out once,
+    /// not first at an auto height again.
     #[inline(never)]
     fn grid_final_item<'b>(
         &self,
         it: &mut GItem<'b>,
         forced: Option<f32>,
         area_w: f32,
-        area_h: f32,
+        area_h: Option<f32>,
         rerun: bool,
     ) -> Box<Measured<'b>> {
         let height_differs = forced.is_some_and(|h| (it.natural - h).abs() > 0.01);
-        if height_differs || it.pct_height || rerun {
+        let pct = it.pct_height && area_h.is_some();
+        if height_differs || pct || rerun {
             let budget = self.flex_budget.get();
             let work = self.grid_relayout_work.get();
             if budget > 0 && work > 0 {
                 self.flex_budget.set(budget - 1);
-                let cb_height = it.pct_height.then_some(area_h);
+                let cb_height = area_h.filter(|_| it.pct_height);
                 let before = self.block_layouts.get();
                 let m = self.measure_item(it.node, it.width, forced, area_w, cb_height);
                 let spent = self.block_layouts.get().saturating_sub(before);

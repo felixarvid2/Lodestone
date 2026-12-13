@@ -1960,9 +1960,21 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   the content height, `normal` and `infinite`; dense into a skipped space, not the open end
   of a lane, and bounded over 10 000 rows) and two end-to-end cases in
   `crates/lodestone/tests/grid_lanes.rs` through parse, cascade and paint.
-- [ ] Follow-ups from wave 40, part 5d-3c: row lanes item alignment (`align-items` /
+- [x] Follow-ups from wave 40, part 5d-3c: row lanes item alignment (`align-items` /
   `align-self` in the lanes, `justify-items` / `justify-self` and `flow-start` / `flow-end`
   in the stacking axis). Targets `alignment/row-justify-items-009`.
+  Done (wave 54): `layout_row_lanes` keeps the openings (`Opening`) of every lane along the
+  inline axis and every item's alignment space (the smallest opening after it; the last one
+  reaches the container's inline content size); `fill-reverse` mirrors the items from the
+  inline end and `justify-items` / `justify-self` move an item through its opening
+  (`lanes_align_shift` with the fill direction), while `align-items` / `align-self` align it
+  in the span of lanes and `stretch` grows an auto height over them. `grid_final_item` takes
+  the area height as an `Option`, which a row lanes container leaves out. A subgrid item keeps
+  its measured block size; an item's percentage height stays auto, `baseline` in the lanes
+  acts as `start`, and `stretch` and `justify-content` in the stacking axis act as `start`.
+  Tests: 7 unit cases in `tests/grid_lanes.rs` (including a bounded one over 10 000 rows),
+  an e2e case in `crates/lodestone/tests/grid_lanes.rs`; `row-justify-items-009` and
+  `grid-lanes-percentage-rows-indefinite-height-002` now pass (`BASELINE` 826).
 - [ ] Follow-ups from wave 40, part 5d-3d: row lanes baselines, the out-of-flow static
   position and percentage rows. Targets `baseline/row-grid-lanes-item-baseline-001`,
   `abspos/row-grid-lanes-oof-track-reverse-003` and
