@@ -366,3 +366,80 @@ fn messages_to_a_frame_without_scripts_are_dropped() {
         assert_eq!(console(&events), ["still fine false"], "{events:?}");
     });
 }
+
+#[test]
+fn a_busy_page_does_not_starve_its_frames() {
+    big_stack(|| {
+        // The page uses its whole budget every pump; every frame must still start, and messages
+        // must still arrive.
+        let frame = |name: &str| {
+            srcdoc(&format!(
+                "<script>parent.postMessage('{name}', '*')</script>"
+            ))
+        };
+        let (_v, events) = run(
+            &format!(
+                r#"<iframe srcdoc="{a}"></iframe><iframe srcdoc="{b}"></iframe>
+                <iframe srcdoc="{c}"></iframe>
+                <script>
+                setInterval(() => {{ let x = 0; for (let i = 0; i < 50000; i++) x += i; }}, 0);
+                onmessage = e => console.log('got', e.data);
+                </script>"#,
+                a = frame("a"),
+                b = frame("b"),
+                c = frame("c"),
+            ),
+            3,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(
+            sorted(console(&events)),
+            ["got a", "got b", "got c"],
+            "{events:?}"
+        );
+    });
+}
+
+#[test]
+fn a_new_frame_document_is_a_new_window() {
+    big_stack(|| {
+        let (_v, events) = run(
+            r#"<iframe srcdoc="<script>parent.postMessage('one', '*')</script>"></iframe>
+            <script>
+            const f = document.querySelector('iframe');
+            let first;
+            onmessage = e => {
+                if (e.data === 'one') {
+                    first = e.source;
+                    f.setAttribute('srcdoc', "<script>parent.postMessage('two', '*')<\/script>");
+                    return;
+                }
+                console.log(e.data, first.closed, e.source !== first,
+                    e.source === f.contentWindow);
+                first.postMessage('to the old one', '*');
+            };
+            </script>"#,
+            1,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(console(&events), ["two true true true"], "{events:?}");
+    });
+}
+
+#[test]
+fn page_globals_named_like_window_members_still_work() {
+    big_stack(|| {
+        let (_v, events) = run(
+            r#"<script>
+            var frames = 0; frames++;
+            var length = 'x';
+            var parent = {name: 'mine'};
+            top = 1;
+            console.log(frames, length, parent.name, top === window);
+            </script>"#,
+            1,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(console(&events), ["1 x mine true"], "{events:?}");
+    });
+}

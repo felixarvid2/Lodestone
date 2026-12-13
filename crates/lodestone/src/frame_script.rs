@@ -76,9 +76,14 @@ pub const MAX_SCRIPTED_FRAMES: usize = 16;
 pub(crate) const FRAME_PUMP_BUDGET: std::time::Duration = std::time::Duration::from_millis(16);
 
 impl FrameRun {
-    pub(crate) fn new(now: Instant) -> Self {
+    /// A run that starts now (the budget is counted from here, not from the pump's start: the
+    /// page's own scripts ran before) as turn `turn`, where frames that last ran in turn
+    /// `oldest` go first.
+    pub(crate) fn new(turn: u64, oldest: u64) -> Self {
         FrameRun {
-            deadline: now + FRAME_PUMP_BUDGET,
+            deadline: Instant::now() + FRAME_PUMP_BUDGET,
+            turn,
+            oldest,
             ran_one: false,
             skipped: false,
             mutated: false,
@@ -94,6 +99,8 @@ pub(crate) struct FrameScript {
     /// The parser-inserted `script` elements in document order, until the first run.
     parsed: Vec<NodeId>,
     started: bool,
+    /// The run (`FrameRun::turn`) this frame's scripts last ran in; 0 before the first.
+    pub(crate) last_turn: u64,
 }
 
 /// What one run of one frame's scripts came to.
@@ -109,6 +116,10 @@ pub(crate) struct OneRun {
 pub(crate) struct FrameRun {
     /// After this, frames that have not run in this pump wait for the next one.
     pub deadline: Instant,
+    /// This run's number, and the turn the frames that waited longest last ran in: those go
+    /// first, so no frame starves when the budget runs out every pump.
+    pub turn: u64,
+    pub oldest: u64,
     /// A frame ran in this pump (the first one always may, so every pump makes progress).
     pub ran_one: bool,
     /// A frame was skipped for the deadline: the next pump must come at once.
@@ -143,6 +154,7 @@ impl FrameScript {
             host,
             parsed,
             started: false,
+            last_turn: 0,
         }
     }
 

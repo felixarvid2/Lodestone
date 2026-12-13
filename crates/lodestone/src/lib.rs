@@ -248,6 +248,7 @@ impl Engine {
         View {
             engine_config: self.config.clone(),
             windows: windows::WindowTree::new_tree(),
+            frame_turn: 0,
             local_storage: self.storage.clone(),
             session_storage: self.storage.session(),
             fonts: Arc::clone(&self.fonts),
@@ -1449,6 +1450,8 @@ impl PendingNavigation {
 /// One browsing context: a document, its session history and its viewport.
 pub struct View {
     engine_config: EngineConfig,
+    /// Counts the pumps that ran frame scripts (see `frame_script::FrameRun::turn`).
+    frame_turn: u64,
     /// The page's and its frames' windows as script sees them (see the `windows` module).
     windows: windows::Tree,
     local_storage: Rc<storage::Partition>,
@@ -1696,7 +1699,7 @@ impl View {
         if let Some(wake) = self.frame_scripts(now) {
             next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
         }
-        if self.deliver_windows(now) {
+        if self.deliver_windows() {
             next_wakeup = Some(now);
         }
         self.flush_rendering(true);
@@ -1738,11 +1741,13 @@ impl View {
     /// Runs the scripts of the page's frame documents (see the `frame_script` module), queues
     /// their events and returns when they want a pump again. Never inside a page script.
     fn frame_scripts(&mut self, now: Instant) -> Option<Instant> {
+        self.frame_turn += 1;
         let page = self.page.as_mut()?;
         if page.subframes.is_empty() {
             return None;
         }
-        let mut run = frame_script::FrameRun::new(now);
+        let oldest = page.subframes.oldest_script_turn().unwrap_or(0);
+        let mut run = frame_script::FrameRun::new(self.frame_turn, oldest);
         page.subframes.run_scripts(now, &mut run);
         if run.skipped {
             run.next_wakeup = Some(now);
@@ -1779,7 +1784,7 @@ impl View {
     /// Delivers queued messages and iframe `load` events to their windows' contexts (see the
     /// `windows` module), at most [`windows::MAX_DELIVERED_PER_PUMP`] and for at most the frame
     /// script budget per pump (at least one). Returns whether work is left.
-    fn deliver_windows(&mut self, now: Instant) -> bool {
+    fn deliver_windows(&mut self) -> bool {
         use lode_js::dom::{HostEvent, HostTarget};
         let Some(own) = self
             .page
@@ -1790,16 +1795,16 @@ impl View {
             return false;
         };
         let work = self.windows.borrow_mut().take_work();
-        let deadline = now + frame_script::FRAME_PUMP_BUDGET;
+        // Counted from here: the page's and the frames' scripts ran before in this pump.
+        let deadline = Instant::now() + frame_script::FRAME_PUMP_BUDGET;
         let mut held = Vec::new();
         let mut work = work.into_iter();
-        let mut first = true;
+        let mut delivered = false;
         for item in work.by_ref() {
-            if !first && Instant::now() >= deadline {
+            if delivered && Instant::now() >= deadline {
                 held.push(item);
                 break;
             }
-            first = false;
             let (window, target, event) = match &item {
                 windows::Work::Message { .. } => {
                     let Some((window, init)) = self.windows.borrow().message_for(&item) else {
@@ -1816,6 +1821,7 @@ impl View {
                 ),
             };
             if window == own {
+                delivered = true;
                 self.run_in_page(|host, doc| {
                     let live = match target {
                         HostTarget::Node(id) => doc.get(id).is_some(),
@@ -1832,6 +1838,7 @@ impl View {
             };
             match page.subframes.deliver_to_window(window, target, &event) {
                 Some((frame_script::Delivery::Done { mutated, events }, url)) => {
+                    delivered = true;
                     page.frames_stale |= mutated;
                     self.frame_events(events.into_iter().map(|e| (url.clone(), e)).collect());
                 }

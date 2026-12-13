@@ -30,7 +30,8 @@ use super::{Builder, Shared, events, getter, navigation::state::HistoryState};
 /// The host's name for a window (a browsing context's current document).
 pub type WindowId = u64;
 
-/// Stubs one context keeps; past this, a stub is made afresh each time (identity is lost).
+/// Stubs one context keeps (those of closed windows are dropped first); past this, a stub is
+/// made afresh each time (identity is lost).
 const MAX_STUBS: usize = 256;
 
 /// The `targetOrigin` of a `postMessage` call.
@@ -112,6 +113,10 @@ fn window_value(s: &Shared, id: WindowId, ctx: &mut Context) -> JsResult<JsValue
     }
     let stub = stub(id, ctx)?;
     let mut windows = s.windows.borrow_mut();
+    if windows.stubs.len() >= MAX_STUBS {
+        // Ids are never reused: a closed window's stub is never asked for by id again.
+        windows.stubs.retain(|id, _| !host.closed(*id));
+    }
     if windows.stubs.len() < MAX_STUBS {
         windows.stubs.insert(id, stub.clone());
     }
@@ -209,10 +214,13 @@ fn post_message(target: WindowId, args: &[JsValue], ctx: &mut Context) -> JsResu
     Ok(JsValue::undefined())
 }
 
-/// Defines an accessor on the global object.
+/// Defines an accessor on the global object. A `replaceable` one (WebIDL `[Replaceable]`:
+/// `parent`, `frames`, `length`) becomes a plain data property when script assigns to it, so
+/// that `var frames = 0` in a page script works as in a browser; `top` ignores assignments.
 fn global_getter(
     ctx: &mut Context,
-    name: &str,
+    name: &'static str,
+    replaceable: bool,
     get: fn(&Shared, &mut Context) -> JsResult<JsValue>,
 ) -> JsResult<()> {
     let f = NativeFunction::from_copy_closure(move |_, _, ctx| {
@@ -220,31 +228,46 @@ fn global_getter(
         get(&s, ctx)
     })
     .to_js_function(ctx.realm());
-    ctx.global_object().define_property_or_throw(
-        JsString::from(name),
-        PropertyDescriptor::builder()
-            .get(f)
-            .enumerable(true)
-            .configurable(true),
-        ctx,
-    )?;
+    let mut descriptor = PropertyDescriptor::builder()
+        .get(f)
+        .enumerable(true)
+        .configurable(true);
+    if replaceable {
+        let set = NativeFunction::from_copy_closure(move |_, args, ctx| {
+            let value = args.first().cloned().unwrap_or_default();
+            ctx.global_object().define_property_or_throw(
+                JsString::from(name),
+                PropertyDescriptor::builder()
+                    .value(value)
+                    .writable(true)
+                    .enumerable(true)
+                    .configurable(true),
+                ctx,
+            )?;
+            Ok(JsValue::undefined())
+        })
+        .to_js_function(ctx.realm());
+        descriptor = descriptor.set(set);
+    }
+    ctx.global_object()
+        .define_property_or_throw(JsString::from(name), descriptor, ctx)?;
     Ok(())
 }
 
 fn install(ctx: &mut Context) -> JsResult<()> {
-    global_getter(ctx, "parent", |s, ctx| {
+    global_getter(ctx, "parent", true, |s, ctx| {
         let Some(host) = host_of(s) else {
             return Ok(ctx.global_object().into());
         };
         let own = host.own();
         window_value(s, host.parent_of(own).unwrap_or(own), ctx)
     })?;
-    global_getter(ctx, "top", |s, ctx| match host_of(s) {
+    global_getter(ctx, "top", false, |s, ctx| match host_of(s) {
         Some(host) => window_value(s, host.top(), ctx),
         None => Ok(ctx.global_object().into()),
     })?;
-    global_getter(ctx, "frames", |_, ctx| Ok(ctx.global_object().into()))?;
-    global_getter(ctx, "length", |s, _| {
+    global_getter(ctx, "frames", true, |_, ctx| Ok(ctx.global_object().into()))?;
+    global_getter(ctx, "length", true, |s, _| {
         Ok(host_of(s).map_or(0, |h| h.length_of(h.own())).into())
     })?;
     let post = NativeFunction::from_copy_closure(|_, args, ctx| {

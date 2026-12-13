@@ -1319,18 +1319,46 @@ impl FrameSet {
     /// Runs the scripts of every frame document (nested ones included) that has any, see the
     /// `frame_script` module. A frame whose document changed is styled and laid out again by the
     /// next synchronisation; `run.mutated` says whether there was one.
+    /// Runs the frames' due scripts within `run`'s budget: first the frames that last ran in
+    /// `run.oldest`, then the others (see [`FrameSet::oldest_script_turn`]).
     pub(crate) fn run_scripts(&mut self, now: Instant, run: &mut crate::frame_script::FrameRun) {
+        self.run_scripts_pass(now, run, true);
+        self.run_scripts_pass(now, run, false);
+    }
+
+    /// The oldest `last_turn` of the frames that run scripts, at any depth.
+    pub(crate) fn oldest_script_turn(&self) -> Option<u64> {
+        self.slots
+            .values()
+            .filter_map(|s| s.doc.as_deref())
+            .flat_map(|d| {
+                let own = d.script.as_ref().map(|s| s.last_turn);
+                own.into_iter().chain(d.frames.oldest_script_turn())
+            })
+            .min()
+    }
+
+    fn run_scripts_pass(
+        &mut self,
+        now: Instant,
+        run: &mut crate::frame_script::FrameRun,
+        oldest: bool,
+    ) {
         for slot in self.slots.values_mut() {
             let Some(d) = slot.doc.as_deref_mut() else {
                 continue;
             };
-            if let Some(script) = d.script.as_mut() {
+            if let Some(script) = d.script.as_mut()
+                && (script.last_turn == run.oldest) == oldest
+                && script.last_turn != run.turn
+            {
                 if run.ran_one && Instant::now() >= run.deadline {
                     run.skipped = true;
-                    d.frames.run_scripts(now, run);
+                    d.frames.run_scripts_pass(now, run, oldest);
                     continue;
                 }
                 run.ran_one = true;
+                script.last_turn = run.turn;
                 let one = script.run(&mut d.document, now);
                 if one.loaded
                     && let Some(window) = &d.window
@@ -1347,7 +1375,7 @@ impl FrameSet {
                 run.events
                     .extend(one.events.into_iter().map(|e| (d.url.clone(), e)));
             }
-            d.frames.run_scripts(now, run);
+            d.frames.run_scripts_pass(now, run, oldest);
         }
     }
 
