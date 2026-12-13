@@ -1,0 +1,326 @@
+//! Other windows: `parent`, `top`, `frames`, `length`, `HTMLIFrameElement.contentWindow`,
+//! `postMessage` and the `message` event.
+//!
+//! Every window runs in a context of its own, and no object crosses contexts. Another window is
+//! a *stub*: a frozen object with a `null` prototype that holds only the host's id of that window
+//! and has only the members a cross-origin window has in a browser that script can use here:
+//! `postMessage`, `parent`, `top`, `self`, `window`, `frames`, `length` and `closed`. Anything
+//! else reads as `undefined` (a browser throws `SecurityError` for a cross-origin window, and
+//! gives a same-origin one in full: neither is offered). Stubs are cached per id, so
+//! `event.source === iframe.contentWindow` holds.
+//!
+//! `postMessage` copies the message as plain data (the history-state copy: no functions, DOM
+//! nodes, accessors or transfer list) and hands it with the parsed `targetOrigin` to the
+//! [`WindowsHost`]. The host owns everything else: which window an id stands for, the origin
+//! check at delivery, and the delivery itself as a task of the target's own event loop (the host
+//! dispatches a `message` [`HostEvent`](super::HostEvent) with a [`MessageEventInit`]).
+
+use std::{collections::HashMap, rc::Rc};
+
+use boa_engine::{
+    Context, JsObject, JsResult, JsString, JsValue, NativeFunction, js_string,
+    object::{IntegrityLevel, ObjectInitializer},
+    property::{Attribute, PropertyDescriptor},
+};
+use lode_dom::NodeId;
+use url::Url;
+
+use super::{Builder, Shared, events, getter, navigation::state::HistoryState};
+
+/// The host's name for a window (a browsing context's current document).
+pub type WindowId = u64;
+
+/// Stubs one context keeps; past this, a stub is made afresh each time (identity is lost).
+const MAX_STUBS: usize = 256;
+
+/// The `targetOrigin` of a `postMessage` call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TargetOrigin {
+    /// `"*"`: any origin.
+    Any,
+    /// `"/"` (and the default): the sender's own origin.
+    Sender,
+    /// An absolute URL: its origin.
+    Url(Url),
+}
+
+/// A message: a plain-data copy made in the sender's context, read in the target's.
+#[derive(Clone, Debug)]
+pub struct Message(HistoryState);
+
+impl Message {
+    fn same(&self, other: &Message) -> bool {
+        self.0.same(&other.0)
+    }
+}
+
+/// What a `message` event carries: the data, the sender's origin as script sees it (`"null"`
+/// for an opaque origin) and the sender's window.
+#[derive(Clone, Debug)]
+pub struct MessageEventInit {
+    pub data: Message,
+    pub origin: String,
+    pub source: Option<WindowId>,
+}
+
+impl PartialEq for MessageEventInit {
+    fn eq(&self, other: &Self) -> bool {
+        self.data.same(&other.data) && self.origin == other.origin && self.source == other.source
+    }
+}
+
+/// The host's side: the window tree as one context may see it, and the outbox.
+pub trait WindowsHost {
+    /// This context's own window.
+    fn own(&self) -> WindowId;
+    /// The parent of `id`; `None` for the top-level window and for a window that is gone.
+    fn parent_of(&self, id: WindowId) -> Option<WindowId>;
+    /// The top-level window.
+    fn top(&self) -> WindowId;
+    /// How many frames `id` has (`window.length`).
+    fn length_of(&self, id: WindowId) -> usize;
+    /// Whether `id` is gone (its document was replaced or its frame removed).
+    fn closed(&self, id: WindowId) -> bool;
+    /// The window of the frame that the `iframe` element `iframe` of this document shows.
+    fn content_window(&self, iframe: NodeId) -> Option<WindowId>;
+    /// Queues `message` for `target`. The host checks `target_origin` against the target's
+    /// origin when it delivers, and drops what it cannot deliver.
+    fn post(&self, target: WindowId, target_origin: TargetOrigin, message: Message);
+}
+
+/// The context's windows host and its cached stubs.
+#[derive(Default)]
+pub(super) struct Windows {
+    host: Option<Rc<dyn WindowsHost>>,
+    stubs: HashMap<WindowId, JsObject>,
+}
+
+fn host_of(s: &Shared) -> Option<Rc<dyn WindowsHost>> {
+    s.windows.borrow().host.clone()
+}
+
+/// `window` for this context's own id, a stub for any other.
+fn window_value(s: &Shared, id: WindowId, ctx: &mut Context) -> JsResult<JsValue> {
+    let Some(host) = host_of(s) else {
+        return Ok(JsValue::null());
+    };
+    if id == host.own() {
+        return Ok(ctx.global_object().into());
+    }
+    if let Some(stub) = s.windows.borrow().stubs.get(&id) {
+        return Ok(stub.clone().into());
+    }
+    let stub = stub(id, ctx)?;
+    let mut windows = s.windows.borrow_mut();
+    if windows.stubs.len() < MAX_STUBS {
+        windows.stubs.insert(id, stub.clone());
+    }
+    Ok(stub.into())
+}
+
+fn stub_getter(
+    ctx: &mut Context,
+    id: WindowId,
+    f: fn(&Shared, WindowId, &mut Context) -> JsResult<JsValue>,
+) -> boa_engine::object::builtins::JsFunction {
+    NativeFunction::from_copy_closure(move |_, _, ctx| {
+        let s = events::shared_of(ctx)?;
+        f(&s, id, ctx)
+    })
+    .to_js_function(ctx.realm())
+}
+
+/// The stub for the window `id`.
+fn stub(id: WindowId, ctx: &mut Context) -> JsResult<JsObject> {
+    let post = NativeFunction::from_copy_closure(move |_, args, ctx| post_message(id, args, ctx));
+    let parent = stub_getter(ctx, id, |s, id, ctx| {
+        let Some(host) = host_of(s) else {
+            return Ok(JsValue::null());
+        };
+        match host.parent_of(id) {
+            Some(parent) => window_value(s, parent, ctx),
+            None => window_value(s, id, ctx),
+        }
+    });
+    let top = stub_getter(ctx, id, |s, id, ctx| {
+        let Some(host) = host_of(s) else {
+            return Ok(JsValue::null());
+        };
+        if host.closed(id) {
+            return Ok(JsValue::null());
+        }
+        window_value(s, host.top(), ctx)
+    });
+    let this = stub_getter(ctx, id, window_value);
+    let length = stub_getter(ctx, id, |s, id, _| {
+        Ok(host_of(s).map_or(0, |h| h.length_of(id)).into())
+    });
+    let closed = stub_getter(ctx, id, |s, id, _| {
+        Ok(host_of(s).is_none_or(|h| h.closed(id)).into())
+    });
+    let flags = Attribute::ENUMERABLE;
+    let mut init = ObjectInitializer::new(ctx);
+    init.function(post, js_string!("postMessage"), 1);
+    init.accessor(js_string!("parent"), Some(parent), None, flags)
+        .accessor(js_string!("top"), Some(top), None, flags)
+        .accessor(js_string!("self"), Some(this.clone()), None, flags)
+        .accessor(js_string!("window"), Some(this.clone()), None, flags)
+        .accessor(js_string!("frames"), Some(this), None, flags)
+        .accessor(js_string!("length"), Some(length), None, flags)
+        .accessor(js_string!("closed"), Some(closed), None, flags);
+    let object = init.build();
+    object.set_prototype(None);
+    object.set_integrity_level(IntegrityLevel::Frozen, ctx)?;
+    Ok(object)
+}
+
+/// `postMessage(message, targetOrigin)` or `postMessage(message, { targetOrigin })` to `target`.
+fn post_message(target: WindowId, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let s = events::shared_of(ctx)?;
+    let message = args.first().cloned().unwrap_or_default();
+    let target_origin = match args.get(1) {
+        None => js_string!("/"),
+        Some(v) if v.is_object() => {
+            let value = v
+                .as_object()
+                .expect("object")
+                .get(js_string!("targetOrigin"), ctx)?;
+            if value.is_undefined() {
+                js_string!("/")
+            } else {
+                value.to_string(ctx)?
+            }
+        }
+        Some(v) if v.is_undefined() => js_string!("/"),
+        Some(v) => v.to_string(ctx)?,
+    };
+    let target_origin = match target_origin.to_std_string_lossy().as_str() {
+        "*" => TargetOrigin::Any,
+        "/" => TargetOrigin::Sender,
+        text => TargetOrigin::Url(
+            Url::parse(text)
+                .map_err(|_| s.exc("SyntaxError", format!("invalid targetOrigin {text:?}")))?,
+        ),
+    };
+    let data = Message(HistoryState::copy(&message, &s, ctx)?);
+    if let Some(host) = host_of(&s) {
+        host.post(target, target_origin, data);
+    }
+    Ok(JsValue::undefined())
+}
+
+/// Defines an accessor on the global object.
+fn global_getter(
+    ctx: &mut Context,
+    name: &str,
+    get: fn(&Shared, &mut Context) -> JsResult<JsValue>,
+) -> JsResult<()> {
+    let f = NativeFunction::from_copy_closure(move |_, _, ctx| {
+        let s = events::shared_of(ctx)?;
+        get(&s, ctx)
+    })
+    .to_js_function(ctx.realm());
+    ctx.global_object().define_property_or_throw(
+        JsString::from(name),
+        PropertyDescriptor::builder()
+            .get(f)
+            .enumerable(true)
+            .configurable(true),
+        ctx,
+    )?;
+    Ok(())
+}
+
+fn install(ctx: &mut Context) -> JsResult<()> {
+    global_getter(ctx, "parent", |s, ctx| {
+        let Some(host) = host_of(s) else {
+            return Ok(ctx.global_object().into());
+        };
+        let own = host.own();
+        window_value(s, host.parent_of(own).unwrap_or(own), ctx)
+    })?;
+    global_getter(ctx, "top", |s, ctx| match host_of(s) {
+        Some(host) => window_value(s, host.top(), ctx),
+        None => Ok(ctx.global_object().into()),
+    })?;
+    global_getter(ctx, "frames", |_, ctx| Ok(ctx.global_object().into()))?;
+    global_getter(ctx, "length", |s, _| {
+        Ok(host_of(s).map_or(0, |h| h.length_of(h.own())).into())
+    })?;
+    let post = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let s = events::shared_of(ctx)?;
+        let Some(host) = host_of(&s) else {
+            return Ok(JsValue::undefined());
+        };
+        post_message(host.own(), args, ctx)
+    })
+    .to_js_function(ctx.realm());
+    ctx.global_object().define_property_or_throw(
+        js_string!("postMessage"),
+        PropertyDescriptor::builder()
+            .value(post)
+            .writable(true)
+            .enumerable(true)
+            .configurable(true),
+        ctx,
+    )?;
+    Ok(())
+}
+
+/// The members of `HTMLIFrameElement.prototype`.
+pub(super) fn iframe_members(b: &mut Builder<'_>) {
+    getter(b, "contentWindow", |this, _, ctx| {
+        let (id, s) = super::this_element(this)?;
+        let Some(host) = host_of(&s) else {
+            return Ok(JsValue::null());
+        };
+        match host.content_window(id) {
+            Some(window) => window_value(&s, window, ctx),
+            None => Ok(JsValue::null()),
+        }
+    });
+}
+
+/// The `data`, `origin`, `source`, `lastEventId` and `ports` of a `message` event.
+pub(super) fn message_members(
+    s: &Shared,
+    event: &JsObject,
+    init: &MessageEventInit,
+    ctx: &mut Context,
+) -> JsResult<()> {
+    let data = init.data.0.read(ctx)?;
+    event.create_data_property_or_throw(js_string!("data"), data, ctx)?;
+    event.create_data_property_or_throw(
+        js_string!("origin"),
+        JsString::from(init.origin.as_str()),
+        ctx,
+    )?;
+    let source = match init.source {
+        Some(id) => window_value(s, id, ctx)?,
+        None => JsValue::null(),
+    };
+    event.create_data_property_or_throw(js_string!("source"), source, ctx)?;
+    event.create_data_property_or_throw(js_string!("lastEventId"), js_string!(""), ctx)?;
+    let ports = boa_engine::object::builtins::JsArray::new(ctx)?;
+    ports.set_integrity_level(IntegrityLevel::Frozen, ctx)?;
+    event.create_data_property_or_throw(js_string!("ports"), ports, ctx)?;
+    Ok(())
+}
+
+impl crate::JsContext {
+    /// Gives the context its view of the other windows: `parent`, `top`, `frames`, `length`,
+    /// `postMessage` and `HTMLIFrameElement.contentWindow` (see [`WindowsHost`]).
+    pub fn attach_windows(&mut self, host: Rc<dyn WindowsHost>) -> Result<(), crate::JsError> {
+        let shared = self
+            .dom
+            .as_ref()
+            .ok_or_else(|| crate::JsError::Thrown("no document".into()))?
+            .clone();
+        if shared.windows.borrow().host.is_some() {
+            return Err(crate::JsError::Thrown("windows already attached".into()));
+        }
+        install(&mut self.ctx).map_err(crate::convert_error)?;
+        shared.windows.borrow_mut().host = Some(host);
+        Ok(())
+    }
+}

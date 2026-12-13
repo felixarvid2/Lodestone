@@ -125,14 +125,15 @@ fn a_frame_runs_in_its_own_context_and_sees_only_its_own_document() {
             globalThis.mine = 'frame';
             console.log('frame', document.getElementById('inner') !== null,
                 document.getElementById('outer') === null, typeof secret,
-                typeof parent, typeof top, typeof frames, typeof localStorage);
+                parent === window, parent.document, parent.secret, typeof localStorage);
         </script>"#;
         let mock = page(&format!(
             r#"<p id=outer>page</p><script>globalThis.secret = 1</script>
             <iframe srcdoc="{}"></iframe>
             <script>
               setTimeout(() => console.log('page', typeof mine,
-                document.querySelector('iframe').contentWindow,
+                document.querySelector('iframe').contentWindow.mine,
+                document.querySelector('iframe').contentWindow.document,
                 document.querySelector('iframe').contentDocument), 50);
             </script>"#,
             srcdoc(frame)
@@ -148,8 +149,9 @@ fn a_frame_runs_in_its_own_context_and_sees_only_its_own_document() {
         assert_eq!(
             sorted(&events),
             [
-                "frame true true undefined undefined undefined undefined undefined",
-                "page undefined undefined undefined"
+                // The other window is a stub: nothing of its document or globals.
+                "frame true true undefined false undefined undefined undefined",
+                "page undefined undefined undefined undefined"
             ]
         );
     });

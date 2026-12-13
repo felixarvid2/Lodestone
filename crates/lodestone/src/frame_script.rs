@@ -47,6 +47,28 @@ use crate::{
     script_navigation::ScriptNavigation,
 };
 
+/// What came of handing a host event to a frame's context.
+pub(crate) enum Delivery {
+    Done {
+        mutated: bool,
+        events: Vec<ScriptEvent>,
+    },
+    /// The frame's parsed scripts have not run yet: deliver later.
+    NotReady,
+    /// The window is gone, runs no scripts, or the target node is gone.
+    Gone,
+}
+
+/// Whether script changed `doc`; the frame is then styled and laid out from scratch (the log
+/// only says that it changed).
+fn take_mutated(doc: &mut Document) -> bool {
+    let mutated = doc.has_pending_mutations();
+    if mutated {
+        doc.take_mutations();
+    }
+    mutated
+}
+
 /// Frame documents of one page (nested ones included) that run scripts.
 pub const MAX_SCRIPTED_FRAMES: usize = 16;
 
@@ -77,6 +99,8 @@ pub(crate) struct FrameScript {
 /// What one run of one frame's scripts came to.
 pub(crate) struct OneRun {
     pub mutated: bool,
+    /// The frame's `load` event fired in this run.
+    pub loaded: bool,
     pub next_wakeup: Option<Instant>,
     pub events: Vec<ScriptEvent>,
 }
@@ -101,6 +125,7 @@ impl FrameScript {
     /// its `location` reports: the parent's URL for `srcdoc` and `about:blank`) with
     /// `origin`, under the response's (or the inherited) `header_csp`.
     pub(crate) fn new(
+        windows: Option<std::rc::Rc<dyn lode_js::dom::windows::WindowsHost>>,
         net: &ScriptNet,
         origin: Origin,
         url: Url,
@@ -113,6 +138,7 @@ impl FrameScript {
         host.modules = Some(Modules::new(net, origin.clone(), referrer));
         host.fetch = Some(std::rc::Rc::new(ScriptFetch::new(net, origin, referrer)));
         host.navigation = Some(ScriptNavigation::inert(url));
+        host.windows = windows;
         FrameScript {
             host,
             parsed,
@@ -134,26 +160,50 @@ impl FrameScript {
             self.host.finish(doc);
         }
         let tick = self.host.tick(doc, now);
+        let mut loaded = false;
         if !self.host.load_fired && !self.host.disabled && self.host.pending_loads() == 0 {
             self.host.load_fired = true;
+            loaded = true;
             self.host.dispatch(
                 doc,
                 HostTarget::Window,
                 &HostEvent::new("load", false, false),
             );
         }
-        let mutated = doc.has_pending_mutations();
-        if mutated {
-            // The frame is styled and laid out from scratch; the log only says that it changed.
-            doc.take_mutations();
-        }
+        let mutated = take_mutated(doc);
         OneRun {
             mutated,
+            loaded,
             next_wakeup: if self.host.disabled {
                 None
             } else {
                 tick.next_wakeup
             },
+            events: self.host.take_events(),
+        }
+    }
+
+    /// Dispatches a host event (a `message`, an iframe's `load`) in the frame's context.
+    pub(crate) fn deliver(
+        &mut self,
+        doc: &mut Document,
+        target: HostTarget,
+        event: &HostEvent,
+    ) -> Delivery {
+        if self.host.disabled {
+            return Delivery::Gone;
+        }
+        if !self.started {
+            return Delivery::NotReady;
+        }
+        if let HostTarget::Node(id) = target
+            && doc.get(id).is_none()
+        {
+            return Delivery::Gone;
+        }
+        self.host.dispatch(doc, target, event);
+        Delivery::Done {
+            mutated: take_mutated(doc),
             events: self.host.take_events(),
         }
     }

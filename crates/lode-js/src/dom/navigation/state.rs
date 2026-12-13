@@ -50,7 +50,7 @@ impl Writer<'_> {
     fn charge(&mut self, n: usize) -> JsResult<()> {
         self.left = self.left.checked_sub(n).ok_or_else(|| {
             self.shared
-                .exc("QuotaExceededError", "history data is too large")
+                .exc("QuotaExceededError", "the data is too large to copy")
         })?;
         Ok(())
     }
@@ -112,14 +112,14 @@ impl Writer<'_> {
         {
             return Err(self
                 .shared
-                .exc("QuotaExceededError", "too many history properties"));
+                .exc("QuotaExceededError", "too many properties to copy"));
         }
         let keys = o.own_property_keys(ctx)?;
         self.items += keys.len();
         if self.items > MAX_ITEMS {
             return Err(self
                 .shared
-                .exc("QuotaExceededError", "too many history properties"));
+                .exc("QuotaExceededError", "too many properties to copy"));
         }
         let mut properties = Vec::new();
         for key in keys {
@@ -147,7 +147,11 @@ impl Writer<'_> {
 }
 
 impl HistoryState {
-    pub(super) fn copy(value: &JsValue, shared: &Shared, ctx: &mut Context) -> JsResult<Self> {
+    pub(in crate::dom) fn copy(
+        value: &JsValue,
+        shared: &Shared,
+        ctx: &mut Context,
+    ) -> JsResult<Self> {
         let mut writer = Writer {
             shared,
             left: MAX_STATE_BYTES,
@@ -162,7 +166,12 @@ impl HistoryState {
         }
         Ok(Self(Rc::new(Graph { root, nodes })))
     }
-    pub(super) fn read(&self, ctx: &mut Context) -> JsResult<JsValue> {
+    /// Whether `self` and `other` are the same copy.
+    pub(in crate::dom) fn same(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(in crate::dom) fn read(&self, ctx: &mut Context) -> JsResult<JsValue> {
         let mut objects = Vec::with_capacity(self.0.nodes.len());
         for node in &self.0.nodes {
             let o = if let Some(len) = node.length {

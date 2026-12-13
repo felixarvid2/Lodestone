@@ -97,6 +97,7 @@ mod node;
 mod scripts;
 pub mod storage;
 mod tree;
+pub mod windows;
 
 use std::cell::{Ref, RefCell, RefMut};
 use std::collections::HashMap;
@@ -209,6 +210,7 @@ struct Protos {
     textarea: JsObject,
     form: JsObject,
     script: JsObject,
+    iframe: JsObject,
     text: JsObject,
     comment: JsObject,
     document: JsObject,
@@ -240,6 +242,8 @@ pub(crate) struct Shared {
     /// Listeners, dispatch state and handler policy (see `events.rs`).
     navigation: RefCell<Option<Rc<RefCell<navigation::Navigation>>>>,
     storage: RefCell<Option<Rc<dyn storage::StorageHost>>>,
+    /// The other windows (see [`windows`]); no host until one is attached.
+    windows: RefCell<windows::Windows>,
     events: events::EventsShared,
 }
 
@@ -262,6 +266,7 @@ impl Shared {
             layout: RefCell::new(None),
             navigation: RefCell::new(None),
             storage: RefCell::new(None),
+            windows: RefCell::default(),
             events,
         })
     }
@@ -478,6 +483,7 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
                 "textarea" => &p.textarea,
                 "form" => &p.form,
                 "script" => &p.script,
+                "iframe" => &p.iframe,
                 _ => &p.html_element,
             },
             Some(NodeData::Element(_)) => &p.element,

@@ -2,7 +2,7 @@
 //! performs all loads after script returns. State changes are visible now.
 
 mod form;
-mod state;
+pub(super) mod state;
 pub(super) use form::{form_members, install_request_submit};
 pub use state::{HistoryState, MAX_STATE_BYTES};
 
