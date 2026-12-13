@@ -73,6 +73,7 @@ mod find;
 mod fonts;
 mod forms;
 mod fragment;
+mod frame_script;
 mod frames;
 mod image_document;
 mod images;
@@ -122,6 +123,7 @@ use lode_text::FontContext;
 pub use context::{ContextImage, ContextInfo, ContextLink};
 pub use find::{FindOptions, FindResult};
 pub use fonts::FontStats;
+pub use frame_script::MAX_SCRIPTED_FRAMES;
 pub use frames::FrameHit;
 pub use images::ImageStats;
 pub use keyboard::Key;
@@ -1001,6 +1003,8 @@ impl Page {
         if !set.is_empty() || self.layout.root.is_some() {
             let chain = [frames::without_fragment(&self.url)];
             let owner = frames::Owner {
+                origin: &self.origin,
+                sandbox: frames::Sandbox::default(),
                 origin_url: &self.url,
                 base: &self.base,
                 csp: &self.csp,
@@ -1682,7 +1686,18 @@ impl View {
         if let Some(wake) = self.script_tick(now) {
             next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
         }
+        if let Some(wake) = self.frame_scripts(now) {
+            next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
+        }
         self.flush_rendering(true);
+        // Frames built by this rendering update run their scripts at the next pump.
+        if self
+            .page
+            .as_ref()
+            .is_some_and(|p| p.subframes.has_unstarted_scripts())
+        {
+            next_wakeup = Some(now);
+        }
         self.collect_garbage();
         // The first paint of a page waits for its pending sheets, but not past the deadline.
         if let Some(page) = &mut self.page
@@ -1706,6 +1721,38 @@ impl View {
             next_wakeup,
             wants_frame: self.frame_wanted,
         }
+    }
+
+    /// Runs the scripts of the page's frame documents (see the `frame_script` module), queues
+    /// their events and returns when they want a pump again. Never inside a page script.
+    fn frame_scripts(&mut self, now: Instant) -> Option<Instant> {
+        let page = self.page.as_mut()?;
+        if page.subframes.is_empty() {
+            return None;
+        }
+        let mut run = frame_script::FrameRun::default();
+        page.subframes.run_scripts(now, &mut run);
+        page.frames_stale |= run.mutated;
+        let nav = page.nav;
+        for (url, event) in run.events {
+            match event {
+                script::ScriptEvent::View(event) => self.events.push_back(event),
+                script::ScriptEvent::InlineBlocked | script::ScriptEvent::ExternalBlocked(_) => {
+                    let url = match event {
+                        script::ScriptEvent::ExternalBlocked(u) => u,
+                        _ => url,
+                    };
+                    if let Some(nav) = nav {
+                        self.events.push_back(ViewEvent::ResourceBlocked {
+                            nav,
+                            url,
+                            destination: Destination::Script,
+                        });
+                    }
+                }
+            }
+        }
+        run.next_wakeup
     }
 
     /// Runs the current page's due timers and animation frame (see the `script_loop` module),
@@ -2178,6 +2225,7 @@ impl View {
                 + p.script
                     .as_ref()
                     .map_or(0, script::ScriptHost::pending_loads)
+                + p.subframes.pending_scripts()
         })
     }
 
@@ -2980,18 +3028,18 @@ impl View {
         let parsed = match script.as_mut() {
             Some(host) => {
                 host.loader = script_loader::Loader::new(
-                    &self.net,
+                    &self.net.script_net(),
                     origin.clone(),
                     self.header_referrer_policy,
                 );
                 host.modules = Some(script_modules::Modules::new(
-                    &self.net,
+                    &self.net.script_net(),
                     origin.clone(),
                     self.header_referrer_policy,
                 ));
                 host.storage = Some(Rc::new(storage::PageStorage::new(self, origin.clone())));
                 host.fetch = Some(Rc::new(script_fetch::ScriptFetch::new(
-                    &self.net,
+                    &self.net.script_net(),
                     origin.clone(),
                     self.header_referrer_policy,
                 )));
@@ -3127,6 +3175,7 @@ impl View {
             net: (self.load_mode == LoadMode::Deferred && self.net.fetcher.is_some())
                 .then(|| self.net.frame_net()),
             show_scrollbars: self.engine_config.show_scrollbars,
+            script: (self.engine_config.scripting && !xml).then(|| self.net.script_net()),
         };
         let mut page = Page {
             url,

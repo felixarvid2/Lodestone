@@ -23,7 +23,7 @@ use lode_net::{
 use crate::{
     ResourceDecision, ResourcePolicy, ResourceRequest,
     base_url::document_base,
-    net::{NetState, WakeHub, WorkerPool},
+    net::{ScriptNet, WakeHub, WorkerPool},
     referrer,
     script::is_javascript_type,
     script_fetch::valid_url,
@@ -169,7 +169,7 @@ pub(crate) struct Loader {
 }
 
 impl Loader {
-    pub(crate) fn new(net: &NetState, origin: Origin, referrer: ReferrerPolicy) -> Option<Self> {
+    pub(crate) fn new(net: &ScriptNet, origin: Origin, referrer: ReferrerPolicy) -> Option<Self> {
         if origin.is_opaque() {
             return None;
         }

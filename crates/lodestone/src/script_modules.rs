@@ -33,7 +33,7 @@ use lode_net::{
 
 use crate::{
     ResourcePolicy,
-    net::{NetState, WakeHub, WorkerPool},
+    net::{ScriptNet, WakeHub, WorkerPool},
     referrer,
     script::MAX_SCRIPT_BYTES_PER_PAGE,
     script_fetch::valid_url,
@@ -148,7 +148,7 @@ fn resolve(map: &ImportMap, specifier: &str, base: &str) -> Result<String, Strin
 }
 
 impl Modules {
-    pub(crate) fn new(net: &NetState, origin: Origin, referrer: ReferrerPolicy) -> Self {
+    pub(crate) fn new(net: &ScriptNet, origin: Origin, referrer: ReferrerPolicy) -> Self {
         let net = (!origin.is_opaque())
             .then(|| net.fetcher.clone())
             .flatten()

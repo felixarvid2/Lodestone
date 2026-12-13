@@ -246,6 +246,15 @@ pub(crate) struct NetResult {
 }
 
 /// The per-view networking state.
+/// The network handles of one document's script loaders: the page's, or a frame's.
+#[derive(Clone)]
+pub(crate) struct ScriptNet {
+    pub(crate) pool: Arc<WorkerPool>,
+    pub(crate) hub: Arc<WakeHub>,
+    pub(crate) fetcher: Option<Arc<dyn Fetcher>>,
+    pub(crate) policy: Option<Arc<dyn ResourcePolicy>>,
+}
+
 pub(crate) struct NetState {
     pub(crate) pool: Arc<WorkerPool>,
     pub fetcher: Option<Arc<dyn Fetcher>>,
@@ -292,6 +301,16 @@ impl NetState {
             frame_tx,
             frame_rx,
             frame_in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        }
+    }
+
+    /// What a document's script loaders (classic, module, `fetch()`) fetch with.
+    pub(crate) fn script_net(&self) -> ScriptNet {
+        ScriptNet {
+            pool: Arc::clone(&self.pool),
+            hub: Arc::clone(&self.hub),
+            fetcher: self.fetcher.clone(),
+            policy: self.policy.clone(),
         }
     }
 

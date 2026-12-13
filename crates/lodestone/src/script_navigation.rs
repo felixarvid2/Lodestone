@@ -112,6 +112,26 @@ impl ScriptNavigation {
     }
 }
 
+impl ScriptNavigation {
+    /// The model of a frame document at `url`: `location` and `history` read it, and the
+    /// navigations a frame script asks for are dropped (frames do not navigate by script yet;
+    /// `javascript:` URLs still throw).
+    pub(crate) fn inert(url: Url) -> Self {
+        let position = Position {
+            index: 0,
+            length: 1,
+            state: None,
+            manual: false,
+        };
+        let model = Navigation::new(url, position, document_base, can_rewrite, |_, _, _| {});
+        Self {
+            model: Rc::new(RefCell::new(model)),
+            pending: Rc::new(RefCell::new(None)),
+            active: false,
+        }
+    }
+}
+
 impl HistoryEntry {
     fn position(&self, index: usize, length: usize) -> Position {
         Position {

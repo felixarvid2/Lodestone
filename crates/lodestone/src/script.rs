@@ -408,7 +408,8 @@ impl ScriptHost {
             Kind::ImportMap(text) => return self.import_map(doc, script, text, &policy),
             Kind::Skip => return,
             Kind::External => {
-                let (Some(loader), Some(nav)) = (&mut self.loader, &self.navigation) else {
+                let url = self.url();
+                let (Some(loader), Some(url)) = (&mut self.loader, url) else {
                     self.out.console(
                         ConsoleLevel::Warn,
                         "external script needs a network document and a fetcher".into(),
@@ -420,7 +421,7 @@ impl ScriptHost {
                     && doc
                         .element(script)
                         .is_some_and(|e| e.attr("defer").is_some() && e.attr("async").is_none());
-                let result = loader.start(doc, nav.model.borrow().url(), script, &policy, inserted);
+                let result = loader.start(doc, &url, script, &policy, inserted);
                 match result {
                     Ok(Some(done)) => self.completed(doc, done),
                     Ok(None) if deferred => self.deferred.push_back((script, false)),
@@ -461,9 +462,14 @@ impl ScriptHost {
         true
     }
 
+    /// The document URL (the navigation model's).
+    fn url(&self) -> Option<lode_net::Url> {
+        Some(self.navigation.as_ref()?.model.borrow().url().clone())
+    }
+
     /// The document URL and its base URL, for module scripts and import maps.
     fn document_urls(&self, doc: &Document) -> Option<(lode_net::Url, lode_net::Url)> {
-        let document = self.navigation.as_ref()?.model.borrow().url().clone();
+        let document = self.url()?;
         let base = crate::base_url::document_base(doc, &document);
         Some((document, base))
     }
