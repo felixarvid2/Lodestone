@@ -120,7 +120,9 @@ use crate::ellipsis::{Ellipsis, apply_ellipsis};
 use crate::text_system::{
     MAX_COORD, TextSystem, finite, non_negative, select_font, shape_spaced, used_font_size,
 };
-use crate::whitespace::{OBJECT_REPLACEMENT, Paragraph, SMALL_CAPS_SCALE, Styling, process_with};
+use crate::whitespace::{
+    OBJECT_REPLACEMENT, Paragraph, Run, SMALL_CAPS_SCALE, Styling, process_with,
+};
 use crate::{
     AtomicInline, DecorationKind, DecorationLine, EdgeSizes, InlineBoxFragment, LayoutBox,
     LayoutCache, LineBox, Point, Rect, TextFragment, translate,
@@ -2029,7 +2031,11 @@ impl<T: TextSystem> InlineContext<'_, T> {
             }
         }
         if align == TextAlign::Justify {
-            justify(&mut pieces, para, non_negative(avail - clone_start - clone_end));
+            justify(
+                &mut pieces,
+                para,
+                non_negative(avail - clone_start - clone_end),
+            );
         }
         // (item, text, glyphs, width, small capitals, bidi level). Pieces at an odd level are not
         // merged: their glyphs are in visual order, so joining two would swap them.
@@ -2054,7 +2060,14 @@ impl<T: TextSystem> InlineContext<'_, T> {
             }
             if let [one] = group {
                 let text = RunText::Piece(std::mem::replace(&mut one.text, PieceText::Fixed("")));
-                runs.push((item, text, std::mem::take(&mut one.glyphs), width, small, level));
+                runs.push((
+                    item,
+                    text,
+                    std::mem::take(&mut one.glyphs),
+                    width,
+                    small,
+                    level,
+                ));
                 continue;
             }
             // Several pieces: their glyphs are joined with the clusters made relative to the
@@ -2893,14 +2906,19 @@ pub(crate) fn break_cuts<T: TextSystem>(text: &T, p: &Paragraph) -> Vec<(usize, 
     let _t = crate::timing::scope(crate::timing::Stage::LineBreaking);
     let len = p.text.len();
     let mut cuts: Vec<(usize, bool)> = Vec::new();
+    let mut runs = RunCursor::new(&p.runs);
     for bo in text.break_opportunities(&p.text) {
         let o = bo.offset;
         if o == 0 || o >= len || !p.text.is_char_boundary(o) {
             continue;
         }
-        if bo.mandatory || (wrap_allowed(p, o) && !kept_together(p, o)) {
-            cuts.push((o, bo.mandatory));
+        if !bo.mandatory {
+            let around = (runs.at(o - 1), runs.at(o));
+            if !wrap_between(around) || kept_between(p, o, around) {
+                continue;
+            }
         }
+        cuts.push((o, bo.mandatory));
     }
     // Soft hyphens (`hyphens: manual`).
     for &o in &p.shy {
@@ -3008,9 +3026,10 @@ fn line_break_anywhere_at(p: &Paragraph, offset: usize) -> bool {
 
 /// `word-break: keep-all`: no soft wrap opportunity between two letters or digits (which in this
 /// line breaker only exist between ideographs, kana and Hangul) when both sides are `keep-all`.
-fn kept_together(p: &Paragraph, offset: usize) -> bool {
-    let keep = |r: &crate::whitespace::Run| r.word_break == WordBreak::KeepAll;
-    let (Some(a), Some(b)) = (p.run_at(offset - 1), p.run_at(offset)) else {
+/// `around` holds the runs at `offset - 1` and `offset`.
+fn kept_between(p: &Paragraph, offset: usize, around: (Option<&Run>, Option<&Run>)) -> bool {
+    let keep = |r: &Run| r.word_break == WordBreak::KeepAll;
+    let (Some(a), Some(b)) = around else {
         return false;
     };
     if !(keep(a) && keep(b)) {
@@ -3023,9 +3042,46 @@ fn kept_together(p: &Paragraph, offset: usize) -> bool {
 
 /// Whether a soft wrap at byte `offset` (strictly inside the paragraph) is allowed.
 fn wrap_allowed(p: &Paragraph, offset: usize) -> bool {
-    match (p.run_at(offset - 1), p.run_at(offset)) {
+    wrap_between((p.run_at(offset - 1), p.run_at(offset)))
+}
+
+/// [`wrap_allowed`] with `around`, the runs at `offset - 1` and `offset`.
+fn wrap_between(around: (Option<&Run>, Option<&Run>)) -> bool {
+    match around {
         (Some(a), Some(b)) if a.item == b.item => a.wrap,
         (Some(a), Some(b)) => a.wrap || b.wrap,
         _ => true,
+    }
+}
+
+/// [`Paragraph::run_at`] for a sequence of offsets that mostly increase (the break opportunities
+/// of a paragraph): the runs are walked forward from the last answer, and searched again when an
+/// offset goes back. Answers are those of `run_at`.
+struct RunCursor<'p> {
+    runs: &'p [Run],
+    /// The number of runs that end at or before `last`.
+    i: usize,
+    last: usize,
+}
+
+impl<'p> RunCursor<'p> {
+    fn new(runs: &'p [Run]) -> Self {
+        RunCursor {
+            runs,
+            i: runs.partition_point(|r| r.range.end == 0),
+            last: 0,
+        }
+    }
+
+    fn at(&mut self, offset: usize) -> Option<&'p Run> {
+        if offset < self.last {
+            self.i = self.runs.partition_point(|r| r.range.end <= offset);
+        } else {
+            while self.runs.get(self.i).is_some_and(|r| r.range.end <= offset) {
+                self.i += 1;
+            }
+        }
+        self.last = offset;
+        self.runs.get(self.i).filter(|r| r.range.contains(&offset))
     }
 }

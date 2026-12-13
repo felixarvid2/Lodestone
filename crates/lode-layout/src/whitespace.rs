@@ -499,7 +499,14 @@ impl Builder {
 
     /// Makes the text from byte `start` to the end of the paragraph part of the last run when it
     /// continues it, else of a new run.
-    fn extend_run(&mut self, start: usize, item: usize, wrap: bool, collapsible: bool, small: bool) {
+    fn extend_run(
+        &mut self,
+        start: usize,
+        item: usize,
+        wrap: bool,
+        collapsible: bool,
+        small: bool,
+    ) {
         let p = &mut self.current;
         let end = p.text.len();
         match p.runs.last_mut() {
