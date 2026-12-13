@@ -782,11 +782,19 @@ fn propagate_overflow_boxes(
 /// algorithms before [`coords::make_relative`] runs. Iterative, so depth costs no stack.
 pub(crate) fn translate(b: &mut LayoutBox, dx: f32, dy: f32) {
     let (dx, dy) = (finite(dx), finite(dy));
-    let mut stack: Vec<&mut LayoutBox> = vec![b];
-    while let Some(b) = stack.pop() {
+    let shift = |b: &mut LayoutBox| {
         b.dimensions.content.x = finite(b.dimensions.content.x + dx);
         b.dimensions.content.y = finite(b.dimensions.content.y + dy);
         coords::shift_own_content(b, dx, dy, true);
+    };
+    // A box without boxes inside (a text block) needs no stack.
+    if b.children.is_empty() && b.lines.iter().all(|l| l.atomics.is_empty()) {
+        shift(b);
+        return;
+    }
+    let mut stack: Vec<&mut LayoutBox> = vec![b];
+    while let Some(b) = stack.pop() {
+        shift(b);
         let LayoutBox {
             children, lines, ..
         } = b;
