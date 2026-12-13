@@ -133,6 +133,22 @@ pub struct CornerRadii {
     pub bottom_left: Radius,
 }
 
+/// Whether every radius of `style` resolves to 0 against any border box: a length or
+/// percentage that is not positive (NaN included). `calc()` radii are left to the full
+/// resolution. Cheaper than comparing with [`BorderRadius::ZERO`], which also compares the
+/// `calc()` payloads.
+fn no_radius(style: &BorderRadius) -> bool {
+    let zero = |v: &LengthPercentage| matches!(*v, LengthPercentage::Px(p) | LengthPercentage::Percent(p) if !(p > 0.0));
+    [
+        &style.top_left,
+        &style.top_right,
+        &style.bottom_right,
+        &style.bottom_left,
+    ]
+    .iter()
+    .all(|c| zero(&c.horizontal) && zero(&c.vertical))
+}
+
 /// Radii are capped here so that sums of them stay finite for any input.
 const MAX_RADIUS: f32 = 1e7;
 
@@ -217,7 +233,7 @@ impl CornerRadii {
     /// size has no rounding. Never fails on any input.
     pub fn resolve(style: &BorderRadius, width: f32, height: f32) -> CornerRadii {
         // Most boxes have no `border-radius`: every radius resolves to 0 whatever the size.
-        if *style == BorderRadius::ZERO
+        if no_radius(style)
             || !(width.is_finite() && width > 0.0 && height.is_finite() && height > 0.0)
         {
             return Self::ZERO;
@@ -1967,18 +1983,20 @@ fn paint_head<'a>(
     };
     if has_area
         && hittable
+        && out.record_hits
         && let Some(node) = b.node
     {
         out.hit_region(rect, radii, node);
     }
-    if has_area {
+    let shadows = has_area && !b.style.box_shadow.is_empty();
+    if shadows {
         // Outer shadows paint below the background, the last one first.
         push_shadows(out, b, rect, radii, false);
     }
     if has_area {
         paint_backgrounds(out, b, frame, canvas, images, (&dims, rect, radii));
     }
-    if has_area {
+    if shadows {
         // Inset shadows paint above the background and below the border.
         push_shadows(out, b, rect, radii, true);
     }
