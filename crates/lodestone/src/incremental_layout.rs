@@ -52,6 +52,60 @@ fn unchanged_text_blocks_survive_a_sibling_edit() {
     verify(&v, 0);
 }
 
+/// A `uppercase` paragraph under `<div lang={lang}>`, then a sibling paragraph.
+fn greek_uppercase(lang: &str) -> View {
+    loaded(&format!(
+        "<div lang={lang}><p style='text-transform:uppercase'>άλφα έψιλον</p><p>two</p></div>\
+         <div lang=en></div>"
+    ))
+}
+
+/// Upper-casing Greek drops the tonos, and the language is the `lang` of the nearest ancestor:
+/// a `lang` change restyles to the same styles but must lay the text out again.
+#[test]
+fn a_lang_change_alone_recases_uppercase_text() {
+    for (from, to) in [("el", "en"), ("en", "el")] {
+        let mut v = greek_uppercase(from);
+        v.mutate(|d| d.set_attribute(d.elements_by_tag("div")[0], "lang", to));
+        v.pump(Instant::now());
+        verify(&v, 0);
+    }
+}
+
+/// The same with an edit elsewhere that needs a layout anyway: the uppercase block must not be
+/// reused from the cache.
+#[test]
+fn a_cached_uppercase_block_is_not_reused_across_a_lang_change() {
+    for (from, to) in [("el", "en"), ("en", "el")] {
+        let mut v = greek_uppercase(from);
+        v.mutate(|d| {
+            d.set_attribute(d.elements_by_tag("div")[0], "lang", to);
+            let second = d.elements_by_tag("p")[1];
+            assert!(d.set_text(d.children(second)[0], "three"));
+        });
+        v.pump(Instant::now());
+        verify(&v, 0);
+    }
+}
+
+/// Moving the uppercase paragraph from a Greek to an English container of the same shape.
+#[test]
+fn an_uppercase_block_moved_to_another_language_is_recased() {
+    let mut v = greek_uppercase("el");
+    v.mutate(|d| {
+        let [greek, english] = d.elements_by_tag("div")[..] else {
+            unreachable!()
+        };
+        for p in d.elements_by_tag("p") {
+            assert!(d.append_child(english, p));
+        }
+        let body = d.elements_by_tag("body")[0];
+        assert!(d.insert_before(body, english, Some(greek)));
+    });
+    v.pump(Instant::now());
+    verify(&v, 0);
+}
+
 #[test]
 fn cached_text_is_checked_even_without_a_mutation_hint() {
     let mut v = loaded("<p>one</p><p>two</p>");

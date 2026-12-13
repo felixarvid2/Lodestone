@@ -20,7 +20,7 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
-use lode_css::{ComputedStyle, Display, SharedStyle};
+use lode_css::{ComputedStyle, Display, SharedStyle, TextTransform};
 use lode_dom::{NodeData, NodeId};
 
 use crate::{
@@ -49,6 +49,8 @@ struct Entry {
     text_id: NodeId,
     text: String,
     text_style: SharedStyle,
+    /// The text is upper-cased as Greek (see [`greek_uppercase`]).
+    greek: bool,
     layout: LayoutBox,
     baseline: Option<f32>,
     first_baseline: Option<f32>,
@@ -212,6 +214,14 @@ pub(crate) fn place(result: &mut BlockResult<'_>, y: f32) {
     result.first_baseline = result.first_baseline.map(|b| finite(b + y));
 }
 
+/// Whether the text of `leaf` is upper-cased as Greek: the one input of the layout that comes from
+/// an ancestor's `lang` attribute rather than from the styles, so a `lang` change or a move to
+/// another language does not show in the other keys.
+fn greek_uppercase(doc: &lode_dom::Document, text_id: NodeId, text_style: &ComputedStyle) -> bool {
+    text_style.text_transform == TextTransform::Uppercase
+        && crate::whitespace::lang_is_greek(doc, text_id)
+}
+
 /// The layout of `leaf` in its own frame: a copy of the stored one when every input is equal, else
 /// `pass()`, stored when it fits the caps.
 #[inline(never)]
@@ -231,6 +241,7 @@ pub(crate) fn layout<'b, T: TextSystem>(
     let NodeData::Text(text) = engine.doc.data(text_id) else {
         return pass();
     };
+    let greek = greek_uppercase(engine.doc, text_id, text_style);
     {
         let mut store = blocks.borrow_mut();
         if let Some(e) = store.entries.get_mut(&id)
@@ -239,6 +250,7 @@ pub(crate) fn layout<'b, T: TextSystem>(
             && e.text == *text
             && e.layout.style == b.style
             && e.text_style == *text_style
+            && e.greek == greek
         {
             // Flex and grid bound the work of repeated layouts. A hit
             // must charge the same amount as an uncached pass.
@@ -278,6 +290,7 @@ pub(crate) fn layout<'b, T: TextSystem>(
             text_id,
             text: text.clone(),
             text_style: text_style.clone(),
+            greek,
             layout: result.layout.clone(),
             baseline: result.baseline,
             first_baseline: result.first_baseline,
