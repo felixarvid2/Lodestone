@@ -14,7 +14,7 @@
 //!
 //! Form submissions and redirects use `form-action` ([`Csp::allows_form_action`]).
 //! Directives: `default-src`, `style-src`, `style-src-elem`, `style-src-attr`, `img-src`,
-//! `font-src`, `frame-src`, `child-src` with the fallback chains of the spec (`style-src-elem` ->
+//! `font-src`, `connect-src`, `frame-src`, `child-src` with the fallback chains of the spec (`style-src-elem` ->
 //! `style-src` -> `default-src`, and so on; `frame-src` -> `child-src` -> `default-src`); a directive missing from a chain allows. Source expressions:
 //! `'none'` (an empty list), `'self'`, scheme sources (`https:`), host sources (optional scheme,
 //! `*.` wildcard, `*` or numeric port, path) and `*`; `'unsafe-inline'` and `'nonce-...'` for
@@ -377,6 +377,7 @@ enum Directive {
     Frame,
     Child,
     FormAction,
+    Connect,
 }
 
 /// An inline style the engine is about to apply.
@@ -443,6 +444,7 @@ impl Policy {
                 "frame-src" => Directive::Frame,
                 "child-src" => Directive::Child,
                 "form-action" => Directive::FormAction,
+                "connect-src" => Directive::Connect,
                 "upgrade-insecure-requests" => {
                     policy.upgrade_insecure_requests = true;
                     continue;
@@ -510,6 +512,7 @@ impl Policy {
             Destination::Style => &[Directive::StyleElem, Directive::Style, Directive::Default],
             Destination::Image => &[Directive::Img, Directive::Default],
             Destination::Font => &[Directive::Font, Directive::Default],
+            Destination::Connect => &[Directive::Connect, Directive::Default],
             // CSP 3 §6.7.1: `frame-src`, else `child-src`, else `default-src`.
             Destination::Frame => &[Directive::Frame, Directive::Child, Directive::Default],
             _ => return true,
@@ -635,6 +638,22 @@ impl Csp {
         }
         for p in other.policies {
             self.push(p);
+        }
+    }
+
+    /// Keep constraints already observed while parsing, even if a script
+    /// removes the corresponding meta element. Repeated snapshots do not
+    /// consume the policy budget. Ancestor checks are header-only.
+    pub fn retain_constraints(&mut self, earlier: &Csp) {
+        for p in &earlier.policies {
+            if !self.policies.contains(p) {
+                self.push(p.clone());
+            }
+        }
+        for list in &earlier.scripts {
+            if !self.scripts.contains(list) {
+                self.push_script(Some(list.clone()));
+            }
         }
     }
 

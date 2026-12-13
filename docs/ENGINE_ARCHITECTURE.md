@@ -8,7 +8,8 @@ Last updated: 2026-12-12
 - The embedding API supports local files, HTML strings, opt-in networking, subresources,
   history, pointer and keyboard input. See the roadmap for phase 6 limitations.
 - JavaScript is **partial** (phase 7). The embedder can enable inline classic scripts, timers,
-  events, navigation, core DOM methods and CSSOM reads with `EngineConfig::scripting`.
+  events, navigation, Web Storage, Fetch, core DOM methods and CSSOM reads with
+  `EngineConfig::scripting`.
 - Ferrite integration: **Planned** (phase 8, requires explicit approval)
 
 ## Goals and non-goals

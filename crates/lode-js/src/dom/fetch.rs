@@ -1,0 +1,495 @@
+//! Fetch bindings for a host-supplied network context. Only owned data
+//! crosses the worker boundary. Promise functions stay rooted in the realm,
+//! and a completion runs as a normal bounded event-loop task.
+
+mod abort;
+use abort::Signals;
+
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+
+use boa_engine::{
+    Context, JsData, JsObject, JsResult, JsString, JsValue, NativeFunction,
+    builtins::promise::ResolvingFunctions,
+    js_string,
+    object::{ConstructorBuilder, builtins::JsPromise},
+    property::{Attribute, PropertyKey},
+};
+use boa_gc::{Finalize, Trace};
+use lode_dom::Document;
+use url::Url;
+
+use super::{Builder, events, getter, illegal, interfaces, method, navigation, type_error};
+
+const MAX_HEADER_PAIRS: usize = 128;
+const MAX_HEADER_BYTES: usize = 64 * 1024;
+const MAX_BODY_BYTES: usize = 1024 * 1024;
+const DELIVER: &str = "__lodeDeliverFetch";
+type Fields = Vec<(String, String)>;
+
+#[derive(Clone, Debug)]
+pub struct Request {
+    pub url: Url,
+    pub method: String,
+    pub headers: Fields,
+    pub body: Option<Vec<u8>>,
+    pub mode: String,
+    pub credentials: String,
+}
+
+#[derive(Debug)]
+pub struct Response {
+    pub url: String,
+    pub status: u16,
+    pub kind: &'static str,
+    pub redirected: bool,
+    pub headers: Fields,
+    pub body: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    Network,
+    Aborted,
+}
+
+#[derive(Debug)]
+pub struct Completion {
+    pub id: u64,
+    pub result: Result<Response, Failure>,
+}
+
+pub trait FetchHost {
+    /// Apply method and header guards even to a Request constructed without fetching.
+    fn normalize(&self, request: &mut Request) -> Result<(), Failure>;
+    /// Queue the request, returning an identifier unique in this realm.
+    fn start(&self, doc: &Document, source: &Url, request: Request) -> Result<u64, Failure>;
+    fn abort(&self, id: u64);
+}
+
+struct Bridge {
+    host: Rc<dyn FetchHost>,
+    signals: Signals,
+    pending: RefCell<HashMap<u64, (Option<JsObject>, ResolvingFunctions)>>,
+    ready: RefCell<Option<Completion>>,
+    headers: JsObject,
+    request: JsObject,
+    response: JsObject,
+}
+
+fn bridge(ctx: &Context) -> JsResult<&Bridge> {
+    ctx.get_data::<Bridge>().ok_or_else(illegal)
+}
+
+#[derive(Trace, Finalize, JsData)]
+struct Headers(#[unsafe_ignore_trace] Fields);
+
+#[derive(Trace, Finalize, JsData)]
+struct RequestObject {
+    #[unsafe_ignore_trace]
+    data: Request,
+    signal: JsObject,
+    headers: JsObject,
+}
+
+#[derive(Trace, Finalize, JsData)]
+struct ResponseObject {
+    #[unsafe_ignore_trace]
+    data: Response,
+    #[unsafe_ignore_trace]
+    body: RefCell<Option<Vec<u8>>>,
+    headers: JsObject,
+}
+
+fn text(v: &JsValue, max: usize, ctx: &mut Context) -> JsResult<String> {
+    let v = v.to_string(ctx)?;
+    if v.len() <= max {
+        let s = v.to_std_string_lossy();
+        if s.len() <= max {
+            return Ok(s);
+        }
+    }
+    Err(type_error("fetch argument exceeds the size limit"))
+}
+
+fn fields(v: &JsValue, ctx: &mut Context) -> JsResult<Fields> {
+    let o = v.as_object().ok_or_else(|| type_error("invalid headers"))?;
+    if let Some(h) = o.downcast_ref::<Headers>() {
+        return Ok(h.0.clone());
+    }
+    let mut left = MAX_HEADER_BYTES;
+    let mut result = Vec::new();
+    let mut append = |k: &JsValue, v: &JsValue, ctx: &mut Context| -> JsResult<()> {
+        let name = text(k, left, ctx)?;
+        left -= name.len();
+        let value = text(v, left, ctx)?;
+        left -= value.len();
+        result.push((name, value));
+        Ok(())
+    };
+    if o.is_array() {
+        let len = o.get(js_string!("length"), ctx)?.to_u32(ctx)?;
+        if len as usize > MAX_HEADER_PAIRS {
+            return Err(type_error("too many headers"));
+        }
+        for i in 0..len {
+            let pair = o
+                .get(i, ctx)?
+                .as_object()
+                .filter(|o| o.is_array())
+                .ok_or_else(|| type_error("expected a header pair"))?;
+            if pair.get(js_string!("length"), ctx)?.to_u32(ctx)? != 2 {
+                return Err(type_error("expected two entries in a header pair"));
+            }
+            append(&pair.get(0, ctx)?, &pair.get(1, ctx)?, ctx)?;
+        }
+    } else {
+        if !o.is_ordinary()
+            || o.borrow()
+                .properties()
+                .index_property_keys()
+                .nth(MAX_HEADER_PAIRS)
+                .is_some()
+        {
+            return Err(type_error("expected a bounded header record"));
+        }
+        let keys = o.own_property_keys(ctx)?;
+        if keys.len() > MAX_HEADER_PAIRS {
+            return Err(type_error("too many headers"));
+        }
+        for key in keys {
+            if matches!(key, PropertyKey::Symbol(_))
+                || !o
+                    .borrow()
+                    .properties()
+                    .get(&key)
+                    .is_some_and(|p| p.enumerable() == Some(true))
+            {
+                continue;
+            }
+            let name = match &key {
+                PropertyKey::String(s) => s.clone(),
+                _ => JsString::from(key.to_string()),
+            };
+            append(&name.into(), &o.get(key, ctx)?, ctx)?;
+        }
+    }
+    Ok(result)
+}
+
+fn parse(args: &[JsValue], ctx: &mut Context) -> JsResult<(Request, Option<JsObject>)> {
+    let input = args
+        .first()
+        .ok_or_else(|| type_error("fetch requires a URL or Request"))?;
+    let copied = input.as_object().and_then(|o| {
+        o.downcast_ref::<RequestObject>()
+            .map(|r| (r.data.clone(), r.signal.clone()))
+    });
+    let mut signal = None;
+    let mut req = match copied {
+        Some((req, s)) => {
+            signal = Some(s);
+            req
+        }
+        None => {
+            let raw = text(input, navigation::MAX_URL_BYTES, ctx)?;
+            let s = events::shared_of(ctx)?;
+            let url =
+                navigation::request_url(&s, &raw).map_err(|_| type_error("invalid request URL"))?;
+            Request {
+                url,
+                method: "GET".into(),
+                headers: vec![],
+                body: None,
+                mode: "cors".into(),
+                credentials: "same-origin".into(),
+            }
+        }
+    };
+    if let Some(init) = args.get(1).filter(|v| !v.is_null_or_undefined()) {
+        let init = init
+            .as_object()
+            .ok_or_else(|| type_error("invalid request options"))?;
+        for (name, slot) in [
+            ("method", &mut req.method),
+            ("mode", &mut req.mode),
+            ("credentials", &mut req.credentials),
+        ] {
+            let value = init.get(JsString::from(name), ctx)?;
+            if !value.is_undefined() {
+                *slot = text(&value, 64, ctx)?;
+            }
+        }
+        let headers = init.get(js_string!("headers"), ctx)?;
+        if !headers.is_undefined() {
+            req.headers = fields(&headers, ctx)?;
+        }
+        let option = init.get(js_string!("signal"), ctx)?;
+        if option.is_null() {
+            signal = None;
+        } else if !option.is_undefined() {
+            signal = Some(
+                option
+                    .as_object()
+                    .ok_or_else(|| type_error("expected an AbortSignal"))?,
+            );
+        }
+        let body = init.get(js_string!("body"), ctx)?;
+        if !body.is_null_or_undefined() {
+            if !body.is_string() {
+                return Err(type_error("only string request bodies are supported"));
+            }
+            req.body = Some(text(&body, MAX_BODY_BYTES, ctx)?.into_bytes());
+        }
+    }
+    bridge(ctx)?
+        .host
+        .normalize(&mut req)
+        .map_err(|_| type_error("invalid request"))?;
+    Ok((req, signal))
+}
+
+fn headers(ctx: &Context, fields: &Fields) -> JsResult<JsObject> {
+    Ok(JsObject::from_proto_and_data(
+        bridge(ctx)?.headers.clone(),
+        Headers(fields.clone()),
+    ))
+}
+
+fn construct(new_target: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    if new_target.is_undefined() {
+        return Err(type_error("Request requires new"));
+    }
+    let (data, signal) = parse(args, ctx)?;
+    let signal = match signal {
+        Some(s) => {
+            Signals::reason(&s, ctx)?;
+            s
+        }
+        None => Signals::create(ctx)?,
+    };
+    let headers = headers(ctx, &data.headers)?;
+    Ok(JsObject::from_proto_and_data(
+        bridge(ctx)?.request.clone(),
+        RequestObject {
+            data,
+            signal,
+            headers,
+        },
+    )
+    .into())
+}
+
+fn request_members(b: &mut Builder<'_>) {
+    macro_rules! field {
+        ($name:literal,$get:expr) => {
+            getter(b, $name, |this, _, _| {
+                let o = this.as_object().ok_or_else(illegal)?;
+                let r = o.downcast_ref::<RequestObject>().ok_or_else(illegal)?;
+                Ok(($get)(&r))
+            });
+        };
+    }
+    field!("url", |r: &RequestObject| JsString::from(
+        r.data.url.as_str()
+    )
+    .into());
+    field!("method", |r: &RequestObject| JsString::from(
+        r.data.method.as_str()
+    )
+    .into());
+    field!("mode", |r: &RequestObject| JsString::from(
+        r.data.mode.as_str()
+    )
+    .into());
+    field!("credentials", |r: &RequestObject| JsString::from(
+        r.data.credentials.as_str()
+    )
+    .into());
+    field!("headers", |r: &RequestObject| r.headers.clone().into());
+    field!("signal", |r: &RequestObject| r.signal.clone().into());
+}
+
+fn response_members(b: &mut Builder<'_>) {
+    macro_rules! field {
+        ($name:literal,$get:expr) => {
+            getter(b, $name, |this, _, _| {
+                let o = this.as_object().ok_or_else(illegal)?;
+                let r = o.downcast_ref::<ResponseObject>().ok_or_else(illegal)?;
+                Ok(($get)(&r))
+            });
+        };
+    }
+    field!("status", |r: &ResponseObject| (r.data.status as u32).into());
+    field!("ok", |r: &ResponseObject| (200..=299)
+        .contains(&r.data.status)
+        .into());
+    field!("type", |r: &ResponseObject| JsString::from(r.data.kind)
+        .into());
+    field!("url", |r: &ResponseObject| JsString::from(
+        r.data.url.as_str()
+    )
+    .into());
+    field!("redirected", |r: &ResponseObject| r.data.redirected.into());
+    field!("bodyUsed", |r: &ResponseObject| r
+        .body
+        .borrow()
+        .is_none()
+        .into());
+    field!("headers", |r: &ResponseObject| r.headers.clone().into());
+    method(b, "text", 0, |this, _, ctx| {
+        let text = {
+            let o = this.as_object().ok_or_else(illegal)?;
+            let r = o.downcast_ref::<ResponseObject>().ok_or_else(illegal)?;
+            r.body.borrow_mut().take().map(|bytes| {
+                let body = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+                JsString::from(String::from_utf8_lossy(body).as_ref())
+            })
+        };
+        let promise = match text {
+            Some(value) => JsPromise::resolve(value, ctx)?,
+            None => JsPromise::reject(type_error("body already consumed"), ctx)?,
+        };
+        Ok(promise.into())
+    });
+}
+
+fn header_members(b: &mut Builder<'_>) {
+    method(b, "get", 1, |this, args, ctx| {
+        let key = text(
+            args.first()
+                .ok_or_else(|| type_error("header name required"))?,
+            MAX_HEADER_BYTES,
+            ctx,
+        )?;
+        let o = this.as_object().ok_or_else(illegal)?;
+        let h = o.downcast_ref::<Headers>().ok_or_else(illegal)?;
+        Ok(h.0
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(&key))
+            .map_or_else(JsValue::null, |(_, v)| JsString::from(v.as_str()).into()))
+    });
+}
+
+fn start(args: &[JsValue], ctx: &mut Context) -> JsResult<(u64, Option<JsObject>)> {
+    let (request, signal) = parse(args, ctx)?;
+    if let Some(s) = &signal {
+        let reason = Signals::reason(s, ctx)?;
+        if !reason.is_undefined() {
+            return Err(boa_engine::JsError::from_opaque(reason));
+        }
+    }
+    let s = events::shared_of(ctx)?;
+    let source = navigation::document_url(&s).ok_or_else(illegal)?;
+    let doc = s.doc()?;
+    bridge(ctx)?
+        .host
+        .start(&doc, &source, request)
+        .map(|id| (id, signal))
+        .map_err(|_| type_error("network error"))
+}
+
+fn fetch(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    match start(args, ctx) {
+        Ok((id, signal)) => {
+            let (promise, functions) = JsPromise::new_pending(ctx);
+            bridge(ctx)?
+                .pending
+                .borrow_mut()
+                .insert(id, (signal, functions));
+            Ok(promise.into())
+        }
+        Err(e) if e.as_engine().is_some() => Err(e),
+        Err(e) => Ok(JsPromise::reject(e, ctx)?.into()),
+    }
+}
+
+fn deliver(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let bridge = bridge(ctx)?;
+    let Some(Completion { id, result }) = bridge.ready.borrow_mut().take() else {
+        return Ok(JsValue::undefined());
+    };
+    let Some((_, fns)) = bridge.pending.borrow_mut().remove(&id) else {
+        return Ok(JsValue::undefined());
+    };
+    let (function, value) = match result {
+        Ok(mut data) => {
+            let headers = headers(ctx, &data.headers)?;
+            let body = RefCell::new(Some(std::mem::take(&mut data.body)));
+            let obj = JsObject::from_proto_and_data(
+                bridge.response.clone(),
+                ResponseObject {
+                    data,
+                    body,
+                    headers,
+                },
+            );
+            (fns.resolve, obj.into())
+        }
+        Err(reason) => {
+            let error = match reason {
+                Failure::Network => type_error("network error"),
+                Failure::Aborted => events::shared_of(ctx)?.exc("AbortError", "request aborted"),
+            };
+            (fns.reject, error.into_opaque(ctx)?)
+        }
+    };
+    function.call(&JsValue::undefined(), &[value], ctx)?;
+    Ok(JsValue::undefined())
+}
+
+fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
+    let headers = interfaces::define(ctx, "Headers", None, header_members)?.proto;
+    let response = interfaces::define(ctx, "Response", None, response_members)?.proto;
+    let mut builder = ConstructorBuilder::new(ctx, NativeFunction::from_fn_ptr(construct));
+    builder.name("Request").length(1);
+    request_members(&mut builder);
+    let request = builder.build();
+    ctx.register_global_property(
+        js_string!("Request"),
+        request.constructor(),
+        Attribute::WRITABLE | Attribute::CONFIGURABLE,
+    )?;
+    let signals = Signals::install(ctx)?;
+    ctx.insert_data(Bridge {
+        host,
+        signals,
+        pending: RefCell::default(),
+        ready: RefCell::default(),
+        headers,
+        request: request.prototype(),
+        response,
+    });
+    ctx.register_global_builtin_callable(
+        js_string!("fetch"),
+        1,
+        NativeFunction::from_fn_ptr(fetch),
+    )?;
+    let entry = NativeFunction::from_fn_ptr(deliver).to_js_function(ctx.realm());
+    ctx.register_global_property(js_string!(DELIVER), entry, Attribute::NON_ENUMERABLE)?;
+    Ok(())
+}
+
+impl crate::JsContext {
+    pub fn attach_fetch(&mut self, host: Rc<dyn FetchHost>) -> Result<(), crate::JsError> {
+        if self.dom.is_none() || self.ctx.get_data::<Bridge>().is_some() {
+            return Err(crate::JsError::Thrown(
+                "fetch requires a fresh document".into(),
+            ));
+        }
+        install(&mut self.ctx, host).map_err(crate::convert_error)
+    }
+}
+
+impl crate::EventLoop {
+    /// Complete a single host request under the same deadline, task and
+    /// microtask accounting as a timer. No response bytes enter source code.
+    pub fn deliver_fetch(
+        &mut self,
+        completion: Completion,
+    ) -> Result<crate::TaskReport, crate::QueueError> {
+        if let Some(bridge) = self.js_mut().ctx.get_data::<Bridge>() {
+            *bridge.ready.borrow_mut() = Some(completion);
+        }
+        self.run_script_now("__lodeDeliverFetch()")
+    }
+}

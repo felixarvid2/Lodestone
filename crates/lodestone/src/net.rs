@@ -247,7 +247,7 @@ pub(crate) struct NetResult {
 
 /// The per-view networking state.
 pub(crate) struct NetState {
-    pool: Arc<WorkerPool>,
+    pub(crate) pool: Arc<WorkerPool>,
     pub fetcher: Option<Arc<dyn Fetcher>>,
     pub policy: Option<Arc<dyn ResourcePolicy>>,
     pub hub: Arc<WakeHub>,

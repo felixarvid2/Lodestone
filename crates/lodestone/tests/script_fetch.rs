@@ -1,0 +1,674 @@
+//! Fetch through a real script realm, the worker pool and the redirect driver.
+//! No test in this file needs an external network connection.
+
+use std::{
+    io::Cursor,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use lode_net::{Method, MockFetcher};
+use lodestone::{
+    AllowAll, CancelToken, CredentialsMode, Destination, Engine, EngineConfig, FetchError,
+    FetchRequest, FetchResponse, Fetcher, RequestMode, ResourceDecision, ResourcePolicy,
+    ResourceRequest, Url, View, ViewConfig, ViewEvent, ViewServices,
+};
+
+const PAGE: &str = "https://a.test/dir/page?q=1#fragment";
+const API: &str = "https://b.test/api";
+const ORIGIN: (&str, &str) = ("Access-Control-Allow-Origin", "https://a.test");
+
+fn big_stack(body: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(body)
+        .expect("script thread")
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+fn view(fetcher: Arc<dyn Fetcher>, policy: Option<Arc<dyn ResourcePolicy>>) -> View {
+    let e = Engine::new(EngineConfig {
+        scripting: true,
+        ..Default::default()
+    });
+    let mut v = e.create_view_with(
+        ViewConfig::default(),
+        ViewServices {
+            delegate: Box::new(AllowAll),
+            fetcher: Some(fetcher),
+            policy,
+        },
+    );
+    v.load_url(PAGE);
+    v
+}
+
+fn setup(html: &str) -> (View, Arc<MockFetcher>) {
+    let mock = Arc::new(MockFetcher::new());
+    mock.respond(PAGE, 200, &[("Content-Type", "text/html")], html.as_bytes());
+    (view(mock.clone(), None), mock)
+}
+
+fn messages(v: &mut View) -> Vec<String> {
+    v.drain_events()
+        .into_iter()
+        .filter_map(|e| match e {
+            ViewEvent::Console { message, .. } => Some(message),
+            ViewEvent::ScriptError { message } => panic!("script failed: {message}"),
+            ViewEvent::LoadFailed { error, .. } => panic!("page failed: {error:?}"),
+            _ => None,
+        })
+        .collect()
+}
+
+fn wait(v: &mut View, count: usize) -> Vec<String> {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut lines = messages(v);
+    while lines.len() < count {
+        assert!(Instant::now() < deadline, "missing fetch result: {lines:?}");
+        v.pump(Instant::now());
+        lines.extend(messages(v));
+        if lines.len() < count {
+            std::thread::sleep(Duration::from_millis(2))
+        }
+    }
+    lines
+}
+
+fn run(v: &mut View, script: &str) -> Vec<String> {
+    assert!(v.evaluate_script(script));
+    wait(v, 1)
+}
+
+fn header<'a>(r: &'a FetchRequest, name: &str) -> Option<&'a str> {
+    r.headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+}
+
+#[test]
+fn fetch_is_async_and_exposes_a_bounded_response_through_the_task_queue() {
+    big_stack(|| {
+        let mock = Arc::new(MockFetcher::new());
+        mock.respond(
+            "https://a.test/base/status",
+            404,
+            &[
+                ("Content-Type", "text/plain"),
+                ("X-Name", "a"),
+                ("x-name", "b"),
+                ("Set-Cookie", "private=1"),
+            ],
+            b"\xef\xbb\xbfmissing",
+        );
+        mock.respond(PAGE,200,&[("Content-Type","text/html")],br#"
+            <base href="/base/"><p id=p>loading</p><script>
+            const req=new Request("status#x");
+            console.log(req instanceof Request,req.method,req.mode,req.credentials,req.url);
+            fetch(req).then(async r=>{
+                console.log(r instanceof Response,r.status,r.ok,r.type,r.redirected,r.url,
+                    r.headers instanceof Headers,r.headers.get("X-NAME"),r.headers.get("set-cookie"));
+                const p=document.querySelector('#p');
+                p.textContent=await r.text();
+                console.log(p.textContent,r.bodyUsed);
+                try {await r.text()} catch(e){console.log(e.name)}
+            }).catch(e=>console.log("error",e.name));
+            console.log("sync");
+            </script>"#);
+        let mut v = view(mock.clone(), None);
+        assert_eq!(
+            messages(&mut v),
+            [
+                "true GET cors same-origin https://a.test/base/status#x",
+                "sync"
+            ]
+        );
+        assert_eq!(
+            wait(&mut v, 3),
+            [
+                "true 404 false basic false https://a.test/base/status true a, b null",
+                "missing true",
+                "TypeError"
+            ]
+        );
+        let calls = mock.calls();
+        let r = &calls[1];
+        assert_eq!(r.destination, Destination::Connect);
+        assert_eq!(r.url.as_str(), "https://a.test/base/status");
+        assert_eq!(r.mode, RequestMode::Cors);
+        assert!(r.include_credentials());
+        assert_eq!(r.origin_header(), None);
+        assert_eq!(
+            r.referrer.as_ref().unwrap().as_str(),
+            "https://a.test/dir/page?q=1"
+        );
+    });
+}
+
+#[test]
+fn cors_filters_response_headers_and_opaque_no_cors_reads_nothing() {
+    big_stack(|| {
+        let (mut v, mock) = setup("<!doctype html>");
+        mock.respond(
+            API,
+            200,
+            &[
+                ORIGIN,
+                ("Content-Type", "text/plain"),
+                ("Access-Control-Expose-Headers", "X-Public, Set-Cookie"),
+                ("x-public", "visible"),
+                ("x-secret", "hidden"),
+                ("set-cookie", "hidden=1"),
+            ],
+            b"ok",
+        );
+        let script = r#"fetch("https://b.test/api").then(async r=>console.log(r.status,r.ok,r.type,r.headers.get('x-public'),r.headers.get('x-secret'),r.headers.get('Set-Cookie'),r.headers.get('content-type'),await r.text())).catch(e=>console.log(e.name))"#;
+        assert_eq!(
+            run(&mut v, script),
+            ["200 true cors visible null null text/plain ok"]
+        );
+        let req = &mock.calls()[1];
+        assert_eq!(req.origin_header().as_deref(), Some("https://a.test"));
+        assert!(!req.include_credentials());
+        assert_eq!(req.referrer.as_ref().unwrap().as_str(), "https://a.test/");
+        mock.respond(API, 200, &[("X-Secret", "secret")], b"secret");
+        assert_eq!(run(&mut v, script), ["TypeError"]);
+        assert_eq!(
+            run(
+                &mut v,
+                r#"fetch("https://b.test/api",{mode:"no-cors"}).then(async r=>console.log(r.status,r.ok,r.type,r.url==="",r.headers.get("x-secret"),(await r.text())===""))"#
+            ),
+            ["0 false opaque true null true"]
+        );
+        let before = mock.calls().len();
+        assert_eq!(
+            run(
+                &mut v,
+                "fetch('https://b.test/api',{mode:'same-origin'}).catch(e=>console.log(e.name))"
+            ),
+            ["TypeError"]
+        );
+        assert_eq!(mock.calls().len(), before);
+    });
+}
+
+#[test]
+fn credentialed_cors_requires_an_exact_origin_and_explicit_exposure() {
+    big_stack(|| {
+        let (mut v, mock) = setup("<!doctype html>");
+        let script = "fetch('https://b.test/api',{credentials:'include'}).then(r=>console.log(r.status,r.headers.get('x-secret'))).catch(e=>console.log(e.name))";
+        let credentials = ("Access-Control-Allow-Credentials", "true");
+        mock.respond(
+            API,
+            200,
+            &[("Access-Control-Allow-Origin", "*"), credentials],
+            b"",
+        );
+        assert_eq!(run(&mut v, script), ["TypeError"]);
+        mock.respond(API, 200, &[ORIGIN], b"");
+        assert_eq!(run(&mut v, script), ["TypeError"]);
+        mock.respond(
+            API,
+            200,
+            &[
+                ORIGIN,
+                credentials,
+                ("Access-Control-Expose-Headers", "*"),
+                ("X-Secret", "private"),
+            ],
+            b"",
+        );
+        assert_eq!(run(&mut v, script), ["200 null"]);
+        assert!(mock.calls()[3].include_credentials());
+    });
+}
+
+#[test]
+fn request_guards_and_referrer_policy_apply_before_transport() {
+    big_stack(|| {
+        let (mut v, mock) = setup("<meta name=referrer content=no-referrer>");
+        mock.respond("https://a.test/send", 201, &[], b"");
+        assert_eq!(
+            run(
+                &mut v,
+                r#"
+          const request=new Request("/send",{method:"post",credentials:"omit", body:"a=1",headers:[
+            ["Cookie","bad"],["Origin","https://b.test"],["rEfErer","bad"],["host","bad"],
+            ["Content-Length","3"],["Proxy-Custom","x"],["SEC-Test","x"],["Access-Control-Request-Method","PUT"],
+            ["X-One","a"],["x-one","b"]]});
+          fetch(request).then(r=>console.log(request.method,request.headers.get("cookie"),request.headers.get("x-one"),r.status,r.ok))
+        "#
+            ),
+            ["POST null a, b 201 true"]
+        );
+        let r = &mock.calls()[1];
+        assert_eq!(r.headers, [("x-one".to_owned(), "a, b".to_owned())]);
+        assert_eq!(r.content_type.as_deref(), Some("text/plain;charset=UTF-8"));
+        assert_eq!(r.body.as_deref(), Some(&b"a=1"[..]));
+        assert_eq!(r.credentials, CredentialsMode::Omit);
+        assert_eq!(r.origin_header().as_deref(), Some("https://a.test"));
+        assert!(r.referrer.is_none());
+    });
+}
+
+#[test]
+fn invalid_options_and_blocked_urls_never_reach_the_fetcher() {
+    big_stack(|| {
+        let (mut v, mock) = setup("<!doctype html>");
+        let result = run(
+            &mut v,
+            r#"
+            (async()=>{
+              const results=[];
+              for (const [url,init] of [
+                ["file:///no"],["javascript:1"],["http://a.test/"],["https://a.test:25/"],
+                ["https://u:p@a.test/"],["/",{method:"TRACE"}],["/",{method:"bad\nmethod"}],
+                ["/",{mode:"navigate"}],["/",{credentials:"invalid"}],["/",{body:"no"}],
+                ["/",{headers:{"X-Invalid":"x\r\nother: a"}}],["/",{headers:{"bad key":"x"}}],
+                ["https://b.test/",{mode:"no-cors",headers:{"x-secret":"y"}}],
+                ["/",{method:"POST",body:"€".repeat(350000)}]
+              ]) {
+                try {await fetch(url,init);results.push("oops")} catch(e){results.push(e.name)}
+              }
+              console.log(results.length, results.every(x=>x==="TypeError"));
+            })()
+        "#,
+        );
+        assert_eq!(result, ["14 true"]);
+        assert_eq!(mock.calls().len(), 1);
+    });
+}
+
+#[test]
+fn preflight_uses_no_credentials_and_denials_stop_the_actual_request() {
+    big_stack(|| {
+        let (mut v, mock) = setup("<!doctype html>");
+        let script = r#"fetch("https://b.test/api",{method:"PUT",body:"{}",headers:{"Content-Type":"application/json","X-Token":"value"}})
+            .then(r=>console.log(r.status)).catch(e=>console.log(e.name))"#;
+        mock.respond(
+            API,
+            200,
+            &[ORIGIN, ("Access-Control-Allow-Methods", "PUT")],
+            b"",
+        );
+        assert_eq!(run(&mut v, script), ["TypeError"]);
+        assert_eq!(mock.calls().len(), 2);
+        mock.respond(
+            API,
+            200,
+            &[
+                ORIGIN,
+                ("Access-Control-Allow-Methods", "GET, PUT"),
+                ("Access-Control-Allow-Headers", "X-Token, Content-Type"),
+            ],
+            b"",
+        );
+        assert_eq!(run(&mut v, script), ["200"]);
+        let calls = mock.calls();
+        assert_eq!(calls.len(), 4);
+        let pre = &calls[2];
+        assert_eq!(pre.method, Method::Options);
+        assert_eq!(pre.credentials, CredentialsMode::Omit);
+        assert!(pre.body.is_none() && pre.content_type.is_none());
+        assert_eq!(pre.origin_header().as_deref(), Some("https://a.test"));
+        assert_eq!(
+            header(pre, "access-control-request-headers"),
+            Some("content-type,x-token")
+        );
+        assert_eq!(header(pre, "access-control-request-method"), Some("PUT"));
+        assert_eq!(header(pre, "x-token"), None);
+        assert_eq!(calls[3].method, Method::Put);
+        assert_eq!(header(&calls[3], "X-Token"), Some("value"));
+    });
+}
+
+#[test]
+fn connect_src_enforces_headers_meta_and_default_src_on_redirects() {
+    big_stack(|| {
+        let mock = Arc::new(MockFetcher::new());
+        mock.respond(
+            PAGE,
+            200,
+            &[
+                ("Content-Type", "text/html"),
+                (
+                    "Content-Security-Policy",
+                    "default-src 'none'; script-src 'unsafe-inline'",
+                ),
+            ],
+            b"<script>fetch('/no').catch(e=>console.log(e.name))</script>",
+        );
+        let mut v = view(mock.clone(), None);
+        assert_eq!(wait(&mut v, 1), ["TypeError"]);
+        assert_eq!(mock.calls().len(), 1);
+
+        let (mut v, mock) =
+            setup("<meta http-equiv=content-security-policy content=\"connect-src 'self'\">");
+        mock.respond("https://a.test/redirect", 302, &[("Location", API)], b"");
+        mock.respond(API, 200, &[ORIGIN], b"blocked");
+        let result = run(
+            &mut v,
+            "document.querySelector('meta').remove(); fetch('/redirect').catch(e=>console.log(e.name))",
+        );
+        assert_eq!(result, ["TypeError"]);
+        assert_eq!(mock.calls().len(), 2);
+
+        let (mut v, mock) = setup(
+            "<meta http-equiv=content-security-policy content=\"default-src 'none'; connect-src 'self'\">",
+        );
+        mock.respond("https://a.test/ok", 200, &[], b"");
+        assert_eq!(
+            run(&mut v, "fetch('/ok').then(r=>console.log(r.ok))"),
+            ["true"]
+        );
+    });
+}
+
+#[derive(Default)]
+struct DenyRedirect(Mutex<Vec<ResourceRequest>>);
+impl ResourcePolicy for DenyRedirect {
+    fn resource_request(&self, req: &ResourceRequest) -> ResourceDecision {
+        self.0.lock().unwrap().push(req.clone());
+        if req.redirected {
+            ResourceDecision::Block
+        } else {
+            ResourceDecision::Allow
+        }
+    }
+}
+
+#[test]
+fn embedder_can_deny_a_redirect_before_the_target_is_contacted() {
+    big_stack(|| {
+        let policy = Arc::new(DenyRedirect::default());
+        let mock = Arc::new(MockFetcher::new());
+        mock.respond(
+            PAGE,
+            200,
+            &[("Content-Type", "text/html")],
+            b"<!doctype html>",
+        );
+        mock.respond("https://a.test/start", 302, &[("Location", API)], b"");
+        let mut v = view(mock.clone(), Some(policy.clone()));
+        assert_eq!(
+            run(&mut v, "fetch('/start').catch(e=>console.log(e.name))"),
+            ["TypeError"]
+        );
+        assert_eq!(mock.calls().len(), 2);
+        let all = policy.0.lock().unwrap();
+        let calls: Vec<_> = all
+            .iter()
+            .filter(|r| r.destination == Destination::Connect)
+            .collect();
+        assert_eq!(calls.len(), 2);
+        assert!(!calls[0].redirected);
+        assert!(calls[1].redirected);
+        assert_eq!(calls[1].url.as_str(), API);
+    });
+}
+
+#[test]
+fn cross_origin_redirects_require_cors_on_every_hop_and_keep_response_taint() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        let script = "fetch('https://b.test/api').then(r=>console.log(r.type,r.redirected,r.url,r.headers.get('x-secret'))).catch(e=>console.log(e.name))";
+        let target = "https://a.test/final";
+        mock.respond(API, 302, &[("Location", target)], b"");
+        assert_eq!(run(&mut v, script), ["TypeError"]);
+        assert_eq!(mock.calls().len(), 2);
+        mock.respond(API, 302, &[ORIGIN, ("Location", target)], b"");
+        mock.respond(
+            target,
+            200,
+            &[("x-secret", "x"), ("Access-Control-Allow-Origin", "null")],
+            b"",
+        );
+        assert_eq!(run(&mut v, script), ["cors true https://a.test/final null"]);
+        let req = &mock.calls()[3];
+        assert_eq!(req.origin_header().as_deref(), Some("null"));
+        assert!(!req.include_credentials());
+    });
+}
+
+#[test]
+fn redirects_recheck_preflight_and_drop_body_headers_on_303() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        mock.respond("https://a.test/start", 307, &[("Location", API)], b"");
+        mock.respond(API, 200, &[ORIGIN], b"");
+        let script = "fetch('/start',{method:'POST',body:'{}',headers:{'Content-Type':'application/json'}}).then(r=>console.log(r.status)).catch(e=>console.log(e.name))";
+        assert_eq!(run(&mut v, script), ["TypeError"]);
+        let calls = mock.calls();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[2].method, Method::Options);
+        mock.respond("https://a.test/start", 303, &[("Location", API)], b"");
+        assert_eq!(run(&mut v, script), ["200"]);
+        let calls = mock.calls();
+        assert_eq!(calls.len(), 5);
+        assert_eq!(calls[4].method, Method::Get);
+        assert!(calls[4].content_type.is_none() && calls[4].body.is_none());
+    });
+}
+
+#[test]
+fn oversized_responses_reject_without_leaking_bytes_and_empty_statuses_have_no_body() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        let script = "fetch('/large').then(r=>r.text()).then(s=>console.log(s.length)).catch(e=>console.log(e.name))";
+        mock.respond(
+            "https://a.test/large",
+            200,
+            &[("Content-Length", "2097153")],
+            b"",
+        );
+        assert_eq!(run(&mut v, script), ["TypeError"]);
+        mock.respond("https://a.test/large", 200, &[], &vec![42; 2097153]);
+        assert_eq!(run(&mut v, script), ["TypeError"]);
+        mock.respond("https://a.test/large", 204, &[], b"no response body");
+        assert_eq!(run(&mut v, script), ["0"]);
+    });
+}
+
+#[test]
+fn an_opaque_html_page_cannot_read_the_site_named_in_its_base_url() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        v.load_html(
+            "<script>fetch('/secret').catch(e=>console.log(e.name))</script>",
+            Url::parse(PAGE).unwrap(),
+        );
+        assert_eq!(wait(&mut v, 1), ["TypeError"]);
+        assert_eq!(mock.calls().len(), 1);
+    });
+}
+
+#[derive(Default)]
+struct Blocked {
+    entered: AtomicBool,
+    cancelled: AtomicBool,
+}
+
+impl Fetcher for Blocked {
+    fn fetch(&self, req: &FetchRequest, cancel: &CancelToken) -> Result<FetchResponse, FetchError> {
+        if req.destination == Destination::Document {
+            return Ok(FetchResponse::new(
+                200,
+                vec![("Content-Type".into(), "text/html".into())],
+                Box::new(Cursor::new(b"<!doctype html")),
+            ));
+        }
+        self.entered.store(true, Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !cancel.is_cancelled() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        self.cancelled
+            .store(cancel.is_cancelled(), Ordering::SeqCst);
+        Err(FetchError::Cancelled)
+    }
+}
+
+fn wait_flag(flag: &AtomicBool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !flag.load(Ordering::SeqCst) {
+        assert!(
+            Instant::now() < deadline,
+            "worker did not observe the expected signal"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn inflight_cap_and_stop_cancel_pending_fetches_and_reject_exactly_once() {
+    big_stack(|| {
+        let fetcher = Arc::new(Blocked::default());
+        let mut v = view(fetcher.clone(), None);
+        assert!(v.evaluate_script(
+            "for(let i=0;i<9;i++) fetch('/blocked').catch(e=>console.log(e.name))"
+        ));
+        assert_eq!(messages(&mut v), ["TypeError"]);
+        wait_flag(&fetcher.entered);
+        v.stop();
+        wait_flag(&fetcher.cancelled);
+        assert_eq!(wait(&mut v, 8), ["AbortError"; 8]);
+        v.pump(Instant::now());
+        assert!(messages(&mut v).is_empty());
+    });
+}
+
+#[test]
+fn leaving_a_document_cancels_its_requests_without_delivering_to_the_new_realm() {
+    big_stack(|| {
+        let fetcher = Arc::new(Blocked::default());
+        let mut v = view(fetcher.clone(), None);
+        assert!(v.evaluate_script("fetch('/blocked').catch(e=>console.log('old page'))"));
+        wait_flag(&fetcher.entered);
+        v.load_url("https://a.test/next");
+        wait_flag(&fetcher.cancelled);
+        v.pump(Instant::now());
+        assert!(messages(&mut v).is_empty());
+    });
+}
+
+#[test]
+fn removing_a_meta_during_parsing_does_not_remove_its_constraints() {
+    big_stack(|| {
+        let (mut v, mock) = setup(
+            r#"
+            <meta http-equiv=content-security-policy content="connect-src 'none'; form-action 'none'">
+            <script>document.querySelector("meta").remove()</script>
+            <form action="/blocked"></form>
+            <script>fetch("/denied").catch(e=>console.log(e.name)); document.querySelector("form").submit()</script>
+        "#,
+        );
+        assert_eq!(wait(&mut v, 1), ["TypeError"]);
+        assert_eq!(mock.calls().len(), 1);
+        assert_eq!(v.url().unwrap().as_str(), PAGE);
+    });
+}
+
+#[test]
+fn abort_controller_rejects_all_its_fetches_and_cancels_their_tokens() {
+    big_stack(|| {
+        let transport = Arc::new(Blocked::default());
+        let mut v = view(transport.clone(), None);
+        assert!(v.evaluate_script(r#"
+            const c=new AbortController(), signal=c.signal;
+            const why={cancel:true};
+            const request=new Request('/one',{signal});
+            signal.onabort=e=>console.log(e.type,e.target===signal,signal.aborted,signal.reason===why);
+            fetch(request).catch(e=>console.log(e===why));
+            fetch('/two',{signal}).catch(e=>console.log(e===why));
+        "#));
+        assert!(messages(&mut v).is_empty());
+        wait_flag(&transport.entered);
+        assert_eq!(
+            run(&mut v, "c.abort(why);c.abort(1);"),
+            ["abort true true true", "true", "true"]
+        );
+        wait_flag(&transport.cancelled);
+        assert_eq!(
+            run(
+                &mut v,
+                "try {signal.throwIfAborted()} catch(e){console.log(e===why)}"
+            ),
+            ["true"]
+        );
+        v.pump(Instant::now());
+        assert!(messages(&mut v).is_empty());
+    });
+}
+
+#[test]
+fn already_aborted_and_forged_signals_are_rejected_before_fetching() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        assert_eq!(
+            run(
+                &mut v,
+                r#"
+            fetch('/no',{signal:AbortSignal.abort()}).catch(e=>console.log(e.name));
+            fetch('/no',{signal:{aborted:false}}).catch(e=>console.log(e.name));
+        "#
+            ),
+            ["AbortError", "TypeError"]
+        );
+        assert_eq!(mock.calls().len(), 1);
+    });
+}
+
+#[test]
+fn timeout_aborts_a_worker_and_delivers_the_timeout_reason() {
+    big_stack(|| {
+        let transport = Arc::new(Blocked::default());
+        let mut v = view(transport.clone(), None);
+        assert!(v.evaluate_script(
+            r#"
+            const signal=AbortSignal.timeout(10);
+            signal.addEventListener("abort",()=>console.log(signal.reason.name));
+            fetch("/never",{signal}).catch(e=>console.log(e.name))
+        "#
+        ));
+        wait_flag(&transport.entered);
+        let now = Instant::now();
+        v.pump(now);
+        assert!(messages(&mut v).is_empty());
+        v.pump(now + Duration::from_secs(1));
+        assert_eq!(messages(&mut v), ["TimeoutError", "TimeoutError"]);
+        wait_flag(&transport.cancelled);
+    });
+}
+
+#[test]
+fn abort_after_worker_wakeup_discards_queued_bytes_without_affecting_other_requests() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        mock.respond("https://a.test/done", 200, &[], b"ok");
+        let wake = Arc::new(AtomicBool::new(false));
+        let flag = wake.clone();
+        v.set_waker(Arc::new(move || flag.store(true, Ordering::SeqCst)));
+        v.pump(Instant::now());
+        wake.store(false, Ordering::SeqCst);
+        assert!(v.evaluate_script(r#"
+            const ac = new AbortController();
+            fetch('/done',{signal:ac.signal}).then(()=>console.log('unwanted'),e=>console.log(e.name));
+        "#));
+        wait_flag(&wake);
+        assert!(v.evaluate_script(
+            r#"
+            ac.abort();
+            const other=new AbortController();
+            fetch('/done',{signal:other.signal}).then(r=>r.text()).then(s=>console.log(s));
+            other.signal.dispatchEvent(new Event('abort'));
+        "#
+        ));
+        assert_eq!(wait(&mut v, 2), ["AbortError", "ok"]);
+        assert_eq!(mock.calls().len(), 3);
+    });
+}

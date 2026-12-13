@@ -87,6 +87,7 @@ mod errors;
 mod event_handlers;
 mod event_types;
 mod events;
+pub mod fetch;
 mod forms;
 mod interfaces;
 mod lookup;

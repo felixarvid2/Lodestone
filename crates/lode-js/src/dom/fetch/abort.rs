@@ -1,0 +1,72 @@
+//! The signal state lives in a realm-private weak map. A pending fetch
+//! retains its signal until completion, independently of event listeners.
+
+use boa_engine::{
+    Context, JsObject, JsResult, JsString, JsValue, NativeFunction, Script, Source,
+    property::Attribute,
+};
+
+use super::{bridge, illegal};
+
+pub(super) struct Signals {
+    reason: JsObject,
+    create: JsObject,
+}
+
+impl Signals {
+    pub(super) fn install(ctx: &mut Context) -> JsResult<Self> {
+        let factory = Script::parse(Source::from_bytes(include_str!("abort.js")), None, ctx)?
+            .evaluate(ctx)?;
+        let cancel = NativeFunction::from_fn_ptr(cancel).to_js_function(ctx.realm());
+        let parts = factory
+            .as_callable()
+            .ok_or_else(illegal)?
+            .call(&JsValue::undefined(), &[cancel.into()], ctx)?
+            .as_object()
+            .ok_or_else(illegal)?;
+        for (i, name) in ["AbortController", "AbortSignal"].into_iter().enumerate() {
+            let value = parts.get(i as u32, ctx)?;
+            ctx.register_global_property(
+                JsString::from(name),
+                value,
+                Attribute::WRITABLE | Attribute::CONFIGURABLE,
+            )?;
+        }
+        Ok(Self {
+            reason: parts.get(2, ctx)?.as_callable().ok_or_else(illegal)?,
+            create: parts.get(3, ctx)?.as_callable().ok_or_else(illegal)?,
+        })
+    }
+
+    pub(super) fn reason(signal: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
+        let get = bridge(ctx)?.signals.reason.clone();
+        get.call(&JsValue::undefined(), &[signal.clone().into()], ctx)
+    }
+
+    pub(super) fn create(ctx: &mut Context) -> JsResult<JsObject> {
+        let create = bridge(ctx)?.signals.create.clone();
+        create
+            .call(&JsValue::undefined(), &[], ctx)?
+            .as_object()
+            .ok_or_else(illegal)
+    }
+}
+
+fn cancel(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let [signal, reason, ..] = args else {
+        return Err(illegal());
+    };
+    let signal = signal.as_object().ok_or_else(illegal)?;
+    let cancelled: Vec<_> = bridge(ctx)?
+        .pending
+        .borrow_mut()
+        .extract_if(|_, (s, _)| s.as_ref() == Some(&signal))
+        .collect();
+    for (id, (_, functions)) in cancelled {
+        bridge(ctx)?.host.abort(id);
+        functions
+            .reject
+            .call(&JsValue::undefined(), std::slice::from_ref(reason), ctx)?;
+    }
+    Ok(JsValue::undefined())
+}

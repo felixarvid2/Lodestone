@@ -16,10 +16,9 @@
 //!   `Access-Control-Allow-Origin`. A `cors` request without an initiator fails
 //!   ([`CorsError::NoRequestOrigin`]): there is no origin to check against.
 //!
-//! **No preflight.** Lodestone only sends simple `GET` requests with the headers it sets itself
-//! (`Accept`, `User-Agent`, `Referer`, `Cookie`, `Origin`), so no CORS preflight (`OPTIONS`) is
-//! ever needed; a cross-origin request with a non-simple method or header is not made at all.
-//! The response header allowlist (`Access-Control-Expose-Headers`) has no use without scripts.
+//! The script Fetch adapter in lodestone runs CORS preflight inside the redirect loop,
+//! then filters the response headers visible to the page. These primitives perform
+//! the origin and credentials checks for both preflights and actual requests.
 //!
 //! Header parsing is bounded: only `Access-Control-Allow-Origin` and
 //! `Access-Control-Allow-Credentials` are looked at, and a value longer than

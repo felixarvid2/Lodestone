@@ -1,0 +1,204 @@
+//! Page Fetch requests. One bridge per document, no worker owns the page or
+//! the JS context. All network decisions are made here and in the redirect
+//! driver. Callbacks return to the view through the script task queue.
+
+mod headers;
+mod network;
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, VecDeque},
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, Sender},
+    },
+};
+
+use lode_dom::Document;
+use lode_js::dom::fetch::{Completion, Failure, FetchHost, Request};
+use lode_net::{CancelToken, Csp, Method, Origin, ReferrerPolicy, Url};
+
+use crate::{
+    net::{NetState, WakeHub, WorkerPool},
+    referrer,
+};
+
+const MAX_IN_FLIGHT: usize = 8;
+const MAX_REQUESTS: u64 = 256;
+const MAX_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
+
+pub(crate) struct ScriptFetch {
+    pool: Arc<WorkerPool>,
+    hub: Arc<WakeHub>,
+    client: Option<network::Client>,
+    header_policy: ReferrerPolicy,
+    policy: RefCell<(Arc<Csp>, Option<ReferrerPolicy>)>,
+    tx: Sender<Completion>,
+    rx: Receiver<Completion>,
+    next_id: Cell<u64>,
+    pending: RefCell<HashMap<u64, CancelToken>>,
+    ready: RefCell<VecDeque<Completion>>,
+}
+
+impl ScriptFetch {
+    pub(crate) fn new(net: &NetState, origin: Origin, header_policy: ReferrerPolicy) -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            pool: net.pool.clone(),
+            hub: net.hub.clone(),
+            client: net
+                .fetcher
+                .as_ref()
+                .filter(|_| !origin.is_opaque())
+                .map(|fetcher| network::Client {
+                    origin,
+                    fetcher: fetcher.clone(),
+                    policy: net.policy.clone(),
+                }),
+            header_policy,
+            policy: RefCell::new((Arc::new(Csp::default()), None)),
+            tx,
+            rx,
+            next_id: Cell::new(0),
+            pending: RefCell::default(),
+            ready: RefCell::default(),
+        }
+    }
+
+    /// Take a policy snapshot before the script runs, including the first
+    /// parser-blocking script and the end-of-parse DOMContentLoaded event.
+    pub(crate) fn set_policy(&self, csp: Csp, finished: Option<&Document>) {
+        *self.policy.borrow_mut() = (
+            Arc::new(csp),
+            finished.map(|doc| referrer::document_policy(doc, self.header_policy)),
+        );
+    }
+
+    pub(crate) fn cancel(&self) {
+        let mut ready = self.ready.borrow_mut();
+        for item in ready.iter_mut() {
+            item.result = Err(Failure::Aborted);
+        }
+        for (id, token) in self.pending.borrow_mut().drain() {
+            token.cancel();
+            ready.push_back(Completion {
+                id,
+                result: Err(Failure::Aborted),
+            });
+        }
+        if !ready.is_empty() {
+            self.hub.wake()
+        }
+    }
+
+    pub(crate) fn next(&self) -> Option<Completion> {
+        if let Some(item) = self.ready.borrow_mut().pop_front() {
+            return Some(item);
+        }
+        while let Ok(item) = self.rx.try_recv() {
+            if self.pending.borrow_mut().remove(&item.id).is_some() {
+                return Some(item);
+            }
+        }
+        None
+    }
+
+    /// Preserve a completion at the task budget boundary. Do not busy-poll
+    /// inflight requests: the worker wakes the embedder on arrival.
+    pub(crate) fn has_ready(&self) -> bool {
+        if !self.ready.borrow().is_empty() {
+            return true;
+        }
+        if let Some(item) = self.next() {
+            self.ready.borrow_mut().push_back(item);
+            return true;
+        }
+        false
+    }
+}
+
+impl Drop for ScriptFetch {
+    fn drop(&mut self) {
+        for token in self.pending.get_mut().values() {
+            token.cancel()
+        }
+    }
+}
+
+fn method(name: &str) -> Result<Method, Failure> {
+    Ok(match name {
+        "GET" => Method::Get,
+        "HEAD" => Method::Head,
+        "POST" => Method::Post,
+        "PATCH" => Method::Patch,
+        "PUT" => Method::Put,
+        "DELETE" => Method::Delete,
+        _ => return Err(Failure::Network),
+    })
+}
+
+impl FetchHost for ScriptFetch {
+    fn abort(&self, id: u64) {
+        if let Some(token) = self.pending.borrow_mut().remove(&id) {
+            token.cancel();
+        }
+        self.ready.borrow_mut().retain(|v| v.id != id);
+    }
+
+    fn normalize(&self, request: &mut Request) -> Result<(), Failure> {
+        request.method.make_ascii_uppercase();
+        let method = method(&request.method)?;
+        if !network::valid_url(&request.url)
+            || !matches!(request.mode.as_str(), "cors" | "same-origin" | "no-cors")
+            || !matches!(
+                request.credentials.as_str(),
+                "include" | "same-origin" | "omit"
+            )
+            || (matches!(method, Method::Get | Method::Head) && request.body.is_some())
+            || (request.mode == "no-cors" && !headers::safe_method(method))
+        {
+            return Err(Failure::Network);
+        }
+        request.headers = headers::request(std::mem::take(&mut request.headers))?;
+        if request.body.is_some() && !request.headers.iter().any(|(k, _)| k == "content-type") {
+            request
+                .headers
+                .push(("content-type".into(), "text/plain;charset=UTF-8".into()));
+        }
+        Ok(())
+    }
+
+    fn start(&self, doc: &Document, source: &Url, request: Request) -> Result<u64, Failure> {
+        let client = self.client.clone().ok_or(Failure::Network)?;
+        let id = self.next_id.get();
+        if id >= MAX_REQUESTS
+            || self.pending.borrow().len() + self.ready.borrow().len() >= MAX_IN_FLIGHT
+            || !client.origin.same_origin(&Origin::of(source))
+        {
+            return Err(Failure::Network);
+        }
+        let (csp, policy) = self.policy.borrow().clone();
+        let policy = policy.unwrap_or_else(|| referrer::document_policy(doc, self.header_policy));
+        let req = network::build(request, source, client.origin.clone(), policy)?;
+        let source = source.clone();
+        let tx = self.tx.clone();
+        let hub = self.hub.clone();
+        let token = CancelToken::new();
+        let cancel = token.clone();
+        self.pool
+            .submit(Box::new(move || {
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    client.fetch(req, &source, &csp, &cancel)
+                }))
+                .unwrap_or(Err(Failure::Network));
+                if !cancel.is_cancelled() && tx.send(Completion { id, result }).is_ok() {
+                    hub.wake()
+                }
+            }))
+            .map_err(|_| Failure::Network)?;
+        self.pending.borrow_mut().insert(id, token);
+        self.next_id.set(id + 1);
+        Ok(id)
+    }
+}

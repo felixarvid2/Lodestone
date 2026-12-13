@@ -492,6 +492,13 @@ fn history_members(b: &mut Builder<'_>) {
     });
 }
 
+pub(super) fn request_url(s: &Shared, input: &str) -> JsResult<Url> {
+    let handle = nav(s)?;
+    let url = resolve(s, &handle.borrow(), input)?;
+    check_url(s, &url)?;
+    Ok(url)
+}
+
 pub(super) fn document_url(s: &Shared) -> Option<Url> {
     Some(s.navigation.borrow().as_ref()?.borrow().url.clone())
 }
