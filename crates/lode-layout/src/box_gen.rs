@@ -37,7 +37,11 @@
 //! - Block-in-inline: a block nested in an inline element is hoisted to the
 //!   enclosing block container, splitting the inline run around it. The element's markers then
 //!   land in different inline runs: a `Close` without its `Open` is ignored and an `Open` without
-//!   its `Close` ends with its run (the element is not re-opened after the block).
+//!   its `Close` ends with its run (the element is not re-opened after the block). The hoisted
+//!   block is still inside the inline elements' `opacity` (multiplied into its own style, so it
+//!   paints as one group) and, when the outermost of them is `position: relative`, takes its
+//!   `position` and `z-index`, so that it paints in that element's layer (its `inset` already
+//!   moves it, see [`BoxNode::inline_relative`]).
 //! - A container with both block and inline children wraps each inline run in
 //!   an anonymous block; runs that are only collapsible white space generate none.
 //! - Generated content: an element's `::before` / `::after` style (see
@@ -1059,10 +1063,10 @@ impl Builder<'_> {
                         // A block-level `grid-lanes` container is a block here: this collects
                         // inline content, and the container's own items are its children.
                         Display::Block | Display::FlowRoot | Display::GridLanes => {
-                            self.push_block(c, cs, depth + 1, None, out);
+                            self.push_block(c, cs, depth + 1, None, alpha, out);
                         }
                         Display::ListItem | Display::FlowRootListItem => {
-                            self.push_block(c, cs, depth + 1, Some(ordinal), out);
+                            self.push_block(c, cs, depth + 1, Some(ordinal), alpha, out);
                         }
                         Display::Inline if e.name == "br" => {
                             out.push(Child::Inline(InlineItem::LineBreak));
@@ -1096,7 +1100,7 @@ impl Builder<'_> {
                             }
                         }
                         Display::Flex | Display::Grid | Display::Table => {
-                            self.push_block(c, cs, depth + 1, None, out);
+                            self.push_block(c, cs, depth + 1, None, alpha, out);
                         }
                         Display::TableRowGroup
                         | Display::TableHeaderGroup
@@ -1181,10 +1185,17 @@ impl Builder<'_> {
         cs: &SharedStyle,
         depth: usize,
         ordinal: Option<i32>,
+        alpha: f32,
         out: &mut Vec<Child>,
     ) {
         let marker = ordinal.map(|o| self.marker_for(c, cs, o));
         let mut b = self.block(c, cs, depth);
+        // The opacity of the inline elements around the block applies to the block and
+        // everything in it as one group (CSS 2.1 Appendix E; WPT
+        // `opacity-affects-block-in-inline`). The inline elements' own fragments carry the same
+        // product as their per-fragment opacity.
+        let opacity = b.style.opacity.clamp(0.0, 1.0) * alpha;
+        set_opacity(&mut b.style, opacity);
         if let Some(marker) = marker {
             self.attach_marker(&mut b, c, cs, marker);
         }
@@ -1719,6 +1730,7 @@ fn group(
             Child::Block(mut b) => {
                 // A block hoisted out of `position: relative` inline content moves with it.
                 b.inline_relative = open_relative_insets(&run);
+                apply_inline_effects(&mut b, &run);
                 flush(&mut run, &mut blocks, &mut abs, &mut run_abs);
                 blocks.push(b);
             }
@@ -1775,6 +1787,53 @@ fn open_relative_insets(
     }
     insets.reverse();
     Some(insets.into_boxed_slice())
+}
+
+/// Applies the `position` and `z-index` of the inline elements `b` was hoisted out of
+/// (block-in-inline, see [`crate::box_gen::group`]) to `b`'s own box.
+///
+/// The outermost open `position: relative` inline element's `position` and `z-index` are the
+/// ones the block container above it sees, so a block inside a positioned inline element joins
+/// the stacking context of that element: it is given the element's position (its `inset` is
+/// already applied through [`BoxNode::inline_relative`]) and `z-index`, which the painter places
+/// in the z-order of the enclosing stacking context (CSS 2.1 Appendix E, step 9). This is only
+/// done when the block is not positioned itself: its own box then keeps the properties it
+/// declared. A block that kept `position: static` would paint below a positioned sibling that
+/// the spec puts under it (WPT `zindex-affects-block-in-inline`).
+fn apply_inline_effects(b: &mut BoxNode, run: &[InlineItem]) {
+    let Some((position, z_index)) = open_positioned(run) else {
+        return;
+    };
+    if b.style.position != lode_css::Position::Static {
+        return;
+    }
+    b.style.position = position;
+    b.style.z_index = z_index;
+}
+
+/// The `position` and `z-index` of the outermost inline element still open at the end of the
+/// inline run `run`, when it is positioned. See [`apply_inline_effects`].
+fn open_positioned(run: &[InlineItem]) -> Option<(lode_css::Position, Option<i32>)> {
+    let mut open: Vec<usize> = Vec::new();
+    for (i, item) in run.iter().enumerate() {
+        match item {
+            InlineItem::Open(_) => open.push(i),
+            InlineItem::Close => {
+                open.pop();
+            }
+            _ => {}
+        }
+    }
+    // `open` is in tree order: the outermost element first.
+    open.into_iter().find_map(|i| match &run[i] {
+        // The marker of an out-of-flow box has no element of its own.
+        InlineItem::Open(o)
+            if o.abs.is_none() && o.style.position != lode_css::Position::Static =>
+        {
+            Some((o.style.position, o.style.z_index))
+        }
+        _ => None,
+    })
 }
 
 /// Turns the pending text run of a flex container into an anonymous flex item.

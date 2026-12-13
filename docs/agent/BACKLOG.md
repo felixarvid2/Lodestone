@@ -2089,8 +2089,18 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   tests.
   Done (wave 42, T1): css-text 18 -> 28 of 37. Remaining: Ahem antialiasing, CJK, `line-break:
   loose | strict`, `text-wrap: balance` beside floats, `wrap-inside`, `letter-spacing` trimming.
-- [ ] WPT-driven fixes, transforms and stacking: the failing `css/css-transforms` and
+- [x] WPT-driven fixes, transforms and stacking: the failing `css/css-transforms` and
   `css/CSS2/stacking-context` tests.
+  Done (wave 61): a block hoisted out of an inline element (block-in-inline) takes the inline
+  elements' `opacity` in its own style (one group, so it paints faded like its text) and, from the
+  outermost `position: relative` one, its `position` and `z-index`, so it paints in that element's
+  layer instead of at layer 0 (its `inset` already moved it). css/CSS2/stacking-context 1 -> 3 of 3
+  (`opacity-affects-block-in-inline`, `zindex-affects-block-in-inline`). 3 e2e tests in
+  `crates/lodestone/tests/inline_relative.rs`; WPT `BASELINE` 834 -> 836. Remaining in
+  css/css-transforms (26 of 37): 3D (`backface-visibility`, `perspective`, `rotateY`,
+  `translateZ`, `preserve-3d`), the individual `translate` / `rotate` / `scale` properties (with
+  `transform-box: fill-box` on SVG), and a transformed `tbody` as the containing block of a fixed
+  box.
 - [ ] WPT-driven fixes, selectors and display: the failing `css/selectors` tests and the
   rest of `css/css-display`.
 - [ ] WPT-driven fixes: pick a failing group from `LODE_WPT_VERBOSE=1` output (tables and

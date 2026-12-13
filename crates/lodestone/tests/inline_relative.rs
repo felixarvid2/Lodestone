@@ -147,3 +147,46 @@ fn an_empty_inline_with_a_taller_line_height_grows_its_line() {
     let without = page("");
     assert!(solid(&without, (60, 100), (10, 20), BLUE), "10 without it");
 }
+
+#[test]
+fn a_block_in_an_inline_takes_the_inline_opacity() {
+    // The block is laid out beside the span's line (block-in-inline), but it is still inside
+    // the span's `opacity` group: half of the black square over white.
+    let f = render(
+        "<!DOCTYPE html><style>body{margin:0;font-size:0}</style>\
+         <span style=\"opacity:0.5\"><div style=\"width:20px;height:20px;background:#000\"></div></span>",
+    );
+    assert_eq!(px(&f, 5, 5), [128, 128, 128, 255], "faded black");
+    assert_eq!(px(&f, 5, 21), WHITE, "nothing below the square");
+}
+
+#[test]
+fn a_block_in_a_positioned_inline_is_painted_in_its_z_layer() {
+    // The red box is a positioned sibling at layer 1; the span is at layer 2 and the block it
+    // holds joins that layer (it is moved up by the span's own offset).
+    let f = render(
+        "<!DOCTYPE html><style>body{margin:0;font-size:0}</style>\
+         <div style=\"position:relative;z-index:1;width:20px;height:20px;background:#f00\"></div>\
+         <span style=\"position:relative;z-index:2;top:-20px\">\
+         <div style=\"width:20px;height:20px;background:#008000\"></div></span>",
+    );
+    assert!(solid(&f, (0, 20), (0, 20), GREEN), "{:?}", px(&f, 5, 5));
+    assert!(solid(&f, (0, 20), (20, 40), WHITE));
+}
+
+#[test]
+fn a_static_block_in_a_relative_inline_still_paints_in_the_flow() {
+    // No `z-index` on the span: the block is positioned (the span's static position applies)
+    // but not a layer of its own, so a positioned sibling at layer 1 still paints above it.
+    let f = render(
+        "<!DOCTYPE html><style>body{margin:0;font-size:0}</style>\
+         <div style=\"position:relative;z-index:1;width:20px;height:20px;background:#f00\"></div>\
+         <span style=\"position:relative;top:-20px\">\
+         <div style=\"width:20px;height:20px;background:#008000\"></div></span>",
+    );
+    assert!(
+        solid(&f, (0, 20), (0, 20), [255, 0, 0, 255]),
+        "{:?}",
+        px(&f, 5, 5)
+    );
+}

@@ -739,7 +739,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   line height. Deviations: `border-radius` is ignored on inline fragments (rectangular), border
   styles other than `solid` are not drawn, an element's own font and `line-height` do not enlarge
   the line when it has no text, a block inside an inline element ends the element's box (it is not
-  re-opened after the block). See
+  re-opened after the block), and such a block still takes the inline elements' `opacity` (one
+  group of its own) and, from the outermost `position: relative` one, its `z-index` (so it paints
+  in that element's layer). See
   `vertical-align` below.
   Tabs in `pre` advance to multiples of 8 characters.
 - Min and max sizes (`min-width`, `max-width`, `min-height`, `max-height`; CSS 2.1 §10.4, §10.7)
@@ -1040,6 +1042,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   positioned counts as layer 0; its `z-index` is ignored, like on any non-positioned box). A
   relative or absolute box with `z-index: auto` paints in the layer 0 step with its own layered descendants
   joining the enclosing context. Keyed off `position != static`, so out-of-flow positioning slots in.
+  A block hoisted out of an inline element (block-in-inline) takes that element's `opacity` and
+  the outermost positioned element's `z-index` in its own style (see the inline section), so it
+  joins the element's layer instead of painting at layer 0 of the enclosing context.
   Grid (`lode_layout::grid`, parts 1 and 2): `display: grid | inline-grid`, `grid-template-columns/rows`
   (lengths, percentages, `fr`, `auto`, `min-content`, `max-content`, `minmax()`, `repeat(<integer>, ...)`,
   `repeat(auto-fill | auto-fit, <fixed sizes>)` with `auto-fit` collapsing empty repetitions, line names in `[...]`),
@@ -1529,7 +1534,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   nine shapes and strings render with the bundled faces; not applied in `::first-line` rules.
 - `opacity`: **Implemented**. Group compositing with offscreen layers. At most 32 nested layers;
   deeper layers are flattened by multiplying alpha. Layer budget 2^27 pixels. Documented deviation:
-  opacity on inline elements is applied per text fragment.
+  opacity on inline elements is applied per text fragment (a block hoisted out of one is an
+  opacity group of its own, so the group around the element's text and its block content differs).
 - `transform` and `transform-origin` (2D): **Implemented** (not inherited). `matrix()`, `translate()`,
   `translateX/Y()`, `scale()`, `scaleX/Y()`, `rotate()`, `skew()`, `skewX/Y()`; angles in deg, rad, grad
   and turn; percentages in `translate` are of the border box; at most 32 functions per value. The 3D
