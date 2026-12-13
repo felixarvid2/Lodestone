@@ -54,6 +54,20 @@ fn fourth(tolerance: &str) -> String {
 }
 
 #[test]
+fn row_lanes_place_items_in_the_lowest_row() {
+    // Two 50px rows: the 100px wide item takes the first row, the 100px tall one the second;
+    // the last item's cursor wrapped past the last row, so it takes the first tied row again.
+    let f = render(
+        "<div style='display:grid-lanes;grid-template-rows:repeat(2,50px);width:300px'>\
+         <div style='width:100px;height:50px'></div>\
+         <div style='width:100px;height:100px'></div>\
+         <div style='width:60px;height:20px;background:#f00'></div></div>",
+        100,
+    );
+    assert_eq!(bounds(&f, RED), Some((100, 159, 0, 19)));
+}
+
+#[test]
 fn the_tolerance_ties_the_runs_within_it() {
     // With a 35px tolerance the 70 and 40 lanes tie (100 > 40 + 35), so the 70 lane wins.
     let f = render(&fourth("fit-tolerance:35px;"), 200);
