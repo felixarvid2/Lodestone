@@ -1913,17 +1913,26 @@ pub struct BorderImage {
     pub repeat: [BorderImageRepeat; 2],
 }
 
+/// The initial `border-image`: `none 100% / 1 / 0 stretch`.
+static INITIAL_BORDER_IMAGE: BorderImage = BorderImage {
+    source: None,
+    slice: [BorderImageSlice::Percent(100.0); 4],
+    fill: false,
+    width: [BorderImageWidth::Number(1.0); 4],
+    outset: [BorderImageOutset::Number(0.0); 4],
+    repeat: [BorderImageRepeat::Stretch; 2],
+};
+
 impl Default for BorderImage {
     /// The initial values: `none 100% / 1 / 0 stretch`.
     fn default() -> BorderImage {
-        BorderImage {
-            source: None,
-            slice: [BorderImageSlice::Percent(100.0); 4],
-            fill: false,
-            width: [BorderImageWidth::Number(1.0); 4],
-            outset: [BorderImageOutset::Number(0.0); 4],
-            repeat: [BorderImageRepeat::Stretch; 2],
-        }
+        INITIAL_BORDER_IMAGE.clone()
+    }
+}
+
+impl StaticDefault for BorderImage {
+    fn static_default() -> &'static BorderImage {
+        &INITIAL_BORDER_IMAGE
     }
 }
 
@@ -2151,6 +2160,78 @@ impl std::fmt::Debug for SharedStyle {
     }
 }
 
+/// A value with a `'static` instance of its initial value, for [`StyleGroup`].
+pub trait StaticDefault: Clone + PartialEq + 'static {
+    /// The initial value; [`StyleGroup`] stores it as `None`.
+    fn static_default() -> &'static Self;
+}
+
+/// A rarely set group of computed values stored out of line, so it costs [`ComputedStyle`]
+/// one pointer: `None` is the initial value (kept in a `static`), and a set value is shared
+/// between clones and copied on write (like [`SharedStyle`]). Reads deref to the value; writes
+/// through `DerefMut` allocate on the first one. Assigning `value.into()` stores a value equal
+/// to the initial one as `None`, so the common case never allocates.
+#[derive(Clone)]
+pub struct StyleGroup<T: StaticDefault>(Option<Arc<T>>);
+
+impl<T: StaticDefault> StyleGroup<T> {
+    /// Whether the value is shared with `other` (both initial, or the same allocation).
+    pub fn ptr_eq(a: &Self, b: &Self) -> bool {
+        match (&a.0, &b.0) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl<T: StaticDefault> Default for StyleGroup<T> {
+    fn default() -> Self {
+        StyleGroup(None)
+    }
+}
+
+impl<T: StaticDefault> From<T> for StyleGroup<T> {
+    fn from(value: T) -> Self {
+        if value == *T::static_default() {
+            StyleGroup(None)
+        } else {
+            StyleGroup(Some(Arc::new(value)))
+        }
+    }
+}
+
+impl<T: StaticDefault> std::ops::Deref for StyleGroup<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        match &self.0 {
+            Some(v) => v,
+            None => T::static_default(),
+        }
+    }
+}
+
+impl<T: StaticDefault> std::ops::DerefMut for StyleGroup<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        Arc::make_mut(
+            self.0
+                .get_or_insert_with(|| Arc::new(T::static_default().clone())),
+        )
+    }
+}
+
+impl<T: StaticDefault> PartialEq for StyleGroup<T> {
+    fn eq(&self, other: &Self) -> bool {
+        Self::ptr_eq(self, other) || **self == **other
+    }
+}
+
+impl<T: StaticDefault + std::fmt::Debug> std::fmt::Debug for StyleGroup<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        (**self).fmt(f)
+    }
+}
+
 /// Computed values of the supported properties for one element.
 /// `Default` gives the CSS initial values (with `display: inline`).
 #[derive(Clone, Debug, PartialEq)]
@@ -2283,7 +2364,7 @@ pub struct ComputedStyle {
     pub border_radius: BorderRadius,
     /// `border-image-*` (not inherited): painted instead of the border styles when the source
     /// is a gradient; `border-width` still takes part in layout.
-    pub border_image: BorderImage,
+    pub border_image: StyleGroup<BorderImage>,
     /// `outline-width` in px (not inherited, not zeroed by `outline-style: none`: the outline
     /// is only painted when the style is not `none`; it never affects layout).
     pub outline_width: f32,
@@ -2569,7 +2650,7 @@ impl Default for ComputedStyle {
             border_style: Edges::all(BorderStyle::None),
             border_color: Edges::all(Color::BLACK),
             border_radius: BorderRadius::ZERO,
-            border_image: BorderImage::default(),
+            border_image: StyleGroup::default(),
             outline_width: 3.0,
             outline_style: BorderStyle::None,
             outline_color: Color::BLACK,

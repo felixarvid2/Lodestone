@@ -21,7 +21,7 @@ fn one(decl: &str) -> ComputedStyle {
 }
 
 fn bi(decl: &str) -> BorderImage {
-    one(decl).border_image
+    BorderImage::clone(&one(decl).border_image)
 }
 
 #[test]
@@ -330,7 +330,7 @@ fn not_inherited_but_inherit_keyword_works() {
     d.append_child(outer, inh).unwrap();
     let styles = compute_styles(&d, &[]);
     assert_eq!(
-        styles.get(plain).unwrap().border_image,
+        *styles.get(plain).unwrap().border_image,
         BorderImage::default()
     );
     assert_eq!(
@@ -402,4 +402,32 @@ fn supports_border_image_source() {
             a: 255
         }
     );
+}
+
+#[test]
+fn border_image_is_stored_out_of_line() {
+    let initial = StyleGroup::<BorderImage>::default();
+    assert_eq!(
+        std::mem::size_of_val(&ComputedStyle::default().border_image),
+        std::mem::size_of::<usize>()
+    );
+    // A style without `border-image` holds no allocation for it.
+    assert!(StyleGroup::ptr_eq(
+        &one("color: red").border_image,
+        &initial
+    ));
+    assert!(StyleGroup::ptr_eq(&BorderImage::default().into(), &initial));
+    // A set value is shared by clones and copied on write.
+    let a = one("border-image: linear-gradient(red, blue) 10");
+    assert!(!StyleGroup::ptr_eq(&a.border_image, &initial));
+    let mut b = a.border_image.clone();
+    assert!(StyleGroup::ptr_eq(&a.border_image, &b));
+    b.fill = true;
+    assert!(!a.border_image.fill);
+    assert_ne!(a.border_image, b);
+    // Writing to the initial value allocates a copy and leaves the initial value alone.
+    let mut c = initial.clone();
+    c.fill = true;
+    assert!(c.fill && !initial.fill);
+    assert_eq!(*initial, BorderImage::default());
 }

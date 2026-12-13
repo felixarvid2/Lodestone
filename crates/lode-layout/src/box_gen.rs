@@ -1026,13 +1026,16 @@ impl Builder<'_> {
         self.counters.borrow_mut().enter_frame();
         self.generated(parent, PseudoElement::Before, style, alpha, out);
         let closed = self.closed_details(parent);
+        // The styles of the text children, made for the first one: every text child of
+        // `parent` gets the same ones, so they share one allocation.
+        let mut text = None;
         for c in self
             .doc
             .children(parent)
             .filter(|&c| closed.is_none_or(|s| s == Some(c)))
         {
             match self.doc.data(c) {
-                NodeData::Text(_) => self.push_text(c, parent, style, alpha, out),
+                NodeData::Text(_) => self.push_text(c, parent, style, alpha, &mut text, out),
                 NodeData::Element(e) => {
                     let Some(cs) = self.styles.shared(c) else {
                         continue;
@@ -1124,6 +1127,8 @@ impl Builder<'_> {
 
     /// The `collect` arms below are out of line: the boxes they build would otherwise all be
     /// part of the frame of `collect`, which is on the stack once per nesting level.
+    ///
+    /// `text` holds the styles of the text children of `parent` once the first is pushed.
     #[inline(never)]
     fn push_text(
         &self,
@@ -1131,13 +1136,22 @@ impl Builder<'_> {
         parent: NodeId,
         style: &SharedStyle,
         alpha: f32,
+        text: &mut Option<TextStyles>,
         out: &mut Vec<Child>,
     ) {
+        let (style, first_line) = text
+            .get_or_insert_with(|| {
+                (
+                    shared_text_style(style, alpha),
+                    self.first_line_text(parent, alpha),
+                )
+            })
+            .clone();
         out.push(Child::Inline(InlineItem::Text {
             node,
-            style: shared_text_style(style, alpha),
+            style,
             generated: None,
-            first_line: self.first_line_text(parent, alpha),
+            first_line,
         }));
     }
 
@@ -1501,6 +1515,10 @@ fn marker_open(node: NodeId, style: &ComputedStyle, abs: usize) -> InlineItem {
 fn boxed_inherit(style: &ComputedStyle) -> SharedStyle {
     SharedStyle::new(ComputedStyle::inherit_from(style))
 }
+
+/// The style and the first-line style of the text children of one element (see
+/// [`Builder::push_text`]).
+type TextStyles = (SharedStyle, Option<SharedStyle>);
 
 /// The style of a text item: inherited from its element, with the accumulated inline opacity.
 #[inline(never)]

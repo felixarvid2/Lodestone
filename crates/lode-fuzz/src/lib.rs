@@ -28,6 +28,7 @@ pub const TARGETS: &[(&str, FuzzFn)] = &[
     ("style_attr", fuzz_style_attr),
     ("pipeline", fuzz_pipeline),
     ("restyle", fuzz_restyle),
+    ("relayout", fuzz_relayout),
     ("decode", fuzz_decode),
     ("data_url", fuzz_data_url),
     ("image_decode", fuzz_image_decode),
@@ -468,6 +469,190 @@ pub fn fuzz_restyle(data: &[u8]) {
     }
 }
 
+/// Incremental layout against a layout from scratch: a document of [`generate::relayout_doc`]
+/// (seeded by a hash of the input) is loaded, then a seeded sequence of attribute, class,
+/// `style` and `lang` changes, text edits, insertions, moves, removals and viewport resizes is
+/// applied through the embedder interface ([`lodestone::View::mutate`], `pump`, `resize`).
+/// After each step the kept styles, layout and display list must equal those of a full cascade
+/// and a layout from scratch of the same document
+/// ([`lodestone::View::debug_check_incremental_layout`]); a mismatch panics with the seed, the
+/// document and the edits so far. Bounded: 8 steps of at most 3 edits on about 60 elements.
+pub fn fuzz_relayout(data: &[u8]) {
+    let _ = relayout_run(data);
+}
+
+/// The texts, `style` attributes and widths the edits of [`fuzz_relayout`] choose from.
+const RELAYOUT_STYLES: [&str; 14] = [
+    "",
+    "text-transform:uppercase",
+    "text-transform:capitalize",
+    "white-space:pre",
+    "white-space:nowrap",
+    "float:left;width:20px",
+    "display:contents",
+    "display:inline",
+    "opacity:.4",
+    "width:50%",
+    "margin-top:3.5px",
+    "font-size:13px",
+    "letter-spacing:2px",
+    "word-spacing:-1px;text-align:right",
+];
+const RELAYOUT_TAGS: [&str; 10] = [
+    "p", "div", "span", "section", "article", "b", "em", "li", "ul", "body",
+];
+
+/// [`fuzz_relayout`]; returns the number of text blocks the cache reused, so that a test can
+/// check that the target exercises the cache at all.
+pub fn relayout_run(data: &[u8]) -> u64 {
+    use lodestone::NodeHandle;
+    let seed = data.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let mut rng = rng::Rng::new(seed);
+    // Upper-casing drops the Greek tonos depending on the `lang` of an ancestor, which is not
+    // part of the computed style (the block cache keys on it separately), so runs mix `lang=el`
+    // with accented Greek text.
+    let langs: &[&str] = &["en", "el", "el-GR", "tr", "de", "ja", "", "x-el"];
+    let greek_text = true;
+    let html = generate::relayout_doc(&mut rng, langs, greek_text);
+    let engine = Engine::new(EngineConfig::default());
+    let mut view = engine.create_view(
+        ViewConfig {
+            width: 300,
+            height: 150,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    view.load_html(&html, Url::parse("https://fuzz.test/").expect("static url"));
+    let _ = view.drain_events();
+    let mut log: Vec<String> = Vec::new();
+    let check = |view: &lodestone::View, log: &[String], step: &str| {
+        if let Err(e) = view.debug_check_incremental_layout() {
+            panic!(
+                "relayout mismatch {step}: {e}\nseed {seed:#x}\ndocument: {}\nedits:\n  {}",
+                html.replace(generate::RELAYOUT_CSS, "<RELAYOUT_CSS>"),
+                log.join("\n  ")
+            );
+        }
+    };
+    // The oracle must hold for the document as loaded, or the edits below prove nothing.
+    check(&view, &log, "after the load");
+    for step in 0..8 {
+        if rng.chance(12) {
+            let (w, h) = (100 + rng.below(320), 80 + rng.below(160));
+            log.push(format!("{step}: resize {w}x{h}"));
+            view.resize(ViewConfig {
+                width: w,
+                height: h,
+                scale_factor: 1.0,
+            });
+            check(&view, &log, &format!("after step {step}"));
+            continue;
+        }
+        let edits = 1 + rng.below(3);
+        let mut ops: Vec<String> = Vec::new();
+        view.mutate(|d| {
+            for _ in 0..edits {
+                let els: Vec<(&str, usize, NodeHandle)> = RELAYOUT_TAGS
+                    .iter()
+                    .flat_map(|&t| {
+                        d.elements_by_tag(t)
+                            .into_iter()
+                            .enumerate()
+                            .map(move |(i, h)| (t, i, h))
+                    })
+                    .collect();
+                if els.is_empty() {
+                    return;
+                }
+                let (tag, i, el) = *rng.pick(&els);
+                let name = format!("{tag}[{i}]");
+                match rng.below(12) {
+                    0 | 1 => {
+                        let class = generate::relayout_class(&mut rng);
+                        d.set_attribute(el, "class", &class);
+                        ops.push(format!("{name}.class = {class:?}"));
+                    }
+                    2 => {
+                        d.remove_attribute(el, "class");
+                        ops.push(format!("{name}: remove class"));
+                    }
+                    3 => {
+                        let style = *rng.pick(&RELAYOUT_STYLES);
+                        d.set_attribute(el, "style", style);
+                        ops.push(format!("{name}.style = {style:?}"));
+                    }
+                    4 => {
+                        let lang = *rng.pick(langs);
+                        d.set_attribute(el, "lang", lang);
+                        ops.push(format!("{name}.lang = {lang:?}"));
+                    }
+                    5 => {
+                        d.remove_attribute(el, "lang");
+                        ops.push(format!("{name}: remove lang"));
+                    }
+                    6 | 7 => {
+                        let text = generate::relayout_text(&mut rng, greek_text);
+                        let kids = d.children(el);
+                        if let Some(k) = kids.iter().position(|&k| d.set_text(k, &text)) {
+                            ops.push(format!("{name}.child[{k}].text = {text:?}"));
+                        }
+                    }
+                    8 => {
+                        // A new paragraph or inline, at any position.
+                        let new_tag = *rng.pick(&["p", "p", "span", "div"]);
+                        let fresh = d.create_element(new_tag);
+                        let class = generate::relayout_class(&mut rng);
+                        if !class.is_empty() {
+                            d.set_attribute(fresh, "class", &class);
+                        }
+                        let text = generate::relayout_text(&mut rng, greek_text);
+                        let t = d.create_text(&text);
+                        d.append_child(fresh, t);
+                        let kids = d.children(el);
+                        let at = rng.below(kids.len() as u32 + 1) as usize;
+                        if d.insert_before(el, fresh, kids.get(at).copied()) {
+                            ops.push(format!(
+                                "{name}: insert <{new_tag} class={class:?}>{text:?} at {at}"
+                            ));
+                        }
+                    }
+                    9 => {
+                        if tag != "body" {
+                            d.detach(el);
+                            ops.push(format!("{name}: remove"));
+                        }
+                    }
+                    10 => {
+                        // Move to another container (refused into its own subtree).
+                        let (ptag, pi, parent) = *rng.pick(&els);
+                        let kids = d.children(parent);
+                        let at = rng.below(kids.len() as u32 + 1) as usize;
+                        if d.insert_before(parent, el, kids.get(at).copied()) {
+                            ops.push(format!("{name}: move into {ptag}[{pi}] at {at}"));
+                        }
+                    }
+                    _ => {
+                        if rng.chance(50) {
+                            d.set_attribute(el, "title", "tt");
+                            ops.push(format!("{name}.title = \"tt\""));
+                        } else {
+                            d.remove_attribute(el, "title");
+                            ops.push(format!("{name}: remove title"));
+                        }
+                    }
+                }
+            }
+        });
+        log.extend(ops.into_iter().map(|o| format!("{step}: {o}")));
+        view.pump(std::time::Instant::now());
+        check(&view, &log, &format!("after step {step}"));
+    }
+    view.debug_counters().reused_text_blocks
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -507,6 +692,13 @@ mod tests {
                 f(&v);
             }
         }
+    }
+
+    #[test]
+    fn relayout_exercises_the_layout_cache() {
+        // The differential check proves nothing unless cached blocks are reused.
+        let reused: u64 = (0..40u8).map(|i| relayout_run(&[i, 7])).sum();
+        assert!(reused > 100, "only {reused} reused text blocks");
     }
 
     #[test]
