@@ -40,7 +40,7 @@ pub const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;
 const ENTRY_OVERHEAD: usize = 64;
 
 /// Where a slice of text came from and how it was shaped.
-#[derive(Copy, Clone, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub(crate) struct ShapeKey {
     /// `NodeId::index()` of the text node (or of the element of generated content).
     pub node: u32,
@@ -53,6 +53,26 @@ pub(crate) struct ShapeKey {
     pub rtl: bool,
     /// [`features_key`] of the OpenType features the text was shaped with.
     pub features: u64,
+}
+
+/// All fields, packed into one buffer and fed to the hasher in a single `write`: the derived
+/// impl made one `write` per field, and SipHash's per-call cost made hashing the key (on every
+/// lookup, insert and table growth) about half as costly as shaping the text. The packing is
+/// injective, so keys that differ still hash their differences, and the map keeps its randomly
+/// keyed hasher (page-controlled keys cannot be chosen to collide).
+impl std::hash::Hash for ShapeKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        let mut bytes = [0u8; 32];
+        bytes[0..4].copy_from_slice(&self.node.to_le_bytes());
+        bytes[4..8].copy_from_slice(&self.offset.to_le_bytes());
+        bytes[8..12].copy_from_slice(&self.size_bits.to_le_bytes());
+        bytes[12..16].copy_from_slice(&self.letter_spacing_bits.to_le_bytes());
+        bytes[16..20].copy_from_slice(&self.word_spacing_bits.to_le_bytes());
+        bytes[20..22].copy_from_slice(&self.font.0.to_le_bytes());
+        bytes[22] = u8::from(self.rtl);
+        bytes[24..32].copy_from_slice(&self.features.to_le_bytes());
+        state.write(&bytes);
+    }
 }
 
 /// A hash of an OpenType feature list (tag, value), for [`ShapeKey`]. Two lists that differ
@@ -239,11 +259,13 @@ impl LayoutCache {
         else {
             return;
         };
-        let Some(glyphs) = run.glyphs.iter().map(compact).collect::<Option<Vec<_>>>() else {
+        // Checked before anything is written, then converted straight into the arena (no
+        // temporary vector per stored run).
+        if !run.glyphs.iter().all(|g| compact(g).is_some()) {
             return;
-        };
+        }
         let extra =
-            glyphs.len() * std::mem::size_of::<CompactGlyph>() + text.len() + ENTRY_OVERHEAD;
+            run.glyphs.len() * std::mem::size_of::<CompactGlyph>() + text.len() + ENTRY_OVERHEAD;
         let (Ok(glyphs_at), Ok(text_at)) =
             (u32::try_from(s.glyphs.len()), u32::try_from(s.text.len()))
         else {
@@ -254,7 +276,7 @@ impl LayoutCache {
             s.full = true;
             return;
         }
-        s.glyphs.extend_from_slice(&glyphs);
+        s.glyphs.extend(run.glyphs.iter().filter_map(compact));
         s.text.push_str(text);
         s.map.insert(
             key,
@@ -328,6 +350,35 @@ mod tests {
     }
 
     #[test]
+    fn every_key_field_tells_entries_apart() {
+        let c = LayoutCache::new();
+        let variants: [fn(&mut ShapeKey); 8] = [
+            |k| k.node = 2,
+            |k| k.offset = 1,
+            |k| k.font = FontId(1),
+            |k| k.size_bits = 17f32.to_bits(),
+            |k| k.letter_spacing_bits = 1f32.to_bits(),
+            |k| k.word_spacing_bits = 1f32.to_bits(),
+            |k| k.rtl = true,
+            |k| k.features = 1,
+        ];
+        c.put(key(1), "ab ", &run(3));
+        for (i, change) in variants.iter().enumerate() {
+            let mut k = key(1);
+            change(&mut k);
+            assert_eq!(c.get(&k, "ab "), None, "variant {i} misses");
+            c.put(k, "ab ", &run(i + 1));
+            assert_eq!(c.get(&k, "ab "), Some(run(i + 1)), "variant {i} hits");
+        }
+        assert_eq!(c.len(), 1 + variants.len());
+        assert_eq!(
+            c.get(&key(1), "ab "),
+            Some(run(3)),
+            "the first entry is kept"
+        );
+    }
+
+    #[test]
     fn skips_runs_it_cannot_store_compactly() {
         let c = LayoutCache::new();
         let mut r = run(2);
@@ -338,6 +389,7 @@ mod tests {
         c.put(key(2), "a", &far);
         c.put(key(3), &"x".repeat(70_000), &run(1));
         assert!(c.is_empty());
+        assert_eq!(c.bytes(), 0, "a skipped run leaves nothing in the arenas");
     }
 
     #[test]
