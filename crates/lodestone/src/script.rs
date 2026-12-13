@@ -18,9 +18,8 @@
 //! | `nomodule` on a classic script, any other type (a data block) | not run, silently |
 //!
 //! XHTML
-//! documents, SVG `script` elements, scripts inside `template` contents and scripts of `<iframe>`
-//! documents are never run (a frame document's own scripting is a later security task; its
-//! parse keeps the scripting flag off, so its `noscript` content renders).
+//! documents, SVG `script` elements and scripts inside `template` contents are never run. An
+//! `<iframe>` document runs its scripts in a context of its own, see the `frame_script` module.
 //!
 //! # The document lease
 //!

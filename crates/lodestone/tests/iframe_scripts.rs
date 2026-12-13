@@ -215,9 +215,7 @@ fn origins_follow_the_source_and_the_sandbox() {
                     t => console.log('{name}', t), e => console.log('{name}', e.name))</script>"#
             ))
         };
-        let data = format!(
-            "data:text/html,<script>fetch('https://a.test/data.txt').then(()=>console.log('data ok'),e=>console.log('data',e.name))</script>"
-        );
+        let data = "data:text/html,<script>fetch('https://a.test/data.txt').then(()=>console.log('data ok'),e=>console.log('data',e.name))</script>";
         let mock = page(&format!(
             r#"<iframe srcdoc="{same}"></iframe>
             <iframe sandbox="allow-scripts" srcdoc="{opaque}"></iframe>

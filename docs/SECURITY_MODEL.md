@@ -1019,8 +1019,29 @@ text, and the page's context only resolves their ids to paint the frame (191 liv
 contexts at most; one more accepts no face). Caps: every frame document has its own declared-face
 cap (256) and request cap (1024), so the total work of a page is bounded by the 64-frame cap
 times those, and by the shared worker pool.
-`sandbox` is parsed by nothing: no script runs anywhere, so there is nothing to restrict (forms
-inside a frame are not handled).
+Frame scripts (`lodestone::frame_script`, decision D18). A frame document with scripting gets its
+own Boa context, event loop, module map and script loaders; no JavaScript object or value is
+shared between two contexts, and the page has no handle on a frame's window or document
+(`contentWindow`, `contentDocument`, `parent`, `top`, `frames` and `postMessage` do not exist).
+The frame's script services use the frame's own origin: the response URL's for `http(s)`, the
+owner's origin value (never one recomputed from a URL) for `srcdoc` and `about:blank`, a fresh
+opaque origin for `data:` and for a `sandbox` without `allow-same-origin`. A `srcdoc` frame of a
+page loaded with `load_html` (opaque) is therefore opaque too. An opaque origin gets no
+`fetch()`, no external classic scripts and no modules. Scripts, `fetch()` and modules follow the
+frame's own CSP (header and `<meta>`, or the parent's for `srcdoc` and `about:blank`), and the
+embedder's `ResourcePolicy`. `sandbox` without `allow-scripts` runs nothing; nested frames inherit
+the flags; the other sandbox tokens need nothing (a frame cannot submit forms, open windows or
+navigate its parent), and the CSP `sandbox` directive is not honoured. A frame has no storage and
+no cookies, and the navigations a frame script asks for are dropped (`javascript:` URLs throw).
+Frame scripts never run inside a page script: a frame built during a forced layout runs its
+scripts at the next `View::pump`. Caps: 16 frame documents per page run scripts (later ones
+render without); each frame context has the per-document limits of a page (1000 scripts, 4 MiB
+of source, 5 s of script time while loading, the 1 s per-task deadline, the microtask and console
+caps), counted on its own, so a page with frames can use at most 17 times those. A runaway frame
+script ends scripting for that frame only. Removing or replacing a frame, `View::stop` and a page
+that goes away cancel the frame's script, module and `fetch()` requests. The contexts share one
+process and one thread with the page: this is isolation of script-visible state, not a security
+boundary against an engine bug.
 
 A frame's scroll containers and sticky boxes add no unbounded work: `scroll_containers` and
 `has_sticky` are one linear pass over the frame's layout tree, each offset is clamped to its

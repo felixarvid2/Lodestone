@@ -53,7 +53,8 @@
 //! The loop belongs to the page ([`ScriptHost`]). Navigating away drops the page and with it
 //! every timer and callback: nothing of an old page runs again. `View::stop` does **not** stop
 //! timers or frames (as in browsers: it cancels loading only). A page that is not the current
-//! one, an `<iframe>` document and a page without `EngineConfig::scripting` have no loop.
+//! one and a page without `EngineConfig::scripting` have no loop. An `<iframe>` document with
+//! scripts has a loop of its own (the `frame_script` module), driven by the same pump.
 //!
 //! [`ViewEvent::ScriptError`]: crate::ViewEvent::ScriptError
 

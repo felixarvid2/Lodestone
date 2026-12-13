@@ -160,8 +160,13 @@
 //! that is styled and laid out makes the page search again (`FrameSet::sync` reports it), so a
 //! frame's new document or a restyle of it never leaves stale matches.
 //!
-//! Not supported (documented, not hidden): scripts and `sandbox` (the attribute is read by
-//! nothing: no script runs anywhere, so there is nothing to restrict), `allow`, `loading`,
+//! Scripts and `sandbox`: a frame document runs its scripts in a context of its own (the
+//! `frame_script` module) with the origin and sandbox flags of [`FrameDoc`]. `sandbox` without
+//! `allow-scripts` runs no script (the document is parsed with the scripting flag off, so its
+//! `noscript` content renders); without `allow-same-origin` the document has an opaque origin.
+//! Nested frames inherit the flags. The CSP `sandbox` directive is not honoured.
+//!
+//! Not supported (documented, not hidden): `allow`, `loading`,
 //! `<iframe>` content (fallback text) rendering, form keys and form submission inside a frame,
 //! frame history (back and forward), `<area>` links, downloads from a frame's link, a
 //! navigation to a URL's fragment after loading (the fragment is dropped), and a frame that is
