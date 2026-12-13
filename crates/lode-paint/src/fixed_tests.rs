@@ -315,7 +315,7 @@ fn boxed(color: u8, rect: Rect) -> lode_layout::LayoutBox {
         order: 0,
         kind: lode_layout::BoxKind::Block,
         node: None,
-        style: Box::new(lode_css::ComputedStyle {
+        style: lode_css::SharedStyle::new(lode_css::ComputedStyle {
             background_color: Color::rgb(color, 0, 0),
             ..Default::default()
         }),

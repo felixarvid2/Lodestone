@@ -2903,7 +2903,7 @@ pub(crate) fn run_with_stats(
 /// The result of visiting one element (see [`Pass::visit`]).
 pub(crate) struct Visit {
     /// The style the element had before, `None` if it had none.
-    pub old: Option<ComputedStyle>,
+    pub old: Option<crate::SharedStyle>,
     /// Its pseudo-element styles before.
     pub old_pseudos: crate::PseudoSet,
     /// Whether anything its children inherit or read from it differs from before: its computed
@@ -3299,7 +3299,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     compute_element(&pc, &f.style, &f.extra, rem, vp, cq.units(vp), fonts);
                 out.set_first_line_pseudo(el, which, fps);
             }
-            out.set_pseudo(el, which, ps);
+            out.keep_pseudo(el, which, ps, pseudos_before.get(which));
         }
         // The marker of a list item (CSS Lists 3 §3.1): only the properties that apply to
         // `::marker` are cascaded; it inherits from the list item.
@@ -3349,7 +3349,12 @@ impl<'a, 'o> Pass<'a, 'o> {
                 } else {
                     generated_bytes += cost;
                 }
-                out.set_pseudo(el, PseudoElement::Marker, ps);
+                out.keep_pseudo(
+                    el,
+                    PseudoElement::Marker,
+                    ps,
+                    pseudos_before.get(PseudoElement::Marker),
+                );
             }
         }
         // `::first-letter` of a block container (CSS Pseudo-Elements 4 §2.2): only the properties
@@ -3456,12 +3461,15 @@ impl<'a, 'o> Pass<'a, 'o> {
         }
         let old_pseudos = pseudos_before;
         let (old_extra, old_vars) = out.set_state(el, extra.clone(), vars.clone());
-        let influence = match out.get(el) {
-            Some(prev) => *prev != style,
-            None => true,
-        } || old_extra.as_ref() != Some(&extra)
+        // An equal style keeps the stored allocation, so the layout of a restyled page finds
+        // the style it cached by pointer.
+        let (same, old) = match out.shared(el) {
+            Some(prev) if **prev == style => (true, Some(prev.clone())),
+            _ => (false, out.replace(el, crate::SharedStyle::new(style))),
+        };
+        let influence = !same
+            || old_extra.as_ref() != Some(&extra)
             || old_vars.as_ref().is_none_or(|v| !v.ptr_eq(&vars));
-        let old = out.replace(el, style);
         let influence = influence || old.is_none();
         var_path.push(vars);
         extra_path.push(extra);
