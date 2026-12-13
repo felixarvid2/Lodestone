@@ -334,7 +334,7 @@ pub(crate) fn boundaries(f: &TextFragment) -> Vec<f32> {
     let mut groups: Vec<(usize, f32, f32)> = Vec::new();
     let mut x = 0.0f32;
     let mut last = None;
-    for g in &f.glyphs {
+    for g in f.glyphs.iter() {
         let adv = if g.x_advance.is_finite() {
             g.x_advance
         } else {
@@ -1164,12 +1164,12 @@ mod tests {
         let width = glyphs.iter().map(|g| g.x_advance).sum();
         TextFragment {
             node: Document::new().create_text("x"),
-            text: text.to_owned(),
+            text: text.into(),
             font: lode_text::FontId(0),
             font_size: 16.0,
             color: Color::BLACK,
             origin: Point { x: 0.0, y: 0.0 },
-            glyphs,
+            glyphs: glyphs.into(),
             width,
             decorations: Vec::new(),
             shadows: Vec::new(),

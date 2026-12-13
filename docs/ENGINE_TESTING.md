@@ -441,8 +441,10 @@ layout 98 (line filling, boxes), display list 10 ms.
 
 **Shaping plans (2026-12-13).** `lode-text` built a harfrust shaping plan for every shaped run,
 which compiles the font's feature lookups and cost more than shaping a short run. Each face now
-keeps its plans (at most 32, reused only where harfrust's `ShapePlanKey` matches, so the glyphs
-are unchanged: the 21 demo pages and the hello fixture render byte-identically). Same command and
+keeps its plans (at most 32, least recently used dropped first, reused only where harfrust's
+`ShapePlanKey` matches, so the glyphs are unchanged: the 21 demo pages and the hello fixture render
+byte-identically). Web fonts keep none, because a hostile font can make each plan megabytes large;
+the timings below use bundled fonts. Same command and
 machine type, back to back, ms:
 
 | Stage | 540 KB full, before | 540 KB full, after | 540 KB resize, before | 540 KB resize, after | 5.4 MB full, before | 5.4 MB full, after | 5.4 MB resize, before | 5.4 MB resize, after |
@@ -456,7 +458,9 @@ tree and the layout tree each held their own copy per box, and a reused block co
 them field by field. They now share one `lode_css::SharedStyle` (reference counted; a write
 through it copies first when it is shared). A restyle that computes an equal style keeps the
 stored one, so a reused block finds its style by pointer. Text items still get their inherited
-style built per pass. The 21 demo pages and the hello fixture render byte-identically. Same
+style built per pass (keeping it would cost about 5 KB more per element with text), but it is
+derived from the element's shared style (`SharedStyle::derived`), and two styles derived the same
+way from one allocation compare equal without a field comparison. The 21 demo pages and the hello fixture render byte-identically. Same
 command and machine type, back to back, ms:
 
 | Stage | 540 KB full, before | 540 KB full, after | 540 KB resize, before | 540 KB resize, after | 5.4 MB full, before | 5.4 MB full, after | 5.4 MB resize, before | 5.4 MB resize, after |
@@ -465,14 +469,27 @@ command and machine type, back to back, ms:
 | box generation | 19 | 14 | 18 | 14 | 183 | 130 | 182 | 129 |
 | style + layout + display list | 348 | 328 | 245 | 203 | 3480 | 3048 | 2991 | 2797 |
 
-`measure_one_edit_in_a_nested_page`, 20 passes, before and after (the blocks reused and laid
-out are the same, 18879 and 2060), ms:
+`measure_one_edit_in_a_nested_page`, totals over 20 passes, before and after sharing (the
+blocks reused and laid out are the same, 18879 and 2060), ms:
 
 | Edit | box generation + layout, before | after | display list, before | after |
 |---|---|---|---|---|
 | same height | 227 | 94 | 30 | 18 |
 | new height | 236 | 88 | 29 | 19 |
 | insert/remove | 192 | 109 | 25 | 20 |
+
+Instructions (callgrind, `LODE_MEASURE_PASSES=4`, the measured passes of the three edits):
+260.5 million with shared styles, 238.3 million with derived text styles. The field-by-field
+style comparison (2.8 percent of the instructions) is gone; building the text styles is about
+12 percent of what remains.
+
+**Shared fragment text (2026-12-13).** A reused block was copied out of the cache with every
+fragment's text and glyph list, and the display list copied the glyphs again. `TextFragment`'s
+`text` and `glyphs` and the glyphs of `DisplayItem::Text` and `TextShadow` are now reference
+counted (`Arc<str>`, `Arc<[ShapedGlyph]>`), so these copies share them. Same measurement: 238.3
+to 188.9 million instructions. The full and resize timings of the 540 KB page are unchanged
+within noise, except the display list (about 10 to 7.5 ms); the demo pages render
+byte-identically.
 
 ## Commands
 

@@ -59,7 +59,8 @@ fn main() {
             color: Color::BLACK,
             glyphs: fonts
                 .shape(font, 18.0, "A line of body text for the timing page")
-                .glyphs,
+                .glyphs
+                .into(),
             skew: 0.0,
         });
         items.push(DisplayItem::SolidRect {

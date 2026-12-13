@@ -561,7 +561,7 @@ const LONG: &str = "abcdefghijklmnopqrstuvwxyz";
 fn an_rtl_block_ends_its_overflowing_line_with_the_ellipsis_at_the_left() {
     // 80 px: the right 9 characters stay (72 px at 8..80) and the 8 px ellipsis is at 0..8.
     let l = laid_line(ellipsis_block(80.0, Direction::Rtl), LONG);
-    let text: String = l.fragments.iter().map(|f| f.text.as_str()).collect();
+    let text: String = l.fragments.iter().map(|f| f.text.as_ref()).collect();
     assert_eq!(text, "rstuvwxyz\u{2026}");
     let (kept, ellipsis) = (&l.fragments[0], &l.fragments[1]);
     assert_close(kept.origin.x, 8.0);
@@ -570,7 +570,7 @@ fn an_rtl_block_ends_its_overflowing_line_with_the_ellipsis_at_the_left() {
     assert_close(ellipsis.width, 8.0);
     // The same line in an ltr block keeps its start instead.
     let l = laid_line(ellipsis_block(80.0, Direction::Ltr), LONG);
-    let text: String = l.fragments.iter().map(|f| f.text.as_str()).collect();
+    let text: String = l.fragments.iter().map(|f| f.text.as_ref()).collect();
     assert_eq!(text, "abcdefghi\u{2026}");
 }
 
@@ -578,11 +578,11 @@ fn an_rtl_block_ends_its_overflowing_line_with_the_ellipsis_at_the_left() {
 fn an_rtl_line_that_fits_or_is_too_narrow_for_the_ellipsis() {
     let l = laid_line(ellipsis_block(80.0, Direction::Rtl), "abc");
     assert_eq!(l.fragments.len(), 1);
-    assert_eq!(l.fragments[0].text, "abc");
+    assert_eq!(&*l.fragments[0].text, "abc");
     // Not even the ellipsis fits in 4 px: it is the whole line, anchored at the right edge and
     // clipped by the block.
     let l = laid_line(ellipsis_block(4.0, Direction::Rtl), LONG);
     assert_eq!(l.fragments.len(), 1);
-    assert_eq!(l.fragments[0].text, "\u{2026}");
+    assert_eq!(&*l.fragments[0].text, "\u{2026}");
     assert_close(l.fragments[0].origin.x, -4.0);
 }

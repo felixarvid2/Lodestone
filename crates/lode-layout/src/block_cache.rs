@@ -98,8 +98,9 @@ impl Store {
 }
 
 // Don't retain arbitrarily large lists from author styles. The styles of the layout and of the
-// text item are shared with the page, but an entry can be the last holder of both, so `cost`
-// charges them at full size.
+// text item are shared with the page, but an entry can be the last holder of both, and of the
+// style the text style was derived from when that is another one, so `cost` charges each at
+// full size.
 fn simple(s: &ComputedStyle) -> bool {
     s.font_feature_settings.is_empty()
         && s.background_image.is_empty()
@@ -121,12 +122,16 @@ fn simple(s: &ComputedStyle) -> bool {
         && s.counter_set.is_empty()
 }
 
-fn cost(layout: &LayoutBox, text: &str) -> Option<usize> {
+fn cost(layout: &LayoutBox, text: &str, text_style: &SharedStyle) -> Option<usize> {
     if !layout.children.is_empty() || layout.marker.is_some() || layout.replaced.is_some() {
         return None;
     }
+    let styles = match text_style.origin() {
+        Some(o) if !SharedStyle::ptr_eq(o, &layout.style) => 3,
+        _ => 2,
+    };
     let mut bytes = size_of::<Entry>()
-        + 2 * (size_of::<ComputedStyle>() + size_of::<lode_css::BackgroundLayerStyle>())
+        + styles * (size_of::<ComputedStyle>() + size_of::<lode_css::BackgroundLayerStyle>())
         + text.len()
         + 128;
     for line in &layout.lines {
@@ -138,7 +143,7 @@ fn cost(layout: &LayoutBox, text: &str) -> Option<usize> {
             if f.emphasis.is_some() || !f.shadows.is_empty() || !f.decorations.is_empty() {
                 return None;
             }
-            bytes += size_of_val(f) + f.text.len() + size_of_val(f.glyphs.as_slice());
+            bytes += size_of_val(f) + f.text.len() + size_of_val(&*f.glyphs);
         }
         if bytes > MAX_BYTES {
             return None;
@@ -264,7 +269,7 @@ pub(crate) fn layout<'b, T: TextSystem>(
     let mut store = blocks.borrow_mut();
     if store.entries.len() < MAX_ENTRIES
         && result.abs.is_empty()
-        && let Some(bytes) = cost(&result.layout, text)
+        && let Some(bytes) = cost(&result.layout, text, text_style)
         && bytes <= MAX_BYTES - store.bytes
     {
         let entry = Box::new(Entry {

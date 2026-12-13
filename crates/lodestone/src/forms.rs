@@ -1006,7 +1006,7 @@ fn spans(shown: &str, bx: &LayoutBox, node: NodeId, own: Point) -> Vec<Span> {
             if fr.node != node {
                 continue;
             }
-            let Some(rel) = shown[pos..].find(&fr.text) else {
+            let Some(rel) = shown[pos..].find(&*fr.text) else {
                 continue;
             };
             any = true;

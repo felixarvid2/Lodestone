@@ -2063,18 +2063,49 @@ pub struct Gradient {
 
 /// A computed style shared by reference count. Cloning shares the style; writing through it
 /// copies the style first when another holder shares it (copy on write), so a holder never sees
-/// another one's writes. Two shared styles are equal when they are the same allocation or their
-/// styles are equal.
-#[derive(Clone, Debug, Default)]
-pub struct SharedStyle(Arc<ComputedStyle>);
+/// another one's writes. Two shared styles are equal when they are the same allocation, were
+/// derived the same way from the same allocation (see [`SharedStyle::derived`]), or their styles
+/// are equal.
+#[derive(Clone, Default)]
+pub struct SharedStyle(Arc<Shared>);
+
+#[derive(Clone, Default)]
+struct Shared {
+    style: ComputedStyle,
+    /// The style this one was derived from and the key of the derivation. Holding the parent
+    /// keeps its allocation alive, so no other style can take its address, and a write through
+    /// any other holder of the parent copies it first.
+    origin: Option<(SharedStyle, u64)>,
+}
 
 impl SharedStyle {
     pub fn new(style: ComputedStyle) -> Self {
-        Self(Arc::new(style))
+        Self(Arc::new(Shared {
+            style,
+            origin: None,
+        }))
+    }
+    /// The style `derive` computes from `parent`. `key` names the computation, arguments
+    /// included: two styles derived with the same key from the same allocation compare equal
+    /// without comparing their fields, so a key must never be used for two computations that
+    /// can give different styles. A write through the result forgets where it came from.
+    pub fn derived(
+        parent: &SharedStyle,
+        key: u64,
+        derive: impl FnOnce(&ComputedStyle) -> ComputedStyle,
+    ) -> Self {
+        Self(Arc::new(Shared {
+            style: derive(parent),
+            origin: Some((parent.clone(), key)),
+        }))
     }
     /// Whether `a` and `b` share one allocation (then they are equal without a comparison).
     pub fn ptr_eq(a: &Self, b: &Self) -> bool {
         Arc::ptr_eq(&a.0, &b.0)
+    }
+    /// The style this one was derived from, which it keeps alive.
+    pub fn origin(&self) -> Option<&SharedStyle> {
+        self.0.origin.as_ref().map(|(p, _)| p)
     }
 }
 
@@ -2087,19 +2118,36 @@ impl From<ComputedStyle> for SharedStyle {
 impl std::ops::Deref for SharedStyle {
     type Target = ComputedStyle;
     fn deref(&self) -> &ComputedStyle {
-        &self.0
+        &self.0.style
     }
 }
 
 impl std::ops::DerefMut for SharedStyle {
     fn deref_mut(&mut self) -> &mut ComputedStyle {
-        Arc::make_mut(&mut self.0)
+        let shared = Arc::make_mut(&mut self.0);
+        shared.origin = None;
+        &mut shared.style
     }
 }
 
 impl PartialEq for SharedStyle {
     fn eq(&self, other: &Self) -> bool {
-        Self::ptr_eq(self, other) || *self.0 == *other.0
+        if Self::ptr_eq(self, other) {
+            return true;
+        }
+        if let (Some((a, ka)), Some((b, kb))) = (&self.0.origin, &other.0.origin)
+            && ka == kb
+            && Self::ptr_eq(a, b)
+        {
+            return true;
+        }
+        self.0.style == other.0.style
+    }
+}
+
+impl std::fmt::Debug for SharedStyle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.style.fmt(f)
     }
 }
 

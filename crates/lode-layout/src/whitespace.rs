@@ -799,7 +799,7 @@ mod tests {
     }
 
     fn texts(ps: &[Paragraph]) -> Vec<&str> {
-        ps.iter().map(|p| p.text.as_str()).collect()
+        ps.iter().map(|p| p.text.as_ref()).collect()
     }
 
     #[test]

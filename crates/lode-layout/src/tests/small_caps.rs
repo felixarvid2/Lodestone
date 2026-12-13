@@ -34,7 +34,7 @@ fn fragments_of(
     get(&t, p).lines[0]
         .fragments
         .iter()
-        .map(|f| (f.text.clone(), f.font_size))
+        .map(|f| (f.text.to_string(), f.font_size))
         .collect()
 }
 
@@ -65,7 +65,7 @@ fn lowercase_text_becomes_small_capitals() {
     let t = d.layout();
     let f = &get(&t, p).lines[0].fragments;
     assert_eq!(f.len(), 1);
-    assert_eq!(f[0].text, "ABC");
+    assert_eq!(&*f[0].text, "ABC");
     assert!(near(f[0].font_size, SMALL));
     // Narrower than full size uppercase, and the glyph advances match the small size.
     assert!(near(f[0].width, 3.0 * 5.6), "{}", f[0].width);
@@ -92,7 +92,7 @@ fn mixed_case_shares_one_baseline_and_one_word() {
     assert_eq!(
         first
             .iter()
-            .map(|f| (f.text.as_str(), f.font_size))
+            .map(|f| (f.text.as_ref(), f.font_size))
             .collect::<Vec<_>>(),
         [("H", FULL), ("ELLO", SMALL)]
     );
@@ -103,7 +103,7 @@ fn mixed_case_shares_one_baseline_and_one_word() {
     assert_eq!(
         second
             .iter()
-            .map(|f| (f.text.as_str(), f.font_size))
+            .map(|f| (f.text.as_ref(), f.font_size))
             .collect::<Vec<_>>(),
         [("W", SMALL), ("O", FULL), ("RLD", SMALL)]
     );
@@ -207,7 +207,7 @@ fn a_nested_element_keeps_its_own_caps() {
     d.text(p, "ef");
     let t = d.layout();
     let f = &get(&t, p).lines[0].fragments;
-    let got: Vec<_> = f.iter().map(|f| (f.text.as_str(), f.font_size)).collect();
+    let got: Vec<_> = f.iter().map(|f| (f.text.as_ref(), f.font_size)).collect();
     assert_eq!(got, [("AB", SMALL), ("cd", FULL), ("EF", SMALL)]);
 }
 

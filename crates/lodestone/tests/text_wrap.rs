@@ -66,7 +66,7 @@ fn lines(css: &str, body: &str) -> Vec<Line> {
     found
         .into_iter()
         .map(|l| Line {
-            text: l.fragments.iter().map(|f| f.text.as_str()).collect(),
+            text: l.fragments.iter().map(|f| f.text.as_ref()).collect(),
             left: l
                 .fragments
                 .iter()
@@ -104,7 +104,7 @@ fn greedy_wrapping_leaves_a_short_last_line() {
     // 250 px hold 7 words (20 characters = 241 px): 15 words wrap as 7, 7, 1.
     let l = lines("", &para("", 15));
     assert_eq!(l.len(), 3, "{l:?}");
-    assert_eq!(l[2].text, "ab");
+    assert_eq!(&*l[2].text, "ab");
 }
 
 #[test]
@@ -307,7 +307,7 @@ fn invalid_values_leave_the_wrapping_alone() {
     ] {
         let l = lines("", &para(bad, 15));
         assert_eq!(l.len(), 3, "{bad}");
-        assert_eq!(l[2].text, "ab", "{bad}");
+        assert_eq!(&*l[2].text, "ab", "{bad}");
     }
     // An invalid declaration after a valid one does not undo it.
     assert_balanced(
