@@ -424,7 +424,9 @@ css/CSS2/positioning/top-065.xht
 css/CSS2/positioning/top-applies-to-003.xht
 css/CSS2/positioning/top-applies-to-014.xht
 css/CSS2/positioning/top-offset-003.xht
+css/CSS2/stacking-context/opacity-affects-block-in-inline.html
 css/CSS2/stacking-context/root-element-creates-stacking-context.html
+css/CSS2/stacking-context/zindex-affects-block-in-inline.html
 css/CSS2/tables/border-collapse-offset-002.xht
 css/CSS2/tables/caption-side-applies-to-003.xht
 css/CSS2/tables/collapsing-border-model-001.xht
