@@ -437,7 +437,12 @@ In place or being built:
   system face keeps at most 32 shaping plans (one per direction, script, language and feature list
   in use, `MAX_SHAPE_PLANS` in `lode-text`), dropping the least recently used one when full; output
   is the same either way. A plan's size depends on the font's lookups, so a web font keeps no plans:
-  each shaped run builds its own and frees it, as every face did before the cache.
+  each shaped run builds its own and frees it, as every face did before the cache. Each thread
+  keeps one harfrust shaping buffer for runs of bundled and system faces, reset before every run
+  (output is the same as with a fresh buffer); it is freed instead of kept after a run of more
+  than 16 KiB of text or 16 384 glyphs (`MAX_KEPT_BUFFER_ITEMS`). A web face shapes with a
+  buffer of its own, freed after the run, since its lookups can grow the buffer far beyond the
+  text.
 - `text-emphasis-*`: a `<string>` mark is its first grapheme cluster and at most 8 characters
   (`lode_css::MAX_EMPHASIS_MARK_CHARS`; longer makes the declaration invalid). A text fragment
   carries at most 4096 marks (`lode_layout::MAX_EMPHASIS_MARKS`; later characters get none), one

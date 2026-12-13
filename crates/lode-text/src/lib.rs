@@ -18,6 +18,7 @@
 //!   amount. [`FontContext::select`] never synthesizes, it returns the regular face. A synthetic
 //!   oblique is applied by the painter with [`GlyphOutline::skewed`].
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use unicode_segmentation::UnicodeSegmentation;
@@ -365,6 +366,22 @@ struct Face {
 /// features (from any page: the bundled and system faces are shared) cannot take every place
 /// for good.
 const MAX_SHAPE_PLANS: usize = 32;
+
+/// Most text (bytes) and glyphs of a run after which the thread's shaping buffer is kept for the
+/// next run (see [`SHAPE_BUFFER`]); after a longer run it is freed. A kept buffer is sized by
+/// bundled or system faces shaping at most this much (40 bytes an item, about 640 KiB).
+const MAX_KEPT_BUFFER_ITEMS: usize = 16 * 1024;
+
+thread_local! {
+    /// The harfrust buffer shaping on this thread reuses, so a run does not allocate, grow and
+    /// free its own. Only runs of bundled and system faces use it: a web font can make shaping
+    /// grow the buffer far beyond its text and shrink it back, so its runs take a buffer of
+    /// their own, freed after the run. Every use starts with [`harfrust::Buffer::reset`], which
+    /// puts back everything a run sets (contents, direction, script, language, flags, cluster
+    /// level, invisible and not-found glyphs, context, shaping limits), so no run sees another's
+    /// state. Boxed, so taking it out and putting it back moves a pointer, not the struct.
+    static SHAPE_BUFFER: RefCell<Option<Box<harfrust::Buffer>>> = const { RefCell::new(None) };
+}
 
 impl Face {
     fn parse(data: &'static [u8]) -> Option<Face> {
@@ -1159,7 +1176,13 @@ impl FontContext {
             return empty;
         };
         let scale = sanitize_size(size_px) / face.units_per_em;
-        let mut buffer = harfrust::Buffer::new();
+        // Taken out of the cell (not borrowed), so a panic or an early return just frees it.
+        let reuse = face.keep_plans;
+        let mut buffer = reuse
+            .then(|| SHAPE_BUFFER.with(|cell| cell.borrow_mut().take()))
+            .flatten()
+            .unwrap_or_default();
+        buffer.reset();
         buffer.push_str(text);
         buffer.guess_segment_properties();
         buffer.set_direction(if rtl {
@@ -1215,6 +1238,10 @@ impl FontContext {
                 }
             })
             .collect();
+        if reuse && text.len() <= MAX_KEPT_BUFFER_ITEMS && buffer.len() <= MAX_KEPT_BUFFER_ITEMS {
+            buffer.reset();
+            SHAPE_BUFFER.with(|cell| *cell.borrow_mut() = Some(buffer));
+        }
         ShapedRun { glyphs, width }
     }
 
@@ -1733,6 +1760,104 @@ mod tests {
     }
 
     const MONO_ID: FontId = FontId(3);
+
+    /// A run for [`reused_buffer_shapes_as_a_fresh_one`].
+    #[derive(Clone, Debug)]
+    struct Run {
+        font: FontId,
+        text: &'static str,
+        rtl: bool,
+        features: Vec<([u8; 4], u32)>,
+    }
+
+    fn shape_run(ctx: &FontContext, r: &Run) -> ShapedRun {
+        ctx.shape_features(r.font, 18.0, r.text, r.rtl, &r.features)
+    }
+
+    #[test]
+    fn reused_buffer_shapes_as_a_fresh_one() {
+        let run = |font, text, rtl, features: &[([u8; 4], u32)]| Run {
+            font,
+            text,
+            rtl,
+            features: features.to_vec(),
+        };
+        let latin = run(FontId(0), "Office affiliation, AV Wa 0123", false, &[]);
+        let runs = [
+            latin.clone(),
+            // Arabic: joining forms and lam-alef come from GSUB with the Arabic shaper.
+            run(
+                FontId(0),
+                "\u{645}\u{631}\u{62d}\u{628}\u{627} \u{644}\u{627}",
+                true,
+                &[],
+            ),
+            run(
+                FontId(0),
+                "\u{5e9}\u{5dc}\u{5d5}\u{5dd} (\u{5e2}\u{5d5}\u{5dc}\u{5dd})",
+                true,
+                &[],
+            ),
+            // Mono lacks Coptic Shei: several face runs, Sans among them.
+            run(MONO_ID, "ab\u{3e2}\u{3e2} \u{628}\u{627}cd", false, &[]),
+            run(
+                FontId(2),
+                "Office AV",
+                false,
+                &[(*b"liga", 0), (*b"kern", 0)],
+            ),
+            run(FontId(1), "fi AV", false, &[(*b"liga", 1), (*b"kern", 1)]),
+            latin,
+        ];
+        // A fresh buffer per run: each reference is shaped on a thread of its own, whose
+        // thread-local buffer starts empty, with a context of its own.
+        let fresh: Vec<ShapedRun> = runs
+            .iter()
+            .map(|r| {
+                let r = r.clone();
+                std::thread::spawn(move || {
+                    SHAPE_BUFFER.with(|b| assert!(b.borrow().is_none()));
+                    shape_run(&FontContext::with_bundled_fonts(), &r)
+                })
+                .join()
+                .unwrap()
+            })
+            .collect();
+        let ctx = FontContext::with_bundled_fonts();
+        for (r, expected) in runs.iter().zip(&fresh) {
+            let got = shape_run(&ctx, r);
+            assert!(SHAPE_BUFFER.with(|b| b.borrow().is_some()), "{r:?}");
+            assert!(!got.glyphs.is_empty() && got.glyphs.iter().all(|g| g.glyph_id != 0));
+            assert_eq!(&got, expected, "{r:?}");
+        }
+        // The mixed run really is several face runs, and the features change the result.
+        let fonts: Vec<FontId> = fresh[3].glyphs.iter().map(|g| g.font).collect();
+        assert_eq!(fonts.first(), Some(&MONO_ID));
+        assert!(fonts.contains(&FontId(0)));
+        assert_eq!(fonts.last(), Some(&MONO_ID));
+        assert_ne!(fresh[4], ctx.shape(FontId(2), 18.0, "Office AV"));
+        // Arabic joins: the shaped glyphs are not the isolated forms of the characters.
+        let isolated: Vec<u16> = "\u{645}\u{631}\u{62d}\u{628}\u{627}"
+            .chars()
+            .map(|c| ctx.shape(FontId(0), 18.0, &c.to_string()).glyphs[0].glyph_id)
+            .collect();
+        let joined: Vec<u16> = fresh[1].glyphs.iter().map(|g| g.glyph_id).collect();
+        assert!(isolated.iter().any(|g| !joined.contains(g)));
+    }
+
+    #[test]
+    fn a_long_run_frees_the_shaping_buffer() {
+        let ctx = FontContext::with_bundled_fonts();
+        let kept = || SHAPE_BUFFER.with(|b| b.borrow().is_some());
+        ctx.shape(FontId(0), 16.0, "short");
+        assert!(kept());
+        let long = "a".repeat(MAX_KEPT_BUFFER_ITEMS + 1);
+        let run = ctx.shape(FontId(0), 16.0, &long);
+        assert_eq!(run.glyphs.len(), long.len());
+        assert!(!kept());
+        ctx.shape(FontId(0), 16.0, &long[..MAX_KEPT_BUFFER_ITEMS]);
+        assert!(kept());
+    }
 
     #[test]
     fn missing_glyph_falls_back_to_a_face_that_has_it() {

@@ -481,6 +481,33 @@ impl Builder {
         }
         let start = p.text.len();
         p.text.push(c);
+        self.extend_run(start, item, wrap, collapsible, small);
+    }
+
+    /// Pushes `s`, printable ASCII only, as [`Builder::push_text`] would push its characters one
+    /// by one without a text transform or synthesized capitals.
+    fn push_ascii(&mut self, s: &str, item: usize, wrap: bool, collapsible: bool) {
+        debug_assert!(s.bytes().all(|b| b.is_ascii_graphic()));
+        self.flush_split();
+        let start = self.current.text.len();
+        self.current.text.push_str(s);
+        self.extend_run(start, item, wrap, collapsible, false);
+        if s.bytes().any(|b| b.is_ascii_alphanumeric()) {
+            self.word_start = false;
+        }
+    }
+
+    /// Makes the text from byte `start` to the end of the paragraph part of the last run when it
+    /// continues it, else of a new run.
+    fn extend_run(
+        &mut self,
+        start: usize,
+        item: usize,
+        wrap: bool,
+        collapsible: bool,
+        small: bool,
+    ) {
+        let p = &mut self.current;
         let end = p.text.len();
         match p.runs.last_mut() {
             Some(r) if r.item == item && r.small == small && r.range.end == start => {
@@ -606,8 +633,27 @@ impl Builder {
         match ws {
             WhiteSpaceCollapse::Collapse | WhiteSpaceCollapse::PreserveBreaks => {
                 let wrap = style.wraps();
-                for (bi, c) in text.char_indices() {
+                // Without a transform, synthesized capitals or source tracking, a stretch of
+                // printable ASCII (no white space, no soft hyphen) is pushed at once.
+                let plain = t.case == TextTransform::None
+                    && !t.extra.full_width
+                    && !t.extra.full_size_kana
+                    && self.caps == FontVariantCaps::Normal
+                    && !self.track;
+                let mut bi = 0;
+                while let Some(c) = text.get(bi..).and_then(|r| r.chars().next()) {
+                    if plain && c.is_ascii_graphic() {
+                        let len = text.as_bytes()[bi..]
+                            .iter()
+                            .take_while(|b| b.is_ascii_graphic())
+                            .count();
+                        self.push_ascii(&text[bi..bi + len], eff, wrap, true);
+                        self.prev_space = false;
+                        bi += len;
+                        continue;
+                    }
                     let (from, to) = (base + bi, base + bi + c.len_utf8());
+                    bi += c.len_utf8();
                     if c == '\n' && ws == WhiteSpaceCollapse::PreserveBreaks {
                         self.trim_collapsible_space();
                         self.forced_break();

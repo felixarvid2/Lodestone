@@ -120,7 +120,9 @@ use crate::ellipsis::{Ellipsis, apply_ellipsis};
 use crate::text_system::{
     MAX_COORD, TextSystem, finite, non_negative, select_font, shape_spaced, used_font_size,
 };
-use crate::whitespace::{OBJECT_REPLACEMENT, Paragraph, SMALL_CAPS_SCALE, Styling, process_with};
+use crate::whitespace::{
+    OBJECT_REPLACEMENT, Paragraph, Run, SMALL_CAPS_SCALE, Styling, process_with,
+};
 use crate::{
     AtomicInline, DecorationKind, DecorationLine, EdgeSizes, InlineBoxFragment, LayoutBox,
     LayoutCache, LineBox, Point, Rect, TextFragment, translate,
@@ -204,6 +206,8 @@ fn layout_lines<T: TextSystem>(
             cache: engine.cache,
             atomics,
             fonts: vec![None; items.len() * 2],
+            features: vec![None; items.len() * 2],
+            spare: Vec::new(),
             shaping_open: Vec::new(),
             open: Vec::new(),
             carry: Vec::new(),
@@ -665,12 +669,34 @@ enum Edge {
     Close,
 }
 
+/// The text of the piece of an atomic inline: [`OBJECT_REPLACEMENT`].
+const OBJECT_REPLACEMENT_STR: &str = "\u{FFFC}";
+const _: () = assert!(OBJECT_REPLACEMENT as u32 == 0xFFFC);
+
+/// The text of a [`Piece`]: a range of its paragraph's text (pieces never outlive the paragraph
+/// they were shaped from, except start edges, which have no text), or a fixed string.
+#[derive(Clone, Debug)]
+enum PieceText {
+    Para(Range<usize>),
+    Fixed(&'static str),
+}
+
+impl PieceText {
+    /// The text, with `para` the text of the paragraph the piece belongs to.
+    fn get<'s>(&self, para: &'s str) -> &'s str {
+        match self {
+            PieceText::Para(r) => para.get(r.clone()).unwrap_or(""),
+            PieceText::Fixed(s) => s,
+        }
+    }
+}
+
 /// A shaped slice of a paragraph belonging to one inline item.
 #[derive(Debug)]
 struct Piece {
     edge: Edge,
     item: usize,
-    text: String,
+    text: PieceText,
     glyphs: Vec<ShapedGlyph>,
     width: f32,
     /// Synthesized small capitals: shaped and drawn at `SMALL_CAPS_SCALE` of the item's size.
@@ -688,6 +714,9 @@ struct Piece {
     level: u8,
 }
 
+/// OpenType features as `(tag, value)`, in the order they apply.
+type FeatureList = Vec<([u8; 4], u32)>;
+
 struct InlineContext<'a, T> {
     items: &'a [InlineItem],
     text: &'a T,
@@ -697,6 +726,10 @@ struct InlineContext<'a, T> {
     /// taken when placed on a line.
     atomics: Vec<Option<Box<PlacedAtomic>>>,
     fonts: Vec<Option<ItemFont>>,
+    /// The OpenType features of each item's style, by item index (see [`Self::item_features`]).
+    features: Vec<Option<FeatureList>>,
+    /// An emptied piece buffer for [`Self::shape_segment`] to reuse.
+    spare: Vec<Piece>,
     /// `Open` items whose `Close` has not been shaped yet (to size the end edge).
     shaping_open: Vec<usize>,
     /// `Open` items of the elements open at the end of the lines finished so far.
@@ -948,6 +981,20 @@ impl<T: TextSystem> InlineContext<'_, T> {
         f
     }
 
+    /// The OpenType features of `item`'s style (none without a style), computed once per item.
+    fn item_features(&mut self, item: usize) -> FeatureList {
+        if let Some(Some(f)) = self.features.get(item) {
+            return f.clone();
+        }
+        let f = self
+            .item_style(item)
+            .map_or_else(Vec::new, |s| s.font_features());
+        if let Some(slot) = self.features.get_mut(item) {
+            *slot = Some(f.clone());
+        }
+        f
+    }
+
     /// The decoration lines of one fragment with font `f` on `baseline`, whole px.
     fn decoration_lines(
         &self,
@@ -1104,7 +1151,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                         .collect();
                 }
                 // Start edges left dangling at the end of the line move to the next one.
-                line = self.finish_line(std::mem::take(&mut line), true);
+                line = self.finish_line(&p.text, std::mem::take(&mut line), true);
                 if self.probe_hit(start) {
                     return;
                 }
@@ -1155,11 +1202,12 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     Edge::None => {}
                 }
             }
-            line.extend(segment);
+            line.append(&mut segment);
+            self.spare = segment;
             line_width += full;
             pending_hyphen = shy_item;
             if mandatory {
-                self.finish_line(std::mem::take(&mut line), false);
+                self.finish_line(&p.text, std::mem::take(&mut line), false);
                 if self.probe_hit(end) {
                     return;
                 }
@@ -1177,7 +1225,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 let h = self.hyphen_piece(item);
                 insert_hyphen(&mut line, h);
             }
-            self.carry = self.finish_line(line, p.soft_end);
+            self.carry = self.finish_line(&p.text, line, p.soft_end);
             self.probe_hit(len);
         }
     }
@@ -1251,7 +1299,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         for cut in cuts {
             let origin = self.origin_after(line);
             line.extend(self.shape_segment(p, from..cut, origin));
-            *line = self.finish_line(std::mem::take(line), true);
+            *line = self.finish_line(&p.text, std::mem::take(line), true);
             if self.probe_hit(cut) {
                 return None;
             }
@@ -1276,7 +1324,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         Piece {
             edge: Edge::None,
             item,
-            text,
+            text: PieceText::Fixed(text),
             width: non_negative(shaped.width),
             glyphs: shaped.glyphs,
             small: false,
@@ -1300,7 +1348,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
     fn shape_segment(&mut self, p: &Paragraph, range: Range<usize>, origin: f32) -> Vec<Piece> {
         let mut x = origin;
         let body_end = p.hang_start(range.start, range.end);
-        let mut pieces = Vec::new();
+        let mut pieces = std::mem::take(&mut self.spare);
+        pieces.clear();
         // Element edges, emitted in front of the first run starting at or after their offset.
         let marks: Vec<(usize, usize, bool)> = p
             .segment_marks(range.start, range.end)
@@ -1342,7 +1391,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     pieces.push(Piece {
                         edge: Edge::None,
                         item: run.item,
-                        text: OBJECT_REPLACEMENT.to_string(),
+                        text: PieceText::Fixed(OBJECT_REPLACEMENT_STR),
                         glyphs: Vec::new(),
                         width,
                         small: false,
@@ -1362,9 +1411,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     .map_or(((0.0, 0.0), TabSize::Count(8.0)), |s| {
                         ((s.letter_spacing, s.word_spacing), s.tab_size)
                     });
-                let features = self
-                    .item_style(run.item)
-                    .map_or_else(Vec::new, |s| s.font_features());
+                let features = self.item_features(run.item);
                 let tab_ctx = p.text[lo..hi]
                     .contains('\t')
                     .then(|| TabContext::new(self.text, f.font, f.size, spacing, &features));
@@ -1372,10 +1419,16 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 let mut at = lo;
                 while at < hi {
                     let (end, level) = self.level_span(at, hi);
-                    let slice = &p.text[at..end];
+                    // `slice.split_inclusive('\t')`, which is all of `slice` without a tab.
+                    let mut rest = &p.text[at..end];
                     let mut chunk_at = at;
                     at = end;
-                    for chunk in slice.split_inclusive('\t') {
+                    while !rest.is_empty() {
+                        let chunk = match tab_ctx.as_ref().and_then(|_| rest.find('\t')) {
+                            Some(i) => &rest[..=i],
+                            None => rest,
+                        };
+                        rest = &rest[chunk.len()..];
                         let body_at = chunk_at;
                         chunk_at += chunk.len();
                         let (body, is_tab) = match chunk.strip_suffix('\t') {
@@ -1396,7 +1449,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                             pieces.push(Piece {
                                 edge: Edge::None,
                                 item: run.item,
-                                text: body.to_string(),
+                                text: PieceText::Para(body_at..body_at + body.len()),
                                 glyphs: shaped.glyphs,
                                 width,
                                 small: run.small,
@@ -1412,7 +1465,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                             pieces.push(Piece {
                                 edge: Edge::None,
                                 item: run.item,
-                                text: "\t".to_string(),
+                                text: PieceText::Fixed("\t"),
                                 glyphs: vec![ctx.glyph(width)],
                                 width,
                                 small: false,
@@ -1504,7 +1557,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         Piece {
             edge: if open { Edge::Open } else { Edge::Close },
             item,
-            text: String::new(),
+            text: PieceText::Fixed(""),
             glyphs: Vec::new(),
             width,
             small: false,
@@ -1886,9 +1939,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
         });
     }
 
-    /// Lays out the pieces of one line. With `carry`, start edges left at the end of the line (no
-    /// content follows them on it) are taken off and returned for the next line.
-    fn finish_line(&mut self, mut pieces: Vec<Piece>, carry: bool) -> Vec<Piece> {
+    /// Lays out the pieces of one line, which belong to the paragraph whose text is `para`. With
+    /// `carry`, start edges left at the end of the line (no content follows them on it) are taken
+    /// off and returned for the next line.
+    fn finish_line(&mut self, para: &str, mut pieces: Vec<Piece>, carry: bool) -> Vec<Piece> {
         // Hanging spaces after the last content go; end edges after them stay.
         let last_content = pieces.iter().rposition(|p| !p.hang && p.edge == Edge::None);
         let mut index = 0;
@@ -1971,7 +2025,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 if p.edge != Edge::None {
                     continue;
                 }
-                if !p.text.is_empty() && p.text.chars().all(char::is_whitespace) {
+                let text = p.text.get(para);
+                if !text.is_empty() && text.chars().all(char::is_whitespace) {
                     p.level = base;
                 } else {
                     break;
@@ -1979,37 +2034,74 @@ impl<T: TextSystem> InlineContext<'_, T> {
             }
         }
         if align == TextAlign::Justify {
-            justify(&mut pieces, non_negative(avail - clone_start - clone_end));
+            justify(
+                &mut pieces,
+                para,
+                non_negative(avail - clone_start - clone_end),
+            );
         }
         // (item, text, glyphs, width, small capitals, bidi level). Pieces at an odd level are not
         // merged: their glyphs are in visual order, so joining two would swap them.
         let mut runs: Vec<LineRun> = Vec::new();
-        for piece in pieces {
-            let piece_text = piece.text;
-            match runs.last_mut() {
-                Some(last)
-                    if last.0 == piece.item
-                        && last.4 == piece.small
-                        && last.5 == piece.level
-                        && piece.level % 2 == 0 =>
+        let mut i = 0;
+        while i < pieces.len() {
+            let (item, small, level) = (pieces[i].item, pieces[i].small, pieces[i].level);
+            let mut j = i + 1;
+            if level % 2 == 0 {
+                while pieces
+                    .get(j)
+                    .is_some_and(|p| p.item == item && p.small == small && p.level == level)
                 {
-                    let offset = u32::try_from(last.1.len()).unwrap_or(u32::MAX);
-                    last.1.push_str(&piece_text);
-                    last.2.extend(piece.glyphs.into_iter().map(|mut g| {
-                        g.cluster = g.cluster.saturating_add(offset);
-                        g
-                    }));
-                    last.3 += piece.width;
+                    j += 1;
                 }
-                _ => runs.push((
-                    piece.item,
-                    piece_text,
-                    piece.glyphs,
-                    piece.width,
-                    piece.small,
-                    piece.level,
-                )),
             }
+            let group = &mut pieces[i..j];
+            i = j;
+            let mut width = group[0].width;
+            for p in &group[1..] {
+                width += p.width;
+            }
+            if let [one] = group {
+                let text = RunText::Piece(std::mem::replace(&mut one.text, PieceText::Fixed("")));
+                runs.push((
+                    item,
+                    text,
+                    std::mem::take(&mut one.glyphs),
+                    width,
+                    small,
+                    level,
+                ));
+                continue;
+            }
+            // Several pieces: their glyphs are joined with the clusters made relative to the
+            // joined text, which is a range of the paragraph when the pieces are contiguous in it.
+            let mut glyphs = Vec::with_capacity(group.iter().map(|p| p.glyphs.len()).sum());
+            let mut len = 0usize;
+            for p in group.iter() {
+                let offset = u32::try_from(len).unwrap_or(u32::MAX);
+                glyphs.extend(p.glyphs.iter().map(|g| ShapedGlyph {
+                    cluster: g.cluster.saturating_add(offset),
+                    ..*g
+                }));
+                len += p.text.get(para).len();
+            }
+            let contiguous = group.windows(2).all(|w| match (&w[0].text, &w[1].text) {
+                (PieceText::Para(a), PieceText::Para(b)) => a.end == b.start,
+                _ => false,
+            });
+            let text = match (&group[0].text, &group[group.len() - 1].text) {
+                (PieceText::Para(a), PieceText::Para(b)) if contiguous => {
+                    RunText::Piece(PieceText::Para(a.start..b.end))
+                }
+                _ => {
+                    let mut joined = String::with_capacity(len);
+                    for p in group.iter() {
+                        joined.push_str(p.text.get(para));
+                    }
+                    RunText::Owned(joined)
+                }
+            };
+            runs.push((item, text, glyphs, width, small, level));
         }
         let content_width = non_negative(finite(
             runs.iter().map(|r| r.3).sum::<f32>() + clone_start + clone_end - hanging,
@@ -2211,17 +2303,18 @@ impl<T: TextSystem> InlineContext<'_, T> {
             } else {
                 Vec::new()
             };
+            let text = text.get(para);
             let emphasis = crate::emphasis::marks(
                 self.text,
                 style,
-                &text,
+                text,
                 &glyphs,
                 Point { x: pen, y: base },
                 (f.size, f.ascent, f.descent),
             );
             let mut fragment = TextFragment {
                 node: *node,
-                text: text.into(),
+                text: std::sync::Arc::from(text),
                 font: f.font,
                 font_size: if small {
                     f.size * SMALL_CAPS_SCALE
@@ -2438,7 +2531,23 @@ fn inline_outline(s: &ComputedStyle) -> Option<crate::InlineOutline> {
 }
 
 /// A merged run of a line: `(item, text, glyphs, width, small capitals, bidi level)`.
-type LineRun = (usize, String, Vec<ShapedGlyph>, f32, bool, u8);
+type LineRun = (usize, RunText, Vec<ShapedGlyph>, f32, bool, u8);
+
+/// The text of a [`LineRun`]: that of its only piece, or of several pieces that are not one range
+/// of the paragraph, joined.
+enum RunText {
+    Piece(PieceText),
+    Owned(String),
+}
+
+impl RunText {
+    fn get<'s>(&'s self, para: &'s str) -> &'s str {
+        match self {
+            RunText::Piece(t) => t.get(para),
+            RunText::Owned(s) => s,
+        }
+    }
+}
 
 /// Where the edges of an inline box that paints are on a reordered line (see
 /// [`InlineContext::finish_line`]): `(left, width)` of its start and end edge pieces when they
@@ -2708,52 +2817,63 @@ fn emergency_allowed(p: &Paragraph, offset: usize) -> bool {
     }
 }
 
-/// Whether `c` is a word separator that justification may stretch (CSS Text 3 §6.4.1; of the
-/// word-separator characters only U+0020 and U+00A0 are handled).
-fn is_word_separator(c: char) -> bool {
-    c == ' ' || c == '\u{a0}'
-}
-
 /// Distributes the free space of a line `avail` px wide equally over its justification
 /// opportunities by widening the glyph advance of each separator cluster (the last glyph of the
 /// cluster). Does nothing when the line overflows, is full or has no opportunity, and skips
 /// hanging spaces.
-fn justify(pieces: &mut [Piece], avail: f32) {
+fn justify(pieces: &mut [Piece], para: &str, avail: f32) {
     let used: f32 = pieces.iter().filter(|p| !p.hung).map(|p| p.width).sum();
     let free = finite(avail - used);
-    // The glyph that takes the extra space of each separator cluster.
-    let slots = |p: &Piece| -> Vec<usize> {
-        if p.hung {
-            return Vec::new();
-        }
-        let mut out = Vec::new();
-        for (i, g) in p.glyphs.iter().enumerate() {
-            let ends_cluster = p.glyphs.get(i + 1).is_none_or(|n| n.cluster != g.cluster);
-            let sep = usize::try_from(g.cluster)
-                .ok()
-                .and_then(|c| p.text.get(c..))
-                .and_then(|t| t.chars().next())
-                .is_some_and(is_word_separator);
-            if ends_cluster && sep {
-                out.push(i);
-            }
-        }
-        out
-    };
-    let count: usize = pieces.iter().map(|p| slots(p).len()).sum();
-    if free <= FIT_EPSILON || count == 0 {
+    if free <= FIT_EPSILON {
+        return;
+    }
+    let count: usize = pieces
+        .iter()
+        .map(|p| {
+            let text = p.text.get(para).as_bytes();
+            (0..p.glyphs.len())
+                .filter(|&i| justify_slot(p, text, i))
+                .count()
+        })
+        .sum();
+    if count == 0 {
         return;
     }
     let extra = finite(free / count as f32);
     for p in pieces.iter_mut() {
-        let slots = slots(p);
-        for &i in &slots {
-            if let Some(g) = p.glyphs.get_mut(i) {
+        let text = p.text.get(para).as_bytes();
+        let mut slots = 0usize;
+        for i in 0..p.glyphs.len() {
+            if justify_slot(p, text, i) {
+                let g = &mut p.glyphs[i];
                 g.x_advance = finite(g.x_advance + extra);
+                slots += 1;
             }
         }
-        p.width = finite(p.width + extra * slots.len() as f32);
+        p.width = finite(p.width + extra * slots as f32);
     }
+}
+
+/// Whether glyph `i` of `p` takes the extra space of a separator cluster in [`justify`]: it is
+/// the last glyph of a cluster that starts with a word separator, in a piece that does not hang
+/// (CSS Text 3 §6.4.1; of the word-separator characters only U+0020 and U+00A0 are handled).
+/// `text` is the piece's text. Only the cluster's first byte(s) are looked at: U+0020 is the
+/// byte 0x20 and U+00A0 the bytes 0xC2 0xA0, and neither byte starts a character otherwise (an
+/// offset inside a character, or past the text, is no separator).
+fn justify_slot(p: &Piece, text: &[u8], i: usize) -> bool {
+    if p.hung {
+        return false;
+    }
+    let Some(g) = p.glyphs.get(i) else {
+        return false;
+    };
+    if p.glyphs.get(i + 1).is_some_and(|n| n.cluster == g.cluster) {
+        return false;
+    }
+    let Ok(c) = usize::try_from(g.cluster) else {
+        return false;
+    };
+    text.get(c) == Some(&b' ') || text.get(c..c.saturating_add(2)) == Some(&[0xC2, 0xA0][..])
 }
 
 /// The hyphen of a soft hyphen break: U+2010 if the font has a glyph for it, else U+002D.
@@ -2763,13 +2883,13 @@ pub(crate) fn hyphen_run<T: TextSystem>(
     size_px: f32,
     spacing: (f32, f32),
     features: &[([u8; 4], u32)],
-) -> (String, lode_text::ShapedRun) {
+) -> (&'static str, lode_text::ShapedRun) {
     let first = shape_spaced(text, font, size_px, "\u{2010}", spacing, false, features);
     if !first.glyphs.is_empty() && first.glyphs.iter().all(|g| g.glyph_id != 0) {
-        return ("\u{2010}".to_string(), first);
+        return ("\u{2010}", first);
     }
     (
-        "-".to_string(),
+        "-",
         shape_spaced(text, font, size_px, "-", spacing, false, features),
     )
 }
@@ -2789,14 +2909,19 @@ pub(crate) fn break_cuts<T: TextSystem>(text: &T, p: &Paragraph) -> Vec<(usize, 
     let _t = crate::timing::scope(crate::timing::Stage::LineBreaking);
     let len = p.text.len();
     let mut cuts: Vec<(usize, bool)> = Vec::new();
+    let mut runs = RunCursor::new(&p.runs);
     for bo in text.break_opportunities(&p.text) {
         let o = bo.offset;
         if o == 0 || o >= len || !p.text.is_char_boundary(o) {
             continue;
         }
-        if bo.mandatory || (wrap_allowed(p, o) && !kept_together(p, o)) {
-            cuts.push((o, bo.mandatory));
+        if !bo.mandatory {
+            let around = (runs.at(o - 1), runs.at(o));
+            if !wrap_between(around) || kept_between(p, o, around) {
+                continue;
+            }
         }
+        cuts.push((o, bo.mandatory));
     }
     // Soft hyphens (`hyphens: manual`).
     for &o in &p.shy {
@@ -2904,9 +3029,10 @@ fn line_break_anywhere_at(p: &Paragraph, offset: usize) -> bool {
 
 /// `word-break: keep-all`: no soft wrap opportunity between two letters or digits (which in this
 /// line breaker only exist between ideographs, kana and Hangul) when both sides are `keep-all`.
-fn kept_together(p: &Paragraph, offset: usize) -> bool {
-    let keep = |r: &crate::whitespace::Run| r.word_break == WordBreak::KeepAll;
-    let (Some(a), Some(b)) = (p.run_at(offset - 1), p.run_at(offset)) else {
+/// `around` holds the runs at `offset - 1` and `offset`.
+fn kept_between(p: &Paragraph, offset: usize, around: (Option<&Run>, Option<&Run>)) -> bool {
+    let keep = |r: &Run| r.word_break == WordBreak::KeepAll;
+    let (Some(a), Some(b)) = around else {
         return false;
     };
     if !(keep(a) && keep(b)) {
@@ -2919,9 +3045,46 @@ fn kept_together(p: &Paragraph, offset: usize) -> bool {
 
 /// Whether a soft wrap at byte `offset` (strictly inside the paragraph) is allowed.
 fn wrap_allowed(p: &Paragraph, offset: usize) -> bool {
-    match (p.run_at(offset - 1), p.run_at(offset)) {
+    wrap_between((p.run_at(offset - 1), p.run_at(offset)))
+}
+
+/// [`wrap_allowed`] with `around`, the runs at `offset - 1` and `offset`.
+fn wrap_between(around: (Option<&Run>, Option<&Run>)) -> bool {
+    match around {
         (Some(a), Some(b)) if a.item == b.item => a.wrap,
         (Some(a), Some(b)) => a.wrap || b.wrap,
         _ => true,
+    }
+}
+
+/// [`Paragraph::run_at`] for a sequence of offsets that mostly increase (the break opportunities
+/// of a paragraph): the runs are walked forward from the last answer, and searched again when an
+/// offset goes back. Answers are those of `run_at`.
+struct RunCursor<'p> {
+    runs: &'p [Run],
+    /// The number of runs that end at or before `last`.
+    i: usize,
+    last: usize,
+}
+
+impl<'p> RunCursor<'p> {
+    fn new(runs: &'p [Run]) -> Self {
+        RunCursor {
+            runs,
+            i: runs.partition_point(|r| r.range.end == 0),
+            last: 0,
+        }
+    }
+
+    fn at(&mut self, offset: usize) -> Option<&'p Run> {
+        if offset < self.last {
+            self.i = self.runs.partition_point(|r| r.range.end <= offset);
+        } else {
+            while self.runs.get(self.i).is_some_and(|r| r.range.end <= offset) {
+                self.i += 1;
+            }
+        }
+        self.last = offset;
+        self.runs.get(self.i).filter(|r| r.range.contains(&offset))
     }
 }

@@ -127,6 +127,8 @@ pub(crate) struct RuleIndex<'a> {
     /// Per sheet, per layer of the sheet: the cascade keys of the layer, or `None` when it was
     /// dropped (layer cap) or never established.
     layer_keys: LayerKeys,
+    /// The candidate list of [`RuleIndex::matching_rules`], kept to reuse its allocation.
+    cands: Vec<Entry>,
 }
 
 /// A style rule that matches an element: `(sheet, rule, specificity, scope proximity)`.
@@ -285,6 +287,7 @@ impl<'a> RuleIndex<'a> {
             selection: Buckets::default(),
             has_first_line: false,
             layer_keys: layer_keys(sheets, viewport),
+            cands: Vec::new(),
         };
         let mut indexed = 0usize;
         for (si, sheet) in sheets.iter().enumerate() {
@@ -339,7 +342,7 @@ impl<'a> RuleIndex<'a> {
     /// `(sheet, rule, specificity)`, one per rule, in source order. `filter` holds the
     /// features of the element's ancestors.
     fn matching_rules(
-        &self,
+        &mut self,
         path: &[ElementInfo<'_>],
         filter: &AncestorFilter,
         budget: &mut MatchBudget,
@@ -361,7 +364,9 @@ impl<'a> RuleIndex<'a> {
         let data = el.data();
         // Candidates are unique: each selector sits in one bucket, and each bucket is
         // visited at most once (the class set has no duplicates).
-        let mut cands: Vec<Entry> = b.universal.clone();
+        let mut cands = std::mem::take(&mut self.cands);
+        cands.clear();
+        cands.extend_from_slice(&b.universal);
         if let Some(v) = el.id().and_then(|id| b.by_id.get(id)) {
             cands.extend_from_slice(v);
         }
@@ -370,12 +375,20 @@ impl<'a> RuleIndex<'a> {
                 cands.extend_from_slice(v);
             }
         }
-        if let Some(v) = b.by_tag.get(data.name.to_ascii_lowercase().as_str()) {
+        // Tags are bucketed in lower case; most names already are.
+        let lower;
+        let tag = if data.name.bytes().any(|c| c.is_ascii_uppercase()) {
+            lower = data.name.to_ascii_lowercase();
+            lower.as_str()
+        } else {
+            data.name.as_str()
+        };
+        if let Some(v) = b.by_tag.get(tag) {
             cands.extend_from_slice(v);
         }
         let depth = path.len() - 1;
         let mut hits: Vec<Hit> = Vec::with_capacity(cands.len());
-        for e in cands {
+        for &e in &cands {
             let sel = self.selector(e);
             match self.sheets[e.sheet].rules[e.rule].scope {
                 None => {
@@ -399,21 +412,18 @@ impl<'a> RuleIndex<'a> {
                 }
             }
         }
+        self.cands = cands;
         hits.sort_unstable();
         // One entry per rule: its most specific matching selector (the nearest root among
         // equally specific ones, which sort first).
-        let mut out: Vec<Hit> = Vec::with_capacity(hits.len());
-        for h in hits {
-            match out.last_mut() {
-                Some(l) if l.0 == h.0 && l.1 == h.1 => {
-                    if h.2 > l.2 {
-                        *l = h;
-                    }
-                }
-                _ => out.push(h),
+        hits.dedup_by(|h, kept| {
+            let same_rule = kept.0 == h.0 && kept.1 == h.1;
+            if same_rule && h.2 > kept.2 {
+                *kept = *h;
             }
-        }
-        out
+            same_rule
+        });
+        hits
     }
 }
 
@@ -592,6 +602,42 @@ fn compute_mask(
             composite: at(&composites, i, MaskComposite::Add),
         })
         .collect()
+}
+
+/// The cascaded value of every longhand of one element or generated box (`None`: no
+/// declaration won). With a slot per longhand it is tens of KB, so it lives on the heap and is
+/// built in place there: moving or returning it by value would copy all of it.
+type Cascaded = Box<[Option<DeclValue>; PROP_COUNT]>;
+
+/// A [`Cascaded`] with every slot empty.
+fn empty_cascaded() -> Cascaded {
+    let slots: Box<[Option<DeclValue>]> = (0..PROP_COUNT).map(|_| None).collect();
+    match slots.try_into() {
+        Ok(slots) => slots,
+        // The iterator yields exactly `PROP_COUNT` slots.
+        Err(_) => unreachable!("PROP_COUNT slots"),
+    }
+}
+
+/// Empty [`Cascaded`] buffers for reuse by the next elements: a fresh one is a large allocation,
+/// and dropping one visits every slot. Every buffer in the pool has all slots empty.
+#[derive(Default)]
+struct CascadedPool(Vec<Cascaded>);
+
+impl CascadedPool {
+    /// A buffer with every slot empty.
+    fn take(&mut self) -> Cascaded {
+        self.0.pop().unwrap_or_else(empty_cascaded)
+    }
+    /// Empties `cascaded` and keeps it for reuse.
+    fn give(&mut self, mut cascaded: Cascaded) {
+        for slot in cascaded.iter_mut() {
+            if slot.is_some() {
+                *slot = None;
+            }
+        }
+        self.0.push(cascaded);
+    }
 }
 
 enum Act<'a> {
@@ -1064,6 +1110,24 @@ fn compute_element(
     fonts: &dyn crate::FontMetricsSource,
 ) -> (ComputedStyle, Extra) {
     let mut s = ComputedStyle::default();
+    let x = compute_element_into(&mut s, cascaded, parent, pextra, rem, vp, cq, fonts);
+    (s, x)
+}
+
+/// [`compute_element`] writing the style into `s`, which must be `ComputedStyle::default()`
+/// (every property this does not set keeps its initial value). A style is several KB: computing
+/// it where it is stored saves copying it there.
+#[allow(clippy::too_many_arguments)]
+fn compute_element_into(
+    s: &mut ComputedStyle,
+    cascaded: &[Option<DeclValue>; PROP_COUNT],
+    parent: &ComputedStyle,
+    pextra: &Extra,
+    rem: f32,
+    vp: Viewport,
+    cq: crate::container::CqUnits,
+    fonts: &dyn crate::FontMetricsSource,
+) -> Extra {
     let mut x = Extra::default();
 
     // font-size first: every other length may depend on it. `ch`/`ex` in it use the parent's font.
@@ -1171,7 +1235,7 @@ fn compute_element(
         Act::Value(Value::FontFamily(v, names)) => (*v, names.clone()),
         Act::Value(_) => (parent.font_family, parent.font_family_names.clone()),
     };
-    let ctx = Ctx::with_ratios(fs, rem, vp, unit_ratios(fonts, &s)).with_cq(cq);
+    let ctx = Ctx::with_ratios(fs, rem, vp, unit_ratios(fonts, s)).with_cq(cq);
     s.direction = match act(cascaded, Prop::Direction) {
         Act::Inherit => parent.direction,
         Act::Initial => Direction::Ltr,
@@ -2285,7 +2349,7 @@ fn compute_element(
         Act::Value(Value::Quotes(q)) => q.clone(),
         Act::Initial | Act::Value(_) => crate::Quotes::Auto,
     };
-    (s, x)
+    x
 }
 
 /// (importance level, element-attached, layer key, specificity, inverted scope proximity, sheet, rule, declaration
@@ -2459,7 +2523,7 @@ struct FirstLineFrame {
     extra: Extra,
     /// The declared `::first-line` properties of the nearest block with rules; a block inside
     /// it that continues the first line applies them to its own style.
-    decls: std::rc::Rc<[Option<DeclValue>; PROP_COUNT]>,
+    decls: std::rc::Rc<Cascaded>,
     /// Index into the per-root counters.
     root: usize,
 }
@@ -2688,6 +2752,7 @@ fn roll_back<'a>(
 /// Sorts the declarations that apply to one element (or generated box) by cascade order and
 /// returns the winning value of every longhand plus the computed custom properties.
 /// `(hints, attr_decls)` are the presentational hints and the `style` attribute of the element.
+#[allow(clippy::too_many_arguments)]
 fn cascade_declarations(
     sheets: &[&Stylesheet],
     matched: &[Hit],
@@ -2696,9 +2761,16 @@ fn cascade_declarations(
     env: &VarEnv<'_>,
     hasher: &RandomState,
     var_budget: &mut Budget,
-) -> ([Option<DeclValue>; PROP_COUNT], VarMap) {
+    pool: &mut CascadedPool,
+) -> (Cascaded, VarMap) {
     // (level, specificity, sheet, rule, declaration index) -> declaration
-    let mut applicable: Vec<(CascadeKey, &Declaration, i64)> = Vec::new();
+    let count = matched
+        .iter()
+        .map(|&(si, ri, _, _)| sheets[si].rules[ri].declarations.len())
+        .sum::<usize>()
+        + hints.len()
+        + attr_decls.len();
+    let mut applicable: Vec<(CascadeKey, &Declaration, i64)> = Vec::with_capacity(count);
     for &(si, ri, spec, prox) in matched {
         let sheet = sheets[si];
         for (di, d) in sheet.rules[ri].declarations.iter().enumerate() {
@@ -2844,7 +2916,7 @@ fn cascade_declarations(
         }
         compute_element_vars(parent_vars, &base, &custom, &rc, hasher, var_budget)
     };
-    let mut cascaded: [Option<DeclValue>; PROP_COUNT] = std::array::from_fn(|_| None);
+    let mut cascaded = pool.take();
     let mut pending_cache: PendingCache = Vec::new();
     let mut budget_started = !custom.is_empty();
     // Only slots with a winning declaration are written (most elements set few).
@@ -2955,14 +3027,17 @@ pub(crate) struct Pass<'a, 'o> {
     filter: AncestorFilter,
     generated_bytes: usize,
     auto_dir_budget: usize,
-    /// `::first-line` contexts, parallel to `path` (see `FirstLineFrame`), and the number of
-    /// first-line styles made per root and in all.
-    fl_frames: Vec<Option<FirstLineFrame>>,
+    /// `::first-line` contexts, parallel to `path` (see `FirstLineFrame`; boxed, as most
+    /// elements have none and a frame holds a style), and the number of first-line styles made
+    /// per root and in all.
+    fl_frames: Vec<Option<Box<FirstLineFrame>>>,
     fl_used: Vec<usize>,
     fl_total: usize,
     root_el: Option<lode_dom::NodeId>,
     default_style: ComputedStyle,
     default_extra: Extra,
+    /// Cascaded-value buffers for reuse.
+    spare: CascadedPool,
     /// A cap or budget that changes results was hit.
     capped: bool,
     /// The root element's `font-size` changed (`rem` units everywhere).
@@ -3016,6 +3091,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             root_el: doc.document_element(),
             default_style: ComputedStyle::default(),
             default_extra: initial_extra(),
+            spare: CascadedPool::default(),
             capped: false,
             rem_changed: false,
         }
@@ -3076,6 +3152,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             root_el,
             default_style,
             default_extra,
+            spare,
             capped,
             rem_changed,
             ..
@@ -3130,9 +3207,20 @@ impl<'a, 'o> Pass<'a, 'o> {
             },
             &*hasher,
             &mut *var_budget,
+            &mut *spare,
         );
-        let (mut style, extra) =
-            compute_element(&cascaded, parent, pextra, rem, vp, cq.units(vp), fonts);
+        // Computed in the allocation it is stored in (see `compute_element_into`).
+        let mut style = crate::SharedStyle::new(ComputedStyle::default());
+        let extra = compute_element_into(
+            &mut style,
+            &cascaded,
+            parent,
+            pextra,
+            rem,
+            vp,
+            cq.units(vp),
+            fonts,
+        );
         // `dir=auto` and `<bdi>` take their direction from their text (see `bidi.rs`); a
         // `direction` declared by the author wins.
         if crate::bidi::is_auto(data) && cascaded[Prop::Direction as usize].is_none() {
@@ -3188,11 +3276,13 @@ impl<'a, 'o> Pass<'a, 'o> {
                     },
                     &*hasher,
                     &mut *var_budget,
+                    &mut *spare,
                 );
-                let mut allowed: [Option<DeclValue>; PROP_COUNT] = std::array::from_fn(|_| None);
+                let mut allowed = spare.take();
                 for p in &FIRST_LINE_PROPS {
                     allowed[*p as usize] = pc[*p as usize].take();
                 }
+                spare.give(pc);
                 own_first_line = Some(allowed);
             }
         }
@@ -3205,12 +3295,12 @@ impl<'a, 'o> Pass<'a, 'o> {
                 is_first_line_root = true;
                 let (fs, fx) =
                     compute_element(&allowed, &style, &extra, rem, vp, cq.units(vp), fonts);
-                Some(FirstLineFrame {
+                Some(Box::new(FirstLineFrame {
                     style: fs,
                     extra: fx,
                     decls: std::rc::Rc::new(allowed),
                     root: fl_used.len() - 1,
-                })
+                }))
             } else {
                 None
             }
@@ -3238,12 +3328,12 @@ impl<'a, 'o> Pass<'a, 'o> {
                 } else {
                     compute_element(&pf.decls, &style, &extra, rem, vp, cq.units(vp), fonts)
                 };
-                Some(FirstLineFrame {
+                Some(Box::new(FirstLineFrame {
                     style: fs,
                     extra: fx,
                     decls: pf.decls.clone(),
                     root: pf.root,
-                })
+                }))
             } else {
                 None
             }
@@ -3276,10 +3366,12 @@ impl<'a, 'o> Pass<'a, 'o> {
                 },
                 &*hasher,
                 &mut *var_budget,
+                &mut *spare,
             );
             let (ps, _) = compute_element(&pc, &style, &extra, rem, vp, cq.units(vp), fonts);
             // `content: none` (an empty list) generates no box either.
             let Some(items) = ps.content.as_ref().filter(|i| !i.is_empty()) else {
+                spare.give(pc);
                 continue;
             };
             // Static text counts by its length; every computed item (counter, attribute,
@@ -3291,6 +3383,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             if ps.display == Display::None
                 || generated_bytes.saturating_add(cost) > MAX_GENERATED_BYTES
             {
+                spare.give(pc);
                 continue;
             }
             generated_bytes += cost;
@@ -3299,6 +3392,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     compute_element(&pc, &f.style, &f.extra, rem, vp, cq.units(vp), fonts);
                 out.set_first_line_pseudo(el, which, fps);
             }
+            spare.give(pc);
             out.keep_pseudo(el, which, ps, pseudos_before.get(which));
         }
         // The marker of a list item (CSS Lists 3 §3.1): only the properties that apply to
@@ -3329,13 +3423,16 @@ impl<'a, 'o> Pass<'a, 'o> {
                     },
                     &*hasher,
                     &mut *var_budget,
+                    &mut *spare,
                 );
-                let mut allowed: [Option<DeclValue>; PROP_COUNT] = std::array::from_fn(|_| None);
+                let mut allowed = spare.take();
                 for p in MARKER_PROPS {
                     allowed[p as usize] = pc[p as usize].take();
                 }
+                spare.give(pc);
                 let (mut ps, _) =
                     compute_element(&allowed, &style, &extra, rem, vp, cq.units(vp), fonts);
+                spare.give(allowed);
                 let cost: usize = ps
                     .content
                     .iter()
@@ -3395,8 +3492,9 @@ impl<'a, 'o> Pass<'a, 'o> {
                     },
                     &*hasher,
                     &mut *var_budget,
+                    &mut *spare,
                 );
-                let mut allowed: [Option<DeclValue>; PROP_COUNT] = std::array::from_fn(|_| None);
+                let mut allowed = spare.take();
                 let mut declared = Vec::new();
                 for p in &FIRST_LETTER_PROPS {
                     if let Some(v) = pc[*p as usize].take() {
@@ -3410,6 +3508,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                 let in_line = frame.as_ref().map(|f| {
                     compute_element(&allowed, &f.style, &f.extra, rem, vp, cq.units(vp), fonts).0
                 });
+                spare.give(pc);
+                spare.give(allowed);
                 out.set_first_letter(el, ps, in_line, declared);
             }
         }
@@ -3441,15 +3541,18 @@ impl<'a, 'o> Pass<'a, 'o> {
                     },
                     &*hasher,
                     &mut *var_budget,
+                    &mut *spare,
                 );
-                let mut allowed: [Option<DeclValue>; PROP_COUNT] = std::array::from_fn(|_| None);
+                let mut allowed = spare.take();
                 let color = pc[Prop::Color as usize].take();
                 let background = pc[Prop::BackgroundColor as usize].take();
                 let (has_color, has_background) = (color.is_some(), background.is_some());
                 allowed[Prop::Color as usize] = color;
                 allowed[Prop::BackgroundColor as usize] = background;
+                spare.give(pc);
                 let (ps, _) =
                     compute_element(&allowed, &style, &extra, rem, vp, cq.units(vp), fonts);
+                spare.give(allowed);
                 out.set_selection(
                     el,
                     SelectionStyle {
@@ -3459,13 +3562,14 @@ impl<'a, 'o> Pass<'a, 'o> {
                 );
             }
         }
+        spare.give(cascaded);
         let old_pseudos = pseudos_before;
         let (old_extra, old_vars) = out.set_state(el, extra.clone(), vars.clone());
         // An equal style keeps the stored allocation, so the layout of a restyled page finds
         // the style it cached by pointer.
         let (same, old) = match out.shared(el) {
-            Some(prev) if **prev == style => (true, Some(prev.clone())),
-            _ => (false, out.replace(el, crate::SharedStyle::new(style))),
+            Some(prev) if **prev == *style => (true, Some(prev.clone())),
+            _ => (false, out.replace(el, style)),
         };
         let influence = !same
             || old_extra.as_ref() != Some(&extra)

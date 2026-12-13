@@ -1,3 +1,5 @@
+use lode_css::{ComputedStyle, Display, SharedStyle};
+
 use super::{Doc, LPA, block, inline, layout_cached_at, uncached_at};
 use crate::{
     LayoutCache,
@@ -86,4 +88,73 @@ fn bounded_entries_and_stale_blocks_leave_room_for_new_content() {
     d.text(p, "new");
     compare(&d, &cache, 300., 0);
     compare(&d, &cache, 300., 1);
+}
+
+/// The block style and the text style the cache holds for block `id`, checked to be the current
+/// allocations: the block's own style and a text style derived from `origin`'s.
+fn holds_current(d: &Doc, cache: &LayoutCache, id: lode_dom::NodeId, origin: lode_dom::NodeId) {
+    let blocks = cache.blocks.as_ref().unwrap().borrow();
+    let (style, text_style) = blocks.styles(id).expect("an entry");
+    assert!(SharedStyle::ptr_eq(style, d.styles.shared(id).unwrap()));
+    let derived_from = text_style.origin().expect("a derived text style");
+    assert!(SharedStyle::ptr_eq(
+        derived_from,
+        d.styles.shared(origin).unwrap()
+    ));
+}
+
+#[test]
+fn hits_on_equal_restyled_styles_hold_the_new_allocations() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", block());
+    d.text(p, "restyled but equal");
+    let cache = LayoutCache::with_block_reuse();
+    compare(&d, &cache, 200., 0);
+    compare(&d, &cache, 200., 1);
+    holds_current(&d, &cache, p, p);
+    // A new allocation with equal fields: still a hit, and the entry lets go of the old one.
+    d.styles.set(p, block());
+    compare(&d, &cache, 200., 1);
+    holds_current(&d, &cache, p, p);
+}
+
+#[test]
+fn text_styles_derived_from_display_contents_are_held_only_when_simple() {
+    let contents = || ComputedStyle {
+        display: Display::Contents,
+        ..inline()
+    };
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let plain = d.el(body, "p", block());
+    let plain_span = d.el(plain, "span", contents());
+    d.text(plain_span, "through a plain span");
+    // Not inherited, so the text style itself is simple, but the entry would hold the span's.
+    let complex = d.el(body, "p", block());
+    let complex_span = d.el(
+        complex,
+        "span",
+        ComputedStyle {
+            container_name: vec!["big".into()],
+            ..contents()
+        },
+    );
+    d.text(complex_span, "through a complex span");
+    let cache = LayoutCache::with_block_reuse();
+    compare(&d, &cache, 200., 0);
+    compare(&d, &cache, 200., 1);
+    holds_current(&d, &cache, plain, plain_span);
+    assert!(
+        cache
+            .blocks
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .styles(complex)
+            .is_none()
+    );
+    d.styles.set(plain_span, contents());
+    compare(&d, &cache, 200., 1);
+    holds_current(&d, &cache, plain, plain_span);
 }
