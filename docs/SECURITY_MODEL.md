@@ -172,14 +172,17 @@ In place or being built:
     container's font size, a percentage is of the grid-axis content size: the content width in
     column lanes, the content height in row lanes), and every run is compared with the minimum
     within one subtraction, so an `infinite` tolerance costs no more than any other.
-    Each item is measured once at its final lane width. With `grid-auto-flow: dense` an item
-    searches the spans of its size for a skipped space: each span is tried once, and the
-    opening path of a span is charged one unit per opening it inspects (the recursion over the
-    lanes backtracks against the same budget), so once `MAX_GRID_WORK` is spent the remaining
-    items keep their normal run, in row lanes too. The track openings are linear in the items
-    and the lanes, and in column lanes the stacking-axis self-alignment is one pass over the
-    openings and the items (each opening yields the item before it once), linear in the items
-    and the lanes.
+    Each item is measured once at its final lane width (in row lanes once at its
+    shrink-to-fit inline size before the rows are sized) and laid out once more when it is
+    placed; a stretched item (or, in column lanes, a percentage-height item) may be laid out a
+    second time, within the same `MAX_FLEX_RELAYOUTS` and `MAX_GRID_RELAYOUT_WORK` budgets.
+    With `grid-auto-flow: dense` an item searches the spans of its size for a skipped space:
+    each span is tried once, and the opening path of a span is charged one unit per opening it
+    inspects (the recursion over the lanes backtracks against the same budget), so once
+    `MAX_GRID_WORK` is spent the remaining items keep their normal run, in row lanes too.
+    The track openings are linear in the items and the lanes, and the stacking-axis
+    self-alignment is one pass over the openings and the items (each opening yields the item
+    before it once), linear in the items and the lanes, in both lanes directions.
   - Multi-column layout (`lode_css`, `lode_layout::multicol`): `column-count` (also in `columns`)
     is clamped to 1000 (`MAX_COLUMN_COUNT`), and so is the used count from a tiny `column-width`;
     a container lays out at most 1000 columns in all (`MAX_COLUMNS`), overflow columns of a fixed
