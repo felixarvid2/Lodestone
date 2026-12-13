@@ -247,6 +247,10 @@ impl Paragraph {
             let Some(c) = self.text[..at].chars().next_back() else {
                 break;
             };
+            // Anything but a space character ends the sequence whatever its run.
+            if !matches!(c, ' ' | '\t') && !is_other_space_separator(c) {
+                break;
+            }
             let Some(run) = self.run_at(at - c.len_utf8()) else {
                 break;
             };

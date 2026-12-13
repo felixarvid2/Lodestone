@@ -208,6 +208,9 @@ fn layout_lines<T: TextSystem>(
             fonts: vec![None; items.len() * 2],
             features: vec![None; items.len() * 2],
             spare: Vec::new(),
+            line_spare: Vec::new(),
+            para_tabs: true,
+            space_runs: Vec::new(),
             shaping_open: Vec::new(),
             open: Vec::new(),
             carry: Vec::new(),
@@ -691,13 +694,69 @@ impl PieceText {
     }
 }
 
+/// The glyphs of a [`Piece`]: one, held inline (a space or a tab, the most common pieces after
+/// words), or any number.
+#[derive(Clone, Debug)]
+enum PieceGlyphs {
+    One(ShapedGlyph),
+    Many(Vec<ShapedGlyph>),
+}
+
+impl Default for PieceGlyphs {
+    fn default() -> Self {
+        PieceGlyphs::Many(Vec::new())
+    }
+}
+
+impl From<Vec<ShapedGlyph>> for PieceGlyphs {
+    fn from(glyphs: Vec<ShapedGlyph>) -> Self {
+        PieceGlyphs::Many(glyphs)
+    }
+}
+
+impl std::ops::Deref for PieceGlyphs {
+    type Target = [ShapedGlyph];
+    fn deref(&self) -> &[ShapedGlyph] {
+        match self {
+            PieceGlyphs::One(g) => std::slice::from_ref(g),
+            PieceGlyphs::Many(v) => v,
+        }
+    }
+}
+
+impl std::ops::DerefMut for PieceGlyphs {
+    fn deref_mut(&mut self) -> &mut [ShapedGlyph] {
+        match self {
+            PieceGlyphs::One(g) => std::slice::from_mut(g),
+            PieceGlyphs::Many(v) => v,
+        }
+    }
+}
+
+impl PieceGlyphs {
+    /// The glyphs of `run`, inline when there is one.
+    fn of_run(run: &lode_text::ShapedRun) -> Self {
+        match run.glyphs.as_slice() {
+            [one] => PieceGlyphs::One(*one),
+            many => PieceGlyphs::Many(many.to_vec()),
+        }
+    }
+
+    fn into_shared(self) -> std::sync::Arc<[ShapedGlyph]> {
+        match self {
+            PieceGlyphs::One(g) => std::sync::Arc::from([g]),
+            PieceGlyphs::Many(v) => v.into(),
+        }
+    }
+}
+
 /// A shaped slice of a paragraph belonging to one inline item.
 #[derive(Debug)]
 struct Piece {
     edge: Edge,
     item: usize,
     text: PieceText,
-    glyphs: Vec<ShapedGlyph>,
+    glyphs: PieceGlyphs,
     width: f32,
     /// Synthesized small capitals: shaped and drawn at `SMALL_CAPS_SCALE` of the item's size.
     small: bool,
@@ -730,6 +789,14 @@ struct InlineContext<'a, T> {
     features: Vec<Option<FeatureList>>,
     /// An emptied piece buffer for [`Self::shape_segment`] to reuse.
     spare: Vec<Piece>,
+    /// An emptied line buffer for [`Self::finish_line`] to hand back as the next line.
+    line_spare: Vec<Piece>,
+    /// Whether the text of the paragraph being laid out holds a tab (see
+    /// [`Self::layout_paragraph`]).
+    para_tabs: bool,
+    /// The shaping of a lone space by `item * 2 + rtl` (see [`Self::shape_segment`]), filled on
+    /// first use (empty until then).
+    space_runs: Vec<Option<(PieceGlyphs, f32)>>,
     /// `Open` items whose `Close` has not been shaped yet (to size the end edge).
     shaping_open: Vec<usize>,
     /// `Open` items of the elements open at the end of the lines finished so far.
@@ -981,18 +1048,30 @@ impl<T: TextSystem> InlineContext<'_, T> {
         f
     }
 
-    /// The OpenType features of `item`'s style (none without a style), computed once per item.
-    fn item_features(&mut self, item: usize) -> FeatureList {
-        if let Some(Some(f)) = self.features.get(item) {
-            return f.clone();
+    /// Computes the OpenType features of `item`'s style for [`Self::item_features`], once per
+    /// item.
+    fn load_features(&mut self, item: usize) {
+        if !matches!(self.features.get(item), Some(None)) {
+            return;
         }
         let f = self
             .item_style(item)
             .map_or_else(Vec::new, |s| s.font_features());
         if let Some(slot) = self.features.get_mut(item) {
-            *slot = Some(f.clone());
+            *slot = Some(f);
         }
-        f
+    }
+
+    /// The OpenType features of `item`'s style (none without a style): borrowed once
+    /// [`Self::load_features`] has computed them.
+    fn item_features(&self, item: usize) -> std::borrow::Cow<'_, [([u8; 4], u32)]> {
+        match self.features.get(item) {
+            Some(Some(f)) => std::borrow::Cow::Borrowed(f),
+            _ => std::borrow::Cow::Owned(
+                self.item_style(item)
+                    .map_or_else(Vec::new, |s| s.font_features()),
+            ),
+        }
     }
 
     /// The decoration lines of one fragment with font `f` on `baseline`, whole px.
@@ -1100,6 +1179,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         // Tabs are laid out against their position on the line, so a segment that holds one is
         // shaped again when it moves to a new line.
         let tabs = p.text.contains('\t');
+        self.para_tabs = tabs;
         for &(end, mandatory) in &cuts {
             if self.lines.len() > self.abort_after {
                 return;
@@ -1207,7 +1287,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
             line_width += full;
             pending_hyphen = shy_item;
             if mandatory {
-                self.finish_line(&p.text, std::mem::take(&mut line), false);
+                // Nothing is carried past a forced break: `line` gets an empty buffer back.
+                line = self.finish_line(&p.text, std::mem::take(&mut line), false);
                 if self.probe_hit(end) {
                     return;
                 }
@@ -1326,7 +1407,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             item,
             text: PieceText::Fixed(text),
             width: non_negative(shaped.width),
-            glyphs: shaped.glyphs,
+            glyphs: shaped.glyphs.into(),
             small: false,
             hang: false,
             keep: false,
@@ -1350,6 +1431,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let body_end = p.hang_start(range.start, range.end);
         let mut pieces = std::mem::take(&mut self.spare);
         pieces.clear();
+        let mut spaces = std::mem::take(&mut self.space_runs);
         // Element edges, emitted in front of the first run starting at or after their offset.
         let marks: Vec<(usize, usize, bool)> = p
             .segment_marks(range.start, range.end)
@@ -1392,7 +1474,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                         edge: Edge::None,
                         item: run.item,
                         text: PieceText::Fixed(OBJECT_REPLACEMENT_STR),
-                        glyphs: Vec::new(),
+                        glyphs: PieceGlyphs::default(),
                         width,
                         small: false,
                         hang,
@@ -1411,9 +1493,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     .map_or(((0.0, 0.0), TabSize::Count(8.0)), |s| {
                         ((s.letter_spacing, s.word_spacing), s.tab_size)
                     });
+                self.load_features(run.item);
                 let features = self.item_features(run.item);
-                let tab_ctx = p.text[lo..hi]
-                    .contains('\t')
+                let tab_ctx = (self.para_tabs && p.text[lo..hi].contains('\t'))
                     .then(|| TabContext::new(self.text, f.font, f.size, spacing, &features));
                 // One level at a time: a run is shaped in the direction of its level.
                 let mut at = lo;
@@ -1436,21 +1518,39 @@ impl<T: TextSystem> InlineContext<'_, T> {
                             None => (chunk, false),
                         };
                         if !body.is_empty() {
-                            let shaped = self.shape_cached(
-                                run.item,
-                                body_at,
-                                body,
-                                (f.font, f.size),
-                                spacing,
-                                (level % 2 == 1, &features),
-                            );
-                            let width = non_negative(shaped.width);
+                            // A lone space (most often the one after a word) is shaped once
+                            // per item and direction: its shaping depends on nothing else.
+                            let memo = (body == " " && !run.small)
+                                .then(|| run.item * 2 + usize::from(level % 2 == 1));
+                            if memo.is_some() && spaces.is_empty() {
+                                spaces.resize(self.items.len() * 4, None);
+                            }
+                            let (glyphs, width) = match memo
+                                .and_then(|k| spaces.get(k).cloned().flatten())
+                            {
+                                Some(hit) => hit,
+                                None => {
+                                    let shaped = self.shape_cached(
+                                        run.item,
+                                        body_at,
+                                        body,
+                                        (f.font, f.size),
+                                        spacing,
+                                        (level % 2 == 1, &features),
+                                    );
+                                    if let Some(slot) = memo.and_then(|k| spaces.get_mut(k)) {
+                                        *slot = Some((PieceGlyphs::of_run(&shaped), shaped.width));
+                                    }
+                                    (shaped.glyphs.into(), shaped.width)
+                                }
+                            };
+                            let width = non_negative(width);
                             x = finite(x + width);
                             pieces.push(Piece {
                                 edge: Edge::None,
                                 item: run.item,
                                 text: PieceText::Para(body_at..body_at + body.len()),
-                                glyphs: shaped.glyphs,
+                                glyphs,
                                 width,
                                 small: run.small,
                                 hang,
@@ -1466,7 +1566,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                                 edge: Edge::None,
                                 item: run.item,
                                 text: PieceText::Fixed("\t"),
-                                glyphs: vec![ctx.glyph(width)],
+                                glyphs: PieceGlyphs::One(ctx.glyph(width)),
                                 width,
                                 small: false,
                                 hang,
@@ -1482,6 +1582,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         for &(offset, item, open) in &marks[next_mark..] {
             pieces.push(self.edge_piece(item, open, offset));
         }
+        self.space_runs = spaces;
         pieces
     }
 
@@ -1560,7 +1661,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             edge: if open { Edge::Open } else { Edge::Close },
             item,
             text: PieceText::Fixed(""),
-            glyphs: Vec::new(),
+            glyphs: PieceGlyphs::default(),
             width,
             small: false,
             hang: false,
@@ -1959,9 +2060,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
             }
             !p.hang || !trailing || p.keep
         });
-        let mut carried = Vec::new();
+        // The returned line reuses the buffer of an earlier one.
+        let mut carried = std::mem::take(&mut self.line_spare);
         if carry && let Some(k) = pieces.iter().rposition(|p| p.edge != Edge::Open) {
-            carried = pieces.split_off(k + 1);
+            carried.extend(pieces.drain(k + 1..));
         }
         // The start edge of a `position: relative` element that moves to the next line still
         // has a (zero-width) fragment here: the first one of its containing block.
@@ -2103,8 +2205,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     RunText::Owned(joined)
                 }
             };
-            runs.push((item, text, glyphs, width, small, level));
+            runs.push((item, text, glyphs.into(), width, small, level));
         }
+        pieces.clear();
+        self.line_spare = pieces;
         let content_width = non_negative(finite(
             runs.iter().map(|r| r.3).sum::<f32>() + clone_start + clone_end - hanging,
         ));
@@ -2325,7 +2429,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 },
                 color: style.color,
                 origin: Point { x: pen, y: base },
-                glyphs: glyphs.into(),
+                glyphs: glyphs.into_shared(),
                 width,
                 decorations,
                 shadows: style.text_shadow.clone(),
@@ -2533,7 +2637,7 @@ fn inline_outline(s: &ComputedStyle) -> Option<crate::InlineOutline> {
 }
 
 /// A merged run of a line: `(item, text, glyphs, width, small capitals, bidi level)`.
-type LineRun = (usize, RunText, Vec<ShapedGlyph>, f32, bool, u8);
+type LineRun = (usize, RunText, PieceGlyphs, f32, bool, u8);
 
 /// The text of a [`LineRun`]: that of its only piece, or of several pieces that are not one range
 /// of the paragraph, joined.
@@ -2833,6 +2937,9 @@ fn justify(pieces: &mut [Piece], para: &str, avail: f32) {
         .iter()
         .map(|p| {
             let text = p.text.get(para).as_bytes();
+            if !may_justify(p, text) {
+                return 0;
+            }
             (0..p.glyphs.len())
                 .filter(|&i| justify_slot(p, text, i))
                 .count()
@@ -2845,15 +2952,23 @@ fn justify(pieces: &mut [Piece], para: &str, avail: f32) {
     for p in pieces.iter_mut() {
         let text = p.text.get(para).as_bytes();
         let mut slots = 0usize;
-        for i in 0..p.glyphs.len() {
-            if justify_slot(p, text, i) {
-                let g = &mut p.glyphs[i];
-                g.x_advance = finite(g.x_advance + extra);
-                slots += 1;
+        if may_justify(p, text) {
+            for i in 0..p.glyphs.len() {
+                if justify_slot(p, text, i) {
+                    let g = &mut p.glyphs[i];
+                    g.x_advance = finite(g.x_advance + extra);
+                    slots += 1;
+                }
             }
         }
         p.width = finite(p.width + extra * slots as f32);
     }
+}
+
+/// Whether piece `p` with text `text` can have a [`justify_slot`] at all: it does not hang and
+/// its text holds the first byte of U+0020 or U+00A0.
+fn may_justify(p: &Piece, text: &[u8]) -> bool {
+    !p.hung && text.iter().any(|&b| b == b' ' || b == 0xC2)
 }
 
 /// Whether glyph `i` of `p` takes the extra space of a separator cluster in [`justify`]: it is
@@ -2910,9 +3025,11 @@ fn insert_hyphen(line: &mut Vec<Piece>, h: Piece) {
 pub(crate) fn break_cuts<T: TextSystem>(text: &T, p: &Paragraph) -> Vec<(usize, bool)> {
     let _t = crate::timing::scope(crate::timing::Stage::LineBreaking);
     let len = p.text.len();
-    let mut cuts: Vec<(usize, bool)> = Vec::new();
+    let opportunities = text.break_opportunities(&p.text);
+    // One cut per opportunity at most, and the paragraph end.
+    let mut cuts: Vec<(usize, bool)> = Vec::with_capacity(opportunities.len() + 1);
     let mut runs = RunCursor::new(&p.runs);
-    for bo in text.break_opportunities(&p.text) {
+    for bo in opportunities {
         let o = bo.offset;
         if o == 0 || o >= len || !p.text.is_char_boundary(o) {
             continue;

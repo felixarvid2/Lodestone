@@ -368,6 +368,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             engine: self,
             items,
             fonts: vec![None; items.len()],
+            space_widths: Vec::new(),
             open: Vec::new(),
         };
         let mut out = Intrinsic::default();
@@ -432,6 +433,9 @@ struct Measure<'a, 'b, T> {
     engine: &'a BlockLayout<'b, T>,
     items: &'a [InlineItem],
     fonts: Vec<Option<(FontId, f32)>>,
+    /// The width of a lone space by `item * 2 + small capitals`, measured once per item (empty
+    /// until the first; see [`Measure::text_widths`]).
+    space_widths: Vec<Option<f32>>,
     /// `Open` items whose `Close` has not been measured yet.
     open: Vec<usize>,
 }
@@ -530,8 +534,16 @@ impl<T: TextSystem> Measure<'_, '_, T> {
         if run.small {
             size *= SMALL_CAPS_SCALE;
         }
-        let width = match p.text.get(lo..hi) {
-            Some(slice) => {
+        // A lone space (most often the one after a word) measures the same wherever it is.
+        let space =
+            (p.text.get(lo..hi) == Some(" ")).then(|| run.item * 2 + usize::from(run.small));
+        if space.is_some() && self.space_widths.is_empty() {
+            self.space_widths.resize(self.items.len() * 2, None);
+        }
+        let known = space.and_then(|k| self.space_widths.get(k).copied().flatten());
+        let width = match (known, p.text.get(lo..hi)) {
+            (Some(w), _) => w,
+            (None, Some(slice)) => {
                 let spacing = (style.letter_spacing, style.word_spacing);
                 // Tabs depend on where they fall on the line.
                 tabbed_width(
@@ -544,8 +556,11 @@ impl<T: TextSystem> Measure<'_, '_, T> {
                     &style.font_features(),
                 )
             }
-            None => 0.0,
+            (None, None) => 0.0,
         };
+        if let Some(slot) = space.and_then(|k| self.space_widths.get_mut(k)) {
+            *slot = Some(width);
+        }
         // `overflow-wrap: anywhere` (and `word-break: break-word`) add soft wrap
         // opportunities between clusters, so the run's min-content contribution
         // is its widest cluster; `break-word` does not count (CSS Text 3 §5.5).
