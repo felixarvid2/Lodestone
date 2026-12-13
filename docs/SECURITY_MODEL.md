@@ -391,6 +391,12 @@ In place or being built:
     spacing and direction equal the ones being shaped, so a stale entry cannot change output.
     A slice of more than 65 535 bytes or glyphs, a glyph with an offset or a cluster beyond 65 535
     is not stored. The cache is dropped with the page (a rebuild starts empty).
+  - Top-level pages also retain up to 512 normal-flow text blocks and at most 8 MiB
+    estimated owned data for reuse. Each text input is at most 16 KiB. Entries share
+    reference-counted style data with the page. Unused entries are evicted after
+    each layout pass and a font-context change starts a fresh cache. Reuse requires
+    equal node generations, styles, placement inputs and text. A hit charges the same
+    block work as a fresh layout to preserve the flex and grid work limits.
 - `file:` access (**Implemented**):
   - Off by default (`EngineConfig::allow_file_urls`). The shell enables it because it is a local
     test host.
@@ -673,8 +679,8 @@ Known limits of these controls:
   selection, an image document's `<img>`) and the last 4096 (`EDITOR_KEEP`) nodes the `DomEditor`
   created or detached, so an embedder's handle stays usable for a while; older handles read as
   absent. Collection never runs while mutation records are unread.
-- Entries of `LayoutCache` are verified by text equality, so keeping the cache across mutation
-  flushes cannot show stale text; it stays bounded by the same 64 MiB cap.
+- The 64 MiB shaping cache and separate block cache check text equality on every hit.
+  The mutation log helps eviction. A missed invalidation cannot return stale text.
 - `View::pump` and `View::render` do the rendering update on the caller's thread; the waker is
   called from the thread that queued the work and must only schedule a pump.
 

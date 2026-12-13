@@ -418,10 +418,34 @@ untrusted content.
 | 4 (**done**) | `NodeId { index, gen }`, free list, checked `get`, generation-tagged `StyledDocument`; `Document::collect()` with engine pins | Stale id after free reads `None`; reused slot never shows the old style; collection keeps pinned components. Done, see "As built (step 4)" below |
 | 5 (**done**) | Parent-relative layout coordinates (contract change) | Reftests byte-identical; layout tests ported. Done, see "As built (step 5)" below: all 21 demo pages in `lode-shell/.github/pages/demo` byte-identical with `--png` (three renderings each, base commit against this change), reftests and pixel tests unchanged, layout tests assert the same geometry through `LayoutTree::into_absolute`, `lode-fuzz pipeline` clean |
 | 6 (**done**, relayout still full) | Incremental restyle with change kinds; paint-only fast path skips layout | Differential test: random mutation sequences, incremental styles equal full restyle. Done: `lode_css::restyle` (below, "As built (step 6)"); incremental for attribute, class, id, `style`, state, text and child changes whenever the sheets allow it; a block's `background-color` change skips layout; every other change relays out the whole document, and sheet changes, `@scope`, container queries, `::first-line`, unanchored `:has()` and viewport changes restyle everything |
-| 7 | Box-tree reuse and per-box layout cache | Differential test against full layout (boxes and display list equal) |
+| 7 (**partial**) | Reuse unchanged plain text blocks with identical placement and inputs. General subtree reuse remains open. | Compare boxes and display lists after random mutations (see below) |
 | 8 (phase 7) | `lode-js` on Boa: wrappers, pins, weak map, event loop, forced layout | Evaluation report; GC tests for wrapper identity and detached-tree collection |
 
 Steps 1 to 3 pay off in phase 6 already. Step 5 must precede step 7.
+
+### Step 7, first supported case
+
+A top-level page uses `LayoutCache::with_block_reuse`. Box generation and ancestor
+flow still run. At the point where a parent would lay out a normal-flow block with
+one text item, `block_cache.rs` compares the block id and tree order, text node id
+and contents, both computed styles, containing block, vertical position, adjoining
+edges and incoming collapsed margin. The ids include their generations. The font
+context stays fixed for the lifetime of the cache.
+
+A match reuses the block geometry, lines, baselines, outgoing margin and collapse
+state, and charges the same work to the flex/grid limits. The copy is made before
+relative placement and the usual conversion to parent-relative coordinates. A
+later selection, find highlight or scroll cannot mutate a cached entry. A moved
+block is laid out again to preserve floating-point rounding. Floats in the current
+formatting context, mixed inline content, generated text, out-of-flow descendants,
+first-line styling, multicolumn layout and oversized inputs take the regular path.
+
+`lodestone/src/incremental_layout.rs` compares the complete tree and display list
+to an uncached pass after each of 160 deterministic edits and resizes. It also
+checks a geometry read during a script turn. `lode-layout/src/tests/block_reuse.rs`
+covers movement, memory caps and fallback cases. `DebugCounters::reused_text_blocks`
+records hits during mutation flushes. Remaining work includes skipping box generation,
+reusing whole nested subtrees and reusing blocks whose position changed.
 
 ## 6. Risks
 

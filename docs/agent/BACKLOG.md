@@ -2272,6 +2272,10 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   relayout only dirty subtrees using the parent-relative coordinates of step 5, and keep unchanged
   boxes, with a test harness that compares incremental and full layout after random mutations.
   Needed before script-driven pages are fast.
+  Partial: `lode-layout/src/block_cache.rs` reuses unchanged single-text blocks in normal
+  flow when the placement is identical. `lodestone/src/incremental_layout.rs` checks
+  layout and display list equality after 160 edits and resizes. General dirty-subtree
+  layout, box generation reuse and re-placement remain open.
 - [ ] (claude session) Ferrite integration opt-in (phase H, decision D14; needs the owner's
   approval before it starts): a Ferrite build option that renders pages with Lodestone instead of
   CEF for an allow-list of URLs, scripting off. Ferrite keeps CEF as the default.

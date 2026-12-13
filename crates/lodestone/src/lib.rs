@@ -102,6 +102,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 mod dirty;
+#[cfg(test)]
+mod incremental_layout;
 mod net;
 use dirty::DirtySet;
 pub use lode_js::dom::storage::{StorageChange, StorageError};
@@ -892,8 +894,7 @@ struct Page {
     nav: Option<NavigationId>,
     /// Sheets the resource policy blocked while the page was built, reported by the commit.
     blocked_at_build: Vec<Url>,
-    /// Shaped text kept across relayouts of this document (a resize); dropped with the page, so
-    /// a rebuild starts empty.
+    /// Shaped text and reusable normal-flow blocks. Dropped on rebuild or font changes.
     layout_cache: lode_layout::LayoutCache,
     display_list: lode_paint::DisplayList,
     /// Spatial index of `display_list`, rebuilt with it.
@@ -1358,6 +1359,8 @@ pub struct DebugCounters {
     pub restyles: u64,
     /// Layout runs (after a restyle, or alone when only text changed).
     pub relayouts: u64,
+    /// Unchanged plain text blocks reused during mutation-triggered layouts.
+    pub reused_text_blocks: u64,
     /// Incremental restyles (see `lode_css::restyle`): only what the mutations can have changed
     /// was recomputed. A flush that falls back to a full restyle counts in `restyles` instead.
     pub incremental_restyles: u64,
@@ -1901,7 +1904,7 @@ impl View {
                 self.viewport.style_viewport(),
                 &page.styles.used_font_families(),
             ) {
-                page.layout_cache = lode_layout::LayoutCache::new();
+                page.layout_cache = lode_layout::LayoutCache::with_block_reuse();
                 (page.styles, page.layout, _, _) = style_and_layout(
                     &page.document,
                     &sheets,
@@ -2335,7 +2338,7 @@ impl View {
             }
         }
         if arrived && let Some(page) = &mut self.page {
-            page.layout_cache = lode_layout::LayoutCache::new();
+            page.layout_cache = lode_layout::LayoutCache::with_block_reuse();
             // `ch` and `ex` come from the font, so the styles change with it too.
             page.dirty.restyle_all();
         }
@@ -3073,7 +3076,7 @@ impl View {
             (Some(font_net), referrer_policy),
         );
         // A new document starts with an empty cache: nothing is kept across a rebuild.
-        let mut layout_cache = lode_layout::LayoutCache::new();
+        let mut layout_cache = lode_layout::LayoutCache::with_block_reuse();
         let (mut styles, mut layout, _, _) = style_and_layout(
             &document,
             &sheets,
@@ -3090,7 +3093,7 @@ impl View {
             self.viewport.style_viewport(),
             &styles.used_font_families(),
         ) {
-            layout_cache = lode_layout::LayoutCache::new();
+            layout_cache = lode_layout::LayoutCache::with_block_reuse();
             (styles, layout, _, _) = style_and_layout(
                 &document,
                 &sheets,
@@ -3201,11 +3204,9 @@ impl View {
     /// nothing changed. `notify` queues `FrameInvalidated` (not wanted when the caller renders
     /// right after).
     ///
-    /// There is no incremental restyle yet (step 6): any style bit restyles the whole document.
-    /// A change that only touches text keeps the styles and runs layout alone. The layout cache is
-    /// kept: its entries are verified by text equality (see [`lode_layout::LayoutCache`]), so a
-    /// stale one can never be used; only the entries of nodes whose text changed are dropped,
-    /// to free their memory.
+    /// A flush can restyle incrementally, patch paint or reuse exact text blocks.
+    /// The layout cache verifies inputs independently of the mutation log (see
+    /// [`lode_layout::LayoutCache`]).
     /// Frees the detached nodes nothing keeps (`Document::collect_keeping`), at the end of a
     /// rendering update: the dirty set is empty, the layout matches the tree and no pass runs.
     /// The engine keeps what it holds an id of across updates: the pointer's targets, the
@@ -3502,7 +3503,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
                 &page.styles.used_font_families(),
             )
         {
-            page.layout_cache = lode_layout::LayoutCache::new();
+            page.layout_cache = lode_layout::LayoutCache::with_block_reuse();
             full = true;
         }
     }
@@ -3522,7 +3523,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             env.viewport.style_viewport(),
             &page.styles.used_font_families(),
         ) {
-            page.layout_cache = lode_layout::LayoutCache::new();
+            page.layout_cache = lode_layout::LayoutCache::with_block_reuse();
             (page.styles, page.layout, _, _) = style_and_layout(
                 &page.document,
                 &sheets,
@@ -3535,6 +3536,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
         }
         env.counters.restyles += 1;
     } else {
+        let before = page.layout_cache.reused_blocks();
         page.layout = lode_layout::layout_with_images(
             &page.document,
             &page.styles,
@@ -3544,6 +3546,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             &page.images.by_node,
         )
         .0;
+        env.counters.reused_text_blocks += page.layout_cache.reused_blocks() - before;
     }
     env.counters.relayouts += 1;
     images::load_backgrounds(&mut page.images, &page.layout);
