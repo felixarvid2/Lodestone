@@ -87,6 +87,50 @@ fn normal_is_one_em_of_the_container_font() {
     assert_eq!(bounds(&f, RED), Some((100, 199, 70, 79)));
 }
 
+/// Three 100px rows ending at 100, 70 and 40; the last item is 10px wide and red.
+fn fourth_rows(tolerance: &str) -> String {
+    format!(
+        "<div style='display:grid-lanes;{tolerance}\
+         width:300px;grid-template-rows:repeat(3,100px)'>\
+         <div style='width:100px;height:100px'></div>\
+         <div style='width:70px;height:70px'></div>\
+         <div style='width:40px;height:40px'></div>\
+         <div style='width:10px;height:10px;background:#f00'></div></div>"
+    )
+}
+
+#[test]
+fn row_lanes_read_the_fit_tolerance() {
+    // The runs end at 100, 70 and 40 and the cursor is past the last row: with a 35px
+    // tolerance the 70 and 40 rows tie, so the 70 row wins.
+    let f = render(&fourth_rows("fit-tolerance:35px;"), 320);
+    assert_eq!(bounds(&f, RED), Some((70, 79, 100, 109)));
+    // A tolerance of 0 leaves only the lowest row (40).
+    let f = render(&fourth_rows("fit-tolerance:0px;"), 320);
+    assert_eq!(bounds(&f, RED), Some((40, 49, 200, 209)));
+}
+
+#[test]
+fn row_lanes_dense_pack_into_a_skipped_space() {
+    // The spanning item leaves row 2 open up to 100, and the last item's normal run is
+    // 200 (after it): `dense` packs it into the skipped space instead.
+    let html = |dense: &str| {
+        format!(
+            "<div style='display:grid-lanes;{dense}width:300px;\
+             grid-template-rows:repeat(2,100px)'>\
+             <div style='width:100px;height:40px'></div>\
+             <div style='width:100px;height:20px;background:#f00;grid-row:span 2'></div>\
+             <div style='width:100px;height:10px;background:#00f'></div></div>"
+        )
+    };
+    let f = render(&html("grid-auto-flow:dense;"), 200);
+    assert_eq!(bounds(&f, RED), Some((100, 199, 0, 19)));
+    assert_eq!(bounds(&f, BLUE), Some((0, 99, 100, 109)));
+    // Without `dense` the item stacks after the spanning item in row 1, at 200.
+    let f = render(&html(""), 200);
+    assert_eq!(bounds(&f, BLUE), Some((200, 299, 0, 9)));
+}
+
 #[test]
 fn flow_start_follows_the_fill_direction() {
     // Two 100px lanes and a 40px and a 10px item in an 100px block. With `fill-reverse`

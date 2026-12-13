@@ -1945,11 +1945,21 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   spans, the updated box/float/direction tests) and a `lodestone` e2e test. Not yet: the
   stacking-axis distribution (`justify-content`), item alignment (`align-items` /
   `justify-items` / self), `fit-tolerance`, `dense`, `fill-reverse`, baselines, out-of-flow
-  static positions and percentage rows (parts 5d-3b to 5d-3d below).
-- [ ] Follow-ups from wave 40, part 5d-3b: `fit-tolerance` and `dense` in row lanes. Reads
+  static positions and percentage rows (parts 5d-3c and 5d-3d below).
+- [x] Follow-ups from wave 40, part 5d-3b: `fit-tolerance` and `dense` in row lanes. Reads
   `fit-tolerance` like column lanes (runs within the tolerance of the lowest position tie) and
   `grid-auto-flow: dense` packs an item into a skipped row-run space (the `Opening` machinery
   of the stacking axis, mirrored: openings of every lane row along the inline axis).
+  Done (wave 53): row lanes read `fit-tolerance` (`lanes_tolerance` takes the grid-axis content
+  size as its base, the block-axis height in row lanes) and `grid-auto-flow: dense` packs an
+  auto item into a skipped space of its rows through `lanes_dense` (the `Opening` of every row
+  along the inline axis, `col_gap` between the items, the cursor rewound after a dense item,
+  the last opening of every lane reaching the furthest item end); the `Opening` field
+  `above` is now `before` as it names the item at the start of the stacking axis. Tests:
+  seven new unit cases in `crates/lode-layout/src/tests/grid_lanes.rs` (tolerance in px, of
+  the content height, `normal` and `infinite`; dense into a skipped space, not the open end
+  of a lane, and bounded over 10 000 rows) and two end-to-end cases in
+  `crates/lodestone/tests/grid_lanes.rs` through parse, cascade and paint.
 - [ ] Follow-ups from wave 40, part 5d-3c: row lanes item alignment (`align-items` /
   `align-self` in the lanes, `justify-items` / `justify-self` and `flow-start` / `flow-end`
   in the stacking axis). Targets `alignment/row-justify-items-009`.

@@ -155,8 +155,10 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   stacking, `track-reverse`, `fill-reverse`, `align-content`, `justify-items` / `justify-self` in the
   lane and `align-items` / `align-self` in the stacking axis (each item's opening below it is its
   alignment space, so `stretch` grows over it), with `flow-start` / `flow-end`; an out-of-flow child's
-  static position is the content box start of the stacking axis, not moved by `align-content`; row
-  lanes lay out as a block container). `stretch` and `stretch()` size the
+  static position is the content box start of the stacking axis, not moved by `align-content`; in row
+  lanes the runs tie within the `fit-tolerance` and `dense` packs into a skipped space too, but
+  `fill-reverse` and stacking-axis alignment there, and lane sizing from the final placement, are not
+  supported; a row lanes container with `grid-template-rows: subgrid` lays out as a block container). `stretch` and `stretch()` size the
   block axis (`height`, `min-height`, `max-height`, also through `block-size`) but not the inline
   axis (`width: stretch` and `width: stretch()` are invalid). `@media`
   has no `scripting`, `update` or `display-mode` features. See the roadmap for the full list.
