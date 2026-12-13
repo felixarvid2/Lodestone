@@ -1620,12 +1620,24 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let s = &b.abs[i].node.style;
             // The static position rectangle is the content box (CSS Grid 1 §9.2, CSS Box
             // Alignment 3 §6.4); a right-to-left container keeps the start edge.
-            let x = if b.style.direction == lode_css::Direction::Rtl {
+            let mut x = if b.style.direction == lode_css::Direction::Rtl {
                 0.0
             } else {
                 StaticAlign::fraction(s.justify_self.unwrap_or(b.style.justify_items))
             };
-            let y = StaticAlign::fraction(s.align_self.unwrap_or(b.style.align_items));
+            let mut y = StaticAlign::fraction(s.align_self.unwrap_or(b.style.align_items));
+            // A `grid-lanes` container puts its out-of-flow children at the start of its
+            // placement direction (CSS Grid 3 §abspos), which `track-reverse` runs from the
+            // end of the lanes axis: the block axis in row lanes, the inline axis in column
+            // lanes (an `rtl` container keeps the left edge, which is also the inline end).
+            if b.style.grid_lanes_direction.track_reverse {
+                if b.style.is_row_lanes() {
+                    y = 1.0 - y;
+                } else if b.style.is_column_lanes() && b.style.direction != lode_css::Direction::Rtl
+                {
+                    x = 1.0 - x;
+                }
+            }
             a.aligned(StaticAlign {
                 rect: content,
                 x,

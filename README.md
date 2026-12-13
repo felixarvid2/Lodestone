@@ -168,12 +168,15 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   stacking, `track-reverse`, `fill-reverse`, `align-content`, `justify-items` / `justify-self` in the
   lane and `align-items` / `align-self` in the stacking axis (each item's opening below it is its
   alignment space, so `stretch` grows over it), with `flow-start` / `flow-end`; an out-of-flow child's
-  static position is the content box start of the stacking axis, not moved by `align-content`; in row
+  static position is the content box start of the stacking axis, not moved by `align-content` (with
+  `track-reverse` it is the end of the lanes axis instead); in row
   lanes the runs tie within the `fit-tolerance`, `dense` packs into a skipped space, `fill-reverse`
   mirrors the items from the inline end, `align-items` / `align-self` align an item in the rows it
-  spans and `justify-items` / `justify-self` in the stacking axis (the opening after it, the last one
-  reaching the inline content end), but an item's percentage height, `justify-content`, `baseline` and
-  stacking-axis `stretch` there, and lane sizing from the final placement, are not supported; a row
+  spans (`first baseline` shares the baseline of its start lane) and `justify-items` /
+  `justify-self` in the stacking axis (the opening after it, the last one
+  reaching the inline content end), but an item's percentage height, `justify-content` and
+  stacking-axis `stretch` there, `last baseline`, and lane sizing from the final placement, are not
+  supported; a row
   lanes container with `grid-template-rows: subgrid` lays out as a block container). `stretch` and `stretch()` size the
   block axis (`height`, `min-height`, `max-height`, also through `block-size`) but not the inline
   axis (`width: stretch` and `width: stretch()` are invalid). `@media`

@@ -78,7 +78,9 @@
 //! `align-content` distributes them, and `fill-reverse` stacks the items from the inline end.
 //! `justify-items` / `justify-self` move an item through the [`Opening`] after it (the
 //! smallest over its lanes), and `align-items` / `align-self` align it in its rows, where
-//! `stretch` grows an auto height over them. The intrinsic inline size is the widest lane run.
+//! `stretch` grows an auto height over them and `baseline` shares the first baseline of its
+//! start lane ([`row_lanes_baselines`]), which shifts the item down by the largest baseline
+//! offset of the lane. The intrinsic inline size is the widest lane run.
 //!
 //! Deviations (each deliberate and bounded):
 //! - `justify-content` / `align-content`: `left` / `right` and the `safe` / `unsafe` keywords
@@ -112,9 +114,13 @@
 //!   align an item in the lanes and `justify-items` / `justify-self` in the stacking axis
 //!   (see [`Opening`]), and the intrinsic inline size is the widest lane run. In row lanes an
 //!   item's percentage height stays auto (the item is laid out at its measured height, not at
-//!   its area's), `justify-content` in the stacking axis and `baseline` in the lanes act as
-//!   `start` (no baseline sharing there), and `stretch` in the stacking axis acts as its
-//!   start. The
+//!   its area's), `justify-content` in the stacking axis acts as `start`, and `stretch` in
+//!   the stacking axis acts as its start. First-baseline sharing in row lanes groups the
+//!   items of a start lane (a spanning item joins the group of the smallest lane it spans;
+//!   an item without a baseline uses the bottom of its border box, and an item with an auto
+//!   block margin leaves the group), and a member only ever shifts down. The group's shift
+//!   grows the lane's contributions, but the group's extra space is not modelled as a
+//!   separate §11.5 pass. The
 //!   tracks of an auto repeat (and every other
 //!   track of the same list) must be fixed sizes, as in the grammar. In the intrinsic sizing of
 //!   an `inline-grid` and without a definite container size an auto repeat counts once.
@@ -157,7 +163,11 @@
 //! - Out-of-flow children (`position: absolute | fixed`) are not items. Their static position
 //!   rectangle is the content box, aligned by `justify-self` / `align-self` (Box Alignment 3
 //!   §6.4; `normal`, `stretch` and `baseline` act as `start`, and there is no horizontal
-//!   alignment in an `rtl` grid). When the grid container is their containing block (it is
+//!   alignment in an `rtl` grid). A `grid-lanes` container puts them at the start of its
+//!   placement direction (CSS Grid 3 §abspos): with `track-reverse` that is the end of its
+//!   lanes axis (the block end in row lanes, the inline end in column lanes, which an `rtl`
+//!   container keeps the left edge of), so that axis of the static position is mirrored.
+//!   When the grid container is their containing block (it is
 //!   positioned) it is the grid area their lines name (§9.2: `auto`, lines outside the grid,
 //!   and grids with an `auto-fit` collapse use the padding edge; a line between tracks is in the
 //!   middle of the gutter); the writing mode is horizontal.
@@ -167,7 +177,8 @@
 //! - A stretched item (auto size, `stretch`) whose final height differs from its measured one is
 //!   laid out again; those re-layouts share the budget of [`crate::flex::MAX_FLEX_RELAYOUTS`] per
 //!   layout pass, after which only the box's content height is set.
-//! - The first baseline of a grid container is that of its first item in row-major order.
+//! - The first baseline of a grid container is that of its first item in row-major order; a
+//!   `grid-lanes` container has none (the block layer then uses its bottom edge).
 //!
 //! Per layout pass, [`MAX_GRID_TRACK_BUDGET`] tracks may be created by all grids together
 //! (afterwards [`FALLBACK_TRACKS`] per axis) and the stretch re-layouts may spend
@@ -2153,6 +2164,32 @@ fn lanes_align_shift(align: AlignItems, free: f32, fill_reverse: bool) -> f32 {
     }
 }
 
+/// First-baseline sharing of the items of a row lanes container (Box Alignment 3 §9.3, as in
+/// [`BlockLayout::grid_measure_items`]): every item with `align-self: baseline` and no auto
+/// block margins joins the group of its start lane (the smallest lane of its span), and is
+/// shifted down by the largest baseline offset of the group minus its own. The shift grows the
+/// item's lane contributions, so an auto lane is tall enough for the shifted item (§11.5
+/// "baseline-shared"). `row_items` are the items' own lane contributions, before the shift.
+fn row_lanes_baselines(items: &mut [GItem<'_>], row_items: &mut [SItem]) {
+    let lanes = items.iter().map(|i| i.area.row + 1).max().unwrap_or(0);
+    let mut group = vec![0.0f32; lanes];
+    for it in items.iter() {
+        if let Some(b) = it.base {
+            group[it.area.row] = group[it.area.row].max(b);
+        }
+    }
+    for (it, si) in items.iter_mut().zip(row_items.iter_mut()) {
+        let Some(b) = it.base else { continue };
+        let shift = non_negative(group[it.area.row] - b);
+        it.shift = shift;
+        it.row.min_content = finite(it.row.min_content + shift);
+        it.row.max_content = finite(it.row.max_content + shift);
+        it.row.minimum_auto = finite(it.row.minimum_auto + shift);
+        it.row.minimum_other = finite(it.row.minimum_other + shift);
+        si.c = it.row;
+    }
+}
+
 /// Where the `dense` packing of the item `item` at `top` (`needed` long along the stacking
 /// axis, gap included) goes instead of its normal placement (CSS Grid 3 §4.4): the first
 /// skipped space (a path of track openings it fits into, not the open end of a lane) whose
@@ -2908,12 +2945,25 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             it.natural = non_negative(size.height);
             it.row = row_contribution(&it.node.style, it.natural, it.pv, it.margin_sum(0, 2));
             it.measured = m;
+            // First-baseline sharing (Box Alignment 3 §9.3): an item with `align-self:
+            // baseline` and no auto block margins joins the group of its start lane. Without
+            // a baseline of its own it uses the bottom of its border box.
+            if it.align == AlignItems::Baseline
+                && it.margins[0].is_some()
+                && it.margins[2].is_some()
+            {
+                it.base = Some(
+                    size.baseline
+                        .map_or_else(|| finite(size.border_bottom), finite),
+                );
+            }
             row_items.push(SItem {
                 start: it.area.row,
                 span: it.area.rows,
                 c: it.row,
             });
         }
+        row_lanes_baselines(&mut items, &mut row_items);
         let stretch = stretches_rows(cs);
         let (row_sizes, height) = match area.height {
             Some(h) => {
@@ -3166,12 +3216,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     .is_some_and(|e| e.subgrid);
             let forced = (!sub).then(|| stretched_height(it, ah)).flatten();
             let content_h = forced.unwrap_or(it.natural);
-            let (oy, mt, mb) = align_axis(
+            let (mut oy, mt, mb) = align_axis(
                 it.align,
                 ah - (content_h + it.pv + it.margin_sum(0, 2)),
                 it.margins[0],
                 it.margins[2],
             );
+            // An item of a first-baseline sharing group is shifted down to the baseline of
+            // its start lane (§9.3), which its lane contributions already covered.
+            if it.base.is_some() {
+                oy = it.shift;
+            }
             let margin = crate::EdgeSizes {
                 top: mt,
                 right: it.margins[1].unwrap_or(0.0),
