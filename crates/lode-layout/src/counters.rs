@@ -70,6 +70,8 @@ pub(crate) struct Counters {
     dynamic_bytes: usize,
     /// The counter styles `counter()` and `counters()` format with.
     styles: Arc<CounterStyles>,
+    /// The name `list-item`, allocated once (see [`Counters::list_item`]).
+    list_item: Option<Arc<str>>,
 }
 
 const LIST_ITEM: &str = "list-item";
@@ -140,6 +142,14 @@ impl Counters {
         self.by_name.get_mut(name).and_then(|s| s.last_mut())
     }
 
+    /// The name of the `list-item` counter. Most elements do not touch it, so it is made on
+    /// first use, once per pass.
+    fn list_item(&mut self) -> Arc<str> {
+        self.list_item
+            .get_or_insert_with(|| Arc::from(LIST_ITEM))
+            .clone()
+    }
+
     /// Applies the counter properties of an element that generates a box, and returns the
     /// value of its `list-item` counter afterwards (the number of its marker).
     pub fn apply(
@@ -150,10 +160,10 @@ impl Counters {
         list: &ListInfo,
     ) -> i32 {
         let named = |ops: &[CounterOp]| ops.iter().any(|o| &*o.name == LIST_ITEM);
-        let list_item: Arc<str> = Arc::from(LIST_ITEM);
         if let Some((value, step)) = list.reset
             && !named(reset)
         {
+            let list_item = self.list_item();
             self.instantiate(&list_item, value, step);
         }
         for op in reset {
@@ -164,11 +174,11 @@ impl Counters {
                 c.value = c.value.saturating_add(op.value);
             }
         }
-        if list.item
-            && !named(increment)
-            && let Some(c) = self.innermost(&list_item)
-        {
-            c.value = c.value.saturating_add(c.step);
+        if list.item && !named(increment) {
+            let list_item = self.list_item();
+            if let Some(c) = self.innermost(&list_item) {
+                c.value = c.value.saturating_add(c.step);
+            }
         }
         for op in set {
             if let Some(c) = self.innermost(&op.name) {
@@ -177,11 +187,14 @@ impl Counters {
         }
         if let Some(v) = list.value
             && !named(set)
-            && let Some(c) = self.innermost(&list_item)
         {
-            c.value = v;
+            let list_item = self.list_item();
+            if let Some(c) = self.innermost(&list_item) {
+                c.value = v;
+            }
         }
         if list.item {
+            let list_item = self.list_item();
             self.innermost(&list_item).map_or(0, |c| c.value)
         } else {
             0
