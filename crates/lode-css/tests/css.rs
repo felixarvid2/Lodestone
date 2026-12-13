@@ -2179,7 +2179,7 @@ fn border_radius_shorthand_expansion() {
 fn border_radius_slash_syntax() {
     assert_eq!(
         radii_of("border-radius: 10px / 20px"),
-        [corner(lpx(10.0), lpx(20.0)); 4]
+        std::array::from_fn::<_, 4, _>(|_| corner(lpx(10.0), lpx(20.0)))
     );
     assert_eq!(
         radii_of("border-radius: 1px 2px 3px 4px / 5px 6px"),
@@ -2195,9 +2195,9 @@ fn border_radius_slash_syntax() {
     assert_eq!(
         radii_of("border-radius: 50%/10px 0"),
         [
-            corner(pct, lpx(10.0)),
-            corner(pct, lpx(0.0)),
-            corner(pct, lpx(10.0)),
+            corner(pct.clone(), lpx(10.0)),
+            corner(pct.clone(), lpx(0.0)),
+            corner(pct.clone(), lpx(10.0)),
             corner(pct, lpx(0.0)),
         ]
     );
@@ -2266,7 +2266,7 @@ fn border_radius_cascade_keywords_and_not_inherited() {
         st.get(parent).unwrap().border_radius
     );
     assert_eq!(st.get(initial).unwrap().border_radius, BorderRadius::ZERO);
-    let m = st.get(mixed).unwrap().border_radius;
+    let m = st.get(mixed).unwrap().border_radius.clone();
     assert_eq!(m.top_left, seven);
     assert_eq!(m.top_right, corner(lpx(1.0), lpx(2.0)));
     assert_eq!(m.bottom_right, corner(lpx(9.0), lpx(9.0)));
@@ -2347,7 +2347,7 @@ fn sibling_combinators_in_the_cascade() {
          li + li + li + li + li + li { margin-left: 5px } \
          li + li + li + li + li { margin-right: 6px }",
     );
-    let w = |i: usize| st.get(lis[i]).unwrap().width;
+    let w = |i: usize| st.get(lis[i]).unwrap().width.clone();
     assert_eq!(w(0), LengthPercentageAuto::Auto);
     assert!((1..6).all(|i| w(i) == px(1.0)));
     assert_eq!(st.get(lis[0]).unwrap().height, LengthPercentageAuto::Auto);
@@ -4369,9 +4369,15 @@ fn flex_properties_parse_and_compute() {
     );
     let px10 = FlexBasis::Size(LengthPercentage::Px(10.0));
     let f = one("flex: 3 4 10px");
-    assert_eq!((f.flex_grow, f.flex_shrink, f.flex_basis), (3.0, 4.0, px10));
+    assert_eq!(
+        (f.flex_grow, f.flex_shrink, f.flex_basis),
+        (3.0, 4.0, px10.clone())
+    );
     let f = one("flex: 10px");
-    assert_eq!((f.flex_grow, f.flex_shrink, f.flex_basis), (1.0, 1.0, px10));
+    assert_eq!(
+        (f.flex_grow, f.flex_shrink, f.flex_basis),
+        (1.0, 1.0, px10.clone())
+    );
     let f = one("flex: 10px 2");
     assert_eq!((f.flex_grow, f.flex_shrink, f.flex_basis), (2.0, 1.0, px10));
     let f = one("flex: 1 1 0");

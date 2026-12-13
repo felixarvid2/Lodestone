@@ -244,9 +244,9 @@ fn border_radius_rounds_the_content_edge() {
         vertical: lode_css::LengthPercentage::Px(10.0),
     };
     b.style.border_radius = lode_css::BorderRadius {
-        top_left: c,
-        top_right: c,
-        bottom_right: c,
+        top_left: c.clone(),
+        top_right: c.clone(),
+        bottom_right: c.clone(),
         bottom_left: c,
     };
     let list = build_display_list(&tree(b));

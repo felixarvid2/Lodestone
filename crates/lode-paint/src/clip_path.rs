@@ -49,11 +49,11 @@ fn clamp(v: f32) -> f32 {
     }
 }
 
-fn lp(v: LengthPercentage, basis: f32) -> f32 {
-    clamp(match v {
+fn lp(v: &LengthPercentage, basis: f32) -> f32 {
+    clamp(match *v {
         LengthPercentage::Px(p) => p,
         LengthPercentage::Percent(p) => p / 100.0 * basis,
-        LengthPercentage::Calc(c) => c.resolve(basis),
+        LengthPercentage::Calc(ref c) => c.resolve(basis),
     })
 }
 
@@ -69,7 +69,7 @@ fn reference_box(b: GeometryBox, d: &Dimensions) -> Rect {
 
 /// One `circle()` / `ellipse()` radius along an axis: `lo` and `hi` are the distances from the
 /// centre to the two sides of the box on that axis, `basis` the percentage basis.
-fn axis_radius(r: ShapeRadius, lo: f32, hi: f32, basis: f32) -> f32 {
+fn axis_radius(r: &ShapeRadius, lo: f32, hi: f32, basis: f32) -> f32 {
     let (lo, hi) = (lo.abs(), hi.abs());
     clamp(match r {
         ShapeRadius::Length(l) => lp(l, basis),
@@ -113,10 +113,10 @@ pub(crate) fn resolve(
             left: lt,
             radius,
         }) => {
-            let x0 = left + lp(*lt, w);
-            let y0 = top + lp(*t, h);
-            let x1 = right - lp(*rt, w);
-            let y1 = bottom - lp(*bt, h);
+            let x0 = left + lp(lt, w);
+            let y0 = top + lp(t, h);
+            let x1 = right - lp(rt, w);
+            let y1 = bottom - lp(bt, h);
             if !(x1 > x0 && y1 > y0) {
                 return empty;
             }
@@ -132,12 +132,12 @@ pub(crate) fn resolve(
             }
         }
         Some(BasicShape::Circle { radius, x, y }) => {
-            let (cx, cy) = (left + lp(*x, w), top + lp(*y, h));
+            let (cx, cy) = (left + lp(x, w), top + lp(y, h));
             // Percentages of a circle radius are of sqrt(w^2 + h^2) / sqrt(2) (Shapes 1 §3.1).
             let basis = ((f64::from(w).powi(2) + f64::from(h).powi(2)) / 2.0).sqrt() as f32;
             let sides = [cx - left, right - cx, cy - top, bottom - cy].map(f32::abs);
             let rad = match radius {
-                ShapeRadius::Length(l) => lp(*l, basis).max(0.0),
+                ShapeRadius::Length(l) => lp(l, basis).max(0.0),
                 ShapeRadius::ClosestSide => sides.iter().copied().fold(f32::MAX, f32::min),
                 ShapeRadius::FarthestSide => sides.iter().copied().fold(0.0, f32::max),
             };
@@ -149,20 +149,20 @@ pub(crate) fn resolve(
             }
         }
         Some(BasicShape::Ellipse { rx, ry, x, y }) => {
-            let (cx, cy) = (left + lp(*x, w), top + lp(*y, h));
+            let (cx, cy) = (left + lp(x, w), top + lp(y, h));
             ClipShape::Ellipse {
                 cx,
                 cy,
-                rx: axis_radius(*rx, cx - left, right - cx, w),
-                ry: axis_radius(*ry, cy - top, bottom - cy, h),
+                rx: axis_radius(rx, cx - left, right - cx, w),
+                ry: axis_radius(ry, cy - top, bottom - cy, h),
             }
         }
         Some(BasicShape::Polygon { evenodd, points }) => ClipShape::Polygon {
             points: points
                 .iter()
                 .map(|(px, py)| Point {
-                    x: left + lp(*px, w),
-                    y: top + lp(*py, h),
+                    x: left + lp(px, w),
+                    y: top + lp(py, h),
                 })
                 .collect(),
             evenodd: *evenodd,

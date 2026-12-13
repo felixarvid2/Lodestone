@@ -672,12 +672,12 @@ fn pick<T>(e: &mut Edges<T>, s: Side) -> &mut T {
     }
 }
 
-fn get<T: Copy>(e: &Edges<T>, s: Side) -> T {
+fn get<T: Clone>(e: &Edges<T>, s: Side) -> T {
     match s {
-        Side::Top => e.top,
-        Side::Right => e.right,
-        Side::Bottom => e.bottom,
-        Side::Left => e.left,
+        Side::Top => e.top.clone(),
+        Side::Right => e.right.clone(),
+        Side::Bottom => e.bottom.clone(),
+        Side::Left => e.left.clone(),
     }
 }
 
@@ -771,7 +771,7 @@ fn resolve_lp(v: &Lp, ctx: &Ctx) -> LengthPercentage {
         Lp::Calc(c) => match resolve_calc(c, ctx) {
             Resolved::Px(p) => LengthPercentage::Px(p),
             Resolved::Percent(p) => LengthPercentage::Percent(p),
-            Resolved::Calc(c) => LengthPercentage::Calc(c),
+            Resolved::Calc(c) => LengthPercentage::calc(c),
         },
     }
 }
@@ -808,7 +808,7 @@ fn compute_border_image(
         _ => {}
     }
     match act(cascaded, Prop::BorderImageWidth) {
-        Act::Inherit => b.width = parent.border_image.width,
+        Act::Inherit => b.width = parent.border_image.width.clone(),
         Act::Value(Value::BorderImageWidth(v)) => {
             b.width = v.each_ref().map(|w| match w {
                 SpecWidth::Number(n) => BorderImageWidth::Number(clamp_non_negative(*n)),
@@ -1008,7 +1008,7 @@ fn resolve_lpa(v: &Lpa, ctx: &Ctx) -> LengthPercentageAuto {
         Lpa::Calc(c) => match resolve_calc(c, ctx) {
             Resolved::Px(p) => LengthPercentageAuto::Px(p),
             Resolved::Percent(p) => LengthPercentageAuto::Percent(p),
-            Resolved::Calc(c) => LengthPercentageAuto::Calc(c),
+            Resolved::Calc(c) => LengthPercentageAuto::calc(c),
         },
         Lpa::Auto => LengthPercentageAuto::Auto,
     }
@@ -1420,15 +1420,15 @@ fn compute_element_into(
         Act::Value(_) => parent.empty_cells,
     };
     s.text_indent = match act(cascaded, Prop::TextIndent) {
-        Act::Inherit => parent.text_indent,
+        Act::Inherit => parent.text_indent.clone(),
         Act::Initial => LengthPercentage::Px(0.0),
         Act::Value(Value::Lp(v)) => resolve_lp(v, &ctx),
-        Act::Value(_) => parent.text_indent,
+        Act::Value(_) => parent.text_indent.clone(),
     };
     s.vertical_align = match act(cascaded, Prop::VerticalAlign) {
-        Act::Inherit => parent.vertical_align,
+        Act::Inherit => parent.vertical_align.clone(),
         Act::Initial => VerticalAlign::Baseline,
-        Act::Value(Value::VerticalAlign(v)) => *v,
+        Act::Value(Value::VerticalAlign(v)) => v.clone(),
         Act::Value(Value::Lp(v)) => VerticalAlign::Length(resolve_lp(v, &ctx)),
         Act::Value(_) => VerticalAlign::Baseline,
     };
@@ -1603,7 +1603,7 @@ fn compute_element_into(
         Act::Value(_) => 1.0,
     };
     s.flex_basis = match act(cascaded, Prop::FlexBasis) {
-        Act::Inherit => parent.flex_basis,
+        Act::Inherit => parent.flex_basis.clone(),
         Act::Initial => FlexBasis::Auto,
         Act::Value(Value::FlexBasis(None)) => FlexBasis::Content,
         Act::Value(Value::FlexBasis(Some(v))) => match resolve_lpa(v, &ctx) {
@@ -1624,8 +1624,12 @@ fn compute_element_into(
         Act::Value(Value::AlignContent(v)) => *v,
         Act::Initial | Act::Value(_) => AlignContent::Stretch,
     };
-    s.row_gap = gap_value(act(cascaded, Prop::RowGap), parent.row_gap, &ctx);
-    s.column_gap = gap_value(act(cascaded, Prop::ColumnGap), parent.column_gap, &ctx);
+    s.row_gap = gap_value(act(cascaded, Prop::RowGap), parent.row_gap.clone(), &ctx);
+    s.column_gap = gap_value(
+        act(cascaded, Prop::ColumnGap),
+        parent.column_gap.clone(),
+        &ctx,
+    );
     s.column_count = match act(cascaded, Prop::ColumnCount) {
         Act::Inherit => parent.column_count,
         Act::Value(Value::ColumnCount(v)) => *v,
@@ -1706,7 +1710,7 @@ fn compute_element_into(
         Act::Initial | Act::Value(_) => GridLanesDirection::default(),
     };
     s.fit_tolerance = match act(cascaded, Prop::FitTolerance) {
-        Act::Inherit => parent.fit_tolerance,
+        Act::Inherit => parent.fit_tolerance.clone(),
         Act::Value(Value::FitTolerance(v)) => match v {
             crate::properties::SpecFitTolerance::Normal => FitTolerance::Normal,
             crate::properties::SpecFitTolerance::Infinite => FitTolerance::Infinite,
@@ -1981,13 +1985,13 @@ fn compute_element_into(
         .collect();
 
     (s.width, s.size_keywords.width) = match act(cascaded, Prop::Width) {
-        Act::Inherit => (parent.width, parent.size_keywords.width),
+        Act::Inherit => (parent.width.clone(), parent.size_keywords.width.clone()),
         Act::Value(Value::Lpa(v)) => (resolve_lpa(v, &ctx), SizeKeyword::None),
         Act::Value(Value::Size(k)) => (LengthPercentageAuto::Auto, resolve_size_kw(k, &ctx)),
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
     (s.height, s.size_keywords.height) = match act(cascaded, Prop::Height) {
-        Act::Inherit => (parent.height, parent.size_keywords.height),
+        Act::Inherit => (parent.height.clone(), parent.size_keywords.height.clone()),
         Act::Initial => (LengthPercentageAuto::Auto, SizeKeyword::None),
         Act::Value(Value::Lpa(v)) => (resolve_lpa(v, &ctx), SizeKeyword::None),
         // Every keyword is stored on the block axis; the block flow applies it once the
@@ -1997,26 +2001,38 @@ fn compute_element_into(
     };
 
     (s.min_width, s.size_keywords.min_width) = match act(cascaded, Prop::MinWidth) {
-        Act::Inherit => (parent.min_width, parent.size_keywords.min_width),
+        Act::Inherit => (
+            parent.min_width.clone(),
+            parent.size_keywords.min_width.clone(),
+        ),
         Act::Value(Value::Lpa(v)) => (resolve_lpa(v, &ctx), SizeKeyword::None),
         Act::Value(Value::Size(k)) => (LengthPercentageAuto::Auto, resolve_size_kw(k, &ctx)),
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
     (s.max_width, s.size_keywords.max_width) = match act(cascaded, Prop::MaxWidth) {
-        Act::Inherit => (parent.max_width, parent.size_keywords.max_width),
+        Act::Inherit => (
+            parent.max_width.clone(),
+            parent.size_keywords.max_width.clone(),
+        ),
         Act::Value(Value::Lpa(v)) => (resolve_lpa(v, &ctx), SizeKeyword::None),
         Act::Value(Value::Size(k)) => (LengthPercentageAuto::Auto, resolve_size_kw(k, &ctx)),
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
     (s.min_height, s.size_keywords.min_height) = match act(cascaded, Prop::MinHeight) {
-        Act::Inherit => (parent.min_height, parent.size_keywords.min_height),
+        Act::Inherit => (
+            parent.min_height.clone(),
+            parent.size_keywords.min_height.clone(),
+        ),
         Act::Initial => (LengthPercentageAuto::Auto, SizeKeyword::None),
         Act::Value(Value::Lpa(v)) => (resolve_lpa(v, &ctx), SizeKeyword::None),
         Act::Value(Value::Size(k)) => (LengthPercentageAuto::Auto, resolve_size_kw(k, &ctx)),
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
     (s.max_height, s.size_keywords.max_height) = match act(cascaded, Prop::MaxHeight) {
-        Act::Inherit => (parent.max_height, parent.size_keywords.max_height),
+        Act::Inherit => (
+            parent.max_height.clone(),
+            parent.size_keywords.max_height.clone(),
+        ),
         Act::Initial => (LengthPercentageAuto::Auto, SizeKeyword::None),
         Act::Value(Value::Lpa(v)) => (resolve_lpa(v, &ctx), SizeKeyword::None),
         Act::Value(Value::Size(k)) => (LengthPercentageAuto::Auto, resolve_size_kw(k, &ctx)),
@@ -2195,7 +2211,7 @@ fn compute_element_into(
         Act::Initial | Act::Value(_) => Vec::new(),
     };
     s.transform_origin = match act(cascaded, Prop::TransformOrigin) {
-        Act::Inherit => parent.transform_origin,
+        Act::Inherit => parent.transform_origin.clone(),
         Act::Value(Value::TransformOrigin(x, y)) => TransformOrigin {
             x: resolve_lp(x, &ctx),
             y: resolve_lp(y, &ctx),
@@ -2298,10 +2314,10 @@ fn compute_element_into(
             },
             // Not inherited: `inherit` takes the parent's, everything else the initial value.
             Act::Inherit => match p {
-                Prop::BorderTopLeftRadius => parent.border_radius.top_left,
-                Prop::BorderTopRightRadius => parent.border_radius.top_right,
-                Prop::BorderBottomRightRadius => parent.border_radius.bottom_right,
-                _ => parent.border_radius.bottom_left,
+                Prop::BorderTopLeftRadius => parent.border_radius.top_left.clone(),
+                Prop::BorderTopRightRadius => parent.border_radius.top_right.clone(),
+                Prop::BorderBottomRightRadius => parent.border_radius.bottom_right.clone(),
+                _ => parent.border_radius.bottom_left.clone(),
             },
             _ => CornerRadius::ZERO,
         };

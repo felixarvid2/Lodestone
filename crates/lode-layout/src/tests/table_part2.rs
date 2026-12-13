@@ -1030,7 +1030,7 @@ fn baselines(aligns: [VerticalAlign; 3]) -> ([f32; 3], f32) {
                 &[],
                 "x",
                 with(cell_style(), |s| {
-                    s.vertical_align = aligns[i];
+                    s.vertical_align = aligns[i].clone();
                     s.padding.top = LP::Px(pads[i]);
                 }),
             )
@@ -1062,7 +1062,7 @@ fn baseline_cells_share_a_baseline() {
 fn values_other_than_top_middle_bottom_act_as_baseline() {
     use VerticalAlign::*;
     for other in [Sub, Super, TextTop, TextBottom, Length(LP::Px(3.0))] {
-        let (b, h) = baselines([other, Baseline, other]);
+        let (b, h) = baselines([other.clone(), Baseline, other]);
         assert_close(b[0], b[1]);
         assert_close(b[2], b[1]);
         assert_close(h, 10.0 + 19.2);

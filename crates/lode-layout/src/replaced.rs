@@ -227,10 +227,22 @@ pub(crate) fn used_size(
     let pct_base = cbw.unwrap_or(0.0);
     let hedges = horizontal_edges(style, pct_base);
     let vedges = crate::aspect::vertical_edges(style, pct_base);
-    let w_spec = content_size(style.width, cbw, hedges, style.box_sizing);
-    let h_spec = content_size(style.height, cbh, vedges, style.box_sizing);
-    let wl = size_limits(style, style.min_width, style.max_width, cbw, hedges);
-    let hl = size_limits(style, style.min_height, style.max_height, cbh, vedges);
+    let w_spec = content_size(&style.width, cbw, hedges, style.box_sizing);
+    let h_spec = content_size(&style.height, cbh, vedges, style.box_sizing);
+    let wl = size_limits(
+        style,
+        style.min_width.clone(),
+        style.max_width.clone(),
+        cbw,
+        hedges,
+    );
+    let hl = size_limits(
+        style,
+        style.min_height.clone(),
+        style.max_height.clone(),
+        cbh,
+        vedges,
+    );
     let clamp = |v: f32, (lo, hi): (f32, f32)| non_negative(finite(v.min(hi).max(lo)));
     let ratio = ratio_of(style, nat);
     let (w, h) = match (w_spec, h_spec) {
@@ -329,13 +341,13 @@ pub(crate) fn height_for_width(
 ) -> f32 {
     let (_, used_h) = used_size(style, natural, cbw, cbh);
     let h_given = !matches!(style.height, lode_css::LengthPercentageAuto::Auto)
-        && content_size(style.height, cbh, 0.0, style.box_sizing).is_some();
+        && content_size(&style.height, cbh, 0.0, style.box_sizing).is_some();
     match ratio_of(style, natural) {
         Some(r) if !h_given => {
             let hl = size_limits(
                 style,
-                style.min_height,
-                style.max_height,
+                style.min_height.clone(),
+                style.max_height.clone(),
                 cbh,
                 crate::aspect::vertical_edges(style, cbw.unwrap_or(0.0)),
             );

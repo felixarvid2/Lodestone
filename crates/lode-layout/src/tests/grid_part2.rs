@@ -573,7 +573,7 @@ fn content_sized_auto_repeats_count_from_the_items() {
         repeat: Some(AutoRepeat {
             fit: false,
             at: 1,
-            tracks: vec![auto],
+            tracks: vec![auto.clone()],
             names: Vec::new(),
         }),
         ..TemplateExtra::default()
@@ -598,7 +598,7 @@ fn content_sized_auto_repeats_count_from_the_items() {
         repeat: Some(AutoRepeat {
             fit: false,
             at: 0,
-            tracks: vec![auto, auto],
+            tracks: vec![auto.clone(), auto],
             names: Vec::new(),
         }),
         ..TemplateExtra::default()

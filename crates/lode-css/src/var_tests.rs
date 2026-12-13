@@ -143,7 +143,7 @@ fn single_element_work_is_capped_by_the_element_budget() {
     assert!(b.used <= ELEMENT_BUDGET, "{}", b.used);
     // `--r99` was resolved after the budget ran out: guaranteed-invalid, so the fallback is
     // used... unless the budget also refused the width substitution (then `auto`).
-    let w = st.get(div).unwrap().width;
+    let w = &st.get(div).unwrap().width.clone();
     assert!(
         matches!(
             w,

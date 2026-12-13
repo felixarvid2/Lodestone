@@ -45,7 +45,10 @@ pub(super) fn px(v: f32) -> TrackSize {
 
 pub(super) fn pct(v: f32) -> TrackSize {
     let b = TrackBreadth::Length(LengthPercentage::Percent(v));
-    TrackSize { min: b, max: b }
+    TrackSize {
+        min: b.clone(),
+        max: b,
+    }
 }
 
 pub(super) fn fr(v: f32) -> TrackSize {
@@ -256,7 +259,7 @@ fn minmax_zero_fr_lets_a_track_shrink_below_its_content() {
         "div",
         gd(|s| {
             s.width = LPA::Px(100.0);
-            s.grid_template_columns = vec![zero, zero];
+            s.grid_template_columns = vec![zero.clone(), zero.clone()];
         }),
     );
     let a = d.el(c, "div", it(|_| {}));
@@ -274,7 +277,7 @@ fn minmax_with_fixed_minimum_and_fr_maximum() {
         let (d, _, n) = grid_of(
             gd(|s| {
                 s.width = LPA::Px(width);
-                s.grid_template_columns = vec![m, fr(1.0)];
+                s.grid_template_columns = vec![m.clone(), fr(1.0)];
             }),
             vec![it(|_| {}), it(|_| {})],
         );

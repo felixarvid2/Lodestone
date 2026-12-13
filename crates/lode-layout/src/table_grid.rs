@@ -369,12 +369,12 @@ const RIGHT: usize = 1;
 const BOTTOM: usize = 2;
 const LEFT: usize = 3;
 
-fn side<T: Copy>(e: &Edges<T>, side: usize) -> T {
+fn side<T: Clone>(e: &Edges<T>, side: usize) -> T {
     match side {
-        TOP => e.top,
-        RIGHT => e.right,
-        BOTTOM => e.bottom,
-        _ => e.left,
+        TOP => e.top.clone(),
+        RIGHT => e.right.clone(),
+        BOTTOM => e.bottom.clone(),
+        _ => e.left.clone(),
     }
 }
 

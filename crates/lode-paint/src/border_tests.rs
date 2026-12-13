@@ -129,9 +129,9 @@ fn rounded_radii(r: f32, w: f32, h: f32) -> CornerRadii {
     };
     CornerRadii::resolve(
         &lode_css::BorderRadius {
-            top_left: c,
-            top_right: c,
-            bottom_right: c,
+            top_left: c.clone(),
+            top_right: c.clone(),
+            bottom_right: c.clone(),
             bottom_left: c,
         },
         w,

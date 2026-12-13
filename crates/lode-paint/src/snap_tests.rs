@@ -56,9 +56,9 @@ fn rounded(rect: Rect, radius: f32, color: Color) -> DisplayItem {
         color,
         radii: CornerRadii::resolve(
             &BorderRadius {
-                top_left: c,
-                top_right: c,
-                bottom_right: c,
+                top_left: c.clone(),
+                top_right: c.clone(),
+                bottom_right: c.clone(),
                 bottom_left: c,
             },
             rect.width,
@@ -420,9 +420,9 @@ fn a_rounded_border_snaps_its_outer_and_inner_edges() {
     };
     let radii = CornerRadii::resolve(
         &BorderRadius {
-            top_left: c,
-            top_right: c,
-            bottom_right: c,
+            top_left: c.clone(),
+            top_right: c.clone(),
+            bottom_right: c.clone(),
             bottom_left: c,
         },
         rect.width,

@@ -257,7 +257,7 @@ fn percent_height_below(node: &BoxNode, budget: &mut usize) -> bool {
                 LengthPercentageAuto::Percent(_) | LengthPercentageAuto::Calc(_)
             )
         };
-        if pct(st.height) || pct(st.min_height) || pct(st.max_height) {
+        if pct(st.height.clone()) || pct(st.min_height.clone()) || pct(st.max_height.clone()) {
             return true;
         }
         if percent_height_below(child, budget) {
@@ -400,8 +400,14 @@ impl Item<'_> {
 fn cross_size(it: &Item, axis: Axis, area: FlexArea) -> Option<f32> {
     if axis.row {
         let st = &it.node.style;
-        let h = content_size(st.height, area.height, it.cross_pb, st.box_sizing)?;
-        let limits = size_limits(st, st.min_height, st.max_height, area.height, it.cross_pb);
+        let h = content_size(&st.height, area.height, it.cross_pb, st.box_sizing)?;
+        let limits = size_limits(
+            st,
+            st.min_height.clone(),
+            st.max_height.clone(),
+            area.height,
+            it.cross_pb,
+        );
         Some(clamp_size(h, limits))
     } else {
         it.cross_definite.then_some(it.cross)
@@ -409,8 +415,8 @@ fn cross_size(it: &Item, axis: Axis, area: FlexArea) -> Option<f32> {
 }
 
 pub(crate) fn vertical_edges(style: &ComputedStyle, cbw: f32) -> f32 {
-    resolve_lp(style.padding.top, cbw)
-        + resolve_lp(style.padding.bottom, cbw)
+    resolve_lp(&style.padding.top, cbw)
+        + resolve_lp(&style.padding.bottom, cbw)
         + non_negative(style.border_width.top)
         + non_negative(style.border_width.bottom)
 }
@@ -537,7 +543,7 @@ struct Line {
 }
 
 /// A computed `gap` in px; `basis` is the percentage base (`None`: indefinite, counts 0).
-pub(crate) fn gap_px(g: Gap, basis: Option<f32>) -> f32 {
+pub(crate) fn gap_px(g: &Gap, basis: Option<f32>) -> f32 {
     match g {
         Gap::Normal => 0.0,
         Gap::Size(lp) => non_negative(resolve_lp(lp, basis.unwrap_or(0.0))),
@@ -686,8 +692,9 @@ fn plan_item(it: &mut Item, f: &Frame, offset: f32) -> Placement {
             AlignItems::Stretch if axis.row => {
                 let pv = it.cross_pb;
                 let h = f.area.height;
-                if content_size(st.height, h, pv, st.box_sizing).is_none() {
-                    let limits = size_limits(st, st.min_height, st.max_height, h, pv);
+                if content_size(&st.height, h, pv, st.box_sizing).is_none() {
+                    let limits =
+                        size_limits(st, st.min_height.clone(), st.max_height.clone(), h, pv);
                     it.cross = clamp_size(f.line_cross - it.cross_margins() - pv, limits);
                     stretched = true;
                 }
@@ -853,7 +860,7 @@ fn item_key(node: &BoxNode, width: f32, cbw: f32, cb_height: Option<f32>) -> Ite
             LengthPercentageAuto::Percent(_) | LengthPercentageAuto::Calc(_)
         )
     };
-    let uses_cb_height = pct(st.min_height) || pct(st.max_height);
+    let uses_cb_height = pct(st.min_height.clone()) || pct(st.max_height.clone());
     (
         std::ptr::from_ref(node) as usize,
         width.to_bits(),
@@ -1136,8 +1143,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             .into_iter()
             .map(|b| self.prepare_item(b, cs, axis, area, wrap))
             .collect();
-        let column_gap = gap_px(cs.column_gap, Some(cbw));
-        let row_gap = gap_px(cs.row_gap, area.height);
+        let column_gap = gap_px(&cs.column_gap, Some(cbw));
+        let row_gap = gap_px(&cs.row_gap, area.height);
         let (main_gap, cross_gap) = if axis.row {
             (column_gap, row_gap)
         } else {
@@ -1253,12 +1260,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let ph = horizontal_edges(st, cbw);
         let pv = vertical_edges(st, cbw);
         let (ml, mr) = (
-            resolve_margin(st.margin.left, cbw),
-            resolve_margin(st.margin.right, cbw),
+            resolve_margin(&st.margin.left, cbw),
+            resolve_margin(&st.margin.right, cbw),
         );
         let (mt, mb) = (
-            resolve_margin(st.margin.top, cbw),
-            resolve_margin(st.margin.bottom, cbw),
+            resolve_margin(&st.margin.top, cbw),
+            resolve_margin(&st.margin.bottom, cbw),
         );
         let margins = if axis.row {
             let (ms, me) = if axis.reverse { (mr, ml) } else { (ml, mr) };
@@ -1353,11 +1360,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             area.height
         };
         let (main_prop, min_prop, max_prop) = if axis.row {
-            (st.width, st.min_width, st.max_width)
+            (&st.width, &st.min_width, &st.max_width)
         } else {
-            (st.height, st.min_height, st.max_height)
+            (&st.height, &st.min_height, &st.max_height)
         };
-        let size = |v| content_size(v, main_base, it.main_pb, st.box_sizing);
+        let size = |v: &LengthPercentageAuto| content_size(v, main_base, it.main_pb, st.box_sizing);
         // Width keywords (`min-content`, ...) on a row item need its content measure.
         let kw = axis.row && st.size_keywords.any();
         if kw && it.intrinsic.is_none() {
@@ -1373,10 +1380,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width_sizes(st, main_base, it.main_pb, Some(avail), it.intrinsic)
         });
         let main_size = ws.as_ref().map_or_else(|| size(main_prop), |w| w.width);
-        let basis = match st.flex_basis {
+        let basis = match &st.flex_basis {
             FlexBasis::Content => None,
             FlexBasis::Auto => main_size,
-            FlexBasis::Size(lp) => size(lp_to_lpa(lp)),
+            FlexBasis::Size(lp) => size(&lp_to_lpa(lp)),
         };
         // §9.2 step 3B: a content basis (`content`, or `auto` with an auto main size) with a
         // definite cross size and an aspect ratio takes the flex base size from the cross size.

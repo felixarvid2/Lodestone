@@ -71,7 +71,9 @@ pub(crate) fn snap_area(styles: &StyledDocument, node: NodeId, rect: Rect) -> Re
 pub(crate) fn viewing_region(styles: &StyledDocument, c: &ScrollContainer) -> Rect {
     let p = styles
         .get(c.node)
-        .map_or(Edges::all(LengthPercentageAuto::Auto), |s| s.scroll_padding);
+        .map_or(Edges::all(LengthPercentageAuto::Auto), |s| {
+            s.scroll_padding.clone()
+        });
     let (l, r) = (
         padding_px(p.left, c.port.width),
         padding_px(p.right, c.port.width),
@@ -353,10 +355,10 @@ impl View {
             .document_element()
             .and_then(|root| page.styles.get(root))
             .map_or(Edges::all(0.0), |s| Edges {
-                top: padding_px(s.scroll_padding.top, size.height),
-                right: padding_px(s.scroll_padding.right, size.width),
-                bottom: padding_px(s.scroll_padding.bottom, size.height),
-                left: padding_px(s.scroll_padding.left, size.width),
+                top: padding_px(s.scroll_padding.top.clone(), size.height),
+                right: padding_px(s.scroll_padding.right.clone(), size.width),
+                bottom: padding_px(s.scroll_padding.bottom.clone(), size.height),
+                left: padding_px(s.scroll_padding.left.clone(), size.width),
             })
     }
 

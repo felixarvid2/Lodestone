@@ -1090,7 +1090,7 @@ fn track_list(
     lead: usize,
     total: usize,
 ) -> Vec<TrackSize> {
-    let auto_at = |i: usize| auto.get(i).copied().unwrap_or(TrackSize::AUTO);
+    let auto_at = |i: usize| auto.get(i).cloned().unwrap_or(TrackSize::AUTO);
     (0..total)
         .map(|i| {
             if i < lead {
@@ -1101,7 +1101,7 @@ fn track_list(
                     auto_at((auto.len() - k % auto.len()) % auto.len())
                 }
             } else if let Some(t) = explicit.get(i - lead) {
-                *t
+                t.clone()
             } else if auto.is_empty() {
                 TrackSize::AUTO
             } else {
@@ -1128,11 +1128,11 @@ pub(crate) struct AxisTemplate {
 /// The size an auto repeat counts for (§7.2.3.2): the maximum if it is definite, else the
 /// minimum; `avail` resolves percentages.
 fn repeat_size(t: &TrackSize, avail: f32) -> f64 {
-    let breadth = |b: TrackBreadth| match b {
+    let breadth = |b: &TrackBreadth| match b {
         TrackBreadth::Length(lp) => Some(f64::from(resolve_lp(lp, avail))),
         _ => None,
     };
-    breadth(t.max).or(breadth(t.min)).unwrap_or(0.0).max(0.0)
+    breadth(&t.max).or(breadth(&t.min)).unwrap_or(0.0).max(0.0)
 }
 
 /// Whether a track has a definite size (§7.2.3.2): a length or percentage (a flex track never
@@ -1344,7 +1344,7 @@ fn collapse_tracks(
         let gone =
             i >= start && i < end && collapsed_before[i - start + 1] > collapsed_before[i - start];
         if !gone {
-            keep.push(*d);
+            keep.push(d.clone());
         }
     }
     *defs = keep;
@@ -1484,10 +1484,10 @@ pub(crate) enum Space {
     MaxContent,
 }
 
-fn fun_of(b: TrackBreadth, avail: Option<f32>, percent_auto: &mut bool, min: bool) -> Fun {
-    match b {
+fn fun_of(b: &TrackBreadth, avail: Option<f32>, percent_auto: &mut bool, min: bool) -> Fun {
+    match *b {
         TrackBreadth::Length(LengthPercentage::Px(p)) => Fun::Fixed(non_negative(p)),
-        TrackBreadth::Length(lp) => match avail {
+        TrackBreadth::Length(ref lp) => match avail {
             Some(a) => Fun::Fixed(resolve_lp(lp, a)),
             None => {
                 *percent_auto = true;
@@ -1508,8 +1508,8 @@ fn init_tracks(defs: &[TrackSize], avail: Option<f32>) -> (Vec<Trk>, bool) {
     let tracks = defs
         .iter()
         .map(|d| {
-            let min = fun_of(d.min, avail, &mut percent_auto, true);
-            let max = fun_of(d.max, avail, &mut percent_auto, false);
+            let min = fun_of(&d.min, avail, &mut percent_auto, true);
+            let max = fun_of(&d.max, avail, &mut percent_auto, false);
             let base = if let Fun::Fixed(v) = min { v } else { 0.0 };
             let limit = if let Fun::Fixed(v) = max {
                 v.max(base)
@@ -2012,8 +2012,8 @@ fn extent(sizes: &[f32], pos: &[f32], start: usize, span: usize) -> (f32, f32) {
 /// margins are added).
 fn column_contribution(st: &ComputedStyle, intr: Intrinsic, ph: f32, margins: f32) -> Contrib {
     let edges = ph + margins;
-    let definite = content_size(st.width, None, ph, st.box_sizing);
-    let (lo, hi) = size_limits(st, st.min_width, st.max_width, None, ph);
+    let definite = content_size(&st.width, None, ph, st.box_sizing);
+    let (lo, hi) = size_limits(st, st.min_width.clone(), st.max_width.clone(), None, ph);
     let clamp = |v: f32| clamp_size(v, (lo, hi));
     let min_auto = matches!(st.min_width, LengthPercentageAuto::Auto);
     let clips = st.overflow_x.clips() || st.overflow_y.clips();
@@ -2039,7 +2039,7 @@ fn column_contribution(st: &ComputedStyle, intr: Intrinsic, ph: f32, margins: f3
 fn row_contribution(st: &ComputedStyle, natural: f32, pv: f32, margins: f32) -> Contrib {
     let edges = pv + margins;
     let outer = finite(non_negative(natural) + edges);
-    let (lo, _) = size_limits(st, st.min_height, st.max_height, None, pv);
+    let (lo, _) = size_limits(st, st.min_height.clone(), st.max_height.clone(), None, pv);
     let min_auto = matches!(st.min_height, LengthPercentageAuto::Auto);
     let clips = st.overflow_x.clips() || st.overflow_y.clips();
     let minimum_other = finite(if min_auto { 0.0 } else { lo } + edges);
@@ -2096,7 +2096,7 @@ impl GItem<'_> {
 /// 1em of the container's own font, a percentage is of the grid-axis content box `base` (`width`
 /// in column lanes, as the grid axis is the inline axis; `height` in row lanes). Never negative
 /// or non-finite (a length that is not counts 0, like every other length in layout).
-fn lanes_tolerance(t: FitTolerance, style: &ComputedStyle, base: f32) -> f32 {
+fn lanes_tolerance(t: &FitTolerance, style: &ComputedStyle, base: f32) -> f32 {
     match t {
         FitTolerance::Normal => non_negative(finite(style.font_size)),
         FitTolerance::Infinite => f32::INFINITY,
@@ -2506,7 +2506,7 @@ fn grid_abs_areas(
         .collect()
 }
 
-fn gap_is_percent(g: Gap) -> bool {
+fn gap_is_percent(g: &Gap) -> bool {
     matches!(
         g,
         Gap::Size(LengthPercentage::Percent(_) | LengthPercentage::Calc(_))
@@ -2575,7 +2575,13 @@ fn stretched_height(it: &GItem, area_h: f32) -> Option<f32> {
         && it.margins[0].is_some()
         && it.margins[2].is_some();
     stretched.then(|| {
-        let limits = size_limits(st, st.min_height, st.max_height, Some(area_h), it.pv);
+        let limits = size_limits(
+            st,
+            st.min_height.clone(),
+            st.max_height.clone(),
+            Some(area_h),
+            it.pv,
+        );
         clamp_size(area_h - it.margin_sum(0, 2) - it.pv, limits)
     })
 }
@@ -2758,7 +2764,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             );
         }
         let row_gap = setup.gaps.1;
-        let tolerance = lanes_tolerance(cs.fit_tolerance, cs, area.width);
+        let tolerance = lanes_tolerance(&cs.fit_tolerance, cs, area.width);
         let dense = cs.grid_auto_flow.is_dense();
         let mut running = vec![0.0f32; lanes];
         let mut windows: Vec<f32> = Vec::new();
@@ -3030,8 +3036,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let rtl = cs.direction == lode_css::Direction::Rtl;
         let mut ordered: Vec<&'b BoxNode> = boxes.iter().collect();
         ordered.sort_by_key(|b| b.style.order);
-        let col_gap = gap_px(cs.column_gap, Some(cbw));
-        let row_gap = gap_px(cs.row_gap, area.height);
+        let col_gap = gap_px(&cs.column_gap, Some(cbw));
+        let row_gap = gap_px(&cs.row_gap, area.height);
         let row_avail = area
             .height
             .map(non_negative)
@@ -3234,7 +3240,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         } else {
             row_sizes
         };
-        let tolerance = lanes_tolerance(cs.fit_tolerance, cs, height);
+        let tolerance = lanes_tolerance(&cs.fit_tolerance, cs, height);
         let dense = cs.grid_auto_flow.is_dense();
         // `dense` compares the total used size of the lanes' tracks, which is the same in
         // either direction, so it gets the sizes in logical lane order even in `track-reverse`.
@@ -3539,11 +3545,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let col_gap = sub
             .as_ref()
             .and_then(|s| s.columns.as_ref())
-            .map_or_else(|| gap_px(cs.column_gap, Some(cbw)), |a| a.gap);
+            .map_or_else(|| gap_px(&cs.column_gap, Some(cbw)), |a| a.gap);
         let row_gap = sub
             .as_ref()
             .and_then(|s| s.rows.as_ref())
-            .map_or_else(|| gap_px(cs.row_gap, area.height), |a| a.gap);
+            .map_or_else(|| gap_px(&cs.row_gap, area.height), |a| a.gap);
         // The size an auto repeat of the rows fills: the height, else the max height (floored
         // by the min height), else a definite min height.
         let row_avail = area
@@ -3559,8 +3565,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let col_hyp = hypothetical_repeat(cs.grid_columns_extra.as_deref(), {
             ordered.iter().map(|b| {
                 let st = &b.style;
-                let m = resolve_margin(st.margin.right, cbw).unwrap_or(0.0)
-                    + resolve_margin(st.margin.left, cbw).unwrap_or(0.0);
+                let m = resolve_margin(&st.margin.right, cbw).unwrap_or(0.0)
+                    + resolve_margin(&st.margin.left, cbw).unwrap_or(0.0);
                 column_contribution(st, self.content_intrinsic(b), horizontal_edges(st, cbw), m)
                     .max_content
             })
@@ -3675,7 +3681,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         }
         // A percentage row gap in an auto-height grid counts 0 while the rows are sized and then
         // resolves against the resulting content height (Grid 1 §11.1, Box Alignment 3 §8.1).
-        let deferred_gap = area.height.is_none() && gap_is_percent(cs.row_gap);
+        let deferred_gap = area.height.is_none() && gap_is_percent(&cs.row_gap);
         let mut row_gap = if deferred_gap { 0.0 } else { setup.gaps.1 };
         let row_defs = &setup.row_defs;
         let work = &mut setup.work;
@@ -3731,7 +3737,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
         };
         if deferred_gap {
-            row_gap = gap_px(cs.row_gap, Some(height));
+            row_gap = gap_px(&cs.row_gap, Some(height));
         }
         let pos = distributed_offsets(
             &sizes,
@@ -3819,18 +3825,18 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     ) -> GItem<'b> {
         let st = &node.style;
         let margins = [
-            resolve_margin(st.margin.top, cbw),
-            resolve_margin(st.margin.right, cbw),
-            resolve_margin(st.margin.bottom, cbw),
-            resolve_margin(st.margin.left, cbw),
+            resolve_margin(&st.margin.top, cbw),
+            resolve_margin(&st.margin.right, cbw),
+            resolve_margin(&st.margin.bottom, cbw),
+            resolve_margin(&st.margin.left, cbw),
         ];
         let ph = horizontal_edges(st, cbw);
         let pv = vertical_edges(st, cbw);
-        let side = |lp: LengthPercentage, border: f32| resolve_lp(lp, cbw) + non_negative(border);
-        let ph_l = side(st.padding.left, st.border_width.left);
-        let ph_r = side(st.padding.right, st.border_width.right);
-        let pv_t = side(st.padding.top, st.border_width.top);
-        let pv_b = side(st.padding.bottom, st.border_width.bottom);
+        let side = |lp: &LengthPercentage, border: f32| resolve_lp(lp, cbw) + non_negative(border);
+        let ph_l = side(&st.padding.left, st.border_width.left);
+        let ph_r = side(&st.padding.right, st.border_width.right);
+        let pv_t = side(&st.padding.top, st.border_width.top);
+        let pv_b = side(&st.padding.bottom, st.border_width.bottom);
         let intr = self.content_intrinsic(node);
         let m = margins[1].unwrap_or(0.0) + margins[3].unwrap_or(0.0);
         GItem {
@@ -3849,7 +3855,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             justify: flow_relative(st.justify_self.unwrap_or(cs.justify_items), false),
             align: flow_relative(st.align_self.unwrap_or(cs.align_items), false),
             width: 0.0,
-            pct_height: is_pct(st.height) || is_pct(st.min_height) || is_pct(st.max_height),
+            pct_height: is_pct(st.height.clone())
+                || is_pct(st.min_height.clone())
+                || is_pct(st.max_height.clone()),
             base: None,
             shift: 0.0,
             natural: 0.0,
@@ -4273,7 +4281,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let sub_ctx =
             cols.and_then(|(sizes, pos)| self.item_subgrid_context(it, sizes, Some(pos), env));
         let col_axis = sub_ctx.as_ref().and_then(|c| c.columns.as_ref());
-        let col_gap = col_axis.map_or_else(|| gap_px(st.column_gap, Some(content_w)), |a| a.gap);
+        let col_gap = col_axis.map_or_else(|| gap_px(&st.column_gap, Some(content_w)), |a| a.gap);
         let col_t = match col_axis {
             Some(axis) => subgrid_template(
                 axis,
@@ -4638,7 +4646,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         ordered.sort_by_key(|c| c.style.order);
         let styles: Vec<&ComputedStyle> = ordered.iter().map(|c| &*c.style).collect();
         // A percentage column gap cannot be resolved here and counts 0; auto repeats count 1.
-        let gap = gap_px(cs.column_gap, Some(0.0));
+        let gap = gap_px(&cs.column_gap, Some(0.0));
         let (col_t, row_t) = grid_templates(cs, None, None, gap, 0.0, None);
         // A row lanes container is as wide as its widest lane run: the items at their
         // max-content widths go into the run with the lowest position, in order (definite
@@ -4655,8 +4663,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 for node in &ordered {
                     let st = &node.style;
                     let ph = horizontal_edges(st, 0.0);
-                    let m = resolve_margin(st.margin.left, 0.0).unwrap_or(0.0)
-                        + resolve_margin(st.margin.right, 0.0).unwrap_or(0.0);
+                    let m = resolve_margin(&st.margin.left, 0.0).unwrap_or(0.0)
+                        + resolve_margin(&st.margin.right, 0.0).unwrap_or(0.0);
                     let intr = self.content_intrinsic(node);
                     let c = column_contribution(st, intr, ph, m);
                     min = min.max(c.min_content);
@@ -4673,8 +4681,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             for node in &ordered {
                 let st = &node.style;
                 let ph = horizontal_edges(st, 0.0);
-                let m = resolve_margin(st.margin.left, 0.0).unwrap_or(0.0)
-                    + resolve_margin(st.margin.right, 0.0).unwrap_or(0.0);
+                let m = resolve_margin(&st.margin.left, 0.0).unwrap_or(0.0)
+                    + resolve_margin(&st.margin.right, 0.0).unwrap_or(0.0);
                 let intr = self.content_intrinsic(node);
                 let outer = column_contribution(st, intr, ph, m).max_content;
                 let (span, definite) = match resolve_axis(&st.grid_row, &row_t.lines) {
@@ -4711,8 +4719,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             .map(|(c, a)| {
                 let st = &c.style;
                 let ph = horizontal_edges(st, 0.0);
-                let m = resolve_margin(st.margin.left, 0.0).unwrap_or(0.0)
-                    + resolve_margin(st.margin.right, 0.0).unwrap_or(0.0);
+                let m = resolve_margin(&st.margin.left, 0.0).unwrap_or(0.0)
+                    + resolve_margin(&st.margin.right, 0.0).unwrap_or(0.0);
                 let intr = self.content_intrinsic(c);
                 SItem {
                     start: a.col,

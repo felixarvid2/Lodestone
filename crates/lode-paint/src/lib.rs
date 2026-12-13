@@ -241,11 +241,11 @@ impl CornerRadii {
         {
             return Self::ZERO;
         }
-        let one = |v: LengthPercentage, basis: f32| {
-            let px = match v {
+        let one = |v: &LengthPercentage, basis: f32| {
+            let px = match *v {
                 LengthPercentage::Px(p) => p,
                 LengthPercentage::Percent(p) => p / 100.0 * basis,
-                LengthPercentage::Calc(c) => c.resolve(basis),
+                LengthPercentage::Calc(ref c) => c.resolve(basis),
             };
             if px.is_nan() {
                 0.0
@@ -253,15 +253,15 @@ impl CornerRadii {
                 px.clamp(0.0, MAX_RADIUS)
             }
         };
-        let corner = |c: lode_css::CornerRadius| Radius {
-            x: one(c.horizontal, width),
-            y: one(c.vertical, height),
+        let corner = |c: &lode_css::CornerRadius| Radius {
+            x: one(&c.horizontal, width),
+            y: one(&c.vertical, height),
         };
         CornerRadii {
-            top_left: corner(style.top_left),
-            top_right: corner(style.top_right),
-            bottom_right: corner(style.bottom_right),
-            bottom_left: corner(style.bottom_left),
+            top_left: corner(&style.top_left),
+            top_right: corner(&style.top_right),
+            bottom_right: corner(&style.bottom_right),
+            bottom_left: corner(&style.bottom_left),
         }
         .scaled_to_fit(width, height)
     }
@@ -8810,13 +8810,13 @@ mod tests {
         for &r in &weird {
             for lp in [LengthPercentage::Percent(r), LengthPercentage::Px(r)] {
                 let c = CornerRadius {
-                    horizontal: lp,
+                    horizontal: lp.clone(),
                     vertical: lp,
                 };
                 let style = BorderRadius {
-                    top_left: c,
-                    top_right: c,
-                    bottom_right: c,
+                    top_left: c.clone(),
+                    top_right: c.clone(),
+                    bottom_right: c.clone(),
                     bottom_left: c,
                 };
                 for &(w, h) in &sizes {
@@ -9397,8 +9397,8 @@ mod tests {
             ..Default::default()
         };
         let c = CornerRadius {
-            horizontal: LengthPercentage::Calc(calc),
-            vertical: LengthPercentage::Calc(lode_css::Calc {
+            horizontal: LengthPercentage::calc(calc),
+            vertical: LengthPercentage::calc(lode_css::Calc {
                 value: lode_css::Linear {
                     px: -500.0,
                     percent: 0.0,

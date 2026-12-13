@@ -69,10 +69,10 @@ impl Intrinsic {
 }
 
 /// A `column-gap` for intrinsic sizing: a percentage cannot be resolved here and counts 0.
-fn gap_px(g: Gap) -> f32 {
-    match g {
+fn gap_px(g: &Gap) -> f32 {
+    match *g {
         Gap::Size(LengthPercentage::Px(p)) => non_negative(p),
-        Gap::Size(LengthPercentage::Calc(c)) => non_negative(c.resolve(0.0)),
+        Gap::Size(LengthPercentage::Calc(ref c)) => non_negative(c.resolve(0.0)),
         _ => 0.0,
     }
 }
@@ -81,8 +81,8 @@ fn gap_px(g: Gap) -> f32 {
 /// (only evaluated when the box has no definite width).
 pub(crate) fn outer(style: &ComputedStyle, content: impl Fn() -> Intrinsic) -> Intrinsic {
     let edges = horizontal_edges(style, 0.0);
-    let margins = resolve_margin(style.margin.left, 0.0).unwrap_or(0.0)
-        + resolve_margin(style.margin.right, 0.0).unwrap_or(0.0);
+    let margins = resolve_margin(&style.margin.left, 0.0).unwrap_or(0.0)
+        + resolve_margin(&style.margin.right, 0.0).unwrap_or(0.0);
     // Keywords use the box's own content measure; `fit-content` has no available space here and
     // acts as `auto`, `fit-content(L)` as the definite width it resolves to.
     let sizes = width_sizes(
@@ -176,7 +176,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // A multicol container: `column-count` columns of the content side by side with the
         // gaps (the used `column-gap`, `normal` being 1em); with only a `column-width` it is
         // at least one column wide. Approximate, like the other intrinsic widths here.
-        let gap = match st.column_gap {
+        let gap = match &st.column_gap {
             Gap::Normal => non_negative(finite(st.font_size)),
             g => gap_px(g),
         };
@@ -242,7 +242,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             // A float takes no space in the flow, so it adds nothing to the widths of its
             // containing block (only the in-flow content does).
             BoxContent::Blocks(children) => self.blocks_intrinsic(children),
-            BoxContent::Inline(items) => self.inline_intrinsic(items, b.style.text_indent),
+            BoxContent::Inline(items) => self.inline_intrinsic(items, &b.style.text_indent),
         }
     }
 
@@ -257,7 +257,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
 
     #[inline(never)]
     fn flex_row_intrinsic(&self, style: &ComputedStyle, children: &[BoxNode]) -> Intrinsic {
-        let gap = gap_px(style.column_gap);
+        let gap = gap_px(&style.column_gap);
         let wrap = style.flex_wrap != FlexWrap::NoWrap;
         let mut acc = Intrinsic::default();
         for (i, c) in children.iter().enumerate() {
@@ -291,8 +291,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             _ => None,
         };
         let edges = |st: &ComputedStyle| {
-            let m = resolve_margin(st.margin.top, 0.0).unwrap_or(0.0)
-                + resolve_margin(st.margin.bottom, 0.0).unwrap_or(0.0);
+            let m = resolve_margin(&st.margin.top, 0.0).unwrap_or(0.0)
+                + resolve_margin(&st.margin.bottom, 0.0).unwrap_or(0.0);
             let pb = if st.box_sizing == lode_css::BoxSizing::BorderBox {
                 0.0
             } else {
@@ -300,7 +300,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             };
             m + pb
         };
-        let avail = px(style.height)?;
+        let avail = px(style.height.clone())?;
         let avail = if style.box_sizing == lode_css::BoxSizing::BorderBox {
             non_negative(avail - crate::flex::vertical_edges(style, 0.0))
         } else {
@@ -308,14 +308,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         };
         let mut items: Vec<&BoxNode> = children.iter().collect();
         items.sort_by_key(|c| c.style.order);
-        let (row_gap, col_gap) = (gap_px(style.row_gap), gap_px(style.column_gap));
+        let (row_gap, col_gap) = (gap_px(&style.row_gap), gap_px(&style.column_gap));
         let (mut total, mut min) = (0.0f32, 0.0f32);
         let (mut used, mut line_w, mut count) = (0.0f32, 0.0f32, 0usize);
         for c in items {
             let st = &c.style;
             let main = match st.flex_basis {
                 lode_css::FlexBasis::Size(lode_css::LengthPercentage::Px(p)) => non_negative(p),
-                lode_css::FlexBasis::Auto => px(st.height)?,
+                lode_css::FlexBasis::Auto => px(st.height.clone())?,
                 _ => return None,
             };
             let h = finite(main + edges(st));
@@ -363,7 +363,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// Min-/max-content widths of an inline formatting context. Out of line so
     /// its locals stay off the recursive frames.
     #[inline(never)]
-    fn inline_intrinsic(&self, items: &[InlineItem], indent: LengthPercentage) -> Intrinsic {
+    fn inline_intrinsic(&self, items: &[InlineItem], indent: &LengthPercentage) -> Intrinsic {
         let mut m = Measure {
             engine: self,
             items,

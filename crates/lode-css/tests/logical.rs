@@ -205,7 +205,10 @@ fn logical_inherit_keyword() {
     let b = el(&mut d, a, "div", &[("style", "margin-inline: inherit")]);
     let st = styles(&d, "");
     let s = st.get(b).unwrap();
-    assert_eq!((s.margin.left, s.margin.right), (px(7.0), px(9.0)));
+    assert_eq!(
+        (s.margin.left.clone(), s.margin.right.clone()),
+        (px(7.0), px(9.0))
+    );
 }
 
 #[test]
@@ -288,12 +291,24 @@ fn rtl_through_dir_attribute_and_inheritance() {
     // `b` inherits `rtl` from `a`; `c` is `ltr` again.
     for n in [a, b] {
         let s = st.get(n).unwrap();
-        assert_eq!((s.padding.left, s.padding.right), (lp(0.0), lp(10.0)));
-        assert_eq!((s.margin.left, s.margin.right), (px(3.0), px(0.0)));
+        assert_eq!(
+            (s.padding.left.clone(), s.padding.right.clone()),
+            (lp(0.0), lp(10.0))
+        );
+        assert_eq!(
+            (s.margin.left.clone(), s.margin.right.clone()),
+            (px(3.0), px(0.0))
+        );
     }
     let s = st.get(c).unwrap();
-    assert_eq!((s.padding.left, s.padding.right), (lp(10.0), lp(0.0)));
-    assert_eq!((s.margin.left, s.margin.right), (px(0.0), px(3.0)));
+    assert_eq!(
+        (s.padding.left.clone(), s.padding.right.clone()),
+        (lp(10.0), lp(0.0))
+    );
+    assert_eq!(
+        (s.margin.left.clone(), s.margin.right.clone()),
+        (px(0.0), px(3.0))
+    );
 }
 
 #[test]
@@ -302,7 +317,10 @@ fn direction_from_another_rule_applies_to_logical() {
     let n = el(&mut d, body, "p", &[("class", "x")]);
     let st = styles(&d, "p { margin-inline-start: 8px } .x { direction: rtl }");
     let s = st.get(n).unwrap();
-    assert_eq!((s.margin.left, s.margin.right), (px(0.0), px(8.0)));
+    assert_eq!(
+        (s.margin.left.clone(), s.margin.right.clone()),
+        (px(0.0), px(8.0))
+    );
     // `direction: initial` is ltr even inside an rtl parent; `inherit` keeps rtl.
     let (mut d, body) = page();
     let a = el(&mut d, body, "div", &[("dir", "rtl")]);
@@ -442,7 +460,7 @@ fn ua_lists_pad_the_inline_start_in_rtl() {
     let nested = el(&mut d, rtl_ul, "ol", &[]);
     let styled_rtl = el(&mut d, body, "ol", &[("style", "direction: rtl")]);
     let st = styles(&d, "");
-    let p = |n| st.get(n).unwrap().padding;
+    let p = |n| st.get(n).unwrap().padding.clone();
     assert_eq!((p(ul).left, p(ul).right), (lp(40.0), lp(0.0)));
     assert_eq!((p(rtl_ul).left, p(rtl_ul).right), (lp(0.0), lp(40.0)));
     assert_eq!((p(nested).left, p(nested).right), (lp(0.0), lp(40.0)));

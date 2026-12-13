@@ -95,9 +95,9 @@ fn round(v: f32) -> BorderRadius {
         vertical: px(v),
     };
     BorderRadius {
-        top_left: c,
-        top_right: c,
-        bottom_right: c,
+        top_left: c.clone(),
+        top_right: c.clone(),
+        bottom_right: c.clone(),
         bottom_left: c,
     }
 }

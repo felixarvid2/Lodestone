@@ -33,7 +33,7 @@ fn width_of(sheets: &[&str], attrs: &[(&str, &str)]) -> f32 {
             device_pixel_ratio: 1.0,
         },
     );
-    match st.get(p).unwrap().width {
+    match st.get(p).unwrap().width.clone() {
         LengthPercentageAuto::Px(v) => v,
         other => panic!("unexpected width {other:?}"),
     }

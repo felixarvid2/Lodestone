@@ -473,11 +473,11 @@ fn hostile_widths_stay_finite() {
             let (_, body) = d.html_body();
             let t = d.el(body, "table", px_table(300.0, fixed));
             let cg = colgroup(&mut d, t, &[], disp(Display::TableColumnGroup));
-            col(&mut d, cg, &[], col_style(w));
-            col(&mut d, t, &[("span", "3")], col_style(w));
+            col(&mut d, cg, &[], col_style(w.clone()));
+            col(&mut d, t, &[("span", "3")], col_style(w.clone()));
             let r0 = tr(&mut d, t);
-            td(&mut d, r0, "a b c", width_of(w));
-            td(&mut d, r0, "d", width_of(w));
+            td(&mut d, r0, "a b c", width_of(w.clone()));
+            td(&mut d, r0, "d", width_of(w.clone()));
             td(&mut d, r0, "e", disp(Display::TableCell));
             let tree = d.layout();
             assert_finite_box(tree.root.as_ref().unwrap());
@@ -485,9 +485,9 @@ fn hostile_widths_stay_finite() {
             let mut d = Doc::new();
             let (_, body) = d.html_body();
             let t = d.el(body, "table", table(None, fixed));
-            col(&mut d, t, &[], col_style(w));
+            col(&mut d, t, &[], col_style(w.clone()));
             let r0 = tr(&mut d, t);
-            td(&mut d, r0, "a b c", width_of(w));
+            td(&mut d, r0, "a b c", width_of(w.clone()));
             td(&mut d, r0, "d", width_of(w));
             assert_finite_box(d.layout().root.as_ref().unwrap());
         }

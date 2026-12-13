@@ -298,11 +298,11 @@ fn transform(s: &ComputedStyle, used: Option<&UsedValues>) -> String {
         return "none".into();
     }
     let (w, h) = used.map_or((0.0, 0.0), |u| u.border_box);
-    let resolve = |v: LengthPercentage, base: f32| -> f64 {
-        f64::from(match v {
+    let resolve = |v: &LengthPercentage, base: f32| -> f64 {
+        f64::from(match *v {
             LengthPercentage::Px(p) => p,
             LengthPercentage::Percent(p) => p / 100.0 * base,
-            LengthPercentage::Calc(c) => c.resolve(base),
+            LengthPercentage::Calc(ref c) => c.resolve(base),
         })
     };
     // [a, b, c, d, e, f]: x' = a x + c y + e, y' = b x + d y + f.
@@ -320,7 +320,7 @@ fn transform(s: &ComputedStyle, used: Option<&UsedValues>) -> String {
     for f in &s.transform {
         let g = match *f {
             TransformFunction::Matrix(v) => v.map(f64::from),
-            TransformFunction::Translate(x, y) => {
+            TransformFunction::Translate(ref x, ref y) => {
                 [1.0, 0.0, 0.0, 1.0, resolve(x, w), resolve(y, h)]
             }
             TransformFunction::Scale(x, y) => [f64::from(x), 0.0, 0.0, f64::from(y), 0.0, 0.0],
@@ -352,8 +352,8 @@ fn transform_origin(s: &ComputedStyle, used: Option<&UsedValues>) -> String {
     };
     format!(
         "{} {}",
-        one(s.transform_origin.x, w),
-        one(s.transform_origin.y, h)
+        one(s.transform_origin.x.clone(), w),
+        one(s.transform_origin.y.clone(), h)
     )
 }
 
@@ -407,10 +407,10 @@ fn margin(s: &ComputedStyle, u: Option<&UsedValues>, side: usize) -> String {
     match u {
         Some(u) => px(u.margin[side]),
         None => lpa(match side {
-            0 => s.margin.top,
-            1 => s.margin.right,
-            2 => s.margin.bottom,
-            _ => s.margin.left,
+            0 => s.margin.top.clone(),
+            1 => s.margin.right.clone(),
+            2 => s.margin.bottom.clone(),
+            _ => s.margin.left.clone(),
         }),
     }
 }
@@ -420,10 +420,10 @@ fn padding(s: &ComputedStyle, u: Option<&UsedValues>, side: usize) -> String {
     match u {
         Some(u) => px(u.padding[side]),
         None => lp(match side {
-            0 => s.padding.top,
-            1 => s.padding.right,
-            2 => s.padding.bottom,
-            _ => s.padding.left,
+            0 => s.padding.top.clone(),
+            1 => s.padding.right.clone(),
+            2 => s.padding.bottom.clone(),
+            _ => s.padding.left.clone(),
         }),
     }
 }
@@ -434,10 +434,10 @@ fn inset(s: &ComputedStyle, u: Option<&UsedValues>, side: usize) -> String {
         return px([t, r, b, l][side]);
     }
     lpa(match side {
-        0 => s.inset.top,
-        1 => s.inset.right,
-        2 => s.inset.bottom,
-        _ => s.inset.left,
+        0 => s.inset.top.clone(),
+        1 => s.inset.right.clone(),
+        2 => s.inset.bottom.clone(),
+        _ => s.inset.left.clone(),
     })
 }
 
@@ -502,10 +502,10 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("background-color", |s, _| color(s.background_color)),
     ("border-bottom-color", |s, _| color(s.border_color.bottom)),
     ("border-bottom-left-radius", |s, u| {
-        radius(s.border_radius.bottom_left, u)
+        radius(s.border_radius.bottom_left.clone(), u)
     }),
     ("border-bottom-right-radius", |s, u| {
-        radius(s.border_radius.bottom_right, u)
+        radius(s.border_radius.bottom_right.clone(), u)
     }),
     ("border-bottom-style", |s, _| {
         border_style(s.border_style.bottom).into()
@@ -533,10 +533,10 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     }),
     ("border-top-color", |s, _| color(s.border_color.top)),
     ("border-top-left-radius", |s, u| {
-        radius(s.border_radius.top_left, u)
+        radius(s.border_radius.top_left.clone(), u)
     }),
     ("border-top-right-radius", |s, u| {
-        radius(s.border_radius.top_right, u)
+        radius(s.border_radius.top_right.clone(), u)
     }),
     ("border-top-style", |s, _| {
         border_style(s.border_style.top).into()
@@ -567,7 +567,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         .into()
     }),
     ("color", |s, _| color(s.color)),
-    ("column-gap", |s, _| gap(s.column_gap)),
+    ("column-gap", |s, _| gap(s.column_gap.clone())),
     ("cursor", |s, _| cursor(s.cursor).into()),
     ("direction", |s, _| {
         match s.direction {
@@ -584,7 +584,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
-    ("flex-basis", |s, _| flex_basis(s.flex_basis)),
+    ("flex-basis", |s, _| flex_basis(s.flex_basis.clone())),
     ("flex-direction", |s, _| {
         match s.flex_direction {
             FlexDirection::Row => "row",
@@ -625,7 +625,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("font-weight", |s, _| s.font_weight.to_string()),
     ("height", |s, u| match u {
         Some(u) => px(u.height),
-        None => size_keyword(s.size_keywords.height).unwrap_or_else(|| lpa(s.height)),
+        None => {
+            size_keyword(s.size_keywords.height.clone()).unwrap_or_else(|| lpa(s.height.clone()))
+        }
     }),
     ("hyphens", |s, _| {
         match s.hyphens {
@@ -673,22 +675,27 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("margin-right", |s, u| margin(s, u, 1)),
     ("margin-top", |s, u| margin(s, u, 0)),
     ("max-height", |s, _| {
-        size_keyword(s.size_keywords.max_height).unwrap_or_else(|| match s.max_height {
-            LengthPercentageAuto::Auto => "none".into(),
-            v => lpa(v),
+        size_keyword(s.size_keywords.max_height.clone()).unwrap_or_else(|| {
+            match s.max_height.clone() {
+                LengthPercentageAuto::Auto => "none".into(),
+                v => lpa(v),
+            }
         })
     }),
     ("max-width", |s, _| {
-        size_keyword(s.size_keywords.max_width).unwrap_or_else(|| match s.max_width {
-            LengthPercentageAuto::Auto => "none".into(),
-            v => lpa(v),
+        size_keyword(s.size_keywords.max_width.clone()).unwrap_or_else(|| {
+            match s.max_width.clone() {
+                LengthPercentageAuto::Auto => "none".into(),
+                v => lpa(v),
+            }
         })
     }),
     ("min-height", |s, _| {
-        size_keyword(s.size_keywords.min_height).unwrap_or_else(|| lpa(s.min_height))
+        size_keyword(s.size_keywords.min_height.clone())
+            .unwrap_or_else(|| lpa(s.min_height.clone()))
     }),
     ("min-width", |s, _| {
-        size_keyword(s.size_keywords.min_width).unwrap_or_else(|| lpa(s.min_width))
+        size_keyword(s.size_keywords.min_width.clone()).unwrap_or_else(|| lpa(s.min_width.clone()))
     }),
     ("mix-blend-mode", |s, _| blend(s.mix_blend_mode).into()),
     ("object-fit", |s, _| {
@@ -739,7 +746,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         .into()
     }),
     ("right", |s, u| inset(s, u, 1)),
-    ("row-gap", |s, _| gap(s.row_gap)),
+    ("row-gap", |s, _| gap(s.row_gap.clone())),
     ("table-layout", |s, _| {
         match s.table_layout {
             crate::TableLayout::Auto => "auto",
@@ -793,7 +800,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
-    ("text-indent", |s, _| lp(s.text_indent)),
+    ("text-indent", |s, _| lp(s.text_indent.clone())),
     ("text-overflow", |s, _| {
         match s.text_overflow {
             TextOverflow::Clip => "clip",
@@ -835,7 +842,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
-    ("vertical-align", |s, _| vertical_align(s.vertical_align)),
+    ("vertical-align", |s, _| {
+        vertical_align(s.vertical_align.clone())
+    }),
     ("visibility", |s, _| {
         match s.visibility {
             Visibility::Visible => "visible",
@@ -856,7 +865,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     }),
     ("width", |s, u| match u {
         Some(u) => px(u.width),
-        None => size_keyword(s.size_keywords.width).unwrap_or_else(|| lpa(s.width)),
+        None => size_keyword(s.size_keywords.width.clone()).unwrap_or_else(|| lpa(s.width.clone())),
     }),
     ("word-break", |s, _| {
         match s.word_break {

@@ -210,7 +210,7 @@ fn box_matrix_applies_percentages_and_the_origin() {
         },
         ..Default::default()
     };
-    style.transform = vec![TF::Translate(LengthPercentage::Calc(calc), px(0.0))];
+    style.transform = vec![TF::Translate(LengthPercentage::calc(calc), px(0.0))];
     let m = transform::box_matrix(&style, bb).unwrap();
     assert!(close(m.e, 25.0));
 }

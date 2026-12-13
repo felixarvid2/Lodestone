@@ -351,14 +351,14 @@ fn grow_rows(rows: &mut [f32], target: f32, gap: f32) {
 /// (`None`: not set). Percentages, mixed `calc()` and the intrinsic keywords are treated as
 /// `auto`, since they would need the table's width; `width: <percentage>` is unaffected.
 fn px_limits(style: &ComputedStyle, edges: f32) -> (Option<f32>, Option<f32>) {
-    let one = |v: LengthPercentageAuto| match SizeSpec::of(v) {
+    let one = |v: LengthPercentageAuto| match SizeSpec::of(v.clone()) {
         SizeSpec::Px(px) if !matches!(v, LengthPercentageAuto::Auto) => {
-            content_size(LengthPercentageAuto::Px(px), None, edges, style.box_sizing)
+            content_size(&LengthPercentageAuto::Px(px), None, edges, style.box_sizing)
                 .map(|w| finite(w + edges))
         }
         _ => None,
     };
-    (one(style.min_width), one(style.max_width))
+    (one(style.min_width.clone()), one(style.max_width.clone()))
 }
 
 /// Applies a column's / cell's `min-width` and `max-width` (border-box px) to the bounds `min`
@@ -460,8 +460,8 @@ fn column_spec(def: Option<&ColDef<'_>>) -> SizeSpec {
         return SizeSpec::Auto;
     };
     match (def.col, def.group) {
-        (Some((col, _)), _) => SizeSpec::of(col.style.width),
-        (None, Some((group, _))) => SizeSpec::of(group.style.width),
+        (Some((col, _)), _) => SizeSpec::of(col.style.width.clone()),
+        (None, Some((group, _))) => SizeSpec::of(group.style.width.clone()),
         (None, None) => SizeSpec::Auto,
     }
 }
@@ -554,10 +554,10 @@ fn fixed_metrics_of(style: &ComputedStyle, g: &Grid<'_>) -> TableMetrics {
     let first = g.groups.iter().flat_map(|gr| &gr.rows).next();
     for cell in first.iter().flat_map(|r| &r.cells) {
         let cs = &cell.node.style;
-        let share = match SizeSpec::of(cs.width) {
+        let share = match SizeSpec::of(cs.width.clone()) {
             SizeSpec::Px(_) => {
                 let edges = horizontal_edges(cs, 0.0);
-                content_size(cs.width, None, edges, cs.box_sizing).map(|w| {
+                content_size(&cs.width, None, edges, cs.box_sizing).map(|w| {
                     let total = clamp_spec(SizeSpec::Px(finite(w + edges)), px_limits(cs, edges));
                     match total {
                         SizeSpec::Px(t) => SizeSpec::Px(t / cell.colspan as f32),
@@ -607,7 +607,7 @@ fn fixed_metrics_of(style: &ComputedStyle, g: &Grid<'_>) -> TableMetrics {
     let (sx, _) = spacing_of(style);
     let sum = columns.iter().map(|c| c.max).sum::<f32>() + spacing_total(n, sx);
     let edges = horizontal_edges(style, 0.0);
-    let own = content_size(style.width, None, edges, style.box_sizing).unwrap_or(0.0);
+    let own = content_size(&style.width, None, edges, style.box_sizing).unwrap_or(0.0);
     let w = finite(sum.max(own));
     TableMetrics {
         columns,
@@ -627,11 +627,11 @@ fn spacing_total(columns: usize, spacing: f32) -> f32 {
 
 /// `style`'s border and padding height plus its `height` (a minimum) as a border-box height.
 fn min_border_height(style: &ComputedStyle, cbw: f32) -> f32 {
-    let vedges = resolve_lp(style.padding.top, cbw)
-        + resolve_lp(style.padding.bottom, cbw)
+    let vedges = resolve_lp(&style.padding.top, cbw)
+        + resolve_lp(&style.padding.bottom, cbw)
         + non_negative(style.border_width.top)
         + non_negative(style.border_width.bottom);
-    match content_size(style.height, None, vedges, style.box_sizing) {
+    match content_size(&style.height, None, vedges, style.box_sizing) {
         Some(h) => finite(h + vedges),
         None => 0.0,
     }
@@ -970,14 +970,20 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     pub(crate) fn table_width(&self, b: &BoxNode, cbw: f32) -> f32 {
         let style = &b.style;
         let edges = horizontal_edges(style, cbw);
-        let margins = resolve_margin(style.margin.left, cbw).unwrap_or(0.0)
-            + resolve_margin(style.margin.right, cbw).unwrap_or(0.0);
+        let margins = resolve_margin(&style.margin.left, cbw).unwrap_or(0.0)
+            + resolve_margin(&style.margin.right, cbw).unwrap_or(0.0);
         let c = self.table_intrinsic(b);
-        let width = match content_size(style.width, Some(cbw), edges, style.box_sizing) {
+        let width = match content_size(&style.width, Some(cbw), edges, style.box_sizing) {
             Some(w) => w.max(c.min),
             None => c.min.max(non_negative(cbw - margins - edges)).min(c.max),
         };
-        let limits = size_limits(style, style.min_width, style.max_width, Some(cbw), edges);
+        let limits = size_limits(
+            style,
+            style.min_width.clone(),
+            style.max_width.clone(),
+            Some(cbw),
+            edges,
+        );
         finite(clamp_size(width, limits).max(c.min))
     }
 
@@ -1229,11 +1235,11 @@ fn cell_widths_of(style: &ComputedStyle, c: Intrinsic) -> CellWidths {
     let min = finite(c.min + edges);
     let mut max = finite(c.max + edges).max(min);
     let mut fixed = false;
-    let pct = match SizeSpec::of(style.width) {
+    let pct = match SizeSpec::of(style.width.clone()) {
         SizeSpec::Pct(p) => Some(p),
         _ => None,
     };
-    if let Some(w) = content_size(style.width, None, edges, style.box_sizing) {
+    if let Some(w) = content_size(&style.width, None, edges, style.box_sizing) {
         // A definite `width` is the cell's maximum, never below its minimum.
         max = finite(w + edges).max(min);
         fixed = true;
