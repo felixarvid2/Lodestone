@@ -2879,6 +2879,9 @@ fn justify(pieces: &mut [Piece], para: &str, avail: f32) {
         .iter()
         .map(|p| {
             let text = p.text.get(para).as_bytes();
+            if !may_justify(p, text) {
+                return 0;
+            }
             (0..p.glyphs.len())
                 .filter(|&i| justify_slot(p, text, i))
                 .count()
@@ -2891,15 +2894,23 @@ fn justify(pieces: &mut [Piece], para: &str, avail: f32) {
     for p in pieces.iter_mut() {
         let text = p.text.get(para).as_bytes();
         let mut slots = 0usize;
-        for i in 0..p.glyphs.len() {
-            if justify_slot(p, text, i) {
-                let g = &mut p.glyphs[i];
-                g.x_advance = finite(g.x_advance + extra);
-                slots += 1;
+        if may_justify(p, text) {
+            for i in 0..p.glyphs.len() {
+                if justify_slot(p, text, i) {
+                    let g = &mut p.glyphs[i];
+                    g.x_advance = finite(g.x_advance + extra);
+                    slots += 1;
+                }
             }
         }
         p.width = finite(p.width + extra * slots as f32);
     }
+}
+
+/// Whether piece `p` with text `text` can have a [`justify_slot`] at all: it does not hang and
+/// its text holds the first byte of U+0020 or U+00A0.
+fn may_justify(p: &Piece, text: &[u8]) -> bool {
+    !p.hung && text.iter().any(|&b| b == b' ' || b == 0xC2)
 }
 
 /// Whether glyph `i` of `p` takes the extra space of a separator cluster in [`justify`]: it is
@@ -2956,9 +2967,11 @@ fn insert_hyphen(line: &mut Vec<Piece>, h: Piece) {
 pub(crate) fn break_cuts<T: TextSystem>(text: &T, p: &Paragraph) -> Vec<(usize, bool)> {
     let _t = crate::timing::scope(crate::timing::Stage::LineBreaking);
     let len = p.text.len();
-    let mut cuts: Vec<(usize, bool)> = Vec::new();
+    let opportunities = text.break_opportunities(&p.text);
+    // One cut per opportunity at most, and the paragraph end.
+    let mut cuts: Vec<(usize, bool)> = Vec::with_capacity(opportunities.len() + 1);
     let mut runs = RunCursor::new(&p.runs);
-    for bo in text.break_opportunities(&p.text) {
+    for bo in opportunities {
         let o = bo.offset;
         if o == 0 || o >= len || !p.text.is_char_boundary(o) {
             continue;
