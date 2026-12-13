@@ -507,6 +507,7 @@ pub(crate) fn layout_images<T: TextSystem>(
             float_relayouts: std::cell::Cell::new(block::MAX_FLOAT_RELAYOUTS),
             flex_budget: std::cell::Cell::new(flex::MAX_FLEX_RELAYOUTS),
             block_layouts: std::cell::Cell::new(0),
+            blocks_begun: std::cell::Cell::new(0),
             flex_relayout_work: std::cell::Cell::new(flex::MAX_FLEX_RELAYOUT_WORK),
             table_cache: Default::default(),
             intrinsics: Default::default(),
@@ -538,6 +539,9 @@ pub(crate) fn layout_images<T: TextSystem>(
         };
         engine.claim(pending, icb, &mut laid_out.children, true);
         coords::make_relative(&mut laid_out);
+        if let Some(cache) = cache {
+            cache.laid_out_blocks.set(engine.blocks_begun.get());
+        }
         Some(laid_out)
     });
     if let Some(blocks) = cache.and_then(|cache| cache.blocks.as_ref()) {

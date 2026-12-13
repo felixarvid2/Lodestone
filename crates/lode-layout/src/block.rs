@@ -919,6 +919,8 @@ pub(crate) struct BlockLayout<'a, T> {
     /// Work done so far in this pass (boxes laid out, plus the text of their lines); the flex
     /// and grid re-layouts are charged by it.
     pub block_layouts: Cell<usize>,
+    /// Blocks laid out by a pass of their own (cache hits are not counted).
+    pub blocks_begun: Cell<usize>,
     /// Work the flex item re-layouts may still spend
     /// ([`crate::flex::MAX_FLEX_RELAYOUT_WORK`]).
     pub flex_relayout_work: Cell<usize>,
@@ -1446,6 +1448,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         adjoin: Adjoin,
     ) -> Box<BlockState<'b>> {
         self.block_layouts.set(self.block_layouts.get() + 1);
+        self.blocks_begun.set(self.blocks_begun.get() + 1);
         // Only block-level boxes in normal flow take their width from the style, so only they
         // need the content measure for a keyword (memoized, see `content_intrinsic`).
         let intr = (b.style.size_keywords.any() && matches!(flow, Flow::Normal | Flow::Root))

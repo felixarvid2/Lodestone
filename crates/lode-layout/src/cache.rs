@@ -107,6 +107,8 @@ impl Store {
 pub struct LayoutCache {
     store: RefCell<Store>,
     pub(crate) blocks: Option<RefCell<crate::block_cache::Store>>,
+    /// Blocks the last pass with this cache laid out itself (see [`LayoutCache::laid_out_blocks`]).
+    pub(crate) laid_out_blocks: std::cell::Cell<usize>,
 }
 
 impl LayoutCache {
@@ -129,6 +131,12 @@ impl LayoutCache {
         self.blocks
             .as_ref()
             .map_or(0, |blocks| blocks.borrow().hits)
+    }
+
+    /// How many block boxes the last layout pass with this cache laid out itself (a reused block
+    /// is not counted, nor are its contents): what incremental layout tries to keep small.
+    pub fn laid_out_blocks(&self) -> usize {
+        self.laid_out_blocks.get()
     }
 
     /// Drops everything (call when the document is rebuilt).

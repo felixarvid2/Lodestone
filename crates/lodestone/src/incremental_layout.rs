@@ -168,6 +168,166 @@ fn randomized_edits_match_uncached_layout_and_paint() {
     assert!(v.debug_counters().reused_text_blocks > 50);
 }
 
+/// The differential harness of incremental layout: seeded random mutations over nested blocks,
+/// lists, floats, out-of-flow boxes, a table, a flex row, mixed inline content and percentage
+/// heights; after every flush the kept layout and display list must equal a full layout's, bit
+/// for bit. `seed` picks the sequence.
+fn nested_edits(seed: u64, steps: usize) -> (u64, u64) {
+    let mut html = String::from(
+        "<style>
+        body { margin: 2px }
+        section { margin: 3px 1px; padding: 2px }
+        p { margin: 1.5px 0 -0.25px }
+        li { margin: 1px 0 }
+        .pad { padding: 3.5px 1px }
+        .wide { width: 60% }
+        .tall { height: 23.5px }
+        .pct { height: 40% }
+        .flt { float: right; width: 31px }
+        .abs { position: absolute; top: 4px; left: 9px }
+        .rel { position: relative; top: 1.5px }
+        .flex { display: flex; gap: 2px }
+        .none { display: none }
+        .big { font-size: 19px }
+        .inl { display: inline-block; width: 40px }
+        .mb { margin-bottom: 6.5px }
+        </style><body>",
+    );
+    for s in 0..6 {
+        html.push_str(&format!("<section id=s{s}><h3>Head {s}</h3>"));
+        for p in 0..4 {
+            html.push_str(&format!(
+                "<p>Text {p} in section {s} that wraps when narrow</p>"
+            ));
+        }
+        html.push_str("<div><p>nested one</p><p>nested two</p></div>");
+        html.push_str("<ul><li>first</li><li>second item</li></ul>");
+        if s % 2 == 0 {
+            html.push_str("<p>mixed <b>bold</b> and <i>italic</i> words</p>");
+        }
+        if s == 3 {
+            html.push_str(
+                "<table><tr><td>cell a</td><td>cell b</td></tr><tr><td>c</td><td>d</td></tr></table>",
+            );
+        }
+        if s == 4 {
+            html.push_str("<div class=flex><p>flex a</p><p>flex b</p></div>");
+        }
+        html.push_str("</section>");
+    }
+    let mut v = loaded(&html);
+    let mut state = seed;
+    let mut next = |n: usize| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((state >> 33) as usize) % n
+    };
+    let classes = [
+        "",
+        "pad",
+        "wide",
+        "tall",
+        "pct",
+        "flt",
+        "abs",
+        "rel",
+        "flex",
+        "none",
+        "big",
+        "inl",
+        "pad big",
+        "wide tall",
+        "mb",
+        "mb pad",
+    ];
+    let texts = [
+        "x",
+        "",
+        "a much longer replacement text that wraps onto several lines here",
+        "same",
+        "שלום world",
+    ];
+    let (mut reused, mut laid_out) = (0, 0);
+    for step in 0..steps {
+        if next(23) == 0 {
+            v.resize(ViewConfig {
+                width: 160 + next(260) as u32,
+                height: 150 + next(100) as u32,
+                scale_factor: 1.0,
+            });
+            verify(&v, step);
+            continue;
+        }
+        let before = v.debug_counters().reused_text_blocks;
+        v.mutate(|d| {
+            let kinds = ["p", "li", "div", "section", "h3", "ul", "td"];
+            let pick = |d: &crate::DomEditor<'_>, tag: &str, i: usize| {
+                let all = d.elements_by_tag(tag);
+                (!all.is_empty()).then(|| all[i % all.len()])
+            };
+            let Some(el) = pick(d, kinds[next(kinds.len())], next(1000)) else {
+                return;
+            };
+            match next(8) {
+                0 | 1 => {
+                    let class = classes[next(classes.len())];
+                    d.set_attribute(el, "class", class);
+                }
+                2 | 3 => {
+                    // Fails harmlessly when the first child is an element.
+                    if let Some(&t) = d.children(el).first() {
+                        d.set_text(t, texts[next(texts.len())]);
+                    }
+                }
+                4 => {
+                    // Move an element to another section (never into itself).
+                    if let Some(target) = pick(d, "section", next(1000))
+                        && target != el
+                    {
+                        d.append_child(target, el);
+                    }
+                }
+                5 => {
+                    d.detach(el);
+                }
+                6 => {
+                    if let Some(target) = pick(d, "section", next(1000)) {
+                        let p = d.create_element("p");
+                        let t = d.create_text(texts[next(texts.len())]);
+                        d.append_child(p, t);
+                        let kids = d.children(target);
+                        let reference = kids.get(next(kids.len() + 1)).copied();
+                        d.insert_before(target, p, reference);
+                    }
+                }
+                _ => {
+                    d.set_attribute(
+                        el,
+                        "style",
+                        ["", "margin-top: 7px", "width: 50%", "margin-bottom: 0"][next(4)],
+                    );
+                }
+            }
+        });
+        v.pump(Instant::now());
+        verify(&v, step);
+        reused += v.debug_counters().reused_text_blocks - before;
+        laid_out += v.debug_counters().last_laid_out_blocks;
+    }
+    (reused, laid_out)
+}
+
+#[test]
+fn nested_random_edits_match_a_full_layout() {
+    for seed in [1, 2, 3, 0xdecaf] {
+        let (reused, laid_out) = nested_edits(seed, 120);
+        // The harness must exercise reuse, or it proves nothing.
+        assert!(reused > 500, "seed {seed}: only {reused} reused blocks");
+        assert!(laid_out > 0);
+    }
+}
+
 #[test]
 #[ignore = "release-mode microbenchmark, see ENGINE_TESTING.md"]
 fn measure_plain_block_reuse() {
@@ -247,4 +407,61 @@ fn a_script_geometry_read_flushes_only_changed_paragraphs() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+#[ignore = "release-mode measurement, see ENGINE_TESTING.md"]
+fn measure_one_edit_in_a_nested_page() {
+    // A hundred sections of a heading and eight paragraphs: one paragraph's text changes between passes.
+    let mut html = String::from("<style>section{margin:8px;padding:4px} li{margin:2px 0}</style>");
+    for s in 0..100 {
+        html.push_str(&format!("<section><h2>Section {s}</h2>"));
+        for p in 0..8 {
+            html.push_str(&format!(
+                "<p>Paragraph {p} of section {s} with enough words to wrap a couple of lines.</p>"
+            ));
+        }
+        html.push_str("</section>");
+    }
+    let mut v = loaded(&html);
+    let page = v.page.as_mut().unwrap();
+    let paragraph = page
+        .document
+        .descendants(page.document.root())
+        .filter(|&n| page.document.is_element(n, "p"))
+        .nth(400)
+        .unwrap();
+    let text = page.document.node(paragraph).first_child().unwrap();
+    let cache = lode_layout::LayoutCache::with_block_reuse();
+    let mut sum = lode_layout::LayoutTimings::default();
+    let mut paint = std::time::Duration::ZERO;
+    for i in 0..22 {
+        page.document
+            .set_text(text, if i % 2 == 0 { "one" } else { "two" });
+        let (tree, t) = lode_layout::layout_with_images(
+            &page.document,
+            &page.styles,
+            &page.fonts.ctx,
+            page.layout.viewport,
+            Some(&cache),
+            &page.images.by_node,
+        );
+        let start = Instant::now();
+        let list = lode_paint::build_display_list(&tree);
+        let p = start.elapsed();
+        std::hint::black_box(list);
+        if i >= 2 {
+            sum.box_gen += t.box_gen;
+            sum.whitespace += t.whitespace;
+            sum.shaping += t.shaping;
+            sum.line_breaking += t.line_breaking;
+            sum.layout += t.layout;
+            sum.total += t.total;
+            paint += p;
+        }
+    }
+    println!(
+        "20 passes, {} reused blocks: {sum:?}, display list {paint:?}",
+        cache.reused_blocks()
+    );
 }

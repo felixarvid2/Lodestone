@@ -27,8 +27,8 @@ use crate::{
 
 // Separate from the viewport-independent glyph cache. Limit both retained
 // elements and estimated owned bytes, checking before making any copies.
-pub(crate) const MAX_ENTRIES: usize = 512;
-const MAX_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_ENTRIES: usize = 8192;
+const MAX_BYTES: usize = 32 * 1024 * 1024;
 pub(crate) const MAX_TEXT: usize = 16 * 1024;
 
 #[derive(Clone, Copy, PartialEq)]
