@@ -46,7 +46,7 @@ fn height(css: &str, body: &str, id: &str) -> f32 {
 fn texts(css: &str, body: &str, id: &str) -> Vec<String> {
     fn walk(b: &LayoutBox, out: &mut Vec<String>) {
         for l in &b.lines {
-            out.push(l.fragments.iter().map(|f| f.text.as_str()).collect());
+            out.push(l.fragments.iter().map(|f| f.text.as_ref()).collect());
         }
         for c in &b.children {
             walk(c, out);
@@ -227,7 +227,7 @@ fn nested_blocks_count_lines_in_document_order() {
     let last: String = p2.lines[1]
         .fragments
         .iter()
-        .map(|f| f.text.as_str())
+        .map(|f| f.text.as_ref())
         .collect();
     assert_ellipsized(&last, "bbbbbbbb");
     assert!(
@@ -275,7 +275,7 @@ fn clamp_exactly_at_the_end_of_a_nested_block_with_more_content_after() {
     let text: String = p1.lines[2]
         .fragments
         .iter()
-        .map(|f| f.text.as_str())
+        .map(|f| f.text.as_ref())
         .collect();
     assert_ellipsized(&text, "cccccccc");
     assert!(find(&doc, root, "p2").is_none());
@@ -311,7 +311,7 @@ fn rtl_puts_the_ellipsis_at_the_left_end() {
     let ell = last
         .fragments
         .iter()
-        .find(|f| f.text == "\u{2026}")
+        .find(|f| &*f.text == "\u{2026}")
         .expect("ellipsis fragment");
     let min_x = last
         .fragments
@@ -320,7 +320,7 @@ fn rtl_puts_the_ellipsis_at_the_left_end() {
         .fold(f32::MAX, f32::min);
     assert_eq!(ell.origin.x, min_x, "the ellipsis is the leftmost fragment");
     // The first line is untouched.
-    assert!(a.lines[0].fragments.iter().all(|f| f.text != "\u{2026}"));
+    assert!(a.lines[0].fragments.iter().all(|f| &*f.text != "\u{2026}"));
     assert_eq!(a.dimensions.border_box().height, 40.0);
 }
 

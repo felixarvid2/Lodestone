@@ -954,7 +954,7 @@ fn text_shape_without_glyph_outlines_clips_everything() {
     let run = TextRun {
         origin: Point { x: 10.0, y: 30.0 },
         font_size: 20.0,
-        glyphs: Vec::new(),
+        glyphs: Vec::new().into(),
         skew: 0.0,
     };
     let shape = ClipShape::Text { runs: vec![run] };

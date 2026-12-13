@@ -69,7 +69,7 @@ fn lines(css: &str, body: &str) -> Vec<Vec<Frag>> {
                 l.fragments
                     .iter()
                     .map(|f| Frag {
-                        text: f.text.clone(),
+                        text: f.text.to_string(),
                         size: f.font_size,
                         color: f.color,
                         x: f.origin.x,
@@ -365,9 +365,13 @@ fn it_skips_empty_blocks_and_floats_on_the_way() {
         &css,
         "<div id=o><div></div><div style='float:left'>fl</div><div>  </div><div>real text</div></div>",
     );
-    let real = l.iter().flatten().find(|f| f.text == "real text").unwrap();
+    let real = l
+        .iter()
+        .flatten()
+        .find(|f| &*f.text == "real text")
+        .unwrap();
     assert_eq!(real.color, RED);
-    let fl = l.iter().flatten().find(|f| f.text == "fl").unwrap();
+    let fl = l.iter().flatten().find(|f| &*f.text == "fl").unwrap();
     assert_eq!(fl.color, BLACK);
 }
 
@@ -523,7 +527,7 @@ fn the_first_letter_wins_over_the_first_line_for_the_letter() {
         narrow("p::first-line{color:blue;font-size:20px}p::first-letter{color:red;font-size:200%}");
     let l = lines(&css, &format!("<p>{TEXT}</p>"));
     let letter = &l[0][0];
-    assert_eq!(letter.text, "a");
+    assert_eq!(&*letter.text, "a");
     assert_eq!(letter.color, RED);
     // 200% of the first-line size (the letter inherits from the first line), not of the block.
     assert_eq!(letter.size, 40.0);

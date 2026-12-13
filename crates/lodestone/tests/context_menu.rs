@@ -93,7 +93,7 @@ fn a_link_gives_its_url_and_collapsed_text() {
     let info = v.context_info(5.0, 10.0);
     let link = info.link.expect("a link");
     assert_eq!(link.url.as_str(), "https://example.test/dir/x?q=1");
-    assert_eq!(link.text, "Click here now");
+    assert_eq!(&*link.text, "Click here now");
     assert!(info.image.is_none() && info.selection.is_none() && !info.editable);
     assert_eq!(
         info.page_url.unwrap().as_str(),
@@ -138,7 +138,7 @@ fn a_link_around_an_image_gives_both() {
     let info = v.context_info(10.0, 50.0);
     let link = info.link.expect("a link");
     assert_eq!(link.url.as_str(), "https://example.test/w");
-    assert_eq!(link.text, "");
+    assert_eq!(&*link.text, "");
     let img = info.image.expect("an image");
     assert_eq!(img.url.as_str(), "https://example.test/dir/w.png");
     assert_eq!(img.alt, "wrapped");

@@ -224,7 +224,7 @@ fn line_texts(b: &LayoutBox) -> Vec<String> {
         .map(|l| {
             l.fragments
                 .iter()
-                .map(|f| f.text.as_str())
+                .map(|f| f.text.as_ref())
                 .collect::<String>()
         })
         .collect()
@@ -836,7 +836,7 @@ fn whitespace_collapses_across_inline_boundaries() {
     assert_eq!(line_texts(pb), ["Hello world !"]);
     let frags = &pb.lines[0].fragments;
     assert_eq!(
-        frags.iter().map(|f| f.text.as_str()).collect::<Vec<_>>(),
+        frags.iter().map(|f| f.text.as_ref()).collect::<Vec<_>>(),
         ["Hello ", "world ", "!"]
     );
     assert_eq!(frags[2].width, 8.0, "trailing space removed");
@@ -878,7 +878,7 @@ fn lines_wrap_at_a_narrow_width() {
     );
     for line in &pb.lines {
         let w: f32 = line.fragments.iter().map(|f| f.width).sum();
-        let text: String = line.fragments.iter().map(|f| f.text.as_str()).collect();
+        let text: String = line.fragments.iter().map(|f| f.text.as_ref()).collect();
         assert!(w <= 100.0 || !text.contains(' '), "line {text:?} is {w}px");
         assert!(!text.ends_with(' '));
     }
@@ -1559,7 +1559,7 @@ mod real_fonts {
         assert_eq!(line_height.fract(), 0.0);
         for (i, line) in pb.lines.iter().enumerate() {
             let w: f32 = line.fragments.iter().map(|f| f.width).sum();
-            let text: String = line.fragments.iter().map(|f| f.text.as_str()).collect();
+            let text: String = line.fragments.iter().map(|f| f.text.as_ref()).collect();
             assert!(
                 w <= 150.0 + 1e-3 || !text.contains(' '),
                 "line {text:?} is {w}px"
@@ -1568,7 +1568,7 @@ mod real_fonts {
             let advances: f32 = line
                 .fragments
                 .iter()
-                .flat_map(|f| &f.glyphs)
+                .flat_map(|f| f.glyphs.iter())
                 .map(|g| g.x_advance)
                 .sum();
             assert!(approx(advances, w));
@@ -1718,7 +1718,7 @@ mod list_markers {
 
     fn marker_text(t: &LayoutTree, n: NodeId) -> Option<String> {
         match &get(t, n).marker {
-            Some(ListMarker::Text(f)) => Some(f.text.clone()),
+            Some(ListMarker::Text(f)) => Some(f.text.to_string()),
             _ => None,
         }
     }
@@ -2015,7 +2015,7 @@ mod list_markers {
         let Some(ListMarker::Text(f)) = &b.marker else {
             panic!("text marker")
         };
-        assert_eq!(f.text, "1. ");
+        assert_eq!(&*f.text, "1. ");
         // Baseline of a would-be first line: top + strut ascent with half-leading.
         assert!(approx(f.origin.y, b.dimensions.content.y + 14.4));
         assert!(approx(f.origin.y, 50.0 + 14.4));
@@ -2137,7 +2137,7 @@ mod list_markers {
         assert!(b.marker.is_none());
         assert_eq!(line_texts(b), ["1. abc"]);
         let f = &b.lines[0].fragments;
-        assert_eq!(f[0].text, "1. ");
+        assert_eq!(&*f[0].text, "1. ");
         assert_eq!(f[0].origin.x, 0.0);
         assert!(approx(f[1].origin.x, f[0].width));
         assert_eq!(f[0].node, li);
@@ -2172,7 +2172,7 @@ mod list_markers {
         );
         let t = d.layout();
         let f = &get(&t, li).lines[0].fragments[0];
-        assert_eq!((f.text.as_str(), f.color, f.font_size), ("1. ", red, 32.0));
+        assert_eq!((f.text.as_ref(), f.color, f.font_size), ("1. ", red, 32.0));
     }
 
     #[test]
@@ -2194,7 +2194,7 @@ mod list_markers {
                 TextAlign::Center => (200.0 - w) / 2.0,
                 _ => 200.0 - w,
             };
-            assert_eq!(line.fragments[0].text, "1. ");
+            assert_eq!(&*line.fragments[0].text, "1. ");
             assert!(approx(line.fragments[0].origin.x, expect), "{align:?}");
         }
         let (d, li) = one_inside(
@@ -2331,7 +2331,7 @@ mod list_markers {
         let b = get(&t, a);
         assert_eq!(b.lines.len(), 1);
         // The trailing space of the line is not kept.
-        assert_eq!(b.lines[0].fragments[0].text, "1.");
+        assert_eq!(&*b.lines[0].fragments[0].text, "1.");
         assert!(b.dimensions.content.height > 0.0);
     }
 
@@ -2831,7 +2831,7 @@ fn inline_decoration_applies_to_its_text_only_and_nested_text_keeps_ancestors() 
     let frags = &get(&tree, p).lines[0].fragments;
     let with: Vec<(&str, usize)> = frags
         .iter()
-        .map(|f| (f.text.as_str(), f.decorations.len()))
+        .map(|f| (f.text.as_ref(), f.decorations.len()))
         .collect();
     assert_eq!(with, vec![("plain ", 0), ("under ", 1), ("nested", 1)]);
     assert!(frags[1].width > 0.0);
@@ -2991,7 +2991,7 @@ fn inline_block_shrinks_to_fit_short_text() {
     let texts: Vec<(&str, f32)> = line
         .fragments
         .iter()
-        .map(|f| (f.text.as_str(), f.origin.x))
+        .map(|f| (f.text.as_ref(), f.origin.x))
         .collect();
     assert_eq!(texts, [("a ", 0.0), (" z", 56.0)]);
 }
@@ -4452,7 +4452,7 @@ fn inline_box_single_line_geometry() {
     assert_eq!(b.before_fragment, 1);
     // "ab " is 24 px; the box starts there, 3 px of padding + border before "cd" (16 px).
     assert!(approx(b.rect.x, 24.0) && approx(b.rect.width, 3.0 + 16.0 + 3.0));
-    let frag = |text: &str| line.fragments.iter().find(|f| f.text == text).unwrap();
+    let frag = |text: &str| line.fragments.iter().find(|f| &*f.text == text).unwrap();
     assert!(approx(frag("cd").origin.x, 27.0));
     assert!(approx(frag(" ef").origin.x, 46.0));
     // Ascent 12.8 above and descent 3.2 below the baseline, plus padding and border.
@@ -4569,7 +4569,7 @@ fn inline_box_clone_margin_is_on_every_fragment_but_outside_the_painting() {
     let b = &line.inline_boxes[0];
     // The background and border start after the margin and end before the other one.
     assert!(approx(b.rect.x, 4.0) && approx(b.rect.width, 12.0 + 16.0 + 12.0));
-    let frag = |text: &str| line.fragments.iter().find(|f| f.text == text).unwrap();
+    let frag = |text: &str| line.fragments.iter().find(|f| &*f.text == text).unwrap();
     assert!(approx(frag("ab").origin.x, 16.0));
     assert!(approx(frag("c").origin.x, 48.0));
 }
@@ -5129,7 +5129,7 @@ mod white_space_values {
             d.text(p, "ab    ");
             let t = d.layout();
             let l = &get(&t, p).lines[0];
-            assert_eq!(l.fragments[0].text, "ab    ");
+            assert_eq!(&*l.fragments[0].text, "ab    ");
             assert!(approx(l.fragments[0].origin.x, x), "{align:?}");
         }
         // Spaces inside the line still count.
@@ -5318,7 +5318,7 @@ mod white_space_values {
         let t = d.layout();
         let l = &get(&t, p).lines[0];
         // "ab" is 16 px; the hanging tab takes no part in alignment: right-aligned at 40 - 16.
-        assert_eq!(l.fragments[0].text, "ab\t");
+        assert_eq!(&*l.fragments[0].text, "ab\t");
         assert!(approx(l.fragments[0].origin.x, 24.0));
     }
 
@@ -6399,7 +6399,7 @@ mod justify {
         d.text(p, "a  b cc ddd");
         let t = d.layout();
         let pb = get(&t, p);
-        assert_eq!(pb.lines[0].fragments[0].text, "a  b cc ");
+        assert_eq!(&*pb.lines[0].fragments[0].text, "a  b cc ");
         // "a  b cc" is 56px (the trailing space hangs): 24px over 3 separators.
         let adv: Vec<f32> = pb.lines[0].fragments[0]
             .glyphs

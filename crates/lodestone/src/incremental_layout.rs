@@ -535,11 +535,14 @@ fn warm_up_relayout(
 }
 
 /// [`relayout_once`] for a measured pass: a function of its own so a profiler can select it.
+/// The `black_box` keeps its body different from [`warm_up_relayout`]'s, or the two are merged
+/// into one symbol and the profiler sees the warm-up passes too.
 #[inline(never)]
 fn measured_relayout(
     page: &crate::Page,
     cache: &lode_layout::LayoutCache,
 ) -> (lode_layout::LayoutTimings, std::time::Duration) {
+    std::hint::black_box("measured");
     relayout_once(page, cache)
 }
 

@@ -2221,7 +2221,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             );
             let mut fragment = TextFragment {
                 node: *node,
-                text,
+                text: text.into(),
                 font: f.font,
                 font_size: if small {
                     f.size * SMALL_CAPS_SCALE
@@ -2230,7 +2230,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 },
                 color: style.color,
                 origin: Point { x: pen, y: base },
-                glyphs,
+                glyphs: glyphs.into(),
                 width,
                 decorations,
                 shadows: style.text_shadow.clone(),

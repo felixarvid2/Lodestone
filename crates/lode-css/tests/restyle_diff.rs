@@ -382,3 +382,36 @@ fn equal_styles_keep_their_allocation_across_a_restyle() {
     // Equal values compare equal without sharing an allocation.
     assert_eq!(SharedStyle::new((*before_a).clone()), before_a);
 }
+
+/// Styles derived with the same key from one allocation are equal without a field comparison;
+/// any other pair is compared field by field, and a write forgets the derivation.
+#[test]
+fn derived_styles_compare_by_origin_and_key() {
+    let parent = SharedStyle::new(ComputedStyle {
+        color: Color::rgb(9, 8, 7),
+        ..Default::default()
+    });
+    let inherit = |s: &ComputedStyle| ComputedStyle::inherit_from(s);
+    let a = SharedStyle::derived(&parent, 1, inherit);
+    let b = SharedStyle::derived(&parent, 1, inherit);
+    assert!(!SharedStyle::ptr_eq(&a, &b));
+    assert!(SharedStyle::ptr_eq(a.origin().unwrap(), &parent));
+    assert_eq!(a, b);
+    assert_eq!(a.color, Color::rgb(9, 8, 7));
+    // Another key, or an equal parent in another allocation: equal by value only.
+    let other_parent = SharedStyle::new((*parent).clone());
+    let c = SharedStyle::derived(&other_parent, 1, inherit);
+    assert_eq!(a, c);
+    let d = SharedStyle::derived(&parent, 2, |s| {
+        let mut t = ComputedStyle::inherit_from(s);
+        t.opacity = 0.5;
+        t
+    });
+    assert_ne!(a, d);
+    // A write forgets the origin, so the key no longer vouches for the value.
+    let mut e = b.clone();
+    e.color = Color::rgb(1, 1, 1);
+    assert!(e.origin().is_none());
+    assert_ne!(a, e);
+    assert_eq!(b.color, Color::rgb(9, 8, 7));
+}

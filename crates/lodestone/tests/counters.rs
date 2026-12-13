@@ -33,7 +33,7 @@ fn collect(b: &LayoutBox, out: &mut Vec<String>) {
         out.push(f.text.trim().to_string());
     }
     for l in &b.lines {
-        let s: String = l.fragments.iter().map(|f| f.text.as_str()).collect();
+        let s: String = l.fragments.iter().map(|f| f.text.as_ref()).collect();
         out.push(s.trim().to_string());
     }
     for c in &b.children {

@@ -36,7 +36,7 @@ pub enum ClipShape {
 pub struct TextRun {
     pub origin: Point,
     pub font_size: f32,
-    pub glyphs: Vec<crate::ShapedGlyph>,
+    pub glyphs: std::sync::Arc<[crate::ShapedGlyph]>,
     /// The synthetic oblique of the text (see [`crate::DisplayItem::Text`]).
     pub skew: f32,
 }
@@ -330,7 +330,7 @@ pub(crate) fn outline(
     let mut paths = Vec::new();
     for r in runs {
         let mut pen = 0.0f32;
-        for g in &r.glyphs {
+        for g in r.glyphs.iter() {
             if let Some(path) = glyph(g, r.font_size, r.skew)
                 && let Some(moved) = path.transform(Transform::from_translate(
                     r.origin.x + pen + g.x_offset,

@@ -446,7 +446,7 @@ fn text_and_blocks_in_tables_and_rows_are_wrapped_in_anonymous_cells() {
     assert_eq!(group.children.len(), 2);
     let anon_row = &group.children[0];
     assert_eq!(anon_row.node, None);
-    assert_eq!(anon_row.children[0].lines[0].fragments[0].text, "hello");
+    assert_eq!(&*anon_row.children[0].lines[0].fragments[0].text, "hello");
     let row = &group.children[1];
     assert_eq!(row.node, Some(tr));
     // The block and the text share one anonymous cell.

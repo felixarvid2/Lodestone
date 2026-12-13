@@ -619,7 +619,7 @@ mod text_shadow {
             origin: ORIGIN,
             font,
             font_size: SIZE,
-            glyphs: run.glyphs,
+            glyphs: run.glyphs.into(),
             lines,
             color,
             offset: Point {
@@ -638,7 +638,7 @@ mod text_shadow {
             font,
             font_size: SIZE,
             color: Color::BLACK,
-            glyphs: run.glyphs,
+            glyphs: run.glyphs.into(),
             skew: 0.0,
         }
     }
@@ -782,7 +782,7 @@ mod text_shadow {
                 font_size: SIZE,
                 color: Color::BLACK,
                 origin: ORIGIN,
-                glyphs: run.glyphs,
+                glyphs: run.glyphs.into(),
                 width: run.width,
                 decorations: lines,
                 shadows,
