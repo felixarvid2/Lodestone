@@ -29,6 +29,8 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, BuildHasherDefault, Hash, Hasher};
 
 use lode_text::{FontId, ShapedGlyph, ShapedRun};
 
@@ -36,8 +38,9 @@ use lode_text::{FontId, ShapedGlyph, ShapedRun};
 /// Past it the cache stops storing (see the module docs); documented in `docs/SECURITY_MODEL.md`.
 pub const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
-/// Estimated per-entry cost besides glyphs and text: key, value and hash table slack.
-const ENTRY_OVERHEAD: usize = 64;
+/// Estimated per-entry cost besides glyphs and text: key (with its stored hash), value and hash
+/// table slack.
+const ENTRY_OVERHEAD: usize = 72;
 
 /// Where a slice of text came from and how it was shaped.
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -58,10 +61,11 @@ pub(crate) struct ShapeKey {
 /// All fields, packed into one buffer and fed to the hasher in a single `write`: the derived
 /// impl made one `write` per field, and SipHash's per-call cost made hashing the key (on every
 /// lookup, insert and table growth) about half as costly as shaping the text. The packing is
-/// injective, so keys that differ still hash their differences, and the map keeps its randomly
-/// keyed hasher (page-controlled keys cannot be chosen to collide).
-impl std::hash::Hash for ShapeKey {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+/// injective, so keys that differ still hash their differences, and the key is still hashed with
+/// the cache's randomly keyed hasher (page-controlled keys cannot be chosen to collide; see
+/// [`HashedKey`]).
+impl Hash for ShapeKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
         let mut bytes = [0u8; 32];
         bytes[0..4].copy_from_slice(&self.node.to_le_bytes());
         bytes[4..8].copy_from_slice(&self.offset.to_le_bytes());
@@ -75,11 +79,55 @@ impl std::hash::Hash for ShapeKey {
     }
 }
 
+/// A [`ShapeKey`] with its hash under the cache's randomly keyed SipHash
+/// ([`LayoutCache::hash_key`]), computed once: a miss looks the key up, shapes and stores it with
+/// the same hash, and a growing table moves its entries by their stored hashes instead of
+/// hashing every key again. The map only passes the stored hash on ([`PassThrough`]), so its
+/// buckets are still chosen by the keyed hash and page-controlled keys cannot be chosen to
+/// collide; equality compares the whole key.
+#[derive(Copy, Clone)]
+pub(crate) struct HashedKey {
+    hash: u64,
+    key: ShapeKey,
+}
+
+impl PartialEq for HashedKey {
+    fn eq(&self, other: &HashedKey) -> bool {
+        self.hash == other.hash && self.key == other.key
+    }
+}
+
+impl Eq for HashedKey {}
+
+impl Hash for HashedKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_u64(self.hash);
+    }
+}
+
+/// The hasher of the map of [`HashedKey`]s: the key's stored (already keyed) hash, unchanged.
+#[derive(Default)]
+struct PassThrough(u64);
+
+impl Hasher for PassThrough {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        // Not used by `HashedKey`, which writes one `u64`; kept total for any other input.
+        for &b in bytes {
+            self.0 = self.0.rotate_left(8) ^ u64::from(b);
+        }
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = n;
+    }
+}
+
 /// A hash of an OpenType feature list (tag, value), for [`ShapeKey`]. Two lists that differ
 /// (including in order, which decides which of two values for one tag wins) get different keys
 /// except for a 64-bit hash collision; the empty list is 0.
 pub(crate) fn features_key(features: &[([u8; 4], u32)]) -> u64 {
-    use std::hash::{Hash, Hasher};
     if features.is_empty() {
         return 0;
     }
@@ -108,7 +156,7 @@ struct Entry {
 
 #[derive(Default)]
 struct Store {
-    map: HashMap<ShapeKey, Entry>,
+    map: HashMap<HashedKey, Entry, BuildHasherDefault<PassThrough>>,
     glyphs: Vec<CompactGlyph>,
     text: String,
     full: bool,
@@ -126,6 +174,9 @@ impl Store {
 #[derive(Default)]
 pub struct LayoutCache {
     store: RefCell<Store>,
+    /// The randomly keyed hasher of the shaping map's keys (see [`HashedKey`]). It outlives
+    /// [`LayoutCache::clear`], so a key hashed before a clear still finds its entries after it.
+    hasher: RandomState,
     pub(crate) blocks: Option<RefCell<crate::block_cache::Store>>,
     /// Blocks the last pass with this cache laid out itself (see [`LayoutCache::laid_out_blocks`]).
     pub(crate) laid_out_blocks: std::cell::Cell<usize>,
@@ -181,7 +232,7 @@ impl LayoutCache {
         self.store
             .borrow_mut()
             .map
-            .retain(|key, _| !nodes.contains(&key.node));
+            .retain(|key, _| !nodes.contains(&key.key.node));
     }
 
     /// Number of cached shaped slices.
@@ -203,8 +254,28 @@ impl LayoutCache {
         self.store.borrow().full
     }
 
+    /// `key` with its hash, for [`LayoutCache::get_hashed`] and [`LayoutCache::put_hashed`].
+    pub(crate) fn hash_key(&self, key: ShapeKey) -> HashedKey {
+        HashedKey {
+            hash: self.hasher.hash_one(key),
+            key,
+        }
+    }
+
     /// The cached shaping of `text` for `key`, if there is one for exactly this text.
+    #[cfg(test)]
     pub(crate) fn get(&self, key: &ShapeKey, text: &str) -> Option<ShapedRun> {
+        self.get_hashed(&self.hash_key(*key), text)
+    }
+
+    /// Stores the shaping of `text` for `key` (see [`LayoutCache::put_hashed`]).
+    #[cfg(test)]
+    pub(crate) fn put(&self, key: ShapeKey, text: &str, run: &ShapedRun) {
+        self.put_hashed(self.hash_key(key), text, run);
+    }
+
+    /// The cached shaping of `text` for `key`, if there is one for exactly this text.
+    pub(crate) fn get_hashed(&self, key: &HashedKey, text: &str) -> Option<ShapedRun> {
         let s = self.store.borrow();
         let e = s.map.get(key)?;
         let text_at = e.text_at as usize;
@@ -238,7 +309,7 @@ impl LayoutCache {
     /// stored compactly. A different text for the same key replaces the entry (its old text and
     /// glyphs stay in the arenas until [`LayoutCache::clear`], so repeated replacement is bounded
     /// by the cap too).
-    pub(crate) fn put(&self, key: ShapeKey, text: &str, run: &ShapedRun) {
+    pub(crate) fn put_hashed(&self, key: HashedKey, text: &str, run: &ShapedRun) {
         let compact = |g: &ShapedGlyph| {
             (g.x_offset == 0.0 && g.y_offset == 0.0)
                 .then(|| u16::try_from(g.cluster).ok())
