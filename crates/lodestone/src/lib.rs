@@ -83,6 +83,7 @@ mod refresh;
 mod responsive;
 mod script;
 mod script_loop;
+mod script_navigation;
 mod scroll;
 mod scrollbar;
 mod selection;
@@ -239,6 +240,7 @@ impl Engine {
             zoom: 1.0,
             history: Vec::new(),
             history_index: None,
+            next_script_position: None,
             next_document: 1,
             page: None,
             scroll_y: 0.0,
@@ -509,6 +511,8 @@ pub enum NavigationCause {
     Reload,
     /// A click on a link in the document (see [`InputEvent::PointerUp`]).
     LinkClick,
+    /// A page script changed location or called assign/replace.
+    Script,
     /// A form submission (a submit button, or Enter in a field); see the `submit` module. The
     /// delegate is asked like for a link, with the action URL (after the query of a `GET`
     /// submission was set); it is not told the method or the body.
@@ -1269,6 +1273,9 @@ struct HistoryEntry {
     /// The document this entry shows: entries that only differ in their fragment share it, and
     /// traversing between them does not rebuild the page (see the `fragment` module).
     doc: u64,
+    /// Serialized script state for this entry and its scroll restoration mode.
+    state: Option<lode_js::dom::navigation::HistoryState>,
+    manual: bool,
     /// The scroll position when the entry was left, restored by back and forward.
     scroll: f32,
     /// `Some` for the request of an `<a download>` link (the value is the attribute, the
@@ -1286,6 +1293,8 @@ impl HistoryEntry {
             submission: None,
             referrer: None,
             doc: 0,
+            state: None,
+            manual: false,
             scroll: 0.0,
             download: None,
         }
@@ -1428,6 +1437,7 @@ pub struct View {
     zoom: f32,
     history: Vec<HistoryEntry>,
     history_index: Option<usize>,
+    next_script_position: Option<(Url, lode_js::dom::navigation::Position)>,
     /// Source of `HistoryEntry::doc` numbers.
     next_document: u64,
     page: Option<Page>,
@@ -1554,6 +1564,7 @@ impl View {
     /// frames of the current page are **not** stopped, as in browsers: stopping cancels loading,
     /// not the page's script.
     pub fn stop(&mut self) {
+        self.cancel_script_request();
         self.abort_inflight();
         self.cancel_refresh();
         let mut released = false;
@@ -1633,6 +1644,7 @@ impl View {
     /// become `ScriptError` events. See the `script_loop` module for the details.
     pub fn pump(&mut self, now: Instant) -> PumpStatus {
         self.net.hub.rearm();
+        self.run_script_request();
         self.apply_net_results();
         self.apply_image_results();
         self.apply_sheet_results();
@@ -1659,6 +1671,9 @@ impl View {
         // `LoadFinished` follows the rendering update of the last arrival.
         if self.pending_subresources() == 0 {
             self.release_load_finished();
+        }
+        if self.has_script_request() {
+            next_wakeup = Some(now);
         }
         PumpStatus {
             next_wakeup,
@@ -2207,6 +2222,7 @@ impl View {
             else {
                 continue;
             };
+            self.prepare_script_position(&target);
             let outcome = match &target {
                 NavTarget::Push(e)
                 | NavTarget::Replace(e)
@@ -2379,18 +2395,32 @@ impl View {
             NavTarget::Traverse { index, .. } => {
                 let index = index.min(self.history.len().saturating_sub(1));
                 if let Some(entry) = self.history.get_mut(index) {
+                    // Redirects across origins and error pages must not inherit
+                    // state or let a traversal restore the old URL on the new page.
+                    let share = final_url
+                        .as_ref()
+                        .is_some_and(|url| script_navigation::can_rewrite(&entry.url, url));
                     if let Some(url) = final_url {
                         entry.url = url;
                     }
-                    // The page was rebuilt: its same-document entries now share the new one.
-                    let old = entry.doc;
-                    for e in self.history.iter_mut().filter(|e| e.doc == old) {
-                        e.doc = doc;
+                    if share {
+                        let old = entry.doc;
+                        for e in self.history.iter_mut().filter(|e| e.doc == old) {
+                            e.doc = doc;
+                        }
+                    } else {
+                        entry.doc = doc;
+                        entry.state = None;
+                        entry.manual = false;
                     }
                 }
                 self.history_index = Some(index);
-                (cause == Some(NavigationCause::BackForward))
-                    .then(|| self.history.get(index).map_or(0.0, |e| e.scroll))
+                (cause == Some(NavigationCause::BackForward)).then(|| {
+                    self.history
+                        .get(index)
+                        .filter(|e| !e.manual)
+                        .map_or(0.0, |e| e.scroll)
+                })
             }
             NavTarget::Replace(mut entry) => {
                 if let Some(url) = final_url {
@@ -2412,6 +2442,7 @@ impl View {
         };
         let y = restore.unwrap_or_else(|| self.fragment_scroll_y());
         self.set_scroll(y);
+        self.activate_script_history();
     }
 
     fn request_traverse(&mut self, index: usize, cause: NavigationCause) -> NavigationId {
@@ -2423,6 +2454,7 @@ impl View {
     fn request(&mut self, cause: NavigationCause, target: NavTarget) -> NavigationId {
         let id = NavigationId(self.next_navigation);
         self.next_navigation += 1;
+        self.cancel_script_request();
         // A new navigation cancels the one being fetched.
         self.abort_inflight();
         // ... and a waiting declarative refresh; only a refresh keeps the streak of instant ones.
@@ -2471,6 +2503,7 @@ impl View {
                 if entry.download.is_none() && self.try_same_document(id, cause, &target) {
                     return;
                 }
+                self.prepare_script_position(&target);
                 match self.load_entry(id, entry, cause) {
                     LoadOutcome::Committed(url) => {
                         self.record_history(target, Some(url), Some(cause));
@@ -2506,11 +2539,16 @@ impl View {
         if let (Some(hint), "data") = (&entry.download, url.scheme()) {
             return self.download_data_url(nav, cause, url, hint);
         }
-        // A link click (or a declarative refresh) is the page's request, not the embedder's: the same URL policy as for a
+        // For a page-initiated navigation the same URL policy as for a
         // page's subresources applies, so a web page cannot send the view to a `file:` URL
         // (the delegate and `allow_file_urls` come on top of this, not instead).
-        if matches!(cause, NavigationCause::LinkClick | NavigationCause::Refresh)
-            && let Some(page) = &self.page
+        if matches!(
+            cause,
+            NavigationCause::LinkClick
+                | NavigationCause::Refresh
+                | NavigationCause::Script
+                | NavigationCause::FormSubmit
+        ) && let Some(page) = &self.page
             && let lode_net::Verdict::Block(reason) = lode_net::policy::check_request(
                 &url,
                 Destination::Document,
@@ -2604,16 +2642,18 @@ impl View {
             ));
             let limit = self.engine_config.max_document_bytes;
             let cancel = CancelToken::new();
+            let options = net::DocumentOptions {
+                referrer: entry.referrer.as_deref().cloned(),
+                force_download: entry.download.is_some(),
+                form_policy: self
+                    .page
+                    .as_ref()
+                    .filter(|_| cause == NavigationCause::FormSubmit)
+                    .map(|p| (p.csp.clone(), p.url.clone())),
+            };
             return match self.load_mode {
                 LoadMode::Immediate => {
-                    let outcome = net::fetch_document(
-                        &*fetcher,
-                        &fetch,
-                        entry.referrer.as_deref(),
-                        limit,
-                        &cancel,
-                        entry.download.is_some(),
-                    );
+                    let outcome = net::fetch_document(&*fetcher, &fetch, options, limit, &cancel);
                     self.finish_fetched(nav, &url, cause, entry.download.as_deref(), outcome)
                 }
                 LoadMode::Deferred => {
@@ -2621,7 +2661,7 @@ impl View {
                         nav,
                         fetcher,
                         fetch,
-                        (entry.referrer.as_deref().cloned(), entry.download.is_some()),
+                        options,
                         limit,
                         cancel.clone(),
                     ) {
@@ -2765,6 +2805,7 @@ impl View {
         {
             let page_url = e.url.clone();
             let html = net::error_page_html(&url, &error);
+            self.next_script_position = None;
             self.commit_page(nav, page_url, Rc::from(html), Encoding::Utf8, false);
             self.mark_opaque();
             self.record_history(target, None, None);
@@ -2885,6 +2926,11 @@ impl View {
             .then(|| script::ScriptHost::new(header_csp.clone()));
         let parsed = match script.as_mut() {
             Some(host) => {
+                host.navigation = Some(script_navigation::ScriptNavigation::new(
+                    url.clone(),
+                    self.next_script_position.take(),
+                    self.header_referrer_policy,
+                ));
                 // Scripts that read geometry while parsing get the partial document's layout.
                 host.set_parse_layout(Box::new(cssom::ParseHost::new(
                     self.fonts.clone(),

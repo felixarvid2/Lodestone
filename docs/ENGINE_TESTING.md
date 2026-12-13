@@ -114,6 +114,10 @@ The test types into a real input, submits with Enter, clicks the filter and acti
 and checks the live DOM and rendered pixels after each change. The same test suite checks
 that a script-set colour swatch returns to its default when the user clicks Reset.
 
+Run `cargo test -p lodestone --test script_navigation` for Location and History, same-document
+events, scroll restoration, bounded state cloning, form submission and CSP redirects. These
+tests use `MockFetcher`, including for deferred loads.
+
 ### Reftests
 
 The engine renders a test page to RGBA and compares it with a committed PNG reference. Reference

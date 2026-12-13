@@ -1,0 +1,281 @@
+//! Page-initiated navigation. The JS realm holds a projection of the current
+//! history entry. pushState/replaceState are immediately visible there. The
+//! view applies those edits when it gets its page back, and performs at most
+//! one queued navigation per pump, never re-entering a running script.
+
+use std::{cell::RefCell, rc::Rc};
+
+use lode_dom::NodeId;
+use lode_js::dom::{
+    HostEvent, HostTarget,
+    navigation::{Edit, Navigation, Position, Request},
+};
+
+use crate::{
+    HistoryEntry, NavTarget, NavigationCause, NavigationId, Source, Url, View, ViewEvent,
+    base_url::document_base, referrer::NavReferrer, submit,
+};
+
+// HTML's URL rewrite rules. Comparing only the origin would also let a page
+// rewrite credentials or change the path of a file URL.
+pub(crate) fn can_rewrite(old: &Url, new: &Url) -> bool {
+    if old.scheme() != new.scheme()
+        || old.username() != new.username()
+        || old.password() != new.password()
+        || old.host() != new.host()
+        || old.port() != new.port()
+    {
+        return false;
+    }
+    match old.scheme() {
+        "http" | "https" => true,
+        "file" => old.path() == new.path(),
+        _ => old.path() == new.path() && old.query() == new.query(),
+    }
+}
+
+enum Action {
+    Load { entry: HistoryEntry, replace: bool },
+    Traverse(i32),
+    Submit { form: NodeId, plan: submit::Plan },
+}
+
+pub(crate) struct ScriptNavigation {
+    pub(crate) model: Rc<RefCell<Navigation>>,
+    pending: Rc<RefCell<Option<Action>>>,
+    // Parsing and the initial load event precede the host's history commit.
+    active: bool,
+}
+
+impl ScriptNavigation {
+    pub(crate) fn new(
+        url: Url,
+        target: Option<(Url, Position)>,
+        header_policy: lode_net::ReferrerPolicy,
+    ) -> Self {
+        let mut position = target.map_or(
+            Position {
+                index: 0,
+                length: 1,
+                state: None,
+                manual: false,
+            },
+            |(requested, mut pos)| {
+                // The final response may be a redirect to another origin.
+                if !can_rewrite(&requested, &url) {
+                    pos.state = None;
+                    pos.manual = false;
+                }
+                pos
+            },
+        );
+        position.length = position.length.max(1);
+        let pending = Rc::new(RefCell::new(None));
+        let queue = Rc::clone(&pending);
+        let model = Navigation::new(
+            url,
+            position,
+            document_base,
+            can_rewrite,
+            move |doc, source, request| {
+                let policy = || crate::referrer::document_policy(doc, header_policy);
+                *queue.borrow_mut() = Some(match request {
+                    Request::Load { url, replace } => {
+                        let mut entry = HistoryEntry::new(url, Source::Url);
+                        entry.referrer = Some(Box::new(NavReferrer {
+                            source: source.clone(),
+                            policy: policy(),
+                        }));
+                        Action::Load { entry, replace }
+                    }
+                    Request::Traverse(delta) => Action::Traverse(delta),
+                    Request::Submit { form, submitter } => Action::Submit {
+                        form,
+                        // Snapshot successful controls and submitter overrides now.
+                        plan: submit::plan(
+                            doc,
+                            source,
+                            &document_base(doc, source),
+                            form,
+                            submitter,
+                            policy(),
+                        ),
+                    },
+                });
+            },
+        );
+        Self {
+            model: Rc::new(RefCell::new(model)),
+            pending,
+            active: false,
+        }
+    }
+}
+
+impl HistoryEntry {
+    fn position(&self, index: usize, length: usize) -> Position {
+        Position {
+            index,
+            length,
+            state: self.state.clone(),
+            manual: self.manual,
+        }
+    }
+}
+
+impl View {
+    fn script_navigation(&self) -> Option<&ScriptNavigation> {
+        self.page.as_ref()?.script.as_ref()?.navigation.as_ref()
+    }
+
+    /// The new realm needs its position before the parser runs the first script.
+    pub(crate) fn prepare_script_position(&mut self, target: &NavTarget) {
+        if !self.engine_config.scripting {
+            return;
+        }
+        let len = self.history.len();
+        self.next_script_position = match target {
+            NavTarget::Push(e) => {
+                let i = self.history_index.map_or(0, |i| i + 1);
+                Some((e.url.clone(), e.position(i, i + 1)))
+            }
+            NavTarget::Replace(e) => Some((
+                e.url.clone(),
+                e.position(self.history_index.unwrap_or(0), len),
+            )),
+            NavTarget::Traverse { index, entry } => {
+                Some((entry.url.clone(), entry.position(*index, len)))
+            }
+            NavTarget::Invalid { .. } => None,
+        };
+    }
+
+    pub(crate) fn activate_script_history(&mut self) {
+        if let Some(nav) = self
+            .page
+            .as_mut()
+            .and_then(|p| p.script.as_mut())
+            .and_then(|s| s.navigation.as_mut())
+        {
+            nav.active = true;
+            self.apply_script_history();
+        }
+    }
+
+    pub(crate) fn apply_script_history(&mut self) {
+        let Some(nav) = self.script_navigation().filter(|n| n.active) else {
+            return;
+        };
+        if nav.pending.borrow().is_some() {
+            self.wake();
+        }
+        let edits = nav.model.borrow_mut().take_edits();
+        for edit in edits {
+            let Some(i) = self.history_index else { return };
+            match edit {
+                Edit::Restoration(manual) => self.history[i].manual = manual,
+                Edit::State {
+                    url,
+                    replace,
+                    state,
+                } => {
+                    // A traversal in flight holds an index into the old history.
+                    if !replace
+                        && self
+                            .inflight
+                            .as_ref()
+                            .is_some_and(|f| matches!(f.target, NavTarget::Traverse { .. }))
+                    {
+                        self.abort_inflight();
+                    }
+                    self.save_scroll();
+                    let mut entry = self.history[i].clone();
+                    entry.state = state;
+                    entry.url = url.clone();
+                    if replace {
+                        self.history[i] = entry;
+                    } else {
+                        self.history.truncate(i + 1);
+                        self.history.push(entry);
+                        self.history_index = Some(i + 1);
+                    }
+                    if let Some(page) = self.page.as_mut().filter(|p| p.url != url) {
+                        page.base = document_base(&page.document, &url);
+                        page.url = url.clone();
+                        let nav = NavigationId(self.next_navigation);
+                        self.next_navigation += 1;
+                        self.events.push_back(ViewEvent::UrlChanged { nav, url });
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn same_document_events(&mut self, old: Url, new: Url, traversal: bool) {
+        let (Some(nav), Some(i)) = (self.script_navigation(), self.history_index) else {
+            return;
+        };
+        nav.model
+            .borrow_mut()
+            .restore(new.clone(), self.history[i].position(i, self.history.len()));
+        if !self.dom_listening() {
+            return;
+        }
+        if traversal {
+            self.dom_dispatch(
+                HostTarget::Window,
+                &HostEvent::new("popstate", false, false),
+            );
+        }
+        if old.fragment() != new.fragment() {
+            let event = HostEvent {
+                hash_urls: Some((old.into(), new.into())),
+                ..HostEvent::new("hashchange", false, false)
+            };
+            self.dom_dispatch(HostTarget::Window, &event);
+        }
+    }
+
+    pub(crate) fn cancel_script_request(&self) {
+        if let Some(nav) = self.script_navigation() {
+            nav.pending.borrow_mut().take();
+        }
+    }
+
+    pub(crate) fn has_script_request(&self) -> bool {
+        self.script_navigation()
+            .is_some_and(|nav| nav.pending.borrow().is_some())
+    }
+
+    pub(crate) fn run_script_request(&mut self) {
+        let Some(action) = self
+            .script_navigation()
+            .and_then(|nav| nav.pending.borrow_mut().take())
+        else {
+            return;
+        };
+        match action {
+            Action::Load { entry, replace } => {
+                let target = if replace {
+                    NavTarget::Replace(entry)
+                } else {
+                    NavTarget::Push(entry)
+                };
+                self.request(NavigationCause::Script, target);
+            }
+            Action::Traverse(0) => {
+                self.reload();
+            }
+            Action::Traverse(delta) => {
+                if let Some(i) = self
+                    .history_index
+                    .and_then(|i| i.checked_add_signed(delta as isize))
+                    && i < self.history.len()
+                {
+                    self.request_traverse(i, NavigationCause::BackForward);
+                }
+            }
+            Action::Submit { form, plan } => self.apply_form_plan(form, plan),
+        }
+    }
+}

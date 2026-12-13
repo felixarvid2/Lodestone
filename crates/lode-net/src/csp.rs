@@ -12,6 +12,7 @@
 //! policy never carries one, CSP 3 §3.3). It is kept apart from the load checks, so a policy that
 //! only has it is [empty](Csp::is_empty) for them.
 //!
+//! Form submissions and redirects use `form-action` ([`Csp::allows_form_action`]).
 //! Directives: `default-src`, `style-src`, `style-src-elem`, `style-src-attr`, `img-src`,
 //! `font-src`, `frame-src`, `child-src` with the fallback chains of the spec (`style-src-elem` ->
 //! `style-src` -> `default-src`, and so on; `frame-src` -> `child-src` -> `default-src`); a directive missing from a chain allows. Source expressions:
@@ -375,6 +376,7 @@ enum Directive {
     Font,
     Frame,
     Child,
+    FormAction,
 }
 
 /// An inline style the engine is about to apply.
@@ -404,7 +406,10 @@ struct Policy {
 impl Policy {
     fn block_all() -> Policy {
         Policy {
-            directives: vec![(Directive::Default, SourceList::none())],
+            directives: vec![
+                (Directive::Default, SourceList::none()),
+                (Directive::FormAction, SourceList::none()),
+            ],
             upgrade_insecure_requests: false,
             // Fail closed: a policy that was too big to read forbids being framed too.
             frame_ancestors: Some(SourceList::none()),
@@ -437,6 +442,7 @@ impl Policy {
                 "font-src" => Directive::Font,
                 "frame-src" => Directive::Frame,
                 "child-src" => Directive::Child,
+                "form-action" => Directive::FormAction,
                 "upgrade-insecure-requests" => {
                     policy.upgrade_insecure_requests = true;
                     continue;
@@ -684,6 +690,15 @@ impl Csp {
             .all(|p| p.allows_url(destination, url, document, redirected))
     }
 
+    /// Form submission and its redirects are governed by form-action alone.
+    /// This navigation directive has no default-src fallback (CSP 3 §6.4.1).
+    pub fn allows_form_action(&self, url: &Url, document: &Url, redirected: bool) -> bool {
+        self.policies.iter().all(|p| {
+            p.list(&[Directive::FormAction])
+                .is_none_or(|list| list.matches(url, document, redirected))
+        })
+    }
+
     /// Whether an inline `<script>` may run: every policy that has `script-src-elem`,
     /// `script-src` or `default-src` must list `'unsafe-inline'`, and a nonce or a hash source in
     /// the list turns `'unsafe-inline'` off (CSP 3 §8.3). A matching nonce or hash would allow
@@ -720,6 +735,20 @@ mod tests {
             &u("https://a.test/page"),
             false,
         )
+    }
+
+    #[test]
+    fn form_action_has_no_fallback_and_intersects_policies() {
+        let d = u("https://a.test/p");
+        let target = u("https://b.test/pay");
+        assert!(csp("default-src 'none'").allows_form_action(&target, &d, false));
+        assert!(!csp("form-action 'none'").allows_form_action(&d, &d, false));
+        let p = Csp::parse_headers(["form-action https://b.test/pay", "form-action https:"]);
+        assert!(p.allows_form_action(&target, &d, false));
+        assert!(!p.allows_form_action(&u("https://b.test/done"), &d, false));
+        assert!(p.allows_form_action(&u("https://b.test/done"), &d, true));
+        assert!(!p.allows_form_action(&d, &d, true));
+        assert!(!csp("form-action 'self'; form-action *").allows_form_action(&target, &d, false));
     }
 
     #[test]

@@ -171,6 +171,7 @@ impl Drop for Lease<'_> {
 
 /// The script state of one page.
 pub(crate) struct ScriptHost {
+    pub(crate) navigation: Option<crate::script_navigation::ScriptNavigation>,
     /// Created when the first script runs: a page without scripts pays nothing.
     pub(crate) el: Option<EventLoop>,
     /// The cell the context's wrappers see; empty between runs (see the module documentation).
@@ -290,6 +291,7 @@ impl ScriptHost {
     pub(crate) fn new(header_csp: Csp) -> Self {
         ScriptHost {
             el: None,
+            navigation: None,
             cell: Rc::new(RefCell::new(Document::new())),
             out: Rc::new(Out::default()),
             timing: crate::script_loop::Timing::default(),
@@ -386,7 +388,11 @@ impl ScriptHost {
                 .js_mut()
                 .install_console(Rc::new(move |level, message| out.console(level, message)))
                 .and_then(|()| el.js_mut().attach_document(self.cell.clone()))
-                .and_then(|()| el.js_mut().attach_layout_slot(self.layout.clone()));
+                .and_then(|()| el.js_mut().attach_layout_slot(self.layout.clone()))
+                .and_then(|()| match &self.navigation {
+                    Some(nav) => el.js_mut().attach_navigation(nav.model.clone()),
+                    None => Ok(()),
+                });
             if let Err(e) = ready {
                 self.out
                     .error(format!("scripting is unavailable on this page: {e}"));

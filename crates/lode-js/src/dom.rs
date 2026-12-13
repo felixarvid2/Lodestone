@@ -91,6 +91,7 @@ mod forms;
 mod interfaces;
 mod lookup;
 mod markup;
+pub mod navigation;
 mod node;
 mod tree;
 
@@ -203,6 +204,7 @@ struct Protos {
     html_element: JsObject,
     input: JsObject,
     textarea: JsObject,
+    form: JsObject,
     text: JsObject,
     comment: JsObject,
     document: JsObject,
@@ -231,6 +233,7 @@ pub(crate) struct Shared {
     /// attaches a slot.
     layout: RefCell<Option<cssom::LayoutSlot>>,
     /// Listeners, dispatch state and handler policy (see `events.rs`).
+    navigation: RefCell<Option<Rc<RefCell<navigation::Navigation>>>>,
     events: events::EventsShared,
 }
 
@@ -250,6 +253,7 @@ impl Shared {
             protos,
             parsed: active.then(RefCell::default),
             layout: RefCell::new(None),
+            navigation: RefCell::new(None),
             events,
         })
     }
@@ -464,6 +468,7 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
             Some(NodeData::Element(e)) if e.namespace == Namespace::Html => match e.name.as_str() {
                 "input" => &p.input,
                 "textarea" => &p.textarea,
+                "form" => &p.form,
                 _ => &p.html_element,
             },
             Some(NodeData::Element(_)) => &p.element,

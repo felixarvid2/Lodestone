@@ -385,6 +385,29 @@ returns a separate inert document. Its nodes support the tree and query methods,
 `ownerDocument`, `document.body` and `document.head`. Event dispatch, layout, adoption between
 documents and XML parsing through this API remain unsupported.
 
+### Navigation and forms
+
+The active top-level document and window share a `Location` object. `href`, `assign`,
+`replace`, `reload` and the `hash`, `pathname` and `search` setters schedule work on the
+view. The remaining URL parts are read-only. `document.location` is null on inert documents.
+The host validates URL rewrites for `history.pushState` and `replaceState`. These update the
+script-visible URL, length and state immediately without dispatching events. Same-document
+back/forward traversal restores the stored state and fires `popstate` before any `hashchange`.
+The events are trusted `Event` objects with the relevant extra fields. Cross-document
+traversal rebuilds the page. A new realm sees the restored state during parsing.
+`history.scrollRestoration` can be `auto` or `manual` per entry.
+
+The state copier handles null, undefined, booleans, numbers, strings, arrays and ordinary
+objects with enumerable string data properties. It preserves cycles and repeated references.
+Accessors, functions, symbols as values, BigInt, DOM nodes and exotic objects are rejected.
+See the limits in [the security model](../SECURITY_MODEL.md).
+
+`HTMLFormElement.requestSubmit(button)` validates the submitter and fires a cancellable
+`submit` event with `submitter` synchronously. `submit()` skips that event. Successful
+controls and submitter overrides are captured before returning to the caller. The latest
+queued request runs on the next pump. `stop()` or a newer embedder navigation cancels it.
+Constraint validation and dedicated event constructors remain open.
+
 ### What does not exist
 
 `<script src>` fetching, `async` / `defer` ordering and modules, `AbortSignal` (so no `signal`
