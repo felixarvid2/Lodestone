@@ -491,6 +491,17 @@ to 188.9 million instructions. The full and resize timings of the 540 KB page ar
 within noise, except the display list (about 10 to 7.5 ms); the demo pages render
 byte-identically.
 
+**Shaping cache key hash (2026-12-13).** Measured on the code before the shared styles. Under callgrind (`lode-shell --timings 540000
+--timings-iterations 1`, one full pass and one resize), hashing the `LayoutCache` key cost
+375M of 4 360M instructions (8.6 percent, about 530 per hash): the derived `Hash` made one
+SipHash `write` per field, paid on every lookup, insert and table growth, about half the cost of
+shaping itself (`FontContext::shape_with`, 729M). The key is now packed into 32 bytes and hashed
+in one `write` (same randomly keyed hasher), and `LayoutCache::put` converts glyphs straight into
+its arena instead of a temporary vector. Instructions: total 4 360M to 4 082M (minus 6.4
+percent), `shape_segment` 1 638M to 1 362M, key hashing 375M to 149M, `put` 330M to 153M, `get`
+230M to 128M. The 21 demo pages and the hello fixture render byte-identically. Wall-clock times
+on the shared container (load average about 36 on 4 cores) were too noisy to show it reliably.
+
 ## Commands
 
 ```sh
