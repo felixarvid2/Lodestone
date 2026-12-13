@@ -152,6 +152,16 @@ fn set_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
     let name = arg_string(args, 0, ctx)?;
     let value = arg_string(args, 1, ctx)?;
     valid_attr_name(&name).map_err(|m| invalid_character(&shared, m))?;
+    set_named_attribute(&shared, id, &name, &value)?;
+    Ok(JsValue::undefined())
+}
+
+pub(super) fn set_named_attribute(
+    shared: &std::rc::Rc<super::Shared>,
+    id: NodeId,
+    name: &str,
+    value: &str,
+) -> JsResult<()> {
     if value.len() > MAX_ATTR_VALUE_BYTES {
         return Err(boa_engine::JsNativeError::range()
             .with_message("the attribute value is too long")
@@ -161,16 +171,16 @@ fn set_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
     let Some(e) = doc.element(id) else {
         return Err(shared.stale());
     };
-    if e.attrs.len() >= MAX_ATTRS_PER_ELEMENT && e.attr(&name).is_none() {
+    if e.attrs.len() >= MAX_ATTRS_PER_ELEMENT && e.attr(name).is_none() {
         return Err(boa_engine::JsNativeError::range()
             .with_message("the element has too many attributes")
             .into());
     }
-    doc.set_attribute(id, &name, value.clone());
+    doc.set_attribute(id, name, value);
     drop(doc);
     // An `on*` content attribute replaces the event handler.
-    super::event_handlers::attribute_changed(&shared, id, &name, Some(&value));
-    Ok(JsValue::undefined())
+    super::event_handlers::attribute_changed(shared, id, name, Some(value));
+    Ok(())
 }
 
 fn remove_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {

@@ -13,7 +13,8 @@ use boa_engine::property::Attribute;
 use boa_engine::{Context, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction};
 
 use super::{
-    Builder, Protos, collections, cssom, errors, event_handlers, events, lookup, markup, node, tree,
+    Builder, Protos, collections, cssom, errors, event_handlers, events, forms, lookup, markup,
+    node, tree,
 };
 
 /// A defined interface: its global constructor and its prototype.
@@ -78,6 +79,18 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         Some(&element),
         event_handlers::handler_members,
     )?;
+    let input = define(
+        ctx,
+        "HTMLInputElement",
+        Some(&html_element),
+        forms::input_members,
+    )?;
+    let textarea = define(
+        ctx,
+        "HTMLTextAreaElement",
+        Some(&html_element),
+        forms::textarea_members,
+    )?;
     let text = define(ctx, "Text", Some(&character_data), |_| {})?;
     let comment = define(ctx, "Comment", Some(&character_data), |_| {})?;
     let document = define(ctx, "Document", Some(&node), |b| {
@@ -99,6 +112,8 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         node: node.proto,
         element: element.proto,
         html_element: html_element.proto,
+        input: input.proto,
+        textarea: textarea.proto,
         text: text.proto,
         comment: comment.proto,
         document: document.proto,

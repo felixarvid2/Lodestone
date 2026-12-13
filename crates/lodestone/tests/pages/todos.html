@@ -1,0 +1,79 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Tasks</title>
+<style>
+  body { margin: 0; background: white; }
+  button, input {
+    display: block; box-sizing: border-box; height: 50px;
+    padding: 0; margin: 0; border: 0; background: #eee;
+  }
+  input { width: 200px; padding: 6px; }
+  nav, .row { display: flex; height: 50px; }
+  nav button { width: 65px; }
+  .row button { width: 50px; }
+  .row .title { width: 100px; color: white; background: red; }
+  .done .title { background: blue; text-decoration: line-through; }
+</style>
+<input id="entry" placeholder="New task">
+<nav>
+  <button id="all">All</button>
+  <button id="active">Active</button>
+  <button id="done">Done</button>
+</nav>
+<section id="tasks"></section>
+<script>
+  const tasks = [];
+  const list = document.getElementById("tasks");
+  const entry = document.getElementById("entry");
+  let editing = null;
+  let filter = "all";
+
+  function render() {
+    list.innerHTML = "";
+    for (const item of tasks) {
+      if (filter === "active" && item.done) continue;
+      if (filter === "done" && !item.done) continue;
+      const row = document.createElement("div");
+      row.setAttribute("class", item.done ? "row done" : "row");
+      row.innerHTML = '<button class="title"></button><button>Edit</button><button>Delete</button>';
+      const title = row.firstChild;
+      title.textContent = item.text;
+      title.onclick = () => {
+        item.done = !item.done;
+        render();
+      };
+      title.nextSibling.onclick = () => {
+        editing = item;
+        entry.value = item.text;
+      };
+      title.nextSibling.nextSibling.onclick = () => {
+        tasks.splice(tasks.indexOf(item), 1);
+        if (editing === item) {
+          editing = null;
+          entry.value = "";
+        }
+        render();
+      };
+      list.appendChild(row);
+    }
+  }
+
+  entry.addEventListener("keydown", event => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    const text = entry.value.trim();
+    if (!text) return;
+    if (editing) editing.text = text;
+    else tasks.push({text, done: false});
+    entry.value = "";
+    editing = null;
+    render();
+  });
+
+  for (const name of ["all", "active", "done"]) {
+    document.getElementById(name).onclick = () => {
+      filter = name;
+      render();
+    };
+  }
+</script>

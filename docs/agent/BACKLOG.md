@@ -2244,6 +2244,8 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
   `setSelectionRange`, `focus()`/`blur()`, and `input`/`change` events when the user edits a
   control through the `lodestone` input API. Tests through `lodestone` (typing fires `input`,
   script-set values paint).
+  Partial: inputs and textareas expose `value` and `defaultValue`. Inputs expose
+  `checked` and `defaultChecked`. Other members and the edit events remain open.
 - [ ] (after: js-core) Inline style from script: `element.style` as a `CSSStyleDeclaration` (camelCase
   and dashed properties, `cssText`, `setProperty` with `important`, `getPropertyValue`,
   `removeProperty`, custom properties) reading and writing the `style` attribute through the
@@ -2342,10 +2344,13 @@ part 17 instead of working around it.
   timers) and checks the invariants (no panic, the limits hold, the document stays consistent,
   wrappers and pins balance after a sweep), plus a matching file in `fuzz/fuzz_targets`. Do not edit
   `.github/workflows`; a Claude session adds it to the CI list (part 17).
-- [ ] M4 end-to-end, part 1: a TodoMVC-style page (vanilla JS, no framework, written in the test)
+- [x] M4 end-to-end, part 1: a TodoMVC-style page (vanilla JS, no framework, written in the test)
   that adds, toggles, edits, filters (with buttons) and deletes items through simulated clicks and
   typing in the `lodestone` API, checked by DOM state and pixels. Fix what it finds in the bindings;
   a missing core feature becomes a `(claude session)` task in part 17.
+  Done: `lodestone/tests/dom_events.rs` drives `tests/pages/todos.html` through the public
+  input API. It checks task labels in the DOM and row colours in the rendered frame through
+  add, toggle, filter, edit and delete. The entry uses the live input value.
 - [ ] (after: js-nav) M4 end-to-end, part 2: a small framework-style page (template cloning, event
   delegation, `history` routing and `hashchange` filters) in the same style; when both parts pass,
   update `docs/features.toml`, the roadmap and STATUS.

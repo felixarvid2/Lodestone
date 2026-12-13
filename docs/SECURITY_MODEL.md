@@ -1371,6 +1371,10 @@ on the documents that scripts can create and modify.
   is `O(subtree + depth)`.
 - Pre-insertion validity (cycles, a second document element, ...) is checked before any change, so a
   refused call leaves the tree and the mutation log untouched.
+- A script can assign at most 1 MiB to `input.value` or `textarea.value` per call. Live
+  text edits retain at most 2,000 characters (`MAX_CONTROL_CHARS`). A textarea's
+  `defaultValue` uses the 16 MiB text limit, including when reading multiple text nodes.
+  A nonempty assignment to a file input raises `InvalidStateError`.
 - `innerHTML`, `outerHTML`, `insertAdjacentHTML` and `DOMParser.parseFromString` accept up to
   16 KiB of UTF-8 per call (`MAX_MARKUP_BYTES`). Parsing uses `lode-html` without a script
   hook. Before importing a fragment, the binding checks depth, live node capacity and the

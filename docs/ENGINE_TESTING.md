@@ -106,6 +106,14 @@ contexts, now run), then 1877 (two hand-written `annotation-xml` context cases w
 an `encoding` attribute). This is a non-regression check, not a claim of conformance. No other WPT
 tests are run yet.
 
+### JavaScript through the public input API
+
+Run `cargo test -p lodestone --test dom_events todo_page` for the first M4 task list.
+The fixture in `crates/lodestone/tests/pages/todos.html` runs with scripting enabled.
+The test types into a real input, submits with Enter, clicks the filter and action buttons,
+and checks the live DOM and rendered pixels after each change. The same test suite checks
+that a script-set colour swatch returns to its default when the user clicks Reset.
+
 ### Reftests
 
 The engine renders a test page to RGBA and compares it with a committed PNG reference. Reference

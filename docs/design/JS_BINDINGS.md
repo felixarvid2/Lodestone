@@ -18,6 +18,7 @@ spec section in a comment when the behaviour is not obvious.
 | `dom/node.rs` | Read-only `Node`, `Element`, `Document` members and the attribute methods |
 | `dom/tree.rs` | Creation and mutation (`createElement`, `appendChild`, `textContent` setter), validity checks |
 | `dom/markup.rs`, `dom/markup/` | HTML fragment insertion and serialization, inert `DOMParser` documents |
+| `dom/forms.rs` | Live and default values on inputs and textareas, input checkedness |
 | `dom/lookup.rs` | `getElementById`, `getElementsBy*`, `querySelector*` |
 | `dom/collections.rs` | `HTMLCollection` and `NodeList` (one native type behind an indexing `Proxy`) |
 | `dom/errors.rs` | `DOMException` |

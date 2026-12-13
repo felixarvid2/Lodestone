@@ -87,6 +87,7 @@ mod errors;
 mod event_handlers;
 mod event_types;
 mod events;
+mod forms;
 mod interfaces;
 mod lookup;
 mod markup;
@@ -200,6 +201,8 @@ struct Protos {
     node: JsObject,
     element: JsObject,
     html_element: JsObject,
+    input: JsObject,
+    textarea: JsObject,
     text: JsObject,
     comment: JsObject,
     document: JsObject,
@@ -458,7 +461,11 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
         let p = &shared.protos;
         let proto = match doc.get(id).map(|n| n.data()) {
             None => return Err(shared.stale()),
-            Some(NodeData::Element(e)) if e.namespace == Namespace::Html => &p.html_element,
+            Some(NodeData::Element(e)) if e.namespace == Namespace::Html => match e.name.as_str() {
+                "input" => &p.input,
+                "textarea" => &p.textarea,
+                _ => &p.html_element,
+            },
             Some(NodeData::Element(_)) => &p.element,
             Some(NodeData::Text(_)) => &p.text,
             Some(NodeData::Comment(_)) => &p.comment,

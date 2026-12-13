@@ -134,6 +134,119 @@ fn is(f: &Frame, x: u32, y: u32, want: [u8; 4]) -> bool {
 }
 
 #[test]
+fn script_colour_changes_the_swatch_until_a_form_reset() {
+    big_stack(|| {
+        let (mut v, events) = load(
+            true,
+            "<form><input type=color id=swatch value=#ff0000><button type=reset>Reset</button></form>\
+             <script>document.getElementById('swatch').value = '#0000FF';</script>",
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        let swatch = v.mutate(|e| e.element_by_id("swatch")).unwrap().unwrap();
+        assert_eq!(v.form_value(swatch).as_deref(), Some("#0000ff"));
+        assert!(is(&v.render(), 25, 25, BLUE));
+        click_row(&mut v, 1);
+        assert!(errors(&settle(&mut v)).is_empty());
+        assert_eq!(v.form_value(swatch).as_deref(), Some("#ff0000"));
+        assert!(is(&v.render(), 25, 25, RED));
+    });
+}
+
+#[test]
+fn todo_page_add_edit_toggle_filter_and_delete_through_input() {
+    fn type_text(v: &mut View, text: &str) {
+        for ch in text.chars() {
+            for pressed in [true, false] {
+                v.send_input(InputEvent::Key {
+                    key: Key::Char(ch),
+                    modifiers: Modifiers::default(),
+                    pressed,
+                });
+                if pressed {
+                    v.send_input(InputEvent::Text {
+                        text: ch.to_string(),
+                    });
+                }
+            }
+        }
+        key(v, Key::Enter);
+    }
+
+    // Read the actual buttons from the live tree. Sample their background
+    // clear of the text and check that removed rows no longer paint.
+    fn check(v: &mut View, expected: &[(&str, [u8; 4])]) {
+        let events = settle(v);
+        assert!(errors(&events).is_empty(), "{events:?}");
+        let names = v
+            .mutate(|dom| {
+                let list = dom.element_by_id("tasks").unwrap();
+                dom.children(list)
+                    .iter()
+                    .map(|&row| dom.text_content(dom.children(row)[0]))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap();
+        assert_eq!(names, expected.iter().map(|e| e.0).collect::<Vec<_>>());
+        let frame = v.render();
+        for row in 0..2 {
+            let color = expected.get(row).map_or([255; 4], |e| e.1);
+            let y = 110 + 50 * row as u32;
+            assert!(
+                is(&frame, 8, y, color),
+                "row {row}: {:?} expected {color:?}",
+                px(&frame, 8, y)
+            );
+        }
+    }
+
+    big_stack(|| {
+        let engine = Engine::new(EngineConfig {
+            scripting: true,
+            ..Default::default()
+        });
+        let mut v = engine.create_view(
+            ViewConfig {
+                width: 200,
+                height: 300,
+                scale_factor: 1.0,
+            },
+            Box::new(AllowAll),
+        );
+        v.load_html(include_str!("pages/todos.html"), url());
+        check(&mut v, &[]);
+        let entry = v.mutate(|d| d.element_by_id("entry").unwrap()).unwrap();
+
+        click_row(&mut v, 0);
+        type_text(&mut v, "Milk");
+        check(&mut v, &[("Milk", RED)]);
+        assert_eq!(v.form_value(entry).as_deref(), Some(""));
+        type_text(&mut v, "Te");
+        check(&mut v, &[("Milk", RED), ("Te", RED)]);
+
+        click_at(&mut v, 25.0, 125.0); // Toggle the first item.
+        check(&mut v, &[("Milk", BLUE), ("Te", RED)]);
+        click_at(&mut v, 95.0, 75.0); // Active
+        check(&mut v, &[("Te", RED)]);
+        click_at(&mut v, 165.0, 75.0); // Done
+        check(&mut v, &[("Milk", BLUE)]);
+        click_at(&mut v, 30.0, 75.0); // All
+        check(&mut v, &[("Milk", BLUE), ("Te", RED)]);
+
+        click_at(&mut v, 125.0, 175.0); // Edit the second item.
+        check(&mut v, &[("Milk", BLUE), ("Te", RED)]);
+        assert_eq!(v.form_value(entry).as_deref(), Some("Te"));
+        click_at(&mut v, 180.0, 25.0);
+        key(&mut v, Key::End);
+        type_text(&mut v, "a");
+        check(&mut v, &[("Milk", BLUE), ("Tea", RED)]);
+        click_at(&mut v, 175.0, 125.0); // Delete.
+        check(&mut v, &[("Tea", RED)]);
+        click_at(&mut v, 175.0, 125.0);
+        check(&mut v, &[]);
+    });
+}
+
+#[test]
 fn a_click_listener_that_changes_the_dom_shows_up_in_the_next_frame() {
     big_stack(|| {
         let (mut v, _) = load(

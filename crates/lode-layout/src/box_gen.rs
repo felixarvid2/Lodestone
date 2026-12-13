@@ -549,7 +549,7 @@ impl Builder<'_> {
                 })
             }
             lode_dom::forms::InputType::Color => Some(ControlMark::Color {
-                rgb: lode_dom::forms::color_rgb(d),
+                rgb: lode_dom::forms::current_color_rgb(self.doc, el)?,
                 disabled,
             }),
             _ => None,

@@ -368,6 +368,14 @@ that captures the detached node it is registered on keeps both until the context
 (link following, toggles, form submission and reset, focus on press, the text of a key). The
 `click` of a checkbox is dispatched before it toggles and a canceled click leaves it as it was.
 
+### Form control properties
+
+`HTMLInputElement` and `HTMLTextAreaElement` expose `value` and `defaultValue`.
+Inputs also expose `checked` and `defaultChecked`. The current values use the same
+state as editing, painting and submission. A reset restores the defaults. Assigning a value
+does not dispatch events. A file input can only be cleared. Text fields and textareas keep
+at most 2,000 characters, just like edits through the input API.
+
 ### HTML from script
 
 `Element.innerHTML`, `outerHTML` and `insertAdjacentHTML` use the fragment parser with the

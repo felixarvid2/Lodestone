@@ -96,6 +96,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   64 MiB or larger stack) and `noscript` contents are raw text (`ParserOptions::scripting`).
   Scripts can read and write `innerHTML` and `outerHTML`, insert adjacent nodes, and parse separate
   inert HTML documents with `DOMParser` (16 KiB of HTML per call). Inserted script elements do not run.
+  Scripts can also read and set live input and textarea values and input checkedness.
   Not supported: external,
   `async`, `defer` and module scripts, scripts in `<iframe>` and XHTML documents, `mouseover`-style and `input` / `change` events, `SubmitEvent`, `AbortSignal`,
   most DOM APIs, a sandbox (not a security boundary).

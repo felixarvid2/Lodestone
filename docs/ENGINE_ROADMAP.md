@@ -2302,7 +2302,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (64 KiB). `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `insertAdjacentElement`,
   `insertAdjacentText`, `ownerDocument`, `document.body` and `document.head` work.
   `DOMParser.parseFromString` supports inert HTML documents only. The HTML input cap is
-  16 KiB per call. Remaining work includes `<script src>` loading and ordering,
+  16 KiB per call. Inputs and textareas expose live and default values. Inputs also expose
+  live and default checkedness. A vanilla JavaScript task list passes the first M4 end-to-end
+  test. The framework and history test remains open. Remaining work includes `<script src>` loading and ordering,
   `DocumentFragment`, `Attr`, `parentElement`, `childNodes`, `children`,
   `lastChild`, `previousSibling`, `id` / `className` / `classList`, `style`,
   `cloneNode`, `matches` / `closest`, named collection access and string timer handlers.
