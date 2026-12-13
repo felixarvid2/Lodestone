@@ -2065,7 +2065,7 @@ fn compute_element(
         Act::Value(Value::BorderWidth(l)) => clamp_length(resolve_border_width(l, &ctx)),
         _ => 0.0,
     };
-    s.border_image = compute_border_image(cascaded, parent, &ctx, s.color);
+    s.border_image = compute_border_image(cascaded, parent, &ctx, s.color).into();
     s.box_shadow = match act(cascaded, Prop::BoxShadow) {
         Act::Inherit => parent.box_shadow.clone(),
         Act::Value(Value::BoxShadow(list)) => {

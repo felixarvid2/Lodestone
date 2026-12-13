@@ -1652,7 +1652,7 @@ fn hide_box_painting(style: &mut ComputedStyle) {
     style.background_layers.clear();
     style.box_shadow.clear();
     style.border_style = Edges::all(BorderStyle::None);
-    style.border_image = lode_css::BorderImage::default();
+    style.border_image = lode_css::StyleGroup::default();
 }
 
 /// Boxes that paint the resolved border lines of a collapsed table, as children of the table:
