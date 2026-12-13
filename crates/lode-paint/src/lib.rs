@@ -6250,7 +6250,9 @@ impl DisplayIndex {
                 _ => always.push(i),
             }
         }
-        entries.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+        // The item index is unique, so the order is total and an unstable sort gives the same
+        // result as a stable one, without its buffer.
+        entries.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
         let n = entries.len();
         let mut index = DisplayIndex {
             item_count: list.items.len(),
