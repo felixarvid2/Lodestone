@@ -2787,16 +2787,22 @@ fn justify(pieces: &mut [Piece], para: &str, avail: f32) {
     }
     let count: usize = pieces
         .iter()
-        .map(|p| (0..p.glyphs.len()).filter(|&i| justify_slot(p, para, i)).count())
+        .map(|p| {
+            let text = p.text.get(para).as_bytes();
+            (0..p.glyphs.len())
+                .filter(|&i| justify_slot(p, text, i))
+                .count()
+        })
         .sum();
     if count == 0 {
         return;
     }
     let extra = finite(free / count as f32);
     for p in pieces.iter_mut() {
+        let text = p.text.get(para).as_bytes();
         let mut slots = 0usize;
         for i in 0..p.glyphs.len() {
-            if justify_slot(p, para, i) {
+            if justify_slot(p, text, i) {
                 let g = &mut p.glyphs[i];
                 g.x_advance = finite(g.x_advance + extra);
                 slots += 1;
@@ -2809,10 +2815,10 @@ fn justify(pieces: &mut [Piece], para: &str, avail: f32) {
 /// Whether glyph `i` of `p` takes the extra space of a separator cluster in [`justify`]: it is
 /// the last glyph of a cluster that starts with a word separator, in a piece that does not hang
 /// (CSS Text 3 §6.4.1; of the word-separator characters only U+0020 and U+00A0 are handled).
-/// Only the cluster's first byte(s) are looked at: U+0020 is the byte 0x20 and U+00A0 the bytes
-/// 0xC2 0xA0, and neither byte starts a character otherwise (an offset inside a character, or
-/// past the text, is no separator).
-fn justify_slot(p: &Piece, para: &str, i: usize) -> bool {
+/// `text` is the piece's text. Only the cluster's first byte(s) are looked at: U+0020 is the
+/// byte 0x20 and U+00A0 the bytes 0xC2 0xA0, and neither byte starts a character otherwise (an
+/// offset inside a character, or past the text, is no separator).
+fn justify_slot(p: &Piece, text: &[u8], i: usize) -> bool {
     if p.hung {
         return false;
     }
@@ -2825,8 +2831,7 @@ fn justify_slot(p: &Piece, para: &str, i: usize) -> bool {
     let Ok(c) = usize::try_from(g.cluster) else {
         return false;
     };
-    let bytes = p.text.get(para).as_bytes();
-    bytes.get(c) == Some(&b' ') || bytes.get(c..c.saturating_add(2)) == Some(&[0xC2, 0xA0][..])
+    text.get(c) == Some(&b' ') || text.get(c..c.saturating_add(2)) == Some(&[0xC2, 0xA0][..])
 }
 
 /// The hyphen of a soft hyphen break: U+2010 if the font has a glyph for it, else U+002D.
