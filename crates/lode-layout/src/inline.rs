@@ -665,12 +665,34 @@ enum Edge {
     Close,
 }
 
+/// The text of the piece of an atomic inline: [`OBJECT_REPLACEMENT`].
+const OBJECT_REPLACEMENT_STR: &str = "\u{FFFC}";
+const _: () = assert!(OBJECT_REPLACEMENT as u32 == 0xFFFC);
+
+/// The text of a [`Piece`]: a range of its paragraph's text (pieces never outlive the paragraph
+/// they were shaped from, except start edges, which have no text), or a fixed string.
+#[derive(Clone, Debug)]
+enum PieceText {
+    Para(Range<usize>),
+    Fixed(&'static str),
+}
+
+impl PieceText {
+    /// The text, with `para` the text of the paragraph the piece belongs to.
+    fn get<'s>(&self, para: &'s str) -> &'s str {
+        match self {
+            PieceText::Para(r) => para.get(r.clone()).unwrap_or(""),
+            PieceText::Fixed(s) => s,
+        }
+    }
+}
+
 /// A shaped slice of a paragraph belonging to one inline item.
 #[derive(Debug)]
 struct Piece {
     edge: Edge,
     item: usize,
-    text: String,
+    text: PieceText,
     glyphs: Vec<ShapedGlyph>,
     width: f32,
     /// Synthesized small capitals: shaped and drawn at `SMALL_CAPS_SCALE` of the item's size.
@@ -1104,7 +1126,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                         .collect();
                 }
                 // Start edges left dangling at the end of the line move to the next one.
-                line = self.finish_line(std::mem::take(&mut line), true);
+                line = self.finish_line(&p.text, std::mem::take(&mut line), true);
                 if self.probe_hit(start) {
                     return;
                 }
@@ -1159,7 +1181,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             line_width += full;
             pending_hyphen = shy_item;
             if mandatory {
-                self.finish_line(std::mem::take(&mut line), false);
+                self.finish_line(&p.text, std::mem::take(&mut line), false);
                 if self.probe_hit(end) {
                     return;
                 }
@@ -1177,7 +1199,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 let h = self.hyphen_piece(item);
                 insert_hyphen(&mut line, h);
             }
-            self.carry = self.finish_line(line, p.soft_end);
+            self.carry = self.finish_line(&p.text, line, p.soft_end);
             self.probe_hit(len);
         }
     }
@@ -1251,7 +1273,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         for cut in cuts {
             let origin = self.origin_after(line);
             line.extend(self.shape_segment(p, from..cut, origin));
-            *line = self.finish_line(std::mem::take(line), true);
+            *line = self.finish_line(&p.text, std::mem::take(line), true);
             if self.probe_hit(cut) {
                 return None;
             }
@@ -1276,7 +1298,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         Piece {
             edge: Edge::None,
             item,
-            text,
+            text: PieceText::Fixed(text),
             width: non_negative(shaped.width),
             glyphs: shaped.glyphs,
             small: false,
@@ -1342,7 +1364,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     pieces.push(Piece {
                         edge: Edge::None,
                         item: run.item,
-                        text: OBJECT_REPLACEMENT.to_string(),
+                        text: PieceText::Fixed(OBJECT_REPLACEMENT_STR),
                         glyphs: Vec::new(),
                         width,
                         small: false,
@@ -1396,7 +1418,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                             pieces.push(Piece {
                                 edge: Edge::None,
                                 item: run.item,
-                                text: body.to_string(),
+                                text: PieceText::Para(body_at..body_at + body.len()),
                                 glyphs: shaped.glyphs,
                                 width,
                                 small: run.small,
@@ -1412,7 +1434,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                             pieces.push(Piece {
                                 edge: Edge::None,
                                 item: run.item,
-                                text: "\t".to_string(),
+                                text: PieceText::Fixed("\t"),
                                 glyphs: vec![ctx.glyph(width)],
                                 width,
                                 small: false,
@@ -1504,7 +1526,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         Piece {
             edge: if open { Edge::Open } else { Edge::Close },
             item,
-            text: String::new(),
+            text: PieceText::Fixed(""),
             glyphs: Vec::new(),
             width,
             small: false,
@@ -1886,9 +1908,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
         });
     }
 
-    /// Lays out the pieces of one line. With `carry`, start edges left at the end of the line (no
-    /// content follows them on it) are taken off and returned for the next line.
-    fn finish_line(&mut self, mut pieces: Vec<Piece>, carry: bool) -> Vec<Piece> {
+    /// Lays out the pieces of one line, which belong to the paragraph whose text is `para`. With
+    /// `carry`, start edges left at the end of the line (no content follows them on it) are taken
+    /// off and returned for the next line.
+    fn finish_line(&mut self, para: &str, mut pieces: Vec<Piece>, carry: bool) -> Vec<Piece> {
         // Hanging spaces after the last content go; end edges after them stay.
         let last_content = pieces.iter().rposition(|p| !p.hang && p.edge == Edge::None);
         let mut index = 0;
@@ -1971,7 +1994,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 if p.edge != Edge::None {
                     continue;
                 }
-                if !p.text.is_empty() && p.text.chars().all(char::is_whitespace) {
+                let text = p.text.get(para);
+                if !text.is_empty() && text.chars().all(char::is_whitespace) {
                     p.level = base;
                 } else {
                     break;
@@ -1979,37 +2003,63 @@ impl<T: TextSystem> InlineContext<'_, T> {
             }
         }
         if align == TextAlign::Justify {
-            justify(&mut pieces, non_negative(avail - clone_start - clone_end));
+            justify(&mut pieces, para, non_negative(avail - clone_start - clone_end));
         }
         // (item, text, glyphs, width, small capitals, bidi level). Pieces at an odd level are not
         // merged: their glyphs are in visual order, so joining two would swap them.
         let mut runs: Vec<LineRun> = Vec::new();
-        for piece in pieces {
-            let piece_text = piece.text;
-            match runs.last_mut() {
-                Some(last)
-                    if last.0 == piece.item
-                        && last.4 == piece.small
-                        && last.5 == piece.level
-                        && piece.level % 2 == 0 =>
+        let mut i = 0;
+        while i < pieces.len() {
+            let (item, small, level) = (pieces[i].item, pieces[i].small, pieces[i].level);
+            let mut j = i + 1;
+            if level % 2 == 0 {
+                while pieces
+                    .get(j)
+                    .is_some_and(|p| p.item == item && p.small == small && p.level == level)
                 {
-                    let offset = u32::try_from(last.1.len()).unwrap_or(u32::MAX);
-                    last.1.push_str(&piece_text);
-                    last.2.extend(piece.glyphs.into_iter().map(|mut g| {
-                        g.cluster = g.cluster.saturating_add(offset);
-                        g
-                    }));
-                    last.3 += piece.width;
+                    j += 1;
                 }
-                _ => runs.push((
-                    piece.item,
-                    piece_text,
-                    piece.glyphs,
-                    piece.width,
-                    piece.small,
-                    piece.level,
-                )),
             }
+            let group = &mut pieces[i..j];
+            i = j;
+            let mut width = group[0].width;
+            for p in &group[1..] {
+                width += p.width;
+            }
+            if let [one] = group {
+                let text = RunText::Piece(std::mem::replace(&mut one.text, PieceText::Fixed("")));
+                runs.push((item, text, std::mem::take(&mut one.glyphs), width, small, level));
+                continue;
+            }
+            // Several pieces: their glyphs are joined with the clusters made relative to the
+            // joined text, which is a range of the paragraph when the pieces are contiguous in it.
+            let mut glyphs = Vec::with_capacity(group.iter().map(|p| p.glyphs.len()).sum());
+            let mut len = 0usize;
+            for p in group.iter() {
+                let offset = u32::try_from(len).unwrap_or(u32::MAX);
+                glyphs.extend(p.glyphs.iter().map(|g| ShapedGlyph {
+                    cluster: g.cluster.saturating_add(offset),
+                    ..*g
+                }));
+                len += p.text.get(para).len();
+            }
+            let contiguous = group.windows(2).all(|w| match (&w[0].text, &w[1].text) {
+                (PieceText::Para(a), PieceText::Para(b)) => a.end == b.start,
+                _ => false,
+            });
+            let text = match (&group[0].text, &group[group.len() - 1].text) {
+                (PieceText::Para(a), PieceText::Para(b)) if contiguous => {
+                    RunText::Piece(PieceText::Para(a.start..b.end))
+                }
+                _ => {
+                    let mut joined = String::with_capacity(len);
+                    for p in group.iter() {
+                        joined.push_str(p.text.get(para));
+                    }
+                    RunText::Owned(joined)
+                }
+            };
+            runs.push((item, text, glyphs, width, small, level));
         }
         let content_width = non_negative(finite(
             runs.iter().map(|r| r.3).sum::<f32>() + clone_start + clone_end - hanging,
@@ -2211,17 +2261,18 @@ impl<T: TextSystem> InlineContext<'_, T> {
             } else {
                 Vec::new()
             };
+            let text = text.get(para);
             let emphasis = crate::emphasis::marks(
                 self.text,
                 style,
-                &text,
+                text,
                 &glyphs,
                 Point { x: pen, y: base },
                 (f.size, f.ascent, f.descent),
             );
             let mut fragment = TextFragment {
                 node: *node,
-                text: text.into(),
+                text: std::sync::Arc::from(text),
                 font: f.font,
                 font_size: if small {
                     f.size * SMALL_CAPS_SCALE
@@ -2438,7 +2489,23 @@ fn inline_outline(s: &ComputedStyle) -> Option<crate::InlineOutline> {
 }
 
 /// A merged run of a line: `(item, text, glyphs, width, small capitals, bidi level)`.
-type LineRun = (usize, String, Vec<ShapedGlyph>, f32, bool, u8);
+type LineRun = (usize, RunText, Vec<ShapedGlyph>, f32, bool, u8);
+
+/// The text of a [`LineRun`]: that of its only piece, or of several pieces that are not one range
+/// of the paragraph, joined.
+enum RunText {
+    Piece(PieceText),
+    Owned(String),
+}
+
+impl RunText {
+    fn get<'s>(&'s self, para: &'s str) -> &'s str {
+        match self {
+            RunText::Piece(t) => t.get(para),
+            RunText::Owned(s) => s,
+        }
+    }
+}
 
 /// Where the edges of an inline box that paints are on a reordered line (see
 /// [`InlineContext::finish_line`]): `(left, width)` of its start and end edge pieces when they
@@ -2712,7 +2779,7 @@ fn emergency_allowed(p: &Paragraph, offset: usize) -> bool {
 /// opportunities by widening the glyph advance of each separator cluster (the last glyph of the
 /// cluster). Does nothing when the line overflows, is full or has no opportunity, and skips
 /// hanging spaces.
-fn justify(pieces: &mut [Piece], avail: f32) {
+fn justify(pieces: &mut [Piece], para: &str, avail: f32) {
     let used: f32 = pieces.iter().filter(|p| !p.hung).map(|p| p.width).sum();
     let free = finite(avail - used);
     if free <= FIT_EPSILON {
@@ -2720,7 +2787,7 @@ fn justify(pieces: &mut [Piece], avail: f32) {
     }
     let count: usize = pieces
         .iter()
-        .map(|p| (0..p.glyphs.len()).filter(|&i| justify_slot(p, i)).count())
+        .map(|p| (0..p.glyphs.len()).filter(|&i| justify_slot(p, para, i)).count())
         .sum();
     if count == 0 {
         return;
@@ -2729,7 +2796,7 @@ fn justify(pieces: &mut [Piece], avail: f32) {
     for p in pieces.iter_mut() {
         let mut slots = 0usize;
         for i in 0..p.glyphs.len() {
-            if justify_slot(p, i) {
+            if justify_slot(p, para, i) {
                 let g = &mut p.glyphs[i];
                 g.x_advance = finite(g.x_advance + extra);
                 slots += 1;
@@ -2745,7 +2812,7 @@ fn justify(pieces: &mut [Piece], avail: f32) {
 /// Only the cluster's first byte(s) are looked at: U+0020 is the byte 0x20 and U+00A0 the bytes
 /// 0xC2 0xA0, and neither byte starts a character otherwise (an offset inside a character, or
 /// past the text, is no separator).
-fn justify_slot(p: &Piece, i: usize) -> bool {
+fn justify_slot(p: &Piece, para: &str, i: usize) -> bool {
     if p.hung {
         return false;
     }
@@ -2758,7 +2825,7 @@ fn justify_slot(p: &Piece, i: usize) -> bool {
     let Ok(c) = usize::try_from(g.cluster) else {
         return false;
     };
-    let bytes = p.text.as_bytes();
+    let bytes = p.text.get(para).as_bytes();
     bytes.get(c) == Some(&b' ') || bytes.get(c..c.saturating_add(2)) == Some(&[0xC2, 0xA0][..])
 }
 
@@ -2769,13 +2836,13 @@ pub(crate) fn hyphen_run<T: TextSystem>(
     size_px: f32,
     spacing: (f32, f32),
     features: &[([u8; 4], u32)],
-) -> (String, lode_text::ShapedRun) {
+) -> (&'static str, lode_text::ShapedRun) {
     let first = shape_spaced(text, font, size_px, "\u{2010}", spacing, false, features);
     if !first.glyphs.is_empty() && first.glyphs.iter().all(|g| g.glyph_id != 0) {
-        return ("\u{2010}".to_string(), first);
+        return ("\u{2010}", first);
     }
     (
-        "-".to_string(),
+        "-",
         shape_spaced(text, font, size_px, "-", spacing, false, features),
     )
 }
