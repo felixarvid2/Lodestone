@@ -365,14 +365,12 @@ fn a_cross_site_frame_is_never_the_top_level_site_of_its_requests() {
                 "{}",
                 call.url
             );
-            if call.destination != Destination::Document {
-                assert_eq!(
-                    lode_net::cookies::site_context(&call),
-                    lode_net::SiteContext::CrossSite,
-                    "{}",
-                    call.url
-                );
-            }
+            assert_eq!(
+                lode_net::cookies::site_context(&call),
+                lode_net::SiteContext::CrossSite,
+                "{}",
+                call.url
+            );
         }
     });
 }
