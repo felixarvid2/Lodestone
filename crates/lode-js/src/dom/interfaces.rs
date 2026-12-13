@@ -103,6 +103,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
     let document = define(ctx, "Document", Some(&node), |b| {
         node::document_members(b);
         super::navigation::document_members(b);
+        super::storage::document_members(b);
         lookup::document_members(b);
         tree::document_members(b);
         event_handlers::handler_members(b);

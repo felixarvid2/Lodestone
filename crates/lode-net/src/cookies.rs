@@ -1,7 +1,7 @@
 //! An in-memory cookie jar following RFC 6265bis (opt-in, used by `HttpFetcher`).
 //!
-//! The jar lives for the process: nothing is written to disk. There is no script in the engine,
-//! so `HttpOnly` is stored and listed but changes nothing, and there is no `document.cookie`.
+//! The jar lives in memory. The document accessors hide and protect HttpOnly cookies.
+//! HTTP and script access share the same parsing, expiry, matching and limits.
 //!
 //! What is implemented
 //! - `Set-Cookie` parsing: name, value and the attributes `Expires` (the lenient cookie-date
@@ -257,7 +257,7 @@ impl CookieJar {
     /// silently. The caller applies the third-party rule ([`site_context`]).
     pub fn store_response<S: AsRef<str>>(&self, url: &Url, set_cookie: &[S]) {
         for line in set_cookie.iter().take(MAX_SET_COOKIE_PER_RESPONSE) {
-            self.store_one(url, line.as_ref());
+            self.store_one(url, line.as_ref(), false);
         }
     }
 
@@ -265,6 +265,21 @@ impl CookieJar {
     /// [`SiteContext::CrossSite`] never gets cookies. The value is at most
     /// [`MAX_COOKIE_HEADER_BYTES`] long.
     pub fn cookie_header(&self, url: &Url, ctx: SiteContext) -> Option<String> {
+        self.serialize(url, ctx, false)
+    }
+
+    /// The non-HTTP cookie string for an active first-party document.
+    pub fn document_cookie(&self, url: &Url) -> String {
+        self.serialize(url, SiteContext::SameSite, true)
+            .unwrap_or_default()
+    }
+
+    /// Assign one cookie via document.cookie. Invalid assignments are ignored.
+    pub fn set_document_cookie(&self, url: &Url, value: &str) {
+        self.store_one(url, value, true)
+    }
+
+    fn serialize(&self, url: &Url, ctx: SiteContext, script: bool) -> Option<String> {
         if ctx == SiteContext::CrossSite || !matches!(url.scheme(), "http" | "https") {
             return None;
         }
@@ -282,6 +297,7 @@ impl CookieJar {
                 } else {
                     !is_ip && domain_match(&host, &c.domain)
                 }) && path_match(url.path(), &c.path)
+                    && !(script && c.http_only)
                     && (!c.secure || secure_url)
                     && !(ctx == SiteContext::CrossSiteNavigation && c.same_site == SameSite::Strict)
             })
@@ -302,7 +318,7 @@ impl CookieJar {
         (!out.is_empty()).then_some(out)
     }
 
-    fn store_one(&self, url: &Url, line: &str) {
+    fn store_one(&self, url: &Url, line: &str, script: bool) {
         if !matches!(url.scheme(), "http" | "https") {
             return;
         }
@@ -336,6 +352,13 @@ impl CookieJar {
             return;
         }
         let lower = parsed.name.to_ascii_lowercase();
+        if script
+            && (parsed.http_only
+                || lower.starts_with("__http-")
+                || lower.starts_with("__host-http-"))
+        {
+            return;
+        }
         if lower.starts_with("__secure-") && !(parsed.secure && secure_origin) {
             return;
         }
@@ -378,12 +401,19 @@ impl CookieJar {
             .cookies
             .iter()
             .position(|c| c.name == parsed.name && c.domain == domain && c.path == path);
+        if script && existing.is_some_and(|i| inner.cookies[i].http_only) {
+            return;
+        }
         if expires.is_some_and(|t| t <= now) {
             if let Some(i) = existing {
                 inner.cookies.remove(i);
             }
             return;
         }
+        // A script cannot use the eviction path to delete a protected cookie.
+        // Keep the normal per-domain and global limits, dropping a new cookie
+        // itself if it is the only candidate for eviction.
+        let evictable = |c: &Cookie| !script || !c.http_only;
         let (created, seq) = match existing {
             Some(i) => {
                 let old = inner.cookies.remove(i);
@@ -414,7 +444,7 @@ impl CookieJar {
                 .cookies
                 .iter()
                 .enumerate()
-                .filter(|(_, c)| c.domain == domain)
+                .filter(|(_, c)| c.domain == domain && evictable(c))
                 .min_by_key(|(_, c)| c.seq)
                 .map(|(i, _)| i);
             match oldest {
@@ -427,6 +457,7 @@ impl CookieJar {
                 .cookies
                 .iter()
                 .enumerate()
+                .filter(|(_, c)| evictable(c))
                 .min_by_key(|(_, c)| c.seq)
                 .map(|(i, _)| i);
             match oldest {
@@ -649,6 +680,53 @@ mod tests {
     use std::sync::atomic::{AtomicI64, Ordering};
 
     const T0: i64 = 1_700_000_000;
+
+    #[test]
+    fn script_cannot_read_create_replace_expire_or_evict_httponly() {
+        let jar = CookieJar::new();
+        let url = u("https://a.test/p");
+        jar.store_response(&url, &["session=secret; HttpOnly; Secure", "theme=dark"]);
+        assert_eq!(jar.document_cookie(&url), "theme=dark");
+        for bad in [
+            "session=fake",
+            "session=; Max-Age=0",
+            "new=1; HttpOnly",
+            "__Http-name=1; Secure",
+            "__Host-Http-name=1; Secure; Path=/",
+        ] {
+            jar.set_document_cookie(&url, bad);
+        }
+        assert_eq!(jar.document_cookie(&url), "theme=dark");
+        assert_eq!(
+            jar.cookie_header(&url, SiteContext::SameSite).as_deref(),
+            Some("session=secret; theme=dark")
+        );
+        for i in 0..MAX_COOKIES_PER_DOMAIN + 1 {
+            jar.set_document_cookie(&url, &format!("c{i}=x"));
+        }
+        assert_eq!(jar.len(), MAX_COOKIES_PER_DOMAIN);
+        assert!(
+            jar.list()
+                .iter()
+                .any(|c| c.http_only && c.name == "session" && c.value == "secret")
+        );
+    }
+
+    #[test]
+    fn script_cookies_share_path_secure_expiry_and_domain_matching_with_http() {
+        let (jar, now) = jar();
+        let url = u("https://a.test/dir/p");
+        jar.set_document_cookie(&url, "p=1; Secure; Max-Age=10");
+        jar.set_document_cookie(&url, "other=1; Domain=b.test");
+        jar.set_document_cookie(&url, "l=2; Path=/");
+        assert_eq!(jar.document_cookie(&url), "p=1; l=2");
+        assert_eq!(jar.document_cookie(&u("http://a.test/dir/p")), "l=2");
+        assert_eq!(jar.document_cookie(&u("https://a.test/else")), "l=2");
+        jar.set_document_cookie(&url, "l=; Path=/; Max-Age=0");
+        assert_eq!(jar.document_cookie(&url), "p=1");
+        now.fetch_add(10, Ordering::SeqCst);
+        assert_eq!(jar.document_cookie(&url), "");
+    }
 
     fn u(s: &str) -> Url {
         Url::parse(s).unwrap()

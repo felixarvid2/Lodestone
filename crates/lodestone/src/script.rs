@@ -172,6 +172,7 @@ impl Drop for Lease<'_> {
 /// The script state of one page.
 pub(crate) struct ScriptHost {
     pub(crate) navigation: Option<crate::script_navigation::ScriptNavigation>,
+    pub(crate) storage: Option<Rc<crate::storage::PageStorage>>,
     /// Created when the first script runs: a page without scripts pays nothing.
     pub(crate) el: Option<EventLoop>,
     /// The cell the context's wrappers see; empty between runs (see the module documentation).
@@ -292,6 +293,7 @@ impl ScriptHost {
         ScriptHost {
             el: None,
             navigation: None,
+            storage: None,
             cell: Rc::new(RefCell::new(Document::new())),
             out: Rc::new(Out::default()),
             timing: crate::script_loop::Timing::default(),
@@ -389,6 +391,10 @@ impl ScriptHost {
                 .install_console(Rc::new(move |level, message| out.console(level, message)))
                 .and_then(|()| el.js_mut().attach_document(self.cell.clone()))
                 .and_then(|()| el.js_mut().attach_layout_slot(self.layout.clone()))
+                .and_then(|()| match &self.storage {
+                    Some(host) => el.js_mut().attach_storage(host.clone()),
+                    None => Ok(()),
+                })
                 .and_then(|()| match &self.navigation {
                     Some(nav) => el.js_mut().attach_navigation(nav.model.clone()),
                     None => Ok(()),

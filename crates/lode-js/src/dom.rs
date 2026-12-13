@@ -93,6 +93,7 @@ mod lookup;
 mod markup;
 pub mod navigation;
 mod node;
+pub mod storage;
 mod tree;
 
 use std::cell::{Ref, RefCell, RefMut};
@@ -234,6 +235,7 @@ pub(crate) struct Shared {
     layout: RefCell<Option<cssom::LayoutSlot>>,
     /// Listeners, dispatch state and handler policy (see `events.rs`).
     navigation: RefCell<Option<Rc<RefCell<navigation::Navigation>>>>,
+    storage: RefCell<Option<Rc<dyn storage::StorageHost>>>,
     events: events::EventsShared,
 }
 
@@ -254,6 +256,7 @@ impl Shared {
             parsed: active.then(RefCell::default),
             layout: RefCell::new(None),
             navigation: RefCell::new(None),
+            storage: RefCell::new(None),
             events,
         })
     }
