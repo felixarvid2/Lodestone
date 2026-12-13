@@ -82,6 +82,7 @@ mod referrer;
 mod refresh;
 mod responsive;
 mod script;
+mod script_fetch;
 mod script_loop;
 mod script_navigation;
 mod scroll;
@@ -1574,6 +1575,14 @@ impl View {
     /// not the page's script.
     pub fn stop(&mut self) {
         self.cancel_script_request();
+        if let Some(fetch) = self
+            .page
+            .as_ref()
+            .and_then(|p| p.script.as_ref())
+            .and_then(|s| s.fetch.as_ref())
+        {
+            fetch.cancel();
+        }
         self.abort_inflight();
         self.cancel_refresh();
         let mut released = false;
@@ -2954,6 +2963,11 @@ impl View {
         let parsed = match script.as_mut() {
             Some(host) => {
                 host.storage = Some(Rc::new(storage::PageStorage::new(self, origin.clone())));
+                host.fetch = Some(Rc::new(script_fetch::ScriptFetch::new(
+                    &self.net,
+                    origin.clone(),
+                    self.header_referrer_policy,
+                )));
                 host.navigation = Some(script_navigation::ScriptNavigation::new(
                     url.clone(),
                     self.next_script_position.take(),
@@ -2978,7 +2992,11 @@ impl View {
         let script_events = script.as_ref().map(|h| h.take_events()).unwrap_or_default();
         let mut document = parsed.document;
         details::ensure_exclusivity(&mut document);
-        let csp = Arc::new(csp::document_csp(&document, header_csp));
+        let mut csp = csp::document_csp(&document, header_csp);
+        if let Some(host) = &script {
+            csp.retain_constraints(&host.observed_csp);
+        }
+        let csp = Arc::new(csp);
         csp::apply_to_document(&csp, &mut document);
         let policy = csp::wrap(&csp, self.net.policy.clone());
         // The parser built the tree without a log; from here on every change is recorded.

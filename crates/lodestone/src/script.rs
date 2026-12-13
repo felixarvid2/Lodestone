@@ -173,6 +173,7 @@ impl Drop for Lease<'_> {
 pub(crate) struct ScriptHost {
     pub(crate) navigation: Option<crate::script_navigation::ScriptNavigation>,
     pub(crate) storage: Option<Rc<crate::storage::PageStorage>>,
+    pub(crate) fetch: Option<Rc<crate::script_fetch::ScriptFetch>>,
     /// Created when the first script runs: a page without scripts pays nothing.
     pub(crate) el: Option<EventLoop>,
     /// The cell the context's wrappers see; empty between runs (see the module documentation).
@@ -185,6 +186,7 @@ pub(crate) struct ScriptHost {
     layout: LayoutSlot,
     /// The `Content-Security-Policy` header policies; `<meta>` ones are added per script.
     header_csp: Csp,
+    pub(crate) observed_csp: Csp,
     scripts: usize,
     bytes: usize,
     spent: Duration,
@@ -294,10 +296,12 @@ impl ScriptHost {
             el: None,
             navigation: None,
             storage: None,
+            fetch: None,
             cell: Rc::new(RefCell::new(Document::new())),
             out: Rc::new(Out::default()),
             timing: crate::script_loop::Timing::default(),
             layout: Rc::new(RefCell::new(None)),
+            observed_csp: Csp::default(),
             header_csp,
             scripts: 0,
             bytes: 0,
@@ -355,7 +359,13 @@ impl ScriptHost {
             }
             Kind::Inline(s) => s,
         };
-        if !crate::csp::csp_so_far(doc, &self.header_csp).allows_inline_script() {
+        let mut policy = crate::csp::csp_so_far(doc, &self.header_csp);
+        policy.retain_constraints(&self.observed_csp);
+        self.observed_csp = policy.clone();
+        if let Some(fetch) = &self.fetch {
+            fetch.set_policy(policy.clone(), None);
+        }
+        if !policy.allows_inline_script() {
             if !self.blocked_reported {
                 self.blocked_reported = true;
                 self.out
@@ -391,6 +401,10 @@ impl ScriptHost {
                 .install_console(Rc::new(move |level, message| out.console(level, message)))
                 .and_then(|()| el.js_mut().attach_document(self.cell.clone()))
                 .and_then(|()| el.js_mut().attach_layout_slot(self.layout.clone()))
+                .and_then(|()| match &self.fetch {
+                    Some(host) => el.js_mut().attach_fetch(host.clone()),
+                    None => Ok(()),
+                })
                 .and_then(|()| match &self.storage {
                     Some(host) => el.js_mut().attach_storage(host.clone()),
                     None => Ok(()),
@@ -501,7 +515,13 @@ impl ScriptHost {
     /// such attributes gets its context here if no script made one; and `DOMContentLoaded` is
     /// dispatched at the document (it bubbles to `window`).
     pub(crate) fn finish(&mut self, doc: &mut Document) {
-        self.inline_ok = crate::csp::csp_so_far(doc, &self.header_csp).allows_inline_script();
+        let mut policy = crate::csp::csp_so_far(doc, &self.header_csp);
+        policy.retain_constraints(&self.observed_csp);
+        self.observed_csp = policy.clone();
+        self.inline_ok = policy.allows_inline_script();
+        if let Some(fetch) = &self.fetch {
+            fetch.set_policy(policy, Some(doc));
+        }
         if self.el.is_none() && !self.disabled && has_handler_attribute(doc) {
             // A page with `on*` attributes and no script gets its context now.
             let _ = self.event_loop();

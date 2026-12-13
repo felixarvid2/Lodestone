@@ -1,0 +1,73 @@
+// Trusted realm bootstrap. Only genuine signals can reach the cancellation
+// hook. A synthetic abort event never cancels a network request.
+(function (cancel) {
+    "use strict";
+    const key = {};
+    const signals = new WeakMap();
+    const controllers = new WeakMap();
+    const bind = fn => Function.call.bind(fn);
+    const get = bind(WeakMap.prototype.get);
+    const set = bind(WeakMap.prototype.set);
+    const dispatch = bind(EventTarget.prototype.dispatchEvent);
+    const listen = bind(EventTarget.prototype.addEventListener);
+    const remove = bind(EventTarget.prototype.removeEventListener);
+    const Exception = DOMException, EventCtor = Event, timer = setTimeout;
+    const typeError = TypeError, rangeError = RangeError, finite = Number.isFinite;
+    function state(signal) {
+        const s = get(signals, signal);
+        if (!s) throw new typeError("Expected an AbortSignal");
+        return s;
+    }
+    function abort(signal, reason) {
+        const s = state(signal);
+        if (s.reason !== undefined) return;
+        s.reason = reason === undefined ? new Exception("Aborted", "AbortError") : reason;
+        cancel(signal, s.reason);
+        dispatch(signal, new EventCtor("abort"));
+    }
+    class AbortSignal extends EventTarget {
+        constructor(token) {
+            if (token !== key) throw new typeError("Illegal constructor");
+            super();
+            set(signals, this, {reason: undefined, handler: null});
+        }
+        get aborted() { return state(this).reason !== undefined; }
+        get reason() { return state(this).reason; }
+        throwIfAborted() {
+            const reason = state(this).reason;
+            if (reason !== undefined) throw reason;
+        }
+        get onabort() { return state(this).handler; }
+        set onabort(value) {
+            const s = state(this);
+            if (s.handler) remove(this, "abort", s.handler);
+            s.handler = typeof value === "function" ? value : null;
+            if (s.handler) listen(this, "abort", s.handler);
+        }
+        static abort(reason) {
+            const signal = new AbortSignal(key);
+            abort(signal, reason);
+            return signal;
+        }
+        static timeout(ms) {
+            const delay = +ms;
+            if (!finite(delay) || delay < 0 || delay > 2147483647) {
+                throw new rangeError("Invalid signal timeout");
+            }
+            const signal = new AbortSignal(key);
+            timer(() => abort(signal, new Exception("Timed out", "TimeoutError")), delay);
+            return signal;
+        }
+    }
+    function signalOf(controller) {
+        const signal = get(controllers, controller);
+        if (!signal) throw new typeError("Expected an AbortController");
+        return signal;
+    }
+    class AbortController {
+        constructor() { set(controllers, this, new AbortSignal(key)); }
+        get signal() { return signalOf(this); }
+        abort(reason) { abort(signalOf(this), reason); }
+    }
+    return [AbortController, AbortSignal, signal => state(signal).reason, () => new AbortSignal(key)];
+})

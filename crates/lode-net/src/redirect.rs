@@ -271,11 +271,17 @@ pub fn fetch_with_redirects(
         cors::redirect(&mut req, &next).map_err(FetchError::Cors)?;
         hops += 1;
         if (matches!(status, 301 | 302) && req.method == Method::Post)
-            || (status == 303 && req.method != Method::Get)
+            || (status == 303 && !matches!(req.method, Method::Get | Method::Head))
         {
             req.method = Method::Get;
             req.body = None;
             req.content_type = None;
+            req.headers.retain(|(name, _)| {
+                !matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "content-type" | "content-language" | "content-location" | "content-encoding"
+                )
+            });
         }
         let hop = RedirectHop {
             from: &req.url,

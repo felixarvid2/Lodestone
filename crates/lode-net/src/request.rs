@@ -32,6 +32,8 @@ pub enum Destination {
     /// A `<script>`. Nothing is fetched for it yet: lodestone reports an inline script that the
     /// page's CSP blocked with this destination (and the page's URL).
     Script,
+    /// An HTTP(S) request from page script, governed by CSP connect-src.
+    Connect,
 }
 
 /// The Fetch request mode. It decides whether a cross-origin response may be used: see
@@ -63,21 +65,30 @@ pub enum CredentialsMode {
     Include,
 }
 
-/// The request method. `POST` exists for form submission (a navigation with a body); the
-/// redirect driver turns it into `GET` where the Fetch Standard says so.
+/// The HTTP methods supported by the transport and redirect driver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Method {
     Get,
+    Head,
     Post,
+    Put,
+    Patch,
+    Delete,
+    Options,
 }
 
 impl Method {
-    /// The method token (`GET`, `POST`).
+    /// The HTTP method token.
     pub fn as_str(self) -> &'static str {
         match self {
             Method::Get => "GET",
+            Method::Head => "HEAD",
             Method::Post => "POST",
+            Method::Put => "PUT",
+            Method::Patch => "PATCH",
+            Method::Delete => "DELETE",
+            Method::Options => "OPTIONS",
         }
     }
 }
@@ -116,7 +127,7 @@ pub struct FetchRequest {
     pub referrer_policy: ReferrerPolicy,
     /// Extra headers (`Accept`, `User-Agent`).
     pub headers: Vec<(String, String)>,
-    /// The request body (`POST` only; at most [`crate::limits::MAX_REQUEST_BODY_BYTES`]).
+    /// The request body (at most [`crate::limits::MAX_REQUEST_BODY_BYTES`]).
     pub body: Option<Vec<u8>>,
     /// The `Content-Type` of `body`.
     pub content_type: Option<String>,
@@ -173,9 +184,11 @@ impl FetchRequest {
 
     /// The `Origin` header value to send, if any (Fetch "append a request `Origin` header"): a
     /// request with cors tainting sends the serialized initiator, `null` when the origin is
-    /// opaque, missing or tainted; a `POST` with an initiator sends it too.
+    /// opaque, missing or tainted. Non-GET/HEAD methods with an initiator send it too.
     pub fn origin_header(&self) -> Option<String> {
-        if !(self.cors_tainting || self.method == Method::Post && self.initiator.is_some()) {
+        if !(self.cors_tainting
+            || !matches!(self.method, Method::Get | Method::Head) && self.initiator.is_some())
+        {
             return None;
         }
         Some(match &self.initiator {

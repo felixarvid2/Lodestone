@@ -18,7 +18,7 @@
 //!   bytes are what the caller's body limit counts, so a compression bomb stops at the limit.
 //!   `Content-Encoding` and `Content-Length` are removed from the returned headers once the
 //!   body is decoded. Unknown encodings are an error rather than undecoded bytes.
-//! - `POST` (form submission) sends `FetchRequest::body` with its `Content-Type` and an `Origin`
+//! - `POST`, `PUT`, `PATCH` and `DELETE` send `FetchRequest::body` with its `Content-Type` and an `Origin`
 //!   header from the initiator; a cross-origin `cors`-mode `GET` sends `Origin` too
 //!   ([`FetchRequest::origin_header`]); credentials mode `omit` sends and stores no cookies; the body is capped at [`crate::limits::MAX_REQUEST_BODY_BYTES`].
 //! - Request headers come from [`FetchRequest::headers`] (`Accept`, `User-Agent`) plus
@@ -176,14 +176,21 @@ impl Fetcher for HttpFetcher {
             .as_ref()
             .and_then(|(jar, ctx)| jar.cookie_header(&url, *ctx));
         let response = match req.method {
-            Method::Post => {
+            Method::Post | Method::Put | Method::Patch | Method::Delete => {
                 let body = req.body.as_deref().unwrap_or_default();
                 if body.len() > MAX_REQUEST_BODY_BYTES {
                     return Err(FetchError::TooLarge {
                         limit: MAX_REQUEST_BODY_BYTES as u64,
                     });
                 }
-                let mut builder = with_headers(self.agent.post(url.as_str()), req);
+                let uri = url.as_str();
+                let request = match req.method {
+                    Method::Put => self.agent.put(uri),
+                    Method::Patch => self.agent.patch(uri),
+                    Method::Delete => self.agent.delete(uri).force_send_body(),
+                    _ => self.agent.post(uri),
+                };
+                let mut builder = with_headers(request, req);
                 if let Some(cookie) = &cookie {
                     builder = builder.header("Cookie", cookie.as_str());
                 }
@@ -191,13 +198,22 @@ impl Fetcher for HttpFetcher {
                     builder = builder.header("Content-Type", ct.as_str());
                 }
                 if let Some(origin) = req.origin_header() {
-                    // Fetch: a POST carries `Origin` (`null` for an opaque origin).
+                    // A request with a body carries Origin.
                     builder = builder.header("Origin", origin);
                 }
                 builder.send(body).map_err(map_error)?
             }
             _ => {
-                let mut builder = with_headers(self.agent.get(url.as_str()), req);
+                let uri = url.as_str();
+                let request = match req.method {
+                    Method::Head => self.agent.head(uri),
+                    Method::Options => self.agent.options(uri),
+                    _ => self.agent.get(uri),
+                };
+                let mut builder = with_headers(request, req);
+                if let Some(ct) = &req.content_type {
+                    builder = builder.header("Content-Type", ct.as_str());
+                }
                 if let Some(cookie) = &cookie {
                     builder = builder.header("Cookie", cookie.as_str());
                 }

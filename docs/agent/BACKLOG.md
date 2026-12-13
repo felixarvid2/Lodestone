@@ -1369,8 +1369,8 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   fetch, `Origin` (or `null` after a cross-origin redirect chain) only on CORS requests and POSTs,
   cookies by credentials mode, cache keyed on `Origin`. `@font-face` loads are `cors` with
   `same-origin` credentials; `<img crossorigin>` and `<link rel=stylesheet crossorigin>` switch to
-  `cors`. Not done: `Access-Control-Expose-Headers`, preflight (only simple GETs are sent),
-  `crossorigin` on other elements, `Cross-Origin-*-Policy` headers.
+  `cors`. The js-net core adds preflight and `Access-Control-Expose-Headers`.
+  Not done: `crossorigin` on other elements, `Cross-Origin-*-Policy` headers.
 - [x] Parent-relative layout coordinates, step 5 of `docs/design/INVALIDATION_AND_NODE_IDS.md`.
   Done: every position in the layout tree is relative to the content-box origin of the box that
   holds it; display-list building, hit testing, scrolling, sticky, find/selection, form-control
@@ -2206,7 +2206,7 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   (lazy, under the CSP), trusted dispatch of mouse, key, focus, `submit`, `reset`,
   `DOMContentLoaded` and `load` with `preventDefault` cancelling the View's default actions;
   listeners keyed by `NodeId` and purged with the node; caps on listeners and dispatch depth.
-  Not done: `AbortSignal`, `SubmitEvent`, `mouseover`-style, `input`/`change`, wheel and touch
+  Not done: `signal` for listener removal, `SubmitEvent`, `mouseover`-style, `input`/`change`, wheel and touch
   events, synthetic clicks from labels and Space/Enter on controls, events in iframes.
 - [x] (claude session) (tag: js-core) Timers and the frame loop in `lodestone`: run the `EventLoop` from `pump`
   with a time budget per call, `queueMicrotask`, promise rejection tracking (`unhandledrejection`
@@ -2236,7 +2236,7 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   Done in `dom/navigation` and `lodestone::script_navigation`. See `tests/script_navigation.rs`
   for same-document traversal, redirect isolation, CSP and the form submission paths. The
   markup part is in part 20. Pending script navigations run from `View::pump`.
-- [ ] (claude session) (tag: js-net) Networking from script, the core: one internal script-fetch entry
+- [x] (claude session) (tag: js-net) Networking from script, the core: one internal script-fetch entry
   in `lodestone` (request in, response or network error out) that applies CORS (modes, credentials,
   preflight, exposed headers), CSP `connect-src`, the referrer policy, the forbidden request headers
   and the cookie jar, with an abort hook and caps on response size and requests in flight; a
@@ -2245,9 +2245,11 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   embedder storage trait with a per-origin partition and quota (in-memory default; private mode
   never persists) with `localStorage`/`sessionStorage` `getItem`/`setItem`/`removeItem`. Tests with
   a fake fetcher, including cross-origin reads that must fail.
-  Done so far: `document.cookie` uses the transport jar, and Web Storage uses optional
+  Done: `document.cookie` uses the transport jar, and Web Storage uses optional
   `StorageBackend` persistence for local storage only. Private mode bypasses the backend.
-  Session storage is view-local. Tests in `script_storage.rs`. The fetch path remains open.
+  Session storage is view-local. `script_fetch` runs HTTP(S) Fetch on the worker pool with
+  preflight, redirect checks, filtered headers and cancellation. Tests in `script_storage.rs`,
+  `script_fetch.rs` and `lode-net/tests/http.rs`. See `docs/design/JS_GATE.md` for the subset.
 - [ ] (claude session) (tag: js-modules) Modules, the core: `<script type=module>` (always deferred,
   `async` allowed), static and dynamic `import` through the `Fetcher` with module CORS and CSP, the
   module map, cycles, and import maps. Tests for load order, cycles and errors.
@@ -2390,6 +2392,8 @@ part 17 instead of working around it.
   `URLSearchParams` and `FormData` bodies (with caps), and `AbortController`/`AbortSignal`
   (`abort`, `AbortSignal.timeout`, `reason`, the `abort` event) wired to the core's abort hook.
   Tests with the fake fetcher.
+  The core includes string request bodies, basic Request, Response and Headers members,
+  bodyUsed and abort signals including timeout. The remaining members are still open.
 - [ ] (after: js-net) `XMLHttpRequest` on the core's script-fetch entry: `open`/`send`/`abort`,
   `readyState` and `readystatechange`, `load`/`error`/`abort`/`timeout`/`loadend` events, `status`,
   `statusText`, `responseText`, `responseType` (`text`, `json`), `setRequestHeader` (through the
