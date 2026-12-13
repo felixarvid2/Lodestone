@@ -525,9 +525,27 @@ fn a_script_geometry_read_flushes_only_changed_paragraphs() {
         .unwrap();
 }
 
-/// One relayout and display list of `page`: a function of its own so a profiler can select it.
+/// [`relayout_once`] for the passes that fill the caches, which a profile leaves out.
+#[inline(never)]
+fn warm_up_relayout(
+    page: &crate::Page,
+    cache: &lode_layout::LayoutCache,
+) -> (lode_layout::LayoutTimings, std::time::Duration) {
+    relayout_once(page, cache)
+}
+
+/// [`relayout_once`] for a measured pass: a function of its own so a profiler can select it.
 #[inline(never)]
 fn measured_relayout(
+    page: &crate::Page,
+    cache: &lode_layout::LayoutCache,
+) -> (lode_layout::LayoutTimings, std::time::Duration) {
+    relayout_once(page, cache)
+}
+
+/// One relayout and display list of `page`.
+#[inline(never)]
+fn relayout_once(
     page: &crate::Page,
     cache: &lode_layout::LayoutCache,
 ) -> (lode_layout::LayoutTimings, std::time::Duration) {
@@ -594,7 +612,12 @@ fn measure_one_edit_in_a_nested_page() {
                 (_, 0) => _ = page.document.set_text(text, a),
                 _ => _ = page.document.set_text(text, b),
             }
-            let (t, p) = measured_relayout(page, &cache);
+            // The first two passes fill the caches; a profiler selects only the measured ones.
+            let (t, p) = if i < 2 {
+                warm_up_relayout(page, &cache)
+            } else {
+                measured_relayout(page, &cache)
+            };
             if i >= 2 {
                 sum.box_gen += t.box_gen;
                 sum.whitespace += t.whitespace;

@@ -103,7 +103,7 @@ use std::rc::Rc;
 
 use lode_css::{
     BorderCollapse, BorderStyle, CaptionSide, Color, ComputedStyle, Display, Edges, EmptyCells,
-    LengthPercentageAuto, Overflow, Position, TableLayout, VerticalAlign, Visibility,
+    LengthPercentageAuto, Overflow, Position, SharedStyle, TableLayout, VerticalAlign, Visibility,
 };
 
 use crate::block::{
@@ -639,7 +639,7 @@ fn min_border_height(style: &ComputedStyle, cbw: f32) -> f32 {
 
 /// The style of a row or row group box: borders do not apply to them in the separated model
 /// (§17.6.1).
-fn internal_style(node: &BoxNode) -> Box<ComputedStyle> {
+fn internal_style(node: &BoxNode) -> SharedStyle {
     let mut s = node.style.clone();
     s.border_width = Edges::all(0.0);
     s
@@ -1502,7 +1502,7 @@ fn paints_background(style: &ComputedStyle) -> bool {
 
 /// The box painting the background of `style` over `rect`.
 fn background_box(style: &ComputedStyle, rect: Rect) -> LayoutBox {
-    let mut s = Box::new(ComputedStyle::default());
+    let mut s = lode_css::SharedStyle::default();
     s.display = Display::Block;
     s.visibility = style.visibility;
     s.background_color = style.background_color;
@@ -1746,7 +1746,7 @@ fn collapsed_lines(
 fn line_box(vertical: bool, line: Line, pos: f32, start: f32, len: f32) -> LayoutBox {
     let w = finite(line.width);
     let lo = half_before(w);
-    let mut style = Box::new(ComputedStyle::default());
+    let mut style = lode_css::SharedStyle::default();
     style.display = Display::Block;
     let mut dimensions = Dimensions::default();
     if vertical {

@@ -451,6 +451,29 @@ machine type, back to back, ms:
 | layout total | 778 | 323 | 235 | 189 | 6446 | 2728 | 4280 | 2142 |
 | style + layout + display list | 877 | 409 | 324 | 275 | 7346 | 3588 | 5182 | 3022 |
 
+**Shared styles (2026-12-13).** A `ComputedStyle` is about 5 KB. The styled document, the box
+tree and the layout tree each held their own copy per box, and a reused block compared two of
+them field by field. They now share one `lode_css::SharedStyle` (reference counted; a write
+through it copies first when it is shared). A restyle that computes an equal style keeps the
+stored one, so a reused block finds its style by pointer. Text items still get their inherited
+style built per pass. The 21 demo pages and the hello fixture render byte-identically. Same
+command and machine type, back to back, ms:
+
+| Stage | 540 KB full, before | 540 KB full, after | 540 KB resize, before | 540 KB resize, after | 5.4 MB full, before | 5.4 MB full, after | 5.4 MB resize, before | 5.4 MB resize, after |
+|---|---|---|---|---|---|---|---|---|
+| cascade | 69 | 38 | 70 | 39 | 706 | 386 | 719 | 443 |
+| box generation | 19 | 14 | 18 | 14 | 183 | 130 | 182 | 129 |
+| style + layout + display list | 348 | 328 | 245 | 203 | 3480 | 3048 | 2991 | 2797 |
+
+`measure_one_edit_in_a_nested_page`, 20 passes, before and after (the blocks reused and laid
+out are the same, 18879 and 2060), ms:
+
+| Edit | box generation + layout, before | after | display list, before | after |
+|---|---|---|---|---|
+| same height | 227 | 94 | 30 | 18 |
+| new height | 236 | 88 | 29 | 19 |
+| insert/remove | 192 | 109 | 25 | 20 |
+
 ## Commands
 
 ```sh

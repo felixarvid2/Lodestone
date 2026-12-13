@@ -97,7 +97,7 @@ mod whitespace;
 #[cfg(test)]
 mod tests;
 
-use lode_css::{Color, ComputedStyle, Overflow};
+use lode_css::{Color, ComputedStyle, Overflow, SharedStyle};
 use lode_dom::NodeId;
 use lode_text::{FontId, ShapedGlyph};
 use std::collections::HashMap;
@@ -364,7 +364,7 @@ pub struct LayoutBox {
     /// anonymous and synthetic boxes (never layered) and in hand-built trees.
     pub order: u32,
     /// Boxed to keep `LayoutBox` small; `ComputedStyle` is large.
-    pub style: Box<ComputedStyle>,
+    pub style: SharedStyle,
     pub dimensions: Dimensions,
     pub children: Vec<LayoutBox>,
     pub lines: Vec<LineBox>,

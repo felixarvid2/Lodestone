@@ -789,7 +789,7 @@ mod tests {
                     };
                     InlineItem::Text {
                         node,
-                        style: Box::new(style),
+                        style: lode_css::SharedStyle::new(style),
                         generated: None,
                         first_line: None,
                     }
@@ -891,9 +891,9 @@ mod tests {
         };
         InlineItem::Text {
             node,
-            style: Box::new(ComputedStyle::default()),
+            style: lode_css::SharedStyle::default(),
             generated: None,
-            first_line: Some(Box::new(fl)),
+            first_line: Some(lode_css::SharedStyle::new(fl)),
         }
     }
 
@@ -944,9 +944,9 @@ mod tests {
         let node = d.create_text("ab\ncd");
         let it = vec![InlineItem::Text {
             node,
-            style: Box::new(pre.clone()),
+            style: lode_css::SharedStyle::new(pre.clone()),
             generated: None,
-            first_line: Some(Box::new(pre)),
+            first_line: Some(lode_css::SharedStyle::new(pre)),
         }];
         let ps = process_with(&it, &d, Styling::until((0, 2)));
         assert_eq!(texts(&ps), ["ab", "cd"]);

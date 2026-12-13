@@ -395,7 +395,7 @@ fn slice_box(f: &mut LayoutBox, first: bool, last: bool, top: f32, bottom: f32) 
 
 /// An anonymous box over `rect` that clips its content vertically.
 fn column_box(rect: Rect, children: Vec<LayoutBox>, lines: Vec<LineBox>) -> LayoutBox {
-    let mut style = Box::new(ComputedStyle::default());
+    let mut style = lode_css::SharedStyle::default();
     style.display = Display::Block;
     style.overflow_y = Overflow::Hidden;
     LayoutBox {
@@ -417,7 +417,7 @@ fn column_box(rect: Rect, children: Vec<LayoutBox>, lines: Vec<LineBox>) -> Layo
 /// The column rule between two columns: a box whose only visible part is a left border.
 fn rule_box(style: &ComputedStyle, x: f32, y: f32, height: f32) -> LayoutBox {
     let w = style.column_rule_width;
-    let mut s = Box::new(ComputedStyle::default());
+    let mut s = lode_css::SharedStyle::default();
     s.display = Display::Block;
     s.border_width.left = w;
     s.border_style.left = style.column_rule_style;
