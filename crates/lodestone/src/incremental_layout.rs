@@ -409,7 +409,7 @@ fn a_paragraph_that_grows_relays_out_only_its_ancestors() {
         html.push_str("</section>");
     }
     let mut v = loaded(&html);
-    let mut grow = |v: &mut View, text: &str| {
+    let grow = |v: &mut View, text: &str| {
         let before = v.debug_counters().reused_text_blocks;
         v.mutate(|d| {
             let p = d.elements_by_tag("p")[12];
