@@ -20,24 +20,9 @@ fn loaded(html: &str) -> View {
 }
 
 fn verify(view: &View, step: usize) {
-    let page = view.page.as_ref().unwrap();
-    let expected = lode_layout::layout_with_images(
-        &page.document,
-        &page.styles,
-        &page.fonts.ctx,
-        view.viewport.css_size(),
-        None,
-        &page.images.by_node,
-    )
-    .0;
-    assert!(
-        page.layout == expected,
-        "different layout after edit {step}"
-    );
-    assert!(
-        page.display_list == lode_paint::build_display_list(&expected),
-        "different display list after edit {step}"
-    );
+    if let Err(e) = view.debug_check_incremental_layout() {
+        panic!("after edit {step}: {e}");
+    }
 }
 
 #[test]

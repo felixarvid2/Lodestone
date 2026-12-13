@@ -133,6 +133,25 @@ pub struct CornerRadii {
     pub bottom_left: Radius,
 }
 
+/// Whether every radius of `style` resolves to 0 against any border box: a length or
+/// percentage that is not positive (NaN included). `calc()` radii are left to the full
+/// resolution. Cheaper than comparing with [`BorderRadius::ZERO`], which also compares the
+/// `calc()` payloads.
+fn no_radius(style: &BorderRadius) -> bool {
+    let zero = |v: &LengthPercentage| match *v {
+        LengthPercentage::Px(p) | LengthPercentage::Percent(p) => p <= 0.0 || p.is_nan(),
+        LengthPercentage::Calc(_) => false,
+    };
+    [
+        &style.top_left,
+        &style.top_right,
+        &style.bottom_right,
+        &style.bottom_left,
+    ]
+    .iter()
+    .all(|c| zero(&c.horizontal) && zero(&c.vertical))
+}
+
 /// Radii are capped here so that sums of them stay finite for any input.
 const MAX_RADIUS: f32 = 1e7;
 
@@ -216,7 +235,10 @@ impl CornerRadii {
     /// down uniformly when adjacent radii exceed a side (§5.5). A box without positive finite
     /// size has no rounding. Never fails on any input.
     pub fn resolve(style: &BorderRadius, width: f32, height: f32) -> CornerRadii {
-        if !(width.is_finite() && width > 0.0 && height.is_finite() && height > 0.0) {
+        // Most boxes have no `border-radius`: every radius resolves to 0 whatever the size.
+        if no_radius(style)
+            || !(width.is_finite() && width > 0.0 && height.is_finite() && height > 0.0)
+        {
             return Self::ZERO;
         }
         let one = |v: LengthPercentage, basis: f32| {
@@ -247,6 +269,10 @@ impl CornerRadii {
     /// §5.5: when the radii on any side sum to more than that side, every radius is multiplied
     /// by the smallest `side / sum` factor.
     pub fn scaled_to_fit(self, width: f32, height: f32) -> CornerRadii {
+        // Zero radii (of either sign) stay zero: the cleaning below makes them +0.
+        if self.is_zero() {
+            return Self::ZERO;
+        }
         // Hand-built radii may be NaN, infinite or negative: treat those as 0 and cap the rest.
         let clean = |r: Radius| {
             let c = |v: f32| {
@@ -767,6 +793,16 @@ impl ListBuilder {
         self.items.push(item);
     }
 
+    /// [`ListBuilder::push`] with the extent computed only when an open clip or layer needs it.
+    fn push_lazy(&mut self, item: DisplayItem, extent: impl FnOnce() -> Option<Extent>) {
+        if self.clips.is_empty() && self.open.is_empty() {
+            // What `push` does without clips and layers.
+            self.items.push(item);
+        } else {
+            self.push(item, extent());
+        }
+    }
+
     fn push_clip(&mut self, rect: Rect) {
         // An empty (or non-finite) clip is stored as a zero-area extent, which culls everything.
         let empty = Extent {
@@ -1210,8 +1246,9 @@ enum Work<'a> {
     InlineOutline(&'a lode_layout::InlineBoxFragment, Point),
     /// A list marker (inside the box's clip, before its lines).
     Marker(&'a lode_layout::LayoutBox, Point),
-    /// A box's outline, painted after its content (and outside its overflow clip).
-    Outline(DisplayItem),
+    /// A box's outline, painted after its content (and outside its overflow clip). Boxed:
+    /// outlines are rare and a whole item would make every `Work` several times larger.
+    Outline(Box<DisplayItem>),
     /// Ends a transformed or filtered context (see `ListBuilder::no_fixed`).
     EndNoFixed,
     /// Ends a fixed group.
@@ -1261,11 +1298,6 @@ fn is_item_context(parent: &lode_layout::LayoutBox, c: &lode_layout::LayoutBox) 
 fn is_item_container(b: &lode_layout::LayoutBox) -> bool {
     use lode_css::Display;
     b.style.is_grid_layout() || matches!(b.style.display, Display::Flex | Display::InlineFlex)
-}
-
-/// [`is_layered`], also true for a flex or grid item of `parent` with a `z-index`.
-fn is_layered_in(parent: &lode_layout::LayoutBox, c: &lode_layout::LayoutBox) -> bool {
-    is_layered(c) || is_item_context(parent, c)
 }
 
 /// The box's `filter` chain with `currentcolor` drop shadows resolved to the box's `color`.
@@ -1342,11 +1374,23 @@ fn placement(
     c: &lode_layout::LayoutBox,
     inline: bool,
 ) -> Placement {
-    if is_layered_in(parent, c) {
+    placement_in(parent, is_item_container(parent), c, inline)
+}
+
+/// [`placement`] with `items` = [`is_item_container`]`(parent)`, computed once per parent.
+fn placement_in(
+    parent: &lode_layout::LayoutBox,
+    items: bool,
+    c: &lode_layout::LayoutBox,
+    inline: bool,
+) -> Placement {
+    // Layered: [`is_layered`], or a flex or grid item of `parent` with a `z-index`
+    // (`is_item_context`, which needs `items`).
+    if is_layered(c) || (items && is_item_context(parent, c)) {
         Placement::Layered
     } else if inline {
         Placement::Atomic
-    } else if is_item_container(parent) {
+    } else if items {
         Placement::Item
     } else if c.style.float != lode_css::Float::None {
         Placement::Float
@@ -1480,17 +1524,24 @@ fn collect_entries(
             arena.push((overflow_clip(b, &lode_layout::placed(b, frame)), chain));
             below = Some(arena.len() - 1);
         }
-        let at = stack.len();
+        // `content_boxes(b)` pushed in reverse, so that they pop in order.
         let own = lode_layout::content_origin(b, frame);
-        stack.extend(content_boxes(b).map(|(c, inline)| Visit {
+        let visit = |c, inline| Visit {
             b: c,
             chain: below,
             parent: b,
             frame: own,
             inline,
             nested,
-        }));
-        stack[at..].reverse();
+        };
+        for c in b.children.iter().rev() {
+            stack.push(visit(c, false));
+        }
+        for line in b.lines.iter().rev() {
+            for a in line.atomics.iter().rev() {
+                stack.push(visit(&a.layout, true));
+            }
+        }
     }
     out
 }
@@ -1837,7 +1888,7 @@ fn build_lists(
                 }
             }
             Work::Text(f, line, at) => {
-                if f.visible && f.hittable && f.width > 0.0 {
+                if out.record_hits && f.visible && f.hittable && f.width > 0.0 {
                     let rect = Rect {
                         x: at.x + f.origin.x,
                         y: line.y,
@@ -1859,6 +1910,7 @@ fn build_lists(
             Work::InlineBox(f, at) => push_inline_box(&mut out, f, at),
             Work::InlineOutline(f, at) => push_inline_outline(&mut out, f, at),
             Work::Outline(item) => {
+                let item = *item;
                 let extent = match &item {
                     DisplayItem::Border { rect, .. } | DisplayItem::RoundedBorder { rect, .. } => {
                         Extent::of_rect(*rect)
@@ -1914,6 +1966,15 @@ fn paint_head<'a>(
     (images, frames): (&BackgroundImages, &FrameMap),
     canvas: Option<Rect>,
 ) {
+    // The inline content step paints only the outline and opens only the overflow clip: most
+    // boxes have neither.
+    if phase == Phase::Inline
+        && b.style.outline_style == BorderStyle::None
+        && !b.style.overflow_x.clips()
+        && !b.style.overflow_y.clips()
+    {
+        return;
+    }
     // The box model in document px: the content rectangle at its position, the rest derived.
     let dims = lode_layout::placed(b, frame);
     let rect = dims.border_box();
@@ -1932,18 +1993,20 @@ fn paint_head<'a>(
     };
     if has_area
         && hittable
+        && out.record_hits
         && let Some(node) = b.node
     {
         out.hit_region(rect, radii, node);
     }
-    if has_area {
+    let shadows = has_area && !b.style.box_shadow.is_empty();
+    if shadows {
         // Outer shadows paint below the background, the last one first.
         push_shadows(out, b, rect, radii, false);
     }
     if has_area {
         paint_backgrounds(out, b, frame, canvas, images, (&dims, rect, radii));
     }
-    if has_area {
+    if shadows {
         // Inset shadows paint above the background and below the border.
         push_shadows(out, b, rect, radii, true);
     }
@@ -2045,7 +2108,7 @@ fn paint_head<'a>(
         && phase != Phase::Block
         && let Some(item) = outline_item(&b.style, rect)
     {
-        stack.push(Work::Outline(item));
+        stack.push(Work::Outline(Box::new(item)));
     }
     if b.style.overflow_x.clips() || b.style.overflow_y.clips() {
         push_overflow_clip(out, stack, &overflow_clip(b, &dims));
@@ -2228,31 +2291,33 @@ fn push_content<'a>(
 ) {
     // What `b` holds is relative to its own content-box origin.
     let own = lode_layout::content_origin(b, frame);
-    let children = b
-        .children
-        .iter()
-        .rev()
-        .filter_map(|c| match (placement(b, c, false), phase) {
-            (Placement::Flow, Phase::Block) => Some(Work::Block(c, own)),
-            (Placement::Item, Phase::Inline) => Some(Work::Pseudo(c, own)),
-            (Placement::Flow, _) => Some(Work::Inline(c, own)),
-            _ => None,
-        });
+    // Pushed in reverse: children last, lines first (the block step has no lines).
+    if !b.children.is_empty() {
+        let items = is_item_container(b);
+        stack.extend(b.children.iter().rev().filter_map(|c| {
+            match (placement_in(b, items, c, false), phase) {
+                (Placement::Flow, Phase::Block) => Some(Work::Block(c, own)),
+                (Placement::Item, Phase::Inline) => Some(Work::Pseudo(c, own)),
+                (Placement::Flow, _) => Some(Work::Inline(c, own)),
+                _ => None,
+            }
+        }));
+    }
     if phase == Phase::Block {
-        stack.extend(children);
         return;
     }
-    // Pushed in reverse: children last, lines first.
-    stack.extend(children);
     for line in b.lines.iter().rev() {
         // Outline rings of the line's inline elements paint after everything on the line.
-        stack.extend(
-            line.inline_boxes
-                .iter()
-                .rev()
-                .filter(|f| f.outline.is_some())
-                .map(|f| Work::InlineOutline(f, own)),
-        );
+        // (The empty checks here and below only save the calls for the common plain line.)
+        if !line.inline_boxes.is_empty() {
+            stack.extend(
+                line.inline_boxes
+                    .iter()
+                    .rev()
+                    .filter(|f| f.outline.is_some())
+                    .map(|f| Work::InlineOutline(f, own)),
+            );
+        }
         let mut atomics = line.atomics.iter().rev().peekable();
         let mut boxes = line.inline_boxes.iter().rev().peekable();
         let flow = |a: &'a lode_layout::AtomicInline| {
@@ -2267,10 +2332,16 @@ fn push_content<'a>(
             }
             stack.push(Work::Text(f, moved(line.rect, own), own));
         }
-        stack.extend(atomics.filter_map(flow));
-        stack.extend(boxes.map(|b| Work::InlineBox(b, own)));
+        for a in atomics {
+            stack.extend(flow(a));
+        }
+        for b in boxes {
+            stack.push(Work::InlineBox(b, own));
+        }
     }
-    stack.push(Work::Marker(b, own));
+    if b.marker.is_some() {
+        stack.push(Work::Marker(b, own));
+    }
 }
 
 /// Emits the outer (`inset == false`) or inset `box-shadow` layers of `b`, last layer first
@@ -2322,6 +2393,19 @@ fn paint_backgrounds(
     images: &BackgroundImages,
     (dims, rect, radii): (&lode_layout::Dimensions, Rect, CornerRadii),
 ) {
+    // Nothing to paint (the common case): a transparent colour, no gradient and no loaded
+    // `url()` image. Every layer below would come out empty.
+    if b.style.background_color.is_transparent()
+        && b.style.background_image.is_empty()
+        && !b
+            .style
+            .background_urls
+            .iter()
+            .flatten()
+            .any(|url| images.contains_key(url))
+    {
+        return;
+    }
     let boxes = BackgroundBoxes::of(dims, rect, radii);
     // A `local` layer of a scroll container is painted in the scrollable area, not under
     // the border (CSS Backgrounds 3 §3.10): its painting area is cut to the padding box.
@@ -3194,17 +3278,19 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
     {
         decoration(out, d);
     }
-    let advance: f32 = f.glyphs.iter().map(|g| g.x_advance).sum();
-    let size = f.font_size;
     // Generous: glyphs overshoot their advance box a little and rise up to about an em.
-    let lean = skew_reach(f.skew, size);
-    let extent = Extent::of(
-        origin.x - 0.5 * size - lean,
-        origin.y - 1.5 * size,
-        origin.x + advance + 0.5 * size + lean,
-        origin.y + 0.75 * size,
-    );
-    out.push(
+    let extent = || {
+        let advance: f32 = f.glyphs.iter().map(|g| g.x_advance).sum();
+        let size = f.font_size;
+        let lean = skew_reach(f.skew, size);
+        Extent::of(
+            origin.x - 0.5 * size - lean,
+            origin.y - 1.5 * size,
+            origin.x + advance + 0.5 * size + lean,
+            origin.y + 0.75 * size,
+        )
+    };
+    out.push_lazy(
         DisplayItem::Text {
             origin,
             font: f.font,
@@ -3222,9 +3308,8 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
             x: at.x + m.origin.x,
             y: at.y + m.origin.y,
         };
-        let advance: f32 = m.glyphs.iter().map(|g| g.x_advance).sum();
         if !color.is_transparent() && !m.glyphs.is_empty() {
-            out.push(
+            out.push_lazy(
                 DisplayItem::Text {
                     origin: m_origin,
                     font: m.font,
@@ -3233,12 +3318,15 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
                     glyphs: m.glyphs.as_slice().into(),
                     skew: 0.0,
                 },
-                Extent::of(
-                    m_origin.x - 0.5 * m.font_size,
-                    m_origin.y - 1.5 * m.font_size,
-                    m_origin.x + advance + 0.5 * m.font_size,
-                    m_origin.y + 0.75 * m.font_size,
-                ),
+                || {
+                    let advance: f32 = m.glyphs.iter().map(|g| g.x_advance).sum();
+                    Extent::of(
+                        m_origin.x - 0.5 * m.font_size,
+                        m_origin.y - 1.5 * m.font_size,
+                        m_origin.x + advance + 0.5 * m.font_size,
+                        m_origin.y + 0.75 * m.font_size,
+                    )
+                },
             );
         }
     }
@@ -6162,7 +6250,9 @@ impl DisplayIndex {
                 _ => always.push(i),
             }
         }
-        entries.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+        // The item index is unique, so the order is total and an unstable sort gives the same
+        // result as a stable one, without its buffer.
+        entries.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
         let n = entries.len();
         let mut index = DisplayIndex {
             item_count: list.items.len(),

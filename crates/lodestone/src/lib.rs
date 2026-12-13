@@ -1245,6 +1245,40 @@ impl DomEditor<'_> {
     }
 }
 
+/// Where the pretty `Debug` forms of `kept` and `expected` first differ: the line, the path of
+/// enclosing lines that open a block, and both versions of the line.
+fn first_debug_difference(kept: &impl fmt::Debug, expected: &impl fmt::Debug) -> String {
+    let (a, b) = (format!("{kept:#?}"), format!("{expected:#?}"));
+    let mut path: Vec<&str> = Vec::new();
+    let mut lines = b.lines();
+    for (i, la) in a.lines().enumerate() {
+        let lb = lines.next().unwrap_or("<end>");
+        if la != lb {
+            // The innermost blocks are enough to place it.
+            let skip = path.len().saturating_sub(6);
+            let path: Vec<&str> = path[skip..].iter().map(|l| l.trim()).collect();
+            return format!(
+                "at line {i} (in {}): kept `{}`, expected `{}`",
+                path.join(" > "),
+                la.trim(),
+                lb.trim()
+            );
+        }
+        // Keep the chain of open blocks: a line's parent is the last line less indented.
+        let indent = la.len() - la.trim_start().len();
+        while path
+            .last()
+            .is_some_and(|l| l.len() - l.trim_start().len() >= indent)
+        {
+            path.pop();
+        }
+        if la.ends_with('{') || la.ends_with('[') || la.ends_with('(') {
+            path.push(la);
+        }
+    }
+    "the kept version is a prefix of the expected one".into()
+}
+
 /// The element found by [`View::hit_test`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct HitTestResult {
@@ -1937,6 +1971,68 @@ impl View {
     /// How often the pipeline ran so far, see [`DebugCounters`].
     pub fn debug_counters(&self) -> DebugCounters {
         self.counters
+    }
+
+    /// The differential check of incremental updates, for tests and fuzzing: the kept styles
+    /// must equal a full cascade (skipped for a document with container queries, whose styles
+    /// depend on the layout before them), and the kept layout and display list must equal those
+    /// of a layout from scratch of the same document and styles, bit for bit. Call it after a
+    /// `pump()`, `render()` or `resize()`; edits that were not flushed yet are an error.
+    ///
+    /// The display list is compared with a plain [`lode_paint::build_display_list`]: a page
+    /// that is scrolled, has sticky boxes, scrollbars, a caret, a selection, find marks, frames
+    /// or background images paints more than that and reports a difference.
+    #[doc(hidden)]
+    pub fn debug_check_incremental_layout(&self) -> Result<(), String> {
+        let Some(page) = self.page.as_ref() else {
+            return Ok(());
+        };
+        if page.document.has_pending_mutations() || !page.dirty.is_clean() {
+            return Err("edits are waiting for a rendering update".into());
+        }
+        let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
+        sheets.extend(page.author.iter());
+        if !lode_css::needs_container_pass(&page.document, &sheets) {
+            let full = lode_css::compute_styles_with_fonts(
+                &page.document,
+                &sheets,
+                self.viewport.style_viewport(),
+                &lode_css::ContainerSizes::new(),
+                &fonts::FontUnits::new(&page.fonts.ctx),
+            );
+            if let Some((node, what)) = page.styles.first_difference(&full, &page.document) {
+                let name = page.document.element(node).map_or("?", |e| e.name.as_str());
+                return Err(format!(
+                    "the kept {what} of <{name}> (node {}) differ from a full cascade",
+                    node.index()
+                ));
+            }
+        }
+        let expected = lode_layout::layout_with_images(
+            &page.document,
+            &page.styles,
+            &page.fonts.ctx,
+            self.viewport.css_size(),
+            None,
+            &page.images.by_node,
+        )
+        .0;
+        if page.layout != expected {
+            return Err(format!(
+                "the kept layout differs from a layout from scratch: {}",
+                first_debug_difference(&page.layout, &expected)
+            ));
+        }
+        if page.display_list != lode_paint::build_display_list(&expected) {
+            return Err(format!(
+                "the kept display list differs from one built from scratch: {}",
+                first_debug_difference(
+                    &page.display_list,
+                    &lode_paint::build_display_list(&expected)
+                )
+            ));
+        }
+        Ok(())
     }
 
     /// Edits the current document with `f` (`None` if there is no document). The changes are
