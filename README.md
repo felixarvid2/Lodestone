@@ -114,7 +114,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   Module scripts (`type=module`, static and literal dynamic `import`, import maps) load the
   whole graph first with module CORS, CSP and the strict MIME check.
   `<iframe>` documents run scripts in a context of their own, with the frame's origin and
-  `sandbox` (no cross-frame access yet).
+  `sandbox`; windows talk through `postMessage` only (`parent`, `top`, `contentWindow` are stubs).
   Not supported: scripts in XHTML documents, `mouseover`-style and `input` / `change` events, `SubmitEvent`,
   most DOM APIs, a sandbox (not a security boundary).
 - No sandbox. The engine runs in a single process.

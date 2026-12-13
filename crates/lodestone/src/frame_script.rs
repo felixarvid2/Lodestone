@@ -2,9 +2,9 @@
 //!
 //! A frame document with scripting gets its own [`ScriptHost`] and so its own JavaScript
 //! context, event loop, module map and loaders, created for the frame's origin (see
-//! `frames::FrameDoc::origin`). Nothing connects two contexts: a frame's script sees only its
-//! own `document` and `window`, and the page's scripts cannot reach a frame's document (there
-//! is no `contentWindow`, `contentDocument`, `parent`, `top` or `postMessage` yet).
+//! `frames::FrameDoc::origin`). No object crosses two contexts: a frame's script sees only its
+//! own `document` and `window`, other windows are stubs that can only be posted to (see the
+//! `windows` module), and there is no `contentDocument`.
 //!
 //! # When frame scripts run
 //!

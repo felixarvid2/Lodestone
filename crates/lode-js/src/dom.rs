@@ -57,7 +57,7 @@
 //!
 //! | Where | Members |
 //! |---|---|
-//! | global | `window`, `self` (the global object, so `window === globalThis`), `document`; the interface objects above; `DOMException` |
+//! | global | `window`, `self` (the global object, so `window === globalThis`), `document`; the interface objects above; `DOMException`; with a windows host, `parent`, `top`, `frames`, `length`, `postMessage` (see [`windows`]) |
 //! | `Node` | constants `ELEMENT_NODE` ... `NOTATION_NODE`; `nodeType`, `nodeName`, `parentNode`, `firstChild`, `nextSibling`, `textContent` (get and set); `appendChild`, `insertBefore`, `removeChild`, `replaceChild` |
 //! | `Element` | `getAttribute`, `setAttribute`, `removeAttribute`, `getElementsByTagName`, `getElementsByClassName`, `querySelector`, `querySelectorAll`, `remove` |
 //! | `CharacterData`, `DocumentType` | `remove` |

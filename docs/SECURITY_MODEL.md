@@ -1021,8 +1021,22 @@ cap (256) and request cap (1024), so the total work of a page is bounded by the 
 times those, and by the shared worker pool.
 Frame scripts (`lodestone::frame_script`, decision D18). A frame document with scripting gets its
 own Boa context, event loop, module map and script loaders; no JavaScript object or value is
-shared between two contexts, and the page has no handle on a frame's window or document
-(`contentWindow`, `contentDocument`, `parent`, `top`, `frames` and `postMessage` do not exist).
+shared between two contexts, and no context has a handle on another's document. Another window
+(`parent`, `top`, `iframe.contentWindow`, `event.source`) is a frozen stub with a `null`
+prototype, made in the caller's own realm, that holds only the host's window id and has
+`postMessage`, `parent`, `top`, `self`, `window`, `frames`, `length` and `closed`; anything else
+reads as `undefined`, for a same-origin window too (`contentDocument` does not exist).
+`postMessage` copies the message as plain data (no functions, DOM nodes, accessors or transfer
+list; 64 KiB and 2048 properties, else `DataCloneError` or `QuotaExceededError`), and the host
+(`lodestone::windows`) queues it; `View::pump` delivers it as a `message` event, never inside
+another script. The `targetOrigin` is checked at delivery against the target document's origin
+value as the host computed it (a URL's origin, `/` for the sender's own, `*` for any; an opaque
+target matches only `*`), and `event.origin` is the sender's origin value (`"null"` when opaque),
+never one derived from a document URL. Messages to a window that is gone (its frame removed or
+its document replaced), that runs no scripts, or that fail the check are dropped. Caps: 256
+queued messages and iframe `load` events per view (more are dropped), 64 delivered per pump and
+the 16 ms frame budget (at least one). The `<iframe>` element gets a `load` event when its
+document has loaded.
 The frame's script services use the frame's own origin: the response URL's for `http(s)`, the
 owner's origin value (never one recomputed from a URL) for `srcdoc` and `about:blank`, a fresh
 opaque origin for `data:` and for a `sandbox` without `allow-same-origin`. A `srcdoc` frame of a

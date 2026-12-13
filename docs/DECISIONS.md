@@ -416,10 +416,10 @@ document's script can reach another's objects synchronously, and cross-origin fr
 
 **Decision.** Every frame document that runs scripts gets **its own `ScriptHost`**: its own Boa
 context, event loop, module map and loaders, created for the frame's own origin. **No
-JavaScript object or value ever crosses two contexts.** The first step exposes no cross-frame
-surface at all; a later one adds `parent`, `top`, `contentWindow` and `postMessage` as stubs
-made in the caller's own realm that carry only a frame id, with message data copied as plain
-data and delivered as a queued task. Synchronous same-origin access (`contentDocument`,
+JavaScript object or value ever crosses two contexts.** `parent`, `top`, `contentWindow` and
+`event.source` are stubs made in the caller's own realm that carry only a window id, with
+message data copied as plain data and delivered as a queued task after an origin check against
+the host's origin values. Synchronous same-origin access (`contentDocument`,
 `parent.document`) is not offered. `javascript:` URLs stay blocked everywhere: as an iframe
 `src`, as a link inside a frame, and through `location` (it throws `SecurityError`). Frame
 scripts run from `View::pump`, never inside another script.
