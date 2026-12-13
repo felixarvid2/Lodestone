@@ -200,3 +200,16 @@ pub fn parse_fragment_with_options(
 ) -> ParseOutput {
     tree_builder::TreeBuilder::new_fragment(input, context, options).run()
 }
+
+/// Parse an HTML fragment with a live element as its context (HTML §13.4).
+/// The element supplies its namespace, local name, integration point and form
+/// ancestry directly. Parsing uses a separate document and never calls a script
+/// hook. Returns `None` if `context` is stale or does not name an element.
+pub fn parse_fragment_in(
+    doc: &Document,
+    context: lode_dom::NodeId,
+    input: &str,
+    options: ParserOptions,
+) -> Option<ParseOutput> {
+    Some(tree_builder::TreeBuilder::fragment_in(input, doc, context, options)?.run())
+}

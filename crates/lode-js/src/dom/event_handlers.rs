@@ -351,6 +351,9 @@ pub(super) fn install_window(ctx: &mut Context, global: &JsObject) -> JsResult<(
 /// removal): a handler content attribute replaces or clears the handler. Call it after the
 /// document borrow is released.
 pub(super) fn attribute_changed(shared: &Rc<Shared>, id: NodeId, name: &str, value: Option<&str>) {
+    if !shared.scripting() {
+        return;
+    }
     let Some(ty) = handler_type(name) else { return };
     let target = {
         let Ok(doc) = shared.doc() else { return };

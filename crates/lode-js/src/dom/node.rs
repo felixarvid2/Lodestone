@@ -92,6 +92,9 @@ pub(super) fn node_members(b: &mut Builder<'_>) {
     getter(b, "parentNode", |this, _, _| {
         link(this, |d, id| d.node(id).parent())
     });
+    getter(b, "ownerDocument", |this, _, _| {
+        link(this, |d, id| (id != d.root()).then_some(d.root()))
+    });
     getter(b, "firstChild", |this, _, _| {
         link(this, |d, id| {
             d.node(id)
@@ -149,6 +152,16 @@ fn set_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
     let name = arg_string(args, 0, ctx)?;
     let value = arg_string(args, 1, ctx)?;
     valid_attr_name(&name).map_err(|m| invalid_character(&shared, m))?;
+    set_named_attribute(&shared, id, &name, &value)?;
+    Ok(JsValue::undefined())
+}
+
+pub(super) fn set_named_attribute(
+    shared: &std::rc::Rc<super::Shared>,
+    id: NodeId,
+    name: &str,
+    value: &str,
+) -> JsResult<()> {
     if value.len() > MAX_ATTR_VALUE_BYTES {
         return Err(boa_engine::JsNativeError::range()
             .with_message("the attribute value is too long")
@@ -158,16 +171,16 @@ fn set_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
     let Some(e) = doc.element(id) else {
         return Err(shared.stale());
     };
-    if e.attrs.len() >= MAX_ATTRS_PER_ELEMENT && e.attr(&name).is_none() {
+    if e.attrs.len() >= MAX_ATTRS_PER_ELEMENT && e.attr(name).is_none() {
         return Err(boa_engine::JsNativeError::range()
             .with_message("the element has too many attributes")
             .into());
     }
-    doc.set_attribute(id, &name, value.clone());
+    doc.set_attribute(id, name, value);
     drop(doc);
     // An `on*` content attribute replaces the event handler.
-    super::event_handlers::attribute_changed(&shared, id, &name, Some(&value));
-    Ok(JsValue::undefined())
+    super::event_handlers::attribute_changed(shared, id, name, Some(value));
+    Ok(())
 }
 
 fn remove_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -190,11 +203,42 @@ pub(super) fn element_members(b: &mut Builder<'_>) {
     method(b, "removeAttribute", 1, remove_attribute);
 }
 
-/// `Document.prototype`: `documentElement`.
+/// The first HTML body or frameset directly under the HTML root.
+pub(super) fn document_body(doc: &Document) -> Option<NodeId> {
+    let root = doc.document_element()?;
+    if !doc.is_element(root, "html") {
+        return None;
+    }
+    doc.children(root).find(|&n| {
+        doc.is_html_element(n) && (doc.is_element(n, "body") || doc.is_element(n, "frameset"))
+    })
+}
+
+/// `Document.prototype`: `documentElement`, `head` and `body`.
 pub(super) fn document_members(b: &mut Builder<'_>) {
     getter(b, "documentElement", |this, _, _| {
         let (id, shared) = this_document(this)?;
         let el = read(&shared, id, Document::document_element)?;
         wrap_opt(&shared, el)
     });
+    getter(b, "head", |this, _, _| {
+        let (id, shared) = this_document(this)?;
+        let head = read(&shared, id, |doc| {
+            let root = doc.document_element()?;
+            doc.children(root).find(|&n| {
+                doc.is_element(root, "html") && doc.is_html_element(n) && doc.is_element(n, "head")
+            })
+        })?;
+        wrap_opt(&shared, head)
+    });
+    super::accessor(
+        b,
+        "body",
+        |this, _, _| {
+            let (id, shared) = this_document(this)?;
+            let body = read(&shared, id, document_body)?;
+            wrap_opt(&shared, body)
+        },
+        tree::set_body,
+    );
 }

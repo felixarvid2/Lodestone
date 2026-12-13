@@ -7,10 +7,12 @@ mod csp;
 pub mod generate;
 mod net;
 pub mod rng;
+mod script;
 pub mod wire;
 
 pub use csp::fuzz_csp;
 pub use net::{fuzz_http_headers, fuzz_redirects, fuzz_sniff, fuzz_url_policy};
+pub use script::fuzz_script;
 
 use lode_css::Origin;
 use lodestone::{AllowAll, Engine, EngineConfig, InputEvent, Url, ViewConfig};
@@ -35,6 +37,7 @@ pub const TARGETS: &[(&str, FuzzFn)] = &[
     ("url_policy", fuzz_url_policy),
     ("http_headers", fuzz_http_headers),
     ("csp", fuzz_csp),
+    ("script", fuzz_script),
 ];
 
 /// Looks a target up by name.

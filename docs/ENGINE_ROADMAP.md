@@ -2,7 +2,7 @@
 
 ## Status
 
-Last updated: 2026-12-11
+Last updated: 2026-12-12
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope). Most of
   the scope of **M2 (static web)** and **M3 (interactive static web)** from
@@ -2299,11 +2299,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `createElement` / `createTextNode` / `createComment`, `appendChild`, `insertBefore`,
   `removeChild`, `replaceChild`, `remove` with the DOM Standard's validity checks, all through the
   mutation log; caps on live nodes (1 000 000), text (16 MiB), tree depth (512) and selector length
-  (64 KiB). Not done: `<script src>` loading and ordering, `EventTarget`, events and listeners,
-  `DocumentFragment`, `Attr`, `ownerDocument`, `parentElement`, `childNodes`, `children`,
-  `lastChild`, `previousSibling`, `innerHTML`, `id` / `className` / `classList`, `style`,
-  `cloneNode`, `matches` / `closest`, named collection access, `document.body`, string timer
-  handlers.
+  (64 KiB). `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `insertAdjacentElement`,
+  `insertAdjacentText`, `ownerDocument`, `document.body` and `document.head` work.
+  `DOMParser.parseFromString` supports inert HTML documents only. The HTML input cap is
+  16 KiB per call. Inputs and textareas expose live and default values. Inputs also expose
+  live and default checkedness. A vanilla JavaScript task list passes the first M4 end-to-end
+  test. The framework and history test remains open. Remaining work includes `<script src>` loading and ordering,
+  `DocumentFragment`, `Attr`, `parentElement`, `childNodes`, `children`,
+  `lastChild`, `previousSibling`, `id` / `className` / `classList`, `style`,
+  `cloneNode`, `matches` / `closest`, named collection access and string timer handlers.
 - Ferrite integration: **Planned** (phase 8, explicit approval required)
 
 ## Next steps

@@ -2180,6 +2180,7 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   View's navigation; `javascript:` URLs refused until the frames task decides them;
   `form.submit()`/`requestSubmit()` through the form submission path (CSP `form-action`); and the
   `innerHTML` setter through the fragment parser (scripts inserted this way never run). Tests.
+  The markup part is complete (see part 20). Navigation, history and form submission remain open.
 - [ ] (claude session) (tag: js-net) Networking from script, the core: one internal script-fetch entry
   in `lodestone` (request in, response or network error out) that applies CORS (modes, credentials,
   preflight, exposed headers), CSP `connect-src`, the referrer policy, the forbidden request headers
@@ -2236,12 +2237,15 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
   `forms`, `images`, `links`, `scripts`, `getElementsByName`, `readyState` with
   `readystatechange`, `URL`, `characterSet`, `compatMode`, `activeElement`, `hasFocus`,
   `visibilityState`/`hidden`. Tests.
+  `documentElement`, `head` and `body` (including replacement) are available.
 - [ ] (after: js-core) Form control APIs: `value`, `defaultValue`, `checked`, `defaultChecked`,
   `selected`, `selectedIndex`, `options`, `disabled`, `readOnly`, `required`, `name`, `type`,
   `placeholder`, `form`, `labels`, `form.elements`, `form.reset()`, `select()`,
   `setSelectionRange`, `focus()`/`blur()`, and `input`/`change` events when the user edits a
   control through the `lodestone` input API. Tests through `lodestone` (typing fires `input`,
   script-set values paint).
+  Partial: inputs and textareas expose `value` and `defaultValue`. Inputs expose
+  `checked` and `defaultChecked`. Other members and the edit events remain open.
 - [ ] (after: js-core) Inline style from script: `element.style` as a `CSSStyleDeclaration` (camelCase
   and dashed properties, `cssText`, `setProperty` with `important`, `getPropertyValue`,
   `removeProperty`, custom properties) reading and writing the `style` attribute through the
@@ -2304,11 +2308,15 @@ part 17 instead of working around it.
   `ErrorEvent` at `window` and `window.onerror` (`message`, `filename`, `lineno`, `colno`, `error`;
   muted scripts report only `Script error.`, as the core marks them). Tests through `lodestone` with
   the fake fetcher.
-- [ ] (after: js-nav) Markup from script: `innerHTML` and `outerHTML` getters (the HTML fragment
+- [x] (after: js-nav) Markup from script: `innerHTML` and `outerHTML` getters (the HTML fragment
   serialization algorithm, with escaping and void elements), the `outerHTML` setter,
   `insertAdjacentHTML`/`insertAdjacentElement`/`insertAdjacentText` (positions and their errors),
   and `DOMParser.parseFromString` for `text/html` (an inert document; scripts never run), all
   through the core's fragment parser entry. Tests, including round trips and a cap on input size.
+  Done: `lode-js/src/dom/markup.rs` uses the element's HTML fragment context, checks the
+  replacement before modifying the DOM and serializes with escaping. `DOMParser` creates
+  separate inert HTML documents. Tested in `lode-js/tests/markup.rs` and
+  `lodestone/tests/scripting.rs`, including rendering, timers and script suppression.
 - [ ] (after: js-nav) `location` and `history` details: the read-only parts of `location`
   (`protocol`, `host`, `hostname`, `port`, `pathname`, `search`, `origin`, `toString`), the setters
   of `search`, `pathname` and `hash` building a URL and going through the core's `assign`,
@@ -2331,15 +2339,21 @@ part 17 instead of working around it.
 - [ ] (after: js-modules) Module details: `nomodule`, `import.meta.url` and `import.meta.resolve`,
   `<link rel=modulepreload>` through the core's loader, and the `error` event at a module script
   whose graph fails. Tests with the fake fetcher.
-- [ ] Fuzzing scripts: a `lode-fuzz` target (registered in `lode-fuzz all` like the others) that
+- [x] Fuzzing scripts: a `lode-fuzz` target (registered in `lode-fuzz all` like the others) that
   runs generated scripts against a small document through the bindings (DOM mutation, events,
   timers) and checks the invariants (no panic, the limits hold, the document stays consistent,
   wrappers and pins balance after a sweep), plus a matching file in `fuzz/fuzz_targets`. Do not edit
   `.github/workflows`; a Claude session adds it to the CI list (part 17).
-- [ ] M4 end-to-end, part 1: a TodoMVC-style page (vanilla JS, no framework, written in the test)
+  Done: `script` in the stable driver and `fuzz/fuzz_targets/script.rs` run bounded
+  sequences of DOM and form edits, events, microtasks and timers. They check callback
+  counts, queue limits, reachability, tree links, wrappers and pins after collection.
+- [x] M4 end-to-end, part 1: a TodoMVC-style page (vanilla JS, no framework, written in the test)
   that adds, toggles, edits, filters (with buttons) and deletes items through simulated clicks and
   typing in the `lodestone` API, checked by DOM state and pixels. Fix what it finds in the bindings;
   a missing core feature becomes a `(claude session)` task in part 17.
+  Done: `lodestone/tests/dom_events.rs` drives `tests/pages/todos.html` through the public
+  input API. It checks task labels in the DOM and row colours in the rendered frame through
+  add, toggle, filter, edit and delete. The entry uses the live input value.
 - [ ] (after: js-nav) M4 end-to-end, part 2: a small framework-style page (template cloning, event
   delegation, `history` routing and `hashchange` filters) in the same style; when both parts pass,
   update `docs/features.toml`, the roadmap and STATUS.

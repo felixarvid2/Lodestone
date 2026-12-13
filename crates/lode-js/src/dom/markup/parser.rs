@@ -1,0 +1,68 @@
+//! DOMParser creates a separate HTML document without a browsing context.
+//! It has no script hook, fetcher, layout slot or connection to the page tree.
+
+use std::{cell::RefCell, rc::Rc};
+
+use boa_engine::{
+    Context, JsData, JsObject, JsResult, JsValue, NativeFunction, js_string,
+    object::ConstructorBuilder, property::Attribute,
+};
+use boa_gc::{Finalize, Trace};
+
+use crate::dom::{
+    MAX_DOC_NODES, MAX_PARSED_DOCUMENTS, MAX_TREE_DEPTH, Shared, events, illegal, method,
+    type_error, wrap,
+};
+
+#[derive(Trace, Finalize, JsData)]
+struct Parser;
+
+fn construct(target: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let target = target
+        .as_object()
+        .ok_or_else(|| type_error("DOMParser requires new"))?;
+    let proto = target
+        .get(js_string!("prototype"), ctx)?
+        .as_object()
+        .ok_or_else(|| type_error("DOMParser: bad prototype"))?;
+    Ok(JsObject::from_proto_and_data(proto, Parser).into())
+}
+
+fn parse(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    if !this.as_object().is_some_and(|o| o.is::<Parser>()) {
+        return Err(illegal());
+    }
+    let [input, mime, ..] = args else {
+        return Err(type_error("parseFromString requires two arguments"));
+    };
+    let page = events::shared_of(ctx)?;
+    let input = super::markup(&page, input, false, ctx)?;
+    if mime.to_string(ctx)? != js_string!("text/html") {
+        return Err(type_error("parseFromString supports only text/html"));
+    }
+
+    let registry = page.parsed.as_ref().ok_or_else(illegal)?;
+    registry.borrow_mut().retain(|d| d.strong_count() != 0);
+    if registry.borrow().len() >= MAX_PARSED_DOCUMENTS {
+        return Err(page.exc("QuotaExceededError", "too many live DOMParser documents"));
+    }
+    let doc = lode_html::parse(&input);
+    let root = doc.root();
+    super::validate(&page, &doc, root, MAX_TREE_DEPTH, MAX_DOC_NODES - 1)?;
+    let parsed = Shared::new(ctx, Rc::new(RefCell::new(doc)), page.protos.clone(), false);
+    let result = wrap(&parsed, root)?;
+    registry.borrow_mut().push(Rc::downgrade(&parsed));
+    Ok(result)
+}
+
+pub(in crate::dom) fn install_parser(ctx: &mut Context) -> JsResult<()> {
+    let mut b = ConstructorBuilder::new(ctx, NativeFunction::from_fn_ptr(construct));
+    b.name("DOMParser").length(0);
+    method(&mut b, "parseFromString", 2, parse);
+    let parser = b.build();
+    ctx.register_global_property(
+        js_string!("DOMParser"),
+        parser.constructor(),
+        Attribute::WRITABLE | Attribute::CONFIGURABLE,
+    )
+}

@@ -135,6 +135,117 @@ fn dom_error(c: &mut JsContext, src: &str, name: &str, code: u32) {
 }
 
 #[test]
+fn input_and_textarea_values_are_independent_of_defaults_after_an_edit() {
+    big_stack(|| {
+        let f = fixture();
+        let mut c = ctx_with(&f);
+        is(
+            &mut c,
+            r#"var root = document.getElementById('app');
+          root.innerHTML = '<input value=start><textarea>old</textarea>';
+          var input = root.firstChild, area = input.nextSibling;
+          input.value + '/' + area.value"#,
+            "start/old",
+        );
+        yes(
+            &mut c,
+            "input instanceof HTMLInputElement && area instanceof HTMLTextAreaElement &&
+          input instanceof HTMLElement && area instanceof Element && !('value' in root)",
+        );
+        is(
+            &mut c,
+            r#"input.defaultValue = 'updated'; area.defaultValue = 'initial';
+          input.value + '/' + area.value"#,
+            "updated/initial",
+        );
+        is(
+            &mut c,
+            r#"input.value = 'a\r\nb'; area.value = 'x\r\ny';
+          input.defaultValue = 'default'; area.defaultValue = 'changed';
+          [input.value, area.value, input.defaultValue, area.defaultValue].join('/')"#,
+            "ab/x\ny/default/changed",
+        );
+        is(
+            &mut c,
+            "input.value = null; area.value = null; input.value + area.value",
+            "",
+        );
+        yes(
+            &mut c,
+            "input.value = 'a'.repeat(3000); input.value.length === 2000",
+        );
+        assert!(thrown(&mut c, "Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').get.call(area)").contains("TypeError"));
+        dom_error(
+            &mut c,
+            "area.value = 'x'.repeat(1024).repeat(1024) + 'x'",
+            "QuotaExceededError",
+            22,
+        );
+        is(&mut c, "area.value", "");
+    });
+}
+
+#[test]
+fn script_form_state_updates_radio_groups_and_reset_restores_defaults() {
+    big_stack(|| {
+        let f = fixture();
+        let mut c = ctx_with(&f);
+        yes(
+            &mut c,
+            r#"var root = document.getElementById('app');
+            root.innerHTML = '<input name=x type=radio checked><input name=x type=radio><input type=checkbox>';
+            var first = root.firstChild, second = first.nextSibling, box = second.nextSibling;
+            second.checked = true; box.defaultChecked = true;
+            !first.checked && first.defaultChecked && second.checked && !second.defaultChecked &&
+            box.value === 'on' && box.checked && box.defaultChecked"#,
+        );
+        yes(
+            &mut c,
+            "box.checked = false; box.value = 'yes'; !box.checked && box.defaultChecked && box.defaultValue === 'yes'",
+        );
+        {
+            let mut d = f.doc.borrow_mut();
+            let controls = d.children(f.app).collect::<Vec<_>>();
+            for id in controls {
+                d.reset_control(id);
+            }
+        }
+        yes(&mut c, "first.checked && !second.checked && box.checked");
+    });
+}
+
+#[test]
+fn script_form_value_modes_and_conversion_order() {
+    big_stack(|| {
+        let f = fixture();
+        let mut c = ctx_with(&f);
+        is(
+            &mut c,
+            r#"var root = document.getElementById('app');
+            root.innerHTML = '<input type=range min=1 max=9><input type=color value=#112233><input type=file value=hidden>';
+            var slider = root.firstChild, color = slider.nextSibling, file = color.nextSibling;
+            slider.value = 25; color.value = '#AaBbCc';
+            [slider.value, color.value, color.defaultValue, file.value].join('/')"#,
+            "9/#aabbcc/#112233/",
+        );
+        dom_error(&mut c, "file.value = 'a.txt'", "InvalidStateError", 11);
+        is(&mut c, "file.value = ''; file.value", "");
+        is(
+            &mut c,
+            r#"var n = document.createElement('input');
+            n.value = {toString() {n.setAttribute('type','number'); return 'invalid'}};
+            n.value"#,
+            "",
+        );
+        is(
+            &mut c,
+            "n.setAttribute('type','email'); n.value = '  x@y  '; n.value",
+            "x@y",
+        );
+    });
+}
+
+#[test]
 fn prototype_chains_and_instanceof() {
     big_stack(|| {
         let f = fixture();

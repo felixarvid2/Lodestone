@@ -1322,6 +1322,7 @@ dependencies = [
  "lode-dom",
  "lode-html",
  "lode-image",
+ "lode-js",
  "lode-net",
  "lode-text",
  "lodestone",
@@ -1350,6 +1351,7 @@ dependencies = [
  "boa_gc",
  "lode-css",
  "lode-dom",
+ "lode-html",
 ]
 
 [[package]]

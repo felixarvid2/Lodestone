@@ -3,12 +3,12 @@
 # gives the agent up to two repair rounds. Writes everything the publish job needs to $AGENT_OUT.
 # This job has read-only repository access; nothing here can push.
 #
-# Expects: BASE_SHA, AGENT_OUT, AGENT_CONTEXT, AGENT_TOOLS (copies of PROMPT.md and checks.sh made
+# Expects: BASE_SHA, AGENT_OUT, AGENT_CONTEXT, AGENT_TOOLS (copies of the tools made
 # before the agent ran, so edits by the agent cannot change them mid-run).
 # Optional: AGENT_TIME_LIMIT (default 80m), AGENT_MAX_TURNS (400), AGENT_REPAIR_ROUNDS (2), and
 # FORCED_TASK (an escalated task the agent must do instead of picking one), and NEXT_TASK (the
 # task choose.py picked for a normal DeepSeek run; it applies the skip and dependency markers).
-set -uo pipefail
+set -euo pipefail
 
 time_limit="${AGENT_TIME_LIMIT:-80m}"
 max_turns="${AGENT_MAX_TURNS:-400}"
@@ -16,23 +16,33 @@ repair_rounds="${AGENT_REPAIR_ROUNDS:-2}"
 
 log="$AGENT_OUT/agent.jsonl"
 mkdir -p "$AGENT_OUT"
+touch "$log"
 
 run_agent() {
-  local limit="$1"
+  local limit="$1" code=0 start result
   shift
-  timeout "$limit" claude "$@" \
+  start=$(wc -c <"$log")
+  timeout --kill-after=30s "$limit" claude "$@" \
     --permission-mode bypassPermissions \
     --max-turns "$max_turns" \
-    --output-format stream-json --verbose >>"$log" 2>&1
-  echo "agent exit $?: $*" | head -c 200 >>"$AGENT_OUT/agent-exits.txt"
-  echo >>"$AGENT_OUT/agent-exits.txt"
+    --output-format stream-json --verbose >>"$log" 2>&1 || code=$?
+  printf 'agent exit %s (limit %s)\n' "$code" "$limit" >>"$AGENT_OUT/agent-exits.txt"
+  # A turn limit can be reported in the stream. Never reuse a previous round's
+  # successful result if the last invocation stopped in the middle of a change.
+  result=$(tail -c "+$((start + 1))" "$log" |
+    jq -Rr 'fromjson? | objects | select(.type == "result") | (.subtype == "success" and .is_error == false)' |
+    tail -n 1)
+  if [ "$code" != 0 ] || [ "$result" != true ]; then
+    echo "Agent stopped without a successful result (exit $code, limit $limit)." >"$AGENT_OUT/checks.md"
+    return 1
+  fi
 }
 
 prompt="$(cat "$AGENT_TOOLS/PROMPT.md")
 
 ## Run context
 
-- AGENT_OUT=$AGENT_OUT (write PR_TITLE.txt and PR_BODY.md here)
+- AGENT_OUT=$AGENT_OUT (write TASK.txt, PR_TITLE.txt and PR_BODY.md here)
 - AGENT_CONTEXT=$AGENT_CONTEXT (recent-failures.md lists recently failed agent PRs)
 - Started $(date -u +%Y-%m-%dT%H:%MZ). You have about ${time_limit} in total; finish one task well
   rather than several badly."
@@ -60,21 +70,22 @@ step 1 of \"Your task this run\"):
 $NEXT_TASK"
 fi
 
-run_agent "$time_limit" -p "$prompt"
-
 status=failed
-last=$((repair_rounds + 1))
-for round in $(seq 1 "$last"); do
-  if bash "$AGENT_TOOLS/checks.sh" >"$AGENT_OUT/checks.md"; then
+args=("$time_limit" -p "$prompt")
+for ((round = 0; round <= repair_rounds; round++)); do
+  run_agent "${args[@]}" || break
+  git add -A
+  git diff --cached --quiet "$BASE_SHA" && break
+  if bash "$AGENT_TOOLS/checks.sh" >"$AGENT_OUT/checks.md" &&
+      python3 -I "$AGENT_TOOLS/choose.py" verify "$BASE_SHA" "$AGENT_OUT" >>"$AGENT_OUT/checks.md" 2>&1; then
     status=passed
     break
   fi
-  [ "$round" -eq "$last" ] && break
-  repair="The checks failed after your change. Fix the code. The rules in .github/deepseek/PROMPT.md
+  repair="The checks failed after your change. Fix the code or missing PR metadata. The rules in .github/deepseek/PROMPT.md
 still apply: never weaken, skip or delete a test. Update PR_BODY.md with the real results.
 
 $(cat "$AGENT_OUT/checks.md")"
-  run_agent 25m -c -p "$repair"
+  args=(25m -c -p "$repair")
 done
 
 echo "$status" >"$AGENT_OUT/status"

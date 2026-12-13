@@ -5,7 +5,8 @@
 #
 # Expects: GH_TOKEN, BASE_SHA, AGENT_OUT (downloaded artifact), GUARD and CHOOSE (copies of
 # guard.sh and choose.py taken before the patch was applied), RUN_URL, MODE (deepseek or claude),
-# FORCED_TASK (the escalated task, if any), REVIEW_VERDICT (approve, request_changes, skipped or
+# NEXT_TASK (the chooser's pick), FORCED_TASK (the escalated task, if any),
+# REVIEW_VERDICT (approve, request_changes, skipped or
 # error) and REVIEW_MD (the review as Markdown).
 set -euo pipefail
 
@@ -33,13 +34,22 @@ if ! bash "$GUARD" "$BASE_SHA" >"$RUNNER_TEMP/guard.txt" 2>&1; then
   exit 1
 fi
 
-title="$(head -n 1 "$AGENT_OUT/PR_TITLE.txt" 2>/dev/null | tr -d '\r' | cut -c 1-120 || true)"
+title="$(head -n 1 "$AGENT_OUT/PR_TITLE.txt" 2>/dev/null | tr -d '\r' |
+  sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | cut -c 1-120 || true)"
 [ -n "$title" ] || title="$agent_name run ${GITHUB_RUN_ID}"
 status="$(cat "$AGENT_OUT/status")"
-task="${FORCED_TASK:-}"
-[ -n "$task" ] || task="$(head -n 1 "$AGENT_OUT/TASK.txt" 2>/dev/null | tr -d '\r' | cut -c 1-500 || true)"
-task_marker=""
-[ -n "$task" ] && task_marker="<!-- agent-task: $(python3 "$CHOOSE" key "$task") -->"
+# Read the staged backlog on this fresh runner. Even if the agent never wrote
+# TASK.txt, a partial attempt needs a marker so that escalation still works.
+if ! task="$(python3 -I "$CHOOSE" verify "$BASE_SHA" "$AGENT_OUT" 2>"$RUNNER_TEMP/incomplete.txt")"; then
+  status=failed
+  cat "$RUNNER_TEMP/incomplete.txt" >>"$AGENT_OUT/checks.md"
+  task="${task:-${FORCED_TASK:-${NEXT_TASK:-}}}"
+fi
+if [ -z "$task" ]; then
+  summary "No task could be identified. Left the patch in the agent artifact."
+  exit 1
+fi
+task_marker="<!-- agent-task: $(python3 -I "$CHOOSE" key "$task") -->"
 
 {
   cat "$AGENT_OUT/PR_BODY.md" 2>/dev/null || echo "(The agent wrote no PR body.)"
@@ -55,7 +65,11 @@ task_marker=""
   echo
   echo "## Claude review"
   echo
-  cat "$REVIEW_MD" 2>/dev/null || echo "(No review output.)"
+  if [ "$status" != passed ]; then
+    echo "Change incomplete or agent checks failed."
+  else
+    cat "$REVIEW_MD" 2>/dev/null || echo "(No review output.)"
+  fi
   echo
   echo "$task_marker"
 } >"$RUNNER_TEMP/body.md"
@@ -111,7 +125,7 @@ close_conflict() {
   close "$1"
 }
 
-[ "$status" = passed ] || close "The checks in the agent job still failed after the repair rounds (see the PR body)."
+[ "$status" = passed ] || close "The agent did not complete successfully or the checks failed (see the PR body)."
 [ "$conflict" = 0 ] || close_conflict "The change conflicts with the current main, so it cannot be tested or merged. The task stays open for the next run."
 
 # Runs the full CI on the branch head ($sha) and closes the PR when it fails.

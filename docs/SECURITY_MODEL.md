@@ -1353,8 +1353,8 @@ Known remaining gaps (not fixed, by decision or scope):
 
 #### Core DOM binding caps (`lode-js`, `lode_js::dom`, `lode_css::query`)
 
-Script can now create and move nodes, so the document a script can reach is bounded by these
-(each has a test in `crates/lode-js/tests/dom_core.rs`; still unwired, no page script runs):
+The binding tests in `crates/lode-js/tests/dom_core.rs` and `markup.rs` cover these bounds
+on the documents that scripts can create and modify.
 
 - Live nodes: `createElement`, `createTextNode`, `createComment` and a non-empty `textContent`
   assignment throw `QuotaExceededError` when the document already holds 1 000 000 live nodes
@@ -1371,6 +1371,20 @@ Script can now create and move nodes, so the document a script can reach is boun
   is `O(subtree + depth)`.
 - Pre-insertion validity (cycles, a second document element, ...) is checked before any change, so a
   refused call leaves the tree and the mutation log untouched.
+- A script can assign at most 1 MiB to `input.value` or `textarea.value` per call. Live
+  text edits retain at most 2,000 characters (`MAX_CONTROL_CHARS`). A textarea's
+  `defaultValue` uses the 16 MiB text limit, including when reading multiple text nodes.
+  A nonempty assignment to a file input raises `InvalidStateError`.
+- `innerHTML`, `outerHTML`, `insertAdjacentHTML` and `DOMParser.parseFromString` accept up to
+  16 KiB of UTF-8 per call (`MAX_MARKUP_BYTES`). Parsing uses `lode-html` without a script
+  hook. Before importing a fragment, the binding checks depth, live node capacity and the
+  1 MiB budget for expanded node data (`MAX_FRAGMENT_BYTES`). Serialization enforces the same
+  byte limit as it writes, including character escapes. Size violations throw `QuotaExceededError`.
+  Dynamic HTML is not sanitized. Handler attributes on the active page remain subject to its CSP.
+- `DOMParser` accepts only `text/html`. Up to 16 live parsed documents per realm
+  (`MAX_PARSED_DOCUMENTS`) share the page's prototypes. Each has a separate node arena and
+  wrapper map, with no script execution, layout or resource loader. Passing a node between
+  documents raises `WrongDocumentError`. The registry holds only weak references.
 - Selectors: `querySelector` / `querySelectorAll` take at most 64 KiB of selector text
   (`MAX_SELECTOR_BYTES`, else `SyntaxError`); the selector parser's own caps apply (128 compounds,
   nesting 8, 512 nodes). One query builds the sibling index of its tree (`O(n)`) and walks the scope's

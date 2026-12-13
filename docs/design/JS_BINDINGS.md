@@ -17,6 +17,8 @@ spec section in a comment when the behaviour is not obvious.
 | `dom/interfaces.rs` | The list of interfaces and their prototype chain; the only file that knows the chain |
 | `dom/node.rs` | Read-only `Node`, `Element`, `Document` members and the attribute methods |
 | `dom/tree.rs` | Creation and mutation (`createElement`, `appendChild`, `textContent` setter), validity checks |
+| `dom/markup.rs`, `dom/markup/` | HTML fragment insertion and serialization, inert `DOMParser` documents |
+| `dom/forms.rs` | Live and default values on inputs and textareas, input checkedness |
 | `dom/lookup.rs` | `getElementById`, `getElementsBy*`, `querySelector*` |
 | `dom/collections.rs` | `HTMLCollection` and `NodeList` (one native type behind an indexing `Proxy`) |
 | `dom/errors.rs` | `DOMException` |
@@ -201,7 +203,7 @@ default `Limits`; do not raise them to make a test pass.
 ## What is not done (as of D17)
 
 `DocumentFragment` and `template.content`, `Attr`/`attributes`,
-`ownerDocument`, `parentElement`, `childNodes`, `children`, `lastChild`, `previousSibling`,
-`innerHTML`, `id`/`className`/`classList`, `style`, `HTMLCollection.namedItem`, named access,
+`parentElement`, `childNodes`, `children`, `lastChild`, `previousSibling`,
+`id`/`className`/`classList`, `style`, `HTMLCollection.namedItem`, named access,
 `Object.keys` on collections, `CharacterData.data`, `cloneNode`, `contains`, `matches`, `closest`,
-`document.body`/`head`/`title`. Each is a normal addition following this page.
+`document.title`. Each is a normal addition following this page.

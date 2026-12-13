@@ -554,6 +554,46 @@ fn dump_fragment(context: &str, s: &str) -> String {
 }
 
 #[test]
+fn live_fragment_context_uses_form_ancestry_and_stops_at_template_contents() {
+    let doc = parse("<form><div></div><template><div></div></template></form>");
+    let contexts: Vec<_> = doc
+        .descendants(doc.root())
+        .filter(|&n| doc.is_element(n, "div"))
+        .collect();
+    let fragment = |n| {
+        let out = lode_html::parse_fragment_in(&doc, n, "<form><input>", ParserOptions::default())
+            .unwrap();
+        serialize_html5lib_fragment(&out.document)
+    };
+    assert_eq!(fragment(contexts[0]), "| <input>");
+    assert_eq!(fragment(contexts[1]), "| <form>\n|   <input>");
+    assert!(
+        lode_html::parse_fragment_in(&doc, doc.root(), "text", ParserOptions::default()).is_none()
+    );
+}
+
+#[test]
+fn live_fragment_context_keeps_foreign_integration_points() {
+    let doc = parse(
+        "<math><annotation-xml encoding='TEXT/HTML'></annotation-xml></math><svg><title/></svg>",
+    );
+    let options = ParserOptions { scripting: true };
+    let mut count = 0;
+    for id in doc
+        .descendants(doc.root())
+        .filter(|&n| doc.is_element(n, "annotation-xml") || doc.is_element(n, "title"))
+    {
+        let out = lode_html::parse_fragment_in(&doc, id, "<i>x</i>", options).unwrap();
+        assert_eq!(
+            serialize_html5lib_fragment(&out.document),
+            "| <i>\n|   \"x\""
+        );
+        count += 1;
+    }
+    assert_eq!(count, 2);
+}
+
+#[test]
 fn fragment_context_sets_the_insertion_mode() {
     // A table context starts in "in table": a `tr` implies a `tbody`.
     assert_eq!(

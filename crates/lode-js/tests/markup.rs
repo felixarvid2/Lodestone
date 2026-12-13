@@ -1,0 +1,359 @@
+//! Dynamic markup insertion through the same bindings as a page script.
+
+use std::{cell::RefCell, rc::Rc};
+
+use lode_dom::{Document, Mutation, NodeId};
+use lode_js::{
+    JsContext, Limits, Value,
+    dom::{MAX_FRAGMENT_BYTES, MAX_MARKUP_BYTES},
+};
+
+fn page(run: impl FnOnce(&mut JsContext, Rc<RefCell<Document>>, NodeId) + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || {
+            let doc = lode_html::parse("<main id=m><b>old</b></main><footer>end</footer>");
+            let main = doc.child_element(doc.body().unwrap(), "main").unwrap();
+            let doc = Rc::new(RefCell::new(doc));
+            let mut c = JsContext::new(Limits::default());
+            c.attach_document(doc.clone()).unwrap();
+            c.eval("var m = document.getElementById('m'), old = m.firstChild;")
+                .unwrap();
+            doc.borrow_mut().enable_mutation_log();
+            run(&mut c, doc, main);
+        })
+        .unwrap()
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+fn is(c: &mut JsContext, src: &str, want: &str) {
+    assert_eq!(c.eval(src), Ok(Value::String(want.to_string())), "{src}");
+}
+
+fn exception(c: &mut JsContext, src: &str, name: &str) {
+    is(
+        c,
+        &format!("(() => {{ try {{ {src}; }} catch (e) {{ return e.name; }} return 'none'; }})()"),
+        name,
+    );
+}
+
+#[test]
+fn inner_replaces_children_and_detaches_old_wrappers() {
+    page(|c, doc, id| {
+        is(
+            c,
+            "m.innerHTML = '<i id=x>new</i> text<!--ok-->'; m.outerHTML",
+            r#"<main id="m"><i id="x">new</i> text<!--ok--></main>"#,
+        );
+        is(
+            c,
+            "String(m.firstChild === document.querySelector('#x') && old.parentNode === null) + old.textContent",
+            "trueold",
+        );
+        let records = doc.borrow_mut().take_mutations().records;
+        assert!(records.iter().any(|r| matches!(r, Mutation::Children {parent,removed,..} if *parent == id && removed.len() == 1)));
+        assert!(records.iter().any(|r| matches!(r, Mutation::Children {parent,added,..} if *parent == id && added.len() == 1)));
+        is(c, "m.innerHTML = null; m.innerHTML", "");
+        is(c, "m.innerHTML = undefined; m.innerHTML", "undefined");
+    });
+}
+
+#[test]
+fn round_trip_escapes_attributes_and_text_but_keeps_raw_text_and_void_elements() {
+    page(|c, _, _| {
+        let expected = r#"<input disabled="" value="&lt;&amp;&quot;&nbsp;&gt;"><br>&lt;"&amp;&nbsp;&gt;<style>a > b {}</style><noscript><i>x</i></noscript>"#;
+        is(
+            c,
+            r#"m.innerHTML = '<input disabled value="&lt;&amp;&quot;&nbsp;&gt;"><br>&lt;"&amp;&nbsp;&gt;<style>a > b {}</style><noscript><i>x</i></noscript>'; m.innerHTML"#,
+            expected,
+        );
+        is(c, "m.innerHTML = m.innerHTML; m.innerHTML", expected);
+        is(
+            c,
+            "var ta = document.createElement('textarea'); ta.innerHTML = '<b>x</b>'; ta.innerHTML",
+            "&lt;b&gt;x&lt;/b&gt;",
+        );
+    });
+}
+
+#[test]
+fn form_table_foreign_and_template_contexts() {
+    page(|c, _, _| {
+        is(
+            c,
+            r#"m.innerHTML = '<table></table><form><div></div></form>';
+            m.firstChild.innerHTML = '<tr><td>12';
+            m.querySelector('div').innerHTML = '<form><input>';
+            m.innerHTML"#,
+            "<table><tbody><tr><td>12</td></tr></tbody></table><form><div><input></div></form>",
+        );
+        is(
+            c,
+            r##"m.innerHTML = '<svg></svg>'; m.firstChild.innerHTML = '<linearGradient xlink:href="#x"/>'; m.innerHTML"##,
+            r##"<svg><linearGradient xlink:href="#x"></linearGradient></svg>"##,
+        );
+        is(
+            c,
+            "m.innerHTML = '<template><b id=x>one</b></template>'; m.firstChild.innerHTML",
+            r#"<b id="x">one</b>"#,
+        );
+        is(
+            c,
+            "m.firstChild.innerHTML = '<i id=y>two</i>'; String(document.getElementById('y')) + m.innerHTML",
+            r#"null<template><i id="y">two</i></template>"#,
+        );
+        is(
+            c,
+            "var t = document.createElement('template'); t.innerHTML = '<p>new'; String(t.firstChild) + t.outerHTML",
+            "null<template><p>new</p></template>",
+        );
+    });
+}
+
+#[test]
+fn outer_replaces_in_place_or_preserves_a_detached_node() {
+    page(|c, _, _| {
+        is(
+            c,
+            "var body = m.parentNode; m.outerHTML = '<p>1</p>2'; body.innerHTML",
+            "<p>1</p>2<footer>end</footer>",
+        );
+        is(
+            c,
+            "m.outerHTML = null; m.outerHTML",
+            r#"<main id="m"><b>old</b></main>"#,
+        );
+        is(
+            c,
+            "body.firstChild.outerHTML = null; body.innerHTML",
+            "2<footer>end</footer>",
+        );
+        exception(
+            c,
+            "document.documentElement.outerHTML = ''",
+            "NoModificationAllowedError",
+        );
+    });
+}
+
+#[test]
+fn adjacent_html_positions_and_context() {
+    page(|c, _, _| {
+        is(
+            c,
+            r#"m.insertAdjacentHTML('beforebegin', '1');
+            m.insertAdjacentHTML('AFTERBEGIN', '<i>2</i>');
+            m.insertAdjacentHTML('beforeend', '3');
+            m.insertAdjacentHTML('afterend', '<table></table>4');
+            m.nextSibling.insertAdjacentHTML('beforeend', '<tr><td>a');
+            m.parentNode.innerHTML"#,
+            r#"1<main id="m"><i>2</i><b>old</b>3</main><table><tbody><tr><td>a</td></tr></tbody></table>4<footer>end</footer>"#,
+        );
+        exception(c, "m.insertAdjacentHTML('inside', 'x')", "SyntaxError");
+        exception(
+            c,
+            "document.documentElement.insertAdjacentHTML('afterend', 'x')",
+            "NoModificationAllowedError",
+        );
+        exception(
+            c,
+            "document.createElement('b').insertAdjacentHTML('beforebegin', '')",
+            "NoModificationAllowedError",
+        );
+        is(
+            c,
+            "m.insertAdjacentHTML('beforeend', null); m.textContent",
+            "2old3null",
+        );
+    });
+}
+
+#[test]
+fn adjacent_text_is_literal_and_adjacent_element_moves_the_same_node() {
+    page(|c, _, _| {
+        is(
+            c,
+            r#"m.insertAdjacentText('afterbegin', '<br>');
+            var result = m.insertAdjacentElement('beforebegin', old);
+            String(result === old) + m.parentNode.innerHTML"#,
+            r#"true<b>old</b><main id="m">&lt;br&gt;</main><footer>end</footer>"#,
+        );
+        exception(
+            c,
+            "m.insertAdjacentElement('beforeend', m)",
+            "HierarchyRequestError",
+        );
+        exception(
+            c,
+            "m.insertAdjacentElement('beforeend', m.firstChild)",
+            "TypeError",
+        );
+        exception(c, "m.insertAdjacentText('inside', 'x')", "SyntaxError");
+        is(
+            c,
+            "m.remove(); m.insertAdjacentText('afterend', 'x'); String(m.insertAdjacentElement('afterend', old))",
+            "null",
+        );
+    });
+}
+
+#[test]
+fn conversions_can_run_script_before_the_mutation() {
+    page(|c, _, _| {
+        is(
+            c,
+            "m.innerHTML = {toString() { m.setAttribute('a','1'); return '<i>ok'; }}; m.outerHTML",
+            r#"<main id="m" a="1"><i>ok</i></main>"#,
+        );
+        is(
+            c,
+            "m.outerHTML = {toString() { m.remove(); return 'ignored'; }}; m.innerHTML",
+            "<i>ok</i>",
+        );
+        exception(
+            c,
+            "Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML').get.call(document)",
+            "TypeError",
+        );
+        exception(c, "m.insertAdjacentHTML('beforeend')", "TypeError");
+    });
+}
+
+#[test]
+fn excessive_input_and_depth_leave_the_original_children_and_log_untouched() {
+    page(|c, doc, _| {
+        for src in [
+            format!("m.innerHTML = 'x'.repeat({})", MAX_MARKUP_BYTES + 1),
+            format!("m.outerHTML = 'å'.repeat({})", MAX_MARKUP_BYTES),
+            format!(
+                "m.insertAdjacentHTML('beforeend', 'x'.repeat({}))",
+                MAX_MARKUP_BYTES + 1
+            ),
+            "m.innerHTML = '<p ' + 'x'.repeat(1025) + '=v>'".to_string(),
+        ] {
+            exception(c, &src, "QuotaExceededError");
+        }
+        exception(
+            c,
+            "m.innerHTML = '<div>'.repeat(512)",
+            "HierarchyRequestError",
+        );
+        assert!(!doc.borrow().has_pending_mutations());
+        is(
+            c,
+            "String(m.firstChild === old) + m.innerHTML",
+            "true<b>old</b>",
+        );
+        is(
+            c,
+            &format!("m.innerHTML = 'x'.repeat({MAX_MARKUP_BYTES}); String(m.innerHTML.length)"),
+            &MAX_MARKUP_BYTES.to_string(),
+        );
+    });
+}
+
+#[test]
+fn dom_parser_preserves_identity_with_separate_inert_documents() {
+    page(|c, _, _| {
+        is(
+            c,
+            r#"var parser = new DOMParser();
+            var other = parser.parseFromString('<!doctype html><title>T</title><body><noscript><b>on</b></noscript><main id=m>elsewhere</main>', 'text/html');
+            var el = other.getElementById('m');
+            String(other instanceof Document && el instanceof HTMLElement &&
+                other.ownerDocument === null && el.ownerDocument === other &&
+                el === other.querySelector('main') && el !== m && m.ownerDocument === document) +
+                other.head.textContent + other.body.firstChild.firstChild.nodeName"#,
+            "trueTB",
+        );
+        exception(c, "m.appendChild(el)", "WrongDocumentError");
+        is(
+            c,
+            "other.body.innerHTML = '<noscript><i>ok</i></noscript>'; other.body.firstChild.firstChild.nodeName",
+            "I",
+        );
+        is(c, "m.innerHTML", "<b>old</b>");
+        c.collect_garbage();
+        is(
+            c,
+            "el.ownerDocument === other ? el.textContent : 'wrong document'",
+            "elsewhere",
+        );
+    });
+}
+
+#[test]
+fn dom_parser_rejects_bad_receivers_types_and_oversized_input() {
+    page(|c, _, _| {
+        for src in [
+            "DOMParser()",
+            "DOMParser.prototype.parseFromString.call({}, '', 'text/html')",
+            "new DOMParser().parseFromString('')",
+            "new DOMParser().parseFromString('<x/>', 'text/xml')",
+        ] {
+            exception(c, src, "TypeError");
+        }
+        exception(
+            c,
+            &format!(
+                "new DOMParser().parseFromString('x'.repeat({}), 'text/html')",
+                MAX_MARKUP_BYTES + 1
+            ),
+            "QuotaExceededError",
+        );
+    });
+}
+
+#[test]
+fn parsed_document_quota_is_released_when_wrappers_die() {
+    page(|c, _, _| {
+        let count = lode_js::dom::MAX_PARSED_DOCUMENTS;
+        c.eval(&format!("var p = new DOMParser(); var held = Array.from({{length:{count}}}, () => p.parseFromString('x','text/html').body);")).unwrap();
+        exception(
+            c,
+            "p.parseFromString('', 'text/html')",
+            "QuotaExceededError",
+        );
+        c.eval("held = null").unwrap();
+        c.collect_garbage();
+        is(
+            c,
+            "p.parseFromString('ok','text/html').body.textContent",
+            "ok",
+        );
+    });
+}
+
+#[test]
+fn document_body_replacement_checks_the_element_before_detaching() {
+    page(|c, _, _| {
+        exception(c, "document.body = m", "HierarchyRequestError");
+        is(
+            c,
+            "var body = document.body; document.body = body; body.firstChild.nodeName",
+            "MAIN",
+        );
+        is(
+            c,
+            "var fresh = document.createElement('body'); document.body = fresh; String(document.body === fresh && body.parentNode === null)",
+            "true",
+        );
+        is(
+            c,
+            "fresh.remove(); document.body = body; document.body.firstChild.nodeName",
+            "MAIN",
+        );
+    });
+}
+
+#[test]
+fn escaping_counts_towards_the_serialization_cap() {
+    page(|c, doc, id| {
+        doc.borrow_mut()
+            .append_text(id, &"&".repeat(MAX_FRAGMENT_BYTES / 5 + 1));
+        exception(c, "m.innerHTML", "QuotaExceededError");
+        exception(c, "m.outerHTML", "QuotaExceededError");
+    });
+}

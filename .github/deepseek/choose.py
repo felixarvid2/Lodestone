@@ -14,6 +14,8 @@ cap of Claude runs started in the last 24 hours. Agent PRs carry a marker
 Usage:
   choose.py key TEXT
       Print the marker key for a task's first line.
+  choose.py verify BASE AGENT_OUT
+      Check the staged backlog and PR metadata. Print the task for the PR marker.
   choose.py decide --backlog BACKLOG.md --prs prs.json [--cap N] [--has-key true|false]
       Print `mode=deepseek|claude` and `task=...` lines (also appended to $GITHUB_OUTPUT).
       prs.json is `gh pr list --label deepseek --state all --json
@@ -25,7 +27,9 @@ import datetime
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
+import subprocess
 import sys
 
 MARKER = re.compile(r"<!-- agent-task: ([0-9a-f]{16}) -->")
@@ -39,6 +43,7 @@ SKIP_MARKERS = (CLAIMED, CLAUDE_ONLY)
 TAG = re.compile(r"\(tag: ([\w-]+)\)")
 AFTER = re.compile(r"\(after: ([\w-]+)\)")
 OPEN_TASK = re.compile(r"^\s*-\s*\[ \]\s+\S")
+DONE_TASK = re.compile(r"^\s*-\s*\[[xX]\]\s+\S")
 
 
 def normalize(text):
@@ -50,9 +55,8 @@ def task_key(text):
     return hashlib.sha256(normalize(text).encode("utf-8")).hexdigest()[:16]
 
 
-def first_open_task(backlog_text):
-    """First line of the first unchecked task (`- [ ] ...`) that no skip marker or open dependency
-    excludes, or None. Markers are read from a task's first line."""
+def eligible_tasks(backlog_text):
+    """Read skip and dependency markers from each task's first line."""
     open_lines = [l for l in backlog_text.splitlines() if OPEN_TASK.match(l)]
     open_tags = {t for l in open_lines for t in TAG.findall(l)}
     for line in open_lines:
@@ -60,8 +64,59 @@ def first_open_task(backlog_text):
             continue
         if any(t in open_tags for t in AFTER.findall(line)):
             continue
-        return normalize(line)
-    return None
+        yield normalize(line)
+
+
+def first_open_task(backlog_text):
+    return next(eligible_tasks(backlog_text), None)
+
+
+def completed_task(before, after, reported="", forced=""):
+    """Track the original task even when split or when the agent skipped a failed task."""
+    def tasks(text, pattern):
+        return {normalize(line) for line in text.splitlines() if pattern.match(line)}
+
+    pending = tasks(before, OPEN_TASK)
+    remaining = tasks(after, OPEN_TASK)
+    checked = tasks(after, DONE_TASK) - tasks(before, DONE_TASK)
+    if pending:
+        # A split ticks the original and the first subtask. Keep the original key so
+        # failures and escalations are attributed to the same task across attempts.
+        removed = pending - remaining
+        if len(removed) != 1 or not removed <= checked:
+            raise ValueError("Tick exactly one existing task and keep its first line unchanged.")
+        task = next(iter(removed))
+        if task not in eligible_tasks(before):
+            raise ValueError("The completed task is reserved or has an open dependency.")
+    else:
+        # PROMPT.md allows seeding a completely empty queue from the roadmap.
+        if len(checked) != 1:
+            raise ValueError("Tick one new task when replenishing an empty queue.")
+        task = next(iter(checked))
+    if forced and normalize(forced) != task:
+        raise ValueError("The completed task differs from the escalated task.")
+    if reported and normalize(reported) not in checked:
+        raise ValueError("TASK.txt must name the task just checked off in BACKLOG.md.")
+    return task
+
+
+def staged_task(base, out):
+    def backlog(rev):
+        return subprocess.check_output(
+            ["git", "show", rev + ":docs/agent/BACKLOG.md"], encoding="utf-8")
+
+    report = out / "TASK.txt"
+    reported = report.read_text(encoding="utf-8").partition("\n")[0].strip() if report.exists() else ""
+    return completed_task(backlog(base), backlog(""), reported, os.getenv("FORCED_TASK"))
+
+
+def verify_metadata(out):
+    for name in ("PR_TITLE.txt", "PR_BODY.md"):
+        value = (out / name).read_text(encoding="utf-8")
+        if name == "PR_TITLE.txt":
+            value = value.partition("\n")[0]
+        if not value.strip():
+            raise ValueError(name + " is empty.")
 
 
 def labels(pr):
@@ -109,6 +164,9 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     k = sub.add_parser("key")
     k.add_argument("text")
+    v = sub.add_parser("verify")
+    v.add_argument("base")
+    v.add_argument("out", type=Path)
     d = sub.add_parser("decide")
     d.add_argument("--backlog", required=True)
     d.add_argument("--prs", required=True)
@@ -118,6 +176,15 @@ def main(argv=None):
 
     if args.cmd == "key":
         print(task_key(args.text))
+        return 0
+    if args.cmd == "verify":
+        try:
+            # Keep the actual task on stdout even if the PR description is missing.
+            print(staged_task(args.base, args.out))
+            verify_metadata(args.out)
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            print(f"Incomplete change: {error}", file=sys.stderr)
+            return 1
         return 0
     try:
         with open(args.backlog, encoding="utf-8") as f:

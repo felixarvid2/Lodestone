@@ -1,12 +1,9 @@
 //! Form control state read from attributes (HTML §4.10, §4.16.3 and §15.5 "Form controls").
 //!
-//! The DOM is the source of truth: nothing here is stored. The selector engine uses these
-//! functions for `:checked`, `:disabled`, `:default`, ... and box generation uses them for what
-//! a control shows. Dirty value flags, the `checked` / `value` IDL properties and the form
-//! submission algorithms are not modelled (there is no scripting); the content attributes are
-//! the initial value, which is what an unedited control shows.
+//! The selector engine, box generation, form submission and JavaScript bindings share
+//! these readers. Content attributes supply the initial values of unedited controls.
 //!
-//! User edits are kept apart from the attributes, in [`FormState`] (a map inside the
+//! User and script edits are kept apart from the attributes, in [`FormState`] (a map inside the
 //! [`Document`], written with `Document::set_control_*`): the readers below prefer that state
 //! over the attribute, so an edited control keeps its content attributes (`:default` still
 //! follows `checked` / `selected`) and a navigation, which builds a new document, starts clean.
@@ -108,6 +105,23 @@ impl Document {
         true
     }
 
+    /// Sets the current colour without changing the attribute used for reset.
+    pub fn set_control_color(&mut self, node: NodeId, value: &str) -> bool {
+        if self.element(node).and_then(input_type) != Some(InputType::Color) {
+            return false;
+        }
+        let value = sanitize_color(value);
+        let changed = control_value(self, node).as_ref() != Some(&value);
+        self.form.values.insert(node, value);
+        if changed {
+            self.record(Mutation::Attribute {
+                node,
+                name: "value".to_owned(),
+            });
+        }
+        true
+    }
+
     /// Sets the checkedness of the checkbox or radio `node`. Checking a radio unchecks the
     /// other radios of its group. Returns false, changing nothing, for any other node.
     pub fn set_control_checked(&mut self, node: NodeId, checked: bool) -> bool {
@@ -118,7 +132,16 @@ impl Document {
         if !matches!(ty, Some(InputType::Checkbox | InputType::Radio)) {
             return false;
         }
-        if ty == Some(InputType::Radio) && checked {
+        self.set_input_checked(node, checked)
+    }
+
+    /// The HTMLInputElement.checked property exists for every input type.
+    /// Only radio inputs affect other members of their group.
+    pub fn set_input_checked(&mut self, node: NodeId, checked: bool) -> bool {
+        let Some(ty) = self.element(node).and_then(input_type) else {
+            return false;
+        };
+        if ty == InputType::Radio && checked {
             for other in radio_group(self, node) {
                 if other != node {
                     self.write_checked(other, false);
@@ -718,7 +741,11 @@ pub fn textarea_value(doc: &Document, node: NodeId) -> String {
 /// algorithm (HTML §4.10.5.1): line breaks removed; `email` and `url` also trimmed; `number`
 /// is empty unless it parses as a finite number.
 pub fn input_value(d: &ElementData, ty: InputType) -> String {
-    let raw = d.attr("value").unwrap_or("");
+    sanitize_input_value(d.attr("value").unwrap_or(""), ty)
+}
+
+/// Apply the same text field sanitization to the initial value and script assignments.
+pub fn sanitize_input_value(raw: &str, ty: InputType) -> String {
     let mut s: String = raw
         .chars()
         .filter(|&c| c != '\n' && c != '\r')
@@ -896,7 +923,10 @@ pub fn range_value(doc: &Document, node: NodeId) -> Option<f64> {
 /// The value of an `input type=color` `d` after sanitization: its `value` as `#rrggbb` in
 /// lowercase when that is a valid simple colour (`#` and six hex digits), else `#000000`.
 pub fn color_value(d: &ElementData) -> String {
-    let v = d.attr("value").unwrap_or("");
+    sanitize_color(d.attr("value").unwrap_or(""))
+}
+
+fn sanitize_color(v: &str) -> String {
     let b = v.as_bytes();
     if b.len() == 7 && b[0] == b'#' && b[1..].iter().all(u8::is_ascii_hexdigit) {
         v.to_ascii_lowercase()
@@ -907,7 +937,23 @@ pub fn color_value(d: &ElementData) -> String {
 
 /// The red, green and blue of [`color_value`].
 pub fn color_rgb(d: &ElementData) -> [u8; 3] {
-    let v = color_value(d);
+    rgb(&color_value(d))
+}
+
+/// The swatch reflects edits to the live value until a form reset.
+pub fn current_color_rgb(doc: &Document, node: NodeId) -> Option<[u8; 3]> {
+    let d = doc.element(node)?;
+    (input_type(d) == Some(InputType::Color)).then(|| rgb(&current_color(doc, node, d)))
+}
+
+fn current_color(doc: &Document, node: NodeId, d: &ElementData) -> String {
+    doc.form
+        .values
+        .get(&node)
+        .map_or_else(|| color_value(d), |v| sanitize_color(v))
+}
+
+fn rgb(v: &str) -> [u8; 3] {
     let c = |i: usize| u8::from_str_radix(&v[i..i + 2], 16).unwrap_or(0);
     [c(1), c(3), c(5)]
 }
@@ -918,7 +964,7 @@ pub fn control_value(doc: &Document, node: NodeId) -> Option<String> {
     let d = doc.element(node)?;
     match input_type(d)? {
         InputType::Range => range_value(doc, node).map(format_number),
-        InputType::Color => Some(color_value(d)),
+        InputType::Color => Some(current_color(doc, node, d)),
         _ => None,
     }
 }

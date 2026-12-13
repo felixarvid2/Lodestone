@@ -505,10 +505,18 @@ fn adjust_attrs(namespace: Namespace, attrs: Attrs) -> Vec<Attribute> {
 struct Context {
     name: String,
     namespace: Namespace,
-    attrs: Vec<Attribute>,
+    html_integration: bool,
 }
 
 impl Context {
+    fn new(namespace: Namespace, name: String, encoding: Option<&str>) -> Self {
+        Self {
+            html_integration: is_html_integration(namespace, &name, encoding),
+            namespace,
+            name,
+        }
+    }
+
     /// Parses the context element of the API: an optional namespace prefix
     /// (`svg` or `math`), the local name and optionally attributes, which
     /// are tokenized as in a start tag (so quotes, character references,
@@ -530,40 +538,17 @@ impl Context {
                 Token::StartTag {
                     name, attrs: raw, ..
                 } => {
-                    let attrs = raw
-                        .into_iter()
-                        .map(|(name, value)| Attribute::new(name, value))
-                        .collect();
-                    return Context {
-                        name,
-                        namespace,
-                        attrs,
-                    };
+                    let encoding = raw
+                        .iter()
+                        .find(|(key, _)| key.eq_ignore_ascii_case("encoding"));
+                    return Self::new(namespace, name, encoding.map(|(_, value)| value.as_str()));
                 }
                 Token::Eof => {
-                    return Context {
-                        name: fallback.to_ascii_lowercase(),
-                        namespace,
-                        attrs: Vec::new(),
-                    };
+                    return Self::new(namespace, fallback.to_ascii_lowercase(), None);
                 }
                 _ => {}
             }
         }
-    }
-
-    /// Whether the context element is an HTML integration point: an SVG
-    /// `foreignObject`, `desc` or `title`, or a MathML `annotation-xml`
-    /// whose `encoding` attribute is `text/html` or `application/xhtml+xml`.
-    fn is_html_integration_point(&self) -> bool {
-        is_html_integration(
-            self.namespace,
-            &self.name,
-            self.attrs
-                .iter()
-                .find(|a| a.matches("encoding"))
-                .map(|a| a.value.as_str()),
-        )
     }
 }
 
@@ -782,6 +767,31 @@ impl TreeBuilder {
         builder
     }
 
+    pub(crate) fn fragment_in(
+        input: &str,
+        doc: &Document,
+        id: NodeId,
+        options: ParserOptions,
+    ) -> Option<Self> {
+        let element = doc.element(id)?;
+        let mut builder = TreeBuilder::new(input, options);
+        builder.context = Some(Context::new(
+            element.namespace,
+            element.name.clone(),
+            element.attr("encoding"),
+        ));
+        if doc
+            .ancestors(id)
+            .take_while(|&n| !matches!(doc.data(n), lode_dom::NodeData::TemplateContents))
+            .any(|n| doc.is_html_element(n) && doc.is_element(n, "form"))
+        {
+            // A detached stand-in in the fragment document. Node ids from the
+            // context document must never enter the parser's stack.
+            builder.form = Some(builder.doc.create_element("form", Vec::new()));
+        }
+        Some(builder)
+    }
+
     pub(crate) fn run(self) -> ParseOutput {
         self.run_inner(None)
     }
@@ -884,9 +894,7 @@ impl TreeBuilder {
             self.template_modes.push(Mode::InTemplate);
         }
         if context.namespace == Namespace::Html && context.name == "form" {
-            // The context element stands in for the form element pointer. It is
-            // detached: the API only passes the element's name, not its
-            // ancestors.
+            // The context element itself is the nearest form.
             let form = self.doc.create_element("form", Vec::new());
             self.form = Some(form);
         }
@@ -1038,10 +1046,7 @@ impl TreeBuilder {
     /// Whether the adjusted current node is an HTML integration point.
     fn adjusted_is_html_integration_point(&self) -> bool {
         if self.stack.len() <= 1 {
-            return self
-                .context
-                .as_ref()
-                .is_some_and(Context::is_html_integration_point);
+            return self.context.as_ref().is_some_and(|c| c.html_integration);
         }
         self.stack
             .last()

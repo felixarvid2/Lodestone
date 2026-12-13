@@ -14,6 +14,7 @@ workspace = true
 [dependencies]
 lode-dom.workspace = true
 lode-html.workspace = true
+lode-js.workspace = true
 lode-css.workspace = true
 lode-net.workspace = true
 lode-image.workspace = true
