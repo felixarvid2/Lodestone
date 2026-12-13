@@ -337,9 +337,16 @@ fn a_flood_of_messages_is_capped() {
         let mut v = view(page(&format!(
             r#"<iframe srcdoc="{frame}"></iframe>
             <script>
-            let n = 0;
+            let n = 0, last = -1;
             onmessage = () => n++;
-            setTimeout(() => console.log('received', n), 300);
+            // Report once delivery has stopped (no new message for one interval).
+            const t = setInterval(() => {{
+                if (n > 0 && n === last) {{
+                    console.log('received', n);
+                    clearInterval(t);
+                }}
+                last = n;
+            }}, 100);
             </script>"#
         )));
         let events = run_until(&mut v, 1);
