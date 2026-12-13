@@ -1772,3 +1772,151 @@ fn many_lanes_of_a_row_subgrid_are_bounded() {
     assert!(rect(&t, sub).2.is_finite());
     assert!(start.elapsed() < std::time::Duration::from_secs(20));
 }
+
+#[test]
+fn row_lanes_apply_the_items_block_margins() {
+    // The item's 15 px margin-block-start moves it below the lane's start, as in a grid.
+    let (d, c, n) = grid_of(
+        rows(|s| s.grid_template_rows = vec![px(100.0)]),
+        vec![it(|s| {
+            s.width = LPA::Px(30.0);
+            s.height = LPA::Px(20.0);
+            s.margin.top = LPA::Px(15.0);
+        })],
+    );
+    let t = d.layout();
+    near(rect(&t, n[0]), (0.0, 15.0, 30.0, 20.0));
+    // The margin stays inside the lane: the container is still 100 px tall.
+    near(rect(&t, c), (0.0, 0.0, 300.0, 100.0));
+}
+
+/// A flex container aligned by `first baseline` holding a row lanes container of `lanes`
+/// 50 px rows (styled by `f`), one 16 px text item per row and a 32 px text block after
+/// it: the row lanes container, its items and the text block.
+fn row_lanes_in_a_baseline_flex(
+    lanes: usize,
+    f: impl FnOnce(&mut ComputedStyle),
+    sizes: &[f32],
+) -> (LayoutTree, NodeId, Vec<NodeId>, NodeId) {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let flex = d.el(
+        body,
+        "div",
+        it(|s| {
+            s.display = Display::Flex;
+            s.align_items = AlignItems::Baseline;
+        }),
+    );
+    let c = d.el(
+        flex,
+        "div",
+        rows(|s| {
+            s.grid_template_rows = vec![px(50.0); lanes];
+            f(s);
+        }),
+    );
+    let ids: Vec<NodeId> = sizes
+        .iter()
+        .map(|&fs| {
+            let n = d.el(
+                c,
+                "div",
+                it(|s| {
+                    s.font_size = fs;
+                }),
+            );
+            d.text(n, "x");
+            n
+        })
+        .collect();
+    let text = d.el(
+        flex,
+        "div",
+        it(|s| {
+            s.font_size = 32.0;
+            s.width = LPA::Px(50.0);
+        }),
+    );
+    d.text(text, "x");
+    (d.layout(), c, ids, text)
+}
+
+#[test]
+fn a_row_lanes_container_baseline_is_its_first_lane() {
+    // The 16 px item (first baseline 14.4) is in the first lane and the 32 px one (28.8)
+    // in the second: the container's first baseline is the first lane's, so against the
+    // 32 px sibling (28.8) only the container moves down by 14.4.
+    let (t, c, n, text) = row_lanes_in_a_baseline_flex(2, |_| {}, &[16.0, 32.0]);
+    near(rect(&t, c), (0.0, 14.4, 300.0, 100.0));
+    assert!(approx(rect(&t, n[0]).1, 14.4));
+    assert!(approx(rect(&t, n[1]).1, 64.4));
+    assert!(approx(rect(&t, text).0, 300.0) && approx(rect(&t, text).1, 0.0));
+}
+
+#[test]
+fn a_row_lanes_container_baseline_comes_from_a_subgrids_items() {
+    // The subgrid spans both 50 px lanes and holds a 16 px item in the first and a 32 px
+    // one in the second: the container's first baseline is the subgrid's first item's
+    // (14.4), as for a plain grid of the same content.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let flex = d.el(
+        body,
+        "div",
+        it(|s| {
+            s.display = Display::Flex;
+            s.align_items = AlignItems::Baseline;
+        }),
+    );
+    let c = d.el(
+        flex,
+        "div",
+        rows(|s| s.grid_template_rows = vec![px(50.0); 2]),
+    );
+    let sub = d.el(
+        c,
+        "div",
+        it(|s| {
+            s.display = Display::Grid;
+            s.grid_rows_extra = Some(Arc::new(TemplateExtra {
+                subgrid: true,
+                ..TemplateExtra::default()
+            }));
+            s.grid_row = GridPlacement {
+                start: GridLine::Line(1),
+                end: GridLine::Line(-1),
+            };
+        }),
+    );
+    let a = d.el(
+        sub,
+        "div",
+        it(|s| {
+            s.font_size = 16.0;
+        }),
+    );
+    d.text(a, "x");
+    let b = d.el(
+        sub,
+        "div",
+        it(|s| {
+            s.font_size = 32.0;
+        }),
+    );
+    d.text(b, "x");
+    let text = d.el(
+        flex,
+        "div",
+        it(|s| {
+            s.font_size = 32.0;
+            s.width = LPA::Px(50.0);
+        }),
+    );
+    d.text(text, "x");
+    let t = d.layout();
+    assert!(approx(rect(&t, a).1, 14.4));
+    assert!(approx(rect(&t, b).1, 64.4));
+    near(rect(&t, c), (0.0, 14.4, 300.0, 100.0));
+    assert!(approx(rect(&t, text).1, 0.0));
+}
