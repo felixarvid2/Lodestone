@@ -1690,7 +1690,7 @@ pub fn csp(rng: &mut Rng) -> Vec<u8> {
 /// The style sheet of [`relayout_doc`] documents: a class per property that the incremental
 /// layout has to notice (text transforms, `white-space`, floats, `display: contents`, generated
 /// content, `attr()` in generated content, opacity, inline formatting, first-letter and
-/// first-line styles, `:lang()`), plus geometry that moves blocks around (margins, widths,
+/// first-line styles, `lang` attribute selectors), plus geometry that moves blocks around (margins, widths,
 /// positioning).
 pub const RELAYOUT_CSS: &str = "
 body { margin: 2px; line-height: 1.3; font-size: 14px }
@@ -1713,12 +1713,12 @@ li { margin: 0.5px 0 }
 .atl::after { content: \"/\" attr(lang) } .atm::marker { content: attr(title) \") \" }
 .big { font-size: 19px } .sm { font-size: 11.5px } .ls { letter-spacing: 1.5px }
 .ws { word-spacing: 3.25px } .ti { text-indent: 7.5px } .ctr { text-align: center }
-.jus { text-align: justify } .rtl { direction: rtl } .hy { hyphens: auto }
+.jus { text-align: justify } .rtl { direction: rtl } .hy { hyphens: none }
 .pad { padding: 2.5px 1px } .w { width: 60% } .nar { width: 47px } .mb { margin-bottom: 6.5px }
 .abs { position: absolute; top: 3px; left: 5px } .rel { position: relative; top: 1.5px }
 .flt::first-letter { font-size: 150%; float: left }
 .ul { text-decoration: underline } .sh { text-shadow: 1px 1px red }
-:lang(tr) { word-spacing: 2px } :lang(de) .up { letter-spacing: 1px } :lang(el) { color: navy }
+[lang|=tr] { word-spacing: 2px } [lang|=de] .up { letter-spacing: 1px } [lang|=el] { color: navy }
 [title] { margin-left: 1.5px }
 ";
 

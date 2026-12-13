@@ -705,6 +705,18 @@ mod tests {
     }
 
     #[test]
+    fn relayout_sheets_parse_without_dropping_rules() {
+        // A rule the parser drops tests nothing, silently.
+        for css in [
+            generate::RELAYOUT_CSS,
+            ".fln::first-line { letter-spacing: 2px }",
+        ] {
+            let sheet = lode_css::parse_stylesheet(css, lode_css::Origin::Author);
+            assert_eq!(sheet.diagnostics(), &[] as &[String], "{css}");
+        }
+    }
+
+    #[test]
     fn mutation_keeps_working() {
         let mut rng = Rng::new(3);
         let seed = b"<p class=a>hello <b>world</p><style>p{color:red}</style>".to_vec();
