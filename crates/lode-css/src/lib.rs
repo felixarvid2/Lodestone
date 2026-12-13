@@ -2902,7 +2902,8 @@ pub struct StyledDocument {
     pseudo: HashMap<(NodeId, PseudoElement), SharedStyle>,
     /// `::first-letter` styles by element: the style computed against the element, and the
     /// longhands the `::first-letter` rules declared (see [`StyledDocument::first_letter_style`]).
-    first_letter: HashMap<NodeId, FirstLetterEntry>,
+    /// Boxed: an entry holds two styles, and is moved whenever an element is restyled.
+    first_letter: HashMap<NodeId, Box<FirstLetterEntry>>,
     /// `::first-line` styles by element (see [`StyledDocument::first_line`]).
     first_line: HashMap<NodeId, ComputedStyle>,
     /// Elements with a matching `::first-line` rule that got a first-line style.
@@ -2950,7 +2951,7 @@ pub(crate) struct PseudoSet {
     before: Option<SharedStyle>,
     after: Option<SharedStyle>,
     marker: Option<SharedStyle>,
-    first_letter: Option<FirstLetterEntry>,
+    first_letter: Option<Box<FirstLetterEntry>>,
     selection: Option<SelectionStyle>,
 }
 
@@ -3072,11 +3073,11 @@ impl StyledDocument {
     ) {
         self.first_letter.insert(
             id,
-            FirstLetterEntry {
+            Box::new(FirstLetterEntry {
                 style,
                 in_first_line,
                 declared,
-            },
+            }),
         );
     }
     pub(crate) fn set_first_line(&mut self, id: NodeId, style: ComputedStyle, root: bool) {
