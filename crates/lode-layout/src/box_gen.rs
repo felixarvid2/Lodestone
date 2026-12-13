@@ -1135,7 +1135,7 @@ impl Builder<'_> {
     ) {
         out.push(Child::Inline(InlineItem::Text {
             node,
-            style: boxed_text_style(style, alpha),
+            style: shared_text_style(style, alpha),
             generated: None,
             first_line: self.first_line_text(parent, alpha),
         }));
@@ -1241,7 +1241,7 @@ impl Builder<'_> {
             }
             vec![Child::Inline(InlineItem::Text {
                 node: el,
-                style: boxed_text_style(ps, opacity),
+                style: shared_text_style(ps, opacity),
                 generated: Some(text.clone()),
                 first_line: self
                     .styles
@@ -1505,7 +1505,23 @@ fn boxed_inherit(style: &ComputedStyle) -> SharedStyle {
 /// The style of a text item: inherited from its element, with the accumulated inline opacity.
 #[inline(never)]
 pub(crate) fn boxed_text_style(style: &ComputedStyle, alpha: f32) -> SharedStyle {
-    let mut s = boxed_inherit(style);
+    SharedStyle::new(text_style(style, alpha))
+}
+
+/// [`boxed_text_style`] of a shared element style, derived from it (see
+/// [`SharedStyle::derived`]): the text items of an element whose style is kept across passes
+/// compare equal without a field comparison.
+#[inline(never)]
+fn shared_text_style(style: &SharedStyle, alpha: f32) -> SharedStyle {
+    // The key: this function, and the opacity bits.
+    const TEXT_STYLE: u64 = 1 << 32;
+    SharedStyle::derived(style, TEXT_STYLE | u64::from(alpha.to_bits()), |s| {
+        text_style(s, alpha)
+    })
+}
+
+fn text_style(style: &ComputedStyle, alpha: f32) -> ComputedStyle {
+    let mut s = ComputedStyle::inherit_from(style);
     s.opacity = alpha;
     s
 }
