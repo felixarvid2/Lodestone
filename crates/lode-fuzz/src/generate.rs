@@ -1720,6 +1720,20 @@ li { margin: 0.5px 0 }
 .ul { text-decoration: underline } .sh { text-shadow: 1px 1px red }
 [lang|=tr] { word-spacing: 2px } [lang|=de] .up { letter-spacing: 1px } [lang|=el] { color: navy }
 [title] { margin-left: 1.5px }
+.up + p { padding-left: 2px } .nw ~ span { font-size: 12px } .ib ~ p { display: inline }
+p:first-child { margin-top: 3px } li:nth-child(2n) { letter-spacing: 1px }
+p:nth-child(odd of .cap) { text-indent: 4px } span:last-child { font-weight: bold }
+:only-child { word-spacing: 1px } p:nth-last-of-type(2) { text-transform: uppercase }
+[data-k=b] { white-space: pre } [data-k] p { font-size: 12.5px } [title=tt] + p { width: 80% }
+#a { width: 70% } #b + * { margin-top: 4px } #a > p { text-align: center }
+:not(.up) > b { text-transform: capitalize } :is(.cap, .low) em { white-space: nowrap }
+[dir=rtl] p { text-align: end } li:first-of-type::marker { content: \"* \" }
+";
+
+/// Rules with `:has()` on tagged anchors, which the incremental restyle handles by restyling the
+/// anchors above a change: added to some [`relayout_doc`] documents only.
+pub const RELAYOUT_HAS_CSS: &str = "
+section:has(> .up) { width: 80% } div:has(.nw) { padding: 3px } ul:has(li.cnt) { margin: 4px }
 ";
 
 /// The classes [`RELAYOUT_CSS`] defines.
@@ -1800,6 +1814,12 @@ fn relayout_open(rng: &mut Rng, out: &mut String, tag: &str, langs: &[&str]) {
     if rng.chance(8) {
         out.push_str(" title=t");
     }
+    if rng.chance(5) {
+        out.push_str(rng.pick(&[" id=a", " id=b", " data-k=a", " data-k=b"]));
+    }
+    if rng.chance(5) {
+        out.push_str(rng.pick(&[" dir=auto", " dir=rtl", " dir=ltr"]));
+    }
     out.push('>');
 }
 
@@ -1815,6 +1835,9 @@ pub fn relayout_doc(rng: &mut Rng, langs: &[&str], greek: bool) -> String {
     // in some documents, so that most edits take the incremental paths.
     if rng.chance(15) {
         s.push_str(".fln::first-line { letter-spacing: 2px }");
+    }
+    if rng.chance(25) {
+        s.push_str(RELAYOUT_HAS_CSS);
     }
     s.push_str("</style><body");
     if rng.chance(30) {

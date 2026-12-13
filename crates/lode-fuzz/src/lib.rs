@@ -569,7 +569,7 @@ pub fn relayout_run(data: &[u8]) -> u64 {
                 }
                 let (tag, i, el) = *rng.pick(&els);
                 let name = format!("{tag}[{i}]");
-                match rng.below(12) {
+                match rng.below(14) {
                     0 | 1 => {
                         let class = generate::relayout_class(&mut rng);
                         d.set_attribute(el, "class", &class);
@@ -632,6 +632,25 @@ pub fn relayout_run(data: &[u8]) -> u64 {
                         let at = rng.below(kids.len() as u32 + 1) as usize;
                         if d.insert_before(parent, el, kids.get(at).copied()) {
                             ops.push(format!("{name}: move into {ptag}[{pi}] at {at}"));
+                        }
+                    }
+                    12 => {
+                        // Attributes that sibling, child and attribute selectors match on
+                        // (`#a + *`, `[data-k] p`), and `dir`, which `dir=auto` resolves from
+                        // the text.
+                        let attr = *rng.pick(&["id", "data-k", "dir"]);
+                        let values: &[&str] = if attr == "dir" {
+                            &["auto", "rtl", "ltr"]
+                        } else {
+                            &["a", "b"]
+                        };
+                        if rng.chance(25) {
+                            d.remove_attribute(el, attr);
+                            ops.push(format!("{name}: remove {attr}"));
+                        } else {
+                            let v = *rng.pick(values);
+                            d.set_attribute(el, attr, v);
+                            ops.push(format!("{name}.{attr} = {v:?}"));
                         }
                     }
                     _ => {
@@ -709,6 +728,7 @@ mod tests {
         // A rule the parser drops tests nothing, silently.
         for css in [
             generate::RELAYOUT_CSS,
+            generate::RELAYOUT_HAS_CSS,
             ".fln::first-line { letter-spacing: 2px }",
         ] {
             let sheet = lode_css::parse_stylesheet(css, lode_css::Origin::Author);
