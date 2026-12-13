@@ -204,6 +204,8 @@ fn layout_lines<T: TextSystem>(
             cache: engine.cache,
             atomics,
             fonts: vec![None; items.len() * 2],
+            features: vec![None; items.len() * 2],
+            spare: Vec::new(),
             shaping_open: Vec::new(),
             open: Vec::new(),
             carry: Vec::new(),
@@ -719,6 +721,10 @@ struct InlineContext<'a, T> {
     /// taken when placed on a line.
     atomics: Vec<Option<Box<PlacedAtomic>>>,
     fonts: Vec<Option<ItemFont>>,
+    /// The OpenType features of each item's style, by item index (see [`Self::item_features`]).
+    features: Vec<Option<Vec<([u8; 4], u32)>>>,
+    /// An emptied piece buffer for [`Self::shape_segment`] to reuse.
+    spare: Vec<Piece>,
     /// `Open` items whose `Close` has not been shaped yet (to size the end edge).
     shaping_open: Vec<usize>,
     /// `Open` items of the elements open at the end of the lines finished so far.
@@ -970,6 +976,20 @@ impl<T: TextSystem> InlineContext<'_, T> {
         f
     }
 
+    /// The OpenType features of `item`'s style (none without a style), computed once per item.
+    fn item_features(&mut self, item: usize) -> Vec<([u8; 4], u32)> {
+        if let Some(Some(f)) = self.features.get(item) {
+            return f.clone();
+        }
+        let f = self
+            .item_style(item)
+            .map_or_else(Vec::new, |s| s.font_features());
+        if let Some(slot) = self.features.get_mut(item) {
+            *slot = Some(f.clone());
+        }
+        f
+    }
+
     /// The decoration lines of one fragment with font `f` on `baseline`, whole px.
     fn decoration_lines(
         &self,
@@ -1177,7 +1197,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     Edge::None => {}
                 }
             }
-            line.extend(segment);
+            line.append(&mut segment);
+            self.spare = segment;
             line_width += full;
             pending_hyphen = shy_item;
             if mandatory {
@@ -1322,7 +1343,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
     fn shape_segment(&mut self, p: &Paragraph, range: Range<usize>, origin: f32) -> Vec<Piece> {
         let mut x = origin;
         let body_end = p.hang_start(range.start, range.end);
-        let mut pieces = Vec::new();
+        let mut pieces = std::mem::take(&mut self.spare);
+        pieces.clear();
         // Element edges, emitted in front of the first run starting at or after their offset.
         let marks: Vec<(usize, usize, bool)> = p
             .segment_marks(range.start, range.end)
@@ -1384,9 +1406,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     .map_or(((0.0, 0.0), TabSize::Count(8.0)), |s| {
                         ((s.letter_spacing, s.word_spacing), s.tab_size)
                     });
-                let features = self
-                    .item_style(run.item)
-                    .map_or_else(Vec::new, |s| s.font_features());
+                let features = self.item_features(run.item);
                 let tab_ctx = p.text[lo..hi]
                     .contains('\t')
                     .then(|| TabContext::new(self.text, f.font, f.size, spacing, &features));
@@ -1394,10 +1414,16 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 let mut at = lo;
                 while at < hi {
                     let (end, level) = self.level_span(at, hi);
-                    let slice = &p.text[at..end];
+                    // `slice.split_inclusive('\t')`, which is all of `slice` without a tab.
+                    let mut rest = &p.text[at..end];
                     let mut chunk_at = at;
                     at = end;
-                    for chunk in slice.split_inclusive('\t') {
+                    while !rest.is_empty() {
+                        let chunk = match tab_ctx.as_ref().and_then(|_| rest.find('\t')) {
+                            Some(i) => &rest[..=i],
+                            None => rest,
+                        };
+                        rest = &rest[chunk.len()..];
                         let body_at = chunk_at;
                         chunk_at += chunk.len();
                         let (body, is_tab) = match chunk.strip_suffix('\t') {
