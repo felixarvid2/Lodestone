@@ -708,3 +708,59 @@ fn credentials_do_not_follow_a_cross_origin_redirect() {
         assert!(!head.contains("token=1"), "{head}");
     }
 }
+
+#[test]
+fn connect_transport_preserves_methods_and_preflight_never_sends_or_stores_cookies() {
+    use lode_net::{CookieJar, CredentialsMode, Method, Origin};
+    let jar = CookieJar::new();
+    let client = HttpFetcher::new().with_cookie_jar(jar.clone());
+    for method in [
+        Method::Head,
+        Method::Options,
+        Method::Put,
+        Method::Patch,
+        Method::Delete,
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let uri = u(&format!("http://{}/test", listener.local_addr().unwrap()));
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_request_with_body(&mut stream);
+            respond(
+                &mut stream,
+                "200 OK",
+                &[("Set-Cookie", "server=value".into())],
+                b"",
+            );
+            request
+        });
+        let mut req = FetchRequest::new(uri.clone(), Destination::Connect);
+        jar.store_response(&uri, &["session=hidden"]);
+        req.method = method;
+        req.initiator = Some(Origin::of(&uri));
+        req.credentials = CredentialsMode::Omit;
+        if method == Method::Options {
+            req.cors_tainting = true;
+            req.headers
+                .push(("Access-Control-Request-Method".into(), "PUT".into()));
+        }
+        if matches!(method, Method::Put | Method::Delete | Method::Patch) {
+            req.body = Some(b"test".to_vec());
+            req.content_type = Some("text/plain".into());
+        }
+        client.fetch(&req, &CancelToken::new()).unwrap();
+        let (head, body) = server.join().unwrap();
+        assert!(
+            head.starts_with(&format!("{} /test HTTP/1.1", method.as_str())),
+            "{head}"
+        );
+        let lower = head.to_ascii_lowercase();
+        assert!(!lower.contains("cookie:"));
+        assert_eq!(body, req.body.unwrap_or_default());
+        if method == Method::Options {
+            assert!(lower.contains("access-control-request-method: put"));
+            assert!(lower.contains("origin: http://127.0.0.1:"));
+        }
+        assert_eq!(jar.len(), 1);
+    }
+}

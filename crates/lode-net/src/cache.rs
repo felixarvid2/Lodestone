@@ -898,6 +898,10 @@ impl<F: Fetcher> Fetcher for CachingFetcher<F> {
         if cancel.is_cancelled() {
             return Err(FetchError::Cancelled);
         }
+        // Safe methods without a cached representation must not invalidate a GET.
+        if matches!(req.method, Method::Options | Method::Head) {
+            return self.inner.fetch(req, cancel);
+        }
         if req.method != Method::Get {
             return self.fetch_unsafe(req, cancel);
         }

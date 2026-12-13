@@ -37,7 +37,7 @@
 //!
 //! - No shadow trees, no `composed` retargeting (`composedPath()` is the whole path), no
 //!   activation behaviour hooks (the host implements default actions), no `signal` option
-//!   (there is no `AbortController`), no `uncaught exception -> window.onerror` (a throwing
+//!   for listener removal, no `uncaught exception -> window.onerror` (a throwing
 //!   listener is reported to the host and dispatch goes on).
 //! - A node's path stops at its tree root; `window` is added only below a document node and
 //!   not for `load`, as in the standard.
@@ -465,7 +465,7 @@ fn add_options(v: Option<&JsValue>, ctx: &mut Context) -> JsResult<(bool, bool, 
         return Ok((false, false, false));
     };
     if let Some(o) = v.as_object() {
-        // `signal` is not read: there is no `AbortController` (see the module documentation).
+        // The signal option for addEventListener is not wired up yet.
         let capture = o.get(boa_engine::js_string!("capture"), ctx)?.to_boolean();
         let once = o.get(boa_engine::js_string!("once"), ctx)?.to_boolean();
         let passive = o.get(boa_engine::js_string!("passive"), ctx)?.to_boolean();

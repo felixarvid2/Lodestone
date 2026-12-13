@@ -1906,10 +1906,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   a failed check is a failed load (broken image, sheet not applied); an `@import` of such a sheet inherits the
   mode; without the attribute the load stays `no-cors`. A `file:` URL with `crossorigin` fails; `data:` passes.
   Loads of one URL in different modes are separate loads. `ResourceRequest::mode` tells the embedder the mode.
-  No preflight is needed: Lodestone sends only simple `GET` requests with headers it sets itself, and there
-  is no script to send anything else. There is no canvas, so tainting is not observable beyond the load
-  failure. Not done: `Access-Control-Expose-Headers` and the other response-header rules (no script reads
-  headers), `Timing-Allow-Origin`, `crossorigin` on `<link rel=icon>`, `<video>` / `<audio>` / `<script>`
+  The script Fetch adapter checks preflight at every cross-origin hop that needs one, enforces
+  `connect-src` and filters the response through `Access-Control-Expose-Headers`. The
+  supported request and response types are described in `docs/design/JS_GATE.md`.
+  Not done: `Timing-Allow-Origin`, `crossorigin` on `<link rel=icon>`, `<video>` / `<audio>` / `<script>`
   (not supported), `Cross-Origin-Resource-Policy` and the `Cross-Origin-*-Policy` headers, Private Network
   Access, a `crossorigin` change after load for stylesheets of an already collected page beyond the normal re-collection.
 - Referrer Policy: **Implemented, partial**. `lode_net::ReferrerPolicy` (the eight policies and an empty

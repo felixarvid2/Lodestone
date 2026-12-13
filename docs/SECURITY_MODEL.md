@@ -732,9 +732,9 @@ documents is not consulted, by design).
   from a cross-origin URL makes later hops send `Origin: null`; a redirect to a URL with credentials fails;
   `same-origin` mode fails cross-origin URLs and hops; a `cors` request without an initiator fails. Credentials
   mode `omit` (and `same-origin` towards another origin) sends and stores no cookies, on top of the cookie
-  jar's own third-party policy. Bounds: only two response headers are read and each value is capped at
-  `lode_net::cors::MAX_CORS_VALUE_BYTES` (1024 bytes, longer fails the check); no new request is made for a
-  check (no preflight: Lodestone sends only simple `GET` requests with headers it sets itself). A `file:`
+  jar's own third-party policy. The CORS origin and credentials checks cap each value at
+  `lode_net::cors::MAX_CORS_VALUE_BYTES` (1024 bytes). Script Fetch also checks preflight
+  and exposed headers as described below. A `file:`
   response never passes a CORS-enabled request. Fuzzed by `fuzz_redirects` (mode, credentials and random
   `Access-Control-Allow-*` headers).
 - Referrer Policy (`lode_net::referrer`): the default stays `strict-origin-when-cross-origin`. All eight
@@ -1429,6 +1429,21 @@ these facts:
   `'unsafe-inline'` is required and a nonce or hash source turns it off for every script (they
   are not evaluated yet). A block is reported once per page as `ResourceBlocked` with
   `Destination::Script`.
+- **Script Fetch.** Available to HTTP(S) documents with a transport. Opaque pages have no client.
+  Only HTTP(S) URLs without embedded credentials are accepted. Each hop is constrained by URL
+  policy, `connect-src` with `default-src` fallback and the embedder's resource policy.
+  Removing a CSP meta element cannot revoke restrictions already seen by a script.
+  The host controls framing, cookies, origin, referrer, authentication and proxy headers.
+  Non-simple cross-origin requests require a successful uncredentialed OPTIONS preflight.
+  The actual credentials mode governs wildcard grants. There is no preflight cache.
+  Cross-origin `no-cors` responses expose no status, URL, headers or body. CORS responses
+  expose only safelisted or explicitly allowed headers. Script can never read `Set-Cookie`.
+- **Fetch bounds.** Per page, 8 simultaneous requests, 256 total. Requests accept a string
+  body of at most 1 MiB. Responses are capped at 2 MiB after decompression. Script header
+  processing is limited to 128 pairs and 64 KiB. Workers return owned data to the realm.
+  `AbortController` cancels by request, `View::stop` cancels outstanding requests, and
+  replacing the page cancels its workers without resolving into the new realm. Network
+  errors reject with a generic TypeError. Script deadlines and job caps apply on delivery.
 - **Web storage.** Only a tuple origin can use `localStorage`, `sessionStorage` and the script
   cookie accessor. An opaque document, including HTML from the embedder or an error page,
   cannot access the base URL's data even in its first script. A DOMParser document has no

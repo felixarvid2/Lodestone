@@ -103,8 +103,12 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   Web origins get in-memory `localStorage` per engine and `sessionStorage` per view. Configure
   persistence and private storage with `Engine::with_web_storage`. `document.cookie` uses the
   transport's opt-in jar. HTML strings and error pages have opaque origins and no site data.
+  With a fetcher, HTTP(S) pages can call `fetch` with a URL or `Request`. The view handles
+  CSP, CORS, preflight, credentials and cancellation. Drive `View::pump` to settle promises.
+  `Response` supports status, filtered headers and UTF-8 text. `AbortController` and
+  `AbortSignal.timeout` can cancel requests.
   Not supported: external,
-  `async`, `defer` and module scripts, scripts in `<iframe>` and XHTML documents, `mouseover`-style and `input` / `change` events, `SubmitEvent`, `AbortSignal`,
+  `async`, `defer` and module scripts, scripts in `<iframe>` and XHTML documents, `mouseover`-style and `input` / `change` events, `SubmitEvent`,
   most DOM APIs, a sandbox (not a security boundary).
 - No sandbox. The engine runs in a single process.
 - Loads are synchronous. Input: wheel scrolling and pointer events (hover, `:hover` / `:active`,

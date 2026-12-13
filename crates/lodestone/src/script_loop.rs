@@ -147,13 +147,16 @@ impl ScriptHost {
             while !el.is_poisoned() {
                 if started >= MAX_TASKS_PER_PUMP || start.elapsed() >= TICK_BUDGET {
                     // Out of budget: is there anything left that is due?
-                    more_now =
-                        el.queued_tasks() > 0 || el.next_timer_due().is_some_and(|d| d <= el.now());
+                    more_now = self.fetch.as_ref().is_some_and(|f| f.has_ready())
+                        || el.queued_tasks() > 0
+                        || el.next_timer_due().is_some_and(|d| d <= el.now());
                     break;
                 }
-                let Some(report) = el.run_next_task() else {
-                    break;
+                let task = match self.fetch.as_ref().and_then(|f| f.next()) {
+                    Some(done) => el.deliver_fetch(done).ok(),
+                    None => el.run_next_task(),
                 };
+                let Some(report) = task else { break };
                 started += 1;
                 tick.ran = true;
                 note(el, report.result);

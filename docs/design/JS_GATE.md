@@ -417,10 +417,27 @@ local persistence. Private storage and session storage stay in memory.
 `document.cookie` reads and writes through the transport's `CookieJar`. The host checks
 the active page's origin and uses its current URL, including same-document URL changes.
 
+### Script Fetch
+
+`fetch(urlOrRequest, init)` returns a promise. `Request` accepts a URL or another request,
+method, mode, credentials, headers (record or pairs), a string body and an abort signal.
+The supported methods are GET, HEAD, POST, PUT, PATCH and DELETE. Headers are ASCII and
+the host reserves credential and protocol fields. `Response` exposes `status`, `ok`,
+`type`, `url`, `redirected`, `headers.get`, `bodyUsed` and a single-use UTF-8 `text()`.
+An HTTP error status resolves normally. A network or access failure rejects with TypeError.
+
+Requests use the view's HTTP(S) transport and worker pool, including in immediate mode.
+A worker wakes the view when a result arrives. Each completion runs inside the document
+lease as a bounded task and drains microtasks. `AbortController`, `AbortSignal.abort` and
+`AbortSignal.timeout` support cancellation, the abort event, `reason` and `throwIfAborted`.
+The embedding page must have a web origin. See the [security model](../SECURITY_MODEL.md)
+for limits. Streams, multipart bodies, JSON helpers, the full Headers interface, response
+construction, XMLHttpRequest and service workers remain unsupported.
+
 ### What does not exist
 
-`<script src>` fetching, `async` / `defer` ordering and modules, `AbortSignal` (so no `signal`
-option of `addEventListener`), `SubmitEvent`, `mouseover` / `mouseout` / `mouseenter` /
+`<script src>` fetching, `async` / `defer` ordering and modules, the `signal`
+option of `addEventListener`, `SubmitEvent`, `mouseover` / `mouseout` / `mouseenter` /
 `mouseleave` / `focusin` / `focusout` / `input` / `change` / `scroll` events, `wheel` and touch
 events, `DocumentFragment` and `template.content`, `Attr` and `attributes`,
 `parentElement`, `childNodes`, `children`, `lastChild`, `previousSibling`, `cloneNode`, `contains`,
@@ -429,7 +446,7 @@ events, `DocumentFragment` and `template.content`, `Attr` and `attributes`,
 `document.title`, named access on collections, `Object.keys` on collections,
 string timer handlers (they throw), `rejectionhandled` / `unhandledrejection` events, a full
 `console` (only `log`, `info`, `warn`, `error`, `debug`, without format
-specifiers), `fetch`, and any process or sandbox boundary. `features.toml`
+specifiers), and any process or sandbox boundary. `features.toml`
 lists JavaScript as "partial" (inline classic scripts behind an engine flag, off by default).
 
 ## Reproduce
