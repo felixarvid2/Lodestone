@@ -85,9 +85,34 @@ struct Placed {
 /// The bits of an absolute content origin (x, y).
 type OriginBits = (u32, u32);
 
+/// A multiplicative hash of the two words of a [`NodeId`] (the SipHash of `HashMap` costs more
+/// than the lookups it serves here). The keys are arena slots the engine hands out, not chosen
+/// by a page, and distinct slots differ in the low bits a table uses.
+#[derive(Default)]
+struct NodeHasher(u64);
+
+impl std::hash::Hasher for NodeHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(u64::from(b));
+        }
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(u64::from(n));
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type NodeMap<V> = HashMap<NodeId, V, std::hash::BuildHasherDefault<NodeHasher>>;
+
 #[derive(Default)]
 pub(crate) struct Store {
-    entries: HashMap<NodeId, Box<Entry>>,
+    entries: NodeMap<Box<Entry>>,
     bytes: usize,
     pub(crate) hits: u64,
 }
