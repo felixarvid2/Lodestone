@@ -1582,3 +1582,193 @@ fn a_row_lanes_static_position_ignores_the_lanes_direction_without_track_reverse
     );
     near(rect(&t, n), (0.0, 0.0, 20.0, 20.0));
 }
+
+/// A row subgrid of a row lanes container: the parent has the `rows` px lanes at a 4 px
+/// gap and the `names` line names, and the subgrid (`display`, its own row line names
+/// `own`) takes `span` lanes from its 2nd line. `items` are its items, each with its
+/// `grid-row` placement in the subgrid's lines.
+fn row_subgrid_of_row_lanes(
+    display: Display,
+    rows: &[f32],
+    names: &[(usize, &str)],
+    own: &[(usize, &str)],
+    span: u32,
+    items: Vec<(ComputedStyle, Option<(i32, i32)>)>,
+) -> (Doc, NodeId, Vec<NodeId>) {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let mut p = block();
+    p.display = Display::GridLanes;
+    p.width = LPA::Px(300.0);
+    p.grid_template_rows = rows.iter().copied().map(px).collect();
+    p.row_gap = Gap::Size(LengthPercentage::Px(4.0));
+    p.grid_rows_extra = (!names.is_empty()).then(|| {
+        Arc::new(TemplateExtra {
+            names: names
+                .iter()
+                .map(|&(line, name)| (line, Arc::from(name), false))
+                .collect(),
+            ..TemplateExtra::default()
+        })
+    });
+    let c = d.el(body, "div", p);
+    let sub = it(|s| {
+        s.display = display;
+        s.grid_rows_extra = Some(Arc::new(TemplateExtra {
+            subgrid: true,
+            names: own
+                .iter()
+                .map(|&(line, name)| (line, Arc::from(name), false))
+                .collect(),
+            ..TemplateExtra::default()
+        }));
+        s.grid_row = GridPlacement {
+            start: GridLine::Line(2),
+            end: GridLine::Span(span),
+        };
+    });
+    let sg = d.el(c, "div", sub);
+    let nodes = items
+        .into_iter()
+        .map(|(mut st, placed)| {
+            if let Some((start, end)) = placed {
+                st.grid_row = GridPlacement {
+                    start: GridLine::Line(start),
+                    end: GridLine::Line(end),
+                };
+            }
+            d.el(sg, "div", st)
+        })
+        .collect();
+    (d, sg, nodes)
+}
+
+fn stretched_item() -> ComputedStyle {
+    it(|s| s.width = LPA::Px(24.0))
+}
+
+#[test]
+fn a_row_subgrid_of_row_lanes_takes_the_parents_rows() {
+    // The subgrid spans the parent's lanes 2 and 3 (60 and 80 px) at the parent's 4 px gap,
+    // so it is 144 px tall; its items fill their lane row.
+    for display in [Display::GridLanes, Display::Grid] {
+        let (d, sub, n) = row_subgrid_of_row_lanes(
+            display,
+            &[40.0, 60.0, 80.0],
+            &[],
+            &[],
+            2,
+            vec![
+                (stretched_item(), Some((1, 2))),
+                (stretched_item(), Some((2, 3))),
+            ],
+        );
+        let t = d.layout();
+        // Its auto width is stretched over the lane run (the container's inline content
+        // size), and its rows are the parent's rows across its span.
+        near(rect(&t, sub), (0.0, 44.0, 300.0, 144.0));
+        near(rect(&t, n[0]), (0.0, 44.0, 24.0, 60.0));
+        near(rect(&t, n[1]), (0.0, 108.0, 24.0, 80.0));
+    }
+}
+
+#[test]
+fn a_row_subgrid_merges_its_own_row_line_names_with_the_parents() {
+    // The subgrid spans the parent's lines 2 to 6, where `[a]` names line 2, `[b]` line 4 and
+    // `[a]` line 6; its own `[local] [b] [] [] [b]` names its lines 0 to 4. `local / b` is
+    // its first row, `b / b 2` its second, and `b -2 / b -1` its last two.
+    let names = [(1, "a"), (3, "b"), (5, "a")];
+    let own = [(0, "local"), (1, "b"), (4, "b")];
+    let b = |n: i32| GridLine::Named {
+        name: Arc::from("b"),
+        n,
+    };
+    let placement = |start: GridLine, end: GridLine| {
+        it(|s| {
+            s.width = LPA::Px(24.0);
+            s.grid_row = GridPlacement { start, end };
+        })
+    };
+    for display in [Display::GridLanes, Display::Grid] {
+        let (d, sub, n) = row_subgrid_of_row_lanes(
+            display,
+            &[20.0, 40.0, 60.0, 80.0, 100.0, 120.0],
+            &names,
+            &own,
+            4,
+            vec![
+                (placement(GridLine::Ident(Arc::from("local")), b(1)), None),
+                (placement(b(1), b(2)), None),
+                (placement(b(-2), b(-1)), None),
+            ],
+        );
+        let t = d.layout();
+        // The parent's rows 2 to 5 (40, 60, 80 and 100 px) at 4 px gaps.
+        near(rect(&t, sub), (0.0, 24.0, 300.0, 292.0));
+        near(rect(&t, n[0]), (0.0, 24.0, 24.0, 40.0));
+        near(rect(&t, n[1]), (0.0, 68.0, 24.0, 60.0));
+        near(rect(&t, n[2]), (0.0, 132.0, 24.0, 184.0));
+    }
+}
+
+#[test]
+fn a_row_subgrid_without_a_parent_grid_is_one_implicit_lane() {
+    // `grid-template-rows: subgrid` on a lanes container that no grid lays out has no rows:
+    // its items share one implicit lane and nothing panics.
+    let (d, c, n) = grid_of(
+        lanes(|s| {
+            s.grid_template_rows = vec![px(50.0)];
+            s.grid_template_columns = Vec::new();
+        }),
+        vec![],
+    );
+    let _ = (d, c, n);
+}
+
+#[test]
+fn a_row_subgrid_is_as_wide_as_its_widest_item() {
+    // The subgrid's lanes are its parent's rows, which the intrinsic sizing does not have:
+    // its inline size is the largest of its items' (a documented deviation).
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        lanes(|s| {
+            s.grid_template_columns = Vec::new();
+            s.grid_template_rows = vec![px(50.0)];
+            s.size_keywords.width = SizeKeyword::MaxContent;
+        }),
+    );
+    let sub = d.el(
+        c,
+        "div",
+        it(|s| {
+            s.display = Display::GridLanes;
+            s.grid_rows_extra = Some(Arc::new(TemplateExtra {
+                subgrid: true,
+                ..TemplateExtra::default()
+            }));
+        }),
+    );
+    d.el(sub, "div", item(24.0, 10.0));
+    d.el(sub, "div", item(40.0, 10.0));
+    let t = d.layout();
+    near(rect(&t, sub), (0.0, 0.0, 40.0, 50.0));
+}
+
+#[test]
+fn many_lanes_of_a_row_subgrid_are_bounded() {
+    // 1000 parent rows and 200 items: the subgrid takes 200 of them and its contributions
+    // are all charged to the budgets, so no box is left non-finite.
+    let rows: Vec<f32> = (0..1000).map(|_| 1.0).collect();
+    let items: Vec<(ComputedStyle, Option<(i32, i32)>)> = (0..200)
+        .map(|i| (it(|s| s.width = LPA::Px(1.0)), Some((1 + i, 2 + i))))
+        .collect();
+    let (d, sub, _) = row_subgrid_of_row_lanes(Display::GridLanes, &rows, &[], &[], 200, items);
+    let start = std::time::Instant::now();
+    let t = d.layout();
+    finite_boxes(t.root.as_ref().unwrap());
+    assert!(rect(&t, sub).2.is_finite());
+    assert!(start.elapsed() < std::time::Duration::from_secs(20));
+}

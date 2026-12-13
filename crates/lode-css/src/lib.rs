@@ -2641,10 +2641,10 @@ impl ComputedStyle {
 
     /// Whether this is a `grid-lanes` container whose grid axis is the block axis (row
     /// lanes): the other way round from [`Self::is_column_lanes`]. A `grid-template-rows:
-    /// subgrid` row lanes container is not one yet (lane subgrids are not supported).
+    /// subgrid` row lanes container takes its parent's rows as its lanes (CSS Grid 3 §7.2.5);
+    /// without a parent grid it is laid out in one implicit lane.
     pub fn is_row_lanes(&self) -> bool {
         matches!(self.display, Display::GridLanes | Display::InlineGridLanes)
-            && self.grid_rows_extra.as_deref().is_none_or(|e| !e.subgrid)
             && !self.is_column_lanes()
     }
 

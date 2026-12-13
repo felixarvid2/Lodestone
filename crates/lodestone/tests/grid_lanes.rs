@@ -280,3 +280,27 @@ fn a_row_subgrid_of_a_column_lanes_container_is_sized_like_a_grid_parents() {
     // The 10 px item overflows the 0 px high subgrid and paints over its black background.
     assert_eq!(bounds(&lanes, RED), Some((20, 99, 0, 9)));
 }
+
+#[test]
+fn a_row_subgrid_takes_the_parents_rows() {
+    // `grid-template-rows: subgrid` on a lanes container takes the parent's rows as its
+    // lanes, at the parent's gap, exactly as on a `grid`; the items fill their rows.
+    let page = |display: &str| {
+        format!(
+            "<div style='display:grid-lanes;grid-template-rows:40px 60px;gap:4px;width:100px'>\
+             <div style='display:{display};grid-template-rows:subgrid;\
+             grid-row:1 / span 2'>\
+             <div style='width:20px;height:10px;background:#f00;grid-row:1'></div>\
+             <div style='width:20px;height:10px;background:#00f;grid-row:2'></div>\
+             </div></div>"
+        )
+    };
+    let lanes = render(&page("grid-lanes"), 200);
+    // The subgrid's rows are the parent's 40 and 60 px rows at a 4 px gap, so its second
+    // item starts at 44; a `grid` subgrid of the same parent renders the same.
+    let grid = render(&page("grid"), 200);
+    assert_eq!(bounds(&grid, RED), Some((0, 19, 0, 9)));
+    assert_eq!(bounds(&grid, BLUE), Some((0, 19, 44, 53)));
+    assert_eq!(bounds(&lanes, RED), Some((0, 19, 0, 9)));
+    assert_eq!(bounds(&lanes, BLUE), Some((0, 19, 44, 53)));
+}

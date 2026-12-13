@@ -2023,12 +2023,17 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   `repeat(<integer>, <line-names>)` in a subgrid template is still invalid at parse
   time (5d-4c and 5d-4d stay open); those declarations fall back to plain grid items,
   which happens to render like the reference.
-- [ ] Follow-ups from wave 40, part 5d-4c: a lanes container as a row subgrid
+- [x] Follow-ups from wave 40, part 5d-4c: a lanes container as a row subgrid
   (`grid-template-rows: subgrid` on `display: grid-lanes` inside a grid or a lanes
   container): the lanes are the parent's rows across its span, at the parent's gap, with
   the merged line names, and its items contribute to the parent's rows per track (§11.5
   through the subgrid). Targets
   `grid-lanes-subgridded-to-grid-lanes/line-names/row-line-names-004`.
+  Done (wave 58): `is_row_lanes` accepts a subgrid rows template; `layout_row_lanes`
+  takes the parent's rows (at the parent's gap, merged line names) from the subgrid
+  context and lays a row subgrid item out again with them (also a `grid` item of a row
+  lanes container, which the reference of the target uses), stretched over its lane run;
+  its items contribute to the lanes per track. `BASELINE` 830 -> 831.
 - [ ] Follow-ups from wave 40, part 5d-4d: `repeat(auto-fill, ...)` / `repeat(auto-fit,
   ...)` with intrinsic lane sizes in a lanes container: the number of repetitions that fit
   a definite size from the items' content. Targets

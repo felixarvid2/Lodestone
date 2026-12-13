@@ -1065,7 +1065,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   module doc (`align-items: baseline` shares first baselines per start row, `last baseline` and `justify-*: baseline` are invalid, overflow alignment is unsafe, no `fit-content()`, and no masonry
   (row `grid-lanes` lays out as a block container for now); an item's intrinsic `height` keyword keeps its content
   block size instead of a stretched one; a row subgrid's items take no part in its start row's first-baseline group, and a subgrid
-  outside a grid parent (or a row subgrid of a row lanes container) is a plain grid; auto repeats need fixed sizes and count once without a definite size;
+  outside a grid parent is a plain grid; a row subgrid of a row lanes container takes the parent's rows as its lanes; auto repeats need fixed sizes and count once without a definite size;
   `span <name>` without a definite other side counts plain tracks). Caps: 1000 template tracks and line names,
   1000 area rows / columns / names, line numbers clamped to ±10 000, 10 000 tracks per axis, 4 000 000 work units,
   see SECURITY_MODEL.md.

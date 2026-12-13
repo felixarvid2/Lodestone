@@ -83,7 +83,12 @@
 //! smallest over its lanes), and `align-items` / `align-self` align it in its rows, where
 //! `stretch` grows an auto height over them and `baseline` shares the first baseline of its
 //! start lane ([`row_lanes_baselines`]), which shifts the item down by the largest baseline
-//! offset of the lane. The intrinsic inline size is the widest lane run.
+//! offset of the lane. The intrinsic inline size is the widest lane run. A row subgrid
+//! (`grid-template-rows: subgrid`, on a `grid-lanes` or a `grid` item) takes the parent's
+//! rows as its lanes, at the parent's gap, with the merged line names, and its items
+//! contribute to the parent's rows per track (§11.5 through the subgrid); it is laid out
+//! again once those rows are sized ([`BlockLayout::lanes_subgrid_context`]), and its auto
+//! inline size is stretched over its lane run like a grid item's (`stretch`).
 //!
 //! Deviations (each deliberate and bounded):
 //! - `justify-content` / `align-content`: `left` / `right` and the `safe` / `unsafe` keywords
@@ -109,8 +114,10 @@
 //!   last item reaches the furthest last item of any lane *in the fill direction*, so
 //!   `fill-reverse` mirrors it rather than the "lowest bottom edge" of the draft (which
 //!   predates a reversed fill); in row lanes the last item reaches the container's inline
-//!   content size, like the end of the lane. A subgrid item of a row lanes container keeps
-//!   its measured block size (it would need its parent's tracks to be laid out again).
+//!   content size, like the end of the lane. A column subgrid item of a row lanes container
+//!   keeps its measured block size (the lanes have no parent columns to take), and a row
+//!   subgrid's inline size in the intrinsic sizing is the largest of its items' (its lanes
+//!   are the parent's rows, which the intrinsic sizing does not have).
 //! - `fit-content()` is invalid at parse time, so it never reaches layout. In row lanes
 //!   (the grid axis is the block axis, [`BlockLayout::layout_row_lanes`]) an item's auto
 //!   width is its shrink-to-fit width (never stretched in the stacking axis), a run ties
@@ -138,9 +145,11 @@
 //!   contribute to the parent's rows. Implicit tracks in the subgridded axis are sized by the
 //!   subgrid's own `grid-auto-*`. A row subgrid of a column lanes container takes the
 //!   lanes' stacking row as its tracks, sized from its own items in that row
-//!   ([`BlockLayout::lanes_subgrid_row`]). A subgrid whose parent is not a grid container
-//!   (or a row subgrid of a row lanes container) is laid out as a plain grid with auto
-//!   tracks. `grid-template-areas` on a subgrid adds line names to its own lines (its areas
+//!   ([`BlockLayout::lanes_subgrid_row`]); a row subgrid of a row lanes container takes
+//!   the parent's rows in the same way. A subgrid whose parent is not a grid container is
+//!   laid out as a plain grid with auto tracks (a row subgrid of a row lanes container in
+//!   one implicit lane). `grid-template-areas` on a subgrid adds line names to its own
+//!   lines (its areas
 //!   add no tracks, so a name past its tracks is dropped). Items of a row subgrid take no
 //!   part in its start rows' first-baseline sharing group.
 //! - `span <name>` with no definite opposite side counts plain tracks (`span <n>`). A name that
@@ -487,14 +496,17 @@ fn is_column_subgrid(node: &BoxNode) -> bool {
             .is_some_and(|e| e.subgrid)
 }
 
-/// Whether `node` takes the parent's rows (`grid-template-rows: subgrid`, CSS Grid 2 §7.2.5).
+/// Whether `node` takes the parent's rows (`grid-template-rows: subgrid`, CSS Grid 2 §7.2.5,
+/// also on a `grid-lanes` container, whose lanes are then the parent's rows).
 fn is_row_subgrid(node: &BoxNode) -> bool {
-    matches!(node.style.display, Display::Grid | Display::InlineGrid)
-        && node
-            .style
-            .grid_rows_extra
-            .as_deref()
-            .is_some_and(|e| e.subgrid)
+    matches!(
+        node.style.display,
+        Display::Grid | Display::InlineGrid | Display::GridLanes | Display::InlineGridLanes
+    ) && node
+        .style
+        .grid_rows_extra
+        .as_deref()
+        .is_some_and(|e| e.subgrid)
 }
 
 /// `c` with the subgrid's own edge `e` added to every size (the edge sits on the track the
@@ -2909,13 +2921,27 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 .max_height
                 .map(|m| non_negative(m).max(area.min_height)))
             .or((area.min_height > 0.0).then_some(area.min_height));
-        let row_t = axis_template(
-            &cs.grid_template_rows,
-            cs.grid_rows_extra.as_deref(),
-            cs.grid_template_areas.as_deref().map(|a| (a, false)),
-            row_avail,
-            row_gap,
-        );
+        // A row subgrid takes the parent's rows as its lanes, at the parent's gap, with the
+        // merged line names (CSS Grid 3 §7.2.5, §9); its own `row-gap` is ignored, and
+        // without a parent grid it has no explicit rows (one implicit lane).
+        let sub = self.subgrid_context(container);
+        let row_axis = sub.as_ref().and_then(|s| s.rows.clone());
+        let areas = cs.grid_template_areas.as_deref();
+        let row_t = match &row_axis {
+            Some(axis) => subgrid_template(
+                axis,
+                cs.grid_rows_extra.as_deref(),
+                areas.map(|a| (a, false)),
+            ),
+            None => axis_template(
+                &cs.grid_template_rows,
+                cs.grid_rows_extra.as_deref(),
+                areas.map(|a| (a, false)),
+                row_avail,
+                row_gap,
+            ),
+        };
+        let row_gap = row_axis.as_ref().map_or(row_gap, |a| a.gap);
         // The inline axis has no tracks: every item starts in its only implicit column. Rows are
         // the major axis of the placement, so the items cycle through the lanes in order.
         let col_lines = AxisLines::new(1);
@@ -2958,9 +2984,24 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 )
             })
             .collect();
+        let env = SubgridEnv {
+            col_lines: &col_lines,
+            row_lines: &row_t.lines,
+            lead: (0, plan.lead_rows),
+            gaps: (col_gap, row_gap),
+            rtl,
+        };
+        let mut budget = MAX_SUBGRID_ITEMS;
         let mut row_items = Vec::with_capacity(items.len());
         for it in &mut items {
-            it.justify = AlignItems::Start;
+            // An item's auto width is its shrink-to-fit width, never the container's (the
+            // stacking axis has no tracks). A row subgrid stretches over its lane run like
+            // a grid item instead, so its own tracks fill it (its rows are the parent's).
+            it.justify = if is_row_subgrid(it.node) {
+                it.justify
+            } else {
+                AlignItems::Start
+            };
             it.width = used_width(it, cbw);
             let (size, m) = self.measure_auto(it.node, it.width, cbw, None);
             it.natural = non_negative(size.height);
@@ -2978,11 +3019,22 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                         .map_or_else(|| finite(size.border_bottom), finite),
                 );
             }
-            row_items.push(SItem {
-                start: it.area.row,
-                span: it.area.rows,
-                c: it.row,
-            });
+            // A row subgrid contributes its own items to these lanes per track (§9, §11.5
+            // through the subgrid) at its used inline size, instead of its whole height.
+            if is_row_subgrid(it.node) {
+                let inner = self.subgrid_row_items(it, it.width, None, &env, 0, &mut budget);
+                row_items.extend(inner.into_iter().map(|(start, span, c)| SItem {
+                    start,
+                    span,
+                    c,
+                }));
+            } else {
+                row_items.push(SItem {
+                    start: it.area.row,
+                    span: it.area.rows,
+                    c: it.row,
+                });
+            }
         }
         row_lanes_baselines(&mut items, &mut row_items);
         let stretch = stretches_rows(cs);
@@ -3041,7 +3093,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // `dense` compares the total used size of the lanes' tracks, which is the same in
         // either direction, so it gets the sizes in logical lane order even in `track-reverse`.
         let mut logical_sizes: Vec<f32> = Vec::new();
-        if dir.track_reverse && dense {
+        if dir.track_reverse {
             logical_sizes = row_sizes.clone();
             logical_sizes.reverse();
         }
@@ -3050,12 +3102,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         } else {
             &row_sizes
         };
-        let row_pos = distributed_offsets(
-            &row_sizes,
-            row_gap,
-            distribute_of_align(cs.align_content),
-            height,
-        );
+        // A subgrid's rows are the parent's tracks, which `align-content` does not move: it
+        // distributes only its own tracks, so they pack at the block start.
+        let row_pos = match &row_axis {
+            Some(_) => offsets(&row_sizes, row_gap).0,
+            None => distributed_offsets(
+                &row_sizes,
+                row_gap,
+                distribute_of_align(cs.align_content),
+                height,
+            ),
+        };
         let mut running = vec![0.0f32; lanes];
         let mut windows: Vec<f32> = Vec::new();
         let mut cursor = 0usize;
@@ -3076,6 +3133,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // The stacking position and the outer (margin box) inline size of every item, from the
         // fill start.
         let mut tops: Vec<(f32, f32)> = Vec::with_capacity(items.len());
+        // The logical lane start of every item, for the subgrid context of its rows
+        // (`track-reverse` places it at the other end of the lanes axis).
+        let mut bases: Vec<usize> = Vec::with_capacity(items.len());
         let child_cb = ContainingBlock {
             x: area.x,
             width: cbw,
@@ -3146,6 +3206,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             if !moved && !definite {
                 cursor = normal + span;
             }
+            bases.push(start);
             let end = finite(top + outer);
             // A normally placed item at or after its lane's running position simply moves the
             // lane along; otherwise it leaves a new opening behind it (the space between the
@@ -3255,7 +3316,25 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 left: it.margins[3].unwrap_or(0.0),
             };
             let y = finite(area.y + ry + oy);
-            let mut m = self.grid_final_item(it, forced, cbw, None, false);
+            // A row subgrid takes the parent's rows as its lanes, which its own layout needs
+            // now that they are sized: it is laid out again with them.
+            let ctx = self.lanes_subgrid_context(
+                it,
+                bases[i],
+                if dir.track_reverse {
+                    &logical_sizes
+                } else {
+                    &row_sizes
+                },
+                row_gap,
+                &row_t.lines,
+                plan.lead_rows,
+                rtl,
+                dir.track_reverse,
+            );
+            let subgrid = ctx.is_some();
+            let mut m =
+                self.with_subgrid(ctx, || self.grid_final_item(it, forced, cbw, None, subgrid));
             let old = m.layout.dimensions.margin;
             let (dx, dy) = (x + margin.left - old.left, y - old.top);
             translate(&mut m.layout, dx, dy);
@@ -3612,27 +3691,32 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         env: &SubgridEnv<'_>,
     ) -> Option<SubgridContext> {
         let st = &it.node.style;
-        if !matches!(st.display, Display::Grid | Display::InlineGrid) {
+        // A `grid-lanes` container only takes the parent's rows: its columns are its own.
+        let lanes = matches!(st.display, Display::GridLanes | Display::InlineGridLanes);
+        if !lanes && !matches!(st.display, Display::Grid | Display::InlineGrid) {
             return None;
         }
         let child_rtl = st.direction == lode_css::Direction::Rtl;
-        let columns = st
-            .grid_columns_extra
-            .as_deref()
-            .filter(|e| e.subgrid)
-            .map(|_| {
-                let (edges, flip) = subgrid_edges(it, true, child_rtl, env.rtl);
-                subgrid_axis(
-                    col_sizes,
-                    it.area.col,
-                    it.area.cols,
-                    env.gaps.0,
-                    env.col_lines,
-                    env.lead.0,
-                    edges,
-                    flip,
-                )
-            });
+        let columns = if lanes {
+            None
+        } else {
+            st.grid_columns_extra
+                .as_deref()
+                .filter(|e| e.subgrid)
+                .map(|_| {
+                    let (edges, flip) = subgrid_edges(it, true, child_rtl, env.rtl);
+                    subgrid_axis(
+                        col_sizes,
+                        it.area.col,
+                        it.area.cols,
+                        env.gaps.0,
+                        env.col_lines,
+                        env.lead.0,
+                        edges,
+                        flip,
+                    )
+                })
+        };
         let rows = row_sizes
             .filter(|_| st.grid_rows_extra.as_deref().is_some_and(|e| e.subgrid))
             .map(|rows| {
@@ -3655,6 +3739,44 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             node: std::ptr::from_ref(it.node) as usize,
             columns,
             rows,
+        })
+    }
+
+    /// The subgrid context of the item `it` of a row lanes container whose logical lane is
+    /// `start`: its rows are the parent's lanes across its span, at the parent's gap, with the
+    /// merged line names (CSS Grid 3 §7.2.5, §9). `sizes` is the parent's lanes in its own
+    /// (logical) order; `track_reverse` runs them from the block end, so the subgrid's rows
+    /// run the other way in its own block direction.
+    #[allow(clippy::too_many_arguments)]
+    fn lanes_subgrid_context(
+        &self,
+        it: &GItem<'_>,
+        start: usize,
+        sizes: &[f32],
+        gap: f32,
+        lines: &AxisLines,
+        lead: usize,
+        rtl: bool,
+        track_reverse: bool,
+    ) -> Option<SubgridContext> {
+        let st = &it.node.style;
+        st.grid_rows_extra.as_deref().filter(|e| e.subgrid)?;
+        let child_rtl = st.direction == lode_css::Direction::Rtl;
+        let (edges, _) = subgrid_edges(it, false, child_rtl, rtl);
+        let rows = subgrid_axis(
+            sizes,
+            start,
+            it.area.rows,
+            gap,
+            lines,
+            lead,
+            edges,
+            track_reverse,
+        );
+        Some(SubgridContext {
+            node: std::ptr::from_ref(it.node) as usize,
+            columns: None,
+            rows: Some(rows),
         })
     }
 
@@ -3848,7 +3970,16 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let mut budget = MAX_SUBGRID_ITEMS;
         for it in items {
             if is_row_subgrid(it.node) {
-                let inner = self.subgrid_row_items(it, col_sizes, col_pos, env, 0, &mut budget);
+                let (_, area_w) = extent(col_sizes, col_pos, it.area.col, it.area.cols);
+                let content_w = non_negative(area_w - it.ph);
+                let inner = self.subgrid_row_items(
+                    it,
+                    content_w,
+                    Some((col_sizes, col_pos)),
+                    env,
+                    0,
+                    &mut budget,
+                );
                 out.extend(
                     inner
                         .into_iter()
@@ -3878,7 +4009,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         env: &SubgridEnv<'_>,
         budget: &mut usize,
     ) {
-        let inner = self.subgrid_row_items(it, col_sizes, col_pos, env, 0, budget);
+        let (_, area_w) = extent(col_sizes, col_pos, it.area.col, it.area.cols);
+        let content_w = non_negative(area_w - it.ph);
+        let inner =
+            self.subgrid_row_items(it, content_w, Some((col_sizes, col_pos)), env, 0, budget);
         let base = it.area.row;
         let span = it.area.rows.max(1);
         let items: Vec<SItem> = inner
@@ -3910,14 +4044,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// (§11.5 through the subgrid) instead of as one whole intrinsic height. Returns (start,
     /// span, contribution) in the parent's rows, including the subgrid's own block-start and
     /// block-end edges on the first and last row they sit on. The subgrid's own columns are
-    /// sized so its items are measured at their used widths. `depth` bounds nested row
-    /// subgrids and `budget` the items looked at.
+    /// sized so its items are measured at their used widths: `content_w` is the subgrid's
+    /// content width, and `cols` the parent's sized columns when the parent is a grid (the
+    /// subgrid's own columns then take them if they are a subgrid too; a row lanes parent
+    /// has no columns to take). `depth` bounds nested row subgrids and `budget` the items
+    /// looked at.
     #[inline(never)]
     fn subgrid_row_items(
         &self,
         it: &GItem<'_>,
-        col_sizes: &[f32],
-        col_pos: &[f32],
+        content_w: f32,
+        cols: Option<(&[f32], &[f32])>,
         env: &SubgridEnv<'_>,
         depth: usize,
         budget: &mut usize,
@@ -3943,14 +4080,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             st.grid_rows_extra.as_deref(),
             areas.map(|a| (a, false)),
         );
-        // The subgrid's items are measured at their used widths, so its own grid area's width
-        // is taken from the parent's columns (which are sized) and its columns are sized
-        // against it, exactly as the parent sized them.
-        // The subgrid's own content width (its edges are not part of its tracks), which is
-        // what its columns are sized against.
-        let (_, area_w) = extent(col_sizes, col_pos, it.area.col, it.area.cols);
-        let content_w = non_negative(area_w - it.ph);
-        let sub_ctx = self.item_subgrid_context(it, col_sizes, None, env);
+        // The subgrid's items are measured at their used widths, so its columns are sized
+        // against its content width exactly as the parent sizes them.
+        let sub_ctx =
+            cols.and_then(|(sizes, pos)| self.item_subgrid_context(it, sizes, Some(pos), env));
         let col_axis = sub_ctx.as_ref().and_then(|c| c.columns.as_ref());
         let col_gap = col_axis.map_or_else(|| gap_px(st.column_gap, Some(content_w)), |a| a.gap);
         let col_t = match col_axis {
@@ -4043,7 +4176,16 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let (_, item_w) = extent(&cols, &col_pos, item.area.col, item.area.cols);
             item.width = used_width(item, item_w);
             let c = if is_row_subgrid(item.node) {
-                self.subgrid_row_items(item, &cols, &col_pos, &inner_env, depth + 1, budget)
+                let (_, item_w) = extent(&cols, &col_pos, item.area.col, item.area.cols);
+                let content_w = non_negative(item_w - item.ph);
+                self.subgrid_row_items(
+                    item,
+                    content_w,
+                    Some((&cols, &col_pos)),
+                    &inner_env,
+                    depth + 1,
+                    budget,
+                )
             } else {
                 // An item that is itself a column subgrid takes the subgrid's columns, as it
                 // would when the subgrid is laid out.
@@ -4314,6 +4456,25 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // `grid-row` starts are honoured; sizing ignores `fit-tolerance` and does not cycle the
         // items through the lanes as placement does, a documented deviation).
         if cs.is_row_lanes() {
+            // A row subgrid's lanes are its parent's rows, which the intrinsic sizing does
+            // not have: its items are in separate lanes, so its inline size is the largest
+            // of their contributions (a documented deviation: items of one lane of a row
+            // subgrid do not add up).
+            if cs.grid_rows_extra.as_deref().is_some_and(|e| e.subgrid) {
+                let mut min = 0.0f32;
+                let mut max = 0.0f32;
+                for node in &ordered {
+                    let st = &node.style;
+                    let ph = horizontal_edges(st, 0.0);
+                    let m = resolve_margin(st.margin.left, 0.0).unwrap_or(0.0)
+                        + resolve_margin(st.margin.right, 0.0).unwrap_or(0.0);
+                    let intr = self.content_intrinsic(node);
+                    let c = column_contribution(st, intr, ph, m);
+                    min = min.max(c.min_content);
+                    max = max.max(c.max_content);
+                }
+                return Intrinsic::new(non_negative(min), non_negative(max).max(non_negative(min)));
+            }
             let lanes = row_t.tracks.len().max(1);
             let mut running = vec![0.0f32; lanes];
             let mut windows: Vec<f32> = Vec::new();
