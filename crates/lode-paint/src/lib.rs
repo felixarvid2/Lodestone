@@ -1921,6 +1921,15 @@ fn paint_head<'a>(
     (images, frames): (&BackgroundImages, &FrameMap),
     canvas: Option<Rect>,
 ) {
+    // The inline content step paints only the outline and opens only the overflow clip: most
+    // boxes have neither.
+    if phase == Phase::Inline
+        && b.style.outline_style == BorderStyle::None
+        && !b.style.overflow_x.clips()
+        && !b.style.overflow_y.clips()
+    {
+        return;
+    }
     // The box model in document px: the content rectangle at its position, the rest derived.
     let dims = lode_layout::placed(b, frame);
     let rect = dims.border_box();
@@ -2329,6 +2338,19 @@ fn paint_backgrounds(
     images: &BackgroundImages,
     (dims, rect, radii): (&lode_layout::Dimensions, Rect, CornerRadii),
 ) {
+    // Nothing to paint (the common case): a transparent colour, no gradient and no loaded
+    // `url()` image. Every layer below would come out empty.
+    if b.style.background_color.is_transparent()
+        && b.style.background_image.is_empty()
+        && !b
+            .style
+            .background_urls
+            .iter()
+            .flatten()
+            .any(|url| images.contains_key(url))
+    {
+        return;
+    }
     let boxes = BackgroundBoxes::of(dims, rect, radii);
     // A `local` layer of a scroll container is painted in the scrollable area, not under
     // the border (CSS Backgrounds 3 §3.10): its painting area is cut to the padding box.
