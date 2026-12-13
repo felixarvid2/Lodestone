@@ -89,8 +89,8 @@ pub(crate) fn apply_ellipsis<T: TextSystem>(
                     while !f.text.is_char_boundary(cut) {
                         cut -= 1;
                     }
-                    f.text.truncate(cut);
-                    f.glyphs.truncate(n);
+                    f.text = f.text[..cut].into();
+                    f.glyphs = f.glyphs[..n].into();
                     f.width = finite(width);
                     break;
                 }
@@ -123,7 +123,7 @@ pub(crate) fn apply_ellipsis<T: TextSystem>(
     }
     fragments.push(TextFragment {
         node,
-        text: "\u{2026}".to_string(),
+        text: "\u{2026}".into(),
         font,
         font_size: size,
         color: style.color,
@@ -131,7 +131,7 @@ pub(crate) fn apply_ellipsis<T: TextSystem>(
             x: end,
             y: baseline,
         },
-        glyphs: run.glyphs,
+        glyphs: run.glyphs.into(),
         width: run.width,
         decorations: Vec::new(),
         shadows: style.text_shadow.clone(),
@@ -228,19 +228,24 @@ fn apply_ellipsis_rtl<T: TextSystem>(
                 while !f.text.is_char_boundary(cut) {
                     cut -= 1;
                 }
-                f.text.truncate(cut);
+                f.text = f.text[..cut].into();
+                f.glyphs = f.glyphs[n..].into();
             } else {
                 let mut cut = (f.glyphs[n].cluster as usize).min(f.text.len());
                 while !f.text.is_char_boundary(cut) {
                     cut -= 1;
                 }
-                f.text.drain(..cut);
+                f.text = f.text[cut..].into();
                 let cut = u32::try_from(cut).unwrap_or(u32::MAX);
-                for g in &mut f.glyphs[n..] {
-                    g.cluster = g.cluster.saturating_sub(cut);
-                }
+                f.glyphs = f.glyphs[n..]
+                    .iter()
+                    .map(|g| {
+                        let mut g = *g;
+                        g.cluster = g.cluster.saturating_sub(cut);
+                        g
+                    })
+                    .collect();
             }
-            f.glyphs.drain(..n);
             f.width = non_negative(finite(f.origin.x + f.width - x));
             f.origin.x = x;
         }
@@ -267,7 +272,7 @@ fn apply_ellipsis_rtl<T: TextSystem>(
     }
     fragments.push(TextFragment {
         node,
-        text: "\u{2026}".to_string(),
+        text: "\u{2026}".into(),
         font,
         font_size: size,
         color: style.color,
@@ -275,7 +280,7 @@ fn apply_ellipsis_rtl<T: TextSystem>(
             x: finite(start - run.width),
             y: baseline,
         },
-        glyphs: run.glyphs,
+        glyphs: run.glyphs.into(),
         width: run.width,
         decorations: Vec::new(),
         shadows: style.text_shadow.clone(),

@@ -211,16 +211,18 @@ pub struct DecorationLine {
 pub struct TextFragment {
     /// The text node the run came from.
     pub node: NodeId,
-    /// The (whitespace-processed) text of this fragment, for tests and diagnostics.
-    pub text: String,
+    /// The (whitespace-processed) text of this fragment, for tests and diagnostics. Shared:
+    /// a reused block's fragments share it with the cached copy.
+    pub text: std::sync::Arc<str>,
     pub font: FontId,
     pub font_size: f32,
     pub color: Color,
     /// Pen start on the baseline, relative to the content-box origin of the box that holds the
     /// line.
     pub origin: Point,
-    /// Glyphs; positions are relative to `origin` by accumulating `x_advance`.
-    pub glyphs: Vec<ShapedGlyph>,
+    /// Glyphs; positions are relative to `origin` by accumulating `x_advance`. Shared like
+    /// `text`.
+    pub glyphs: std::sync::Arc<[ShapedGlyph]>,
     pub width: f32,
     /// Text decoration lines in effect for this fragment (propagated from ancestors per CSS
     /// Text Decoration 3), positioned from the fragment's own font. Position and thickness

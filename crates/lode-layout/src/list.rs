@@ -208,7 +208,7 @@ pub(crate) fn place_marker<T: TextSystem>(
             let width = non_negative(shaped.width);
             Some(ListMarker::Text(TextFragment {
                 node: node?,
-                text: s.clone(),
+                text: s.as_str().into(),
                 font,
                 font_size: size,
                 color: style.color,
@@ -216,7 +216,7 @@ pub(crate) fn place_marker<T: TextSystem>(
                     x: finite(if rtl { content_x } else { content_x - width }),
                     y: finite(baseline),
                 },
-                glyphs: shaped.glyphs,
+                glyphs: shaped.glyphs.into(),
                 width,
                 decorations: Vec::new(),
                 shadows: style.text_shadow.clone(),

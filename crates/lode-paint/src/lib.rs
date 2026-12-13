@@ -441,7 +441,7 @@ pub enum DisplayItem {
         font: FontId,
         font_size: f32,
         color: Color,
-        glyphs: Vec<ShapedGlyph>,
+        glyphs: std::sync::Arc<[ShapedGlyph]>,
         skew: f32,
     },
     /// One `text-shadow` layer of a text fragment (CSS Text Decoration 3 §4.1): the glyphs of
@@ -454,7 +454,7 @@ pub enum DisplayItem {
         origin: Point,
         font: FontId,
         font_size: f32,
-        glyphs: Vec<ShapedGlyph>,
+        glyphs: std::sync::Arc<[ShapedGlyph]>,
         lines: Vec<Rect>,
         color: Color,
         offset: Point,
@@ -3230,7 +3230,7 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
                     font: m.font,
                     font_size: m.font_size,
                     color,
-                    glyphs: m.glyphs.clone(),
+                    glyphs: m.glyphs.as_slice().into(),
                     skew: 0.0,
                 },
                 Extent::of(
@@ -7170,14 +7170,14 @@ mod tests {
             font_size: 16.0,
             color: Color::BLACK,
             origin: Point { x: 5.0, y: 20.0 },
-            glyphs: vec![ShapedGlyph {
+            glyphs: std::sync::Arc::new([ShapedGlyph {
                 font: FontId(0),
                 glyph_id: 1,
                 cluster: 0,
                 x_advance: 8.0,
                 x_offset: 0.0,
                 y_offset: 0.0,
-            }],
+            }]),
             width: 8.0,
             shadows: vec![],
             decorations: vec![],
@@ -7725,7 +7725,7 @@ mod tests {
             font,
             font_size: 32.0,
             color: Color::BLACK,
-            glyphs: run.glyphs,
+            glyphs: run.glyphs.into(),
             skew: 0.0,
         }]);
         let img = rasterize(&l, &f, 200, 100, 1.0);
@@ -10088,7 +10088,7 @@ mod tests {
             font,
             font_size: 40.0,
             color: Color::BLACK,
-            glyphs: run.glyphs,
+            glyphs: run.glyphs.into(),
             skew: 0.0,
         };
         let plain = rasterize(&list(vec![text.clone()]), &f, 120, 80, 1.0);
@@ -10720,7 +10720,7 @@ mod index_tests {
             font,
             font_size: size,
             color: Color::BLACK,
-            glyphs: f.shape(font, size, s).glyphs,
+            glyphs: f.shape(font, size, s).glyphs.into(),
             skew: 0.0,
         }
     }

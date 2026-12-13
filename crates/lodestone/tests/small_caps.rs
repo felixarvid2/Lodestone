@@ -26,7 +26,7 @@ fn fragments(css: &str, body: &str) -> Vec<(String, f32, f32)> {
     fn walk(b: &LayoutBox, out: &mut Vec<(String, f32, f32)>) {
         for l in &b.lines {
             for f in &l.fragments {
-                out.push((f.text.clone(), f.font_size, f.width));
+                out.push((f.text.to_string(), f.font_size, f.width));
             }
         }
         for c in &b.children {

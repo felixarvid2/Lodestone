@@ -108,7 +108,7 @@ impl Gen<'_> {
                     font,
                     font_size: size,
                     color,
-                    glyphs: self.fonts.shape(font, size, "Hxg ij").glyphs,
+                    glyphs: self.fonts.shape(font, size, "Hxg ij").glyphs.into(),
                     skew: 0.0,
                 }
             }

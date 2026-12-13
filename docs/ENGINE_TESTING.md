@@ -481,6 +481,14 @@ Instructions (callgrind, `LODE_MEASURE_PASSES=4`, the measured passes of the thr
 style comparison (2.8 percent of the instructions) is gone; building the text styles is about
 12 percent of what remains.
 
+**Shared fragment text (2026-12-13).** A reused block was copied out of the cache with every
+fragment's text and glyph list, and the display list copied the glyphs again. `TextFragment`'s
+`text` and `glyphs` and the glyphs of `DisplayItem::Text` and `TextShadow` are now reference
+counted (`Arc<str>`, `Arc<[ShapedGlyph]>`), so these copies share them. Same measurement: 238.3
+to 188.9 million instructions. The full and resize timings of the 540 KB page are unchanged
+within noise, except the display list (about 10 to 7.5 ms); the demo pages render
+byte-identically.
+
 ## Commands
 
 ```sh

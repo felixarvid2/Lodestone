@@ -143,7 +143,7 @@ fn cost(layout: &LayoutBox, text: &str, text_style: &SharedStyle) -> Option<usiz
             if f.emphasis.is_some() || !f.shadows.is_empty() || !f.decorations.is_empty() {
                 return None;
             }
-            bytes += size_of_val(f) + f.text.len() + size_of_val(f.glyphs.as_slice());
+            bytes += size_of_val(f) + f.text.len() + size_of_val(&*f.glyphs);
         }
         if bytes > MAX_BYTES {
             return None;

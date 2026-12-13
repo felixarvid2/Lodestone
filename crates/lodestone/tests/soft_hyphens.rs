@@ -23,7 +23,7 @@ fn layout_tree(css: &str, body: &str) -> lode_layout::LayoutTree {
 fn lines(css: &str, body: &str) -> Vec<String> {
     fn walk(b: &LayoutBox, out: &mut Vec<String>) {
         for l in &b.lines {
-            out.push(l.fragments.iter().map(|f| f.text.as_str()).collect());
+            out.push(l.fragments.iter().map(|f| f.text.as_ref()).collect());
         }
         for c in &b.children {
             walk(c, out);
