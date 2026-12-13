@@ -216,7 +216,10 @@ impl CornerRadii {
     /// down uniformly when adjacent radii exceed a side (§5.5). A box without positive finite
     /// size has no rounding. Never fails on any input.
     pub fn resolve(style: &BorderRadius, width: f32, height: f32) -> CornerRadii {
-        if !(width.is_finite() && width > 0.0 && height.is_finite() && height > 0.0) {
+        // Most boxes have no `border-radius`: every radius resolves to 0 whatever the size.
+        if *style == BorderRadius::ZERO
+            || !(width.is_finite() && width > 0.0 && height.is_finite() && height > 0.0)
+        {
             return Self::ZERO;
         }
         let one = |v: LengthPercentage, basis: f32| {
@@ -247,6 +250,10 @@ impl CornerRadii {
     /// §5.5: when the radii on any side sum to more than that side, every radius is multiplied
     /// by the smallest `side / sum` factor.
     pub fn scaled_to_fit(self, width: f32, height: f32) -> CornerRadii {
+        // Zero radii (of either sign) stay zero: the cleaning below makes them +0.
+        if self.is_zero() {
+            return Self::ZERO;
+        }
         // Hand-built radii may be NaN, infinite or negative: treat those as 0 and cap the rest.
         let clean = |r: Radius| {
             let c = |v: f32| {
