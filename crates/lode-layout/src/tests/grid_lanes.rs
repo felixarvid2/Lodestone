@@ -129,7 +129,9 @@ fn an_auto_width_item_is_as_wide_as_its_content() {
     );
     d.text(n[0], "abc"); // 3 characters at 8px, one 19.2px line
     let t = d.layout();
-    near(rect(&t, n[0]), (0.0, 0.0, 24.0, 19.2));
+    // The lanes axis is the block axis, so `align-items` (default `stretch`) grows the item over
+    // its 60 px row while its auto width is its content's.
+    near(rect(&t, n[0]), (0.0, 0.0, 24.0, 60.0));
     near(rect(&t, n[1]), (24.0, 0.0, 30.0, 20.0));
 }
 
@@ -1142,4 +1144,96 @@ fn nested_lanes_are_bounded() {
         .expect("spawn");
     let elapsed = handle.join().expect("no stack overflow");
     assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
+}
+
+/// Row lanes of two 50 px rows, a 5 px column gap and `justify-items` `a`.
+fn row_gap_lanes(a: AlignItems) -> ComputedStyle {
+    rows(|s| {
+        s.grid_template_rows = vec![px(50.0); 2];
+        s.column_gap = Gap::Size(LengthPercentage::Px(5.0));
+        s.justify_items = a;
+    })
+}
+
+#[test]
+fn row_lanes_justify_items_moves_an_item_through_its_opening() {
+    // A (lane 1, 10 px), B (lane 2, 30 px) and the spanning C (30 px at 35) leave lane 1 open
+    // from 15 to 35, so A has 20 px of alignment space; D is last at 70, so its alignment
+    // container reaches the 300 px content width.
+    let case = |a: AlignItems| {
+        let (d, _, it) = grid_of(
+            row_gap_lanes(a),
+            vec![
+                item(10.0, 10.0),
+                item(30.0, 40.0),
+                {
+                    let mut c = item(30.0, 30.0);
+                    c.grid_row = lode_css::GridPlacement {
+                        start: span(2),
+                        end: lode_css::GridLine::Auto,
+                    };
+                    c
+                },
+                item(10.0, 10.0),
+            ],
+        );
+        let t = d.layout();
+        (rect(&t, it[0]).0, rect(&t, it[3]).0)
+    };
+    assert_eq!(case(AlignItems::Start), (0.0, 70.0));
+    assert_eq!(case(AlignItems::Center), (10.0, 180.0));
+    assert_eq!(case(AlignItems::End), (20.0, 290.0));
+    assert_eq!(case(AlignItems::FlowEnd), (20.0, 290.0));
+    assert_eq!(case(AlignItems::FlowStart), (0.0, 70.0));
+}
+
+#[test]
+fn row_lanes_fill_reverse_stacks_from_the_inline_end() {
+    // The items are mirrored within the 300 px content width (A at 280), and `justify-items:
+    // start` moves B away from the fill start (the inline end) by the 235 px after it.
+    let (d, _, it) = grid_of(
+        rows(|s| {
+            s.grid_template_rows = vec![px(50.0)];
+            s.column_gap = Gap::Size(LengthPercentage::Px(5.0));
+            s.grid_lanes_direction.fill_reverse = true;
+            s.justify_items = AlignItems::Start;
+        }),
+        vec![item(20.0, 10.0), item(40.0, 10.0)],
+    );
+    let t = d.layout();
+    near(rect(&t, it[0]), (280.0, 0.0, 20.0, 10.0));
+    near(rect(&t, it[1]), (0.0, 0.0, 40.0, 10.0));
+}
+
+#[test]
+fn row_lanes_align_items_align_an_item_in_its_lane() {
+    // The lanes are the block axis: `align-items` moves the 10 px item through its 50 px row
+    // and grows it over the row (`stretch`), and `align-self` overrides the container.
+    let y = |a: AlignItems| {
+        let (d, _, it) = grid_of(
+            rows(|s| {
+                s.grid_template_rows = vec![px(50.0)];
+                s.align_items = a;
+            }),
+            vec![item(10.0, 10.0)],
+        );
+        let t = d.layout();
+        rect(&t, it[0]).1
+    };
+    assert_eq!(y(AlignItems::Start), 0.0);
+    assert_eq!(y(AlignItems::Center), 20.0);
+    assert_eq!(y(AlignItems::End), 40.0);
+    let (d, _, it) = grid_of(
+        rows(|s| {
+            s.grid_template_rows = vec![px(50.0)];
+            s.align_items = AlignItems::End;
+        }),
+        vec![it(|s| {
+            s.width = LPA::Px(10.0);
+            s.height = LPA::Px(10.0);
+            s.align_self = Some(AlignItems::Start);
+        })],
+    );
+    let t = d.layout();
+    near(rect(&t, it[0]), (0.0, 0.0, 10.0, 10.0));
 }
