@@ -102,6 +102,15 @@ class ChooseTest(unittest.TestCase):
 
 
 class CompletionTest(unittest.TestCase):
+    def test_wrapped_task_report_must_match_the_original_description(self):
+        before = "- [ ] Row lanes\n  size the rows and\n  place items.\n- [ ] Other task\n"
+        done = before.replace("[ ] Row", "[x] Row")
+        full = "Row lanes size the rows and place items."
+        self.assertEqual(choose.completed_task(before, done, full), "Row lanes")
+        for bad in ("Row lanes size the rows", full + " Other task", "Row lanes edited"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "TASK.txt"):
+                choose.completed_task(before, done, bad)
+
     def test_infers_actual_task_when_the_first_was_skipped(self):
         done = BACKLOG.replace("[ ] Fragment", "[x] Fragment")
         self.assertEqual(choose.completed_task(BACKLOG, done), "Fragment parsing.")

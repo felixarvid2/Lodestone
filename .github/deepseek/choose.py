@@ -71,6 +71,21 @@ def first_open_task(backlog_text):
     return next(eligible_tasks(backlog_text), None)
 
 
+def full_description(backlog, task):
+    """Some TASK.txt files join the wrapped lines of the assigned task."""
+    lines = iter(backlog.splitlines())
+    for line in lines:
+        if OPEN_TASK.match(line) and normalize(line) == task:
+            parts = [task]
+            for continuation in lines:
+                if (not continuation.strip() or not continuation[0].isspace()
+                        or OPEN_TASK.match(continuation) or DONE_TASK.match(continuation)):
+                    break
+                parts.append(continuation)
+            return normalize(" ".join(parts))
+    return None
+
+
 def completed_task(before, after, reported="", forced=""):
     """Track the original task even when split or when the agent skipped a failed task."""
     def tasks(text, pattern):
@@ -95,7 +110,8 @@ def completed_task(before, after, reported="", forced=""):
         task = next(iter(checked))
     if forced and normalize(forced) != task:
         raise ValueError("The completed task differs from the escalated task.")
-    if reported and normalize(reported) not in checked:
+    report = normalize(reported)
+    if reported and report not in checked and report != full_description(before, task):
         raise ValueError("TASK.txt must name the task just checked off in BACKLOG.md.")
     return task
 

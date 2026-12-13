@@ -22,12 +22,16 @@ produced nothing does not chain, and the schedule takes over.
    - The agent reads `.github/deepseek/PROMPT.md` and takes the first eligible task in
      `docs/agent/BACKLOG.md`. It implements the task with tests and ticks it off. A split keeps
      the original first line and records the split below it, so the PR keeps its task key.
+     The first line is the canonical task identifier. A report that joins the lines of the
+     whole original description is also accepted when it matches exactly after normalization.
    - The job then runs fmt, clippy, the tests, cargo-deny and a short fuzz run
      (`.github/deepseek/checks.sh`). The agent gets up to two rounds to fix failures, including
      a missing PR title, description or backlog update. Each invocation must exit successfully
      and return a successful Claude Code result. A timeout, turn limit or interrupted repair
      ends the attempt. A failed patch skips model review and cannot merge.
-   - The job turns the result into a patch artifact. This job has no write access.
+   - If an assigned task leaves no patch, the agent job fails and uploads diagnostics.
+     It opens no PR, spends no repair round on an empty diff and waits for the next scheduled
+     run. Only closed PRs count toward escalation. This job has no write access.
 2. **review** job (read-only): `.github/deepseek/review.py` sends the patch, the PR text and the
    check results to Claude (Sonnet 5.5) as data, with no tools, and gets a structured verdict:
    `approve` or `request_changes` (any blocking issue means `request_changes`). The review is
