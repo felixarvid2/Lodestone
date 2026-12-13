@@ -92,6 +92,25 @@ const SIMPLE_SHEET: &str = "
     [data-x=on] { color: #123456 }
     ";
 
+/// Generated boxes of every kind whose styles depend on the element, its ancestors, custom
+/// properties and pointer state.
+const PSEUDO_SHEET: &str = "
+    .a { color: #f00; --k: 3px }
+    .b { --k: 8px }
+    li { display: list-item }
+    .a::before { content: 'x'; background-color: inherit }
+    .d::before { content: 'd'; width: var(--k) }
+    .c::after { content: 'y'; color: inherit; width: var(--k) }
+    .e .c::after { margin: 2px }
+    .b:hover::after { content: 'h'; color: #f0f }
+    [data-x=on]::after { content: attr(data-x) }
+    li::marker { color: inherit }
+    ul:hover li::marker { color: #00f }
+    .b li::marker { font-size: 30px }
+    div:hover { color: #00f }
+    section { background-color: #ccc }
+    ";
+
 /// `:has()` that cannot be bounded, `:checked`: always a full restyle.
 const GLOBAL_SHEET: &str = "
     .a { color: #f00 }
@@ -230,9 +249,96 @@ const VP: Viewport = Viewport {
     device_pixel_ratio: 1.0,
 };
 
-/// Runs `steps` batches of mutations and checks every one. Returns how many restyles were
-/// incremental.
-fn run(seed: u64, css: &str, size: usize, steps: usize) -> (usize, usize) {
+/// How the allocations of the styles that an incremental restyle recomputed to an equal value
+/// fared, summed over the steps of [`run`].
+#[derive(Debug, Default)]
+struct Stats {
+    incremental: usize,
+    fallback: usize,
+    /// Elements recomputed by the incremental restyles (`RestyleOutcome::recomputed`).
+    recomputed: usize,
+    /// Elements whose style changed (`RestyleOutcome::changes`).
+    changed: usize,
+    /// Per element style, `::before`, `::after`, `::marker`: (kept, replaced) for unchanged
+    /// values, and how many values changed.
+    kept: [usize; 4],
+    replaced: [usize; 4],
+    new_value: [usize; 4],
+}
+
+impl Stats {
+    fn add(&mut self, o: &Stats) {
+        self.incremental += o.incremental;
+        self.fallback += o.fallback;
+        self.recomputed += o.recomputed;
+        self.changed += o.changed;
+        for i in 0..4 {
+            self.kept[i] += o.kept[i];
+            self.replaced[i] += o.replaced[i];
+            self.new_value[i] += o.new_value[i];
+        }
+    }
+}
+
+const PSEUDOS: [PseudoElement; 3] = [
+    PseudoElement::Before,
+    PseudoElement::After,
+    PseudoElement::Marker,
+];
+
+/// The shared styles of every element in the tree and of their generated boxes, by node. The
+/// clones keep the allocations alive, so no new style can take their addresses.
+type Snapshot = Vec<(NodeId, Option<SharedStyle>, [Option<SharedStyle>; 3])>;
+
+fn snapshot(doc: &Document, styled: &StyledDocument) -> Snapshot {
+    elements(doc)
+        .into_iter()
+        .map(|el| {
+            (
+                el,
+                styled.shared(el).cloned(),
+                PSEUDOS.map(|w| styled.pseudo_shared(el, w).cloned()),
+            )
+        })
+        .collect()
+}
+
+/// The property layout relies on, for one style: after the restyle, a style in the same
+/// allocation as before has the value a full restyle computes; and (what the design promises
+/// on top) a style whose value is unchanged stays in its allocation.
+fn check_allocation(
+    what: &str,
+    old: Option<&SharedStyle>,
+    new: Option<&SharedStyle>,
+    full: Option<&ComputedStyle>,
+    slot: usize,
+    stats: &mut Stats,
+) {
+    let (Some(old), Some(new)) = (old, new) else {
+        return;
+    };
+    // Field comparisons (`SharedStyle ==` would short-circuit on the pointer).
+    let unchanged = full.is_some_and(|f| **old == *f);
+    if SharedStyle::ptr_eq(old, new) {
+        assert!(
+            unchanged,
+            "{what}: the restyle kept the allocation of a style whose value changed"
+        );
+    }
+    if unchanged {
+        if SharedStyle::ptr_eq(old, new) {
+            stats.kept[slot] += 1;
+        } else {
+            stats.replaced[slot] += 1;
+        }
+    } else {
+        stats.new_value[slot] += 1;
+    }
+}
+
+/// Runs `steps` batches of mutations and checks every one: the incremental restyle equals a full
+/// one, and every style keeps its allocation exactly when its value is unchanged.
+fn run(seed: u64, css: &str, size: usize, steps: usize) -> Stats {
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut doc = Document::new();
     build(&mut rng, &mut doc, size);
@@ -240,9 +346,11 @@ fn run(seed: u64, css: &str, size: usize, steps: usize) -> (usize, usize) {
     let sheet = parse_stylesheet(css, Origin::Author);
     let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &sheet];
     let mut styled = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
-    let (mut incremental, mut fallback) = (0, 0);
+    let mut stats = Stats::default();
     for step in 0..steps {
         let batch_len = 1 + rng.below(4);
+        // The styles as layout holds them: taken before the mutations.
+        let before = snapshot(&doc, &styled);
         for _ in 0..batch_len {
             mutate(&mut rng, &mut doc);
         }
@@ -251,8 +359,37 @@ fn run(seed: u64, css: &str, size: usize, steps: usize) -> (usize, usize) {
             .and_then(|roots| restyle(&doc, &sheets, VP, &mut styled, &roots));
         let full = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
         match outcome {
-            Some(_) => {
-                incremental += 1;
+            Some(outcome) => {
+                stats.incremental += 1;
+                stats.recomputed += outcome.recomputed;
+                stats.changed += outcome.changes.len();
+                // Before the value comparison below: a kept allocation with a changed value
+                // must be reported as such.
+                for (el, old, old_pseudos) in &before {
+                    if !connected(&doc, *el) {
+                        continue;
+                    }
+                    let name = doc.element(*el).map(|e| e.name.as_str()).unwrap_or("?");
+                    let what = format!("seed {seed} step {step}: {el:?} ({name})");
+                    check_allocation(
+                        &what,
+                        old.as_ref(),
+                        styled.shared(*el),
+                        full.get(*el),
+                        0,
+                        &mut stats,
+                    );
+                    for (i, w) in PSEUDOS.into_iter().enumerate() {
+                        check_allocation(
+                            &format!("{what} ::{w:?}"),
+                            old_pseudos[i].as_ref(),
+                            styled.pseudo_shared(*el, w),
+                            full.pseudo(*el, w),
+                            i + 1,
+                            &mut stats,
+                        );
+                    }
+                }
                 if let Some((n, what)) = styled.first_difference(&full, &doc) {
                     let (a, b) = (
                         format!("{:#?}", styled.get(n)),
@@ -275,7 +412,7 @@ fn run(seed: u64, css: &str, size: usize, steps: usize) -> (usize, usize) {
                 }
             }
             None => {
-                fallback += 1;
+                stats.fallback += 1;
                 styled = full;
             }
         }
@@ -285,51 +422,97 @@ fn run(seed: u64, css: &str, size: usize, steps: usize) -> (usize, usize) {
             styled.forget_dead(&doc);
         }
     }
-    (incremental, fallback)
+    stats
+}
+
+/// Whether `node` is in the document tree.
+fn connected(doc: &Document, node: NodeId) -> bool {
+    let mut cur = node;
+    loop {
+        if cur == doc.root() {
+            return true;
+        }
+        match doc.get(cur).and_then(|n| n.parent()) {
+            Some(p) => cur = p,
+            None => return false,
+        }
+    }
+}
+
+/// The allocation counts must show that unchanged styles were revisited and kept: every
+/// unchanged style keeps its allocation (the design keeps it both for elements the restyle does
+/// not visit and for those it recomputes to an equal value).
+fn assert_all_kept(stats: &Stats, pseudo_slots: &[usize]) {
+    eprintln!("{stats:?}");
+    assert_eq!(stats.replaced, [0; 4], "unchanged styles were reallocated");
+    assert!(stats.kept[0] > 0 && stats.new_value[0] > 0, "{stats:?}");
+    for &i in pseudo_slots {
+        assert!(stats.kept[i] > 0, "no unchanged {:?} seen", PSEUDOS[i - 1]);
+        assert!(
+            stats.new_value[i] > 0,
+            "no changed {:?} seen",
+            PSEUDOS[i - 1]
+        );
+    }
+    // More elements were recomputed than changed: some were recomputed to an equal value.
+    assert!(stats.recomputed > stats.changed, "{stats:?}");
 }
 
 #[test]
 fn incremental_equals_full_with_every_kind_of_selector() {
-    let (mut inc, mut fb) = (0, 0);
+    let mut stats = Stats::default();
     for seed in 1..=40 {
-        let (i, f) = run(seed, FULL_SHEET, 24, 40);
-        inc += i;
-        fb += f;
+        stats.add(&run(seed, FULL_SHEET, 24, 40));
     }
     // The sheet has an anchored `:has()`, `:hover` and sibling combinators, all supported.
-    assert!(inc > fb, "incremental {inc}, fallback {fb}");
+    assert!(stats.incremental > stats.fallback, "{stats:?}");
+    // The sheet has `::before` and `::marker` rules, no `::after`.
+    assert_all_kept(&stats, &[1, 3]);
 }
 
 #[test]
 fn incremental_equals_full_with_own_element_rules() {
-    let (mut inc, mut fb) = (0, 0);
+    let mut stats = Stats::default();
     for seed in 100..=140 {
-        let (i, f) = run(seed, SIMPLE_SHEET, 30, 40);
-        inc += i;
-        fb += f;
+        stats.add(&run(seed, SIMPLE_SHEET, 30, 40));
     }
-    assert!(inc > 0, "incremental {inc}, fallback {fb}");
+    assert!(stats.incremental > 0, "{stats:?}");
+    assert_all_kept(&stats, &[]);
 }
 
 #[test]
 fn incremental_equals_full_with_pointer_state_in_every_position() {
+    let mut stats = Stats::default();
     for seed in 300..=330 {
-        run(seed, HOVER_SHEET, 24, 40);
+        stats.add(&run(seed, HOVER_SHEET, 24, 40));
     }
+    assert_all_kept(&stats, &[]);
 }
 
 #[test]
 fn global_selectors_fall_back_to_a_full_restyle() {
-    let (inc, fb) = run(7, GLOBAL_SHEET, 20, 10);
-    assert_eq!(inc, 0);
-    assert_eq!(fb, 10);
+    let stats = run(7, GLOBAL_SHEET, 20, 10);
+    assert_eq!(stats.incremental, 0);
+    assert_eq!(stats.fallback, 10);
 }
 
 #[test]
 fn bigger_documents_and_longer_sequences() {
+    let mut stats = Stats::default();
     for seed in 200..=203 {
-        run(seed, FULL_SHEET, 120, 60);
+        stats.add(&run(seed, FULL_SHEET, 120, 60));
     }
+    assert_all_kept(&stats, &[1, 3]);
+}
+
+#[test]
+fn generated_boxes_keep_their_allocation_exactly_when_unchanged() {
+    let mut stats = Stats::default();
+    for seed in 400..=440 {
+        stats.add(&run(seed, PSEUDO_SHEET, 24, 40));
+    }
+    assert!(stats.incremental > stats.fallback, "{stats:?}");
+    assert_all_kept(&stats, &[1, 2, 3]);
 }
 
 /// A restyle keeps the stored allocation of a style it recomputes to an equal value, so layout
@@ -414,4 +597,436 @@ fn derived_styles_compare_by_origin_and_key() {
     assert!(e.origin().is_none());
     assert_ne!(a, e);
     assert_eq!(b.color, Color::rgb(9, 8, 7));
+}
+
+/// A small document for the targeted allocation tests: `html > body > div#p > (span#c1,
+/// span#c2)`, with the mutation log on, styled by `css`.
+struct Small {
+    doc: Document,
+    sheet: Stylesheet,
+    styled: StyledDocument,
+    p: NodeId,
+    c1: NodeId,
+    c2: NodeId,
+}
+
+impl Small {
+    fn new(css: &str, p_attrs: Vec<Attribute>, c1_attrs: Vec<Attribute>) -> Small {
+        let mut doc = Document::new();
+        let html = doc.create_element("html", vec![]);
+        let body = doc.create_element("body", vec![]);
+        doc.append_child(doc.root(), html).unwrap();
+        doc.append_child(html, body).unwrap();
+        let p = doc.create_element("div", p_attrs);
+        let c1 = doc.create_element("span", c1_attrs);
+        let c2 = doc.create_element("span", vec![Attribute::new("class", "own")]);
+        doc.append_child(body, p).unwrap();
+        doc.append_child(p, c1).unwrap();
+        doc.append_child(p, c2).unwrap();
+        doc.enable_mutation_log();
+        let sheet = parse_stylesheet(css, Origin::Author);
+        let styled = compute_styles_with_containers(
+            &doc,
+            &[user_agent_stylesheet(), &sheet],
+            VP,
+            &ContainerSizes::new(),
+        );
+        Small {
+            doc,
+            sheet,
+            styled,
+            p,
+            c1,
+            c2,
+        }
+    }
+
+    fn shared(&self, n: NodeId) -> SharedStyle {
+        self.styled.shared(n).unwrap().clone()
+    }
+
+    /// Restyles incrementally from the mutation log (or from `roots` when given) and checks the
+    /// result against a full restyle.
+    fn restyle_with(&mut self, roots: Option<Vec<DirtyRoot>>) -> RestyleOutcome {
+        let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &self.sheet];
+        let batch = self.doc.take_mutations();
+        let roots = roots.unwrap_or_else(|| roots_from_mutations(&self.doc, &batch).unwrap());
+        let outcome =
+            restyle(&self.doc, &sheets, VP, &mut self.styled, &roots).expect("incremental");
+        let full = compute_styles_with_containers(&self.doc, &sheets, VP, &ContainerSizes::new());
+        assert_eq!(self.styled.first_difference(&full, &self.doc), None);
+        outcome
+    }
+
+    fn restyle(&mut self) -> RestyleOutcome {
+        self.restyle_with(None)
+    }
+}
+
+fn changed(outcome: &RestyleOutcome, n: NodeId) -> bool {
+    outcome.changes.iter().any(|(c, _)| *c == n)
+}
+
+/// Setting a `style` attribute to the value it has logs nothing, and a forced restyle of the
+/// element (or a new text that parses to the same declarations) recomputes it to an equal
+/// style in the same allocation.
+#[test]
+fn a_style_attribute_set_to_the_same_value_keeps_the_allocation() {
+    let mut t = Small::new(
+        "",
+        vec![Attribute::new("style", "color: red; width: 5px")],
+        vec![],
+    );
+    let (p, c1) = (t.shared(t.p), t.shared(t.c1));
+    t.doc.set_attribute(t.p, "style", "color: red; width: 5px");
+    let o = t.restyle();
+    assert_eq!(o.recomputed, 0);
+    assert!(SharedStyle::ptr_eq(&t.shared(t.p), &p));
+
+    // Forced: the element is recomputed, its value is equal.
+    let o = t.restyle_with(Some(vec![DirtyRoot::new(t.p).attr("style")]));
+    assert!(o.recomputed >= 1 && o.changes.is_empty(), "{o:?}");
+    assert!(SharedStyle::ptr_eq(&t.shared(t.p), &p));
+
+    // Another text for the same declarations: logged, recomputed, equal.
+    t.doc.set_attribute(t.p, "style", "width:5px;color:red");
+    let o = t.restyle();
+    assert!(o.recomputed >= 1 && o.changes.is_empty(), "{o:?}");
+    assert!(SharedStyle::ptr_eq(&t.shared(t.p), &p));
+    assert!(SharedStyle::ptr_eq(&t.shared(t.c1), &c1));
+}
+
+/// A class toggled off and back on in two restyles: the first gives a new allocation with the
+/// new value, the second one more allocation (nothing interns styles) whose value equals the
+/// first one. Off and on in one batch: the value is unchanged and the allocation kept.
+#[test]
+fn a_class_toggled_off_and_on_gets_the_original_value_in_a_new_allocation() {
+    let css = ".x { color: red } span { background-color: #0f0 }";
+    let mut t = Small::new(css, vec![Attribute::new("class", "x")], vec![]);
+    let (orig, c1) = (t.shared(t.p), t.shared(t.c1));
+    assert_eq!(orig.color, Color::rgb(255, 0, 0));
+
+    t.doc.set_attribute(t.p, "class", "");
+    let o = t.restyle();
+    let off = t.shared(t.p);
+    assert!(changed(&o, t.p));
+    assert!(!SharedStyle::ptr_eq(&off, &orig));
+    assert_ne!(off.color, orig.color);
+    // The child inherits the colour: new allocation, new value.
+    assert!(!SharedStyle::ptr_eq(&t.shared(t.c1), &c1));
+    assert_eq!(t.shared(t.c1).color, off.color);
+
+    t.doc.set_attribute(t.p, "class", "x");
+    t.restyle();
+    let on = t.shared(t.p);
+    assert!(!SharedStyle::ptr_eq(&on, &off));
+    assert!(!SharedStyle::ptr_eq(&on, &orig));
+    assert_eq!(*on, *orig);
+    assert_eq!(*t.shared(t.c1), *c1);
+
+    // Off and on before one restyle: the element is recomputed to the value it had.
+    t.doc.set_attribute(t.p, "class", "");
+    t.doc.set_attribute(t.p, "class", "x");
+    let o = t.restyle();
+    assert!(o.recomputed >= 1 && o.changes.is_empty(), "{o:?}");
+    assert!(SharedStyle::ptr_eq(&t.shared(t.p), &on));
+}
+
+/// `:hover` on and off: only the styles that a hover rule changes get new allocations; the
+/// others, recomputed because their state changed, keep theirs.
+#[test]
+fn hover_toggles_replace_only_the_styles_that_change() {
+    let css = "
+        .h:hover { color: #00f }
+        div:hover > .own { margin: 3px }
+        li::marker { color: green }
+    ";
+    let mut t = Small::new(css, vec![], vec![Attribute::new("class", "h")]);
+    let (p, c1, c2) = (t.shared(t.p), t.shared(t.c1), t.shared(t.c2));
+    let body = t.doc.node(t.p).parent().unwrap();
+    let body_style = t.shared(body);
+
+    // Hovering `c1` hovers its ancestors too: they are recomputed, and keep their styles.
+    t.doc.set_hover(Some(t.c1));
+    let o = t.restyle();
+    assert!(o.recomputed >= 3, "{o:?}");
+    assert!(SharedStyle::ptr_eq(&t.shared(body), &body_style));
+    // `div:hover` has no rule of its own: the div keeps its allocation.
+    assert!(SharedStyle::ptr_eq(&t.shared(t.p), &p));
+    let hovered = t.shared(t.c1);
+    assert!(!SharedStyle::ptr_eq(&hovered, &c1));
+    assert_eq!(hovered.color, Color::rgb(0, 0, 255));
+    // `.own` is a child of the hovered div.
+    let c2_hovered = t.shared(t.c2);
+    assert!(!SharedStyle::ptr_eq(&c2_hovered, &c2));
+    assert_eq!(c2_hovered.margin.top, LengthPercentageAuto::Px(3.0));
+
+    // Moving the pointer from `c1` to its parent: `c1` changes back, `c2` stays hovered-styled.
+    t.doc.set_hover(Some(t.p));
+    t.restyle();
+    assert_eq!(*t.shared(t.c1), *c1);
+    assert!(!SharedStyle::ptr_eq(&t.shared(t.c1), &hovered));
+    assert!(SharedStyle::ptr_eq(&t.shared(t.c2), &c2_hovered));
+    assert!(SharedStyle::ptr_eq(&t.shared(t.p), &p));
+
+    t.doc.set_hover(None);
+    t.restyle();
+    assert_eq!(*t.shared(t.c2), *c2);
+    assert!(!SharedStyle::ptr_eq(&t.shared(t.c2), &c2_hovered));
+    assert!(SharedStyle::ptr_eq(&t.shared(t.p), &p));
+}
+
+/// A custom property is not part of the computed style: the element that declares it keeps its
+/// allocation when only the property changes; a child that reads it through `var()` gets a new
+/// one, a child that does not keeps its own.
+#[test]
+fn custom_property_changes_replace_only_the_styles_that_use_them() {
+    let css = "
+        .v { width: var(--k) }
+        .own { width: 7px }
+    ";
+    let mut t = Small::new(
+        css,
+        vec![Attribute::new("style", "--k: 3px; --unused: 1px")],
+        vec![Attribute::new("class", "v")],
+    );
+    let (p, c1, c2) = (t.shared(t.p), t.shared(t.c1), t.shared(t.c2));
+    assert_eq!(c1.width, LengthPercentageAuto::Px(3.0));
+
+    // A property nobody reads: the parent's custom properties changed, so its children are
+    // recomputed, and every style stays where it was.
+    t.doc.set_attribute(t.p, "style", "--k: 3px; --unused: 2px");
+    let o = t.restyle();
+    assert!(o.recomputed >= 3 && o.changes.is_empty(), "{o:?}");
+    assert_eq!(
+        t.styled.custom_property(t.p, "--unused").as_deref(),
+        Some("2px")
+    );
+    assert!(SharedStyle::ptr_eq(&t.shared(t.p), &p));
+    assert!(SharedStyle::ptr_eq(&t.shared(t.c1), &c1));
+    assert!(SharedStyle::ptr_eq(&t.shared(t.c2), &c2));
+
+    // A property `c1` reads.
+    t.doc.set_attribute(t.p, "style", "--k: 9px; --unused: 2px");
+    let o = t.restyle();
+    assert!(o.recomputed >= 3, "{o:?}");
+    assert!(SharedStyle::ptr_eq(&t.shared(t.p), &p));
+    assert!(!changed(&o, t.p));
+    assert!(changed(&o, t.c1));
+    assert!(!SharedStyle::ptr_eq(&t.shared(t.c1), &c1));
+    assert_eq!(t.shared(t.c1).width, LengthPercentageAuto::Px(9.0));
+    assert!(SharedStyle::ptr_eq(&t.shared(t.c2), &c2));
+
+    // A different spelling of the same value: `c1` computes the same width again.
+    let c1_9 = t.shared(t.c1);
+    t.doc.set_attribute(t.p, "style", "--k:9px; --unused: 2px");
+    t.restyle();
+    assert_eq!(t.shared(t.c1).width, LengthPercentageAuto::Px(9.0));
+    assert!(SharedStyle::ptr_eq(&t.shared(t.c1), &c1_9));
+    assert!(SharedStyle::ptr_eq(&t.shared(t.p), &p));
+}
+
+/// A parent that changes an inherited property: a child that inherits it gets a new allocation
+/// with the new value, a child that sets the property itself keeps its own, and a change of a
+/// property that is not inherited leaves the children's allocations alone.
+#[test]
+fn an_inherited_change_gives_the_children_new_allocations() {
+    let css = ".own { color: #0f0 } .bg { background-color: #00f } .x { color: #f00 }";
+    let mut t = Small::new(css, vec![], vec![]);
+    let gc = t.doc.create_element("b", vec![]);
+    t.doc.append_child(t.c1, gc).unwrap();
+    t.restyle();
+    let (p, c1, c2, g) = (t.shared(t.p), t.shared(t.c1), t.shared(t.c2), t.shared(gc));
+
+    t.doc.set_attribute(t.p, "class", "x");
+    let o = t.restyle();
+    assert!(changed(&o, t.p) && changed(&o, t.c1) && changed(&o, gc));
+    assert!(!SharedStyle::ptr_eq(&t.shared(t.p), &p));
+    assert!(!SharedStyle::ptr_eq(&t.shared(t.c1), &c1));
+    assert!(!SharedStyle::ptr_eq(&t.shared(gc), &g));
+    assert_eq!(t.shared(t.c1).color, Color::rgb(255, 0, 0));
+    assert_eq!(t.shared(gc).color, Color::rgb(255, 0, 0));
+    // `.own` sets its colour: recomputed, unchanged, kept.
+    assert!(!changed(&o, t.c2));
+    assert!(SharedStyle::ptr_eq(&t.shared(t.c2), &c2));
+    assert_eq!(t.shared(t.c2).color, Color::rgb(0, 255, 0));
+
+    // `background-color` is not inherited.
+    let (c1, g) = (t.shared(t.c1), t.shared(gc));
+    t.doc.set_attribute(t.p, "class", "x bg");
+    let o = t.restyle();
+    assert!(changed(&o, t.p) && !changed(&o, t.c1));
+    assert!(SharedStyle::ptr_eq(&t.shared(t.c1), &c1));
+    assert!(SharedStyle::ptr_eq(&t.shared(gc), &g));
+}
+
+/// `::before`, `::after` and `::marker` keep their allocations when the element is recomputed
+/// to an equal style, and get new ones when what they inherit changes.
+#[test]
+fn generated_boxes_follow_their_element() {
+    let css = "
+        .p::before { content: 'b'; width: var(--k) }
+        .p::after { content: 'a' }
+        li { display: list-item }
+        li::marker { color: inherit }
+        .x { color: #f00 }
+    ";
+    let mut doc = Document::new();
+    let html = doc.create_element("html", vec![]);
+    let body = doc.create_element("body", vec![]);
+    let li = doc.create_element(
+        "li",
+        vec![
+            Attribute::new("class", "p"),
+            Attribute::new("style", "--k: 1px"),
+        ],
+    );
+    doc.append_child(doc.root(), html).unwrap();
+    doc.append_child(html, body).unwrap();
+    doc.append_child(body, li).unwrap();
+    doc.enable_mutation_log();
+    let sheet = parse_stylesheet(css, Origin::Author);
+    let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &sheet];
+    let mut styled = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+    let pseudo = |s: &StyledDocument, w| s.pseudo_shared(li, w).unwrap().clone();
+    let step = |doc: &mut Document, styled: &mut StyledDocument| {
+        let batch = doc.take_mutations();
+        let roots = roots_from_mutations(doc, &batch).unwrap();
+        let o = restyle(doc, &sheets, VP, styled, &roots).expect("incremental");
+        let full = compute_styles_with_containers(doc, &sheets, VP, &ContainerSizes::new());
+        assert_eq!(styled.first_difference(&full, doc), None);
+        o
+    };
+    let (before, after, marker) = (
+        pseudo(&styled, PseudoElement::Before),
+        pseudo(&styled, PseudoElement::After),
+        pseudo(&styled, PseudoElement::Marker),
+    );
+
+    // An attribute nobody reads: the element is recomputed, everything is kept.
+    doc.set_attribute(li, "data-unused", "1");
+    let o = step(&mut doc, &mut styled);
+    assert!(o.recomputed >= 1 && o.changes.is_empty(), "{o:?}");
+    assert!(SharedStyle::ptr_eq(
+        &pseudo(&styled, PseudoElement::Before),
+        &before
+    ));
+    assert!(SharedStyle::ptr_eq(
+        &pseudo(&styled, PseudoElement::After),
+        &after
+    ));
+    assert!(SharedStyle::ptr_eq(
+        &pseudo(&styled, PseudoElement::Marker),
+        &marker
+    ));
+
+    // The custom property only `::before` reads.
+    doc.set_attribute(li, "style", "--k: 4px");
+    step(&mut doc, &mut styled);
+    let before4 = pseudo(&styled, PseudoElement::Before);
+    assert!(!SharedStyle::ptr_eq(&before4, &before));
+    assert_eq!(before4.width, LengthPercentageAuto::Px(4.0));
+    assert!(SharedStyle::ptr_eq(
+        &pseudo(&styled, PseudoElement::After),
+        &after
+    ));
+    assert!(SharedStyle::ptr_eq(
+        &pseudo(&styled, PseudoElement::Marker),
+        &marker
+    ));
+
+    // An inherited colour: every generated box changes.
+    doc.set_attribute(li, "class", "p x");
+    step(&mut doc, &mut styled);
+    for (w, old) in [
+        (PseudoElement::Before, &before4),
+        (PseudoElement::After, &after),
+        (PseudoElement::Marker, &marker),
+    ] {
+        let new = pseudo(&styled, w);
+        assert!(!SharedStyle::ptr_eq(&new, old), "{w:?}");
+        assert_eq!(new.color, Color::rgb(255, 0, 0), "{w:?}");
+    }
+}
+
+/// A write through `DerefMut` forgets the derivation whether the derived style is uniquely
+/// owned (written in place) or shared (copied first); a write through the parent copies it
+/// (the derived styles hold it), so a later derivation from the written parent is not taken for
+/// the old one. No case leaves two different styles equal by origin and key.
+#[test]
+fn writes_never_leave_a_stale_origin() {
+    let parent = SharedStyle::new(ComputedStyle {
+        color: Color::rgb(9, 8, 7),
+        ..Default::default()
+    });
+    let inherit = |s: &ComputedStyle| ComputedStyle::inherit_from(s);
+
+    // Uniquely owned: written in place.
+    let mut a = SharedStyle::derived(&parent, 1, inherit);
+    let reference = SharedStyle::derived(&parent, 1, inherit);
+    let addr = &*a as *const ComputedStyle;
+    a.color = Color::rgb(1, 1, 1);
+    assert_eq!(
+        &*a as *const ComputedStyle, addr,
+        "a unique style is written in place"
+    );
+    assert!(a.origin().is_none());
+    assert_ne!(a, reference);
+    assert_ne!(reference, a);
+    // A write back to the original value: equal by value again, still no origin.
+    a.color = Color::rgb(9, 8, 7);
+    assert!(a.origin().is_none());
+    assert_eq!(a, reference);
+
+    // Shared: the writer copies and forgets; the other holder keeps its origin.
+    let b = SharedStyle::derived(&parent, 1, inherit);
+    let mut b2 = b.clone();
+    b2.opacity = 0.25;
+    assert!(!SharedStyle::ptr_eq(&b, &b2));
+    assert!(b2.origin().is_none());
+    assert!(SharedStyle::ptr_eq(b.origin().unwrap(), &parent));
+    assert_eq!(b, reference);
+    assert_ne!(b2, reference);
+    assert_ne!(b2, b);
+    assert_eq!(b.opacity, reference.opacity);
+
+    // A write through the parent: copied, since the derived styles hold it.
+    let mut p2 = parent.clone();
+    p2.color = Color::rgb(0, 0, 0);
+    assert!(!SharedStyle::ptr_eq(&p2, &parent));
+    assert_eq!(parent.color, Color::rgb(9, 8, 7));
+    let from_p2 = SharedStyle::derived(&p2, 1, inherit);
+    assert_ne!(from_p2, reference);
+    assert_eq!(reference.color, Color::rgb(9, 8, 7));
+    assert_eq!(from_p2.color, Color::rgb(0, 0, 0));
+    // The parent handle written while it is the only handle outside the derived styles.
+    let mut solo = SharedStyle::new(ComputedStyle::default());
+    let from_solo = SharedStyle::derived(&solo, 1, inherit);
+    solo.color = Color::rgb(5, 5, 5);
+    let from_solo_after = SharedStyle::derived(&solo, 1, inherit);
+    assert!(!SharedStyle::ptr_eq(from_solo.origin().unwrap(), &solo));
+    assert_ne!(from_solo, from_solo_after);
+    drop(from_solo);
+
+    // One level down: a style derived from a derived one.
+    let mid = SharedStyle::derived(&parent, 1, inherit);
+    let mut leaf = SharedStyle::derived(&mid, 2, inherit);
+    let leaf_ref = SharedStyle::derived(&mid, 2, inherit);
+    assert_eq!(leaf, leaf_ref);
+    leaf.color = Color::rgb(2, 2, 2);
+    assert_ne!(leaf, leaf_ref);
+    let mut mid2 = mid.clone();
+    mid2.color = Color::rgb(3, 3, 3);
+    assert!(mid2.origin().is_none());
+    let leaf_from_mid2 = SharedStyle::derived(&mid2, 2, inherit);
+    assert_ne!(leaf_from_mid2, leaf_ref);
+    assert_eq!(leaf_ref.color, Color::rgb(9, 8, 7));
+
+    // A clone of a derived style written in place after the other holder is dropped.
+    let c = SharedStyle::derived(&parent, 1, inherit);
+    let mut c2 = c.clone();
+    drop(c);
+    c2.font_size = 99.0;
+    assert!(c2.origin().is_none());
+    assert_ne!(c2, reference);
 }
