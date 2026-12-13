@@ -125,6 +125,26 @@ impl Store {
             .map(|e| (&e.layout.style, &e.text_style))
     }
 
+    /// The style of the text item of the stored block of element `block` when that item is the
+    /// text node `text` styled from `parent` with the accumulated inline opacity `alpha`: box
+    /// generation reuses it instead of deriving an equal one (see `box_gen::shared_text_style`,
+    /// the only derivation of a layout style). Costs no memory: the entry holds the style anyway.
+    pub(crate) fn text_style(
+        &self,
+        block: NodeId,
+        text: NodeId,
+        parent: &SharedStyle,
+        alpha: f32,
+    ) -> Option<SharedStyle> {
+        let e = self.entries.get(&block)?;
+        (e.text_id == text
+            && e.text_style
+                .origin()
+                .is_some_and(|o| SharedStyle::ptr_eq(o, parent))
+            && e.text_style.opacity.to_bits() == alpha.to_bits())
+        .then(|| e.text_style.clone())
+    }
+
     fn remove(&mut self, id: NodeId) {
         if let Some(old) = self.entries.remove(&id) {
             self.bytes -= old.bytes;

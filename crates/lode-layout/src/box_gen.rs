@@ -232,10 +232,14 @@ pub(crate) fn is_out_of_flow(s: &ComputedStyle) -> bool {
 }
 
 /// Builds the box of the root element, or `None` when it generates no box.
+///
+/// `blocks` is the block cache of the previous pass, if any: the text items of the blocks it holds
+/// share their styles with it.
 pub(crate) fn build_root(
     doc: &Document,
     styles: &StyledDocument,
     images: &ImageMap,
+    blocks: Option<&RefCell<crate::block_cache::Store>>,
 ) -> Option<BoxNode> {
     let root = doc.document_element()?;
     let style = styles.shared(root)?;
@@ -248,6 +252,7 @@ pub(crate) fn build_root(
         images,
         counters: RefCell::new(Counters::with_styles(styles.counter_styles().clone())),
         orders: tree_order_keys(doc, root),
+        blocks,
     };
     builder.enter(root, style);
     Some(builder.block(root, style, 1))
@@ -364,6 +369,8 @@ struct Builder<'a> {
     counters: RefCell<Counters>,
     /// The tree-order keys of the elements (see [`tree_order_keys`]), by node slot.
     orders: Vec<[u32; 3]>,
+    /// The block cache of the previous pass (see [`build_root`]).
+    blocks: Option<&'a RefCell<crate::block_cache::Store>>,
 }
 
 impl Builder<'_> {
@@ -1141,8 +1148,19 @@ impl Builder<'_> {
     ) {
         let (style, first_line) = text
             .get_or_insert_with(|| {
+                // The text of a cached block: its item style is the one the cache holds, which
+                // equals a new derivation (same parent allocation and opacity) without building
+                // one.
+                let cached = self
+                    .blocks
+                    .and_then(|b| b.borrow().text_style(parent, node, style, alpha));
+                debug_assert!(
+                    cached
+                        .as_ref()
+                        .is_none_or(|c| **c == text_style(style, alpha))
+                );
                 (
-                    shared_text_style(style, alpha),
+                    cached.unwrap_or_else(|| shared_text_style(style, alpha)),
                     self.first_line_text(parent, alpha),
                 )
             })

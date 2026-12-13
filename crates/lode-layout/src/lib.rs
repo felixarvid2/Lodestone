@@ -607,7 +607,7 @@ pub(crate) fn layout_images<T: TextSystem>(
     };
     let built = {
         let _t = timing::scope(timing::Stage::BoxGen);
-        box_gen::build_root(doc, styles, images)
+        box_gen::build_root(doc, styles, images, cache.and_then(|c| c.blocks.as_ref()))
     };
     let mut root = built.and_then(|mut root_box| {
         propagate_overflow_boxes(doc, styles, &mut root_box);
