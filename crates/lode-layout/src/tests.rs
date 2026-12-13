@@ -43,6 +43,7 @@ fn layout_images<T: TextSystem>(
 
 mod aspect;
 mod bfc;
+mod block_reuse;
 mod coords;
 mod emphasis;
 mod float_lines;

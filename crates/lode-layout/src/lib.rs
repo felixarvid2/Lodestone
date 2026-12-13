@@ -67,6 +67,7 @@
 mod aspect;
 mod bidi;
 mod block;
+mod block_cache;
 mod box_gen;
 mod cache;
 mod coords;
@@ -539,6 +540,9 @@ pub(crate) fn layout_images<T: TextSystem>(
         coords::make_relative(&mut laid_out);
         Some(laid_out)
     });
+    if let Some(blocks) = cache.and_then(|cache| cache.blocks.as_ref()) {
+        blocks.borrow_mut().finish_pass();
+    }
     let canvas_background = match root.as_mut() {
         Some(r) => propagate_background(doc, styles, r),
         // A `display: none` root generates no box, but its background still colours the canvas

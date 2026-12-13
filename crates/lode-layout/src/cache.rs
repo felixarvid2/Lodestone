@@ -23,8 +23,9 @@
 //! positioned glyphs) or a cluster beyond `u16::MAX`, or that is longer than `u16::MAX` glyphs
 //! or bytes, is simply not cached.
 //!
-//! Memory is bounded by [`MAX_CACHE_BYTES`]: once the (estimated) size reaches it, nothing more is
-//! stored and lookups keep working on what is there.
+//! Shaping memory is bounded by [`MAX_CACHE_BYTES`]. Once the estimated size reaches
+//! the limit, lookups keep working on what is there. [`LayoutCache::with_block_reuse`]
+//! additionally enables the separately bounded cache of normal-flow text blocks.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -101,10 +102,11 @@ impl Store {
     }
 }
 
-/// Width-independent layout work kept between layouts of one document. See the module docs.
+/// Shaping and optional block reuse for one document. See the module docs.
 #[derive(Default)]
 pub struct LayoutCache {
     store: RefCell<Store>,
+    pub(crate) blocks: Option<RefCell<crate::block_cache::Store>>,
 }
 
 impl LayoutCache {
@@ -112,9 +114,29 @@ impl LayoutCache {
         LayoutCache::default()
     }
 
+    /// Also preserve bounded normal-flow text blocks across layouts. Use
+    /// one cache per document with a fixed font context. Shaping statistics
+    /// keep their existing meaning. Block hits are counted separately.
+    pub fn with_block_reuse() -> Self {
+        Self {
+            blocks: Some(RefCell::default()),
+            ..Self::default()
+        }
+    }
+
+    /// Cumulative exact block hits since creation or the last clear.
+    pub fn reused_blocks(&self) -> u64 {
+        self.blocks
+            .as_ref()
+            .map_or(0, |blocks| blocks.borrow().hits)
+    }
+
     /// Drops everything (call when the document is rebuilt).
     pub fn clear(&self) {
         *self.store.borrow_mut() = Store::default();
+        if let Some(blocks) = &self.blocks {
+            *blocks.borrow_mut() = Default::default();
+        }
     }
 
     /// Drops the entries of the nodes whose arena index is in `nodes` (their text changed). Only
@@ -124,6 +146,9 @@ impl LayoutCache {
     pub fn forget_nodes(&self, nodes: &std::collections::HashSet<u32>) {
         if nodes.is_empty() {
             return;
+        }
+        if let Some(blocks) = &self.blocks {
+            blocks.borrow_mut().forget(nodes);
         }
         self.store
             .borrow_mut()

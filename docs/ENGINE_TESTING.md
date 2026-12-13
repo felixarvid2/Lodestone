@@ -376,6 +376,19 @@ Second run: total min 152.05 ms, median 167.16 ms (layout 114.98 / 122.77, style
 Layout dominates (about three quarters of the total); raster is cheap because only the viewport
 is drawn.
 
+### Plain text block reuse
+
+`cargo test -p lode-layout --lib block_reuse` checks the cache limit, stale entries,
+geometry inputs and fallbacks. `cargo test -p lodestone --lib incremental_layout`
+compares layout and paint against an uncached pass after each mutation. It also
+checks a forced layout during JavaScript execution.
+
+For a local comparison run `cargo test --release -p lodestone --lib measure_plain_block_reuse -- --ignored --nocapture`.
+The test edits one of 300 paragraphs, warms both paths with two layouts and times 50
+more passes. Both paths use the shaping cache. The test alternates which path runs
+first and prints elapsed time and the number of reused blocks including warmup.
+It measures layout only. There is no wall-clock threshold in CI.
+
 ### Resize timings
 
 `lode-shell --timings [BYTES] [--resize-width px] [--timings-iterations n] [--width px]` (or

@@ -2035,12 +2035,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `View::mutate`, debug counters: **Implemented** (step 2 of the invalidation design). Since
   step 6 a flush restyles incrementally (`lode_css::restyle`, change kinds, see
   [design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md)) and a change that
-  only alters a block's `background-color` skips layout; every other change still relays out the
-  whole document, and sheet changes, `@scope`, container queries, `::first-line` rules, unanchored
+  only alters a block's `background-color` skips layout. Sheet changes, `@scope`, container queries, `::first-line` rules, unanchored
   `:has()` and viewport changes restyle everything. Parent-relative layout coordinates are **Implemented**
   (step 5: the layout tree stores every position relative to the content-box origin of the box that
   holds it; layout still computes in document coordinates and converts at the end). Incremental
-  relayout is **Planned** (step 7).
+  relayout is **Partial** (step 7). Normal-flow blocks with one plain text item can reuse
+  their layout under identical placement, margin, text and style inputs.
 
 ### Later phases
 
@@ -2328,8 +2328,7 @@ Next, in order:
 1. Phase 7, JavaScript (milestone M4). Classic scripts are wired in (D16, opt-in).
    Continue with modules, frame isolation and the DOM APIs in [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md) phase D.
 2. Step 7 of [design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md):
-   incremental relayout (today every change but a background colour relays out the whole
-   document), needed for scripts and animations.
+   extend incremental relayout beyond plain text leaves to nested subtrees and moved boxes.
 3. The remaining phase 6 gaps: HTTP `Content-Type` charsets, SVG images, `multipart/form-data`,
    clipboard and download handling in the shell.
 4. Ferrite integration (phase 8, D14) as an opt-in engine for static sites, once approved.

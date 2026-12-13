@@ -112,7 +112,7 @@ impl CollapsedMargin {
 /// its `direction` is `rtl` (which decides what an over-constrained width gives way, CSS 2.1
 /// §10.3.3). Only the block flow sets `rtl`; flex, grid, table and inline-block contexts say
 /// `false`, which keeps the left-to-right resolution there.
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) struct ContainingBlock {
     pub x: f32,
     pub width: f32,
@@ -611,7 +611,7 @@ fn establishes_bfc(style: &ComputedStyle) -> bool {
 /// Whether a block's block-start / block-end margin would be adjoining to its parent's if the
 /// parent's sizing properties all had their initial values (CSS Box Sizing 4 §4.2): the
 /// stretch-fit size treats such a margin as zero.
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub(crate) struct Adjoin {
     pub top: bool,
     pub bottom: bool,
@@ -1411,9 +1411,25 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         flow: Flow,
         adjoin: Adjoin,
     ) -> Box<BlockResult<'b>> {
-        let mut state = self.begin_block(b, cb, y, incoming, flow, adjoin);
-        self.flow_content(b, &mut state, y);
-        self.end_block(b, state, y)
+        let pass = || {
+            let mut state = self.begin_block(b, cb, y, incoming, flow, adjoin);
+            self.flow_content(b, &mut state, y);
+            self.end_block(b, state, y)
+        };
+        if let Some(blocks) = self.cache.and_then(|cache| cache.blocks.as_ref())
+            && matches!(flow, Flow::Normal)
+            && let BoxContent::Inline(items) = &b.content
+            && matches!(items.as_slice(), [crate::box_gen::InlineItem::Text { .. }])
+        {
+            let placement = crate::block_cache::Placement {
+                cb,
+                y,
+                incoming,
+                adjoin,
+            };
+            return crate::block_cache::layout(self, blocks, b, placement, pass);
+        }
+        pass()
     }
 
     /// The geometry and flow state of `b`, boxed: the state lives across the recursive layout of
