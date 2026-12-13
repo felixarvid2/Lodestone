@@ -510,18 +510,11 @@ pub fn relayout_run(data: &[u8]) -> u64 {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
     });
     let mut rng = rng::Rng::new(seed);
-    // Known gap, fixed separately: upper-casing drops the Greek tonos depending on the `lang`
-    // of an ancestor (`lode-layout`'s `lang_is_greek`), which is not part of the computed
-    // style, so a cached text block keeps its old case mapping when the `lang` around it
-    // changes between `el` and another language. Until that is fixed a run has either `lang=el`
-    // or Greek text with the tonos, never both.
-    let greek_lang = rng.chance(50);
-    let langs: &[&str] = if greek_lang {
-        &["en", "el", "el-GR", "tr", "de", ""]
-    } else {
-        &["en", "tr", "de", "ja", "", "x-el"]
-    };
-    let greek_text = !greek_lang;
+    // Upper-casing drops the Greek tonos depending on the `lang` of an ancestor, which is not
+    // part of the computed style (the block cache keys on it separately), so runs mix `lang=el`
+    // with accented Greek text.
+    let langs: &[&str] = &["en", "el", "el-GR", "tr", "de", "ja", "", "x-el"];
+    let greek_text = true;
     let html = generate::relayout_doc(&mut rng, langs, greek_text);
     let engine = Engine::new(EngineConfig::default());
     let mut view = engine.create_view(
