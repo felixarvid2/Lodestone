@@ -502,6 +502,21 @@ percent), `shape_segment` 1 638M to 1 362M, key hashing 375M to 149M, `put` 330M
 230M to 128M. The 21 demo pages and the hello fixture render byte-identically. Wall-clock times
 on the shared container (load average about 36 on 4 cores) were too noisy to show it reliably.
 
+**Container reuse one level deep: no-go (2026-12-13).** The proposal was to reuse a block whose
+children are all reused text blocks as a whole. Before building it, its potential was measured with
+the `measure_one_edit_in_a_nested_page` callgrind command above, using `--separate-recs=6` so that
+the nesting levels of `layout_block_adjoining` are separate (`'3` is the sections, `'4` the
+paragraphs). Total: 190.6M instructions. The section frames cost 49.9M inclusive. 36.8M of that is
+their children, nearly all of them cache hits: the `LayoutBox` clone (19.8M), `translate` (5.9M)
+and `own_frame` (2.0M). A container hit would still pay for these, because the layout tree owns
+its children. Only the frames above the hits would go: 13.1M, or 6.9 percent. That is the
+`flow_blocks_range` loop (3.6M), moving the results into the parent (2.8M of memcpy), growing the
+`children` vector (2.6M), `begin_block` and `end_block` (2.6M), and freeing the boxed results
+(1.0M). Adding the per-hit result boxing gives at most about 8 percent, before any cost of
+validating the children. This page is the best case, since every section holds only text blocks.
+The rest of the cost is box generation (36.7 percent, of which text-style derivation is 17.7), the
+display list (21 percent), and cloning and then dropping the reused boxes (about 16 percent).
+
 ## Commands
 
 ```sh
