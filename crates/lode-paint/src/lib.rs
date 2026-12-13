@@ -1227,8 +1227,9 @@ enum Work<'a> {
     InlineOutline(&'a lode_layout::InlineBoxFragment, Point),
     /// A list marker (inside the box's clip, before its lines).
     Marker(&'a lode_layout::LayoutBox, Point),
-    /// A box's outline, painted after its content (and outside its overflow clip).
-    Outline(DisplayItem),
+    /// A box's outline, painted after its content (and outside its overflow clip). Boxed:
+    /// outlines are rare and a whole item would make every `Work` several times larger.
+    Outline(Box<DisplayItem>),
     /// Ends a transformed or filtered context (see `ListBuilder::no_fixed`).
     EndNoFixed,
     /// Ends a fixed group.
@@ -1278,11 +1279,6 @@ fn is_item_context(parent: &lode_layout::LayoutBox, c: &lode_layout::LayoutBox) 
 fn is_item_container(b: &lode_layout::LayoutBox) -> bool {
     use lode_css::Display;
     b.style.is_grid_layout() || matches!(b.style.display, Display::Flex | Display::InlineFlex)
-}
-
-/// [`is_layered`], also true for a flex or grid item of `parent` with a `z-index`.
-fn is_layered_in(parent: &lode_layout::LayoutBox, c: &lode_layout::LayoutBox) -> bool {
-    is_layered(c) || is_item_context(parent, c)
 }
 
 /// The box's `filter` chain with `currentcolor` drop shadows resolved to the box's `color`.
@@ -1359,11 +1355,23 @@ fn placement(
     c: &lode_layout::LayoutBox,
     inline: bool,
 ) -> Placement {
-    if is_layered_in(parent, c) {
+    placement_in(parent, is_item_container(parent), c, inline)
+}
+
+/// [`placement`] with `items` = [`is_item_container`]`(parent)`, computed once per parent.
+fn placement_in(
+    parent: &lode_layout::LayoutBox,
+    items: bool,
+    c: &lode_layout::LayoutBox,
+    inline: bool,
+) -> Placement {
+    // Layered: [`is_layered`], or a flex or grid item of `parent` with a `z-index`
+    // (`is_item_context`, which needs `items`).
+    if is_layered(c) || (items && is_item_context(parent, c)) {
         Placement::Layered
     } else if inline {
         Placement::Atomic
-    } else if is_item_container(parent) {
+    } else if items {
         Placement::Item
     } else if c.style.float != lode_css::Float::None {
         Placement::Float
@@ -1876,6 +1884,7 @@ fn build_lists(
             Work::InlineBox(f, at) => push_inline_box(&mut out, f, at),
             Work::InlineOutline(f, at) => push_inline_outline(&mut out, f, at),
             Work::Outline(item) => {
+                let item = *item;
                 let extent = match &item {
                     DisplayItem::Border { rect, .. } | DisplayItem::RoundedBorder { rect, .. } => {
                         Extent::of_rect(*rect)
@@ -2071,7 +2080,7 @@ fn paint_head<'a>(
         && phase != Phase::Block
         && let Some(item) = outline_item(&b.style, rect)
     {
-        stack.push(Work::Outline(item));
+        stack.push(Work::Outline(Box::new(item)));
     }
     if b.style.overflow_x.clips() || b.style.overflow_y.clips() {
         push_overflow_clip(out, stack, &overflow_clip(b, &dims));
@@ -2254,16 +2263,17 @@ fn push_content<'a>(
 ) {
     // What `b` holds is relative to its own content-box origin.
     let own = lode_layout::content_origin(b, frame);
-    let children = b
-        .children
-        .iter()
-        .rev()
-        .filter_map(|c| match (placement(b, c, false), phase) {
-            (Placement::Flow, Phase::Block) => Some(Work::Block(c, own)),
-            (Placement::Item, Phase::Inline) => Some(Work::Pseudo(c, own)),
-            (Placement::Flow, _) => Some(Work::Inline(c, own)),
-            _ => None,
-        });
+    let items = is_item_container(b);
+    let children =
+        b.children
+            .iter()
+            .rev()
+            .filter_map(|c| match (placement_in(b, items, c, false), phase) {
+                (Placement::Flow, Phase::Block) => Some(Work::Block(c, own)),
+                (Placement::Item, Phase::Inline) => Some(Work::Pseudo(c, own)),
+                (Placement::Flow, _) => Some(Work::Inline(c, own)),
+                _ => None,
+            });
     if phase == Phase::Block {
         stack.extend(children);
         return;
@@ -2296,7 +2306,9 @@ fn push_content<'a>(
         stack.extend(atomics.filter_map(flow));
         stack.extend(boxes.map(|b| Work::InlineBox(b, own)));
     }
-    stack.push(Work::Marker(b, own));
+    if b.marker.is_some() {
+        stack.push(Work::Marker(b, own));
+    }
 }
 
 /// Emits the outer (`inset == false`) or inset `box-shadow` layers of `b`, last layer first
