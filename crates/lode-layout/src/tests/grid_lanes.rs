@@ -70,6 +70,9 @@ fn rows(f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
             track_reverse: false,
             fill_reverse: false,
         };
+        // Zero, like [`lanes`]: the tests that do not set the property are about the
+        // placement order alone.
+        s.fit_tolerance = FitTolerance::Size(LengthPercentage::Px(0.0));
     });
     f(&mut s);
     s
@@ -155,6 +158,179 @@ fn row_gap_goes_between_the_items_of_a_lane() {
     near(rect(&t, it[0]), (0.0, 0.0, 100.0, 20.0));
     near(rect(&t, it[1]), (0.0, 27.0, 100.0, 30.0));
     assert!(approx(rect(&t, c).3, 57.0));
+}
+
+#[test]
+fn row_lanes_the_tolerance_ties_the_runs_within_it() {
+    // Items 100, 70 and 40 px wide on rows 1 to 3 put the runs at 100, 70 and 40 and the
+    // cursor is past the last row. With a 35 px tolerance the 100 row is out (100 > 40 + 35)
+    // while the 70 and 40 rows tie, so the 70 row wins.
+    let fourth = |t: FitTolerance| {
+        let (d, _, it) = grid_of(
+            rows(|s| s.fit_tolerance = t),
+            vec![
+                item(100.0, 10.0),
+                item(70.0, 10.0),
+                item(40.0, 10.0),
+                item(10.0, 10.0),
+            ],
+        );
+        let layout = d.layout();
+        rect(&layout, it[3])
+    };
+    near(
+        fourth(FitTolerance::Size(LengthPercentage::Px(35.0))),
+        (70.0, 100.0, 10.0, 10.0),
+    );
+    // A tolerance of 0 leaves only the lowest row (40).
+    near(
+        fourth(FitTolerance::Size(LengthPercentage::Px(0.0))),
+        (40.0, 200.0, 10.0, 10.0),
+    );
+}
+
+#[test]
+fn a_percentage_row_tolerance_is_of_the_content_height() {
+    // The content box is 300 px tall but 600 px wide: 10% is 30 px, so the 70 and 40 rows
+    // tie; 20% is 60 px, so the 100 row ties too and the first row wins. A percentage of
+    // the width would be 60 px at 10% and tie all three rows.
+    let fourth = |t: FitTolerance| {
+        let (d, _, it) = grid_of(
+            rows(|s| {
+                s.width = LPA::Px(600.0);
+                s.fit_tolerance = t;
+            }),
+            vec![
+                item(100.0, 10.0),
+                item(70.0, 10.0),
+                item(40.0, 10.0),
+                item(10.0, 10.0),
+            ],
+        );
+        let layout = d.layout();
+        rect(&layout, it[3])
+    };
+    near(
+        fourth(FitTolerance::Size(LengthPercentage::Percent(10.0))),
+        (70.0, 100.0, 10.0, 10.0),
+    );
+    near(
+        fourth(FitTolerance::Size(LengthPercentage::Percent(20.0))),
+        (100.0, 0.0, 10.0, 10.0),
+    );
+}
+
+#[test]
+fn row_lanes_normal_is_one_em_of_the_container_font() {
+    // 1em of the default 16 px font is 16 px, so only the 40 row ties (70 > 40 + 16); at
+    // 50 px the 70 row ties too.
+    let fourth = |font: f32| {
+        let (d, _, it) = grid_of(
+            rows(|s| {
+                s.font_size = font;
+                s.fit_tolerance = FitTolerance::Normal;
+            }),
+            vec![
+                item(100.0, 10.0),
+                item(70.0, 10.0),
+                item(40.0, 10.0),
+                item(10.0, 10.0),
+            ],
+        );
+        let layout = d.layout();
+        rect(&layout, it[3])
+    };
+    near(fourth(16.0), (40.0, 200.0, 10.0, 10.0));
+    near(fourth(50.0), (70.0, 100.0, 10.0, 10.0));
+}
+
+#[test]
+fn row_lanes_infinite_places_the_items_strictly_in_order() {
+    // Every row ties, so each item takes the run at the cursor, wrapping to the first row.
+    let (d, _, it) = grid_of(
+        rows(|s| s.fit_tolerance = FitTolerance::Infinite),
+        vec![
+            item(100.0, 10.0),
+            item(10.0, 10.0),
+            item(10.0, 10.0),
+            item(10.0, 10.0),
+        ],
+    );
+    let t = d.layout();
+    near(rect(&t, it[0]), (0.0, 0.0, 100.0, 10.0));
+    near(rect(&t, it[1]), (0.0, 100.0, 10.0, 10.0));
+    near(rect(&t, it[2]), (0.0, 200.0, 10.0, 10.0));
+    near(rect(&t, it[3]), (100.0, 0.0, 10.0, 10.0));
+}
+
+#[test]
+fn row_lanes_dense_packing_fills_a_skipped_space() {
+    // Item 0 fills row 1 up to 100 px and the spanning item 1 sits at 100, so row 2 skips
+    // 0..100. Item 2's normal run is 300 (after item 1), but it fits the skipped space, so
+    // it goes there instead.
+    let mut wide = item(200.0, 10.0);
+    wide.grid_row = lode_css::GridPlacement {
+        start: span(2),
+        end: lode_css::GridLine::Auto,
+    };
+    let (d, _, it) = grid_of(
+        rows(|s| {
+            dense(s);
+            s.grid_template_rows = vec![px(100.0); 2];
+        }),
+        vec![item(100.0, 10.0), wide, item(100.0, 10.0)],
+    );
+    let t = d.layout();
+    near(rect(&t, it[0]), (0.0, 0.0, 100.0, 10.0));
+    near(rect(&t, it[1]), (100.0, 0.0, 200.0, 10.0));
+    near(rect(&t, it[2]), (0.0, 100.0, 100.0, 10.0));
+}
+
+#[test]
+fn row_lanes_dense_packing_does_not_pack_into_the_open_end_of_a_lane() {
+    // Row 2 is empty, so item 1's normal run is the open end of its lane: there is no
+    // skipped space and the item stays at 100, and item 2 stacks after item 0.
+    let (d, _, it) = grid_of(
+        rows(|s| {
+            dense(s);
+            s.grid_template_rows = vec![px(100.0); 2];
+        }),
+        vec![item(100.0, 10.0), item(100.0, 10.0), item(100.0, 10.0)],
+    );
+    let t = d.layout();
+    near(rect(&t, it[0]), (0.0, 0.0, 100.0, 10.0));
+    near(rect(&t, it[1]), (0.0, 100.0, 100.0, 10.0));
+    near(rect(&t, it[2]), (100.0, 0.0, 100.0, 10.0));
+}
+
+#[test]
+fn row_lanes_dense_packing_over_many_rows_is_bounded() {
+    // 10 000 rows with many mixed spans and `dense`: the search for a skipped space is
+    // charged to the work budget by the openings and lanes it inspects, so it stops early
+    // and the remaining items keep their normal run.
+    let styles: Vec<ComputedStyle> = (0..1000)
+        .map(|i| {
+            let mut s = item(1.0 + (i % 7) as f32, 1.0);
+            if i % 3 == 0 {
+                s.grid_row = lode_css::GridPlacement {
+                    start: span(50),
+                    end: lode_css::GridLine::Auto,
+                };
+            }
+            s
+        })
+        .collect();
+    let (d, _, _) = grid_of(
+        rows(|s| {
+            dense(s);
+            s.grid_template_rows = vec![px(1.0); 10_000];
+        }),
+        styles,
+    );
+    let start = std::time::Instant::now();
+    let t = d.layout();
+    finite_boxes(t.root.as_ref().unwrap());
+    assert!(start.elapsed() < std::time::Duration::from_secs(20));
 }
 
 #[test]
