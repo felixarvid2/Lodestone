@@ -1781,15 +1781,17 @@ these facts:
     The dispatcher's origin never unmutes a listener. An unknown origin (no event loop, a
     host-run setup script, a layout observer callback, a reaction to a `fetch` or
     `XMLHttpRequest` completion) fails closed: muted for the page, the full message for the
-    embedder only. The `ErrorEvent` is dispatched by the bytecode driver, so its listeners
+    embedder only. The microtask checkpoint (promise jobs, `queueMicrotask`, mutation
+    observer callbacks) runs with an unknown location, because a reaction can belong to any
+    script: a cross-origin script can attach one to a promise a page task settles. In a
+    muted task the checkpoint keeps the muted location instead. So listeners and timers
+    registered from a reaction, or after an `await`, are muted for the page. The `ErrorEvent` is dispatched by the bytecode driver, so its listeners
     run under the same limits and deadline as any listener. While it is dispatched the
     window is in error reporting mode, so an `error` listener or `onerror` that throws is
     reported only to the embedder and cannot recurse; a failure of the error dispatch itself
-    (for example `MAX_DISPATCH_DEPTH`) never stops the outer dispatch. Known gaps: a promise
-    reaction runs under the location of the task that drains it, so a function a muted
-    script attached to a promise that a page task settles registers listeners with the
-    page's origin; and a function created by a muted script but registered by a page
-    script takes the page's origin. Handler content attributes
+    (for example `MAX_DISPATCH_DEPTH`) never stops the outer dispatch. Known gap: a function
+    created by a muted script but registered by a page script takes the page's origin (the
+    page has to obtain the function and register it itself). Handler content attributes
     (`onclick="..."`) compile lazily through the intrinsic `Function` constructor, under the same
     source size and nesting caps, and only when the page's CSP allows inline script (otherwise
     one `ResourceBlocked` with `Destination::Script`). A listener that captures the detached node

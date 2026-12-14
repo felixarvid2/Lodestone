@@ -309,10 +309,11 @@ from the listener's origin: the script location in effect when it was registered
 document's URL, muted only if a muted script set it). A listener whose origin is unknown
 is muted for the page and reported in full only to the embedder. An `error` listener or
 `onerror` that throws while the `ErrorEvent` is dispatched is reported only to the
-embedder (HTML's error reporting mode), so it cannot recurse. Not yet covered: promise
-reactions and observer callbacks run with the location of the task that runs them (none
-for the layout observers delivered after layout), and
-a function created by a muted script but registered by a same-origin one takes the
+embedder (HTML's error reporting mode), so it cannot recurse. Promise jobs and observer
+callbacks run with an unknown location (a muted task keeps its muted one), as do the
+layout observers delivered after layout and fetch completions: a reaction can belong to
+any script, so listeners registered from one are muted for the page. Not yet covered: a
+function created by a muted script but registered by a same-origin one takes the
 registering script's origin.
 
 ### Timers and the frame loop (`View::pump`)
