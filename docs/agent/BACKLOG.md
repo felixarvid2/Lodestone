@@ -2450,15 +2450,31 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `.github/workflows/ci.yml` once it is merged (the agent does not edit CI).
   Done: `fuzz-libfuzzer` runs `script` for 60 seconds on nightly in addition to the stable
   driver's seeded sequences. Both use the same DOM, form and event-loop checks.
-- [ ] (claude session) Preserve the source and muted flag for exceptions from DOM listeners
+- [x] (claude session) Preserve the source and muted flag for exceptions from DOM listeners
   and event handlers in the core. The current listener report contains only a string.
   Pass the original exception to `ErrorEvent` only when allowed, redact muted reports,
   prevent recursion when an error handler throws and keep dispatching subsequent listeners.
   Test a cross-origin classic script whose listener runs after the script has returned.
-- [ ] (claude session) Provide bounded binary request bodies for `FormData` file parts in the
+  Done: a listener's origin is the script location when it was registered (`on*` handlers: when
+  the handler value was set); errors from the microtask checkpoint and code with no location are
+  muted for the page (fail closed). Error reporting mode stops recursion, the `ErrorEvent` runs
+  under the deadline. `lode-js/tests/listener_errors.rs`, `lodestone/tests/script_sources.rs`,
+  `docs/SECURITY_MODEL.md` (Events).
+- [ ] (claude session) Track the origin of each function, not of its registration: a function a
+  muted script created but page script registered takes the page's origin (equivalent today,
+  since the page can call it in `try`/`catch`, but it should follow the code). Check the Boa
+  source path of the function's code block, including bound functions, proxies, `handleEvent`
+  objects and code from `eval`/`Function`. Then report the page's own microtask errors in full
+  again, with a location per job and observer. Report compile errors of `on*` content attributes
+  at `window` under the attribute's origin too.
+- [x] (claude session) Provide bounded binary request bodies for `FormData` file parts in the
   script Fetch host before accepting them in the bindings. Keep the existing size, redirect,
   origin and CORS checks. Test rejection before transport for oversized encoded bodies.
   Extend the string-only request entry to accept bounded Blob bodies for Fetch and XHR.
+  Done in the core: `lode_js::dom::fetch::encode_form_data` (part count and encoded size caps,
+  escaped names, checked types, random boundary) and the 1 MiB request body cap that
+  `ScriptFetch` checks in `normalize` and `start`. The bindings still send string bodies only:
+  wiring `Blob` bodies and `FormData` file parts to it is a task in part 22.
 - [ ] (claude session) Add bounded upload and incremental download notifications to the
   script Fetch host. Account for `XMLHttpRequest.upload` listeners in the core CORS
   preflight decision before sending anything. Test redirects, cancellation, denied origins
@@ -2490,10 +2506,15 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   the boxes of unchanged plain containers whole and of blocks with plain inline elements (`a`,
   `em`, `code`, ...) and `<br>` (checked item for item against the DOM, and against a box
   generated again in debug builds).
+  The container cache also takes text blocks with `<br>`, images and `inline-block`s holding
+  text (keyed by element, style, wrap, image identity and density), and anonymous blocks with
+  inline content. Box generation also keeps `inline-block`s, images (the image box is made
+  again), anonymous blocks and `::before`/`::after` with string `content`.
   Open: reusing a moved container at a new position exactly (needs containers laid out in their
-  own frame, which changes full layouts), containers with floats, inline content with atomic
-  inlines, line breaks, generated text or emphasis marks, anonymous block children, and box
-  generation reuse of anonymous blocks, atomic inlines and generated content.
+  own frame, which changes full layouts), containers with floats, `inline-block`s holding blocks
+  or atomic inlines, form controls, generated text in the container cache, emphasis marks, text
+  shadows, and in box generation list markers, containers' own `::before`/`::after`, `counter()`,
+  quotes and `attr()` content.
 - [ ] (claude session) Ferrite integration opt-in (phase H, decision D14; needs the owner's
   approval before it starts; for now the owner chose a separate alpha download instead, D19): a Ferrite build option that renders pages with Lodestone instead of
   CEF for an allow-list of URLs, scripting off. Ferrite keeps CEF as the default.
@@ -2782,3 +2803,8 @@ transitions and animations are left out on purpose: they change the cascade and 
   sources parsed by the existing font loader under its caps, and `url()` sources fetched through
   the core's font fetch with its CORS rule unchanged. Faces from `@font-face` appear in the set,
   and a face that finishes loading relays out the page. Tests through `lodestone`.
+- [ ] (claimed: claude) Binary request bodies in the bindings: `Blob`, `File`, `ArrayBuffer`,
+  typed array and `FormData` file-part bodies for `fetch` and `XMLHttpRequest`, through the
+  core's `encode_form_data` and byte `Request::body` (the 1 MiB cap stays in the host). Tests
+  through `lodestone` with the fake fetcher, including an oversized body refused before
+  transport.
