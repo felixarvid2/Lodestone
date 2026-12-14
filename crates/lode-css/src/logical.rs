@@ -12,10 +12,17 @@
 //! syntax, CSS-wide keywords and `var()` behave as for the physical property.
 //!
 //! Handled: `margin-*`, `padding-*`, `inset-*`, `scroll-{margin,padding}-*`,
-//! `border-{inline,block}[-start|-end][-width|-style|-color]`, and
+//! `border-{inline,block}[-start|-end][-width|-style|-color]`,
+//! `border-{start,end}-{start,end}-radius`, `overflow-{inline,block}` and
 //! `[min-|max-]{inline,block}-size`. A two-value shorthand (`margin-inline:
 //! 1px 2px`) is split into its components before `var()` substitution, so a `var()` that expands
 //! to two values inside such a shorthand is invalid at computed-value time.
+//!
+//! A corner names one position on each axis (`border-start-start-radius` is the corner at the
+//! block-start and the inline-start side), so it is one physical `border-*-radius` per direction.
+//! Its value (the horizontal and the vertical radius of the corner) is physical either way and is
+//! kept as written. `overflow-inline` / `overflow-block` name the axes, so they map to
+//! `overflow-x` / `overflow-y` under both directions.
 
 use crate::tokenizer::Token;
 use crate::values::components;
@@ -71,6 +78,34 @@ pub(crate) fn expand(name: &str, toks: &[Token]) -> Option<Result<Vec<Sub>, Stri
     };
     if let Some(p) = physical_size {
         return Some(Ok(vec![same(p, toks)]));
+    }
+    // `overflow-inline` / `overflow-block` name the axes, which do not depend on `direction`.
+    let physical_overflow = match name {
+        "overflow-inline" => Some("overflow-x"),
+        "overflow-block" => Some("overflow-y"),
+        _ => None,
+    };
+    if let Some(p) = physical_overflow {
+        return Some(Ok(vec![same(p, toks)]));
+    }
+    // A corner (`border-start-start-radius`, ...): the first keyword is the block side and the
+    // second the inline side. The value is the corner's horizontal and vertical radius, which is
+    // physical under both directions.
+    let corner = match name {
+        "border-start-start-radius" => Some((false, false)),
+        "border-start-end-radius" => Some((false, true)),
+        "border-end-start-radius" => Some((true, false)),
+        "border-end-end-radius" => Some((true, true)),
+        _ => None,
+    };
+    if let Some((block_end, inline_end)) = corner {
+        let block = if block_end { "bottom" } else { "top" };
+        let (l, r) = sides(true, inline_end);
+        return Some(Ok(vec![Sub {
+            ltr: format!("border-{block}-{l}-radius"),
+            rtl: format!("border-{block}-{r}-radius"),
+            toks: toks.to_vec(),
+        }]));
     }
     let (base, rest) = [
         "margin",

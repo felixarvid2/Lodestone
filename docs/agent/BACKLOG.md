@@ -2228,10 +2228,21 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   against its own scheme; inherited properties that keep a resolved colour (`color`, shadows,
   `text-emphasis-color`, ...) do not, which is documented as a deviation. 11 `tests/color_scheme.rs`
   tests; README/roadmap/features.toml updated.
-- [ ] Logical `border-*-radius` (`border-start-start-radius`, `border-start-end-radius`,
+- [x] Logical `border-*-radius` (`border-start-start-radius`, `border-start-end-radius`,
   `border-end-start-radius`, `border-end-end-radius`) mapped through `logical.rs` for every
   `writing-mode` and `direction`, and `overflow-block` / `overflow-inline` mapped to `overflow-x/y`.
   Computed-value tests per writing mode and a pixel test of one rounded corner.
+  Done: the four corners are `logical.rs` `Sub`s whose block side (first keyword) is fixed and
+  whose inline side (second) swaps with `direction`, so `border-start-start-radius` is
+  `border-top-left-radius` under `ltr` and `border-top-right-radius` under `rtl`; the value
+  (horizontal, vertical radius) is physical either way. `overflow-inline` / `overflow-block`
+  map to `overflow-x` / `overflow-y` under both directions. Writing mode is always
+  `horizontal-tb` (vertical writing modes are not supported), so the block side never swaps.
+  Cascade order, `!important`, layers, CSS-wide keywords and `var()` work as for the other
+  logical properties; 6 `tests/logical.rs` tests (both directions, two-value corners,
+  cascade against physical declarations, `inherit` / `initial` / `var()`, invalid and unknown
+  names, the overflow axes, `@supports`) and 2 `tests/logical_radius.rs` pixel tests of one
+  rounded corner (one per direction).
 - [ ] `text-wrap-style: pretty | stable`: `stable` behaves as `auto` (documented: no reflow on edit
   exists yet); `pretty` avoids a last line shorter than a quarter of the line width by moving words
   from the previous line when that fits, for paragraphs up to a cap (document it). Layout tests of
