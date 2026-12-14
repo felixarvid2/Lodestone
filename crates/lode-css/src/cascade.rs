@@ -3171,7 +3171,15 @@ impl<'a, 'o> Pass<'a, 'o> {
     pub(crate) fn visit(&mut self, el: lode_dom::NodeId) -> Option<Visit> {
         let vp = self.vp;
         let fonts = self.fonts;
-        let mut rem = self.rem;
+        // Start the root with the same basis as a fresh cascade. The cached
+        // root size is for descendants and for detecting changes below, never
+        // an input to the root's own font size on a later pass.
+        let previous_rem = self.rem;
+        let mut rem = if Some(el) == self.root_el {
+            MEDIUM_FONT_SIZE
+        } else {
+            previous_rem
+        };
         let mut generated_bytes = self.generated_bytes;
         let mut auto_dir_budget = self.auto_dir_budget;
         let mut fl_total = self.fl_total;
@@ -3283,7 +3291,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 d if d.is_table_internal() => style.display = Display::Block,
                 _ => {}
             }
-            if rem != style.font_size {
+            if previous_rem != style.font_size {
                 *rem_changed = true;
             }
             rem = style.font_size;
