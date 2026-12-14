@@ -45,8 +45,8 @@
 //! replaced by the one box generation makes for it now (its box reads the image map and `alt`;
 //! an image has no children and no generated content). Before and after the
 //! children of the block and of each inline element, the items of its `::before` and `::after`
-//! are checked (`Builder::same_generated`): none when it generates nothing, else a
-//! `display: inline` pseudo-element without an inline box, counter properties or first-line
+//! are checked (`Builder::generated_text`, `same_generated_item`): none when it generates
+//! nothing, else a `display: inline` pseudo-element without an inline box, counter properties or first-line
 //! style whose `content` is strings only (no `counter()`, quote or `attr()`, so its text does
 //! not depend on the counter, quote or attribute state), one text item with the style derived
 //! from the pseudo-element's allocation and the text the strings make. No item is left over.
@@ -338,7 +338,9 @@ fn unwritten(b: &BoxNode, styles: &StyledDocument) -> Option<NodeId> {
 
 /// Whether the boxes `a` and `b` (a reused box and the box generated again for it) are equal
 /// field for field, styles by value, with no extra data, out-of-flow children, inline-relative
-/// offsets, first-line data or atomic inlines (none of which a kept box has). Iterative.
+/// offsets or first-line data (none of which a kept box has), except an image's replaced
+/// content (compared field for field, the image by allocation). Atomic inlines are compared
+/// with their `wrap`, without memoised intrinsic sizes, and their boxes recursively. Iterative.
 #[cfg(debug_assertions)]
 pub(crate) fn same_box(a: &BoxNode, b: &BoxNode) -> bool {
     let mut stack = vec![(a, b)];

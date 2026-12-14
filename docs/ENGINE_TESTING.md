@@ -1142,7 +1142,13 @@ moved, `display: block` and a counter property). `lode-fuzz relayout` containers
 now sometimes hold text and an inline element between their blocks (`relayout_mixed_run`); its
 sheet already gives `::before` and `::after` strings, quotes, counters and `attr()` through
 classes, and its edits change classes, text, insert inline and block elements into containers
-and move elements. `lode-fuzz relayout --iterations 2000` passes for seeds 1, 2, 3, 7 and 11,
+and move elements. A quarter of its containers mix inline content with their blocks, and the
+inline element of such a run sometimes has the `bef` or `aft` class; with temporary markers, 100
+debug iterations of seed 1 took 193 kept anonymous blocks, 304 kept inline-blocks and 85 kept
+generated strings (each then compared with a box generated again). The mixed containers lowered
+the containers the layout cache reuses whole in the 40 documents of
+`relayout_exercises_the_layout_cache` from 9 to 4 (its threshold is more than 5), so the test
+now runs 80 documents with the same thresholds (25 containers, 688 text blocks). `lode-fuzz relayout --iterations 2000` passes for seeds 1, 2, 3, 7 and 11,
 and with debug assertions (the box comparison on) 300 iterations for the same seeds.
 
 ## Commands

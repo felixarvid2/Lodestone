@@ -1900,11 +1900,14 @@ impl Builder<'_> {
     }
 
     /// Whether `el` (with style `cs`) generates a plain block's box: an HTML `block` or
-    /// `flow-root` element that is not a replaced element, form control or closed `details`
+    /// `flow-root` element (below the root of a kept subtree also `inline-block`, the box of an
+    /// atomic inline) that is not a replaced element, form control or closed `details`
     /// (`check_mark`, `img`, `control_children`, `select_arrow`, `closed_details`: any other
-    /// element is none of these, whatever its attributes), with no `::before`, `::after`,
-    /// `::first-letter` or `::first-line` style. Below the root of a kept subtree, also in flow
-    /// and no counter change: no counter properties and not `li`, `ol`, `ul` or `menu`.
+    /// element is none of these, whatever its attributes), with no `::first-letter` or
+    /// `::first-line` style, and with no `::before` or `::after` style unless its box holds
+    /// inline content (`inline`; the walk of the items then checks them). Below the root of a
+    /// kept subtree, also in flow and no counter change: no counter properties and not `li`,
+    /// `ol`, `ul` or `menu`.
     fn plain_block(&self, el: NodeId, cs: &SharedStyle, root: bool, inline: bool) -> bool {
         let Some(e) = self.doc.element(el) else {
             return false;
