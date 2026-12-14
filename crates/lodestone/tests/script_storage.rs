@@ -490,3 +490,53 @@ fn named_storage_is_live_enumerable_and_cannot_shadow_methods() {
         );
     });
 }
+
+#[test]
+fn named_properties_preserve_origin_view_and_quota_boundaries() {
+    big_stack(|| {
+        let e = engine(StorageConfig {
+            quota_bytes: 10,
+            ..Default::default()
+        });
+        let other = "https://b.test/";
+        let mock = pages(&[PAGE, other]);
+        let mut a = view(&e, mock.clone());
+        let mut b = view(&e, mock);
+        a.load_url(PAGE);
+        assert_eq!(
+            run(
+                &mut a,
+                r#"
+            for (const s of [localStorage,sessionStorage]) {
+                s.k='1234';
+                try { s.k='too long' } catch (e) { console.log(e.name,s.k) }
+            }
+        "#
+            ),
+            ["QuotaExceededError 1234"; 2]
+        );
+        b.load_url(PAGE);
+        assert_eq!(
+            run(
+                &mut b,
+                "console.log(localStorage.k,sessionStorage.k,Object.keys(sessionStorage).length)"
+            ),
+            ["1234 undefined 0"]
+        );
+        a.load_url(other);
+        assert_eq!(
+            run(
+                &mut a,
+                r#"
+            console.log(localStorage.k,sessionStorage.k,delete localStorage.k,delete sessionStorage.k);
+        "#
+            ),
+            ["undefined undefined true true"]
+        );
+        a.load_url(PAGE);
+        assert_eq!(
+            run(&mut a, "console.log(localStorage.k,sessionStorage.k)"),
+            ["1234 1234"]
+        );
+    });
+}

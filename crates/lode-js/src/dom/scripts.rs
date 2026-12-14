@@ -1,5 +1,5 @@
 //! Only explicit createElement calls in the active document produce fresh
-//! scripts. Parsed fragments and inert documents never enter this registry.
+//! scripts or module preload links. Parsed fragments and inert documents never enter this registry.
 //! The host takes newly connected elements at the end of a script turn.
 
 use std::{collections::HashSet, rc::Rc};
@@ -21,11 +21,17 @@ pub(super) struct Created {
     pub(super) current: Option<NodeId>,
     queued: Vec<(NodeId, bool)>,
     count: usize,
+    links: usize,
 }
 
 impl Created {
-    pub(super) fn created(&mut self, id: NodeId) {
-        if self.count < MAX_CREATED {
+    pub(super) fn created(&mut self, id: NodeId, link: bool) {
+        if link {
+            if self.links < MAX_CREATED {
+                self.fresh.insert(id);
+                self.links += 1;
+            }
+        } else if self.count < MAX_CREATED {
             self.fresh.insert(id);
             self.forced.insert(id);
             self.count += 1;
@@ -40,7 +46,16 @@ impl Created {
             return;
         }
         let Some(el) = doc.element(id) else { return };
-        if el.attr("src").is_none()
+        if doc.is_element(id, "link") {
+            if !el.attr("href").is_some_and(|s| !s.trim().is_empty())
+                || !el.attr("rel").is_some_and(|s| {
+                    s.split_ascii_whitespace()
+                        .any(|t| t.eq_ignore_ascii_case("modulepreload"))
+                })
+            {
+                return;
+            }
+        } else if el.attr("src").is_none()
             && !doc
                 .children(id)
                 .any(|n| matches!(doc.data(n), NodeData::Text(t) if !t.is_empty()))
@@ -73,7 +88,7 @@ impl crate::JsContext {
         }
     }
 
-    /// Elements newly connected by script, with their force-async flag.
+    /// Scripts and module preload links newly connected by script, with the force-async flag for scripts.
     /// Each element is handed off only once, even when moved or reattached.
     pub fn take_inserted_scripts(&self) -> Vec<(NodeId, bool)> {
         self.dom.as_ref().map_or_else(Vec::new, |s| {
@@ -83,17 +98,19 @@ impl crate::JsContext {
 }
 
 fn script(this: &JsValue) -> JsResult<(NodeId, Rc<Shared>)> {
+    resource(this, "script")
+}
+
+fn resource(this: &JsValue, tag: &str) -> JsResult<(NodeId, Rc<Shared>)> {
     let (id, s) = this_element(this)?;
-    if !read(&s, id, |d| {
-        d.is_html_element(id) && d.is_element(id, "script")
-    })? {
+    if !read(&s, id, |d| d.is_html_element(id) && d.is_element(id, tag))? {
         return Err(illegal());
     }
     Ok((id, s))
 }
 
-fn get(this: &JsValue, attr: &str) -> JsResult<Option<String>> {
-    let (id, s) = script(this)?;
+fn get(this: &JsValue, tag: &str, attr: &str) -> JsResult<Option<String>> {
+    let (id, s) = resource(this, tag)?;
     read(&s, id, |doc| {
         doc.element(id)
             .and_then(|el| el.attr(attr))
@@ -101,67 +118,81 @@ fn get(this: &JsValue, attr: &str) -> JsResult<Option<String>> {
     })
 }
 
-pub(super) fn members(b: &mut Builder<'_>) {
-    macro_rules! reflect {
-        ($name:literal, $attr:literal) => {
-            accessor(
-                b,
-                $name,
-                |this, _, _| {
-                    let value = get(this, $attr)?;
-                    if $attr == "crossorigin" && value.is_none() {
-                        return Ok(JsValue::null());
-                    }
-                    let mut value = value.unwrap_or_default();
-                    if $attr == "crossorigin" {
-                        value = if value.eq_ignore_ascii_case("use-credentials") {
-                            "use-credentials"
-                        } else {
-                            "anonymous"
-                        }
-                        .into();
-                    } else if $attr == "referrerpolicy" {
-                        value.make_ascii_lowercase();
-                        if !matches!(
-                            value.as_str(),
-                            "no-referrer"
-                                | "no-referrer-when-downgrade"
-                                | "same-origin"
-                                | "origin"
-                                | "strict-origin"
-                                | "origin-when-cross-origin"
-                                | "strict-origin-when-cross-origin"
-                                | "unsafe-url"
-                        ) {
-                            value.clear();
-                        }
-                    }
-                    if $attr == "src" && !value.is_empty() {
-                        let (_, shared) = script(this)?;
-                        if let Ok(url) = navigation::request_url(&shared, &value) {
-                            value = url.into();
-                        }
-                    }
-                    Ok(JsString::from(value).into())
-                },
-                |this, args, ctx| {
-                    let (id, shared) = script(this)?;
-                    if $attr == "crossorigin" && args.first().is_some_and(JsValue::is_null) {
-                        shared.doc_mut()?.remove_attribute(id, $attr);
+macro_rules! reflect {
+    ($b:ident, $tag:literal, $name:literal, $attr:literal) => {
+        accessor(
+            $b,
+            $name,
+            |this, _, _| {
+                let value = get(this, $tag, $attr)?;
+                if $attr == "crossorigin" && value.is_none() {
+                    return Ok(JsValue::null());
+                }
+                let mut value = value.unwrap_or_default();
+                if $attr == "crossorigin" {
+                    value = if value.eq_ignore_ascii_case("use-credentials") {
+                        "use-credentials"
                     } else {
-                        node::set_named_attribute(&shared, id, $attr, &arg_string(args, 0, ctx)?)?;
+                        "anonymous"
                     }
-                    Ok(JsValue::undefined())
-                },
-            );
-        };
-    }
-    reflect!("src", "src");
-    reflect!("type", "type");
-    reflect!("nonce", "nonce");
-    reflect!("integrity", "integrity");
-    reflect!("crossOrigin", "crossorigin");
-    reflect!("referrerPolicy", "referrerpolicy");
+                    .into();
+                } else if $attr == "referrerpolicy" {
+                    value.make_ascii_lowercase();
+                    if !matches!(
+                        value.as_str(),
+                        "no-referrer"
+                            | "no-referrer-when-downgrade"
+                            | "same-origin"
+                            | "origin"
+                            | "strict-origin"
+                            | "origin-when-cross-origin"
+                            | "strict-origin-when-cross-origin"
+                            | "unsafe-url"
+                    ) {
+                        value.clear();
+                    }
+                }
+                if matches!($attr, "src" | "href") && !value.is_empty() {
+                    let (_, shared) = resource(this, $tag)?;
+                    if let Ok(url) = navigation::request_url(&shared, &value) {
+                        value = url.into();
+                    }
+                }
+                Ok(JsString::from(value).into())
+            },
+            |this, args, ctx| {
+                let (id, shared) = resource(this, $tag)?;
+                if $attr == "crossorigin" && args.first().is_some_and(JsValue::is_null) {
+                    shared.doc_mut()?.remove_attribute(id, $attr);
+                } else {
+                    node::set_named_attribute(&shared, id, $attr, &arg_string(args, 0, ctx)?)?;
+                }
+                Ok(JsValue::undefined())
+            },
+        );
+    };
+}
+macro_rules! common {
+    ($b:ident, $tag:literal) => {
+        reflect!($b, $tag, "type", "type");
+        reflect!($b, $tag, "nonce", "nonce");
+        reflect!($b, $tag, "integrity", "integrity");
+        reflect!($b, $tag, "crossOrigin", "crossorigin");
+        reflect!($b, $tag, "referrerPolicy", "referrerpolicy");
+    };
+}
+
+pub(super) fn link_members(b: &mut Builder<'_>) {
+    common!(b, "link");
+    reflect!(b, "link", "href", "href");
+    reflect!(b, "link", "rel", "rel");
+    reflect!(b, "link", "as", "as");
+    reflect!(b, "link", "media", "media");
+}
+
+pub(super) fn members(b: &mut Builder<'_>) {
+    common!(b, "script");
+    reflect!(b, "script", "src", "src");
     macro_rules! boolean {
         ($name:literal, $attr:literal) => {
             accessor(
@@ -170,7 +201,7 @@ pub(super) fn members(b: &mut Builder<'_>) {
                 |this, _, _| {
                     let (id, s) = script(this)?;
                     let forced = $name == "async" && s.scripts.borrow().forced.contains(&id);
-                    Ok((forced || get(this, $attr)?.is_some()).into())
+                    Ok((forced || get(this, "script", $attr)?.is_some()).into())
                 },
                 |this, args, _| {
                     let (id, s) = script(this)?;

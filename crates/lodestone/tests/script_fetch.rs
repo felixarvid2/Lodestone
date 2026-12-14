@@ -905,3 +905,72 @@ fn xhr_abort_and_timeout_cancel_the_worker_exactly_once() {
         }
     });
 }
+
+#[test]
+fn xhr_progress_counts_buffered_bytes_and_can_abort_before_load() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        mock.respond(
+            "https://a.test/bytes",
+            200,
+            &[("Content-Length", "3")],
+            &[0xc3, 0xa5, 0xff],
+        );
+        assert_eq!(
+            run(
+                &mut v,
+                r#"
+            const xhr=new XMLHttpRequest(), log=[];
+            xhr.onreadystatechange=e=>{if (e instanceof ProgressEvent) log.push('wrong')};
+            xhr.onloadstart=xhr.onprogress=xhr.onload=xhr.onloadend=e=>{
+                log.push([e.type,e instanceof ProgressEvent,e.loaded,e.total,e.lengthComputable,xhr.readyState].join(':'));
+                if(e.type==='loadend') console.log(log.join('/'),xhr.responseText.length);
+            };
+            xhr.open('GET','/bytes'); xhr.send();
+        "#
+            ),
+            [
+                "loadstart:true:0:0:false:1/progress:true:3:3:true:3/load:true:3:3:true:4/loadend:true:3:3:true:4 2"
+            ]
+        );
+        mock.respond("https://a.test/unknown", 200, &[], b"ok");
+        assert_eq!(
+            run(
+                &mut v,
+                r#"
+            log.length=0;
+            xhr.onloadstart=null;
+            xhr.onabort=e=>log.push(e.type,e.loaded,e.total);
+            xhr.onprogress=e=>{log.push(e.type,e.loaded,e.lengthComputable);xhr.abort()};
+            xhr.open('GET','/unknown'); xhr.send();
+        "#
+            ),
+            ["progress/2/false/abort/0/0/loadend:true:0:0:false:4 0"]
+        );
+    });
+}
+
+#[test]
+fn xhr_cannot_follow_a_redirect_blocked_by_connect_src() {
+    big_stack(|| {
+        let (mut v, mock) =
+            setup("<meta http-equiv=content-security-policy content=\"connect-src 'self'\">");
+        mock.respond("https://a.test/jump", 302, &[("Location", API)], b"");
+        mock.respond(API, 200, &[ORIGIN], b"private");
+        assert_eq!(
+            run(
+                &mut v,
+                r#"
+            const xhr=new XMLHttpRequest(), events=[];
+            xhr.onload=xhr.onprogress=xhr.onerror=xhr.onloadend=e=>{
+                events.push(e.type,e.loaded);
+                if(e.type==='loadend') console.log(events.join('/'),xhr.status,xhr.responseText.length);
+            };
+            xhr.open('GET','/jump'); xhr.send();
+        "#
+            ),
+            ["error/0/loadend/0 0 0"]
+        );
+        assert_eq!(mock.calls().len(), 2);
+    });
+}

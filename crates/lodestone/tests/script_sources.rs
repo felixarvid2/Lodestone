@@ -756,3 +756,43 @@ fn synthetic_errors_and_script_reflection_use_the_correct_receiver() {
         );
     });
 }
+
+#[test]
+fn muted_timers_and_animation_frames_keep_the_loader_error_policy() {
+    big_stack(|| {
+        let mock = setup(
+            &format!(
+                r#"
+            <script>
+                window.onerror=(message,file,line,column,error)=>{{
+                    console.log(message,file==='',line,column,error===null);
+                    return true;
+                }}
+            </script>
+            <script src="{CDN}"></script>"#
+            ),
+            "",
+        );
+        mock.respond(
+            CDN,
+            200,
+            &[JS],
+            br#"
+            setTimeout(()=>{throw new Error('timer detail')},5);
+            requestAnimationFrame(()=>{throw new Error('frame detail')});
+        "#,
+        );
+        let mut v = view(mock, None);
+        let mut events = settle(&mut v);
+        let now = Instant::now();
+        for n in 1..=4 {
+            v.pump(now + Duration::from_millis(n * 30));
+            events.extend(v.drain_events());
+        }
+        assert_eq!(
+            lines(&events),
+            ["Script error. true 0 0 true"; 2],
+            "{events:?}"
+        );
+    });
+}

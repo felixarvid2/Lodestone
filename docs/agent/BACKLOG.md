@@ -2415,6 +2415,18 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `.github/workflows/ci.yml` once it is merged (the agent does not edit CI).
   Done: `fuzz-libfuzzer` runs `script` for 60 seconds on nightly in addition to the stable
   driver's seeded sequences. Both use the same DOM, form and event-loop checks.
+- [ ] (claude session) Preserve the source and muted flag for exceptions from DOM listeners
+  and event handlers in the core. The current listener report contains only a string.
+  Pass the original exception to `ErrorEvent` only when allowed, redact muted reports,
+  prevent recursion when an error handler throws and keep dispatching subsequent listeners.
+  Test a cross-origin classic script whose listener runs after the script has returned.
+- [ ] (claude session) Provide bounded binary request bodies for `FormData` file parts in the
+  script Fetch host before accepting them in the bindings. Keep the existing size, redirect,
+  origin and CORS checks. Test rejection before transport for oversized encoded bodies.
+- [ ] (claude session) Add bounded upload and incremental download notifications to the
+  script Fetch host. Account for `XMLHttpRequest.upload` listeners in the core CORS
+  preflight decision before sending anything. Test redirects, cancellation, denied origins
+  and credential modes before exposing these events to script.
 
 ## Engine work, part 18 (Claude sessions)
 
@@ -2541,7 +2553,7 @@ part 17 instead of working around it.
   `ErrorEvent` at `window` and `window.onerror` (`message`, `filename`, `lineno`, `colno`, `error`;
   muted scripts report only `Script error.`, as the core marks them). Tests through `lodestone` with
   the fake fetcher.
-  The loader's muted flag covers script, timer and animation callback errors. Listener exceptions still use their own reporting path.
+  The loader's muted flag covers script, timer and animation callback errors.
 - [x] (after: js-nav) Markup from script: `innerHTML` and `outerHTML` getters (the HTML fragment
   serialization algorithm, with escaping and void elements), the `outerHTML` setter,
   `insertAdjacentHTML`/`insertAdjacentElement`/`insertAdjacentText` (positions and their errors),
@@ -2564,18 +2576,19 @@ part 17 instead of working around it.
   `URLSearchParams` and `FormData` bodies (with caps), and `AbortController`/`AbortSignal`
   (`abort`, `AbortSignal.timeout`, `reason`, the `abort` event) wired to the core's abort hook.
   Tests with the fake fetcher.
-  Fetch supports guarded header lists, string fields in FormData, URL-encoded bodies, body readers and clones. Streams and file parts remain open.
+  Fetch supports guarded header lists, string fields in FormData, URL-encoded bodies, body readers and clones.
 - [x] (after: js-net) `XMLHttpRequest` on the core's script-fetch entry: `open`/`send`/`abort`,
   `readyState` and `readystatechange`, `load`/`error`/`abort`/`timeout`/`loadend` events, `status`,
   `statusText`, `responseText`, `responseType` (`text`, `json`), `setRequestHeader` (through the
   core's forbidden-header check), `getResponseHeader`/`getAllResponseHeaders` (exposed headers
   only) and `timeout`; synchronous requests refused and documented. Tests with the fake fetcher.
-  Async text and JSON use the Fetch host for request guards, CORS, abort and timeout. Synchronous requests are refused.
+  Async text and JSON use the Fetch host for request guards, CORS, abort and timeout.
+  Download progress reports the single buffered response. Synchronous requests are refused.
 - [x] (after: js-net) The rest of `Storage` on the core's storage trait: `length`, `key()`,
   `clear()`, named property get/set/delete and enumeration, `QuotaExceededError` at the quota, and
   `sessionStorage` per View. Tests, including that two origins never see each other's data.
   Named properties and enumeration use the original partition and quota checks, including during deletion.
-- [ ] (claimed: claude) (after: js-modules) Module details: `<link rel=modulepreload>` through the core's graph
+- [x] (after: js-modules) Module details: `<link rel=modulepreload>` through the core's graph
   fetcher (`lodestone/src/script_modules.rs`), so a later module script reuses the fetched module.
   Tests with the fake fetcher. (`nomodule`, `import.meta` and the `error` event are done.)
 - [x] Fuzzing scripts: a `lode-fuzz` target (registered in `lode-fuzz all` like the others) that

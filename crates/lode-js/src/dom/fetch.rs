@@ -461,10 +461,16 @@ fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
     )?;
     // The public wrappers retain these realm-private constructors. All requests
     // are still normalized here and started by the same FetchHost.
-    for source in [include_str!("fetch/api.js"), include_str!("fetch/xhr.js")] {
-        boa_engine::Script::parse(boa_engine::Source::from_bytes(source), None, ctx)?
-            .evaluate(ctx)?;
-    }
+    // Pass XHR a private body reader so progress counts the original bytes,
+    // including invalid UTF-8, without a second copy or a new global.
+    let source = concat!(
+        "(function () { const readXHR = ",
+        include_str!("fetch/api.js"),
+        "\n",
+        include_str!("fetch/xhr.js"),
+        "\n})();"
+    );
+    boa_engine::Script::parse(boa_engine::Source::from_bytes(source), None, ctx)?.evaluate(ctx)?;
     let entry = NativeFunction::from_fn_ptr(deliver).to_js_function(ctx.realm());
     ctx.register_global_property(js_string!(DELIVER), entry, Attribute::NON_ENUMERABLE)?;
     Ok(())

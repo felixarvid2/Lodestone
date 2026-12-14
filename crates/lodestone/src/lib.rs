@@ -3293,7 +3293,7 @@ impl View {
                     self.viewport,
                     header_csp.clone(),
                 )));
-                let mut parsed = lode_html::parse_document_with_script_hook(
+                let mut parsed = lode_html::parse_document_with_script_and_preload_hook(
                     &html,
                     lode_html::ParserOptions { scripting: true },
                     &mut |doc, node| host.script_ended(doc, node),

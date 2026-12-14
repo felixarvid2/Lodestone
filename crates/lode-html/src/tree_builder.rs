@@ -719,9 +719,9 @@ pub(crate) struct TreeBuilder {
     scripting: bool,
     /// The HTML `script` element whose contents the Text insertion mode is reading.
     script_node: Option<NodeId>,
-    /// A `script` element whose end tag was just processed: [`TreeBuilder::run_with_hook`] hands
-    /// it to the hook before the next token is read.
-    script_ready: Option<NodeId>,
+    /// A finished script or requested module hint, delivered before the next token.
+    hook_ready: Option<NodeId>,
+    preload_links: bool,
     errors: Vec<ParseError>,
 }
 
@@ -751,7 +751,8 @@ impl TreeBuilder {
             context: None,
             scripting: options.scripting,
             script_node: None,
-            script_ready: None,
+            hook_ready: None,
+            preload_links: false,
             errors: Vec::new(),
         }
     }
@@ -797,7 +798,12 @@ impl TreeBuilder {
     }
 
     /// [`TreeBuilder::run`] with a script hook (see [`crate::parse_document_with_script_hook`]).
-    pub(crate) fn run_with_hook(self, hook: &mut ScriptHook<'_>) -> ParseOutput {
+    pub(crate) fn run_with_hook(
+        mut self,
+        hook: &mut ScriptHook<'_>,
+        preload_links: bool,
+    ) -> ParseOutput {
+        self.preload_links = preload_links;
         self.run_inner(Some(hook))
     }
 
@@ -814,7 +820,7 @@ impl TreeBuilder {
             // Every mode eventually stops parsing on end-of-file (after reprocessing).
             let eof = tok == Token::Eof;
             self.process(tok);
-            if let Some(script) = self.script_ready.take()
+            if let Some(script) = self.hook_ready.take()
                 && let Some(hook) = hook.as_mut()
             {
                 self.call_hook(&mut **hook, script);
@@ -835,7 +841,7 @@ impl TreeBuilder {
         }
     }
 
-    /// Runs the script hook for `script`, which the end tag just popped. The hook may restructure
+    /// Runs the hook for a finished script or a module preload link. The hook may restructure
     /// the tree (detach, move or remove any node, even free detached ones with
     /// [`Document::collect`]), so every node the builder holds is pinned for the call: ids stay
     /// valid, and the builder goes on inserting into nodes that script detached, as the spec
@@ -1333,6 +1339,19 @@ impl TreeBuilder {
         let id = self.doc.create_element(name, Self::make_attrs(attrs));
         let place = self.appropriate_place(None);
         self.insert_at(place, id);
+        if self.preload_links
+            && name == "link"
+            && self
+                .doc
+                .element(id)
+                .and_then(|el| el.attr("rel"))
+                .is_some_and(|rel| {
+                    rel.split_ascii_whitespace()
+                        .any(|token| token.eq_ignore_ascii_case("modulepreload"))
+                })
+        {
+            self.hook_ready = Some(id);
+        }
     }
 
     fn insert_text(&mut self, s: &str) {
@@ -2291,7 +2310,7 @@ impl TreeBuilder {
                 self.mode = self.original_mode;
                 // 13.2.6.4.8: after the pop, the script element is prepared and run. At the
                 // end of the file it is not (below).
-                self.script_ready = self.script_node.take();
+                self.hook_ready = self.script_node.take();
                 None
             }
             Token::Eof => {

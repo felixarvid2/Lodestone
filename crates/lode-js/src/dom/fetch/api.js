@@ -375,7 +375,9 @@
         return typeof body==="string" ? encode(body).buffer : body;
     }
     function readText(s) {
-        const bytes=consume(s);
+        return decodeText(consume(s));
+    }
+    function decodeText(bytes) {
         const dec=new Decoder();
         let text="", i=0;
         while (i+524288<bytes.byteLength) {
@@ -420,4 +422,8 @@
     const api={Headers,FormData,Request,Response,fetch};
     for (const name of keys(api))
         define(globalThis,name,{value:api[name],configurable:true,writable:true});
+    return response => {
+        const bytes=consume(required(responses,response));
+        return {text:decodeText(bytes),loaded:bytes.byteLength};
+    };
 })(Request,fetch);
