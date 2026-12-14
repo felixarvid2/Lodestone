@@ -1,0 +1,128 @@
+//! Document-independent globals in both kinds of JS context.
+use lode_js::{JsContext, Limits, Value};
+fn check(src: &str, expected: &str) {
+    let mut js = JsContext::new(Limits {
+        loop_iteration_limit: 2_000_000,
+        ..Limits::default()
+    });
+    assert_eq!(js.eval(src), Ok(Value::String(expected.into())), "{src}");
+}
+
+#[test]
+fn base64_is_forgiving_about_padding_and_trailing_bits_but_not_invalid_bytes() {
+    check(
+        r#"
+        const out = [btoa('\x00\xff'), atob(' Y \tR \n'), atob('////').charCodeAt(1)];
+        for(const v of ['YQ=', 'Y===', '_A','a','!!','\u00a0YQ==']) {
+            try {atob(v)} catch(e) {out.push(e.name==='InvalidCharacterError' && e.code===5 && e instanceof DOMException)}
+        }
+        try {btoa('€')} catch(e) {out.push(e.name)}
+        out.join('|')
+    "#,
+        "AP8=|a|255|true|true|true|true|true|true|InvalidCharacterError",
+    );
+}
+
+#[test]
+fn utf8_and_encode_into_count_utf16_units_and_never_split_a_scalar() {
+    check(
+        r#"
+        let enc = new TextEncoder(), out = new Uint8Array(8).fill(42);
+        let a = enc.encodeInto('å😀.',out.subarray(1,6));
+        let b = enc.encodeInto('😀!',out.subarray(3,7));
+        [enc.encoding,enc.encode().length,enc.encode('\ud800').join(),a.read,a.written,b.read,b.written,out.join()].join('|')
+    "#,
+        "utf-8|0|239,191,189|1|2|2|4|42,195,165,240,159,152,128,42",
+    );
+}
+
+#[test]
+fn streaming_boms_views_fatal_and_reset() {
+    check(
+        r#"
+        const d=new TextDecoder('utf8',{fatal:true}), bytes=new Uint8Array([0,239,187,191,65,66]);
+        let out=[d.encoding,d.fatal,d.ignoreBOM,d.decode(new DataView(bytes.buffer,1,2),{stream:true}),d.decode(bytes.subarray(3,5))];
+        out.push(new TextDecoder('utf8',{ignoreBOM:true}).decode(bytes.subarray(1)).charCodeAt(0));
+        try {d.decode(new Uint8Array([0xc3]))} catch(e){out.push(e.name)}
+        out.push(d.decode(new Uint8Array([65]).buffer));
+        for (const label of ['replacement','bogus']) {try {new TextDecoder(label)}catch(e){out.push(e.name)}}
+        out.join('|')
+    "#,
+        "utf-8|true|false||A|65279|TypeError|A|RangeError|RangeError",
+    );
+}
+
+#[test]
+fn legacy_labels_and_split_multibyte_input() {
+    check(
+        r#"
+        const w=new TextDecoder('  Latin1  '), j=new TextDecoder('shift_jis');
+        [w.encoding,w.decode(new Uint8Array([128,229])),j.decode(new Uint8Array([0x82]),{stream:true}),
+         j.decode(new Uint8Array([0xa0])),new TextDecoder('utf-16le').decode(new Uint8Array([65,0]))].join('|')
+    "#,
+        "windows-1252|€å||あ|A",
+    );
+}
+
+#[test]
+fn url_parts_and_params_are_live_in_both_directions() {
+    check(
+        r#"
+        const u=new URL('../p?z=~&a=b+c&a=d#f','https://user:pw@EXAMPLE.org:443/a/b');
+        const p=u.searchParams, results=[u.origin,u.pathname,u.hash,p.getAll('a').join(':')];
+        p.sort(); results.push(u.search);
+        u.search='?a=12'; p.append('x y','&'); results.push(p===u.searchParams,u.href);
+        u.href='https://a.org/?new=1'; u.port=8080; u.hash='hi you';
+        results.push(p.size,p.get('new'),String(u),URL.canParse('/p'),URL.canParse('/p',u),URL.parse('bad'));
+        results.join('|')
+    "#,
+        "https://example.org|/p|#f|b c:d|?a=b+c&a=d&z=%7E|true|https://user:pw@example.org/p?a=12&x+y=%26#f|1|1|https://a.org:8080/?new=1#hi%20you|false|true|",
+    );
+}
+
+#[test]
+fn params_iterate_live_and_accept_sequences_and_records() {
+    check(
+        r#"
+        const p=new URLSearchParams([['a','1'],['a','2'],['b','3']]);
+        let result=[]; p.forEach((v,k)=>{result.push(k+v);if(v==='1')p.append('c','4')});
+        p.delete('a','1');p.set('b','T');result.push(p.has('a','2'),[...p.values()].join(),[...p.keys()].join(),[...p].join(';'));
+        result.push(new URLSearchParams({abc:42,foo:'é +'}).toString());
+        try {new URLSearchParams([['a']])} catch(e){result.push(e.name)}
+        result.join('|')
+    "#,
+        "a1|a2|b3|c4|true|2,T,4|a,b,c|a,2;b,T;c,4|abc=42&foo=%C3%A9+%2B|TypeError",
+    );
+}
+
+#[test]
+fn clone_copies_graphs_and_rejects_non_data_and_transfer() {
+    check(
+        r#"
+        let a={x:1}, m=[a,,a];a.self=m;
+        let c=structuredClone(m,{transfer:[]});c[0].x=2;
+        const out=[a.x,c[0]===c[2],c[0].self===c,1 in c,c.length];
+        for (const v of [()=>{}, Symbol('a'),new URL('https://a/'),new Date()]){
+            try{structuredClone(v)}catch(e){out.push(e.name)}
+        }
+        try{structuredClone({}, {transfer:[new ArrayBuffer(4)]})} catch(e){out.push(e.name)}
+        out.join('|')
+    "#,
+        "1|true|true|false|3|DataCloneError|DataCloneError|DataCloneError|DataCloneError|DataCloneError",
+    );
+}
+
+#[test]
+fn caps_do_not_commit_partial_changes() {
+    check(
+        r#"
+        const u=new URL('https://a.test/?x=ok'), p=u.searchParams;
+        const out=[];
+        for (const f of [()=>p.append('b','%'.repeat(8000)),()=>u.search='x'.repeat(20000),()=>new TextEncoder().encode('x'.repeat(524289)+'x'.repeat(524289)),()=>structuredClone('x'.repeat(65536))]){
+            try{f()}catch(e){out.push(e.name)}
+        }
+        out.push(u.href,String(p));out.join('|')
+    "#,
+        "RangeError|RangeError|RangeError|QuotaExceededError|https://a.test/?x=ok|x=ok",
+    );
+}

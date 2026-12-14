@@ -695,11 +695,12 @@ impl PieceText {
 }
 
 /// The glyphs of a [`Piece`]: one, held inline (a space or a tab, the most common pieces after
-/// words), or any number.
+/// words), any number, or the shared slice of a [`LayoutCache`] entry (copied only if changed).
 #[derive(Clone, Debug)]
 enum PieceGlyphs {
     One(ShapedGlyph),
     Many(Vec<ShapedGlyph>),
+    Shared(std::sync::Arc<[ShapedGlyph]>),
 }
 
 impl Default for PieceGlyphs {
@@ -720,6 +721,7 @@ impl std::ops::Deref for PieceGlyphs {
         match self {
             PieceGlyphs::One(g) => std::slice::from_ref(g),
             PieceGlyphs::Many(v) => v,
+            PieceGlyphs::Shared(v) => v,
         }
     }
 }
@@ -729,16 +731,17 @@ impl std::ops::DerefMut for PieceGlyphs {
         match self {
             PieceGlyphs::One(g) => std::slice::from_mut(g),
             PieceGlyphs::Many(v) => v,
+            PieceGlyphs::Shared(v) => std::sync::Arc::make_mut(v),
         }
     }
 }
 
 impl PieceGlyphs {
-    /// The glyphs of `run`, inline when there is one.
-    fn of_run(run: &lode_text::ShapedRun) -> Self {
-        match run.glyphs.as_slice() {
+    /// A copy of these glyphs, inline when there is one.
+    fn copy(&self) -> Self {
+        match &**self {
             [one] => PieceGlyphs::One(*one),
-            many => PieceGlyphs::Many(many.to_vec()),
+            _ => self.clone(),
         }
     }
 
@@ -746,6 +749,7 @@ impl PieceGlyphs {
         match self {
             PieceGlyphs::One(g) => std::sync::Arc::from([g]),
             PieceGlyphs::Many(v) => v.into(),
+            PieceGlyphs::Shared(v) => v,
         }
     }
 }
@@ -1525,23 +1529,22 @@ impl<T: TextSystem> InlineContext<'_, T> {
                             if memo.is_some() && spaces.is_empty() {
                                 spaces.resize(self.items.len() * 4, None);
                             }
-                            let (glyphs, width) = match memo
-                                .and_then(|k| spaces.get(k).cloned().flatten())
-                            {
-                                Some(hit) => hit,
-                                None => {
-                                    let shaped = self.shape_cached(
-                                        body,
-                                        (f.font, f.size),
-                                        spacing,
-                                        (level % 2 == 1, &features),
-                                    );
-                                    if let Some(slot) = memo.and_then(|k| spaces.get_mut(k)) {
-                                        *slot = Some((PieceGlyphs::of_run(&shaped), shaped.width));
+                            let (glyphs, width) =
+                                match memo.and_then(|k| spaces.get(k).cloned().flatten()) {
+                                    Some(hit) => hit,
+                                    None => {
+                                        let (glyphs, width) = self.shape_cached(
+                                            body,
+                                            (f.font, f.size),
+                                            spacing,
+                                            (level % 2 == 1, &features),
+                                        );
+                                        if let Some(slot) = memo.and_then(|k| spaces.get_mut(k)) {
+                                            *slot = Some((glyphs.copy(), width));
+                                        }
+                                        (glyphs, width)
                                     }
-                                    (shaped.glyphs.into(), shaped.width)
-                                }
-                            };
+                                };
                             let width = non_negative(width);
                             x = finite(x + width);
                             pieces.push(Piece {
@@ -1584,34 +1587,28 @@ impl<T: TextSystem> InlineContext<'_, T> {
         pieces
     }
 
-    /// [`shape_spaced`] through the page's [`LayoutCache`], which is keyed by the text: `body`
-    /// is shaped on its own, so its shaping depends on nothing but the key's inputs.
+    /// The glyphs and width of [`shape_spaced`] through the page's [`LayoutCache`], which is
+    /// keyed by the text: `body` is shaped on its own, so its shaping depends on nothing but the
+    /// key's inputs. A hit shares the entry's glyphs.
     fn shape_cached(
         &self,
         body: &str,
         (font, size): (FontId, f32),
         spacing: (f32, f32),
         (rtl, features): (bool, &[([u8; 4], u32)]),
-    ) -> lode_text::ShapedRun {
+    ) -> (PieceGlyphs, f32) {
         let Some(cache) = self.cache else {
-            return shape_spaced(self.text, font, size, body, spacing, rtl, features);
-        };
-        let key = ShapeKey {
-            font,
-            size_bits: size.to_bits(),
-            letter_spacing_bits: spacing.0.to_bits(),
-            word_spacing_bits: spacing.1.to_bits(),
-            rtl,
-            features: cache.features_key(features),
+            let shaped = shape_spaced(self.text, font, size, body, spacing, rtl, features);
+            return (shaped.glyphs.into(), shaped.width);
         };
         // Hashed once for the lookup and, on a miss, the store.
-        let key = cache.hash_key(key, body);
-        if let Some(hit) = cache.get_hashed(&key, body) {
-            return hit;
+        let key = cache.hash_key(shape_key(cache, (font, size), spacing, rtl, features), body);
+        if let Some((glyphs, width)) = cache.get_hashed(&key, body) {
+            return (PieceGlyphs::Shared(glyphs), width);
         }
         let shaped = shape_spaced(self.text, font, size, body, spacing, rtl, features);
         cache.put_hashed(key, body, &shaped);
-        shaped
+        (shaped.glyphs.into(), shaped.width)
     }
 
     /// The zero-text piece for the start (`open`) or end edge of an inline element.
@@ -2796,9 +2793,56 @@ impl TabContext {
     }
 }
 
-/// The width of `s` laid out from distance `x` from the content edge, tabs included.
+/// The [`ShapeKey`] of text shaped with these inputs.
+fn shape_key(
+    cache: &LayoutCache,
+    (font, size): (FontId, f32),
+    spacing: (f32, f32),
+    rtl: bool,
+    features: &[([u8; 4], u32)],
+) -> ShapeKey {
+    ShapeKey {
+        font,
+        size_bits: size.to_bits(),
+        letter_spacing_bits: spacing.0.to_bits(),
+        word_spacing_bits: spacing.1.to_bits(),
+        rtl,
+        features: cache.features_key(features),
+    }
+}
+
+/// The width of `body` shaped left to right on its own ([`shape_spaced`]), through the page's
+/// [`LayoutCache`] when there is one: the same entries as [`InlineContext::shape_cached`], whose
+/// stored width is that of the same shaping.
+fn shaped_width<T: TextSystem>(
+    cache: Option<&LayoutCache>,
+    text: &T,
+    (font, size): (FontId, f32),
+    body: &str,
+    spacing: (f32, f32),
+    features: &[([u8; 4], u32)],
+) -> f32 {
+    let Some(cache) = cache else {
+        return shape_spaced(text, font, size, body, spacing, false, features).width;
+    };
+    let key = cache.hash_key(
+        shape_key(cache, (font, size), spacing, false, features),
+        body,
+    );
+    if let Some(width) = cache.width_hashed(&key, body) {
+        return width;
+    }
+    let shaped = shape_spaced(text, font, size, body, spacing, false, features);
+    cache.put_hashed(key, body, &shaped);
+    shaped.width
+}
+
+/// The width of `s` laid out from distance `x` from the content edge, tabs included. Its
+/// pieces are shaped through `cache` when there is one (see [`shaped_width`]).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn tabbed_width<T: TextSystem>(
     text: &T,
+    cache: Option<&LayoutCache>,
     (font, size): (FontId, f32),
     spacing: (f32, f32),
     tab: TabSize,
@@ -2807,7 +2851,14 @@ pub(crate) fn tabbed_width<T: TextSystem>(
     features: &[([u8; 4], u32)],
 ) -> f32 {
     if !s.contains('\t') {
-        return non_negative(shape_spaced(text, font, size, s, spacing, false, features).width);
+        return non_negative(shaped_width(
+            cache,
+            text,
+            (font, size),
+            s,
+            spacing,
+            features,
+        ));
     }
     let ctx = TabContext::new(text, font, size, spacing, features);
     let mut at = x;
@@ -2816,9 +2867,14 @@ pub(crate) fn tabbed_width<T: TextSystem>(
         let plain = body.unwrap_or(chunk);
         if !plain.is_empty() {
             at = finite(
-                at + non_negative(
-                    shape_spaced(text, font, size, plain, spacing, false, features).width,
-                ),
+                at + non_negative(shaped_width(
+                    cache,
+                    text,
+                    (font, size),
+                    plain,
+                    spacing,
+                    features,
+                )),
             );
         }
         if body.is_some() {

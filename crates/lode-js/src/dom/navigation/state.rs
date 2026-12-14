@@ -8,7 +8,7 @@ use boa_engine::{
     property::PropertyKey,
 };
 
-use super::super::Shared;
+use super::super::errors::exception;
 
 pub const MAX_STATE_BYTES: usize = 64 * 1024;
 const MAX_ITEMS: usize = 2048;
@@ -39,7 +39,7 @@ enum Value {
 }
 
 struct Writer<'a> {
-    shared: &'a Shared,
+    proto: &'a JsObject,
     left: usize,
     ids: HashMap<JsObject, usize>,
     todo: Vec<JsObject>,
@@ -49,8 +49,11 @@ struct Writer<'a> {
 impl Writer<'_> {
     fn charge(&mut self, n: usize) -> JsResult<()> {
         self.left = self.left.checked_sub(n).ok_or_else(|| {
-            self.shared
-                .exc("QuotaExceededError", "the data is too large to copy")
+            exception(
+                self.proto,
+                "QuotaExceededError",
+                "the data is too large to copy",
+            )
         })?;
         Ok(())
     }
@@ -86,9 +89,11 @@ impl Writer<'_> {
             });
             return Ok(Value::Ref(id));
         }
-        Err(self
-            .shared
-            .exc("DataCloneError", "only plain data can be copied"))
+        Err(exception(
+            self.proto,
+            "DataCloneError",
+            "only plain data can be copied",
+        ))
     }
 
     fn node(&mut self, o: &JsObject, ctx: &mut Context) -> JsResult<Node> {
@@ -110,16 +115,20 @@ impl Writer<'_> {
             .nth(MAX_ITEMS - self.items)
             .is_some()
         {
-            return Err(self
-                .shared
-                .exc("QuotaExceededError", "too many properties to copy"));
+            return Err(exception(
+                self.proto,
+                "QuotaExceededError",
+                "too many properties to copy",
+            ));
         }
         let keys = o.own_property_keys(ctx)?;
         self.items += keys.len();
         if self.items > MAX_ITEMS {
-            return Err(self
-                .shared
-                .exc("QuotaExceededError", "too many properties to copy"));
+            return Err(exception(
+                self.proto,
+                "QuotaExceededError",
+                "too many properties to copy",
+            ));
         }
         let mut properties = Vec::new();
         for key in keys {
@@ -133,8 +142,7 @@ impl Writer<'_> {
                 continue;
             }
             let v = descriptor.value().ok_or_else(|| {
-                self.shared
-                    .exc("DataCloneError", "accessors are not plain data")
+                exception(self.proto, "DataCloneError", "accessors are not plain data")
             })?;
             let k = match key {
                 PropertyKey::String(s) => self.text(&s)?,
@@ -149,11 +157,11 @@ impl Writer<'_> {
 impl HistoryState {
     pub(in crate::dom) fn copy(
         value: &JsValue,
-        shared: &Shared,
+        proto: &JsObject,
         ctx: &mut Context,
     ) -> JsResult<Self> {
         let mut writer = Writer {
-            shared,
+            proto,
             left: MAX_STATE_BYTES,
             ids: HashMap::new(),
             todo: vec![],

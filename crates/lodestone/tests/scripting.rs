@@ -849,3 +849,150 @@ fn core_dom_bindings_change_the_painted_page() {
         assert!(!is(&f, 25, 25, RED));
     });
 }
+
+#[test]
+fn web_globals_and_formatted_console_reach_the_host() {
+    big_stack(|| {
+        let (_, events) = load(
+            true,
+            r#"<script>
+            const u=new URL('/?s=ok','https://a.test');
+            console.group('status');
+            console.info('%s %d %c%s', new TextDecoder().decode(new TextEncoder().encode(u.searchParams.get('s'))),
+                structuredClone({n:3}).n, 'color:red', atob(btoa('!')));
+            console.groupEnd();
+            console.assert(false,'missing %i', 4.25);
+        </script>"#,
+        );
+        assert!(errors(&events).is_empty());
+        assert_eq!(
+            console(&events),
+            [
+                (ConsoleLevel::Log, "status".into()),
+                (ConsoleLevel::Info, "  ok 3 !".into()),
+                (ConsoleLevel::Error, "Assertion failed: missing 4".into())
+            ]
+        );
+    });
+}
+
+#[test]
+fn retained_class_list_and_dataset_changes_restyle_on_the_next_pump() {
+    big_stack(|| {
+        let html = r#"<style>body{margin:0}p{margin:0;height:50px;background:red}
+        #changed.active[data-ready=yes]{background:blue}</style><p id=original></p>
+        <script>
+            let p=document.getElementById('original'), classes=p.classList, data=p.dataset;
+            setTimeout(()=>{p.id='changed'; classes.add('active'); data.ready='yes';},0)
+        </script>"#;
+        let (mut view, events) = load(true, html);
+        assert!(errors(&events).is_empty());
+        assert!(is(&view.render(), 10, 10, RED));
+        view.pump(Instant::now());
+        assert!(is(&view.render(), 10, 10, BLUE));
+    });
+}
+
+#[test]
+fn observers_receive_host_edits_and_restyle_in_the_same_pump() {
+    big_stack(|| {
+        let html = r#"<style>body{margin:0}p{margin:0;height:50px;background:red}
+        p.done{background:blue}</style><p id=p title=old></p><script>
+        const p=document.getElementById('p');
+        new MutationObserver(rs=>{
+            if(rs.length===1 && rs[0].oldValue==='old') p.classList.add('done')
+        }).observe(p,{attributeOldValue:true,attributeFilter:['title']});
+        </script>"#;
+        let (mut view, events) = load(true, html);
+        assert!(errors(&events).is_empty());
+        assert!(is(&view.render(), 10, 10, RED));
+        view.mutate(|editor| {
+            let p = editor.element_by_id("p").unwrap();
+            assert!(editor.set_attribute(p, "title", "new"));
+        })
+        .unwrap();
+        view.pump(Instant::now());
+        assert!(is(&view.render(), 10, 10, BLUE));
+    });
+}
+
+#[test]
+fn media_queries_use_the_views_css_viewport_on_parse_resize_and_zoom() {
+    big_stack(|| {
+        let html = r#"<style>body{margin:0}p{margin:0;height:50px;background:red}
+        @media(min-width:300px){p.wide{background:blue}}</style><p id=p></p><script>
+            const p=document.getElementById('p'),m=matchMedia('(min-width: 300px)');
+            console.log(innerWidth,innerHeight,m.matches);
+            window.onresize=e=>console.log('size',innerWidth,devicePixelRatio,e.isTrusted);
+            m.onchange=e=>{p.classList.toggle('wide',e.matches);console.log('match',e.matches,m.matches)};
+        </script>"#;
+        let (mut v, events) = load(true, html);
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(messages(&events), ["200 200 false"]);
+        v.resize(ViewConfig {
+            width: 400,
+            ..config()
+        });
+        assert!(messages(&v.drain_events()).is_empty());
+        v.pump(Instant::now());
+        assert_eq!(
+            messages(&v.drain_events()),
+            ["size 400 1 true", "match true true"]
+        );
+        assert!(is(&v.render(), 10, 10, BLUE));
+        v.resize(ViewConfig {
+            width: 420,
+            ..config()
+        });
+        v.pump(Instant::now());
+        assert_eq!(messages(&v.drain_events()), ["size 420 1 true"]);
+        v.set_zoom(2.0);
+        v.pump(Instant::now());
+        assert_eq!(
+            messages(&v.drain_events()),
+            ["size 210 2 true", "match false false"]
+        );
+        assert!(is(&v.render(), 10, 10, RED));
+        v.pump(Instant::now());
+        assert!(messages(&v.drain_events()).is_empty());
+    });
+}
+
+#[test]
+fn frame_media_queries_use_the_content_box_instead_of_the_parent_size() {
+    big_stack(|| {
+        let html = r#"<body style="margin:0">
+            <iframe style="display:block;border:0;width:50%;height:80px"
+              srcdoc="<script>
+                const m=matchMedia('(min-width: 150px)');
+                console.log('frame',innerWidth,innerHeight,m.matches);
+                m.addListener(e=>console.log('change',innerWidth,e.matches))
+              </script>"></iframe>"#;
+        let (mut view, _) = load(true, html);
+        view.pump(Instant::now());
+        let events = view.drain_events();
+        assert_eq!(messages(&events), ["frame 100 80 false"], "{events:?}");
+        view.resize(ViewConfig {
+            width: 400,
+            ..config()
+        });
+        view.pump(Instant::now());
+        let events = view.drain_events();
+        assert_eq!(messages(&events), ["change 200 true"], "{events:?}");
+    });
+}
+
+#[test]
+fn parser_edits_reach_subtree_observers_as_the_document_grows() {
+    big_stack(|| {
+        let html = r#"<body><script>
+            new MutationObserver(rs=>{
+                for(const r of rs) if(r.addedNodes[0]?.id==='late') console.log('seen',r.target===document.body);
+            }).observe(document.body,{childList:true});
+            </script><p id=late>ready</p>"#;
+        let (mut view, mut events) = load(true, html);
+        view.pump(Instant::now());
+        events.extend(view.drain_events());
+        assert_eq!(messages(&events), ["seen true"], "{events:?}");
+    });
+}

@@ -135,6 +135,8 @@ pub(super) struct Store {
 /// The native data of a `new EventTarget()` object.
 #[derive(Trace, JsData)]
 pub(super) struct EventTargetData {
+    #[unsafe_ignore_trace]
+    pub(super) media: std::cell::OnceCell<super::media::Query>,
     listeners: GcRefCell<TargetListeners>,
     /// Listeners counted in the context's total (given back when this object is collected).
     #[unsafe_ignore_trace]
@@ -530,6 +532,9 @@ fn add_event_listener(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> Js
     if duplicate {
         return Ok(JsValue::undefined());
     }
+    if ty == "change" {
+        super::media::listen(ctx, &shared, &recv)?;
+    }
     let cb = if cb.is_callable() {
         Cb::Func(cb)
     } else {
@@ -602,6 +607,7 @@ fn construct_event_target(
     Ok(JsObject::from_proto_and_data(
         proto,
         EventTargetData {
+            media: Default::default(),
             listeners: GcRefCell::new(TargetListeners::default()),
             count: Cell::new(0),
             total: shared.events.total.clone(),

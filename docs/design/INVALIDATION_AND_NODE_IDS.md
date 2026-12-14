@@ -419,7 +419,7 @@ untrusted content.
 | 4 (**done**) | `NodeId { index, gen }`, free list, checked `get`, generation-tagged `StyledDocument`; `Document::collect()` with engine pins | Stale id after free reads `None`; reused slot never shows the old style; collection keeps pinned components. Done, see "As built (step 4)" below |
 | 5 (**done**) | Parent-relative layout coordinates (contract change) | Reftests byte-identical; layout tests ported. Done, see "As built (step 5)" below: all 21 demo pages in `lode-shell/.github/pages/demo` byte-identical with `--png` (three renderings each, base commit against this change), reftests and pixel tests unchanged, layout tests assert the same geometry through `LayoutTree::into_absolute`, `lode-fuzz pipeline` clean |
 | 6 (**done**, relayout still full) | Incremental restyle with change kinds; paint-only fast path skips layout | Differential test: random mutation sequences, incremental styles equal full restyle. Done: `lode_css::restyle` (below, "As built (step 6)"); incremental for attribute, class, id, `style`, state, text and child changes whenever the sheets allow it; a block's `background-color` change skips layout; every other change relays out the whole document, and sheet changes, `@scope`, container queries, `::first-line`, unanchored `:has()` and viewport changes restyle everything |
-| 7 (**partial**) | Reuse unchanged plain text blocks with identical placement and inputs. General subtree reuse remains open. | Compare boxes and display lists after random mutations (see below) |
+| 7 (**partial**) | Reuse unchanged plain text blocks with identical placement and inputs. Box generation also reuses unchanged plain container subtrees whole (`lode_layout::box_reuse`). General subtree reuse in layout remains open. | Compare boxes and display lists after random mutations (see below) |
 | 8 (phase 7) | `lode-js` on Boa: wrappers, pins, weak map, event loop, forced layout | Evaluation report; GC tests for wrapper identity and detached-tree collection |
 
 Steps 1 to 3 pay off in phase 6 already. Step 5 must precede step 7.
@@ -463,6 +463,19 @@ generation, and keeping unchanged containers instead of laying out each one and
 copying its reused text blocks: a pass over a page of 900 text blocks still costs
 about 9.5 ms in release, a third of it box generation; the profile before this change
 put most of the rest in copying the reused blocks and dropping the old tree.
+
+**Unchanged containers (2026-12-14).** A block container whose subtree is only plain
+containers (element block boxes in normal flow holding block boxes: no float, spanner,
+out-of-flow child, list marker, replaced content, multicol, scroll container, line clamp,
+size keyword or `::first-line`) and plain text blocks is reused as a whole when it is laid
+out with the same containing block, incoming margin, adjoining edges and vertical position,
+no float in its formatting context, and box for box the same nodes, styles, texts, text
+styles and Greek upper-casing (`block_cache::container`). Nothing inside such a subtree reads
+or writes state outside it, so the stored result is the fresh one bit for bit. The entry
+keeps the results at the last two positions. A container that moves somewhere new is laid
+out again (its text blocks are still reused): the layout algorithms still compute in
+document coordinates, and laying containers out in their own frame would change the
+arithmetic of every full layout. See `docs/ENGINE_TESTING.md` for the measurement.
 
 ## 6. Risks
 

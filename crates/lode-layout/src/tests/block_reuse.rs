@@ -1,6 +1,6 @@
 use lode_css::{ComputedStyle, Display, SharedStyle};
 
-use super::{Doc, FakeText, LPA, block, inline, layout_cached_at, uncached_at};
+use super::{Doc, FakeText, LP, LPA, block, inline, layout_cached_at, sized, uncached_at};
 use crate::{
     LayoutCache,
     block_cache::{MAX_ENTRIES, MAX_TEXT},
@@ -224,5 +224,406 @@ fn a_block_that_stays_put_shares_its_lines_and_a_moved_one_is_copied() {
             let b = find_mut(root, n).unwrap();
             b.lines[0].fragments[0].origin.x += 1000.;
         }
+    }
+}
+
+// ---- Containers reused as a whole (see `block_cache::container`) ----
+
+/// Lays `d` out with `cache` at `width`, checks it against an uncached layout and returns the
+/// number of containers reused as a whole.
+fn containers_reused(d: &Doc, cache: &LayoutCache, width: f32) -> u64 {
+    let before = cache.reused_containers();
+    let actual = layout_cached_at(d, width, cache);
+    let expected = uncached_at(d, width);
+    if actual != expected {
+        panic!(
+            "layout differs at {width}px:\n{:#?}\nexpected\n{:#?}",
+            actual.root, expected.root
+        );
+    }
+    cache.reused_containers() - before
+}
+
+fn with(f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
+    let mut s = block();
+    f(&mut s);
+    s
+}
+
+/// `body > section > (div > p, p), section > p` with the given styles of the first section and
+/// its div; returns (body, sections, the text nodes).
+fn two_sections(
+    d: &mut Doc,
+    section: ComputedStyle,
+    div: ComputedStyle,
+) -> (
+    lode_dom::NodeId,
+    [lode_dom::NodeId; 2],
+    Vec<lode_dom::NodeId>,
+) {
+    let (_, body) = d.html_body();
+    let s1 = d.el(body, "section", section);
+    let div = d.el(s1, "div", div);
+    let p = d.el(div, "p", with(|s| s.margin = super::margins(7., 3.)));
+    let t1 = d.text(p, "one two three four five six");
+    let p = d.el(s1, "p", block());
+    let t2 = d.text(p, "seven");
+    let s2 = d.el(body, "section", block());
+    let p = d.el(s2, "p", block());
+    let t3 = d.text(p, "eight nine");
+    (body, [s1, s2], vec![t1, t2, t3])
+}
+
+#[test]
+fn unchanged_containers_are_reused_and_edited_ones_laid_out() {
+    let mut d = Doc::new();
+    let (_, [s1, _], texts) = two_sections(&mut d, block(), block());
+    let cache = LayoutCache::with_block_reuse();
+    assert_eq!(containers_reused(&d, &cache, 200.), 0);
+    // The body, as a whole.
+    assert_eq!(containers_reused(&d, &cache, 200.), 1);
+    assert_eq!(cache.blocks.as_ref().unwrap().borrow().containers(), 4);
+    // The second section changed: the first is reused, with its div.
+    d.doc.set_text(texts[2], "ten");
+    assert_eq!(containers_reused(&d, &cache, 200.), 1);
+    // Same width and text, so the same geometry, but a new style deep inside the first section:
+    // its div and the second section are reused.
+    d.styles.set(
+        d.doc.node(texts[1]).parent().unwrap(),
+        with(|s| s.color = lode_css::Color::WHITE),
+    );
+    assert_eq!(containers_reused(&d, &cache, 200.), 2);
+    // A text of the same length.
+    d.doc.set_text(texts[0], "one two three four five sIx");
+    assert_eq!(containers_reused(&d, &cache, 200.), 1);
+    // Another width: nothing is where it was.
+    assert_eq!(containers_reused(&d, &cache, 150.), 0);
+    assert_eq!(containers_reused(&d, &cache, 150.), 1);
+    // A restyle of the section itself.
+    d.styles.set(s1, with(|s| s.padding.left = LP::Px(3.)));
+    assert_eq!(containers_reused(&d, &cache, 150.), 1);
+    // A block appended to the first section, after everything it held.
+    let p = d.el(s1, "p", block());
+    d.text(p, "appended");
+    assert_eq!(containers_reused(&d, &cache, 150.), 1);
+    assert_eq!(containers_reused(&d, &cache, 150.), 1);
+}
+
+#[test]
+fn moved_and_reordered_containers_are_laid_out_again() {
+    let mut d = Doc::new();
+    let (body, [s1, _], _) = two_sections(&mut d, block(), block());
+    let cache = LayoutCache::with_block_reuse();
+    containers_reused(&d, &cache, 200.);
+    // An empty block before the sections: nothing moves, but every tree-order key does (copied
+    // into the reused boxes). The body holds an empty block now, which is not a plain text
+    // block, so the sections are reused one by one.
+    let empty = d.doc.create_element("div", vec![]);
+    d.doc.insert_before(body, empty, Some(s1)).unwrap();
+    d.styles.set(empty, block());
+    assert_eq!(containers_reused(&d, &cache, 200.), 2);
+    assert_eq!(containers_reused(&d, &cache, 200.), 2);
+    // It grows: both sections move down, and back up, and down again: the entries hold the
+    // results at the last two positions.
+    d.styles.set(empty, sized(13.));
+    assert_eq!(containers_reused(&d, &cache, 200.), 0);
+    d.styles.set(empty, block());
+    assert_eq!(containers_reused(&d, &cache, 200.), 2);
+    d.styles.set(empty, sized(13.));
+    assert_eq!(containers_reused(&d, &cache, 200.), 2);
+    d.styles.set(empty, sized(14.));
+    assert_eq!(containers_reused(&d, &cache, 200.), 0);
+    // A section moves to the end.
+    d.doc.append_child(body, s1).unwrap();
+    assert_eq!(containers_reused(&d, &cache, 200.), 0);
+    assert_eq!(containers_reused(&d, &cache, 200.), 2);
+}
+
+#[test]
+fn margins_collapsing_through_container_edges_are_inputs() {
+    let mut d = Doc::new();
+    let div = with(|s| s.margin = super::margins(5., 9.));
+    let (body, [s1, s2], texts) = two_sections(&mut d, block(), div);
+    // A block before the sections whose bottom margin collapses with the first section's top
+    // margin, which collapses through the section and the div with the paragraph's.
+    let before = d.doc.create_element("p", vec![]);
+    d.doc.insert_before(body, before, Some(s1)).unwrap();
+    d.styles
+        .set(before, with(|s| s.margin = super::margins(0., 4.)));
+    let cache = LayoutCache::with_block_reuse();
+    containers_reused(&d, &cache, 200.);
+    for bottom in [4., 6., 30., 6., -8., 0.] {
+        // Same y for the first section, another incoming margin.
+        d.styles
+            .set(before, with(|s| s.margin = super::margins(0., bottom)));
+        containers_reused(&d, &cache, 200.);
+        d.doc
+            .set_text(texts[2], if bottom > 5. { "x" } else { "y" });
+        containers_reused(&d, &cache, 200.);
+    }
+    // The last margin of the first section collapses through its bottom with the second's top.
+    d.styles
+        .set(s2, with(|s| s.margin = super::margins(2., 0.)));
+    containers_reused(&d, &cache, 200.);
+    d.doc.set_text(texts[2], "z z z");
+    assert_eq!(containers_reused(&d, &cache, 200.), 1);
+    // Padding stops the collapse through the top of the first section.
+    d.styles.set(s1, with(|s| s.padding.top = LP::Px(1.)));
+    containers_reused(&d, &cache, 200.);
+    // An empty container collapses through.
+    d.styles.set(s1, block());
+    d.styles
+        .set(d.doc.node(texts[0]).parent().unwrap(), sized(0.));
+    d.doc.set_text(texts[0], "");
+    d.doc.set_text(texts[1], "");
+    containers_reused(&d, &cache, 200.);
+    d.doc.set_text(texts[2], "w");
+    containers_reused(&d, &cache, 200.);
+}
+
+#[test]
+fn floats_outside_and_inside_containers_are_not_reused_stale() {
+    let mut d = Doc::new();
+    let (body, [s1, s2], texts) = two_sections(&mut d, block(), block());
+    // A float before the sections, hidden at first: the first section starts at the same y with
+    // and without it.
+    let float = d.doc.create_element("div", vec![]);
+    d.doc.insert_before(body, float, Some(s1)).unwrap();
+    d.styles.set(float, with(|s| s.display = Display::None));
+    let cache = LayoutCache::with_block_reuse();
+    containers_reused(&d, &cache, 200.);
+    containers_reused(&d, &cache, 200.);
+    let floating = |h: f32| {
+        with(|s| {
+            s.float = lode_css::Float::Left;
+            s.width = LPA::Px(60.);
+            s.height = LPA::Px(h);
+        })
+    };
+    d.styles.set(float, floating(30.));
+    containers_reused(&d, &cache, 200.);
+    containers_reused(&d, &cache, 200.);
+    // Clearance moves the second section below the float.
+    d.styles.set(float, floating(300.));
+    d.styles.set(s2, with(|s| s.clear = lode_css::Clear::Both));
+    containers_reused(&d, &cache, 200.);
+    containers_reused(&d, &cache, 200.);
+    d.styles.set(float, with(|s| s.display = Display::None));
+    d.styles.set(s2, block());
+    containers_reused(&d, &cache, 200.);
+    assert_eq!(containers_reused(&d, &cache, 200.), 1);
+    // A float inside the first section reaches the text of the second.
+    let p = d.doc.node(texts[1]).parent().unwrap();
+    d.styles.set(p, floating(200.));
+    containers_reused(&d, &cache, 200.);
+    containers_reused(&d, &cache, 200.);
+    d.doc
+        .set_text(texts[2], "eight nine ten eleven twelve thirteen");
+    containers_reused(&d, &cache, 200.);
+    // A block formatting context keeps it inside.
+    d.styles.set(s1, with(|s| s.display = Display::FlowRoot));
+    containers_reused(&d, &cache, 200.);
+    containers_reused(&d, &cache, 200.);
+}
+
+#[test]
+fn percentages_direction_and_positioned_descendants() {
+    let mut d = Doc::new();
+    let section = with(|s| {
+        s.width = LPA::Percent(50.);
+        s.padding.left = LP::Percent(10.);
+        s.height = LPA::Px(120.);
+    });
+    let div = with(|s| {
+        s.height = LPA::Percent(50.);
+        s.margin.left = LPA::Auto;
+        s.width = LPA::Px(30.);
+    });
+    let (body, [s1, _], texts) = two_sections(&mut d, section, div);
+    let cache = LayoutCache::with_block_reuse();
+    for w in [200., 200., 260., 260., 200.] {
+        containers_reused(&d, &cache, w);
+    }
+    // The direction of the containing block decides an over-constrained width; the section's
+    // own style does not change.
+    d.styles
+        .set(body, with(|s| s.direction = lode_css::Direction::Rtl));
+    containers_reused(&d, &cache, 200.);
+    containers_reused(&d, &cache, 200.);
+    d.styles.set(body, block());
+    containers_reused(&d, &cache, 200.);
+    // An absolutely positioned paragraph inside, with its containing block outside the section.
+    let p = d.doc.node(texts[1]).parent().unwrap();
+    d.styles
+        .set(body, with(|s| s.position = lode_css::Position::Relative));
+    d.styles.set(
+        p,
+        with(|s| {
+            s.position = lode_css::Position::Absolute;
+            s.inset.top = LPA::Px(5.);
+        }),
+    );
+    containers_reused(&d, &cache, 200.);
+    containers_reused(&d, &cache, 200.);
+    d.doc.set_text(texts[2], "nine");
+    containers_reused(&d, &cache, 200.);
+    // A relatively positioned section is moved after it is reused.
+    d.styles.set(p, block());
+    d.styles.set(
+        s1,
+        with(|s| {
+            s.position = lode_css::Position::Relative;
+            s.inset.top = LPA::Px(4.);
+        }),
+    );
+    containers_reused(&d, &cache, 200.);
+    d.doc.set_text(texts[2], "ten");
+    assert_eq!(containers_reused(&d, &cache, 200.), 1);
+}
+
+#[test]
+fn nested_containers_are_reused_below_an_edited_ancestor() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let article = d.el(body, "article", block());
+    let mut texts = vec![];
+    for _ in 0..3 {
+        let s = d.el(
+            article,
+            "section",
+            with(|s| s.margin = super::margins(4., 4.)),
+        );
+        let div = d.el(s, "div", block());
+        let p = d.el(div, "p", block());
+        texts.push(d.text(p, "some words in a paragraph"));
+    }
+    let cache = LayoutCache::with_block_reuse();
+    containers_reused(&d, &cache, 120.);
+    assert_eq!(containers_reused(&d, &cache, 120.), 1);
+    // The last section changed: the first two are reused, inside the article laid out again.
+    d.doc.set_text(texts[2], "other words");
+    assert_eq!(containers_reused(&d, &cache, 120.), 2);
+    assert_eq!(containers_reused(&d, &cache, 120.), 1);
+    // The first one grows: the others move and are laid out again, their text blocks reused.
+    let hits = cache.reused_blocks();
+    d.doc.set_text(
+        texts[0],
+        "some more words in a longer paragraph than before",
+    );
+    assert_eq!(containers_reused(&d, &cache, 120.), 0);
+    assert_eq!(cache.reused_blocks() - hits, 2);
+    // Back to where they were before.
+    d.doc.set_text(texts[0], "some words in a paragraph");
+    assert_eq!(containers_reused(&d, &cache, 120.), 2);
+}
+
+#[test]
+fn a_container_is_not_reused_with_another_element_text_style_or_language() {
+    let contents = || ComputedStyle {
+        display: Display::Contents,
+        ..inline()
+    };
+    let upper = || ComputedStyle {
+        text_transform: lode_css::TextTransform::Uppercase,
+        ..block()
+    };
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let section = d.el(body, "section", block());
+    let div = d.el(section, "div", block());
+    let p = d.el(div, "p", block());
+    let text = d.text(p, "moved into another element");
+    let q = d.el(div, "p", block());
+    let span = d.el(q, "span", contents());
+    d.text(span, "through a span");
+    let lang = d.el(div, "div", block());
+    d.doc.set_attribute(lang, "lang", "en");
+    let g = d.el(lang, "p", upper());
+    d.text(g, "άλφα");
+    let other = d.el(body, "p", block());
+    let other_text = d.text(other, "other");
+    let cache = LayoutCache::with_block_reuse();
+    let edit = |d: &mut Doc, i: usize| d.doc.set_text(other_text, ["other", "x"][i % 2]);
+    containers_reused(&d, &cache, 200.);
+    edit(&mut d, 1);
+    assert_eq!(containers_reused(&d, &cache, 200.), 1);
+    // The same text node, now in a new element with an equal style at the same place.
+    let p2 = d.doc.create_element("p", vec![]);
+    d.doc.insert_before(div, p2, Some(p)).unwrap();
+    d.styles.set(p2, block());
+    d.doc.append_child(p2, text).unwrap();
+    d.doc.detach(p);
+    edit(&mut d, 0);
+    containers_reused(&d, &cache, 200.);
+    edit(&mut d, 1);
+    assert_eq!(containers_reused(&d, &cache, 200.), 1);
+    // The span the text is styled through changes; the paragraph does not.
+    d.styles.set(
+        span,
+        ComputedStyle {
+            color: lode_css::Color::WHITE,
+            ..contents()
+        },
+    );
+    edit(&mut d, 0);
+    containers_reused(&d, &cache, 200.);
+    edit(&mut d, 1);
+    assert_eq!(containers_reused(&d, &cache, 200.), 1);
+    // The language around upper-cased Greek text changes; no style does.
+    d.doc.set_attribute(lang, "lang", "el");
+    edit(&mut d, 0);
+    containers_reused(&d, &cache, 200.);
+    edit(&mut d, 1);
+    assert_eq!(containers_reused(&d, &cache, 200.), 1);
+}
+
+#[test]
+fn unchanged_containers_are_kept_whole() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let mut paragraphs = Vec::new();
+    for _ in 0..3 {
+        let section = d.el(body, "section", block());
+        for _ in 0..2 {
+            let p = d.el(section, "p", block());
+            d.text(p, "text");
+            paragraphs.push(p);
+        }
+    }
+    let cache = LayoutCache::with_block_reuse();
+    let layout = |d: &Doc, cache: &LayoutCache| {
+        let before = cache.reused_boxes();
+        assert!(layout_cached_at(d, 200., cache) == uncached_at(d, 200.));
+        cache.reused_boxes() - before
+    };
+    assert_eq!(layout(&d, &cache), 0);
+    // The body with its 3 sections and 6 paragraphs.
+    assert_eq!(layout(&d, &cache), 10);
+    // A new style for the third paragraph: the body and the second section are generated again,
+    // the other sections are reused whole and so is the fourth paragraph.
+    d.styles.set(paragraphs[2], block());
+    assert_eq!(layout(&d, &cache), 7);
+    assert_eq!(layout(&d, &cache), 10);
+}
+
+#[test]
+fn the_text_blocks_of_a_flex_item_are_still_reused() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let mut flex = block();
+    flex.display = Display::Flex;
+    let container = d.el(body, "div", flex);
+    let item = d.el(container, "div", block());
+    for _ in 0..2 {
+        let p = d.el(item, "p", block());
+        d.text(p, "text");
+    }
+    let cache = LayoutCache::with_block_reuse();
+    for reused in [0, 2] {
+        let before = cache.reused_boxes();
+        assert!(layout_cached_at(&d, 200., &cache) == uncached_at(&d, 200.));
+        // The item's box is generated by the flex container, which takes no kept box: its
+        // paragraphs are kept on their own.
+        assert_eq!(cache.reused_boxes() - before, reused);
     }
 }

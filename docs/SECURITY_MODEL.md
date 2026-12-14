@@ -401,7 +401,7 @@ In place or being built:
     1..=100, `--resize-width` at least 1; larger values are rejected before any page is generated
     (local test tool).
   - `LayoutCache` (shaped text kept by a `View` across resizes): at most
-    `lode_layout::MAX_CACHE_BYTES` = 64 MiB per page (estimated: 12 bytes per glyph, the text, 72
+    `lode_layout::MAX_CACHE_BYTES` = 64 MiB per page (estimated: 24 bytes per glyph, the text, 96
     bytes per entry). It is keyed by the shaped text itself (with font, size, spacing, features
     and direction), so the same word anywhere on the page is shaped once, in the first layout
     too. As the text is page-controlled, the key (text included) is hashed with a randomly keyed
@@ -423,14 +423,35 @@ In place or being built:
     equal node generations, styles, placement inputs (not the vertical position: such a
     block is always laid out at y = 0 and then moved) and text. A hit charges the same
     block work as a fresh layout to preserve the flex and grid work limits.
+  - The same cache keeps up to 2048 (`block_cache::MAX_CONTAINERS`) block containers whose
+    subtree is at most 256 boxes (`MAX_CONTAINER_BOXES`) of plain containers and plain text
+    blocks, each with its results at its last two vertical positions. They share the 32 MiB
+    budget with the text blocks and are charged for every box and style of both results at full
+    size and for each text block as a text block entry, so nested containers are charged once
+    per level; when the budget is spent, new entries of either kind are not stored (nothing is
+    evicted for them). Checking an entry walks its subtree with an explicit stack (no recursion)
+    and stops after 256 boxes; a container laid out again (also one that cannot be stored, for
+    example because the budget is spent) is walked once more to store it, copying the texts of its
+    text blocks, so a text block nested in k containers costs up to k such steps per pass. A
+    stored subtree is at most 256 boxes, so cloning and dropping it recurses at most 256 deep.
+    Reuse requires equal placement inputs including the vertical
+    position, no float in the formatting context, and box for box equal nodes, styles and texts;
+    a hit charges the stored block work like a text block hit. Unused entries are evicted after
+    each pass, like the text blocks.
   - With the block cache, the box tree of the last pass is not dropped: up to 8192
-    (`box_reuse::MAX_BOXES`) plain text block boxes of at most 16 (`box_reuse::MAX_ITEMS`) text
-    items each are kept by element, plus one 4-byte slot index per node slot of the document,
-    rebuilt after every pass. The boxes share their styles with the page and refer to text nodes
-    by id (no text is kept). Box generation uses a kept box only where it would generate an equal
-    one: same node generation and style allocation, the same text children in order, no element
-    children, no generated content, `::first-letter` or `::first-line`, and not a replaced element
-    or form control; anything else is generated as before.
+    (`box_reuse::MAX_BOXES`) boxes are kept by element, counting every box of a kept subtree:
+    plain text block boxes of at most 16 (`box_reuse::MAX_ITEMS`) text items each, and plain
+    containers whose boxes are all such blocks or containers (a subtree of more than 8192 boxes
+    is not kept whole). Two 4-byte slot indexes per node slot of the document are rebuilt after
+    every pass. The boxes share their styles with the page and refer to text nodes by id (no
+    text is kept). Box generation uses a kept box only where it would generate an equal one,
+    checking every element of the subtree in one iterative walk: same node generation and style
+    allocation, the same element and text children in order (text between blocks still
+    collapsible white space), no generated content, `::first-letter` or `::first-line`, not a
+    replaced element or form control, no counter change below the root and a nesting depth
+    under `MAX_DEPTH`; anything else is generated as before. A kept container that fails the
+    check puts its other child boxes back, to be checked again when taken; a box generation
+    checks at most 32 768 (`box_reuse::MAX_CHECKS`) boxes, then uses no more kept boxes.
 - `file:` access (**Implemented**):
   - Off by default (`EngineConfig::allow_file_urls`). The shell enables it because it is a local
     test host.
@@ -1620,7 +1641,27 @@ these facts:
   - 1000 `Console` events per page, then one final `Warn` "further console messages are
     dropped"; 4 KiB per console message and per `ScriptError` message (cut at a character
     boundary, `...` appended). Conversion of a message stops at the cap, so one huge argument is
-    not copied whole.
+    not copied whole. Console previews show up to 16 own data properties and do not call
+    getters. Indentation stops at 32 levels. Counters and timers each hold up to 128 labels
+    of at most 4096 bytes per realm. Formatting runs under the current script limits.
+  - Base64 and text encoding accept at most 1,048,576 UTF-16 code units per input string.
+    TextDecoder takes at most 1 MiB per call and retains only decoder state across chunks.
+    Buffer views use the internal byte offset and length. URL input and serialized URLs or
+    parameters are capped at 16 KiB, with up to 2048 pairs. Constructing a URL performs
+    no navigation or fetch. `structuredClone` uses the 64 KiB, 2048-key plain data graph
+    limits of history and does not transfer resources.
+  - `classList` accepts up to 4096 tokens per call and per resulting list. Reflected
+    attributes and `dataset` use the document's attribute count, name and value limits.
+  - `MutationObserver` allows 256 registrations per realm, with up to 64 names per
+    attribute filter. Each observed document captures up to 1024 changes and 2 MiB of
+    payload, including up to 1024 ancestors per change. The realm queues at most 1024
+    records and 2 MiB of names, old values and child IDs across observers. Excess changes
+    are dropped. Rendering still consumes its own invalidation log. Each registration
+    tracks up to 1024 removed subtree roots until notification. Delivery stops after
+    1024 rounds per checkpoint and uses the existing microtask and execution limits.
+  - `matchMedia` accepts up to 4096 UTF-8 bytes per query, subject to the CSS parser's
+    media limits. At most 256 lists per realm can subscribe to changes. The host batches
+    viewport changes until the next pump and uses normal event dispatch limits.
   - Timers, animation frames and promise jobs run from `View::pump` (512 live timers and 512
     queued frame callbacks, as in `LoopLimits`): a pump starts at most **100 tasks** and stops
     starting tasks (and cuts a frame) after **16 ms** of wall-clock time

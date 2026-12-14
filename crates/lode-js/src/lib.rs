@@ -234,6 +234,7 @@ impl JsContext {
         micro: Option<Rc<event_loop::Microtasks>>,
         modules: Rc<modules::WebModuleLoader>,
     ) -> Self {
+        dom::web::install(&mut ctx).expect("installing the web globals on a fresh context");
         let rt = ctx.runtime_limits_mut();
         rt.set_loop_iteration_limit(limits.loop_iteration_limit);
         rt.set_recursion_limit(limits.recursion_limit);
@@ -522,6 +523,7 @@ impl JsContext {
         let deadline = self.limits.deadline.map(|d| start + d);
         let budget = self.limits.budget.max(1);
         let value = {
+            dom::observer::harvest(&mut self.ctx).map_err(convert_error)?;
             let fut = script.evaluate_async_with_budget(&mut self.ctx, budget);
             match drive(fut, deadline) {
                 Some(r) => r,
@@ -542,7 +544,18 @@ impl JsContext {
         self.summarize(&value)
     }
 
+    /// Perform a microtask checkpoint after host edits to the attached document.
+    pub fn flush_observers(&mut self) -> Result<Value, JsError> {
+        if self.poisoned {
+            return Err(JsError::Poisoned);
+        }
+        let deadline = self.limits.deadline.map(|d| Instant::now() + d);
+        self.drain_jobs(deadline)?;
+        Ok(Value::Undefined)
+    }
+
     fn drain_jobs(&mut self, deadline: Option<Instant>) -> Result<(), JsError> {
+        dom::observer::checkpoint(&mut self.ctx).map_err(convert_error)?;
         let Some(micro) = self.micro.clone() else {
             return self.ctx.run_jobs().map_err(convert_error);
         };

@@ -1,0 +1,228 @@
+//! Encoding Standard §§ 7–8. BufferSource reads use Boa's internal
+//! offsets, never properties which page code could replace.
+use std::cell::RefCell;
+
+use boa_engine::{
+    Context, JsData, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction,
+    js_string,
+    object::{
+        ConstructorBuilder, ObjectInitializer,
+        builtins::{JsArrayBuffer, JsDataView, JsTypedArray, JsUint8Array},
+    },
+    property::Attribute,
+};
+use boa_gc::{Finalize, Trace};
+use encoding_rs::{CoderResult, Decoder, DecoderResult, Encoding};
+
+use super::{MAX_BYTES, input, limit};
+use crate::dom::{getter, illegal, method, type_error};
+
+#[derive(JsData, Trace, Finalize)]
+struct Encoder;
+
+#[derive(JsData, Trace, Finalize)]
+struct TextDecoder {
+    #[unsafe_ignore_trace]
+    encoding: &'static Encoding,
+    fatal: bool,
+    ignore_bom: bool,
+    #[unsafe_ignore_trace]
+    stream: RefCell<Option<Decoder>>,
+}
+
+pub(super) fn prototype(target: &JsValue, ctx: &mut Context) -> JsResult<JsObject> {
+    target
+        .as_object()
+        .ok_or_else(illegal)?
+        .get(js_string!("prototype"), ctx)?
+        .as_object()
+        .ok_or_else(illegal)
+}
+
+fn encoder(this: &JsValue) -> JsResult<()> {
+    if this.as_object().is_some_and(|o| o.is::<Encoder>()) {
+        Ok(())
+    } else {
+        Err(illegal())
+    }
+}
+
+fn encode(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    encoder(this)?;
+    let text = if args.first().is_none_or(JsValue::is_undefined) {
+        String::new()
+    } else {
+        input(args, ctx)?.to_std_string_lossy()
+    };
+    Ok(JsUint8Array::from_iter(text.into_bytes(), ctx)?.into())
+}
+
+fn encode_into(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    encoder(this)?;
+    let text = input(args, ctx)?;
+    let output = JsUint8Array::from_object(
+        args.get(1)
+            .and_then(JsValue::as_object)
+            .ok_or_else(illegal)?,
+    )?;
+    let buffer = JsArrayBuffer::from_object(output.buffer(ctx)?.as_object().ok_or_else(illegal)?)?;
+    let start = output.byte_offset(ctx)?;
+    let len = output.byte_length(ctx)?;
+    let mut read = 0;
+    let mut written = 0;
+    {
+        let mut data = buffer.data_mut().ok_or_else(illegal)?;
+        let dest = data.get_mut(start..start + len).ok_or_else(illegal)?;
+        for c in char::decode_utf16(text.iter()) {
+            let c = c.unwrap_or(char::REPLACEMENT_CHARACTER);
+            if written + c.len_utf8() > dest.len() {
+                break;
+            }
+            c.encode_utf8(&mut dest[written..]);
+            written += c.len_utf8();
+            read += c.len_utf16();
+        }
+    }
+    Ok(ObjectInitializer::new(ctx)
+        .property(js_string!("read"), read, Attribute::all())
+        .property(js_string!("written"), written, Attribute::all())
+        .build()
+        .into())
+}
+
+fn option(value: Option<&JsValue>, name: &str, ctx: &mut Context) -> JsResult<bool> {
+    let Some(o) = value.filter(|v| !v.is_null_or_undefined()) else {
+        return Ok(false);
+    };
+    Ok(o.as_object()
+        .ok_or_else(illegal)?
+        .get(JsString::from(name), ctx)?
+        .to_boolean())
+}
+
+fn construct(target: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let proto = prototype(target, ctx)?;
+    let encoding = if args.first().is_none_or(JsValue::is_undefined) {
+        encoding_rs::UTF_8
+    } else {
+        let label = input(args, ctx)?.to_std_string_lossy();
+        lode_html::Encoding::from_label(&label)
+            .and_then(|e| Encoding::for_label_no_replacement(e.name().as_bytes()))
+            .ok_or_else(|| JsNativeError::range().with_message("Unknown text encoding"))?
+    };
+    Ok(JsObject::from_proto_and_data(
+        proto,
+        TextDecoder {
+            encoding,
+            fatal: option(args.get(1), "fatal", ctx)?,
+            ignore_bom: option(args.get(1), "ignoreBOM", ctx)?,
+            stream: RefCell::default(),
+        },
+    )
+    .into())
+}
+
+fn bytes(value: &JsValue, ctx: &mut Context) -> JsResult<Vec<u8>> {
+    if value.is_undefined() {
+        return Ok(vec![]);
+    }
+    let o = value.as_object().ok_or_else(illegal)?;
+    let (buf, offset, len) = if let Ok(a) = JsTypedArray::from_object(o.clone()) {
+        (
+            JsArrayBuffer::from_object(a.buffer(ctx)?.as_object().ok_or_else(illegal)?)?,
+            a.byte_offset(ctx)?,
+            a.byte_length(ctx)?,
+        )
+    } else if let Ok(v) = JsDataView::from_object(o.clone()) {
+        (
+            JsArrayBuffer::from_object(v.buffer(ctx)?.as_object().ok_or_else(illegal)?)?,
+            v.byte_offset(ctx)? as usize,
+            v.byte_length(ctx)? as usize,
+        )
+    } else {
+        let b = JsArrayBuffer::from_object(o)?;
+        let len = b.byte_length();
+        (b, 0, len)
+    };
+    if len > MAX_BYTES {
+        return Err(limit());
+    }
+    let data = buf.data().ok_or_else(illegal)?;
+    Ok(data.get(offset..offset + len).ok_or_else(illegal)?.to_vec())
+}
+
+fn decoder<T>(this: &JsValue, f: impl FnOnce(&TextDecoder) -> JsResult<T>) -> JsResult<T> {
+    let o = this.as_object().ok_or_else(illegal)?;
+    let data = o.downcast_ref::<TextDecoder>().ok_or_else(illegal)?;
+    f(&data)
+}
+
+fn decode(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    decoder(this, |_| Ok(()))?;
+    let bytes = bytes(args.first().unwrap_or(&JsValue::undefined()), ctx)?;
+    let stream = option(args.get(1), "stream", ctx)?;
+    decoder(this, |d| {
+        let mut engine = d.stream.take().unwrap_or_else(|| {
+            if d.ignore_bom {
+                d.encoding.new_decoder_without_bom_handling()
+            } else {
+                d.encoding.new_decoder_with_bom_removal()
+            }
+        });
+        let mut text = String::with_capacity(
+            engine
+                .max_utf8_buffer_length(bytes.len())
+                .ok_or_else(limit)?,
+        );
+        if d.fatal {
+            if engine
+                .decode_to_string_without_replacement(&bytes, &mut text, !stream)
+                .0
+                != DecoderResult::InputEmpty
+            {
+                return Err(type_error("Invalid encoded text"));
+            }
+        } else if engine.decode_to_string(&bytes, &mut text, !stream).0 != CoderResult::InputEmpty {
+            return Err(limit());
+        }
+        if stream {
+            d.stream.replace(Some(engine));
+        }
+        Ok(JsString::from(text).into())
+    })
+}
+
+pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
+    let attr = Attribute::WRITABLE | Attribute::CONFIGURABLE;
+    let mut e = ConstructorBuilder::new(
+        ctx,
+        NativeFunction::from_fn_ptr(|target, _, ctx| {
+            Ok(JsObject::from_proto_and_data(prototype(target, ctx)?, Encoder).into())
+        }),
+    );
+    e.name("TextEncoder").length(0);
+    getter(&mut e, "encoding", |this, _, _| {
+        encoder(this)?;
+        Ok(js_string!("utf-8").into())
+    });
+    method(&mut e, "encode", 0, encode);
+    method(&mut e, "encodeInto", 2, encode_into);
+    let ctor = e.build().constructor();
+    ctx.register_global_property(js_string!("TextEncoder"), ctor, attr)?;
+    let mut d = ConstructorBuilder::new(ctx, NativeFunction::from_fn_ptr(construct));
+    d.name("TextDecoder").length(0);
+    getter(&mut d, "encoding", |this, _, _| {
+        decoder(this, |d| {
+            Ok(JsString::from(d.encoding.name().to_ascii_lowercase()).into())
+        })
+    });
+    getter(&mut d, "fatal", |this, _, _| {
+        decoder(this, |d| Ok(d.fatal.into()))
+    });
+    getter(&mut d, "ignoreBOM", |this, _, _| {
+        decoder(this, |d| Ok(d.ignore_bom.into()))
+    });
+    method(&mut d, "decode", 0, decode);
+    let ctor = d.build().constructor();
+    ctx.register_global_property(js_string!("TextDecoder"), ctor, attr)
+}

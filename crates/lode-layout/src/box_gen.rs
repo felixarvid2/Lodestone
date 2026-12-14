@@ -264,6 +264,7 @@ pub(crate) fn build_root(
         kept,
         spare: RefCell::new(Vec::new()),
         use_budget: Cell::new(MAX_USE_EXPANSIONS),
+        checks_left: Cell::new(crate::box_reuse::MAX_CHECKS),
         ids: OnceCell::new(),
     };
     builder.enter(root, style);
@@ -396,6 +397,9 @@ struct Builder<'a> {
     /// How many SVG `<use>` references [`Builder::collect_use`] may still follow in this box
     /// generation (see [`MAX_USE_EXPANSIONS`]).
     use_budget: Cell<usize>,
+    /// How many more boxes [`Builder::check_kept`] may check in this box generation (see
+    /// [`crate::box_reuse::MAX_CHECKS`]); none left, kept boxes are not used.
+    checks_left: Cell<usize>,
     /// The first element in tree order with each `id`, for SVG `<use>` references (see
     /// [`Builder::element_by_id`]). Built on the first lookup, so a document without `<use>`
     /// never pays for it. The ids are page-controlled, so the map keeps std's randomly keyed
@@ -1406,55 +1410,161 @@ impl Builder<'_> {
         });
     }
 
-    /// The kept box of the plain text block `c` when [`Builder::block`] would generate the same
-    /// box now (see [`crate::box_reuse`]), with its tree-order key set. The checks are the ones
-    /// the generation makes: a box with other content, a replaced element or a form control, or
-    /// generated content (which applies counters) is generated as usual.
+    /// The kept box of the plain block `c` (a text block, or a container with its subtree) when
+    /// [`Builder::block`] would generate the same box now (see [`crate::box_reuse`]), with the
+    /// tree-order keys of its subtree set. A kept container that fails its check is split: its
+    /// child boxes go back to the store, to be checked on their own.
     #[inline(never)]
     fn reused(&self, c: NodeId, cs: &SharedStyle, depth: usize) -> Option<BoxNode> {
         let kept = self.kept?;
-        if depth >= MAX_DEPTH || !matches!(cs.display, Display::Block | Display::FlowRoot) {
+        if depth >= MAX_DEPTH
+            || !matches!(cs.display, Display::Block | Display::FlowRoot)
+            || self.checks_left.get() == 0
+        {
             return None;
         }
         let mut b = kept.borrow_mut().take(c)?;
-        let e = self.doc.element(c)?;
-        // The HTML elements box generation treats as replaced elements, form controls or closed
-        // `details` (`check_mark`, `img`, `control_children`, `select_arrow`, `closed_details`):
-        // any other element is none of these, whatever its attributes.
-        let same = SharedStyle::ptr_eq(&b.style, cs)
-            && e.namespace == lode_dom::Namespace::Html
+        match self.check_kept(c, cs, depth, &mut b) {
+            Ok(n) => {
+                kept.borrow_mut().hits += n;
+                Some(b)
+            }
+            Err(failed) => {
+                // The elements from a child of `c` down to the one that failed: their boxes
+                // matched the document, so they are the boxes' path too.
+                let mut path: Vec<NodeId> = std::iter::once(failed)
+                    .chain(self.doc.ancestors(failed))
+                    .take_while(|&a| a != c)
+                    .collect();
+                path.reverse();
+                kept.borrow_mut().split(b, &path);
+                None
+            }
+        }
+    }
+
+    /// Checks the kept box `b` of `c` (with style `cs`, at `depth`) and its subtree against what
+    /// box generation would make now, setting their tree-order keys: the number of boxes, or the
+    /// element whose check failed (see [`crate::box_reuse`]). Iterative.
+    fn check_kept(
+        &self,
+        c: NodeId,
+        cs: &SharedStyle,
+        depth: usize,
+        b: &mut BoxNode,
+    ) -> Result<u64, NodeId> {
+        let mut n = 0u64;
+        // About a nesting level's children: growing from a few slots was a tenth of the cost.
+        let mut stack = Vec::with_capacity(32);
+        stack.push((c, cs, depth, b));
+        while let Some((el, cs, depth, b)) = stack.pop() {
+            let left = self.checks_left.get();
+            self.checks_left.set(left.saturating_sub(1));
+            if left == 0
+                || depth >= MAX_DEPTH
+                || b.node != Some(el)
+                || !SharedStyle::ptr_eq(&b.style, cs)
+                || !self.plain_block(el, cs, el == c)
+            {
+                return Err(el);
+            }
+            b.order = self.order(el);
+            n += 1;
+            if matches!(b.content, BoxContent::Inline(_)) {
+                if !crate::box_reuse::same_text_children(self.doc, el, b) {
+                    return Err(el);
+                }
+                continue;
+            }
+            let BoxContent::Blocks(children) = &mut b.content else {
+                continue;
+            };
+            // The child boxes are the boxes of the element children that generate boxes, in
+            // order; the text children generate nothing (white space between blocks).
+            let mut boxes = children.iter_mut();
+            let mut any = false;
+            for ch in self.doc.children(el) {
+                match self.doc.data(ch) {
+                    NodeData::Text(t) => {
+                        if !(cs.white_space_collapse == WhiteSpaceCollapse::Collapse
+                            && cs.wraps()
+                            && t.chars().all(is_collapsible_ws))
+                        {
+                            return Err(el);
+                        }
+                    }
+                    NodeData::Element(e) => {
+                        let Some(ccs) = self.styles.shared(ch) else {
+                            continue;
+                        };
+                        if !self.generates_boxes(e, ccs) {
+                            continue;
+                        }
+                        match boxes.next() {
+                            Some(cb) => stack.push((ch, ccs, depth + 1, cb)),
+                            None => return Err(el),
+                        }
+                        any = true;
+                    }
+                    _ => {}
+                }
+            }
+            if !any || boxes.next().is_some() {
+                return Err(el);
+            }
+        }
+        Ok(n)
+    }
+
+    /// Whether `el` (with style `cs`) generates a plain block's box: an HTML `block` or
+    /// `flow-root` element that is not a replaced element, form control or closed `details`
+    /// (`check_mark`, `img`, `control_children`, `select_arrow`, `closed_details`: any other
+    /// element is none of these, whatever its attributes), with no `::before`, `::after`,
+    /// `::first-letter` or `::first-line` style. Below the root of a kept subtree, also in flow
+    /// and no counter change: no counter properties and not `li`, `ol`, `ul` or `menu`.
+    fn plain_block(&self, el: NodeId, cs: &SharedStyle, root: bool) -> bool {
+        let Some(e) = self.doc.element(el) else {
+            return false;
+        };
+        let plain = e.namespace == lode_dom::Namespace::Html
+            && matches!(cs.display, Display::Block | Display::FlowRoot)
+            && (root || !is_out_of_flow(cs))
             && !matches!(
                 e.name.as_str(),
                 "img"
                     | "input"
                     | "textarea"
                     | "select"
+                    | "button"
                     | "progress"
                     | "meter"
                     | "iframe"
                     | "details"
             )
+            && (root
+                || (cs.counter_reset.is_empty()
+                    && cs.counter_increment.is_empty()
+                    && cs.counter_set.is_empty()
+                    && !matches!(e.name.as_str(), "li" | "ol" | "ul" | "menu")))
             && self
                 .styles
-                .pseudo_shared(c, PseudoElement::Before)
+                .pseudo_shared(el, PseudoElement::Before)
                 .is_none()
-            && self.styles.pseudo_shared(c, PseudoElement::After).is_none()
-            && !self.styles.has_first_letter(c)
-            && !self.styles.has_first_line(c)
-            && self.styles.first_line(c).is_none()
-            && crate::box_reuse::same_text_children(self.doc, c, &b);
-        if !same {
-            return None;
-        }
+            && self
+                .styles
+                .pseudo_shared(el, PseudoElement::After)
+                .is_none()
+            && !self.styles.has_first_letter(el)
+            && !self.styles.has_first_line(el)
+            && self.styles.first_line(el).is_none();
         debug_assert!(
-            self.check_mark(c).is_none()
-                && self.select_arrow(c).is_none()
-                && self.closed_details(c).is_none()
-                && lode_dom::forms::control_text(self.doc, c).is_none()
+            !plain
+                || (self.check_mark(el).is_none()
+                    && self.select_arrow(el).is_none()
+                    && self.closed_details(el).is_none()
+                    && lode_dom::forms::control_text(self.doc, el).is_none())
         );
-        b.order = self.order(c);
-        kept.borrow_mut().hits += 1;
-        Some(b)
+        plain
     }
 
     #[inline(never)]

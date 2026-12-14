@@ -90,10 +90,7 @@ fn bindings_read_the_tree() {
         c.eval("document.getElementById('a').textContent"),
         s("hello bold")
     );
-    assert_eq!(
-        c.eval("document.getElementById('b').parentNode.id"),
-        Ok(Value::Undefined)
-    );
+    assert_eq!(c.eval("document.getElementById('b').parentNode.id"), s("a"));
     assert_eq!(
         c.eval("document.getElementById('b').parentNode === document.getElementById('a')"),
         Ok(Value::Bool(true))

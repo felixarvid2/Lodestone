@@ -1,0 +1,269 @@
+//! HTML §3.2 and DOM §7. Reflection always reads the live attribute and
+//! writes through Document, including changes made through retained lists.
+use super::{
+    Builder, MAX_ATTR_VALUE_BYTES, accessor, arg_string, illegal, node, read, this_element,
+    type_error,
+};
+use boa_engine::{
+    Context, JsNativeError, JsResult, JsString, JsValue, Script, Source, object::builtins::JsArray,
+};
+use lode_dom::ElementData;
+use std::collections::HashSet;
+
+const MAX_TOKENS: usize = 4096;
+
+fn tab_index(e: &ElementData) -> i32 {
+    if let Some(raw) = e.attr("tabindex") {
+        let s = raw.trim_start_matches(|c: char| c.is_ascii_whitespace());
+        let sign = usize::from(s.starts_with(['-', '+']));
+        let end = sign + s[sign..].bytes().take_while(u8::is_ascii_digit).count();
+        if let Ok(n) = s[..end].parse::<i32>() {
+            return n;
+        }
+    }
+    match e.name.as_str() {
+        "button" | "input" | "select" | "textarea" | "iframe" | "frame" | "object" | "summary" => 0,
+        "a" | "area" if e.attr("href").is_some() => 0,
+        "audio" | "video" if e.attr("controls").is_some() => 0,
+        _ => -1,
+    }
+}
+
+fn reflect(this: &JsValue, name: &str) -> JsResult<JsValue> {
+    let (id, shared) = this_element(this)?;
+    read(&shared, id, |doc| {
+        let Some(e) = doc.element(id) else {
+            return JsValue::undefined();
+        };
+        let value = e.attr(name);
+        match name {
+            "hidden" => match value {
+                Some(s) if s.eq_ignore_ascii_case("until-found") => {
+                    JsString::from("until-found").into()
+                }
+                _ => value.is_some().into(),
+            },
+            "dir" => JsString::from(
+                ["ltr", "rtl", "auto"]
+                    .into_iter()
+                    .find(|keyword| value.is_some_and(|v| v.eq_ignore_ascii_case(keyword)))
+                    .unwrap_or(""),
+            )
+            .into(),
+            "tabindex" => tab_index(e).into(),
+            _ => JsString::from(value.unwrap_or_default()).into(),
+        }
+    })
+}
+
+fn assign(this: &JsValue, name: &str, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (id, shared) = this_element(this)?;
+    let v = args.first().cloned().unwrap_or_default();
+    let value = match name {
+        "tabindex" => v.to_i32(ctx)?.to_string(),
+        "hidden" if !v.to_boolean() => {
+            shared.doc_mut()?.remove_attribute(id, name);
+            return Ok(JsValue::undefined());
+        }
+        "hidden"
+            if v.as_string().is_some_and(|s| {
+                s.len() == 11 && s.to_std_string_lossy().eq_ignore_ascii_case("until-found")
+            }) =>
+        {
+            "until-found".to_owned()
+        }
+        "hidden" => String::new(),
+        _ => arg_string(args, 0, ctx)?,
+    };
+    node::set_named_attribute(&shared, id, name, &value)?;
+    Ok(JsValue::undefined())
+}
+
+macro_rules! reflect_member {
+    ($b:ident, $member:literal, $name:literal) => {
+        accessor(
+            $b,
+            $member,
+            |t, _, _| reflect(t, $name),
+            |t, a, c| assign(t, $name, a, c),
+        );
+    };
+}
+pub(super) fn element_members(b: &mut Builder<'_>) {
+    reflect_member!(b, "id", "id");
+    reflect_member!(b, "className", "class");
+}
+pub(super) fn html_members(b: &mut Builder<'_>) {
+    reflect_member!(b, "hidden", "hidden");
+    reflect_member!(b, "title", "title");
+    reflect_member!(b, "lang", "lang");
+    reflect_member!(b, "dir", "dir");
+    reflect_member!(b, "tabIndex", "tabindex");
+}
+
+fn too_many() -> boa_engine::JsError {
+    JsNativeError::range()
+        .with_message("Class token budget exceeded")
+        .into()
+}
+
+// Validate every argument before changing the element, and before even
+// reading its class: conversion can run script that changes the attribute.
+fn tokens(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (id, shared) = this_element(this)?;
+    let op = arg_string(args, 0, ctx)?;
+    let args = &args[1..];
+    let needed = match op.as_str() {
+        "add" | "remove" => args.len(),
+        "toggle" | "contains" => 1,
+        "replace" => 2,
+        _ => 0,
+    };
+    if args.len() < needed {
+        return Err(type_error("Missing class token"));
+    }
+    if needed > MAX_TOKENS {
+        return Err(too_many());
+    }
+    let mut supplied = Vec::with_capacity(needed);
+    let mut bytes = 0;
+    for arg in &args[..needed] {
+        let token = arg.to_string(ctx)?;
+        if token.len() > MAX_ATTR_VALUE_BYTES {
+            return Err(too_many());
+        }
+        let token = token.to_std_string_escaped();
+        bytes += token.len();
+        if bytes > MAX_ATTR_VALUE_BYTES {
+            return Err(too_many());
+        }
+        supplied.push(token);
+    }
+    let item = if op == "item" {
+        Some(args.first().ok_or_else(illegal)?.to_u32(ctx)? as usize)
+    } else {
+        None
+    };
+    if op != "contains" {
+        for token in &supplied {
+            if token.is_empty() {
+                return Err(shared.exc("SyntaxError", "Empty class token"));
+            }
+            if token.bytes().any(|b| b.is_ascii_whitespace()) {
+                return Err(shared.exc("InvalidCharacterError", "Whitespace in class token"));
+            }
+        }
+    }
+    let value = read(&shared, id, |doc| {
+        doc.element(id)
+            .and_then(|e| e.attr("class"))
+            .map(str::to_owned)
+    })?;
+    let mut seen = HashSet::new();
+    let mut names: Vec<_> = value
+        .as_deref()
+        .unwrap_or("")
+        .split_ascii_whitespace()
+        .filter(|&s| seen.insert(s))
+        .take(MAX_TOKENS + 1)
+        .collect();
+    if names.len() > MAX_TOKENS {
+        return Err(too_many());
+    }
+    let mut result = JsValue::undefined();
+    match op.as_str() {
+        "length" => return Ok(names.len().into()),
+        "item" => {
+            return Ok(names
+                .get(item.unwrap_or_default())
+                .map_or(JsValue::null(), |v| JsString::from(*v).into()));
+        }
+        "list" => {
+            return Ok(
+                JsArray::from_iter(names.iter().map(|s| JsString::from(*s).into()), ctx).into(),
+            );
+        }
+        "contains" => return Ok(seen.contains(supplied[0].as_str()).into()),
+        "add" => {
+            for token in &supplied {
+                if seen.insert(token) {
+                    names.push(token)
+                }
+            }
+        }
+        "remove" => {
+            let removed: HashSet<_> = supplied.iter().map(String::as_str).collect();
+            names.retain(|name| !removed.contains(name));
+        }
+        "toggle" => {
+            let token = supplied[0].as_str();
+            let present = seen.contains(token);
+            let want = args
+                .get(1)
+                .filter(|v| !v.is_undefined())
+                .map_or(!present, JsValue::to_boolean);
+            if present == want {
+                return Ok(want.into());
+            }
+            if want {
+                names.push(token)
+            } else {
+                names.retain(|s| *s != token)
+            }
+            result = want.into();
+        }
+        "replace" => {
+            let old = supplied[0].as_str();
+            let new = supplied[1].as_str();
+            if !seen.contains(old) {
+                return Ok(false.into());
+            }
+            let mut placed = false;
+            names.retain_mut(|s| {
+                if *s != old && *s != new {
+                    return true;
+                }
+                *s = new;
+                !std::mem::replace(&mut placed, true)
+            });
+            result = true.into();
+        }
+        _ => return Err(illegal()),
+    }
+    if names.len() > MAX_TOKENS {
+        return Err(too_many());
+    }
+    if value.is_some() || !names.is_empty() {
+        node::set_named_attribute(&shared, id, "class", &names.join(" "))?;
+    }
+    Ok(result)
+}
+
+fn data_names(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (id, shared) = this_element(this)?;
+    let names = read(&shared, id, |doc| {
+        doc.element(id)
+            .into_iter()
+            .flat_map(|e| e.attrs.iter())
+            .filter(|a| a.prefix.is_none())
+            .filter_map(|a| a.name.strip_prefix("data-"))
+            .filter(|name| !name.bytes().any(|b| b.is_ascii_uppercase()))
+            .map(|name| JsValue::from(JsString::from(name)))
+            .collect::<Vec<_>>()
+    })?;
+    Ok(JsArray::from_iter(names, ctx).into())
+}
+
+pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
+    let init = Script::parse(Source::from_bytes(include_str!("reflection.js")), None, ctx)?
+        .evaluate(ctx)?;
+    let hooks = [tokens as super::Native, data_names].map(|f| {
+        super::observer::native(f)
+            .to_js_function(ctx.realm())
+            .into()
+    });
+    init.as_callable()
+        .ok_or_else(illegal)?
+        .call(&JsValue::undefined(), &hooks, ctx)?;
+    Ok(())
+}

@@ -2425,8 +2425,12 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   Partial: `lode-layout/src/block_cache.rs` reuses unchanged single-text blocks in normal
   flow, also after they moved (they are laid out in their own frame, so the reuse is exact).
   `lodestone/src/incremental_layout.rs` checks layout and display list equality after
-  random edits on nested pages (four seeds) and resizes. Box generation reuse and keeping
-  unchanged containers remain open.
+  random edits on nested pages (four seeds) and resizes. Block containers whose subtree is only
+  plain containers and plain text blocks are reused as a whole at their last two positions
+  (same placement inputs including the vertical position, no float in the formatting context).
+  Open: reusing a moved container at a new position exactly (needs containers laid out in their
+  own frame, which changes full layouts), containers with floats, mixed inline content, empty
+  or anonymous children, and box generation reuse of containers.
 - [ ] (claude session) Ferrite integration opt-in (phase H, decision D14; needs the owner's
   approval before it starts; for now the owner chose a separate alpha download instead, D19): a Ferrite build option that renders pages with Lodestone instead of
   CEF for an allow-list of URLs, scripting off. Ferrite keeps CEF as the default.
@@ -2440,7 +2444,7 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
 `docs/SECURITY_MODEL.md`. Mutations go through the `lode_dom` mutation API. Tests in `lode-js`
 (script in, DOM or value out) and through `lodestone` where the page changes visibly.
 
-- [ ] (after: js-core) `classList` (`DOMTokenList`: `add`, `remove`, `toggle` with `force`, `contains`,
+- [x] (after: js-core) `classList` (`DOMTokenList`: `add`, `remove`, `toggle` with `force`, `contains`,
   `replace`, `item`, `length`, `value`, iteration), `className`, `id`, `hidden`, `title`, `lang`,
   `dir` and `tabIndex` reflection, and `dataset` (`DOMStringMap`, the camelCase to `data-*` mapping,
   delete). Tests, including that restyle sees class changes.
@@ -2475,21 +2479,21 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
   `scrollWidth`/`Height`, `scrollTo`/`scrollBy`/`scrollIntoView`, `window.scrollX`/`scrollY`,
   `innerWidth`/`innerHeight`, `devicePixelRatio`, and `scroll` events. Uses the flush hook of
   part 17. Tests against layout results.
-- [ ] (after: js-core) `matchMedia` (`MediaQueryList`, `matches`, `change` events on resize and zoom)
+- [x] (after: js-core) `matchMedia` (`MediaQueryList`, `matches`, `change` events on resize and zoom)
   through the `lode-css` media query evaluator, and `window.resize` events. Tests with a View
   resize.
 - [ ] (after: js-core) Event details: `MouseEvent` (`clientX/Y`, `offsetX/Y`, `pageX/Y`, `button`,
   `buttons`, modifier keys), `PointerEvent` basics, `KeyboardEvent` (`key`, `code`, `repeat`,
   modifiers, `isComposing`), `FocusEvent` with `relatedTarget`, `focusin`/`focusout`, `dblclick`,
   `contextmenu`, `wheel`, and `event.composedPath()`. Tests that View input produces the values.
-- [ ] (after: js-core) `console` methods (`log`, `info`, `warn`, `error`, `debug`, `assert`, `count`,
+- [x] (after: js-core) `console` methods (`log`, `info`, `warn`, `error`, `debug`, `assert`, `count`,
   `countReset`, `time`/`timeEnd`, `group`/`groupEnd`) with `%s %d %i %f %o %c` formatting and a cap on
   message length, reported through the `ViewEvent` from part 17. Tests.
-- [ ] (after: js-core) Encoding and URL globals: `atob`/`btoa` (`InvalidCharacterError`),
+- [x] (after: js-core) Encoding and URL globals: `atob`/`btoa` (`InvalidCharacterError`),
   `TextEncoder`/`TextDecoder` (UTF-8, and the legacy encodings `lode-html` already decodes),
   `URL` and `URLSearchParams` over the `url` crate (with `URL.canParse`), and `structuredClone` for
   plain data (no transfer). Tests including the spec's edge cases.
-- [ ] (after: js-core) `MutationObserver` (`childList`, `attributes`, `characterData`, `subtree`,
+- [x] (after: js-core) `MutationObserver` (`childList`, `attributes`, `characterData`, `subtree`,
   `attributeOldValue`, `attributeFilter`, `takeRecords`, `disconnect`) fed from the `lode_dom`
   mutation log and delivered as a microtask, with a cap on queued records. Tests.
 - [ ] (after: js-core) `ResizeObserver` and `IntersectionObserver` (root, `rootMargin`, thresholds)

@@ -316,9 +316,15 @@ fn replace(shared: &Shared, parent: NodeId, node: NodeId, child: NodeId) -> JsRe
     if reference == Some(node) {
         reference = doc.node(node).next_sibling();
     }
+    if node != child && doc.node(node).parent().is_some() {
+        doc.detach(node);
+    }
+    let previous = doc.node(child).prev_sibling();
+    let start = doc.observation_start();
     doc.detach(child);
     doc.insert_before(parent, node, reference)
         .map_err(|e| dom_error(shared, e))?;
+    doc.finish_replacement(start, parent, previous, reference);
     shared.scripts.borrow_mut().inserted(&doc, parent, node);
     Ok(())
 }
@@ -398,6 +404,7 @@ pub(super) fn set_text_content(
                 .children(id)
                 .filter(|&c| !is_kind(&doc, c, Kind::Fragment))
                 .collect();
+            let start = doc.observation_start();
             for k in kids {
                 doc.detach(k);
             }
@@ -406,6 +413,7 @@ pub(super) fn set_text_content(
                 doc.append_child(id, t).map_err(|e| dom_error(&shared, e))?;
                 shared.scripts.borrow_mut().consider(&doc, id);
             }
+            doc.finish_replacement(start, id, None, None);
         }
         Kind::Text | Kind::Comment => {
             doc.set_text(id, text);

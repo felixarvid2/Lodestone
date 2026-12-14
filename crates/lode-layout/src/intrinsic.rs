@@ -548,6 +548,7 @@ impl<T: TextSystem> Measure<'_, '_, T> {
                 // Tabs depend on where they fall on the line.
                 tabbed_width(
                     self.engine.text,
+                    self.engine.cache,
                     (font, size),
                     spacing,
                     style.tab_size,

@@ -92,11 +92,15 @@ mod forms;
 mod interfaces;
 mod lookup;
 mod markup;
+mod media;
 pub mod navigation;
 mod node;
+pub(crate) mod observer;
+mod reflection;
 mod scripts;
 pub mod storage;
 mod tree;
+pub(crate) mod web;
 pub mod windows;
 
 use std::cell::{Ref, RefCell, RefMut};
@@ -560,7 +564,7 @@ type Builder<'a> = ConstructorBuilder<'a>;
 
 /// Adds the method `name` (`length` declared parameters) to the interface's prototype.
 fn method(b: &mut Builder<'_>, name: &'static str, length: usize, f: Native) {
-    b.method(NativeFunction::from_fn_ptr(f), JsString::from(name), length);
+    b.method(observer::native(f), JsString::from(name), length);
 }
 
 /// Adds a read-only accessor to the interface's prototype.
@@ -577,7 +581,7 @@ fn getter(b: &mut Builder<'_>, name: &'static str, get: Native) {
 /// Adds a read-write accessor to the interface's prototype.
 fn accessor(b: &mut Builder<'_>, name: &'static str, get: Native, set: Native) {
     let g = NativeFunction::from_fn_ptr(get).to_js_function(b.context().realm());
-    let s = NativeFunction::from_fn_ptr(set).to_js_function(b.context().realm());
+    let s = observer::native(set).to_js_function(b.context().realm());
     b.accessor(
         JsString::from(name),
         Some(g),
@@ -618,5 +622,6 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
         global,
         Attribute::WRITABLE | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
     )?;
+    media::install(ctx)?;
     Ok(shared)
 }
