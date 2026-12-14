@@ -503,16 +503,39 @@ The text sink consumes `%c` without styling, handles `%s %d %i %f %o %O` and `%%
 and indents groups. Object previews are shallow. The sink receives the same `ViewEvent`
 levels as before. See `tests/web_globals.rs`, `src/console.rs` and the View scripting tests.
 
+### Attribute reflection, observation and viewport changes
+
+`id` and `className` reflect element attributes. HTML elements also expose `hidden`,
+`title`, `lang`, `dir`, `tabIndex` and `dataset`. Retained `classList` and `dataset`
+objects read the current attributes. Their writes use the same path as `setAttribute`
+and `removeAttribute`, so styling and script see the same changes.
+
+`MutationObserver` records child changes, attributes and character data, including
+subtree observation, attribute filters and optional old values. `CharacterData.data`
+and `textContent` both participate. The document records ancestry and adjacent siblings
+when a change happens. This queue drains separately from style invalidation. An observer
+can consume its records synchronously with `takeRecords()` or drop them with `disconnect()`.
+Otherwise the first pending records queue a microtask. Host edits reach the next script
+checkpoint or `View::pump`. Excess records are dropped at the limits in `SECURITY_MODEL.md`.
+
+`matchMedia` uses the same media conditions as CSS, including resolution and the CSS
+dimensions of each frame. `MediaQueryList.media` exposes the trimmed query text.
+`matches`, `innerWidth`, `innerHeight` and `devicePixelRatio` reflect the current viewport.
+The next pump reports a window `resize` for changed dimensions, then a `MediaQueryListEvent`
+for each subscribed query whose truth value changed. Both `onchange` and the legacy
+`addListener` / `removeListener` work alongside `addEventListener`. See the `reflection`,
+`observers`, `media` and View scripting tests.
+
 ### What does not exist
 
 XHTML documents, synchronous cross-frame access (`contentDocument`, another window's
 `document` or globals: windows talk through `postMessage` only), `MessageEvent` as an interface
 (a `message` event is an `Event` with its members), indexed `window[0]`, the `signal`
 option of `addEventListener`, `SubmitEvent`, `mouseover` / `mouseout` / `mouseenter` /
-`mouseleave` / `focusin` / `focusout` / `input` / `change` / `scroll` events, `wheel` and touch
+`mouseleave` / `focusin` / `focusout` / form `input` and `change` / `scroll` events, `wheel` and touch
 events, `DocumentFragment` and `template.content`, `Attr` and `attributes`,
 `parentElement`, `childNodes`, `children`, `lastChild`, `previousSibling`, `cloneNode`, `contains`,
-`matches`, `closest`, `id` / `className` / `classList`, `element.style`
+`matches`, `closest`, `element.style`
 (writes through the CSSOM; `getComputedStyle` is read-only and exists, see below), `offsetWidth` and the other geometry properties, `getClientRects`,
 `document.title`, named access on collections, `Object.keys` on collections,
 string timer handlers (they throw), `rejectionhandled` / `unhandledrejection` events, a full developer console, and any process or sandbox boundary. `features.toml`
