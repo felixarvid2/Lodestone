@@ -2468,7 +2468,7 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
   `readystatechange`, `URL`, `characterSet`, `compatMode`, `activeElement`, `hasFocus`,
   `visibilityState`/`hidden`. Tests.
   Document collections are live. Page and iframe parsing dispatch ready-state changes. Visibility follows the active document.
-- [ ] (after: js-core) Form control APIs: `value`, `defaultValue`, `checked`, `defaultChecked`,
+- [ ] (claimed: claude) (after: js-core) Form control APIs: `value`, `defaultValue`, `checked`, `defaultChecked`,
   `selected`, `selectedIndex`, `options`, `disabled`, `readOnly`, `required`, `name`, `type`,
   `placeholder`, `form`, `labels`, `form.elements`, `form.reset()`, `select()`,
   `setSelectionRange`, `focus()`/`blur()`, and `input`/`change` events when the user edits a
@@ -2481,7 +2481,7 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
   `removeProperty`, custom properties) reading and writing the `style` attribute through the
   `lode-css` declaration parser. Tests, including invalid values being ignored.
   Specified inline declarations use the CSS parser, write through the style attribute and trigger restyle.
-- [ ] (after: js-core) Geometry and scrolling: `getClientRects`, `offsetTop`/`Left`/`Width`/`Height`/
+- [ ] (claimed: claude) (after: js-core) Geometry and scrolling: `getClientRects`, `offsetTop`/`Left`/`Width`/`Height`/
   `Parent`, `clientTop`/`Left`/`Width`/`Height`, `scrollTop`/`Left` (get and set),
   `scrollWidth`/`Height`, `scrollTo`/`scrollBy`/`scrollIntoView`, `window.scrollX`/`scrollY`,
   `innerWidth`/`innerHeight`, `devicePixelRatio`, and `scroll` events. Uses the flush hook of
@@ -2515,7 +2515,7 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
   `padding`, `border`, `background`, `font`, `flex`, `grid`, ...) serialized from their longhands.
   A unit test per property and a `getComputedStyle` test in `crates/lodestone/tests/cssom.rs`;
   update the "not serialized" lists in `docs/features.toml` and `docs/design/JS_GATE.md`.
-- [ ] (after: js-core) `lode-shell` with `--enable-javascript`: sleep until
+- [ ] (claimed: claude) (after: js-core) `lode-shell` with `--enable-javascript`: sleep until
   `PumpStatus::next_wakeup` instead of pumping only on input, so timers and animation frames run
   on their own (headless `--png` mode: pump until no work is due or a `--wait <ms>` limit, then
   render). Tests in `shell/tests`.
@@ -2575,7 +2575,7 @@ part 17 instead of working around it.
   `clear()`, named property get/set/delete and enumeration, `QuotaExceededError` at the quota, and
   `sessionStorage` per View. Tests, including that two origins never see each other's data.
   Named properties and enumeration use the original partition and quota checks, including during deletion.
-- [ ] (after: js-modules) Module details: `<link rel=modulepreload>` through the core's graph
+- [ ] (claimed: claude) (after: js-modules) Module details: `<link rel=modulepreload>` through the core's graph
   fetcher (`lodestone/src/script_modules.rs`), so a later module script reuses the fetched module.
   Tests with the fake fetcher. (`nomodule`, `import.meta` and the `error` event are done.)
 - [x] Fuzzing scripts: a `lode-fuzz` target (registered in `lode-fuzz all` like the others) that
@@ -2593,6 +2593,6 @@ part 17 instead of working around it.
   Done: `lodestone/tests/dom_events.rs` drives `tests/pages/todos.html` through the public
   input API. It checks task labels in the DOM and row colours in the rendered frame through
   add, toggle, filter, edit and delete. The entry uses the live input value.
-- [ ] (after: js-nav) M4 end-to-end, part 2: a small framework-style page (template cloning, event
+- [ ] (claimed: claude) (after: js-nav) M4 end-to-end, part 2: a small framework-style page (template cloning, event
   delegation, `history` routing and `hashchange` filters) in the same style; when both parts pass,
   update `docs/features.toml`, the roadmap and STATUS.
