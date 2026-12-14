@@ -1342,6 +1342,9 @@ impl skrifa::PathSink for OutlineSink {
 ///
 /// Offset 0 and the end of the text are not reported (end of text is implicit).
 pub fn break_opportunities(text: &str) -> Vec<BreakOpportunity> {
+    if let Some(simple) = simple_breaks(text) {
+        return simple;
+    }
     unicode_linebreak::linebreaks(text)
         .filter(|&(offset, _)| offset > 0 && offset < text.len())
         .map(|(offset, op)| BreakOpportunity {
@@ -1349,6 +1352,68 @@ pub fn break_opportunities(text: &str) -> Vec<BreakOpportunity> {
             mandatory: op == unicode_linebreak::BreakOpportunity::Mandatory,
         })
         .collect()
+}
+
+/// The class of each ASCII byte for [`simple_breaks`]: 0 for a character it does not handle, 1
+/// for a space (SP), 2 for a letter (AL), digit (NU) or `'` `"` (QU), which a space is broken
+/// before, and 3 for `,` `.` `:` `;` (IS) and `)` (CP), which nothing is broken before.
+const SIMPLE_BREAK_CLASS: [u8; 128] = {
+    let mut table = [0u8; 128];
+    let mut b = 0u8;
+    while b < 128 {
+        table[b as usize] = match b {
+            b' ' => 1,
+            b'\'' | b'"' => 2,
+            b',' | b'.' | b':' | b';' | b')' => 3,
+            _ if b.is_ascii_alphanumeric() => 2,
+            _ => 0,
+        };
+        b += 1;
+    }
+    table
+};
+
+/// [`SIMPLE_BREAK_CLASS`] of `b`, 0 beyond ASCII.
+fn simple_break_class(b: u8) -> u8 {
+    SIMPLE_BREAK_CLASS.get(usize::from(b)).copied().unwrap_or(0)
+}
+
+/// Whether `b` is one of the ASCII characters [`simple_breaks`] handles: a letter (UAX #14 class
+/// AL), a digit (NU), a space (SP), `,` `.` `:` `;` (IS), `'` `"` (QU) or `)` (CP).
+#[cfg(test)]
+fn is_simple_break_byte(b: u8) -> bool {
+    simple_break_class(b) != 0
+}
+
+/// [`break_opportunities`] of text made only of the characters [`SIMPLE_BREAK_CLASS`] handles
+/// (most running text in Latin script), without the general UAX #14 state machine; `None` for
+/// any other text. Among these classes the only break is the one of LB18, after spaces, and only
+/// before a letter, digit or quote: IS and CP are never broken before, even after a space
+/// (LB13), AL, NU, IS, QU and CP never break between each other (LB19, LB23, LB25, LB28, LB29,
+/// LB30) nor before a space (LB7), and nothing here is mandatory. Checked against
+/// `unicode_linebreak` for every string of these characters up to a length, and for random
+/// longer ones (see the tests).
+fn simple_breaks(text: &str) -> Option<Vec<BreakOpportunity>> {
+    let bytes = text.as_bytes();
+    // About one break per word: room for words of five letters and a space.
+    let mut out = Vec::with_capacity(bytes.len() / 6);
+    let mut after_space = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        match simple_break_class(b) {
+            0 => return None,
+            1 => {
+                after_space = true;
+                continue;
+            }
+            2 if after_space => out.push(BreakOpportunity {
+                offset: i,
+                mandatory: false,
+            }),
+            _ => {}
+        }
+        after_space = false;
+    }
+    Some(out)
 }
 
 /// Whether there is no soft wrap opportunity between an atomic inline and the adjacent character
@@ -1710,6 +1775,78 @@ mod tests {
         for b in break_opportunities_break_all(t) {
             assert!(b.offset > 0 && b.offset < t.len() && t.is_char_boundary(b.offset));
         }
+    }
+
+    /// The UAX #14 state machine's answer, without the fast path of `simple_breaks`.
+    fn library_breaks(text: &str) -> Vec<BreakOpportunity> {
+        unicode_linebreak::linebreaks(text)
+            .filter(|&(offset, _)| offset > 0 && offset < text.len())
+            .map(|(offset, op)| BreakOpportunity {
+                offset,
+                mandatory: op == unicode_linebreak::BreakOpportunity::Mandatory,
+            })
+            .collect()
+    }
+
+    /// Calls `f` with every string of `alphabet` of length `1..=max`.
+    fn every_string(alphabet: &[u8], max: usize, f: &mut impl FnMut(&str)) {
+        let mut buf = Vec::with_capacity(max);
+        fn go(alphabet: &[u8], max: usize, buf: &mut Vec<u8>, f: &mut impl FnMut(&str)) {
+            for &b in alphabet {
+                buf.push(b);
+                f(std::str::from_utf8(buf).unwrap());
+                if buf.len() < max {
+                    go(alphabet, max, buf, f);
+                }
+                buf.pop();
+            }
+        }
+        go(alphabet, max, &mut buf, f);
+    }
+
+    #[test]
+    fn simple_breaks_match_the_uax14_state_machine() {
+        let handled: Vec<u8> = (0..128u8).filter(|&b| is_simple_break_byte(b)).collect();
+        assert_eq!(handled.len(), 70);
+        let mut check = |t: &str| {
+            assert_eq!(simple_breaks(t), Some(library_breaks(t)), "{t:?}");
+        };
+        // Every handled character, up to three of them.
+        every_string(&handled, 3, &mut check);
+        // One character of each class (AL, NU, SP, IS, QU, QU, CP), up to seven of them, and
+        // with all four IS characters, up to five.
+        every_string(b"a5 ,'\")", 7, &mut check);
+        every_string(b"aZ09 ,.:;'\")", 5, &mut check);
+        // Longer random strings, biased to spaces as in running text.
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..20_000 {
+            let len = (next() % 60) as usize;
+            let t: String = (0..len)
+                .map(|_| {
+                    let r = next();
+                    if r % 4 == 0 {
+                        ' '
+                    } else {
+                        char::from(handled[(r >> 8) as usize % handled.len()])
+                    }
+                })
+                .collect();
+            check(&t);
+        }
+        // Anything else goes to the state machine.
+        for t in [
+            "a-b", "a(b", "a!b", "a\nb", "a\tb", "a\u{a0}b", "\u{e9}", "a/b", "a?",
+        ] {
+            assert_eq!(simple_breaks(t), None, "{t:?}");
+            assert_eq!(break_opportunities(t), library_breaks(t), "{t:?}");
+        }
+        assert_eq!(simple_breaks(""), Some(Vec::new()));
     }
 
     #[test]

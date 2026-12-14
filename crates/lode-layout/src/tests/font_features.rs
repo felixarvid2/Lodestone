@@ -182,7 +182,8 @@ fn features_are_part_of_the_shaping_cache_key() {
 
 #[test]
 fn feature_keys_separate_lists() {
-    use crate::cache::features_key;
+    let cache = crate::LayoutCache::new();
+    let features_key = |f: &[([u8; 4], u32)]| cache.features_key(f);
     let a = [(*b"liga", 0)];
     let b = [(*b"liga", 1)];
     let c = [(*b"liga", 0), (*b"clig", 0)];

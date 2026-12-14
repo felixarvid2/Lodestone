@@ -392,10 +392,18 @@ In place or being built:
     (local test tool).
   - `LayoutCache` (shaped text kept by a `View` across resizes): at most
     `lode_layout::MAX_CACHE_BYTES` = 64 MiB per page (estimated: 12 bytes per glyph, the text, 72
-    bytes per entry). Its keys are hashed with a randomly keyed SipHash per cache (the hash is
-    stored with the key, not replaced by a weaker one). Past the cap the cache stops storing and lookups go on, so the cost is
+    bytes per entry). It is keyed by the shaped text itself (with font, size, spacing, features
+    and direction), so the same word anywhere on the page is shaped once, in the first layout
+    too. As the text is page-controlled, the key (text included) is hashed with a randomly keyed
+    SipHash per cache (the hash is stored with the key, not replaced by a weaker one), so a page
+    cannot pick words that collide; two texts that do share a slot only replace each other. The
+    OpenType feature list (from page CSS) enters the key as a 64-bit hash under the same random
+    key, so a page cannot pick two lists that would share entries. Past
+    the cap the cache stops storing and lookups go on, so the cost is
     shaping as before, never an error. An entry is used only if its stored text, font, size,
-    spacing and direction equal the ones being shaped, so a stale entry cannot change output.
+    spacing, features and direction equal the ones being shaped, so a stale or colliding entry
+    cannot change output. It holds glyph ids and advances only, never a shaping plan (web fonts'
+    plans stay unkept, as `lode-text` decides).
     A slice of more than 65 535 bytes or glyphs, a glyph with an offset or a cluster beyond 65 535
     is not stored. The cache is dropped with the page (a rebuild starts empty).
   - Top-level pages also retain up to 8192 normal-flow text blocks and at most 32 MiB

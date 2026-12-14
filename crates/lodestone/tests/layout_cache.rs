@@ -78,7 +78,8 @@ fn reloading_a_view_starts_with_a_fresh_cache() {
 fn time_resize_reports_a_cache_and_the_stages() {
     let engine = Engine::new(EngineConfig::default());
     let t = engine.time_resize(&page(), config(700), 300);
-    assert!(t.cache_entries > 100 && t.cache_bytes > 0 && !t.cache_full);
+    // Entries are keyed by text: the 60 paragraphs share most of their words.
+    assert!(t.cache_entries > 20 && t.cache_bytes > 0 && !t.cache_full);
     // The resize shapes (almost) nothing: the first pass did it.
     assert!(t.resize.layout.shaping < t.full.layout.shaping / 2);
     assert!(t.full.layout.total >= t.full.layout.shaping);
