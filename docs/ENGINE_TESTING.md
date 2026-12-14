@@ -549,6 +549,57 @@ the shaping key per word (45M); and in `--png` runs of the demo pages about thre
 the instructions are PNG encoding in the shell, and about a fifth of the total is zero-filling
 the encoder's 32 KB spare output space on every row write.
 
+**Style sharing (2026-12-14).** The cascade of an element (`cascade_declarations`, then
+`compute_element_into`) is a pure function of its matched rules (after `@container`
+filtering), its presentational hints, its `style` attribute, its parent's computed style, extra
+inherited data and custom properties, the root font size and the container query units; the
+sheets, layer order, registrations, viewport, fonts and hash key are fixed for a pass. Rule
+matching still runs for every element, so everything a selector reads (classes, attributes,
+`:hover`, `:checked`, `:nth-child()`, `:has()`, `:lang()`, `@scope`, `@media`,
+`@container`) ends up in the matched list. `Pass` keeps the last 16 results
+(`cascade::SHARE_CACHE_SIZE`); an element whose inputs equal an entry's exactly (the matched
+list as `(sheet, rule, specificity, scope proximity)`, the hint and `style` text byte for byte,
+`rem` and the `cq` units by bits) takes a copy of its style, extra data and custom property
+map instead of computing them. Parents are compared by the id of their result: a fresh result
+gets a new id, a shared one the id of its source, so siblings and cousins whose parents were
+shared match and no float comparison is involved. Each element still gets a style allocation
+of its own, so nothing in layout that keys by style pointer sees a change. Not shared: the
+root, `dir=auto` and `<bdi>` elements (their direction comes from their text after the
+cascade; their children get a fresh parent id), documents with `::first-line` rules (a
+first-line style reads the element's cascaded values) and, in an incremental restyle, an
+element whose earlier style allocation is kept (it gets a fresh id and is not offered). A
+shared result charges the custom property document budget what its source charged, and only
+when the budget can pay it all, so the budget runs out at the same element; pseudo-elements
+are still matched and computed per element. Under callgrind (`lode-shell --timings 540000
+--timings-iterations 1`, release): total 1 059.9M to 974.3M instructions (minus 8.1 percent);
+`cascade::run` 178.5M to 93.3M, `cascade_declarations` 51.8M to 2.2M and `compute_element_into`
+44.3M to 1.7M inclusive (their Ir suggest that about 96 percent of the elements share; the
+hits were not counted on this page), plus 17.7M for copying the
+shared styles (`ComputedStyle::clone`); `matching_rules` is unchanged (26.8M). Tests
+(`share_tests.rs`, 13): every test styles its document with and without sharing and compares
+every element's style, pseudo-element, first-letter, first-line and selection styles and
+custom properties (`Debug`, which tells `-0.0` from `0.0`); negative tests for classes,
+attribute selectors, structural and state pseudo-classes, the `style` attribute, hints (`img`
+`width`, `cellpadding`), parent results, custom properties, `dir=auto`, `::first-line`,
+pseudo-elements, `cq` units and the custom property budget running out midway; 12 generated
+documents of 400 random elements plus 40 stamped near-duplicate subtrees each, with `@property`,
+`@scope`, `@layer`, `!important`, `revert`, logical properties and `em`/`rem` (over 800
+shared results). `lode-fuzz/tests/style_sharing.rs` compares the 21 demo pages and the hello
+fixture the same way (it fails too without the matched list check). Mutations (each guard removed in turn, `cargo test -p lode-css --lib
+share_tests`): the parent id, matched list, hints, `style` text, `cq` units, budget check,
+budget replay, `::first-line` and `dir=auto` checks each make a test fail. No test fails
+without these, kept as guards: the `rem` key and the root check (only the root changes `rem`,
+and the root has no parent result), the refused-charge check (given the budget check a source
+with a refused charge gives the same result again; kept so a change to the budget cannot make
+it differ), and the three restyle-only rules (a parent not visited in the pass, and the kept
+earlier allocation's fresh id and not being offered; they matter only when the kept style
+equals the new one but not bit for bit). The 21 demo pages and the hello fixture render
+byte-identically (44 PNGs, `--png` and `--full-page --png`); `lode-fuzz relayout --iterations
+3000` passes for seeds 1, 2 and 3, and `lode-fuzz restyle --iterations 3000 --seed 1` passes.
+`:empty`, `:dir()` and `:visited` are not implemented, so they have no test here. Not tried:
+sharing the style allocation itself instead of copying it (would save most of the 17.7M, but
+layout's caches compare styles by pointer).
+
 **Shared cached glyphs (2026-12-14).** A cache hit built a new glyph vector from the cache's
 compact arena for every word (171 906 hits for 333 entries on that page), and line layout copied
 it again into a fragment's shared slice. Each entry now keeps its glyphs as one shared slice: a
@@ -824,6 +875,120 @@ noise (about 480 KB of zlib output, two batches); keeping the first of equal cos
 last, or a wrong first-pixel Paeth prediction, makes both fail. The 21 demo pages, the hello
 fixture and the 5 reftest pages render byte-identically (`--png` and `--full-page --png`, 54
 files).
+
+**A cheaper take-time walk, and kept blocks with `<br>` (2026-12-14).** The walk that checks a
+kept block's items when box generation takes it (`Builder::reused`, 24.8 of the 34.7 million of
+box generation on the page with inline elements) cost most in calls and allocations, not in its
+checks: one allocation of the list of open inline elements per block with inline elements (about
+2.4 million with the free), cross-crate calls for every DOM child (`Children::next`,
+`Document::data`, `Document::children`: 6.5 million) and for every element's style lookups
+(`pseudo_shared`, `first_line`, `has_first_line`, `has_first_letter`: 2.5 million, on maps that
+are empty on these pages), a second `children` lookup and `next` for the empty-element rule of
+every inline element, and copies of the two horizontal margins in `has_inline_box`. The list is
+now kept for a whole kept subtree, the empty-element rule tests the line height and font size
+first and the children last (the same condition), `has_inline_box` reads the margins by
+reference, and those DOM and style accessors are `#[inline]` (the panic of `Document::node` is
+a cold function). No check is removed. Box generation now also reuses blocks whose inline
+content holds `<br>`: an HTML `<br>` with `display: inline` and no counter properties generates
+exactly one line break (no generated content, none of its children, no style; layout does not
+read a line break's `clear`), so the walk checks that the next item is a line break and charges
+one check. Same callgrind command (`LODE_MEASURE_PASSES=4`, the 12 measured passes), base
+e534461 (the code before is the previous entry's):
+
+| Measurement | total, before | after | `build_root`, before | after | `Builder::reused`, before | after |
+|---|---|---|---|---|---|---|
+| `measure_one_edit_in_a_nested_page` | 57.74M | 54.89M | 10.46M | 7.77M | 7.12M | 5.43M |
+| `measure_one_edit_in_a_page_with_inline_elements` | 139.29M | 127.76M | 34.66M | 23.30M | 24.85M | 16.65M |
+| `measure_one_edit_in_a_mixed_inline_page` | 1 342.47M | 1 324.48M | 65.38M | 49.15M | 38.77M | 26.72M |
+
+The nested page is now below its 57.37 million before the general walk. The measurement pages
+have no `<br>`, so the numbers are the walk changes alone; a block with `<br>` is still laid out
+again by the block cache, which refuses line breaks. `lode-layout/src/tests/box_reuse.rs` checks
+blocks with line breaks (a `<br>` alone in a paragraph, in an inline box, a `<br>` replaced by a
+new one, a new color, children appended to a `<br>`), a `<br>` with each `clear` value next to
+a float (reused and equal to a layout from scratch), and refusals: a `<br>` added, removed,
+moved past text, into and out of an inline element and to the next paragraph, `display:
+block`, `none`, `contents` and `inline-block`, an SVG `br`, a counter increment read after the
+block, two `<br>` in place of an empty inline box (as many items, the same text) and the check
+budget spent on line breaks. Mutations (each check removed in turn, `cargo test -p lode-layout
+--lib box_reuse`): removing the line-break item check, the keep-time `LineBreak` arm, the
+counter checks, the `display` check or the budget charge of a `<br>` makes a test fail, and so
+does dropping the empty-element term that now comes last. Removing the namespace check makes the
+SVG `br` test fail on its count only: box generation gives an SVG `br` with `display: inline` a
+line break too, so the check is a conservative refusal. Kept as guards: `br` in
+`plain_inline`'s list (a `<br>` that `plain_br` refuses for a counter property reaches it, and
+the counter checks there refuse it too),
+the `<br>`'s test for a spent budget (the next box or inline element of the subtree tests it
+too, so at most one block's items are checked past the budget) and emptying the list of open
+inline elements at the start of a block's walk (a walk that fails ends the check of the whole
+subtree, and one that succeeds leaves the list empty). The walk changes remove no check, so the
+mutations of the previous entry still apply. `lode-fuzz relayout` documents now hold `<br>` (with the sheet's classes, `clr` among
+them) inside and between inline elements, and its edits pick `<br>` elements too. The 21 demo
+pages and the hello fixture (44 PNGs, `--png` and `--full-page --png`) render byte-identically;
+`lode-fuzz relayout --iterations 3000` passes for seeds 1, 2, 3, 7 and 11, and with debug
+assertions (the box comparison on) 300 iterations for seeds 1 and 7.
+
+**Inline boxes in text blocks laid out in place (2026-12-14).** A text block laid out in place
+in a reused container may now also hold the inline boxes of elements (`Open` and `Close` items:
+`code` with a background, `a` or `span` with padding, a border, a horizontal margin, an outline,
+`vertical-align` or a relative offset), and its text items may carry text decorations (a link's
+underline). A block whose only text item is underlined is not laid out in its own frame (that
+path still refuses decorations), so it is laid out in place as before and is now accepted as
+such. The styles of these items may hold text decorations (at most `MAX_TEXT_DECORATIONS`) and
+the one `none` image layer that the `background` shorthand gives. Box and own-frame text block
+styles are unchanged. The container entry keys every item in order with its kind. Text items
+are keyed as before. An `Open` item is keyed by its element, its style and the opacity of the
+inline elements around it; a `Close` item by its position. The item cap (1024 per entry) now
+counts all items. Inline layout reads one more input for inline boxes: the inline box fragment
+budget of the pass (`MAX_INLINE_BOX_FRAGMENTS`). An entry records how many fragments its layout
+created and is stored only if the pass still had budget left at the end, so no box went without
+its fragments. A hit needs at least that many fragments left and takes them. The memory charge
+of an entry now counts each style allocation once (the text items of one element, and equal
+elements with shared styles, hold the same allocations); without that, a section of the mixed
+page was charged 413 KB and only 77 of its 100 sections fitted in the 32 MiB cap. Still refused:
+out-of-flow markers, first-line items, atomic inlines, `<br>`, generated text, emphasis marks,
+text shadows, floats and anonymous blocks. Full layouts do not change.
+Same callgrind command (`LODE_MEASURE_PASSES=4`, the 12 measured passes), base e534461 (this
+container): `measure_one_edit_in_a_mixed_inline_page` 1 343.5 to 216.7 million instructions
+(minus 83.9 percent; blocks laid out over the 4 measured passes of each case 4008 to 48, 4006 to
+46 for insert/remove); `measure_one_edit_in_a_page_with_inline_elements` 139.3 to 140.2 million
+(plus 0.7 percent) and `measure_one_edit_in_a_nested_page` 57.76 to 58.48 million (plus 1.3
+percent). Those two pages lay out nothing new; the profile moves cost between
+`block_cache::single_text`, `Store::relative_lines` and `coords::convert` (inlining) and adds a
+little to the container lookup. `text_blocks_with_inline_boxes_are_reused_in_place` checks each
+property of a `code` box that its layout reads (left and top padding, border, margin,
+background, `vertical-align`, a relative offset, an outline), text in the box, a nested box,
+links with and without an underline (and an underlined heading of one text item), and refusals
+(a box whose style holds a list, an `inline-block`, a `<br>`).
+`inline_box_keys_hold_the_element_its_opacity_and_its_end` swaps the element of a box (equal
+style, same text node), changes the opacity of a span without a box around an empty box, moves a
+text across the end of a box (same texts, styles and item count) and gives the empty box a
+style with a list. `reused_inline_boxes_take_the_fragment_budget_of_a_fresh_layout` uses
+nested boxes over many lines to leave three, then one, then ten fragments for a section of two
+boxes followed by a paragraph of two more. Every pass is compared with an uncached layout.
+Mutations (`cargo test -p lode-layout --lib block_reuse`): removing the check of the `Open`
+item's element, opacity or style, the item kind match (any mismatch accepted), the budget
+check on a hit, taking the budget on a hit, storing only when the budget lasted, the list check
+of an `Open` style, the list check of a text style, the fallback of a single underlined text
+item to a block laid out in place, the item cap or the text cap makes a test fail. Kept as
+guards (no test fails without them): the out-of-flow marker and first-line checks of an `Open`
+item and the nesting checks (a block with out-of-flow children or a first line is refused by the
+box conditions, and box generation splits an inline element only around a block, into
+anonymous blocks, which are refused), the list
+check of the style a text style was derived from (a `display: contents` parent, as for the
+blocks laid out in their own frame), the refusal of atomic inlines, emphasis marks and shadows
+on the lines (atomic inlines and shadows are refused with the items and styles; emphasis marks
+only cost memory), the budget checks of a container entry stored again at another position, and
+the memory charge of each style allocation once. `containers_with_inline_boxes_are_reused_whole`
+(`lodestone/src/incremental_layout.rs`) runs the mixed page's markup through the real cascade
+(the UA underline of `a[href]`, `code{background:#eee}`), makes the three kinds of edit of the
+measurement in four sections, compares each pass with a full layout and checks the sections
+reused; allowing no text decorations or no image layer in item styles makes it fail. The relayout
+fuzz sheet gives inline boxes to `span`, `b` and `em` (`.pad`, `.rel`, `[title]`, and `.bdr`,
+whose border paints a fragment); its documents are far from the fragment budget, which only the
+unit test above reaches. The 21 demo pages and the hello fixture
+(44 PNGs, `--png` and `--full-page --png`) render byte-identically to base e534461;
+`lode-fuzz relayout --iterations 3000` passes with 0 failures for seeds 1, 2, 3, 7 and 11.
 
 ## Commands
 

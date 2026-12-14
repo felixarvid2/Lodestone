@@ -2619,11 +2619,14 @@ fn is_block_container(d: Display) -> bool {
 /// dimensions like those of `<img>`. `cellspacing` and `cellpadding` are non-negative integers
 /// (leading digits, at most [`MAX_TABLE_ATTR`] px). Not mapped: `border`, `align`, `valign`,
 /// `bgcolor`, `hspace`/`vspace`, `rules`/`frame`.
-fn presentational_hints(
+///
+/// Returned as the CSS text of the declarations (parsed by [`presentational_hints`]): style
+/// sharing compares it byte for byte.
+fn presentational_hint_css(
     doc: &lode_dom::Document,
     el: lode_dom::NodeId,
     data: &lode_dom::ElementData,
-) -> Vec<Declaration> {
+) -> String {
     let mut css = String::new();
     let html = data.namespace == lode_dom::Namespace::Html;
     match data.name.as_str() {
@@ -2671,10 +2674,15 @@ fn presentational_hints(
         }
         _ => {}
     }
+    css
+}
+
+/// The declarations of [`presentational_hint_css`].
+fn presentational_hints(css: &str) -> Vec<Declaration> {
     if css.is_empty() {
         return Vec::new();
     }
-    parse_declarations(&tokenize(&css), &mut Vec::new())
+    parse_declarations(&tokenize(css), &mut Vec::new())
 }
 
 /// The largest `cellspacing` / `cellpadding` (px) that is used (larger ones are clamped).
@@ -3013,7 +3021,38 @@ pub(crate) fn run(
     containers: &crate::ContainerSizes,
     fonts: &dyn crate::FontMetricsSource,
 ) -> StyledDocument {
-    run_with_budget(doc, sheets, vp, containers, fonts).0
+    run_with_budget(doc, sheets, vp, containers, fonts, true).0
+}
+
+/// [`run`] without style sharing (see [`ShareEntry`]), for the tests that compare the two.
+pub(crate) fn run_unshared(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    vp: Viewport,
+    containers: &crate::ContainerSizes,
+    fonts: &dyn crate::FontMetricsSource,
+) -> StyledDocument {
+    run_with_budget(doc, sheets, vp, containers, fonts, false).0
+}
+
+/// [`run`] with sharing on or off, also returning how many elements could share a result and
+/// how many did.
+#[cfg(test)]
+pub(crate) fn run_share_counts(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    vp: Viewport,
+    share: bool,
+) -> (StyledDocument, u64, u64) {
+    let (out, _, tried, hits) = run_with_budget(
+        doc,
+        sheets,
+        vp,
+        &crate::ContainerSizes::default(),
+        &crate::NoFontMetrics,
+        share,
+    );
+    (out, tried, hits)
 }
 
 /// [`run`], also returning the custom property substitution counters (time and memory
@@ -3024,13 +3063,15 @@ pub(crate) fn run_with_stats(
     sheets: &[&Stylesheet],
     vp: Viewport,
 ) -> (StyledDocument, Budget) {
-    run_with_budget(
+    let (out, budget, _, _) = run_with_budget(
         doc,
         sheets,
         vp,
         &crate::ContainerSizes::default(),
         &crate::NoFontMetrics,
-    )
+        true,
+    );
+    (out, budget)
 }
 
 /// The result of visiting one element (see [`Pass::visit`]).
@@ -3059,6 +3100,43 @@ pub(crate) struct IncState {
     /// An incremental restyle is possible: no budget or cap was hit, no `::first-line` rules, no
     /// `@scope`, no container queries, nothing global in the selectors.
     pub ok: bool,
+}
+
+/// Most entries of a [`Pass`]'s style sharing cache. A constant: page content cannot grow it.
+pub(crate) const SHARE_CACHE_SIZE: usize = 16;
+
+/// Style sharing. The cascade of an element (`cascade_declarations`, then
+/// `compute_element_into`) is a pure function of the rules it matched (after `@container`
+/// filtering), its presentational hints, its `style` attribute, its parent's computed style,
+/// extra inherited data and custom properties, the root font size and the container query
+/// units; the registrations, viewport, sheets, layer order, fonts and hash key are fixed for a
+/// pass. Matching itself always runs, so everything selectors read (classes, attributes, `:hover`,
+/// structural pseudo-classes, `:has()`, `:lang()`, `@scope`, ...) is in the matched list. An
+/// element whose inputs equal those of an earlier element of the same pass takes a copy of that
+/// element's result instead of computing it. Parents are compared by the id of their result
+/// (see `Pass::id_path`), so two parents are the same only when one's style, extra data and
+/// custom properties are bit-for-bit copies of the other's. Pseudo-elements are still computed
+/// per element. Not shared: the root, `dir=auto` / `<bdi>` elements (their direction is set from
+/// their text after the cascade), documents with `::first-line` rules (a first-line style
+/// reads the element's cascaded values), and results whose custom property substitution
+/// had a charge refused.
+struct ShareEntry {
+    /// The result id of the parent.
+    parent: u64,
+    matched: Vec<Hit>,
+    /// [`presentational_hint_css`] of the element.
+    hints: String,
+    /// The `style` attribute as the cascade used it (`None` when absent or blocked by CSP).
+    inline: Option<Box<str>>,
+    rem: u32,
+    cq: (u32, u32),
+    /// Custom property units charged by the computation (all of them succeeded).
+    var_used: u64,
+    /// The result and its id.
+    style: crate::SharedStyle,
+    extra: Extra,
+    vars: VarMap,
+    id: u64,
 }
 
 /// One walk over (part of) a document's elements: the state of the cascade that is shared by
@@ -3103,6 +3181,15 @@ pub(crate) struct Pass<'a, 'o> {
     capped: bool,
     /// The root element's `font-size` changed (`rem` units everywhere).
     pub(crate) rem_changed: bool,
+    /// Style sharing (see [`ShareEntry`]): whether it is on, the most recently used results
+    /// first (at most [`SHARE_CACHE_SIZE`]), the result id of each entry of `path` (parallel to
+    /// `var_path`), the next fresh id, and the elements that could share and those that did.
+    share: bool,
+    share_cache: Vec<ShareEntry>,
+    id_path: Vec<u64>,
+    next_id: u64,
+    pub(crate) share_tried: u64,
+    pub(crate) share_hits: u64,
 }
 
 impl<'a, 'o> Pass<'a, 'o> {
@@ -3155,7 +3242,19 @@ impl<'a, 'o> Pass<'a, 'o> {
             spare: CascadedPool::default(),
             capped: false,
             rem_changed: false,
+            share: true,
+            share_cache: Vec::with_capacity(SHARE_CACHE_SIZE),
+            id_path: Vec::new(),
+            next_id: 0,
+            share_tried: 0,
+            share_hits: 0,
         }
+    }
+
+    /// Turns style sharing off (the differential tests compare with and without it).
+    pub(crate) fn without_sharing(mut self) -> Self {
+        self.share = false;
+        self
     }
 
     /// Whether the rules have `::first-line`.
@@ -3224,6 +3323,12 @@ impl<'a, 'o> Pass<'a, 'o> {
             spare,
             capped,
             rem_changed,
+            share,
+            share_cache,
+            id_path,
+            next_id,
+            share_tried,
+            share_hits,
             ..
         } = self;
         let data = doc.element(el)?;
@@ -3236,8 +3341,20 @@ impl<'a, 'o> Pass<'a, 'o> {
             }
             var_path.pop();
             extra_path.pop();
+            id_path.pop();
             fl_frames.pop();
         }
+        // The result id of the parent, when it was visited in this pass (it then is the last
+        // entry of `path`).
+        let parent_result = match (path.last(), parent_id) {
+            (Some(top), Some(p)) if top.node == p => id_path.last().copied(),
+            _ => None,
+        };
+        let shareable = *share
+            && parent_result.is_some()
+            && Some(el) != *root_el
+            && !index.has_first_line
+            && !crate::bidi::is_auto(data);
         cq.enter(path.len());
         let no_vars = VarMap::default();
         let pseudos_before = out.take_pseudos(el);
@@ -3245,12 +3362,11 @@ impl<'a, 'o> Pass<'a, 'o> {
         let parent_lang = path.last().and_then(|p| p.lang());
         path.push(ElementInfo::new(doc, el, data, sibling_index, parent_lang));
         scopes.enter(sheets, path, filter, &mut *budget);
-        let attr_decls = match data.attr("style") {
-            _ if doc.inline_styles_blocked() => Vec::new(),
-            Some(attr) => parse_declarations(&tokenize(attr), &mut Vec::new()),
-            None => Vec::new(),
+        let inline_css = match data.attr("style") {
+            _ if doc.inline_styles_blocked() => None,
+            attr => attr,
         };
-        let hints = presentational_hints(doc, el, data);
+        let hint_css = presentational_hint_css(doc, el, data);
         // (level, specificity, sheet, rule, declaration index) -> declaration
         let mut matched = index.matching_rules(path, filter, &mut *budget, scopes, None);
         cq.filter(sheets, &mut matched, vp, rem);
@@ -3261,39 +3377,93 @@ impl<'a, 'o> Pass<'a, 'o> {
             },
             _ => (&*default_style, &*default_extra),
         };
-        let (cascaded, vars) = cascade_declarations(
-            sheets,
-            &matched,
-            &index.layer_keys,
-            (&hints, &attr_decls),
-            &VarEnv {
-                vars: parent_vars,
-                reg: &*registry,
-                parent,
-                rem,
-                vp,
-                cq: cq.units(vp),
-                fonts,
-            },
-            &*hasher,
-            &mut *var_budget,
-            &mut *spare,
-        );
-        // Computed in the allocation it is stored in (see `compute_element_into`).
-        let mut style = crate::SharedStyle::new(ComputedStyle::default());
-        let extra = compute_element_into(
-            &mut style,
-            &cascaded,
-            parent,
-            pextra,
-            rem,
-            vp,
-            cq.units(vp),
-            fonts,
-        );
+        let cq_units = cq.units(vp);
+        let cq_bits = (cq_units.w.to_bits(), cq_units.h.to_bits());
+        let rem_bits = rem.to_bits();
+        // Style sharing: an earlier element with the same inputs (see `ShareEntry`).
+        let shared = match parent_result {
+            Some(pid) if shareable => {
+                *share_tried += 1;
+                share_cache.iter().position(|e| {
+                    e.parent == pid
+                        && e.rem == rem_bits
+                        && e.cq == cq_bits
+                        && e.matched == matched
+                        && e.hints == hint_css
+                        && e.inline.as_deref() == inline_css
+                        && e.var_used <= var_budget.document_left()
+                })
+            }
+            _ => None,
+        };
+        let (cascaded, mut style, extra, vars, result_id, share_source) = match shared {
+            Some(i) => {
+                *share_hits += 1;
+                // Most recently used first.
+                share_cache[..=i].rotate_right(1);
+                let e = &share_cache[0];
+                let replayed = var_budget.replay(e.var_used);
+                debug_assert!(replayed);
+                (
+                    None,
+                    crate::SharedStyle::new(ComputedStyle::clone(&e.style)),
+                    e.extra.clone(),
+                    e.vars.clone(),
+                    e.id,
+                    None,
+                )
+            }
+            None => {
+                let attr_decls = match inline_css {
+                    Some(attr) => parse_declarations(&tokenize(attr), &mut Vec::new()),
+                    None => Vec::new(),
+                };
+                let hints = presentational_hints(&hint_css);
+                let (used, refusals, spent) = (
+                    var_budget.used,
+                    var_budget.refusals,
+                    var_budget.document_exhausted(),
+                );
+                let (cascaded, vars) = cascade_declarations(
+                    sheets,
+                    &matched,
+                    &index.layer_keys,
+                    (&hints, &attr_decls),
+                    &VarEnv {
+                        vars: parent_vars,
+                        reg: &*registry,
+                        parent,
+                        rem,
+                        vp,
+                        cq: cq_units,
+                        fonts,
+                    },
+                    &*hasher,
+                    &mut *var_budget,
+                    &mut *spare,
+                );
+                // A result whose substitution had a charge refused depends on the budget left,
+                // so it is never shared.
+                let clean =
+                    var_budget.refusals == refusals && var_budget.document_exhausted() == spent;
+                let var_used = var_budget.used - used;
+                // Computed in the allocation it is stored in (see `compute_element_into`).
+                let mut style = crate::SharedStyle::new(ComputedStyle::default());
+                let extra = compute_element_into(
+                    &mut style, &cascaded, parent, pextra, rem, vp, cq_units, fonts,
+                );
+                *next_id += 1;
+                let source = (shareable && clean).then_some(var_used);
+                (Some(cascaded), style, extra, vars, *next_id, source)
+            }
+        };
         // `dir=auto` and `<bdi>` take their direction from their text (see `bidi.rs`); a
         // `direction` declared by the author wins.
-        if crate::bidi::is_auto(data) && cascaded[Prop::Direction as usize].is_none() {
+        if crate::bidi::is_auto(data)
+            && cascaded
+                .as_ref()
+                .is_none_or(|c| c[Prop::Direction as usize].is_none())
+        {
             style.direction = crate::bidi::auto_direction(doc, el, &mut auto_dir_budget);
         }
         if Some(el) == *root_el {
@@ -3375,7 +3545,9 @@ impl<'a, 'o> Pass<'a, 'o> {
                 None
             }
         } else if let Some(pf) = parent_frame {
-            let inline = style.display == Display::Inline;
+            // A shared result has no cascaded values, but nothing is shared in a document with
+            // `::first-line` rules, so a first-line context never meets one.
+            let inline = style.display == Display::Inline && cascaded.is_some();
             let block = style.display == Display::Block
                 && style.float == Float::None
                 && !matches!(style.position, Position::Absolute | Position::Fixed);
@@ -3385,16 +3557,8 @@ impl<'a, 'o> Pass<'a, 'o> {
             {
                 fl_total += 1;
                 fl_used[pf.root] += 1;
-                let (fs, fx) = if inline {
-                    compute_element(
-                        &cascaded,
-                        &pf.style,
-                        &pf.extra,
-                        rem,
-                        vp,
-                        cq.units(vp),
-                        fonts,
-                    )
+                let (fs, fx) = if let Some(cascaded) = cascaded.as_ref().filter(|_| inline) {
+                    compute_element(cascaded, &pf.style, &pf.extra, rem, vp, cq.units(vp), fonts)
                 } else {
                     compute_element(&pf.decls, &style, &extra, rem, vp, cq.units(vp), fonts)
                 };
@@ -3632,15 +3796,48 @@ impl<'a, 'o> Pass<'a, 'o> {
                 );
             }
         }
-        spare.give(cascaded);
+        if let Some(cascaded) = cascaded {
+            spare.give(cascaded);
+        }
         let old_pseudos = pseudos_before;
         let (old_extra, old_vars) = out.set_state(el, extra.clone(), vars.clone());
+        let computed = style.clone();
         // An equal style keeps the stored allocation, so the layout of a restyled page finds
         // the style it cached by pointer.
         let (same, old) = match out.shared(el) {
             Some(prev) if **prev == *style => (true, Some(prev.clone())),
             _ => (false, out.replace(el, style)),
         };
+        // A kept earlier allocation is only equal to the result, not a copy of it: children
+        // compare their parent by id, so it gets an id of its own and is not offered.
+        let result_id = if same {
+            *next_id += 1;
+            *next_id
+        } else {
+            result_id
+        };
+        if let (Some(var_used), Some(parent), false) = (share_source, parent_result, same) {
+            if share_cache.len() == SHARE_CACHE_SIZE {
+                share_cache.pop();
+            }
+            share_cache.insert(
+                0,
+                ShareEntry {
+                    parent,
+                    matched,
+                    hints: hint_css,
+                    inline: inline_css.map(Box::from),
+                    rem: rem_bits,
+                    cq: cq_bits,
+                    var_used,
+                    style: computed,
+                    extra: extra.clone(),
+                    vars: vars.clone(),
+                    id: result_id,
+                },
+            );
+        }
+        id_path.push(result_id);
         let influence = !same
             || old_extra.as_ref() != Some(&extra)
             || old_vars.as_ref().is_none_or(|v| !v.ptr_eq(&vars));
@@ -3678,7 +3875,8 @@ fn run_with_budget(
     vp: Viewport,
     containers: &crate::ContainerSizes,
     fonts: &dyn crate::FontMetricsSource,
-) -> (StyledDocument, Budget) {
+    share: bool,
+) -> (StyledDocument, Budget, u64, u64) {
     let vp = sane_viewport(vp);
     let mut out = StyledDocument::new(doc.len());
     out.set_counter_styles(crate::CounterStyles::from_sheets(sheets, vp));
@@ -3697,6 +3895,9 @@ fn run_with_budget(
         (MEDIUM_FONT_SIZE, RandomState::new(), 0),
         index,
     );
+    if !share {
+        pass = pass.without_sharing();
+    }
     let has_first_line = pass.has_first_line();
     // Iterative pre-order walk: parents are always computed before their children, and
     // arbitrarily deep trees cannot overflow the call stack. Template contents are walked after
@@ -3720,6 +3921,7 @@ fn run_with_budget(
             stack[first..].reverse();
         }
     }
+    let (tried, hits) = (pass.share_tried, pass.share_hits);
     let (var_budget, capped, rem, generated_bytes, hasher) = pass.finish();
     let features = crate::restyle::scan_features(sheets);
     let ok = !capped
@@ -3735,5 +3937,5 @@ fn run_with_budget(
         features,
         ok,
     });
-    (out, var_budget)
+    (out, var_budget, tried, hits)
 }

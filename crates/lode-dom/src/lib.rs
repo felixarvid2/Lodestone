@@ -461,16 +461,18 @@ impl Document {
     /// The node `id`. Panics if `id` is stale (its node was freed) or from another document: for
     /// pipeline code that derived the id from the tree in the same pass. Whatever holds an id
     /// across mutations uses [`Document::get`].
+    #[inline]
     pub fn node(&self, id: NodeId) -> &Node {
         match self.get(id) {
             Some(n) => n,
-            None => panic!("stale or foreign NodeId {id:?}"),
+            None => stale_node(id),
         }
     }
 
     /// The node `id`, or `None` if it is stale (the node was freed, even if its slot holds
     /// another node now) or out of range for this document. An id of another document that has
     /// a node of the same generation at that slot is not detected: do not mix documents.
+    #[inline]
     pub fn get(&self, id: NodeId) -> Option<&Node> {
         self.nodes
             .get(id.index())
@@ -499,6 +501,7 @@ impl Document {
     }
 
     /// The data of node `id`; panics on a stale id like [`Document::node`].
+    #[inline]
     pub fn data(&self, id: NodeId) -> &NodeData {
         &self.node(id).data
     }
@@ -787,6 +790,7 @@ impl Document {
     }
 
     /// The element data of `id`; `None` for a node that is not an element and for a stale id.
+    #[inline]
     pub fn element(&self, id: NodeId) -> Option<&ElementData> {
         match &self.get(id)?.data {
             NodeData::Element(e) => Some(e),
@@ -1203,6 +1207,7 @@ impl Document {
     }
 
     /// The children of `id`, in order.
+    #[inline]
     pub fn children(&self, id: NodeId) -> Children<'_> {
         Children {
             doc: self,
@@ -1296,6 +1301,14 @@ impl Document {
     }
 }
 
+/// The panic of [`Document::node`], out of line so that the inlined lookup stays small.
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn stale_node(id: NodeId) -> ! {
+    panic!("stale or foreign NodeId {id:?}")
+}
+
 /// Iterator over a node's children.
 #[derive(Debug)]
 pub struct Children<'a> {
@@ -1305,6 +1318,7 @@ pub struct Children<'a> {
 
 impl Iterator for Children<'_> {
     type Item = NodeId;
+    #[inline]
     fn next(&mut self) -> Option<NodeId> {
         let cur = self.next?;
         self.next = self.doc.node(cur).next_sibling;

@@ -137,11 +137,10 @@ impl Store {
             }
         });
         self.containers.retain(|_, entry| {
-            if entry
-                .leaves
-                .iter()
-                .any(|l| changed.contains(&(l.text_id.index() as u32)))
-            {
+            if entry.items.iter().any(|k| match k {
+                ItemKey::Text(l) => changed.contains(&(l.text_id.index() as u32)),
+                _ => false,
+            }) {
                 self.bytes -= entry.bytes;
                 false
             } else {
@@ -243,13 +242,28 @@ impl Store {
 // style the text style was derived from when that is another one, so `cost` charges each at
 // full size.
 fn simple(s: &ComputedStyle) -> bool {
+    s.text_decorations.is_empty() && s.background_urls.is_empty() && other_lists_empty(s)
+}
+
+/// [`simple`] but for the text decorations, a list of at most [`lode_css::MAX_TEXT_DECORATIONS`]
+/// (the underline of a link), and the one `none` image layer the `background` shorthand gives
+/// (`background: #eee` on a `code`): the styles of the items of a text block laid out in place
+/// may hold them, and the entry charges them at that length ([`INLINE_STYLE_BYTES`]).
+#[inline]
+fn bounded(s: &ComputedStyle) -> bool {
+    s.text_decorations.len() <= lode_css::MAX_TEXT_DECORATIONS
+        && matches!(*s.background_urls, [] | [None])
+        && other_lists_empty(s)
+}
+
+/// The lists of [`simple`] and [`bounded`] other than the text decorations and the image URLs.
+#[inline]
+fn other_lists_empty(s: &ComputedStyle) -> bool {
     s.font_feature_settings.is_empty()
         && s.background_image.is_empty()
-        && s.background_urls.is_empty()
         && s.background_layers.len() <= 1
         && s.box_shadow.is_empty()
         && s.text_shadow.is_empty()
-        && s.text_decorations.is_empty()
         && s.grid_template_columns.is_empty()
         && s.grid_template_rows.is_empty()
         && s.grid_auto_columns.is_empty()
@@ -284,8 +298,23 @@ fn simple_origin(text_style: &SharedStyle, style: &SharedStyle) -> bool {
     }
 }
 
+/// [`bounded`] for a style and the style it was derived from when that is not `block`'s: the
+/// styles of an item of a text block laid out in place, which a container entry holds.
+fn bounded_item(s: &SharedStyle, block: &SharedStyle) -> bool {
+    bounded(s)
+        && match s.origin() {
+            Some(o) if !SharedStyle::ptr_eq(o, block) => bounded(o),
+            _ => true,
+        }
+}
+
 /// The memory of one held style (see [`simple`]).
 const STYLE_BYTES: usize = size_of::<ComputedStyle>() + size_of::<lode_css::BackgroundLayerStyle>();
+
+/// The memory of one held style of an item of a text block laid out in place (see [`bounded`]).
+const INLINE_STYLE_BYTES: usize = STYLE_BYTES
+    + lode_css::MAX_TEXT_DECORATIONS * size_of::<lode_css::TextDecoration>()
+    + size_of::<Option<Arc<str>>>();
 
 fn cost(layout: &LayoutBox, text: &str, text_style: &SharedStyle) -> Option<usize> {
     let styles = if foreign_origin(text_style, &layout.style) {
@@ -296,27 +325,34 @@ fn cost(layout: &LayoutBox, text: &str, text_style: &SharedStyle) -> Option<usiz
     lines_cost(
         layout,
         size_of::<Entry>() + 2 * size_of::<Placed>() + styles * STYLE_BYTES + text.len() + 128,
+        false,
     )
 }
 
 /// `bytes` plus the lines of `layout`, a block of text without children, marker or replaced
 /// content, held up to five times (own frame, and placed and relative at two places; see
 /// [`Placed`]), their text and glyphs once (shared). `None` for another box, or lines with
-/// atomic inlines, inline boxes, emphasis marks, shadows or decorations.
-fn lines_cost(layout: &LayoutBox, mut bytes: usize) -> Option<usize> {
+/// atomic inlines, emphasis marks or shadows, and, unless `in_place` (a text block laid out in
+/// place, see [`TextBlock`]), inline boxes or decorations.
+fn lines_cost(layout: &LayoutBox, mut bytes: usize, in_place: bool) -> Option<usize> {
     if !layout.children.is_empty() || layout.marker.is_some() || layout.replaced.is_some() {
         return None;
     }
     for line in &layout.lines {
-        if !line.atomics.is_empty() || !line.inline_boxes.is_empty() {
+        if !line.atomics.is_empty() || (!in_place && !line.inline_boxes.is_empty()) {
             return None;
         }
-        bytes += 5 * size_of_val(line);
+        bytes += 5 * (size_of_val(line) + size_of_val(&*line.inline_boxes));
         for f in &line.fragments {
-            if f.emphasis.is_some() || !f.shadows.is_empty() || !f.decorations.is_empty() {
+            if f.emphasis.is_some()
+                || !f.shadows.is_empty()
+                || (!in_place && !f.decorations.is_empty())
+            {
                 return None;
             }
-            bytes += 5 * size_of_val(f) + f.text.len() + size_of_val(&*f.glyphs);
+            bytes += 5 * (size_of_val(f) + size_of_val(&*f.decorations))
+                + f.text.len()
+                + size_of_val(&*f.glyphs);
         }
         if bytes > MAX_BYTES {
             return None;
@@ -386,14 +422,6 @@ fn plain_text<'a>(item: &'a InlineItem, block: &SharedStyle) -> Option<(NodeId, 
             generated: None,
             first_line: None,
         } if simple(style) && simple_origin(style, block) => Some((*node, style)),
-        _ => None,
-    }
-}
-
-/// The text node and style of an item of a [`TextBlock`] (checked by [`plain_text`]).
-fn text_item(item: &InlineItem) -> Option<(NodeId, &SharedStyle)> {
-    match item {
-        InlineItem::Text { node, style, .. } => Some((*node, style)),
         _ => None,
     }
 }
@@ -604,22 +632,29 @@ fn share(lines: &mut Lines) -> Weak<Vec<LineBox>> {
 //
 // A block container whose whole subtree is plain containers and text blocks (see
 // [`plain_container`] and [`TextBlock`]: plain text blocks laid out in their own frame, and
-// blocks with the same box conditions holding no inline item or several plain text items, laid
-// out in place) is reused as a whole when it is laid out again at the same place with the same
-// inputs: the containing block, the incoming collapsed margin, the adjoining edges and its
+// blocks with the same box conditions holding no inline item, or text items and inline boxes,
+// laid out in place) is reused as a whole when it is laid out again at the same place with the
+// same inputs: the containing block, the incoming collapsed margin, the adjoining edges and its
 // vertical position (bits) equal the stored ones, no float is in the block formatting context
-// when it starts, and box for box its subtree has the same nodes, styles and kinds, its text
-// blocks the same number of text items, and those the same text nodes, texts, text styles and
-// Greek upper-casing. Layout is a function of exactly these inputs for such a subtree, so the stored
-// result is what a fresh layout gives, bit for bit (the tree-order keys, which layout only
-// copies into the boxes, are copied from the boxes on a hit):
+// when it starts, the pass has at least as many inline box fragments left as the stored layout
+// created, and box for box its subtree has the same nodes, styles and kinds, its text blocks the
+// same number of inline items, and item for item the same kinds (text, start or end of an inline
+// box), text items the same text nodes, texts, text styles and Greek upper-casing, and inline
+// boxes the same elements, styles and opacities. Layout is a function of exactly these inputs for
+// such a subtree, so the stored result is what a fresh layout gives, bit for bit (the tree-order
+// keys, which layout only copies into the boxes, are copied from the boxes on a hit):
 //
 // - no box of the subtree is a float, a spanner, out of flow, a list item, replaced, multicolumn,
 //   a scroll container, clamped, sized by a keyword, or holds a first line, a marker or inline
-//   content other than plain text items (no inline box, atomic inline, line break or generated
-//   text, and no anonymous block): nothing inside reads or writes the floats of the
-//   formatting context, the out-of-flow boxes, the intrinsic size memo, the counters or the flex,
-//   grid and inline budgets, and the result has no pending out-of-flow boxes;
+//   content other than text items and inline boxes (no atomic inline, line break, generated
+//   text or marker of an out-of-flow box, and no anonymous block): nothing inside reads or
+//   writes the floats of the formatting context, the out-of-flow boxes, the intrinsic size memo,
+//   the counters or the flex and grid budgets, and the result has no pending out-of-flow boxes
+//   (an inline box's relative offset reads the containing block, which these inputs fix);
+// - the one budget it does take from, the inline box fragments of the pass, is taken on a hit
+//   too, by the number the stored layout took; that layout left some over, so no inline box of
+//   it went without its fragments for want of budget, and a fresh layout with at least as many
+//   left creates the same ones;
 // - the margins that collapse through its top and bottom edges are inputs (`incoming`, `adjoin`)
 //   and outputs (`margin_out`, `collapsed_through`) of the stored result;
 // - its relative offset, sticky offsets, scrolling and the conversion to parent-relative
@@ -646,20 +681,39 @@ struct LeafKey {
     greek: bool,
 }
 
+/// What the layout of a text block in a container entry read of one of its inline items.
+enum ItemKey {
+    Text(LeafKey),
+    /// The start of an inline box: the element, its style and the opacity of the inline elements
+    /// around it (`OpenItem::alpha`, as bits). Its style is all the inline layout reads of it.
+    Open {
+        node: NodeId,
+        style: SharedStyle,
+        alpha: u32,
+    },
+    /// The end of the innermost inline box.
+    Close,
+}
+
 struct Container {
     used: bool,
     placement: Placement,
     /// The results at the latest position and at the one before it, the latest first (an edit
     /// above the container that toggles between two heights moves it back and forth).
     at: [Option<Box<AtY>>; 2],
-    /// The text items of the text blocks of the subtree in pre-order.
-    leaves: Vec<LeafKey>,
-    /// The number of text items of each text block of the subtree in pre-order: one for a block
+    /// The inline items of the text blocks of the subtree in pre-order.
+    items: Vec<ItemKey>,
+    /// The number of inline items of each text block of the subtree in pre-order: one for a block
     /// laid out in its own frame, none or several for one laid out in place (see [`TextBlock`]).
-    /// A text item moved from one block to the next leaves `leaves` as it was.
+    /// An item moved from one block to the next leaves `items` as it was.
     blocks: Vec<u32>,
     /// The number of text blocks laid out in their own frame, which a hit counts as reused.
     own: u64,
+    /// The inline box fragments the layout of the subtree created: a hit takes them from the
+    /// pass's budget ([`BlockLayout::inline_box_budget`]), as a fresh layout does. An entry is
+    /// only stored from a pass that left budget over, so that none of its inline boxes went
+    /// without a fragment for want of it.
+    inline_boxes: usize,
     margin_out: CollapsedMargin,
     collapsed_through: bool,
     work: usize,
@@ -708,18 +762,50 @@ fn plain_container(b: &BoxNode) -> Option<&[BoxNode]> {
 
 /// A text block in the subtree of a container entry: a block laid out in its own frame
 /// ([`own_frame`], one text item), or one with the same box conditions laid out in place, whose
-/// inline content is no item at all (an empty element) or several plain text items (the text of
-/// inline elements without a box of their own, such as `em`). Such a block has no entry of its
-/// own; its inline layout reads exactly the inputs a block laid out in its own frame reads, per
-/// item: no inline box budget (no `Open` item), no float and no out-of-flow box.
+/// inline content is no item at all (an empty element) or [`in_place_items`]: text items (the
+/// text of inline elements, such as `em`, `a` with its underline) and the inline boxes of
+/// elements (`Open` and `Close` items, such as a `code` with a background). Such a block has no
+/// entry of its own; its inline layout reads the inputs a block laid out in its own frame reads,
+/// per item (the style of an inline box: font, padding, border, margin, background, outline,
+/// `vertical-align`, direction), and one more: the budget of inline box fragments of the pass,
+/// which the container entry takes on a hit (see `Container::inline_boxes`). No float and no
+/// out-of-flow box.
 struct TextBlock<'b> {
     own: Option<Leaf<'b>>,
-    /// Every item is a [`plain_text`] item.
+    /// One [`plain_text`] item (`own`), or [`in_place_items`].
     items: &'b [InlineItem],
 }
 
+/// Whether `items` may be the inline content of a text block laid out in place in a container
+/// entry: text of DOM text nodes (not generated, not in a first line) and the inline boxes of
+/// elements (not in a first line, not the marker of an out-of-flow box), properly nested, with
+/// [`bounded`] styles (and styles derived from [`bounded`] ones when not from `block`'s).
+/// Atomic inlines and line breaks are refused.
+fn in_place_items(items: &[InlineItem], block: &SharedStyle) -> bool {
+    let mut depth = 0usize;
+    for item in items {
+        match item {
+            InlineItem::Text {
+                style,
+                generated: None,
+                first_line: None,
+                ..
+            } if bounded_item(style, block) => {}
+            InlineItem::Open(o)
+                if o.abs.is_none() && o.first_line.is_none() && bounded_item(&o.style, block) =>
+            {
+                depth += 1;
+            }
+            InlineItem::Close if depth > 0 => depth -= 1,
+            _ => return false,
+        }
+    }
+    depth == 0
+}
+
 /// The text block of a box inside a plain container (also not a float or a spanner): see
-/// [`TextBlock`].
+/// [`TextBlock`]. A block of one text item that is not laid out in its own frame (a link's text,
+/// with its underline) is laid out in place.
 fn plain_leaf<'b, T: TextSystem>(
     engine: &BlockLayout<'_, T>,
     b: &'b BoxNode,
@@ -728,18 +814,16 @@ fn plain_leaf<'b, T: TextSystem>(
         return None;
     }
     let (id, items) = text_block(engine, b)?;
-    match items {
-        [item] => single_text(engine, b, id, item).map(|leaf| TextBlock {
+    if let [item] = items
+        && let Some(leaf) = single_text(engine, b, id, item)
+    {
+        return Some(TextBlock {
             own: Some(leaf),
             items,
-        }),
-        _ if items.len() <= MAX_CONTAINER_TEXTS
-            && items.iter().all(|i| plain_text(i, &b.style).is_some()) =>
-        {
-            Some(TextBlock { own: None, items })
-        }
-        _ => None,
+        });
     }
+    (items.len() <= MAX_CONTAINER_TEXTS && in_place_items(items, &b.style))
+        .then_some(TextBlock { own: None, items })
 }
 
 /// Whether `b` may be looked up or stored as a container entry: a plain container laid out where
@@ -827,10 +911,69 @@ fn keep_below(entries: &mut NodeMap<Box<Entry>>, layout: &LayoutBox, nested: &mu
 
 /// On a hit of a container: the key `k` of a text item now styled `style` holds the current style
 /// allocation when it holds an equal one (as a hit of a text block entry does, see [`layout`]).
-fn hold_key(k: &mut LeafKey, style: &SharedStyle) {
-    if !SharedStyle::ptr_eq(&k.text_style, style) && !same_origin(&k.text_style, style) {
-        k.text_style = style.clone();
+fn hold_key(held: &mut SharedStyle, style: &SharedStyle) {
+    if !SharedStyle::ptr_eq(held, style) && !same_origin(held, style) {
+        *held = style.clone();
     }
+}
+
+/// On a lookup of a container: whether the inline item `item` of a text block of the subtree
+/// (checked by [`plain_leaf`]) has the key `k`; then `k` holds the current style allocations.
+#[inline]
+fn item_matches(doc: &lode_dom::Document, item: &InlineItem, k: &mut ItemKey) -> bool {
+    match (item, k) {
+        (InlineItem::Text { node, style, .. }, ItemKey::Text(k)) => {
+            let NodeData::Text(text) = doc.data(*node) else {
+                return false;
+            };
+            if k.text_id != *node
+                || k.text != *text
+                || k.text_style != *style
+                || k.greek != greek_uppercase(doc, *node, style)
+            {
+                return false;
+            }
+            hold_key(&mut k.text_style, style);
+            true
+        }
+        (InlineItem::Open(o), ItemKey::Open { node, style, alpha }) => {
+            if *node != o.node || *alpha != o.alpha.to_bits() || *style != o.style {
+                return false;
+            }
+            hold_key(style, &o.style);
+            true
+        }
+        (InlineItem::Close, ItemKey::Close) => true,
+        _ => false,
+    }
+}
+
+/// The key of the inline item `item` of a text block being stored in a container entry, `None`
+/// when its text is longer than [`MAX_TEXT`] or it is not a text node's.
+fn item_key(doc: &lode_dom::Document, item: &InlineItem) -> Option<ItemKey> {
+    Some(match item {
+        InlineItem::Text { node, style, .. } => {
+            let NodeData::Text(text) = doc.data(*node) else {
+                return None;
+            };
+            if text.len() > MAX_TEXT {
+                return None;
+            }
+            ItemKey::Text(LeafKey {
+                text_id: *node,
+                text: text.clone(),
+                text_style: style.clone(),
+                greek: greek_uppercase(doc, *node, style),
+            })
+        }
+        InlineItem::Open(o) => ItemKey::Open {
+            node: o.node,
+            style: o.style.clone(),
+            alpha: o.alpha.to_bits(),
+        },
+        InlineItem::Close => ItemKey::Close,
+        _ => return None,
+    })
 }
 
 /// On a hit of a container: the entry of its text block `leaf` (laid out in its own frame as `l`,
@@ -897,26 +1040,49 @@ fn adopt(entries: &mut NodeMap<Box<Entry>>, layout: &mut LayoutBox) {
     }
 }
 
-/// The memory of the text block `l` of a container entry whose text items have the keys `keys`:
+/// The memory of the text block `l` of a container entry whose inline items have the keys `keys`:
 /// that of a text block entry ([`cost`]) for one laid out in its own frame, else its style, and
-/// each item's text and style (and the style it was derived from when that is not the block's),
-/// and its lines ([`lines_cost`]). `None` when its lines could not be held.
-fn text_block_cost(l: &LayoutBox, own: bool, keys: &[LeafKey]) -> Option<usize> {
+/// each item's text and the styles it holds (its own, and the one it was derived from when that
+/// is not the block's), each allocation once per entry (`held`: those already charged; equal
+/// inline elements and the text items of one element share their styles), and its lines
+/// ([`lines_cost`]). `None` when its lines could not be held.
+fn text_block_cost(
+    l: &LayoutBox,
+    own: bool,
+    keys: &[ItemKey],
+    held: &mut Vec<SharedStyle>,
+) -> Option<usize> {
     let bytes = size_of::<u32>() + size_of_val(keys);
     if own {
-        let [k] = keys else { return None };
+        let [ItemKey::Text(k)] = keys else {
+            return None;
+        };
         return bytes.checked_add(cost(l, &k.text, &k.text_style)?);
     }
     let mut bytes = bytes + 128 + STYLE_BYTES;
-    for k in keys {
-        let styles = if foreign_origin(&k.text_style, &l.style) {
-            2
+    let mut hold = |s: &SharedStyle| {
+        if held.iter().any(|h| SharedStyle::ptr_eq(h, s)) {
+            0
         } else {
-            1
+            held.push(s.clone());
+            INLINE_STYLE_BYTES
+        }
+    };
+    for k in keys {
+        let (style, text) = match k {
+            ItemKey::Text(k) => (&k.text_style, k.text.len()),
+            ItemKey::Open { style, .. } => (style, 0),
+            ItemKey::Close => continue,
         };
-        bytes = bytes.checked_add(styles * STYLE_BYTES + k.text.len())?;
+        let mut styles = hold(style);
+        if let Some(o) = style.origin()
+            && !SharedStyle::ptr_eq(o, &l.style)
+        {
+            styles += hold(o);
+        }
+        bytes = bytes.checked_add(styles + text)?;
     }
-    lines_cost(l, bytes)
+    lines_cost(l, bytes, true)
 }
 
 /// The memory a container entry of `boxes` boxes whose text blocks are charged `text_blocks` is
@@ -956,17 +1122,19 @@ pub(crate) fn container<'b, T: TextSystem>(
         } = &mut *store;
         if let Some(e) = containers.get_mut(&id)
             && e.placement == placement
+            // A fresh layout would create every fragment it did (see `Container::inline_boxes`).
+            && engine.inline_box_budget.get() >= e.inline_boxes
             && {
                 if e.at[1].as_ref().is_some_and(|r| r.y == at) {
                     e.at.swap(0, 1);
                 }
                 let Container {
                     at: results,
-                    leaves,
+                    items,
                     blocks,
                     ..
                 } = &mut **e;
-                let mut keys = leaves.iter_mut();
+                let mut keys = items.iter_mut();
                 let mut counts = blocks.iter();
                 results[0].as_mut().is_some_and(|r| {
                     walk(engine, b, &mut r.layout, |block, l| {
@@ -974,21 +1142,12 @@ pub(crate) fn container<'b, T: TextSystem>(
                             return false;
                         }
                         for item in block.items {
-                            let (Some((node, style)), Some(k)) = (text_item(item), keys.next())
-                            else {
+                            let Some(k) = keys.next() else {
                                 return false;
                             };
-                            let NodeData::Text(text) = engine.doc.data(node) else {
-                                return false;
-                            };
-                            if k.text_id != node
-                                || k.text != *text
-                                || k.text_style != *style
-                                || k.greek != greek_uppercase(engine.doc, node, style)
-                            {
+                            if !item_matches(engine.doc, item, k) {
                                 return false;
                             }
-                            hold_key(k, style);
                         }
                         if let Some(leaf) = block.own {
                             hold_current(entries, leaf, l);
@@ -1005,6 +1164,9 @@ pub(crate) fn container<'b, T: TextSystem>(
                 engine
                     .block_layouts
                     .set(engine.block_layouts.get().saturating_add(e.work));
+                engine
+                    .inline_box_budget
+                    .set(engine.inline_box_budget.get() - e.inline_boxes);
                 let hit = Box::new(BlockResult {
                     layout: r.layout.clone(),
                     baseline: r.baseline,
@@ -1032,14 +1194,21 @@ pub(crate) fn container<'b, T: TextSystem>(
     }
     // Never hold the cache borrow across a call back into layout.
     let before = engine.block_layouts.get();
+    let budget = engine.inline_box_budget.get();
     let mut result = pass();
     let mut guard = blocks.borrow_mut();
     let store = &mut *guard;
     let work = engine.block_layouts.get() - before;
+    let left = engine.inline_box_budget.get();
+    // Every inline box of the subtree got the fragments it paints (see `Container::inline_boxes`).
+    let unbounded = left > 0;
+    let inline_boxes = budget - left;
     if elsewhere
         && result.abs.is_empty()
+        && unbounded
         && let Some(e) = store.containers.get_mut(&id)
         && e.work == work
+        && e.inline_boxes == inline_boxes
         && e.margin_out == result.margin_out
         && e.collapsed_through == result.collapsed_through
     {
@@ -1062,33 +1231,31 @@ pub(crate) fn container<'b, T: TextSystem>(
     if let Some(old) = store.containers.remove(&id) {
         store.bytes -= old.bytes;
     }
-    if store.containers.len() < MAX_CONTAINERS && result.abs.is_empty() && !too_many_boxes(b) {
-        let mut leaves = Vec::new();
+    if store.containers.len() < MAX_CONTAINERS
+        && result.abs.is_empty()
+        && unbounded
+        && !too_many_boxes(b)
+    {
+        let mut items = Vec::new();
         let mut blocks = Vec::new();
         let mut own = 0;
         let mut text_blocks = 0usize;
+        // The styles charged so far (see `text_block_cost`).
+        let mut held = Vec::new();
         let boxes = walk(engine, b, &mut result.layout, |block, l| {
-            let start = leaves.len();
+            let start = items.len();
             for item in block.items {
-                let Some((node, style)) = text_item(item) else {
-                    return false;
-                };
-                let NodeData::Text(text) = engine.doc.data(node) else {
-                    return false;
-                };
-                if text.len() > MAX_TEXT || leaves.len() >= MAX_CONTAINER_TEXTS {
+                if items.len() >= MAX_CONTAINER_TEXTS {
                     return false;
                 }
-                leaves.push(LeafKey {
-                    text_id: node,
-                    text: text.clone(),
-                    text_style: style.clone(),
-                    greek: greek_uppercase(engine.doc, node, style),
-                });
+                let Some(k) = item_key(engine.doc, item) else {
+                    return false;
+                };
+                items.push(k);
             }
             let (Ok(count), Some(bytes)) = (
                 u32::try_from(block.items.len()),
-                text_block_cost(l, block.own.is_some(), &leaves[start..]),
+                text_block_cost(l, block.own.is_some(), &items[start..], &mut held),
             ) else {
                 return false;
             };
@@ -1117,9 +1284,10 @@ pub(crate) fn container<'b, T: TextSystem>(
                         })),
                         None,
                     ],
-                    leaves,
+                    items,
                     blocks,
                     own,
+                    inline_boxes,
                     margin_out: result.margin_out,
                     collapsed_through: result.collapsed_through,
                     work,

@@ -485,8 +485,8 @@ and they have no entry of their own: the container entry keys each text item (no
 text style, Greek upper-casing) and the number of items of each block, since moving an inline
 element from one block to the next can keep every text in order. Their inline layout reads no
 budget (no inline box), no float and no out-of-flow box, so the stored result is still the
-fresh one bit for bit. Inline boxes, atomic inlines, line breaks, generated text and
-anonymous blocks still make a container be laid out again.
+fresh one bit for bit. Atomic inlines, line breaks, generated text and anonymous blocks
+still make a container be laid out again (inline boxes no longer do, see below).
 
 **Kept boxes of blocks with inline elements (2026-12-14).** Box generation
 (`lode_layout::box_reuse`) keeps the boxes of plain containers whole and of blocks whose inline
@@ -503,9 +503,35 @@ else (`display` changes, generated content, atomic inlines) is
 generated again. Text, `white-space`, `text-transform`, `direction` and `lang` are not part of the
 box (styles are compared by allocation, the text is read by layout). Builds with debug
 assertions generate every reused box again and compare the two, so every differential test also
-compares box trees. Remaining: anonymous blocks (their style is a fresh allocation per
-generation and a parent writes inline effects into the blocks next to them), `<br>`, atomic
-inlines and generated content.
+compares box trees.
+
+**Kept blocks with `<br>` (2026-12-14).** The walk also accepts an HTML `<br>` with `display:
+inline` and no counter properties: box generation gives it exactly one line break (no generated
+content, none of its children, no style, so its `clear` is not part of the box; layout does not
+read a line break's `clear`), so the next item must be a line break, and each one costs a check.
+Remaining: anonymous blocks (their style is a fresh allocation per generation, whether a run of
+inline content between blocks gets one depends on its text, which changes without a new node,
+and a parent writes inline effects into the blocks next to them), atomic inlines and generated
+content.
+
+**Inline boxes in text blocks laid out in place (2026-12-14).** A text block laid out in place
+inside a reused container may now also hold the inline boxes of elements (`Open` and `Close`
+items: a `code` with a background, an `a` with padding or a border, a `span` with a margin,
+`vertical-align`, an outline or a relative offset) and text items whose style carries text
+decorations (the underline of a link; the list is at most `MAX_TEXT_DECORATIONS` long). A block
+whose one text item is underlined is not laid out in its own frame (that path still refuses
+decorations), so it is laid out in place too, as it always was. The styles of the items may
+also hold the one `none` image layer of the `background` shorthand, and an entry charges each
+style allocation once. The container entry keys every
+item in order with its kind: text items as before, an `Open` item by its element, its style and
+the opacity of the inline elements around it, a `Close` item by its position. Inline layout reads
+one more input for inline boxes, the budget of inline box fragments of the pass
+(`MAX_INLINE_BOX_FRAGMENTS`): an entry records the fragments its layout created and is stored
+only from a pass that had budget left at its end, so no box went without its fragments; a hit
+needs at least that many left and takes them, so the rest of the pass sees the budget of a fresh
+layout. Out-of-flow markers, first-line items, atomic inlines, line breaks, generated text,
+emphasis marks, text shadows and anonymous blocks still make a container be laid out again.
+Full layouts do not change.
 
 ## 6. Risks
 

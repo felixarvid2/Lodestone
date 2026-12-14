@@ -258,6 +258,17 @@ In place or being built:
     - work budget: 2^20 per element and 2^22 + 64 per node per document;
     - cycles are detected (Tarjan); every property in a cycle is guaranteed-invalid;
     - inherited maps are shared via a persistent hash trie with a random per-computation hash key.
+  - Style sharing (`cascade::ShareEntry`): each style computation keeps at most 16
+    (`cascade::SHARE_CACHE_SIZE`) recent element results, a constant that page content cannot
+    grow, and drops them when it ends. An entry holds the element's matched rule list, the text
+    of its presentational hints and `style` attribute, and a copy of its computed style, extra
+    data and custom property map handle, so it costs at most 16 times what one element already
+    allocates. Lookups compare every input exactly (no hashing) and scan at most 16 entries.
+    Matching still runs for every element, so the `MatchBudget`, `:has()`, `@scope` and
+    `@container` budgets are spent as before; a shared result whose custom property
+    substitution charged N units charges the document budget N again (an element whose own
+    computation would have had a charge refused does not share), so the budgets run out at the
+    same element with and without sharing.
   - Clip stack (`overflow: hidden`): at most 256 nested clip entries (`MAX_CLIP_DEPTH`); deeper clips
     are intersected into the innermost entry, so the stack stays bounded. A rounded `overflow` clip
     (`border-radius` with `overflow` clipping on both axes) additionally opens a clip-path group,
