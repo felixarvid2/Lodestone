@@ -803,3 +803,67 @@ fn user_input_commits_on_blur_and_toggle_but_script_assignments_are_silent() {
         );
     })
 }
+
+#[test]
+fn routed_tasks_clone_templates_delegate_clicks_and_restore_filters() {
+    fn check(v: &mut View, path: &str, rows: &[(&str, [u8; 4])]) {
+        let events = settle(v);
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(v.url().unwrap().as_str(), format!("https://a.test{path}"));
+        let titles = v
+            .mutate(|dom| {
+                let list = dom.element_by_id("tasks").unwrap();
+                dom.children(list)
+                    .iter()
+                    .map(|&row| dom.text_content(row))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap();
+        assert_eq!(titles, rows.iter().map(|row| row.0).collect::<Vec<_>>());
+        let frame = v.render();
+        for row in 0..2 {
+            let color = rows.get(row).map_or([255; 4], |r| r.1);
+            let y = 110 + 50 * row as u32;
+            assert!(
+                is(&frame, 8, y, color),
+                "{path} row {row}: {:?}",
+                px(&frame, 8, y)
+            );
+        }
+    }
+
+    big_stack(|| {
+        let engine = Engine::new(EngineConfig {
+            scripting: true,
+            ..Default::default()
+        });
+        let mut v = engine.create_view(
+            ViewConfig {
+                width: 200,
+                height: 300,
+                scale_factor: 1.,
+            },
+            Box::new(AllowAll),
+        );
+        v.load_html(include_str!("pages/routed-tasks.html"), url());
+        check(&mut v, "/all", &[]);
+        click_row(&mut v, 0);
+        for title in ["Milk", "Tea"] {
+            v.send_input(InputEvent::Text { text: title.into() });
+            key(&mut v, Key::Enter);
+        }
+        check(&mut v, "/all", &[("Milk", RED), ("Tea", RED)]);
+        click_at(&mut v, 100., 125.);
+        check(&mut v, "/all", &[("Milk", BLUE), ("Tea", RED)]);
+        click_at(&mut v, 90., 75.);
+        check(&mut v, "/open", &[("Tea", RED)]);
+        click_at(&mut v, 150., 75.);
+        check(&mut v, "/open#done", &[("Milk", BLUE)]);
+        v.go_back().unwrap();
+        check(&mut v, "/open", &[("Tea", RED)]);
+        v.go_back().unwrap();
+        check(&mut v, "/all", &[("Milk", BLUE), ("Tea", RED)]);
+        v.go_forward().unwrap();
+        check(&mut v, "/open", &[("Tea", RED)]);
+    });
+}

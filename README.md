@@ -119,7 +119,9 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   whole graph first with module CORS, CSP and the strict MIME check.
   `<iframe>` documents run scripts in a context of their own, with the frame's origin and
   `sandbox`; windows talk through `postMessage` only (`parent`, `top`, `contentWindow` are stubs).
-  Not supported: scripts in XHTML documents, `mouseover`-style and `input` / `change` events, `SubmitEvent`,
+  The two M4 task-list pages exercise form input, delegated events and history through the public API.
+  Scripts can observe layout changes and scroll containers. The viewport scrolls vertically.
+  Not supported: scripts in XHTML documents, `mouseover`-style events, `SubmitEvent`,
   most DOM APIs, a sandbox (not a security boundary).
 - No sandbox. The engine runs in a single process.
 - Loads are synchronous. Input: wheel scrolling and pointer events (hover, `:hover` / `:active`,
