@@ -1115,16 +1115,17 @@ blocks. Same callgrind command (`LODE_MEASURE_PASSES=4`, the 12 measured passes)
 
 | Measurement | total, before | after | `build_root`, before | after |
 |---|---|---|---|---|
-| `measure_one_edit_in_a_nested_page` | 55.51M | 56.32M | 7.77M | 8.97M |
-| `measure_one_edit_in_a_page_with_inline_elements` | 128.88M | 130.34M | 23.30M | 25.01M |
-| `measure_one_edit_in_a_mixed_inline_page` | 199.51M | 201.17M | 38.58M | 40.54M |
-| `measure_one_edit_in_a_page_with_anonymous_blocks` | 819.45M | 744.34M | 92.86M | 50.34M |
+| `measure_one_edit_in_a_nested_page` | 55.51M | 56.77M | 7.77M | 9.15M |
+| `measure_one_edit_in_a_page_with_inline_elements` | 128.88M | 130.85M | 23.30M | 25.41M |
+| `measure_one_edit_in_a_mixed_inline_page` | 199.51M | 201.85M | 38.58M | 41.35M |
+| `measure_one_edit_in_a_page_with_anonymous_blocks` | 819.45M | 744.84M | 92.86M | 50.65M |
 
-The first three pages have none of the new shapes; their walk costs 0.8 to 1.5 percent more (the
+The first three pages have none of the new shapes; their totals rise 1.2 to 2.3 percent (the
 walk of inline content is now a function of its own that also stops at block children, and
 every block and inline element looks up its `::before` and `::after`; looking them up inline
-and calling out only for one that exists took the nested page from 57.09M back to 56.32M). On
-the new page box generation costs 46 percent less; the page is still dominated by layout (4412
+and calling out only for one that exists took the nested page from 57.09M to 56.32M before
+the image check added 0.45M). On the new page (minus 9.1 percent) box generation costs 45
+percent less; the page is still dominated by layout (4412
 blocks laid out over the 12 passes), since the block cache does not reuse anonymous blocks or
 generated text. `lode-layout/src/tests/box_reuse.rs` checks reuse counts and refusals: an
 inline-block with text, an inline element and a block (text edits reused; a new style for a
@@ -1135,7 +1136,9 @@ one run to the other, a block moved to the end, a run made blank, a blank run ma
 last block removed, every block removed, an inline made a block); generated strings on a block
 and an inline element (reused; refused for a changed string, a new `::after`, a counter property
 on the pseudo-element, `display: block`, an inline box); and generated content with `counter()`
-and `attr()`, never kept, with the counter changed before it. `lode-fuzz relayout` containers
+and `attr()`, never kept, with the counter changed before it; images (`inline` and
+`inline-block`, reused around a new style of the image; refused for an image removed, added or
+moved, `display: block` and a counter property). `lode-fuzz relayout` containers
 now sometimes hold text and an inline element between their blocks (`relayout_mixed_run`); its
 sheet already gives `::before` and `::after` strings, quotes, counters and `attr()` through
 classes, and its edits change classes, text, insert inline and block elements into containers
