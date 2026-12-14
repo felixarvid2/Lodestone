@@ -350,6 +350,51 @@ fn kept_container_edits() -> Vec<Edit> {
     edits
 }
 
+/// Kept containers whose generation changes without a new style allocation: white space
+/// inserted between the blocks of a container that preserves it (an anonymous block), and a
+/// `details` element closed inside a kept subtree.
+#[test]
+fn kept_containers_follow_new_white_space_and_closed_details() {
+    let mut v = loaded(
+        "<style>summary{display:block}</style>\
+         <main><div id=pre style=white-space:pre><p>a</p><p>b</p></div>\
+         <section><details open><summary>s</summary><p>x</p></details><p>y</p></section>\
+         <p id=far>far</p></main>",
+    );
+    let touch = |v: &mut View, step: usize| {
+        v.mutate(|d| {
+            let far = d.element_by_id("far").unwrap();
+            let t = d.children(far)[0];
+            assert!(d.set_text(t, if step % 2 == 0 { "far away" } else { "far" }));
+        });
+        v.pump(Instant::now());
+        verify(v, step);
+    };
+    touch(&mut v, 0);
+    let edits: Vec<Edit> = vec![
+        Box::new(|d| {
+            let pre = d.element_by_id("pre").unwrap();
+            let second = d.children(pre)[1];
+            let t = d.create_text(" ");
+            assert!(d.insert_before(pre, t, Some(second)));
+        }),
+        Box::new(|d| {
+            let details = d.elements_by_tag("details")[0];
+            assert!(d.remove_attribute(details, "open"));
+        }),
+        Box::new(|d| {
+            let details = d.elements_by_tag("details")[0];
+            d.set_attribute(details, "open", "");
+        }),
+    ];
+    for (step, edit) in edits.iter().enumerate() {
+        v.mutate(|d| edit(d));
+        v.pump(Instant::now());
+        verify(&v, 10 + step);
+        touch(&mut v, 20 + step);
+    }
+}
+
 /// A kept container moved to where its blocks are nested too deep for box generation
 /// ([`lode_layout::MAX_DEPTH`]) is not reused whole.
 #[test]
