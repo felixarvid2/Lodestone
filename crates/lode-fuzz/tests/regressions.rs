@@ -649,6 +649,29 @@ fn csp_targets_hostile_policies() {
 }
 
 #[test]
+fn skip_ink_on_long_descender_runs_stays_linear() {
+    let css = "p{font-size:40px;text-decoration:underline;text-decoration-skip-ink:auto}";
+    for n in [1usize, 100, 5000] {
+        let body = format!("<p>{}</p>", "g".repeat(n));
+        run_all("skip ink", &page(css, &body));
+    }
+    // Wavy and dotted decorations with nested spans and every value.
+    let css = "p{font-size:20px;text-decoration:underline wavy 3px;text-decoration-skip-ink:all}\
+               span{text-decoration:overline dotted}";
+    let body: String = (0..500)
+        .map(|i| format!("<span>{}</span>", "gjpqy".repeat(i % 3 + 1)))
+        .collect();
+    run_all("skip ink nested", &page(css, &format!("<p>{body}</p>")));
+    run_all(
+        "skip ink none",
+        &page(
+            "p{font-size:20px;text-decoration:underline;text-decoration-skip-ink:none}",
+            &format!("<p>{}</p>", "g".repeat(5000)),
+        ),
+    );
+}
+
+#[test]
 fn restyle_template_contents_keep_the_ancestor_path() {
     // Minimised from a CI fuzz-smoke find (seed 182): an empty sheet and
     // `<ul><template><e>h</template><ul>`; styling the template contents in place emptied the

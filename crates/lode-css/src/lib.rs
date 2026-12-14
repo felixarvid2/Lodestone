@@ -1715,6 +1715,20 @@ pub enum TextDecorationStyle {
     Wavy,
 }
 
+/// `text-decoration-skip-ink` (CSS Text Decoration 4 §2.10.5). Inherited: it affects the
+/// decorations that the element originates (and its descendants that inherit it). It applies to
+/// underlines and overlines only; line-throughs are always continuous.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextDecorationSkipInk {
+    /// Interrupt underlines and overlines where they cross glyph ink; the initial value.
+    #[default]
+    Auto,
+    /// Draw continuous underlines and overlines.
+    None,
+    /// Like `auto`, and required to interrupt wherever the line crosses glyph ink.
+    All,
+}
+
 /// A computed `text-decoration-thickness`. Percentages compute to [`Self::Em`] (a fraction of
 /// 1em of the font the line is drawn with); lengths compute to px.
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
@@ -1759,6 +1773,9 @@ pub struct TextDecoration {
     pub color: Color,
     pub style: TextDecorationStyle,
     pub thickness: TextDecorationThickness,
+    /// `text-decoration-skip-ink` of the decorating element: underlines and overlines it set
+    /// are interrupted where they cross glyph ink unless this is [`TextDecorationSkipInk::None`].
+    pub skip_ink: TextDecorationSkipInk,
     /// `text-underline-offset` of the decorating element (only underlines use it).
     pub underline_offset: TextUnderlineOffset,
     /// `text-underline-position` of the decorating element.
@@ -1767,8 +1784,8 @@ pub struct TextDecoration {
 
 /// At most this many distinct decorations (distinct colours) are kept in
 /// [`ComputedStyle::text_decorations`]; further ones are dropped. Bounds memory on deeply
-/// nested decorated markup. Decorations of equal colour, style and thickness are merged and
-/// never count twice.
+/// nested decorated markup. Decorations of equal colour, style, thickness and skip-ink setting
+/// are merged and never count twice.
 pub const MAX_TEXT_DECORATIONS: usize = 8;
 
 /// One computed 2D transform function (CSS Transforms 1 §10); `translate*()` lengths may still
@@ -2546,6 +2563,8 @@ pub struct ComputedStyle {
     pub text_decoration_style: TextDecorationStyle,
     /// `text-decoration-thickness` of this element itself (not inherited).
     pub text_decoration_thickness: TextDecorationThickness,
+    /// `text-decoration-skip-ink` (inherited).
+    pub text_decoration_skip_ink: TextDecorationSkipInk,
     /// `text-underline-offset` (inherited).
     pub text_underline_offset: TextUnderlineOffset,
     /// `text-underline-position` (inherited).
@@ -2731,6 +2750,7 @@ pub(crate) fn accumulate_decorations(
         d.color == own.color
             && d.style == own.style
             && d.thickness == own.thickness
+            && d.skip_ink == own.skip_ink
             && d.underline_offset == own.underline_offset
             && d.underline_position == own.underline_position
     }) {
@@ -2829,6 +2849,7 @@ impl Default for ComputedStyle {
             text_decoration_color: Color::BLACK,
             text_decoration_style: TextDecorationStyle::Solid,
             text_decoration_thickness: TextDecorationThickness::Auto,
+            text_decoration_skip_ink: TextDecorationSkipInk::Auto,
             text_underline_offset: TextUnderlineOffset::Auto,
             text_underline_position: TextUnderlinePosition::Auto,
             text_emphasis_style: TextEmphasisStyle::None,
@@ -3005,6 +3026,7 @@ impl ComputedStyle {
             white_space_collapse: parent.white_space_collapse,
             text_wrap_mode: parent.text_wrap_mode,
             text_wrap_style: parent.text_wrap_style,
+            text_decoration_skip_ink: parent.text_decoration_skip_ink,
             visibility: parent.visibility,
             image_rendering: parent.image_rendering,
             image_orientation: parent.image_orientation,
@@ -3366,7 +3388,8 @@ impl StyledDocument {
                 Prop::TextDecorationLine
                 | Prop::TextDecorationColor
                 | Prop::TextDecorationStyle
-                | Prop::TextDecorationThickness => decoration = true,
+                | Prop::TextDecorationThickness
+                | Prop::TextDecorationSkipInk => decoration = true,
                 Prop::BackgroundColor
                 | Prop::BackgroundImage
                 | Prop::BackgroundSize
@@ -3423,6 +3446,7 @@ impl StyledDocument {
             s.text_decoration_color = fl.text_decoration_color;
             s.text_decoration_style = fl.text_decoration_style;
             s.text_decoration_thickness = fl.text_decoration_thickness;
+            s.text_decoration_skip_ink = fl.text_decoration_skip_ink;
             s.text_underline_offset = fl.text_underline_offset;
             s.text_underline_position = fl.text_underline_position;
             // The decorations of the block come first in `fl`: keep the letter's own.

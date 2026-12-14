@@ -350,7 +350,9 @@ fn lines_cost(layout: &LayoutBox, mut bytes: usize, in_place: bool) -> Option<us
             {
                 return None;
             }
-            bytes += 5 * (size_of_val(f) + size_of_val(&*f.decorations))
+            let skips: usize = f.decorations.iter().map(|d| d.skips.len()).sum();
+            bytes += 5
+                * (size_of_val(f) + size_of_val(&*f.decorations) + skips * size_of::<(f32, f32)>())
                 + f.text.len()
                 + size_of_val(&*f.glyphs);
         }

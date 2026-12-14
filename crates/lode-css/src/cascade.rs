@@ -45,11 +45,11 @@ use crate::{
     Overflow, OverflowClipBox, OverflowWrap, PointerEvents, Position, PseudoElement,
     ScrollbarColor, ScrollbarWidth, SelectionStyle, SizeKeyword, StyledDocument, Stylesheet,
     TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine,
-    TextDecorationStyle, TextDecorationThickness, TextEmphasisPosition, TextEmphasisStyle,
-    TextOverflow, TextShadow, TextTransform, TextTransformExtra, TextUnderlineOffset,
-    TextUnderlinePosition, TextWrapMode, TextWrapStyle, TrackBreadth, TrackSize, TransformFunction,
-    TransformOrigin, UnicodeBidi, UserSelect, VerticalAlign, Viewport, Visibility,
-    WhiteSpaceCollapse, WordBreak, accumulate_decorations,
+    TextDecorationSkipInk, TextDecorationStyle, TextDecorationThickness, TextEmphasisPosition,
+    TextEmphasisStyle, TextOverflow, TextShadow, TextTransform, TextTransformExtra,
+    TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle, TrackBreadth,
+    TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, UserSelect, VerticalAlign,
+    Viewport, Visibility, WhiteSpaceCollapse, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -1532,6 +1532,11 @@ fn compute_element_into(
         },
         Act::Initial | Act::Value(_) => TextDecorationThickness::Auto,
     };
+    s.text_decoration_skip_ink = match act(cascaded, Prop::TextDecorationSkipInk) {
+        Act::Inherit => parent.text_decoration_skip_ink,
+        Act::Value(Value::TextDecorationSkipInk(v)) => *v,
+        Act::Initial | Act::Value(_) => TextDecorationSkipInk::Auto,
+    };
     s.text_underline_offset = match act(cascaded, Prop::TextUnderlineOffset) {
         Act::Inherit => parent.text_underline_offset,
         Act::Value(Value::TextUnderlineOffset(Some(lp))) => match lp {
@@ -1555,6 +1560,7 @@ fn compute_element_into(
             color: s.text_decoration_color,
             style: s.text_decoration_style,
             thickness: s.text_decoration_thickness,
+            skip_ink: s.text_decoration_skip_ink,
             underline_offset: s.text_underline_offset,
             underline_position: s.text_underline_position,
         },
@@ -2541,7 +2547,7 @@ pub(crate) const FIRST_LETTER_PROPS: [Prop; 60] = [
 /// `text-decoration` and its longhands, `text-transform`, `line-height` and `text-shadow`. The
 /// other background properties and `vertical-align` are not supported on the first line
 /// (the first-line wrapper paints a background colour only), so they are ignored there.
-pub(crate) const FIRST_LINE_PROPS: [Prop; 26] = [
+pub(crate) const FIRST_LINE_PROPS: [Prop; 27] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -2566,6 +2572,7 @@ pub(crate) const FIRST_LINE_PROPS: [Prop; 26] = [
     Prop::TextDecorationColor,
     Prop::TextDecorationStyle,
     Prop::TextDecorationThickness,
+    Prop::TextDecorationSkipInk,
     Prop::TextUnderlineOffset,
     Prop::BackgroundColor,
 ];

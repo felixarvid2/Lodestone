@@ -29,9 +29,9 @@ use crate::{
     ListStylePosition, ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE,
     MAX_GRID_LINE_NAMES, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow,
     OverflowClipBox, OverflowWrap, PointerEvents, Position, ScrollbarWidth, TableLayout, TextAlign,
-    TextAlignLast, TextDecorationLine, TextDecorationStyle, TextOverflow, TextTransform,
-    TextTransformExtra, TextWrapMode, TextWrapStyle, UnicodeBidi, UserSelect, VerticalAlign,
-    Visibility, WhiteSpace, WhiteSpaceCollapse, WordBreak,
+    TextAlignLast, TextDecorationLine, TextDecorationSkipInk, TextDecorationStyle, TextOverflow,
+    TextTransform, TextTransformExtra, TextWrapMode, TextWrapStyle, UnicodeBidi, UserSelect,
+    VerticalAlign, Visibility, WhiteSpace, WhiteSpaceCollapse, WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -108,6 +108,7 @@ pub(crate) enum Prop {
     TextDecorationColor,
     TextDecorationStyle,
     TextDecorationThickness,
+    TextDecorationSkipInk,
     Opacity,
     BorderTopLeftRadius,
     BorderTopRightRadius,
@@ -309,6 +310,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::TextDecorationColor,
     Prop::TextDecorationStyle,
     Prop::TextDecorationThickness,
+    Prop::TextDecorationSkipInk,
     Prop::Opacity,
     Prop::BorderTopLeftRadius,
     Prop::BorderTopRightRadius,
@@ -535,6 +537,7 @@ impl Prop {
                 | Prop::WhiteSpaceCollapse
                 | Prop::TextWrapMode
                 | Prop::TextWrapStyle
+                | Prop::TextDecorationSkipInk
                 | Prop::TextTransform
                 | Prop::FontPalette
                 | Prop::FontVariantCaps
@@ -719,6 +722,7 @@ pub(crate) enum Value {
     TextDecorationLine(TextDecorationLine),
     TextDecorationStyle(TextDecorationStyle),
     TextDecorationThickness(ThicknessValue),
+    TextDecorationSkipInk(TextDecorationSkipInk),
     /// `None` is `auto`.
     TextUnderlineOffset(Option<Lp>),
     TextUnderlinePosition(crate::TextUnderlinePosition),
@@ -1306,6 +1310,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-decoration-color" => vec![Prop::TextDecorationColor],
         "text-decoration-style" => vec![Prop::TextDecorationStyle],
         "text-decoration-thickness" => vec![Prop::TextDecorationThickness],
+        "text-decoration-skip-ink" => vec![Prop::TextDecorationSkipInk],
         "text-underline-offset" => vec![Prop::TextUnderlineOffset],
         "text-underline-position" => vec![Prop::TextUnderlinePosition],
         "text-emphasis-style" => vec![Prop::TextEmphasisStyle],
@@ -3033,6 +3038,16 @@ pub(crate) enum ThicknessValue {
     Lp(Lp),
 }
 
+/// `text-decoration-skip-ink`: `auto | none | all` (CSS Text Decoration 4 §2.10.5).
+fn parse_skip_ink_kw(k: &str) -> Option<TextDecorationSkipInk> {
+    Some(match k {
+        "auto" => TextDecorationSkipInk::Auto,
+        "none" => TextDecorationSkipInk::None,
+        "all" => TextDecorationSkipInk::All,
+        _ => return None,
+    })
+}
+
 fn parse_decoration_style_kw(k: &str) -> Option<TextDecorationStyle> {
     Some(match k {
         "solid" => TextDecorationStyle::Solid,
@@ -4605,6 +4620,11 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             out,
             Prop::TextDecorationThickness,
             Value::TextDecorationThickness(parse_decoration_thickness(toks)?),
+        ),
+        "text-decoration-skip-ink" => spec(
+            out,
+            Prop::TextDecorationSkipInk,
+            Value::TextDecorationSkipInk(parse_skip_ink_kw(kw(one()?)?.as_str())?),
         ),
         "text-underline-offset" => spec(
             out,

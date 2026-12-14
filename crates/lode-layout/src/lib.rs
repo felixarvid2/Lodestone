@@ -193,8 +193,8 @@ pub enum DecorationKind {
 }
 
 /// One text decoration line of a fragment. It spans the fragment horizontally
-/// (`origin.x ..= origin.x + width`).
-#[derive(Copy, Clone, Debug, PartialEq)]
+/// (`origin.x ..= origin.x + width`), except where it skips glyph ink.
+#[derive(Clone, Debug, PartialEq)]
 pub struct DecorationLine {
     pub kind: DecorationKind,
     pub color: Color,
@@ -206,7 +206,21 @@ pub struct DecorationLine {
     pub y: f32,
     /// At least 1 px, whole px.
     pub thickness: f32,
+    /// `text-decoration-skip-ink`: the ranges of x (relative to the fragment's origin, sorted,
+    /// non-overlapping, inside `0 ..= width`) where the line is not drawn because glyph ink
+    /// crosses it, each grown by [`SKIP_INK_MARGIN`] to either side. Always empty for
+    /// line-throughs and for [`lode_css::TextDecorationSkipInk::None`]. At most
+    /// [`MAX_DECORATION_SKIPS`] ranges.
+    pub skips: Vec<(f32, f32)>,
 }
+
+/// The clearance of `text-decoration-skip-ink` to either side of a glyph's ink bounds, as a
+/// fraction of the font size (1/20 em: small, and it scales with the text).
+pub const SKIP_INK_MARGIN: f32 = 0.05;
+
+/// At most this many skipped ranges are kept per decoration line (the ranges of the glyphs
+/// beyond it are not skipped). Bounds memory and display-list size on long decorated text.
+pub const MAX_DECORATION_SKIPS: usize = 4096;
 
 /// A run of shaped text placed on a line.
 #[derive(Clone, Debug, PartialEq)]

@@ -128,7 +128,8 @@ use crate::whitespace::{
 };
 use crate::{
     AtomicInline, DecorationKind, DecorationLine, EdgeSizes, InlineBoxFragment, LayoutBox,
-    LayoutCache, LineBox, Point, Rect, TextFragment, translate,
+    LayoutCache, LineBox, MAX_DECORATION_SKIPS, Point, Rect, SKIP_INK_MARGIN, TextFragment,
+    translate,
 };
 
 /// Largest `text-decoration-thickness` kept, px.
@@ -1185,12 +1186,19 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }
     }
 
-    /// The decoration lines of one fragment with font `f` on `baseline`, whole px.
+    /// The decoration lines of one fragment with font `f` on `baseline`, whole px. `glyphs` are
+    /// the fragment's shaped glyphs at `glyph_size` px (small capitals scale them) and `skew` is
+    /// its synthetic oblique; they give the ink bounds that `text-decoration-skip-ink` skips.
+    #[allow(clippy::too_many_arguments)]
     fn decoration_lines(
         &self,
         decorations: &[TextDecoration],
         f: ItemFont,
         baseline: f32,
+        glyphs: &[ShapedGlyph],
+        glyph_size: f32,
+        skew: f32,
+        width: f32,
     ) -> Vec<DecorationLine> {
         if decorations.is_empty() {
             return Vec::new();
@@ -1211,12 +1219,26 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     TextDecorationThickness::Px(v) => v,
                     TextDecorationThickness::Em(v) => v * f.size,
                 };
+                let y = finite(top.round());
+                let thickness = finite(thickness.round()).clamp(1.0, MAX_DECORATION_THICKNESS);
+                // `auto` and `all` interrupt underlines and overlines where they cross glyph
+                // ink; line-throughs stay continuous.
+                let skips = if d.skip_ink == lode_css::TextDecorationSkipInk::None
+                    || kind == DecorationKind::LineThrough
+                {
+                    Vec::new()
+                } else {
+                    Self::ink_skips(
+                        self.text, glyphs, glyph_size, baseline, y, thickness, skew, width,
+                    )
+                };
                 DecorationLine {
                     kind,
                     color: d.color,
                     style: d.style,
-                    y: finite(top.round()),
-                    thickness: finite(thickness.round()).clamp(1.0, MAX_DECORATION_THICKNESS),
+                    y,
+                    thickness,
+                    skips,
                 }
             };
             if d.line.underline {
@@ -1252,6 +1274,79 @@ impl<T: TextSystem> InlineContext<'_, T> {
             }
         }
         out
+    }
+
+    /// The ranges of x (relative to the fragment's origin) where the ink of `glyphs` (at `size`
+    /// px on `baseline`) crosses the band `y .. y + thickness` of a decoration line: each glyph
+    /// whose outline bounds cross the middle of the band contributes its bounds grown by
+    /// [`SKIP_INK_MARGIN`] to either side. The ranges are merged, clamped to `0 .. width` and at
+    /// most [`MAX_DECORATION_SKIPS`]. A synthetic oblique `skew` shears the bounds sideways.
+    #[allow(clippy::too_many_arguments)]
+    fn ink_skips(
+        text: &T,
+        glyphs: &[ShapedGlyph],
+        size: f32,
+        baseline: f32,
+        y: f32,
+        thickness: f32,
+        skew: f32,
+        width: f32,
+    ) -> Vec<(f32, f32)> {
+        let width = finite(width);
+        if width <= 0.0 || !(size.is_finite() && size > 0.0) {
+            return Vec::new();
+        }
+        let margin = SKIP_INK_MARGIN * size;
+        let top = finite(y);
+        let bottom = finite(y + thickness);
+        let (top, bottom) = (top.min(bottom), top.max(bottom));
+        // The middle of the band: a glyph is skipped when its outline bounds cross it. The
+        // bounds include control points and round letters overshoot the baseline by a fraction
+        // of a px, so testing the whole band would skip under almost every glyph.
+        let middle = top + 0.5 * (bottom - top);
+        let k = if skew.is_finite() { skew } else { 0.0 };
+        let mut ranges: Vec<(f32, f32)> = Vec::new();
+        let mut pen = 0.0f32;
+        for g in glyphs {
+            let x = finite(pen + finite(g.x_offset));
+            pen = finite(pen + finite(g.x_advance));
+            if ranges.len() >= MAX_DECORATION_SKIPS {
+                break;
+            }
+            let Some([gx0, gy0, gx1, gy1]) = text.glyph_bounds(g.font, g.glyph_id, size) else {
+                continue;
+            };
+            if ![gx0, gy0, gx1, gy1].iter().all(|v| v.is_finite()) {
+                continue;
+            }
+            let dy = baseline - finite(g.y_offset);
+            let (gy0, gy1) = (dy + gy0, dy + gy1);
+            let (gy0, gy1) = (gy0.min(gy1), gy0.max(gy1));
+            if !(gy0 < middle && gy1 > middle) {
+                continue;
+            }
+            // Sheared bounds: `x' = x - k * y` over the four corners of the box.
+            let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+            for (bx, by) in [(gx0, gy0), (gx0, gy1), (gx1, gy0), (gx1, gy1)] {
+                let sx = bx - k * by;
+                lo = lo.min(sx);
+                hi = hi.max(sx);
+            }
+            let lo = finite(x + lo - margin).clamp(0.0, width);
+            let hi = finite(x + hi + margin).clamp(0.0, width);
+            if hi > lo {
+                ranges.push((lo, hi));
+            }
+        }
+        ranges.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut merged: Vec<(f32, f32)> = Vec::with_capacity(ranges.len());
+        for (lo, hi) in ranges {
+            match merged.last_mut() {
+                Some(last) if lo <= last.1 => last.1 = last.1.max(hi),
+                _ => merged.push((lo, hi)),
+            }
+        }
+        merged
     }
 
     /// Lays out paragraph `index` of the paragraphs of the context (the index picks the paragraph
@@ -2524,8 +2619,21 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 continue;
             };
             let f = self.item_font(item);
+            let glyph_size = if small {
+                f.size * SMALL_CAPS_SCALE
+            } else {
+                f.size
+            };
             let decorations = if width > 0.0 {
-                self.decoration_lines(&style.text_decorations, f, base)
+                self.decoration_lines(
+                    &style.text_decorations,
+                    f,
+                    base,
+                    &glyphs,
+                    glyph_size,
+                    style.synthetic_skew(),
+                    width,
+                )
             } else {
                 Vec::new()
             };

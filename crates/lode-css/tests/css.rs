@@ -6517,6 +6517,93 @@ fn decoration_style_is_not_inherited_but_decorations_keep_theirs() {
     );
 }
 
+#[test]
+fn skip_ink_parses_computes_is_inherited_and_serializes() {
+    use TextDecorationSkipInk as S;
+    assert_eq!(
+        one("").text_decoration_skip_ink,
+        S::Auto,
+        "the initial value"
+    );
+    for (v, want) in [("auto", S::Auto), ("NONE", S::None), ("all", S::All)] {
+        assert_eq!(
+            one(&format!("text-decoration-skip-ink: {v}")).text_decoration_skip_ink,
+            want,
+            "{v}"
+        );
+        let get = |name| {
+            computed_property_value(&one(&format!("text-decoration-skip-ink: {v}")), name, None)
+                .unwrap()
+        };
+        assert_eq!(get("text-decoration-skip-ink"), want_name(want), "{v}");
+    }
+    fn want_name(v: TextDecorationSkipInk) -> &'static str {
+        match v {
+            TextDecorationSkipInk::Auto => "auto",
+            TextDecorationSkipInk::None => "none",
+            TextDecorationSkipInk::All => "all",
+        }
+    }
+    // An invalid value drops the declaration; the property is not in the shorthand.
+    for v in ["", "always", "auto none", "1px", "AUTO all"] {
+        let s = one(&format!(
+            "text-decoration-skip-ink: none; text-decoration-skip-ink: {v}"
+        ));
+        assert_eq!(s.text_decoration_skip_ink, S::None, "{v:?}");
+    }
+    let s = one("text-decoration: underline; text-decoration-skip-ink: all");
+    assert_eq!(
+        s.text_decoration_skip_ink,
+        S::All,
+        "the shorthand leaves it"
+    );
+    // Inherited, but a decoration keeps the skip-ink of the element that set it.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[(
+            "style",
+            "text-decoration: underline; text-decoration-skip-ink: none",
+        )],
+    );
+    let inner = el(
+        &mut d,
+        outer,
+        "span",
+        &[("style", "text-decoration-skip-ink: all")],
+    );
+    let st = styled_only_style(&d);
+    let s = st.get(inner).unwrap();
+    assert_eq!(s.text_decoration_skip_ink, S::All);
+    assert_eq!(s.text_decorations.len(), 1, "{:?}", s.text_decorations);
+    assert_eq!(s.text_decorations[0].skip_ink, S::None);
+    // `inherit` takes the parent's value; `initial` is `auto`.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "text-decoration-skip-ink: none")],
+    );
+    let inherit = el(
+        &mut d,
+        outer,
+        "span",
+        &[("style", "text-decoration-skip-ink: inherit")],
+    );
+    let initial = el(
+        &mut d,
+        outer,
+        "b",
+        &[("style", "text-decoration-skip-ink: initial")],
+    );
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(inherit).unwrap().text_decoration_skip_ink, S::None);
+    assert_eq!(st.get(initial).unwrap().text_decoration_skip_ink, S::Auto);
+}
+
 // ---------- text-underline-offset / -position ----------
 
 #[test]

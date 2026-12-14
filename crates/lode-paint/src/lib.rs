@@ -3010,12 +3010,68 @@ fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment, at
 pub const MAX_DECORATION_SEGMENTS: usize = 512;
 
 /// The rectangles that draw one decoration line of stroke thickness `t` over `x..x + width`
-/// with its top edge at `y`, for `style`. Solid is one rectangle; double two (`t` apart);
-/// dotted square dots (period `2t`); dashed dashes of `3t` with `t` gaps; wavy one column per
-/// step of `t`, moved up and down in a triangle wave of period four steps and peak `2 * h`
-/// where `h` is `t / 2` (at least 1 px), so a wavy line covers rows `y ..= y + 2h + t`.
-/// Never more than [`MAX_DECORATION_SEGMENTS`] rectangles.
+/// with its top edge at `y`, for `style`, without the ranges of `skips`
+/// (`text-decoration-skip-ink`: intervals of x relative to `x`, sorted and non-overlapping).
+/// Solid is one rectangle; double two (`t` apart); dotted square dots (period `2t`); dashed
+/// dashes of `3t` with `t` gaps; wavy one column per step of `t`, moved up and down in a
+/// triangle wave of period four steps and peak `2 * h` where `h` is `t / 2` (at least 1 px), so
+/// a wavy line covers rows `y ..= y + 2h + t`. The pattern is made over the whole line and
+/// then cut, so its phase continues across a skip. Never more than
+/// [`MAX_DECORATION_SEGMENTS`] pattern rectangles, each cut once per skip that crosses it.
 fn decoration_strokes(
+    x: f32,
+    width: f32,
+    y: f32,
+    t: f32,
+    style: lode_css::TextDecorationStyle,
+    skips: &[(f32, f32)],
+) -> Vec<Rect> {
+    let base = decoration_pattern(x, width, y, t, style);
+    if skips.is_empty() {
+        return base;
+    }
+    let mut out = Vec::with_capacity(base.len() + skips.len());
+    for r in base {
+        subtract_skips(&mut out, r, x, skips);
+    }
+    out
+}
+
+/// `out` gets `r` without the ranges of `skips` (relative to `x`).
+fn subtract_skips(out: &mut Vec<Rect>, r: Rect, x: f32, skips: &[(f32, f32)]) {
+    let (r0, r1) = (r.x, r.x + r.width);
+    let mut cur = r0;
+    for &(lo, hi) in skips {
+        let (lo, hi) = (x + lo, x + hi);
+        if hi <= cur {
+            continue;
+        }
+        if lo >= r1 {
+            break;
+        }
+        if lo > cur {
+            out.push(Rect {
+                x: cur,
+                width: lo.min(r1) - cur,
+                ..r
+            });
+        }
+        cur = cur.max(hi);
+        if cur >= r1 {
+            return;
+        }
+    }
+    if cur < r1 {
+        out.push(Rect {
+            x: cur,
+            width: r1 - cur,
+            ..r
+        });
+    }
+}
+
+/// [`decoration_strokes`] without skips: the pattern over the whole line.
+fn decoration_pattern(
     x: f32,
     width: f32,
     y: f32,
@@ -3219,7 +3275,14 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
         if color.is_transparent() || !positive(f.width) || !positive(d.thickness) {
             return;
         }
-        for rect in decoration_strokes(origin.x, f.width, at.y + d.y, d.thickness, d.style) {
+        for rect in decoration_strokes(
+            origin.x,
+            f.width,
+            at.y + d.y,
+            d.thickness,
+            d.style,
+            &d.skips,
+        ) {
             out.push(
                 DisplayItem::Decoration {
                     kind: d.kind,
@@ -3231,17 +3294,26 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
         }
     };
     if !f.shadows.is_empty() {
-        let lines: Vec<Rect> = f
-            .decorations
-            .iter()
-            .map(|d| Rect {
-                x: origin.x,
-                y: at.y + d.y,
-                width: f.width,
-                height: d.thickness,
-            })
-            .filter(|r| r.width > 0.0 && r.height > 0.0)
-            .collect();
+        // The shadows of the decoration lines follow their ink skips, like the lines.
+        let mut lines: Vec<Rect> = Vec::new();
+        if f.width > 0.0 {
+            for d in &f.decorations {
+                if d.thickness <= 0.0 {
+                    continue;
+                }
+                subtract_skips(
+                    &mut lines,
+                    Rect {
+                        x: origin.x,
+                        y: at.y + d.y,
+                        width: f.width,
+                        height: d.thickness,
+                    },
+                    origin.x,
+                    &d.skips,
+                );
+            }
+        }
         let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
         // The first shadow is on top, so the last one is painted first.
         for sh in f.shadows.iter().rev() {
@@ -8949,13 +9021,14 @@ mod tests {
             style: lode_css::TextDecorationStyle::Solid,
             y,
             thickness: 2.0,
+            skips: Vec::new(),
         }
     }
 
     #[test]
     fn decoration_strokes_per_style_and_the_segment_cap() {
         use lode_css::TextDecorationStyle as S;
-        let strokes = |w: f32, t: f32, st| decoration_strokes(10.0, w, 20.0, t, st);
+        let strokes = |w: f32, t: f32, st| decoration_strokes(10.0, w, 20.0, t, st, &[]);
         assert_eq!(strokes(100.0, 2.0, S::Solid).len(), 1);
         let d = strokes(100.0, 2.0, S::Double);
         assert_eq!((d[0].y, d[1].y), (20.0, 24.0));
@@ -8976,6 +9049,46 @@ mod tests {
             assert!(r.len() > MAX_DECORATION_SEGMENTS / 2);
         }
         assert!(strokes(f32::MAX, 1.0, S::Wavy).len() <= MAX_DECORATION_SEGMENTS);
+    }
+
+    #[test]
+    fn skips_cut_the_decoration_line_and_its_pattern() {
+        use lode_css::TextDecorationStyle as S;
+        // Solid: one piece on either side of the skipped range.
+        let cut = decoration_strokes(10.0, 100.0, 20.0, 2.0, S::Solid, &[(20.0, 40.0)]);
+        assert_eq!(cut.len(), 2);
+        assert_eq!((cut[0].x, cut[0].width), (10.0, 20.0));
+        assert_eq!((cut[1].x, cut[1].width), (50.0, 60.0));
+        // A range at each end leaves one piece; merged ranges split once.
+        let ends = decoration_strokes(
+            10.0,
+            100.0,
+            20.0,
+            2.0,
+            S::Solid,
+            &[(0.0, 30.0), (90.0, 100.0)],
+        );
+        assert_eq!(ends.len(), 1);
+        assert_eq!((ends[0].x, ends[0].width), (40.0, 60.0));
+        // Dots are made over the whole line and cut, so the pattern continues past the gap.
+        let dots = decoration_strokes(0.0, 16.0, 20.0, 2.0, S::Dotted, &[(5.0, 9.0)]);
+        let xs: Vec<(f32, f32)> = dots.iter().map(|r| (r.x, r.x + r.width)).collect();
+        assert_eq!(xs, [(0.0, 2.0), (4.0, 5.0), (9.0, 10.0), (12.0, 14.0)]);
+        // Every skip is finite and inside the line: no NaN or inverted rectangles.
+        let mut ranges = Vec::new();
+        for x in [-1e30f32, 0.0, 1e30] {
+            for w in [-1.0f32, 0.0, 1.0e6] {
+                ranges.extend(decoration_strokes(
+                    0.0,
+                    10.0,
+                    0.0,
+                    1.0,
+                    S::Dotted,
+                    &[(x, w)],
+                ));
+            }
+        }
+        assert!(ranges.iter().all(|r| r.width >= 0.0 && r.x.is_finite()));
     }
 
     fn with_opacity(mut b: LayoutBox, o: f32) -> LayoutBox {

@@ -877,6 +877,7 @@ mod text_shadow {
             style: lode_css::TextDecorationStyle::Solid,
             y: 66.0,
             thickness: 2.0,
+            skips: Vec::new(),
         };
         let b = fragment(&f, vec![ts(0.0, 10.0, 0.0, Some(BLUE))], vec![line]);
         let list = build_display_list(&tree(b));

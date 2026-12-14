@@ -2258,9 +2258,21 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   of the width wrap as with `auto`. Tests: `lode-css/tests/text_wrap.rs`,
   `lodestone/tests/text_wrap.rs` (monospace, 12 px per character at 20 px),
   `lode-fuzz/tests/regressions.rs`.
-- [ ] `text-decoration-skip-ink: auto | none | all`: with `auto`, interrupt underlines and overlines
+- [x] `text-decoration-skip-ink: auto | none | all`: with `auto`, interrupt underlines and overlines
   where they cross glyph ink (descenders), using the glyph outline bounds lode-text already has.
   Pixel tests with "gjpqy" (gaps under the descenders with `auto`, a solid line with `none`).
+  Done: `lode-css` parses `auto` (initial), `none` and `all`, inherits and serializes it, and a
+  decoration keeps the skip-ink setting of the element that set it. `lode-text` has
+  `GlyphOutline::bounds()` and `lode-layout` `TextSystem::glyph_bounds`; layout cuts an
+  underline or overline at every glyph whose outline bounds cross the middle of its band (grown
+  by 1/20 em to either side), merging and clamping the ranges and capping them at 4096;
+  `lode-paint` draws the line, and the lines of its `text-shadow`, only in the remaining
+  spans. `line-through` is always continuous. `auto` and `all` both skip, without Unicode script analysis (CJK runs are skipped
+  too; the spec only says a UA should refrain from that with `auto`). Tests: bounds in
+  `lode-text`, parse/inherit/serialization in `lode-css`, geometry in `lode-layout`, cut
+  patterns in `lode-paint`, `lodestone` pixel tests (`tests/text_decoration_skip_ink.rs`: `auto`
+  and `all` leave gaps under the descenders of "g g", `none` is solid, line-throughs whole) and a
+  fuzz regression over long descender runs.
 - [ ] `hanging-punctuation: none | [first || [force-end | allow-end] || last]`: hang an opening
   bracket or quote at the start of the first line and a closing one at the end of the last line
   outside the line box; `allow-end`/`force-end` for stops and commas at line ends. Layout tests of

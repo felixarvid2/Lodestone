@@ -502,6 +502,12 @@ note = "Styles solid, double, dotted, dashed and wavy (squares for dots, stepped
 demo = "typography"
 
 [[category.feature]]
+name = "`text-decoration-skip-ink`"
+status = "partial"
+note = "auto (initial), none and all, inherited; auto and all interrupt underlines and overlines where the glyph outline bounds (grown by 1/20 em to either side) cross the middle of the line, also in its text-shadow; line-throughs are continuous; no CJK script analysis (auto skips CJK runs too, where the spec only recommends not to) and the bounds approximate the ink; at most 4096 skipped ranges per line"
+demo = "typography"
+
+[[category.feature]]
 name = "Bidirectional text (RTL)"
 status = "partial"
 note = "UAX #9 per paragraph (unicode-bidi crate), direction, unicode-bidi, dir=ltr|rtl|auto, bdo and bdi, RTL shaping and visual reordering, text-align start/end, `direction: rtl` in flex (row, row-reverse, justify-content, column cross-start, auto margins, gap, an out-of-flow child's static position), grid (column 1 is the rightmost, placement and justify-* mirror) and tables (column order, colspan, collapsed borders), `text-overflow: ellipsis` at the left end of RTL blocks; no vertical text, no `justify-content: left | right`"

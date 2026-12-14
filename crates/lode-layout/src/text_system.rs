@@ -35,6 +35,14 @@ pub(crate) trait TextSystem {
         None
     }
     fn decoration_metrics(&self, font: FontId, size_px: f32) -> DecorationMetrics;
+    /// The ink bounds `(x0, y0, x1, y1)` of `glyph_id` of `font` at `size_px`, in px, y-down,
+    /// relative to the pen position on the baseline (control points included). `None` when the
+    /// text system has no outlines (test text systems) or the glyph has none (a space), so no
+    /// ink is skipped. `text-decoration-skip-ink` uses them.
+    fn glyph_bounds(&self, font: FontId, glyph_id: u16, size_px: f32) -> Option<[f32; 4]> {
+        let _ = (font, glyph_id, size_px);
+        None
+    }
     fn shape(&self, font: FontId, size_px: f32, text: &str) -> ShapedRun;
     /// Shapes one bidi run, right to left when `rtl` (glyphs in visual order). The default
     /// ignores the direction (for text systems without bidi support).
@@ -98,6 +106,11 @@ impl TextSystem for FontContext {
     }
     fn decoration_metrics(&self, font: FontId, size_px: f32) -> DecorationMetrics {
         FontContext::decoration_metrics(self, font, size_px)
+    }
+    fn glyph_bounds(&self, font: FontId, glyph_id: u16, size_px: f32) -> Option<[f32; 4]> {
+        let (x0, y0, x1, y1) =
+            FontContext::glyph_outline(self, font, glyph_id, size_px)?.bounds()?;
+        Some([x0, y0, x1, y1])
     }
     fn shape(&self, font: FontId, size_px: f32, text: &str) -> ShapedRun {
         FontContext::shape(self, font, size_px, text)

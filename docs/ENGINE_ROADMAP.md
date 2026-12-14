@@ -1549,6 +1549,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   wavy line (longer lines get longer dots and steps), and the `text-shadow` of a decorated text
   shadows non-solid lines as solid bars. Invalid values drop the declaration. The UA sheet underlines `a[href]`, `u` and `ins`, and strikes through `s`, `strike` and
   `del`.
+- `text-decoration-skip-ink` (`auto`, `none`, `all`): **Implemented**, inherited (never in the
+  `text-decoration` shorthand, which leaves it alone), and each propagated decoration keeps the
+  setting of the element that set it. With `auto` (the initial value) and `all`, an underline or an
+  overline is interrupted over every glyph whose outline bounds (control points included, from
+  `GlyphOutline::bounds`) cross the middle of the line's band, grown by 1/20 em to either side;
+  the ranges are merged, clamped to the fragment and capped at 4096. The `text-shadow` of the
+  line follows the skips. Line-throughs are always continuous. **Limits:** `auto` and `all`
+  behave the same (no Unicode script analysis, so CJK runs are skipped too; the spec only says
+  a UA should refrain from that with `auto`), the ink is approximated by the glyph's outline
+  bounds (a glyph crossing the middle of a thick line is skipped over the whole width of its
+  bounds, and a glyph whose ink only grazes the edge is not skipped), and the skipped ranges of
+  a very long line stop being kept after 4096. Tests: `lode-text` bounds,
+  `lode-css` parse/inherit/serialization, `lode-layout` geometry, `lode-paint` cutting, and
+  `tests/text_decoration_skip_ink.rs` pixel tests (the descenders of "g g" under `auto` and
+  `all`, a solid line under `none`, and a continuous line-through).
 - `text-underline-offset` (`auto`, lengths, percentages of 1em, `calc()`, negative allowed) and
   `text-underline-position` (`auto`, `under`): **Implemented**, both inherited. The decorating
   element's values are used for its underline, also on descendants. A given offset is measured

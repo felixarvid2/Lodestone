@@ -533,10 +533,15 @@ In place or being built:
 - Text decoration styles: a dotted, dashed or wavy decoration line is drawn as at most 512
   rectangles (`lode_paint::MAX_DECORATION_SEGMENTS`); a longer line gets proportionally longer
   dots, dashes and wave steps, so the display list holds at most 512 items per decoration line
-  and fragment whatever the width or thickness. `text-decoration-thickness` is capped at
-  1000 px in layout and non-finite or negative values become 0 or 1 px. At most 8 decorations
-  (distinct colour, style, thickness, underline offset and position) propagate to a text
-  (`MAX_TEXT_DECORATIONS`). `text-underline-offset` is clamped to the style length bound
+  and fragment whatever the width or thickness. `text-decoration-skip-ink` keeps at most
+  `lode_layout::MAX_DECORATION_SKIPS` (4096) skipped ranges per decoration line (the rest of a
+  long line is not skipped), each merged and clamped to the fragment, so the line adds at most
+  that many more rectangles; the glyph outline bounds are loaded once per glyph and decoration
+  line and the ranges are sorted, keeping the work linear in the text length.
+  `text-decoration-thickness` is capped at 1000 px in layout and non-finite or negative values
+  become 0 or 1 px. At most 8 decorations (distinct colour, style, thickness, underline offset,
+  underline position and skip-ink setting) propagate to a text (`MAX_TEXT_DECORATIONS`).
+  `text-underline-offset` is clamped to the style length bound
   (`MAX_LENGTH`) when computed and to +-1000 px in layout (non-finite becomes 0), so underline
   geometry stays finite.
 - Generated content: `content` strings are cut at 64 KiB per `::before` / `::after`

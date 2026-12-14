@@ -290,6 +290,37 @@ impl GlyphOutline {
         GlyphOutline { commands }
     }
 
+    /// The bounds of the outline's points (control points included, as in
+    /// [`Self::emboldened`]): `(x0, y0, x1, y1)` in outline space (px, y-down). `None` for an
+    /// empty outline or when every point is non-finite (a corrupt face: no outline is trusted).
+    pub fn bounds(&self) -> Option<(f32, f32, f32, f32)> {
+        let mut b: Option<(f32, f32, f32, f32)> = None;
+        let mut add = |x: f32, y: f32| {
+            if x.is_finite() && y.is_finite() {
+                b = Some(match b {
+                    Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
+                    None => (x, y, x, y),
+                });
+            }
+        };
+        for c in &self.commands {
+            match *c {
+                PathCmd::MoveTo(x, y) | PathCmd::LineTo(x, y) => add(x, y),
+                PathCmd::QuadTo(a, b2, x, y) => {
+                    add(a, b2);
+                    add(x, y);
+                }
+                PathCmd::CurveTo(a, b2, c2, d, x, y) => {
+                    add(a, b2);
+                    add(c2, d);
+                    add(x, y);
+                }
+                PathCmd::Close => {}
+            }
+        }
+        b
+    }
+
     /// The outline moved right by `dx` px.
     pub fn shifted(&self, dx: f32) -> GlyphOutline {
         let commands = self
@@ -1707,6 +1738,39 @@ mod tests {
 
         let space = ctx.shape(FontId(0), 16.0, " ").glyphs[0].glyph_id;
         assert!(ctx.glyph_outline(FontId(0), space, 16.0).is_none());
+    }
+
+    #[test]
+    fn outline_bounds_cover_every_point_and_grow_with_emboldening() {
+        let ctx = FontContext::with_bundled_fonts();
+        let id = ctx.shape(FontId(0), 100.0, "H").glyphs[0].glyph_id;
+        let o = ctx
+            .glyph_outline(FontId(0), id, 100.0)
+            .expect("H has an outline");
+        let (x0, y0, x1, y1) = o.bounds().expect("bounds");
+        assert!(x0 < x1 && y0 < y1, "{x0} {y0} {x1} {y1}");
+        assert!(x0 > -0.1 * 100.0 && x1 < 1.0 * 100.0);
+        assert!(y0 < -50.0 && y1 <= 1.0);
+        // The emboldened outline (synthetic bold) is bigger on every side.
+        let e = ctx
+            .glyph_outline(super::SYNTHETIC_BOLD_SERIF, id, 100.0)
+            .expect("the synthetic bold has an outline");
+        let (bx0, by0, bx1, by1) = e.bounds().expect("bounds");
+        assert!(bx0 < x0 && by0 < y0 && bx1 > x1 && by1 > y1);
+        // Points outside the outline (non-finite ones) are ignored; an empty outline has none.
+        let weird = GlyphOutline {
+            commands: vec![
+                PathCmd::MoveTo(f32::NAN, 0.0),
+                PathCmd::MoveTo(f32::INFINITY, 1.0),
+                PathCmd::LineTo(2.0, 3.0),
+                PathCmd::Close,
+            ],
+        };
+        assert_eq!(weird.bounds(), Some((2.0, 3.0, 2.0, 3.0)));
+        let empty = GlyphOutline {
+            commands: vec![PathCmd::Close],
+        };
+        assert_eq!(empty.bounds(), None);
     }
 
     #[test]

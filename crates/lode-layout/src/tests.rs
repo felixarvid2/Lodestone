@@ -2761,6 +2761,7 @@ fn deco(u: bool, o: bool, l: bool, color: Color) -> TextDecoration {
         color,
         style: lode_css::TextDecorationStyle::Solid,
         thickness: lode_css::TextDecorationThickness::Auto,
+        skip_ink: lode_css::TextDecorationSkipInk::None,
         underline_offset: lode_css::TextUnderlineOffset::Auto,
         underline_position: lode_css::TextUnderlinePosition::Auto,
     }
@@ -2768,6 +2769,90 @@ fn deco(u: bool, o: bool, l: bool, color: Color) -> TextDecoration {
 
 fn first_fragment(b: &LayoutBox) -> &crate::TextFragment {
     b.lines[0].fragments.first().expect("fragment")
+}
+
+fn deco_ink(u: bool, o: bool, l: bool, color: Color) -> TextDecoration {
+    TextDecoration {
+        skip_ink: lode_css::TextDecorationSkipInk::Auto,
+        ..deco(u, o, l, color)
+    }
+}
+
+/// [`FakeText`] with ink: glyph 1 is a lowercase letter above the baseline, glyph 2 (`g`)
+/// descends below it. Both are 80% of the advance wide, starting 10% in.
+struct InkedText;
+
+impl TextSystem for InkedText {
+    fn select(&self, q: &FontQuery) -> FontId {
+        FakeText.select(q)
+    }
+    fn metrics(&self, font: FontId, size: f32) -> FontMetrics {
+        FakeText.metrics(font, size)
+    }
+    fn decoration_metrics(&self, font: FontId, size: f32) -> DecorationMetrics {
+        FakeText.decoration_metrics(font, size)
+    }
+    fn shape(&self, font: FontId, size: f32, text: &str) -> ShapedRun {
+        let mut run = FakeText.shape(font, size, text);
+        for (g, c) in run.glyphs.iter_mut().zip(text.chars()) {
+            g.glyph_id = match c {
+                'g' => 2,
+                'o' => 3,
+                _ => 1,
+            };
+        }
+        run
+    }
+    fn glyph_bounds(&self, _font: FontId, glyph_id: u16, size: f32) -> Option<[f32; 4]> {
+        let (lo, hi) = (0.05 * size, 0.25 * size);
+        match glyph_id {
+            1 => Some([lo, -0.6 * size, hi, 0.0]),
+            2 => Some([lo, -0.4 * size, hi, 0.4 * size]),
+            // A round letter overshoots the baseline by a fraction of a pixel: its bounds
+            // reach the top of the band (3 px below the baseline at 20 px) but not its middle.
+            3 => Some([lo, -0.4 * size, hi, 0.17 * size]),
+            _ => None,
+        }
+    }
+    fn break_opportunities(&self, text: &str) -> Vec<BreakOpportunity> {
+        FakeText.break_opportunities(text)
+    }
+}
+
+#[test]
+fn skip_ink_cuts_underlines_under_descenders_only() {
+    let cases = [
+        ("gg", true, vec![(0.0, 6.0), (10.0, 16.0)]),
+        ("xx", true, vec![]),
+        ("xo", true, vec![]),
+        ("gg", false, vec![]),
+    ];
+    for (text, skip, want) in cases {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let decoration = if skip {
+            deco_ink(true, false, true, Color::BLACK)
+        } else {
+            deco(true, false, true, Color::BLACK)
+        };
+        let p = d.el(
+            body,
+            "p",
+            ComputedStyle {
+                font_size: 20.0,
+                text_decorations: vec![decoration],
+                ..block()
+            },
+        );
+        d.text(p, text);
+        let tree = layout_with(&d.doc, &d.styles, &InkedText, VIEWPORT, None);
+        let f = first_fragment(get(&tree, p));
+        let find = |k| f.decorations.iter().find(|l| l.kind == k).unwrap();
+        assert_eq!(find(DecorationKind::Underline).skips, want, "{text} {skip}");
+        // Line-throughs are always continuous; the underlines start at the whole baseline.
+        assert!(find(DecorationKind::LineThrough).skips.is_empty());
+        assert_eq!(f.decorations.len(), 2);
+    }
 }
 
 #[test]
@@ -2853,7 +2938,7 @@ fn decoration_thickness_is_at_least_one_pixel_and_whole() {
     );
     d.text(p, "tiny");
     let tree = d.layout();
-    let l = first_fragment(get(&tree, p)).decorations[0];
+    let l = &first_fragment(get(&tree, p)).decorations[0];
     assert_eq!(l.thickness, 1.0);
     assert_eq!(l.y, l.y.round());
 }
