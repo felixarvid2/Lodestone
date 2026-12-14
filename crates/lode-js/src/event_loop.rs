@@ -396,11 +396,18 @@ const NESTING_CLAMP_MS: u64 = 4;
 /// Nesting level above which the clamp applies.
 const NESTING_CLAMP_LEVEL: u32 = 5;
 
-#[derive(Clone)]
-struct ScriptLocation {
-    filename: Rc<str>,
-    muted: bool,
+/// The source of the script that is running: its URL and the loader's muted-errors flag. Timers,
+/// animation callbacks and DOM listeners record the location in effect when they are registered,
+/// and their errors are reported with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ScriptLocation {
+    pub(crate) filename: Rc<str>,
+    pub(crate) muted: bool,
 }
+
+/// The location cell of an [`EventLoop`], kept in the context's host data so that the DOM
+/// bindings (attached later) share it with the timers.
+pub(crate) struct CurrentLocation(pub(crate) Rc<RefCell<Option<ScriptLocation>>>);
 type FrameCallback = (u32, JsObject, Option<ScriptLocation>);
 
 struct Timer {
@@ -425,7 +432,7 @@ struct Pending {
 
 /// State shared between the loop and the native timer functions (kept in the context's host data).
 struct LoopState {
-    location: RefCell<Option<ScriptLocation>>,
+    location: Rc<RefCell<Option<ScriptLocation>>>,
     limits: LoopLimits,
     /// The clock in milliseconds (`now_us / 1000`); timers are due against this.
     now: Cell<u64>,
@@ -739,7 +746,7 @@ impl EventLoop {
             now: Cell::new(0),
             now_us: Cell::new(0),
             time_origin: Cell::new(0.0),
-            location: RefCell::default(),
+            location: Rc::default(),
             raf: RefCell::new(Vec::new()),
             raf_running: RefCell::new(VecDeque::new()),
             next_raf_id: Cell::new(1),
@@ -751,6 +758,7 @@ impl EventLoop {
             pending: RefCell::new(None),
         });
         install(&mut js.ctx, state.clone()).expect("defining the timer globals on a fresh realm");
+        js.ctx.insert_data(CurrentLocation(state.location.clone()));
         Self {
             js,
             state,

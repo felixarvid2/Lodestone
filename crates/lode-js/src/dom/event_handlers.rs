@@ -11,6 +11,12 @@
 //!   (so `event` is in scope; the `with (element)` / form / document scope chain of the standard
 //!   is not built, a documented deviation) and then becomes [`HandlerValue::Func`].
 //! - A compile error is reported to the host (a listener error) and leaves the handler `null`.
+//! - Each value keeps the [`Origin`] its errors are reported with (see
+//!   [`events::report_listener_exception`]): a function assigned to an `on*` property has the
+//!   script location of the assignment; a content attribute has the document's URL and is muted
+//!   only when it was set, or first seen, while a muted script ran. The origin belongs to the
+//!   value, not to the listener slot, so a muted script that replaces the page's handler is
+//!   muted.
 //! - The page's policy decides whether inline handlers may be compiled
 //!   ([`crate::JsContext::set_inline_handlers_allowed`]): inline handlers are inline script, the
 //!   same `'unsafe-inline'` rule as `<script>`. A blocked handler is left `null` and reported
@@ -31,7 +37,7 @@ use boa_engine::{Context, JsObject, JsResult, JsString, JsValue, NativeFunction,
 use boa_gc::{Finalize, Gc, GcRefCell, Trace};
 use lode_dom::{Document, Namespace, NodeData, NodeId};
 
-use super::events::{self, Cb, Listener, MAX_LISTENERS_TOTAL, Recv, Tk};
+use super::events::{self, Cb, Listener, MAX_LISTENERS_TOTAL, Origin, Recv, Tk};
 use super::{Builder, Shared, illegal, read};
 
 /// The events that have `on*` handlers here (the ones the host dispatches).
@@ -103,9 +109,36 @@ fn handler_type(name: &str) -> Option<&'static str> {
 pub(super) enum HandlerValue {
     /// `null`.
     None,
-    Func(JsObject),
+    Func(JsObject, Origin),
     /// An uncompiled content attribute.
-    Raw(String),
+    Raw(String, Origin),
+}
+
+/// The origin of a handler's value (unknown for `null`).
+pub(super) fn origin(cell: &Gc<GcRefCell<HandlerValue>>) -> Origin {
+    match &*cell.borrow() {
+        HandlerValue::None => Origin::default(),
+        HandlerValue::Func(_, o) | HandlerValue::Raw(_, o) => o.clone(),
+    }
+}
+
+/// The origin of a content attribute set or seen now: the document's URL, muted when a muted
+/// script is running. `known` is false for an attribute set by script with no known location.
+fn content_origin(shared: &Shared, known: bool) -> Origin {
+    let current = shared.events.current_location();
+    if let Some(l) = current.as_ref().filter(|l| l.muted) {
+        return Origin(Some(l.clone()));
+    }
+    if current.is_none() && !known {
+        return Origin(None);
+    }
+    let filename = super::navigation::document_url(shared)
+        .map(|u| u.to_string())
+        .unwrap_or_default();
+    Origin(Some(crate::event_loop::ScriptLocation {
+        filename: Rc::from(filename),
+        muted: false,
+    }))
 }
 
 /// A handler listener for `ty`.
@@ -117,6 +150,8 @@ fn new_handler(ty: &str, v: HandlerValue) -> Listener {
         once: false,
         passive: false,
         removed: Rc::new(Cell::new(false)),
+        // Handlers keep their origin with the value.
+        origin: Origin::default(),
     }
 }
 
@@ -181,6 +216,8 @@ pub(super) fn materialize(shared: &Rc<Shared>, k: Tk) {
     if items.is_empty() {
         return;
     }
+    // Attributes from the parser are the document's own markup.
+    let origin = content_origin(shared, true);
     let mut added = 0usize;
     {
         let mut map = shared.events.store_map().borrow_mut();
@@ -195,7 +232,9 @@ pub(super) fn materialize(shared: &Rc<Shared>, k: Tk) {
             if handler_cell(&entry.list, ty).is_some() {
                 continue;
             }
-            entry.list.push(new_handler(ty, HandlerValue::Raw(src)));
+            entry
+                .list
+                .push(new_handler(ty, HandlerValue::Raw(src, origin.clone())));
             added += 1;
         }
         if entry.list.is_empty() {
@@ -238,11 +277,11 @@ pub(super) fn resolve(
     let value = cell.borrow().clone();
     match &value {
         HandlerValue::None => Ok(None),
-        HandlerValue::Func(f) => Ok(Some(f.clone())),
-        HandlerValue::Raw(src) => {
+        HandlerValue::Func(f, _) => Ok(Some(f.clone())),
+        HandlerValue::Raw(src, origin) => {
             let compiled = compile(shared, ctx, src);
             *cell.borrow_mut() = match &compiled {
-                Some(f) => HandlerValue::Func(f.clone()),
+                Some(f) => HandlerValue::Func(f.clone(), origin.clone()),
                 None => HandlerValue::None,
             };
             Ok(compiled)
@@ -327,7 +366,7 @@ fn handler_set(
     let (recv, shared) = this_handler(this, ty, ctx)?;
     // Not callable (including every primitive) means `null` (`[LegacyTreatNonObjectAsNull]`).
     let value = match args.first().and_then(JsValue::as_callable) {
-        Some(f) => HandlerValue::Func(f),
+        Some(f) => HandlerValue::Func(f, Origin(shared.events.current_location())),
         None => HandlerValue::None,
     };
     ensure_for_dispatch(&shared, &recv, ty);
@@ -398,9 +437,10 @@ pub(super) fn attribute_changed(shared: &Rc<Shared>, id: NodeId, name: &str, val
         }
     };
     let recv = Recv::Key(target);
+    let origin = content_origin(shared, false);
     let existing = events::read_list(shared, &recv, |l| handler_cell(l, ty));
     match (existing, value) {
-        (Some(c), Some(v)) => *c.borrow_mut() = HandlerValue::Raw(v.to_owned()),
+        (Some(c), Some(v)) => *c.borrow_mut() = HandlerValue::Raw(v.to_owned(), origin),
         (Some(c), None) => *c.borrow_mut() = HandlerValue::None,
         (None, None) => {}
         (None, Some(v)) => {
@@ -408,12 +448,12 @@ pub(super) fn attribute_changed(shared: &Rc<Shared>, id: NodeId, name: &str, val
             ensure_for_dispatch(shared, &recv, ty);
             let existing = events::read_list(shared, &recv, |l| handler_cell(l, ty));
             match existing {
-                Some(c) => *c.borrow_mut() = HandlerValue::Raw(v.to_owned()),
+                Some(c) => *c.borrow_mut() = HandlerValue::Raw(v.to_owned(), origin),
                 None => {
                     let _ = events::push_listener(
                         shared,
                         &recv,
-                        new_handler(ty, HandlerValue::Raw(v.to_owned())),
+                        new_handler(ty, HandlerValue::Raw(v.to_owned(), origin)),
                     );
                 }
             }
