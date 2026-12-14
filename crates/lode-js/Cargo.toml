@@ -30,3 +30,8 @@ getrandom = "0.4"
 encoding_rs = "0.8.44"
 # Import maps are JSON (already in the tree through Boa).
 serde_json.workspace = true
+# Canvas uses the engine's path rasterizer, image limits, font shaper and PNG encoder.
+lode-image.workspace = true
+lode-paint.workspace = true
+lode-text.workspace = true
+tiny-skia.workspace = true

@@ -601,6 +601,17 @@ impl Snapshot<'_> {
 }
 
 impl LayoutHost for PageLease {
+    fn canvas_image(
+        &mut self,
+        doc: &mut Document,
+        id: NodeId,
+    ) -> Result<Option<(std::sync::Arc<lode_image::DecodedImage>, bool)>, LayoutError> {
+        let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
+        Ok(slot
+            .as_mut()
+            .ok_or_else(gone)?
+            .with_fresh_page(doc, |h| h.page.images.canvas_source(id, &h.page.origin)))
+    }
     fn hits(&mut self, doc: &mut Document, x: f32, y: f32) -> Result<Vec<NodeId>, LayoutError> {
         let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
         Ok(slot

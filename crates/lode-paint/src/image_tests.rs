@@ -188,6 +188,7 @@ fn replaced_box(rect: Rect, image: Option<Arc<DecodedImage>>) -> LayoutBox {
         marker: None,
         replaced: Some(ReplacedContent {
             image,
+            canvas_size: None,
             control: None,
             density: 1.0,
         }),

@@ -1504,6 +1504,15 @@ Default stream queues allow 1024 chunks and 2 MiB of string or binary
 storage per stream. A view charges its backing buffer. Object chunks are
 counted by reference. Up to 1024 reads may be pending at once.
 
+### Canvas 2D
+
+Canvas backing storage is limited to the image decoder's maximum side and pixel count,
+with the pixel budget shared by the document. The DOM keeps taint alongside each bitmap.
+The core reports the origin status of the decoded image. Unknown provenance fails closed.
+No JavaScript drawing state can declare a bitmap origin-clean. Paths have at most 8,192
+commands, with 32 clips, 64 saved states and 256 stops or dash entries. Draw commands
+are capped at 1,048,576 UTF-16 units and text at 16,384 UTF-8 bytes.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in

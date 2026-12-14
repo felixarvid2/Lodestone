@@ -681,6 +681,22 @@ iteration and incremental text encoding and decoding. `Blob.stream()` and
 `Response.body` read immutable or buffered data. Network delivery remains
 a complete, filtered Fetch response. No BYOB reader or incremental transport.
 
+### Canvas 2D
+
+`HTMLCanvasElement` owns a transparent 300 × 150 bitmap by default. The bitmap is painted
+as replaced content. Changing either dimension resets the bitmap, drawing state, current
+path and origin-clean flag, even when setting the same dimension. `getContext("2d")`
+supports transforms, save/restore, rectangles, paths, clipping, dashed strokes, solid CSS
+colours, linear and radial gradients and global alpha. Curved arcs are tessellated. Only
+`source-over` compositing is supported. Text uses `lode-text` outlines, a px size and
+bundled families. `drawImage` accepts loaded page images and canvas bitmaps. Pixel reads
+and writes use unpremultiplied RGBA. `toDataURL` encodes PNG.
+
+A successful CORS load or a same-origin image throughout its redirect chain can be read
+back. Other image draws propagate taint, including canvas-to-canvas copies. Reading a
+tainted bitmap through `getImageData` or `toDataURL` throws `SecurityError`. Clearing or
+overwriting pixels does not restore permission.
+
 ### What does not exist
 
 XHTML documents, synchronous cross-frame access (`contentDocument`, another window's

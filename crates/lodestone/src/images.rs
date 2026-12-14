@@ -136,7 +136,7 @@ impl ImageResult {
 }
 
 enum ImageOutcome {
-    Decoded(DecodedImage),
+    Decoded(DecodedImage, bool),
     Failed,
     /// The resource policy blocked the request or a redirect hop.
     Blocked,
@@ -188,6 +188,7 @@ pub(crate) struct PageImages {
     /// Every URL looked up so far and its result; kept for the life of the page, so an already
     /// decoded URL is reused and the page-wide caps keep counting across mutations.
     resources: HashMap<Key, Option<Arc<DecodedImage>>>,
+    clean: HashSet<Key>,
     encoded_total: u64,
     /// The source each `<img>` node was last synced to (also for one that failed to load), to see
     /// which nodes changed. Node ids are never reused inside a document today; the sync
@@ -269,6 +270,7 @@ pub(crate) fn load_with_policy(
         base: base.clone(),
         allow_file,
         resources: HashMap::new(),
+        clean: HashSet::new(),
         encoded_total: 0,
         node_choice: HashMap::new(),
         viewport,
@@ -293,6 +295,18 @@ impl PageImages {
     /// Records the result for `url` without any request: the response body of an image document
     /// (decoded by the caller under [`decode_limits`]; `None` when it did not decode, which is
     /// remembered like any failure). Counted in the page budgets.
+    pub(crate) fn canvas_source(
+        &self,
+        id: NodeId,
+        origin: &Origin,
+    ) -> Option<(Arc<DecodedImage>, bool)> {
+        let c = self.node_choice.get(&id)?;
+        let clean = c.url.scheme() == "data"
+            || (origin.same_origin(&Origin::of(&self.document_url))
+                && self.clean.contains(&(c.url.clone(), c.cors)));
+        Some((self.by_node.get(&id)?.image.clone()?, clean))
+    }
+
     fn seed(&mut self, url: Url, image: Option<Arc<DecodedImage>>) {
         match &image {
             Some(i) => {
@@ -444,7 +458,7 @@ impl PageImages {
         let url = result.url;
         let mut image = None;
         match result.outcome {
-            ImageOutcome::Decoded(decoded) => {
+            ImageOutcome::Decoded(decoded, clean) => {
                 // The workers ran in parallel, so the budgets are checked again here.
                 if self.encoded_total <= limits::MAX_SUBRESOURCE_TOTAL_BYTES
                     && self.stats.decoded_bytes.saturating_add(decoded.byte_len())
@@ -452,6 +466,9 @@ impl PageImages {
                 {
                     self.stats.decoded += 1;
                     self.stats.decoded_bytes += decoded.byte_len();
+                    if clean {
+                        self.clean.insert(key.clone());
+                    }
                     image = Some(Arc::new(decoded));
                 }
             }
@@ -771,7 +788,18 @@ fn fetch_image(
         return (encoded, ImageOutcome::Failed);
     }
     match lode_image::decode(&body, decode) {
-        Ok(image) => (encoded, ImageOutcome::Decoded(image)),
+        Ok(image) => {
+            // A successful CORS request has already passed lode-net's checks.
+            // For no-cors require the entire redirected chain to be same-origin.
+            let origin = Origin::of(document_url);
+            let clean = cors.is_cors()
+                || response
+                    .chain
+                    .iter()
+                    .chain([&response.url])
+                    .all(|u| origin.same_origin(&Origin::of(u)));
+            (encoded, ImageOutcome::Decoded(image, clean))
+        }
         Err(_) => (encoded, ImageOutcome::Failed),
     }
 }

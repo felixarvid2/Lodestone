@@ -1,0 +1,215 @@
+// Canvas state belongs to the JS context. The DOM owns the bitmap, taint
+// state and dimension revision. Path coordinates are frozen when added.
+(function(meta,valid,paint,pixels){
+    "use strict";
+    const def=Object.defineProperty, bind=f=>Function.call.bind(f), stringify=JSON.stringify;
+    const E=DOMException,T=TypeError, str=String, finite=Number.isFinite, pi=Math.PI;
+    const get=bind(WeakMap.prototype.get),set=bind(WeakMap.prototype.set);
+    const contexts=new WeakMap(),states=new WeakMap(),gradients=new WeakMap(),key={};
+    const Clamped=Uint8ClampedArray, CP=HTMLCanvasElement.prototype;
+    function fail(name){throw new E(name,name)}
+    const quota=()=>fail("QuotaExceededError");
+    function dimensions(w,h){
+        if(w===0||h===0)fail("IndexSizeError");
+        if(w>16384||h>16384||w*h>33554432)quota();
+    }
+    class ImageData{
+        constructor(a,b,c){
+            let width,height,data;
+            if(a instanceof Clamped){width=b>>>0;height=c===undefined?a.length/4/width:c>>>0;data=a}
+            else {width=a>>>0;height=b>>>0}
+            dimensions(width,height);
+            if(!Number.isInteger(height)||data&&data.length!==width*height*4)fail("IndexSizeError");
+            def(this,"width",{value:width});def(this,"height",{value:height});
+            def(this,"data",{value:data??new Clamped(width*height*4)});
+        }
+    }
+    function defaults(){
+        return {fillStyle:"#000000",strokeStyle:"#000000",lineWidth:1,lineCap:"butt",lineJoin:"miter",miterLimit:10,
+            lineDashOffset:0,dash:[],globalAlpha:1,globalCompositeOperation:"source-over",font:"10px sans-serif",
+            textAlign:"start",textBaseline:"alphabetic",matrix:[1,0,0,1,0,0],clips:[]};
+    }
+    function state(o){
+        const s=get(states,o);if(!s)throw new T("Illegal invocation");
+        const epoch=meta(s.el)[2];
+        if(epoch!==s.epoch){s.epoch=epoch;s.d=defaults();s.stack=[];s.path=[];s.at=s.first=null}
+        return s;
+    }
+    class CanvasGradient{
+        constructor(k,args,matrix){
+            if(k!==key)throw new T("Illegal constructor");
+            set(gradients,this,{args,matrix,stops:[]});
+        }
+        addColorStop(n,value){
+            n=+n;value=str(value);
+            if(!(n>=0&&n<=1))fail("IndexSizeError");
+            if(!valid(value))fail("SyntaxError");
+            const stops=get(gradients,this).stops;
+            if(stops.length>=256)quota();
+            stops.push([n,value]);stops.sort((a,b)=>a[0]-b[0]);
+        }
+    }
+    function point(m,x,y){return [m[0]*x+m[2]*y+m[4],m[1]*x+m[3]*y+m[5]]}
+    function add(s,op,...p){
+        if(s.path.length>=8192)quota();
+        if(!p.every(finite))return;
+        const cmd=[op];for(let i=0;i<p.length;i+=2)cmd.push(...point(s.d.matrix,p[i],p[i+1]));
+        s.path.push(cmd);
+        if(op===4)s.at=s.first;
+        else {s.at=p.slice(-2);if(!op)s.first=s.at}
+    }
+    function rect(s,x,y,w,h){
+        add(s,0,x,y);add(s,1,x+w,y);add(s,1,x+w,y+h);add(s,1,x,y+h);add(s,4);
+    }
+    function ellipse(s,x,y,rx,ry,angle,start,end,ccw){
+        if(rx<0||ry<0)fail("IndexSizeError");
+        if(![x,y,rx,ry,angle,start,end].every(finite))return;
+        const tau=2*pi, c=Math.cos(angle),sn=Math.sin(angle);
+        let delta=end-start;
+        if(ccw)delta=delta<=-tau?-tau:delta>0?(delta%tau-tau)%tau:delta;
+        else delta=delta>=tau?tau:delta<0?(delta%tau+tau)%tau:delta;
+        const count=Math.min(512,Math.max(1,Math.ceil(Math.abs(delta)*Math.sqrt(Math.max(rx,ry,1)*2))));
+        for(let i=0;i<=count;i++){
+            const t=start+delta*i/count,a=rx*Math.cos(t),b=ry*Math.sin(t);
+            add(s,s.at?1:0,x+c*a-sn*b,y+sn*a+c*b);
+        }
+    }
+    function draw(s,op,path,rule,more={},source){
+        const d=s.d,style=op==="stroke"?d.strokeStyle:d.fillStyle;
+        paint(s.el,stringify({op,path,rule,style:get(gradients,style)??style,matrix:d.matrix,clips:d.clips,
+            lineWidth:d.lineWidth,lineDashOffset:d.lineDashOffset,dash:d.dash,lineCap:d.lineCap,lineJoin:d.lineJoin,
+            miterLimit:d.miterLimit,alpha:d.globalAlpha,...more}),source);
+    }
+    function rectangle(o,op,x,y,w,h){
+        const s=state(o),temp={d:s.d,path:[]};
+        rect(temp,+x,+y,+w,+h);draw(s,op,temp.path);
+    }
+    function text(s,value,x,y,op){
+        const d=s.d,font=d.font,match=font.match(/([\d.]+)px\s+(.+)/i);
+        const info={text:str(value),size:match?+match[1]:10,family:match?match[2].replace(/['"]/g,""):"sans-serif",
+            bold:/bold|[6-9]00/.test(font),italic:/italic|oblique/.test(font)};
+        const width=paint(s.el,stringify({...info,op:"measure"}));
+        if(op==="measure")return {width};
+        if(d.textAlign==="center")x-=width/2;
+        if(d.textAlign==="right"||d.textAlign==="end")x-=width;
+        if(d.textBaseline==="top")y+=info.size*.8;
+        if(d.textBaseline==="middle")y+=info.size*.3;
+        if(d.textBaseline==="bottom")y-=info.size*.2;
+        draw(s,op,[],null,{...info,x,y});
+    }
+    class CanvasRenderingContext2D{
+        constructor(k,el){if(k!==key)throw new T("Illegal constructor");set(states,this,{el})}
+        get canvas(){return state(this).el}
+        save(){const s=state(this);if(s.stack.length>=64)quota();s.stack.push({...s.d})}
+        restore(){const s=state(this);if(s.stack.length)s.d=s.stack.pop()}
+        beginPath(){const s=state(this);s.path=[];s.at=s.first=null}
+        moveTo(x,y){add(state(this),0,+x,+y)}
+        lineTo(x,y){const s=state(this);add(s,s.at?1:0,+x,+y)}
+        quadraticCurveTo(a,b,x,y){const s=state(this);if(!s.at)add(s,0,+a,+b);add(s,2,+a,+b,+x,+y)}
+        bezierCurveTo(a,b,c,d,x,y){const s=state(this);if(!s.at)add(s,0,+a,+b);add(s,3,+a,+b,+c,+d,+x,+y)}
+        closePath(){const s=state(this);if(s.at)add(s,4)}
+        rect(x,y,w,h){rect(state(this),+x,+y,+w,+h)}
+        arc(x,y,r,a,b,ccw=false){ellipse(state(this),+x,+y,+r,+r,0,+a,+b,ccw)}
+        ellipse(x,y,rx,ry,angle,a,b,ccw=false){ellipse(state(this),+x,+y,+rx,+ry,+angle,+a,+b,ccw)}
+        arcTo(x,y,x2,y2,r){
+            const s=state(this);
+            x=+x;y=+y;r=+r;
+            if(r<0)fail("IndexSizeError");
+            if(!s.at){add(s,0,x,y);return}
+            let a=s.at[0]-x,b=s.at[1]-y,c=x2-x,d=y2-y;
+            const p=Math.hypot(a,b),q=Math.hypot(c,d);
+            if(!p||!q||!r||Math.abs(a*d-b*c)<1e-8){add(s,1,x,y);return}
+            a/=p;b/=p;c/=q;d/=q;
+            const half=Math.acos(Math.max(-1,Math.min(1,a*c+b*d)))/2;
+            const t=r/Math.tan(half),k=r/Math.sin(half)/Math.hypot(a+c,b+d);
+            const u=(a+c)*k,v=(b+d)*k;
+            ellipse(s,x+u,y+v,r,r,0,Math.atan2(b*t-v,a*t-u),Math.atan2(d*t-v,c*t-u),a*d-b*c>0);
+        }
+        roundRect(x,y,w,h,radii=0){
+            const list=Array.isArray(radii)?radii:[radii];
+            if(!list.length||list.length>4||list.some(r=>+r<0))throw new RangeError("Invalid radius");
+            let [a,b=a,c=a,d=b]=list.map(Number);
+            const k=Math.min(1,Math.abs(w)/Math.max(a+b,c+d),Math.abs(h)/Math.max(a+d,b+c));
+            a*=k;b*=k;c*=k;d*=k;
+            this.moveTo(x+a,y);this.arcTo(x+w,y,x+w,y+h,b);this.arcTo(x+w,y+h,x,y+h,c);
+            this.arcTo(x,y+h,x,y,d);this.arcTo(x,y,x+w,y,a);this.closePath();
+        }
+        fill(rule="nonzero"){const s=state(this);draw(s,"fill",s.path,rule)}
+        stroke(){const s=state(this);draw(s,"stroke",s.path)}
+        clip(rule="nonzero"){
+            const s=state(this);
+            if(s.d.clips.length>=32)quota();
+            s.d.clips=s.d.clips.concat([[s.path.slice(),rule]]);
+        }
+        fillRect(x,y,w,h){rectangle(this,"fill",x,y,w,h)}
+        strokeRect(x,y,w,h){rectangle(this,"stroke",x,y,w,h)}
+        clearRect(x,y,w,h){rectangle(this,"clear",x,y,w,h)}
+        getLineDash(){return state(this).d.dash.slice()}
+        setLineDash(values){
+            let dash=[];for(const v of values){if(dash.length>=256)quota();if(+v<0||!finite(+v))return;dash.push(+v)}
+            if(dash.length%2)dash=dash.concat(dash);
+            if(dash.length>256)quota();
+            state(this).d.dash=dash;
+        }
+        createLinearGradient(x,y,a,b){return new CanvasGradient(key,[+x,+y,+a,+b],state(this).d.matrix)}
+        createRadialGradient(x,y,r,a,b,t){
+            if(r<0||t<0)fail("IndexSizeError");
+            return new CanvasGradient(key,[+x,+y,+r,+a,+b,+t],state(this).d.matrix);
+        }
+        transform(a,b,c,d,e,f){
+            const s=state(this),[i,j,k,l,m,n]=s.d.matrix;
+            this.setTransform(i*a+k*b,j*a+l*b,i*c+k*d,j*c+l*d,i*e+k*f+m,j*e+l*f+n);
+        }
+        setTransform(a=1,b=0,c=0,d=1,e=0,f=0){
+            if(typeof a==="object")({a=1,b=0,c=0,d=1,e=0,f=0}=a);
+            const m=[+a,+b,+c,+d,+e,+f];if(m.every(finite))state(this).d.matrix=m;
+        }
+        getTransform(){const [a,b,c,d,e,f]=state(this).d.matrix;return {a,b,c,d,e,f}}
+        resetTransform(){this.setTransform()}
+        translate(x,y){this.transform(1,0,0,1,x,y)}
+        scale(x,y){this.transform(x,0,0,y,0,0)}
+        rotate(t){const c=Math.cos(t),s=Math.sin(t);this.transform(c,s,-s,c,0,0)}
+        fillText(value,x,y){text(state(this),value,+x,+y,"fill")}
+        strokeText(value,x,y){text(state(this),value,+x,+y,"stroke")}
+        measureText(value){return text(state(this),value,0,0,"measure")}
+        drawImage(image,...args){
+            if(![2,4,8].includes(args.length))throw new T("Expected 3, 5 or 9 arguments");
+            draw(state(this),"image",[],null,{image:args.map(Number)},image);
+        }
+        createImageData(w,h){return w instanceof ImageData?new ImageData(w.width,w.height):new ImageData(Math.abs(w),Math.abs(h))}
+        getImageData(x,y,w,h){
+            x|=0;y|=0;w|=0;h|=0;
+            if(w<0){x+=w;w=-w}if(h<0){y+=h;h=-h}
+            dimensions(w,h);
+            return new ImageData(pixels(this.canvas,x,y,w,h),w,h);
+        }
+        putImageData(data,x,y){
+            if(!(data instanceof ImageData))throw new T("Expected ImageData");
+            pixels(this.canvas,x|0,y|0,data.width,data.height,data.data);
+        }
+    }
+    const options={lineCap:["butt","round","square"],lineJoin:["miter","bevel","round"],
+        globalCompositeOperation:["source-over"],textAlign:["start","end","left","right","center"],
+        textBaseline:["top","middle","bottom","alphabetic","hanging","ideographic"]};
+    for(const name of ["fillStyle","strokeStyle","font","globalAlpha","lineWidth","miterLimit","lineDashOffset",...Object.keys(options)])
+        def(CanvasRenderingContext2D.prototype,name,{configurable:true,get(){return state(this).d[name]},set(value){
+            if(options[name]){if(!options[name].includes(value))return}
+            else if(name==="font"){value=str(value);if(value.length>1024||!/[\d]px\s+/i.test(value))return}
+            else if(name.endsWith("Style")){if(!get(gradients,value)&&!valid(value))return}
+            else {
+                value=+value;
+                if(!finite(value)||(name==="globalAlpha"?(value<0||value>1):name!=="lineDashOffset"&&value<=0))return;
+            }
+            state(this).d[name]=value;
+        }});
+    for(const [k,i] of [["width",0],["height",1]])
+        def(CP,k,{configurable:true,get(){return meta(this)[i]},set(n){this.setAttribute(k,n>>>0)}});
+    def(CP,"getContext",{value:function(type){
+        if(type!=="2d")return null;
+        if(!get(contexts,this))set(contexts,this,new CanvasRenderingContext2D(key,this));
+        return get(contexts,this);
+    },writable:true,configurable:true});
+    def(CP,"toDataURL",{value:function(){return pixels(this)},writable:true,configurable:true});
+    for(const ctor of [CanvasRenderingContext2D,ImageData,CanvasGradient])
+        def(globalThis,ctor.name,{value:ctor,configurable:true,writable:true});
+})

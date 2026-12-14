@@ -1024,3 +1024,52 @@ fn buffered_response_stream_locks_and_clones_independently() {
         assert_eq!(result, ["TypeError true true true 1/2/255 null"]);
     });
 }
+
+#[test]
+fn canvas_taint_follows_no_cors_redirects_and_copies() {
+    big_stack(|| {
+        let mock = Arc::new(MockFetcher::new());
+        mock.respond(
+            PAGE,
+            200,
+            &[("Content-Type", "text/html")],
+            br#"
+            <img id=a src="https://a.test/a"><img id=b src="https://b.test/b">
+            <img id=c src="https://b.test/c" crossorigin><img id=d src="https://a.test/redir">"#,
+        );
+        let img = lode_paint::encode_png_rgba(1, 1, &[10, 20, 30, 255]);
+        for url in ["https://a.test/a", "https://b.test/b", "https://b.test/c"] {
+            mock.respond(url, 200, &[("Content-Type", "image/png"), ORIGIN], &img);
+        }
+        mock.respond(
+            "https://a.test/redir",
+            302,
+            &[("Location", "https://b.test/b")],
+            &[],
+        );
+        let mut v = view(mock, None);
+        let end = Instant::now() + Duration::from_secs(5);
+        while v.pending_subresources() > 0 && Instant::now() < end {
+            v.pump(Instant::now());
+            std::thread::sleep(Duration::from_millis(1))
+        }
+        let result = run(
+            &mut v,
+            r#"
+            const a=document.createElement('canvas'),b=document.createElement('canvas'),ctx=a.getContext('2d'),other=b.getContext('2d');
+            const out=[];
+            for(const id of ['a','b','c','d']){
+                a.width=b.width=2;
+                ctx.drawImage(document.getElementById(id),0,0);other.drawImage(a,0,0);
+                try{out.push(other.getImageData(0,0,1,1).data[0])}catch(e){out.push(e.name)}
+                try{a.toDataURL()}catch(e){out.push(e.name)}
+            }
+            console.log(out.join());
+        "#,
+        );
+        assert_eq!(
+            result,
+            ["10,SecurityError,SecurityError,10,SecurityError,SecurityError"]
+        );
+    });
+}

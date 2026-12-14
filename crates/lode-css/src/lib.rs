@@ -4188,3 +4188,11 @@ impl Default for Viewport {
         }
     }
 }
+
+/// Canvas uses the same colour grammar as CSS declarations.
+pub fn canvas_color(text: &str) -> Option<Color> {
+    if text.len() > 1024 {
+        return None;
+    }
+    values::parse_single_color(&tokenizer::tokenize(text)).map(|c| c.resolve(Color::BLACK, false))
+}

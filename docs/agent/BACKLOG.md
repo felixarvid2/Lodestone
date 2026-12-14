@@ -2759,7 +2759,7 @@ transitions and animations are left out on purpose: they change the cascade and 
   `TextDecoderStream`, `Blob.stream()` and `Response.body` from the already buffered body.
   Incremental download is a core task in part 17: do not fake it, document it. Caps on queued
   bytes. Tests in `lode-js`.
-- [ ] (claimed: claude) Canvas 2D: `<canvas>` with `width` / `height` (300×150 by default) as a
+- [x] (claimed: claude) Canvas 2D: `<canvas>` with `width` / `height` (300×150 by default) as a
   replaced element that paints its bitmap, and `getContext("2d")`:
   - the state stack, transforms, rectangle operations;
   - paths (`moveTo`, `lineTo`, Bézier and quadratic curves, `arc`, `arcTo`, `ellipse`, `rect`,

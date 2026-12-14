@@ -143,6 +143,7 @@ impl BoxNode {
             Some(BoxExtra::Replaced(r)) => Some(r.clone()),
             Some(BoxExtra::Decor(m)) => Some(ReplacedContent {
                 image: None,
+                canvas_size: None,
                 control: Some(*m),
                 density: 1.0,
             }),
@@ -254,6 +255,21 @@ pub(crate) fn build_root(
     if style.display == Display::None {
         return None;
     }
+    let mut with_canvases = None;
+    for (id, canvas) in doc.canvases() {
+        if doc.is_inclusive_ancestor(root, id)
+            && let Some(image) = lode_image::DecodedImage::from_premultiplied(
+                canvas.width,
+                canvas.height,
+                canvas.pixels.clone(),
+            )
+        {
+            with_canvases
+                .get_or_insert_with(|| images.clone())
+                .insert(id, Arc::new(image).into());
+        }
+    }
+    let images = with_canvases.as_ref().unwrap_or(images);
     let builder = Builder {
         doc,
         styles,
@@ -509,7 +525,12 @@ impl Builder<'_> {
         // An `<img>`, a checkbox / radio button, `progress`, `meter`, `range` or `color` input
         // is a replaced element: no children, no `::before` / `::after`.
         let mark = self.check_mark(el);
-        if mark.is_some() || self.doc.element(el).is_some_and(|e| e.name == "img") {
+        if mark.is_some()
+            || self
+                .doc
+                .element(el)
+                .is_some_and(|e| matches!(e.name.as_str(), "img" | "canvas"))
+        {
             let entry = self.images.get(&el);
             if mark.is_none()
                 && entry.is_none()
@@ -527,6 +548,10 @@ impl Builder<'_> {
                     // `image-orientation: none` shows the pixels (and the size) as stored in
                     // the file; `from-image` (initial) the upright ones.
                     image: entry.and_then(|e| e.image_for(style.image_orientation)),
+                    canvas_size: self
+                        .doc
+                        .is_element(el, "canvas")
+                        .then(|| self.doc.canvas_size(el)),
                     control: mark,
                     density: entry.map_or(1.0, |e| crate::replaced::sane_density(e.density)),
                 }))),
@@ -1257,7 +1282,7 @@ impl Builder<'_> {
             }
             // A replaced element is an atomic inline.
             Display::Inline
-                if e.name == "img"
+                if matches!(e.name.as_str(), "img" | "canvas")
                     || (e.namespace == lode_dom::Namespace::Html
                         && matches!(
                             e.name.as_str(),
@@ -1754,6 +1779,7 @@ impl Builder<'_> {
             && !matches!(
                 e.name.as_str(),
                 "img"
+                    | "canvas"
                     | "input"
                     | "textarea"
                     | "select"

@@ -273,3 +273,25 @@ fn stream_cancel_error_limits_and_encoding() {
     })().catch(e=>globalThis.asyncResult=e.name+":"+e.message);"###,
     );
 }
+
+#[test]
+fn canvas_paths_pixels_and_limits() {
+    check(
+        r###"
+    let el=d.createElement("canvas"), c=el.getContext("2d");
+    ok(c===el.getContext("2d") && el.width===300 && el.height===150,"defaults");
+    let alpha=(x,y)=>c.getImageData(x,y,1,1).data[3];
+    c.beginPath();c.rect(0,0,20,20);c.rect(5,5,10,10);c.fill("evenodd");
+    ok(alpha(1,1)===255 && !alpha(8,8),"hole");
+    c.beginPath();c.arc(60,20,12,0,Math.PI*2);c.fill();
+    ok(alpha(60,20)===255 && !alpha(60,35),"arc");
+    c.beginPath();c.moveTo(10,60);c.bezierCurveTo(20,60,30,60,40,60);
+    c.quadraticCurveTo(60,60,80,60);c.setLineDash([10,10]);c.lineWidth=4;c.stroke();
+    ok(alpha(15,60)===255 && !alpha(25,60),"dashes");
+    throws("IndexSizeError",()=>c.arc(0,0,-1,0,Math.PI));
+    throws("QuotaExceededError",()=>c.getImageData(0,0,16384,16384));
+    throws("QuotaExceededError",()=>{for(let i=0;i<65;i++)c.save()});
+    el.height=150;ok(!alpha(1,1) && c.getLineDash().length===0,"reset");
+    "###,
+    );
+}

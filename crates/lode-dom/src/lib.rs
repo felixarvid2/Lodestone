@@ -11,6 +11,7 @@
 //! and MathML namespaces keep the case the parser adjusted them to, and their
 //! attributes may carry a namespace prefix (`xlink`, `xml`, `xmlns`).
 
+pub mod canvas;
 pub mod custom;
 mod layers;
 pub use layers::Layer;
@@ -301,6 +302,9 @@ pub enum Mutation {
     Sheets {
         node: NodeId,
     },
+    Canvas {
+        node: NodeId,
+    },
     TopLayer {
         node: NodeId,
     },
@@ -370,6 +374,8 @@ pub struct Document {
     prune_at: usize,
     /// Counted pins, see [`Document::pin`].
     pins: HashMap<NodeId, u32>,
+    canvases: HashMap<NodeId, canvas::Canvas>,
+    canvas_epochs: HashMap<NodeId, u32>,
     layers: Vec<(NodeId, Layer)>,
     custom: Option<Box<custom::Registry>>,
     positions: positions::Positions,
@@ -407,6 +413,8 @@ impl Document {
             candidates: Vec::new(),
             prune_at: MIN_CANDIDATE_PRUNE,
             pins: HashMap::new(),
+            canvases: HashMap::new(),
+            canvas_epochs: HashMap::new(),
             layers: vec![],
             custom: None,
             positions: Default::default(),
@@ -742,6 +750,8 @@ impl Document {
     fn free_component(&mut self, root: NodeId) -> usize {
         let ids: Vec<NodeId> = self.descendants(root).collect();
         for &id in &ids {
+            self.canvases.remove(&id);
+            self.canvas_epochs.remove(&id);
             self.forget_upgrade(id);
             let n = &mut self.nodes[id.index()];
             n.data = NodeData::Comment(String::new());
@@ -819,6 +829,9 @@ impl Document {
         {
             self.set_layer(*node, None);
         }
+        if let Mutation::Attribute { node, name } = &m {
+            self.reset_canvas(*node, name)
+        }
         self.react(&m, old);
         self.observe_change(&m, old, previous, next);
         if !self.log.enabled || self.log.overflowed {
@@ -873,6 +886,9 @@ impl Document {
         {
             if a.value == value {
                 // A same-value write is observable but needs no restyle.
+                if let Mutation::Attribute { name, .. } = &change {
+                    self.reset_canvas(id, name)
+                }
                 self.react(&change, Some(&value));
                 self.observe_change(&change, Some(&value), None, None);
                 return true;

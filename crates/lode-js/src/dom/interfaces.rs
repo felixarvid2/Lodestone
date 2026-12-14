@@ -96,6 +96,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         Some(&html_element),
         super::scripts::members,
     )?;
+    let canvas = define(ctx, "HTMLCanvasElement", Some(&html_element), |_| {})?;
     let dialog = define(ctx, "HTMLDialogElement", Some(&html_element), |_| {})?;
     let style_element = define(ctx, "HTMLStyleElement", Some(&html_element), |_| {})?;
     let link = define(
@@ -186,6 +187,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         link: link.proto,
         style_element: style_element.proto,
         dialog: dialog.proto,
+        canvas: canvas.proto,
         iframe: iframe.proto,
         text: text.proto,
         comment: comment.proto,
