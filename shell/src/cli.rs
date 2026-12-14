@@ -31,7 +31,8 @@ Options:
                   Run scripts on a dedicated 256 MiB stack (off by default).
                   Console messages and errors go to stderr. Use trusted pages only.
   --wait <ms>     With --enable-javascript and --png, wait up to this many
-                  milliseconds for timers, frames and pending loads. By default
+                  milliseconds for timers, frames and pending loads. With
+                  --allow-network, listen for replies for the full interval. By default
                   process only work already due before taking the snapshot.
   --system-fonts  Match font-family names against the system's fonts (output then
                   depends on the machine; the default uses only the bundled fonts)

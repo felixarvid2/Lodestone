@@ -138,6 +138,15 @@ fn serve(connections: usize) -> (u16, std::thread::JoinHandle<Vec<String>>) {
             let request = String::from_utf8_lossy(&buf[..n]).to_string();
             let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
             let (status, headers, body) = match path.as_str() {
+                "/fetch" => (
+                    "200 OK",
+                    "Content-Type: text/html\r\n",
+                    "<!DOCTYPE html><script>fetch('/slow').then(r=>r.text()).then(t=>console.log(t))</script>",
+                ),
+                "/slow" => {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    ("200 OK", "Content-Type: text/plain\r\n", "delayed reply")
+                }
                 "/old" => ("302 Found", "Location: /new\r\n", ""),
                 "/new" => (
                     "200 OK",
@@ -210,6 +219,28 @@ fn allow_network_loads_an_http_page_through_a_redirect() {
     let bytes = std::fs::read(&path).unwrap();
     let _ = std::fs::remove_file(&path);
     assert_eq!(png_size(&bytes), (800, 600));
+}
+
+#[test]
+fn wait_keeps_listening_for_script_fetches_after_load_finished() {
+    let (port, server) = serve(2);
+    let path = temp_png("delayed");
+    let out = shell(&[
+        "--allow-network",
+        "--enable-javascript",
+        "--wait",
+        "1000",
+        "--png",
+        path.to_str().unwrap(),
+        &format!("http://127.0.0.1:{port}/fetch"),
+    ]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    let _ = std::fs::remove_file(&path);
+    assert!(
+        out.status.success() && err.contains("console.log: delayed reply"),
+        "{err}"
+    );
+    assert_eq!(server.join().unwrap(), ["/fetch", "/slow"]);
 }
 
 #[test]

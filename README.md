@@ -95,7 +95,8 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   classic `<script>` elements run while the page is parsed (Boa, `lode-js`; the view needs a thread with a
   64 MiB or larger stack) and `noscript` contents are raw text (`ParserOptions::scripting`).
   With scripting enabled, the window wakes for timers and animation frames without input.
-  For PNGs, `--wait 500` waits up to 500 ms for scheduled work and returns early when idle.
+  For PNGs, `--wait 500` waits up to 500 ms for scheduled work. With `--allow-network`
+  the shell listens for Fetch and XHR replies for the full interval. Offline it exits early when idle.
   Without `--wait`, snapshots drain only work already due, with a 100 ms limit on repeated pumps.
   Scripts can read and write `innerHTML` and `outerHTML`, insert adjacent nodes, and parse separate
   inert HTML documents with `DOMParser` (16 KiB of HTML per call). Scripts parsed from HTML fragments stay inert.

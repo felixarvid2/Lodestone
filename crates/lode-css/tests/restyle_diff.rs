@@ -1045,3 +1045,28 @@ fn writes_never_leave_a_stale_origin() {
     assert!(c2.origin().is_none());
     assert_ne!(c2, reference);
 }
+
+/// Seed 499, iteration 18602. A second visit used the previous computed root
+/// size to resolve the root's own rem declarations.
+#[test]
+fn revisiting_the_root_keeps_rem_lengths_stable() {
+    for size in ["2em", "2rem"] {
+        let mut t = Small::new(
+            &format!("html {{font-size:{size}; vertical-align:2.5rem}} div {{width:1rem}}"),
+            vec![],
+            vec![],
+        );
+        let root = t.doc.document_element().unwrap();
+        let initial = t.shared(root);
+        t.doc.set_attribute(root, "id", "unrelated");
+        assert!(t.restyle().changes.is_empty());
+        assert!(SharedStyle::ptr_eq(&initial, &t.shared(root)));
+
+        // A genuine change to the root size must still invalidate all rem users.
+        t.doc.set_attribute(root, "style", "font-size:16px");
+        let batch = t.doc.take_mutations();
+        let roots = roots_from_mutations(&t.doc, &batch).unwrap();
+        let sheets = [user_agent_stylesheet(), &t.sheet];
+        assert!(restyle(&t.doc, &sheets, VP, &mut t.styled, &roots).is_none());
+    }
+}
