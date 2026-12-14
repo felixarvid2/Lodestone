@@ -587,7 +587,7 @@ fn containers_with_breaks_and_atomic_inlines_are_reused_whole() {
                 5 => {
                     // The break inside the tag goes.
                     let br = d.elements_by_tag("br")[17];
-                    _ = d.detach(br);
+                    d.detach(br);
                 }
                 _ => {
                     let br = d.create_element("br");
