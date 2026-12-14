@@ -846,9 +846,9 @@ e534461 (the code before is the previous entry's):
 
 | Measurement | total, before | after | `build_root`, before | after | `Builder::reused`, before | after |
 |---|---|---|---|---|---|---|
-| `measure_one_edit_in_a_nested_page` | 57.74M | 55.00M | 10.46M | 7.77M | 7.12M | 5.43M |
-| `measure_one_edit_in_a_page_with_inline_elements` | 139.29M | 127.74M | 34.66M | 23.30M | 24.85M | 16.65M |
-| `measure_one_edit_in_a_mixed_inline_page` | 1 342.47M | 1 324.78M | 65.38M | 50.19M | 38.77M | 26.73M |
+| `measure_one_edit_in_a_nested_page` | 57.74M | 54.89M | 10.46M | 7.77M | 7.12M | 5.43M |
+| `measure_one_edit_in_a_page_with_inline_elements` | 139.29M | 127.76M | 34.66M | 23.30M | 24.85M | 16.65M |
+| `measure_one_edit_in_a_mixed_inline_page` | 1 342.47M | 1 324.48M | 65.38M | 49.15M | 38.77M | 26.72M |
 
 The nested page is now below its 57.37 million before the general walk. The measurement pages
 have no `<br>`, so the numbers are the walk changes alone; a block with `<br>` is still laid out
@@ -862,9 +862,11 @@ block, two `<br>` in place of an empty inline box (as many items, the same text)
 budget spent on line breaks. Mutations (each check removed in turn, `cargo test -p lode-layout
 --lib box_reuse`): removing the line-break item check, the keep-time `LineBreak` arm, the
 counter checks, the `display` check or the budget charge of a `<br>` makes a test fail, and so
-does dropping the empty-element term that now comes last. Kept as guards: the namespace check
-(box generation gives an SVG `br` with `display: inline` a line break too, so only the count of
-the refusal test notices), `br` in `plain_inline`'s list (the walk handles `<br>` before it),
+does dropping the empty-element term that now comes last. Removing the namespace check makes the
+SVG `br` test fail on its count only: box generation gives an SVG `br` with `display: inline` a
+line break too, so the check is a conservative refusal. Kept as guards: `br` in
+`plain_inline`'s list (a `<br>` that `plain_br` refuses for a counter property reaches it, and
+the counter checks there refuse it too),
 the `<br>`'s test for a spent budget (the next box or inline element of the subtree tests it
 too, so at most one block's items are checked past the budget) and emptying the list of open
 inline elements at the start of a block's walk (a walk that fails ends the check of the whole
@@ -872,7 +874,8 @@ subtree, and one that succeeds leaves the list empty). The walk changes remove n
 mutations of the previous entry still apply. `lode-fuzz relayout` documents now hold `<br>` (with the sheet's classes, `clr` among
 them) inside and between inline elements, and its edits pick `<br>` elements too. The 21 demo
 pages and the hello fixture (44 PNGs, `--png` and `--full-page --png`) render byte-identically;
-`lode-fuzz relayout --iterations 3000` passes for seeds 1, 2, 3, 7 and 11.
+`lode-fuzz relayout --iterations 3000` passes for seeds 1, 2, 3, 7 and 11, and with debug
+assertions (the box comparison on) 300 iterations for seeds 1 and 7.
 
 ## Commands
 
