@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Rejects an agent change that touches protected paths or weakens the test suite.
 # Runs in the publish job on a fresh checkout of main with the patch applied (no agent code runs
-# there). Usage: guard.sh <base-sha>
+# there), and in the fix job before Claude or any build sees the patch: tool configuration that
+# Claude Code or Cargo would load (.claude/, .mcp.json, CLAUDE.md, AGENTS.md, .cargo/) is
+# protected at any depth. Usage: guard.sh <base-sha>
 set -euo pipefail
 base="$1"
 fail=0
@@ -18,6 +20,8 @@ fi
 while IFS= read -r -d '' f; do
   case "$f" in
     .github/* | deny.toml | rust-toolchain.toml | LICENSE* | CLAUDE.md | AGENTS.md | \
+      */CLAUDE.md | */AGENTS.md | .claude/* | */.claude/* | .mcp.json | */.mcp.json | \
+      .cargo/* | */.cargo/* | \
       docs/agent/PAUSED | tests/reftests/*.png | crates/lode-html/tests/html5lib/*.dat | \
       tests/wpt/css/* | tests/wpt/fonts/* | tests/wpt/manifest.txt | tests/wpt/COMMIT)
       reject "protected path changed: $f"

@@ -39,11 +39,15 @@ produced nothing does not chain, and the schedule takes over.
    2026-12-12 to 2026-12-14). While it is off, or without an `ANTHROPIC_API_KEY` secret, the
    verdict is `skipped` and the change merges on the guard and CI alone. The review goes into the
    PR body.
-   - **fix** job (read-only, only after `request_changes`): Claude Code (the `ANTHROPIC_API_KEY`,
-     model `CLAUDE_AGENT_MODEL`) applies the agent's patch to the base and fixes the blocking
-     issues, with the review as data in its prompt (`FIX_REVIEW` in `agent.sh`). It runs the same
-     checks as the agent job, with one repair round and 40 minutes. The checks run without the
-     model API keys in their environment.
+   - **fix** job (read-only, only after `request_changes`): applies the agent's patch to the base
+     and runs `guard.sh` on it first. Then Claude Code (`ANTHROPIC_API_KEY`, model
+     `CLAUDE_AGENT_MODEL`) fixes the blocking issues, with the review as data in its prompt
+     (`.github/deepseek/fix.sh`). Claude gets file tools only (`--restricted --safe-mode
+     --strict-mcp-config`: no Bash or other code-running tool, file tools confined to the checkout,
+     project settings, hooks, MCP servers and `CLAUDE.md` files ignored), and nothing is built
+     before or during that step. The checks then build and run the code in a later step that has
+     no key. There is no repair round: if the checks fail, the fix is dropped. This keeps the
+     Anthropic key away from agent-written code.
    - **rereview** job (read-only): reviews the fixed patch again with `review.py`. The PR body gets
      both reviews, and the PR the label `claude-fixed`.
    - The publish job takes the fixed patch only if its checks passed, and then merges only on the
@@ -56,7 +60,8 @@ produced nothing does not chain, and the schedule takes over.
 3. **publish** job (write access, fresh runner; it never runs the agent's code):
    - `.github/deepseek/guard.sh` rejects any change that:
      - touches a protected path (`.github/`, `deny.toml`, `rust-toolchain.toml`, licences,
-       `CLAUDE.md`, `AGENTS.md`, reftest PNGs, the vendored html5lib data);
+       reftest PNGs, the vendored html5lib data, and at any depth `CLAUDE.md`, `AGENTS.md`,
+       `.claude/`, `.mcp.json` and `.cargo/`);
      - removes tests or adds `#[ignore]`;
      - lowers the html5lib or WPT CSS `BASELINE`, drops a previously passing case from
        `tests/wpt/expected-pass.txt` or changes the vendored WPT cases, fonts, manifest or revision;

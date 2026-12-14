@@ -29,6 +29,8 @@ env:
   CARGO_TERM_COLOR: always
   AGENT_MODEL: deepseek/deepseek-v4.1-flash
   CLAUDE_CODE_VERSION: 2.1.337
+  # The fix job needs --restricted and --safe-mode (see .github/deepseek/fix.sh).
+  CLAUDE_CODE_FIX_VERSION: 2.1.346
 
 jobs:
   gate:
@@ -204,9 +206,15 @@ jobs:
           path: ${{ runner.temp }}/review
           retention-days: 14
 
-  # The review found blocking issues: Claude fixes them on top of the agent's change, with the same
-  # read-only access and checks as the agent job, and one repair round. The fixed patch replaces
-  # the agent's only if its checks pass and a fresh review (next job) approves it.
+  # The review found blocking issues: Claude fixes them on top of the agent's change (read-only
+  # job). The Anthropic key must never sit next to code the agent wrote, so:
+  # - the patch is guarded (guard.sh, which also protects Claude Code and Cargo configuration at
+  #   any depth) before anything reads it;
+  # - Claude runs with file tools only (fix.sh: --restricted, no Bash, project settings, hooks,
+  #   MCP servers and CLAUDE.md ignored) and nothing is built before or during its step;
+  # - the checks, which build and run the code, run in a later step without the key.
+  # There is no repair round. The fixed patch replaces the agent's only if its checks pass and a
+  # fresh review (next job) approves it.
   fix:
     needs: [agent, review]
     if: needs.review.outputs.verdict == 'request_changes'
@@ -230,40 +238,44 @@ jobs:
         with:
           name: review
           path: ${{ runner.temp }}/review
+      - name: Copy the tools, apply and guard the agent's change
+        env:
+          BASE_SHA: ${{ needs.agent.outputs.base }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/agent-out-fixed" "$RUNNER_TEMP/agent-tools"
+          cp .github/deepseek/{PROMPT.md,checks.sh,choose.py,guard.sh,fix.sh} "$RUNNER_TEMP/agent-tools/"
+          for f in TASK.txt PR_TITLE.txt PR_BODY.md; do
+            [ ! -f "$RUNNER_TEMP/agent-out/$f" ] || cp "$RUNNER_TEMP/agent-out/$f" "$RUNNER_TEMP/agent-out-fixed/"
+          done
+          git apply --index --binary "$RUNNER_TEMP/agent-out/change.patch"
+          bash "$RUNNER_TEMP/agent-tools/guard.sh" "$BASE_SHA"
+      - name: Install Claude Code
+        run: npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_FIX_VERSION}"
+      - name: Fix the review findings (Claude, file tools only)
+        env:
+          BASE_SHA: ${{ needs.agent.outputs.base }}
+          AGENT_OUT: ${{ runner.temp }}/agent-out-fixed
+          AGENT_TOOLS: ${{ runner.temp }}/agent-tools
+          FIX_REVIEW: ${{ runner.temp }}/review/review.md
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_MODEL: ${{ vars.CLAUDE_AGENT_MODEL || 'claude-sonnet-5-5' }}
+          DISABLE_TELEMETRY: "1"
+          DISABLE_AUTOUPDATER: "1"
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+        run: bash "$RUNNER_TEMP/agent-tools/fix.sh" claude
+      # From here on the agent's code is built and run: no step below has the key.
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
-      - name: Install the toolchain and Claude Code
-        run: |
-          rustup show
-          npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
-      - name: Apply the agent's change and prepare tools
-        run: |
-          mkdir -p "$RUNNER_TEMP/agent-out-fixed" "$RUNNER_TEMP/agent-context" "$RUNNER_TEMP/agent-tools"
-          cp .github/deepseek/{PROMPT.md,checks.sh,agent.sh,choose.py} "$RUNNER_TEMP/agent-tools/"
-          for f in TASK.txt PR_TITLE.txt PR_BODY.md; do
-            [ ! -f "$RUNNER_TEMP/agent-out/$f" ] || cp "$RUNNER_TEMP/agent-out/$f" "$RUNNER_TEMP/agent-out-fixed/"
-          done
-          : > "$RUNNER_TEMP/agent-context/recent-failures.md"
-          git apply --index --binary "$RUNNER_TEMP/agent-out/change.patch"
-      - name: Fix the review findings (Claude)
+      - name: Install the toolchain
+        run: rustup show
+      - name: Check the fixed change
         env:
           BASE_SHA: ${{ needs.agent.outputs.base }}
           AGENT_OUT: ${{ runner.temp }}/agent-out-fixed
-          AGENT_CONTEXT: ${{ runner.temp }}/agent-context
           AGENT_TOOLS: ${{ runner.temp }}/agent-tools
-          FIX_REVIEW: ${{ runner.temp }}/review/review.md
-          AGENT_TIME_LIMIT: 40m
-          AGENT_MAX_TURNS: "150"
-          AGENT_REPAIR_ROUNDS: "1"
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          ANTHROPIC_MODEL: ${{ vars.CLAUDE_AGENT_MODEL || 'claude-sonnet-5-5' }}
-          CLAUDE_CODE_SUBAGENT_MODEL: ${{ vars.CLAUDE_AGENT_MODEL || 'claude-sonnet-5-5' }}
-          DISABLE_TELEMETRY: "1"
-          DISABLE_AUTOUPDATER: "1"
-          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
-        run: bash "$RUNNER_TEMP/agent-tools/agent.sh"
+        run: bash "$RUNNER_TEMP/agent-tools/fix.sh" checks
       - id: result
         if: always()
         run: |
