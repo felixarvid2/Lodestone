@@ -2566,7 +2566,12 @@ part 17 instead of working around it.
   `statusText`, `responseText`, `responseType` (`text`, `json`), `setRequestHeader` (through the
   core's forbidden-header check), `getResponseHeader`/`getAllResponseHeaders` (exposed headers
   only) and `timeout`; synchronous requests refused and documented. Tests with the fake fetcher.
-  Async text and JSON use the Fetch host for request guards, CORS, abort and timeout. Synchronous requests are refused.
+  Async text and JSON use the Fetch host for request guards, CORS, abort and timeout.
+  Download progress reports the single buffered response. Synchronous requests are refused.
+- [ ] (claude session) Add bounded upload and incremental download notifications to the
+  script Fetch host. Account for `XMLHttpRequest.upload` listeners in the core CORS
+  preflight decision before sending anything. Test redirects, cancellation, denied origins
+  and credential modes before exposing these events to script.
 - [x] (after: js-net) The rest of `Storage` on the core's storage trait: `length`, `key()`,
   `clear()`, named property get/set/delete and enumeration, `QuotaExceededError` at the quota, and
   `sessionStorage` per View. Tests, including that two origins never see each other's data.

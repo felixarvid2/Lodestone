@@ -472,7 +472,9 @@ The embedding page must have a web origin. See the [security model](../SECURITY_
 for limits. Streams, file parts and service workers remain unsupported.
 
 `XMLHttpRequest` supports asynchronous text and JSON requests through the same Fetch host.
-It dispatches ready-state changes and completion, failure, timeout and abort events.
+It dispatches `readystatechange` and `ProgressEvent` for `loadstart`, `progress`, `load`,
+`error`, `timeout`, `abort` and `loadend`. A single download progress event reports the
+buffered byte count. A valid positive exposed Content-Length supplies the total.
 `open(method, url, false)` throws `NotSupportedError`. The transport returns a status
 code only, so `statusText` uses a conventional phrase for common codes and otherwise
 an empty string. Bodies are buffered before delivery. No upload progress events are sent.

@@ -9,23 +9,34 @@
     const unlisten = bind(EventTarget.prototype.removeEventListener);
     const append = bind(Headers.prototype.append), header = bind(Headers.prototype.get);
     const each = bind(Headers.prototype.forEach);
-    const read = bind(Response.prototype.text), cancel = bind(Controller.prototype.abort);
+    const cancel = bind(Controller.prototype.abort);
     const signal = bind(Object.getOwnPropertyDescriptor(Controller.prototype,"signal").get);
     const EventCtor = Event, Exception = DOMException, Invalid = TypeError;
     const define = Object.defineProperty, str = String, parse = JSON.parse;
     const timer = setTimeout, clear = clearTimeout, now = performance.now, min = Math.min;
-    const slots = new WeakMap();
+    const slots = new WeakMap(), progress = new WeakMap();
+    const isSafe = Number.isSafeInteger, digits = bind(RegExp.prototype.test);
+    class ProgressEvent extends EventCtor {
+        constructor(type,init={}) {
+            super(type,init);
+            set(progress,this,{lengthComputable:!!init?.lengthComputable,
+                loaded:+(init?.loaded ?? 0),total:+(init?.total ?? 0)});
+        }
+        get lengthComputable() {return get(progress,this).lengthComputable}
+        get loaded() {return get(progress,this).loaded}
+        get total() {return get(progress,this).total}
+    }
     function state(xhr) {
         const s=get(slots,xhr);
         if (!s) throw new Invalid("Illegal invocation");
         return s;
     }
-    function fire(xhr,type) {
-        dispatch(xhr,new EventCtor(type));
+    function fire(xhr,type,loaded=0,total=0) {
+        dispatch(xhr,new ProgressEvent(type,{loaded,total,lengthComputable:total>0}));
     }
     function transition(xhr,s,n) {
         s.ready=n;
-        fire(xhr,"readystatechange");
+        dispatch(xhr,new EventCtor("readystatechange"));
     }
     function invalid() {
         throw new Exception("Invalid request state","InvalidStateError");
@@ -64,7 +75,7 @@
         }
     }
     async function send(xhr,s,active,body) {
-        let response, text;
+        let response, result, total=0;
         try {
             response=await fetch(s.request,{body,credentials:s.credentials?"include":"same-origin",
                 signal:signal(active.controller)});
@@ -72,14 +83,22 @@
             s.incoming=response;
             transition(xhr,s,2);
             if (s.active!==active) return;
-            text=await read(response);
+            const size=header(response.headers,"content-length");
+            if (size!==null && digits(/^[0-9]+$/,size) && isSafe(+size)) total=+size;
+            result=readXHR(response);
         } catch (_) {
             fail(xhr,s,active,"error");
             return;
         }
         if (s.active!==active) return;
+        const {text,loaded}=result;
         s.text=text;
-        transition(xhr,s,3);
+        // The host delivers one bounded buffer, never partial network data.
+        if (loaded) {
+            transition(xhr,s,3);
+            if (s.active!==active) return;
+        }
+        fire(xhr,"progress",loaded,total);
         if (s.active!==active) return;
         if (s.type==="json") {
             try {s.json=parse(text)} catch (_) {s.json=null}
@@ -87,8 +106,8 @@
         clear(active.timer);
         s.active=null;
         transition(xhr,s,4);
-        fire(xhr,"load");
-        fire(xhr,"loadend");
+        fire(xhr,"load",loaded,total);
+        fire(xhr,"loadend",loaded,total);
     }
     class XMLHttpRequest extends EventTarget {
         constructor() {
@@ -179,7 +198,7 @@
         define(proto,names[i],{value:i,enumerable:true});
         define(XMLHttpRequest,names[i],{value:i,enumerable:true});
     }
-    for (const type of ["readystatechange","loadstart","load","error","abort","timeout","loadend"]) {
+    for (const type of ["readystatechange","loadstart","progress","load","error","abort","timeout","loadend"]) {
         define(proto,"on"+type,{enumerable:true,configurable:true,
             get(){return state(this).handlers[type] ?? null},
             set(fn) {
@@ -190,5 +209,6 @@
             }
         });
     }
+    define(globalThis,"ProgressEvent",{value:ProgressEvent,configurable:true,writable:true});
     define(globalThis,"XMLHttpRequest",{value:XMLHttpRequest,configurable:true,writable:true});
 })(fetch, Request, AbortController);
