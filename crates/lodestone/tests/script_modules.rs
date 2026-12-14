@@ -684,3 +684,131 @@ fn stop_cancels_a_pending_graph_and_a_new_graph_still_settles() {
         assert_eq!(v.pending_subresources(), 0);
     });
 }
+
+#[test]
+fn modulepreload_warms_only_the_root_and_leaves_templates_inert() {
+    big_stack(|| {
+        let mock = page(
+            r#"
+            <base href="/assets/">
+            <link rel="alternate MoDuLePrElOaD" href="main.js" as=script onload="console.log('load one')">
+            <link rel=modulepreload href="main.js#fragment" onload="console.log('load two')">
+            <template><link rel=modulepreload href="hidden.js"></template>
+            <link rel=modulepreload href="other.js" media="not all">
+            <link rel=modulepreload href="other.css" type="text/css">
+            <link rel=modulepreload href="file:///tmp/no.js" onerror="console.log('scheme')">
+            "#,
+            "",
+        );
+        js(
+            &mock,
+            "/assets/main.js",
+            "import './dep.js'; console.log('never')",
+        );
+        let events = run(mock.clone());
+        let mut lines = console(&events);
+        lines.sort_unstable();
+        assert_eq!(lines, ["load one", "load two", "scheme"], "{events:?}");
+        assert!(errors(&events).is_empty());
+        assert_eq!(mock.calls().len(), 2);
+        let req = &mock.calls()[1];
+        assert_eq!(req.url.as_str(), "https://a.test/assets/main.js");
+        assert_eq!(req.mode, RequestMode::Cors);
+        assert_eq!(req.destination, Destination::Script);
+    });
+}
+
+#[test]
+fn modulepreload_shares_roots_and_dependencies_with_a_later_import_map() {
+    big_stack(|| {
+        let mock = page(
+            r#"
+            <link rel=modulepreload href="main.js">
+            <link rel=modulepreload href="/lib.js">
+            <script type=importmap>{"imports":{"pkg":"/lib.js"}}</script>
+            <script type=module src="main.js#fragment"></script>
+            <script type=module>import './main.js';</script>"#,
+            "",
+        );
+        js(
+            &mock,
+            "/app/main.js",
+            "import {x} from 'pkg'; console.log(x,import.meta.url)",
+        );
+        js(&mock, "/lib.js", "export const x = 42;");
+        let events = run(mock.clone());
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(
+            console(&events),
+            ["42 https://a.test/app/main.js"],
+            "{events:?}"
+        );
+        assert_eq!(mock.calls().len(), 3);
+    });
+}
+
+#[test]
+fn modulepreload_cannot_weaken_integrity_or_credentialed_cors() {
+    big_stack(|| {
+        let mock = page(
+            &format!(
+                r#"
+            <link rel=modulepreload href="bad.js">
+            <link rel=modulepreload href="https://b.test/cross.js">
+            <script type=module src="bad.js" integrity="{HASH}" onerror="console.log('sri')"></script>
+            <script type=module src="https://b.test/cross.js" crossorigin=use-credentials onerror="console.log('cors')"></script>"#
+            ),
+            "",
+        );
+        js(&mock, "/app/bad.js", "console.log('tampered')");
+        mock.respond(
+            "https://b.test/cross.js",
+            200,
+            &[JS, CORS],
+            b"console.log('private')",
+        );
+        let events = run(mock.clone());
+        assert_eq!(console(&events), ["sri", "cors"], "{events:?}");
+        assert_eq!(mock.calls().len(), 5);
+    });
+}
+
+#[test]
+fn modulepreload_obeys_script_policy_and_rechecks_later_restrictions() {
+    big_stack(|| {
+        let mock = page(
+            r#"
+            <link rel=modulepreload href="https://b.test/blocked.js">
+            <link rel=modulepreload href="allowed.js">
+            <meta http-equiv=Content-Security-Policy content="script-src 'none'">
+            <script type=module src="allowed.js"></script>"#,
+            "script-src 'self'",
+        );
+        js(&mock, "/app/allowed.js", "console.log('never')");
+        let events = run(mock.clone());
+        assert!(console(&events).is_empty(), "{events:?}");
+        assert_eq!(blocked(&events), 2, "{events:?}");
+        assert_eq!(mock.calls().len(), 2);
+        assert_eq!(mock.calls()[1].url.path(), "/app/allowed.js");
+    });
+}
+
+#[test]
+fn modulepreload_failure_is_shared_only_by_a_matching_consumer() {
+    big_stack(|| {
+        let mock = page(
+            &format!(
+                r#"
+            <link rel=modulepreload href="bad.js" integrity="{HASH}" onerror="console.log('hint')">
+            <script type=module src="bad.js" integrity="{HASH}" onerror="console.log('module')"></script>"#
+            ),
+            "",
+        );
+        js(&mock, "/app/bad.js", "console.log('tampered')");
+        let events = run(mock.clone());
+        let mut lines = console(&events);
+        lines.sort_unstable();
+        assert_eq!(lines, ["hint", "module"], "{events:?}");
+        assert_eq!(mock.calls().len(), 2);
+    });
+}

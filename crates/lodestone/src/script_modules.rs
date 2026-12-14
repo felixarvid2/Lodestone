@@ -48,7 +48,7 @@ const MAX_IN_FLIGHT: usize = 16;
 /// The fetch options a graph passes down to every module it fetches (HTML, "descendant script
 /// fetch options"): the root's nonce, credentials mode and referrer policy, and the CSP when the
 /// root was prepared. Integrity only applies to the root.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Options {
     pub(crate) document: Url,
     pub(crate) csp: Csp,
@@ -57,7 +57,18 @@ pub(crate) struct Options {
     pub(crate) referrer_policy: ReferrerPolicy,
 }
 
+/// Hints live outside the executable module map until a request with identical
+/// security and fetch options consumes one. The page caps bound this list.
+struct Preload {
+    key: String,
+    url: String,
+    options: Options,
+    hashes: Vec<String>,
+    waiting: bool,
+}
+
 enum Entry {
+    WaitingForPreload,
     Queued(Options, Vec<String>),
     Fetching {
         token: CancelToken,
@@ -101,6 +112,8 @@ struct Graph {
 
 /// What became of a graph.
 pub(crate) enum Settled {
+    /// A link fetched the root. Only a later script may evaluate it.
+    Preloaded,
     /// Every module is there: add these sources (the root's key first is not required), then
     /// evaluate `root`.
     Ready {
@@ -122,7 +135,10 @@ pub(crate) struct Modules {
     /// An import map can no longer be registered: one was, or a module graph started.
     map_frozen: bool,
     entries: HashMap<String, Entry>,
-    queue: VecDeque<String>,
+    /// Internal entry key and request URL (different for preload hints).
+    queue: VecDeque<(String, String)>,
+    preloads: Vec<Preload>,
+    preload_links: usize,
     in_flight: usize,
     fetched: usize,
     bytes: usize,
@@ -174,6 +190,8 @@ impl Modules {
             map_frozen: false,
             entries: HashMap::new(),
             queue: VecDeque::new(),
+            preloads: Vec::new(),
+            preload_links: 0,
             in_flight: 0,
             fetched: 0,
             bytes: 0,
@@ -246,6 +264,56 @@ impl Modules {
         let (map, warnings) = ImportMap::parse(text, base)?;
         *self.map.borrow_mut() = map;
         Ok(warnings)
+    }
+
+    /// Fetch only the hinted root. Leave import maps open until a script runs.
+    pub(crate) fn preload(
+        &mut self,
+        id: NodeId,
+        mut url: Url,
+        options: Options,
+        hashes: Vec<String>,
+    ) -> Result<(), ()> {
+        url.set_fragment(None);
+        if !valid_url(&url) || self.preload_links >= MAX_MODULES_PER_PAGE {
+            return Err(());
+        }
+        self.preload_links += 1;
+        let url: String = url.into();
+        let key = if let Some(hint) = self.matching_hint(&url, &options, &hashes) {
+            hint.key.clone()
+        } else {
+            let key = format!("preload:{}", self.preload_links);
+            self.queue_fetch(&key, &url, &options, hashes.clone());
+            self.preloads.push(Preload {
+                key: key.clone(),
+                url,
+                options,
+                hashes,
+                waiting: false,
+            });
+            key
+        };
+        self.graphs.push(Graph {
+            id,
+            root: key,
+            meta: String::new(),
+            asynchronous: true,
+        });
+        self.dirty = true;
+        self.pump();
+        Ok(())
+    }
+
+    fn matching_hint(
+        &mut self,
+        url: &str,
+        options: &Options,
+        hashes: &[String],
+    ) -> Option<&mut Preload> {
+        self.preloads
+            .iter_mut()
+            .find(|p| p.url == url && &p.options == options && p.hashes == hashes)
     }
 
     /// Starts the graph of an external module script whose resolved URL is `url`.
@@ -329,6 +397,16 @@ impl Modules {
         if self.entries.contains_key(key) {
             return;
         }
+        if let Some(hint) = self.matching_hint(key, options, &hashes) {
+            hint.waiting = true;
+            self.entries
+                .insert(key.to_owned(), Entry::WaitingForPreload);
+        } else {
+            self.queue_fetch(key, key, options, hashes);
+        }
+    }
+
+    fn queue_fetch(&mut self, key: &str, url: &str, options: &Options, hashes: Vec<String>) {
         if self.fetched >= MAX_MODULES_PER_PAGE || self.net.is_none() {
             self.entries.insert(key.to_owned(), Entry::Failed);
             return;
@@ -336,7 +414,7 @@ impl Modules {
         self.fetched += 1;
         self.entries
             .insert(key.to_owned(), Entry::Queued(options.clone(), hashes));
-        self.queue.push_back(key.to_owned());
+        self.queue.push_back((key.to_owned(), url.to_owned()));
     }
 
     /// Takes in finished fetches, scans them, times out stuck ones and starts queued ones.
@@ -357,18 +435,43 @@ impl Modules {
                 self.dirty = true;
             }
         }
-        while self.in_flight < MAX_IN_FLIGHT
-            && let Some(key) = self.queue.pop_front()
-        {
-            self.fetch(key);
+        loop {
+            while self.in_flight < MAX_IN_FLIGHT
+                && let Some((key, url)) = self.queue.pop_front()
+            {
+                self.fetch(key, &url);
+            }
+            // Scan only when consumed, using the import map at script preparation.
+            // Scanning can discover other hints. Avoid recursion for cycles and long chains.
+            let Some(hint) = self.preloads.iter_mut().find(|p| {
+                p.waiting
+                    && matches!(
+                        self.entries.get(&p.key),
+                        Some(Entry::Fetched(_) | Entry::Failed)
+                    )
+            }) else {
+                break;
+            };
+            hint.waiting = false;
+            let key = hint.url.clone();
+            let entry = match self.entries.get(&hint.key) {
+                Some(Entry::Fetched(m)) => {
+                    let (source, base, options) =
+                        (m.source.clone(), m.base.clone(), hint.options.clone());
+                    Entry::Fetched(self.scan(source, &base, &options))
+                }
+                _ => Entry::Failed,
+            };
+            self.entries.insert(key, entry);
+            self.dirty = true;
         }
     }
 
-    fn fetch(&mut self, key: String) {
+    fn fetch(&mut self, key: String, url: &str) {
         let Some(Entry::Queued(options, hashes)) = self.entries.remove(&key) else {
             return;
         };
-        let (Some(net), Ok(url)) = (&self.net, Url::parse(&key)) else {
+        let (Some(net), Ok(url)) = (&self.net, Url::parse(url)) else {
             self.entries.insert(key, Entry::Failed);
             return;
         };
@@ -433,7 +536,16 @@ impl Modules {
             } if self.bytes.saturating_add(source.len()) <= MAX_SCRIPT_BYTES_PER_PAGE => {
                 self.bytes += source.len();
                 url.set_fragment(None);
-                Entry::Fetched(self.scan(source.into(), url.as_str(), &options))
+                if key.starts_with("preload:") {
+                    Entry::Fetched(Module {
+                        source: source.into(),
+                        base: url.into(),
+                        statics: Vec::new(),
+                        dynamics: Vec::new(),
+                    })
+                } else {
+                    Entry::Fetched(self.scan(source.into(), url.as_str(), &options))
+                }
             }
             Outcome::Blocked(url) => {
                 self.blocked.push(url);
@@ -461,7 +573,9 @@ impl Modules {
                 }
                 // A missing entry cannot happen; it counts as failed rather than loading forever.
                 Some(Entry::Failed) | None => {}
-                Some(Entry::Queued(..) | Entry::Fetching { .. }) => return None,
+                Some(Entry::Queued(..) | Entry::Fetching { .. } | Entry::WaitingForPreload) => {
+                    return None;
+                }
             }
         }
         // Static edges only: one failed module fails the graph.
@@ -486,6 +600,7 @@ impl Modules {
     fn take(&mut self, index: usize, settled: Option<(Vec<String>, bool)>) -> (NodeId, Settled) {
         let graph = self.graphs.remove(index);
         let result = match settled {
+            Some((_, false)) if graph.root.starts_with("preload:") => Settled::Preloaded,
             Some((keys, false)) => Settled::Ready {
                 // An external root's `import.meta.url` is its response URL.
                 meta: match self.entries.get(&graph.root) {
@@ -597,10 +712,11 @@ impl Modules {
                 token.cancel();
                 *entry = Entry::Failed;
             }
-            if matches!(entry, Entry::Queued(..)) {
+            if matches!(entry, Entry::Queued(..) | Entry::WaitingForPreload) {
                 *entry = Entry::Failed;
             }
         }
+        self.preloads.clear();
         self.queue.clear();
         self.in_flight = 0;
         self.ready.clear();

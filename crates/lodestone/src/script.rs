@@ -4,7 +4,7 @@
 //! # What runs, and when
 //!
 //! A page with scripting on is parsed with the scripting flag set and a **script hook**
-//! ([`lode_html::parse_document_with_script_hook`]): the parser calls it right after it finished a
+//! ([`lode_html::parse_document_with_script_and_preload_hook`]): the parser calls it right after it finished a
 //! parser-inserted HTML `script` element, before the markup after it exists, so a script sees
 //! exactly the tree up to its own end tag. The hook classifies each script ([`classify`]),
 //! applies CSP and hands external sources to the bounded classic script loader.
@@ -382,7 +382,7 @@ impl ScriptHost {
         std::mem::take(&mut *self.out.events.borrow_mut())
     }
 
-    /// The parser finished the `script` element `script` of `doc`: run it if it is to run.
+    /// The parser finished a script element or inserted a module preload link.
     pub(crate) fn script_ended(&mut self, doc: &mut Document, script: NodeId) {
         self.run_async(doc, Duration::from_millis(4));
         self.prepare(doc, script, None);
@@ -393,7 +393,26 @@ impl ScriptHost {
         if self.disabled || !doc.contains(script) || doc.in_template_contents(script) {
             return;
         }
-        let kind = classify(doc, script);
+        let kind = if doc.is_element(script, "link") {
+            let Some(el) = doc.element(script) else {
+                return;
+            };
+            if !el.attr("rel").is_some_and(|s| {
+                s.split_ascii_whitespace()
+                    .any(|t| t.eq_ignore_ascii_case("modulepreload"))
+            }) || el
+                .attr("media")
+                .is_some_and(|s| !lode_css::MediaCondition::parse(s).matches(self.viewport))
+                || el
+                    .attr("type")
+                    .is_some_and(|s| !s.is_empty() && !is_javascript_type(s.trim()))
+            {
+                return;
+            }
+            Kind::Module(None)
+        } else {
+            classify(doc, script)
+        };
         if kind == Kind::Skip {
             return;
         }
@@ -504,7 +523,16 @@ impl ScriptHost {
         let Some(el) = doc.element(script) else {
             return;
         };
-        let asynchronous = inserted.is_some() || el.attr("async").is_some();
+        let preload = doc.is_element(script, "link");
+        if preload
+            && el
+                .attr("as")
+                .is_some_and(|v| !v.is_empty() && !v.eq_ignore_ascii_case("script"))
+        {
+            self.script_event(doc, script, "error");
+            return;
+        }
+        let asynchronous = preload || inserted.is_some() || el.attr("async").is_some();
         let Some(options) = modules.options(doc, script, &document, policy) else {
             self.script_event(doc, script, "error");
             return;
@@ -528,12 +556,18 @@ impl ScriptHost {
                     self.script_event(doc, script, "error");
                     return;
                 }
-                let src = el.attr("src").unwrap_or("").trim();
+                let src = el
+                    .attr(if preload { "href" } else { "src" })
+                    .unwrap_or("")
+                    .trim();
                 let url = (!src.is_empty() && src.len() <= lode_js::dom::navigation::MAX_URL_BYTES)
                     .then(|| base.join(src).ok())
                     .flatten();
                 let hashes = crate::script_integrity::parse(el.attr("integrity").unwrap_or(""));
                 let started = match (url, hashes) {
+                    (Some(url), Some(hashes)) if preload => {
+                        modules.preload(script, url, options, hashes)
+                    }
                     (Some(url), Some(hashes)) => {
                         modules.start_external(script, url, options, hashes, asynchronous)
                     }
@@ -708,6 +742,7 @@ impl ScriptHost {
         }
         match settled {
             Settled::Failed => self.script_event(doc, id, "error"),
+            Settled::Preloaded => self.script_event(doc, id, "load"),
             Settled::Ready {
                 root,
                 meta,

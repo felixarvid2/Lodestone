@@ -158,7 +158,18 @@ pub fn parse_document_with_script_hook(
     options: ParserOptions,
     hook: &mut dyn FnMut(&mut Document, lode_dom::NodeId),
 ) -> ParseOutput {
-    tree_builder::TreeBuilder::new(input, options).run_with_hook(hook)
+    tree_builder::TreeBuilder::new(input, options).run_with_hook(hook, false)
+}
+
+/// Like [`parse_document_with_script_hook`], also reporting HTML link elements whose
+/// `rel` contains `modulepreload`, immediately after insertion. As for scripts, template
+/// contents are inert. The host chooses whether to fetch a module.
+pub fn parse_document_with_script_and_preload_hook(
+    input: &str,
+    options: ParserOptions,
+    hook: &mut dyn FnMut(&mut Document, lode_dom::NodeId),
+) -> ParseOutput {
+    tree_builder::TreeBuilder::new(input, options).run_with_hook(hook, true)
 }
 
 /// Parses a complete HTML document, discarding the parse errors. Scripting is

@@ -2721,7 +2721,7 @@ impl FrameDoc {
         let mut document = match script_net {
             Some(_) => {
                 cx.scripted += 1;
-                lode_html::parse_document_with_script_hook(
+                lode_html::parse_document_with_script_and_preload_hook(
                     &loaded.html,
                     lode_html::ParserOptions { scripting: true },
                     &mut |_, node| parsed_scripts.push(node),

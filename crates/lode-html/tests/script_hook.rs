@@ -289,3 +289,22 @@ fn text_nodes_around_a_hook_stay_separate_from_the_script() {
         .collect();
     assert_eq!(kinds, ["text", "element", "text"]);
 }
+
+#[test]
+fn modulepreload_notifications_are_opt_in_and_follow_source_order() {
+    let html = r#"<link rel=preload><link rel="alternate MODULEPRELOAD" href=a.js>
+        <template><link rel=modulepreload href=hidden.js></template>
+        <script>one</script><link rel=modulepreload href=b.js>"#;
+    assert_eq!(run(html).0.len(), 1);
+    let mut seen = Vec::new();
+    lode_html::parse_document_with_script_and_preload_hook(html, ON, &mut |doc, node| {
+        seen.push(
+            doc.element(node)
+                .unwrap()
+                .attr("href")
+                .unwrap_or("script")
+                .to_owned(),
+        );
+    });
+    assert_eq!(seen, ["a.js", "script", "b.js"]);
+}

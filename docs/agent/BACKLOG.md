@@ -2576,7 +2576,7 @@ part 17 instead of working around it.
   `clear()`, named property get/set/delete and enumeration, `QuotaExceededError` at the quota, and
   `sessionStorage` per View. Tests, including that two origins never see each other's data.
   Named properties and enumeration use the original partition and quota checks, including during deletion.
-- [ ] (after: js-modules) Module details: `<link rel=modulepreload>` through the core's graph
+- [x] (after: js-modules) Module details: `<link rel=modulepreload>` through the core's graph
   fetcher (`lodestone/src/script_modules.rs`), so a later module script reuses the fetched module.
   Tests with the fake fetcher. (`nomodule`, `import.meta` and the `error` event are done.)
 - [x] Fuzzing scripts: a `lode-fuzz` target (registered in `lode-fuzz all` like the others) that
