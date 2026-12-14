@@ -1053,8 +1053,32 @@ fn measure_one_edit_in_a_page_with_inline_elements() {
     measure_one_edit(&html);
 }
 
-/// Times one edit of the 400th paragraph of `html` three ways (see
-/// `measure_one_edit_in_a_nested_page`).
+#[test]
+#[ignore = "release-mode measurement, see ENGINE_TESTING.md"]
+fn measure_one_edit_in_a_mixed_inline_page() {
+    // As `measure_one_edit_in_a_nested_page`, but the paragraphs hold links, emphasis, strong
+    // text and code with a background (an inline box of its own), as article text does.
+    let mut html = String::from(
+        "<style>section{margin:8px;padding:4px}code{background:#eee;font-family:monospace}\
+         a{color:#06c}</style>",
+    );
+    for s in 0..100 {
+        html.push_str(&format!("<section><h2>Section <em>{s}</em></h2>"));
+        for p in 0..8 {
+            html.push_str(&format!(
+                "<p>Paragraph {p} of section {s} with <a href=\"#s{s}\">a link</a>, some \
+                 <em>emphasis</em>, <strong>strong words</strong> and <code>code()</code> \
+                 to wrap a couple of lines.</p>"
+            ));
+        }
+        html.push_str("</section>");
+    }
+    measure_one_edit(&html);
+}
+
+/// Times one edit of the first text of the 401st paragraph of `html` three ways (see
+/// ENGINE_TESTING.md): a text change that keeps the height, one that changes it, and a removal
+/// and re-insertion of the paragraph.
 fn measure_one_edit(html: &str) {
     let passes: usize = std::env::var("LODE_MEASURE_PASSES")
         .ok()
