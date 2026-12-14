@@ -2258,9 +2258,16 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   of the width wrap as with `auto`. Tests: `lode-css/tests/text_wrap.rs`,
   `lodestone/tests/text_wrap.rs` (monospace, 12 px per character at 20 px),
   `lode-fuzz/tests/regressions.rs`.
-- [ ] `text-decoration-skip-ink: auto | none | all`: with `auto`, interrupt underlines and overlines
+- [x] `text-decoration-skip-ink: auto | none | all`: with `auto`, interrupt underlines and overlines
   where they cross glyph ink (descenders), using the glyph outline bounds lode-text already has.
   Pixel tests with "gjpqy" (gaps under the descenders with `auto`, a solid line with `none`).
+  Done: the inherited property (the decorating element's value travels with its decoration, also
+  in `::first-letter` and `::first-line` rules) and `GlyphOutline::bounds`; layout cuts a line
+  into segments between the glyphs' ink (`auto`: underlines and overlines, `all`: line-throughs
+  too, `none`: nothing) at most 4096 glyphs and 256 gaps per line, and paint draws segment `x`
+  and `width`. Tests: `lode-css/tests/css.rs`, `lode-layout/src/tests.rs` (fake glyph ink),
+  `lodestone/tests/text_decoration_skip_ink.rs` ("gjpqy" gaps with `auto`, a solid bar with
+  `none`) and `lode-fuzz/tests/regressions.rs`.
 - [ ] `hanging-punctuation: none | [first || [force-end | allow-end] || last]`: hang an opening
   bracket or quote at the start of the first line and a closing one at the end of the last line
   outside the line box; `allow-end`/`force-end` for stops and commas at line ends. Layout tests of

@@ -539,6 +539,12 @@ In place or being built:
   (`MAX_TEXT_DECORATIONS`). `text-underline-offset` is clamped to the style length bound
   (`MAX_LENGTH`) when computed and to +-1000 px in layout (non-finite becomes 0), so underline
   geometry stays finite.
+- `text-decoration-skip-ink`: layout measures the ink of at most 4096 glyphs of a fragment
+  (`lode_layout::inline::MAX_INK_GLYPHS`; the rest of the line is drawn over their ink) and keeps
+  at most 256 gaps of one decoration line (`MAX_INK_GAPS`; later glyphs do not interrupt the
+  line), so a fragment's decorations become at most 257 segments per decoration whatever the
+  text length, each segment one display item per stroke. A gap is clamped to the fragment,
+  and the bounds of a glyph outline drop non-finite points, so gap geometry stays finite.
 - Generated content: `content` strings are cut at 64 KiB per `::before` / `::after`
   (`lode_css::MAX_CONTENT_BYTES`, at a character boundary), and a document generates at most 4 MiB
   of such text in total (`cascade::MAX_GENERATED_BYTES`, in document order; later pseudo-elements

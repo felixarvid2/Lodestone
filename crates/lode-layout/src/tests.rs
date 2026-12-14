@@ -2763,6 +2763,7 @@ fn deco(u: bool, o: bool, l: bool, color: Color) -> TextDecoration {
         thickness: lode_css::TextDecorationThickness::Auto,
         underline_offset: lode_css::TextUnderlineOffset::Auto,
         underline_position: lode_css::TextUnderlinePosition::Auto,
+        skip_ink: lode_css::TextDecorationSkipInk::Auto,
     }
 }
 
@@ -2836,6 +2837,118 @@ fn inline_decoration_applies_to_its_text_only_and_nested_text_keeps_ancestors() 
         .collect();
     assert_eq!(with, vec![("plain ", 0), ("under ", 1), ("nested", 1)]);
     assert!(frags[1].width > 0.0);
+}
+
+/// `FakeText` with ink: every glyph's ink spans `0.1` to `0.4` of its advance and from
+/// `-0.9` (above the baseline) to `0.25` of the size (below it), which crosses the fake
+/// underline (`0.15` to `0.25` of the size below the baseline) and its ascent (`0.8`).
+struct InkText;
+
+/// Ink from `-0.9` to `0.25` of the size, `0.1` to `0.4` of the first half of the advance.
+fn ink(size: f32) -> crate::text_system::InkBox {
+    crate::text_system::InkBox {
+        left: 0.1 * size,
+        top: -0.9 * size,
+        right: 0.4 * size,
+        bottom: 0.25 * size,
+    }
+}
+
+impl TextSystem for InkText {
+    fn select(&self, q: &FontQuery) -> FontId {
+        FakeText.select(q)
+    }
+    fn metrics(&self, font: FontId, size: f32) -> FontMetrics {
+        FakeText.metrics(font, size)
+    }
+    fn decoration_metrics(&self, font: FontId, size: f32) -> DecorationMetrics {
+        FakeText.decoration_metrics(font, size)
+    }
+    fn shape(&self, font: FontId, size: f32, text: &str) -> ShapedRun {
+        FakeText.shape(font, size, text)
+    }
+    fn break_opportunities(&self, text: &str) -> Vec<BreakOpportunity> {
+        FakeText.break_opportunities(text)
+    }
+    fn glyph_ink(
+        &self,
+        _font: FontId,
+        _glyph: u16,
+        size: f32,
+    ) -> Option<crate::text_system::InkBox> {
+        Some(ink(size))
+    }
+}
+
+/// The segments `(x, width)` of the first fragment's decorations of `kind`, laid out with
+/// [`InkText`]; `skip_ink` is the decoration's `text-decoration-skip-ink`.
+fn ink_segments(
+    skip_ink: lode_css::TextDecorationSkipInk,
+    kind: DecorationKind,
+) -> Vec<(f32, f32)> {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(
+        body,
+        "p",
+        ComputedStyle {
+            text_decorations: vec![TextDecoration {
+                skip_ink,
+                ..deco(
+                    kind == DecorationKind::Underline,
+                    kind == DecorationKind::Overline,
+                    kind == DecorationKind::LineThrough,
+                    Color::BLACK,
+                )
+            }],
+            ..block()
+        },
+    );
+    d.text(p, "AB");
+    let tree = layout_with(&d.doc, &d.styles, &InkText, VIEWPORT, None).into_absolute();
+    let f = first_fragment(get(&tree, p));
+    f.decorations
+        .iter()
+        .filter(|l| l.kind == kind)
+        .map(|l| (l.x, l.width))
+        .collect()
+}
+
+/// Asserts that `got` holds `want` (x, width) pairs, within a small tolerance.
+fn assert_segments(got: Vec<(f32, f32)>, want: [(f32, f32); 3]) {
+    assert_eq!(got.len(), want.len(), "{got:?}");
+    for (g, w) in got.iter().zip(want) {
+        assert!(approx(g.0, w.0) && approx(g.1, w.1), "{got:?} != {want:?}");
+    }
+}
+
+#[test]
+fn skip_ink_cuts_underlines_around_the_ink_that_crosses_them() {
+    use lode_css::TextDecorationSkipInk as S;
+    // Glyphs 8 px wide at 16 px: ink at 1.6 to 6.4 and 9.6 to 14.4; the gaps take the ink.
+    assert_segments(
+        ink_segments(S::Auto, DecorationKind::Underline),
+        [(0.0, 1.6), (6.4, 3.2), (14.4, 1.6)],
+    );
+    // `none` draws one line across the fragment.
+    assert_eq!(
+        ink_segments(S::None, DecorationKind::Underline),
+        vec![(0.0, 16.0)]
+    );
+    // `auto` never skips line-throughs; `all` skips them too.
+    assert_eq!(
+        ink_segments(S::Auto, DecorationKind::LineThrough),
+        vec![(0.0, 16.0)]
+    );
+    assert_segments(
+        ink_segments(S::All, DecorationKind::LineThrough),
+        [(0.0, 1.6), (6.4, 3.2), (14.4, 1.6)],
+    );
+    // The ink reaches above the overline too, so `auto` cuts it as well.
+    assert_segments(
+        ink_segments(S::Auto, DecorationKind::Overline),
+        [(0.0, 1.6), (6.4, 3.2), (14.4, 1.6)],
+    );
 }
 
 #[test]

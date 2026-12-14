@@ -693,6 +693,7 @@ const PROPS: &[&str] = &[
     "text-emphasis-position",
     "text-decoration-style",
     "text-decoration-thickness",
+    "text-decoration-skip-ink",
     "vertical-align",
     "flex",
     "flex-grow",

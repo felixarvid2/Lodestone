@@ -308,6 +308,39 @@ impl GlyphOutline {
         GlyphOutline { commands }
     }
 
+    /// The bounds `(left, top, right, bottom)` of the outline in px (y-down, relative to the
+    /// pen position on the baseline), or `None` when no point of it is finite. The control
+    /// points of curves count, so the bounds hold the ink (they can reach a fraction of a
+    /// pixel further than the curves themselves).
+    pub fn bounds(&self) -> Option<(f32, f32, f32, f32)> {
+        let mut bounds: Option<(f32, f32, f32, f32)> = None;
+        let mut add = |x: f32, y: f32| {
+            if !(x.is_finite() && y.is_finite()) {
+                return;
+            }
+            bounds = Some(match bounds {
+                None => (x, y, x, y),
+                Some((l, t, r, b)) => (l.min(x), t.min(y), r.max(x), b.max(y)),
+            });
+        };
+        for c in &self.commands {
+            match *c {
+                PathCmd::MoveTo(x, y) | PathCmd::LineTo(x, y) => add(x, y),
+                PathCmd::QuadTo(a, b, x, y) => {
+                    add(a, b);
+                    add(x, y);
+                }
+                PathCmd::CurveTo(a, b, c, d, x, y) => {
+                    add(a, b);
+                    add(c, d);
+                    add(x, y);
+                }
+                PathCmd::Close => {}
+            }
+        }
+        bounds
+    }
+
     /// The outline sheared for a synthetic oblique: every point moves right by `skew` times its
     /// height above the baseline (`x' = x - skew * y` in the y-down outline space), so points
     /// on the baseline stay put. Advances are not part of an outline and stay unchanged. A
@@ -1746,6 +1779,37 @@ mod tests {
         assert_eq!(o.skewed(-0.25).commands[1], PathCmd::LineTo(5.0, -20.0));
         assert_eq!(o.skewed(f32::NAN), o);
         assert_eq!(o.skewed(f32::INFINITY), o);
+    }
+
+    #[test]
+    fn outline_bounds_hold_the_curves() {
+        let o = GlyphOutline {
+            commands: vec![
+                PathCmd::MoveTo(10.0, 0.0),
+                PathCmd::LineTo(10.0, -20.0),
+                PathCmd::QuadTo(-5.0, -10.0, 0.0, 0.0),
+                PathCmd::CurveTo(1.0, -4.0, 2.0, 8.0, 3.0, -2.0),
+                PathCmd::Close,
+            ],
+        };
+        assert_eq!(o.bounds(), Some((-5.0, -20.0, 10.0, 8.0)));
+        assert_eq!(GlyphOutline { commands: vec![] }.bounds(), None);
+        // Non-finite points never leak into the bounds.
+        let bad = GlyphOutline {
+            commands: vec![
+                PathCmd::MoveTo(f32::NAN, 1.0),
+                PathCmd::LineTo(2.0, f32::INFINITY),
+                PathCmd::LineTo(3.0, 4.0),
+            ],
+        };
+        assert_eq!(bad.bounds(), Some((3.0, 4.0, 3.0, 4.0)));
+        assert_eq!(
+            GlyphOutline {
+                commands: vec![PathCmd::MoveTo(f32::NAN, f32::NAN), PathCmd::Close],
+            }
+            .bounds(),
+            None
+        );
     }
 
     #[test]

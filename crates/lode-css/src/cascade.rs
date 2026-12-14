@@ -45,11 +45,11 @@ use crate::{
     Overflow, OverflowClipBox, OverflowWrap, PointerEvents, Position, PseudoElement,
     ScrollbarColor, ScrollbarWidth, SelectionStyle, SizeKeyword, StyledDocument, Stylesheet,
     TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine,
-    TextDecorationStyle, TextDecorationThickness, TextEmphasisPosition, TextEmphasisStyle,
-    TextOverflow, TextShadow, TextTransform, TextTransformExtra, TextUnderlineOffset,
-    TextUnderlinePosition, TextWrapMode, TextWrapStyle, TrackBreadth, TrackSize, TransformFunction,
-    TransformOrigin, UnicodeBidi, UserSelect, VerticalAlign, Viewport, Visibility,
-    WhiteSpaceCollapse, WordBreak, accumulate_decorations,
+    TextDecorationSkipInk, TextDecorationStyle, TextDecorationThickness, TextEmphasisPosition,
+    TextEmphasisStyle, TextOverflow, TextShadow, TextTransform, TextTransformExtra,
+    TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle, TrackBreadth,
+    TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, UserSelect, VerticalAlign,
+    Viewport, Visibility, WhiteSpaceCollapse, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -1552,6 +1552,11 @@ fn compute_element_into(
         Act::Value(Value::TextUnderlinePosition(v)) => *v,
         Act::Initial | Act::Value(_) => TextUnderlinePosition::Auto,
     };
+    s.text_decoration_skip_ink = match act(cascaded, Prop::TextDecorationSkipInk) {
+        Act::Inherit => parent.text_decoration_skip_ink,
+        Act::Value(Value::TextDecorationSkipInk(v)) => *v,
+        Act::Initial | Act::Value(_) => TextDecorationSkipInk::Auto,
+    };
     s.text_decorations = accumulate_decorations(
         &parent.text_decorations,
         TextDecoration {
@@ -1561,6 +1566,7 @@ fn compute_element_into(
             thickness: s.text_decoration_thickness,
             underline_offset: s.text_underline_offset,
             underline_position: s.text_underline_position,
+            skip_ink: s.text_decoration_skip_ink,
         },
     );
     s.opacity = match act(cascaded, Prop::Opacity) {
@@ -2475,9 +2481,10 @@ const MARKER_PROPS: [Prop; 21] = [
 
 /// The properties that apply to `::first-letter` (CSS Pseudo-Elements 4 §2.2) among the supported
 /// ones: the font properties, `color`, the background, margin, padding and border properties,
-/// `text-decoration`, `text-shadow`, `vertical-align`, `text-transform`, `line-height`,
-/// `letter-spacing` and `word-spacing`. (`float` and `initial-letter` are not supported.)
-pub(crate) const FIRST_LETTER_PROPS: [Prop; 60] = [
+/// `text-decoration`, `text-decoration-skip-ink`, `text-shadow`, `vertical-align`,
+/// `text-transform`, `line-height`, `letter-spacing` and `word-spacing`. (`float` and
+/// `initial-letter` are not supported.)
+pub(crate) const FIRST_LETTER_PROPS: [Prop; 61] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -2504,6 +2511,7 @@ pub(crate) const FIRST_LETTER_PROPS: [Prop; 60] = [
     Prop::TextDecorationThickness,
     Prop::TextUnderlineOffset,
     Prop::TextUnderlinePosition,
+    Prop::TextDecorationSkipInk,
     Prop::VerticalAlign,
     Prop::BackgroundColor,
     Prop::BackgroundImage,
@@ -2542,10 +2550,11 @@ pub(crate) const FIRST_LETTER_PROPS: [Prop; 60] = [
 
 /// The properties that apply to `::first-line` (CSS Pseudo-Elements 4 §2.1) among the supported
 /// ones: the font properties, `color`, `background-color`, `word-spacing`, `letter-spacing`,
-/// `text-decoration` and its longhands, `text-transform`, `line-height` and `text-shadow`. The
+/// `text-decoration` and its longhands, `text-decoration-skip-ink`, `text-transform`,
+/// `line-height` and `text-shadow`. The
 /// other background properties and `vertical-align` are not supported on the first line
 /// (the first-line wrapper paints a background colour only), so they are ignored there.
-pub(crate) const FIRST_LINE_PROPS: [Prop; 26] = [
+pub(crate) const FIRST_LINE_PROPS: [Prop; 27] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -2571,6 +2580,7 @@ pub(crate) const FIRST_LINE_PROPS: [Prop; 26] = [
     Prop::TextDecorationStyle,
     Prop::TextDecorationThickness,
     Prop::TextUnderlineOffset,
+    Prop::TextDecorationSkipInk,
     Prop::BackgroundColor,
 ];
 

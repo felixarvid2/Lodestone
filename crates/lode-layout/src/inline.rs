@@ -106,8 +106,8 @@ use std::ops::Range;
 
 use lode_css::{
     ComputedStyle, Direction, LengthPercentage, LineBreak, LineHeight, Overflow, OverflowWrap,
-    TabSize, TextAlign, TextAlignLast, TextDecoration, TextDecorationThickness,
-    TextUnderlineOffset, TextUnderlinePosition, VerticalAlign, WordBreak,
+    TabSize, TextAlign, TextAlignLast, TextDecoration, TextDecorationSkipInk,
+    TextDecorationThickness, TextUnderlineOffset, TextUnderlinePosition, VerticalAlign, WordBreak,
 };
 use lode_text::{FontId, ShapedGlyph};
 
@@ -143,6 +143,15 @@ const MAX_DECORATION_THICKNESS: f32 = 1000.0;
 
 /// Largest distance `text-underline-offset` moves an underline from its base position, px (both ways).
 const MAX_UNDERLINE_OFFSET: f32 = 1000.0;
+
+/// Most glyphs of one fragment whose ink is measured for its decoration lines
+/// (`text-decoration-skip-ink`); a line is drawn over the ink of the glyphs after them, so a
+/// huge fragment bounds the work it costs.
+const MAX_INK_GLYPHS: usize = 4096;
+
+/// Most gaps one decoration line gets from the ink crossing it; glyphs after them do not
+/// interrupt it further, so a line never turns into many more display items than this.
+const MAX_INK_GAPS: usize = 256;
 
 /// Tolerance when testing whether content fits on a line.
 const FIT_EPSILON: f32 = 1e-3;
@@ -1185,14 +1194,19 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }
     }
 
-    /// The decoration lines of one fragment with font `f` on `baseline`, whole px.
+    /// The decoration lines of one fragment with font `f` on `baseline`, whole px, `width`
+    /// wide, shaped at `ink_size`. Where `text-decoration-skip-ink` asks for it, a line is cut
+    /// around the ink of `glyphs` that crosses it.
     fn decoration_lines(
         &self,
         decorations: &[TextDecoration],
         f: ItemFont,
         baseline: f32,
+        glyphs: &[ShapedGlyph],
+        ink_size: f32,
+        width: f32,
     ) -> Vec<DecorationLine> {
-        if decorations.is_empty() {
+        if decorations.is_empty() || width.is_nan() || width <= 0.0 {
             return Vec::new();
         }
         let dm = self.text.decoration_metrics(f.font, f.size);
@@ -1215,6 +1229,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     kind,
                     color: d.color,
                     style: d.style,
+                    x: 0.0,
+                    width,
                     y: finite(top.round()),
                     thickness: finite(thickness.round()).clamp(1.0, MAX_DECORATION_THICKNESS),
                 }
@@ -1236,19 +1252,39 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     (false, Some(v)) => baseline + v,
                     (true, v) => baseline + descent + v.unwrap_or(0.0),
                 };
-                out.push(line(DecorationKind::Underline, top, dm.underline_thickness));
+                push_decoration(
+                    &mut out,
+                    d.skip_ink,
+                    line(DecorationKind::Underline, top, dm.underline_thickness),
+                    self.text,
+                    baseline,
+                    glyphs,
+                    ink_size,
+                );
             }
             if d.line.overline {
                 let top = baseline - ascent;
-                out.push(line(DecorationKind::Overline, top, dm.underline_thickness));
+                push_decoration(
+                    &mut out,
+                    d.skip_ink,
+                    line(DecorationKind::Overline, top, dm.underline_thickness),
+                    self.text,
+                    baseline,
+                    glyphs,
+                    ink_size,
+                );
             }
             if d.line.line_through {
                 let top = baseline + finite(dm.strikeout_offset);
-                out.push(line(
-                    DecorationKind::LineThrough,
-                    top,
-                    dm.strikeout_thickness,
-                ));
+                push_decoration(
+                    &mut out,
+                    d.skip_ink,
+                    line(DecorationKind::LineThrough, top, dm.strikeout_thickness),
+                    self.text,
+                    baseline,
+                    glyphs,
+                    ink_size,
+                );
             }
         }
         out
@@ -2524,11 +2560,13 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 continue;
             };
             let f = self.item_font(item);
-            let decorations = if width > 0.0 {
-                self.decoration_lines(&style.text_decorations, f, base)
+            let ink_size = if small {
+                f.size * SMALL_CAPS_SCALE
             } else {
-                Vec::new()
+                f.size
             };
+            let decorations =
+                self.decoration_lines(&style.text_decorations, f, base, &glyphs, ink_size, width);
             let text = text.get(para);
             let emphasis = crate::emphasis::marks(
                 self.text,
@@ -2965,6 +3003,94 @@ fn shape_key(
         rtl,
         features: cache.features_key(features),
     }
+}
+
+/// Pushes the decoration `line` of a fragment, cut into segments between the ink of
+/// `glyphs` that crosses it when `skip_ink` asks for it (see [`ink_segments`]; otherwise
+/// one segment as wide as the fragment).
+fn push_decoration<T: TextSystem>(
+    out: &mut Vec<DecorationLine>,
+    skip_ink: TextDecorationSkipInk,
+    line: DecorationLine,
+    text: &T,
+    baseline: f32,
+    glyphs: &[ShapedGlyph],
+    ink_size: f32,
+) {
+    let skips = match skip_ink {
+        TextDecorationSkipInk::None => false,
+        TextDecorationSkipInk::All => true,
+        TextDecorationSkipInk::Auto => line.kind != DecorationKind::LineThrough,
+    };
+    if !skips || glyphs.is_empty() {
+        out.push(line);
+        return;
+    }
+    for (x, width) in ink_segments(text, &line, baseline, glyphs, ink_size) {
+        out.push(DecorationLine { x, width, ..line });
+    }
+}
+
+/// The segments `(x, width)` of `line`, a decoration line of a fragment `line.width` wide and
+/// `line.y` and `line.thickness` in the frame of the content box, left between the ink of
+/// `glyphs` (shaped at `ink_size`, their pen starting at `baseline`). A glyph whose ink
+/// crosses the line cuts a gap over the ink's horizontal extent; gaps that touch merge, and
+/// empty segments are dropped (a line entirely under crossing ink has no segment).
+fn ink_segments<T: TextSystem>(
+    text: &T,
+    line: &DecorationLine,
+    baseline: f32,
+    glyphs: &[ShapedGlyph],
+    ink_size: f32,
+) -> Vec<(f32, f32)> {
+    let width = line.width;
+    let (top, bottom) = (line.y, line.y + line.thickness);
+    let mut gaps: Vec<(f32, f32)> = Vec::new();
+    let mut pen = 0.0;
+    for g in glyphs.iter().take(MAX_INK_GLYPHS) {
+        let start = pen + g.x_offset;
+        pen += g.x_advance;
+        if gaps.len() >= MAX_INK_GAPS {
+            break;
+        }
+        // Zero-width glyphs (combining marks, the space) never cut a line on their own.
+        if g.x_advance.is_nan() || g.x_advance <= 0.0 {
+            continue;
+        }
+        let Some(ink) = text.glyph_ink(g.font, g.glyph_id, ink_size) else {
+            continue;
+        };
+        // The glyph sits on the baseline, moved down by its `y_offset`.
+        let (ink_top, ink_bottom) = (
+            baseline + ink.top - g.y_offset,
+            baseline + ink.bottom - g.y_offset,
+        );
+        if !(ink_top.is_finite() && ink_bottom.is_finite()) || ink_bottom < top || ink_top > bottom
+        {
+            continue;
+        }
+        let (x0, x1) = (finite(start + ink.left), finite(start + ink.right));
+        let (x0, x1) = (x0.max(0.0), x1.min(width));
+        if x1 <= x0 {
+            continue;
+        }
+        match gaps.last_mut() {
+            Some(last) if x0 <= last.1 => last.1 = last.1.max(x1),
+            _ => gaps.push((x0, x1)),
+        }
+    }
+    let mut out = Vec::new();
+    let mut x = 0.0;
+    for (a, b) in gaps {
+        if a > x {
+            out.push((x, a - x));
+        }
+        x = b;
+    }
+    if width > x {
+        out.push((x, width - x));
+    }
+    out
 }
 
 /// The width of `body` shaped left to right on its own ([`shape_spaced`]), through the page's
