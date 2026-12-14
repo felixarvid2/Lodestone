@@ -562,9 +562,10 @@ fn share(lines: &mut Lines) -> Weak<Vec<LineBox>> {
 // same place with the same inputs: the containing block, the incoming collapsed margin, the
 // adjoining edges and its vertical position (bits) equal the stored ones, no float is in the
 // block formatting context when it starts, and box for box its subtree has the same nodes,
-// tree-order keys, styles and kinds, and its text blocks the same text nodes, texts, text styles
-// and Greek upper-casing. Layout is a function of exactly these inputs for such a subtree, so the
-// stored result is what a fresh layout gives, bit for bit:
+// styles and kinds, and its text blocks the same text nodes, texts, text styles and Greek
+// upper-casing. Layout is a function of exactly these inputs for such a subtree, so the stored
+// result is what a fresh layout gives, bit for bit (the tree-order keys, which layout only
+// copies into the boxes, are copied from the boxes on a hit):
 //
 // - no box of the subtree is a float, a spanner, out of flow, a list item, replaced, multicolumn,
 //   a scroll container, clamped, sized by a keyword, or holds a first line, a marker or inline
@@ -586,8 +587,8 @@ pub(crate) const MAX_CONTAINERS: usize = 2048;
 /// Most boxes in the subtree of one container entry (itself included).
 pub(crate) const MAX_CONTAINER_BOXES: usize = 256;
 
-/// What the layout of a text block in a container entry read besides its node, tree-order key and
-/// style, which the stored layout box holds.
+/// What the layout of a text block in a container entry read besides its node and style, which
+/// the stored layout box holds.
 struct LeafKey {
     text_id: NodeId,
     text: String,
@@ -693,12 +694,11 @@ fn walk<'b, T: TextSystem>(
                 return None;
             }
             stack.extend(children.iter().zip(l.children.iter_mut()).rev());
-        } else if let Some(found) = plain_leaf(engine, b) {
+        } else {
+            let found = plain_leaf(engine, b)?;
             if !l.children.is_empty() || !leaf(found, l) {
                 return None;
             }
-        } else {
-            return None;
         }
     }
     Some(boxes)
