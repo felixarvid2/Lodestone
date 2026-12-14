@@ -796,3 +796,95 @@ fn muted_timers_and_animation_frames_keep_the_loader_error_policy() {
         );
     });
 }
+
+#[test]
+fn listener_errors_keep_the_muted_flag_of_the_script_that_added_them() {
+    big_stack(|| {
+        let mock = setup(
+            &format!(
+                r#"
+            <script>
+                var thrown = null;
+                window.addEventListener('error', e => console.log(
+                    'event', e.message.includes('detail') ? 'detail' : e.message, e.filename,
+                    e.lineno > 0, e.colno > 0, e.error === null ? 'null' : e.error === thrown));
+                window.onerror = function (m, f, l, c, e) {{
+                    console.log('onerror', m.includes('detail') ? 'detail' : m, f,
+                        e === null ? 'null' : e === thrown);
+                    return true;
+                }};
+            </script>
+            <script src="{CDN}"></script>
+            <script src=code></script>
+            <script>
+                console.log('dispatch');
+                dispatchEvent(new Event('ping'));
+            </script>
+        "#
+            ),
+            "",
+        );
+        let listener = br#"
+            addEventListener('load', function () { thrown = new Error('detail'); throw thrown; });
+            addEventListener('ping', function () { thrown = new Error('detail'); throw thrown; });
+            addEventListener('load', function () { console.log('next listener'); });
+        "#;
+        mock.respond(CDN, 200, &[JS], listener);
+        mock.respond(SOURCE, 200, &[JS], listener);
+        check(
+            mock,
+            &[
+                "dispatch",
+                "event Script error.  false false null",
+                "onerror Script error.  null",
+                "event detail https://a.test/dir/code true true true",
+                "onerror detail https://a.test/dir/code true",
+                "event Script error.  false false null",
+                "onerror Script error.  null",
+                "next listener",
+                "event detail https://a.test/dir/code true true true",
+                "onerror detail https://a.test/dir/code true",
+                "next listener",
+            ],
+        );
+    });
+}
+
+#[test]
+fn a_throwing_error_handler_does_not_recurse_and_dispatch_goes_on() {
+    big_stack(|| {
+        let mock = setup(
+            r#"
+            <script>
+                var calls = 0;
+                window.onerror = function () { calls++; throw new Error('handler'); };
+                addEventListener('ping', function () { throw new Error('first'); });
+                addEventListener('ping', function () { console.log('second', calls); });
+                dispatchEvent(new Event('ping'));
+                console.log('calls', calls);
+            </script>
+        "#,
+            "",
+        );
+        let mut v = view(mock, None);
+        let events = settle(&mut v);
+        let console: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                ViewEvent::Console { message, .. } => Some(message.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(console, ["second 1", "calls 1"], "{events:?}");
+        let errors: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                ViewEvent::ScriptError { message } => Some(message.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(errors.len(), 2, "{events:?}");
+        assert!(errors.iter().any(|m| m.contains("handler")), "{errors:?}");
+        assert!(errors.iter().any(|m| m.contains("first")), "{errors:?}");
+    });
+}
