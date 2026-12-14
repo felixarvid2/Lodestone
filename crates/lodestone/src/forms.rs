@@ -398,6 +398,36 @@ impl View {
             node: NodeHandle::of(id),
         });
         self.state_changed();
+        if self.dom_listening() {
+            let text = self.page.as_mut().is_some_and(|page| {
+                let d = &mut page.document;
+                if f::text_control(d, id).is_some() {
+                    d.mark_text_edit(id);
+                    true
+                } else {
+                    false
+                }
+            });
+            self.control_event(id, "input");
+            if !text {
+                self.control_event(id, "change");
+            }
+        }
+    }
+
+    fn control_event(&mut self, node: NodeId, ty: &str) {
+        use lode_js::dom::{HostEvent, HostTarget};
+        self.dom_dispatch(HostTarget::Node(node), &HostEvent::new(ty, true, false));
+    }
+
+    pub(crate) fn commit_edit(&mut self, node: NodeId) {
+        if self
+            .page
+            .as_mut()
+            .is_some_and(|p| p.document.commit_text_edit(node))
+        {
+            self.control_event(node, "change");
+        }
     }
 
     /// The caret moved without the value changing: repaint (the display list holds the caret).
@@ -479,6 +509,7 @@ impl View {
             Control::Text { multiline, .. } => {
                 // Implicit submission needs no editable field (a read-only one submits too).
                 if key == Key::Enter && !multiline {
+                    self.commit_edit(node);
                     self.implicit_submit(node);
                     return true;
                 }

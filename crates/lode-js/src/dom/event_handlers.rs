@@ -52,6 +52,8 @@ pub const HANDLER_EVENTS: &[&str] = &[
     "keyup",
     "focus",
     "blur",
+    "input",
+    "change",
     "submit",
     "reset",
     "load",

@@ -189,3 +189,298 @@ pub(super) fn textarea_members(b: &mut Builder<'_>) {
         },
     );
 }
+
+// A label with 'for' points at the first matching ID. A wrapping label
+// without 'for' labels only its first labelable descendant.
+pub(super) fn labels(doc: &lode_dom::Document, node: NodeId) -> Vec<NodeId> {
+    let Some(e) = doc.element(node) else {
+        return Vec::new();
+    };
+    if forms::input_type(e) == Some(InputType::Hidden) {
+        return Vec::new();
+    }
+    let id = e
+        .id()
+        .filter(|id| !id.is_empty() && forms::find_by_id(doc, node, id) == Some(node));
+    let root = doc
+        .ancestors(node)
+        .take(forms::MAX_ANCESTOR_STEPS)
+        .last()
+        .unwrap_or(node);
+    doc.descendants(root)
+        .take(forms::MAX_FORM_ID_SCAN)
+        .filter(|&n| {
+            let Some(label) = doc
+                .element(n)
+                .filter(|l| l.name == "label" && doc.is_html_element(n))
+            else {
+                return false;
+            };
+            if let Some(target) = label.attr("for") {
+                return Some(target) == id;
+            }
+            doc.is_inclusive_ancestor(n, node)
+                && doc
+                    .descendants(n)
+                    .take(forms::MAX_FORM_ID_SCAN)
+                    .find(|&child| {
+                        doc.element(child).is_some_and(|e| {
+                            matches!(
+                                e.name.as_str(),
+                                "input"
+                                    | "textarea"
+                                    | "select"
+                                    | "button"
+                                    | "meter"
+                                    | "output"
+                                    | "progress"
+                            ) && forms::input_type(e) != Some(InputType::Hidden)
+                        })
+                    })
+                    == Some(node)
+        })
+        .collect()
+}
+
+pub(super) fn select_members(b: &mut Builder<'_>) {
+    accessor(
+        b,
+        "selectedIndex",
+        |this, _, _| {
+            let (id, s) = control(this, "select")?;
+            read(&s, id, |d| {
+                let selected = forms::selected_options(d, id);
+                let index = selected
+                    .first()
+                    .and_then(|v| forms::options(d, id).iter().position(|o| o == v));
+                JsValue::from(index.map_or(-1, |i| i as i32))
+            })
+        },
+        |this, args, ctx| {
+            let (id, s) = control(this, "select")?;
+            let i = args.first().ok_or_else(illegal)?.to_i32(ctx)?;
+            s.doc_mut()?.select_index(id, usize::try_from(i).ok());
+            Ok(JsValue::undefined())
+        },
+    );
+    accessor(
+        b,
+        "value",
+        |this, _, _| {
+            let (id, s) = control(this, "select")?;
+            read(&s, id, |d| {
+                string(
+                    &forms::selected_options(d, id)
+                        .first()
+                        .map(|&o| forms::option_value(d, o))
+                        .unwrap_or_default(),
+                )
+            })
+        },
+        |this, args, ctx| {
+            let (id, s) = control(this, "select")?;
+            let v = arg_string(args, 0, ctx)?;
+            let mut d = s.doc_mut()?;
+            let i = forms::options(&d, id)
+                .iter()
+                .position(|&o| forms::option_value(&d, o) == v);
+            d.select_index(id, i);
+            Ok(JsValue::undefined())
+        },
+    );
+}
+
+pub(super) fn option_members(b: &mut Builder<'_>) {
+    accessor(
+        b,
+        "selected",
+        |this, _, _| {
+            let (id, s) = control(this, "option")?;
+            read(&s, id, |d| forms::option_is_selected(d, id).into())
+        },
+        |this, args, _| {
+            let (id, s) = control(this, "option")?;
+            s.doc_mut()?
+                .set_option_selected(id, args.first().is_some_and(JsValue::to_boolean));
+            Ok(JsValue::undefined())
+        },
+    );
+    accessor(
+        b,
+        "value",
+        |this, _, _| {
+            let (id, s) = control(this, "option")?;
+            read(&s, id, |d| string(&forms::option_value(d, id)))
+        },
+        |this, args, ctx| {
+            let (id, s) = control(this, "option")?;
+            set_named_attribute(&s, id, "value", &arg_string(args, 0, ctx)?)?;
+            Ok(JsValue::undefined())
+        },
+    );
+}
+
+fn collection(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    use super::collections::{Source, live_list};
+    let (root, s) = this_element(args.first().ok_or_else(illegal)?)?;
+    match args.get(1).and_then(JsValue::as_number) {
+        Some(0.) => live_list(ctx, &s, Source::Controls { root }, true),
+        Some(1.) => live_list(ctx, &s, Source::Options { root }, true),
+        Some(2.) => {
+            if s.doc()?.element(root).and_then(forms::input_type) == Some(InputType::Hidden) {
+                return Ok(JsValue::null());
+            }
+            live_list(ctx, &s, Source::Labels { root }, false)
+        }
+        _ => Err(illegal()),
+    }
+}
+
+fn owner(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
+    let form = read(&s, id, |d| {
+        let control = if d.is_element(id, "option") {
+            forms::select_of(d, id)
+        } else {
+            Some(id)
+        };
+        control.and_then(|n| forms::form_owner(d, n))
+    })?;
+    super::wrap_opt(&s, form)
+}
+
+fn reset(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (id, s) = control(args.first().ok_or_else(illegal)?, "form")?;
+    s.doc_mut()?.reset_form(id);
+    Ok(JsValue::undefined())
+}
+
+fn focus(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
+    let focus = args.get(1).is_some_and(JsValue::to_boolean);
+    let mut d = s.doc_mut()?;
+    let old = d.focus();
+    let next = focus.then_some(id);
+    if old == next || (!focus && old != Some(id)) {
+        return Ok(JsValue::null());
+    }
+    if focus {
+        let e = d.element(id).ok_or_else(illegal)?;
+        let eligible = matches!(
+            e.name.as_str(),
+            "input" | "select" | "button" | "textarea" | "summary"
+        ) || (e.name == "a" && e.attr("href").is_some())
+            || e.attr("tabindex").is_some();
+        if !eligible
+            || forms::is_disabled(&d, id)
+            || !d.is_inclusive_ancestor(d.root(), id)
+            || matches!(
+                forms::input_type(e),
+                Some(InputType::Hidden | InputType::File)
+            )
+            || d.ancestors(id)
+                .chain([id])
+                .any(|n| d.element(n).is_some_and(|e| e.attr("hidden").is_some()))
+        {
+            return Ok(JsValue::null());
+        }
+    }
+    let change = old.is_some_and(|n| d.commit_text_edit(n));
+    d.set_focus(next, false);
+    drop(d);
+    Ok(boa_engine::object::builtins::JsArray::from_iter(
+        [super::wrap_opt(&s, old)?, change.into()],
+        ctx,
+    )
+    .into())
+}
+
+// The editor stores character boundaries, whereas the DOM API counts UTF-16
+// code units. A boundary inside a surrogate pair snaps to the preceding scalar.
+fn selection(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
+    let write = args.len() > 1;
+    let range = if write {
+        let a = args[1].to_u32(ctx)? as usize;
+        let b = args.get(2).ok_or_else(illegal)?.to_u32(ctx)? as usize;
+        Some((a.min(b), b, args.get(3).is_some_and(JsValue::to_boolean)))
+    } else {
+        None
+    };
+    let mut d = s.doc_mut()?;
+    let valid = d.is_element(id, "textarea")
+        || matches!(
+            d.element(id).and_then(forms::input_type),
+            Some(
+                InputType::Text
+                    | InputType::Password
+                    | InputType::Search
+                    | InputType::Tel
+                    | InputType::Url
+            )
+        );
+    if !valid {
+        if write {
+            return Err(s.exc(
+                "InvalidStateError",
+                "This control does not support a selection",
+            ));
+        }
+        return Ok(JsValue::null());
+    }
+    let value = forms::current_text(&d, id);
+    if let Some((start, end, backward)) = range {
+        let index = |offset| {
+            let mut units = 0;
+            value
+                .chars()
+                .take_while(|c| {
+                    units += c.len_utf16();
+                    units <= offset
+                })
+                .count()
+        };
+        let (a, b) = (index(start), index(end));
+        if backward {
+            d.set_text_selection(id, b, a)
+        } else {
+            d.set_text_selection(id, a, b)
+        }
+        return Ok(JsValue::undefined());
+    }
+    let units = |i| value.chars().take(i).map(char::len_utf16).sum::<usize>();
+    let a = units(d.control_anchor(id));
+    let b = units(d.control_caret(id));
+    drop(d);
+    Ok(boa_engine::object::builtins::JsArray::from_iter(
+        [
+            JsValue::from(a.min(b)),
+            JsValue::from(a.max(b)),
+            string(if a > b {
+                "backward"
+            } else if a == b {
+                "none"
+            } else {
+                "forward"
+            }),
+        ],
+        ctx,
+    )
+    .into())
+}
+
+pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
+    use boa_engine::{NativeFunction, Script, Source};
+    let factory =
+        Script::parse(Source::from_bytes(include_str!("forms.js")), None, ctx)?.evaluate(ctx)?;
+    let hooks = [collection as super::Native, owner, reset, focus, selection].map(|f| {
+        NativeFunction::from_fn_ptr(f)
+            .to_js_function(ctx.realm())
+            .into()
+    });
+    factory
+        .as_callable()
+        .ok_or_else(illegal)?
+        .call(&JsValue::undefined(), &hooks, ctx)?;
+    Ok(())
+}

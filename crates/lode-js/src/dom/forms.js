@@ -1,0 +1,103 @@
+// Bind the HTML interfaces to the editor's live control and focus state.
+// Keep the document borrow out of attribute conversion and event callbacks.
+(function (collection, owner, reset, changeFocus, selection) {
+    "use strict";
+    const define = Object.defineProperty, bind = fn => Function.call.bind(fn);
+    const get = bind(Element.prototype.getAttribute), set = bind(Element.prototype.setAttribute);
+    const toggle = bind(Element.prototype.toggleAttribute), has = bind(Element.prototype.hasAttribute);
+    const dispatch = bind(EventTarget.prototype.dispatchEvent), E = Event, F = FocusEvent;
+    const active = bind(Object.getOwnPropertyDescriptor(Document.prototype, "activeElement").get);
+    const lower = bind(String.prototype.toLowerCase), includes = bind(Array.prototype.includes);
+    const store = bind(WeakMap.prototype.set), read = bind(WeakMap.prototype.get);
+    const enter = bind(WeakSet.prototype.add), leave = bind(WeakSet.prototype.delete);
+    const busy = bind(WeakSet.prototype.has), resetting = new WeakSet();
+    const input = HTMLInputElement.prototype, area = HTMLTextAreaElement.prototype;
+    const select = HTMLSelectElement.prototype, option = HTMLOptionElement.prototype;
+    const button = HTMLButtonElement.prototype, form = HTMLFormElement.prototype;
+    function prop(p, name, get, set) { define(p,name,{get,set,configurable:true,enumerable:true}); }
+    function method(p, name, value) { define(p,name,{value,configurable:true,writable:true}); }
+    function reflected(p, name, bool = false) {
+        const attr = lower(name);
+        prop(p, name, function () { return bool ? has(this,attr) : get(this,attr) ?? ""; },
+            function (value) { if (bool) toggle(this,attr,!!value); else set(this,attr,value); });
+    }
+    function list(p,name,kind) {
+        const cache = new WeakMap();
+        prop(p,name,function () {
+            if (kind === 2 && p === input && lower(get(this,"type") ?? "") === "hidden") return null;
+            let value = read(cache,this);
+            if (!value) {
+                value = collection(this,kind);
+                store(cache,this,value);
+            }
+            return value;
+        });
+    }
+    for (const p of [input, area, select, option, button]) {
+        reflected(p,"disabled",true);
+        prop(p,"form",function () { return owner(this); });
+        if (p !== option) {
+            reflected(p,"name");
+            list(p,"labels",2);
+        }
+    }
+    for (const p of [input, area, select]) reflected(p,"required",true);
+    for (const p of [input, select]) reflected(p,"multiple",true);
+    reflected(button,"value");
+    reflected(form,"name");
+    prop(option,"defaultSelected",function () { return has(this,"selected"); },
+        function (value) { toggle(this,"selected",!!value); });
+    prop(area,"type",() => "textarea");
+    prop(select,"type",function () { return has(this,"multiple") ? "select-multiple" : "select-one"; });
+    list(select,"options",1);
+    list(form,"elements",0);
+    prop(select,"length",function () { return this.options.length; });
+    prop(form,"length",function () { return this.elements.length; });
+    const types = ["hidden","text","search","tel","url","email","password","date","month","week",
+        "time","datetime-local","number","range","color","checkbox","radio","file","submit","image","reset","button"];
+    for (const p of [input,button]) prop(p,"type",function () {
+        const t = lower(get(this,"type") ?? "");
+        if (p === button) return t === "reset" || t === "button" ? t : "submit";
+        return includes(types,t) ? t : "text";
+    },function (v) { set(this,"type",v); });
+
+    for (const p of [input,area]) {
+        reflected(p,"placeholder");
+        reflected(p,"readOnly",true);
+        method(p,"select",function () { if (selection(this)) selection(this,0,0xffffffff,false); });
+        method(p,"setSelectionRange",function (start,end,direction) {
+            selection(this,start,end,direction === "backward");
+        });
+        prop(p,"selectionStart",function () { return selection(this)?.[0] ?? null; },
+            function (value) { const i = value >>> 0; selection(this,i,Math.max(i,this.selectionEnd),false); });
+        prop(p,"selectionEnd",function () { return selection(this)?.[1] ?? null; },
+            function (value) { selection(this,this.selectionStart,value,false); });
+        prop(p,"selectionDirection",function () { return selection(this)?.[2] ?? null; },
+            function (value) { selection(this,this.selectionStart,this.selectionEnd,value === "backward"); });
+    }
+    method(form,"reset",function () {
+        if (busy(resetting,this)) return;
+        enter(resetting,this);
+        try {
+            if (dispatch(this,new E("reset",{bubbles:true,cancelable:true}))) reset(this);
+        } finally { leave(resetting,this); }
+    });
+
+    function move(node,focus) {
+        const result = changeFocus(node,focus);
+        if (!result) return;
+        const old = result[0], next = focus ? node : null;
+        if (old) {
+            if (result[1]) dispatch(old,new E("change",{bubbles:true}));
+            dispatch(old,new F("blur",{relatedTarget:next}));
+            dispatch(old,new F("focusout",{relatedTarget:next,bubbles:true}));
+        }
+        if (next && active(document) === next) {
+            dispatch(next,new F("focus",{relatedTarget:old}));
+            if (active(document) === next)
+                dispatch(next,new F("focusin",{relatedTarget:old,bubbles:true}));
+        }
+    }
+    method(HTMLElement.prototype,"focus",function () { move(this,true); });
+    method(HTMLElement.prototype,"blur",function () { move(this,false); });
+})

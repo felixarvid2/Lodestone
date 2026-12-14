@@ -214,6 +214,9 @@ struct Protos {
     html_element: JsObject,
     input: JsObject,
     textarea: JsObject,
+    select: JsObject,
+    option: JsObject,
+    button: JsObject,
     form: JsObject,
     script: JsObject,
     link: JsObject,
@@ -497,6 +500,9 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
             Some(NodeData::Element(e)) if e.namespace == Namespace::Html => match e.name.as_str() {
                 "input" => &p.input,
                 "textarea" => &p.textarea,
+                "select" => &p.select,
+                "option" => &p.option,
+                "button" => &p.button,
                 "form" => &p.form,
                 "script" => &p.script,
                 "link" => &p.link,
@@ -639,5 +645,6 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     )?;
     media::install(ctx)?;
     geometry::install(ctx)?;
+    forms::install(ctx)?;
     Ok(shared)
 }

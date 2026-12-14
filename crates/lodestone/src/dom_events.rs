@@ -506,6 +506,9 @@ impl View {
             ..HostEvent::new(ty, matches!(ty, "focusin" | "focusout"), false)
         };
         if let Some((path, o)) = &old {
+            if path.is_empty() {
+                self.commit_edit(*o);
+            }
             for ty in ["blur", "focusout"] {
                 self.dom_event_at(path, *o, &event(ty, new.as_ref().map(|n| n.1)));
             }

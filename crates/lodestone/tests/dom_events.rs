@@ -710,3 +710,96 @@ fn canceled_pointerdown_suppresses_compatibility_mouse_until_release() {
         assert_eq!(messages(&settle(&mut v)), ["mousedown", "mouseup"]);
     });
 }
+
+#[test]
+fn live_form_lists_selection_and_cancelable_reset() {
+    big_stack(|| {
+        let (_, events) = load(
+            true,
+            r#"
+        <form id=f><label for=i>External</label><label>Wrap<input name=field id=i value=old></label>
+        <select name=s><option value=a selected>one</option><optgroup><option value=b>two</option></optgroup></select>
+        </form><textarea form=f>abc</textarea><script>
+        var f=document.getElementById('f'), list=f.elements, i=list.namedItem('field'), s=list[1], o=s.options;
+        console.log([list===f.elements && list.field===i && 'field' in list,list.length,list[2].form===f,i.labels.length,o.length,o[1].form===f,s.type].join(','));
+        i.placeholder='hint';i.name='edited';i.readOnly=true;i.required=true;i.disabled=true;
+        console.log([i.type,i.placeholder,i.hasAttribute('readonly'),i.required,i.disabled,i.name].join(','));
+        i.value='new';o[1].selected=true;
+        console.log([s.value,s.selectedIndex,o[0].defaultSelected,o[0].selected].join(','));
+        f.onreset=e=>{f.reset();e.preventDefault()};f.reset();
+        console.log(i.value+','+s.value);
+        f.onreset=null;f.reset();console.log(i.value+','+s.value);
+        s.value='missing';console.log(s.selectedIndex);
+        s.selectedIndex=1;console.log(o[1].selected);
+        s.multiple=true;o[0].selected=true;console.log([o[0].selected,o[1].selected].join(','));
+        s.append(document.createElement('option'));i.remove();
+        console.log([list.length,o.length].join(','));
+        </script>"#,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(
+            messages(&events),
+            [
+                "true,3,true,2,2,true,select-one",
+                "text,hint,true,true,true,edited",
+                "b,1,true,false",
+                "new,b",
+                "old,a",
+                "-1",
+                "true",
+                "true,true",
+                "2,3"
+            ]
+        );
+    })
+}
+
+#[test]
+fn script_focus_selection_and_user_edits_share_the_editor() {
+    big_stack(|| {
+        let (mut v, events) = load(
+            true,
+            r#"<input id=a><input id=b><script>
+        var a=document.getElementById('a'),b=document.getElementById('b');
+        document.oninput=e=>console.log('input '+e.target.value);
+        a.onchange=()=>console.log('change '+a.value);
+        a.onblur=e=>console.log('blur '+e.relatedTarget.id);
+        b.onfocus=e=>console.log('focus '+e.relatedTarget.id);
+        a.focus();a.value='a😀b';a.setSelectionRange(1,3,'backward');
+        console.log([document.activeElement===a,a.selectionStart,a.selectionEnd,a.selectionDirection].join(','));
+        </script>"#,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(messages(&events), ["true,1,3,backward"]);
+        v.send_input(InputEvent::Text { text: "z".into() });
+        assert_eq!(messages(&settle(&mut v)), ["input azb"]);
+        v.evaluate_script("b.focus();b.blur();a.select();console.log(a.selectionEnd)");
+        assert_eq!(
+            messages(&settle(&mut v)),
+            ["change azb", "blur b", "focus a", "3"]
+        );
+        assert!(!v.has_focus());
+    })
+}
+
+#[test]
+fn user_input_commits_on_blur_and_toggle_but_script_assignments_are_silent() {
+    big_stack(|| {
+        let (mut v, events) = load(
+            true,
+            r#"<input id=a><input type=checkbox id=b><script>
+        document.addEventListener('input',e=>console.log('input '+e.target.id));
+        document.addEventListener('change',e=>console.log('change '+e.target.id));
+        document.getElementById('a').value='x';document.getElementById('b').checked=false;
+        </script>"#,
+        );
+        assert!(messages(&events).is_empty());
+        click_row(&mut v, 0);
+        v.send_input(InputEvent::Text { text: "!".into() });
+        click_row(&mut v, 1);
+        assert_eq!(
+            messages(&settle(&mut v)),
+            ["input a", "change a", "input b", "change b"]
+        );
+    })
+}
