@@ -47,7 +47,8 @@ fn parse_entry(tokens: &[Token], ends: &[usize], chars: &[char]) -> Option<Entry
         String::new()
     } else {
         let last = body.iter().rposition(|t| *t != Token::Whitespace)?;
-        let raw = chars[ends[colon]..ends[colon + 1 + last]]
+        let raw = chars
+            .get(ends[colon]..ends[colon + 1 + last])?
             .iter()
             .collect::<String>();
         raw.trim_matches(|c: char| c.is_ascii_whitespace())
@@ -149,12 +150,17 @@ impl InlineStyle {
         write_name(&mut text, name);
         text.push(':');
         text.push_str(value);
+        // Reject values that absorb the following declaration when serialized.
+        text.push(';');
         let mut ends = Vec::new();
         let (tokens, chars) = tokenizer::tokenize_with_ends(&text, |n| ends.push(n));
-        if parser::find_semicolon(&tokens, 0) != tokens.len() {
+        let Some((Token::Semicolon, tokens)) = tokens.split_last() else {
+            return false;
+        };
+        if parser::find_semicolon(tokens, 0) != tokens.len() {
             return false;
         }
-        let Some(mut entry) = parse_entry(&tokens, &ends, &chars) else {
+        let Some(mut entry) = parse_entry(tokens, &ends, &chars) else {
             return false;
         };
         if entry.important || entry.name != canonical(name) {
@@ -205,6 +211,8 @@ mod tests {
         assert!(!s.set("width", "10px; height: 4px", ""));
         assert!(!s.set("width", "2px !important", ""));
         assert!(!s.set("width", "bad", ""));
+        assert!(!s.set("--x", "var(", ""));
+        assert!(!s.set("--x", "/*", ""));
         assert!(s.set("color", "blue", ""));
         assert_eq!(
             s.css_text(),

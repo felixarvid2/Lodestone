@@ -1,4 +1,5 @@
-//! The event interfaces: `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`,
+//! The event interfaces: `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `PointerEvent`,
+//! `WheelEvent`, `KeyboardEvent`,
 //! `FocusEvent` and `InputEvent` (DOM Standard §2.2; UI Events; Clipboard and Input Events).
 //!
 //! One native type, [`EventData`], backs every event object; its [`Kind`] says which interface
@@ -6,8 +7,7 @@
 //! `Illegal invocation`. Constructors read their dictionary as WebIDL says (members in
 //! alphabetical order, parent dictionaries first) and honour `new.target`, so `class X extends
 //! Event` works. The members implemented are the basic ones; the full key table of
-//! `KeyboardEvent`, `getModifierState`, `pageX`/`offsetX`, `movementX`, `PointerEvent`,
-//! `WheelEvent`, `SubmitEvent` and `initCustomEvent` are not.
+//! `KeyboardEvent`, `movementX`, pointer capture and coalesced events are not included.
 //!
 //! The host creates trusted events with [`HostEvent`] ([`crate::JsContext::dispatch_event`]).
 
@@ -33,6 +33,8 @@ pub(super) enum Kind {
     Custom,
     Ui,
     Mouse,
+    Pointer,
+    Wheel,
     Keyboard,
     Focus,
     Input,
@@ -43,12 +45,21 @@ impl Kind {
     fn is_ui(self) -> bool {
         matches!(
             self,
-            Kind::Ui | Kind::Mouse | Kind::Keyboard | Kind::Focus | Kind::Input
+            Kind::Ui
+                | Kind::Mouse
+                | Kind::Pointer
+                | Kind::Wheel
+                | Kind::Keyboard
+                | Kind::Focus
+                | Kind::Input
         )
     }
 
+    fn is_mouse(self) -> bool {
+        matches!(self, Kind::Mouse | Kind::Pointer | Kind::Wheel)
+    }
     fn has_modifiers(self) -> bool {
-        matches!(self, Kind::Mouse | Kind::Keyboard)
+        self.is_mouse() || self == Kind::Keyboard
     }
 }
 
@@ -80,6 +91,25 @@ pub(super) struct EvState {
     pub client_y: f64,
     pub button: i16,
     pub buttons: u16,
+    pub page_x: f64,
+    pub page_y: f64,
+    pub offset_x: f64,
+    pub offset_y: f64,
+    // PointerEvent and WheelEvent
+    pub height: f64,
+    pub is_primary: bool,
+    pub pointer_id: i32,
+    pub pointer_type: String,
+    pub pressure: f64,
+    pub tangential_pressure: f64,
+    pub tilt_x: i32,
+    pub tilt_y: i32,
+    pub twist: u32,
+    pub width: f64,
+    pub delta_mode: u32,
+    pub delta_x: f64,
+    pub delta_y: f64,
+    pub delta_z: f64,
     // MouseEvent and KeyboardEvent
     pub ctrl: bool,
     pub shift: bool,
@@ -151,6 +181,8 @@ pub(super) struct EventProtos {
     pub custom: JsObject,
     pub ui: JsObject,
     pub mouse: JsObject,
+    pub pointer: JsObject,
+    pub wheel: JsObject,
     pub keyboard: JsObject,
     pub focus: JsObject,
     pub input: JsObject,
@@ -163,6 +195,8 @@ impl EventProtos {
             Kind::Custom => &self.custom,
             Kind::Ui => &self.ui,
             Kind::Mouse => &self.mouse,
+            Kind::Pointer => &self.pointer,
+            Kind::Wheel => &self.wheel,
             Kind::Keyboard => &self.keyboard,
             Kind::Focus => &self.focus,
             Kind::Input => &self.input,
@@ -180,6 +214,8 @@ pub enum HostEventKind {
     Event,
     /// A `MouseEvent` (`click`, `mousedown`, `mouseup`, `mousemove`).
     Mouse,
+    Pointer,
+    Wheel,
     /// A `KeyboardEvent` (`keydown`, `keyup`).
     Keyboard,
     /// A `FocusEvent` (`focus`, `blur`).
@@ -207,6 +243,12 @@ pub struct HostEvent {
     pub shift: bool,
     pub alt: bool,
     pub meta: bool,
+    /// Scroll position of the receiving document and the hit point in the target box.
+    pub scroll: (f64, f64),
+    pub offset: Option<(f64, f64)>,
+    /// Wheel displacement in CSS pixels.
+    pub delta: (f64, f64),
+    pub composing: bool,
     /// `KeyboardEvent.key`, `code`, `location` and `repeat`.
     pub key: String,
     pub code: String,
@@ -243,11 +285,13 @@ pub(super) fn create_host_event(
     let kind = match h.kind {
         HostEventKind::Event => Kind::Event,
         HostEventKind::Mouse => Kind::Mouse,
+        HostEventKind::Pointer => Kind::Pointer,
+        HostEventKind::Wheel => Kind::Wheel,
         HostEventKind::Keyboard => Kind::Keyboard,
         HostEventKind::Focus => Kind::Focus,
     };
     let related = match h.related {
-        Some(id) if matches!(kind, Kind::Mouse | Kind::Focus) => wrap(shared, id)?.as_object(),
+        Some(id) if kind.is_mouse() || kind == Kind::Focus => wrap(shared, id)?.as_object(),
         _ => None,
     };
     let mut st = EvState {
@@ -261,9 +305,23 @@ pub(super) fn create_host_event(
     };
     if kind.is_ui() {
         st.detail = h.detail;
+        st.composed = true;
         st.view_window = true;
     }
-    if kind == Kind::Mouse {
+    if kind.is_mouse() {
+        st.page_x = h.client_x + h.scroll.0;
+        st.page_y = h.client_y + h.scroll.1;
+        (st.offset_x, st.offset_y) = h.offset.unwrap_or((h.client_x, h.client_y));
+        if kind == Kind::Pointer {
+            st.pointer_id = 1;
+            st.pointer_type = "mouse".into();
+            st.is_primary = true;
+            st.width = 1.0;
+            st.height = 1.0;
+            st.pressure = if h.buttons == 0 { 0.0 } else { 0.5 };
+        } else if kind == Kind::Wheel {
+            (st.delta_x, st.delta_y) = h.delta;
+        }
         st.client_x = h.client_x;
         st.client_y = h.client_y;
         st.screen_x = h.screen_x;
@@ -282,6 +340,7 @@ pub(super) fn create_host_event(
         st.code = h.code.clone();
         st.location = h.location;
         st.repeat = h.repeat;
+        st.composing = h.composing;
     }
     let data = EventData::new(st);
     *data.related.borrow_mut() = related;
@@ -387,6 +446,22 @@ fn num_member(d: &Option<JsObject>, name: &str, ctx: &mut Context) -> JsResult<f
     }
 }
 
+fn finite_member(
+    d: &Option<JsObject>,
+    name: &str,
+    default: f64,
+    ctx: &mut Context,
+) -> JsResult<f64> {
+    let Some(value) = member(d, name, ctx)? else {
+        return Ok(default);
+    };
+    let n = value.to_number(ctx)?;
+    if n.is_finite() {
+        Ok(n)
+    } else {
+        Err(type_error(format!("{name} must be finite")))
+    }
+}
 fn str_member(d: &Option<JsObject>, name: &str, ctx: &mut Context) -> JsResult<Option<String>> {
     match member(d, name, ctx)? {
         Some(v) => Ok(Some(v.to_string(ctx)?.to_std_string_escaped())),
@@ -508,10 +583,16 @@ fn construct(
                 detail = v;
             }
         }
-        Kind::Ui | Kind::Mouse | Kind::Keyboard | Kind::Focus | Kind::Input => {
+        Kind::Ui
+        | Kind::Mouse
+        | Kind::Pointer
+        | Kind::Wheel
+        | Kind::Keyboard
+        | Kind::Focus
+        | Kind::Input => {
             ui_init(&shared, &d, &mut st, ctx)?;
             match kind {
-                Kind::Mouse => {
+                Kind::Mouse | Kind::Pointer | Kind::Wheel => {
                     modifier_init(&d, &mut st, ctx)?;
                     if let Some(v) = member(&d, "button", ctx)? {
                         st.button = v.to_i32(ctx)? as i16;
@@ -524,6 +605,37 @@ fn construct(
                     related = related_member(&shared, &d, iface, ctx)?;
                     st.screen_x = num_member(&d, "screenX", ctx)?;
                     st.screen_y = num_member(&d, "screenY", ctx)?;
+                    st.page_x = st.client_x;
+                    st.page_y = st.client_y;
+                    st.offset_x = st.client_x;
+                    st.offset_y = st.client_y;
+                    if kind == Kind::Pointer {
+                        st.height = finite_member(&d, "height", 1.0, ctx)?;
+                        st.is_primary = bool_member(&d, "isPrimary", ctx)?;
+                        if let Some(v) = member(&d, "pointerId", ctx)? {
+                            st.pointer_id = v.to_i32(ctx)?;
+                        }
+                        st.pointer_type = str_member(&d, "pointerType", ctx)?.unwrap_or_default();
+                        st.pressure = finite_member(&d, "pressure", 0.0, ctx)?;
+                        st.tangential_pressure = finite_member(&d, "tangentialPressure", 0.0, ctx)?;
+                        if let Some(v) = member(&d, "tiltX", ctx)? {
+                            st.tilt_x = v.to_i32(ctx)?;
+                        }
+                        if let Some(v) = member(&d, "tiltY", ctx)? {
+                            st.tilt_y = v.to_i32(ctx)?;
+                        }
+                        if let Some(v) = member(&d, "twist", ctx)? {
+                            st.twist = v.to_u32(ctx)?;
+                        }
+                        st.width = finite_member(&d, "width", 1.0, ctx)?;
+                    } else if kind == Kind::Wheel {
+                        if let Some(v) = member(&d, "deltaMode", ctx)? {
+                            st.delta_mode = v.to_u32(ctx)?;
+                        }
+                        st.delta_x = finite_member(&d, "deltaX", 0.0, ctx)?;
+                        st.delta_y = finite_member(&d, "deltaY", 0.0, ctx)?;
+                        st.delta_z = finite_member(&d, "deltaZ", 0.0, ctx)?;
+                    }
                 }
                 Kind::Keyboard => {
                     modifier_init(&d, &mut st, ctx)?;
@@ -717,7 +829,7 @@ fn ui_event_members(b: &mut ConstructorBuilder<'_>) {
 macro_rules! mouse_num {
     ($b:expr, $name:literal, $field:ident) => {
         getter($b, $name, |this, _, _| {
-            with_kind(this, |k| k == Kind::Mouse, |_, st| JsValue::from(st.$field))
+            with_kind(this, Kind::is_mouse, |_, st| JsValue::from(st.$field))
         });
     };
 }
@@ -735,29 +847,160 @@ fn mouse_event_members(b: &mut ConstructorBuilder<'_>) {
     mouse_num!(b, "screenY", screen_y);
     mouse_num!(b, "clientX", client_x);
     mouse_num!(b, "clientY", client_y);
+    mouse_num!(b, "x", client_x);
+    mouse_num!(b, "y", client_y);
+    mouse_num!(b, "pageX", page_x);
+    mouse_num!(b, "pageY", page_y);
+    mouse_num!(b, "offsetX", offset_x);
+    mouse_num!(b, "offsetY", offset_y);
     getter(b, "button", |this, _, _| {
-        with_kind(
-            this,
-            |k| k == Kind::Mouse,
-            |_, st| JsValue::from(i32::from(st.button)),
-        )
+        with_kind(this, Kind::is_mouse, |_, st| {
+            JsValue::from(i32::from(st.button))
+        })
     });
     getter(b, "buttons", |this, _, _| {
-        with_kind(
-            this,
-            |k| k == Kind::Mouse,
-            |_, st| JsValue::from(i32::from(st.buttons)),
-        )
+        with_kind(this, Kind::is_mouse, |_, st| {
+            JsValue::from(i32::from(st.buttons))
+        })
     });
+    modifier_method(b);
     modifier!(b, "ctrlKey", ctrl);
     modifier!(b, "shiftKey", shift);
     modifier!(b, "altKey", alt);
     modifier!(b, "metaKey", meta);
     getter(b, "relatedTarget", |this, _, _| {
-        with_kind(this, |k| k == Kind::Mouse, |e, _| obj_or_null(&e.related))
+        with_kind(this, Kind::is_mouse, |e, _| obj_or_null(&e.related))
     });
 }
 
+fn modifier_method(b: &mut ConstructorBuilder<'_>) {
+    method(b, "getModifierState", 1, |this, args, ctx| {
+        let key = args
+            .first()
+            .ok_or_else(|| type_error("Missing modifier key"))?
+            .to_string(ctx)?
+            .to_std_string_escaped();
+        with_kind(this, Kind::has_modifiers, |_, st| {
+            JsValue::from(match key.as_str() {
+                "Control" => st.ctrl,
+                "Alt" => st.alt,
+                "Meta" => st.meta,
+                "Shift" => st.shift,
+                _ => false,
+            })
+        })
+    });
+}
+fn pointer_event_members(b: &mut ConstructorBuilder<'_>) {
+    getter(b, "height", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Pointer,
+            |_, st| JsValue::from(st.height),
+        )
+    });
+    getter(b, "isPrimary", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Pointer,
+            |_, st| JsValue::from(st.is_primary),
+        )
+    });
+    getter(b, "pointerId", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Pointer,
+            |_, st| JsValue::from(st.pointer_id),
+        )
+    });
+    getter(b, "pointerType", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Pointer,
+            |_, st| js_str(&st.pointer_type),
+        )
+    });
+    getter(b, "pressure", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Pointer,
+            |_, st| JsValue::from(st.pressure),
+        )
+    });
+    getter(b, "tangentialPressure", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Pointer,
+            |_, st| JsValue::from(st.tangential_pressure),
+        )
+    });
+    getter(b, "tiltX", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Pointer,
+            |_, st| JsValue::from(st.tilt_x),
+        )
+    });
+    getter(b, "tiltY", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Pointer,
+            |_, st| JsValue::from(st.tilt_y),
+        )
+    });
+    getter(b, "twist", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Pointer,
+            |_, st| JsValue::from(st.twist),
+        )
+    });
+    getter(b, "width", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Pointer,
+            |_, st| JsValue::from(st.width),
+        )
+    });
+}
+fn wheel_event_members(b: &mut ConstructorBuilder<'_>) {
+    for (name, v) in [
+        ("DOM_DELTA_PIXEL", 0),
+        ("DOM_DELTA_LINE", 1),
+        ("DOM_DELTA_PAGE", 2),
+    ] {
+        b.static_property(JsString::from(name), v, Attribute::ENUMERABLE);
+        b.property(JsString::from(name), v, Attribute::ENUMERABLE);
+    }
+    getter(b, "deltaMode", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Wheel,
+            |_, st| JsValue::from(st.delta_mode),
+        )
+    });
+    getter(b, "deltaX", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Wheel,
+            |_, st| JsValue::from(st.delta_x),
+        )
+    });
+    getter(b, "deltaY", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Wheel,
+            |_, st| JsValue::from(st.delta_y),
+        )
+    });
+    getter(b, "deltaZ", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Wheel,
+            |_, st| JsValue::from(st.delta_z),
+        )
+    });
+}
 fn keyboard_event_members(b: &mut ConstructorBuilder<'_>) {
     for (name, v) in [
         ("DOM_KEY_LOCATION_STANDARD", 0),
@@ -795,6 +1038,7 @@ fn keyboard_event_members(b: &mut ConstructorBuilder<'_>) {
             |_, st| JsValue::from(st.composing),
         )
     });
+    modifier_method(b);
     modifier!(b, "ctrlKey", ctrl);
     modifier!(b, "shiftKey", shift);
     modifier!(b, "altKey", alt);
@@ -884,13 +1128,29 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<EventProtos> {
         Some((&event_c, &event_p)),
         ui_event_members,
     )?;
-    let (_, mouse_p) = define(
+    let (mouse_c, mouse_p) = define(
         ctx,
         "MouseEvent",
         ctor!(Kind::Mouse, "MouseEvent"),
         1,
         Some((&ui_c, &ui_p)),
         mouse_event_members,
+    )?;
+    let (_, pointer_p) = define(
+        ctx,
+        "PointerEvent",
+        ctor!(Kind::Pointer, "PointerEvent"),
+        1,
+        Some((&mouse_c, &mouse_p)),
+        pointer_event_members,
+    )?;
+    let (_, wheel_p) = define(
+        ctx,
+        "WheelEvent",
+        ctor!(Kind::Wheel, "WheelEvent"),
+        1,
+        Some((&mouse_c, &mouse_p)),
+        wheel_event_members,
     )?;
     let (_, keyboard_p) = define(
         ctx,
@@ -921,6 +1181,8 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<EventProtos> {
         custom: custom_p,
         ui: ui_p,
         mouse: mouse_p,
+        pointer: pointer_p,
+        wheel: wheel_p,
         keyboard: keyboard_p,
         focus: focus_p,
         input: input_p,

@@ -1021,18 +1021,7 @@ impl View {
         if button != PointerButton::Primary {
             return;
         }
-        let now = Instant::now();
-        let clicks = match self.sel_input.last_press {
-            Some((t, px, py, n))
-                if now.duration_since(t) <= MULTI_CLICK_TIME
-                    && (x - px).abs() <= MULTI_CLICK_SLOP
-                    && (y - py).abs() <= MULTI_CLICK_SLOP =>
-            {
-                n % 3 + 1
-            }
-            _ => 1,
-        };
-        self.sel_input.last_press = Some((now, x, y, clicks));
+        let clicks = self.click_count();
         let scroll_y = self.scroll_y;
         let size = self.viewport.css_size();
         let inside = x.is_finite()
@@ -1123,6 +1112,22 @@ impl View {
                 focus: to.focus,
             }),
         );
+    }
+
+    /// Count primary presses even when a listener cancels selection or focus.
+    pub(crate) fn count_press(&mut self, x: f32, y: f32) {
+        let now = Instant::now();
+        let clicks = match self.sel_input.last_press {
+            Some((t, px, py, n))
+                if now.duration_since(t) <= MULTI_CLICK_TIME
+                    && (x - px).abs() <= MULTI_CLICK_SLOP
+                    && (y - py).abs() <= MULTI_CLICK_SLOP =>
+            {
+                n % 3 + 1
+            }
+            _ => 1,
+        };
+        self.sel_input.last_press = Some((now, x, y, clicks));
     }
 
     /// The number of presses in a row the last primary press made (1 when there was none).

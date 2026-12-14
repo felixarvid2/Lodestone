@@ -3,13 +3,14 @@
 //!
 //! | Input | Events, in order | `preventDefault` stops |
 //! |---|---|---|
-//! | pointer move over an element | `mousemove` (every move, no `mouseover`/`mouseenter`) | nothing |
-//! | primary/middle press | `mousedown` | the focus change and the selection the press would start |
-//! | secondary press | `mousedown` | nothing (the context menu request still goes out) |
-//! | release | `mouseup`, then (primary, pressed and released on the same element, or their closest common ancestor) `click` | link activation, a checkbox/radio toggle, a button's submit or reset, a `<details>` toggle, the click of an image document |
+//! | pointer move over an element | `pointermove`, `mousemove` (every move, no `mouseover`/`mouseenter`) | nothing |
+//! | primary/middle press | `pointerdown`, `mousedown` | the focus change and the selection the press would start |
+//! | secondary press | `pointerdown`, `mousedown`, `contextmenu` | `contextmenu` cancellation prevents the host menu |
+//! | release | `pointerup`, `mouseup`, then (primary, pressed and released on the same element, or their closest common ancestor) `click`, then `dblclick` on a second click | link activation, a checkbox/radio toggle, a button's submit or reset, a `<details>` toggle, the click of an image document |
 //! | key down / up | `keydown` / `keyup` at the focused element (else `<body>`) | what the key would do, and the text of a character key until its `keyup` |
 //! | Enter on a focused link | `click` at the link | following it |
-//! | focus moved | `blur` at the old, `focus` at the new element (neither bubbles; no `focusin`/`focusout`) | nothing |
+//! | focus moved | `blur`, `focusout` at the old, `focus`, `focusin` at the new element | nothing |
+//! | wheel | `wheel` | scrolling and scroll chaining |
 //! | a form is submitted (button click, Enter in a field) | `submit` at the form (bubbles, cancelable) | the whole submission: no request, no `FormSubmissionBlocked` |
 //! | a form is reset | `reset` at the form | the reset |
 //! | the parse ended | `DOMContentLoaded` at the document (bubbles to `window`) | |
@@ -146,10 +147,11 @@ fn key_names(key: Key) -> (String, String) {
 }
 
 /// A keyboard event of type `keydown` or `keyup` for `key`.
-fn key_event(key: Key, modifiers: Modifiers, pressed: bool) -> HostEvent {
+fn key_event(key: Key, modifiers: Modifiers, pressed: bool, repeat: bool) -> HostEvent {
     let (name, code) = key_names(key);
     HostEvent {
         kind: HostEventKind::Keyboard,
+        repeat,
         key: name,
         code,
         ctrl: modifiers.ctrl,
@@ -251,21 +253,120 @@ impl View {
             return true;
         }
         let held = match ty {
-            "mouseup" | "click" => 0,
+            "mouseup" | "click" | "dblclick" => 0,
             "mousemove" => self.pointer.press.map_or(0, |(b, _)| button_bit(b)),
             _ => button_bit(button),
         };
-        let detail = if ty == "mousedown" || ty == "mousemove" {
-            i32::from(ty == "mousedown")
-        } else {
-            i32::try_from(self.click_count()).unwrap_or(1)
+        let detail = match ty {
+            "mousemove" | "contextmenu" => 0,
+            _ if button == PointerButton::Primary => i32::try_from(self.click_count()).unwrap_or(1),
+            _ => 1,
         };
-        let event = mouse_event(ty, point, button, held, modifiers, detail);
-        if path.is_empty() {
-            self.dom_dispatch(HostTarget::Node(node), &event)
-        } else {
-            self.frame_dispatch(path, HostTarget::Node(node), &event)
+        let mut event = mouse_event(ty, point, button, held, modifiers, detail);
+        self.event_position(path, point, &mut event);
+        let pointer_type = match ty {
+            "mousedown" => Some("pointerdown"),
+            "mouseup" => Some("pointerup"),
+            "mousemove" => Some("pointermove"),
+            _ => None,
+        };
+        if let Some(name) = pointer_type {
+            let pointer = HostEvent {
+                kind: HostEventKind::Pointer,
+                type_: name.into(),
+                button: if ty == "mousemove" { -1 } else { event.button },
+                detail: 0,
+                ..event.clone()
+            };
+            let allowed = self.dom_event_at(path, node, &pointer);
+            if ty == "mousedown" {
+                self.pointer.suppress_mouse = !allowed;
+            }
+            if self.pointer.suppress_mouse {
+                return false;
+            }
         }
+        if ty == "contextmenu" {
+            event.kind = HostEventKind::Pointer;
+        }
+        self.dom_event_at(path, node, &event)
+    }
+
+    fn event_position(&self, path: &[NodeId], (x, y): (f32, f32), event: &mut HostEvent) {
+        if path.is_empty() {
+            event.scroll = (0.0, self.scroll_y.into());
+            event.offset = self.locate(x, y).map(|(_, (x, y), _)| (x.into(), y.into()));
+        } else if let Some(frame) = self.page.as_ref().and_then(|p| p.subframes.frame_at(path)) {
+            frame.event_position(event, x, y);
+        }
+    }
+
+    /// Wheel input goes to the innermost document under the point before scroll chaining.
+    pub(crate) fn dom_wheel(&mut self, point: Option<(f32, f32)>, dx: f32, dy: f32) -> bool {
+        let (path, node, client) = if let Some((x, y)) = point {
+            let Some(target) = self.pointer_target(x, y).and_then(|t| t.dom_target(x, y)) else {
+                return true;
+            };
+            target
+        } else {
+            let Some(doc) = self.page.as_ref().map(|p| &p.document) else {
+                return true;
+            };
+            let Some(node) = doc.body().or_else(|| doc.document_element()) else {
+                return true;
+            };
+            (vec![], node, (0.0, 0.0))
+        };
+        if path.is_empty() && !self.dom_listening() {
+            return true;
+        }
+        let mut event = mouse_event(
+            "wheel",
+            client,
+            PointerButton::Primary,
+            0,
+            Modifiers::default(),
+            0,
+        );
+        event.kind = HostEventKind::Wheel;
+        event.delta = (dx.into(), dy.into());
+        self.event_position(&path, client, &mut event);
+        self.dom_event_at(&path, node, &event)
+    }
+
+    fn primary_click(
+        &mut self,
+        path: &[NodeId],
+        node: NodeId,
+        point: (f32, f32),
+        modifiers: Modifiers,
+    ) -> bool {
+        let double = self.click_count() == 2
+            && self
+                .pointer
+                .last_click
+                .as_ref()
+                .is_some_and(|(p, n)| p == path && *n == node);
+        self.pointer.last_click = Some((path.to_vec(), node));
+        let allowed = self.dom_mouse_at(
+            path,
+            "click",
+            node,
+            point,
+            PointerButton::Primary,
+            modifiers,
+        );
+        if double {
+            self.dom_mouse_at(
+                path,
+                "dblclick",
+                node,
+                point,
+                PointerButton::Primary,
+                modifiers,
+            );
+        }
+        allowed
     }
 
     /// The `click` of a primary release at `up` of the document at `path` (empty for the page)
@@ -292,9 +393,7 @@ impl View {
                 .as_ref()
                 .and_then(|p| p.subframes.common_ancestor(path, down, up));
             return match target {
-                Some(t) => {
-                    self.dom_mouse_at(path, "click", t, point, PointerButton::Primary, modifiers)
-                }
+                Some(t) => self.primary_click(path, t, point, modifiers),
                 None => true,
             };
         }
@@ -312,7 +411,7 @@ impl View {
                 .find(|n| chain.contains(n))
         };
         match target {
-            Some(t) => self.dom_mouse("click", t, point, PointerButton::Primary, modifiers),
+            Some(t) => self.primary_click(&[], t, point, modifiers),
             None => true,
         }
     }
@@ -341,12 +440,26 @@ impl View {
                     Some((path.clone(), p.subframes.key_root(path)?))
                 })
             });
+        // Track keys for one page and bound the set even if a host misses releases.
+        let repeat = self.page.as_mut().is_some_and(|page| {
+            if !pressed {
+                page.held_keys.retain(|k| *k != key);
+                return false;
+            }
+            if page.held_keys.contains(&key) {
+                return true;
+            }
+            if page.held_keys.len() < 64 {
+                page.held_keys.push(key);
+            }
+            false
+        });
         if let Some((path, node)) = in_frame {
             // Text typed while a frame has focus goes to no field of the page.
             if let Some(host) = self.page.as_mut().and_then(|p| p.script.as_mut()) {
                 host.text_suppressed = false;
             }
-            let event = key_event(key, modifiers, pressed);
+            let event = key_event(key, modifiers, pressed, repeat);
             return self.frame_dispatch(&path, HostTarget::Node(node), &event);
         }
         if !self.dom_listening() {
@@ -355,7 +468,7 @@ impl View {
         let Some(target) = self.key_target() else {
             return true;
         };
-        let event = key_event(key, modifiers, pressed);
+        let event = key_event(key, modifiers, pressed, repeat);
         let allowed = self.dom_dispatch(HostTarget::Node(target), &event);
         if let Some(host) = self.page.as_mut().and_then(|p| p.script.as_mut()) {
             host.text_suppressed = pressed && !allowed;
@@ -384,16 +497,23 @@ impl View {
             return;
         }
         let same_doc = matches!((&old, &new), (Some((a, _)), Some((b, _))) if a == b);
+        if !same_doc && let Some(page) = self.page.as_mut() {
+            page.held_keys.clear();
+        }
         let event = |ty: &str, related: Option<NodeId>| HostEvent {
             kind: HostEventKind::Focus,
             related: related.filter(|_| same_doc),
-            ..HostEvent::new(ty, false, false)
+            ..HostEvent::new(ty, matches!(ty, "focusin" | "focusout"), false)
         };
         if let Some((path, o)) = &old {
-            self.dom_event_at(path, *o, &event("blur", new.as_ref().map(|n| n.1)));
+            for ty in ["blur", "focusout"] {
+                self.dom_event_at(path, *o, &event(ty, new.as_ref().map(|n| n.1)));
+            }
         }
         if let Some((path, n)) = &new {
-            self.dom_event_at(path, *n, &event("focus", old.as_ref().map(|o| o.1)));
+            for ty in ["focus", "focusin"] {
+                self.dom_event_at(path, *n, &event(ty, old.as_ref().map(|o| o.1)));
+            }
         }
     }
 

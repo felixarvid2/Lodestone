@@ -37,6 +37,14 @@ use super::{Builder, Shared, illegal, read};
 /// The events that have `on*` handlers here (the ones the host dispatches).
 pub const HANDLER_EVENTS: &[&str] = &[
     "click",
+    "pointerdown",
+    "pointermove",
+    "pointerup",
+    "focusin",
+    "focusout",
+    "dblclick",
+    "contextmenu",
+    "wheel",
     "mousedown",
     "mouseup",
     "mousemove",
