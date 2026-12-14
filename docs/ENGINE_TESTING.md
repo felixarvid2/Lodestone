@@ -581,9 +581,9 @@ laid out in document coordinates: moving a stored subtree would round differentl
 out at the new place, and laying containers out in their own frame (as text blocks are) would
 change every full layout. Same callgrind command (`LODE_MEASURE_PASSES=4`, the 12 measured
 passes): 78.7 to 67.4 million instructions (minus 14.3 percent); `layout_images` 58.6 to 44.2
-million, of which the block layout itself 28.5 to 14.3 million; box generation (17.1 million),
-the conversion to parent-relative coordinates (6.2 million) and the display list (19.4 million)
-are unchanged. Blocks laid out over the 4 measured passes of each case: 16 (same height), 16
+million, of which the block layout itself 28.5 to 14.3 million; box generation (17.1 million)
+and the conversion to parent-relative coordinates (6.5 to 6.3 million) are about unchanged, and
+the display list rose from 18.2 to 19.4 million. Blocks laid out over the 4 measured passes of each case: 16 (same height), 16
 (new height), 14 (insert/remove; before the two positions per entry and the copied tree-order
 keys, 212 and 210). This is more than the 2026-12-13 estimate for one level of reuse because
 the sections below the edit are now reused as a whole at their previous positions instead of
@@ -593,13 +593,20 @@ edges, floats before and inside, clearance, percentages, direction, positioned d
 elements, text styles and languages) against an uncached layout;
 `containers_are_reused_around_floats_margins_and_positioned_boxes` and the nested random edits in
 `lodestone/src/incremental_layout.rs` compare with a full layout and paint and require container
-hits. Removing the check of the placement, the position, the node, the style, the text, the text
-style, the Greek upper-casing or the copy of the tree-order key makes a `block_reuse` test fail.
-No test fails without the float checks: the text block check inside the subtree also fails
-with a float in the formatting context (at the lookup, and after a pass that registered a
-float), so they back it up for subtrees without text blocks. The other exclusions (out-of-flow
-children, scroll containers, multicol, line clamp, size keywords, markers) keep the argument
-short and no test fails without them. The 21 demo pages and the hello fixture render byte-identically (`--png` and
+hits. Mutations (each check removed in turn, `cargo test -p lode-layout --lib block_reuse` only,
+not the `lodestone` harness): removing the check of the placement, the position, the node, the
+style, the number of children, the text, the text style, the Greek upper-casing or the copy of
+the tree-order key makes a test fail. Removing the out-of-flow checks (none in the subtree,
+none pending in the result) together makes a test fail; each alone is backed up by the other.
+No test fails without these: the three float checks (the text block check inside the subtree
+also fails with a float in the formatting context, at the lookup and after a pass that
+registered one), the text node and the number of text blocks (backed up by the node, text and
+child checks), `::first-line`, markers and replaced content (a box with them is not a plain text
+block or holds inline content), the inline-relative offset (applied by the parent after the
+hit; a box inside such an inline is next to anonymous blocks, so its parent is not plain), and
+the exclusions that only keep the argument short (display type, scroll containers, multicol,
+spanners, line clamp, size keywords, and the equal work and margins of a result kept at a
+second position). The 21 demo pages and the hello fixture render byte-identically (`--png` and
 `--full-page --png`); `lode-fuzz relayout --iterations 3000` passes for seeds 1, 2 and 3.
 
 ## Commands

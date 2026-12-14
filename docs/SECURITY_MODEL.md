@@ -430,7 +430,11 @@ In place or being built:
     size and for each text block as a text block entry, so nested containers are charged once
     per level; when the budget is spent, new entries of either kind are not stored (nothing is
     evicted for them). Checking an entry walks its subtree with an explicit stack (no recursion)
-    and stops after 256 boxes. Reuse requires equal placement inputs including the vertical
+    and stops after 256 boxes; a container laid out again (also one that cannot be stored, for
+    example because the budget is spent) is walked once more to store it, copying the texts of its
+    text blocks, so a text block nested in k containers costs up to k such steps per pass. A
+    stored subtree is at most 256 boxes, so cloning and dropping it recurses at most 256 deep.
+    Reuse requires equal placement inputs including the vertical
     position, no float in the formatting context, and box for box equal nodes, styles and texts;
     a hit charges the stored block work like a text block hit. Unused entries are evicted after
     each pass, like the text blocks.
