@@ -65,7 +65,7 @@ use std::sync::Arc;
 
 use lode_css::{ComputedStyle, Position, StyledDocument, UsedValues};
 use lode_dom::{Document, NodeId};
-use lode_js::{LayoutError, LayoutHost, LayoutSlot, Pseudo};
+use lode_js::{Geometry, LayoutError, LayoutHost, LayoutSlot, Pseudo};
 use lode_layout::{LayoutBox, LayoutTree, Point, Rect};
 use lode_net::Csp;
 use lode_paint::Matrix;
@@ -217,25 +217,43 @@ impl Snapshot<'_> {
     /// `[x, y, width, height]` of the border box of `node` in viewport CSS px (see the module
     /// documentation); zeros when it has no box.
     fn bounding_rect(&self, node: NodeId) -> [f64; 4] {
-        let none = [0.0; 4];
+        let mut union: Option<[f64; 4]> = None;
+        self.visit_rects(node, |[x, y, w, h]| {
+            union = Some(match union {
+                None => [x, y, x + w, y + h],
+                Some(u) => [u[0].min(x), u[1].min(y), u[2].max(x + w), u[3].max(y + h)],
+            });
+        });
+        match union {
+            Some([x0, y0, x1, y1]) => [x0, y0, x1 - x0, y1 - y0],
+            None => [0.0; 4],
+        }
+    }
+
+    fn client_rects(&self, node: NodeId) -> Vec<[f64; 4]> {
+        let mut rects = Vec::new();
+        self.visit_rects(node, |r| {
+            if rects.len() < 16384 {
+                rects.push(r)
+            }
+        });
+        rects
+    }
+
+    fn visit_rects(&self, node: NodeId, mut visit: impl FnMut([f64; 4])) {
         let Some(root) = self.layout.root.as_ref() else {
-            return none;
+            return;
         };
         if self.styles.get(node).is_none_or(lode_css::has_no_box) {
-            return none;
+            return;
         }
         let doc = self.doc;
         let to_viewport = Matrix::translate(0.0, -f64::from(self.scroll_y));
         let own_only = self.layout_contains_box(node);
-        let mut union: Option<[f64; 4]> = None;
         let mut add = |r: Option<Rect>| {
-            let Some(r) = r else { return };
-            let (x0, y0) = (f64::from(r.x), f64::from(r.y));
-            let (x1, y1) = (x0 + f64::from(r.width), y0 + f64::from(r.height));
-            union = Some(match union {
-                None => [x0, y0, x1, y1],
-                Some(u) => [u[0].min(x0), u[1].min(y0), u[2].max(x1), u[3].max(y1)],
-            });
+            if let Some(r) = r {
+                visit([r.x, r.y, r.width, r.height].map(f64::from));
+            }
         };
         // (box, parent content origin, matrix of the parent: document px to viewport px)
         let mut stack = vec![(root, Point::default(), to_viewport)];
@@ -298,10 +316,89 @@ impl Snapshot<'_> {
                 stack.push((c, own, m));
             }
         }
-        match union {
-            Some([x0, y0, x1, y1]) => [x0, y0, x1 - x0, y1 - y0],
-            None => none,
+    }
+
+    /// Offset metrics use the original layout, independent of scrolling and transforms.
+    fn geometry(
+        &self,
+        node: Option<NodeId>,
+        container: Option<&lode_layout::ScrollContainer>,
+        offset: (f32, f32),
+    ) -> Geometry {
+        let mut g = Geometry::default();
+        let is_view = node.is_none() || node == self.doc.document_element();
+        if is_view {
+            let vp = self.layout.viewport;
+            g.client = [0., 0., vp.width, vp.height];
+            g.scroll = [
+                0.,
+                self.scroll_y,
+                self.layout.document_width,
+                self.layout.document_height,
+            ];
         }
+        let Some(id) = node else { return g };
+        let Some(f) = self.find_box(id) else {
+            if self
+                .styles
+                .get(id)
+                .is_some_and(|s| !lode_css::has_no_box(s))
+            {
+                g.offset = self.bounding_rect(id).map(|v| v as f32);
+            }
+            return g;
+        };
+        let d = lode_layout::placed(f.b, f.frame);
+        let port = d.padding_box();
+        let bb = d.border_box();
+        let style = &f.b.style;
+        g.content = [
+            d.padding.left,
+            d.padding.top,
+            d.content.width,
+            d.content.height,
+        ];
+        if !is_view {
+            g.client = [d.border.left, d.border.top, port.width, port.height];
+            g.clips = [style.overflow_x.clips(), style.overflow_y.clips()];
+            g.scroll = [offset.0, offset.1, port.width, port.height];
+            if let Some(c) = container {
+                g.scroll[2] += c.max_x();
+                g.scroll[3] += c.max_y();
+            }
+        }
+        g.offset = [0., 0., bb.width, bb.height];
+        if is_view || Some(id) == self.doc.body() {
+            return g;
+        }
+        g.offset[0] = bb.x;
+        g.offset[1] = bb.y;
+        if style.position != Position::Fixed {
+            let mut cur = self.doc.node(id).parent();
+            while let Some(p) = cur {
+                let table = style.position == Position::Static
+                    && self
+                        .doc
+                        .element(p)
+                        .is_some_and(|e| matches!(e.name.as_str(), "td" | "th" | "table"));
+                if (table
+                    || Some(p) == self.doc.body()
+                    || self
+                        .styles
+                        .get(p)
+                        .is_some_and(|s| s.position != Position::Static || !s.transform.is_empty()))
+                    && let Some(parent) = self.find_box(p)
+                {
+                    let origin = lode_layout::placed(parent.b, parent.frame).padding_box();
+                    g.offset_parent = Some(p);
+                    g.offset[0] -= origin.x;
+                    g.offset[1] -= origin.y;
+                    break;
+                }
+                cur = self.doc.node(p).parent();
+            }
+        }
+        g
     }
 
     /// Whether some box is generated by `node` itself.
@@ -352,7 +449,7 @@ struct PageLease(Rc<RefCell<Option<PageHost>>>);
 impl PageHost {
     /// Swaps the real document into the page, brings the page up to date (the rendering update
     /// of `pump`), runs `f` on it, and swaps the document out again, also when `f` panics.
-    fn with_fresh_page<R>(&mut self, doc: &mut Document, f: impl FnOnce(&PageHost) -> R) -> R {
+    fn with_fresh_page<R>(&mut self, doc: &mut Document, f: impl FnOnce(&mut PageHost) -> R) -> R {
         struct Swap<'a>(&'a mut PageHost, &'a mut Document);
         impl Drop for Swap<'_> {
             fn drop(&mut self) {
@@ -412,6 +509,71 @@ impl PageHost {
 }
 
 impl LayoutHost for PageLease {
+    fn client_rects(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+    ) -> Result<Vec<[f64; 4]>, LayoutError> {
+        let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
+        Ok(slot
+            .as_mut()
+            .ok_or_else(gone)?
+            .with_fresh_page(doc, |h| h.snapshot().client_rects(node)))
+    }
+    fn geometry(
+        &mut self,
+        doc: &mut Document,
+        node: Option<NodeId>,
+    ) -> Result<Geometry, LayoutError> {
+        let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
+        Ok(slot.as_mut().ok_or_else(gone)?.with_fresh_page(doc, |h| {
+            let p = &h.page;
+            let snap = Snapshot {
+                layout: &p.layout,
+                ..h.snapshot()
+            };
+            snap.geometry(
+                node,
+                node.and_then(|id| p.scrollers.get(&id)),
+                node.map(|id| p.offset(id)).unwrap_or_default(),
+            )
+        }))
+    }
+    fn scroll_to(
+        &mut self,
+        doc: &mut Document,
+        node: Option<NodeId>,
+        [x, y]: [f32; 2],
+    ) -> Result<(), LayoutError> {
+        let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
+        slot.as_mut().ok_or_else(gone)?.with_fresh_page(doc, |h| {
+            let p = &mut h.page;
+            let env = &mut h.env;
+            let viewport = node.is_none() || node == p.document.document_element();
+            if let Some(id) = node.filter(|_| !viewport) {
+                let old = p.offset(id);
+                if p.set_offset(id, (x, y)).is_none_or(|v| v == old) {
+                    return;
+                }
+            } else {
+                let old = env.scroll_y;
+                env.scroll_y = y;
+                env.clamp_scroll(p);
+                if env.scroll_y == old {
+                    return;
+                }
+            }
+            if !viewport || p.has_sticky {
+                p.rebuild_paint(env.scroll_y);
+                env.counters.display_list_builds += 1;
+            } else {
+                p.scrolled_bars(env.scroll_y);
+            }
+            env.invalidate_frame(p);
+        });
+        Ok(())
+    }
+
     fn bounding_rect(&mut self, doc: &mut Document, node: NodeId) -> Result<[f64; 4], LayoutError> {
         let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
         let host = slot.as_mut().ok_or_else(gone)?;
@@ -551,6 +713,7 @@ impl View {
 /// The layout host of scripts that run while the page parses: styles and layout of the partial
 /// document, computed on demand and cached until it changes (see the module documentation).
 pub(crate) struct ParseHost {
+    scroll: Rc<RefCell<ScrollState>>,
     fonts: Arc<FontContext>,
     viewport: ViewConfig,
     header_csp: Csp,
@@ -560,8 +723,14 @@ pub(crate) struct ParseHost {
 }
 
 impl ParseHost {
-    pub(crate) fn new(fonts: Arc<FontContext>, viewport: ViewConfig, header_csp: Csp) -> Self {
+    pub(crate) fn new(
+        fonts: Arc<FontContext>,
+        viewport: ViewConfig,
+        header_csp: Csp,
+        scroll: Rc<RefCell<ScrollState>>,
+    ) -> Self {
         ParseHost {
+            scroll,
             fonts,
             viewport,
             header_csp,
@@ -627,17 +796,86 @@ impl ParseHost {
     ) -> Result<R, LayoutError> {
         self.refresh(doc)?;
         let (styles, layout) = self.cache.as_ref().ok_or_else(gone)?;
+        let scroll = self.scroll.borrow();
+        let tree = (!scroll.offsets.is_empty())
+            .then(|| lode_layout::apply_scroll(layout, &scroll.offsets));
         let snap = Snapshot {
             doc,
             styles,
-            layout,
-            scroll_y: 0.0,
+            layout: tree.as_ref().unwrap_or(layout),
+            scroll_y: scroll.y,
         };
         Ok(f(&snap))
     }
 }
 
+/// During parsing this is transferred to the real page at commit. Afterwards
+/// we compare the previous frame with the current one to coalesce scroll events.
+#[derive(Default)]
+pub(crate) struct ScrollState {
+    pub(crate) y: f32,
+    pub(crate) offsets: std::collections::HashMap<NodeId, (f32, f32)>,
+}
+
 impl LayoutHost for ParseHost {
+    fn client_rects(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+    ) -> Result<Vec<[f64; 4]>, LayoutError> {
+        self.with_snapshot(doc, |s| s.client_rects(node))
+    }
+    fn geometry(
+        &mut self,
+        doc: &mut Document,
+        node: Option<NodeId>,
+    ) -> Result<Geometry, LayoutError> {
+        self.refresh(doc)?;
+        let (styles, layout) = self.cache.as_ref().ok_or_else(gone)?;
+        let scroll = self.scroll.borrow();
+        let snap = Snapshot {
+            doc,
+            styles,
+            layout,
+            scroll_y: scroll.y,
+        };
+        let c = node.and_then(|id| {
+            lode_layout::scroll_containers(layout)
+                .into_iter()
+                .find(|c| c.node == id)
+        });
+        Ok(snap.geometry(
+            node,
+            c.as_ref(),
+            node.and_then(|n| scroll.offsets.get(&n).copied())
+                .unwrap_or_default(),
+        ))
+    }
+    fn scroll_to(
+        &mut self,
+        doc: &mut Document,
+        node: Option<NodeId>,
+        [x, y]: [f32; 2],
+    ) -> Result<(), LayoutError> {
+        self.refresh(doc)?;
+        let (_, layout) = self.cache.as_ref().ok_or_else(gone)?;
+        let mut scroll = self.scroll.borrow_mut();
+        if let Some(id) = node.filter(|&n| Some(n) != doc.document_element()) {
+            if let Some(c) = lode_layout::scroll_containers(layout)
+                .into_iter()
+                .find(|c| c.node == id)
+            {
+                scroll.offsets.insert(id, c.clamp((x, y)));
+            }
+        } else {
+            scroll.y = y.clamp(
+                0.,
+                (layout.document_height - layout.viewport.height).max(0.),
+            );
+        }
+        Ok(())
+    }
+
     fn bounding_rect(&mut self, doc: &mut Document, node: NodeId) -> Result<[f64; 4], LayoutError> {
         self.with_snapshot(doc, |s| s.bounding_rect(node))
     }

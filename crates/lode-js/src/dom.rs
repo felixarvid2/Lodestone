@@ -88,6 +88,7 @@ mod event_types;
 mod events;
 pub mod fetch;
 mod forms;
+mod geometry;
 mod inline_style;
 mod interfaces;
 mod lookup;
@@ -637,5 +638,6 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
         Attribute::WRITABLE | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
     )?;
     media::install(ctx)?;
+    geometry::install(ctx)?;
     Ok(shared)
 }

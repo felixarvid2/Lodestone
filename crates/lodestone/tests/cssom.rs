@@ -271,3 +271,80 @@ fn kept_wrapper_works_in_a_later_run() {
         assert_eq!(m, "9");
     });
 }
+
+const SCROLL_PAGE: &str = r#"<style>body{margin:0;height:1500px}
+    #port{position:relative;overflow:auto;width:100px;height:80px;border:3px solid;margin:20px}
+    #target{width:300px;height:220px}
+    </style><div id=port><div id=target></div></div><script>
+    var port=document.getElementById('port'), target=document.getElementById('target');
+    </script>"#;
+
+#[test]
+fn layout_metrics_and_scrolling_elements() {
+    big_stack(|| {
+        let (mut v, _) = load(SCROLL_PAGE);
+        assert_eq!(
+            one(
+                &mut v,
+                r#"console.log([port.clientLeft,port.clientTop,port.clientWidth,port.clientHeight,
+          port.offsetWidth,port.offsetHeight,port.scrollWidth,port.scrollHeight,
+          target.offsetLeft,target.offsetTop,target.offsetParent===port].join(','))"#
+            ),
+            "3,3,100,80,106,86,300,220,0,0,true"
+        );
+        assert_eq!(
+            one(
+                &mut v,
+                r#"port.scrollLeft=40; port.scrollTop=20; port.scrollBy({top:10});
+            let boxes=target.getClientRects();
+            console.log([port.scrollTop,port.scrollLeft,boxes.length,boxes.item(0).x,boxes[0].y,
+              boxes.item(1),target.offsetTop,document.createElement('a').getClientRects().length].join(','))"#
+            ),
+            "30,40,1,-17,-7,,0,0"
+        );
+        assert_eq!(
+            one(
+                &mut v,
+                r#"port.scrollTo(999,999);console.log([port.scrollLeft,port.scrollTop].join(','))"#
+            ),
+            "200,140"
+        );
+        assert_eq!(
+            one(
+                &mut v,
+                r#"target.scrollIntoView({inline:'start'});console.log([port.scrollLeft,port.scrollTop,window.scrollY].join(','))"#
+            ),
+            "0,0,23"
+        );
+    });
+}
+
+#[test]
+fn scroll_events_are_coalesced_after_layout() {
+    big_stack(|| {
+        let (mut v, _) = load(SCROLL_PAGE);
+        assert!(run(&mut v,r#"window.onscroll=()=>console.log('view '+scrollY);
+             port.onscroll=()=>console.log('port '+port.scrollTop);
+             window.scrollTo(0,30); window.scrollBy({top:10}); port.scrollTop=17; port.scrollTop=20;"#).is_empty());
+        assert_eq!(v.scroll_y(), 40.);
+        v.pump(std::time::Instant::now());
+        assert_eq!(messages(&v.drain_events()), ["view 40", "port 20"]);
+        v.pump(std::time::Instant::now());
+        assert!(messages(&v.drain_events()).is_empty());
+    });
+}
+
+#[test]
+fn parser_scroll_carries_into_the_committed_page() {
+    big_stack(|| {
+        let html = format!("{SCROLL_PAGE}<script>port.scrollTop=40;scrollTo(0,100)</script>");
+        let (mut v, _) = load(&html);
+        assert_eq!(
+            one(
+                &mut v,
+                "console.log([port.scrollTop,scrollX,scrollY,document.documentElement.scrollTop].join(','))"
+            ),
+            "40,0,100,100"
+        );
+    });
+}

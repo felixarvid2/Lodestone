@@ -228,3 +228,61 @@ impl ScriptHost {
         tick
     }
 }
+
+/// Coalesce scroll changes (including input, script, and clamping after a
+/// relayout). Keep a bounded batch and leave further changes for the next turn.
+impl crate::View {
+    pub(crate) fn post_layout_scripts(&mut self) -> bool {
+        use lode_js::dom::{HostEvent, HostTarget};
+        let Some(p) = self.page.as_mut() else {
+            return false;
+        };
+        let Some(host) = p.script.as_mut().filter(|h| !h.disabled && h.el.is_some()) else {
+            return false;
+        };
+        let old = &mut host.reported_scroll;
+        let viewport = old.y != self.scroll_y;
+        old.y = self.scroll_y;
+        let mut changed = Vec::new();
+        if old.offsets != p.offsets {
+            old.offsets.retain(|id, _| p.scrollers.contains_key(id));
+            for &id in &p.scroll_order {
+                let current = p.offsets.get(&id).copied().unwrap_or_default();
+                if old.offsets.get(&id).copied().unwrap_or_default() == current {
+                    continue;
+                }
+                if current == (0., 0.) {
+                    old.offsets.remove(&id);
+                } else {
+                    old.offsets.insert(id, current);
+                }
+                changed.push(id);
+                if changed.len() == 128 {
+                    break;
+                }
+            }
+        }
+        if !viewport && changed.is_empty() {
+            return false;
+        }
+        self.run_in_page(|host, doc| {
+            if viewport {
+                host.dispatch(
+                    doc,
+                    HostTarget::Node(doc.root()),
+                    &HostEvent::new("scroll", true, false),
+                );
+            }
+            for node in changed {
+                if doc.element(node).is_some() {
+                    host.dispatch(
+                        doc,
+                        HostTarget::Node(node),
+                        &HostEvent::new("scroll", false, false),
+                    );
+                }
+            }
+        });
+        true
+    }
+}

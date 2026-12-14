@@ -60,6 +60,7 @@ pub const HANDLER_EVENTS: &[&str] = &[
     "hashchange",
     "message",
     "resize",
+    "scroll",
     "readystatechange",
 ];
 
