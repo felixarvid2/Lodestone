@@ -119,6 +119,16 @@ pub trait LayoutHost {
         Ok(Geometry::default())
     }
 
+    /// Text fragments clipped to a pair of UTF-16 boundary offsets.
+    fn text_rects(
+        &mut self,
+        _: &mut Document,
+        _: NodeId,
+        _: [usize; 2],
+    ) -> Result<Vec<[f64; 4]>, LayoutError> {
+        Ok(vec![])
+    }
+
     /// The CSS border fragments in viewport coordinates.
     fn client_rects(
         &mut self,

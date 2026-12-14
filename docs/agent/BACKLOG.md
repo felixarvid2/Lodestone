@@ -2667,7 +2667,7 @@ where the incremental layout work is going on.
   `createNodeIterator` with `NodeFilter` (the constants, function and object filters, exceptions
   from a filter propagating, `InvalidStateError` on a re-entrant filter, and the iterator's
   pre-removal steps when its reference node is removed). Tests in `lode-js`.
-- [ ] (claimed: claude) `Range` and `Selection`: `document.createRange` and `new Range()`, the
+- [x] (claimed: claude) `Range` and `Selection`: `document.createRange` and `new Range()`, the
   boundary setters, `collapse`, `selectNode`, `selectNodeContents`, `compareBoundaryPoints`,
   `comparePoint`, `isPointInRange`, `intersectsNode`, `cloneContents`, `extractContents`,
   `deleteContents`, `insertNode`, `surroundContents`, `cloneRange` and `toString`; live ranges that

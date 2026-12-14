@@ -44,5 +44,14 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
             super::positions::edit,
         ],
     )?;
+    factory(
+        ctx,
+        include_str!("ranges.js"),
+        &[
+            super::positions::create,
+            super::positions::access,
+            super::positions::rects,
+        ],
+    )?;
     Ok(())
 }

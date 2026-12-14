@@ -65,6 +65,7 @@ pub const HANDLER_EVENTS: &[&str] = &[
     "message",
     "resize",
     "scroll",
+    "selectionchange",
     "readystatechange",
 ];
 

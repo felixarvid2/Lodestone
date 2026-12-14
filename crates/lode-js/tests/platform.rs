@@ -44,3 +44,49 @@ fn walker_filters_and_live_iterator() {
     throws("RangeError",()=>err.nextNode());"###,
     );
 }
+
+#[test]
+fn live_boundary_points_and_text_operations() {
+    check(
+        r###"
+    let r=d.createRange(),t=a.firstChild;
+    r.selectNodeContents(t);r.setStart(t,1);ok(String(r)==="ne","text");
+    t.replaceData(0,1,"abc");ok(r.startOffset===0&&r.endOffset===5,"replace");r.setStart(t,3);
+    const tail=t.splitText(4);
+    ok(r.endContainer===tail&&r.endOffset===1&&String(r)==="ne","split");
+    a.normalize();ok(r.endContainer===t&&r.endOffset===5&&String(r)==="ne","merge");
+    const clone=r.cloneRange();r.selectNode(b);m.prepend(d.createElement("br"));
+    ok(r.startOffset===2&&r.endOffset===3&&r.intersectsNode(b),"insert");
+    a.remove();ok(clone.collapsed&&clone.startContainer===m&&clone.startOffset===1,"remove");
+    r.deleteContents();ok(r.collapsed&&!b.isConnected,"delete");"###,
+    );
+}
+
+#[test]
+fn partial_fragments_and_selection() {
+    check(
+        r###"
+    let r=new Range();
+    r.setStart(a.firstChild,1); r.setEnd(b.firstChild,2);
+    ok(r.commonAncestorContainer===m && r.comparePoint(a,0)===-1 && r.isPointInRange(m,1),"compare");
+    ok(r.cloneContents().textContent==="netw" && String(r)==="netw","clone");
+    throws("InvalidStateError",()=>r.surroundContents(d.createElement("div")));
+    const sel=getSelection();sel.addRange(r);sel.addRange(new Range());
+    ok(sel===d.getSelection()&&String(sel)==="netw"&&sel.rangeCount===1,"selection");
+    const f=r.extractContents();ok(f.textContent==="netw"&&a.textContent==="o"&&b.textContent==="o"&&r.collapsed,"extract");
+    r.insertNode(f);ok(m.textContent==="onetwo","insert");
+    r.selectNodeContents(a);r.surroundContents(d.createElement("b"));
+    ok(a.firstChild.nodeName==="B"&&r.compareBoundaryPoints(0,r.cloneRange())===0,"surround");
+    sel.collapse(b);ok(sel.isCollapsed&&sel.anchorNode===b,"collapse");sel.removeAllRanges();
+    throws("IndexSizeError",()=>r.setStart(b,42));"###,
+    );
+}
+
+#[test]
+fn range_capacity() {
+    check(
+        r###"
+    let live=[];for(let i=0;i<256;i++)live.push(new Range());
+    throws("QuotaExceededError",()=>new Range());"###,
+    );
+}

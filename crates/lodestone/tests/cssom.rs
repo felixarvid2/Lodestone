@@ -498,3 +498,23 @@ fn visible_overflow_is_measured_but_does_not_scroll() {
         );
     })
 }
+
+#[test]
+fn range_rects_use_laid_out_glyphs_and_selection_is_unpainted() {
+    big_stack(|| {
+        let (mut v, _) =
+            load("<style>body{margin:0}p{margin:0;font:20px/30px monospace}</style><p>abcde</p>");
+        let before = v.render();
+        let m = run(
+            &mut v,
+            r#"let t=document.querySelector("p").firstChild,r=document.createRange();
+          r.setStart(t,1);r.setEnd(t,3);
+          let box=r.getBoundingClientRect();
+          console.log(box.x>0,box.width>box.x,box.height,r.getClientRects().length);
+          document.onselectionchange=()=>console.log(String(getSelection()));
+          getSelection().addRange(r);"#,
+        );
+        assert_eq!(m, ["true true 30 1", "bc"]);
+        assert!(v.render().rgba == before.rgba);
+    })
+}

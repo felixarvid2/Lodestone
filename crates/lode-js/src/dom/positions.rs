@@ -97,3 +97,21 @@ pub(super) fn edit(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<J
     d.set_edited_text(id, text, n(2)?, n(3)?, n(4)?);
     Ok(JsValue::undefined())
 }
+pub(super) fn rects(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (id, s) = this_wrapper(args.first().ok_or_else(illegal)?)?;
+    let off = |i: usize| {
+        args.get(i)
+            .and_then(JsValue::as_number)
+            .map(|v| v as usize)
+            .ok_or_else(illegal)
+    };
+    let span = [off(1)?, off(2)?];
+    let rects = super::cssom::query(&s, |host, doc| host.text_rects(doc, id, span))?;
+    Ok(JsArray::from_iter(
+        rects
+            .into_iter()
+            .map(|r| super::cssom::new_rect(&s.protos.dom_rect, r)),
+        ctx,
+    )
+    .into())
+}
