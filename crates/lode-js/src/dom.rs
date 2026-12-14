@@ -65,13 +65,10 @@
 //! | `HTMLCollection` | `length`, `item`, indexed access, iteration (a live view) |
 //! | `NodeList` | `length`, `item`, indexed access, `forEach`, `values`, iteration (a static list) |
 //!
-//! Deliberate deviations: no `EventTarget` (events come next, see the guide), no
-//! `DocumentFragment`, `Attr`, `ownerDocument`, `parentElement`, `childNodes`, `lastChild`,
-//! `previousSibling` or `children`; wrappers of nodes that are neither element, text, comment,
-//! document nor doctype (processing instructions, template contents) use `Node.prototype`;
-//! `firstChild` of a `template` is `null` (the template contents fragment is not exposed as a
-//! child). Lookups do not search template contents. Collections do not support named access or
-//! `Object.keys`; iteration walks a snapshot taken when the iterator is created.
+//! `DocumentFragment` and `template.content` form separate lookup roots. Live `children`
+//! and `childNodes` collections use the same pinned source as document collections.
+//! Iteration walks a snapshot taken when the iterator is created. See `traversal`,
+//! `tree` and `document` for the additional members and lifecycle events.
 //!
 //! # Caps
 //!
@@ -83,12 +80,15 @@
 
 mod collections;
 pub mod cssom;
+mod document;
 mod errors;
+pub use document::ReadyState;
 mod event_handlers;
 mod event_types;
 mod events;
 pub mod fetch;
 mod forms;
+mod inline_style;
 mod interfaces;
 mod lookup;
 mod markup;
@@ -99,6 +99,7 @@ pub(crate) mod observer;
 mod reflection;
 mod scripts;
 pub mod storage;
+mod traversal;
 mod tree;
 pub(crate) mod web;
 pub mod windows;
@@ -219,6 +220,8 @@ struct Protos {
     comment: JsObject,
     document: JsObject,
     doctype: JsObject,
+    fragment: JsObject,
+    template: JsObject,
     dom_exception: JsObject,
     html_collection: JsObject,
     node_list: JsObject,
@@ -231,6 +234,8 @@ struct Protos {
 
 /// What the wrappers of one document share. See the module documentation.
 pub(crate) struct Shared {
+    ready: std::cell::Cell<ReadyState>,
+    charset: std::cell::Cell<&'static str>,
     doc: Rc<RefCell<Document>>,
     map: RefCell<HashMap<NodeId, WeakGc<WrapCell>>>,
     /// Nodes whose wrapper (or collection) was finalized and whose pin is still held.
@@ -261,6 +266,8 @@ impl Shared {
         let events = events::EventsShared::new(ctx);
         events.set_inline_allowed(active);
         Rc::new(Self {
+            ready: std::cell::Cell::new(ReadyState::Complete),
+            charset: std::cell::Cell::new("UTF-8"),
             doc,
             map: RefCell::new(HashMap::new()),
             released: RefCell::new(Vec::new()),
@@ -428,7 +435,10 @@ fn this_document(this: &JsValue) -> JsResult<(NodeId, Rc<Shared>)> {
 fn this_parent_node(this: &JsValue) -> JsResult<(NodeId, Rc<Shared>)> {
     let (id, shared) = this_wrapper(this)?;
     if read(&shared, id, |d| {
-        matches!(d.data(id), NodeData::Document | NodeData::Element(_))
+        matches!(
+            d.data(id),
+            NodeData::Document | NodeData::Element(_) | NodeData::TemplateContents
+        )
     })? {
         Ok((id, shared))
     } else {
@@ -488,6 +498,7 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
                 "form" => &p.form,
                 "script" => &p.script,
                 "iframe" => &p.iframe,
+                "template" => &p.template,
                 _ => &p.html_element,
             },
             Some(NodeData::Element(_)) => &p.element,
@@ -495,7 +506,8 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
             Some(NodeData::Comment(_)) => &p.comment,
             Some(NodeData::Document) => &p.document,
             Some(NodeData::Doctype { .. }) => &p.doctype,
-            Some(NodeData::ProcessingInstruction { .. } | NodeData::TemplateContents) => &p.node,
+            Some(NodeData::ProcessingInstruction { .. }) => &p.node,
+            Some(NodeData::TemplateContents) => &p.fragment,
         }
         .clone();
         doc.pin(id);

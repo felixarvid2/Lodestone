@@ -297,8 +297,12 @@ scripts created with `document.createElement` at the end of the current script t
 including turns started by timers and listeners. External insertions default to async.
 Setting `async = false` before insertion preserves insertion order. Fragment parsing
 and `DOMParser` do not create executable scripts. `document.currentScript` is cleared
-before the microtask checkpoint. Errors are reported to the embedder. Window `ErrorEvent`
-delivery remains open.
+before the microtask checkpoint. Uncaught script, timer and animation callback errors
+dispatch a cancelable `ErrorEvent` at the window. `window.onerror` receives the message,
+filename, line, column and thrown value. Returning true suppresses the embedder report.
+Muted errors expose only "Script error.", an empty filename, zero coordinates and null.
+Coordinates refer to the script source and default to zero when Boa supplies no position.
+Exceptions thrown by DOM listeners still use the separate listener reporting channel.
 
 ### Timers and the frame loop (`View::pump`)
 
@@ -313,7 +317,12 @@ the next; a frame is cut off after the same 16 ms budget), then the rendering up
 timer's DOM change is painted by the same pump. `next_wakeup` carries the next timer and the next
 frame. `View::render` never runs script and `View::stop` does not stop timers. Navigation drops
 the loop with the page. `queueMicrotask` enqueues a promise job; `performance.now()` is the clock
-rounded down to 100 microseconds. Unhandled rejections come from Boa's
+rounded down to 100 microseconds. `performance.mark` and `measure` use that clock, support
+named marks and numeric options, and expose snapshots via `getEntries`, `getEntriesByName`
+and `getEntriesByType`. Clear entries with `clearMarks` and `clearMeasures`.
+`crypto.getRandomValues` fills integer typed arrays via the OS. `crypto.randomUUID` creates
+version 4 UUIDs. These globals are also available in standalone realms.
+Unhandled rejections come from Boa's
 `HostPromiseRejectionTracker` hook (`HostHooks::promise_rejection_tracker`): promises rejected
 without a handler are remembered until a handler is added, and the ones left at the end of a task
 (after its microtask checkpoint) become `ScriptError` "Uncaught (in promise) ...". A runaway timer
@@ -353,7 +362,7 @@ and additions do not, `once` listeners are removed before they run, `stopPropaga
 `stopImmediatePropagation`, `preventDefault` (a no-op for non-cancelable events and inside
 `passive` listeners), `cancelBubble` and `returnValue`, `composedPath`, and re-dispatching an event
 that is being dispatched throws `InvalidStateError`. Event interfaces: `Event`, `CustomEvent`,
-`UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent` (constructors read their
+`UIEvent`, `MouseEvent`, `PointerEvent`, `WheelEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent` (constructors read their
 dictionaries as WebIDL does and subclass through `new.target`). `isTrusted` is a prototype getter
 (a deviation: it is an own, unforgeable property in browsers).
 
@@ -363,7 +372,8 @@ host frees the node. The dispatch loop is a small JavaScript driver, so every li
 from bytecode and runs under the loop limits, recursion limit and deadline of the evaluation that
 started it; the host starts it through `JsContext::dispatch_event`, which does nothing (and
 creates no wrapper) when no listener or handler attribute is on the event's path. `on*`
-properties and content attributes (`click`, `mousedown`, `mouseup`, `mousemove`, `keydown`,
+properties and content attributes (`pointerdown`, `pointerup`, `pointermove`, `dblclick`,
+`contextmenu`, `wheel`, `focusin`, `focusout`, `click`, `mousedown`, `mouseup`, `mousemove`, `keydown`,
 `keyup`, `focus`, `blur`, `submit`, `reset`, `load`; `<body>` reflects `onload`, `onfocus`,
 `onblur` to `window`) are listeners of a special kind that keep their place in registration
 order; an attribute compiles on first dispatch or read as `function (event) { ... }` and
@@ -372,10 +382,25 @@ that captures the detached node it is registered on keeps both until the context
 `timeStamp` counts from the context's creation, not from the page's time origin.
 
 `lodestone` turns input into events (see `crates/lodestone/src/dom_events.rs` for the table):
-`mousedown`, `mouseup`, `click`, `mousemove`, `keydown`, `keyup`, `focus`, `blur`, `submit`,
+`pointerdown`, `pointerup`, `pointermove`, `mousedown`, `mouseup`, `click`, `dblclick`, `mousemove`,
+`contextmenu`, `wheel`, `keydown`, `keyup`, `focus`, `blur`, `focusin`, `focusout`, `submit`,
 `reset`, `DOMContentLoaded` and `load`, and `preventDefault` cancels the engine's own action
 (link following, toggles, form submission and reset, focus on press, the text of a key). The
 `click` of a checkbox is dispatched before it toggles and a canceled click leaves it as it was.
+
+The host reports one primary mouse pointer. Offsets use the hit box, including text
+fragments, and page coordinates include the receiving document's scroll. Keyboard
+repeat follows key-down and key-up input. The host supplies no IME composition state.
+Canceling `wheel` prevents scroll chaining, and canceling `contextmenu` suppresses
+the embedder's menu request.
+
+### Inline CSS declarations
+
+`element.style` is a live `CSSStyleDeclaration` over the attribute. Both `cssText`
+and property edits use the `lode-css` declaration parser. The object exposes the
+specified declarations, including custom properties, priorities and shorthands as
+written. It does not synthesize shorthands from longhands. Attribute mutations
+follow the usual observer and restyle path. Computed styles remain read-only.
 
 ### Form control properties
 
@@ -420,7 +445,8 @@ Constraint validation and dedicated event constructors remain open.
 ### Web storage
 
 `localStorage` and `sessionStorage` implement `length`, `key`, `getItem`, `setItem`,
-`removeItem` and `clear`. Named property access and storage events are still open.
+`removeItem` and `clear`, including named reads, writes, deletion and enumeration.
+Names on the prototype remain accessible through `getItem`. Storage events remain open.
 String keys and values preserve UTF-16 code units. An optional `StorageBackend` provides
 local persistence. Private storage and session storage stay in memory.
 `document.cookie` reads and writes through the transport's `CookieJar`. The host checks
@@ -503,6 +529,30 @@ The text sink consumes `%c` without styling, handles `%s %d %i %f %o %O` and `%%
 and indents groups. Object previews are shallow. The sink receives the same `ViewEvent`
 levels as before. See `tests/web_globals.rs`, `src/console.rs` and the View scripting tests.
 
+### DOM traversal, mutation and document lifecycle
+
+The DOM exposes `hasAttribute`, `toggleAttribute`, `getAttributeNames` and a read-only
+`NamedNodeMap`. `children` and `childNodes` are live collections. Parent, child and
+sibling navigation, `contains`, `matches` and `closest` work on detached trees too.
+Selector matching shares the cascade matcher and its work budgets. `:scope` stays
+bound to the starting element throughout `closest`.
+
+`append`, `prepend`, `before`, `after`, `replaceWith` and `replaceChildren` accept nodes
+and strings. The tree is checked before moves. Inserting a `DocumentFragment` moves
+its children and empties the fragment. `template.content` is a separate tree for
+traversal, selectors, text and observation. `cloneNode` copies structure and attributes
+without event listeners. Document clones are inert. `normalize` merges adjacent text
+and removes empty text nodes.
+
+`document.title` reads and writes the HTML title. `forms`, `images`, `links`, `scripts`
+and `getElementsByName` are live. `readyState` changes to `interactive` before deferred
+scripts and to `complete` before `load`. Both transitions fire `readystatechange`.
+`URL` follows session history, `characterSet` uses the loader's encoding and `compatMode`
+uses the parser's mode. `activeElement` falls back to the body or root in active documents.
+`hasFocus()` follows the document's focused node. The host has no window visibility
+input, so active documents are visible and inert documents hidden. See `tests/traversal.rs`
+and the View scripting tests.
+
 ### Attribute reflection, observation and viewport changes
 
 `id` and `className` reflect element attributes. HTML elements also expose `hidden`,
@@ -532,12 +582,9 @@ XHTML documents, synchronous cross-frame access (`contentDocument`, another wind
 `document` or globals: windows talk through `postMessage` only), `MessageEvent` as an interface
 (a `message` event is an `Event` with its members), indexed `window[0]`, the `signal`
 option of `addEventListener`, `SubmitEvent`, `mouseover` / `mouseout` / `mouseenter` /
-`mouseleave` / `focusin` / `focusout` / form `input` and `change` / `scroll` events, `wheel` and touch
-events, `DocumentFragment` and `template.content`, `Attr` and `attributes`,
-`parentElement`, `childNodes`, `children`, `lastChild`, `previousSibling`, `cloneNode`, `contains`,
-`matches`, `closest`, `element.style`
-(writes through the CSSOM; `getComputedStyle` is read-only and exists, see below), `offsetWidth` and the other geometry properties, `getClientRects`,
-`document.title`, named access on collections, `Object.keys` on collections,
+`mouseleave` / form `input` and `change` / `scroll` events, touch events, writable `Attr` objects,
+`offsetWidth` and the other geometry properties, `getClientRects`,
+named access by property on HTML collections, `Object.keys` on collections,
 string timer handlers (they throw), `rejectionhandled` / `unhandledrejection` events, a full developer console, and any process or sandbox boundary. `features.toml`
 lists JavaScript as "partial" (classic scripts behind an engine flag, off by default).
 

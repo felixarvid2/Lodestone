@@ -24,6 +24,8 @@ lode-html.workspace = true
 lode-css.workspace = true
 url.workspace = true
 base64.workspace = true
+# Web Crypto random values and RFC 9562 v4 UUIDs use the OS source directly.
+getrandom = "0.4"
 # Stateful and fatal TextDecoder modes, see D9 in docs/DECISIONS.md.
 encoding_rs = "0.8.44"
 # Import maps are JSON (already in the tree through Boa).

@@ -106,6 +106,23 @@ impl SelectorList {
         )
     }
 
+    /// Match the element itself, then (for closest) its element ancestors.
+    /// The scoping root remains the receiver for the entire walk.
+    pub fn closest(
+        &self,
+        doc: &Document,
+        scope: NodeId,
+        ancestors: bool,
+    ) -> Result<Option<NodeId>, QueryError> {
+        let nodes = doc.len() as u64;
+        let steps = QUERY_BUDGET_BASE.saturating_add(QUERY_BUDGET_PER_NODE.saturating_mul(nodes));
+        let has = HAS_BUDGET_BASE.saturating_add(HAS_BUDGET_PER_NODE.saturating_mul(nodes));
+        Ok(self
+            .search(doc, scope, Some(ancestors), true, (steps, has))?
+            .first()
+            .copied())
+    }
+
     /// [`SelectorList::select`] with explicit matcher and `:has()` budgets.
     fn select_with_budget(
         &self,
@@ -114,6 +131,17 @@ impl SelectorList {
         first_only: bool,
         steps: u64,
         has_steps: u64,
+    ) -> Result<Vec<NodeId>, QueryError> {
+        self.search(doc, scope, None, first_only, (steps, has_steps))
+    }
+
+    fn search(
+        &self,
+        doc: &Document,
+        scope: NodeId,
+        up: Option<bool>,
+        first_only: bool,
+        (steps, has_steps): (u64, u64),
     ) -> Result<Vec<NodeId>, QueryError> {
         let live: Vec<&Selector> = self
             .selectors
@@ -155,6 +183,26 @@ impl SelectorList {
             }
         }
 
+        if let Some(ancestors) = up {
+            while let Some(me) = path.last() {
+                filter.remove_all(&me.hashes);
+                let hit = live
+                    .iter()
+                    .any(|s| matches_scoped(s, &path, &filter, &mut budget, scope_el));
+                if budget.exhausted() {
+                    return Err(QueryError::BudgetExhausted);
+                }
+                if hit {
+                    out.push(me.node);
+                    break;
+                }
+                if !ancestors {
+                    break;
+                }
+                path.pop();
+            }
+            return Ok(out);
+        }
         let mut cur = advance(doc, scope, scope);
         while let Some(node) = cur {
             if let Some(data) = doc.element(node) {

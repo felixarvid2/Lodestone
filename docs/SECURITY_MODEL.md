@@ -1650,6 +1650,23 @@ these facts:
     parameters are capped at 16 KiB, with up to 2048 pairs. Constructing a URL performs
     no navigation or fetch. `structuredClone` uses the 64 KiB, 2048-key plain data graph
     limits of history and does not transfer resources.
+  - Multi-node edits validate hierarchy, node count and tree depth before moving nodes.
+    String arguments together are capped at 16 MiB per edit. A clone is limited to 16 MiB
+    of names, attributes and text, the document node budget and 512 levels. Document
+    clones share the existing cap on live parsed documents. The attribute map caches at
+    most 1024 attribute objects per element. `matches` and `closest` share the selector
+    parser, matcher budgets and 64 KiB selector limit with `querySelector`.
+  - `crypto.getRandomValues` accepts at most 65536 bytes of an integer typed array
+    view. It and `crypto.randomUUID` use the operating system random source and fail
+    on source errors. User Timing retains up to 256 marks and measures per realm,
+    with names up to 1024 UTF-16 code units and the structured clone limits for detail.
+  - Script errors at the window retain a single thrown value for dispatch and cap
+    messages at 4096 characters. Timers and animation callbacks inherit the loader's
+    muted flag and the script URL. Muted errors expose no URL, location or thrown value.
+    Named storage operations use the existing origin checks and UTF-16 quota.
+  - Inline style edits use the attribute byte limit and at most 4096 declarations.
+    Per-page keyboard repeat tracking retains at most 64 pressed keys. Pointer and
+    wheel events target one document. Coordinates and focus targets stay local to it.
   - `classList` accepts up to 4096 tokens per call and per resulting list. Reflected
     attributes and `dataset` use the document's attribute count, name and value limits.
   - `MutationObserver` allows 256 registrations per realm, with up to 64 names per

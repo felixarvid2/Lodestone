@@ -1,6 +1,7 @@
 //! Read-only members of `Node`, `Element` and `Document`, and the attribute methods.
 //! Mutating members live in `tree`, lookups in `lookup`.
 
+use boa_engine::object::builtins::JsArray;
 use boa_engine::property::Attribute;
 use boa_engine::{Context, JsResult, JsString, JsValue};
 use lode_dom::{Document, Namespace, NodeData, NodeId};
@@ -56,7 +57,26 @@ fn node_name(data: &NodeData) -> String {
 pub(super) fn text_content(doc: &Document, id: NodeId) -> Option<String> {
     match doc.data(id) {
         NodeData::Document | NodeData::Doctype { .. } => None,
-        NodeData::Element(_) | NodeData::TemplateContents => Some(doc.text_content(id)),
+        NodeData::Element(_) | NodeData::TemplateContents => {
+            let mut s = String::new();
+            let mut at = visible_children(doc, id).next();
+            while let Some(n) = at {
+                if let NodeData::Text(text) = doc.data(n) {
+                    s.push_str(text)
+                }
+                at = visible_children(doc, n).next().or_else(|| {
+                    let mut current = n;
+                    while current != id {
+                        if let Some(next) = doc.node(current).next_sibling() {
+                            return Some(next);
+                        }
+                        current = doc.node(current).parent()?;
+                    }
+                    None
+                });
+            }
+            Some(s)
+        }
         NodeData::Text(t) | NodeData::Comment(t) => Some(t.clone()),
         NodeData::ProcessingInstruction { data, .. } => Some(data.clone()),
     }
@@ -89,21 +109,59 @@ pub(super) fn node_members(b: &mut Builder<'_>) {
             JsValue::from(JsString::from(node_name(d.data(id)).as_str()))
         })
     });
-    getter(b, "parentNode", |this, _, _| {
-        link(this, |d, id| d.node(id).parent())
+    getter(b, "parentNode", |this, _, _| link(this, parent));
+    getter(b, "parentElement", |this, _, _| {
+        link(this, |d, id| {
+            parent(d, id).filter(|&p| d.element(p).is_some())
+        })
+    });
+    getter(b, "previousSibling", |this, _, _| {
+        link(this, |d, id| {
+            parent(d, id)?;
+            d.node(id)
+                .prev_sibling()
+                .filter(|&s| !matches!(d.data(s), NodeData::TemplateContents))
+        })
+    });
+    getter(b, "lastChild", |this, _, _| {
+        link(this, |d, id| {
+            d.node(id)
+                .last_child()
+                .filter(|&c| !matches!(d.data(c), NodeData::TemplateContents))
+        })
+    });
+    getter(b, "childNodes", |this, _, ctx| children(this, ctx, false));
+    method(b, "contains", 1, |this, args, _| {
+        let (root, shared) = this_wrapper(this)?;
+        let other = args.first().ok_or_else(super::illegal)?;
+        if other.is_null_or_undefined() {
+            return Ok(false.into());
+        }
+        let (node, owner) = this_wrapper(other)?;
+        if !std::rc::Rc::ptr_eq(&owner, &shared) {
+            return Ok(false.into());
+        }
+        read(&shared, node, |d| {
+            let mut at = Some(node);
+            while let Some(n) = at {
+                if n == root {
+                    return true.into();
+                }
+                at = parent(d, n);
+            }
+            false.into()
+        })
     });
     getter(b, "ownerDocument", |this, _, _| {
         link(this, |d, id| (id != d.root()).then_some(d.root()))
     });
     getter(b, "firstChild", |this, _, _| {
-        link(this, |d, id| {
-            d.node(id)
-                .first_child()
-                .filter(|&c| !matches!(d.data(c), NodeData::TemplateContents))
-        })
+        link(this, |d, id| visible_children(d, id).next())
     });
     getter(b, "nextSibling", |this, _, _| {
-        link(this, |d, id| d.node(id).next_sibling())
+        link(this, |d, id| {
+            parent(d, id).and_then(|_| d.node(id).next_sibling())
+        })
     });
     super::accessor(
         b,
@@ -189,6 +247,9 @@ pub(super) fn set_named_attribute(
             .into());
     }
     doc.set_attribute(id, name, value);
+    if name.eq_ignore_ascii_case("async") {
+        shared.scripts.borrow_mut().forced.remove(&id);
+    }
     if name.eq_ignore_ascii_case("src") {
         shared.scripts.borrow_mut().consider(&doc, id);
     }
@@ -214,6 +275,44 @@ fn remove_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
 /// `Element.prototype`: the attribute methods.
 pub(super) fn element_members(b: &mut Builder<'_>) {
     method(b, "getAttribute", 1, get_attribute);
+    method(b, "hasAttribute", 1, |this, args, ctx| {
+        let (id, shared) = this_element(this)?;
+        let name = super::arg_string_required(args, 0, ctx, "hasAttribute")?;
+        read(&shared, id, |d| {
+            d.element(id).and_then(|e| e.attr(&name)).is_some().into()
+        })
+    });
+    method(b, "getAttributeNames", 0, |this, _, ctx| {
+        let (id, shared) = this_element(this)?;
+        read(&shared, id, |d| {
+            let names = d
+                .element(id)
+                .into_iter()
+                .flat_map(|e| &e.attrs)
+                .map(|a| JsValue::from(JsString::from(a.qualified_name())));
+            JsArray::from_iter(names, ctx).into()
+        })
+    });
+    method(b, "toggleAttribute", 1, |this, args, ctx| {
+        let (id, shared) = this_element(this)?;
+        let name = super::arg_string_required(args, 0, ctx, "toggleAttribute")?;
+        valid_attr_name(&name).map_err(|m| invalid_character(&shared, m))?;
+        let old = read(&shared, id, |d| {
+            d.element(id).and_then(|e| e.attr(&name)).is_some()
+        })?;
+        let new = args
+            .get(1)
+            .filter(|v| !v.is_undefined())
+            .map_or(!old, JsValue::to_boolean);
+        if new != old {
+            if new {
+                set_named_attribute(&shared, id, &name, "")?
+            } else {
+                remove_attribute(this, &[JsString::from(name).into()], ctx)?;
+            }
+        }
+        Ok(new.into())
+    });
     method(b, "setAttribute", 2, set_attribute);
     method(b, "removeAttribute", 1, remove_attribute);
 }
@@ -261,4 +360,73 @@ pub(super) fn document_members(b: &mut Builder<'_>) {
         },
         tree::set_body,
     );
+}
+
+/// Template contents use an arena link for ownership but are separate DOM trees.
+pub(super) fn parent(d: &Document, id: NodeId) -> Option<NodeId> {
+    if matches!(d.data(id), NodeData::TemplateContents) {
+        None
+    } else {
+        d.node(id).parent()
+    }
+}
+
+pub(super) fn visible_children(d: &Document, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+    d.children(id)
+        .filter(|&n| !matches!(d.data(n), NodeData::TemplateContents))
+}
+
+fn children(this: &JsValue, ctx: &mut Context, elements: bool) -> JsResult<JsValue> {
+    let (root, shared) = if elements {
+        super::this_parent_node(this)?
+    } else {
+        this_wrapper(this)?
+    };
+    super::collections::live_list(
+        ctx,
+        &shared,
+        super::collections::Source::Children { root, elements },
+        elements,
+    )
+}
+
+pub(super) fn parent_members(b: &mut Builder<'_>) {
+    tree::parent_members(b);
+    getter(b, "children", |this, _, ctx| children(this, ctx, true));
+    getter(b, "firstElementChild", |this, _, _| {
+        link(this, |d, id| {
+            d.children(id).find(|&n| d.element(n).is_some())
+        })
+    });
+    getter(b, "lastElementChild", |this, _, _| {
+        link(this, |d, id| {
+            d.children(id).filter(|&n| d.element(n).is_some()).last()
+        })
+    });
+    getter(b, "childElementCount", |this, _, _| {
+        let (id, shared) = super::this_parent_node(this)?;
+        read(&shared, id, |d| {
+            d.children(id)
+                .filter(|&n| d.element(n).is_some())
+                .count()
+                .into()
+        })
+    });
+}
+pub(super) fn sibling_members(b: &mut Builder<'_>) {
+    getter(b, "previousElementSibling", |this, _, _| {
+        link(this, Document::prev_element_sibling)
+    });
+    getter(b, "nextElementSibling", |this, _, _| {
+        link(this, |d, id| {
+            let mut next = d.node(id).next_sibling();
+            while let Some(n) = next {
+                if d.element(n).is_some() {
+                    return Some(n);
+                }
+                next = d.node(n).next_sibling();
+            }
+            None
+        })
+    });
 }

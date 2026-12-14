@@ -16,6 +16,8 @@ mod change;
 mod clip_path;
 mod color4;
 mod computed_value;
+mod inline_style;
+pub use inline_style::InlineStyle;
 mod container;
 mod content;
 mod counter_style;

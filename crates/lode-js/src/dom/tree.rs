@@ -4,9 +4,10 @@
 //!
 //! The validity checks are the DOM Standard's "ensure pre-insertion validity" (§4.2.3) and the
 //! checks of "replace" (§4.2.3), run before anything is changed: a call that throws leaves the
-//! tree as it was. Differences: there are no document fragments to insert, so a fragment node
-//! (template contents) is a `HierarchyRequestError`; the node cap, the depth cap and the text
-//! size cap of [`crate::dom`] come on top.
+//! tree as it was. The node, depth and text size limits also apply to fragments and clones.
+mod batch;
+mod copy;
+pub(super) use batch::parent_members;
 
 use boa_engine::{Context, JsResult, JsValue};
 use lode_dom::{Document, DomError, NodeData, NodeId};
@@ -101,7 +102,7 @@ fn validate(
         ));
     }
     if let Some(c) = child
-        && doc.node(c).parent() != Some(parent)
+        && super::node::parent(doc, c) != Some(parent)
     {
         return Err(Fail(
             "NotFoundError",
@@ -111,9 +112,7 @@ fn validate(
     let nk = kind(doc.data(node));
     match nk {
         Kind::Document => return Err(hierarchy("a document cannot be inserted")),
-        Kind::Fragment => {
-            return Err(hierarchy("document fragments are not supported"));
-        }
+        Kind::Fragment => return Err(hierarchy("a fragment itself cannot be inserted")),
         _ => {}
     }
     if nk == Kind::Text && pk == Kind::Document {
@@ -248,6 +247,9 @@ pub(super) fn pre_insert(
 ) -> JsResult<()> {
     let mut doc = shared.doc_mut()?;
     live(shared, &doc, &[Some(parent), Some(node), child])?;
+    if is_kind(&doc, node, Kind::Fragment) {
+        return batch::fragment(shared, &mut doc, parent, node, child, false);
+    }
     validate(&doc, parent, node, child, false).map_err(|f| fail(shared, f))?;
     doc.insert_before(parent, node, child)
         .map_err(|e| dom_error(shared, e))?;
@@ -283,7 +285,7 @@ fn remove_child(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<J
     let child = arg_node(&shared, &arg, "parameter 1")?;
     let mut doc = shared.doc_mut()?;
     live(&shared, &doc, &[Some(parent), Some(child)])?;
-    if doc.node(child).parent() != Some(parent) {
+    if super::node::parent(&doc, child) != Some(parent) {
         return Err(shared.exc(
             "NotFoundError",
             "the node to remove is not a child of this node",
@@ -310,6 +312,9 @@ fn replace_child(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<
 fn replace(shared: &Shared, parent: NodeId, node: NodeId, child: NodeId) -> JsResult<()> {
     let mut doc = shared.doc_mut()?;
     live(shared, &doc, &[Some(parent), Some(node), Some(child)])?;
+    if is_kind(&doc, node, Kind::Fragment) {
+        return batch::fragment(shared, &mut doc, parent, node, Some(child), true);
+    }
     validate(&doc, parent, node, Some(child), true).map_err(|f| fail(shared, f))?;
     // The reference is the child's next sibling, or the node's when the node is that sibling.
     let mut reference = doc.node(child).next_sibling();
@@ -425,6 +430,8 @@ pub(super) fn set_text_content(
 
 /// `Node.prototype`: the mutation methods.
 pub(super) fn node_members(b: &mut Builder<'_>) {
+    method(b, "cloneNode", 0, copy::clone_node);
+    method(b, "normalize", 0, copy::normalize);
     method(b, "appendChild", 1, append_child);
     method(b, "insertBefore", 2, insert_before);
     method(b, "removeChild", 1, remove_child);
@@ -433,6 +440,7 @@ pub(super) fn node_members(b: &mut Builder<'_>) {
 
 /// The members of the `ChildNode` mixin: `remove`.
 pub(super) fn child_node_members(b: &mut Builder<'_>) {
+    batch::child_members(b);
     method(b, "remove", 0, remove);
 }
 
@@ -509,4 +517,46 @@ pub(super) fn document_members(b: &mut Builder<'_>) {
     method(b, "createElement", 1, create_element);
     method(b, "createTextNode", 1, create_text_node);
     method(b, "createComment", 1, create_comment);
+    method(b, "createDocumentFragment", 0, |this, _, _| {
+        let (_, shared) = this_document(this)?;
+        create(&shared, Document::create_template_contents)
+    });
+}
+
+pub(super) fn construct_fragment(
+    new_target: &JsValue,
+    _: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    if new_target.is_undefined() {
+        return Err(super::illegal());
+    }
+    create(
+        &super::events::shared_of(ctx)?,
+        Document::create_template_contents,
+    )
+}
+pub(super) fn template_content(
+    this: &JsValue,
+    _: &[JsValue],
+    _: &mut Context,
+) -> JsResult<JsValue> {
+    let (id, shared) = super::this_element(this)?;
+    let contents = {
+        let mut d = shared.doc_mut()?;
+        if !d.is_element(id, "template") || !d.is_html_element(id) {
+            return Err(super::illegal());
+        }
+        if let Some(c) = d.template_contents(id) {
+            c
+        } else {
+            check_node_cap(&shared, &d)?;
+            let c = d.create_template_contents();
+            let first = d.node(id).first_child();
+            d.insert_before(id, c, first)
+                .map_err(|e| dom_error(&shared, e))?;
+            c
+        }
+    };
+    wrap(&shared, contents)
 }

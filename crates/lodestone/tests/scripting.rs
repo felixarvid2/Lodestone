@@ -996,3 +996,72 @@ fn parser_edits_reach_subtree_observers_as_the_document_grows() {
         assert_eq!(messages(&events), ["seen true"], "{events:?}");
     });
 }
+
+#[test]
+fn document_transitions_and_title_follow_the_page_lifecycle() {
+    big_stack(|| {
+        let html = r#"<!doctype html><title>Before</title><body><script>
+            function report(e){console.log(e.type,document.readyState,e.target===document)}
+            document.onreadystatechange=report;
+            document.addEventListener('DOMContentLoaded',report);
+            window.addEventListener('load',report);
+            console.log(document.readyState,document.title,document.characterSet,document.compatMode,document.URL);
+            document.title='After';
+            setTimeout(()=>document.title='From timer',0);
+        </script>"#;
+        let (mut view, events) = load(true, html);
+        assert_eq!(
+            messages(&events),
+            [
+                "loading Before UTF-8 CSS1Compat https://a.test/",
+                "readystatechange interactive true",
+                "DOMContentLoaded interactive true",
+                "readystatechange complete true",
+                "load complete false"
+            ],
+            "{events:?}"
+        );
+        assert_eq!(view.title().as_deref(), Some("After"));
+        view.pump(Instant::now());
+        assert_eq!(view.title().as_deref(), Some("From timer"));
+    });
+}
+
+#[test]
+fn fragment_clone_and_variadic_replacement_restyle_together() {
+    big_stack(|| {
+        let (mut view, events) = load(
+            true,
+            r#"<style>body{margin:0}div{height:60px;background:red}div.new{background:blue}</style><div></div>
+        <template><div class=new></div></template><script>
+        const c=document.querySelector('template').content.cloneNode(true);
+        setTimeout(()=>document.body.replaceChildren(c),0)
+        </script>"#,
+        );
+        assert!(errors(&events).is_empty());
+        assert!(is(&view.render(), 10, 10, RED));
+        view.pump(Instant::now());
+        assert!(is(&view.render(), 10, 10, BLUE));
+    });
+}
+
+#[test]
+fn inline_style_uses_the_cascade_and_live_computed_values() {
+    big_stack(|| {
+        let html = r#"<style>body{margin:0}p{margin:0;height:50px;background-color:red!important}</style>
+        <p></p><script>const p=document.querySelector('p'),s=p.style,c=getComputedStyle(p);
+        s.backgroundColor='green';
+        setTimeout(()=>{
+            s.setProperty('--box','blue');
+            s.setProperty('background-color','var(--box)','important');
+            console.log(c.backgroundColor);
+        },0)</script>"#;
+        let (mut v, events) = load(true, html);
+        assert!(errors(&events).is_empty());
+        assert!(is(&v.render(), 10, 10, RED));
+        v.pump(Instant::now());
+        let events = v.drain_events();
+        assert_eq!(messages(&events), ["rgb(0, 0, 255)"], "{events:?}");
+        assert!(is(&v.render(), 10, 10, BLUE));
+    });
+}

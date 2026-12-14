@@ -17,7 +17,7 @@ const MAX_CREATED: usize = 1000;
 pub(super) struct Created {
     // Force-async until the author sets the async IDL attribute.
     fresh: HashSet<NodeId>,
-    forced: HashSet<NodeId>,
+    pub(super) forced: HashSet<NodeId>,
     pub(super) current: Option<NodeId>,
     queued: Vec<(NodeId, bool)>,
     count: usize,
@@ -113,6 +113,29 @@ pub(super) fn members(b: &mut Builder<'_>) {
                         return Ok(JsValue::null());
                     }
                     let mut value = value.unwrap_or_default();
+                    if $attr == "crossorigin" {
+                        value = if value.eq_ignore_ascii_case("use-credentials") {
+                            "use-credentials"
+                        } else {
+                            "anonymous"
+                        }
+                        .into();
+                    } else if $attr == "referrerpolicy" {
+                        value.make_ascii_lowercase();
+                        if !matches!(
+                            value.as_str(),
+                            "no-referrer"
+                                | "no-referrer-when-downgrade"
+                                | "same-origin"
+                                | "origin"
+                                | "strict-origin"
+                                | "origin-when-cross-origin"
+                                | "strict-origin-when-cross-origin"
+                                | "unsafe-url"
+                        ) {
+                            value.clear();
+                        }
+                    }
                     if $attr == "src" && !value.is_empty() {
                         let (_, shared) = script(this)?;
                         if let Ok(url) = navigation::request_url(&shared, &value) {

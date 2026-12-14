@@ -822,3 +822,29 @@ fn timer_and_frame_callbacks_read_fresh_geometry_and_style() {
         assert_eq!(log, ["timer 80 rgb(0, 0, 255)", "frame 30"]);
     });
 }
+
+#[test]
+fn timer_and_animation_errors_are_reported_before_the_next_callback() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<script>
+            window.onerror=(message,filename,line,column,error)=>{
+                console.log(error.message,filename);return true;
+            };
+            setTimeout(()=>{throw new Error('timer')},0);
+            requestAnimationFrame(()=>{throw new Error('frame')});
+        </script>"#,
+        );
+        v.pump(Instant::now());
+        let events = v.drain_events();
+        assert_eq!(
+            console(&events),
+            ["timer https://a.test/", "frame https://a.test/"]
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ViewEvent::ScriptError { .. }))
+        );
+    });
+}

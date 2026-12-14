@@ -255,6 +255,36 @@ fn the_page_and_its_frames_get_their_own_mousemoves() {
 }
 
 #[test]
+fn pointer_wheel_and_focus_stay_in_the_frame() {
+    big_stack(|| {
+        let doc = format!(
+            r#"{FRAME_STYLE}<div style="height:100px"></div><div tabindex=0 style="height:1000px"></div>
+            <script>
+            document.onwheel=e=>console.log('wheel '+e.clientY);
+            document.onpointerdown=e=>console.log([e.type,e.clientY,e.pageY,e.offsetY].join('/'));
+            document.onfocusin=e=>console.log('related '+e.relatedTarget);
+            </script>"#
+        );
+        let mut v = load(&page_html(
+            &format!("srcdoc=\"{}\"", srcdoc(&doc)),
+            "<script>document.onwheel=document.onpointerdown=document.onfocusin=()=>console.log('outer')</script>",
+        ));
+        v.send_input(InputEvent::WheelAt {
+            x: INSET + 10.,
+            y: INSET + 10.,
+            delta_x: 0.,
+            delta_y: 100.,
+        });
+        v.render();
+        click(&mut v, INSET + 10., INSET + 20.);
+        assert_eq!(
+            lines(&mut v),
+            ["wheel 10", "pointerdown/20/120/20", "related null"]
+        );
+    });
+}
+
+#[test]
 fn a_scrolled_frame_reports_viewport_coordinates_and_hits_the_scrolled_content() {
     big_stack(|| {
         let doc = frame_doc(
