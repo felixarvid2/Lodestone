@@ -378,6 +378,16 @@ note = "Per grapheme cluster, a character the requested face lacks is drawn from
 demo = "text"
 
 [[category.feature]]
+name = "`@page` and margin boxes"
+status = "partial"
+note = "Selectors, size, margins and margin boxes are stored in the stylesheet. Screen rendering ignores them. Printing is unavailable."
+
+[[category.feature]]
+name = "`font-palette` and `@font-palette-values`"
+status = "partial"
+note = "Parses named palettes, base palettes and overrides. The property computes and inherits. The text renderer does not draw COLR layers."
+
+[[category.feature]]
 name = "`font` shorthand, `font-size`, `font-weight`, `font-family`, `line-height`"
 status = "supported"
 note = "Families map to serif, sans-serif and monospace (bundled faces); named families are also matched against system fonts when the embedder opts in"
