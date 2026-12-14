@@ -398,8 +398,13 @@ fn the_microtask_queue_is_capped_and_overflow_poisons() {
 
 #[test]
 fn an_endless_promise_chain_is_stopped() {
+    // The microtask cap must be what stops it: without a deadline, a heavily loaded machine
+    // cannot make the 1 s default deadline of the task fire first (`DeadlineExceeded`).
     let mut l = EventLoop::new(
-        Limits::default(),
+        Limits {
+            deadline: None,
+            ..Limits::default()
+        },
         LoopLimits {
             max_microtasks_per_checkpoint: 1000,
             ..LoopLimits::default()
@@ -418,7 +423,16 @@ fn an_endless_promise_chain_is_stopped() {
 
 #[test]
 fn a_long_but_finite_promise_chain_is_fine() {
-    let mut l = new_loop();
+    // 5000 promise jobs stay under the microtask caps, which is what this checks; on a heavily
+    // loaded machine the debug build can take longer than the default 1 s deadline of the task
+    // (`DeadlineExceeded`), so the task runs without one.
+    let mut l = EventLoop::new(
+        Limits {
+            deadline: None,
+            ..Limits::default()
+        },
+        LoopLimits::default(),
+    );
     let r = run(
         &mut l,
         "var n = 0; function f() { if (++n < 5000) Promise.resolve().then(f); } f();",

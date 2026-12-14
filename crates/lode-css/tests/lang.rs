@@ -173,3 +173,32 @@ fn lang_in_a_light_sibling_lookup_is_budgeted() {
     // It terminates; the innermost divs may or may not match once the budget is spent.
     let _ = width(&st, divs[3_999]);
 }
+
+#[test]
+fn an_overlong_inherited_lang_is_not_rescanned_per_range() {
+    // A 60 KB `lang` on the root, inherited by 1 000 elements, each tested against 300
+    // ranges: the tag used to be rescanned for every element and range (hours of work). It is
+    // now truncated to 256 bytes and 32 subtags (RFC 5646 §4.4.2) and split once per test.
+    let start = std::time::Instant::now();
+    let mut doc = Document::new();
+    let root = doc.root();
+    let tag = format!("a-xx{}", "-bb".repeat(20_000));
+    let html = el(&mut doc, root, "html", &[("lang", &tag)]);
+    let body = el(&mut doc, html, "body", &[]);
+    let ps: Vec<NodeId> = (0..1_000).map(|_| el(&mut doc, body, "p", &[])).collect();
+    let ranges: Vec<String> = (0..300).map(|i| format!("a-zz{i}")).collect();
+    let css = format!(
+        "p:lang({}){{width:1px}} p:lang(a-bb){{height:2px}} p:lang(\"*-xx\"){{color:blue}}",
+        ranges.join(", ")
+    );
+    let st = only(&doc, &css);
+    let e = start.elapsed();
+    assert!(e < std::time::Duration::from_secs(10), "took {e:?}");
+    for p in [ps[0], ps[999]] {
+        assert!(autow(&st, p));
+        let s = st.get(p).unwrap();
+        // The kept prefix still matches.
+        assert_eq!(s.height, LengthPercentageAuto::Px(2.0));
+        assert_eq!(s.color, Color::rgb(0, 0, 255));
+    }
+}
