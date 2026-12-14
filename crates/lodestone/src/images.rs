@@ -292,21 +292,31 @@ pub(crate) fn load_with_policy(
 }
 
 impl PageImages {
-    /// Records the result for `url` without any request: the response body of an image document
-    /// (decoded by the caller under [`decode_limits`]; `None` when it did not decode, which is
-    /// remembered like any failure). Counted in the page budgets.
+    /// A pending source change can leave the old bitmap on screen. Require
+    /// the selected resource and the displayed pixels to agree before readback.
     pub(crate) fn canvas_source(
         &self,
         id: NodeId,
         origin: &Origin,
     ) -> Option<(Arc<DecodedImage>, bool)> {
         let c = self.node_choice.get(&id)?;
-        let clean = c.url.scheme() == "data"
-            || (origin.same_origin(&Origin::of(&self.document_url))
-                && self.clean.contains(&(c.url.clone(), c.cors)));
-        Some((self.by_node.get(&id)?.image.clone()?, clean))
+        let key = (c.url.clone(), c.cors);
+        let image = self.by_node.get(&id)?.image.as_ref()?;
+        let same = self
+            .resources
+            .get(&key)
+            .and_then(Option::as_ref)
+            .is_some_and(|loaded| Arc::ptr_eq(loaded, image));
+        let clean = same
+            && (c.url.scheme() == "data"
+                || (origin.same_origin(&Origin::of(&self.document_url))
+                    && self.clean.contains(&key)));
+        Some((image.clone(), clean))
     }
 
+    /// Records the result for `url` without any request: the response body of an image document
+    /// (decoded by the caller under [`decode_limits`]; `None` when it did not decode, which is
+    /// remembered like any failure). Counted in the page budgets.
     fn seed(&mut self, url: Url, image: Option<Arc<DecodedImage>>) {
         match &image {
             Some(i) => {

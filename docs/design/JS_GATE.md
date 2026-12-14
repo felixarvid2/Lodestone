@@ -677,7 +677,9 @@ events run synchronously in this implementation.
 ### Buffered streams
 
 Default streams support queuing strategies, piping, transforms, tee, async
-iteration and incremental text encoding and decoding. `Blob.stream()` and
+iteration and incremental text encoding and decoding. Transforms wait for
+read demand by default. `pipeTo` accepts an abort signal and releases its
+locks on cancellation, including while awaiting the first read. `Blob.stream()` and
 `Response.body` read immutable or buffered data. Network delivery remains
 a complete, filtered Fetch response. No BYOB reader or incremental transport.
 

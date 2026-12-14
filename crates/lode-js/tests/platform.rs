@@ -295,3 +295,26 @@ fn canvas_paths_pixels_and_limits() {
     "###,
     );
 }
+
+#[test]
+fn stream_transform_waits_for_demand_and_strategy_does_not_receive_the_queue() {
+    check(
+        r###"
+    globalThis.asyncResult=false;
+    (async()=>{
+        let moved=0,receiver;
+        const t=new TransformStream({transform(chunk,c){moved++;c.enqueue(chunk)}});
+        const writer=t.writable.getWriter();
+        const p=writer.write(5);
+        await Promise.resolve();await Promise.resolve();await Promise.resolve();
+        ok(moved===0,"premature write");
+        const r=t.readable.getReader();
+        ok((await r.read()).value===5 && moved===1,"demand");
+        await p;await writer.close();
+        const input=new ReadableStream({start(c){c.enqueue(2);c.close()}},{size(){"use strict";receiver=this;return 0}});
+        ok(receiver===undefined,"private queue");
+        try{await input.pipeTo({})}catch{}
+        globalThis.asyncResult=!input.locked;
+    })().catch(e=>globalThis.asyncResult=e.name+":"+e.message);"###,
+    );
+}

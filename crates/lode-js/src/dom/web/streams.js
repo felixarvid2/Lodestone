@@ -26,7 +26,9 @@
         set(slots,o,s);return s;
     }
     function reserve(s,value){
-        const weight=s.size?+s.size(value):1;
+        const size=s.size;
+        // A strategy callback must never receive the private queue as its receiver.
+        const weight=size?+size(value):1;
         if(!finite(weight)||weight<0)throw new RangeError("Invalid chunk size");
         let bytes=8;
         if(typeof value==="string")bytes=value.length*2;
@@ -130,22 +132,42 @@
         getReader(options={}){if(options.mode!==undefined)throw err();return new ReadableStreamDefaultReader(this)}
         cancel(reason){return this.locked?reject(err()):cancel(state(this),reason)}
         async pipeTo(dest,options={}){
-            if(this.locked||dest.locked)throw err();
-            const r=this.getReader(),w=dest.getWriter();
-            let reading=true;
+            const {signal,preventClose,preventAbort,preventCancel}=options;
+            if(!state(this).source||!state(dest).sink||this.locked||dest.locked)throw err();
+            if(signal!==undefined && !(signal instanceof AbortSignal))throw err();
+            const r=new ReadableStreamDefaultReader(this),w=new WritableStreamDefaultWriter(dest);
+            let reading=true,aborted=false,reason,interrupt;
+            const stop=()=>{aborted=true;reason=signal.reason;interrupt?.(reason)};
+            // Only the current operation retains a cancellation callback.
+            function step(p){
+                if(!signal)return p;
+                return new P((yes,no)=>{
+                    interrupt=no;p.then(yes,no);
+                    if(aborted)no(reason);
+                });
+            }
             try{
+                signal?.addEventListener("abort",stop);
+                if(signal?.aborted)stop();
                 for(;;){
+                    if(aborted)throw reason;
                     reading=true;
-                    const {value,done}=await r.read();
+                    const {value,done}=await step(r.read());
+                    if(aborted)throw reason;
                     reading=false;
-                    if(done){if(!options.preventClose)await w.close();return}
-                    await w.write(value);
+                    if(done){if(!preventClose)await step(w.close());return}
+                    await step(w.write(value));
                 }
             }catch(e){
-                if(reading&&!options.preventAbort)await w.abort(e);
-                if(!reading&&!options.preventCancel)await r.cancel(e);
+                const actions=[];
+                if((reading||aborted)&&!preventAbort)actions.push(w.abort(e));
+                if((!reading||aborted)&&!preventCancel)actions.push(r.cancel(e));
+                await P.all(actions);
                 throw e;
-            }finally{r.releaseLock();w.releaseLock()}
+            }finally{
+                r.releaseLock();w.releaseLock();
+                signal?.removeEventListener("abort",stop);
+            }
         }
         pipeThrough(pair,options={}){
             if(this.locked||pair.writable.locked)throw err();
@@ -253,28 +275,38 @@
         constructor(t,s){if(t!==token)throw err();set(slots,this,s)}
         enqueue(value){state(this).out.enqueue(value)}
         get desiredSize(){return state(this).out.desiredSize}
-        error(e){const s=state(this);s.out.error(e);s.input.error(e)}
-        terminate(){const s=state(this);s.out.close();s.input.error(err())}
+        error(e){const s=state(this);s.out.error(e);s.input.error(e);s.gate?.yes()}
+        terminate(){const s=state(this);s.out.close();s.input.error(err());s.gate?.yes()}
     }
     class TransformStream{
         constructor(transformer={},writeStrategy={},readStrategy={}){
             const s={},control=new TransformStreamDefaultController(token,s);
+            function resume(){s.gate?.yes();s.gate=null}
+            function pause(){if(s.out.desiredSize<=0&&!state(s.out).reads.length&&!s.gate)s.gate=deferred()}
             const readable=new ReadableStream({
-                start(c){s.out=c},
-                cancel(reason){s.input.error(reason);return transformer.cancel?.(reason)}
-            },readStrategy);
+                start(c){s.out=c;pause()},
+                pull(){resume()},
+                cancel(reason){s.input.error(reason);resume();return transformer.cancel?.(reason)}
+            },{highWaterMark:readStrategy.highWaterMark??0,size:readStrategy.size});
             const writable=new WritableStream({
-                start(c){s.input=c;return transformer.start?.(control)},
+                async start(c){
+                    s.input=c;
+                    try{await transformer.start?.(control)}
+                    catch(e){s.out.error(e);throw e}
+                },
                 async write(value){
+                    if(s.gate)await s.gate.promise;
+                    if(state(s.input).status==="error")throw state(s.input).reason;
                     try{
                         if(transformer.transform)await transformer.transform(value,control);
                         else control.enqueue(value);
+                        pause();
                     }catch(e){s.out.error(e);throw e}
                 },
                 async close(){
                     try{await transformer.flush?.(control);s.out.close()}catch(e){s.out.error(e);throw e}
                 },
-                abort(reason){s.out.error(reason);return transformer.cancel?.(reason)}
+                abort(reason){s.out.error(reason);resume();return transformer.cancel?.(reason)}
             },writeStrategy);
             define(this,"readable",{value:readable});define(this,"writable",{value:writable});
         }

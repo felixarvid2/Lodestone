@@ -173,4 +173,3 @@
         def(globalThis,K.name,{value:K,writable:true,configurable:true});
     def(globalThis,"__lodeFonts",{value:()=>sync(true)});
 })
-

@@ -1194,3 +1194,26 @@ fn font_face_still_obeys_font_src_and_the_single_font_byte_cap() {
         assert_eq!(v.font_stats().failed, 1);
     });
 }
+
+#[test]
+fn a_pipe_can_abort_while_waiting_for_the_first_source_chunk() {
+    big_stack(|| {
+        let (mut v, _) = setup("");
+        let result = run(
+            &mut v,
+            r#"
+            (async()=>{
+                const signaler=new AbortController();
+                let cancelled,aborted;
+                const r=new ReadableStream({cancel(x){cancelled=x}});
+                const w=new WritableStream({abort(x){aborted=x}});
+                const pending=r.pipeTo(w,{signal:signaler.signal});
+                signaler.abort("stop");
+                const failure=await pending.catch(e=>e);
+                console.log(cancelled,aborted,failure,r.locked,w.locked);
+            })().catch(e=>console.log(e.name,e.message));
+        "#,
+        );
+        assert_eq!(result, ["stop stop stop false false"]);
+    });
+}
