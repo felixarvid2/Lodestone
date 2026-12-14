@@ -768,3 +768,21 @@ fn in_place_text_blocks_count_their_items_against_the_cap() {
     }
     assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
 }
+
+#[test]
+fn in_place_text_blocks_hold_texts_up_to_the_text_cap() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let section = d.el(body, "section", block());
+    let p = d.el(section, "p", block());
+    d.text(p, "before ");
+    let em = d.el(p, "em", inline());
+    let long = d.text(em, &"x".repeat(MAX_TEXT + 1));
+    let other = d.el(body, "p", block());
+    let other_text = d.text(other, "other");
+    let cache = LayoutCache::with_block_reuse();
+    containers_reused(&d, &cache, 300.);
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 0]);
+    d.doc.set_text(long, "x".repeat(MAX_TEXT));
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+}

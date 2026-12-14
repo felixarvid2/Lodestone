@@ -733,7 +733,9 @@ fn plain_leaf<'b, T: TextSystem>(
             own: Some(leaf),
             items,
         }),
-        _ if items.iter().all(|i| plain_text(i, &b.style).is_some()) => {
+        _ if items.len() <= MAX_CONTAINER_TEXTS
+            && items.iter().all(|i| plain_text(i, &b.style).is_some()) =>
+        {
             Some(TextBlock { own: None, items })
         }
         _ => None,
@@ -900,7 +902,7 @@ fn adopt(entries: &mut NodeMap<Box<Entry>>, layout: &mut LayoutBox) {
 /// each item's text and style (and the style it was derived from when that is not the block's),
 /// and its lines ([`lines_cost`]). `None` when its lines could not be held.
 fn text_block_cost(l: &LayoutBox, own: bool, keys: &[LeafKey]) -> Option<usize> {
-    let bytes = size_of::<u32>() + keys.len() * size_of::<LeafKey>();
+    let bytes = size_of::<u32>() + size_of_val(keys);
     if own {
         let [k] = keys else { return None };
         return bytes.checked_add(cost(l, &k.text, &k.text_style)?);

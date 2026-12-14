@@ -692,14 +692,18 @@ edits a section with such blocks (an `em`'s text and style, the `em` moved to th
 paragraph with every text and style kept in order, text put into and taken out of the empty
 block and moved into it, an `em` that gets a background or a font feature list, loose text next
 to the blocks) and compares each pass with an uncached layout;
-`in_place_text_blocks_count_their_items_against_the_cap` checks the item cap across blocks; the
+`in_place_text_blocks_count_their_items_against_the_cap` checks the item cap across blocks and
+`in_place_text_blocks_hold_texts_up_to_the_text_cap` the length of one item's text; the
 nested random edits in `lodestone/src/incremental_layout.rs` already hold paragraphs with `b`
 and `i`. Mutations (`cargo test -p lode-layout --lib block_reuse`): removing the check of the
 number of items per block (the moved `em` is then reused at its old place and the layout
-differs), the item cap, the plain-text-item check of a block laid out in place (the font
+differs), the item cap, the text length cap, the plain-text-item check of a block laid out in place (the font
 feature case), or counting every text item instead of the blocks laid out in their own frame
 as reused text blocks makes a test fail. Removing the check that no block count is left over
-does not: a missing block is a missing box, which the box walk refuses. For `Open` items,
+does not: a missing block is a missing box, which the box walk refuses; nor does removing the
+item cap of a single block, which only saves checking the items of a block that the entry's cap
+refuses anyway. Making the box count before the walk always refuse makes tests fail; it only
+refuses subtrees the walk refuses. For `Open` items,
 generated text and first-line items, the plain-text-item check is backed up by the key
 building (an item that is not text, or whose node is not a text node, is refused) and by the
 box conditions (`::first-line`). The demo pages and the hello fixture (44 PNGs, `--png` and
