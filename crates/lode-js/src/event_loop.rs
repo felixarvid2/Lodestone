@@ -396,7 +396,15 @@ const NESTING_CLAMP_MS: u64 = 4;
 /// Nesting level above which the clamp applies.
 const NESTING_CLAMP_LEVEL: u32 = 5;
 
+#[derive(Clone)]
+struct ScriptLocation {
+    filename: Rc<str>,
+    muted: bool,
+}
+type FrameCallback = (u32, JsObject, Option<ScriptLocation>);
+
 struct Timer {
+    location: Option<ScriptLocation>,
     callback: JsObject,
     args: Vec<JsValue>,
     /// Time of the next firing, on the caller's clock.
@@ -417,6 +425,7 @@ struct Pending {
 
 /// State shared between the loop and the native timer functions (kept in the context's host data).
 struct LoopState {
+    location: RefCell<Option<ScriptLocation>>,
     limits: LoopLimits,
     /// The clock in milliseconds (`now_us / 1000`); timers are due against this.
     now: Cell<u64>,
@@ -425,9 +434,9 @@ struct LoopState {
     /// `performance.timeOrigin`, in milliseconds since the Unix epoch, already coarsened.
     time_origin: Cell<f64>,
     /// `requestAnimationFrame` callbacks waiting for the next frame, oldest first.
-    raf: RefCell<Vec<(u32, JsObject)>>,
+    raf: RefCell<Vec<FrameCallback>>,
     /// The callbacks of the frame that is running and have not run yet.
-    raf_running: RefCell<VecDeque<(u32, JsObject)>>,
+    raf_running: RefCell<VecDeque<FrameCallback>>,
     next_raf_id: Cell<u32>,
     /// Nesting level of the task that is running (0 for scripts).
     nesting: Cell<u32>,
@@ -510,6 +519,7 @@ fn set_timer(args: &[JsValue], ctx: &mut Context, repeat: bool) -> JsResult<JsVa
     st.next_id.set(next);
     let level = st.nesting.get() + 1;
     let mut timer = Timer {
+        location: st.location.borrow().clone(),
         callback,
         args: extra,
         due: st.now.get() + clamp_delay(delay, level),
@@ -578,7 +588,9 @@ fn request_animation_frame(args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
         return Err(range_error("animation frame ids exhausted"));
     };
     st.next_raf_id.set(next);
-    st.raf.borrow_mut().push((id, callback));
+    st.raf
+        .borrow_mut()
+        .push((id, callback, st.location.borrow().clone()));
     Ok(JsValue::from(id))
 }
 
@@ -589,8 +601,8 @@ fn cancel_animation_frame(args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     };
     let id = v.to_i32(ctx)?;
     if let Ok(id) = u32::try_from(id) {
-        st.raf.borrow_mut().retain(|(i, _)| *i != id);
-        st.raf_running.borrow_mut().retain(|(i, _)| *i != id);
+        st.raf.borrow_mut().retain(|(i, ..)| *i != id);
+        st.raf_running.borrow_mut().retain(|(i, ..)| *i != id);
     }
     Ok(JsValue::undefined())
 }
@@ -727,6 +739,7 @@ impl EventLoop {
             now: Cell::new(0),
             now_us: Cell::new(0),
             time_origin: Cell::new(0.0),
+            location: RefCell::default(),
             raf: RefCell::new(Vec::new()),
             raf_running: RefCell::new(VecDeque::new()),
             next_raf_id: Cell::new(1),
@@ -837,11 +850,51 @@ impl EventLoop {
         }
         self.state.nesting.set(0);
         let result = self.js.eval(source);
+        let result = self.handle_exception(result);
         self.end_of_task();
         Ok(TaskReport {
             source: TaskSource::Script,
             result,
         })
+    }
+
+    /// Set the source of error reports for a host task and the timers and
+    /// animation callbacks it registers, including the loader's muted flag.
+    pub fn with_script_location<T>(
+        &mut self,
+        filename: &str,
+        muted: bool,
+        task: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let old = self.state.location.replace(Some(ScriptLocation {
+            filename: Rc::from(filename),
+            muted,
+        }));
+        let result = task(self);
+        self.state.location.replace(old);
+        result
+    }
+
+    fn handle_exception(&mut self, result: Result<Value, JsError>) -> Result<Value, JsError> {
+        let Err(ref error) = result else {
+            return result;
+        };
+        if !matches!(error, JsError::Syntax(_) | JsError::Thrown(_)) {
+            return result;
+        }
+        let Some(location) = self.state.location.borrow().clone() else {
+            return result;
+        };
+        if !self
+            .js
+            .report_exception(error, &location.filename, location.muted)?
+        {
+            return Ok(Value::Undefined);
+        }
+        if location.muted {
+            return Err(JsError::Thrown("Script error.".into()));
+        }
+        result
     }
 
     /// Evaluate a classic element with document.currentScript set until
@@ -870,6 +923,7 @@ impl EventLoop {
             .js
             .eval_module(key, meta_url)
             .map(|()| Value::Undefined);
+        let result = self.handle_exception(result);
         self.end_of_task();
         Ok(TaskReport {
             source: TaskSource::Script,
@@ -990,9 +1044,12 @@ impl EventLoop {
                 break;
             }
             let next = self.state.raf_running.borrow_mut().pop_front();
-            let Some((id, callback)) = next else { break };
+            let Some((id, callback, location)) = next else {
+                break;
+            };
             self.state.nesting.set(0);
-            let result = self.call_via_trampoline(callback, vec![JsValue::from(timestamp)]);
+            let result =
+                self.call_via_trampoline(callback, vec![JsValue::from(timestamp)], location);
             self.end_of_task();
             out.push(TaskReport {
                 source: TaskSource::AnimationFrame { id },
@@ -1007,23 +1064,33 @@ impl EventLoop {
         &mut self,
         callback: JsObject,
         args: Vec<JsValue>,
+        location: Option<ScriptLocation>,
     ) -> Result<Value, JsError> {
+        let old = self.state.location.replace(location);
         *self.state.pending.borrow_mut() = Some(Pending { callback, args });
         let result = self
             .js
             .eval(&format!("{TRAMPOLINE}()"))
             .map(|_| Value::Undefined);
         *self.state.pending.borrow_mut() = None;
+        let result = self.handle_exception(result);
+        self.state.location.replace(old);
         result
     }
 
     /// Runs the callback of timer `id`; `None` if it was cleared after it became due.
     fn run_timer(&mut self, id: u32) -> Option<TaskReport> {
         let st = self.state.clone();
-        let (callback, args, nesting, repeating) = {
+        let (callback, args, nesting, repeating, location) = {
             let mut timers = st.timers.borrow_mut();
             let t = timers.get_mut(&id)?;
-            let pending = (t.callback.clone(), t.args.clone(), t.nesting, t.interval);
+            let pending = (
+                t.callback.clone(),
+                t.args.clone(),
+                t.nesting,
+                t.interval,
+                t.location.clone(),
+            );
             if t.interval.is_none() {
                 timers.remove(&id);
             }
@@ -1031,7 +1098,7 @@ impl EventLoop {
         };
         let fired_at = st.now.get();
         st.nesting.set(nesting);
-        let result = self.call_via_trampoline(callback, args);
+        let result = self.call_via_trampoline(callback, args, location);
         if let Some(interval) = repeating {
             // Re-arm unless the callback cleared the timer (or the context is finished).
             let mut timers = st.timers.borrow_mut();

@@ -177,6 +177,9 @@ pub struct JsContext {
     pub(crate) ctx: Context,
     limits: Limits,
     poisoned: bool,
+    /// The original throw is retained for one evaluation so ErrorEvent.error
+    /// preserves identity. It never crosses the realm or the worker boundary.
+    last_throw: Option<JsValue>,
     /// The bounded promise-job queue, when the context belongs to an [`EventLoop`].
     micro: Option<Rc<event_loop::Microtasks>>,
     /// Promises rejected without a handler (only under an [`EventLoop`]).
@@ -243,6 +246,7 @@ impl JsContext {
             ctx,
             limits,
             poisoned: false,
+            last_throw: None,
             micro,
             rejections: None,
             dom: None,
@@ -300,6 +304,7 @@ impl JsContext {
     /// Module bodies run to completion in one call: the loop-iteration, recursion and stack
     /// limits apply, but the wall-clock deadline is only checked between promise jobs.
     pub fn eval_module(&mut self, key: &str, meta_url: &str) -> Result<(), JsError> {
+        self.last_throw = None;
         let result = self.eval_module_inner(key, meta_url);
         self.set_current_script(None);
         if let Some(d) = &self.dom {
@@ -490,6 +495,7 @@ impl JsContext {
     /// Evaluates `source` as a classic script and returns its completion value. Pending promise
     /// jobs are drained afterwards under the same limits.
     pub fn eval(&mut self, source: &str) -> Result<Value, JsError> {
+        self.last_throw = None;
         let result = self.eval_inner(source);
         // Also clear it on syntax errors and early limits.
         self.set_current_script(None);
@@ -518,7 +524,11 @@ impl JsContext {
             return Err(JsError::TooDeeplyNested);
         }
         let script = Script::parse(Source::from_bytes(source.as_bytes()), None, &mut self.ctx)
-            .map_err(|e| JsError::Syntax(e.to_string()))?;
+            .map_err(|e| {
+                let message = e.to_string();
+                self.last_throw = e.into_opaque(&mut self.ctx).ok();
+                JsError::Syntax(message)
+            })?;
         let start = Instant::now();
         let deadline = self.limits.deadline.map(|d| start + d);
         let budget = self.limits.budget.max(1);
@@ -539,7 +549,12 @@ impl JsContext {
         // deadline between jobs; otherwise only the loop and recursion limits apply (see the
         // crate docs).
         let drained = self.drain_jobs(deadline);
-        let value = value.map_err(convert_error)?;
+        let value = value.map_err(|e| {
+            if e.as_engine().is_none() {
+                self.last_throw = e.clone().into_opaque(&mut self.ctx).ok();
+            }
+            convert_error(e)
+        })?;
         drained?;
         self.summarize(&value)
     }

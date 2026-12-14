@@ -247,6 +247,9 @@ pub(super) fn set_named_attribute(
             .into());
     }
     doc.set_attribute(id, name, value);
+    if name.eq_ignore_ascii_case("async") {
+        shared.scripts.borrow_mut().forced.remove(&id);
+    }
     if name.eq_ignore_ascii_case("src") {
         shared.scripts.borrow_mut().consider(&doc, id);
     }

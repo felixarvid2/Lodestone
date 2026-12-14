@@ -31,6 +31,7 @@ pub(super) enum Kind {
     #[default]
     Event,
     Custom,
+    Error,
     Ui,
     Mouse,
     Pointer,
@@ -81,6 +82,11 @@ pub(super) struct EvState {
     /// `eventPhase`: 0 none, 1 capturing, 2 at target, 3 bubbling.
     pub phase: u8,
     pub time: f64,
+    // ErrorEvent (the traced error uses the same slot as CustomEvent.detail).
+    pub error_message: String,
+    pub filename: String,
+    pub lineno: u32,
+    pub colno: u32,
     // UIEvent
     pub detail: i32,
     pub view_window: bool,
@@ -179,6 +185,7 @@ impl EventData {
 pub(super) struct EventProtos {
     pub event: JsObject,
     pub custom: JsObject,
+    pub error: JsObject,
     pub ui: JsObject,
     pub mouse: JsObject,
     pub pointer: JsObject,
@@ -193,6 +200,7 @@ impl EventProtos {
         match k {
             Kind::Event => &self.event,
             Kind::Custom => &self.custom,
+            Kind::Error => &self.error,
             Kind::Ui => &self.ui,
             Kind::Mouse => &self.mouse,
             Kind::Pointer => &self.pointer,
@@ -212,6 +220,8 @@ pub enum HostEventKind {
     /// A plain `Event` (`submit`, `reset`, `load`, `DOMContentLoaded`).
     #[default]
     Event,
+    /// An uncaught exception at window.
+    Error,
     /// A `MouseEvent` (`click`, `mousedown`, `mouseup`, `mousemove`).
     Mouse,
     Pointer,
@@ -284,6 +294,7 @@ pub(super) fn create_host_event(
 ) -> JsResult<JsObject> {
     let kind = match h.kind {
         HostEventKind::Event => Kind::Event,
+        HostEventKind::Error => Kind::Error,
         HostEventKind::Mouse => Kind::Mouse,
         HostEventKind::Pointer => Kind::Pointer,
         HostEventKind::Wheel => Kind::Wheel,
@@ -342,7 +353,18 @@ pub(super) fn create_host_event(
         st.repeat = h.repeat;
         st.composing = h.composing;
     }
+    let mut error = JsValue::null();
+    if kind == Kind::Error
+        && let Some(info) = ctx.get_data::<Thrown>()
+    {
+        st.error_message = info.message.clone();
+        st.filename = info.filename.clone();
+        st.lineno = info.line;
+        st.colno = info.column;
+        error = info.value.clone();
+    }
     let data = EventData::new(st);
+    *data.detail.borrow_mut() = error;
     *data.related.borrow_mut() = related;
     let obj = JsObject::from_proto_and_data(shared.protos.events.of(kind).clone(), data);
     if h.type_ == "popstate" {
@@ -578,6 +600,17 @@ fn construct(
     let mut detail = JsValue::null();
     match kind {
         Kind::Event => {}
+        Kind::Error => {
+            if let Some(v) = member(&d, "colno", ctx)? {
+                st.colno = v.to_u32(ctx)?;
+            }
+            detail = member(&d, "error", ctx)?.unwrap_or_else(JsValue::null);
+            st.filename = str_member(&d, "filename", ctx)?.unwrap_or_default();
+            if let Some(v) = member(&d, "lineno", ctx)? {
+                st.lineno = v.to_u32(ctx)?;
+            }
+            st.error_message = str_member(&d, "message", ctx)?.unwrap_or_default();
+        }
         Kind::Custom => {
             if let Some(v) = member(&d, "detail", ctx)? {
                 detail = v;
@@ -799,6 +832,24 @@ fn method(b: &mut ConstructorBuilder<'_>, name: &'static str, len: usize, f: Nat
 }
 
 // ---- subinterfaces ----
+
+fn error_event_members(b: &mut ConstructorBuilder<'_>) {
+    getter(b, "message", |this, _, _| {
+        with_kind(this, |k| k == Kind::Error, |_, s| js_str(&s.error_message))
+    });
+    getter(b, "filename", |this, _, _| {
+        with_kind(this, |k| k == Kind::Error, |_, s| js_str(&s.filename))
+    });
+    getter(b, "lineno", |this, _, _| {
+        with_kind(this, |k| k == Kind::Error, |_, s| s.lineno.into())
+    });
+    getter(b, "colno", |this, _, _| {
+        with_kind(this, |k| k == Kind::Error, |_, s| s.colno.into())
+    });
+    getter(b, "error", |this, _, _| {
+        with_kind(this, |k| k == Kind::Error, |e, _| e.detail.borrow().clone())
+    });
+}
 
 fn custom_event_members(b: &mut ConstructorBuilder<'_>) {
     getter(b, "detail", |this, _, _| {
@@ -1112,6 +1163,14 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<EventProtos> {
         None,
         event_members,
     )?;
+    let (_, error_p) = define(
+        ctx,
+        "ErrorEvent",
+        ctor!(Kind::Error, "ErrorEvent"),
+        1,
+        Some((&event_c, &event_p)),
+        error_event_members,
+    )?;
     let (_, custom_p) = define(
         ctx,
         "CustomEvent",
@@ -1179,6 +1238,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<EventProtos> {
     Ok(EventProtos {
         event: event_p,
         custom: custom_p,
+        error: error_p,
         ui: ui_p,
         mouse: mouse_p,
         pointer: pointer_p,
@@ -1187,4 +1247,78 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<EventProtos> {
         focus: focus_p,
         input: input_p,
     })
+}
+
+// Private to a single dispatch. The host sees only plain error reports.
+struct Thrown {
+    message: String,
+    filename: String,
+    line: u32,
+    column: u32,
+    value: JsValue,
+}
+
+// Boa exposes script positions via formatted stack frames. When absent,
+// leave both fields at zero rather than attributing code to another file.
+fn position(text: &str) -> Option<(u32, u32)> {
+    text.lines().skip(1).find_map(|s| {
+        let mut parts = s
+            .trim()
+            .strip_prefix("at ")?
+            .trim_end_matches(')')
+            .rsplit(':');
+        let column = parts.next()?.parse().ok()?;
+        let line = parts.next()?.parse().ok()?;
+        Some((line, column))
+    })
+}
+
+impl crate::JsContext {
+    /// Report a script's uncaught exception before evaluating the next script.
+    /// The caller supplies the final script URL and the loader's muted-errors flag.
+    /// A canceled error should not also be reported to the console.
+    pub fn report_exception(
+        &mut self,
+        e: &crate::JsError,
+        filename: &str,
+        muted: bool,
+    ) -> Result<bool, crate::JsError> {
+        let value = self.last_throw.take().unwrap_or_else(JsValue::null);
+        if !matches!(e, crate::JsError::Syntax(_) | crate::JsError::Thrown(_)) {
+            return Ok(true);
+        }
+        let info = if muted {
+            Thrown {
+                message: "Script error.".into(),
+                filename: String::new(),
+                line: 0,
+                column: 0,
+                value: JsValue::null(),
+            }
+        } else {
+            let text = e.to_string();
+            let (line, column) = position(&text).unwrap_or_default();
+            Thrown {
+                message: text
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(4096)
+                    .collect(),
+                filename: filename.into(),
+                line,
+                column,
+                value,
+            }
+        };
+        self.ctx.insert_data(info);
+        let event = HostEvent {
+            kind: HostEventKind::Error,
+            ..HostEvent::new("error", false, true)
+        };
+        let result = self.dispatch_event(events::HostTarget::Window, &event);
+        self.ctx.remove_data::<Thrown>();
+        result
+    }
 }
