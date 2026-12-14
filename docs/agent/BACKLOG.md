@@ -2467,12 +2467,12 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   text blocks may hold several plain text items (inline elements without a box of their own,
   such as `em`) or none (empty elements). Box generation (`lode-layout/src/box_reuse.rs`) keeps
   the boxes of unchanged plain containers whole and of blocks with plain inline elements (`a`,
-  `em`, `code`, ...; checked item for item against the DOM, and against a box generated again in
-  debug builds).
+  `em`, `code`, ...) and `<br>` (checked item for item against the DOM, and against a box
+  generated again in debug builds).
   Open: reusing a moved container at a new position exactly (needs containers laid out in their
   own frame, which changes full layouts), containers with floats, inline content with inline
   boxes, atomic inlines, line breaks or generated text, anonymous block children, and box
-  generation reuse of anonymous blocks, `<br>`, atomic inlines and generated content.
+  generation reuse of anonymous blocks, atomic inlines and generated content.
 - [ ] (claude session) Ferrite integration opt-in (phase H, decision D14; needs the owner's
   approval before it starts; for now the owner chose a separate alpha download instead, D19): a Ferrite build option that renders pages with Lodestone instead of
   CEF for an allow-list of URLs, scripting off. Ferrite keeps CEF as the default.

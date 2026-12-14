@@ -825,6 +825,55 @@ last, or a wrong first-pixel Paeth prediction, makes both fail. The 21 demo page
 fixture and the 5 reftest pages render byte-identically (`--png` and `--full-page --png`, 54
 files).
 
+**A cheaper take-time walk, and kept blocks with `<br>` (2026-12-14).** The walk that checks a
+kept block's items when box generation takes it (`Builder::reused`, 24.8 of the 34.7 million of
+box generation on the page with inline elements) cost most in calls and allocations, not in its
+checks: one allocation of the list of open inline elements per block with inline elements (about
+2.4 million with the free), cross-crate calls for every DOM child (`Children::next`,
+`Document::data`, `Document::children`: 6.5 million) and for every element's style lookups
+(`pseudo_shared`, `first_line`, `has_first_line`, `has_first_letter`: 2.5 million, on maps that
+are empty on these pages), a second `children` lookup and `next` for the empty-element rule of
+every inline element, and copies of the two horizontal margins in `has_inline_box`. The list is
+now kept for a whole kept subtree, the empty-element rule tests the line height and font size
+first and the children last (the same condition), `has_inline_box` reads the margins by
+reference, and those DOM and style accessors are `#[inline]` (the panic of `Document::node` is
+a cold function). No check is removed. Box generation now also reuses blocks whose inline
+content holds `<br>`: an HTML `<br>` with `display: inline` and no counter properties generates
+exactly one line break (no generated content, none of its children, no style; layout does not
+read a line break's `clear`), so the walk checks that the next item is a line break and charges
+one check. Same callgrind command (`LODE_MEASURE_PASSES=4`, the 12 measured passes), base
+e534461 (the code before is the previous entry's):
+
+| Measurement | total, before | after | `build_root`, before | after | `Builder::reused`, before | after |
+|---|---|---|---|---|---|---|
+| `measure_one_edit_in_a_nested_page` | 57.74M | 55.00M | 10.46M | 7.77M | 7.12M | 5.43M |
+| `measure_one_edit_in_a_page_with_inline_elements` | 139.29M | 127.74M | 34.66M | 23.30M | 24.85M | 16.65M |
+| `measure_one_edit_in_a_mixed_inline_page` | 1 342.47M | 1 324.78M | 65.38M | 50.19M | 38.77M | 26.73M |
+
+The nested page is now below its 57.37 million before the general walk. The measurement pages
+have no `<br>`, so the numbers are the walk changes alone; a block with `<br>` is still laid out
+again by the block cache, which refuses line breaks. `lode-layout/src/tests/box_reuse.rs` checks
+blocks with line breaks (a `<br>` alone in a paragraph, in an inline box, a `<br>` replaced by a
+new one, a new color, children appended to a `<br>`), a `<br>` with each `clear` value next to
+a float (reused and equal to a layout from scratch), and refusals: a `<br>` added, removed,
+moved past text, into and out of an inline element and to the next paragraph, `display:
+block`, `none`, `contents` and `inline-block`, an SVG `br`, a counter increment read after the
+block, two `<br>` in place of an empty inline box (as many items, the same text) and the check
+budget spent on line breaks. Mutations (each check removed in turn, `cargo test -p lode-layout
+--lib box_reuse`): removing the line-break item check, the keep-time `LineBreak` arm, the
+counter checks, the `display` check or the budget charge of a `<br>` makes a test fail, and so
+does dropping the empty-element term that now comes last. Kept as guards: the namespace check
+(box generation gives an SVG `br` with `display: inline` a line break too, so only the count of
+the refusal test notices), `br` in `plain_inline`'s list (the walk handles `<br>` before it),
+the `<br>`'s test for a spent budget (the next box or inline element of the subtree tests it
+too, so at most one block's items are checked past the budget) and emptying the list of open
+inline elements at the start of a block's walk (a walk that fails ends the check of the whole
+subtree, and one that succeeds leaves the list empty). The walk changes remove no check, so the
+mutations of the previous entry still apply. `lode-fuzz relayout` documents now hold `<br>` (with the sheet's classes, `clr` among
+them) inside and between inline elements, and its edits pick `<br>` elements too. The 21 demo
+pages and the hello fixture (44 PNGs, `--png` and `--full-page --png`) render byte-identically;
+`lode-fuzz relayout --iterations 3000` passes for seeds 1, 2, 3, 7 and 11.
+
 ## Commands
 
 ```sh
