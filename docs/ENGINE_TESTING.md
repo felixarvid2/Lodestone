@@ -1015,8 +1015,14 @@ and their lines are charged five times, like the lines that hold them, their sty
 allocation, and the pixels of each image the entry holds once (8 bytes a pixel: the decoded
 pixels and the copy as stored in the file that a decoded image may keep), because the entry may
 be the last holder of an image the page has replaced; an entry over the 32 MiB cap is not
-stored. Full layouts do not change. Still refused: anonymous blocks, generated text, emphasis
-marks, text shadows, floats, inline-blocks holding blocks or atomic inlines, and form controls.
+stored. Anonymous blocks holding inline content (text next to block siblings, the parts of an
+inline element around a block) are now text blocks laid out in place too, with the box
+conditions of a text block but for the element and the `display` (a table wrapper or a block
+with out-of-flow boxes, a first line or a float beside it is refused). Their style is inherited
+from the parent's, a new allocation with every box tree, so the walk compares it by value as it
+does every box style. Full layouts do not change. Still refused: generated text, emphasis marks,
+text shadows, floats, inline-blocks holding blocks or atomic inlines, form controls with
+generated text or marks, and an inline element with a box of its own split around a block.
 Same callgrind command (`LODE_MEASURE_PASSES=4`, the 12 measured passes), base 8631bc3 (the
 previous code with the new measurement): `measure_one_edit_in_a_page_with_breaks_and_atomic_inlines`
 (new: every paragraph holds a `<br>`, an `<img width=16 height=16>` and an `inline-block` with
@@ -1026,6 +1032,8 @@ what is left is box generation, which does not keep blocks with atomic inlines y
 `measure_one_edit_in_a_nested_page` 55.48 to 55.53 million (plus 0.1 percent),
 `measure_one_edit_in_a_page_with_inline_elements` 128.88 to 128.45 million (minus 0.3 percent)
 and `measure_one_edit_in_a_mixed_inline_page` 199.54 to 198.34 million (minus 0.6 percent).
+With the anonymous blocks as well (none of these pages has one): 312.24, 55.63, 128.60 and
+198.39 million.
 `lode-layout/src/tests/block_reuse.rs`: `text_blocks_with_line_breaks_are_reused_in_place`
 (a break moved after a text, into an `em`, doubled, removed, put between texts, the texts around
 it changed, a break that is a block), `text_blocks_with_atomic_inlines_are_reused_in_place`
@@ -1038,8 +1046,10 @@ wide image may go to the next line only when the span around it wraps),
 image of another size, a new image of the same size, the same image at another density; a
 2100 x 2100 image is over the cap, so its section is laid out on every pass) and
 `reused_atomic_inlines_take_their_new_tree_order` (an element inserted before a reused section
-and removed again) and `atomic_inline_keys_hold_the_element` (two images of equal styles trade
-places). Every pass is compared with an uncached layout. Mutations (`cargo test -p lode-layout
+and removed again), `atomic_inline_keys_hold_the_element` (two images of equal styles trade
+places) and `anonymous_blocks_are_reused_in_place` (loose text before and after a block, an
+inline element split around a block: their texts and its style change; refused: the split
+element with a box of its own, a float before the loose text). Every pass is compared with an uncached layout. Mutations (`cargo test -p lode-layout
 --lib block_reuse`): removing the patch of the atomic boxes' tree-order keys, the element key,
 the `wrap` key, the replaced-content key or the image charge makes a test fail. Kept as guards
 (no test fails without them): the atomic inline's item count (the flat keys of its items follow
@@ -1056,11 +1066,15 @@ real cascade, makes the text edits of the measurement (sections reused per pass:
 that widens an `inline-block`, its text, a break moved after the image, a break removed from the
 `inline-block`, a new break) and checks layout and display list against a full layout after
 each, and that the three other sections are reused on the pass after; removing the atomic style
-key makes it fail. The relayout fuzz documents now put an image of a known size (never loaded)
+key makes it fail. `containers_with_anonymous_blocks_are_reused_whole` does the same for
+sections with loose text next to a paragraph and an `em` split around a block (edits of the
+loose text, of the block's text and of the `em`'s class). The relayout fuzz documents now put an image of a known size (never loaded)
 or an `inline-block` of text in some paragraphs with inline formatting, and its edits pick `img`
 elements, set `width` and `height` attributes and apply a fixed size or an `inline-block` with
 padding and a border through `style`. `lode-fuzz relayout --iterations 2000` passes with 0
-failures for seeds 1, 2, 3, 7 and 11 (run once, with the new generator; the fuzz does not count
+failures for seeds 1, 2, 3, 7 and 11 (run with the new generator, before and after the
+anonymous blocks; its documents have loose text next to blocks through `display: contents`
+wrappers and `.il` paragraphs, and inline elements split by `.blk` blocks; the fuzz does not count
 how many reused containers held atomic inlines). Risk: an entry charges the pixels of each image
 it holds, and a container nested in another reused container is charged again, against the one
 32 MiB cap that text block entries share; a page of large loaded images (a 1200 x 800 photo is

@@ -610,6 +610,56 @@ fn containers_with_breaks_and_atomic_inlines_are_reused_whole() {
     }
 }
 
+/// Containers with anonymous block children (`lode_layout` block cache): text next to block
+/// siblings and an inline element split around a block, reused with their sections while an
+/// edit elsewhere keeps the height of one paragraph, and laid out again after edits of the loose
+/// text and inside the split element. Each pass is compared with a full layout.
+#[test]
+fn containers_with_anonymous_blocks_are_reused_whole() {
+    let mut html = String::from("<style>section{margin:8px;padding:4px}</style>");
+    for s in 0..4 {
+        html.push_str(&format!(
+            "<section>Loose text of section {s}<p>Paragraph of section {s}.</p>more loose \
+             text<div>Before <em>a split <p>block {s}</p> element</em> after.</div></section>"
+        ));
+    }
+    let mut v = loaded(&html);
+    verify(&v, 0);
+    let mut reused = Vec::new();
+    for step in 0..8 {
+        let before = reused_containers(&v);
+        v.mutate(|d| match step {
+            // The first paragraph's text, keeping its height.
+            0 | 2 | 4 | 6 => {
+                let p = d.elements_by_tag("p")[0];
+                assert!(d.set_text(d.children(p)[0], ["one", "two"][step / 2 % 2]));
+            }
+            // Loose text of section 1.
+            1 => {
+                let section = d.elements_by_tag("section")[1];
+                assert!(d.set_text(d.children(section)[0], "Other loose text"));
+            }
+            // Text inside the split element of section 2.
+            3 => {
+                let p = d.elements_by_tag("p")[5];
+                assert!(d.set_text(d.children(p)[0], "another block"));
+            }
+            // The split element of section 3 gets a class.
+            _ => {
+                let em = d.elements_by_tag("em")[3];
+                d.set_attribute(em, "class", ["x", "y"][step % 3 % 2]);
+            }
+        });
+        v.pump(Instant::now());
+        verify(&v, step);
+        reused.push(reused_containers(&v) - before);
+    }
+    // On each text edit of the first paragraph, the three other sections are reused, and the
+    // `div` of the edited section (a container of its own, with the split `em`).
+    assert_eq!(reused[2], 4, "{reused:?}");
+    assert_eq!(reused[4], 4, "{reused:?}");
+}
+
 /// Kept boxes of blocks with inline elements: edits of the inline elements and around them that
 /// change what the block generates, mostly without a new style allocation for the elements whose
 /// text items would still match (pseudo-elements, counters and list numbers read after the
