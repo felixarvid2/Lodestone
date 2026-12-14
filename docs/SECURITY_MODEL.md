@@ -1779,11 +1779,17 @@ these facts:
     muted listener, and a timer it sets, inherit its origin. Muted origins give the page and
     the embedder only `Script error.` (empty filename, line and column 0, `error` null).
     The dispatcher's origin never unmutes a listener. An unknown origin (no event loop, a
-    host-run setup script, an observer callback) fails closed: muted for the page, the full
-    message for the embedder only. While the `ErrorEvent` is dispatched the window is in
-    error reporting mode, so an `error` listener or `onerror` that throws is reported only
-    to the embedder and cannot recurse; a failure of the error dispatch itself (for example
-    `MAX_DISPATCH_DEPTH`) never stops the outer dispatch. Handler content attributes
+    host-run setup script, a layout observer callback, a reaction to a `fetch` or
+    `XMLHttpRequest` completion) fails closed: muted for the page, the full message for the
+    embedder only. The `ErrorEvent` is dispatched by the bytecode driver, so its listeners
+    run under the same limits and deadline as any listener. While it is dispatched the
+    window is in error reporting mode, so an `error` listener or `onerror` that throws is
+    reported only to the embedder and cannot recurse; a failure of the error dispatch itself
+    (for example `MAX_DISPATCH_DEPTH`) never stops the outer dispatch. Known gaps: a promise
+    reaction runs under the location of the task that drains it, so a function a muted
+    script attached to a promise that a page task settles registers listeners with the
+    page's origin; and a function created by a muted script but registered by a page
+    script takes the page's origin. Handler content attributes
     (`onclick="..."`) compile lazily through the intrinsic `Function` constructor, under the same
     source size and nesting caps, and only when the page's CSP allows inline script (otherwise
     one `ResourceBlocked` with `Destination::Script`). A listener that captures the detached node
