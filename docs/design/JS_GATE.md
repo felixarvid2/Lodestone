@@ -302,7 +302,18 @@ dispatch a cancelable `ErrorEvent` at the window. `window.onerror` receives the 
 filename, line, column and thrown value. Returning true suppresses the embedder report.
 Muted errors expose only "Script error.", an empty filename, zero coordinates and null.
 Coordinates refer to the script source and default to zero when Boa supplies no position.
-Exceptions thrown by DOM listeners still use the separate listener reporting channel.
+Exceptions thrown by DOM listeners and event handlers are reported the same way, right
+away, and dispatch goes on with the next listener. Their filename and muted flag come
+from the listener's origin: the script location in effect when it was registered with
+`addEventListener` or assigned to an `on*` property (a content attribute has the
+document's URL, muted only if a muted script set it). A listener whose origin is unknown
+is muted for the page and reported in full only to the embedder. An `error` listener or
+`onerror` that throws while the `ErrorEvent` is dispatched is reported only to the
+embedder (HTML's error reporting mode), so it cannot recurse. Not yet covered: promise
+reactions and observer callbacks run with the location of the task that runs them (none
+for the layout observers delivered after layout), and
+a function created by a muted script but registered by a same-origin one takes the
+registering script's origin.
 
 ### Timers and the frame loop (`View::pump`)
 

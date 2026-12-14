@@ -1720,8 +1720,9 @@ these facts:
     on source errors. User Timing retains up to 256 marks and measures per realm,
     with names up to 1024 UTF-16 code units and the structured clone limits for detail.
   - Script errors at the window retain a single thrown value for dispatch and cap
-    messages at 4096 characters. Timers and animation callbacks inherit the loader's
-    muted flag and the script URL. Muted errors expose no URL, location or thrown value.
+    messages at 4096 characters. Timers, animation callbacks and DOM listeners inherit the
+    loader's muted flag and the script URL (listeners: see Events below). Muted errors
+    expose no URL, location or thrown value.
     Named storage operations use the existing origin checks and UTF-16 quota.
   - Inline style edits use the attribute byte limit and at most 4096 declarations.
     Per-page keyboard repeat tracking retains at most 64 pressed keys. Pointer and
@@ -1759,8 +1760,22 @@ these facts:
     exceptions queued for the host between two takes (the rest are only counted). Listeners run
     in bytecode under the same loop, recursion, stack and deadline limits as any script (a runaway
     listener ends scripting for the page); like timers they do not count against the 5 s parse-time
-    budget (each runs under the 1 s deadline). A listener's
-    exception becomes a `ScriptError` and dispatch goes on. Handler content attributes
+    budget (each runs under the 1 s deadline). A listener's exception is reported as HTML's
+    "report an exception": a cancelable `ErrorEvent` at `window` (and `window.onerror`), then a
+    `ScriptError` unless a handler canceled it, and dispatch goes on with the next listener.
+    Muted errors follow the listener's origin, the script location (URL and the loader's
+    muted flag) in effect when it was registered: at `addEventListener`, at an `on*` property
+    assignment (the origin belongs to the handler value, so a muted script that replaces the
+    page's handler is muted), or for a content attribute the document's URL, muted only when
+    the attribute was set or first seen while a muted script ran. A listener registered by a
+    muted listener, and a timer it sets, inherit its origin. Muted origins give the page and
+    the embedder only `Script error.` (empty filename, line and column 0, `error` null).
+    The dispatcher's origin never unmutes a listener. An unknown origin (no event loop, a
+    host-run setup script, an observer callback) fails closed: muted for the page, the full
+    message for the embedder only. While the `ErrorEvent` is dispatched the window is in
+    error reporting mode, so an `error` listener or `onerror` that throws is reported only
+    to the embedder and cannot recurse; a failure of the error dispatch itself (for example
+    `MAX_DISPATCH_DEPTH`) never stops the outer dispatch. Handler content attributes
     (`onclick="..."`) compile lazily through the intrinsic `Function` constructor, under the same
     source size and nesting caps, and only when the page's CSP allows inline script (otherwise
     one `ResourceBlocked` with `Destination::Script`). A listener that captures the detached node
