@@ -94,10 +94,16 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/agent-out" "$RUNNER_TEMP/agent-context" "$RUNNER_TEMP/agent-tools"
           cp .github/deepseek/{PROMPT.md,checks.sh,agent.sh,choose.py} "$RUNNER_TEMP/agent-tools/"
+          # Data for the agent (context.py): its recent failures with their checks and review, and
+          # changes the review rejected that Claude then fixed, with Claude's diff.
           gh pr list --repo "$GITHUB_REPOSITORY" --label deepseek --state closed --limit 15 \
-            --json title,body,mergedAt,labels \
-            --jq '.[] | select(.mergedAt == null and all(.labels[]; .name != "conflict")) | "## \(.title)\n\n\(.body | .[0:2000])\n"' \
+            --json number,title,body,state,mergedAt,labels > "$RUNNER_TEMP/closed.json" \
+            && python3 -I .github/deepseek/context.py failures "$RUNNER_TEMP/closed.json" \
             > "$RUNNER_TEMP/agent-context/recent-failures.md" || true
+          gh pr list --repo "$GITHUB_REPOSITORY" --label claude-fixed --state all --limit 5 \
+            --json number,title,body,state,mergedAt,labels > "$RUNNER_TEMP/fixed.json" \
+            && python3 -I .github/deepseek/context.py claude-fixes "$RUNNER_TEMP/fixed.json" \
+            > "$RUNNER_TEMP/agent-context/claude-fixes.md" || true
       - name: Choose DeepSeek or Claude (escalation)
         id: choose
         env:
@@ -239,6 +245,7 @@ jobs:
           name: review
           path: ${{ runner.temp }}/review
       - name: Copy the tools, apply and guard the agent's change
+        id: apply
         env:
           BASE_SHA: ${{ needs.agent.outputs.base }}
         run: |
@@ -249,6 +256,8 @@ jobs:
           done
           git apply --index --binary "$RUNNER_TEMP/agent-out/change.patch"
           bash "$RUNNER_TEMP/agent-tools/guard.sh" "$BASE_SHA"
+          # The agent's tree, so the checks step can diff Claude's own edits against it.
+          echo "tree=$(git write-tree)" >> "$GITHUB_OUTPUT"
       - name: Install Claude Code
         run: npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_FIX_VERSION}"
       - name: Fix the review findings (Claude, file tools only)
@@ -273,6 +282,7 @@ jobs:
       - name: Check the fixed change
         env:
           BASE_SHA: ${{ needs.agent.outputs.base }}
+          AGENT_TREE: ${{ steps.apply.outputs.tree }}
           AGENT_OUT: ${{ runner.temp }}/agent-out-fixed
           AGENT_TOOLS: ${{ runner.temp }}/agent-tools
         run: bash "$RUNNER_TEMP/agent-tools/fix.sh" checks
