@@ -514,6 +514,35 @@ reads only the stored width, which is the width of the same shaping; a miss shap
 Under callgrind (`lode-shell --timings 540000 --timings-iterations 1`): total 1 129.7M to
 1 105.2M instructions (minus 2.2 percent); layout 769.5M to 745.1M.
 
+**Line assembly buffers and display index sort (2026-12-14).** Profile of the 540 KB page
+(`lode-shell --timings 540000 --timings-iterations 1`, 1 071.7M instructions): line layout
+(`layout_paragraph`, 571M inclusive) is dominated by `shape_segment` (266.5M) and `finish_line`
+(180.8M, with about 120 000 allocations for 15 055 lines); the cascade is 177.9M and HTML parsing
+85.9M. Two changes. `InlineContext::finish_line` keeps its run list, the joined glyphs of
+multi-piece runs and `align_line`'s three frame and run buffers between the lines of a paragraph
+instead of allocating them per line; a multi-piece run copies its glyphs into its shared slice
+directly. `DisplayIndex::build` sorted `(top, bottom, item)` tuples with a comparator
+(`total_cmp`, then the item index); it now sorts one `u64` per entry, the top's bits mapped so
+that unsigned order is `total_cmp` order, then the entry's position (entries are pushed in item
+order, so the position orders like the index), and gathers the tuples in that order. The order
+is total, so the result is the same. `index_order_matches_the_pair_comparator` compares it with
+the old comparator on random lists with signed zeros, infinities, subnormals, extremes and
+repeated tops; mapping negative or positive tops without the bit flip, or breaking ties in the
+other direction, makes it fail. Totals: 1 071.7M to 1 053.0M (minus 1.74 percent);
+`finish_line` 180.8M to 171.0M, `DisplayIndex::build` 28.7M to 17.8M, `_int_malloc` plus
+`_int_free` 59.6M to 54.2M. `--timings` of the demo pages: typography 20.14M to 20.14M (minus
+0.02 percent), tables 17.15M to 17.13M (minus 0.13 percent); their lines are short and their
+display lists small. The counts (nodes, display items, cache entries) are unchanged; the 21
+demo pages and the hello fixture render byte-identically (`--png` and `--full-page --png`);
+`lode-fuzz relayout --iterations 3000` passes for seeds 1, 2 and 3. Not kept: a single-entry
+memo of the SipHash state after the shaping key's fields (so each word hashes only its text)
+saved about 3.7M (0.35 percent), too little for the extra state. Remaining larger costs: the
+cascade computes each element's declarations again even when an earlier sibling matched the same
+rules (sharing matched results could save an estimated 8 to 9 percent, not tried here); hashing
+the shaping key per word (45M); and in `--png` runs of the demo pages about three quarters of
+the instructions are PNG encoding in the shell, and about a fifth of the total is zero-filling
+the encoder's 32 KB spare output space on every row write.
+
 **Shared cached glyphs (2026-12-14).** A cache hit built a new glyph vector from the cache's
 compact arena for every word (171 906 hits for 333 entries on that page), and line layout copied
 it again into a fragment's shared slice. Each entry now keeps its glyphs as one shared slice: a
