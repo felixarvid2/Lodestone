@@ -144,6 +144,294 @@ fn kept_box_edits() -> Vec<Edit> {
     ]
 }
 
+#[test]
+fn unchanged_containers_are_reused_whole() {
+    let mut v = loaded(
+        "<style>.red{color:red}</style>\
+         <section><p>a</p> <p>b</p></section><section><p>c</p><p>d</p></section>\
+         <section><div><p>e</p></div><p>f</p></section><p id=x>x</p>",
+    );
+    let reused = |v: &View| v.page.as_ref().map_or(0, |p| p.layout_cache.reused_boxes());
+    for (step, (el, kept)) in [(6, 10), (2, 9)].into_iter().enumerate() {
+        let before = reused(&v);
+        v.mutate(|d| {
+            let p = d.elements_by_tag("p")[el];
+            d.set_attribute(p, "class", "red");
+        });
+        v.pump(Instant::now());
+        verify(&v, step);
+        // The body fails its check and is split. First the 3 sections (with 1 div and 6
+        // paragraphs) are reused whole, then all but the second section and its paragraph `c`.
+        assert_eq!(reused(&v) - before, kept);
+    }
+}
+
+/// Kept boxes of whole containers (`lode_layout` box reuse): edits inside a kept subtree and
+/// around it that change what its boxes would be, mostly without changing the styles of the
+/// elements on the way (pseudo-elements, `::first-letter`, counters and list numbers read after
+/// the subtree, quotes, run-ins, white space between blocks, `display` changes, moves), each
+/// followed by a pass of its own and by an unrelated edit that lets the next pass reuse what is
+/// kept, both checked against a layout from scratch.
+#[test]
+fn kept_container_boxes_follow_edits_inside_and_around_them() {
+    for first_line in ["", ".fn::first-line{color:blue}"] {
+        let mut v = loaded(&format!(
+            "<style>.b::before{{content:'B'}} .a::after{{content:'A'}} \
+             .fl::first-letter{{color:red}} .c{{counter-increment:n}} \
+             .show::before{{content:counter(n) ' ' counter(list-item)}} \
+             .q::before{{content:open-quote}} .ri{{display:run-in}} .li{{display:list-item}} \
+             .red{{color:red}} .abs{{position:absolute}} .contents{{display:contents}} \
+             .cell{{display:table-cell}} .pre{{white-space:pre}} .none{{display:none}} \
+             .flex{{display:flex}} {first_line}</style>\
+             <main><div id=outer><section id=s1><h2>T</h2> <p>one</p>\n<p>two</p></section>\
+             <section id=s2><p class=c>three</p><div id=inner><p>four</p> <p>five</p></div>\
+             </section></div><p class=show>end</p>\
+             <ol><li>x</li><div id=lis><li style=display:block value=7>y</li></div><li>z</li></ol>\
+             <div id=far><p>far</p><p class=show>count</p></div></main>"
+        ));
+        let reused = |v: &View| v.page.as_ref().map_or(0, |p| p.layout_cache.reused_boxes());
+        let before = reused(&v);
+        for (step, edit) in kept_container_edits().iter().enumerate() {
+            v.mutate(|d| edit(d));
+            v.pump(Instant::now());
+            verify(&v, 2 * step);
+            v.mutate(|d| {
+                let far = d.element_by_id("far").unwrap();
+                let p = d.children(far)[0];
+                let t = d.children(p)[0];
+                assert!(d.set_text(t, ["far away", "far"][step % 2]));
+            });
+            v.pump(Instant::now());
+            verify(&v, 2 * step + 1);
+        }
+        assert!(reused(&v) > before);
+    }
+}
+
+/// The edits of [`kept_container_boxes_follow_edits_inside_and_around_them`].
+fn kept_container_edits() -> Vec<Edit> {
+    fn class(id: &'static str, child: Option<usize>, class: &'static str) -> Edit {
+        Box::new(move |d| {
+            let mut el = d.element_by_id(id).unwrap();
+            if let Some(i) = child {
+                el = d
+                    .children(el)
+                    .into_iter()
+                    .filter(|&c| !d.children(c).is_empty())
+                    .nth(i)
+                    .unwrap();
+            }
+            d.set_attribute(el, "class", class);
+        })
+    }
+    /// Sets the text of the `i`-th child node of `id`.
+    fn text(id: &'static str, i: usize, text: &'static str) -> Edit {
+        Box::new(move |d| {
+            let el = d.element_by_id(id).unwrap();
+            let t = d.children(el)[i];
+            assert!(d.set_text(t, text));
+        })
+    }
+    let mut edits = Vec::new();
+    for (id, child) in [
+        ("s1", Some(1)),
+        ("inner", None),
+        ("inner", Some(0)),
+        ("s2", None),
+        ("outer", None),
+    ] {
+        for c in [
+            "b", "a", "fl", "q", "c", "red", "abs", "contents", "cell", "pre", "none", "ri", "li",
+            "flex", "fn",
+        ] {
+            edits.push(class(id, child, c));
+            edits.push(class(id, child, ""));
+        }
+    }
+    edits.extend([
+        // White space between blocks that becomes text, and back.
+        text("s1", 1, "x"),
+        text("s1", 1, " "),
+        text("inner", 1, "\n"),
+        text("inner", 1, "y"),
+        text("inner", 1, " "),
+        Box::new(|d| {
+            let inner = d.element_by_id("inner").unwrap();
+            let first = d.children(inner)[0];
+            let t = d.create_text("  ");
+            assert!(d.insert_before(inner, t, Some(first)));
+        }),
+        Box::new(|d| {
+            let inner = d.element_by_id("inner").unwrap();
+            let t = d.create_text("z");
+            assert!(d.append_child(inner, t));
+        }),
+        Box::new(|d| {
+            let inner = d.element_by_id("inner").unwrap();
+            let last = *d.children(inner).last().unwrap();
+            d.detach(last);
+        }),
+        // An element that generates no box, then one that does.
+        Box::new(|d| {
+            let inner = d.element_by_id("inner").unwrap();
+            let p = d.create_element("p");
+            d.set_attribute(p, "class", "none");
+            let t = d.create_text("hidden");
+            assert!(d.append_child(p, t));
+            assert!(d.append_child(inner, p));
+        }),
+        class("inner", Some(2), ""),
+        // Two empty blocks with equal styles, then swapped.
+        Box::new(|d| {
+            let inner = d.element_by_id("inner").unwrap();
+            for _ in 0..2 {
+                let e = d.create_element("div");
+                assert!(d.append_child(inner, e));
+            }
+        }),
+        Box::new(|d| {
+            let inner = d.element_by_id("inner").unwrap();
+            let kids = d.children(inner);
+            let [.., a, b] = kids[..] else { unreachable!() };
+            assert!(d.insert_before(inner, b, Some(a)));
+        }),
+        // Moves of a container and of a block between containers.
+        Box::new(|d| {
+            let inner = d.element_by_id("inner").unwrap();
+            let s1 = d.element_by_id("s1").unwrap();
+            assert!(d.append_child(s1, inner));
+        }),
+        Box::new(|d| {
+            let s1 = d.element_by_id("s1").unwrap();
+            let s2 = d.element_by_id("s2").unwrap();
+            let h2 = d.elements_by_tag("h2")[0];
+            assert!(d.append_child(s2, h2));
+            let outer = d.element_by_id("outer").unwrap();
+            assert!(d.insert_before(outer, s2, Some(s1)));
+        }),
+        // A counter change inside a container, read after it.
+        Box::new(|d| {
+            let p = d.elements_by_tag("p")[1];
+            d.set_attribute(p, "class", "c");
+        }),
+        // List numbers read after a container holding an `li`.
+        Box::new(|d| {
+            let li = d.elements_by_tag("li")[1];
+            d.set_attribute(li, "value", "3");
+        }),
+        Box::new(|d| {
+            let lis = d.element_by_id("lis").unwrap();
+            let li = d.create_element("li");
+            d.set_attribute(li, "style", "display:block");
+            let t = d.create_text("w");
+            assert!(d.append_child(li, t));
+            assert!(d.append_child(lis, li));
+        }),
+        // A restyle through an attribute.
+        Box::new(|d| {
+            let p = d.elements_by_tag("p")[2];
+            d.set_attribute(p, "style", "margin:3px");
+        }),
+        // A run-in before a kept container.
+        Box::new(|d| {
+            let outer = d.element_by_id("outer").unwrap();
+            let s = d.create_element("span");
+            d.set_attribute(s, "class", "ri");
+            let t = d.create_text("run");
+            assert!(d.append_child(s, t));
+            let first = d.children(outer)[0];
+            assert!(d.insert_before(outer, s, Some(first)));
+        }),
+        Box::new(|d| {
+            let s = d.elements_by_tag("span")[0];
+            d.detach(s);
+        }),
+    ]);
+    edits
+}
+
+/// Kept containers whose generation changes without a new style allocation: white space
+/// inserted between the blocks of a container that preserves it (an anonymous block), and a
+/// `details` element closed inside a kept subtree.
+#[test]
+fn kept_containers_follow_new_white_space_and_closed_details() {
+    let mut v = loaded(
+        "<style>summary{display:block}</style>\
+         <main><div id=pre style=white-space:pre><p>a</p><p>b</p></div>\
+         <section><details open><summary>s</summary><p>x</p></details><p>y</p></section>\
+         <p id=far>far</p></main>",
+    );
+    let touch = |v: &mut View, step: usize| {
+        v.mutate(|d| {
+            let far = d.element_by_id("far").unwrap();
+            let t = d.children(far)[0];
+            assert!(d.set_text(t, ["far away", "far"][step % 2]));
+        });
+        v.pump(Instant::now());
+        verify(v, step);
+    };
+    touch(&mut v, 0);
+    let edits: Vec<Edit> = vec![
+        Box::new(|d| {
+            let pre = d.element_by_id("pre").unwrap();
+            let second = d.children(pre)[1];
+            let t = d.create_text(" ");
+            assert!(d.insert_before(pre, t, Some(second)));
+        }),
+        Box::new(|d| {
+            let details = d.elements_by_tag("details")[0];
+            assert!(d.remove_attribute(details, "open"));
+        }),
+        Box::new(|d| {
+            let details = d.elements_by_tag("details")[0];
+            d.set_attribute(details, "open", "");
+        }),
+    ];
+    for (step, edit) in edits.iter().enumerate() {
+        v.mutate(|d| edit(d));
+        v.pump(Instant::now());
+        verify(&v, 10 + step);
+        touch(&mut v, 20 + step);
+    }
+}
+
+/// A kept container moved to where its blocks are nested too deep for box generation
+/// ([`lode_layout::MAX_DEPTH`]) is not reused whole.
+#[test]
+fn a_kept_container_moved_too_deep_is_cut_off() {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(|| {
+            for n in 248..=254 {
+                let mut v = loaded(
+                    "<div id=deep></div><section id=mv><div><p>a</p><p>b</p></div>\
+                     <p>c</p></section>",
+                );
+                v.mutate(|d| {
+                    let mut at = d.element_by_id("deep").unwrap();
+                    for _ in 0..n {
+                        let div = d.create_element("div");
+                        assert!(d.append_child(at, div));
+                        at = div;
+                    }
+                });
+                v.pump(Instant::now());
+                verify(&v, n);
+                v.mutate(|d| {
+                    // `#deep`, then the `n` nested ones: the last of those is the deepest.
+                    let deep = d.elements_by_tag("div")[n];
+                    let mv = d.element_by_id("mv").unwrap();
+                    assert!(d.append_child(deep, mv));
+                });
+                v.pump(Instant::now());
+                verify(&v, n);
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 /// A `uppercase` paragraph under `<div lang={lang}>`, then a sibling paragraph.
 fn greek_uppercase(lang: &str) -> View {
     loaded(&format!(

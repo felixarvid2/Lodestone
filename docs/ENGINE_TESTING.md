@@ -631,6 +631,42 @@ spanners, line clamp, size keywords, and the equal work and margins of a result 
 second position). The 21 demo pages and the hello fixture render byte-identically (`--png` and
 `--full-page --png`); `lode-fuzz relayout --iterations 3000` passes for seeds 1, 2 and 3.
 
+**Kept container boxes (2026-12-14).** `lode_layout::box_reuse` now also keeps a plain container
+(a `block` or `flow-root` box whose child boxes are all plain text blocks or plain containers,
+one per element child, with only collapsible white space between them) with its whole subtree,
+and box generation takes it after one iterative walk over the subtree checks every element: the
+same style allocation, the same element and text children in order (the text between blocks
+still collapsible white space, since text changes keep the node), no generated content,
+`::first-letter` or `::first-line`, no replaced element or form control, below the root no
+counter properties and no `li`, `ol`, `ul` or `menu` (implicit `list-item` changes), and a
+nesting depth under `MAX_DEPTH`. A container that fails puts its other child boxes back, so the
+leaves around an edit are still reused. The store counts every box against its 8192 cap; one box
+generation checks at most 32 768 boxes. Same callgrind command (`LODE_MEASURE_PASSES=4`, the 12
+measured passes), base commit e01d360 (78.98 million there, #199 merged after the last entry):
+78.98 to 70.96 million instructions (minus 10.2 percent); `build_root` 17.15 to 10.31
+million, of which the walk (`Builder::reused`) is 6.94 million. A text edit now reuses the
+whole `<body>` subtree (its boxes do not hold text), so box generation is the walk and the
+tree-order keys. `kept_container_boxes_follow_edits_inside_and_around_them` makes 170 edits inside
+and around kept subtrees (pseudo-elements, `::first-letter`, `::first-line`, a counter and list
+numbers read after the subtree, quotes, run-ins, `display` and `position` changes, white space
+between blocks turned into text and back, empty blocks swapped, moves) and checks each pass, and
+the pass after an unrelated edit, against a layout from scratch;
+`kept_containers_follow_new_white_space_and_closed_details` inserts white space between the blocks
+of a `white-space: pre` container and closes and opens a `details` inside a kept subtree, and
+`a_kept_container_moved_too_deep_is_cut_off` moves a kept section to depths around `MAX_DEPTH`.
+Removing any one of the depth, style, counter, list-element, `details`, `::before`, `::after`,
+`::first-letter`, text-children, white-space text, white-space style, missing-child or
+extra-child checks makes one of them fail, and so does keeping a container whose child is not
+kept whole. Removing the `::first-line` checks, the node-id check, or the keep-time checks for
+out-of-flow children and the `first_line` field does not: a sheet with `::first-line` rules
+restyles everything on every edit, the cascade computes every element's style into an allocation
+of its own (so the style check implies the node), and an out-of-flow child makes the walk's child lists differ.
+They are kept as guards. A flex item's box is generated with a copied style, so it is never kept
+whole and its text blocks are still kept on their own
+(`the_text_blocks_of_a_flex_item_are_still_reused`). The 21 demo pages and the hello fixture
+render byte-identically (`--png` and `--full-page --png`); `lode-fuzz relayout --iterations
+3000` passes for seeds 1, 2 and 3.
+
 ## Commands
 
 ```sh
