@@ -1,0 +1,423 @@
+// Trusted bootstrap. Keep the network constructors private and route every
+// request and every request-header edit through the host's normalizer.
+(function (RawRequest, start) {
+    "use strict";
+    const bind = fn => Function.call.bind(fn);
+    const get = bind(WeakMap.prototype.get), set = bind(WeakMap.prototype.set);
+    const str = String, lower = bind(String.prototype.toLowerCase), trim = bind(String.prototype.trim);
+    const replace = bind(String.prototype.replace), sort = bind(Array.prototype.sort);
+    const push = bind(Array.prototype.push), splice = bind(Array.prototype.splice);
+    const slice = bind(Array.prototype.slice), copyBuffer = bind(ArrayBuffer.prototype.slice);
+    const keys = Object.keys, create = Object.create, define = Object.defineProperty;
+    const apply = Reflect.apply, iterator = Symbol.iterator, tag = Symbol.toStringTag;
+    const Type = TypeError, Range = RangeError, finite = Number.isFinite;
+    const stringify = JSON.stringify, parse = JSON.parse, token = bind(RegExp.prototype.test);
+    const uuid = crypto.randomUUID.bind(crypto);
+    const encode = TextEncoder.prototype.encode.bind(new TextEncoder());
+    const Decoder = TextDecoder, decode = bind(Decoder.prototype.decode), Bytes = Uint8Array;
+    const Params = URLSearchParams, params = bind(Params.prototype.toString);
+    const checkAbort = bind(AbortSignal.prototype.throwIfAborted);
+    const headerData = new WeakMap(), formData = new WeakMap(), requests = new WeakMap(), responses = new WeakMap();
+    const required = (store, obj) => {
+        const s = get(store, obj);
+        if (!s) throw new Type("Illegal invocation");
+        return s;
+    };
+    function bounded(text, n) {
+        if (text.length > n || encode(text).byteLength > n) throw new Type("Fetch size limit");
+        return text;
+    }
+    function headerName(name) {
+        const k = str(name);
+        if (k.length > 65536 || !token(/^[!#$%&'*+.^_\x60|~0-9A-Za-z-]+$/, k))
+            throw new Type("Invalid header name");
+        return lower(k);
+    }
+    function headerValue(value) {
+        const v = str(value);
+        if (v.length > 65536 || token(/[^\t\x20-\x7e]/, v)) throw new Type("Invalid header value");
+        return trim(v);
+    }
+
+    // One entry per name except Set-Cookie. The transport never exposes cookies.
+    function edit(h, name, value, mode) {
+        const data = required(headerData, h);
+        const k = headerName(name), v = mode === "delete" ? "" : headerValue(value);
+        if (data.guard === "immutable") throw new Type("Immutable headers");
+        if (data.guard === "response" && (k === "set-cookie" || k === "set-cookie2")) return;
+        let list = slice(data.list);
+        let appended = false;
+        for (let i = list.length - 1; i >= 0; --i) {
+            if (list[i][0] !== k) continue;
+            if (mode === "append") {
+                if (k !== "set-cookie") {
+                    list[i] = [k, list[i][1] + ", " + v];
+                    appended = true;
+                }
+                break;
+            }
+            splice(list,i,1);
+        }
+        if (mode !== "delete" && !appended) push(list,[k,v]);
+        let total = 0;
+        for (let i = 0; i < list.length; ++i) total += list[i][0].length + list[i][1].length;
+        if (list.length > 128 || total > 65536) throw new Type("Header limit");
+        if (data.guard === "request") {
+            list = new RawRequest(data.raw, {headers:list}).headers.entries();
+        }
+        data.list = sort(list, (a,b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+    }
+    function fill(h, init) {
+        if (init === undefined) return;
+        if (init === null || (typeof init !== "object" && typeof init !== "function"))
+            throw new Type("Invalid headers");
+        let count = 0;
+        if (init[iterator] !== undefined) {
+            for (const pair of init) {
+                if (++count > 128) throw new Type("Too many headers");
+                if (!pair || typeof pair !== "object") throw new Type("Expected a header pair");
+                const fields = [];
+                for (const field of pair) {
+                    if (fields.length === 2) throw new Type("Expected two fields");
+                    push(fields,field);
+                }
+                if (fields.length !== 2) throw new Type("Expected two fields");
+                edit(h,fields[0],fields[1],"append");
+            }
+        } else {
+            const names = keys(init);
+            if (names.length > 128) throw new Type("Too many headers");
+            for (let i = 0; i < names.length; ++i) edit(h,names[i],init[names[i]],"append");
+        }
+    }
+    function find(h, name) {
+        const k = headerName(name), list = required(headerData,h).list;
+        let value = null;
+        for (let i = 0; i < list.length; ++i) {
+            const pair = list[i];
+            if (pair[0] === k) value = value === null ? pair[1] : value + ", " + pair[1];
+        }
+        return value;
+    }
+    function* iterate(store, obj, which) {
+        const data = required(store, obj);
+        for (let i = 0; i < data.list.length; ++i) {
+            const pair = data.list[i];
+            yield which === 2 ? [pair[0],pair[1]] : pair[which];
+        }
+    }
+    function iterable(proto, store, name) {
+        const methods = {
+            entries() { return iterate(store,this,2); },
+            keys() { return iterate(store,this,0); },
+            values() { return iterate(store,this,1); },
+            forEach(callback, receiver) {
+                if (typeof callback !== "function") throw new Type("Expected a callback");
+                const data = required(store,this);
+                for (let i = 0; i < data.list.length; ++i) {
+                    const pair = data.list[i];
+                    apply(callback,receiver,[pair[1],pair[0],this]);
+                }
+            }
+        };
+        for (const key of keys(methods))
+            define(proto,key,{value:methods[key],configurable:true,writable:true});
+        define(proto,iterator,{value:methods.entries,configurable:true,writable:true});
+        define(proto,tag,{value:name,configurable:true});
+    }
+    class Headers {
+        constructor(init = undefined) {
+            set(headerData,this,{guard:"none",list:[]});
+            fill(this,init);
+        }
+        append(name,value) {
+            if (arguments.length < 2) throw new Type("Expected header name and value");
+            edit(this,name,value,"append");
+        }
+        set(name,value) {
+            if (arguments.length < 2) throw new Type("Expected header name and value");
+            edit(this,name,value,"set");
+        }
+        delete(name) {
+            if (!arguments.length) throw new Type("Missing header name");
+            edit(this,name,null,"delete");
+        }
+        has(name) {
+            if (!arguments.length) throw new Type("Missing header name");
+            return find(this,name)!==null;
+        }
+        get(name) {
+            if (!arguments.length) throw new Type("Missing header name");
+            return find(this,name);
+        }
+        getSetCookie() {
+            const out = [], list = required(headerData,this).list;
+            for (let i = 0; i < list.length; ++i)
+                if (list[i][0] === "set-cookie") push(out,list[i][1]);
+            return out;
+        }
+    }
+    iterable(Headers.prototype,headerData,"Headers");
+
+    function formEdit(form, name, value, mode) {
+        const data = required(formData,form);
+        name = bounded(str(name),1048576);
+        if (mode !== "delete") value = bounded(str(value),1048576);
+        const list = slice(data.list);
+        let pos = list.length;
+        if (mode !== "append") {
+            for (let i = list.length-1; i >= 0; --i) {
+                if (list[i][0] === name) {pos = i; splice(list,i,1);}
+            }
+        }
+        if (mode !== "delete") splice(list,pos,0,[name,value]);
+        let size = 0;
+        for (let i = 0; i < list.length; ++i) size += list[i][0].length + list[i][1].length;
+        if (list.length > 1024 || size > 1048576) throw new Type("FormData limit");
+        data.list = list;
+    }
+    class FormData {
+        constructor(form = undefined) {
+            set(formData,this,{list:[]});
+            if (form === undefined) return;
+            if (!(form instanceof HTMLFormElement)) throw new Type("Expected a form");
+            const controls = form.querySelectorAll("input,textarea,select");
+            for (let i = 0; i < controls.length; ++i) {
+                const c = controls[i], name = c.getAttribute("name");
+                const t = lower(c.getAttribute("type") || "text");
+                if (!name || c.hasAttribute("disabled") || token(/^(button|file|reset|submit|image)$/,t)) continue;
+                if ((t === "checkbox" || t === "radio") && !c.checked) continue;
+                if (c.localName === "select") {
+                    const opts = c.querySelectorAll("option");
+                    let chosen = false;
+                    for (let j = 0; j < opts.length; ++j) {
+                        if (opts[j].hasAttribute("selected") && !opts[j].hasAttribute("disabled")) {
+                            formEdit(this,name,opts[j].getAttribute("value") ?? opts[j].textContent,"append");
+                            chosen = true;
+                        }
+                    }
+                    if (!chosen && opts.length && !c.hasAttribute("multiple"))
+                        formEdit(this,name,opts[0].getAttribute("value") ?? opts[0].textContent,"append");
+                } else {
+                    const check = (t === "checkbox" || t === "radio") && !c.hasAttribute("value");
+                    formEdit(this,name,check ? "on" : c.value,"append");
+                }
+            }
+        }
+        append(k,v) {
+            if (arguments.length!==2) throw new Type("Only string fields are supported");
+            formEdit(this,k,v,"append");
+        }
+        set(k,v) {
+            if (arguments.length!==2) throw new Type("Only string fields are supported");
+            formEdit(this,k,v,"set");
+        }
+        delete(k) {formEdit(this,k,"","delete");}
+        get(k) {
+            k = str(k);
+            const list = required(formData,this).list;
+            for (let i=0; i<list.length; ++i) if(list[i][0]===k) return list[i][1];
+            return null;
+        }
+        has(k) {return this.get(k)!==null;}
+        getAll(k) {
+            k=str(k);
+            const list = required(formData,this).list, out=[];
+            for (let i=0; i<list.length; ++i) if(list[i][0]===k) push(out,list[i][1]);
+            return out;
+        }
+    }
+    iterable(FormData.prototype,formData,"FormData");
+
+    function formBody(fields) {
+        const boundary = "----Lodestone" + uuid();
+        let body = "";
+        const crlf = s => replace(s,/\r\n|\r|\n/g,"\r\n");
+        for (let i=0; i<fields.length; ++i) {
+            const name = replace(crlf(fields[i][0]), /[\r\n"]/g, c => c === '"' ? "%22" : c === "\r" ? "%0D" : "%0A");
+            body += "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + name +
+                "\"\r\n\r\n" + crlf(fields[i][1]) + "\r\n";
+            if (body.length > 1048576) throw new Type("Multipart limit");
+        }
+        return [body + "--" + boundary + "--\r\n", "multipart/form-data; boundary=" + boundary];
+    }
+    function extract(body, headers) {
+        if (body === undefined || body === null) return null;
+        let value, type;
+        if (get(formData,body)) [value,type] = formBody(get(formData,body).list);
+        else if (body instanceof Params) {
+            value=params(body);
+            type="application/x-www-form-urlencoded;charset=UTF-8";
+        } else {
+            value=str(body);
+            type="text/plain;charset=UTF-8";
+        }
+        if (find(headers,"content-type")===null) edit(headers,"content-type",type,"set");
+        return bounded(value,1048576);
+    }
+
+    function requestHeaders(raw) {
+        const headers = new Headers(raw.headers.entries());
+        const h = get(headerData,headers);
+        h.guard="request";
+        h.raw=raw;
+        return headers;
+    }
+    function makeRequest(target,input,init,clone) {
+        const previous=get(requests,input);
+        if (previous?.used) throw new Type("Body already used");
+        if (init == null) init={};
+        if (typeof init !== "object") throw new Type("Invalid request options");
+        const fields=init.headers;
+        const h=new Headers(fields===undefined ? previous?.headers : fields);
+        const item=init.body;
+        const body=item==null ? previous?.body ?? null : extract(item,h);
+        const options={method:init.method,mode:init.mode,credentials:init.credentials,
+            signal:init.signal,headers:get(headerData,h).list,body};
+        const raw=new RawRequest(previous ? previous.raw : input,options);
+        if (previous && item==null && body!==null && !clone) previous.used=true;
+        set(requests,target,{raw,headers:requestHeaders(raw),body,used:false});
+    }
+    class Request {
+        constructor(input,init = undefined) {
+            if (!arguments.length) throw new Type("Expected a request or URL");
+            makeRequest(this,input,init,false);
+        }
+        get url(){return required(requests,this).raw.url}
+        get method(){return required(requests,this).raw.method}
+        get mode(){return required(requests,this).raw.mode}
+        get credentials(){return required(requests,this).raw.credentials}
+        get headers(){return required(requests,this).headers}
+        get signal(){return required(requests,this).raw.signal}
+        get cache(){return "default"}
+        get redirect(){return "follow"}
+        get destination(){return ""}
+        get referrer(){return "about:client"}
+        get referrerPolicy(){return ""}
+        get integrity(){return ""}
+        get keepalive(){return false}
+        get bodyUsed(){return required(requests,this).used}
+        clone(){
+            required(requests,this);
+            const out=create(Request.prototype);
+            makeRequest(out,this,null,true);
+            return out;
+        }
+    }
+
+    function responseHeaders(init,immutable) {
+        const h=new Headers(), data=get(headerData,h);
+        data.guard="response";
+        fill(h,init);
+        if (immutable) data.guard="immutable";
+        return h;
+    }
+    function makeResponse(s) {
+        const obj=create(Response.prototype);
+        set(responses,obj,s);
+        return obj;
+    }
+    function initResponse(target,body,init,json) {
+        const status=+(init?.status ?? 200);
+        if (!finite(status) || status<200 || status>599 || status%1) throw new Range("Invalid status");
+        const statusText=str(init?.statusText ?? "");
+        if (statusText.length>65536 || token(/[^\t\x20-\x7e]/,statusText)) throw new Type("Invalid status text");
+        if (body!=null && (status===204 || status===205 || status===304)) throw new Type("Status forbids a body");
+        const headers=responseHeaders(init?.headers,false);
+        if (json && find(headers,"content-type")===null) edit(headers,"content-type","application/json","set");
+        const value=extract(body,headers);
+        set(responses,target,{status,statusText,type:"default",url:"",redirected:false,
+            headers,body:value,used:false});
+    }
+    class Response {
+        constructor(body=null,init=undefined) {initResponse(this,body,init,false)}
+        get status(){return required(responses,this).status}
+        get statusText(){return required(responses,this).statusText}
+        get ok(){const s=required(responses,this).status;return s>=200 && s<300}
+        get type(){return required(responses,this).type}
+        get url(){return required(responses,this).url}
+        get redirected(){return required(responses,this).redirected}
+        get headers(){return required(responses,this).headers}
+        get bodyUsed(){return required(responses,this).used}
+        clone(){
+            const s=required(responses,this);
+            if (s.used) throw new Type("Body already used");
+            const headers=responseHeaders(s.headers,get(headerData,s.headers).guard==="immutable");
+            return makeResponse({...s,headers});
+        }
+        static json(data,init=undefined){
+            const value=stringify(data);
+            if (value===undefined) throw new Type("Not serializable");
+            const response=create(Response.prototype);
+            initResponse(response,value,init,true);
+            return response;
+        }
+        static error(){
+            return makeResponse({status:0,statusText:"",type:"error",url:"",redirected:false,
+                headers:responseHeaders(undefined,true),body:null,used:false});
+        }
+        static redirect(url,status=302){
+            status=+status;
+            if (!(status===301 || status===302 || status===303 || status===307 || status===308))
+                throw new Range("Invalid redirect status");
+            const location=new RawRequest(url).url;
+            return makeResponse({status,statusText:"",type:"default",url:"",redirected:false,
+                headers:responseHeaders({location},true),body:null,used:false});
+        }
+    }
+    // The shared byte buffer is never exposed. A clone can be consumed independently.
+    function consume(s) {
+        if (s.used) throw new Type("Body already used");
+        if (s.body===null) return new Bytes(0).buffer;
+        s.used=true;
+        const body=s.body;
+        s.body=null;
+        return typeof body==="string" ? encode(body).buffer : body;
+    }
+    function readText(s) {
+        const bytes=consume(s);
+        const dec=new Decoder();
+        let text="", i=0;
+        while (i+524288<bytes.byteLength) {
+            text+=decode(dec,new Bytes(bytes,i,524288),{stream:true});
+            i+=524288;
+        }
+        return text+decode(dec,new Bytes(bytes,i));
+    }
+    function bodyMethods(proto,store,name) {
+        const methods={
+            async text(){return readText(required(store,this))},
+            async json(){return parse(readText(required(store,this)))},
+            async arrayBuffer(){return copyBuffer(consume(required(store,this)),0)}
+        };
+        for (const key of keys(methods))
+            define(proto,key,{value:methods[key],writable:true,configurable:true});
+        define(proto,tag,{value:name,configurable:true});
+    }
+    bodyMethods(Request.prototype,requests,"Request");
+    bodyMethods(Response.prototype,responses,"Response");
+
+    // The transport supplies the numeric status only. Use conventional phrases
+    // for the common codes and the empty string for other status codes.
+    const phrases={200:"OK",201:"Created",202:"Accepted",204:"No Content",205:"Reset Content",
+        206:"Partial Content",301:"Moved Permanently",302:"Found",303:"See Other",304:"Not Modified",
+        307:"Temporary Redirect",308:"Permanent Redirect",400:"Bad Request",401:"Unauthorized",
+        403:"Forbidden",404:"Not Found",405:"Method Not Allowed",408:"Request Timeout",409:"Conflict",
+        410:"Gone",413:"Content Too Large",415:"Unsupported Media Type",418:"I'm a teapot",
+        422:"Unprocessable Content",429:"Too Many Requests",500:"Internal Server Error",
+        501:"Not Implemented",502:"Bad Gateway",503:"Service Unavailable",504:"Gateway Timeout"};
+    async function fetch(input,init=undefined) {
+        if (!arguments.length) throw new Type("Expected a request or URL");
+        const req=new Request(input,init), raw=get(requests,req).raw;
+        checkAbort(raw.signal);
+        const result=await start(raw);
+        const status=result.status;
+        const empty=raw.method==="HEAD" || status===0 || status===204 || status===205 || status===304;
+        return makeResponse({status,statusText:phrases[status] || "",type:result.type,url:result.url,
+            redirected:result.redirected,headers:responseHeaders(result.headers.entries(),true),
+            body:empty ? null : result.takeBytes(),used:false});
+    }
+    const api={Headers,FormData,Request,Response,fetch};
+    for (const name of keys(api))
+        define(globalThis,name,{value:api[name],configurable:true,writable:true});
+})(Request,fetch);

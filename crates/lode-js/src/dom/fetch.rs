@@ -330,43 +330,38 @@ fn response_members(b: &mut Builder<'_>) {
     )
     .into());
     field!("redirected", |r: &ResponseObject| r.data.redirected.into());
-    field!("bodyUsed", |r: &ResponseObject| r
-        .body
-        .borrow()
-        .is_none()
-        .into());
     field!("headers", |r: &ResponseObject| r.headers.clone().into());
-    method(b, "text", 0, |this, _, ctx| {
-        let text = {
-            let o = this.as_object().ok_or_else(illegal)?;
-            let r = o.downcast_ref::<ResponseObject>().ok_or_else(illegal)?;
-            r.body.borrow_mut().take().map(|bytes| {
-                let body = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-                JsString::from(String::from_utf8_lossy(body).as_ref())
-            })
-        };
-        let promise = match text {
-            Some(value) => JsPromise::resolve(value, ctx)?,
-            None => JsPromise::reject(type_error("body already consumed"), ctx)?,
-        };
-        Ok(promise.into())
+    // Only the private response factory calls this, after filtering on the worker.
+    method(b, "takeBytes", 0, |this, _, ctx| {
+        let o = this.as_object().ok_or_else(illegal)?;
+        let r = o.downcast_ref::<ResponseObject>().ok_or_else(illegal)?;
+        let bytes = r.body.borrow_mut().take().ok_or_else(illegal)?;
+        let buffer = boa_engine::object::builtins::JsArrayBuffer::new(bytes.len(), ctx)?;
+        buffer
+            .data_mut()
+            .ok_or_else(illegal)?
+            .copy_from_slice(&bytes);
+        Ok(buffer.into())
     });
 }
 
 fn header_members(b: &mut Builder<'_>) {
-    method(b, "get", 1, |this, args, ctx| {
-        let key = text(
-            args.first()
-                .ok_or_else(|| type_error("header name required"))?,
-            MAX_HEADER_BYTES,
-            ctx,
-        )?;
+    method(b, "entries", 0, |this, _, ctx| {
+        use boa_engine::object::builtins::JsArray;
         let o = this.as_object().ok_or_else(illegal)?;
         let h = o.downcast_ref::<Headers>().ok_or_else(illegal)?;
-        Ok(h.0
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(&key))
-            .map_or_else(JsValue::null, |(_, v)| JsString::from(v.as_str()).into()))
+        let mut pairs = Vec::with_capacity(h.0.len());
+        for (k, v) in &h.0 {
+            let pair = JsArray::from_iter(
+                [
+                    JsValue::from(JsString::from(k.as_str())),
+                    JsString::from(v.as_str()).into(),
+                ],
+                ctx,
+            );
+            pairs.push(pair.into());
+        }
+        Ok(JsArray::from_iter(pairs, ctx).into())
     });
 }
 
@@ -464,6 +459,12 @@ fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
         1,
         NativeFunction::from_fn_ptr(fetch),
     )?;
+    // The public wrappers retain these realm-private constructors. All requests
+    // are still normalized here and started by the same FetchHost.
+    for source in [include_str!("fetch/api.js"), include_str!("fetch/xhr.js")] {
+        boa_engine::Script::parse(boa_engine::Source::from_bytes(source), None, ctx)?
+            .evaluate(ctx)?;
+    }
     let entry = NativeFunction::from_fn_ptr(deliver).to_js_function(ctx.realm());
     ctx.register_global_property(js_string!(DELIVER), entry, Attribute::NON_ENUMERABLE)?;
     Ok(())

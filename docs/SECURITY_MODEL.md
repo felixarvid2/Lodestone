@@ -1588,8 +1588,11 @@ these facts:
   The actual credentials mode governs wildcard grants. There is no preflight cache.
   Cross-origin `no-cors` responses expose no status, URL, headers or body. CORS responses
   expose only safelisted or explicitly allowed headers. Script can never read `Set-Cookie`.
-- **Fetch bounds.** Per page, 8 simultaneous requests, 256 total. Requests accept a string
-  body of at most 1 MiB. Responses are capped at 2 MiB after decompression. Script header
+- **Fetch bounds.** Per page, 8 simultaneous requests, 256 total. Requests and constructed
+  responses accept up to 1 MiB of UTF-8 data, including any multipart overhead.
+  `FormData` stores up to 1024 text fields totaling at most 1 Mi UTF-16 code units.
+  `XMLHttpRequest` uses the same Fetch host, cancellation, guards and filtered headers.
+  It cannot make synchronous requests. Responses are capped at 2 MiB after decompression. Script header
   processing is limited to 128 pairs and 64 KiB. Workers return owned data to the realm.
   `AbortController` cancels by request, `View::stop` cancels outstanding requests, and
   replacing the page cancels its workers without resolving into the new realm. Network
