@@ -351,6 +351,7 @@ pub(crate) fn own_frame<'b, T: TextSystem>(
 /// holding inline content, with none of the features that make its layout read or write state
 /// outside its box and inputs, and no float in its formatting context: the box conditions of
 /// [`own_frame`].
+#[inline]
 fn text_block<'b, T: TextSystem>(
     engine: &BlockLayout<'_, T>,
     b: &'b BoxNode,
@@ -376,6 +377,7 @@ fn text_block<'b, T: TextSystem>(
 
 /// The style of `item` when it is the text of a DOM text node (not generated, not in a first
 /// line) with a [`simple`] style derived from `block` or another [`simple`] one.
+#[inline]
 fn plain_text<'a>(item: &'a InlineItem, block: &SharedStyle) -> Option<(NodeId, &'a SharedStyle)> {
     match item {
         InlineItem::Text {
@@ -397,6 +399,7 @@ fn text_item(item: &InlineItem) -> Option<(NodeId, &SharedStyle)> {
 }
 
 /// [`own_frame`] for the box `b` of element `id` whose one inline item is `item`.
+#[inline]
 fn single_text<'b, T: TextSystem>(
     engine: &BlockLayout<'_, T>,
     b: &BoxNode,
@@ -599,19 +602,22 @@ fn share(lines: &mut Lines) -> Weak<Vec<LineBox>> {
 
 // ---- Containers ----
 //
-// A block container whose whole subtree is plain containers and plain text blocks (see
-// [`plain_container`] and [`own_frame`]) is reused as a whole when it is laid out again at the
-// same place with the same inputs: the containing block, the incoming collapsed margin, the
-// adjoining edges and its vertical position (bits) equal the stored ones, no float is in the
-// block formatting context when it starts, and box for box its subtree has the same nodes,
-// styles and kinds, and its text blocks the same text nodes, texts, text styles and Greek
-// upper-casing. Layout is a function of exactly these inputs for such a subtree, so the stored
+// A block container whose whole subtree is plain containers and text blocks (see
+// [`plain_container`] and [`TextBlock`]: plain text blocks laid out in their own frame, and
+// blocks with the same box conditions holding no inline item or several plain text items, laid
+// out in place) is reused as a whole when it is laid out again at the same place with the same
+// inputs: the containing block, the incoming collapsed margin, the adjoining edges and its
+// vertical position (bits) equal the stored ones, no float is in the block formatting context
+// when it starts, and box for box its subtree has the same nodes, styles and kinds, its text
+// blocks the same number of text items, and those the same text nodes, texts, text styles and
+// Greek upper-casing. Layout is a function of exactly these inputs for such a subtree, so the stored
 // result is what a fresh layout gives, bit for bit (the tree-order keys, which layout only
 // copies into the boxes, are copied from the boxes on a hit):
 //
 // - no box of the subtree is a float, a spanner, out of flow, a list item, replaced, multicolumn,
 //   a scroll container, clamped, sized by a keyword, or holds a first line, a marker or inline
-//   content other than one plain text item: nothing inside reads or writes the floats of the
+//   content other than plain text items (no inline box, atomic inline, line break or generated
+//   text, and no anonymous block): nothing inside reads or writes the floats of the
 //   formatting context, the out-of-flow boxes, the intrinsic size memo, the counters or the flex,
 //   grid and inline budgets, and the result has no pending out-of-flow boxes;
 // - the margins that collapse through its top and bottom edges are inputs (`incoming`, `adjoin`)
@@ -779,6 +785,24 @@ fn walk<'b, T: TextSystem>(
         }
     }
     Some(boxes)
+}
+
+/// Whether the subtree of `b` holds more than [`MAX_CONTAINER_BOXES`] block boxes, so that
+/// [`walk`] would fail: a cheap count, stopped there, before the walk checks each box (an
+/// ancestor of many containers is laid out on every pass).
+fn too_many_boxes(b: &BoxNode) -> bool {
+    let mut stack = vec![b];
+    let mut boxes = 0;
+    while let Some(b) = stack.pop() {
+        boxes += 1;
+        if boxes > MAX_CONTAINER_BOXES {
+            return true;
+        }
+        if let BoxContent::Blocks(children) = &b.content {
+            stack.extend(children);
+        }
+    }
+    false
 }
 
 /// Marks the entries of the boxes below the root of `layout` used, so they stay for a later pass
@@ -1036,7 +1060,7 @@ pub(crate) fn container<'b, T: TextSystem>(
     if let Some(old) = store.containers.remove(&id) {
         store.bytes -= old.bytes;
     }
-    if store.containers.len() < MAX_CONTAINERS && result.abs.is_empty() {
+    if store.containers.len() < MAX_CONTAINERS && result.abs.is_empty() && !too_many_boxes(b) {
         let mut leaves = Vec::new();
         let mut blocks = Vec::new();
         let mut own = 0;
