@@ -1358,6 +1358,43 @@ pub enum ImageOrientation {
     None,
 }
 
+/// `color-scheme` (CSS Color Adjust 1 §2.1): the colour schemes an element supports.
+///
+/// The computed value is one of the seven possibilities the grammar allows: `normal`, one of
+/// `light` and `dark`, both of them in either order, or one of `light` and `dark` with `only`.
+/// The order and `only` matter for the used colour scheme (see [`Self::uses_dark`]); the list
+/// is canonicalised, so `only light dark` computes to the same value as `only light` (the
+/// first scheme is what `only` uses).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum ColorScheme {
+    /// `normal`: the used scheme is the environment's (light).
+    #[default]
+    Normal,
+    /// `light` (the used scheme is light unless `only` excludes the environment, which it
+    /// does not here as the environment is light too).
+    Light,
+    /// `dark`.
+    Dark,
+    /// `light dark`: the environment prefers light, which is in the list.
+    LightDark,
+    /// `dark light`: the environment prefers light, which is in the list.
+    DarkLight,
+    /// `only light`, `only light dark` or `light dark only`: the first scheme is light.
+    OnlyLight,
+    /// `only dark`, `only dark light` or `dark light only`: the first scheme is dark.
+    OnlyDark,
+}
+
+impl ColorScheme {
+    /// Whether the used colour scheme is dark, which is what `light-dark()` picks its second
+    /// colour for. The environment is light (there is no platform theme and no embedder
+    /// preference): `normal` is light; a list without `only` is light when it has `light`
+    /// (the environment's scheme) and dark otherwise; `only` takes the first scheme.
+    pub fn uses_dark(self) -> bool {
+        matches!(self, ColorScheme::Dark | ColorScheme::OnlyDark)
+    }
+}
+
 /// `pointer-events` (CSS UI 4 / SVG 2, HTML boxes only): `none` makes the element and its
 /// painted fragments transparent to hit testing and pointer input; the pointer reaches whatever
 /// is painted below. Inherited, so a descendant can switch back to `auto`. The other SVG keywords
@@ -2321,6 +2358,9 @@ pub struct ComputedStyle {
     pub display: Display,
     // Inherited
     pub color: Color,
+    /// `color-scheme` (inherited): the schemes the element supports; `light-dark()` resolves
+    /// against the scheme it selects (see [`ColorScheme::uses_dark`]).
+    pub color_scheme: ColorScheme,
     pub font_family: GenericFamily,
     /// The named families of `font-family` before its first generic keyword, in order. Used
     /// only when the embedder enables system fonts; `font_family` is what bundled fonts use.
@@ -2685,6 +2725,7 @@ impl Default for ComputedStyle {
         ComputedStyle {
             display: Display::Inline,
             color: Color::BLACK,
+            color_scheme: ColorScheme::Normal,
             font_family: GenericFamily::SansSerif,
             font_family_names: Arc::from([]),
             font_size: 16.0,
@@ -2929,6 +2970,7 @@ impl ComputedStyle {
     pub fn inherit_from(parent: &ComputedStyle) -> ComputedStyle {
         ComputedStyle {
             color: parent.color,
+            color_scheme: parent.color_scheme,
             font_family: parent.font_family,
             font_family_names: parent.font_family_names.clone(),
             font_size: parent.font_size,

@@ -1469,11 +1469,25 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   Out-of-gamut colours are mapped into sRGB with the CSS gamut mapping algorithm (Color 4 §13.2,
   OKLCH chroma reduction with clipping, lightness >= 1 white and <= 0 black). The system colours
   (`Canvas`, `ButtonBorder`, ... and the deprecated aliases such as `ThreeDShadow`) are fixed
-  light-scheme values; there is no platform theme or `color-scheme` switch.
+  light-scheme values; `color-scheme` does not change them (there is no platform theme).
+  `color-scheme: normal | [light | dark]+ && only?` (inherited; `normal` is the initial value) is
+  parsed and computed, and `light-dark(<color>, <color>)` (CSS Color Adjust 1 §2.2) picks its
+  first colour when the element's used scheme is light and its second when it is dark. The
+  environment is light, so the used scheme is light for `normal`, for a list that has `light`
+  (the environment's scheme) and for `only light`; it is dark for `dark`, for a list without
+  `light` and for `only dark` (the first scheme is what `only` uses). A colour that contains
+  `light-dark()` is kept as tokens (at most 256) and resolved at computed-value time, also inside
+  `color-mix()` and when a gradient stop or a shadow holds it; `currentcolor` may be an arm.
   **Deviations:** colours are stored as 8-bit sRGB after parsing; in `color-mix()` a
   `none` component carries over only when the operand is already in the mixing space (otherwise it
-  reads as 0). Relative colour syntax (Color 5 §4): `rgb()`, `hsl()`, `hwb()`, `lab()`, `lch()`,
-  `oklab()`, `oklch()` and `color(<space> ...)` with `from <color>`; the origin's channels
+  reads as 0). A colour with `light-dark()` is resolved when its property is computed, so a
+  descendant that changes `color-scheme` but inherits such a colour (`color`, `text-emphasis-color`,
+  `scrollbar-color`, `accent-color`, `caret-color`, shadows and gradients copied by
+  `inherit`) keeps the ancestor's colour; `background-color` and the border colours inherit it
+  unresolved, so `background-color: inherit` resolves it against the child's scheme (like
+  `currentcolor` below). Relative colour syntax (Color 5 §4): `rgb()`, `hsl()`, `hwb()`,
+  `lab()`, `lch()`, `oklab()`, `oklch()` and `color(<space> ...)` with `from <color>`; the
+  origin's channels
   (`r g b`, `h s l`, `h w b`, `l a b`, `l c h`, `x y z`, `alpha`) are numbers usable as components
   and inside `calc()`/`min()`/`max()`/`clamp()`/`round()`... (a `none` origin channel reads as 0);
   the origin may itself be relative; at most 8 levels deep. With `currentcolor` as origin the colour
@@ -1484,10 +1498,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   drop-shadow()`, `scrollbar-color`, `column-rule-color`, `text-decoration-color` and
   `text-emphasis-color` it resolves against the element's `color` once, and inheriting those
   copies the resolved value. **Not supported (invalid):** `currentcolor` inside `color-mix()` (the
-  colour value cannot defer it) or as the origin of a nested relative colour, angle units inside
-  `calc()` in a relative colour (hue arithmetic uses plain numbers), the legacy comma syntax for
-  the new functions, `color-mix()` in other spaces (xyz, display-p3, ...), `calc()` outside
-  relative colours inside them, ICC profiles of images.
+  colour value cannot defer it, except as a `light-dark()` arm) or as the origin of a nested
+  relative colour, angle units inside `calc()` in a relative colour (hue arithmetic uses plain
+  numbers), the legacy comma syntax for the new functions, `color-mix()` in other spaces (xyz,
+  display-p3, ...), `calc()` outside relative colours inside them, ICC profiles of images.
 - `box-shadow` (`none | <shadow>#`: offsets, optional blur and spread, `inset`, colour defaulting to
   `currentcolor`, several layers, `calc()` and all supported units): **Implemented**. Outer shadows
   paint below the background (last layer first) and are clipped to outside the border box; inset

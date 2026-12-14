@@ -240,9 +240,10 @@ pub(crate) enum Prop {
     AccentColor,
     CaretColor,
     Appearance,
+    ColorScheme,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::Appearance as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::ColorScheme as usize + 1;
 
 /// Every longhand, in declaration order (`ALL_PROPS[p as usize] == p`, checked by a test).
 pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
@@ -439,6 +440,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::AccentColor,
     Prop::CaretColor,
     Prop::Appearance,
+    Prop::ColorScheme,
 ];
 
 /// The `border-image` longhands.
@@ -571,6 +573,7 @@ impl Prop {
                 | Prop::TextEmphasisPosition
                 | Prop::AccentColor
                 | Prop::CaretColor
+                | Prop::ColorScheme
         )
     }
 }
@@ -847,6 +850,8 @@ pub(crate) enum Value {
     ContainerName(Vec<Arc<str>>),
     /// `appearance`.
     Appearance(crate::Appearance),
+    /// `color-scheme`.
+    ColorScheme(crate::ColorScheme),
 }
 
 /// Container names kept per element (`container-name: a b c ...`); a longer list is invalid.
@@ -1331,6 +1336,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "accent-color" => vec![Prop::AccentColor],
         "caret-color" => vec![Prop::CaretColor],
         "appearance" => vec![Prop::Appearance],
+        "color-scheme" => vec![Prop::ColorScheme],
         "container-type" => vec![Prop::ContainerType],
         "container-name" => vec![Prop::ContainerName],
         "container" => vec![Prop::ContainerName, Prop::ContainerType],
@@ -3180,6 +3186,48 @@ fn parse_overflow_clip_margin(toks: &[Token]) -> Option<(OverflowClipBox, Length
     Some((b.unwrap_or_default(), l.unwrap_or(Length::Px(0.0))))
 }
 
+/// `color-scheme: normal | [light | dark]+ && only?` (CSS Color Adjust 1 §2.1): `normal` alone,
+/// or one or more of `light` and `dark` with at most one `only`, in any order. The value keeps
+/// the order of the schemes (the first is what `only` uses) and is canonicalised to a
+/// [`crate::ColorScheme`]. `only` without a scheme is invalid, as are other keywords.
+fn parse_color_scheme(toks: &[Token]) -> Option<crate::ColorScheme> {
+    use crate::ColorScheme;
+    if let [t] = toks
+        && kw(t).as_deref() == Some("normal")
+    {
+        return Some(ColorScheme::Normal);
+    }
+    let (mut light, mut dark, mut only) = (false, false, false);
+    // Whether the first scheme of the list is `dark` (`None` while the list is empty).
+    let mut first_dark: Option<bool> = None;
+    for t in toks {
+        match kw(t)?.as_str() {
+            "light" => {
+                first_dark.get_or_insert(false);
+                light = true;
+            }
+            "dark" => {
+                first_dark.get_or_insert(true);
+                dark = true;
+            }
+            "only" if !only => only = true,
+            _ => return None,
+        }
+    }
+    let dark_first = first_dark?;
+    Some(match (only, light, dark, dark_first) {
+        // `only` keeps the first scheme only.
+        (true, _, _, true) => ColorScheme::OnlyDark,
+        (true, _, _, false) => ColorScheme::OnlyLight,
+        (false, true, true, false) => ColorScheme::LightDark,
+        (false, true, true, true) => ColorScheme::DarkLight,
+        (false, true, false, _) => ColorScheme::Light,
+        (false, false, true, _) => ColorScheme::Dark,
+        // One of `light` and `dark` is set when `any` is true.
+        _ => return None,
+    })
+}
+
 /// `overflow`: one or two keywords, `<x> [<y>]`; a single keyword sets both axes.
 fn parse_overflow(toks: &[Token]) -> Option<(Overflow, Overflow)> {
     match toks {
@@ -4900,6 +4948,13 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 k => crate::Appearance::Compat(compat_appearance(k)?),
             };
             spec(out, Prop::Appearance, Value::Appearance(v));
+        }
+        "color-scheme" => {
+            spec(
+                out,
+                Prop::ColorScheme,
+                Value::ColorScheme(parse_color_scheme(toks)?),
+            );
         }
         "scrollbar-width" => {
             let v = match kw(one()?)?.as_str() {

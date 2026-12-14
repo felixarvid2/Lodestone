@@ -1,5 +1,5 @@
 //! CSS Color 4/5 colour functions beyond `rgb()`/`hsl()`: `hwb()`, `lab()`, `lch()`, `oklab()`,
-//! `oklch()` (modern space-separated syntax only) and `color-mix()`.
+//! `oklch()` (modern space-separated syntax only), `color-mix()` and `light-dark()`.
 //!
 //! Colours are parsed to a [`Raw`] value in their native space (components may be `none`), and
 //! converted to sRGB for painting. Matrices and transfer functions are the CSS Color 4 sample
@@ -9,11 +9,17 @@
 //! a98-rgb, prophoto-rgb, rec2020, xyz, xyz-d50 and xyz-d65. A colour outside the sRGB gamut is
 //! mapped into it with the CSS gamut mapping algorithm (Color 4 §13.2, OKLCH chroma reduction).
 //!
+//! `light-dark(<color>, <color>)` (CSS Color Adjust 1 §2.2) is the first colour when the used
+//! colour scheme is light and the second when it is dark. Its value depends on the element, so
+//! a colour that contains it is kept as tokens and resolved at computed-value time with
+//! [`resolve_deferred`], like a relative colour with `currentcolor` as origin.
+//!
 //! **Deviations:** In `color-mix()` a `none` component
 //! is carried over only when the operand is already in the mixing space; an operand in another
 //! space converts with `none` read as 0. `hsl()`/`hwb()` mixing clips an out-of-gamut colour to
 //! sRGB first. `currentcolor` inside `color-mix()` is invalid, since the colour value cannot
-//! defer it. Relative colour syntax (`rgb()`, `hsl()`, `hwb()`, `lab()`, `lch()`, `oklab()`,
+//! defer it, except as a `light-dark()` arm there (which the deferred colour can). Relative
+//! colour syntax (`rgb()`, `hsl()`, `hwb()`, `lab()`, `lch()`, `oklab()`,
 //! `oklch()` and `color()` with `from`) takes the channel keywords as numbers, also inside
 //! math functions; angles inside those functions are not supported. A relative colour with
 //! `currentcolor` as origin is kept as tokens and resolved against the element's `color` at
@@ -28,6 +34,8 @@ use crate::values::{parse_hue, parse_legacy_or_named};
 
 /// Maximum nesting of `color-mix()` inside `color-mix()`.
 const MAX_MIX_DEPTH: usize = 8;
+/// Maximum nesting of `light-dark()` inside `light-dark()` (or any other colour function).
+const MAX_LIGHT_DARK_DEPTH: usize = 8;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Space {
@@ -711,13 +719,19 @@ fn matching_rparen(toks: &[Token]) -> Option<usize> {
 }
 
 /// Parses any colour except `currentcolor` at the start of `toks`; returns it and the tokens
-/// consumed.
+/// consumed. `light-dark()` is resolved for a light used colour scheme.
 pub(crate) fn parse_raw(toks: &[Token], depth: usize) -> Option<(Raw, usize)> {
-    parse_raw_with(toks, depth, None)
+    parse_raw_with(toks, depth, None, false)
 }
 
-/// Like [`parse_raw`]; `current` is what `currentcolor` means as the origin of a relative colour.
-fn parse_raw_with(toks: &[Token], depth: usize, current: Option<Raw>) -> Option<(Raw, usize)> {
+/// Like [`parse_raw`]; `current` is what `currentcolor` means (as the origin of a relative
+/// colour or as a `light-dark()` arm) and `dark` the used colour scheme `light-dark()` picks.
+fn parse_raw_with(
+    toks: &[Token],
+    depth: usize,
+    current: Option<Raw>,
+    dark: bool,
+) -> Option<(Raw, usize)> {
     let Token::Function(name) = toks.first()? else {
         return parse_legacy_or_named(toks);
     };
@@ -725,10 +739,14 @@ fn parse_raw_with(toks: &[Token], depth: usize, current: Option<Raw>) -> Option<
     let inner = &toks[1..end];
     let name = name.to_ascii_lowercase();
     if is_relative(&name, inner) {
-        return Some((parse_relative(&name, &inner[1..], depth, current)?, end + 1));
+        return Some((
+            parse_relative(&name, &inner[1..], depth, current, dark)?,
+            end + 1,
+        ));
     }
     let raw = match name.as_str() {
-        "color-mix" => parse_color_mix(inner, depth)?,
+        "color-mix" => parse_color_mix(inner, depth, current, dark)?,
+        "light-dark" => parse_light_dark(inner, depth, current, dark)?,
         "hwb" | "lab" | "lch" | "oklab" | "oklch" => parse_modern(&name, inner)?,
         "color" => parse_color_function(inner)?,
         _ => return parse_legacy_or_named(&toks[..=end]),
@@ -736,8 +754,52 @@ fn parse_raw_with(toks: &[Token], depth: usize, current: Option<Raw>) -> Option<
     Some((raw, end + 1))
 }
 
-/// Most tokens of a relative colour kept for `currentcolor` resolution.
-const MAX_RELATIVE_TOKENS: usize = 256;
+/// `light-dark(<color>, <color>)`: the first arm for a light used colour scheme, the second for
+/// a dark one. An arm is parsed as a colour; a plain `currentcolor` is `current` (which a
+/// relative colour's origin supplies).
+fn parse_light_dark(
+    inner: &[Token],
+    depth: usize,
+    current: Option<Raw>,
+    dark: bool,
+) -> Option<Raw> {
+    if depth >= MAX_LIGHT_DARK_DEPTH {
+        return None;
+    }
+    let (light, dark_arm) = split_two(inner)?;
+    // Both arms are parsed, so a colour is invalid when either arm is: `light-dark()` is a
+    // colour function, not a conditional on the value's validity.
+    let arm = |toks: &[Token]| {
+        if let [Token::Ident(i)] = toks
+            && i.eq_ignore_ascii_case("currentcolor")
+        {
+            return current;
+        }
+        let (raw, n) = parse_raw_with(toks, depth + 1, current, dark)?;
+        (n == toks.len()).then_some(raw)
+    };
+    let (light_raw, dark_raw) = (arm(light)?, arm(dark_arm)?);
+    Some(if dark { dark_raw } else { light_raw })
+}
+
+/// Splits `toks` at its single top-level comma into the two arms of a `light-dark()`.
+fn split_two(toks: &[Token]) -> Option<(&[Token], &[Token])> {
+    let (mut level, mut comma) = (0usize, None);
+    for (i, t) in toks.iter().enumerate() {
+        match t {
+            Token::Function(_) | Token::LParen => level += 1,
+            Token::RParen => level = level.checked_sub(1)?,
+            Token::Comma if level == 0 && comma.replace(i).is_some() => return None,
+            _ => {}
+        }
+    }
+    let comma = comma?;
+    Some((&toks[..comma], &toks[comma + 1..]))
+}
+
+/// Most tokens of a deferred colour (a relative colour with a `currentcolor` origin, or a
+/// colour that contains `light-dark()`) kept for computed-value resolution.
+const MAX_DEFERRED_TOKENS: usize = 256;
 /// Most nested relative colours (the origin of one is another).
 const MAX_RELATIVE_DEPTH: usize = 8;
 /// Index of `pct` in the linear-combination coefficients (see `calc::Lin`).
@@ -759,22 +821,58 @@ pub(crate) fn deferred_relative(toks: &[Token]) -> Option<(Vec<Token>, usize)> {
         return None;
     };
     let end = matching_rparen(toks)?;
-    if end + 1 > MAX_RELATIVE_TOKENS
+    if end + 1 > MAX_DEFERRED_TOKENS
         || !is_relative(&name.to_ascii_lowercase(), &toks[1..end])
         || !matches!(toks.get(2), Some(Token::Ident(i)) if i.eq_ignore_ascii_case("currentcolor"))
     {
         return None;
     }
     let all = toks[..=end].to_vec();
-    resolve_relative(&all, [0, 0, 0, 255])?;
+    resolve_deferred(&all, [0, 0, 0, 255], false)?;
     Some((all, end + 1))
 }
 
-/// The colour of a relative colour from [`deferred_relative`] for the element colour `current`.
+/// Whether `toks` starts with a colour function that contains `light-dark()` (so its value
+/// depends on the element's used colour scheme).
+pub(crate) fn colour_has_light_dark(toks: &[Token]) -> bool {
+    match toks.first() {
+        Some(Token::Function(_)) => match matching_rparen(toks) {
+            Some(end) => has_light_dark(&toks[..=end]),
+            None => false,
+        },
+        _ => false,
+    }
+}
+
+/// If `toks` starts with a colour function that contains `light-dark()`, returns the tokens of
+/// the whole function and their count. It is checked to be valid by resolving it (both arms of
+/// every `light-dark()` in it are parsed).
 #[inline(never)]
-pub(crate) fn resolve_relative(toks: &[Token], current: [u8; 4]) -> Option<[u8; 4]> {
+pub(crate) fn deferred_light_dark(toks: &[Token]) -> Option<(Vec<Token>, usize)> {
+    let Token::Function(_) = toks.first()? else {
+        return None;
+    };
+    let end = matching_rparen(toks)?;
+    if end + 1 > MAX_DEFERRED_TOKENS || !has_light_dark(&toks[..=end]) {
+        return None;
+    }
+    let all = toks[..=end].to_vec();
+    resolve_deferred(&all, [0, 0, 0, 255], false)?;
+    Some((all, end + 1))
+}
+
+/// Whether `toks` contains a `light-dark()` function (at any depth).
+fn has_light_dark(toks: &[Token]) -> bool {
+    toks.iter()
+        .any(|t| matches!(t, Token::Function(n) if n.eq_ignore_ascii_case("light-dark")))
+}
+
+/// The colour of a deferred colour from [`deferred_relative`] or [`deferred_light_dark`] for the
+/// element colour `current` and used colour scheme `dark`.
+#[inline(never)]
+pub(crate) fn resolve_deferred(toks: &[Token], current: [u8; 4], dark: bool) -> Option<[u8; 4]> {
     let [r, g, b, a] = current;
-    let (raw, _) = parse_raw_with(toks, 0, Some(Raw::srgb8(r, g, b, a)))?;
+    let (raw, _) = parse_raw_with(toks, 0, Some(Raw::srgb8(r, g, b, a)), dark)?;
     Some(raw.to_rgba8())
 }
 
@@ -860,13 +958,19 @@ impl Channel<'_> {
 /// functions. `inner` is what follows `from`. A `none` origin channel reads as 0. Angles inside
 /// math functions are not supported (hue arithmetic uses plain numbers).
 #[inline(never)]
-fn parse_relative(name: &str, inner: &[Token], depth: usize, current: Option<Raw>) -> Option<Raw> {
+fn parse_relative(
+    name: &str,
+    inner: &[Token],
+    depth: usize,
+    current: Option<Raw>,
+    dark: bool,
+) -> Option<Raw> {
     if depth >= MAX_RELATIVE_DEPTH {
         return None;
     }
     let (origin, n) = match inner.first()? {
         Token::Ident(i) if i.eq_ignore_ascii_case("currentcolor") => (current?, 1),
-        _ => parse_raw_with(inner, depth + 1, current)?,
+        _ => parse_raw_with(inner, depth + 1, current, dark)?,
     };
     let items = split_items(&inner[n..])?;
     let (ch, alpha): (&[&[Token]], Option<&[Token]>) =
@@ -973,7 +1077,7 @@ fn parse_relative(name: &str, inner: &[Token], depth: usize, current: Option<Raw
     Some(Raw { space, c, a })
 }
 
-fn parse_color_mix(inner: &[Token], depth: usize) -> Option<Raw> {
+fn parse_color_mix(inner: &[Token], depth: usize, current: Option<Raw>, dark: bool) -> Option<Raw> {
     if depth >= MAX_MIX_DEPTH {
         return None;
     }
@@ -1028,8 +1132,8 @@ fn parse_color_mix(inner: &[Token], depth: usize) -> Option<Raw> {
         }
         _ => return None,
     };
-    let (c1, p1) = parse_mix_item(groups[1], depth)?;
-    let (c2, p2) = parse_mix_item(groups[2], depth)?;
+    let (c1, p1) = parse_mix_item(groups[1], depth, current, dark)?;
+    let (c2, p2) = parse_mix_item(groups[2], depth, current, dark)?;
     // Percentage normalisation (Color 5 §3.1).
     let (p1, p2) = match (p1, p2) {
         (None, None) => (50.0, 50.0),
@@ -1046,16 +1150,21 @@ fn parse_color_mix(inner: &[Token], depth: usize) -> Option<Raw> {
 }
 
 /// One `<color> <percentage>?` or `<percentage> <color>` operand of `color-mix()`.
-fn parse_mix_item(toks: &[Token], depth: usize) -> Option<(Raw, Option<f64>)> {
+fn parse_mix_item(
+    toks: &[Token],
+    depth: usize,
+    current: Option<Raw>,
+    dark: bool,
+) -> Option<(Raw, Option<f64>)> {
     let pct = |t: &Token| match t {
         Token::Percentage(p) if (0.0..=100.0).contains(p) => Some(*p),
         _ => None,
     };
     if let Some(p) = toks.first().and_then(pct) {
-        let (c, n) = parse_raw(&toks[1..], depth + 1)?;
+        let (c, n) = parse_raw_with(&toks[1..], depth + 1, current, dark)?;
         return (n == toks.len() - 1).then_some((c, Some(p)));
     }
-    let (c, n) = parse_raw(toks, depth + 1)?;
+    let (c, n) = parse_raw_with(toks, depth + 1, current, dark)?;
     match toks.len() - n {
         0 => Some((c, None)),
         1 => pct(&toks[n]).map(|p| (c, Some(p))),
@@ -1321,19 +1430,25 @@ mod tests {
             .collect();
         let (c, n) = parse_color(&toks).unwrap();
         assert_eq!(n, toks.len());
-        let got = c.resolve(Color {
-            r: 1,
-            g: 2,
-            b: 3,
-            a: 255,
-        });
+        let got = c.resolve(
+            Color {
+                r: 1,
+                g: 2,
+                b: 3,
+                a: 255,
+            },
+            false,
+        );
         assert_eq!((got.r, got.g, got.b), (3, 2, 1));
-        let got = c.resolve(Color {
-            r: 9,
-            g: 8,
-            b: 7,
-            a: 255,
-        });
+        let got = c.resolve(
+            Color {
+                r: 9,
+                g: 8,
+                b: 7,
+                a: 255,
+            },
+            false,
+        );
         assert_eq!((got.r, got.g, got.b), (7, 8, 9));
         // It cannot be mixed, since the mix would have to defer it too.
         assert_eq!(
