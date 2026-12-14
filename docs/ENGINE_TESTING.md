@@ -979,8 +979,14 @@ check of the style a text style was derived from (a `display: contents` parent, 
 blocks laid out in their own frame), the refusal of atomic inlines, emphasis marks and shadows
 on the lines (atomic inlines and shadows are refused with the items and styles; emphasis marks
 only cost memory), the budget checks of a container entry stored again at another position, and
-the memory charge of each style allocation once. The relayout fuzz styles include inline boxes
-(`.pad`, `.rel` and `[title]` on `span`, `b` and `em`). The 21 demo pages and the hello fixture
+the memory charge of each style allocation once. `containers_with_inline_boxes_are_reused_whole`
+(`lodestone/src/incremental_layout.rs`) runs the mixed page's markup through the real cascade
+(the UA underline of `a[href]`, `code{background:#eee}`), makes the three kinds of edit of the
+measurement in four sections, compares each pass with a full layout and checks the sections
+reused; allowing no text decorations or no image layer in item styles makes it fail. The relayout
+fuzz sheet gives inline boxes to `span`, `b` and `em` (`.pad`, `.rel`, `[title]`, and `.bdr`,
+whose border paints a fragment); its documents are far from the fragment budget, which only the
+unit test above reaches. The 21 demo pages and the hello fixture
 (44 PNGs, `--png` and `--full-page --png`) render byte-identically to base e534461;
 `lode-fuzz relayout --iterations 3000` passes with 0 failures for seeds 1, 2, 3, 7 and 11.
 
