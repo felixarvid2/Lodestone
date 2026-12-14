@@ -401,7 +401,7 @@ In place or being built:
     1..=100, `--resize-width` at least 1; larger values are rejected before any page is generated
     (local test tool).
   - `LayoutCache` (shaped text kept by a `View` across resizes): at most
-    `lode_layout::MAX_CACHE_BYTES` = 64 MiB per page (estimated: 12 bytes per glyph, the text, 72
+    `lode_layout::MAX_CACHE_BYTES` = 64 MiB per page (estimated: 24 bytes per glyph, the text, 96
     bytes per entry). It is keyed by the shaped text itself (with font, size, spacing, features
     and direction), so the same word anywhere on the page is shaped once, in the first layout
     too. As the text is page-controlled, the key (text included) is hashed with a randomly keyed
