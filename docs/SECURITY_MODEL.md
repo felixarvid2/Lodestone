@@ -423,6 +423,17 @@ In place or being built:
     equal node generations, styles, placement inputs (not the vertical position: such a
     block is always laid out at y = 0 and then moved) and text. A hit charges the same
     block work as a fresh layout to preserve the flex and grid work limits.
+  - The same cache keeps up to 2048 (`block_cache::MAX_CONTAINERS`) block containers whose
+    subtree is at most 256 boxes (`MAX_CONTAINER_BOXES`) of plain containers and plain text
+    blocks, each with its results at its last two vertical positions. They share the 32 MiB
+    budget with the text blocks and are charged for every box and style of both results at full
+    size and for each text block as a text block entry, so nested containers are charged once
+    per level; when the budget is spent, new entries of either kind are not stored (nothing is
+    evicted for them). Checking an entry walks its subtree with an explicit stack (no recursion)
+    and stops after 256 boxes. Reuse requires equal placement inputs including the vertical
+    position, no float in the formatting context, and box for box equal nodes, styles and texts;
+    a hit charges the stored block work like a text block hit. Unused entries are evicted after
+    each pass, like the text blocks.
   - With the block cache, the box tree of the last pass is not dropped: up to 8192
     (`box_reuse::MAX_BOXES`) plain text block boxes of at most 16 (`box_reuse::MAX_ITEMS`) text
     items each are kept by element, plus one 4-byte slot index per node slot of the document,

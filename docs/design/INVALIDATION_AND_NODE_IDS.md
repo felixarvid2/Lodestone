@@ -464,6 +464,19 @@ copying its reused text blocks: a pass over a page of 900 text blocks still cost
 about 9.5 ms in release, a third of it box generation; the profile before this change
 put most of the rest in copying the reused blocks and dropping the old tree.
 
+**Unchanged containers (2026-12-14).** A block container whose subtree is only plain
+containers (element block boxes in normal flow holding block boxes: no float, spanner,
+out-of-flow child, list marker, replaced content, multicol, scroll container, line clamp,
+size keyword or `::first-line`) and plain text blocks is reused as a whole when it is laid
+out with the same containing block, incoming margin, adjoining edges and vertical position,
+no float in its formatting context, and box for box the same nodes, styles, texts, text
+styles and Greek upper-casing (`block_cache::container`). Nothing inside such a subtree reads
+or writes state outside it, so the stored result is the fresh one bit for bit. The entry
+keeps the results at the last two positions. A container that moves somewhere new is laid
+out again (its text blocks are still reused): the layout algorithms still compute in
+document coordinates, and laying containers out in their own frame would change the
+arithmetic of every full layout. See `docs/ENGINE_TESTING.md` for the measurement.
+
 ## 6. Risks
 
 - **Stale caches** are the main correctness risk of incremental work. Mitigation: differential
