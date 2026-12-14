@@ -330,6 +330,7 @@ fn a_cross_site_frame_is_never_the_top_level_site_of_its_requests() {
             200,
             &[HTML],
             br#"<link rel=stylesheet href=s.css>
+                <link rel=modulepreload href=m.js>
                 <script src=lib.js></script>
                 <script type=module src=m.js></script>
                 <script>fetch('/api', {credentials: 'include'})

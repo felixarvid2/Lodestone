@@ -8,6 +8,7 @@
 //! parser-inserted HTML `script` element, before the markup after it exists, so a script sees
 //! exactly the tree up to its own end tag. The hook classifies each script ([`classify`]),
 //! applies CSP and hands external sources to the bounded classic script loader.
+//! It also forwards module preload links to the module loader, without running their sources.
 //!
 //! | Element | What happens |
 //! |---|---|
@@ -397,12 +398,14 @@ impl ScriptHost {
             let Some(el) = doc.element(script) else {
                 return;
             };
-            if !el.attr("rel").is_some_and(|s| {
-                s.split_ascii_whitespace()
-                    .any(|t| t.eq_ignore_ascii_case("modulepreload"))
-            }) || el
-                .attr("media")
-                .is_some_and(|s| !lode_css::MediaCondition::parse(s).matches(self.viewport))
+            if !doc.ancestors(script).any(|p| p == doc.root())
+                || !el.attr("rel").is_some_and(|s| {
+                    s.split_ascii_whitespace()
+                        .any(|t| t.eq_ignore_ascii_case("modulepreload"))
+                })
+                || el
+                    .attr("media")
+                    .is_some_and(|s| !lode_css::MediaCondition::parse(s).matches(self.viewport))
                 || el
                     .attr("type")
                     .is_some_and(|s| !s.is_empty() && !is_javascript_type(s.trim()))

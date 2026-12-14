@@ -10,7 +10,8 @@
 //! `import()` reject.
 //!
 //! Workers only fetch; the scan (a parse) runs on the script thread. Graphs share one module map
-//! per page, keyed by URL without the fragment, so a module is fetched and evaluated once.
+//! per page, keyed by URL without the fragment. Preload hints share fetch limits and wait
+//! outside the map until a request with matching options needs the source.
 
 use std::{
     cell::RefCell,

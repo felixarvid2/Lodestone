@@ -812,3 +812,41 @@ fn modulepreload_failure_is_shared_only_by_a_matching_consumer() {
         assert_eq!(mock.calls().len(), 2);
     });
 }
+
+#[test]
+fn connected_modulepreload_links_use_the_same_security_and_cache_as_parsed_links() {
+    big_stack(|| {
+        let mock = page(
+            r#"<body><script>
+            const l=document.createElement('link');
+            l.rel='modulepreload'; l.as='script'; l.type='text/javascript';
+            document.head.append(l);
+            l.href='./late.js';
+            l.onload=()=>console.log(l instanceof HTMLLinkElement,l.href,l.crossOrigin);
+            const detached=document.createElement('link');
+            detached.href='removed.js'; detached.rel='modulepreload';
+            document.head.append(detached); detached.remove();
+            const div=document.createElement('div');
+            div.innerHTML='<link rel=modulepreload href="fragment.js">';
+            document.body.append(div);
+            const b=document.createElement('link');
+            b.rel='modulepreload'; b.href='https://b.test/blocked.js';
+            b.onerror=()=>console.log('blocked');
+            document.head.append(b);
+        </script><script type=module src="late.js"></script>"#,
+            "script-src 'self' 'unsafe-inline'",
+        );
+        js(&mock, "/app/late.js", "console.log('module')");
+        let events = run(mock.clone());
+        let mut lines = console(&events);
+        lines.sort_unstable();
+        assert_eq!(
+            lines,
+            ["blocked", "module", "true https://a.test/app/late.js null"],
+            "{events:?}"
+        );
+        assert_eq!(blocked(&events), 1);
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(mock.calls().len(), 2);
+    });
+}

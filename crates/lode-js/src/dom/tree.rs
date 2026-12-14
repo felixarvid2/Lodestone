@@ -491,8 +491,8 @@ fn create_element(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
     let lower = name.to_ascii_lowercase();
     create(&shared, |d| {
         let id = d.create_element(&lower, vec![]);
-        if lower == "script" && shared.scripting() {
-            shared.scripts.borrow_mut().created(id);
+        if matches!(lower.as_str(), "script" | "link") && shared.scripting() {
+            shared.scripts.borrow_mut().created(id, lower == "link");
         }
         id
     })

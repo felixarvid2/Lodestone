@@ -1565,7 +1565,7 @@ these facts:
   `file:`). Caps: 256 modules per page, 16 fetches in flight, 256 requests per module, the
   page's script byte budget, a 10 s timeout per fetch and a shared 10 s wait for deferred
   graphs. Import maps: 256 KiB and 4096 entries. Import jobs are ready when polled and count
-  against the page's microtask limits. Parser-inserted module preload hints share the page's
+  against the page's microtask limits. Module preload hints share the page's
   count, byte and concurrency limits. A hint is never executed by itself. Reuse requires
   matching request URL, document, nonce, CSP, credentials, referrer policy and integrity.
 - **Script CSP.** Each policy observed up to the element must grant access. `script-src-elem`
