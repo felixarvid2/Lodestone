@@ -18,3 +18,6 @@ lode-text.workspace = true
 lode-image.workspace = true
 tiny-skia.workspace = true
 png.workspace = true
+# The PNG encoder feeds rows to zlib itself (see `png_encode`); the same flate2 and miniz_oxide
+# backend as `png` and lode-text, so no new crate.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
