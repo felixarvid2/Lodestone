@@ -654,6 +654,12 @@ fn install(ctx: &mut Context, state: Rc<LoopState>) -> JsResult<()> {
         performance,
         Attribute::WRITABLE | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
     )?;
+    Script::parse(
+        Source::from_bytes(include_str!("user_timing.js")),
+        None,
+        ctx,
+    )?
+    .evaluate(ctx)?;
     // `f(...a)` is a bytecode call: the callback runs inside the budgeted evaluation of the
     // script that calls the trampoline, not on Boa's synchronous native path.
     let maker = Script::parse(
