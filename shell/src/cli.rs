@@ -28,10 +28,11 @@ Options:
                   follows RFC 9111 as a private cache; reload revalidates; at most 8 MiB
                   per response and 64 MiB in total; nothing is written to disk)
   --enable-javascript
-                  Run inline classic <script> elements while the page loads (off by default;
-                  console messages and script errors are printed to stderr). Needs --png: the
-                  page loads on a thread with a 256 MiB stack, which a window cannot use. Not a
-                  security boundary: scripts run in this process, so use it on trusted pages
+                  Run scripts on a dedicated 256 MiB stack (off by default).
+                  Console messages and errors go to stderr. Use trusted pages only.
+  --wait <ms>     With --enable-javascript and --png, wait up to this many
+                  milliseconds for timers, frames and pending loads. By default
+                  process only work already due before taking the snapshot.
   --system-fonts  Match font-family names against the system's fonts (output then
                   depends on the machine; the default uses only the bundled fonts)
   --bench [N]     Time parse/style/layout/paint/raster on a generated page of N
@@ -64,8 +65,9 @@ pub struct Options {
     pub events: bool,
     /// `--system-fonts`: also use the operating system's fonts.
     pub system_fonts: bool,
-    /// `--enable-javascript`: `EngineConfig::scripting` (headless runs only).
+    /// `--enable-javascript`: `EngineConfig::scripting`.
     pub enable_javascript: bool,
+    pub wait_ms: Option<u32>,
     /// `--allow-network`: give the view an `HttpFetcher`.
     pub allow_network: bool,
     /// `--cookies`: the `HttpFetcher` gets an in-memory cookie jar (needs `--allow-network`).
@@ -104,6 +106,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     let (mut full_page, mut events, mut window) = (false, false, false);
     let mut system_fonts = false;
     let mut enable_javascript = false;
+    let mut wait_ms = None;
     let mut allow_network = false;
     let mut cookies = false;
     let mut no_cache = false;
@@ -126,6 +129,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             "--events" => events = true,
             "--system-fonts" => system_fonts = true,
             "--enable-javascript" => enable_javascript = true,
+            "--wait" => wait_ms = Some(number(value(&mut it, "--wait")?, "--wait")?),
             "--allow-network" => allow_network = true,
             "--cookies" => cookies = true,
             "--no-cache" => no_cache = true,
@@ -202,12 +206,8 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     } else if bench_iterations.is_some() {
         return Err("--bench-iterations needs --bench".into());
     }
-    if enable_javascript && png.is_none() {
-        return Err(
-            "--enable-javascript needs --png: a window runs on the main thread, whose stack is \
-             too small for the script engine"
-                .into(),
-        );
+    if wait_ms.is_some() && (!enable_javascript || png.is_none()) {
+        return Err("--wait needs --enable-javascript and --png".into());
     }
     if enable_javascript && (bench.is_some() || timings.is_some()) {
         return Err("--enable-javascript cannot be combined with --bench or --timings".into());
@@ -261,6 +261,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         events,
         system_fonts,
         enable_javascript,
+        wait_ms,
         allow_network,
         cookies,
         no_cache,
@@ -315,7 +316,7 @@ mod tests {
     }
 
     #[test]
-    fn enable_javascript_flag_is_opt_in_and_needs_png() {
+    fn enable_javascript_is_opt_in_and_only_snapshots_have_a_wait_limit() {
         let Command::Run(o) = parse(&args(&["a.html"])).unwrap() else {
             panic!()
         };
@@ -326,8 +327,10 @@ mod tests {
             panic!()
         };
         assert!(o.enable_javascript);
-        assert!(parse(&args(&["--enable-javascript", "a.html"])).is_err());
-        assert!(parse(&args(&["--enable-javascript", "--window", "a.html"])).is_err());
+        assert!(parse(&args(&["--enable-javascript", "a.html"])).is_ok());
+        assert!(parse(&args(&["--enable-javascript", "--window", "a.html"])).is_ok());
+        assert!(parse(&args(&["--enable-javascript", "--wait", "5", "a.html"])).is_err());
+        assert!(parse(&args(&["--png", "a.png", "--wait", "5", "a.html"])).is_err());
         assert!(parse(&args(&["--enable-javascript", "--bench"])).is_err());
     }
 

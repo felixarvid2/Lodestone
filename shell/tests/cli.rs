@@ -350,8 +350,74 @@ fn enable_javascript_runs_inline_scripts_and_prints_console_output() {
 }
 
 #[test]
-fn enable_javascript_needs_a_headless_run() {
-    let out = shell(&["--enable-javascript", &fixture()]);
-    assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("--png"));
+fn wait_requires_a_scripted_snapshot_and_a_valid_limit() {
+    for args in [
+        vec!["--enable-javascript", "--wait", "1", "--window"],
+        vec!["--wait", "10", "--png", "ignored.png"],
+        vec![
+            "--enable-javascript",
+            "--wait",
+            "-1",
+            "--png",
+            "ignored.png",
+        ],
+    ] {
+        let out = shell(&args);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("--wait"));
+    }
+}
+
+fn script_snapshot(name: &str, html: &str, extra: &[&str]) -> (String, Vec<u8>) {
+    let png = temp_png(name);
+    let path = png.with_extension("html");
+    std::fs::write(&path, html).unwrap();
+    let mut args = vec![
+        "--enable-javascript",
+        "--png",
+        png.to_str().unwrap(),
+        path.to_str().unwrap(),
+        "--width",
+        "20",
+        "--height",
+        "20",
+    ];
+    args.extend_from_slice(extra);
+    let out = shell(&args);
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{stderr}");
+    let bytes = std::fs::read(&png).unwrap();
+    let _ = std::fs::remove_file(png);
+    let _ = std::fs::remove_file(path);
+    (stderr, bytes)
+}
+
+#[test]
+fn a_delayed_timer_and_animation_frame_paint_without_input() {
+    let html = r#"<body style="margin:0;background:red"><script>
+        setTimeout(()=>requestAnimationFrame(()=>{
+            document.body.style.background='blue';
+            console.log('frame ready');
+        }),25);
+    </script>"#;
+    let (logs, actual) = script_snapshot("frame", html, &["--wait", "2000"]);
+    let (_, expected) = script_snapshot("blue", r#"<body style="margin:0;background:blue">"#, &[]);
+    assert!(logs.contains("console.log: frame ready"), "{logs}");
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn snapshot_does_not_wait_for_future_work_by_default_or_past_its_limit() {
+    for (name, options) in [("due", &[][..]), ("bounded", &["--wait", "30"][..])] {
+        let (logs, _) = script_snapshot(
+            name,
+            r#"<script>
+            setTimeout(()=>console.log('due'),0);
+            setTimeout(()=>console.log('late'),60000);
+        </script>"#,
+            options,
+        );
+        assert!(logs.contains("console.log: due"), "{logs}");
+        assert!(!logs.contains("late"), "{logs}");
+    }
 }
