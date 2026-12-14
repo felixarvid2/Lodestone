@@ -1503,7 +1503,7 @@ impl Builder<'_> {
                 || b.node != Some(el)
                 || !SharedStyle::ptr_eq(&b.style, cs)
                 || (b.kind == BoxKind::InlineBlock) != (cs.display == Display::InlineBlock)
-                || !self.plain_block(el, cs, el == c)
+                || !self.plain_block(el, cs, el == c, matches!(b.content, BoxContent::Inline(_)))
             {
                 return Err(el);
             }
@@ -1666,10 +1666,16 @@ impl Builder<'_> {
         // elements around its text, the depth `collect` gets for it, its children not yet
         // walked, whether it has an inline box). A block's text has opacity 1 and no box.
         let mut cur = (el, cs, 1.0f32, depth, kids, false);
+        // A plain container (whose runs these are) has no `::before`.
+        if !self.same_generated(el, PseudoElement::Before, 1.0, &mut items) {
+            return None;
+        }
         // `open` holds the inline elements around `cur` (allocated once per kept subtree).
         loop {
             let Some(ch) = cur.4.next() else {
-                if cur.5 && !matches!(items.next(), Some(InlineItem::Close)) {
+                if !self.same_generated(cur.0, PseudoElement::After, cur.2, &mut items)
+                    || (cur.5 && !matches!(items.next(), Some(InlineItem::Close)))
+                {
                     return None;
                 }
                 match open.pop() {
@@ -1757,6 +1763,9 @@ impl Builder<'_> {
                             _ => return None,
                         }
                     }
+                    if !self.same_generated(ch, PseudoElement::Before, alpha, &mut items) {
+                        return None;
+                    }
                     let inner = (ch, ccs, alpha, cur.3 + 1, self.doc.children(ch), boxed);
                     open.push(std::mem::replace(&mut cur, inner));
                 }
@@ -1797,15 +1806,65 @@ impl Builder<'_> {
             && cs.counter_reset.is_empty()
             && cs.counter_increment.is_empty()
             && cs.counter_set.is_empty()
-            && self
-                .styles
-                .pseudo_shared(ch, PseudoElement::Before)
-                .is_none()
-            && self
-                .styles
-                .pseudo_shared(ch, PseudoElement::After)
-                .is_none()
             && self.styles.first_line(ch).is_none()
+    }
+
+    /// Whether the next items of a kept block's inline content (taken from `items`) are the
+    /// items [`Builder::generated`] pushes for the `which` pseudo-element of `el`, whose inline
+    /// content has opacity `alpha`: none when it generates nothing, else (as far as the check
+    /// goes) an inline text run of strings only, the content that reads no counter, quote or
+    /// attribute (`attr()` reads the element, not its style), with no counter properties of
+    /// its own, no inline box and no first-line style: one text item of the element, with the
+    /// style derived from the pseudo-element's style allocation and the text the strings make.
+    fn same_generated(
+        &self,
+        el: NodeId,
+        which: PseudoElement,
+        alpha: f32,
+        items: &mut std::slice::IterMut<'_, InlineItem>,
+    ) -> bool {
+        let Some(ps) = self.styles.pseudo_shared(el, which) else {
+            return true;
+        };
+        let Some(content) = ps.content.as_ref() else {
+            return true;
+        };
+        if ps.display == Display::None || self.doc.element(el).is_some_and(|e| e.name == "br") {
+            return true;
+        }
+        if ps.display != Display::Inline
+            || has_inline_box(ps)
+            || !ps.counter_reset.is_empty()
+            || !ps.counter_increment.is_empty()
+            || !ps.counter_set.is_empty()
+            || self.styles.first_line_pseudo(el, which).is_some()
+            || !content
+                .iter()
+                .all(|i| matches!(i, lode_css::ContentItem::Text(_)))
+        {
+            return false;
+        }
+        // Strings only: the text does not depend on the counter or quote state.
+        let text = self
+            .counters
+            .borrow_mut()
+            .render(content, &ps.quotes, |_| None);
+        if text.is_empty() {
+            return true;
+        }
+        let a = alpha * ps.opacity.clamp(0.0, 1.0);
+        matches!(
+            items.next(),
+            Some(InlineItem::Text {
+                node,
+                style,
+                generated: Some(g),
+                first_line: None,
+            }) if *node == el
+                && style.opacity.to_bits() == a.to_bits()
+                && style.origin().is_some_and(|o| SharedStyle::ptr_eq(o, ps))
+                && **g == *text
+        )
     }
 
     /// Whether `el` (with style `cs`) generates a plain block's box: an HTML `block` or
@@ -1814,7 +1873,7 @@ impl Builder<'_> {
     /// element is none of these, whatever its attributes), with no `::before`, `::after`,
     /// `::first-letter` or `::first-line` style. Below the root of a kept subtree, also in flow
     /// and no counter change: no counter properties and not `li`, `ol`, `ul` or `menu`.
-    fn plain_block(&self, el: NodeId, cs: &SharedStyle, root: bool) -> bool {
+    fn plain_block(&self, el: NodeId, cs: &SharedStyle, root: bool, inline: bool) -> bool {
         let Some(e) = self.doc.element(el) else {
             return false;
         };
@@ -1839,14 +1898,15 @@ impl Builder<'_> {
                     && cs.counter_increment.is_empty()
                     && cs.counter_set.is_empty()
                     && !matches!(e.name.as_str(), "li" | "ol" | "ul" | "menu")))
-            && self
-                .styles
-                .pseudo_shared(el, PseudoElement::Before)
-                .is_none()
-            && self
-                .styles
-                .pseudo_shared(el, PseudoElement::After)
-                .is_none()
+            && (inline
+                || (self
+                    .styles
+                    .pseudo_shared(el, PseudoElement::Before)
+                    .is_none()
+                    && self
+                        .styles
+                        .pseudo_shared(el, PseudoElement::After)
+                        .is_none()))
             && !self.styles.has_first_letter(el)
             && !self.styles.has_first_line(el)
             && self.styles.first_line(el).is_none();

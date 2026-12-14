@@ -3,20 +3,29 @@
 //! After a layout pass with block reuse ([`crate::LayoutCache::with_block_reuse`]), the box tree
 //! is not dropped: its plain inline blocks (a block box whose content is only the inline items of
 //! its element's text children and plain inline descendants: text, the inline boxes of elements
-//! such as `<a>`, `<em>` or `<code>`, and the line breaks of `<br>`) and its plain containers (a block box whose
-//! content is only the boxes of plain blocks, one per element child) are kept by element
+//! such as `<a>`, `<em>` or `<code>`, the line breaks of `<br>`, the text of `::before` and
+//! `::after` whose `content` is strings, and the atomic boxes of `inline-block` elements that
+//! are plain blocks themselves, with their subtrees) and its plain containers (a block box whose
+//! content is only the boxes of plain blocks, one per element child, and the anonymous blocks
+//! around the runs of inline content between them) are kept by element
 //! ([`Store::keep`]), a container with its whole subtree, and the next box generation takes such
 //! a box instead of generating it again ([`crate::box_gen`], `Builder::reused`).
 //!
 //! A kept box is used only where generating it again would give the same box, field for field
 //! except the tree-order keys (which are set anew on every box of the subtree). For every element
 //! of the subtree, box generation checks what generating it reads: the element has the same style
-//! allocation; it has no `::before`, `::after`, `::first-letter` or `::first-line` style and is
-//! not a replaced element, form control or closed `details` (the checks box generation itself
+//! allocation; it has no `::first-letter` or `::first-line` style (a container no `::before` or
+//! `::after` either; an inline block's are checked below) and is not a replaced element, form control or closed `details` (the checks box generation itself
 //! makes for these); a container's element children that generate boxes are the elements of its
 //! child boxes in the same order, and its text children are all collapsible white space under a
 //! style that collapses and wraps it (which is what makes such text generate nothing between
-//! blocks; the text itself is checked, since it changes without a new node). An inline block's
+//! blocks; the text itself is checked, since it changes without a new node), except for the runs
+//! of inline content between block children that have an anonymous block: such a run is walked
+//! as an inline block's items are (below), up to the next child that is a block, its items must
+//! still not be blank (a blank run gets no anonymous block; text changes without a new node), and
+//! the anonymous block's style is compared by value with the one made from the container's
+//! style (it has no provenance). A container with `::before` or `::after` is not kept. An inline
+//! block's
 //! items are walked against its DOM subtree as `collect` would push them (`Builder::
 //! same_inline_content`): each text child (of the block or of an inline descendant) is the next
 //! text item, whose style was derived from its parent's current style allocation with the
@@ -28,14 +37,25 @@
 //! `clear`), or an HTML `inline` element that is not `<br>`, a replaced element, form control or
 //! `details`, with no `::before` or `::after` style and in no first-line context, whose `Open`
 //! and `Close` items are there exactly when it gets an inline box now (with its style allocation
-//! and opacity); no item is left over. Below the subtree's
+//! and opacity), or an HTML `inline-block` element whose atomic item has the `wrap` of its
+//! parent's style and a box whose style is the element's allocation (the opacity of the inline
+//! elements around it is 1, so `atomic` writes none), the box then checked as a kept block of
+//! its own (its intrinsic sizes, memoised by the last layout, are dropped). Before and after the
+//! children of the block and of each inline element, the items of its `::before` and `::after`
+//! are checked (`Builder::same_generated`): none when it generates nothing, else a
+//! `display: inline` pseudo-element without an inline box, counter properties or first-line
+//! style whose `content` is strings only (no `counter()`, quote or `attr()`, so its text does
+//! not depend on the counter, quote or attribute state), one text item with the style derived
+//! from the pseudo-element's allocation and the text the strings make. No item is left over.
+//! Below the subtree's
 //! root, the elements (inline ones included) also have no counter properties, are not `li`,
 //! `ol`, `ul` or `menu` (which reset, set or increment `list-item` implicitly) and are not list
 //! items (their style is `block`, `flow-root` or `inline`): skipping their generation skips no
 //! counter change (the root's own counter properties are applied before it is taken, as for a
-//! generated box). Such a subtree touches no quote state (no generated content), no image, no
-//! `<use>` reference (HTML elements only), no table fix-up, run-in, atomic inline or out-of-flow
-//! box (its boxes are all `block` or `flow-root`, in flow, and its inline elements `inline`), and
+//! generated box). Such a subtree touches no quote state (generated content of strings only), no
+//! image, no `<use>` reference (HTML elements only), no table fix-up, run-in, replaced or form
+//! control atomic inline or out-of-flow box (its boxes are all `block`, `flow-root` or
+//! `inline-block`, in flow, and its inline elements `inline`), and
 //! generating it again would apply no `::first-letter` or `::first-line` of its own; the nesting
 //! depth is checked against [`crate::box_gen::MAX_DEPTH`] for every element. So skipping its
 //! generation changes nothing else. Builds with debug assertions generate every reused box again
@@ -46,8 +66,11 @@
 //! propagation): its style is still the element's allocation (a write to a shared style copies it
 //! first), its text item styles are still derived (a write clears the derivation), its inline
 //! boxes are not markers and have no first-line style, it has no extra data, and a container's
-//! child boxes are all element boxes (a run-in adds an anonymous one). No kept box holds a
-//! memoised layout value (no atomic inline).
+//! child boxes are element boxes or anonymous blocks around inline content (box generation
+//! accepts an anonymous block only where the walk matches it to a run of the DOM, which rejects
+//! the one a run-in adds). The only memoised layout value of a kept box, an atomic inline's
+//! intrinsic sizes, is dropped when the box is taken. An `inline-block`'s box is kept only with
+//! its block, never as an entry of its own.
 //!
 //! A container whose check fails is not dropped: its child boxes that are not on the way to the
 //! element that failed are put back in the store, each to be taken (and checked) on its own.
@@ -216,9 +239,11 @@ impl Store {
         unwritten(b, styles)?;
         match &b.content {
             // Items nothing wrote to: text items with the style derived for them (a write clears
-            // the derivation), no generated text and no first-line style, inline boxes of
-            // elements that are not markers and have no first-line style. Box generation checks
-            // every field of every item against the document when it takes the box.
+            // the derivation; the text of a node or generated text) and no first-line style,
+            // inline boxes of elements that are not markers and have no first-line style, and
+            // inline-blocks kept whole. Box generation checks every field of every item against
+            // the document when it takes the box (generated text only where the pseudo-element's
+            // content is strings).
             BoxContent::Inline(items) => self.inline_size(items),
             BoxContent::Blocks(v) => {
                 if v.is_empty() {
@@ -263,9 +288,9 @@ impl Store {
         let mut n = 1u32;
         for i in items {
             match i {
+                // The text of a text node or of a `::before` / `::after`.
                 InlineItem::Text {
                     style,
-                    generated: None,
                     first_line: None,
                     ..
                 } if style.origin().is_some() => {}

@@ -663,3 +663,149 @@ fn changed_anonymous_blocks_are_not_reused() {
         assert_eq!(reused(&d, &cache), after, "{what}");
     }
 }
+
+/// A `::before` or `::after` style with `content: <items>`.
+fn generated(items: Vec<lode_css::ContentItem>) -> ComputedStyle {
+    let mut s = inline();
+    s.content = Some(std::sync::Arc::from(items));
+    s
+}
+
+fn string(t: &str) -> lode_css::ContentItem {
+    lode_css::ContentItem::Text(t.into())
+}
+
+/// A body of a paragraph `a <em>b</em> c` with a `::before` of strings and an `em` with an
+/// `::after` of a string, and a second paragraph: (the paragraph, the `em`).
+fn a_paragraph_with_generated_text(d: &mut Doc) -> [NodeId; 2] {
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", block());
+    d.text(p, "a ");
+    let em = d.el(p, "em", inline());
+    d.text(em, "b");
+    d.text(p, " c");
+    d.styles.set_pseudo(
+        p,
+        PseudoElement::Before,
+        generated(vec![string("Note"), string(": ")]),
+    );
+    d.styles
+        .set_pseudo(em, PseudoElement::After, generated(vec![string(" (e)")]));
+    let other = d.el(body, "p", block());
+    d.text(other, "other");
+    [p, em]
+}
+
+#[test]
+fn blocks_with_generated_strings_are_kept_whole() {
+    let mut d = Doc::new();
+    let [_, em] = a_paragraph_with_generated_text(&mut d);
+    let cache = LayoutCache::with_block_reuse();
+    assert_eq!(reused(&d, &cache), 0);
+    // The body and both paragraphs.
+    assert_eq!(reused(&d, &cache), 3);
+    let t = d.doc.children(em).next().unwrap();
+    assert!(d.doc.set_text(t, "more words"));
+    assert_eq!(reused(&d, &cache), 3);
+    // An empty string generates nothing.
+    d.styles
+        .set_pseudo(em, PseudoElement::After, generated(vec![string("")]));
+    assert_eq!(reused(&d, &cache), 1);
+    assert_eq!(reused(&d, &cache), 3);
+}
+
+/// Edits of the generated content of the first paragraph, or of what it reads: it is generated
+/// again.
+#[test]
+fn changed_generated_content_is_not_reused() {
+    type Edit = fn(&mut Doc, [NodeId; 2]);
+    let edits: [(&str, Edit); 6] = [
+        ("a changed content string", |d, [p, _]| {
+            d.styles.set_pseudo(
+                p,
+                PseudoElement::Before,
+                generated(vec![string("Note"), string("! ")]),
+            );
+        }),
+        ("a changed string on an inline element", |d, [_, em]| {
+            d.styles
+                .set_pseudo(em, PseudoElement::After, generated(vec![string(" (f)")]));
+        }),
+        ("a new ::after", |d, [p, _]| {
+            d.styles
+                .set_pseudo(p, PseudoElement::After, generated(vec![string(" end")]));
+        }),
+        ("a counter property on the pseudo-element", |d, [p, _]| {
+            let mut s = generated(vec![string("Note: ")]);
+            s.counter_increment = vec![lode_css::CounterOp {
+                name: "n".into(),
+                value: 1,
+            }];
+            d.styles.set_pseudo(p, PseudoElement::Before, s);
+        }),
+        ("display: block", |d, [_, em]| {
+            let mut s = generated(vec![string(" (e)")]);
+            s.display = Display::Block;
+            d.styles.set_pseudo(em, PseudoElement::After, s);
+        }),
+        ("an inline box", |d, [p, _]| {
+            let mut s = generated(vec![string("Note: ")]);
+            s.background_color = Color::rgb(200, 200, 200);
+            d.styles.set_pseudo(p, PseudoElement::Before, s);
+        }),
+    ];
+    for (what, edit) in edits {
+        let mut d = Doc::new();
+        let nodes = a_paragraph_with_generated_text(&mut d);
+        let cache = LayoutCache::with_block_reuse();
+        reused(&d, &cache);
+        assert_eq!(reused(&d, &cache), 3, "{what}");
+        edit(&mut d, nodes);
+        // Only the second paragraph: the body fails on its way to the first one.
+        assert_eq!(reused(&d, &cache), 1, "{what}");
+    }
+}
+
+/// Generated content that reads counters, quotes or attributes is never kept: a counter that
+/// changes before the block changes its text without a change to the block.
+#[test]
+fn generated_content_that_reads_counters_or_attributes_is_not_kept() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let first = d.el(body, "p", block());
+    d.text(first, "first");
+    let p = d.el(body, "p", block());
+    d.text(p, "a");
+    d.styles.set_pseudo(
+        p,
+        PseudoElement::Before,
+        generated(vec![lode_css::ContentItem::Counter {
+            name: "n".into(),
+            style: lode_css::ListStyleType::Decimal,
+        }]),
+    );
+    let q = d.el(body, "p", block());
+    d.text(q, "b");
+    d.styles.set_pseudo(
+        q,
+        PseudoElement::After,
+        generated(vec![lode_css::ContentItem::Attr("title".into())]),
+    );
+    let cache = LayoutCache::with_block_reuse();
+    reused(&d, &cache);
+    // The first paragraph only.
+    assert_eq!(reused(&d, &cache), 1);
+    // The counter changes before the paragraph that shows it.
+    d.styles.set(
+        first,
+        ComputedStyle {
+            counter_increment: vec![lode_css::CounterOp {
+                name: "n".into(),
+                value: 3,
+            }],
+            ..block()
+        },
+    );
+    assert_eq!(reused(&d, &cache), 0);
+    assert_eq!(reused(&d, &cache), 1);
+}
