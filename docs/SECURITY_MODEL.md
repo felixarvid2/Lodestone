@@ -1114,8 +1114,10 @@ gets nothing dispatched and cannot cancel default actions. Dispatching needs the
 script lease (`View::run_in_page` takes the page while a page script runs), so input never runs a
 frame listener inside another context's script; each input is one event (two for a release that
 clicks) in one context, under that context's own per-task deadline, like the page's own input.
-The press and its `click` must be in the same document (the press records the iframe path) and a
-node that is gone ends the dispatch. Frame link activation after a `click` goes through the frame
+The press and its `click` must be in the same document (the press records the iframe path), and
+while a button is down only the document that got the `mousedown` receives `mousemove` and the
+`mouseup`, so a press in one document dragged or released over another tells that one nothing
+(not even a `buttons` bit); a node that is gone ends the dispatch. Frame link activation after a `click` goes through the frame
 navigation rules (a frame navigates itself or a named frame, `_top` goes through the delegate as
 a page link click), never a script navigation. Descending into frames for hit testing and
 dispatch follows the frame document tree, which `MAX_FRAME_DEPTH` (8) bounds.
