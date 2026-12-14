@@ -2306,7 +2306,7 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   context (O(1) swap, restored by a guard); `console` and `ScriptError` as `ViewEvent`s; CSP
   `script-src` for inline scripts; a loop-limit, deadline or microtask-cap stop ends scripting for
   the page; caps per page (1000 scripts, 4 MiB source, 5 s, 1000 console events, 4 KiB messages);
-  `lode-shell --enable-javascript` (headless, 256 MiB thread). External scripts are covered below.
+  `lode-shell --enable-javascript` (window and PNG, 256 MiB thread). External scripts are covered below.
   Module, iframe and XHTML scripts are separate items.
 - [x] (claude session) (tag: js-scripts) External classic scripts: fetch `<script src>` through the
   `Fetcher` with CSP `script-src` (`'self'`, hosts, nonces, hashes, `'unsafe-inline'`,
@@ -2359,7 +2359,7 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `queueMicrotask`, `performance.now()` / `timeOrigin` (100 us), unhandled rejections as
   `ScriptError`; a runaway task ends scripting for the page; timers, frames and listeners run
   through the page lease. Not done: string timer handlers, `unhandledrejection` events,
-  background throttling, `lode-shell` waking for `next_wakeup`.
+  background throttling.
 - [x] (claude session) (tag: js-core) CSSOM basics: `getComputedStyle`, `getBoundingClientRect`, and
   forced style and layout flushes when script reads style or geometry after a mutation (the hook
   that the geometry bindings of part 19 use). Tests against layout results.
@@ -2511,7 +2511,7 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
   `padding`, `border`, `background`, `font`, `flex`, `grid`, ...) serialized from their longhands.
   A unit test per property and a `getComputedStyle` test in `crates/lodestone/tests/cssom.rs`;
   update the "not serialized" lists in `docs/features.toml` and `docs/design/JS_GATE.md`.
-- [ ] (after: js-core) `lode-shell` with `--enable-javascript`: sleep until
+- [x] (after: js-core) `lode-shell` with `--enable-javascript`: sleep until
   `PumpStatus::next_wakeup` instead of pumping only on input, so timers and animation frames run
   on their own (headless `--png` mode: pump until no work is due or a `--wait <ms>` limit, then
   render). Tests in `shell/tests`.
