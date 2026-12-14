@@ -21,8 +21,42 @@
 //! button or checkbox activates it without a `click` event: documented gaps. `keydown` carries the
 //! `key` and `code` of the [`Key`] (a character key as itself, `KeyA` / `Digit1` style codes for
 //! ASCII letters and digits, empty otherwise); modifiers come from the event's [`Modifiers`].
-//! Input inside an `<iframe>` dispatches nothing yet, even when the frame runs scripts (see the
-//! `frame_script` module).
+//!
+//! # Input inside an `<iframe>`
+//!
+//! A point inside the content box of an `<iframe>` (border and padding excluded) belongs to the
+//! innermost frame document under it (Pointer Events sets the target to "the object returned by
+//! hit test" and leaves hit testing undefined; browsers hit test into the frame's document, and
+//! that is what is done here): `mousemove`, `mousedown`,
+//! `mouseup` and `click` go to the element under the point in that document, dispatched in
+//! that document's own script context (see the `frame_script` module), and the page (and every
+//! enclosing frame) sees nothing of them; the `<iframe>` element gets no event either. A point
+//! in a frame that is over no box goes to the frame's root element. `clientX` / `clientY` are
+//! in the frame's viewport: from the top-left of its content box, the frame's own scroll not
+//! added, through every level of nesting (CSSOM View, "Extensions to the `MouseEvent`
+//! Interface": relative to the origin of the viewport, the frame's own for an event in its
+//! document). `screenX` / `screenY` are the same values, a deliberate deviation: the embedder
+//! gives no screen position, and a frame learns nothing of where it sits in the page. `click`
+//! needs the press and the release in the same document; it then goes to their nearest common
+//! inclusive ancestor there (Pointer Events, "`click`, `auxclick`, and `contextmenu`").
+//!
+//! The pointer press focuses inside the frame (see the `keyboard` module) and `blur` / `focus`
+//! go to the context of the document that lost or got the focus; `relatedTarget` is set only
+//! when both are in the same document. Key events go to the focused element of the focused
+//! frame document, else to the `<body>` (or root element) of the frame document a press inside
+//! it focused (the scroll keys then still act on the page: a documented gap). A canceled
+//! `mousedown` in a frame keeps the press from moving focus or selecting, a canceled `click`
+//! keeps a frame link from being followed (Enter on a focused frame link dispatches the `click`
+//! too), and a canceled `keydown` keeps the key's scrolling or link activation from happening.
+//!
+//! A frame document that runs no scripts (scripting off, `sandbox` without `allow-scripts`,
+//! past `frame_script::MAX_SCRIPTED_FRAMES`, its scripts not started yet or ended for a
+//! runaway) gets nothing dispatched and cancels nothing; its default actions run. Dispatching
+//! needs the page out of the page lease, so input can never run a frame's listener inside
+//! another context's script; it is bounded like the page's (one event per input, the frame
+//! context's own per-document script time limit). Not done in frames: form controls (no
+//! toggling or editing there at all), `PointerEvent`s and `wheel` events (the page has none
+//! either), and Tab into a frame document that has no focusable element.
 //!
 //! Everything here is a no-op, one `Option` check, for a page without a script host (scripting
 //! off, XHTML, or no script and no `on*` attribute). After a dispatch the page's document may have
@@ -107,7 +141,60 @@ fn key_names(key: Key) -> (String, String) {
     }
 }
 
+/// A keyboard event of type `keydown` or `keyup` for `key`.
+fn key_event(key: Key, modifiers: Modifiers, pressed: bool) -> HostEvent {
+    let (name, code) = key_names(key);
+    HostEvent {
+        kind: HostEventKind::Keyboard,
+        key: name,
+        code,
+        ctrl: modifiers.ctrl,
+        shift: modifiers.shift,
+        alt: modifiers.alt,
+        meta: modifiers.meta,
+        ..HostEvent::new(if pressed { "keydown" } else { "keyup" }, true, pressed)
+    }
+}
+
+/// A focused element: the iframes from the page down to its document (empty for the page)
+/// and the element.
+pub(crate) type FocusPosition = (Vec<NodeId>, NodeId);
+
 impl View {
+    /// Dispatches `event` at `target` in the frame document at `path` (the iframes from the
+    /// page down) and returns whether it was **not** canceled. A frame that runs no scripts
+    /// runs nothing and cancels nothing. Queues what the listeners reported and schedules the
+    /// rendering update of what they changed.
+    pub(crate) fn frame_dispatch(
+        &mut self,
+        path: &[NodeId],
+        target: HostTarget,
+        event: &HostEvent,
+    ) -> bool {
+        use crate::frame_script::Delivery;
+        let Some(page) = self.page.as_mut() else {
+            return true;
+        };
+        let Some((
+            Delivery::Done {
+                allowed,
+                mutated,
+                events,
+            },
+            url,
+        )) = page.subframes.dispatch(path, target, event)
+        else {
+            return true;
+        };
+        page.frames_stale |= mutated;
+        self.frame_events(events.into_iter().map(|e| (url.clone(), e)).collect());
+        if mutated {
+            self.wake();
+            self.invalidate_frame();
+        }
+        allowed
+    }
+
     /// Dispatches `event` at `target` of the page and returns whether it was **not** canceled.
     /// Queues what listeners reported and wakes the view when they left DOM changes.
     pub(crate) fn dom_dispatch(&mut self, target: HostTarget, event: &HostEvent) -> bool {
@@ -132,7 +219,7 @@ impl View {
         self.page.as_ref().is_some_and(|p| p.script.is_some())
     }
 
-    /// A mouse event of type `ty` at the element `node`.
+    /// A mouse event of type `ty` at the element `node` of the page.
     pub(crate) fn dom_mouse(
         &mut self,
         ty: &str,
@@ -141,7 +228,21 @@ impl View {
         button: PointerButton,
         modifiers: Modifiers,
     ) -> bool {
-        if !self.dom_listening() {
+        self.dom_mouse_at(&[], ty, node, point, button, modifiers)
+    }
+
+    /// A mouse event of type `ty` at the element `node` of the document at `path` (empty for
+    /// the page), with `point` in that document's viewport.
+    pub(crate) fn dom_mouse_at(
+        &mut self,
+        path: &[NodeId],
+        ty: &str,
+        node: NodeId,
+        point: (f32, f32),
+        button: PointerButton,
+        modifiers: Modifiers,
+    ) -> bool {
+        if path.is_empty() && !self.dom_listening() {
             return true;
         }
         let held = match ty {
@@ -155,23 +256,46 @@ impl View {
             i32::try_from(self.click_count()).unwrap_or(1)
         };
         let event = mouse_event(ty, point, button, held, modifiers, detail);
-        self.dom_dispatch(HostTarget::Node(node), &event)
+        if path.is_empty() {
+            self.dom_dispatch(HostTarget::Node(node), &event)
+        } else {
+            self.frame_dispatch(path, HostTarget::Node(node), &event)
+        }
     }
 
-    /// The `click` of a primary release at `up` after a press at `down`: at the element both
-    /// share (the closest common ancestor when they differ). `true` when not canceled; a release
-    /// without a recorded press is a click nobody sees (and not canceled).
+    /// The `click` of a primary release at `up` of the document at `path` (empty for the page)
+    /// after a press at `down`: at the element both share (the closest common ancestor when
+    /// they differ). `true` when not canceled; a release without a recorded press, or with the
+    /// press in another document, is a click nobody sees (and not canceled).
     pub(crate) fn dom_click(
         &mut self,
-        down: Option<NodeId>,
+        down: Option<FocusPosition>,
+        path: &[NodeId],
         up: NodeId,
         point: (f32, f32),
         modifiers: Modifiers,
     ) -> bool {
+        let Some((down_path, down)) = down else {
+            return true;
+        };
+        if down_path != path {
+            return true;
+        }
+        if !path.is_empty() {
+            let target = self
+                .page
+                .as_ref()
+                .and_then(|p| p.subframes.common_ancestor(path, down, up));
+            return match target {
+                Some(t) => {
+                    self.dom_mouse_at(path, "click", t, point, PointerButton::Primary, modifiers)
+                }
+                None => true,
+            };
+        }
         if !self.dom_listening() {
             return true;
         }
-        let Some(down) = down else { return true };
         let target = {
             let Some(page) = self.page.as_ref() else {
                 return true;
@@ -200,31 +324,29 @@ impl View {
     /// skips the key's own action). A canceled `keydown` also swallows the key's text until the
     /// `keyup`.
     pub(crate) fn dom_key(&mut self, key: Key, modifiers: Modifiers, pressed: bool) -> bool {
-        if !self.dom_listening() {
-            return true;
-        }
-        // A frame's document has the focus: it has no scripts.
-        if self
+        // A frame's document has the focus: its context gets the key, the page nothing. That is
+        // the frame's focused element, else the `<body>` of the frame a press focused.
+        let in_frame = self
             .page
             .as_ref()
-            .is_some_and(|p| p.document.focus().is_none() && p.subframes.has_focus())
-        {
+            .filter(|p| p.document.focus().is_none())
+            .and_then(|p| {
+                p.subframes.focused_position().or_else(|| {
+                    let path = p.focused_frame.as_ref()?;
+                    Some((path.clone(), p.subframes.key_root(path)?))
+                })
+            });
+        if let Some((path, node)) = in_frame {
+            let event = key_event(key, modifiers, pressed);
+            return self.frame_dispatch(&path, HostTarget::Node(node), &event);
+        }
+        if !self.dom_listening() {
             return true;
         }
         let Some(target) = self.key_target() else {
             return true;
         };
-        let (name, code) = key_names(key);
-        let event = HostEvent {
-            kind: HostEventKind::Keyboard,
-            key: name,
-            code,
-            ctrl: modifiers.ctrl,
-            shift: modifiers.shift,
-            alt: modifiers.alt,
-            meta: modifiers.meta,
-            ..HostEvent::new(if pressed { "keydown" } else { "keyup" }, true, pressed)
-        };
+        let event = key_event(key, modifiers, pressed);
         let allowed = self.dom_dispatch(HostTarget::Node(target), &event);
         if let Some(host) = self.page.as_mut().and_then(|p| p.script.as_mut()) {
             host.text_suppressed = pressed && !allowed;
@@ -240,21 +362,41 @@ impl View {
             .is_some_and(|h| h.text_suppressed)
     }
 
-    /// Focus moved from `old` to `new` in the page's document: `blur`, then `focus`.
-    pub(crate) fn dom_focus_changed(&mut self, old: Option<NodeId>, new: Option<NodeId>) {
-        if !self.dom_listening() || old == new {
+    /// Focus moved from `old` to `new`, each in the page or in a frame's document: `blur` at
+    /// the old element in its document's context, then `focus` at the new one in its own.
+    /// `relatedTarget` is the other element only when both are in the same document (a node
+    /// of another document means nothing in this one).
+    pub(crate) fn dom_focus_changed(
+        &mut self,
+        old: Option<FocusPosition>,
+        new: Option<FocusPosition>,
+    ) {
+        if old == new {
             return;
         }
+        let same_doc = matches!((&old, &new), (Some((a, _)), Some((b, _))) if a == b);
         let event = |ty: &str, related: Option<NodeId>| HostEvent {
             kind: HostEventKind::Focus,
-            related,
+            related: related.filter(|_| same_doc),
             ..HostEvent::new(ty, false, false)
         };
-        if let Some(o) = old {
-            self.dom_dispatch(HostTarget::Node(o), &event("blur", new));
+        if let Some((path, o)) = &old {
+            self.dom_event_at(path, *o, &event("blur", new.as_ref().map(|n| n.1)));
         }
-        if let Some(n) = new {
-            self.dom_dispatch(HostTarget::Node(n), &event("focus", old));
+        if let Some((path, n)) = &new {
+            self.dom_event_at(path, *n, &event("focus", old.as_ref().map(|o| o.1)));
+        }
+    }
+
+    /// Dispatches `event` at the element `node` of the document at `path` (empty for the page).
+    fn dom_event_at(&mut self, path: &[NodeId], node: NodeId, event: &HostEvent) -> bool {
+        if path.is_empty() {
+            if !self.dom_listening() {
+                return true;
+            }
+            self.dom_dispatch(HostTarget::Node(node), event)
+        } else {
+            self.frame_dispatch(path, HostTarget::Node(node), event)
         }
     }
 
