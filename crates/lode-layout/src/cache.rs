@@ -201,6 +201,14 @@ impl LayoutCache {
             .map_or(0, |blocks| blocks.borrow().hits)
     }
 
+    /// Cumulative block containers reused as a whole (with their text blocks, which
+    /// [`LayoutCache::reused_blocks`] counts too) since creation or the last clear.
+    pub fn reused_containers(&self) -> u64 {
+        self.blocks
+            .as_ref()
+            .map_or(0, |blocks| blocks.borrow().container_hits)
+    }
+
     /// Cumulative kept block boxes box generation used instead of generating them again, since
     /// creation or the last clear (see [`LayoutCache::with_block_reuse`]).
     pub fn reused_boxes(&self) -> u64 {

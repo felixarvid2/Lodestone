@@ -21,10 +21,10 @@
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 
-use lode_css::{ComputedStyle, Display, SharedStyle, TextTransform};
+use lode_css::{ColumnSpan, ComputedStyle, Display, Float, Overflow, SharedStyle, TextTransform};
 use lode_dom::{NodeData, NodeId};
 
 use crate::{
@@ -64,6 +64,9 @@ struct Entry {
     /// The lines of hits placed where one of the two hits before them was too, the latest first:
     /// handed to every hit at their `y` unchanged (see [`Placed`]).
     placed: [Option<Box<Placed>>; 2],
+    /// The lines of the latest hit or miss placed somewhere new, with that `y` (bits): a container
+    /// entry that holds these very lines makes them the entry's placed lines there ([`adopt`]).
+    fresh: Option<(u32, Weak<Vec<LineBox>>)>,
     baseline: Option<f32>,
     first_baseline: Option<f32>,
     margin_out: CollapsedMargin,
@@ -117,14 +120,28 @@ type NodeMap<V> = HashMap<NodeId, V, std::hash::BuildHasherDefault<NodeHasher>>;
 #[derive(Default)]
 pub(crate) struct Store {
     entries: NodeMap<Box<Entry>>,
+    containers: NodeMap<Box<Container>>,
     bytes: usize,
     pub(crate) hits: u64,
+    pub(crate) container_hits: u64,
 }
 
 impl Store {
     pub(crate) fn forget(&mut self, changed: &HashSet<u32>) {
         self.entries.retain(|_, entry| {
             if changed.contains(&(entry.text_id.index() as u32)) {
+                self.bytes -= entry.bytes;
+                false
+            } else {
+                true
+            }
+        });
+        self.containers.retain(|_, entry| {
+            if entry
+                .leaves
+                .iter()
+                .any(|l| changed.contains(&(l.text_id.index() as u32)))
+            {
                 self.bytes -= entry.bytes;
                 false
             } else {
@@ -144,6 +161,20 @@ impl Store {
                 false
             }
         });
+        self.containers.retain(|_, entry| {
+            if std::mem::take(&mut entry.used) {
+                true
+            } else {
+                self.bytes -= entry.bytes;
+                false
+            }
+        });
+    }
+
+    /// The number of container entries.
+    #[cfg(test)]
+    pub(crate) fn containers(&self) -> usize {
+        self.containers.len()
     }
 
     /// The block style and the text style the entry of block `id` holds.
@@ -459,6 +490,7 @@ pub(crate) fn layout<'b, T: TextSystem>(
                     ];
                 } else {
                     e.placed = [None, None];
+                    e.fresh = Some((at, share(&mut hit.layout.lines)));
                 }
             }
             if e.last_y[0] != Some(at) {
@@ -491,6 +523,7 @@ pub(crate) fn layout<'b, T: TextSystem>(
             layout: result.layout.clone(),
             last_y: [Some(y.to_bits()), None],
             placed: [None, None],
+            fresh: None,
             baseline: result.baseline,
             first_baseline: result.first_baseline,
             margin_out: result.margin_out,
@@ -502,6 +535,403 @@ pub(crate) fn layout<'b, T: TextSystem>(
         store.entries.insert(id, entry);
     }
     place(&mut result, y);
+    if let Some(e) = store.entries.get_mut(&id) {
+        e.fresh = Some((y.to_bits(), share(&mut result.layout.lines)));
+    }
+    result
+}
+
+/// Makes `lines` a shared list (moving, not copying, a list of their own) and returns a weak
+/// handle to it. A later write by the only holder takes the list back without a copy.
+fn share(lines: &mut Lines) -> Weak<Vec<LineBox>> {
+    let arc = match lines.as_shared() {
+        Some(a) => Arc::clone(a),
+        None => {
+            let a = Arc::new(std::mem::take(lines).into_vec());
+            *lines = Lines::shared(Arc::clone(&a));
+            a
+        }
+    };
+    Arc::downgrade(&arc)
+}
+
+// ---- Containers ----
+//
+// A block container whose whole subtree is plain containers and plain text blocks (see
+// [`plain_container`] and [`own_frame`]) is reused as a whole when it is laid out again at the
+// same place with the same inputs: the containing block, the incoming collapsed margin, the
+// adjoining edges and its vertical position (bits) equal the stored ones, no float is in the
+// block formatting context when it starts, and box for box its subtree has the same nodes,
+// tree-order keys, styles and kinds, and its text blocks the same text nodes, texts, text styles
+// and Greek upper-casing. Layout is a function of exactly these inputs for such a subtree, so the
+// stored result is what a fresh layout gives, bit for bit:
+//
+// - no box of the subtree is a float, a spanner, out of flow, a list item, replaced, multicolumn,
+//   a scroll container, clamped, sized by a keyword, or holds a first line, a marker or inline
+//   content other than one plain text item: nothing inside reads or writes the floats of the
+//   formatting context, the out-of-flow boxes, the intrinsic size memo, the counters or the flex,
+//   grid and inline budgets, and the result has no pending out-of-flow boxes;
+// - the margins that collapse through its top and bottom edges are inputs (`incoming`, `adjoin`)
+//   and outputs (`margin_out`, `collapsed_through`) of the stored result;
+// - its relative offset, sticky offsets, scrolling and the conversion to parent-relative
+//   coordinates are applied to the copy that is handed out, after this point;
+// - the position is part of the key, because the layout of a container computes in document
+//   coordinates: moving a stored subtree by `translate` would round differently from laying it
+//   out at the new place, and laying containers out in their own frame (as text blocks are)
+//   would change the arithmetic of every full layout. A moved container is laid out again; its
+//   text blocks are still reused.
+
+/// Most container entries.
+pub(crate) const MAX_CONTAINERS: usize = 2048;
+/// Most boxes in the subtree of one container entry (itself included).
+pub(crate) const MAX_CONTAINER_BOXES: usize = 256;
+
+/// What the layout of a text block in a container entry read besides its node, tree-order key and
+/// style, which the stored layout box holds.
+struct LeafKey {
+    text_id: NodeId,
+    text: String,
+    text_style: SharedStyle,
+    greek: bool,
+}
+
+struct Container {
+    used: bool,
+    placement: Placement,
+    y: u32,
+    /// The result in document coordinates, before the parent applies relative positioning. Its
+    /// text blocks share their lines.
+    layout: LayoutBox,
+    /// The text blocks of the subtree in pre-order.
+    leaves: Vec<LeafKey>,
+    baseline: Option<f32>,
+    first_baseline: Option<f32>,
+    margin_out: CollapsedMargin,
+    collapsed_through: bool,
+    work: usize,
+    bytes: usize,
+}
+
+fn scrolls(o: Overflow) -> bool {
+    !matches!(o, Overflow::Visible)
+}
+
+/// The children of `b` when it is a plain block container: an element's block box in normal flow
+/// holding block boxes, with none of the features that make its layout read or write state
+/// outside its subtree and inputs (see the section comment above).
+fn plain_container(b: &BoxNode) -> Option<&[BoxNode]> {
+    let BoxContent::Blocks(children) = &b.content else {
+        return None;
+    };
+    let s = &b.style;
+    (b.node.is_some()
+        && b.kind == BoxKind::Block
+        && s.display == Display::Block
+        && s.float == Float::None
+        && s.column_span == ColumnSpan::None
+        && !scrolls(s.overflow_x)
+        && !scrolls(s.overflow_y)
+        && !s.is_multicol()
+        && !s.size_keywords.any()
+        && s.effective_line_clamp().is_none()
+        && b.first_line.is_none()
+        && b.extra.is_none()
+        && b.inline_relative.is_none()
+        && b.abs.is_empty()
+        && simple(s))
+    .then_some(children.as_slice())
+}
+
+/// [`own_frame`] for a box inside a plain container: also not a float or a spanner.
+fn plain_leaf<'b, T: TextSystem>(engine: &BlockLayout<'_, T>, b: &'b BoxNode) -> Option<Leaf<'b>> {
+    (b.style.float == Float::None && b.style.column_span == ColumnSpan::None)
+        .then(|| own_frame(engine, b))
+        .flatten()
+}
+
+/// Whether `b` may be looked up or stored as a container entry: a plain container laid out where
+/// no float of the formatting context can reach it.
+pub(crate) fn container_root<T: TextSystem>(engine: &BlockLayout<'_, T>, b: &BoxNode) -> bool {
+    plain_container(b).is_some() && engine.floats.borrow().is_empty()
+}
+
+/// Walks the subtree of `b` and its layout `l` in pre-order, box by box: each pair must have the
+/// same node, tree-order key and style (a stored style equal to the box's is replaced by the box's
+/// allocation), each box must be a plain container with as many laid-out children, or a plain
+/// text block (passed to `leaf` with its layout box), and there are at most
+/// [`MAX_CONTAINER_BOXES`]. The number of boxes, or `None` when one of these fails or `leaf`
+/// returns false. Iterative.
+fn walk<'b, T: TextSystem>(
+    engine: &BlockLayout<'_, T>,
+    b: &'b BoxNode,
+    l: &mut LayoutBox,
+    mut leaf: impl FnMut(Leaf<'b>, &LayoutBox) -> bool,
+) -> Option<usize> {
+    let mut stack = vec![(b, l)];
+    let mut boxes = 0;
+    while let Some((b, l)) = stack.pop() {
+        boxes += 1;
+        if boxes > MAX_CONTAINER_BOXES
+            || b.node != l.node
+            || b.order != l.order
+            || b.style != l.style
+        {
+            return None;
+        }
+        // Equal styles from a restyle: hold the current ones (see `layout`).
+        if !SharedStyle::ptr_eq(&l.style, &b.style) {
+            l.style = b.style.clone();
+        }
+        if let Some(children) = plain_container(b) {
+            if children.len() != l.children.len() || !l.lines.is_empty() {
+                return None;
+            }
+            stack.extend(children.iter().zip(l.children.iter_mut()).rev());
+        } else if let Some(found) = plain_leaf(engine, b) {
+            if !l.children.is_empty() || !leaf(found, l) {
+                return None;
+            }
+        } else {
+            return None;
+        }
+    }
+    Some(boxes)
+}
+
+/// Marks the entries of the boxes below the root of `layout` used, so they stay for a later pass
+/// that lays this container out again: the text blocks' entries hold the parent-relative lines of
+/// the stored lines (see [`Store::relative_lines`]).
+fn keep_below(entries: &mut NodeMap<Box<Entry>>, layout: &LayoutBox, nested: &mut Vec<NodeId>) {
+    let mut stack: Vec<&LayoutBox> = layout.children.iter().collect();
+    while let Some(l) = stack.pop() {
+        let Some(id) = l.node else { continue };
+        if l.children.is_empty() {
+            if let Some(e) = entries.get_mut(&id) {
+                e.used = true;
+            }
+        } else {
+            nested.push(id);
+            stack.extend(&l.children);
+        }
+    }
+}
+
+/// On a hit of a container: the key of its text block `leaf` (laid out as `l`, whose style is
+/// already the box's) and the entry of that block hold the current style allocations when they
+/// hold equal ones (as a hit of the entry itself does, see [`layout`]).
+fn hold_current(entries: &mut NodeMap<Box<Entry>>, k: &mut LeafKey, leaf: Leaf<'_>, l: &LayoutBox) {
+    if !SharedStyle::ptr_eq(&k.text_style, leaf.text_style)
+        && !same_origin(&k.text_style, leaf.text_style)
+    {
+        k.text_style = leaf.text_style.clone();
+    }
+    if let Some(e) = entries.get_mut(&leaf.id)
+        && e.text_id == leaf.text_id
+    {
+        if !SharedStyle::ptr_eq(&e.layout.style, &l.style) && e.layout.style == l.style {
+            e.layout.style = l.style.clone();
+        }
+        if !SharedStyle::ptr_eq(&e.text_style, leaf.text_style)
+            && !same_origin(&e.text_style, leaf.text_style)
+            && e.text_style == *leaf.text_style
+        {
+            e.text_style = leaf.text_style.clone();
+        }
+    }
+}
+
+/// Makes the lines of the text blocks of `layout` shared, and those that are the fresh lines of
+/// their block's entry the entry's placed lines there (so the conversion to parent-relative
+/// coordinates is stored once for every later hit of the container).
+fn adopt(entries: &mut NodeMap<Box<Entry>>, layout: &mut LayoutBox) {
+    let mut stack: Vec<&mut LayoutBox> = layout.children.iter_mut().collect();
+    while let Some(l) = stack.pop() {
+        if !l.children.is_empty() {
+            stack.extend(l.children.iter_mut());
+            continue;
+        }
+        let weak = share(&mut l.lines);
+        let (Some(id), Some(lines)) = (l.node, l.lines.as_shared()) else {
+            continue;
+        };
+        let Some(e) = entries.get_mut(&id) else {
+            continue;
+        };
+        if e.placed
+            .iter()
+            .flatten()
+            .any(|p| Arc::ptr_eq(&p.lines, lines))
+        {
+            continue;
+        }
+        if let Some((at, fresh)) = &e.fresh
+            && Weak::ptr_eq(fresh, &weak)
+        {
+            let at = *at;
+            let latest = e.placed[0].take();
+            e.placed = [
+                Some(Box::new(Placed {
+                    y: at,
+                    lines: Arc::clone(lines),
+                    relative: None,
+                })),
+                latest,
+            ];
+            if e.last_y[0] != Some(at) {
+                e.last_y = [Some(at), e.last_y[0]];
+            }
+            e.fresh = None;
+        }
+    }
+}
+
+/// The memory a container entry is charged: every box and its style at full size, and every text
+/// block as a text block entry ([`cost`]). `None` when a text block could not be one.
+fn container_cost(layout: &LayoutBox, leaves: &[LeafKey], boxes: usize) -> Option<usize> {
+    let mut bytes = size_of::<Container>()
+        + boxes
+            * (size_of::<LayoutBox>()
+                + size_of::<ComputedStyle>()
+                + size_of::<lode_css::BackgroundLayerStyle>());
+    let mut stack = vec![layout];
+    let mut next = leaves.iter();
+    while let Some(l) = stack.pop() {
+        if l.children.is_empty() && !std::ptr::eq(l, layout) {
+            let k = next.next()?;
+            bytes = bytes.checked_add(size_of::<LeafKey>() + cost(l, &k.text, &k.text_style)?)?;
+        } else {
+            stack.extend(l.children.iter().rev());
+        }
+        if bytes > MAX_BYTES {
+            return None;
+        }
+    }
+    Some(bytes)
+}
+
+/// The layout of the plain container `b` (see [`container_root`]) at `y`: a copy of the stored one
+/// when every input is equal, else `pass()`, stored when it fits the caps.
+#[inline(never)]
+pub(crate) fn container<'b, T: TextSystem>(
+    engine: &BlockLayout<'_, T>,
+    blocks: &RefCell<Store>,
+    b: &'b BoxNode,
+    placement: Placement,
+    y: f32,
+    pass: impl FnOnce() -> Box<BlockResult<'b>>,
+) -> Box<BlockResult<'b>> {
+    let Some(id) = b.node else {
+        return pass();
+    };
+    let at = y.to_bits();
+    {
+        let mut guard = blocks.borrow_mut();
+        let store = &mut *guard;
+        let Store {
+            entries,
+            containers,
+            ..
+        } = &mut *store;
+        if let Some(e) = containers.get_mut(&id)
+            && e.placement == placement
+            && e.y == at
+            && {
+                let Container { layout, leaves, .. } = &mut **e;
+                let mut keys = leaves.iter_mut();
+                walk(engine, b, layout, |leaf, l| {
+                    let Some(k) = keys.next() else {
+                        return false;
+                    };
+                    let NodeData::Text(text) = engine.doc.data(leaf.text_id) else {
+                        return false;
+                    };
+                    let same = k.text_id == leaf.text_id
+                        && k.text == *text
+                        && k.text_style == *leaf.text_style
+                        && k.greek == greek_uppercase(engine.doc, leaf.text_id, leaf.text_style);
+                    if same {
+                        hold_current(entries, k, leaf, l);
+                    }
+                    same
+                })
+                .is_some()
+                    && keys.next().is_none()
+            }
+        {
+            engine
+                .block_layouts
+                .set(engine.block_layouts.get().saturating_add(e.work));
+            e.used = true;
+            let hit = Box::new(BlockResult {
+                layout: e.layout.clone(),
+                baseline: e.baseline,
+                first_baseline: e.first_baseline,
+                margin_out: e.margin_out,
+                collapsed_through: e.collapsed_through,
+                abs: vec![],
+            });
+            let leaves = e.leaves.len() as u64;
+            let mut nested = Vec::new();
+            keep_below(entries, &hit.layout, &mut nested);
+            for n in nested {
+                if let Some(c) = containers.get_mut(&n) {
+                    c.used = true;
+                }
+            }
+            store.hits = store.hits.saturating_add(leaves);
+            store.container_hits = store.container_hits.saturating_add(1);
+            return hit;
+        }
+        if let Some(old) = store.containers.remove(&id) {
+            store.bytes -= old.bytes;
+        }
+    }
+    // Never hold the cache borrow across a call back into layout.
+    let before = engine.block_layouts.get();
+    let mut result = pass();
+    let mut guard = blocks.borrow_mut();
+    let store = &mut *guard;
+    if store.containers.len() < MAX_CONTAINERS && result.abs.is_empty() {
+        let mut leaves = Vec::new();
+        let boxes = walk(engine, b, &mut result.layout, |leaf, _| {
+            let NodeData::Text(text) = engine.doc.data(leaf.text_id) else {
+                return false;
+            };
+            if text.len() > MAX_TEXT {
+                return false;
+            }
+            leaves.push(LeafKey {
+                text_id: leaf.text_id,
+                text: text.clone(),
+                text_style: leaf.text_style.clone(),
+                greek: greek_uppercase(engine.doc, leaf.text_id, leaf.text_style),
+            });
+            true
+        });
+        if let Some(boxes) = boxes
+            && let Some(bytes) = container_cost(&result.layout, &leaves, boxes)
+            && bytes <= MAX_BYTES - store.bytes
+        {
+            adopt(&mut store.entries, &mut result.layout);
+            store.bytes += bytes;
+            store.containers.insert(
+                id,
+                Box::new(Container {
+                    used: true,
+                    placement,
+                    y: at,
+                    layout: result.layout.clone(),
+                    leaves,
+                    baseline: result.baseline,
+                    first_baseline: result.first_baseline,
+                    margin_out: result.margin_out,
+                    collapsed_through: result.collapsed_through,
+                    work: engine.block_layouts.get() - before,
+                    bytes,
+                }),
+            );
+        }
+    }
     result
 }
 
