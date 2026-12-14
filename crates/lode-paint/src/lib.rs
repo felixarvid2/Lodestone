@@ -3219,7 +3219,8 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
         if color.is_transparent() || !positive(f.width) || !positive(d.thickness) {
             return;
         }
-        for rect in decoration_strokes(origin.x, f.width, at.y + d.y, d.thickness, d.style) {
+        let left = origin.x + d.x;
+        for rect in decoration_strokes(left, d.width, at.y + d.y, d.thickness, d.style) {
             out.push(
                 DisplayItem::Decoration {
                     kind: d.kind,
@@ -3235,9 +3236,9 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
             .decorations
             .iter()
             .map(|d| Rect {
-                x: origin.x,
+                x: origin.x + d.x,
                 y: at.y + d.y,
-                width: f.width,
+                width: d.width,
                 height: d.thickness,
             })
             .filter(|r| r.width > 0.0 && r.height > 0.0)
@@ -8963,6 +8964,8 @@ mod tests {
             kind,
             color,
             style: lode_css::TextDecorationStyle::Solid,
+            x: 0.0,
+            width: 8.0,
             y,
             thickness: 2.0,
         }

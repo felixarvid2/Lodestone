@@ -496,9 +496,9 @@ note = "inherited marks over or under each non-space, non-punctuation character 
 demo = "typography"
 
 [[category.feature]]
-name = "`text-decoration` (line, color, style, thickness)"
+name = "`text-decoration` (line, color, style, thickness), `text-decoration-skip-ink`"
 status = "supported"
-note = "Styles solid, double, dotted, dashed and wavy (squares for dots, stepped wave, capped at 512 segments per line); thickness auto, from-font, lengths, percentages"
+note = "Styles solid, double, dotted, dashed and wavy (squares for dots, stepped wave, capped at 512 segments per line); thickness auto, from-font, lengths, percentages; skip-ink auto (underlines and overlines) or all (line-throughs too) cuts a line around the outline of each glyph it crosses, none draws it whole (at most 4096 glyphs and 256 gaps per line)"
 demo = "typography"
 
 [[category.feature]]

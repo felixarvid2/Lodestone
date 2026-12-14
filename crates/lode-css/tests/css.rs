@@ -6648,6 +6648,84 @@ fn decoration_offset_comes_from_the_decorating_element() {
     );
 }
 
+// ---------- text-decoration-skip-ink ----------
+
+#[test]
+fn skip_ink_parses_computes_and_inherits() {
+    use TextDecorationSkipInk as S;
+    assert_eq!(one("color: red").text_decoration_skip_ink, S::Auto);
+    for (v, want) in [("auto", S::Auto), ("none", S::None), ("all", S::All)] {
+        assert_eq!(
+            one(&format!("text-decoration-skip-ink: {v}")).text_decoration_skip_ink,
+            want,
+            "{v}"
+        );
+    }
+    // Keywords are ASCII case-insensitive.
+    assert_eq!(
+        one("text-decoration-skip-ink: ALL").text_decoration_skip_ink,
+        S::All
+    );
+    // Invalid values drop the declaration (the earlier one stays).
+    for v in ["", "1px", "underline", "auto none", "ink", "-webkit-auto"] {
+        let s = one(&format!(
+            "text-decoration-skip-ink: none; text-decoration-skip-ink: {v}"
+        ));
+        assert_eq!(s.text_decoration_skip_ink, S::None, "{v:?}");
+    }
+    // A CSS-wide keyword sets it too.
+    for (v, want) in [("initial", S::Auto), ("inherit", S::Auto)] {
+        let s = one(&format!(
+            "text-decoration-skip-ink: none; text-decoration-skip-ink: {v}"
+        ));
+        assert_eq!(s.text_decoration_skip_ink, want, "{v}");
+    }
+    // Inherited.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "text-decoration-skip-ink: all")],
+    );
+    let inner = el(&mut d, outer, "span", &[("style", "color: red")]);
+    let own = el(
+        &mut d,
+        outer,
+        "b",
+        &[("style", "text-decoration-skip-ink: none")],
+    );
+    let s = styled_only_style(&d);
+    assert_eq!(s.get(inner).unwrap().text_decoration_skip_ink, S::All);
+    assert_eq!(s.get(own).unwrap().text_decoration_skip_ink, S::None);
+}
+
+#[test]
+fn skip_ink_comes_from_the_decorating_element() {
+    let (mut d, _, _, body) = skeleton("");
+    let p = el(
+        &mut d,
+        body,
+        "p",
+        &[(
+            "style",
+            "text-decoration: underline; text-decoration-skip-ink: none",
+        )],
+    );
+    let span = el(
+        &mut d,
+        p,
+        "span",
+        &[("style", "text-decoration-skip-ink: all")],
+    );
+    let s = styled_only_style(&d);
+    let ss = s.get(span).unwrap();
+    assert_eq!(ss.text_decoration_skip_ink, TextDecorationSkipInk::All);
+    // The propagated underline keeps the value of the element that declared it.
+    assert_eq!(ss.text_decorations.len(), 1);
+    assert_eq!(ss.text_decorations[0].skip_ink, TextDecorationSkipInk::None);
+}
+
 // ---------- font-variant-caps / font-variant / font shorthand ----------
 
 #[test]

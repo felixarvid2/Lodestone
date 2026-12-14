@@ -45,8 +45,9 @@ use crate::{
     Direction, Display, FlexBasis, FlexDirection, FlexWrap, Float, FontStyle, Gap, GenericFamily,
     Hyphens, JustifyContent, LengthPercentage, LengthPercentageAuto, LineHeight, ListStylePosition,
     ListStyleType, ObjectFit, Overflow, OverflowWrap, PointerEvents, Position, SizeKeyword,
-    TabSize, TextAlign, TextDecorationStyle, TextOverflow, TextTransform, TransformFunction,
-    UnicodeBidi, UserSelect, VerticalAlign, Visibility, WhiteSpaceCollapse, WordBreak,
+    TabSize, TextAlign, TextDecorationSkipInk, TextDecorationStyle, TextOverflow, TextTransform,
+    TransformFunction, UnicodeBidi, UserSelect, VerticalAlign, Visibility, WhiteSpaceCollapse,
+    WordBreak,
 };
 
 /// The used values of a box (CSSOM §6.5: `width`, `height`, the margins, the paddings and the
@@ -799,6 +800,14 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             TextDecorationStyle::Dotted => "dotted",
             TextDecorationStyle::Dashed => "dashed",
             TextDecorationStyle::Wavy => "wavy",
+        }
+        .into()
+    }),
+    ("text-decoration-skip-ink", |s, _| {
+        match s.text_decoration_skip_ink {
+            TextDecorationSkipInk::Auto => "auto",
+            TextDecorationSkipInk::None => "none",
+            TextDecorationSkipInk::All => "all",
         }
         .into()
     }),

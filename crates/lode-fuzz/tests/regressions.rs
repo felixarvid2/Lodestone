@@ -611,6 +611,23 @@ fn pretty_rebreaks_bounded_blocks() {
     fuzz_css(css.as_bytes());
 }
 
+/// `text-decoration-skip-ink` measures the ink of at most `MAX_INK_GLYPHS` glyphs of one
+/// fragment and keeps at most `MAX_INK_GAPS` gaps of one line: a long underlined run of
+/// descenders, many fragments and a line-through and overline under a huge font stay within
+/// the budget.
+#[test]
+fn skip_ink_bounded_ink_work() {
+    let css = "p{font-size:12px;text-decoration:underline red;\
+               text-decoration-skip-ink:all;word-break:break-all;width:100px}\
+               q{font-size:2000px;text-decoration:overline line-through blue;\
+               text-decoration-skip-ink:auto}";
+    let long = format!("<p>{}</p>", "gjpqy ".repeat(2000));
+    run_all("skip ink long", &page(css, &long));
+    let huge = format!("<q>{}</q>", "gjpqy".repeat(200));
+    run_all("skip ink huge font", &page(css, &huge));
+    fuzz_css(css.as_bytes());
+}
+
 #[test]
 fn csp_targets_hostile_policies() {
     use lode_fuzz::fuzz_csp;

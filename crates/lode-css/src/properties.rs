@@ -108,6 +108,7 @@ pub(crate) enum Prop {
     TextDecorationColor,
     TextDecorationStyle,
     TextDecorationThickness,
+    TextDecorationSkipInk,
     Opacity,
     BorderTopLeftRadius,
     BorderTopRightRadius,
@@ -309,6 +310,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::TextDecorationColor,
     Prop::TextDecorationStyle,
     Prop::TextDecorationThickness,
+    Prop::TextDecorationSkipInk,
     Prop::Opacity,
     Prop::BorderTopLeftRadius,
     Prop::BorderTopRightRadius,
@@ -571,6 +573,7 @@ impl Prop {
                 | Prop::Quotes
                 | Prop::TextUnderlineOffset
                 | Prop::TextUnderlinePosition
+                | Prop::TextDecorationSkipInk
                 | Prop::TextEmphasisStyle
                 | Prop::TextEmphasisColor
                 | Prop::TextEmphasisPosition
@@ -719,6 +722,7 @@ pub(crate) enum Value {
     TextDecorationLine(TextDecorationLine),
     TextDecorationStyle(TextDecorationStyle),
     TextDecorationThickness(ThicknessValue),
+    TextDecorationSkipInk(crate::TextDecorationSkipInk),
     /// `None` is `auto`.
     TextUnderlineOffset(Option<Lp>),
     TextUnderlinePosition(crate::TextUnderlinePosition),
@@ -1306,6 +1310,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-decoration-color" => vec![Prop::TextDecorationColor],
         "text-decoration-style" => vec![Prop::TextDecorationStyle],
         "text-decoration-thickness" => vec![Prop::TextDecorationThickness],
+        "text-decoration-skip-ink" => vec![Prop::TextDecorationSkipInk],
         "text-underline-offset" => vec![Prop::TextUnderlineOffset],
         "text-underline-position" => vec![Prop::TextUnderlinePosition],
         "text-emphasis-style" => vec![Prop::TextEmphasisStyle],
@@ -4606,6 +4611,19 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             Prop::TextDecorationThickness,
             Value::TextDecorationThickness(parse_decoration_thickness(toks)?),
         ),
+        "text-decoration-skip-ink" => {
+            let v = match kw(one()?)?.as_str() {
+                "auto" => crate::TextDecorationSkipInk::Auto,
+                "none" => crate::TextDecorationSkipInk::None,
+                "all" => crate::TextDecorationSkipInk::All,
+                _ => return None,
+            };
+            spec(
+                out,
+                Prop::TextDecorationSkipInk,
+                Value::TextDecorationSkipInk(v),
+            );
+        }
         "text-underline-offset" => spec(
             out,
             Prop::TextUnderlineOffset,

@@ -192,8 +192,8 @@ pub enum DecorationKind {
     LineThrough,
 }
 
-/// One text decoration line of a fragment. It spans the fragment horizontally
-/// (`origin.x ..= origin.x + width`).
+/// One text decoration line of a fragment, spanning the fragment horizontally from `x` to
+/// `x + width`. A line interrupted by `text-decoration-skip-ink` is several segments.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct DecorationLine {
     pub kind: DecorationKind,
@@ -201,6 +201,11 @@ pub struct DecorationLine {
     /// `text-decoration-style`. `thickness` is the thickness of one stroke; a `Double` line
     /// occupies three times it (two strokes and a gap), a `Wavy` one about three times it.
     pub style: lode_css::TextDecorationStyle,
+    /// x of the segment's left edge, relative to the fragment's origin (its start on the
+    /// line, `origin.x` of the fragment).
+    pub x: f32,
+    /// The width of the segment, px (the whole fragment without `text-decoration-skip-ink`).
+    pub width: f32,
     /// y of the line's top edge, whole px, relative to the content-box origin of the box that
     /// holds the line.
     pub y: f32,

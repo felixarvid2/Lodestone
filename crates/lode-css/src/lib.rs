@@ -1717,6 +1717,19 @@ pub enum TextDecorationStyle {
     Wavy,
 }
 
+/// `text-decoration-skip-ink` (CSS Text Decoration 4 §4.1): whether underlines and overlines
+/// are interrupted where they cross a glyph's ink (its descenders, ascenders and the like).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextDecorationSkipInk {
+    /// Interrupt underlines and overlines (not line-throughs).
+    #[default]
+    Auto,
+    /// Never interrupt (the line crosses the glyphs' ink, as before).
+    None,
+    /// Interrupt every decoration, line-throughs included.
+    All,
+}
+
 /// A computed `text-decoration-thickness`. Percentages compute to [`Self::Em`] (a fraction of
 /// 1em of the font the line is drawn with); lengths compute to px.
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
@@ -1765,6 +1778,8 @@ pub struct TextDecoration {
     pub underline_offset: TextUnderlineOffset,
     /// `text-underline-position` of the decorating element.
     pub underline_position: TextUnderlinePosition,
+    /// `text-decoration-skip-ink` of the decorating element.
+    pub skip_ink: TextDecorationSkipInk,
 }
 
 /// At most this many distinct decorations (distinct colours) are kept in
@@ -2552,6 +2567,8 @@ pub struct ComputedStyle {
     pub text_underline_offset: TextUnderlineOffset,
     /// `text-underline-position` (inherited).
     pub text_underline_position: TextUnderlinePosition,
+    /// `text-decoration-skip-ink` (inherited).
+    pub text_decoration_skip_ink: TextDecorationSkipInk,
     /// Inherited. `text-emphasis-style`.
     pub text_emphasis_style: TextEmphasisStyle,
     /// Inherited. `text-emphasis-color`; `None` is `currentcolor` (the element's own `color`).
@@ -2735,6 +2752,7 @@ pub(crate) fn accumulate_decorations(
             && d.thickness == own.thickness
             && d.underline_offset == own.underline_offset
             && d.underline_position == own.underline_position
+            && d.skip_ink == own.skip_ink
     }) {
         d.line = d.line.union(own.line);
     } else if v.len() < MAX_TEXT_DECORATIONS {
@@ -2833,6 +2851,7 @@ impl Default for ComputedStyle {
             text_decoration_thickness: TextDecorationThickness::Auto,
             text_underline_offset: TextUnderlineOffset::Auto,
             text_underline_position: TextUnderlinePosition::Auto,
+            text_decoration_skip_ink: TextDecorationSkipInk::Auto,
             text_emphasis_style: TextEmphasisStyle::None,
             text_emphasis_color: None,
             text_emphasis_position: TextEmphasisPosition::default(),
@@ -3044,6 +3063,7 @@ impl ComputedStyle {
             list_style_position: parent.list_style_position,
             quotes: parent.quotes.clone(),
             text_decorations: parent.text_decorations.clone(),
+            text_decoration_skip_ink: parent.text_decoration_skip_ink,
             text_shadow: parent.text_shadow.clone(),
             text_emphasis_style: parent.text_emphasis_style.clone(),
             text_emphasis_color: parent.text_emphasis_color,
@@ -3362,6 +3382,9 @@ impl StyledDocument {
                 Prop::TextUnderlineOffset => s.text_underline_offset = fl.text_underline_offset,
                 Prop::TextUnderlinePosition => {
                     s.text_underline_position = fl.text_underline_position
+                }
+                Prop::TextDecorationSkipInk => {
+                    s.text_decoration_skip_ink = fl.text_decoration_skip_ink
                 }
                 Prop::TextShadow => s.text_shadow = fl.text_shadow.clone(),
                 Prop::VerticalAlign => s.vertical_align = fl.vertical_align.clone(),

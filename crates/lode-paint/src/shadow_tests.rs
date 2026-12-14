@@ -875,6 +875,8 @@ mod text_shadow {
             kind: DecorationKind::Underline,
             color: Color::BLACK,
             style: lode_css::TextDecorationStyle::Solid,
+            x: 0.0,
+            width: 200.0,
             y: 66.0,
             thickness: 2.0,
         };

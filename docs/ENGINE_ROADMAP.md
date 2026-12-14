@@ -1555,6 +1555,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   from the baseline (from the font's descent with `under`); `auto` is the font's underline
   position. Limits: `from-font`, `left` and `right` are not supported (the declaration is
   invalid); only underlines move; they also apply in `::first-letter` rules.
+- `text-decoration-skip-ink` (`auto`, `none`, `all`): **Implemented**, inherited, and the
+  decoration uses the value of the element that declared it. A line is cut into segments
+  between the ink of the glyphs it crosses (`auto`: underlines and overlines; `all`:
+  line-throughs too; `none`: nothing), using the outline bounds of each glyph from the
+  decorating fragment's font (`lode-text`). A glyph's ink that crosses the line removes the
+  line over the ink's horizontal extent; touching gaps merge. Limits: at most 4096 glyphs of a
+  fragment and 256 gaps of a line are measured (the rest of the line is drawn over the ink);
+  the control points of a curve count in its bounds, so a gap can be a fraction of a pixel
+  wider than the ink; a synthetic oblique measures the upright ink (its lean is not applied, so
+  the gap can be a fraction of the line off); right-to-left text is measured in visual order,
+  as it is drawn; a dotted, dashed or wavy line starts its pattern again in each segment.
+  It also applies in `::first-letter` and `::first-line` rules.
 - `text-emphasis-style`, `text-emphasis-color`, `text-emphasis-position` and the `text-emphasis`
   shorthand: **Implemented (horizontal text)**, all inherited. Styles: `none`, `[filled | open] ||
   [dot | circle | double-circle | triangle | sesame]` (a missing shape is `circle`, a missing fill
