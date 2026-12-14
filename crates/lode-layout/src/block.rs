@@ -20,7 +20,8 @@
 //! position ([`PendingAbs`]); the nearest ancestor that is positioned (any `position` other than
 //! `static`) or has a `transform` or `filter` (for `fixed` boxes too, CSS Transforms 1 §3), or an
 //! `inline-block`, then lays them out against its padding box once its own size
-//! is known (§10.1, §10.3.7, §10.6.4) and appends them to its `children` (so they paint after the
+//! is known (§10.1, §10.3.7, §10.6.4; a replaced box takes its width as an inline replaced
+//! box does, §10.3.8) and appends them to its `children` (so they paint after the
 //! in-flow content and are clipped by that box's `overflow`, as §11.1.1 requires). Boxes nothing
 //! claims (and every `fixed` box) are laid out by the caller against the initial containing
 //! block. The count of such boxes is capped at [`MAX_ABS_BOXES`].
@@ -2654,7 +2655,20 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         } else {
             None
         };
-        let mut solved = solve_h(wsz(&style.width).or(ratio_width));
+        // An out-of-flow replaced box takes its width as an inline replaced box does
+        // (CSS 2.2 §10.3.8 step 1, §10.3.2), not from the equation of §10.3.7: an `auto`
+        // width is the natural width even when `left` and `right` are both set, and the
+        // over-constrained offsets then resolve around it (steps 3 to 6).
+        let replaced_width = node.replaced().and_then(|r| {
+            // Only a loaded image has a natural size of its own here. A form control (a
+            // "semi-replaced" element) and a frame keep the equation of §10.3.7 instead:
+            // their `auto` width stretches or shrinks between the offsets, and a control
+            // without an intrinsic width would otherwise collapse to nothing.
+            r.image
+                .as_ref()
+                .map(|_| crate::replaced::used_size(style, r.natural(), Some(cbw), Some(cbh)).0)
+        });
+        let mut solved = solve_h(replaced_width.or(ratio_width).or(wsz(&style.width)));
         if let Some(max) = wsz(&style.max_width)
             && solved.1 > max
         {

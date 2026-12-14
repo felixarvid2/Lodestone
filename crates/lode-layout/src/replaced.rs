@@ -32,6 +32,11 @@
 //! keeps the replaced-box sizing above and paints nothing; an image that is still loading
 //! shows neither.
 //!
+//! An out-of-flow image takes the same used width (CSS 2.2 §10.3.8: the width of an inline
+//! replaced box, so an `auto` width is the natural width) and then the over-constrained offset
+//! rules of that section: `right` is ignored in a left-to-right containing block. A form control
+//! and a frame keep the §10.3.7 equation instead (see [`crate::block`]).
+//!
 //! Not supported: `object-fit` and `object-position` (the image always fills the content box,
 //! stretched), `image-rendering`, `loading`, `usemap`, and the
 //! size keywords (`min-content`, ...) on a replaced element, which act as `auto`.

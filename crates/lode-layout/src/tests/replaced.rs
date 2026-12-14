@@ -421,3 +421,59 @@ fn block_iframe_is_laid_out_as_a_replaced_block() {
     });
     assert_eq!(size_of(&b), (100.0, 50.0));
 }
+
+/// An absolutely positioned `img` of `natural` size inside a relative div 192px wide.
+fn abs_img_box(natural: Option<(u32, u32)>, f: impl FnOnce(&mut ComputedStyle)) -> LayoutBox {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let container = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            position: Position::Relative,
+            width: LPA::Px(192.0),
+            ..block()
+        },
+    );
+    let mut s = inline();
+    // `position: absolute` blockifies the display (CSS Display 3 §2.7).
+    s.display = Display::Block;
+    s.position = Position::Absolute;
+    f(&mut s);
+    let img = d.el(container, "img", s);
+    let mut images = ImageMap::new();
+    if let Some((w, h)) = natural {
+        images.insert(img, image(w, h).into());
+    }
+    let t = layout_images(&d.doc, &d.styles, &FakeText, VIEWPORT, None, &images);
+    get_any(&t, img).clone()
+}
+
+#[test]
+fn out_of_flow_auto_width_is_the_natural_width_between_two_offsets() {
+    // CSS 2.2 §10.3.8: the width is the inline replaced width (the natural width for
+    // `auto`), even when `left` and `right` are both set; the box is then over-constrained
+    // and `right` is ignored in a left-to-right containing block.
+    let b = abs_img_box(Some((96, 60)), |s| {
+        s.inset.left = LPA::Px(24.0);
+        s.inset.right = LPA::Px(48.0);
+        s.margin.left = LPA::Px(24.0);
+        s.margin.right = LPA::Px(48.0);
+    });
+    assert_eq!(size_of(&b), (96.0, 60.0));
+    assert_eq!(
+        (b.dimensions.content.x, b.dimensions.content.y),
+        (48.0, 0.0)
+    );
+}
+
+#[test]
+fn out_of_flow_given_width_still_overrides_the_natural_one() {
+    let b = abs_img_box(Some((96, 60)), |s| {
+        s.width = LPA::Px(30.0);
+        s.height = LPA::Px(20.0);
+        s.inset.left = LPA::Px(24.0);
+        s.inset.right = LPA::Px(48.0);
+    });
+    assert_eq!(size_of(&b), (30.0, 20.0));
+}
