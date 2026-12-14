@@ -1913,6 +1913,29 @@ fn relayout_block(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool, de
                     relayout_open(rng, s, "br", langs);
                 }
                 s.push_str(&relayout_text(rng, greek));
+                if rng.chance(30) {
+                    // Atomic inlines: an image of a known size (never loaded) and an
+                    // `inline-block` of text.
+                    s.push(' ');
+                    if rng.chance(50) {
+                        s.push_str(rng.pick(&[
+                            "<img width=12 height=9>",
+                            "<img width=30 height=14 class=va>",
+                            "<img width=7 height=21 class=op>",
+                        ]));
+                    } else {
+                        let (open, close) = *rng.pick(&[
+                            ("<span class=ib>", "</span>"),
+                            ("<b class=\"ib bdr\">", "</b>"),
+                            ("<span class=\"ib pad\">", "</span>"),
+                            ("<em style=\"display:inline-block\">", "</em>"),
+                        ]);
+                        s.push_str(open);
+                        s.push_str(&relayout_text(rng, greek));
+                        s.push_str(close);
+                    }
+                    s.push_str(&relayout_text(rng, greek));
+                }
             }
             s.push_str("</p>");
         }
