@@ -549,6 +549,57 @@ the shaping key per word (45M); and in `--png` runs of the demo pages about thre
 the instructions are PNG encoding in the shell, and about a fifth of the total is zero-filling
 the encoder's 32 KB spare output space on every row write.
 
+**Style sharing (2026-12-14).** The cascade of an element (`cascade_declarations`, then
+`compute_element_into`) is a pure function of its matched rules (after `@container`
+filtering), its presentational hints, its `style` attribute, its parent's computed style, extra
+inherited data and custom properties, the root font size and the container query units; the
+sheets, layer order, registrations, viewport, fonts and hash key are fixed for a pass. Rule
+matching still runs for every element, so everything a selector reads (classes, attributes,
+`:hover`, `:checked`, `:nth-child()`, `:has()`, `:lang()`, `@scope`, `@media`,
+`@container`) ends up in the matched list. `Pass` keeps the last 16 results
+(`cascade::SHARE_CACHE_SIZE`); an element whose inputs equal an entry's exactly (the matched
+list as `(sheet, rule, specificity, scope proximity)`, the hint and `style` text byte for byte,
+`rem` and the `cq` units by bits) takes a copy of its style, extra data and custom property
+map instead of computing them. Parents are compared by the id of their result: a fresh result
+gets a new id, a shared one the id of its source, so siblings and cousins whose parents were
+shared match and no float comparison is involved. Each element still gets a style allocation
+of its own, so nothing in layout that keys by style pointer sees a change. Not shared: the
+root, `dir=auto` and `<bdi>` elements (their direction comes from their text after the
+cascade; their children get a fresh parent id), documents with `::first-line` rules (a
+first-line style reads the element's cascaded values) and, in an incremental restyle, an
+element whose earlier style allocation is kept (it gets a fresh id and is not offered). A
+shared result charges the custom property document budget what its source charged, and only
+when the budget can pay it all, so the budget runs out at the same element; pseudo-elements
+are still matched and computed per element. Under callgrind (`lode-shell --timings 540000
+--timings-iterations 1`, release): total 1 059.9M to 974.3M instructions (minus 8.1 percent);
+`cascade::run` 178.5M to 93.3M, `cascade_declarations` 51.8M to 2.2M and `compute_element_into`
+44.3M to 1.7M inclusive (their Ir suggest that about 96 percent of the elements share; the
+hits were not counted on this page), plus 17.7M for copying the
+shared styles (`ComputedStyle::clone`); `matching_rules` is unchanged (26.8M). Tests
+(`share_tests.rs`, 13): every test styles its document with and without sharing and compares
+every element's style, pseudo-element, first-letter, first-line and selection styles and
+custom properties (`Debug`, which tells `-0.0` from `0.0`); negative tests for classes,
+attribute selectors, structural and state pseudo-classes, the `style` attribute, hints (`img`
+`width`, `cellpadding`), parent results, custom properties, `dir=auto`, `::first-line`,
+pseudo-elements, `cq` units and the custom property budget running out midway; 12 generated
+documents of 400 random elements plus 40 stamped near-duplicate subtrees each, with `@property`,
+`@scope`, `@layer`, `!important`, `revert`, logical properties and `em`/`rem` (over 800
+shared results). `lode-fuzz/tests/style_sharing.rs` compares the 21 demo pages and the hello
+fixture the same way (it fails too without the matched list check). Mutations (each guard removed in turn, `cargo test -p lode-css --lib
+share_tests`): the parent id, matched list, hints, `style` text, `cq` units, budget check,
+budget replay, `::first-line` and `dir=auto` checks each make a test fail. No test fails
+without these, kept as guards: the `rem` key and the root check (only the root changes `rem`,
+and the root has no parent result), the refused-charge check (given the budget check a source
+with a refused charge gives the same result again; kept so a change to the budget cannot make
+it differ), and the three restyle-only rules (a parent not visited in the pass, and the kept
+earlier allocation's fresh id and not being offered; they matter only when the kept style
+equals the new one but not bit for bit). The 21 demo pages and the hello fixture render
+byte-identically (44 PNGs, `--png` and `--full-page --png`); `lode-fuzz relayout --iterations
+3000` passes for seeds 1, 2 and 3, and `lode-fuzz restyle --iterations 3000 --seed 1` passes.
+`:empty`, `:dir()` and `:visited` are not implemented, so they have no test here. Not tried:
+sharing the style allocation itself instead of copying it (would save most of the 17.7M, but
+layout's caches compare styles by pointer).
+
 **Shared cached glyphs (2026-12-14).** A cache hit built a new glyph vector from the cache's
 compact arena for every word (171 906 hits for 333 entries on that page), and line layout copied
 it again into a fragment's shared slice. Each entry now keeps its glyphs as one shared slice: a

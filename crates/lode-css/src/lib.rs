@@ -44,6 +44,8 @@ mod registered;
 mod restyle;
 mod scope;
 mod selector;
+#[cfg(test)]
+mod share_tests;
 mod sizes;
 mod supports;
 mod tokenizer;
@@ -4061,6 +4063,20 @@ pub fn compute_styles_with_fonts(
     fonts: &dyn FontMetricsSource,
 ) -> StyledDocument {
     cascade::run(doc, sheets, viewport, containers, fonts)
+}
+
+/// [`compute_styles_with_fonts`] without style sharing (an element taking a copy of an earlier
+/// element's computed style when every input of its cascade is the same). The results are the
+/// same; this exists for the tests that check that.
+#[doc(hidden)]
+pub fn compute_styles_unshared(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    viewport: Viewport,
+    containers: &ContainerSizes,
+    fonts: &dyn FontMetricsSource,
+) -> StyledDocument {
+    cascade::run_unshared(doc, sheets, viewport, containers, fonts)
 }
 
 /// How far below a whole number of device pixels a line width may fall, from float error, and
