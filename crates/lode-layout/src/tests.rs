@@ -6561,6 +6561,53 @@ mod vertical_align {
         )
     }
 
+    /// Line assembly reuses its buffers from line to line: each line is placed from its own
+    /// runs, frames and open elements only. Line 1 has a raised element (a taller line and its
+    /// first run raised); line 2 starts inside it; line 3 starts inside it and a second raised
+    /// element nested in it; line 4 is plain.
+    #[test]
+    fn each_line_is_aligned_from_its_own_runs_and_open_elements() {
+        let raised = || ComputedStyle {
+            background_color: Color::rgb(255, 0, 0),
+            ..span(VA::Length(LP::Px(10.0)))
+        };
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", block());
+        let a = d.el(p, "span", raised());
+        d.text(a, "a");
+        d.el(a, "br", inline());
+        d.text(a, "b");
+        let b = d.el(a, "span", raised());
+        d.text(b, "c");
+        d.el(b, "br", inline());
+        d.text(b, "d");
+        d.el(p, "br", inline());
+        d.text(p, "e");
+        let t = d.layout();
+        let pb = get(&t, p);
+        assert_eq!(pb.lines.len(), 4);
+        let rise = |l: usize| pb.lines[l].fragments[0].origin.y - pb.lines[l].baseline;
+        let boxes = |l: usize, n: NodeId| -> Vec<f32> {
+            pb.lines[l]
+                .inline_boxes
+                .iter()
+                .filter(|f| f.node == n)
+                .map(|f| f.rect.y - pb.lines[l].baseline)
+                .collect()
+        };
+        assert!(approx(rise(0), -10.0) && approx(rise(1), -10.0) && approx(rise(2), -20.0));
+        // Line 3 starts with both elements open: the inner box is 10px above the outer one.
+        let (outer, inner) = (boxes(2, a), boxes(2, b));
+        assert!(outer.len() == 1 && inner.len() == 1, "{outer:?} {inner:?}");
+        assert!(approx(inner[0], outer[0] - 10.0), "{outer:?} {inner:?}");
+        // The plain last line is a plain line, whatever came before.
+        let last = &pb.lines[3];
+        assert!(approx(rise(3), 0.0), "{}", rise(3));
+        assert!(approx(last.rect.height, 19.2), "{}", last.rect.height);
+        assert!(approx(last.baseline - last.rect.y, 14.4));
+    }
+
     #[test]
     fn baseline_is_the_default_and_changes_nothing() {
         let (h, above, off) = measure(span(VA::Baseline));

@@ -6230,7 +6230,7 @@ fn transform_groups(items: &[DisplayItem]) -> Vec<TransformGroup> {
 /// The positions of `entries` (top, bottom, item index; pushed in increasing item index) in the
 /// order of [`DisplayIndex`]: by top as `f32::total_cmp` orders it, then by item index. Each entry
 /// is sorted as one `u64`: the top's bits mapped so that unsigned order is `total_cmp` order,
-/// then the position, which orders like the item index. Lists of `u32::MAX` entries or more
+/// then the position, which orders like the item index. Lists of more than `u32::MAX` entries
 /// (never built: an index is `u32`) fall back to sorting the pairs.
 fn index_order(entries: &[(f32, f32, u32)]) -> Vec<usize> {
     if u32::try_from(entries.len()).is_err() {

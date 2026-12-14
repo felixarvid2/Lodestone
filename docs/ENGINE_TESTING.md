@@ -521,7 +521,10 @@ Under callgrind (`lode-shell --timings 540000 --timings-iterations 1`): total 1 
 85.9M. Two changes. `InlineContext::finish_line` keeps its run list, the joined glyphs of
 multi-piece runs and `align_line`'s three frame and run buffers between the lines of a paragraph
 instead of allocating them per line; a multi-piece run copies its glyphs into its shared slice
-directly. `DisplayIndex::build` sorted `(top, bottom, item)` tuples with a comparator
+directly. `each_line_is_aligned_from_its_own_runs_and_open_elements` lays out four lines (a
+raised element, lines starting inside one and two of them, a plain line) and fails when any of
+the frame, open-element or run placement buffers is not emptied for the next line; not emptying
+the joined glyphs fails two justification and wrapping tests. `DisplayIndex::build` sorted `(top, bottom, item)` tuples with a comparator
 (`total_cmp`, then the item index); it now sorts one `u64` per entry, the top's bits mapped so
 that unsigned order is `total_cmp` order, then the entry's position (entries are pushed in item
 order, so the position orders like the index), and gathers the tuples in that order. The order
