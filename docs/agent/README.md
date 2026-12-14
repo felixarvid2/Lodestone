@@ -35,14 +35,33 @@ produced nothing does not chain, and the schedule takes over.
 2. **review** job (read-only): `.github/deepseek/review.py` sends the patch, the PR text and the
    check results to Claude (Sonnet 5.5) as data, with no tools, and gets a structured verdict:
    `approve` or `request_changes` (any blocking issue means `request_changes`). The review is
-   **off** unless the repository variable `DEEPSEEK_CLAUDE_REVIEW` is `on` (turned off by the
-   owner on 2026-12-12); while it is off, or without an `ANTHROPIC_API_KEY` secret, the verdict
-   is `skipped` and the change merges on the guard and CI alone. The review goes into the PR
-   body. The scheduled Claude review of merged changes (below) still runs.
+   **on** unless the repository variable `DEEPSEEK_CLAUDE_REVIEW` is `off` (it was off from
+   2026-12-12 to 2026-12-14). While it is off, or without an `ANTHROPIC_API_KEY` secret, the
+   verdict is `skipped` and the change merges on the guard and CI alone. The review goes into the
+   PR body.
+   - **fix** job (read-only, only after `request_changes`): applies the agent's patch to the base
+     and runs `guard.sh` on it first. Then Claude Code (`ANTHROPIC_API_KEY`, model
+     `CLAUDE_AGENT_MODEL`) fixes the blocking issues, with the review as data in its prompt
+     (`.github/deepseek/fix.sh`). Claude gets file tools only (`--restricted --safe-mode
+     --strict-mcp-config`: no Bash or other code-running tool, file tools confined to the checkout,
+     project settings, hooks, MCP servers and `CLAUDE.md` files ignored), and nothing is built
+     before or during that step. The checks then build and run the code in a later step that has
+     no key. There is no repair round: if the checks fail, the fix is dropped. This keeps the
+     Anthropic key away from agent-written code.
+   - **rereview** job (read-only): reviews the fixed patch again with `review.py`. The PR body gets
+     both reviews, and the PR the label `claude-fixed`.
+   - The publish job takes the fixed patch only if its checks passed, and then merges only on the
+     second review's `approve`. A second `request_changes` closes the PR; a second review that
+     could not run leaves it open with `needs-review`. If the fix fails its checks, the agent's
+     own patch is published with the first verdict and closed, as before.
+   - Cost: a fix is one Claude Code session (roughly $1–4) plus a second review, for every
+     rejected change.
+   The scheduled Claude review of merged changes (below) still runs.
 3. **publish** job (write access, fresh runner; it never runs the agent's code):
    - `.github/deepseek/guard.sh` rejects any change that:
      - touches a protected path (`.github/`, `deny.toml`, `rust-toolchain.toml`, licences,
-       `CLAUDE.md`, `AGENTS.md`, reftest PNGs, the vendored html5lib data);
+       reftest PNGs, the vendored html5lib data, and at any depth `CLAUDE.md`, `AGENTS.md`,
+       `.claude/`, `.mcp.json` and `.cargo/`);
      - removes tests or adds `#[ignore]`;
      - lowers the html5lib or WPT CSS `BASELINE`, drops a previously passing case from
        `tests/wpt/expected-pass.txt` or changes the vendored WPT cases, fonts, manifest or revision;
@@ -56,7 +75,8 @@ produced nothing does not chain, and the schedule takes over.
    - It merges the current `main` into the branch first (main moves while the agent runs), then
      pushes `deepseek/run-<id>` and opens a PR labelled `deepseek`.
    - It starts the full CI (`ci.yml`) on the branch. It merges the PR into `main` (merge commit)
-     only if CI is green **and** the review said `approve` (or `skipped`). Before merging it takes
+     only if CI is green **and** the review said `approve` (or `skipped`); for a fixed change, the
+     second review must say `approve`. Before merging it takes
      in what reached `main` during CI and runs CI again (at most twice more). If `main` cannot be
      merged cleanly, the PR is closed with the label `conflict`; that does not count towards
      escalation, and the next run starts the task again from the new `main`. A failed CI or

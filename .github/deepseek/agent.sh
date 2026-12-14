@@ -76,7 +76,8 @@ for ((round = 0; round <= repair_rounds; round++)); do
   run_agent "${args[@]}" || break
   git add -A
   git diff --cached --quiet "$BASE_SHA" && break
-  if bash "$AGENT_TOOLS/checks.sh" >"$AGENT_OUT/checks.md" &&
+  # The checks build and run the agent's code: keep the model API keys out of their environment.
+  if env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN bash "$AGENT_TOOLS/checks.sh" >"$AGENT_OUT/checks.md" &&
       python3 -I "$AGENT_TOOLS/choose.py" verify "$BASE_SHA" "$AGENT_OUT" >>"$AGENT_OUT/checks.md" 2>&1; then
     status=passed
     break

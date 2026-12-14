@@ -2,9 +2,10 @@ name: DeepSeek agent
 
 # An autonomous coding agent (DeepSeek through openscale, driven by the Claude Code CLI) that takes
 # one task at a time from docs/agent/BACKLOG.md. A task DeepSeek failed twice is escalated to Claude
-# (Anthropic API). A change is merged into main only after the guard and the full CI pass, and,
-# when the repository variable DEEPSEEK_CLAUDE_REVIEW is `on`, a Claude review (off otherwise).
-# See docs/agent/README.md.
+# (Anthropic API). A change is merged into main only after the guard, the full CI and a Claude
+# review pass (the review is on unless the repository variable DEEPSEEK_CLAUDE_REVIEW is `off`).
+# When the review finds blocking issues, Claude fixes them in a read-only job and the fixed change
+# is reviewed again; it merges only if that second review approves. See docs/agent/README.md.
 #
 # Pause it: commit an empty docs/agent/PAUSED to main (the gate job reads it from the latest main,
 # so queued runs stop too), set the repository variable DEEPSEEK_AGENT_PAUSED to true, or disable
@@ -28,6 +29,8 @@ env:
   CARGO_TERM_COLOR: always
   AGENT_MODEL: deepseek/deepseek-v4.1-flash
   CLAUDE_CODE_VERSION: 2.1.337
+  # The fix job needs --restricted and --safe-mode (see .github/deepseek/fix.sh).
+  CLAUDE_CODE_FIX_VERSION: 2.1.346
 
 jobs:
   gate:
@@ -188,9 +191,9 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           REVIEW_MODEL: ${{ vars.CLAUDE_REVIEW_MODEL || 'claude-sonnet-5-5' }}
-          # Off unless the repository variable DEEPSEEK_CLAUDE_REVIEW is `on`: then the verdict is
+          # On unless the repository variable DEEPSEEK_CLAUDE_REVIEW is `off`: then the verdict is
           # `skipped` and the change merges on the guard and CI alone.
-          CLAUDE_REVIEW: ${{ vars.DEEPSEEK_CLAUDE_REVIEW == 'on' && 'on' || 'off' }}
+          CLAUDE_REVIEW: ${{ vars.DEEPSEEK_CLAUDE_REVIEW == 'off' && 'off' || 'on' }}
           FORCED_TASK: ${{ needs.agent.outputs.task }}
         run: |
           python3 .github/deepseek/review.py --agent-out "$RUNNER_TEMP/agent-out" \
@@ -203,10 +206,150 @@ jobs:
           path: ${{ runner.temp }}/review
           retention-days: 14
 
+  # The review found blocking issues: Claude fixes them on top of the agent's change (read-only
+  # job). The Anthropic key must never sit next to code the agent wrote, so:
+  # - the patch is guarded (guard.sh, which also protects Claude Code and Cargo configuration at
+  #   any depth) before anything reads it;
+  # - Claude runs with file tools only (fix.sh: --restricted, no Bash, project settings, hooks,
+  #   MCP servers and CLAUDE.md ignored) and nothing is built before or during its step;
+  # - the checks, which build and run the code, run in a later step without the key.
+  # There is no repair round. The fixed patch replaces the agent's only if its checks pass and a
+  # fresh review (next job) approves it.
+  fix:
+    needs: [agent, review]
+    if: needs.review.outputs.verdict == 'request_changes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    permissions:
+      contents: read
+    outputs:
+      checks: ${{ steps.result.outputs.checks }}
+      has_change: ${{ steps.result.outputs.has_change }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.agent.outputs.base }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: agent-out
+          path: ${{ runner.temp }}/agent-out
+      - uses: actions/download-artifact@v4
+        with:
+          name: review
+          path: ${{ runner.temp }}/review
+      - name: Copy the tools, apply and guard the agent's change
+        env:
+          BASE_SHA: ${{ needs.agent.outputs.base }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/agent-out-fixed" "$RUNNER_TEMP/agent-tools"
+          cp .github/deepseek/{PROMPT.md,checks.sh,choose.py,guard.sh,fix.sh} "$RUNNER_TEMP/agent-tools/"
+          for f in TASK.txt PR_TITLE.txt PR_BODY.md; do
+            [ ! -f "$RUNNER_TEMP/agent-out/$f" ] || cp "$RUNNER_TEMP/agent-out/$f" "$RUNNER_TEMP/agent-out-fixed/"
+          done
+          git apply --index --binary "$RUNNER_TEMP/agent-out/change.patch"
+          bash "$RUNNER_TEMP/agent-tools/guard.sh" "$BASE_SHA"
+      - name: Install Claude Code
+        run: npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_FIX_VERSION}"
+      - name: Fix the review findings (Claude, file tools only)
+        env:
+          BASE_SHA: ${{ needs.agent.outputs.base }}
+          AGENT_OUT: ${{ runner.temp }}/agent-out-fixed
+          AGENT_TOOLS: ${{ runner.temp }}/agent-tools
+          FIX_REVIEW: ${{ runner.temp }}/review/review.md
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_MODEL: ${{ vars.CLAUDE_AGENT_MODEL || 'claude-sonnet-5-5' }}
+          DISABLE_TELEMETRY: "1"
+          DISABLE_AUTOUPDATER: "1"
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+        run: bash "$RUNNER_TEMP/agent-tools/fix.sh" claude
+      # From here on the agent's code is built and run: no step below has the key.
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - name: Install the toolchain
+        run: rustup show
+      - name: Check the fixed change
+        env:
+          BASE_SHA: ${{ needs.agent.outputs.base }}
+          AGENT_OUT: ${{ runner.temp }}/agent-out-fixed
+          AGENT_TOOLS: ${{ runner.temp }}/agent-tools
+        run: bash "$RUNNER_TEMP/agent-tools/fix.sh" checks
+      - id: result
+        if: always()
+        run: |
+          echo "checks=$(cat "$RUNNER_TEMP/agent-out-fixed/status" 2>/dev/null || echo failed)" >> "$GITHUB_OUTPUT"
+          if [ -s "$RUNNER_TEMP/agent-out-fixed/change.patch" ]; then
+            echo "has_change=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_change=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: agent-out-fixed
+          path: ${{ runner.temp }}/agent-out-fixed
+          retention-days: 14
+
+  # Reviews the fixed change again, the same way as `review` (read-only, the patch as data, review.py
+  # from the base commit). The PR body gets both reviews.
+  rereview:
+    needs: [agent, fix]
+    if: needs.fix.result == 'success' && needs.fix.outputs.checks == 'passed' && needs.fix.outputs.has_change == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      verdict: ${{ steps.review.outputs.verdict }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.agent.outputs.base }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: agent-out-fixed
+          path: ${{ runner.temp }}/agent-out-fixed
+      - uses: actions/download-artifact@v4
+        with:
+          name: review
+          path: ${{ runner.temp }}/review
+      - name: Install the Anthropic SDK
+        run: python3 -m pip install --quiet --upgrade "anthropic>=2.17,<3"
+      - name: Review the fixed change
+        id: review
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          REVIEW_MODEL: ${{ vars.CLAUDE_REVIEW_MODEL || 'claude-sonnet-5-5' }}
+          CLAUDE_REVIEW: "on"
+          FORCED_TASK: ${{ needs.agent.outputs.task }}
+        run: |
+          python3 .github/deepseek/review.py --agent-out "$RUNNER_TEMP/agent-out-fixed" \
+            --prompt .github/deepseek/PROMPT.md --out "$RUNNER_TEMP/second"
+          mkdir -p "$RUNNER_TEMP/review-fixed"
+          {
+            echo "### First review"
+            echo
+            cat "$RUNNER_TEMP/review/review.md"
+            echo
+            echo "### After Claude fixed the blocking issues"
+            echo
+            cat "$RUNNER_TEMP/second/review.md"
+          } > "$RUNNER_TEMP/review-fixed/review.md"
+          cat "$RUNNER_TEMP/review-fixed/review.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: review-fixed
+          path: ${{ runner.temp }}/review-fixed
+          retention-days: 14
+
   # Fresh runner with write access. It applies the patch as data and never runs agent-written code;
   # the full CI runs on the pushed branch in ci.yml with read-only access.
   publish:
-    needs: [agent, review]
+    needs: [agent, review, fix, rereview]
     # Runs even if the review job failed: then the verdict is empty, treated as `error`, and the PR
     # is left open for a person instead of being merged.
     if: always() && needs.agent.result == 'success' && needs.agent.outputs.has_change == 'true'
@@ -233,20 +376,45 @@ jobs:
         with:
           name: review
           path: ${{ runner.temp }}/review
+      - uses: actions/download-artifact@v4
+        if: needs.fix.result == 'success' && needs.fix.outputs.checks == 'passed' && needs.fix.outputs.has_change == 'true'
+        continue-on-error: true
+        with:
+          name: agent-out-fixed
+          path: ${{ runner.temp }}/agent-out-fixed
+      - uses: actions/download-artifact@v4
+        if: needs.rereview.result == 'success'
+        continue-on-error: true
+        with:
+          name: review-fixed
+          path: ${{ runner.temp }}/review-fixed
       - name: Guard, push, open the PR, run CI and merge
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ needs.agent.outputs.base }}
-          AGENT_OUT: ${{ runner.temp }}/agent-out
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           MODE: ${{ needs.agent.outputs.mode }}
           NEXT_TASK: ${{ needs.agent.outputs.task }}
           FORCED_TASK: ${{ needs.agent.outputs.mode == 'claude' && needs.agent.outputs.task || '' }}
-          REVIEW_VERDICT: ${{ needs.review.outputs.verdict || 'error' }}
+          FIRST_VERDICT: ${{ needs.review.outputs.verdict || 'error' }}
+          FIX_CHECKS: ${{ needs.fix.outputs.checks }}
+          FIX_HAS_CHANGE: ${{ needs.fix.outputs.has_change }}
+          SECOND_VERDICT: ${{ needs.rereview.outputs.verdict }}
         run: |
           cp .github/deepseek/guard.sh .github/deepseek/publish.sh .github/deepseek/choose.py "$RUNNER_TEMP/"
-          GUARD="$RUNNER_TEMP/guard.sh" CHOOSE="$RUNNER_TEMP/choose.py" \
-            REVIEW_MD="$RUNNER_TEMP/review/review.md" bash "$RUNNER_TEMP/publish.sh"
+          # A change Claude fixed after the review is published instead of the agent's, and merges
+          # only on the second review's approve; anything else from that review never merges.
+          if [ "$FIX_CHECKS" = passed ] && [ "$FIX_HAS_CHANGE" = true ] && [ -s "$RUNNER_TEMP/agent-out-fixed/change.patch" ]; then
+            export AGENT_OUT="$RUNNER_TEMP/agent-out-fixed" FIXED=1 REVIEW_MD="$RUNNER_TEMP/review-fixed/review.md"
+            case "$SECOND_VERDICT" in
+              approve | request_changes) export REVIEW_VERDICT="$SECOND_VERDICT" ;;
+              *) export REVIEW_VERDICT=error ;;
+            esac
+          else
+            export AGENT_OUT="$RUNNER_TEMP/agent-out" FIXED=0 REVIEW_MD="$RUNNER_TEMP/review/review.md"
+            export REVIEW_VERDICT="$FIRST_VERDICT"
+          fi
+          GUARD="$RUNNER_TEMP/guard.sh" CHOOSE="$RUNNER_TEMP/choose.py" bash "$RUNNER_TEMP/publish.sh"
 
   next:
     # Keeps the agent busy around the clock without depending on GitHub's cron, which can start

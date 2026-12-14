@@ -3,12 +3,13 @@
 
 Runs in a job with read-only repository access. It sends the agent's patch, PR text and check
 results to the Claude API as data (no tools, nothing is executed) and asks for a structured
-verdict. The publish job merges only on `approve` (plus green CI).
+verdict. The publish job merges only on `approve` (plus green CI). After `request_changes`, the
+workflow's fix job lets Claude fix the blocking issues and runs this review again on the result.
 
 Usage: review.py --agent-out DIR --prompt PROMPT.md --out DIR
 Environment: ANTHROPIC_API_KEY (if unset, the verdict is `skipped`), REVIEW_MODEL, CLAUDE_REVIEW
-(`off` skips the review even with a key; the workflow sets it from the repository variable
-DEEPSEEK_CLAUDE_REVIEW).
+(`off` skips the review even with a key; the workflow sets it to `off` only when the repository
+variable DEEPSEEK_CLAUDE_REVIEW is `off`).
 
 Verdicts written to <out>/verdict.txt and, when set, to $GITHUB_OUTPUT as `verdict=`:
   approve          no blocking issue
@@ -173,7 +174,7 @@ def main(argv=None, caller=call_claude):
     if os.environ.get("CLAUDE_REVIEW", "").strip().lower() == "off":
         write_outputs(args.out, "skipped",
                       "Claude review turned off (repository variable `DEEPSEEK_CLAUDE_REVIEW` is "
-                      "not `on`); merged on the guard and CI alone.\n")
+                      "`off`); merged on the guard and CI alone.\n")
         return 0
     if not os.environ.get("ANTHROPIC_API_KEY"):
         write_outputs(args.out, "skipped",

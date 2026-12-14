@@ -79,7 +79,7 @@ cargo run --release -p lode-fuzz -- all --iterations 5000
   - `deny.toml`
   - `rust-toolchain.toml`
   - `LICENSE*`
-  - `CLAUDE.md`, `AGENTS.md`
+  - `CLAUDE.md`, `AGENTS.md` (anywhere), `.claude/`, `.mcp.json`, `.cargo/` (anywhere)
   - `docs/agent/PAUSED` (the owner's pause switch)
   - `tests/reftests/*.png`
   - `crates/lode-html/tests/html5lib/*.dat`
