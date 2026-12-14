@@ -45,6 +45,12 @@
 //!   only: the last line of a block and lines before a forced break use `text-align-last`
 //!   (`auto`: `justify` becomes start). Lines without separators or without free space, and
 //!   hanging trailing spaces, are left alone. There is no inter-character justification.
+//! - Hanging punctuation (CSS Text 3 §8.2.1): when the block's inherited
+//!   `hanging-punctuation` is `force-end` (always) or `allow-end` (when the line would
+//!   otherwise overflow), a stop or comma at the end of a line is split into a piece of its
+//!   own and marked `hung`, like a preserved trailing space: it takes no part in the line's
+//!   width, alignment or justification, and is drawn outside the line box. `first` and
+//!   `last` are not supported.
 //! - Adjacent pieces from the same inline item on one line are merged into one
 //!   fragment.
 //! - Inline elements with their own box (background, border, horizontal padding or margin; see
@@ -2210,6 +2216,19 @@ impl<T: TextSystem> InlineContext<'_, T> {
             }
             !p.hang || !trailing || p.keep
         });
+        // Hanging punctuation (CSS Text 3 §8.2.1): a stop or comma at the end of the line
+        // hangs outside the line box, taking no part in alignment or justification.
+        // `force-end` always hangs it; `allow-end` only when the line would not otherwise fit.
+        // (`first` and `last` are not supported.)
+        let hang = self.block.hanging_punctuation;
+        if hang.force_end || hang.allow_end {
+            let avail = self.full_line_width();
+            let used: f32 = pieces.iter().filter(|p| !p.hung).map(|p| p.width).sum();
+            let overflows = used > avail + FIT_EPSILON;
+            if hang.force_end || overflows {
+                hanging += hang_stop_or_comma(para, &mut pieces);
+            }
+        }
         // The returned line reuses the buffer of an earlier one.
         let mut carried = std::mem::take(&mut self.line_spare);
         if carry && let Some(k) = pieces.iter().rposition(|p| p.edge != Edge::Open) {
@@ -3283,6 +3302,78 @@ fn justify(pieces: &mut [Piece], para: &str, avail: f32) {
         }
         p.width = finite(p.width + extra * slots as f32);
     }
+}
+
+/// A stop or comma (CSS Text 3 §8.2.1): the characters that hang at the end of a line with
+/// `hanging-punctuation: force-end` or `allow-end`.
+fn is_stop_or_comma(c: char) -> bool {
+    matches!(
+        c,
+        ',' | '.' | '\u{060C}' | '\u{3001}' | '\u{FF0C}' | '\u{FF0E}'
+    )
+}
+
+/// Splits a stop or comma off the end of the line (the last piece of `pieces` with text) into a
+/// piece of its own with `hung`, so it takes no part in the line's width, alignment or
+/// justification and is drawn outside the line box. Returns the width it hangs by (0 when the
+/// line does not end with a stop or comma, or when the character has no glyphs of its own).
+fn hang_stop_or_comma(para: &str, pieces: &mut Vec<Piece>) -> f32 {
+    let Some(k) = pieces
+        .iter()
+        .rposition(|p| !p.hung && p.edge == Edge::None && !p.text.get(para).is_empty())
+    else {
+        return 0.0;
+    };
+    let text = pieces[k].text.get(para);
+    let Some(last) = text.chars().next_back().filter(|c| is_stop_or_comma(*c)) else {
+        return 0.0;
+    };
+    let whole = match &pieces[k].text {
+        PieceText::Para(r) => r.clone(),
+        PieceText::Fixed(_) => return 0.0,
+    };
+    let n = text.len() - last.len_utf8();
+    let Ok(n32) = u32::try_from(n) else {
+        return 0.0;
+    };
+    let split = pieces[k]
+        .glyphs
+        .iter()
+        .position(|g| g.cluster >= n32)
+        .unwrap_or(pieces[k].glyphs.len());
+    // The character must have glyphs of its own: none of them may start before it, and one
+    // must start at it.
+    let glyphs = &pieces[k].glyphs;
+    if split == 0 || split == glyphs.len() || glyphs[split].cluster != n32 {
+        return 0.0;
+    }
+    let hang: f32 = glyphs[split..].iter().map(|g| g.x_advance).sum();
+    if !hang.is_finite() || hang <= 0.0 {
+        return 0.0;
+    }
+    let (item, small, level) = (pieces[k].item, pieces[k].small, pieces[k].level);
+    let head = PieceGlyphs::from(glyphs[..split].to_vec());
+    let tail = PieceGlyphs::from(glyphs[split..].to_vec());
+    let width = pieces[k].width;
+    pieces[k].glyphs = head;
+    pieces[k].width = non_negative(width - hang);
+    pieces[k].text = PieceText::Para(whole.start..whole.start + n);
+    pieces.insert(
+        k + 1,
+        Piece {
+            edge: Edge::None,
+            item,
+            text: PieceText::Para(whole.start + n..whole.end),
+            glyphs: tail,
+            width: finite(hang),
+            small,
+            hang: false,
+            keep: true,
+            hung: true,
+            level,
+        },
+    );
+    finite(hang)
 }
 
 /// Whether piece `p` with text `text` can have a [`justify_slot`] at all: it does not hang and

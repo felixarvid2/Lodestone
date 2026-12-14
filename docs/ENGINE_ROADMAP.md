@@ -1567,6 +1567,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the gap can be a fraction of the line off); right-to-left text is measured in visual order,
   as it is drawn; a dotted, dashed or wavy line starts its pattern again in each segment.
   It also applies in `::first-letter` and `::first-line` rules.
+- `hanging-punctuation`: **Implemented (partial)**, inherited. `force-end` (a stop or comma at
+  the end of a line always hangs) and `allow-end` (it hangs only when the line would otherwise
+  overflow), which are exclusive; `none`. The character is split into a piece of its own that
+  takes no part in the line's width, alignment or justification (`text-align: justify` fills the
+  line without it) and is drawn outside the line box. The stops and commas are U+002C, U+002E,
+  U+060C, U+3001, U+FF0C and U+FF0E. Limits: `first` and `last` (an opening bracket or quote
+  at the start of the first formatted line, a closing one at the end of the last one) are not
+  supported (the declaration is invalid), and a right-to-left line hangs it at its left with the
+  rest of the hanging content.
 - `text-emphasis-style`, `text-emphasis-color`, `text-emphasis-position` and the `text-emphasis`
   shorthand: **Implemented (horizontal text)**, all inherited. Styles: `none`, `[filled | open] ||
   [dot | circle | double-circle | triangle | sesame]` (a missing shape is `circle`, a missing fill

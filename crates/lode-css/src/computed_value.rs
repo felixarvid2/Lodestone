@@ -811,6 +811,14 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("hanging-punctuation", |s, _| {
+        let h = s.hanging_punctuation;
+        match (h.force_end, h.allow_end) {
+            (true, _) => "force-end".into(),
+            (_, true) => "allow-end".into(),
+            _ => "none".into(),
+        }
+    }),
     ("text-indent", |s, _| lp(s.text_indent.clone())),
     ("text-overflow", |s, _| {
         match s.text_overflow {

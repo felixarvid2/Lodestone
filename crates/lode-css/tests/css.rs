@@ -6726,6 +6726,113 @@ fn skip_ink_comes_from_the_decorating_element() {
     assert_eq!(ss.text_decorations[0].skip_ink, TextDecorationSkipInk::None);
 }
 
+// ---------- hanging-punctuation ----------
+
+#[test]
+fn hanging_punctuation_parses_computes_and_inherits() {
+    use HangingPunctuation as H;
+    assert_eq!(one("color: red").hanging_punctuation, H::NONE);
+    let force = H {
+        force_end: true,
+        allow_end: false,
+    };
+    let allow = H {
+        force_end: false,
+        allow_end: true,
+    };
+    for (v, want) in [
+        ("none", H::NONE),
+        ("force-end", force),
+        ("allow-end", allow),
+    ] {
+        assert_eq!(
+            one(&format!("hanging-punctuation: {v}")).hanging_punctuation,
+            want,
+            "{v}"
+        );
+    }
+    // Keywords are ASCII case-insensitive.
+    assert_eq!(
+        one("hanging-punctuation: FORCE-END").hanging_punctuation,
+        force
+    );
+    // Invalid values drop the declaration (the earlier one stays). `force-end` and `allow-end`
+    // are exclusive; `none` takes no other keyword; `first` and `last` are not supported yet.
+    for v in [
+        "",
+        "1px",
+        "auto",
+        "force-end allow-end",
+        "allow-end force-end",
+        "force-end force-end",
+        "none force-end",
+        "force-end none",
+        "first",
+        "last",
+        "first last",
+        "none first",
+    ] {
+        let s = one(&format!(
+            "hanging-punctuation: force-end; hanging-punctuation: {v}"
+        ));
+        assert_eq!(s.hanging_punctuation, force, "{v:?}");
+    }
+    // A CSS-wide keyword sets it too.
+    for (v, want) in [("initial", H::NONE), ("inherit", H::NONE)] {
+        let s = one(&format!(
+            "hanging-punctuation: force-end; hanging-punctuation: {v}"
+        ));
+        assert_eq!(s.hanging_punctuation, want, "{v}");
+    }
+    // Inherited.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "hanging-punctuation: allow-end")],
+    );
+    let inner = el(&mut d, outer, "span", &[("style", "color: red")]);
+    let own = el(
+        &mut d,
+        outer,
+        "b",
+        &[("style", "hanging-punctuation: force-end")],
+    );
+    let s = styled_only_style(&d);
+    assert_eq!(s.get(inner).unwrap().hanging_punctuation, allow);
+    assert_eq!(s.get(own).unwrap().hanging_punctuation, force);
+}
+
+#[test]
+fn hanging_punctuation_robustness() {
+    // Many keywords, NUL, garbage tokens and very long identifiers parse (or not) without
+    // panicking and leave the earlier value in place.
+    let many = "force-end ".repeat(10_000);
+    let long = "a".repeat(100_000);
+    for bad in [
+        many.as_str(),
+        "force-end\u{0}",
+        "force-end,",
+        "--force-end",
+        "force-end allow-end last",
+        long.as_str(),
+    ] {
+        let s = one(&format!(
+            "hanging-punctuation: allow-end; hanging-punctuation: {bad}"
+        ));
+        assert_eq!(
+            s.hanging_punctuation,
+            HangingPunctuation {
+                force_end: false,
+                allow_end: true
+            },
+            "{:.20?}",
+            bad
+        );
+    }
+}
+
 // ---------- font-variant-caps / font-variant / font shorthand ----------
 
 #[test]

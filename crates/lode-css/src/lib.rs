@@ -1766,6 +1766,27 @@ pub enum TextUnderlinePosition {
     Under,
 }
 
+/// A computed `hanging-punctuation` (CSS Text 3 §8.2.1): which glyphs hang outside the line
+/// box. `first` (an opening bracket or quote at the start of the first line) is not supported
+/// yet; `force-end` and `allow-end` are exclusive.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub struct HangingPunctuation {
+    /// `force-end`: a stop or comma at the end of a line hangs even when the line has room
+    /// for it.
+    pub force_end: bool,
+    /// `allow-end`: a stop or comma at the end of a line hangs when the line would otherwise
+    /// overflow.
+    pub allow_end: bool,
+}
+
+impl HangingPunctuation {
+    /// `none`.
+    pub const NONE: HangingPunctuation = HangingPunctuation {
+        force_end: false,
+        allow_end: false,
+    };
+}
+
 /// One decoration set by an element, with its colour resolved (`currentcolor` is the colour of
 /// the element that set it).
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -2569,6 +2590,8 @@ pub struct ComputedStyle {
     pub text_underline_position: TextUnderlinePosition,
     /// `text-decoration-skip-ink` (inherited).
     pub text_decoration_skip_ink: TextDecorationSkipInk,
+    /// `hanging-punctuation` (inherited).
+    pub hanging_punctuation: HangingPunctuation,
     /// Inherited. `text-emphasis-style`.
     pub text_emphasis_style: TextEmphasisStyle,
     /// Inherited. `text-emphasis-color`; `None` is `currentcolor` (the element's own `color`).
@@ -2852,6 +2875,7 @@ impl Default for ComputedStyle {
             text_underline_offset: TextUnderlineOffset::Auto,
             text_underline_position: TextUnderlinePosition::Auto,
             text_decoration_skip_ink: TextDecorationSkipInk::Auto,
+            hanging_punctuation: HangingPunctuation::NONE,
             text_emphasis_style: TextEmphasisStyle::None,
             text_emphasis_color: None,
             text_emphasis_position: TextEmphasisPosition::default(),
@@ -3064,6 +3088,7 @@ impl ComputedStyle {
             quotes: parent.quotes.clone(),
             text_decorations: parent.text_decorations.clone(),
             text_decoration_skip_ink: parent.text_decoration_skip_ink,
+            hanging_punctuation: parent.hanging_punctuation,
             text_shadow: parent.text_shadow.clone(),
             text_emphasis_style: parent.text_emphasis_style.clone(),
             text_emphasis_color: parent.text_emphasis_color,

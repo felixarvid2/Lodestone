@@ -39,17 +39,18 @@ use crate::{
     ColorScheme, ComputedStyle, CornerRadius, Cursor, Direction, Display, Edges, EmptyCells,
     FilterFunction, FitTolerance, FlexBasis, FlexDirection, FlexWrap, Float, FontKerning,
     FontSizeAdjust, FontStyle, FontVariantCaps, FontVariantLigatures, FontVariantNumeric, Gap,
-    Gradient, GradientPoint, GridAutoFlow, GridLanesDirection, GridLine, GridPlacement, Hyphens,
-    ImageOrientation, ImageRendering, JustifyContent, LengthPercentage, LengthPercentageAuto,
-    LineBreak, LineHeight, Linear, MaskComposite, MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin,
-    Overflow, OverflowClipBox, OverflowWrap, PointerEvents, Position, PseudoElement,
-    ScrollbarColor, ScrollbarWidth, SelectionStyle, SizeKeyword, StyledDocument, Stylesheet,
-    TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine,
-    TextDecorationSkipInk, TextDecorationStyle, TextDecorationThickness, TextEmphasisPosition,
-    TextEmphasisStyle, TextOverflow, TextShadow, TextTransform, TextTransformExtra,
-    TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle, TrackBreadth,
-    TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, UserSelect, VerticalAlign,
-    Viewport, Visibility, WhiteSpaceCollapse, WordBreak, accumulate_decorations,
+    Gradient, GradientPoint, GridAutoFlow, GridLanesDirection, GridLine, GridPlacement,
+    HangingPunctuation, Hyphens, ImageOrientation, ImageRendering, JustifyContent,
+    LengthPercentage, LengthPercentageAuto, LineBreak, LineHeight, Linear, MaskComposite,
+    MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin, Overflow, OverflowClipBox, OverflowWrap,
+    PointerEvents, Position, PseudoElement, ScrollbarColor, ScrollbarWidth, SelectionStyle,
+    SizeKeyword, StyledDocument, Stylesheet, TabSize, TableLayout, TemplateExtra, TextAlign,
+    TextDecoration, TextDecorationLine, TextDecorationSkipInk, TextDecorationStyle,
+    TextDecorationThickness, TextEmphasisPosition, TextEmphasisStyle, TextOverflow, TextShadow,
+    TextTransform, TextTransformExtra, TextUnderlineOffset, TextUnderlinePosition, TextWrapMode,
+    TextWrapStyle, TrackBreadth, TrackSize, TransformFunction, TransformOrigin, UnicodeBidi,
+    UserSelect, VerticalAlign, Viewport, Visibility, WhiteSpaceCollapse, WordBreak,
+    accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -1556,6 +1557,11 @@ fn compute_element_into(
         Act::Inherit => parent.text_decoration_skip_ink,
         Act::Value(Value::TextDecorationSkipInk(v)) => *v,
         Act::Initial | Act::Value(_) => TextDecorationSkipInk::Auto,
+    };
+    s.hanging_punctuation = match act(cascaded, Prop::HangingPunctuation) {
+        Act::Inherit => parent.hanging_punctuation,
+        Act::Value(Value::HangingPunctuation(v)) => *v,
+        Act::Initial | Act::Value(_) => HangingPunctuation::NONE,
     };
     s.text_decorations = accumulate_decorations(
         &parent.text_decorations,

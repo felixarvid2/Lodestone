@@ -5788,6 +5788,144 @@ mod white_space_values {
     }
 }
 
+// ---------------------------------------------------------- hanging punctuation
+//
+// Fake metrics at 16px: 8px per character.
+
+mod hanging_punctuation {
+    use super::*;
+    use lode_css::HangingPunctuation;
+
+    fn hang_block(hang: HangingPunctuation, width: f32, align: TextAlign) -> ComputedStyle {
+        ComputedStyle {
+            width: LPA::Px(width),
+            text_align: align,
+            hanging_punctuation: hang,
+            ..block()
+        }
+    }
+
+    const FORCE_END: HangingPunctuation = HangingPunctuation {
+        force_end: true,
+        allow_end: false,
+    };
+    const ALLOW_END: HangingPunctuation = HangingPunctuation {
+        force_end: false,
+        allow_end: true,
+    };
+
+    /// The fragments of the first line of a `width` px block holding `text`, right-aligned
+    /// (where a hanging glyph shows), as `(text, x, width)`.
+    fn line(hang: HangingPunctuation, width: f32, text: &str) -> Vec<(String, f32, f32)> {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", hang_block(hang, width, TextAlign::Right));
+        d.text(p, text);
+        let t = d.layout();
+        get(&t, p).lines[0]
+            .fragments
+            .iter()
+            .map(|f| (f.text.to_string(), f.origin.x, f.width))
+            .collect()
+    }
+
+    #[test]
+    fn force_end_hangs_a_comma_at_the_end_of_a_line() {
+        // "ab," is 24 px and "ab" 16 px: the comma hangs outside the 80 px line, so the
+        // line starts at 80 - 16 = 64 and the comma at 80 (outside the content box).
+        assert_eq!(line(FORCE_END, 80.0, "ab,"), [("ab,".into(), 64.0, 24.0)]);
+        assert_eq!(
+            line(HangingPunctuation::NONE, 80.0, "ab,"),
+            [("ab,".into(), 56.0, 24.0)]
+        );
+        // The other stops and commas hang too.
+        for text in [
+            "ab.",
+            "ab\u{060C}",
+            "ab\u{3001}",
+            "ab\u{FF0C}",
+            "ab\u{FF0E}",
+        ] {
+            assert_eq!(
+                line(FORCE_END, 80.0, text),
+                [(text.into(), 64.0, 24.0)],
+                "{text:?}"
+            );
+        }
+        // Other punctuation does not (`ab` = 16 px, so it starts at 80 - 16 = 64).
+        for text in ["ab!", "ab?", "ab;"] {
+            assert_eq!(
+                line(FORCE_END, 80.0, text),
+                [(text.into(), 56.0, 24.0)],
+                "{text:?}"
+            );
+        }
+        assert_eq!(line(FORCE_END, 80.0, "ab"), [("ab".into(), 64.0, 16.0)]);
+    }
+
+    #[test]
+    fn allow_end_hangs_a_comma_only_when_the_line_overflows() {
+        // "ab," fits in 80 px (it starts at 80 - 24 = 56): `allow-end` leaves it alone.
+        assert_eq!(line(ALLOW_END, 80.0, "ab,"), [("ab,".into(), 56.0, 24.0)]);
+        // "force-end` hangs it anyway.
+        assert_eq!(line(FORCE_END, 80.0, "ab,"), [("ab,".into(), 64.0, 24.0)]);
+    }
+
+    #[test]
+    fn hanging_punctuation_does_not_change_where_lines_break() {
+        for hang in [FORCE_END, ALLOW_END, HangingPunctuation::NONE] {
+            let mut d = Doc::new();
+            let (_, body) = d.html_body();
+            let p = d.el(body, "p", hang_block(hang, 80.0, TextAlign::Left));
+            // "aaa bbb," = 8 characters (64 px) and " ccc" does not fit after it.
+            d.text(p, "aaa bbb, ccc");
+            let t = d.layout();
+            let texts: Vec<String> = get(&t, p)
+                .lines
+                .iter()
+                .map(|l| l.fragments.iter().map(|f| f.text.as_ref()).collect())
+                .collect();
+            assert_eq!(texts, ["aaa bbb,", "ccc"], "{hang:?}");
+        }
+    }
+
+    #[test]
+    fn hanging_punctuation_is_excluded_from_justification() {
+        // A justified soft-wrapped line ending in a comma stretches its space to fill 80 px
+        // ("aaa bbb," = 64 px, one separator): the space grows by 16 px, so the line is 80 px.
+        // With `force-end` the comma hangs, so the line fills 80 px without it and the
+        // fragment is 88 px wide (the comma sticks out).
+        let line_width = |hang| {
+            let mut d = Doc::new();
+            let (_, body) = d.html_body();
+            let p = d.el(body, "p", hang_block(hang, 80.0, TextAlign::Justify));
+            d.text(p, "aaa bbb, ccc");
+            let t = d.layout();
+            let l = &get(&t, p).lines[0];
+            assert_eq!(&*l.fragments[0].text, "aaa bbb,");
+            (l.fragments[0].origin.x, l.fragments[0].width)
+        };
+        assert_eq!(line_width(HangingPunctuation::NONE), (0.0, 80.0));
+        assert_eq!(line_width(FORCE_END), (0.0, 88.0));
+    }
+
+    #[test]
+    fn hanging_punctuation_is_inherited() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", hang_block(FORCE_END, 80.0, TextAlign::Right));
+        let span = d.el(p, "span", inline());
+        d.text(span, "ab,");
+        let t = d.layout();
+        assert_eq!(
+            &*get(&t, p).lines[0].fragments[0].text,
+            "ab,",
+            "the span's text is on the line"
+        );
+        assert!(approx(get(&t, p).lines[0].fragments[0].origin.x, 64.0));
+    }
+}
+
 // ---------------------------------------------------------------- soft hyphens
 //
 // Fake metrics at 16px: 8px per character; the fake font has a glyph for U+2010.

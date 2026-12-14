@@ -25,11 +25,11 @@ use crate::{
     BorderCollapse, BorderStyle, BoxSizing, CaptionSide, Clear, Cursor, Direction, Display,
     EmptyCells, FlexDirection, FlexWrap, Float, FontFeatureSetting, FontKerning, FontSizeAdjust,
     FontStyle, FontVariantCaps, FontVariantLigatures, FontVariantNumeric, GenericFamily,
-    GridAutoFlow, GridLine, GridTemplateAreas, Hyphens, JustifyContent, LineBreak,
-    ListStylePosition, ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE,
-    MAX_GRID_LINE_NAMES, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow,
-    OverflowClipBox, OverflowWrap, PointerEvents, Position, ScrollbarWidth, TableLayout, TextAlign,
-    TextAlignLast, TextDecorationLine, TextDecorationStyle, TextOverflow, TextTransform,
+    GridAutoFlow, GridLine, GridTemplateAreas, HangingPunctuation, Hyphens, JustifyContent,
+    LineBreak, ListStylePosition, ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS,
+    MAX_GRID_LINE, MAX_GRID_LINE_NAMES, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea,
+    Overflow, OverflowClipBox, OverflowWrap, PointerEvents, Position, ScrollbarWidth, TableLayout,
+    TextAlign, TextAlignLast, TextDecorationLine, TextDecorationStyle, TextOverflow, TextTransform,
     TextTransformExtra, TextWrapMode, TextWrapStyle, UnicodeBidi, UserSelect, VerticalAlign,
     Visibility, WhiteSpace, WhiteSpaceCollapse, WordBreak,
 };
@@ -207,6 +207,7 @@ pub(crate) enum Prop {
     ClipPath,
     TextUnderlineOffset,
     TextUnderlinePosition,
+    HangingPunctuation,
     TextEmphasisStyle,
     TextEmphasisColor,
     TextEmphasisPosition,
@@ -409,6 +410,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::ClipPath,
     Prop::TextUnderlineOffset,
     Prop::TextUnderlinePosition,
+    Prop::HangingPunctuation,
     Prop::TextEmphasisStyle,
     Prop::TextEmphasisColor,
     Prop::TextEmphasisPosition,
@@ -573,6 +575,7 @@ impl Prop {
                 | Prop::Quotes
                 | Prop::TextUnderlineOffset
                 | Prop::TextUnderlinePosition
+                | Prop::HangingPunctuation
                 | Prop::TextDecorationSkipInk
                 | Prop::TextEmphasisStyle
                 | Prop::TextEmphasisColor
@@ -726,6 +729,7 @@ pub(crate) enum Value {
     /// `None` is `auto`.
     TextUnderlineOffset(Option<Lp>),
     TextUnderlinePosition(crate::TextUnderlinePosition),
+    HangingPunctuation(crate::HangingPunctuation),
     TextEmphasisStyle(crate::TextEmphasisStyle),
     TextEmphasisPosition(crate::TextEmphasisPosition),
     /// `border-image-source`: `None` is `none`.
@@ -1313,6 +1317,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-decoration-skip-ink" => vec![Prop::TextDecorationSkipInk],
         "text-underline-offset" => vec![Prop::TextUnderlineOffset],
         "text-underline-position" => vec![Prop::TextUnderlinePosition],
+        "hanging-punctuation" => vec![Prop::HangingPunctuation],
         "text-emphasis-style" => vec![Prop::TextEmphasisStyle],
         "text-emphasis-color" => vec![Prop::TextEmphasisColor],
         "text-emphasis-position" => vec![Prop::TextEmphasisPosition],
@@ -3038,6 +3043,21 @@ pub(crate) enum ThicknessValue {
     Lp(Lp),
 }
 
+/// `hanging-punctuation`: `none`, or `force-end` or `allow-end` (which are exclusive). `first`
+/// and `last` are not supported yet: a value that uses them is invalid.
+fn parse_hanging_punctuation(toks: &[Token]) -> Option<HangingPunctuation> {
+    let mut hang = HangingPunctuation::NONE;
+    for (i, t) in toks.iter().enumerate() {
+        match kw(t)?.as_str() {
+            "none" if i == 0 && toks.len() == 1 => return Some(hang),
+            "force-end" if !hang.force_end && !hang.allow_end => hang.force_end = true,
+            "allow-end" if !hang.force_end && !hang.allow_end => hang.allow_end = true,
+            _ => return None,
+        }
+    }
+    (!toks.is_empty()).then_some(hang)
+}
+
 fn parse_decoration_style_kw(k: &str) -> Option<TextDecorationStyle> {
     Some(match k {
         "solid" => TextDecorationStyle::Solid,
@@ -4637,6 +4657,11 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 "under" => crate::TextUnderlinePosition::Under,
                 _ => return None,
             }),
+        ),
+        "hanging-punctuation" => spec(
+            out,
+            Prop::HangingPunctuation,
+            Value::HangingPunctuation(parse_hanging_punctuation(toks)?),
         ),
         "text-emphasis-style" => spec(
             out,

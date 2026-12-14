@@ -2268,10 +2268,20 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   and `width`. Tests: `lode-css/tests/css.rs`, `lode-layout/src/tests.rs` (fake glyph ink),
   `lodestone/tests/text_decoration_skip_ink.rs` ("gjpqy" gaps with `auto`, a solid bar with
   `none`) and `lode-fuzz/tests/regressions.rs`.
-- [ ] `hanging-punctuation: none | [first || [force-end | allow-end] || last]`: hang an opening
+- [x] `hanging-punctuation: none | [first || [force-end | allow-end] || last]`: hang an opening
   bracket or quote at the start of the first line and a closing one at the end of the last line
   outside the line box; `allow-end`/`force-end` for stops and commas at line ends. Layout tests of
   glyph positions.
+  Split into 1a and 1b (an earlier attempt timed out: the whole feature is too large for one
+  run). Done 1a: the inherited property (`none`, or `force-end` or `allow-end`, which are
+  exclusive) and the hanging stops and commas: the character is split into a piece of its own
+  that takes no part in the line's width, alignment or justification and is drawn outside the
+  line box; 1b does `first` and `last`, which the parser rejects until then.
+- [ ] `hanging-punctuation`, part 1b: `first` and `last`: accept
+  both in the syntax (any order, each at most once) and hang an opening bracket or quote at the
+  start of the first formatted line and a closing one at the end of the last one outside the
+  line box, with a glyph table for the Ps/Pi/Pe/Pf categories. Layout tests of glyph
+  positions.
 - [ ] `initial-letter: normal | <number> <integer>?` on `::first-letter` (drop caps): size the letter
   to span N lines and sink it, with the following lines wrapping around it like a float. Layout
   tests with Ahem (the letter's box and the inline offset of lines 1 to N) and a pixel test.

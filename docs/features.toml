@@ -406,6 +406,12 @@ note = "`font-style: italic | oblique [<angle>]` is a synthetic oblique (outline
 demo = "tables"
 
 [[category.feature]]
+name = "`hanging-punctuation`"
+status = "partial"
+note = "`force-end` and `allow-end` (inherited; `force-end` always hangs a stop or comma at the end of a line, `allow-end` only when the line would otherwise overflow): the character is split into a piece of its own that takes no part in the line's width, alignment or justification and is drawn outside the line box; `first` and `last` (an opening bracket or quote at the start of the first line, a closing one at the end of the last line) are not supported yet"
+demo = "typography"
+
+[[category.feature]]
 name = "`text-align`"
 status = "partial"
 note = "left, right, center, start, end, justify (word spaces only), justify-all, match-parent (ltr only) and text-align-last; no <string> alignment, no inter-character justification"
