@@ -659,9 +659,11 @@ Removing any one of the depth, style, counter, list-element, `details`, `::befor
 extra-child checks makes one of them fail, and so does keeping a container whose child is not
 kept whole. Removing the `::first-line` checks, the node-id check, or the keep-time checks for
 out-of-flow children and the `first_line` field does not: a sheet with `::first-line` rules
-restyles everything on every edit, every element's style is an allocation of its own (so the
-style check implies the node), and an out-of-flow child makes the walk's child lists differ.
-They are kept as guards. The 21 demo pages and the hello fixture
+restyles everything on every edit, the cascade computes every element's style into an allocation
+of its own (so the style check implies the node), and an out-of-flow child makes the walk's child lists differ.
+They are kept as guards. A flex item's box is generated with a copied style, so it is never kept
+whole and its text blocks are still kept on their own
+(`the_text_blocks_of_a_flex_item_are_still_reused`). The 21 demo pages and the hello fixture
 render byte-identically (`--png` and `--full-page --png`); `lode-fuzz relayout --iterations
 3000` passes for seeds 1, 2 and 3.
 
