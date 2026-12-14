@@ -1480,6 +1480,36 @@ fn measure_one_edit_in_a_page_with_breaks_and_atomic_inlines() {
     measure_one_edit(&html);
 }
 
+#[test]
+#[ignore = "release-mode measurement, see ENGINE_TESTING.md"]
+fn measure_one_edit_in_a_page_with_anonymous_blocks() {
+    // As `measure_one_edit_in_a_nested_page`, but each section's paragraphs are in a `div` with
+    // text and inline elements between them (anonymous blocks), and the paragraphs have
+    // `::before` or `::after` text from a style rule.
+    let mut html = String::from(
+        "<style>section{margin:8px;padding:4px}.n::before{content:\"Note: \"}\
+         .e::after{content:\" (end)\"}</style>",
+    );
+    for s in 0..100 {
+        html.push_str(&format!(
+            "<section><h2>Section {s}</h2><div>Introduction to section {s} with \
+             <em>emphasis</em> before the paragraphs."
+        ));
+        for p in 0..8 {
+            let class = ["", " class=n", " class=e"][p % 3];
+            html.push_str(&format!(
+                "<p{class}>Paragraph {p} of section {s} with enough words to wrap a couple of \
+                 lines.</p>"
+            ));
+            if p % 3 == 2 {
+                html.push_str("Text between the paragraphs with <a href=\"#\">a link</a>.");
+            }
+        }
+        html.push_str(" Closing words.</div></section>");
+    }
+    measure_one_edit(&html);
+}
+
 /// Times one edit of the first text of the 401st paragraph of `html` three ways (see
 /// ENGINE_TESTING.md): a text change that keeps the height, one that changes it, and a removal
 /// and re-insertion of the paragraph.
