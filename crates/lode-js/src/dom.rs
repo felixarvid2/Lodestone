@@ -80,6 +80,7 @@
 
 mod collections;
 pub mod cssom;
+pub(crate) mod custom;
 mod document;
 mod errors;
 pub use document::ReadyState;
@@ -654,5 +655,6 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     forms::install(ctx)?;
     platform::install(ctx)?;
     sheets::install(ctx)?;
+    custom::install(ctx)?;
     Ok(shared)
 }

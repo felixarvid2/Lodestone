@@ -331,6 +331,7 @@ pub(super) fn native(f: Native) -> NativeFunction {
     NativeFunction::from_copy_closure(move |this, args, ctx| {
         let result = f(this, args, ctx);
         harvest(ctx)?;
+        super::custom::flush(ctx)?;
         result
     })
 }

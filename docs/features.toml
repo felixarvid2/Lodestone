@@ -736,6 +736,16 @@ status = "supported"
 note = "With scripting enabled, both task-list pages pass DOM and pixel tests through the public input API. The routed page clones templates, delegates clicks and filters through history and hashchange."
 
 [[category.feature]]
+name = "Autonomous custom elements"
+status = "partial"
+note = "CustomElementRegistry, upgrades, connected, disconnected, adopted and observed attribute callbacks, and :defined. No shadow DOM, customized built-ins or form association."
+
+[[category.feature]]
+name = "Files and idle work in JavaScript"
+status = "partial"
+note = "Bounded in-memory Blob and File data, FileReader, Response.blob(), idle callbacks after rendering and point queries through the paint hit map. No object URLs or binary uploads."
+
+[[category.feature]]
 name = "Form controls in JavaScript"
 status = "partial"
 note = "Live form, label and option collections, selectedness, values, attributes, reset, focus, selection ranges and user input and change events share the engine's form state."

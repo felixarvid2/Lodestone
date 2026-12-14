@@ -11,6 +11,7 @@
 //! and MathML namespaces keep the case the parser adjusted them to, and their
 //! attributes may carry a namespace prefix (`xlink`, `xml`, `xmlns`).
 
+pub mod custom;
 pub mod forms;
 mod observations;
 pub mod positions;
@@ -355,6 +356,7 @@ pub struct Document {
     prune_at: usize,
     /// Counted pins, see [`Document::pin`].
     pins: HashMap<NodeId, u32>,
+    custom: Option<Box<custom::Registry>>,
     positions: positions::Positions,
     log: MutationLog,
     /// The innermost element under the pointer; it and its ancestors match `:hover`.
@@ -390,6 +392,7 @@ impl Document {
             candidates: Vec::new(),
             prune_at: MIN_CANDIDATE_PRUNE,
             pins: HashMap::new(),
+            custom: None,
             positions: Default::default(),
             log: MutationLog::default(),
             hover: None,
@@ -720,6 +723,7 @@ impl Document {
     fn free_component(&mut self, root: NodeId) -> usize {
         let ids: Vec<NodeId> = self.descendants(root).collect();
         for &id in &ids {
+            self.forget_upgrade(id);
             let n = &mut self.nodes[id.index()];
             n.data = NodeData::Comment(String::new());
             n.parent = None;
@@ -785,6 +789,7 @@ impl Document {
         previous: Option<NodeId>,
         next: Option<NodeId>,
     ) {
+        self.react(&m, old);
         self.observe_change(&m, old, previous, next);
         if !self.log.enabled || self.log.overflowed {
             return;
@@ -838,6 +843,7 @@ impl Document {
         {
             if a.value == value {
                 // A same-value write is observable but needs no restyle.
+                self.react(&change, Some(&value));
                 self.observe_change(&change, Some(&value), None, None);
                 return true;
             }

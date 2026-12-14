@@ -639,3 +639,43 @@ fn idle_work_runs_after_animation_and_can_cancel_or_reschedule() {
         panic!("no idle turn");
     });
 }
+
+#[test]
+fn parser_upgrades_registered_elements_and_restyles_defined() {
+    big_stack(|| {
+        let (mut v, log) = load(
+            r#"<style>x-note{display:block;color:red}x-note:defined{color:green}</style>
+        <x-note id="before"></x-note>
+        <script>
+        class Note extends HTMLElement{
+            connectedCallback(){console.log(this.id,this.matches(':defined'))}
+        }
+        console.log(getComputedStyle(document.querySelector('x-note')).color);
+        customElements.define('x-note',Note);
+        console.log(getComputedStyle(document.querySelector('x-note')).color);
+        document.addEventListener("DOMContentLoaded",()=>console.log("ready"));
+        </script>
+        <x-note id="mid"></x-note><script>console.log(document.querySelector('#mid') instanceof Note)</script>
+        <x-note id="end"></x-note>"#,
+        );
+        assert_eq!(
+            log,
+            [
+                "rgb(255, 0, 0)",
+                "before true",
+                "rgb(0, 128, 0)",
+                "mid true",
+                "true",
+                "end true",
+                "ready"
+            ]
+        );
+        assert_eq!(
+            one(
+                &mut v,
+                "document.body.innerHTML='<x-note id=late></x-note>'"
+            ),
+            "late true"
+        );
+    });
+}

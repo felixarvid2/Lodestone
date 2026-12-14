@@ -1465,6 +1465,21 @@ keeping nodes alive at collection. A selection holds at most one range. Range re
 are capped at 16,384, text at 16 MiB. Imports and adoption check the existing node,
 text and depth limits before detaching anything.
 
+### File data, idle callbacks and custom elements
+
+Immutable blob data is limited to 4096 parts and 1 MiB per object with a
+16 MiB per-context total. Failed part conversion releases the partial allocation.
+Blob data stays in memory. There is no filesystem access, object URL scheme
+or binary request upload path. The idle queue has 128 slots. Remaining frame
+time is rounded down to whole milliseconds.
+
+The registry allows 256 definitions, 256 outstanding names and 256 observed
+attribute names per definition. Names for registration are limited to 1024
+UTF-16 units. Each realm retains up to 4096 custom instances or failed
+upgrades. A mutation batch carries up to 4096 reactions and 2 MiB of
+attribute data. Excess records and reactions beyond 12 nested calls are
+dropped. Constructors and callbacks run after releasing the DOM borrow.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in

@@ -229,9 +229,8 @@ impl ScriptHost {
     }
 }
 
-/// Coalesce scroll changes (including input, script, and clamping after a
-/// relayout). Keep a bounded batch and leave further changes for the next turn.
 impl crate::View {
+    /// Idle callbacks run after layout observers and the rendering flush.
     pub(crate) fn idle_scripts(&mut self, end: Instant) -> bool {
         let waiting = self
             .page
@@ -262,6 +261,7 @@ impl crate::View {
         .unwrap_or(false)
     }
 
+    /// Coalesce scroll changes, keeping further batches for the next turn.
     pub(crate) fn post_layout_scripts(&mut self) -> bool {
         use lode_js::dom::{HostEvent, HostTarget};
         let Some(p) = self.page.as_mut() else {

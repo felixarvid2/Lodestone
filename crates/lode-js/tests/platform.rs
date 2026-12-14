@@ -141,3 +141,95 @@ fn blob_budget_limits() {
     throws("QuotaExceededError",()=>new Blob(["a"]));"###,
     );
 }
+
+#[test]
+fn custom_elements_upgrade_and_lifecycle() {
+    check(
+        r###"
+    const ce=customElements, log=[];
+    const existing=d.createElement("x-probe");
+    existing.setAttribute("data-v","1");m.append(existing);
+    ok(!existing.matches(":defined")&&m.matches(":defined"),"pending state");
+    class X extends HTMLElement{
+        static get observedAttributes(){return ["data-v"]}
+        constructor(){super();log.push(this.localName)}
+        connectedCallback(){log.push("+")}
+        disconnectedCallback(){log.push("-")}
+        attributeChangedCallback(k,a,b){log.push(k+":"+a+":"+b)}
+        adoptedCallback(from,to){log.push("moved:"+(from===d)+":"+(to===this.ownerDocument))}
+    }
+    globalThis.asyncResult=false;
+    const pending=ce.whenDefined("x-probe");ok(ce.whenDefined("x-probe")===pending,"pending");
+    pending.then(c=>globalThis.asyncResult=c===X);
+    ce.define("x-probe",X);
+    ok(ce.get("x-probe")===X&&ce.getName(X)==="x-probe","registration");
+    ok(existing instanceof X&&existing.matches(":defined"),"upgrade");
+    existing.dataset.v="2";existing.removeAttribute("data-v");
+    b.append(existing);existing.remove();
+    ok(log.join()==="x-probe,data-v:null:1,+,data-v:1:2,data-v:2:null,-,+,-",log);
+    const y=d.createElement("x-probe"), z=new X();
+    ok(y instanceof X && z.tagName==="X-PROBE" && z instanceof HTMLElement,"construct");
+    m.append(y);
+    let other=new DOMParser().parseFromString("<p>A</p>","text/html");
+    log.length=0;other.adoptNode(y);y.dataset.v="3";
+    ok(log.join()==="-,moved:true:true,data-v:null:3",log);
+    throws("SyntaxError",()=>ce.define("font-face",class extends HTMLElement{}));
+    throws("NotSupportedError",()=>ce.define("y-probe",X));
+    throws("TypeError",()=>new HTMLElement());"###,
+    );
+}
+
+#[test]
+fn detached_upgrades_and_failed_constructors() {
+    check(
+        r###"
+    const box=d.createElement("div");box.innerHTML="<x-once></x-once><x-bad></x-bad>";
+    let calls=0;
+    class X extends HTMLElement {connectedCallback(){this.id="seen"}}
+    customElements.define("x-once",X);
+    customElements.define("x-bad",class extends HTMLElement{constructor(){super();calls++;throw Error("fail")}});
+    ok(!(box.firstChild instanceof X),"detached");
+    customElements.upgrade(box);customElements.upgrade(box);
+    ok(box.firstChild instanceof X && calls===1 && !box.lastChild.matches(":defined"),"manual");
+    m.append(box);ok(box.firstChild.id==="seen"&&calls===1,"connected");
+    const c=box.cloneNode(true);ok(c.firstChild instanceof X,"clone");"###,
+    );
+}
+
+#[test]
+fn reaction_and_idle_limits() {
+    check(
+        r###"
+    let count=0;
+    class Recursive extends HTMLElement {
+        static get observedAttributes(){return ["level"]}
+        attributeChangedCallback(){this.setAttribute("level",++count)}
+    }
+    customElements.define("x-recursive",Recursive);
+    const el=d.createElement("x-recursive");
+    el.setAttribute("level","0");
+    ok(count>1&&count<=12,"reaction depth");
+    const id=requestIdleCallback(()=>{});
+    for(let i=1;i<128;i++)requestIdleCallback(()=>{});
+    throws("QuotaExceededError",()=>requestIdleCallback(()=>{}));
+    cancelIdleCallback(id);requestIdleCallback(()=>{});"###,
+    );
+}
+
+#[test]
+fn reader_label_and_reentrant_load() {
+    check(
+        r###"
+    const reader=new FileReader(),f=new Blob([new Uint8Array([0xe9])]),log=[];
+    globalThis.asyncResult=false;
+    reader.onloadstart=e=>log.push(e.type);
+    reader.onprogress=e=>log.push(e instanceof ProgressEvent && e.loaded===1 && e.total===1);
+    reader.onload=()=>{
+        if(typeof reader.result==="string"){
+            log.push(reader.result);reader.readAsArrayBuffer(f);
+        }else log.push(new Uint8Array(reader.result)[0]);
+    };
+    reader.onloadend=()=>globalThis.asyncResult=log.join()==="loadstart,true,é,loadstart,true,233" || log.join();
+    reader.readAsText(f,"windows-1252");"###,
+    );
+}

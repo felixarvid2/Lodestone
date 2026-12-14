@@ -2702,7 +2702,7 @@ where the incremental layout work is going on.
   budget has time left, a cap on pending callbacks) and `document.elementFromPoint` /
   `elementsFromPoint` through the layout host's hit test (viewport coordinates, `pointer-events:
   none` skipped, `null` outside the viewport). Tests through `lodestone`.
-- [ ] (claimed: claude) Custom elements without shadow DOM: `customElements.define`, `get`,
+- [x] (claimed: claude) Custom elements without shadow DOM: `customElements.define`, `get`,
   `whenDefined`, `upgrade` and `getName`; valid names; `connectedCallback`, `disconnectedCallback`,
   `adoptedCallback` and `attributeChangedCallback` with `observedAttributes`; upgrades of elements
   that exist when a name is defined; elements the parser creates after the definition; the reaction

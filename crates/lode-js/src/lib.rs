@@ -534,6 +534,23 @@ impl JsContext {
         let budget = self.limits.budget.max(1);
         let value = {
             dom::observer::harvest(&mut self.ctx).map_err(convert_error)?;
+            // The parser can have inserted already-registered custom elements
+            // since the preceding script. Use the same execution budget.
+            if dom::custom::pending(&self.ctx) {
+                let delivery =
+                    Script::parse(Source::from_bytes("__lodeCustom()"), None, &mut self.ctx)
+                        .map_err(convert_error)?;
+                let fut = delivery.evaluate_async_with_budget(&mut self.ctx, budget);
+                match drive(fut, deadline) {
+                    Some(result) => {
+                        result.map_err(convert_error)?;
+                    }
+                    None => {
+                        self.poisoned = true;
+                        return Err(JsError::DeadlineExceeded);
+                    }
+                }
+            }
             let fut = script.evaluate_async_with_budget(&mut self.ctx, budget);
             match drive(fut, deadline) {
                 Some(r) => r,
