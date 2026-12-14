@@ -33,6 +33,9 @@
 
 pub mod body;
 mod cache;
+/// The network default, also exposed by the page's Navigator.
+pub const DEFAULT_USER_AGENT: &str = "Lodestone";
+
 pub mod cookies;
 pub mod cors;
 pub mod csp;

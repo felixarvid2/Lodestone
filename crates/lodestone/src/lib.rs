@@ -3160,6 +3160,12 @@ impl View {
         origin: Origin,
         finished: bool,
     ) {
+        if self.dom_listening() {
+            self.dom_dispatch(
+                lode_js::dom::HostTarget::Window,
+                &lode_js::dom::HostEvent::new("pagehide", false, false),
+            );
+        }
         let old_title = self.title();
         self.save_scroll();
         let (mut page, mut html_errors, css_errors) =

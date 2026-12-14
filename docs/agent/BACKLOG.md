@@ -2452,6 +2452,13 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   preflight decision before sending anything. Test redirects, cancellation, denied origins
   and credential modes before exposing these events to script.
 
+- [ ] (claude session) Preserve the final URL and origin-clean result of stylesheet fetches
+  through redirects and imports in the sheet cache. Authorize CSSOM reads and mutations
+  against that result. Test same-origin, opaque redirects and successful and rejected CORS.
+- [ ] (claude session) Add a bounded, revocable `blob:` URL store in the core before exposing
+  `URL.createObjectURL` and `URL.revokeObjectURL`. Enforce origin, CSP and navigation policy,
+  free entries on teardown and test revoked and foreign URLs.
+
 ## Engine work, part 18 (Claude sessions)
 
 - [ ] (claude session) Incremental relayout, step 7 of `docs/design/INVALIDATION_AND_NODE_IDS.md`:
@@ -2649,7 +2656,7 @@ core to do something it does not, stop and add a `(claude session)` task to part
 working around it. Shadow DOM is not here on purpose: it changes the cascade and box generation,
 where the incremental layout work is going on.
 
-- [ ] (claimed: claude) `navigator` and page lifecycle: `navigator.userAgent` (the same string the
+- [x] (claimed: claude) `navigator` and page lifecycle: `navigator.userAgent` (the same string the
   network layer sends), `appName`, `appVersion`, `platform`, `vendor`, `language`, `languages`,
   `onLine`, `cookieEnabled`, `hardwareConcurrency`, `maxTouchPoints` and `webdriver`, with fixed,
   documented values that add no fingerprinting surface beyond the user agent string; `pageshow` and

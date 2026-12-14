@@ -867,3 +867,33 @@ fn routed_tasks_clone_templates_delegate_clicks_and_restore_filters() {
         check(&mut v, "/open", &[("Tea", RED)]);
     });
 }
+
+#[test]
+fn fixed_navigator_and_page_lifecycle() {
+    big_stack(|| {
+        let (mut v, events) = load(
+            true,
+            r#"<script>
+            let n=navigator;
+            console.log([n.userAgent,n.appName,n.appVersion,n.platform,n.vendor,n.language,n.languages.join('/'),n.onLine,n.cookieEnabled,n.hardwareConcurrency,n.maxTouchPoints,n.webdriver].join(','));
+            onload=()=>console.log('load');
+            onpageshow=e=>console.log(e.type,e.persisted,e.isTrusted);
+            onpagehide=e=>console.log(e.type,e.persisted,e.isTrusted);
+        </script>"#,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        let ua = lode_net::DEFAULT_USER_AGENT;
+        assert_eq!(
+            messages(&events),
+            [
+                format!("{ua},Netscape,{ua},,,en-US,en-US/en,true,false,2,0,false"),
+                "load".into(),
+                "pageshow false true".into()
+            ]
+        );
+        v.evaluate_script("location.hash='same'");
+        assert!(messages(&settle(&mut v)).is_empty());
+        v.load_html("<p>new", url());
+        assert_eq!(messages(&settle(&mut v)), ["pagehide false true"]);
+    })
+}
