@@ -511,3 +511,63 @@ fn nested_containers_are_reused_below_an_edited_ancestor() {
     d.doc.set_text(texts[0], "some words in a paragraph");
     assert_eq!(containers_reused(&d, &cache, 120.), 2);
 }
+
+#[test]
+fn a_container_is_not_reused_with_another_element_text_style_or_language() {
+    let contents = || ComputedStyle {
+        display: Display::Contents,
+        ..inline()
+    };
+    let upper = || ComputedStyle {
+        text_transform: lode_css::TextTransform::Uppercase,
+        ..block()
+    };
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let section = d.el(body, "section", block());
+    let div = d.el(section, "div", block());
+    let p = d.el(div, "p", block());
+    let text = d.text(p, "moved into another element");
+    let q = d.el(div, "p", block());
+    let span = d.el(q, "span", contents());
+    d.text(span, "through a span");
+    let lang = d.el(div, "div", block());
+    d.doc.set_attribute(lang, "lang", "en");
+    let g = d.el(lang, "p", upper());
+    d.text(g, "άλφα");
+    let other = d.el(body, "p", block());
+    let other_text = d.text(other, "other");
+    let cache = LayoutCache::with_block_reuse();
+    let edit = |d: &mut Doc, i: usize| d.doc.set_text(other_text, ["other", "x"][i % 2]);
+    containers_reused(&d, &cache, 200.);
+    edit(&mut d, 1);
+    assert_eq!(containers_reused(&d, &cache, 200.), 1);
+    // The same text node, now in a new element with an equal style at the same place.
+    let p2 = d.doc.create_element("p", vec![]);
+    d.doc.insert_before(div, p2, Some(p)).unwrap();
+    d.styles.set(p2, block());
+    d.doc.append_child(p2, text).unwrap();
+    d.doc.detach(p);
+    edit(&mut d, 0);
+    containers_reused(&d, &cache, 200.);
+    edit(&mut d, 1);
+    assert_eq!(containers_reused(&d, &cache, 200.), 1);
+    // The span the text is styled through changes; the paragraph does not.
+    d.styles.set(
+        span,
+        ComputedStyle {
+            color: lode_css::Color::WHITE,
+            ..contents()
+        },
+    );
+    edit(&mut d, 0);
+    containers_reused(&d, &cache, 200.);
+    edit(&mut d, 1);
+    assert_eq!(containers_reused(&d, &cache, 200.), 1);
+    // The language around upper-cased Greek text changes; no style does.
+    d.doc.set_attribute(lang, "lang", "el");
+    edit(&mut d, 0);
+    containers_reused(&d, &cache, 200.);
+    edit(&mut d, 1);
+    assert_eq!(containers_reused(&d, &cache, 200.), 1);
+}
