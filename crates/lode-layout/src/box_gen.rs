@@ -1581,6 +1581,8 @@ impl Builder<'_> {
     /// child that is a block (returned with its style, `None` at the end) when the children
     /// before it are all text of collapsible white space that `el`'s style collapses and wraps
     /// (which generates nothing between blocks) or elements that generate no box.
+    // Inlined: it runs once per block child of a kept container.
+    #[inline(always)]
     fn blank_run<'s>(
         &'s self,
         cs: &SharedStyle,
@@ -1649,8 +1651,10 @@ impl Builder<'_> {
     /// child of `el` that is a block (an element that generates boxes, with `display: block` or
     /// `flow-root`). `None` when the items differ, else the block that ends the run (with its
     /// style) and the children after it.
+    // Inlined into its two callers: a call of its own cost about 35 instructions per block
+    // (argument and register moves), a sixth of the walk of a short paragraph.
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-    #[inline]
+    #[inline(always)]
     fn same_inline_run<'s, 'b>(
         &'s self,
         el: NodeId,
