@@ -40,16 +40,16 @@ use crate::{
     FitTolerance, FlexBasis, FlexDirection, FlexWrap, Float, FontKerning, FontSizeAdjust,
     FontStyle, FontVariantCaps, FontVariantLigatures, FontVariantNumeric, Gap, Gradient,
     GradientPoint, GridAutoFlow, GridLanesDirection, GridLine, GridPlacement, Hyphens,
-    ImageRendering, JustifyContent, LengthPercentage, LengthPercentageAuto, LineBreak, LineHeight,
-    Linear, MaskComposite, MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin, Overflow,
-    OverflowClipBox, OverflowWrap, PointerEvents, Position, PseudoElement, ScrollbarColor,
-    ScrollbarWidth, SelectionStyle, SizeKeyword, StyledDocument, Stylesheet, TabSize, TableLayout,
-    TemplateExtra, TextAlign, TextDecoration, TextDecorationLine, TextDecorationStyle,
-    TextDecorationThickness, TextEmphasisPosition, TextEmphasisStyle, TextOverflow, TextShadow,
-    TextTransform, TextTransformExtra, TextUnderlineOffset, TextUnderlinePosition, TextWrapMode,
-    TextWrapStyle, TrackBreadth, TrackSize, TransformFunction, TransformOrigin, UnicodeBidi,
-    UserSelect, VerticalAlign, Viewport, Visibility, WhiteSpaceCollapse, WordBreak,
-    accumulate_decorations,
+    ImageOrientation, ImageRendering, JustifyContent, LengthPercentage, LengthPercentageAuto,
+    LineBreak, LineHeight, Linear, MaskComposite, MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin,
+    Overflow, OverflowClipBox, OverflowWrap, PointerEvents, Position, PseudoElement,
+    ScrollbarColor, ScrollbarWidth, SelectionStyle, SizeKeyword, StyledDocument, Stylesheet,
+    TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine,
+    TextDecorationStyle, TextDecorationThickness, TextEmphasisPosition, TextEmphasisStyle,
+    TextOverflow, TextShadow, TextTransform, TextTransformExtra, TextUnderlineOffset,
+    TextUnderlinePosition, TextWrapMode, TextWrapStyle, TrackBreadth, TrackSize, TransformFunction,
+    TransformOrigin, UnicodeBidi, UserSelect, VerticalAlign, Viewport, Visibility,
+    WhiteSpaceCollapse, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -2269,6 +2269,11 @@ fn compute_element_into(
         Act::Inherit => parent.image_rendering,
         Act::Value(Value::ImageRendering(v)) => *v,
         Act::Initial | Act::Value(_) => ImageRendering::Auto,
+    };
+    s.image_orientation = match act(cascaded, Prop::ImageOrientation) {
+        Act::Inherit => parent.image_orientation,
+        Act::Value(Value::ImageOrientation(v)) => *v,
+        Act::Initial | Act::Value(_) => ImageOrientation::FromImage,
     };
     s.isolate = match act(cascaded, Prop::Isolation) {
         Act::Inherit => parent.isolate,

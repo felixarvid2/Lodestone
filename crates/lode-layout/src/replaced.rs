@@ -37,14 +37,20 @@
 //! rules of that section: `right` is ignored in a left-to-right containing block. A form control
 //! and a frame keep the §10.3.7 equation instead (see [`crate::block`]).
 //!
-//! Not supported: `object-fit` and `object-position` (the image always fills the content box,
-//! stretched), `image-rendering`, `loading`, `usemap`, and the
+//! `image-orientation` (inherited): `from-image` (the initial value) keeps the upright image,
+//! with its size; `none` uses the pixels and the size as stored in the file, so the natural
+//! size of a 90° or 270° oriented JPEG is the transposed one. The stored pixels are kept by the
+//! decoded image (one buffer at most, made on the first use). Background images are not
+//! affected (the property applies to content images only). `object-fit`,
+//! `object-position` and `image-rendering` place and resample the image at paint time.
+//!
+//! Not supported: `loading`, `usemap`, and the
 //! size keywords (`min-content`, ...) on a replaced element, which act as `auto`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use lode_css::ComputedStyle;
+use lode_css::{ComputedStyle, ImageOrientation};
 use lode_dom::NodeId;
 use lode_image::DecodedImage;
 
@@ -87,6 +93,20 @@ impl ImageEntry {
         ImageEntry {
             image: None,
             density: 1.0,
+        }
+    }
+
+    /// The image to show for a computed `image-orientation`: the decoded (upright) image for
+    /// `from-image`, and the pixels as stored in the file for `none` (see
+    /// [`DecodedImage::stored`]; the stored image is kept by the decoded image, so this makes
+    /// no new copy after the first call). `None` while the image loads or when it is broken.
+    pub fn image_for(&self, orientation: ImageOrientation) -> Option<Arc<DecodedImage>> {
+        let image = self.image.as_ref()?;
+        match orientation {
+            ImageOrientation::FromImage => Some(Arc::clone(image)),
+            // `stored` gives `None` when the decoded pixels already are the stored ones (no
+            // EXIF orientation): they are shown as they are.
+            ImageOrientation::None => image.stored().or_else(|| Some(Arc::clone(image))),
         }
     }
 }

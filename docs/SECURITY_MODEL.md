@@ -954,6 +954,12 @@ for M3.2.
   decoder error, truncated or corrupt data is an `ImageError`, never a panic; the `image_decode`
   fuzz target and tests with truncated files cover it. An animated GIF decodes its first frame
   only, so an animation cannot multiply the memory.
+- `image-orientation: none` on an `<img>` makes layout use the pixels as stored in the file:
+  `lode_image::DecodedImage::stored` permutes the decoded pixels back on the first call (one
+  buffer of at most 2^25 px, 128 MiB) and keeps it in a `OnceLock` on the decoded image, so
+  every element that shows the same URL shares the one buffer and the cost does not grow with the
+  number of elements. A page that never uses `none` allocates nothing extra, and the permutation
+  is a single pass over the pixels (already capped by the decode limits), not a per-draw cost.
 - Per page (`lodestone::images`): `<img>` URLs are looked up once each (a resource map keyed by URL
   without fragment; a failure is remembered). At most 1024 distinct URLs, 128 MiB of encoded
   bytes and 512 MiB of decoded pixels per page: the pixels left in that budget become the

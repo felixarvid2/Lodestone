@@ -228,6 +228,7 @@ pub(crate) enum Prop {
     ObjectFit,
     ObjectPosition,
     ImageRendering,
+    ImageOrientation,
     ScrollMarginTop,
     ScrollMarginRight,
     ScrollMarginBottom,
@@ -426,6 +427,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::ObjectFit,
     Prop::ObjectPosition,
     Prop::ImageRendering,
+    Prop::ImageOrientation,
     Prop::ScrollMarginTop,
     Prop::ScrollMarginRight,
     Prop::ScrollMarginBottom,
@@ -547,6 +549,7 @@ impl Prop {
                 | Prop::ListStylePosition
                 | Prop::Visibility
                 | Prop::ImageRendering
+                | Prop::ImageOrientation
                 | Prop::PointerEvents
                 | Prop::Cursor
                 | Prop::ScrollbarColor
@@ -834,6 +837,8 @@ pub(crate) enum Value {
     ObjectPosition(SpecPoint),
     /// `image-rendering`.
     ImageRendering(crate::ImageRendering),
+    /// `image-orientation`.
+    ImageOrientation(crate::ImageOrientation),
     /// `aspect-ratio`: `None` for `auto` (and the degenerate `0 / 0`), else width / height.
     AspectRatio(Option<f32>, bool),
     /// `container-type`.
@@ -1322,6 +1327,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "object-fit" => vec![Prop::ObjectFit],
         "object-position" => vec![Prop::ObjectPosition],
         "image-rendering" => vec![Prop::ImageRendering],
+        "image-orientation" => vec![Prop::ImageOrientation],
         "accent-color" => vec![Prop::AccentColor],
         "caret-color" => vec![Prop::CaretColor],
         "appearance" => vec![Prop::Appearance],
@@ -4275,6 +4281,16 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::ImageRendering, Value::ImageRendering(v));
+        }
+        "image-orientation" => {
+            // The deprecated `<angle> || flip` forms are invalid (they applied to content
+            // images only).
+            let v = match kw(one()?)?.as_str() {
+                "from-image" => crate::ImageOrientation::FromImage,
+                "none" => crate::ImageOrientation::None,
+                _ => return None,
+            };
+            spec(out, Prop::ImageOrientation, Value::ImageOrientation(v));
         }
         "aspect-ratio" => spec(out, Prop::AspectRatio, {
             let (r, auto) = crate::aspect::parse_aspect_ratio(toks)?;

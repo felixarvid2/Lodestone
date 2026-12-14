@@ -474,7 +474,9 @@ impl Builder<'_> {
                 style: boxed_clone(style),
                 content: BoxContent::Blocks(Vec::new()),
                 extra: Some(Box::new(BoxExtra::Replaced(ReplacedContent {
-                    image: entry.and_then(|e| e.image.clone()),
+                    // `image-orientation: none` shows the pixels (and the size) as stored in
+                    // the file; `from-image` (initial) the upright ones.
+                    image: entry.and_then(|e| e.image_for(style.image_orientation)),
                     control: mark,
                     density: entry.map_or(1.0, |e| crate::replaced::sane_density(e.density)),
                 }))),

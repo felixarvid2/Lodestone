@@ -228,3 +228,135 @@ fn from_premultiplied_checks_the_length() {
     assert!(DecodedImage::from_premultiplied(2, 2, vec![0; 15]).is_none());
     assert!(DecodedImage::from_premultiplied(0, 2, vec![]).is_none());
 }
+
+/// A big-endian TIFF/EXIF chunk with one IFD0 entry: the orientation tag `0x0112` set to
+/// `orientation` (the 8 EXIF values).
+fn exif(orientation: u16) -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend_from_slice(b"MM\x00\x2A");
+    v.extend_from_slice(&8u32.to_be_bytes());
+    v.extend_from_slice(&1u16.to_be_bytes());
+    v.extend_from_slice(&0x0112u16.to_be_bytes());
+    v.extend_from_slice(&3u16.to_be_bytes());
+    v.extend_from_slice(&1u32.to_be_bytes());
+    v.extend_from_slice(&orientation.to_be_bytes());
+    v.extend_from_slice(&[0, 0]);
+    v.extend_from_slice(&0u32.to_be_bytes());
+    v
+}
+
+/// A JPEG of `w` x `h` where `color(x, y)` gives each stored pixel, with the EXIF orientation
+/// `orientation` (an EXIF value, `None` for no chunk).
+fn jpeg_with_exif(
+    w: u32,
+    h: u32,
+    color: impl Fn(u32, u32) -> [u8; 4],
+    orientation: Option<u16>,
+) -> Vec<u8> {
+    let img = RgbaImage::from_fn(w, h, |x, y| Rgba(color(x, y)));
+    let rgb = image::DynamicImage::ImageRgba8(img).to_rgb8();
+    let mut out = Vec::new();
+    let mut enc = JpegEncoder::new_with_quality(&mut out, 100);
+    if let Some(o) = orientation {
+        enc.set_exif_metadata(exif(o)).unwrap();
+    }
+    enc.write_image(&rgb, w, h, ExtendedColorType::Rgb8)
+        .unwrap();
+    out
+}
+
+#[test]
+fn jpeg_exif_orientation_rotates_the_pixels_and_the_size() {
+    // Stored 16 x 8: the left half red and the right half blue. EXIF 6 is a 90° clockwise
+    // rotation, so the stored left half is the top half of an 8 x 16 upright image.
+    let red = [255, 0, 0, 255];
+    let blue = [0, 0, 255, 255];
+    let bytes = jpeg_with_exif(16, 8, |x, _| if x < 8 { red } else { blue }, Some(6));
+    let d = decode(&bytes, &ImageLimits::DEFAULT).unwrap();
+    assert_eq!((d.width(), d.height()), (8, 16));
+    assert_eq!(d.orientation(), Orientation::Rotate90);
+    assert_eq!(d.stored_size(), (16, 8));
+    let p = pixel(&d, 4, 2);
+    assert!(p[0] > 200 && p[2] < 60, "upright top is red: {p:?}");
+    let p = pixel(&d, 4, 13);
+    assert!(p[2] > 200 && p[0] < 60, "upright bottom is blue: {p:?}");
+    // The pixels as stored in the file: the same colours in the file's layout.
+    let s = d.stored().expect("the file has an orientation");
+    assert_eq!((s.width(), s.height()), (16, 8));
+    assert_eq!(s.orientation(), Orientation::NoTransforms);
+    let p = pixel(&s, 2, 4);
+    assert!(p[0] > 200 && p[2] < 60, "stored left is red: {p:?}");
+    let p = pixel(&s, 13, 4);
+    assert!(p[2] > 200 && p[0] < 60, "stored right is blue: {p:?}");
+    // The stored image is kept: the second call is the same allocation.
+    let again = d.stored().unwrap();
+    assert!(Arc::ptr_eq(&s, &again));
+    // Without an EXIF chunk the pixels are already the stored ones.
+    let plain = decode(
+        &jpeg_with_exif(4, 2, |_, _| [9, 8, 7, 255], None),
+        &ImageLimits::DEFAULT,
+    )
+    .unwrap();
+    assert_eq!(plain.orientation(), Orientation::NoTransforms);
+    assert_eq!(plain.stored_size(), (4, 2));
+    assert!(plain.stored().is_none());
+}
+
+/// The decoder's type for our orientation, to compare the two transforms.
+fn exif_of(o: Orientation) -> ExifOrientation {
+    match o {
+        Orientation::NoTransforms => ExifOrientation::NoTransforms,
+        Orientation::Rotate90 => ExifOrientation::Rotate90,
+        Orientation::Rotate180 => ExifOrientation::Rotate180,
+        Orientation::Rotate270 => ExifOrientation::Rotate270,
+        Orientation::FlipHorizontal => ExifOrientation::FlipHorizontal,
+        Orientation::FlipVertical => ExifOrientation::FlipVertical,
+        Orientation::Rotate90FlipH => ExifOrientation::Rotate90FlipH,
+        Orientation::Rotate270FlipH => ExifOrientation::Rotate270FlipH,
+    }
+}
+
+#[test]
+fn from_stored_and_stored_round_trip_every_orientation() {
+    // Stored 3 x 2, one distinct colour per pixel.
+    let (w, h) = (3u32, 2u32);
+    let stored: Vec<u8> = (0..w * h)
+        .flat_map(|i| [i as u8 * 10, i as u8 * 5, i as u8 * 2, 255])
+        .collect();
+    for (o, swaps) in [
+        (Orientation::NoTransforms, false),
+        (Orientation::Rotate90, true),
+        (Orientation::Rotate180, false),
+        (Orientation::Rotate270, true),
+        (Orientation::FlipHorizontal, false),
+        (Orientation::FlipVertical, false),
+        (Orientation::Rotate90FlipH, true),
+        (Orientation::Rotate270FlipH, true),
+    ] {
+        let d = DecodedImage::from_stored(w, h, stored.clone(), o).unwrap();
+        assert_eq!(d.orientation(), o);
+        assert_eq!(d.stored_size(), (w, h));
+        assert_eq!(o.swaps_axes(), swaps);
+        let (dw, dh) = if swaps { (h, w) } else { (w, h) };
+        assert_eq!((d.width(), d.height()), (dw, dh), "{o:?}");
+        // The same transform as the decoder's (`image` applies it to a decoded image).
+        let mut want =
+            image::DynamicImage::ImageRgba8(RgbaImage::from_raw(w, h, stored.clone()).unwrap());
+        want.apply_orientation(exif_of(o));
+        assert_eq!(want.to_rgba8().into_raw(), d.rgba(), "{o:?}");
+        // A pixel permutation, so the channels are unchanged everywhere.
+        let mut sorted = d.rgba().chunks_exact(4).collect::<Vec<_>>();
+        sorted.sort();
+        assert_eq!(sorted, stored.chunks_exact(4).collect::<Vec<_>>(), "{o:?}");
+        match d.stored() {
+            None => assert_eq!(o, Orientation::NoTransforms),
+            Some(back) => {
+                assert_eq!((back.width(), back.height()), (w, h));
+                assert_eq!(back.rgba(), &stored[..], "{o:?}");
+            }
+        }
+    }
+    // A bad length or an empty side is rejected.
+    assert!(DecodedImage::from_stored(3, 2, vec![0; 23], Orientation::Rotate90).is_none());
+    assert!(DecodedImage::from_stored(0, 2, vec![], Orientation::Rotate90).is_none());
+}
