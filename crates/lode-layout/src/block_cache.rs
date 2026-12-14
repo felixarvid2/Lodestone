@@ -598,18 +598,25 @@ struct LeafKey {
 struct Container {
     used: bool,
     placement: Placement,
-    y: u32,
-    /// The result in document coordinates, before the parent applies relative positioning. Its
-    /// text blocks share their lines.
-    layout: LayoutBox,
+    /// The results at the latest position and at the one before it, the latest first (an edit
+    /// above the container that toggles between two heights moves it back and forth).
+    at: [Option<Box<AtY>>; 2],
     /// The text blocks of the subtree in pre-order.
     leaves: Vec<LeafKey>,
-    baseline: Option<f32>,
-    first_baseline: Option<f32>,
     margin_out: CollapsedMargin,
     collapsed_through: bool,
     work: usize,
     bytes: usize,
+}
+
+/// The result of a container entry laid out at `y` (bits).
+struct AtY {
+    y: u32,
+    /// In document coordinates, before the parent applies relative positioning. Its text blocks
+    /// share their lines.
+    layout: LayoutBox,
+    baseline: Option<f32>,
+    first_baseline: Option<f32>,
 }
 
 fn scrolls(o: Overflow) -> bool {
@@ -656,8 +663,8 @@ pub(crate) fn container_root<T: TextSystem>(engine: &BlockLayout<'_, T>, b: &Box
 }
 
 /// Walks the subtree of `b` and its layout `l` in pre-order, box by box: each pair must have the
-/// same node, tree-order key and style (a stored style equal to the box's is replaced by the box's
-/// allocation), each box must be a plain container with as many laid-out children, or a plain
+/// same node and style (a stored style equal to the box's is replaced by the box's allocation, and
+/// the box's tree-order key is copied), each box must be a plain container with as many laid-out children, or a plain
 /// text block (passed to `leaf` with its layout box), and there are at most
 /// [`MAX_CONTAINER_BOXES`]. The number of boxes, or `None` when one of these fails or `leaf`
 /// returns false. Iterative.
@@ -671,13 +678,12 @@ fn walk<'b, T: TextSystem>(
     let mut boxes = 0;
     while let Some((b, l)) = stack.pop() {
         boxes += 1;
-        if boxes > MAX_CONTAINER_BOXES
-            || b.node != l.node
-            || b.order != l.order
-            || b.style != l.style
-        {
+        if boxes > MAX_CONTAINER_BOXES || b.node != l.node || b.style != l.style {
             return None;
         }
+        // The tree-order key moves when an earlier node is inserted or removed; nothing in the
+        // layout of these boxes reads it (see `layout`).
+        l.order = b.order;
         // Equal styles from a restyle: hold the current ones (see `layout`).
         if !SharedStyle::ptr_eq(&l.style, &b.style) {
             l.style = b.style.clone();
@@ -788,8 +794,11 @@ fn adopt(entries: &mut NodeMap<Box<Entry>>, layout: &mut LayoutBox) {
 /// The memory a container entry is charged: every box and its style at full size, and every text
 /// block as a text block entry ([`cost`]). `None` when a text block could not be one.
 fn container_cost(layout: &LayoutBox, leaves: &[LeafKey], boxes: usize) -> Option<usize> {
+    // Two results (see `Container::at`); the lines of the text blocks are charged five times by
+    // `cost`.
     let mut bytes = size_of::<Container>()
-        + boxes
+        + 2 * size_of::<AtY>()
+        + 2 * boxes
             * (size_of::<LayoutBox>()
                 + size_of::<ComputedStyle>()
                 + size_of::<lode_css::BackgroundLayerStyle>());
@@ -824,6 +833,8 @@ pub(crate) fn container<'b, T: TextSystem>(
         return pass();
     };
     let at = y.to_bits();
+    // The entry matches but for the position: the result there is added to it.
+    let mut elsewhere = false;
     {
         let mut guard = blocks.borrow_mut();
         let store = &mut *guard;
@@ -834,55 +845,65 @@ pub(crate) fn container<'b, T: TextSystem>(
         } = &mut *store;
         if let Some(e) = containers.get_mut(&id)
             && e.placement == placement
-            && e.y == at
             && {
-                let Container { layout, leaves, .. } = &mut **e;
+                if e.at[1].as_ref().is_some_and(|r| r.y == at) {
+                    e.at.swap(0, 1);
+                }
+                let Container {
+                    at: results,
+                    leaves,
+                    ..
+                } = &mut **e;
                 let mut keys = leaves.iter_mut();
-                walk(engine, b, layout, |leaf, l| {
-                    let Some(k) = keys.next() else {
-                        return false;
-                    };
-                    let NodeData::Text(text) = engine.doc.data(leaf.text_id) else {
-                        return false;
-                    };
-                    let same = k.text_id == leaf.text_id
-                        && k.text == *text
-                        && k.text_style == *leaf.text_style
-                        && k.greek == greek_uppercase(engine.doc, leaf.text_id, leaf.text_style);
-                    if same {
-                        hold_current(entries, k, leaf, l);
-                    }
-                    same
-                })
-                .is_some()
-                    && keys.next().is_none()
+                results[0].as_mut().is_some_and(|r| {
+                    walk(engine, b, &mut r.layout, |leaf, l| {
+                        let Some(k) = keys.next() else {
+                            return false;
+                        };
+                        let NodeData::Text(text) = engine.doc.data(leaf.text_id) else {
+                            return false;
+                        };
+                        let same = k.text_id == leaf.text_id
+                            && k.text == *text
+                            && k.text_style == *leaf.text_style
+                            && k.greek
+                                == greek_uppercase(engine.doc, leaf.text_id, leaf.text_style);
+                        if same {
+                            hold_current(entries, k, leaf, l);
+                        }
+                        same
+                    })
+                    .is_some()
+                }) && keys.next().is_none()
             }
         {
-            engine
-                .block_layouts
-                .set(engine.block_layouts.get().saturating_add(e.work));
             e.used = true;
-            let hit = Box::new(BlockResult {
-                layout: e.layout.clone(),
-                baseline: e.baseline,
-                first_baseline: e.first_baseline,
-                margin_out: e.margin_out,
-                collapsed_through: e.collapsed_through,
-                abs: vec![],
-            });
-            let leaves = e.leaves.len() as u64;
-            let mut nested = Vec::new();
-            keep_below(entries, &hit.layout, &mut nested);
-            for n in nested {
-                if let Some(c) = containers.get_mut(&n) {
-                    c.used = true;
+            if let Some(r) = e.at[0].as_ref().filter(|r| r.y == at) {
+                engine
+                    .block_layouts
+                    .set(engine.block_layouts.get().saturating_add(e.work));
+                let hit = Box::new(BlockResult {
+                    layout: r.layout.clone(),
+                    baseline: r.baseline,
+                    first_baseline: r.first_baseline,
+                    margin_out: e.margin_out,
+                    collapsed_through: e.collapsed_through,
+                    abs: vec![],
+                });
+                let leaves = e.leaves.len() as u64;
+                let mut nested = Vec::new();
+                keep_below(entries, &hit.layout, &mut nested);
+                for n in nested {
+                    if let Some(c) = containers.get_mut(&n) {
+                        c.used = true;
+                    }
                 }
+                store.hits = store.hits.saturating_add(leaves);
+                store.container_hits = store.container_hits.saturating_add(1);
+                return hit;
             }
-            store.hits = store.hits.saturating_add(leaves);
-            store.container_hits = store.container_hits.saturating_add(1);
-            return hit;
-        }
-        if let Some(old) = store.containers.remove(&id) {
+            elsewhere = true;
+        } else if let Some(old) = store.containers.remove(&id) {
             store.bytes -= old.bytes;
         }
     }
@@ -891,6 +912,33 @@ pub(crate) fn container<'b, T: TextSystem>(
     let mut result = pass();
     let mut guard = blocks.borrow_mut();
     let store = &mut *guard;
+    let work = engine.block_layouts.get() - before;
+    if elsewhere
+        && result.abs.is_empty()
+        && let Some(e) = store.containers.get_mut(&id)
+        && e.work == work
+        && e.margin_out == result.margin_out
+        && e.collapsed_through == result.collapsed_through
+    {
+        // The same subtree with the same inputs (checked above) at another `y`: the structure of
+        // the result is the stored one's, so it is kept next to the latest one (already charged
+        // for, see `container_cost`).
+        adopt(&mut store.entries, &mut result.layout);
+        let latest = e.at[0].take();
+        e.at = [
+            Some(Box::new(AtY {
+                y: at,
+                layout: result.layout.clone(),
+                baseline: result.baseline,
+                first_baseline: result.first_baseline,
+            })),
+            latest,
+        ];
+        return result;
+    }
+    if let Some(old) = store.containers.remove(&id) {
+        store.bytes -= old.bytes;
+    }
     if store.containers.len() < MAX_CONTAINERS && result.abs.is_empty() {
         let mut leaves = Vec::new();
         let boxes = walk(engine, b, &mut result.layout, |leaf, _| {
@@ -919,14 +967,19 @@ pub(crate) fn container<'b, T: TextSystem>(
                 Box::new(Container {
                     used: true,
                     placement,
-                    y: at,
-                    layout: result.layout.clone(),
+                    at: [
+                        Some(Box::new(AtY {
+                            y: at,
+                            layout: result.layout.clone(),
+                            baseline: result.baseline,
+                            first_baseline: result.first_baseline,
+                        })),
+                        None,
+                    ],
                     leaves,
-                    baseline: result.baseline,
-                    first_baseline: result.first_baseline,
                     margin_out: result.margin_out,
                     collapsed_through: result.collapsed_through,
-                    work: engine.block_layouts.get() - before,
+                    work,
                     bytes,
                 }),
             );

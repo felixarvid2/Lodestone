@@ -310,16 +310,23 @@ fn moved_and_reordered_containers_are_laid_out_again() {
     let (body, [s1, _], _) = two_sections(&mut d, block(), block());
     let cache = LayoutCache::with_block_reuse();
     containers_reused(&d, &cache, 200.);
-    // An empty block before the sections: nothing moves, but every tree-order key does.
+    // An empty block before the sections: nothing moves, but every tree-order key does (copied
+    // into the reused boxes). The body holds an empty block now, which is not a plain text
+    // block, so the sections are reused one by one.
     let empty = d.doc.create_element("div", vec![]);
     d.doc.insert_before(body, empty, Some(s1)).unwrap();
     d.styles.set(empty, block());
-    assert_eq!(containers_reused(&d, &cache, 200.), 0);
-    // The body holds an empty block now, which is not a plain text block: the sections are
-    // reused one by one.
     assert_eq!(containers_reused(&d, &cache, 200.), 2);
-    // It grows: both sections move down.
+    assert_eq!(containers_reused(&d, &cache, 200.), 2);
+    // It grows: both sections move down, and back up, and down again: the entries hold the
+    // results at the last two positions.
     d.styles.set(empty, sized(13.));
+    assert_eq!(containers_reused(&d, &cache, 200.), 0);
+    d.styles.set(empty, block());
+    assert_eq!(containers_reused(&d, &cache, 200.), 2);
+    d.styles.set(empty, sized(13.));
+    assert_eq!(containers_reused(&d, &cache, 200.), 2);
+    d.styles.set(empty, sized(14.));
     assert_eq!(containers_reused(&d, &cache, 200.), 0);
     // A section moves to the end.
     d.doc.append_child(body, s1).unwrap();
@@ -500,4 +507,7 @@ fn nested_containers_are_reused_below_an_edited_ancestor() {
     );
     assert_eq!(containers_reused(&d, &cache, 120.), 0);
     assert_eq!(cache.reused_blocks() - hits, 2);
+    // Back to where they were before.
+    d.doc.set_text(texts[0], "some words in a paragraph");
+    assert_eq!(containers_reused(&d, &cache, 120.), 2);
 }
