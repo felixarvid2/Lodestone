@@ -2132,9 +2132,16 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   generate no box. css-display 23 -> 33 of 36; WPT `BASELINE` 846 -> 856. Remaining:
   `run-in-basic-006` (its reference omits the list-item marker the test draws) and three
   run-in tests whose table-internal/abs descendants need the run-in's block content inlined.
-- [ ] WPT-driven fixes: pick a failing group from `LODE_WPT_VERBOSE=1` output (tables and
+- [x] WPT-driven fixes: pick a failing group from `LODE_WPT_VERBOSE=1` output (tables and
   `border-spacing`, absolute positioning, floats and clearance, `line-height` with Ahem, vertical
   writing modes, images and backgrounds), fix the cause, and raise `BASELINE` and the pass list.
+  Done: absolute positioning of a replaced `<img>` (CSS 2.2 §10.3.8): an `auto` width is now
+  the natural width even when `left` and `right` are both set (the box is over-constrained and
+  `right` is ignored in ltr), instead of the §10.3.7 equation that shrank it to the space between
+  the offsets; a form control or frame keeps the equation. Two layout unit tests.
+  `css/CSS2/positioning/absolute-replaced-width-064` now passes; WPT 856 -> 857. The remaining
+  failures of the listed groups are SVG sources, the float-then-text deviation, `line-height` with
+  Ahem and vertical writing modes (still unsupported).
 
 ## CSS, layout and paint, part 13
 

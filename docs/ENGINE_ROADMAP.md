@@ -974,7 +974,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   leave normal flow and are laid out against the padding box of the nearest positioned ancestor
   (or the initial containing block, the viewport at the canvas origin) with the CSS 2.1 §10.3.7
   and §10.6.4 equations: every auto combination of `top`/`right`/`bottom`/`left`, size and margins,
-  shrink-to-fit width, `min-*`/`max-*`, percentages of the containing block. Static position: among
+  shrink-to-fit width, `min-*`/`max-*`, percentages of the containing block. A replaced `<img>`
+  takes its used width as an inline replaced box (CSS 2.2 §10.3.8): an `auto` width is the
+  natural width even when two offsets are set (the box is then over-constrained); a form control
+  and a frame keep the §10.3.7 equation. Static position: among
   blocks it is the block position after the preceding in-flow siblings (before the parent's first
   in-flow content it is where that content starts, after the margins that collapse through the
   parent are resolved); among inline content a zero-width marker in the line records the pen

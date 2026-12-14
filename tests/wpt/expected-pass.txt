@@ -395,6 +395,7 @@ css/CSS2/positioning/absolute-non-replaced-width-025.xht
 css/CSS2/positioning/absolute-replaced-width-003a.xht
 css/CSS2/positioning/absolute-replaced-width-029.xht
 css/CSS2/positioning/absolute-replaced-width-055.xht
+css/CSS2/positioning/absolute-replaced-width-064.xht
 css/CSS2/positioning/abspos-002.xht
 css/CSS2/positioning/abspos-width-003.xht
 css/CSS2/positioning/abspos-width-004.xht
