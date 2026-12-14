@@ -169,7 +169,7 @@ impl FetchHost for ScriptFetch {
                 "include" | "same-origin" | "omit"
             )
             || (matches!(method, Method::Get | Method::Head) && request.body.is_some())
-            || oversized(&request)
+            || oversized(request)
             || (request.mode == "no-cors" && !headers::safe_method(method))
         {
             return Err(Failure::Network);

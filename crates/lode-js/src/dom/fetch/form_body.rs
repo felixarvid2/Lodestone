@@ -165,9 +165,10 @@ fn crlf_len(s: &str) -> usize {
     let b = s.as_bytes();
     let mut n = b.len();
     for (i, &c) in b.iter().enumerate() {
-        if c == b'\n' && (i == 0 || b[i - 1] != b'\r') {
-            n += 1;
-        } else if c == b'\r' && b.get(i + 1) != Some(&b'\n') {
+        // A lone LF or a lone CR grows by one byte; CRLF stays.
+        let lone_lf = c == b'\n' && (i == 0 || b[i - 1] != b'\r');
+        let lone_cr = c == b'\r' && b.get(i + 1) != Some(&b'\n');
+        if lone_lf || lone_cr {
             n += 1;
         }
     }
