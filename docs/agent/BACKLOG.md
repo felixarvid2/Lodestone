@@ -2292,15 +2292,15 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   tests.
 - [ ] `outline-style: auto` (a focus-ring style: two pixels in the UA focus colour, following
   `border-radius`) and `:focus-visible` using it in the UA sheet for keyboard focus. Pixel tests.
-- [ ] BMP images in `lode-image`: uncompressed 1/4/8/24/32-bit and RLE4/RLE8, bottom-up and top-down,
+- [ ] (claimed: claude) BMP images in `lode-image`: uncompressed 1/4/8/24/32-bit and RLE4/RLE8, bottom-up and top-down,
   with the same size and memory caps as the other formats; content sniffing for `BM`. Unit tests
   with BMPs built in the test (including truncated and oversized headers) and a fuzz target or
   extension of the image target.
-- [ ] `font-palette: normal | light | dark | <palette-identifier>` and `@font-palette-values` (with
+- [ ] (claimed: claude) `font-palette: normal | light | dark | <palette-identifier>` and `@font-palette-values` (with
   `base-palette` and `override-colors`) for COLR fonts, if lode-text renders COLR glyphs; if it does
   not, parse and compute both and document that colour fonts draw their default palette only.
   Parsing and computed-value tests (pixel tests only if COLR is drawn).
-- [ ] `@page` rules: parse `@page` with page selectors (`:first`, `:left`, `:right`, `:blank`), `size`,
+- [ ] (claimed: claude) `@page` rules: parse `@page` with page selectors (`:first`, `:left`, `:right`, `:blank`), `size`,
   `margin` and the margin boxes into the stylesheet without affecting screen rendering, so that a
   later print path can use them; document that printing does not exist. Parser tests and a test
   that screen layout is unchanged.
