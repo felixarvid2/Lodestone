@@ -2661,7 +2661,7 @@ where the incremental layout work is going on.
   `onLine`, `cookieEnabled`, `hardwareConcurrency`, `maxTouchPoints` and `webdriver`, with fixed,
   documented values that add no fingerprinting surface beyond the user agent string; `pageshow` and
   `pagehide` (`persisted` always `false`, no back-forward cache). Tests through `lodestone`.
-- [ ] (claimed: claude) Tree utilities: `compareDocumentPosition` (with the disconnected and
+- [x] (claimed: claude) Tree utilities: `compareDocumentPosition` (with the disconnected and
   implementation-specific bits), `isConnected`, `getRootNode`, `isEqualNode`, `isSameNode`,
   `normalize`, `document.importNode` and `adoptNode`, and `document.createTreeWalker` /
   `createNodeIterator` with `NodeFilter` (the constants, function and object filters, exceptions

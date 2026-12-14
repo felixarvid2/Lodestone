@@ -98,6 +98,7 @@ pub mod navigation;
 mod node;
 pub(crate) mod observer;
 mod platform;
+mod positions;
 mod reflection;
 mod scripts;
 pub mod storage;

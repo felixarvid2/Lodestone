@@ -34,5 +34,15 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
             Ok(JsString::from(ua).into())
         }],
     )?;
+    factory(
+        ctx,
+        include_str!("walk.js"),
+        &[
+            super::tree::copy::transfer,
+            super::positions::create,
+            super::positions::access,
+            super::positions::edit,
+        ],
+    )?;
     Ok(())
 }
