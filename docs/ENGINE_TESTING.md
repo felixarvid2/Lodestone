@@ -1027,13 +1027,15 @@ Same callgrind command (`LODE_MEASURE_PASSES=4`, the 12 measured passes), base 8
 previous code with the new measurement): `measure_one_edit_in_a_page_with_breaks_and_atomic_inlines`
 (new: every paragraph holds a `<br>`, an `<img width=16 height=16>` and an `inline-block` with
 padding and a border) 1 578.4 to 312.2 million instructions (minus 80.2 percent; blocks laid out
-over the 4 measured passes of each case 10 008 to 108, 10 002 to 102 for insert/remove; most of
-what is left is box generation, which does not keep blocks with atomic inlines yet);
-`measure_one_edit_in_a_nested_page` 55.48 to 55.53 million (plus 0.1 percent),
-`measure_one_edit_in_a_page_with_inline_elements` 128.88 to 128.45 million (minus 0.3 percent)
-and `measure_one_edit_in_a_mixed_inline_page` 199.54 to 198.34 million (minus 0.6 percent).
-With the anonymous blocks as well (none of these pages has one): 312.24, 55.63, 128.60 and
-198.39 million.
+over the 4 measured passes of each case 10 008 to 108, 10 002 to 102 for insert/remove; of what
+is left, with the anonymous blocks below, box generation (`build_root`, which does not keep
+blocks with atomic inlines yet) is 108.0 million, the rest of layout 132.0 million and the
+display list 47.6 million);
+`measure_one_edit_in_a_nested_page` 55.48 to 55.53 million,
+`measure_one_edit_in_a_page_with_inline_elements` 128.88 to 128.45 million and
+`measure_one_edit_in_a_mixed_inline_page` 199.54 to 198.34 million, unchanged within the noise
+(two runs of one binary differed by up to 0.16 percent). With the anonymous blocks as well
+(none of these pages has one): 312.24, 55.63, 128.60 and 198.39 million.
 `lode-layout/src/tests/block_reuse.rs`: `text_blocks_with_line_breaks_are_reused_in_place`
 (a break moved after a text, into an `em`, doubled, removed, put between texts, the texts around
 it changed, a break that is a block), `text_blocks_with_atomic_inlines_are_reused_in_place`
