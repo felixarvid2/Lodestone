@@ -758,8 +758,10 @@ mod tests {
 
     #[test]
     fn relayout_exercises_the_layout_cache() {
-        // The differential check proves nothing unless cached blocks are reused.
-        let runs: Vec<(u64, u64)> = (0..40u8).map(|i| relayout_run(&[i, 7])).collect();
+        // The differential check proves nothing unless cached blocks are reused. 80 documents:
+        // in the first 40, the few containers the layout cache reuses whole vary with the shapes
+        // the generator draws.
+        let runs: Vec<(u64, u64)> = (0..80u8).map(|i| relayout_run(&[i, 7])).collect();
         let reused: u64 = runs.iter().map(|r| r.0).sum();
         assert!(reused > 100, "only {reused} reused text blocks");
         let containers: u64 = runs.iter().map(|r| r.1).sum();
