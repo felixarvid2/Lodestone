@@ -1638,6 +1638,18 @@ these facts:
     parameters are capped at 16 KiB, with up to 2048 pairs. Constructing a URL performs
     no navigation or fetch. `structuredClone` uses the 64 KiB, 2048-key plain data graph
     limits of history and does not transfer resources.
+  - `classList` accepts up to 4096 tokens per call and per resulting list. Reflected
+    attributes and `dataset` use the document's attribute count, name and value limits.
+  - `MutationObserver` allows 256 registrations per realm, with up to 64 names per
+    attribute filter. Each observed document captures up to 1024 changes and 2 MiB of
+    payload, including up to 1024 ancestors per change. The realm queues at most 1024
+    records and 2 MiB of names, old values and child IDs across observers. Excess changes
+    are dropped. Rendering still consumes its own invalidation log. Each registration
+    tracks up to 1024 removed subtree roots until notification. Delivery stops after
+    1024 rounds per checkpoint and uses the existing microtask and execution limits.
+  - `matchMedia` accepts up to 4096 UTF-8 bytes per query, subject to the CSS parser's
+    media limits. At most 256 lists per realm can subscribe to changes. The host batches
+    viewport changes until the next pump and uses normal event dispatch limits.
   - Timers, animation frames and promise jobs run from `View::pump` (512 live timers and 512
     queued frame callbacks, as in `LoopLimits`): a pump starts at most **100 tasks** and stops
     starting tasks (and cuts a frame) after **16 ms** of wall-clock time

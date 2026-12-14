@@ -2072,7 +2072,7 @@ impl View {
             doc: &mut page.document,
             keep: &mut page.editor_keep,
         });
-        if page.document.has_pending_mutations() {
+        if page.document.has_pending_mutations() || page.document.has_observations() {
             self.wake();
         }
         Some(r)
@@ -2148,6 +2148,9 @@ impl View {
             let size = self.viewport.css_size();
             page.bar_env.viewport = (size.width, size.height);
             page.frame_env.dpr = self.viewport.scale_factor;
+            if let Some(host) = page.script.as_mut() {
+                host.set_viewport(self.viewport.style_viewport());
+            }
             // `srcset` and `sizes` depend on the size and the pixel ratio: choose again (the
             // layout below uses what the choice gives; a new candidate shows when it arrives).
             page.images
@@ -3248,6 +3251,7 @@ impl View {
             .then(|| windows::WindowTree::register(&self.windows, None, origin.clone()));
         let parsed = match script.as_mut() {
             Some(host) => {
+                host.set_viewport(self.viewport.style_viewport());
                 host.windows = window.as_ref().map(windows::WindowHandle::context);
                 host.loader = script_loader::Loader::new(
                     &self.net.script_net(),

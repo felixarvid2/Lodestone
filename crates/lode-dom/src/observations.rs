@@ -1,0 +1,193 @@
+//! The observer side of the mutation log. Consumers can drain it independently
+//! of restyling, even during parsing, when style invalidation is disabled.
+use super::{Document, Mutation, NodeId};
+
+const MAX_RECORDS: usize = 1024;
+const MAX_BYTES: usize = 2 << 20;
+const MAX_DEPTH: usize = 1024;
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct ObservationLog {
+    records: Vec<Observation>,
+    bytes: usize,
+}
+
+/// A change with its context at the instant it happened. The node may have
+/// moved again by the time the observer reads this record.
+#[derive(Clone, Debug)]
+pub struct Observation {
+    pub mutation: Mutation,
+    pub ancestors: Vec<NodeId>,
+    pub old_value: Option<String>,
+    pub previous_sibling: Option<NodeId>,
+    pub next_sibling: Option<NodeId>,
+}
+
+impl Observation {
+    pub fn target(&self) -> NodeId {
+        match self.mutation {
+            Mutation::Attribute { node, .. }
+            | Mutation::Text { node }
+            | Mutation::State { node } => node,
+            Mutation::Children { parent, .. } => parent,
+        }
+    }
+}
+
+impl Document {
+    /// Capture extra information only while there are registrations. Turning
+    /// observation off also releases any undelivered changes.
+    pub fn set_observing(&mut self, enabled: bool) {
+        if enabled {
+            self.log.observations.get_or_insert_with(Default::default);
+        } else {
+            self.log.observations = None;
+        }
+    }
+
+    pub fn has_observations(&self) -> bool {
+        self.observation_start() != 0
+    }
+
+    /// Take up to 1024 changes (2 MiB of payload) without draining the style log.
+    pub fn take_observations(&mut self) -> Vec<Observation> {
+        self.log.observations.as_mut().map_or_else(Vec::new, |log| {
+            log.bytes = 0;
+            std::mem::take(&mut log.records)
+        })
+    }
+
+    /// Mark the start of a compound replacement such as setting textContent.
+    pub fn observation_start(&self) -> usize {
+        self.log
+            .observations
+            .as_ref()
+            .map_or(0, |log| log.records.len())
+    }
+
+    /// Combine the child changes of a single replace-all or replace-child step.
+    /// The caller specifies the two siblings outside the affected range.
+    pub fn finish_replacement(
+        &mut self,
+        start: usize,
+        parent: NodeId,
+        previous: Option<NodeId>,
+        next: Option<NodeId>,
+    ) {
+        let Some(log) = self.log.observations.as_mut() else {
+            return;
+        };
+        let mut combined = None::<Observation>;
+        if start >= log.records.len() {
+            return;
+        }
+        for mut item in log.records.split_off(start) {
+            if !matches!(item.mutation, Mutation::Children {parent: p, ..} if p == parent) {
+                // Descendants assembled while importing a fragment were created off-tree.
+                continue;
+            }
+            if let Some(first) = &mut combined {
+                if let (
+                    Mutation::Children { added, removed, .. },
+                    Mutation::Children {
+                        added: a,
+                        removed: r,
+                        ..
+                    },
+                ) = (&mut first.mutation, item.mutation)
+                {
+                    added.extend(a);
+                    removed.extend(r);
+                }
+            } else {
+                item.previous_sibling = previous;
+                item.next_sibling = next;
+                combined = Some(item);
+            }
+        }
+        if let Some(item) = combined {
+            log.records.push(item);
+        }
+    }
+
+    pub(super) fn observe_change(
+        &mut self,
+        change: &Mutation,
+        old: Option<&str>,
+        previous: Option<NodeId>,
+        next: Option<NodeId>,
+    ) {
+        let Some(log) = &self.log.observations else {
+            return;
+        };
+        if log.records.len() >= MAX_RECORDS {
+            return;
+        }
+        let (target, extra) = match change {
+            Mutation::Attribute { node, name } => (*node, name.len()),
+            Mutation::Text { node } => (*node, 0),
+            Mutation::Children {
+                parent,
+                added,
+                removed,
+            } => (*parent, (added.len() + removed.len()) * size_of::<NodeId>()),
+            Mutation::State { .. } => return,
+        };
+        let bytes = log.bytes + extra + old.map_or(0, str::len);
+        if bytes > MAX_BYTES {
+            return;
+        }
+        let ancestors: Vec<_> = self.ancestors(target).take(MAX_DEPTH).collect();
+        let bytes = bytes + size_of_val(ancestors.as_slice());
+        if bytes > MAX_BYTES {
+            return;
+        }
+        if let Some(log) = self.log.observations.as_mut() {
+            log.bytes = bytes;
+            log.records.push(Observation {
+                mutation: change.clone(),
+                ancestors,
+                old_value: old.map(str::to_owned),
+                previous_sibling: previous,
+                next_sibling: next,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn captures_before_moves_and_leaves_invalidation_alone() {
+        let mut doc = Document::new();
+        let root = doc.root();
+        let a = doc.create_text("first");
+        let b = doc.create_text("second");
+        doc.append_child(root, a).unwrap();
+        doc.append_child(root, b).unwrap();
+        doc.set_observing(true);
+        doc.append_text_data(a, "!");
+        doc.enable_mutation_log();
+        doc.detach(a);
+        assert_eq!(doc.take_mutations().records.len(), 1);
+        assert_eq!(doc.collect(), 0);
+        let changes = doc.take_observations();
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0].old_value.as_deref(), Some("first"));
+        assert_eq!(changes[0].ancestors, [root]);
+        assert_eq!(changes[1].next_sibling, Some(b));
+        assert_eq!(doc.collect(), 1);
+        for i in 0..MAX_RECORDS + 2 {
+            doc.set_text(b, i.to_string());
+        }
+        assert_eq!(doc.take_observations().len(), MAX_RECORDS);
+        assert!(doc.take_mutations().overflowed);
+        doc.set_text(b, "last");
+        assert_eq!(doc.take_observations().len(), 1);
+        assert!(doc.has_pending_mutations());
+        doc.set_observing(false);
+        doc.set_text(b, "ignored");
+        assert!(!doc.has_observations());
+    }
+}

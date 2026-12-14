@@ -12,6 +12,8 @@
 //! attributes may carry a namespace prefix (`xlink`, `xml`, `xmlns`).
 
 pub mod forms;
+mod observations;
+pub use observations::Observation;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -328,6 +330,7 @@ pub const MIN_MUTATION_LOG_CAP: usize = 1024;
 
 #[derive(Clone, Debug, Default)]
 struct MutationLog {
+    observations: Option<Box<observations::ObservationLog>>,
     enabled: bool,
     records: Vec<Mutation>,
     overflowed: bool,
@@ -651,7 +654,7 @@ impl Document {
     /// while mutation records are unread frees nothing (they may name detached nodes).
     /// Cost: the candidate list plus the freed nodes plus the depth of each kept node.
     pub fn collect_keeping(&mut self, keep: &[NodeId]) -> usize {
-        if self.candidates.is_empty() || self.has_pending_mutations() {
+        if self.candidates.is_empty() || self.has_pending_mutations() || self.has_observations() {
             return 0;
         }
         let mut kept_roots: HashSet<NodeId> = HashSet::new();
@@ -751,6 +754,17 @@ impl Document {
     }
 
     fn record(&mut self, m: Mutation) {
+        self.record_detail(m, None, None, None);
+    }
+
+    fn record_detail(
+        &mut self,
+        m: Mutation,
+        old: Option<&str>,
+        previous: Option<NodeId>,
+        next: Option<NodeId>,
+    ) {
+        self.observe_change(&m, old, previous, next);
         if !self.log.enabled || self.log.overflowed {
             return;
         }
@@ -779,18 +793,26 @@ impl Document {
         let Some(NodeData::Element(e)) = self.get_mut(id).map(|n| &mut n.data) else {
             return false;
         };
-        // Setting the value an attribute already has changes nothing and logs nothing.
-        let unchanged = e
+        let change = Mutation::Attribute {
+            node: id,
+            name: lowered,
+        };
+        let old = if let Some(a) = e
             .attrs
-            .iter()
-            .any(|a| a.prefix.is_none() && a.name.eq_ignore_ascii_case(name) && a.value == value);
-        if !unchanged {
+            .iter_mut()
+            .find(|a| a.prefix.is_none() && a.name.eq_ignore_ascii_case(name))
+        {
+            if a.value == value {
+                // A same-value write is observable but needs no restyle.
+                self.observe_change(&change, Some(&value), None, None);
+                return true;
+            }
+            Some(std::mem::replace(&mut a.value, value))
+        } else {
             e.set_attr(name, value);
-            self.record(Mutation::Attribute {
-                node: id,
-                name: lowered,
-            });
-        }
+            None
+        };
+        self.record_detail(change, old.as_deref(), None, None);
         true
     }
 
@@ -804,10 +826,15 @@ impl Document {
         match e.attrs.iter().position(|a| a.matches(name)) {
             Some(i) => {
                 let removed = e.attrs.remove(i);
-                self.record(Mutation::Attribute {
-                    node: id,
-                    name: removed.name.to_ascii_lowercase(),
-                });
+                self.record_detail(
+                    Mutation::Attribute {
+                        node: id,
+                        name: removed.name.to_ascii_lowercase(),
+                    },
+                    Some(&removed.value),
+                    None,
+                    None,
+                );
                 true
             }
             None => false,
@@ -844,16 +871,19 @@ impl Document {
     /// Replaces the character data of a text or comment node. Returns false
     /// and changes nothing for any other node kind.
     ///
-    /// Setting text equal to the current text succeeds and logs nothing.
+    /// Setting identical text is observable but needs no restyle.
     pub fn set_text(&mut self, id: NodeId, text: impl Into<String>) -> bool {
         let text = text.into();
         let Some(NodeData::Text(t) | NodeData::Comment(t)) = self.get_mut(id).map(|n| &mut n.data)
         else {
             return false;
         };
+        let change = Mutation::Text { node: id };
         if *t != text {
-            *t = text;
-            self.record(Mutation::Text { node: id });
+            let old = std::mem::replace(t, text);
+            self.record_detail(change, Some(&old), None, None);
+        } else {
+            self.observe_change(&change, Some(&text), None, None);
         }
         true
     }
@@ -863,9 +893,11 @@ impl Document {
     pub fn append_text_data(&mut self, id: NodeId, text: &str) -> bool {
         match self.get_mut(id).map(|n| &mut n.data) {
             Some(NodeData::Text(t)) => {
-                t.push_str(text);
                 if !text.is_empty() {
-                    self.record(Mutation::Text { node: id });
+                    let mut value = std::mem::take(t);
+                    self.record_detail(Mutation::Text { node: id }, Some(&value), None, None);
+                    value.push_str(text);
+                    self.nodes[id.index()].data = NodeData::Text(value);
                 }
                 true
             }
@@ -1034,24 +1066,16 @@ impl Document {
         for t in targets {
             self.log_state_chain(t);
         }
-        let Some(parent) = self.unlink(id) else {
-            return;
-        };
-        self.add_candidate(id);
-        self.record(Mutation::Children {
-            parent,
-            added: Vec::new(),
-            removed: vec![id],
-        });
+        if self.unlink(id) {
+            self.add_candidate(id);
+        }
     }
 
-    /// Unlinks `id` from its parent without logging; returns the old parent.
-    fn unlink(&mut self, id: NodeId) -> Option<NodeId> {
-        let (parent, prev, next) = {
-            let n = self.get(id)?;
-            (n.parent, n.prev_sibling, n.next_sibling)
-        };
-        let parent = parent?;
+    /// Unlink and log the child's former neighbours before they can change.
+    fn unlink(&mut self, id: NodeId) -> bool {
+        let Some(n) = self.get(id) else { return false };
+        let Some(parent) = n.parent else { return false };
+        let (prev, next) = (n.prev_sibling, n.next_sibling);
         match prev {
             Some(p) => self.nodes[p.index()].next_sibling = next,
             None => self.nodes[parent.index()].first_child = next,
@@ -1064,7 +1088,17 @@ impl Document {
         n.parent = None;
         n.prev_sibling = None;
         n.next_sibling = None;
-        Some(parent)
+        self.record_detail(
+            Mutation::Children {
+                parent,
+                added: Vec::new(),
+                removed: vec![id],
+            },
+            None,
+            prev,
+            next,
+        );
+        true
     }
 
     /// Appends `child` as the last child of `parent`, detaching it first.
@@ -1110,13 +1144,7 @@ impl Document {
         for t in targets {
             self.log_state_chain(t);
         }
-        if let Some(old) = self.unlink(child) {
-            self.record(Mutation::Children {
-                parent: old,
-                added: Vec::new(),
-                removed: vec![child],
-            });
-        }
+        self.unlink(child);
         let prev = match reference {
             Some(r) => self.node(r).prev_sibling,
             None => self.node(parent).last_child,
@@ -1135,11 +1163,16 @@ impl Document {
             Some(r) => self.nodes[r.index()].prev_sibling = Some(child),
             None => self.nodes[parent.index()].last_child = Some(child),
         }
-        self.record(Mutation::Children {
-            parent,
-            added: vec![child],
-            removed: Vec::new(),
-        });
+        self.record_detail(
+            Mutation::Children {
+                parent,
+                added: vec![child],
+                removed: Vec::new(),
+            },
+            None,
+            prev,
+            reference,
+        );
         for t in targets {
             self.log_state_chain(t);
         }
@@ -1150,12 +1183,8 @@ impl Document {
     /// otherwise a new text node is created. This is what an HTML parser needs.
     pub fn append_text(&mut self, parent: NodeId, text: &str) {
         if let Some(last) = self.node(parent).last_child
-            && let NodeData::Text(t) = &mut self.nodes[last.index()].data
+            && self.append_text_data(last, text)
         {
-            t.push_str(text);
-            if !text.is_empty() {
-                self.record(Mutation::Text { node: last });
-            }
             return;
         }
         let t = self.create_text(text);

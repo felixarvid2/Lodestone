@@ -146,7 +146,19 @@ impl ScriptHost {
         let start = Instant::now();
         let mut more_now = false;
         {
+            let observed = doc.has_observations();
             let _lease = Lease::new(&cell, doc);
+            if observed {
+                let result = el.js_mut().flush_observers();
+                tick.ran = true;
+                note(el, result);
+            }
+            if !el.is_poisoned()
+                && let Some(result) = el.js_mut().dispatch_viewport_changes()
+            {
+                tick.ran = true;
+                note(el, result);
+            }
             let mut started = 0usize;
             while !el.is_poisoned() {
                 if started >= MAX_TASKS_PER_PUMP || start.elapsed() >= TICK_BUDGET {
@@ -197,6 +209,8 @@ impl ScriptHost {
             }
         }
 
+        let reports = el.js_mut().take_event_reports();
+        self.report_events(reports);
         for outcome in outcomes {
             match outcome {
                 Outcome::Failure { error, poisoned } => self.report_failure(error, poisoned, true),

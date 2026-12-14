@@ -51,10 +51,19 @@ pub const HANDLER_EVENTS: &[&str] = &[
     "popstate",
     "hashchange",
     "message",
+    "resize",
 ];
 
 /// The handler attributes of `<body>` that belong to `window`.
-const BODY_EVENTS: &[&str] = &["load", "focus", "blur", "popstate", "hashchange", "message"];
+const BODY_EVENTS: &[&str] = &[
+    "load",
+    "focus",
+    "blur",
+    "popstate",
+    "hashchange",
+    "message",
+    "resize",
+];
 
 /// Whether `name` (lower case) is the content attribute of an event handler, for example
 /// `onclick`: the host uses it to see whether a document needs a script context at all.
