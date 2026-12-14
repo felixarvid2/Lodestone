@@ -1650,6 +1650,7 @@ impl Builder<'_> {
     /// `flow-root`). `None` when the items differ, else the block that ends the run (with its
     /// style) and the children after it.
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    #[inline]
     fn same_inline_run<'s, 'b>(
         &'s self,
         el: NodeId,
@@ -1666,14 +1667,31 @@ impl Builder<'_> {
         // elements around its text, the depth `collect` gets for it, its children not yet
         // walked, whether it has an inline box). A block's text has opacity 1 and no box.
         let mut cur = (el, cs, 1.0f32, depth, kids, false);
+        // Whether the next items are those of the `::before` or `::after` of an element (see
+        // `generated_text`). The lookup is inline: most elements have none.
+        macro_rules! same_generated {
+            ($el:expr, $which:expr, $alpha:expr) => {
+                if let Some(ps) = self.styles.pseudo_shared($el, $which) {
+                    match self.generated_text($el, $which, ps, $alpha) {
+                        None => false,
+                        Some(None) => true,
+                        Some(Some((text, a))) => {
+                            same_generated_item(items.next(), $el, ps, &text, a)
+                        }
+                    }
+                } else {
+                    true
+                }
+            };
+        }
         // A plain container (whose runs these are) has no `::before`.
-        if !self.same_generated(el, PseudoElement::Before, 1.0, &mut items) {
+        if !same_generated!(el, PseudoElement::Before, 1.0) {
             return None;
         }
         // `open` holds the inline elements around `cur` (allocated once per kept subtree).
         loop {
             let Some(ch) = cur.4.next() else {
-                if !self.same_generated(cur.0, PseudoElement::After, cur.2, &mut items)
+                if !same_generated!(cur.0, PseudoElement::After, cur.2)
                     || (cur.5 && !matches!(items.next(), Some(InlineItem::Close)))
                 {
                     return None;
@@ -1763,7 +1781,7 @@ impl Builder<'_> {
                             _ => return None,
                         }
                     }
-                    if !self.same_generated(ch, PseudoElement::Before, alpha, &mut items) {
+                    if !same_generated!(ch, PseudoElement::Before, alpha) {
                         return None;
                     }
                     let inner = (ch, ccs, alpha, cur.3 + 1, self.doc.children(ch), boxed);
@@ -1809,28 +1827,26 @@ impl Builder<'_> {
             && self.styles.first_line(ch).is_none()
     }
 
-    /// Whether the next items of a kept block's inline content (taken from `items`) are the
-    /// items [`Builder::generated`] pushes for the `which` pseudo-element of `el`, whose inline
-    /// content has opacity `alpha`: none when it generates nothing, else (as far as the check
-    /// goes) an inline text run of strings only, the content that reads no counter, quote or
-    /// attribute (`attr()` reads the element, not its style), with no counter properties of
-    /// its own, no inline box and no first-line style: one text item of the element, with the
-    /// style derived from the pseudo-element's style allocation and the text the strings make.
-    fn same_generated(
+    /// What [`Builder::generated`] pushes for the `which` pseudo-element of `el` (with style
+    /// `ps`), whose inline content has opacity `alpha`, as far as a kept block's check goes:
+    /// `Some(None)` when it generates nothing, `Some(Some((text, opacity)))` for an inline text
+    /// run of strings only (the content that reads no counter, quote or attribute: `attr()`
+    /// reads the element, not its style) with no counter properties of its own, no inline box
+    /// and no first-line style, which is one text item of the element with the style derived
+    /// from `ps` with that opacity (see [`same_generated_item`]), `None` for anything else.
+    #[inline(never)]
+    fn generated_text(
         &self,
         el: NodeId,
         which: PseudoElement,
+        ps: &SharedStyle,
         alpha: f32,
-        items: &mut std::slice::IterMut<'_, InlineItem>,
-    ) -> bool {
-        let Some(ps) = self.styles.pseudo_shared(el, which) else {
-            return true;
-        };
+    ) -> Option<Option<(String, f32)>> {
         let Some(content) = ps.content.as_ref() else {
-            return true;
+            return Some(None);
         };
         if ps.display == Display::None || self.doc.element(el).is_some_and(|e| e.name == "br") {
-            return true;
+            return Some(None);
         }
         if ps.display != Display::Inline
             || has_inline_box(ps)
@@ -1842,7 +1858,7 @@ impl Builder<'_> {
                 .iter()
                 .all(|i| matches!(i, lode_css::ContentItem::Text(_)))
         {
-            return false;
+            return None;
         }
         // Strings only: the text does not depend on the counter or quote state.
         let text = self
@@ -1850,21 +1866,9 @@ impl Builder<'_> {
             .borrow_mut()
             .render(content, &ps.quotes, |_| None);
         if text.is_empty() {
-            return true;
+            return Some(None);
         }
-        let a = alpha * ps.opacity.clamp(0.0, 1.0);
-        matches!(
-            items.next(),
-            Some(InlineItem::Text {
-                node,
-                style,
-                generated: Some(g),
-                first_line: None,
-            }) if *node == el
-                && style.opacity.to_bits() == a.to_bits()
-                && style.origin().is_some_and(|o| SharedStyle::ptr_eq(o, ps))
-                && **g == *text
-        )
+        Some(Some((text, alpha * ps.opacity.clamp(0.0, 1.0))))
     }
 
     /// Whether `el` (with style `cs`) generates a plain block's box: an HTML `block` or
@@ -2745,6 +2749,29 @@ fn open_positioned(run: &[InlineItem]) -> Option<(lode_css::Position, Option<i32
         }
         _ => None,
     })
+}
+
+/// Whether `item` is the text item of the `::before` or `::after` of `el` with style `ps`, text
+/// `text` and opacity `opacity` (see [`Builder::generated_text`]).
+fn same_generated_item(
+    item: Option<&mut InlineItem>,
+    el: NodeId,
+    ps: &SharedStyle,
+    text: &str,
+    opacity: f32,
+) -> bool {
+    matches!(
+        item,
+        Some(InlineItem::Text {
+            node,
+            style,
+            generated: Some(g),
+            first_line: None,
+        }) if *node == el
+            && style.opacity.to_bits() == opacity.to_bits()
+            && style.origin().is_some_and(|o| SharedStyle::ptr_eq(o, ps))
+            && **g == *text
+    )
 }
 
 /// Whether the inline item `i` leaves a run of such items blank: such a run between blocks gets

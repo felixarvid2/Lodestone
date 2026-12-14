@@ -401,7 +401,9 @@ the function `measured_relayout`, so a profiler can select it
 every paragraph and an empty `div` in every section.
 `measure_one_edit_in_a_mixed_inline_page` (same flags) makes the same edits in a page whose
 paragraphs hold a link, emphasis, strong text and `code` with a background, as article text
-does.
+does. `measure_one_edit_in_a_page_with_anonymous_blocks` (same flags) puts each section's
+paragraphs in a `div` with text and an inline element between them (anonymous blocks), and
+gives two of every three paragraphs a `::before` or `::after` of a string from a style rule.
 
 ### Resize timings
 
