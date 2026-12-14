@@ -2776,7 +2776,7 @@ transitions and animations are left out on purpose: they change the cascade and 
   image load was CORS-same-origin, treat every cross-origin image as tainting and add a
   `(claude session)` task. Caps on the bitmap area (the image decoder's cap) and on path segments.
   Pixel tests.
-- [ ] (claimed: claude) CSS Font Loading: `document.fonts` (`FontFaceSet` with `add`, `delete`,
+- [x] (claimed: claude) CSS Font Loading: `document.fonts` (`FontFaceSet` with `add`, `delete`,
   `has`, iteration, `check`, `load`, `ready`, `status` and the `loading` / `loadingdone` /
   `loadingerror` events) and `new FontFace(family, source, descriptors)` with `ArrayBuffer`
   sources parsed by the existing font loader under its caps, and `url()` sources fetched through

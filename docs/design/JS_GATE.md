@@ -492,7 +492,7 @@ A worker wakes the view when a result arrives. Each completion runs inside the d
 lease as a bounded task and drains microtasks. `AbortController`, `AbortSignal.abort` and
 `AbortSignal.timeout` support cancellation, the abort event, `reason` and `throwIfAborted`.
 The embedding page must have a web origin. See the [security model](../SECURITY_MODEL.md)
-for limits. Streams, file parts and service workers remain unsupported.
+for limits. Response streams read the buffered body. File parts and service workers remain unsupported.
 
 `XMLHttpRequest` supports asynchronous text and JSON requests through the same Fetch host.
 It dispatches `readystatechange` and `ProgressEvent` for `loadstart`, `progress`, `load`,
@@ -696,6 +696,22 @@ A successful CORS load or a same-origin image throughout its redirect chain can 
 back. Other image draws propagate taint, including canvas-to-canvas copies. Reading a
 tainted bitmap through `getImageData` or `toDataURL` throws `SecurityError`. Clearing or
 overwriting pixels does not restore permission.
+
+### CSS Font Loading
+
+`document.fonts` is a `FontFaceSet` for the document's applicable `@font-face` rules
+and script additions. The set supports iteration, `add`, `has`, `delete`, `clear`,
+`check`, `load`, `status`, `ready` and loading events. CSS-connected faces cannot be
+removed by script. `FontFace` accepts a source list or a copy of an ArrayBuffer or
+view. Binary sources start loading on construction. Calling `load` on a detached
+face works without making it selectable. Adding or removing a loaded face updates
+the next layout and keeps existing display-list font IDs valid.
+
+The loader reports completion after a rendering update. `ready` resolves after layout
+even when a face failed. Individual failures reject `loaded` and `load()`. Font
+queries support common size and family shorthands, style, weight and Unicode ranges.
+Descriptor properties are read-only in this implementation. The existing font
+loader's limits on supported formats, local sources and font selection still apply.
 
 ### What does not exist
 

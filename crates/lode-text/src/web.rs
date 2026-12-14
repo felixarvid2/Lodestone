@@ -241,11 +241,12 @@ pub struct WebFaceDesc {
 }
 
 pub(crate) struct WebFace {
+    pub(crate) enabled: bool,
     pub(crate) family: String,
     weight: (u16, u16),
     style: WebStyle,
     ranges: Vec<(u32, u32)>,
-    order: u32,
+    pub(crate) order: u32,
     pub(crate) face: Arc<Face>,
 }
 
@@ -298,6 +299,7 @@ impl WebFonts {
         }
         let id = self.id_of(self.faces.len()).ok_or(WebFontError::TooMany)?;
         self.faces.push(WebFace {
+            enabled: true,
             family: desc.family.to_ascii_lowercase(),
             weight: (desc.weight.0.clamp(1, 1000), desc.weight.1.clamp(1, 1000)),
             style: desc.style,
@@ -315,7 +317,7 @@ impl WebFonts {
     pub(crate) fn has_family(&self, name: &str) -> bool {
         self.faces
             .iter()
-            .any(|f| f.family.eq_ignore_ascii_case(name))
+            .any(|f| f.enabled && f.family.eq_ignore_ascii_case(name))
     }
 
     /// The faces of `family` (lowercase) best first for a request of `weight` and `italic`.
@@ -326,7 +328,7 @@ impl WebFonts {
             .faces
             .iter()
             .enumerate()
-            .filter(|(_, f)| f.family == family)
+            .filter(|(_, f)| f.enabled && f.family == family)
             .map(|(i, f)| {
                 let style_rank = match (italic, f.style) {
                     (true, WebStyle::Italic) | (false, WebStyle::Normal) => 0,

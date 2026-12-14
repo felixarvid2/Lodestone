@@ -84,7 +84,7 @@ pub use emphasis::{
 pub use filter::MAX_FILTER_FUNCTIONS;
 pub use font_face::{
     FontDisplay, FontFaceRule, FontFaceStyle, FontSource, MAX_FONT_FACE_RULES,
-    MAX_FONT_FACE_SOURCES, MAX_FONT_NAME_BYTES, MAX_UNICODE_RANGES,
+    MAX_FONT_FACE_SOURCES, MAX_FONT_NAME_BYTES, MAX_UNICODE_RANGES, script_font_face,
 };
 pub use font_features::{
     FontFeatureSetting, FontKerning, FontSizeAdjust, FontVariantLigatures, FontVariantNumeric,

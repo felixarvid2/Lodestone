@@ -601,6 +601,14 @@ impl Snapshot<'_> {
 }
 
 impl LayoutHost for PageLease {
+    fn font_rules(
+        &mut self,
+        doc: &mut Document,
+    ) -> Result<Vec<lode_css::FontFaceRule>, LayoutError> {
+        let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
+        slot.as_mut().ok_or_else(gone)?.with_fresh_page(doc, |_| ());
+        Ok(vec![])
+    }
     fn canvas_image(
         &mut self,
         doc: &mut Document,
@@ -835,6 +843,7 @@ impl View {
 /// The layout host of scripts that run while the page parses: styles and layout of the partial
 /// document, computed on demand and cached until it changes (see the module documentation).
 pub(crate) struct ParseHost {
+    faces: Vec<lode_css::FontFaceRule>,
     scroll: Rc<RefCell<ScrollState>>,
     fonts: Arc<FontContext>,
     viewport: ViewConfig,
@@ -852,6 +861,7 @@ impl ParseHost {
         scroll: Rc<RefCell<ScrollState>>,
     ) -> Self {
         ParseHost {
+            faces: vec![],
             scroll,
             fonts,
             viewport,
@@ -908,6 +918,12 @@ impl ParseHost {
                 &lode_layout::ImageMap::new(),
             ),
         );
+        self.faces = author
+            .iter()
+            .flat_map(|s| s.font_faces(self.viewport.style_viewport()))
+            .take(crate::fonts::MAX_DECLARED_FACES)
+            .cloned()
+            .collect();
         self.cache = Some((styles, layout));
         Ok(())
     }
@@ -941,6 +957,13 @@ pub(crate) struct ScrollState {
 }
 
 impl LayoutHost for ParseHost {
+    fn font_rules(
+        &mut self,
+        doc: &mut Document,
+    ) -> Result<Vec<lode_css::FontFaceRule>, LayoutError> {
+        self.refresh(doc)?;
+        Ok(self.faces.clone())
+    }
     fn hits(&mut self, doc: &mut Document, x: f32, y: f32) -> Result<Vec<NodeId>, LayoutError> {
         self.with_snapshot(doc, |s| {
             let (_, map) = lode_paint::build_display_list_with_hits(s.layout);

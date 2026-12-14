@@ -505,6 +505,11 @@ pub(super) fn request_url(s: &Shared, input: &str) -> JsResult<Url> {
     Ok(url)
 }
 
+pub(super) fn font_url(s: &Shared, input: &str) -> Option<Url> {
+    let navigation = s.navigation.borrow();
+    resolve(s, &navigation.as_ref()?.borrow(), input).ok()
+}
+
 pub(super) fn document_url(s: &Shared) -> Option<Url> {
     Some(s.navigation.borrow().as_ref()?.borrow().url.clone())
 }

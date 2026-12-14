@@ -703,6 +703,16 @@ impl FontContext {
         web.add(desc, font).map(|_| ())
     }
 
+    /// Exclude a detached face from family matching without recycling its
+    /// font id. Existing display lists may still refer to that id.
+    pub fn enable_web_face(&self, order: u32, enabled: bool) {
+        if let Ok(mut web) = self.web.write()
+            && let Some(f) = web.faces.iter_mut().find(|f| f.order == order)
+        {
+            f.enabled = enabled;
+        }
+    }
+
     /// How many web faces are registered.
     pub fn web_faces_loaded(&self) -> usize {
         self.web.read().map_or(0, |w| w.faces.len())

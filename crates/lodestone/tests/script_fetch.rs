@@ -1073,3 +1073,124 @@ fn canvas_taint_follows_no_cors_redirects_and_copies() {
         );
     });
 }
+
+const FONT_BYTES: &[u8] = include_bytes!("../../lode-text/fonts/DejaVuSerif.ttf");
+
+fn font_page(html: &str) -> (View, Arc<MockFetcher>) {
+    let mock = Arc::new(MockFetcher::new());
+    mock.respond(PAGE, 200, &[("Content-Type", "text/html")], html.as_bytes());
+    mock.respond("https://a.test/dir/article.ttf", 200, &[], FONT_BYTES);
+    mock.respond("https://b.test/a.ttf", 200, &[], FONT_BYTES);
+    mock.respond("https://b.test/b.ttf", 200, &[ORIGIN], FONT_BYTES);
+    mock.respond("https://a.test/dir/binary.ttf", 200, &[], FONT_BYTES);
+    (view(mock.clone(), None), mock)
+}
+
+#[test]
+fn font_set_enumerates_stylesheet_faces_and_loads_only_the_requested_family() {
+    big_stack(|| {
+        let (mut v, mock) = font_page(
+            r#"<style>@font-face {font-family: Article;src:url(article.ttf)}
+            @font-face {font-family: Other;src:url(other.ttf)}</style>
+            <script>
+            let fonts=document.fonts, article=[...fonts][0], events=[];
+            fonts.onloading=e=>events.push(e.type);
+            fonts.addEventListener("loadingdone",e=>events.push(e.type+"-"+e.fontfaces.length));
+            console.log(fonts instanceof FontFaceSet,fonts.size,article.family,article.status,fonts.delete(article),fonts.check("16px Article"));
+            let loaded=fonts.load("16px Article");
+            console.log(fonts.status);
+            Promise.all([loaded,fonts.ready]).then(([[face],set])=>{
+                console.log(face===article,set===fonts,article.status,set.check("16px Article"),set.status,events.join(","));
+            });
+            </script>"#,
+        );
+        assert_eq!(
+            wait(&mut v, 3),
+            [
+                "true 2 Article unloaded false false",
+                "loading",
+                "true true loaded true loaded loading,loadingdone-1"
+            ]
+        );
+        assert_eq!(v.font_stats().loaded, 1);
+        assert_eq!(mock.calls().len(), 2);
+    });
+}
+
+#[test]
+fn font_face_uses_the_cores_font_cors_check() {
+    big_stack(|| {
+        let (mut v, mock) = font_page(
+            r#"<script>
+            const a=new FontFace("Blocked","url(https://b.test/a.ttf)"),
+                b=new FontFace("Allowed","url(https://b.test/b.ttf)",{weight:"700",style:"italic"});
+            document.fonts.add(a).add(b);
+            let err=[];
+            document.fonts.onloadingerror=e=>err.push(e.fontfaces[0].family);
+            Promise.all([a.load().catch(e=>e.name),b.load(),document.fonts.ready]).then(([name,f,set])=>{
+                console.log(name,a.status,b===f,b.status,set.has(b),set.check("italic 700 12px Allowed"),err.join(","));
+            });
+            </script>"#,
+        );
+        assert_eq!(
+            wait(&mut v, 1),
+            ["NetworkError error true loaded true true Blocked"]
+        );
+        let calls = mock.calls();
+        assert_eq!(calls.len(), 3);
+        assert!(
+            calls[1..]
+                .iter()
+                .all(|r| r.destination == Destination::Font && !r.include_credentials())
+        );
+        assert_eq!(v.font_stats().failed, 1);
+    });
+}
+
+#[test]
+fn font_face_binary_and_detached_membership_relayout() {
+    big_stack(|| {
+        let (mut v, _) = font_page(
+            r#"<style>span{font:32px Sample,sans-serif}</style>
+            <span>iiiiiiiiiiiiiiiiiii</span>
+            <script>
+            let measure=()=>document.querySelector("span").getBoundingClientRect().width;
+            let bad=new FontFace("Broken",new Uint8Array([1,2,3]).buffer);
+            const failed=bad.loaded.catch(e=>e.name);
+            fetch("binary.ttf").then(r=>r.arrayBuffer()).then(async data=>{
+                const before=measure(), f=new FontFace("Sample",data);
+                await f.loaded;
+                const detached=measure();
+                const set=document.fonts.add(f);
+                await set.ready;
+                const after=measure(), removed=set.delete(f);
+                console.log(await failed,f.status,before===detached,after!==before,removed,!set.has(f),measure()===before);
+            });
+            </script>"#,
+        );
+        assert_eq!(
+            wait(&mut v, 1),
+            ["SyntaxError loaded true true true true true"]
+        );
+        assert_eq!(v.font_stats().bytes, FONT_BYTES.len() as u64 + 3);
+    });
+}
+
+#[test]
+fn font_face_still_obeys_font_src_and_the_single_font_byte_cap() {
+    big_stack(|| {
+        let (mut v, mock) = font_page(
+            r#"<meta http-equiv="Content-Security-Policy" content="font-src 'none'">
+        <script>
+        let oversized;
+        try {new FontFace("Large",new ArrayBuffer(16*1024*1024+1))}
+        catch(e){oversized=e.name}
+        const f=new FontFace("Banned","url(article.ttf)");
+        f.load().catch(e=>console.log(oversized,e.name,f.status));
+        </script>"#,
+        );
+        assert_eq!(wait(&mut v, 1), ["QuotaExceededError NetworkError error"]);
+        assert_eq!(mock.calls().len(), 1);
+        assert_eq!(v.font_stats().failed, 1);
+    });
+}

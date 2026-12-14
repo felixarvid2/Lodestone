@@ -298,6 +298,10 @@ impl std::error::Error for DomError {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Mutation {
+    /// Script changed font set membership or requested a font.
+    Fonts {
+        node: NodeId,
+    },
     /// A change to the author sheets adopted by this document.
     Sheets {
         node: NodeId,
@@ -843,6 +847,10 @@ impl Document {
         } else {
             self.log.records.push(m);
         }
+    }
+
+    pub fn fonts_changed(&mut self) {
+        self.record(Mutation::Fonts { node: self.root() });
     }
 
     /// Constructed sheet sources. The rendering host must authorize these

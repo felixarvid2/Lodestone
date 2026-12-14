@@ -320,7 +320,7 @@ impl crate::View {
 }
 
 impl ScriptHost {
-    fn deliver_layout(&mut self, doc: &mut Document) -> bool {
+    pub(crate) fn deliver_layout(&mut self, doc: &mut Document) -> bool {
         let Some(el) = self
             .el
             .as_mut()

@@ -1513,6 +1513,16 @@ No JavaScript drawing state can declare a bitmap origin-clean. Paths have at mos
 commands, with 32 clips, 64 saved states and 256 stops or dash entries. Draw commands
 are capped at 1,048,576 UTF-16 units and text at 16,384 UTF-8 bytes.
 
+### CSS Font Loading
+
+The registry retains at most 256 face identities per document, including removed
+ones. Constructor sources have a 262,144 UTF-16 unit limit and individual descriptors
+4,096. Binary data is copied under the core's 16 MiB per face and 64 MiB total caps.
+The loader charges encoded bytes against the same budget as CSS faces and uses the
+same WebFont parser. URL sources go through the existing Font destination, policy,
+CSP, CORS, credential and redirect checks. The registry only exposes descriptors
+and status to script, never a stylesheet's source URLs or the fetched bytes.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in
