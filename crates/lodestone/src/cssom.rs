@@ -231,6 +231,45 @@ impl Snapshot<'_> {
         union.map(|[x0, y0, x1, y1]| [x0, y0, x1 - x0, y1 - y0])
     }
 
+    fn text_rects(&self, node: NodeId, [start, end]: [usize; 2]) -> Vec<[f64; 4]> {
+        let lode_dom::NodeData::Text(text) = self.doc.data(node) else {
+            return Vec::new();
+        };
+        let chars = |offset| {
+            let mut n = 0;
+            text.chars()
+                .take_while(|c| {
+                    n += c.len_utf16();
+                    n <= offset
+                })
+                .count()
+        };
+        let (start, end) = (chars(start), chars(end));
+        crate::selection::collect_runs(self.doc, self.styles, self.layout)
+            .into_iter()
+            .filter(|r| r.node == node && r.start <= end && r.start + r.len >= start)
+            .filter_map(|r| {
+                let a = start.saturating_sub(r.start).min(r.len);
+                let b = end.saturating_sub(r.start).min(r.len);
+                if a == b && start != end {
+                    return None;
+                }
+                let edges = crate::selection::boundaries(r.frag);
+                let (x, y) = (*edges.get(a)?, *edges.get(b)?);
+                Some(
+                    [
+                        r.origin_x + x.min(y),
+                        r.line.y - self.scroll_y,
+                        (y - x).abs(),
+                        r.line.height,
+                    ]
+                    .map(f64::from),
+                )
+            })
+            .take(16384)
+            .collect()
+    }
+
     fn client_rects(&self, node: NodeId) -> Vec<[f64; 4]> {
         let mut rects = Vec::new();
         self.visit_rects(node, true, |r| {
@@ -525,6 +564,18 @@ impl PageHost {
 }
 
 impl LayoutHost for PageLease {
+    fn text_rects(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+        range: [usize; 2],
+    ) -> Result<Vec<[f64; 4]>, LayoutError> {
+        let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
+        Ok(slot
+            .as_mut()
+            .ok_or_else(gone)?
+            .with_fresh_page(doc, |h| h.snapshot().text_rects(node, range)))
+    }
     fn client_rects(
         &mut self,
         doc: &mut Document,
@@ -834,6 +885,14 @@ pub(crate) struct ScrollState {
 }
 
 impl LayoutHost for ParseHost {
+    fn text_rects(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+        range: [usize; 2],
+    ) -> Result<Vec<[f64; 4]>, LayoutError> {
+        self.with_snapshot(doc, |s| s.text_rects(node, range))
+    }
     fn client_rects(
         &mut self,
         doc: &mut Document,

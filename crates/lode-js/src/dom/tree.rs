@@ -6,7 +6,7 @@
 //! checks of "replace" (§4.2.3), run before anything is changed: a call that throws leaves the
 //! tree as it was. The node, depth and text size limits also apply to fragments and clones.
 mod batch;
-mod copy;
+pub(super) mod copy;
 pub(super) use batch::parent_members;
 
 use boa_engine::{Context, JsResult, JsValue};

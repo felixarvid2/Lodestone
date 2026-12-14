@@ -1445,6 +1445,17 @@ Known remaining gaps (not fixed, by decision or scope):
 - Time-of-check differences between a `file:` path check and its read (a symlink swapped in between) are not
   addressed: the loader opens the path it checked with `metadata` but does not pin the handle.
 
+### DOM positions and device information
+
+The network default supplies the user agent and app version. The remaining Navigator
+values are constant, including the language list and reported processor count. The
+bindings read no device, system locale, network or cookie configuration.
+
+Each document tracks at most 256 live ranges and 256 iterators. Dead handles stop
+keeping nodes alive at collection. A selection holds at most one range. Range rects
+are capped at 16,384, text at 16 MiB. Imports and adoption check the existing node,
+text and depth limits before detaching anything.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in

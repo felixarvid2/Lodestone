@@ -13,6 +13,7 @@
 
 pub mod forms;
 mod observations;
+pub mod positions;
 pub use observations::Observation;
 
 use std::collections::{HashMap, HashSet};
@@ -352,6 +353,7 @@ pub struct Document {
     prune_at: usize,
     /// Counted pins, see [`Document::pin`].
     pins: HashMap<NodeId, u32>,
+    positions: positions::Positions,
     log: MutationLog,
     /// The innermost element under the pointer; it and its ancestors match `:hover`.
     hover: Option<NodeId>,
@@ -385,6 +387,7 @@ impl Document {
             candidates: Vec::new(),
             prune_at: MIN_CANDIDATE_PRUNE,
             pins: HashMap::new(),
+            positions: Default::default(),
             log: MutationLog::default(),
             hover: None,
             active: None,
@@ -676,6 +679,7 @@ impl Document {
             .keys()
             .copied()
             .chain(keep.iter().copied())
+            .chain(self.positions.held())
             .chain([self.hover, self.active, self.focus].into_iter().flatten());
         for h in held {
             if self.get(h).is_none() {
@@ -887,6 +891,19 @@ impl Document {
     ///
     /// Setting identical text is observable but needs no restyle.
     pub fn set_text(&mut self, id: NodeId, text: impl Into<String>) -> bool {
+        self.set_edited_text(id, text, 0, usize::MAX, 0)
+    }
+
+    /// Like set_text, with the edited span and replacement length in UTF-16 units.
+    pub fn set_edited_text(
+        &mut self,
+        id: NodeId,
+        text: impl Into<String>,
+        offset: usize,
+        count: usize,
+        added: usize,
+    ) -> bool {
+        self.text_changed(id, offset, count, added);
         let text = text.into();
         let Some(NodeData::Text(t) | NodeData::Comment(t)) = self.get_mut(id).map(|n| &mut n.data)
         else {
@@ -1090,6 +1107,7 @@ impl Document {
         let Some(n) = self.get(id) else { return false };
         let Some(parent) = n.parent else { return false };
         let (prev, next) = (n.prev_sibling, n.next_sibling);
+        self.before_remove(id, parent);
         match prev {
             Some(p) => self.nodes[p.index()].next_sibling = next,
             None => self.nodes[parent.index()].first_child = next,
@@ -1159,6 +1177,7 @@ impl Document {
             self.log_state_chain(t);
         }
         self.unlink(child);
+        self.before_insert(parent, reference);
         let prev = match reference {
             Some(r) => self.node(r).prev_sibling,
             None => self.node(parent).last_child,

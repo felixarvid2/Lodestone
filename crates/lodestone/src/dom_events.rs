@@ -561,5 +561,9 @@ impl View {
         }
         self.run_in_page(|host, doc| host.set_ready(doc, lode_js::dom::ReadyState::Complete));
         self.dom_dispatch(HostTarget::Window, &HostEvent::new("load", false, false));
+        self.dom_dispatch(
+            HostTarget::Window,
+            &HostEvent::new("pageshow", false, false),
+        );
     }
 }

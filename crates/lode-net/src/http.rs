@@ -42,8 +42,7 @@ const ACCEPT_ENCODING: &str = "gzip, deflate, br";
 const MAX_ENCODING_LAYERS: usize = 4;
 /// Brotli decoder input buffer, bytes.
 const BROTLI_BUFFER: usize = 8 * 1024;
-/// The `User-Agent` used when the request carries none.
-const DEFAULT_USER_AGENT: &str = "Lodestone";
+use crate::DEFAULT_USER_AGENT;
 
 /// Request headers the caller may not set: framing, connection management, content coding
 /// (set here) and credentials (no cookies, no ambient authentication).

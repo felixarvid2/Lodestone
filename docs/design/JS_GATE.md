@@ -616,6 +616,21 @@ for each subscribed query whose truth value changed. Both `onchange` and the leg
 `addListener` / `removeListener` work alongside `addEventListener`. See the `reflection`,
 `observers`, `media` and View scripting tests.
 
+### Navigation identity and DOM positions
+
+`navigator.userAgent` and `appVersion` use the network default (`Lodestone`).
+`appName` is `Netscape`, `vendor` and `platform` are empty, `language` is `en-US`,
+`languages` is the frozen list `["en-US","en"]`, `hardwareConcurrency` is 2,
+`maxTouchPoints` is 0, `onLine` is true and `cookieEnabled` and `webdriver` are
+false. These are compatibility values independent of the host. A document gets
+`pageshow` after load and `pagehide` on replacement, with `persisted` false.
+
+A node iterator follows removals. A walker keeps its current node. Ranges follow
+DOM mutations and report text rects using layout glyph boundaries. Offsets count
+UTF-16 units. The scalar string representation replaces isolated surrogates.
+The single script selection is independent of the View's painted user selection.
+Script selections are not painted.
+
 ### What does not exist
 
 XHTML documents, synchronous cross-frame access (`contentDocument`, another window's

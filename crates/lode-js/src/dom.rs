@@ -97,6 +97,8 @@ mod media;
 pub mod navigation;
 mod node;
 pub(crate) mod observer;
+mod platform;
+mod positions;
 mod reflection;
 mod scripts;
 pub mod storage;
@@ -646,5 +648,6 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     media::install(ctx)?;
     geometry::install(ctx)?;
     forms::install(ctx)?;
+    platform::install(ctx)?;
     Ok(shared)
 }

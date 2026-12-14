@@ -190,6 +190,11 @@ impl FrameScript {
                 HostTarget::Window,
                 &HostEvent::new("load", false, false),
             );
+            self.host.dispatch(
+                doc,
+                HostTarget::Window,
+                &HostEvent::new("pageshow", false, false),
+            );
         }
         let mutated = take_mutated(doc);
         OneRun {

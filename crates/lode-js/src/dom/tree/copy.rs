@@ -131,11 +131,32 @@ pub(super) fn normalize(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsRes
                 text.push_str(t);
             }
         }
+        let initial = first
+            .and_then(|n| match d.data(n) {
+                NodeData::Text(t) => Some(t.encode_utf16().count()),
+                _ => None,
+            })
+            .unwrap_or_default();
         if let Some(n) = first
             && let NodeData::Text(old) = d.data(n)
             && *old != text
         {
-            d.set_text(n, text);
+            let start = old.encode_utf16().count();
+            let added = text.encode_utf16().count() - start;
+            d.set_edited_text(n, text, start, 0, added);
+        }
+        let mut at = 0;
+        for &n in &run {
+            if let Some(head) = first
+                && n != head
+            {
+                d.move_merged_points(n, head, at);
+            }
+            if Some(n) == first {
+                at = initial
+            } else if let NodeData::Text(t) = d.data(n) {
+                at += t.encode_utf16().count();
+            }
         }
         for n in run {
             if Some(n) != first {
@@ -144,4 +165,80 @@ pub(super) fn normalize(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsRes
         }
     }
     Ok(JsValue::undefined())
+}
+
+/// Cross-document adoption transfers existing wrappers (including those of
+/// descendants) to the destination arena. Validate the entire copy first.
+pub(in crate::dom) fn transfer(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    use crate::dom::{NodeWrapper, this_document};
+    let (_, dest) = this_document(args.first().ok_or_else(super::super::illegal)?)?;
+    let value = args.get(1).ok_or_else(super::super::illegal)?;
+    let (id, source) = this_wrapper(value)?;
+    let adopt = args.get(2).is_some_and(JsValue::to_boolean);
+    let deep = adopt || args.get(3).is_some_and(JsValue::to_boolean);
+    if source.doc()?.root() == id {
+        return Err(dest.exc("NotSupportedError", "A document cannot be transferred"));
+    }
+    if std::rc::Rc::ptr_eq(&dest, &source) {
+        if adopt {
+            source.doc_mut()?.detach(id);
+            return Ok(value.clone());
+        }
+        return clone_node(value, &[deep.into()], ctx);
+    }
+    let mut from = source.doc_mut()?;
+    let mut to = dest.doc_mut()?;
+    live(&source, &from, &[Some(id)])?;
+    let capacity = MAX_DOC_NODES.saturating_sub(to.live_count());
+    let mut nodes = vec![(id, None, 0)];
+    let mut i = 0;
+    let mut total = 0;
+    while i < nodes.len() {
+        let (n, _, depth) = nodes[i];
+        total += bytes(from.data(n));
+        if nodes.len() > capacity || total > MAX_TEXT_BYTES {
+            return Err(dest.exc("QuotaExceededError", "The transferred subtree is too large"));
+        }
+        if depth > MAX_TREE_DEPTH {
+            return Err(dest.exc("HierarchyRequestError", "The subtree is too deep"));
+        }
+        if deep {
+            nodes.extend(from.children(n).map(|child| (child, Some(i), depth + 1)))
+        }
+        i += 1;
+    }
+    let mut ids = Vec::with_capacity(nodes.len());
+    for &(n, parent, _) in &nodes {
+        let copy = allocate(&mut to, from.data(n).clone());
+        if let Some(p) = parent {
+            to.append_child(ids[p], copy)
+                .map_err(|e| dom_error(&dest, e))?
+        }
+        ids.push(copy);
+    }
+    if adopt {
+        from.detach(id);
+        for ((old, _, _), &new) in nodes.into_iter().zip(&ids) {
+            let Some(weak) = source.map.borrow_mut().remove(&old) else {
+                continue;
+            };
+            let Some(obj) = weak.upgrade().and_then(|cell| cell.obj.borrow().clone()) else {
+                continue;
+            };
+            if let Some(mut w) = obj.downcast_mut::<NodeWrapper>() {
+                source.release_later(&[old]);
+                to.pin(new);
+                w.id = new;
+                w.shared = dest.clone();
+                dest.map.borrow_mut().insert(new, weak);
+            }
+        }
+    }
+    drop(to);
+    drop(from);
+    wrap(&dest, ids[0])
 }

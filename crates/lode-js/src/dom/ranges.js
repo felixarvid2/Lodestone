@@ -1,0 +1,242 @@
+// The boundary points are in lode_dom. Snapshot the affected subtrees
+// before extracting so that live updates cannot change the traversal.
+(function (track, access, textRects) {
+    "use strict";
+    const states=new WeakMap(), selections=new WeakMap(), token={};
+    const bind=f=>Function.call.bind(f), get=bind(WeakMap.prototype.get), set=bind(WeakMap.prototype.set);
+    const cmp=bind(Node.prototype.compareDocumentPosition), root=bind(Node.prototype.getRootNode);
+    const contains=bind(Node.prototype.contains), dispatch=bind(EventTarget.prototype.dispatchEvent);
+    const def=Object.defineProperty, Rect=DOMRect, Exception=DOMException, Invalid=TypeError, E=Event;
+    const min=Math.min,max=Math.max, resolve=Promise.resolve.bind(Promise);
+    const fail=name=>{throw new Exception(name,name);};
+    const owner=n=>n.nodeType===9?n:n.ownerDocument;
+    const chars=n=>n.nodeType===3||n.nodeType===8||n.nodeType===7;
+    const length=n=>chars(n)?n.data.length:n.childNodes.length;
+    function valid(n,x){
+        root(n);
+        if(n.nodeType===10)fail("InvalidNodeTypeError");
+        if(x>length(n))fail("IndexSizeError");
+    }
+    function index(n){let i=0;while((n=n.previousSibling))++i;return i;}
+    function relative(n,after=false){
+        if(!n.parentNode)fail("InvalidNodeTypeError");
+        return [n.parentNode,index(n)+(after?1:0)];
+    }
+    function below(n,p){while(n.parentNode!==p)n=n.parentNode;return n;}
+    function common(a,b){while(!contains(a,b))a=a.parentNode;return a;}
+    function compare(a,x,b,y){
+        if(a===b)return x===y?0:x<y?-1:1;
+        const order=cmp(a,b);
+        if(order&1)fail("WrongDocumentError");
+        if(order&16)return index(below(b,a))<x?1:-1;
+        if(order&8)return index(below(a,b))<y?-1:1;
+        return order&4?-1:1;
+    }
+    function state(r){const s=get(states,r);if(!s)throw new Invalid("Illegal invocation");return s;}
+    const points=r=>access(state(r).handle);
+    function changed(s){
+        if(s.queued)return;
+        s.queued=true;
+        resolve().then(()=>{s.queued=false;dispatch(s.doc,new E("selectionchange"));});
+    }
+    function assign(r,a,x,b,y){
+        const s=state(r),doc=owner(a);
+        if(doc!==s.doc){s.handle=track(doc,false);s.doc=doc;}
+        access(s.handle,a,x,b,y);
+        const sel=get(selections,doc);
+        if(sel && state(sel).range===r)changed(state(sel));
+    }
+    function boundary(r,n,x,end){
+        x>>>=0;valid(n,x);
+        const [a,i,b,j]=points(r);
+        if(root(n)!==root(a)||(end?compare(n,x,a,i)<0:compare(n,x,b,j)>0))assign(r,n,x,n,x);
+        else if(end)assign(r,a,i,n,x);
+        else assign(r,n,x,b,j);
+    }
+    function plan([a,x,b,y]){
+        const parent=common(a,b);
+        if(chars(parent))return [{node:parent,from:x,to:y}];
+        if(a===b && x===y)return [];
+        const first=a===parent?parent.childNodes[x]:below(a,parent);
+        const last=b===parent?parent.childNodes[y]:below(b,parent).nextSibling;
+        const items=[];
+        for(let n=first;n && n!==last;n=n.nextSibling){
+            const left=n===first && a!==parent, right=b!==parent && n.nextSibling===last;
+            if(!left && !right)items.push({node:n,whole:true});
+            else if(chars(n))items.push({node:n,from:left?x:0,to:right?y:length(n)});
+            else items.push({node:n,children:plan([left?a:n,left?x:0,right?b:n,right?y:length(n)])});
+        }
+        return items;
+    }
+    function edit(r,mode){
+        const p=points(r), [a,x,b,y]=p, doc=owner(a);
+        const fragment=mode==="delete"?null:doc.createDocumentFragment();
+        if(a===b && x===y)return fragment;
+        const items=plan(p);
+        if(fragment && items.some(v=>v.node.nodeType===10))fail("HierarchyRequestError");
+        const [n,i]=contains(a,b)?[a,x]:relative(below(a,common(a,b)),true);
+        function apply(items,out){
+            for(const it of items){
+                const node=it.node;
+                if(it.whole){
+                    if(!out)node.parentNode.removeChild(node);
+                    else out.appendChild(mode==="clone"?node.cloneNode(true):node);
+                }else if(it.children){
+                    const copy=out && node.cloneNode(false);
+                    if(out)out.appendChild(copy);
+                    apply(it.children,copy);
+                }else{
+                    const count=it.to-it.from;
+                    if(out){
+                        const copy=node.cloneNode(false);
+                        copy.data=node.data.slice(it.from,it.to);
+                        out.appendChild(copy);
+                    }
+                    if(mode!=="clone")node.deleteData(it.from,count);
+                }
+            }
+        }
+        apply(items,fragment);
+        if(mode!=="clone")assign(r,n,i,n,i);
+        return fragment;
+    }
+    function flatten(entries,fn){
+        for(const it of entries){if(it.children)flatten(it.children,fn);else fn(it);}
+    }
+    class Range {
+        constructor(t,doc){
+            if(t!==token)doc=document;
+            set(states,this,{doc,handle:track(doc,false)});
+        }
+        get startContainer(){return points(this)[0];}
+        get startOffset(){return points(this)[1];}
+        get endContainer(){return points(this)[2];}
+        get endOffset(){return points(this)[3];}
+        get collapsed(){const [a,x,b,y]=points(this);return a===b && x===y;}
+        get commonAncestorContainer(){const [a,,b]=points(this);return common(a,b);}
+        setStart(n,x){boundary(this,n,x,false);}
+        setEnd(n,x){boundary(this,n,x,true);}
+        setStartBefore(n){boundary(this,...relative(n),false);}
+        setStartAfter(n){boundary(this,...relative(n,true),false);}
+        setEndBefore(n){boundary(this,...relative(n),true);}
+        setEndAfter(n){boundary(this,...relative(n,true),true);}
+        selectNode(n){const [p,i]=relative(n);assign(this,p,i,p,i+1);}
+        selectNodeContents(n){valid(n,0);assign(this,n,0,n,length(n));}
+        collapse(start=false){
+            const [a,x,b,y]=points(this);
+            if(start)assign(this,a,x,a,x);else assign(this,b,y,b,y);
+        }
+        compareBoundaryPoints(how,other){
+            how&=65535;
+            if(how>3)fail("NotSupportedError");
+            const p=points(this),q=points(other),i=how===1||how===2?2:0,j=how>=2?2:0;
+            return compare(p[i],p[i+1],q[j],q[j+1]);
+        }
+        comparePoint(n,x){
+            x>>>=0;valid(n,x);
+            const [a,i,b,j]=points(this);
+            return compare(n,x,a,i)<0?-1:compare(n,x,b,j)>0?1:0;
+        }
+        isPointInRange(n,x){return root(n)===root(this.startContainer) && this.comparePoint(n,x)===0;}
+        intersectsNode(n){
+            const [a,i,b,j]=points(this);
+            if(root(n)!==root(a))return false;
+            if(!n.parentNode)return true;
+            const [p,k]=relative(n);
+            return compare(p,k,b,j)<0 && compare(p,k+1,a,i)>0;
+        }
+        cloneContents(){return edit(this,"clone");}
+        extractContents(){return edit(this,"extract");}
+        deleteContents(){edit(this,"delete");}
+        cloneRange(){const r=new Range(token,state(this).doc);assign(r,...points(this));return r;}
+        detach(){}
+        insertNode(n){
+            const [a,x]=points(this), collapsed=this.collapsed;
+            if(a.nodeType===8||a.nodeType===7||a===n||contains(n,a)||n.nodeType===9)fail("HierarchyRequestError");
+            const text=a.nodeType===3,p=text?a.parentNode:a;
+            if(!p)fail("HierarchyRequestError");
+            if(owner(n)!==owner(p))fail("WrongDocumentError");
+            let ref=text?a.splitText(x):a.childNodes[x]??null;
+            if(ref===n)ref=n.nextSibling;
+            if(n.parentNode)n.parentNode.removeChild(n);
+            const end=(ref?index(ref):length(p))+(n.nodeType===11?length(n):1);
+            p.insertBefore(n,ref);
+            if(collapsed)this.setEnd(p,end);
+        }
+        surroundContents(wrapper){
+            if([9,10,11].includes(wrapper.nodeType))fail("InvalidNodeTypeError");
+            if(plan(points(this)).some(it=>it.children))fail("InvalidStateError");
+            const content=this.extractContents();
+            wrapper.replaceChildren();
+            this.insertNode(wrapper);wrapper.appendChild(content);this.selectNode(wrapper);
+        }
+        toString(){
+            let out="";
+            flatten(plan(points(this)),it=>{
+                const n=it.node;
+                if(n.nodeType!==3 && n.nodeType!==1)return;
+                const text=it.whole?n.textContent:n.data.slice(it.from,it.to);
+                if(out.length+text.length>16777216)fail("QuotaExceededError");
+                out+=text;
+            });
+            return out;
+        }
+        getClientRects(){
+            const out=[];
+            flatten(plan(points(this)),it=>{
+                const n=it.node;
+                let list;
+                if(n.nodeType===1)list=n.getClientRects();
+                else if(n.nodeType===3)list=textRects(n,it.from??0,it.to??n.length);
+                else return;
+                for(let i=0;i<list.length && out.length<16384;++i)out.push(list[i]);
+            });
+            def(out,"item",{value:i=>out[i>>>0]??null});return out;
+        }
+        getBoundingClientRect(){
+            const list=this.getClientRects();
+            if(!list.length)return new Rect();
+            let x=Infinity,y=Infinity,x2=-Infinity,y2=-Infinity;
+            for(const r of list){x=min(x,r.left);y=min(y,r.top);x2=max(x2,r.right);y2=max(y2,r.bottom);}
+            return new Rect(x,y,x2-x,y2-y);
+        }
+    }
+    for(const [k,v] of Object.entries({START_TO_START:0,START_TO_END:1,END_TO_END:2,END_TO_START:3}))
+        for(const p of [Range,Range.prototype])def(p,k,{value:v,enumerable:true});
+    class Selection {
+        constructor(t,doc){if(t!==token)throw new Invalid("Illegal constructor");set(states,this,{doc,range:null,queued:false});}
+        get rangeCount(){return state(this).range?1:0;}
+        get anchorNode(){return state(this).range?.startContainer??null;}
+        get focusNode(){return state(this).range?.endContainer??null;}
+        get anchorOffset(){return state(this).range?.startOffset??0;}
+        get focusOffset(){return state(this).range?.endOffset??0;}
+        get isCollapsed(){return state(this).range?.collapsed??true;}
+        get type(){return this.rangeCount?(this.isCollapsed?"Caret":"Range"):"None";}
+        getRangeAt(i){if((i>>>0)!==0||!this.rangeCount)fail("IndexSizeError");return state(this).range;}
+        addRange(r){
+            const s=state(this);
+            if(!s.range && root(points(r)[0])===s.doc){s.range=r;changed(s);}
+        }
+        removeAllRanges(){const s=state(this);if(s.range){s.range=null;changed(s);}}
+        empty(){this.removeAllRanges();}
+        removeRange(r){if(state(this).range!==r)fail("NotFoundError");this.removeAllRanges();}
+        collapse(n,x=0){
+            if(n===null){this.removeAllRanges();return;}
+            const s=state(this);
+            if(root(n)!==s.doc)return;
+            x>>>=0;valid(n,x);
+            const r=new Range(token,s.doc);
+            assign(r,n,x,n,x);s.range=r;changed(s);
+        }
+        toString(){return state(this).range?.toString()??"";}
+    }
+    function selection(){
+        if(!get(selections,this))set(selections,this,new Selection(token,this));
+        return get(selections,this);
+    }
+    function install(p,k,value){def(p,k,{value,writable:true,configurable:true});}
+    install(window,"Range",Range);install(window,"Selection",Selection);
+    install(Document.prototype,"createRange",function(){return new Range(token,this);});
+    install(Document.prototype,"getSelection",selection);
+    install(window,"getSelection",selection.bind(document));
+})

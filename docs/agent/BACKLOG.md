@@ -2452,6 +2452,13 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   preflight decision before sending anything. Test redirects, cancellation, denied origins
   and credential modes before exposing these events to script.
 
+- [ ] (claude session) Preserve the final URL and origin-clean result of stylesheet fetches
+  through redirects and imports in the sheet cache. Authorize CSSOM reads and mutations
+  against that result. Test same-origin, opaque redirects and successful and rejected CORS.
+- [ ] (claude session) Add a bounded, revocable `blob:` URL store in the core before exposing
+  `URL.createObjectURL` and `URL.revokeObjectURL`. Enforce origin, CSP and navigation policy,
+  free entries on teardown and test revoked and foreign URLs.
+
 ## Engine work, part 18 (Claude sessions)
 
 - [ ] (claude session) Incremental relayout, step 7 of `docs/design/INVALIDATION_AND_NODE_IDS.md`:
@@ -2649,18 +2656,18 @@ core to do something it does not, stop and add a `(claude session)` task to part
 working around it. Shadow DOM is not here on purpose: it changes the cascade and box generation,
 where the incremental layout work is going on.
 
-- [ ] (claimed: claude) `navigator` and page lifecycle: `navigator.userAgent` (the same string the
+- [x] (claimed: claude) `navigator` and page lifecycle: `navigator.userAgent` (the same string the
   network layer sends), `appName`, `appVersion`, `platform`, `vendor`, `language`, `languages`,
   `onLine`, `cookieEnabled`, `hardwareConcurrency`, `maxTouchPoints` and `webdriver`, with fixed,
   documented values that add no fingerprinting surface beyond the user agent string; `pageshow` and
   `pagehide` (`persisted` always `false`, no back-forward cache). Tests through `lodestone`.
-- [ ] (claimed: claude) Tree utilities: `compareDocumentPosition` (with the disconnected and
+- [x] (claimed: claude) Tree utilities: `compareDocumentPosition` (with the disconnected and
   implementation-specific bits), `isConnected`, `getRootNode`, `isEqualNode`, `isSameNode`,
   `normalize`, `document.importNode` and `adoptNode`, and `document.createTreeWalker` /
   `createNodeIterator` with `NodeFilter` (the constants, function and object filters, exceptions
   from a filter propagating, `InvalidStateError` on a re-entrant filter, and the iterator's
   pre-removal steps when its reference node is removed). Tests in `lode-js`.
-- [ ] (claimed: claude) `Range` and `Selection`: `document.createRange` and `new Range()`, the
+- [x] (claimed: claude) `Range` and `Selection`: `document.createRange` and `new Range()`, the
   boundary setters, `collapse`, `selectNode`, `selectNodeContents`, `compareBoundaryPoints`,
   `comparePoint`, `isPointInRange`, `intersectsNode`, `cloneContents`, `extractContents`,
   `deleteContents`, `insertNode`, `surroundContents`, `cloneRange` and `toString`; live ranges that

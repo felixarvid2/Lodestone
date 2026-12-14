@@ -1,0 +1,92 @@
+use lode_js::{JsContext, Limits, Value};
+use std::{cell::RefCell, rc::Rc};
+fn check(src: &'static str) {
+    std::thread::Builder::new().stack_size(128<<20).spawn(move||{
+        let d=lode_html::parse_document("<!doctype html><body><main><p id=a>one</p><p id=b>two</p></main>").document;
+        let mut c=JsContext::new(Limits::default());
+        c.attach_document(Rc::new(RefCell::new(d))).unwrap();
+        let prelude="const d=document, m=d.querySelector('main'),a=m.firstChild,b=m.lastChild; function ok(v,k){if(!v)throw Error(k)} function throws(name,fn){try{fn()}catch(e){if(e.name===name)return;throw e;}throw Error('missing '+name)}";
+        assert_eq!(c.eval(&format!("{prelude}\n{src}\ntrue")),Ok(Value::Bool(true)));
+    }).unwrap().join().unwrap();
+}
+
+#[test]
+fn tree_position_and_transfer() {
+    check(
+        r###"
+    ok(a.compareDocumentPosition(b)===4 && b.compareDocumentPosition(a)===2,"siblings");
+    ok(m.compareDocumentPosition(a)===20 && b.compareDocumentPosition(m)===10,"ancestors");
+    ok(a.isConnected && a.getRootNode()===d && a.isSameNode(a),"connected");
+    let other=new DOMParser().parseFromString("<p><b>x</b></p>","text/html"),p=other.querySelector("p"), child=p.firstChild;
+    const c=d.importNode(p,true);
+    ok(c!==p && c.ownerDocument===d && c.isEqualNode(p),"import");
+    ok((p.compareDocumentPosition(c)&33)===33 && !c.isConnected,"disconnected");
+    ok(p===d.adoptNode(p) && p.ownerDocument===d && child===p.firstChild && child.ownerDocument===d,"adopt");
+    m.append(p);ok(p.isConnected && !other.querySelector("p"),"attached");
+    throws("NotSupportedError",()=>d.adoptNode(d));"###,
+    );
+}
+
+#[test]
+fn walker_filters_and_live_iterator() {
+    check(
+        r###"
+    let f={acceptNode(n){return n===a?2:1}},w=d.createTreeWalker(m,NodeFilter.SHOW_ALL,f);
+    ok(w.nextNode()===b && w.firstChild()===b.firstChild && w.parentNode()===b,"walker");
+    ok(w.previousNode()===m,"reverse");
+    let it=d.createNodeIterator(m,1,n=>n===m?3:1);
+    ok(it.nextNode()===a,"first");
+    a.remove();ok(it.referenceNode===m && it.nextNode()===b,"removed after");
+    it.previousNode();b.remove();ok(it.referenceNode===m && !it.pointerBeforeReferenceNode,"removed before");
+    let bad=d.createNodeIterator(m,1,()=>bad.nextNode());
+    throws("InvalidStateError",()=>bad.nextNode());
+    m.append(b);let err=d.createTreeWalker(m,1,()=>{throw RangeError('x')});
+    throws("RangeError",()=>err.nextNode());"###,
+    );
+}
+
+#[test]
+fn live_boundary_points_and_text_operations() {
+    check(
+        r###"
+    let r=d.createRange(),t=a.firstChild;
+    r.selectNodeContents(t);r.setStart(t,1);ok(String(r)==="ne","text");
+    t.replaceData(0,1,"abc");ok(r.startOffset===0&&r.endOffset===5,"replace");r.setStart(t,3);
+    const tail=t.splitText(4);
+    ok(r.endContainer===tail&&r.endOffset===1&&String(r)==="ne","split");
+    a.normalize();ok(r.endContainer===t&&r.endOffset===5&&String(r)==="ne","merge");
+    const clone=r.cloneRange();r.selectNode(b);m.prepend(d.createElement("br"));
+    ok(r.startOffset===2&&r.endOffset===3&&r.intersectsNode(b),"insert");
+    a.remove();ok(clone.collapsed&&clone.startContainer===m&&clone.startOffset===1,"remove");
+    r.deleteContents();ok(r.collapsed&&!b.isConnected,"delete");"###,
+    );
+}
+
+#[test]
+fn partial_fragments_and_selection() {
+    check(
+        r###"
+    let r=new Range();
+    r.setStart(a.firstChild,1); r.setEnd(b.firstChild,2);
+    ok(r.commonAncestorContainer===m && r.comparePoint(a,0)===-1 && r.isPointInRange(m,1),"compare");
+    ok(r.cloneContents().textContent==="netw" && String(r)==="netw","clone");
+    throws("InvalidStateError",()=>r.surroundContents(d.createElement("div")));
+    const sel=getSelection();sel.addRange(r);sel.addRange(new Range());
+    ok(sel===d.getSelection()&&String(sel)==="netw"&&sel.rangeCount===1,"selection");
+    const f=r.extractContents();ok(f.textContent==="netw"&&a.textContent==="o"&&b.textContent==="o"&&r.collapsed,"extract");
+    r.insertNode(f);ok(m.textContent==="onetwo","insert");
+    r.selectNodeContents(a);r.surroundContents(d.createElement("b"));
+    ok(a.firstChild.nodeName==="B"&&r.compareBoundaryPoints(0,r.cloneRange())===0,"surround");
+    sel.collapse(b);ok(sel.isCollapsed&&sel.anchorNode===b,"collapse");sel.removeAllRanges();
+    throws("IndexSizeError",()=>r.setStart(b,42));"###,
+    );
+}
+
+#[test]
+fn range_capacity() {
+    check(
+        r###"
+    let live=[];for(let i=0;i<256;i++)live.push(new Range());
+    throws("QuotaExceededError",()=>new Range());"###,
+    );
+}

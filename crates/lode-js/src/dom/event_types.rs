@@ -367,6 +367,9 @@ pub(super) fn create_host_event(
     *data.detail.borrow_mut() = error;
     *data.related.borrow_mut() = related;
     let obj = JsObject::from_proto_and_data(shared.protos.events.of(kind).clone(), data);
+    if matches!(h.type_.as_str(), "pageshow" | "pagehide") {
+        obj.create_data_property_or_throw(boa_engine::js_string!("persisted"), false, ctx)?;
+    }
     if h.type_ == "popstate" {
         let state = super::navigation::current_state(ctx)?;
         obj.create_data_property_or_throw(boa_engine::js_string!("state"), state, ctx)?;

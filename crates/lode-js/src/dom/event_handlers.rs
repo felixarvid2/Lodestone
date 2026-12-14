@@ -58,11 +58,14 @@ pub const HANDLER_EVENTS: &[&str] = &[
     "reset",
     "load",
     "error",
+    "pageshow",
+    "pagehide",
     "popstate",
     "hashchange",
     "message",
     "resize",
     "scroll",
+    "selectionchange",
     "readystatechange",
 ];
 
@@ -71,6 +74,8 @@ const BODY_EVENTS: &[&str] = &[
     "load",
     "focus",
     "blur",
+    "pageshow",
+    "pagehide",
     "popstate",
     "hashchange",
     "message",

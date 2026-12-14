@@ -839,6 +839,7 @@ impl ScriptHost {
     fn event_loop(&mut self) -> Option<&mut EventLoop> {
         if self.el.is_none() {
             let mut el = EventLoop::new(Limits::default(), LoopLimits::default());
+            el.js_mut().set_user_agent(lode_net::DEFAULT_USER_AGENT);
             let out = self.out.clone();
             let ready = el
                 .js_mut()
