@@ -28,9 +28,10 @@ use lode_css::{ColumnSpan, ComputedStyle, Display, Float, Overflow, SharedStyle,
 use lode_dom::{NodeData, NodeId};
 
 use crate::{
-    BoxKind, LayoutBox, LineBox, Lines, Point,
+    AtomicInline, BoxKind, LayoutBox, LineBox, Lines, Point,
     block::{Adjoin, BlockLayout, BlockResult, CollapsedMargin, ContainingBlock},
-    box_gen::{BoxContent, BoxNode, InlineItem},
+    box_gen::{AtomicItem, BoxContent, BoxExtra, BoxNode, InlineItem},
+    replaced::ReplacedContent,
     text_system::{TextSystem, finite},
 };
 
@@ -332,17 +333,50 @@ fn cost(layout: &LayoutBox, text: &str, text_style: &SharedStyle) -> Option<usiz
 /// `bytes` plus the lines of `layout`, a block of text without children, marker or replaced
 /// content, held up to five times (own frame, and placed and relative at two places; see
 /// [`Placed`]), their text and glyphs once (shared). `None` for another box, or lines with
-/// atomic inlines, emphasis marks or shadows, and, unless `in_place` (a text block laid out in
-/// place, see [`TextBlock`]), inline boxes or decorations.
-fn lines_cost(layout: &LayoutBox, mut bytes: usize, in_place: bool) -> Option<usize> {
+/// emphasis marks or shadows, and, unless `in_place` (a text block laid out in place, see
+/// [`TextBlock`]), atomic inlines, inline boxes or decorations.
+fn lines_cost(layout: &LayoutBox, bytes: usize, in_place: bool) -> Option<usize> {
     if !layout.children.is_empty() || layout.marker.is_some() || layout.replaced.is_some() {
         return None;
     }
-    for line in &layout.lines {
-        if !line.atomics.is_empty() || (!in_place && !line.inline_boxes.is_empty()) {
+    lines_bytes(&layout.lines, bytes, in_place.then_some(&mut Vec::new()))
+}
+
+/// [`lines_cost`] for the lines `lines`. With `images` (a text block laid out in place), the
+/// atomic inlines on them are charged too, each with its box and lines, held as often as the
+/// lines that hold them, and the pixels of each image not in `images` yet (then added to it):
+/// the entry may be the last holder of an image the page has replaced. An atomic inline must
+/// have no children, marker or atomic inlines of its own.
+fn lines_bytes(
+    lines: &[LineBox],
+    mut bytes: usize,
+    mut images: Option<&mut Vec<Arc<lode_image::DecodedImage>>>,
+) -> Option<usize> {
+    let in_place = images.is_some();
+    for line in lines {
+        if !in_place && (!line.atomics.is_empty() || !line.inline_boxes.is_empty()) {
             return None;
         }
         bytes += 5 * (size_of_val(line) + size_of_val(&*line.inline_boxes));
+        for a in &line.atomics {
+            let l = &a.layout;
+            if !l.children.is_empty() || l.marker.is_some() {
+                return None;
+            }
+            bytes += 5 * size_of::<AtomicInline>();
+            if let (Some(held), Some(image)) = (
+                images.as_deref_mut(),
+                l.replaced.as_ref().and_then(|r| r.image.as_ref()),
+            ) && !held.iter().any(|h| Arc::ptr_eq(h, image))
+            {
+                held.push(Arc::clone(image));
+                bytes = bytes.checked_add(image_bytes(image))?;
+            }
+            if l.lines.iter().any(|line| !line.atomics.is_empty()) {
+                return None;
+            }
+            bytes = lines_bytes(&l.lines, bytes, Some(&mut Vec::new()))?;
+        }
         for f in &line.fragments {
             if f.emphasis.is_some()
                 || !f.shadows.is_empty()
@@ -359,6 +393,15 @@ fn lines_cost(layout: &LayoutBox, mut bytes: usize, in_place: bool) -> Option<us
         }
     }
     Some(bytes)
+}
+
+/// The memory of the decoded image `image`: its pixels, twice (the decoded image may also keep
+/// the pixels as stored in the file, see `DecodedImage::stored`).
+fn image_bytes(image: &lode_image::DecodedImage) -> usize {
+    let pixels = u64::from(image.width()) * u64::from(image.height());
+    usize::try_from(pixels.saturating_mul(8))
+        .unwrap_or(usize::MAX)
+        .saturating_add(2 * size_of::<lode_image::DecodedImage>())
 }
 
 /// A text block laid out in its own frame (see [`own_frame`]).
@@ -639,18 +682,24 @@ fn share(lines: &mut Lines) -> Weak<Vec<LineBox>> {
 // when it starts, the pass has at least as many inline box fragments left as the stored layout
 // created, and box for box its subtree has the same nodes, styles and kinds, its text blocks the
 // same number of inline items, and item for item the same kinds (text, start or end of an inline
-// box), text items the same text nodes, texts, text styles and Greek upper-casing, and inline
-// boxes the same elements, styles and opacities. Layout is a function of exactly these inputs for
-// such a subtree, so the stored result is what a fresh layout gives, bit for bit (the tree-order
-// keys, which layout only copies into the boxes, are copied from the boxes on a hit):
+// box, line break, atomic inline), text items the same text nodes, texts, text styles and Greek
+// upper-casing, inline boxes the same elements, styles and opacities, and atomic inlines the
+// same elements, box styles, wrapping, replaced content and items (see [`AtomicKey`]). Layout is
+// a function of exactly these inputs for such a subtree, so the stored result is what a fresh
+// layout gives, bit for bit (the tree-order keys, which layout only copies into the boxes, are
+// copied from the boxes on a hit, also into the atomic inline boxes on the lines):
 //
 // - no box of the subtree is a float, a spanner, out of flow, a list item, replaced, multicolumn,
 //   a scroll container, clamped, sized by a keyword, or holds a first line, a marker or inline
-//   content other than text items and inline boxes (no atomic inline, line break, generated
-//   text or marker of an out-of-flow box, and no anonymous block): nothing inside reads or
-//   writes the floats of the formatting context, the out-of-flow boxes, the intrinsic size memo,
+//   content other than text items, inline boxes, line breaks and the atomic inlines of
+//   [`plain_atomic`] (images, and `inline-block`s of such inline content without atomic inlines
+//   of their own; no generated text or marker of an out-of-flow box, and no anonymous block):
+//   nothing inside reads or writes the floats of the formatting context, the out-of-flow boxes,
 //   the counters or the flex and grid budgets, and the result has no pending out-of-flow boxes
-//   (an inline box's relative offset reads the containing block, which these inputs fix);
+//   (an inline box's relative offset reads the containing block, which these inputs fix). The
+//   shrink-to-fit width of an `inline-block` reads and fills the intrinsic size memo of the pass,
+//   which only saves work: a hit that skips it leaves nothing that a later read would get
+//   differently;
 // - the one budget it does take from, the inline box fragments of the pass, is taken on a hit
 //   too, by the number the stored layout took; that layout left some over, so no inline box of
 //   it went without its fragments for want of budget, and a fresh layout with at least as many
@@ -693,6 +742,27 @@ enum ItemKey {
     },
     /// The end of the innermost inline box.
     Close,
+    /// A forced line break (`<br>`): nothing of the element enters the layout.
+    LineBreak,
+    /// An atomic inline; the keys of its inline items follow it (see [`AtomicKey`]).
+    Atomic(Box<AtomicKey>),
+}
+
+/// What the layout of a text block in a container entry read of one of its atomic inlines (see
+/// [`plain_atomic`]): the element, the box's style (the element's, with the opacity of the inline
+/// elements around it), whether lines may wrap before and after it (the `white-space` of the
+/// element around it, not its own), its replaced content (image identity, density) and its
+/// number of inline items, whose keys follow this one in the entry's list. Its line width and
+/// containing block are the text block's, which the container's key fixes. Its tree-order key is
+/// not an input: a hit copies the box's into the stored layout (see [`patch_orders`]).
+struct AtomicKey {
+    node: NodeId,
+    /// Held as the stored layout's box holds it (an equal style of a new allocation is not taken
+    /// on a hit, so that the entry holds one allocation, not two).
+    style: SharedStyle,
+    wrap: bool,
+    replaced: Option<ReplacedContent>,
+    items: u32,
 }
 
 struct Container {
@@ -701,10 +771,12 @@ struct Container {
     /// The results at the latest position and at the one before it, the latest first (an edit
     /// above the container that toggles between two heights moves it back and forth).
     at: [Option<Box<AtY>>; 2],
-    /// The inline items of the text blocks of the subtree in pre-order.
+    /// The inline items of the text blocks of the subtree in pre-order, each atomic inline
+    /// followed by its own items.
     items: Vec<ItemKey>,
-    /// The number of inline items of each text block of the subtree in pre-order: one for a block
-    /// laid out in its own frame, none or several for one laid out in place (see [`TextBlock`]).
+    /// The number of inline items of each text block of the subtree in pre-order (not counting
+    /// the items inside its atomic inlines): one for a block laid out in its own frame, none or
+    /// several for one laid out in place (see [`TextBlock`]).
     /// An item moved from one block to the next leaves `items` as it was.
     blocks: Vec<u32>,
     /// The number of text blocks laid out in their own frame, which a hit counts as reused.
@@ -763,13 +835,14 @@ fn plain_container(b: &BoxNode) -> Option<&[BoxNode]> {
 /// A text block in the subtree of a container entry: a block laid out in its own frame
 /// ([`own_frame`], one text item), or one with the same box conditions laid out in place, whose
 /// inline content is no item at all (an empty element) or [`in_place_items`]: text items (the
-/// text of inline elements, such as `em`, `a` with its underline) and the inline boxes of
-/// elements (`Open` and `Close` items, such as a `code` with a background). Such a block has no
+/// text of inline elements, such as `em`, `a` with its underline), the inline boxes of
+/// elements (`Open` and `Close` items, such as a `code` with a background), line breaks and
+/// atomic inlines (images and `inline-block`s, see [`plain_atomic`]). Such a block has no
 /// entry of its own; its inline layout reads the inputs a block laid out in its own frame reads,
 /// per item (the style of an inline box: font, padding, border, margin, background, outline,
-/// `vertical-align`, direction), and one more: the budget of inline box fragments of the pass,
-/// which the container entry takes on a hit (see `Container::inline_boxes`). No float and no
-/// out-of-flow box.
+/// `vertical-align`, direction; of an atomic inline: see [`AtomicKey`]), and one more: the budget
+/// of inline box fragments of the pass, which the container entry takes on a hit (see
+/// `Container::inline_boxes`). No float and no out-of-flow box.
 struct TextBlock<'b> {
     own: Option<Leaf<'b>>,
     /// One [`plain_text`] item (`own`), or [`in_place_items`].
@@ -777,11 +850,11 @@ struct TextBlock<'b> {
 }
 
 /// Whether `items` may be the inline content of a text block laid out in place in a container
-/// entry: text of DOM text nodes (not generated, not in a first line) and the inline boxes of
+/// entry: text of DOM text nodes (not generated, not in a first line), the inline boxes of
 /// elements (not in a first line, not the marker of an out-of-flow box), properly nested, with
-/// [`bounded`] styles (and styles derived from [`bounded`] ones when not from `block`'s).
-/// Atomic inlines and line breaks are refused.
-fn in_place_items(items: &[InlineItem], block: &SharedStyle) -> bool {
+/// [`bounded`] styles (and styles derived from [`bounded`] ones when not from `block`'s), line
+/// breaks and, when `atomics`, the atomic inlines of [`plain_atomic`].
+fn in_place_items(items: &[InlineItem], block: &SharedStyle, atomics: bool) -> bool {
     let mut depth = 0usize;
     for item in items {
         match item {
@@ -797,10 +870,54 @@ fn in_place_items(items: &[InlineItem], block: &SharedStyle) -> bool {
                 depth += 1;
             }
             InlineItem::Close if depth > 0 => depth -= 1,
+            InlineItem::LineBreak => {}
+            InlineItem::Atomic(a) if atomics && plain_atomic(a, block) => {}
             _ => return false,
         }
     }
     depth == 0
+}
+
+/// Whether the atomic inline `a` of a text block (styled `block`) may be part of a container
+/// entry: an element's box (not generated content) with none of the features that make its layout
+/// read or write state outside its box and inputs (no out-of-flow box, first line, relative
+/// inline offset, size keyword, scrolling, columns or clamping), and either an image (replaced
+/// content without a control mark and without children; `width` and `height` or the image's
+/// natural size give its size) or an `inline-block` whose content is no item, or text, inline
+/// boxes and line breaks ([`in_place_items`] without atomic inlines). Its layout is then a
+/// function of the [`AtomicKey`] and its items' keys, with the line width and containing block
+/// of the text block. A block inside it, and an atomic inline inside it, are refused.
+fn plain_atomic(a: &AtomicItem, block: &SharedStyle) -> bool {
+    let b = &a.node;
+    let s = &b.style;
+    if b.node.is_none()
+        || b.kind != BoxKind::InlineBlock
+        || !b.abs.is_empty()
+        || b.first_line.is_some()
+        || b.inline_relative.is_some()
+        || s.size_keywords.any()
+        || scrolls(s.overflow_x)
+        || scrolls(s.overflow_y)
+        || s.is_multicol()
+        || s.effective_line_clamp().is_some()
+        || !bounded_item(s, block)
+    {
+        return false;
+    }
+    match (b.extra.as_deref(), &b.content) {
+        (Some(BoxExtra::Replaced(r)), BoxContent::Blocks(children)) => {
+            r.control.is_none() && children.is_empty()
+        }
+        (None, BoxContent::Blocks(children)) => {
+            s.display == Display::InlineBlock && children.is_empty()
+        }
+        (None, BoxContent::Inline(items)) => {
+            s.display == Display::InlineBlock
+                && items.len() <= MAX_CONTAINER_TEXTS
+                && in_place_items(items, s, false)
+        }
+        _ => false,
+    }
 }
 
 /// The text block of a box inside a plain container (also not a float or a spanner): see
@@ -822,7 +939,7 @@ fn plain_leaf<'b, T: TextSystem>(
             items,
         });
     }
-    (items.len() <= MAX_CONTAINER_TEXTS && in_place_items(items, &b.style))
+    (items.len() <= MAX_CONTAINER_TEXTS && in_place_items(items, &b.style, true))
         .then_some(TextBlock { own: None, items })
 }
 
@@ -842,7 +959,7 @@ fn walk<'b, T: TextSystem>(
     engine: &BlockLayout<'_, T>,
     b: &'b BoxNode,
     l: &mut LayoutBox,
-    mut leaf: impl FnMut(TextBlock<'b>, &LayoutBox) -> bool,
+    mut leaf: impl FnMut(TextBlock<'b>, &mut LayoutBox) -> bool,
 ) -> Option<usize> {
     let mut stack = vec![(b, l)];
     let mut boxes = 0;
@@ -943,13 +1060,125 @@ fn item_matches(doc: &lode_dom::Document, item: &InlineItem, k: &mut ItemKey) ->
             hold_key(style, &o.style);
             true
         }
-        (InlineItem::Close, ItemKey::Close) => true,
+        (InlineItem::Close, ItemKey::Close) | (InlineItem::LineBreak, ItemKey::LineBreak) => true,
         _ => false,
     }
 }
 
-/// The key of the inline item `item` of a text block being stored in a container entry, `None`
-/// when its text is longer than [`MAX_TEXT`] or it is not a text node's.
+/// On a lookup of a container: whether the inline items `items` of a text block of the subtree
+/// (checked by [`plain_leaf`]) have the next keys of `keys`, the items of an atomic inline
+/// included ([`item_matches`]). `atomics` is set when one of them is an atomic inline.
+fn items_match<'k>(
+    doc: &lode_dom::Document,
+    items: &[InlineItem],
+    keys: &mut impl Iterator<Item = &'k mut ItemKey>,
+    atomics: &mut bool,
+) -> bool {
+    for item in items {
+        let Some(k) = keys.next() else {
+            return false;
+        };
+        if let (InlineItem::Atomic(a), ItemKey::Atomic(k)) = (item, &mut *k) {
+            let b = &a.node;
+            let inner: &[InlineItem] = match &b.content {
+                BoxContent::Inline(items) => items,
+                BoxContent::Blocks(_) => &[],
+            };
+            if Some(k.node) != b.node
+                || k.wrap != a.wrap
+                || u32::try_from(inner.len()).ok() != Some(k.items)
+                || k.style != b.style
+                || k.replaced.as_ref() != b.replaced()
+            {
+                return false;
+            }
+            *atomics = true;
+            if !items_match(doc, inner, keys, atomics) {
+                return false;
+            }
+        } else if !item_matches(doc, item, k) {
+            return false;
+        }
+    }
+    true
+}
+
+/// On a lookup of a container: gives the atomic inline boxes on the lines of the text block `l`,
+/// whose items are `items`, the tree-order keys of their boxes (the boxes are those of the atomic
+/// items, one for one and in order, as checked when the entry was stored, see [`atomics_pair`]).
+/// Layout only copies the key into the box, as for block boxes (see [`walk`]). The lines are
+/// copied only when a key moved, and stay shared.
+fn patch_orders(l: &mut LayoutBox, items: &[InlineItem]) {
+    let orders = || {
+        items.iter().filter_map(|i| match i {
+            InlineItem::Atomic(a) => Some(a.node.order),
+            _ => None,
+        })
+    };
+    let boxes = l.lines.iter().flat_map(|line| &line.atomics);
+    if boxes.map(|a| a.layout.order).eq(orders()) {
+        return;
+    }
+    for (a, order) in l.lines.atomics_mut().zip(orders()) {
+        a.layout.order = order;
+    }
+    share(&mut l.lines);
+}
+
+/// Whether the atomic inline boxes on the lines of `l` are those of the atomic inlines among
+/// `items`, one for one and in order: a hit relies on it to give them their tree-order keys.
+fn atomics_pair(l: &LayoutBox, items: &[InlineItem]) -> bool {
+    let mut boxes = l.lines.iter().flat_map(|line| &line.atomics);
+    items
+        .iter()
+        .filter_map(|i| match i {
+            InlineItem::Atomic(a) => Some(a.node.node),
+            _ => None,
+        })
+        .all(|node| boxes.next().is_some_and(|b| b.layout.node == node))
+        && boxes.next().is_none()
+}
+
+/// Appends the keys of the inline items `items` of a text block being stored in a container
+/// entry to `keys`, those of the items of an atomic inline after its own; false when a text is
+/// longer than [`MAX_TEXT`] or is not a text node's, or the keys would be more than
+/// [`MAX_CONTAINER_TEXTS`].
+fn push_keys(doc: &lode_dom::Document, items: &[InlineItem], keys: &mut Vec<ItemKey>) -> bool {
+    for item in items {
+        if keys.len() >= MAX_CONTAINER_TEXTS {
+            return false;
+        }
+        if let InlineItem::Atomic(a) = item {
+            let b = &a.node;
+            let inner: &[InlineItem] = match &b.content {
+                BoxContent::Inline(items) => items,
+                BoxContent::Blocks(_) => &[],
+            };
+            let (Some(node), Ok(count)) = (b.node, u32::try_from(inner.len())) else {
+                return false;
+            };
+            keys.push(ItemKey::Atomic(Box::new(AtomicKey {
+                node,
+                style: b.style.clone(),
+                wrap: a.wrap,
+                replaced: b.replaced().cloned(),
+                items: count,
+            })));
+            if !push_keys(doc, inner, keys) {
+                return false;
+            }
+            continue;
+        }
+        let Some(k) = item_key(doc, item) else {
+            return false;
+        };
+        keys.push(k);
+    }
+    true
+}
+
+/// The key of the inline item `item` (not an atomic inline) of a text block being stored in a
+/// container entry, `None` when its text is longer than [`MAX_TEXT`] or it is not a text node's.
 fn item_key(doc: &lode_dom::Document, item: &InlineItem) -> Option<ItemKey> {
     Some(match item {
         InlineItem::Text { node, style, .. } => {
@@ -972,7 +1201,8 @@ fn item_key(doc: &lode_dom::Document, item: &InlineItem) -> Option<ItemKey> {
             alpha: o.alpha.to_bits(),
         },
         InlineItem::Close => ItemKey::Close,
-        _ => return None,
+        InlineItem::LineBreak => ItemKey::LineBreak,
+        InlineItem::Atomic(_) => return None,
     })
 }
 
@@ -1044,14 +1274,10 @@ fn adopt(entries: &mut NodeMap<Box<Entry>>, layout: &mut LayoutBox) {
 /// that of a text block entry ([`cost`]) for one laid out in its own frame, else its style, and
 /// each item's text and the styles it holds (its own, and the one it was derived from when that
 /// is not the block's), each allocation once per entry (`held`: those already charged; equal
-/// inline elements and the text items of one element share their styles), and its lines
-/// ([`lines_cost`]). `None` when its lines could not be held.
-fn text_block_cost(
-    l: &LayoutBox,
-    own: bool,
-    keys: &[ItemKey],
-    held: &mut Vec<SharedStyle>,
-) -> Option<usize> {
+/// inline elements and the text items of one element share their styles; an atomic inline's key
+/// is charged with its style), and its lines with their atomic inlines and the images they show,
+/// each image once per entry ([`lines_bytes`]). `None` when its lines could not be held.
+fn text_block_cost(l: &LayoutBox, own: bool, keys: &[ItemKey], held: &mut Held) -> Option<usize> {
     let bytes = size_of::<u32>() + size_of_val(keys);
     if own {
         let [ItemKey::Text(k)] = keys else {
@@ -1060,11 +1286,12 @@ fn text_block_cost(
         return bytes.checked_add(cost(l, &k.text, &k.text_style)?);
     }
     let mut bytes = bytes + 128 + STYLE_BYTES;
+    let styles = &mut held.styles;
     let mut hold = |s: &SharedStyle| {
-        if held.iter().any(|h| SharedStyle::ptr_eq(h, s)) {
+        if styles.iter().any(|h| SharedStyle::ptr_eq(h, s)) {
             0
         } else {
-            held.push(s.clone());
+            styles.push(s.clone());
             INLINE_STYLE_BYTES
         }
     };
@@ -1072,7 +1299,8 @@ fn text_block_cost(
         let (style, text) = match k {
             ItemKey::Text(k) => (&k.text_style, k.text.len()),
             ItemKey::Open { style, .. } => (style, 0),
-            ItemKey::Close => continue,
+            ItemKey::Atomic(k) => (&k.style, size_of::<AtomicKey>()),
+            ItemKey::Close | ItemKey::LineBreak => continue,
         };
         let mut styles = hold(style);
         if let Some(o) = style.origin()
@@ -1082,7 +1310,18 @@ fn text_block_cost(
         }
         bytes = bytes.checked_add(styles + text)?;
     }
-    lines_cost(l, bytes, true)
+    if !l.children.is_empty() || l.marker.is_some() || l.replaced.is_some() {
+        return None;
+    }
+    lines_bytes(&l.lines, bytes, Some(&mut held.images))
+}
+
+/// What a container entry being stored holds already (see [`text_block_cost`]): styles, and the
+/// images of its atomic inlines (see [`lines_bytes`]).
+#[derive(Default)]
+struct Held {
+    styles: Vec<SharedStyle>,
+    images: Vec<Arc<lode_image::DecodedImage>>,
 }
 
 /// The memory a container entry of `boxes` boxes whose text blocks are charged `text_blocks` is
@@ -1141,13 +1380,12 @@ pub(crate) fn container<'b, T: TextSystem>(
                         if counts.next().copied() != u32::try_from(block.items.len()).ok() {
                             return false;
                         }
-                        for item in block.items {
-                            let Some(k) = keys.next() else {
-                                return false;
-                            };
-                            if !item_matches(engine.doc, item, k) {
-                                return false;
-                            }
+                        let mut atomics = false;
+                        if !items_match(engine.doc, block.items, &mut keys, &mut atomics) {
+                            return false;
+                        }
+                        if atomics {
+                            patch_orders(l, block.items);
                         }
                         if let Some(leaf) = block.own {
                             hold_current(entries, leaf, l);
@@ -1240,18 +1478,12 @@ pub(crate) fn container<'b, T: TextSystem>(
         let mut blocks = Vec::new();
         let mut own = 0;
         let mut text_blocks = 0usize;
-        // The styles charged so far (see `text_block_cost`).
-        let mut held = Vec::new();
+        // The styles and images charged so far (see `text_block_cost`).
+        let mut held = Held::default();
         let boxes = walk(engine, b, &mut result.layout, |block, l| {
             let start = items.len();
-            for item in block.items {
-                if items.len() >= MAX_CONTAINER_TEXTS {
-                    return false;
-                }
-                let Some(k) = item_key(engine.doc, item) else {
-                    return false;
-                };
-                items.push(k);
+            if !push_keys(engine.doc, block.items, &mut items) || !atomics_pair(l, block.items) {
+                return false;
             }
             let (Ok(count), Some(bytes)) = (
                 u32::try_from(block.items.len()),
