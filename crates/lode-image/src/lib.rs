@@ -1,9 +1,9 @@
-//! Lodestone image decoding: PNG, JPEG, GIF and WebP bytes to a premultiplied RGBA8 bitmap.
+//! Lodestone image decoding: BMP, PNG, JPEG, GIF and WebP bytes to a premultiplied RGBA8 bitmap.
 //!
 //! A crate of its own (not a module of `lode-paint`) because `lode-layout` needs the decoded
 //! size and `lode-paint` the pixels, and neither should depend on the other for it; `lodestone`
-//! owns loading and the per-page resource map. Decoding is `image` 0.25 with no default features
-//! and only the four decoders of decision D10 (`docs/DECISIONS.md`); this crate adds the limits.
+//! owns loading and the per-page resource map. BMP uses a bounded scanline decoder.
+//! The other formats use `image` 0.25 with only the four decoders of decision D10.
 //!
 //! Hostile input is the normal case here, so:
 //! - The header is read first and the dimensions are checked against [`ImageLimits`] before any
@@ -26,6 +26,7 @@
 //!   16-bit and float samples are reduced to 8 bits.
 //! - The result is premultiplied (rounded), as tiny-skia expects.
 
+mod bmp;
 use std::fmt;
 use std::io::Cursor;
 use std::sync::{Arc, OnceLock};
@@ -292,7 +293,7 @@ pub enum ImageError {
     TooLarge { width: u32, height: u32 },
     /// The header names an image without pixels.
     Empty,
-    /// Not PNG, JPEG, GIF or WebP.
+    /// Not BMP, PNG, JPEG, GIF or WebP.
     UnsupportedFormat,
     /// The data is corrupt or truncated (the decoder's message).
     Corrupt(String),
@@ -327,12 +328,18 @@ struct Opened<D> {
 /// Reads only the header: the pixel size of the upright image (EXIF orientation applied) that
 /// [`decode`] would produce, checked against `limits`. Allocates no pixel buffer.
 pub fn probe(bytes: &[u8], limits: &ImageLimits) -> Result<(u32, u32), ImageError> {
+    if bytes.starts_with(b"BM") {
+        return bmp::Bitmap::parse(bytes, limits).map(|b| b.size);
+    }
     open(bytes, limits).map(|o| o.size)
 }
 
-/// Decodes `bytes` (PNG, JPEG, GIF or WebP; an animated GIF gives its first frame) to a
+/// Decodes `bytes` (BMP, PNG, JPEG, GIF or WebP; an animated GIF gives its first frame) to a
 /// premultiplied RGBA8 image, within `limits`. Never panics.
 pub fn decode(bytes: &[u8], limits: &ImageLimits) -> Result<DecodedImage, ImageError> {
+    if bytes.starts_with(b"BM") {
+        return bmp::Bitmap::parse(bytes, limits)?.decode();
+    }
     let Opened {
         decoder,
         orientation,

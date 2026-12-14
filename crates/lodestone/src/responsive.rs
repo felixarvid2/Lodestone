@@ -17,7 +17,7 @@
 //!   pixel ratio, or the one with the largest density.
 //! - [`select`] applies that to an element: the first `<source>` before the `<img>` in a
 //!   `<picture>` whose `srcset` has a candidate, whose `media` matches and whose `type` is
-//!   `image/png`, `image/jpeg`, `image/gif` or `image/webp` supplies `srcset` and `sizes` (and
+//!   `image/bmp`, `image/png`, `image/jpeg`, `image/gif` or `image/webp` supplies `srcset` and `sizes` (and
 //!   `src` is not used, nor is a `<source src>`); else the `<img>` does. At most
 //!   [`MAX_PICTURE_SOURCES`] `<source>` elements are looked at.
 //!
@@ -296,9 +296,15 @@ pub(crate) fn choose(
 /// The MIME types of `<source type>` that are supported (the formats `lode-image` decodes).
 fn type_supported(t: &str) -> bool {
     let essence = t.split(';').next().unwrap_or("").trim_matches(is_ws);
-    ["image/png", "image/jpeg", "image/gif", "image/webp"]
-        .iter()
-        .any(|m| essence.eq_ignore_ascii_case(m))
+    [
+        "image/bmp",
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/webp",
+    ]
+    .iter()
+    .any(|m| essence.eq_ignore_ascii_case(m))
 }
 
 /// The `srcset` and `sizes` of the `<source>` that applies to `img`, if any (see the module docs).
@@ -625,6 +631,7 @@ mod tests {
     fn types_and_media() {
         assert!(type_supported("image/png"));
         assert!(type_supported(" IMAGE/WebP ; charset=x"));
+        assert!(type_supported("image/bmp"));
         assert!(type_supported("image/jpeg"));
         assert!(type_supported("image/gif"));
         assert!(!type_supported("image/avif"));
