@@ -64,7 +64,11 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
     // `EventTarget` and the event interfaces; `Node` and `window` inherit from `EventTarget`.
     let (event_target, event_protos) = events::install_interfaces(ctx)?;
     let node = define(ctx, "Node", Some(&event_target), node::node_members)?;
-    let character_data = define(ctx, "CharacterData", Some(&node), tree::child_node_members)?;
+    super::observer::install(ctx)?;
+    let character_data = define(ctx, "CharacterData", Some(&node), |b| {
+        tree::child_node_members(b);
+        node::character_data_members(b);
+    })?;
     let element = define(ctx, "Element", Some(&node), |b| {
         node::element_members(b);
         super::reflection::element_members(b);

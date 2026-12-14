@@ -892,3 +892,26 @@ fn retained_class_list_and_dataset_changes_restyle_on_the_next_pump() {
         assert!(is(&view.render(), 10, 10, BLUE));
     });
 }
+
+#[test]
+fn observers_receive_host_edits_and_restyle_in_the_same_pump() {
+    big_stack(|| {
+        let html = r#"<style>body{margin:0}p{margin:0;height:50px;background:red}
+        p.done{background:blue}</style><p id=p title=old></p><script>
+        const p=document.getElementById('p');
+        new MutationObserver(rs=>{
+            if(rs.length===1 && rs[0].oldValue==='old') p.classList.add('done')
+        }).observe(p,{attributeOldValue:true,attributeFilter:['title']});
+        </script>"#;
+        let (mut view, events) = load(true, html);
+        assert!(errors(&events).is_empty());
+        assert!(is(&view.render(), 10, 10, RED));
+        view.mutate(|editor| {
+            let p = editor.element_by_id("p").unwrap();
+            assert!(editor.set_attribute(p, "title", "new"));
+        })
+        .unwrap();
+        view.pump(Instant::now());
+        assert!(is(&view.render(), 10, 10, BLUE));
+    });
+}

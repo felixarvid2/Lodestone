@@ -206,6 +206,18 @@ fn replace(shared: &Shared, id: NodeId, change: Change, input: &str) -> JsResult
     } else {
         context
     };
+    let start = doc.observation_start();
+    let (previous, next) = match change {
+        Change::Inner => (None, None),
+        Change::Outer => (doc.node(id).prev_sibling(), doc.node(id).next_sibling()),
+        Change::Adjacent(_) => (
+            match reference {
+                Some(r) => doc.node(r).prev_sibling(),
+                None => doc.node(parent).last_child(),
+            },
+            reference,
+        ),
+    };
     if matches!(change, Change::Inner) {
         while let Some(child) = doc.node(parent).first_child() {
             doc.detach(child);
@@ -215,6 +227,7 @@ fn replace(shared: &Shared, id: NodeId, change: Change, input: &str) -> JsResult
     if matches!(change, Change::Outer) {
         doc.detach(id);
     }
+    doc.finish_replacement(start, parent, previous, next);
     Ok(())
 }
 

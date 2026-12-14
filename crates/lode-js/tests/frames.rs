@@ -86,7 +86,14 @@ fn a_throwing_microtask_is_an_error_of_the_task_and_later_ones_still_run() {
 
 #[test]
 fn queue_microtask_chains_are_bounded() {
-    let mut l = new_loop();
+    // Exercise the count limit without racing the separate wall-clock deadline on busy hosts.
+    let mut l = EventLoop::new(
+        Limits::default(),
+        LoopLimits {
+            max_microtasks_per_checkpoint: 64,
+            ..LoopLimits::default()
+        },
+    );
     let r = run(
         &mut l,
         "function f() { queueMicrotask(f); } queueMicrotask(f);",

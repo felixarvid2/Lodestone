@@ -5,8 +5,7 @@ use super::{
     type_error,
 };
 use boa_engine::{
-    Context, JsNativeError, JsResult, JsString, JsValue, NativeFunction, Script, Source,
-    object::builtins::JsArray,
+    Context, JsNativeError, JsResult, JsString, JsValue, Script, Source, object::builtins::JsArray,
 };
 use lode_dom::ElementData;
 use std::collections::HashSet;
@@ -259,7 +258,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     let init = Script::parse(Source::from_bytes(include_str!("reflection.js")), None, ctx)?
         .evaluate(ctx)?;
     let hooks = [tokens as super::Native, data_names].map(|f| {
-        NativeFunction::from_fn_ptr(f)
+        super::observer::native(f)
             .to_js_function(ctx.realm())
             .into()
     });

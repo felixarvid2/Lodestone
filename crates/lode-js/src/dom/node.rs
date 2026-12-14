@@ -117,6 +117,18 @@ pub(super) fn node_members(b: &mut Builder<'_>) {
     tree::node_members(b);
 }
 
+pub(super) fn character_data_members(b: &mut Builder<'_>) {
+    super::accessor(
+        b,
+        "data",
+        |this, _, _| {
+            let (id, shared) = this_wrapper(this)?;
+            read(&shared, id, |d| string_or_null(text_content(d, id)))
+        },
+        tree::set_text_content,
+    );
+}
+
 /// A name that cannot start an attribute in markup: empty, too long, or with a character that
 /// ends or splits names (a deliberate subset of the DOM "valid name" check).
 fn valid_attr_name(name: &str) -> Result<(), &'static str> {

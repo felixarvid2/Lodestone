@@ -146,7 +146,13 @@ impl ScriptHost {
         let start = Instant::now();
         let mut more_now = false;
         {
+            let observed = doc.has_observations();
             let _lease = Lease::new(&cell, doc);
+            if observed {
+                let result = el.js_mut().flush_observers();
+                tick.ran = true;
+                note(el, result);
+            }
             let mut started = 0usize;
             while !el.is_poisoned() {
                 if started >= MAX_TASKS_PER_PUMP || start.elapsed() >= TICK_BUDGET {

@@ -2060,7 +2060,7 @@ impl View {
             doc: &mut page.document,
             keep: &mut page.editor_keep,
         });
-        if page.document.has_pending_mutations() {
+        if page.document.has_pending_mutations() || page.document.has_observations() {
             self.wake();
         }
         Some(r)
