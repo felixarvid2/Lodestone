@@ -718,6 +718,18 @@ fn text_blocks_with_inline_elements_and_empty_blocks_are_reused_in_place() {
         },
     );
     assert_eq!(twice(&mut d, &cache, other), [0, 0]);
+    // An `em` whose style (and so its text item's) holds a list an entry does not keep.
+    d.styles.set(
+        em,
+        ComputedStyle {
+            font_feature_settings: vec![lode_css::FontFeatureSetting {
+                tag: *b"kern",
+                value: 0,
+            }],
+            ..inline()
+        },
+    );
+    assert_eq!(twice(&mut d, &cache, other), [0, 0]);
     d.styles.set(em, inline());
     assert_eq!(twice(&mut d, &cache, other), [0, 1]);
     // A text directly in the section, next to its blocks (an anonymous block): not reused.
