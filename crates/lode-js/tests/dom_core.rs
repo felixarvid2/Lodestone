@@ -101,6 +101,19 @@ fn ctx_with(f: &Fixture) -> JsContext {
     c
 }
 
+/// Like [`ctx_with`], without the 1 s wall-clock deadline of an `eval` (the loop-iteration and
+/// other limits stay). For tests whose scripts do a lot of DOM work: they take far less than the
+/// deadline on an idle machine, but not always when it is heavily loaded (the debug build then
+/// fails with `DeadlineExceeded`), and the deadline is not what they test.
+fn ctx_without_deadline(f: &Fixture) -> JsContext {
+    let mut c = JsContext::new(Limits {
+        deadline: None,
+        ..Limits::default()
+    });
+    c.attach_document(f.doc.clone()).unwrap();
+    c
+}
+
 /// Asserts that `src` evaluates to `true`.
 fn yes(c: &mut JsContext, src: &str) {
     assert_eq!(c.eval(src), Ok(Value::Bool(true)), "{src}");
@@ -1461,7 +1474,8 @@ fn mutations_are_logged() {
 fn pins_and_sweeps_balance_after_many_nodes() {
     big_stack(|| {
         let f = fixture();
-        let mut c = ctx_with(&f);
+        // Creating 8000 nodes is about pins and sweeps, not the deadline.
+        let mut c = ctx_without_deadline(&f);
         let baseline = f.doc.borrow().live_count();
         let root = f.doc.borrow().root();
         c.eval(
@@ -1672,7 +1686,8 @@ fn caps() {
 fn tree_depth_is_capped() {
     big_stack(|| {
         let f = fixture();
-        let mut c = ctx_with(&f);
+        // 600 appends with a depth check each: about the cap, not the deadline.
+        let mut c = ctx_without_deadline(&f);
         // A detached chain: the top has no ancestors, and one level is allowed per node below it
         // up to MAX_TREE_DEPTH (512), so 513 nodes in all.
         c.eval(
@@ -1768,7 +1783,8 @@ fn text_size_is_capped() {
 fn repeated_queries_stay_correct_and_a_runaway_loop_is_stopped() {
     big_stack(|| {
         let f = fixture();
-        let mut c = ctx_with(&f);
+        // 600 queries: about their results, not the deadline.
+        let mut c = ctx_without_deadline(&f);
         num(
             &mut c,
             "var n = 0; for (var i = 0; i < 200; i++) { \
@@ -1777,7 +1793,10 @@ fn repeated_queries_stay_correct_and_a_runaway_loop_is_stopped() {
                   + (document.querySelector('#b') === document.getElementById('b') ? 1 : 0); } n",
             200.0 * 5.0,
         );
-        // A runaway script of DOM calls is stopped by the loop limit or the deadline.
+        // A runaway script of DOM calls is stopped by the loop limit or the deadline (a context
+        // with the default limits, as before).
+        drop(c);
+        let mut c = ctx_with(&f);
         let r = c.eval("while (true) { document.querySelector('p'); }");
         assert!(
             matches!(

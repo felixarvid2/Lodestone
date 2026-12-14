@@ -102,6 +102,24 @@ fn pump(v: &mut View, now: Instant) -> (PumpStatus, Vec<String>, Vec<String>) {
     (status, console(&events), errors(&events))
 }
 
+/// Like [`pump`], but pumps again at the same `now` while the engine reports work left over
+/// from a cut-short pump (`next_wakeup == Some(now)`): a pump starts script tasks for at most
+/// about 16 ms of wall-clock time, which a loaded machine can use up after the first task. The
+/// messages and errors of all those pumps are returned in order. Not for pages with
+/// `requestAnimationFrame` callbacks (their frames keep `next_wakeup` at `now`).
+fn pump_all(v: &mut View, now: Instant) -> (PumpStatus, Vec<String>, Vec<String>) {
+    let (mut log, mut errs) = (Vec::new(), Vec::new());
+    for _ in 0..1000 {
+        let (status, l, e) = pump(v, now);
+        log.extend(l);
+        errs.extend(e);
+        if status.next_wakeup != Some(now) {
+            return (status, log, errs);
+        }
+    }
+    panic!("still work due after 1000 pumps at the same time");
+}
+
 fn invalidated(events: &[ViewEvent]) -> bool {
     events
         .iter()
@@ -193,7 +211,8 @@ fn timers_microtasks_and_tasks_run_in_order() {
         let t0 = Instant::now();
         // The first pump is the origin: only the timer with delay 0 is due.
         assert_eq!(pump(&mut v, t0).1, ["t0"]);
-        let (_, log, errs) = pump(&mut v, t0 + ms(50));
+        // All four are due at +50 ms, but may take more than one pump (see `pump_all`).
+        let (_, log, errs) = pump_all(&mut v, t0 + ms(50));
         // Earliest first, equal times in creation order, and a timer's promise job runs before
         // the next timer.
         assert!(errs.is_empty(), "{errs:?}");
@@ -519,7 +538,8 @@ fn an_error_in_a_timer_is_reported_and_other_timers_still_run() {
         );
         let t0 = Instant::now();
         v.pump(t0);
-        let (_, log, errs) = pump(&mut v, t0 + ms(3));
+        // All three timers are due at +3 ms, but may take more than one pump (see `pump_all`).
+        let (_, log, errs) = pump_all(&mut v, t0 + ms(3));
         assert_eq!(log, ["fine"]);
         assert_eq!(errs.len(), 2, "{errs:?}");
         assert!(errs[0].contains("boom"), "{errs:?}");
