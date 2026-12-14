@@ -166,6 +166,109 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("Tick exactly one", (self.out / "checks.md").read_text())
         self.publish(False)
 
+    def test_checks_do_not_see_the_model_keys(self):
+        self.env["ANTHROPIC_API_KEY"] = "secret"
+        self.env["ANTHROPIC_AUTH_TOKEN"] = "secret"
+        self.stub("checks.sh", 'echo "key=${ANTHROPIC_API_KEY:-none} token=${ANTHROPIC_AUTH_TOKEN:-none}"')
+        self.agent("passed")
+        self.assertIn("key=none token=none", (self.out / "checks.md").read_text())
+
+    def fix_run(self):
+        """The fix job: the agent's patch applied to the base, Claude fixes the review findings."""
+        self.agent("passed")
+        first = self.out
+        self.git("restore", "--source=HEAD", "--staged", "--worktree", ".")
+        self.git("apply", "--index", "--binary", str(first / "change.patch"))
+        self.out = self.root / "fixed"
+        self.out.mkdir()
+        for name in ("PR_TITLE.txt", "PR_BODY.md"):
+            shutil.copy(first / name, self.out)
+        review = self.root / "first-review.md"
+        review.write_text("**Verdict: request_changes**\n| blocking | Cargo.toml | Wrong value |\n")
+        self.env.update(AGENT_OUT=str(self.out), FIX_REVIEW=str(review))
+        self.stub("claude", """
+            printf '%s\\n' "$@" >"$AGENT_OUT/prompt.txt"
+            echo 'fixed = true' >> Cargo.toml
+            echo 'Fixes after review' >>"$AGENT_OUT/PR_BODY.md"
+            echo '{"type":"result","subtype":"success","is_error":false}'
+        """)
+        self.agent("passed")
+        prompt = (self.out / "prompt.txt").read_text()
+        self.assertIn("<review>", prompt)
+        self.assertIn("Wrong value", prompt)
+        self.assertNotIn("## Chosen task", prompt)
+        patch = (self.out / "change.patch").read_text()
+        self.assertIn("[x] First", patch)
+        self.assertIn("fixed = true", patch)
+
+    def test_fixed_change_merges_on_the_second_approve(self):
+        self.fix_run()
+        self.env.update(FIXED="1", REVIEW_VERDICT="approve")
+        self.publish(True)
+        self.assertIn("claude-fixed", (self.root / "gh.log").read_text())
+        self.assertIn("Claude fixed them", (self.root / "body.md").read_text())
+
+    def test_fixed_change_still_rejected_is_closed(self):
+        self.fix_run()
+        self.env.update(FIXED="1", REVIEW_VERDICT="request_changes")
+        self.git("restore", "--source=HEAD", "--staged", "--worktree", ".")
+        self.command("bash", TOOLS / "publish.sh", ok=False)
+        commands = (self.root / "gh.log").read_text()
+        self.assertNotIn("pr merge", commands)
+        self.assertIn("pr close", commands)
+        self.assertIn("requested changes", commands)
+
+    def publish_step(self, **env):
+        """Runs the workflow's own publish step script, with publish.sh replaced by a recorder."""
+        text = (TOOLS.parent / "workflows" / "deepseek-agent.yml").read_text()
+        block = text.split("name: Guard, push, open the PR, run CI and merge", 1)[1]
+        block = block.split("run: |\n", 1)[1]
+        lines = []
+        for line in block.splitlines():
+            if line.strip() and not line.startswith(" " * 10):
+                break
+            lines.append(line[10:])
+        script = "\n".join(lines).replace(".github/deepseek/", str(TOOLS) + "/")
+        rec = self.root / "publish-env.txt"
+        fake = self.root / "fake"
+        fake.mkdir(exist_ok=True)
+        (fake / "publish.sh").write_text(
+            f'echo "$AGENT_OUT|$REVIEW_VERDICT|$FIXED|$REVIEW_MD" >"{rec}"\n')
+        for name in ("guard.sh", "choose.py"):
+            shutil.copy(TOOLS / name, fake)
+        script = script.replace('cp ' + str(TOOLS) + '/guard.sh ' + str(TOOLS) + '/publish.sh '
+                                + str(TOOLS) + '/choose.py "$RUNNER_TEMP/"', 'true')
+        tmp = self.root / "runner"
+        (tmp / "agent-out-fixed").mkdir(parents=True, exist_ok=True)
+        for name in ("guard.sh", "choose.py", "publish.sh"):
+            shutil.copy(fake / name, tmp)
+        if env.pop("fixed_patch", False):
+            (tmp / "agent-out-fixed" / "change.patch").write_text("diff\n")
+        full = dict(self.env, RUNNER_TEMP=str(tmp))
+        full.update({"FIRST_VERDICT": "request_changes", "FIX_CHECKS": "", "FIX_HAS_CHANGE": "",
+                     "SECOND_VERDICT": ""})
+        full.update(env)
+        subprocess.run(["bash", "-c", script], env=full, check=True, timeout=15)
+        out, verdict, fixed, review = rec.read_text().strip().split("|")
+        return Path(out).name, verdict, fixed, Path(review).parent.name
+
+    def test_publish_step_uses_the_fixed_change_only_when_it_passed(self):
+        self.assertEqual(self.publish_step(FIX_CHECKS="passed", FIX_HAS_CHANGE="true",
+                                           SECOND_VERDICT="approve", fixed_patch=True),
+                         ("agent-out-fixed", "approve", "1", "review-fixed"))
+        # The second review could not run: never merged unreviewed.
+        self.assertEqual(self.publish_step(FIX_CHECKS="passed", FIX_HAS_CHANGE="true",
+                                           SECOND_VERDICT="skipped", fixed_patch=True)[1], "error")
+        self.assertEqual(self.publish_step(FIX_CHECKS="passed", FIX_HAS_CHANGE="true",
+                                           SECOND_VERDICT="", fixed_patch=True)[1], "error")
+        # The fix failed its checks: the agent's change with the first verdict, which closes it.
+        self.assertEqual(self.publish_step(FIX_CHECKS="failed", FIX_HAS_CHANGE="true",
+                                           fixed_patch=True),
+                         ("agent-out", "request_changes", "0", "review"))
+        # No fix ran (the first review approved).
+        self.assertEqual(self.publish_step(FIRST_VERDICT="approve"),
+                         ("agent-out", "approve", "0", "review"))
+
     def guard(self, ok):
         self.git("add", ".")
         return self.command("bash", TOOLS / "guard.sh", self.env["BASE_SHA"], ok=ok)

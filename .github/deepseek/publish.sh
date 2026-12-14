@@ -7,7 +7,8 @@
 # guard.sh and choose.py taken before the patch was applied), RUN_URL, MODE (deepseek or claude),
 # NEXT_TASK (the chooser's pick), FORCED_TASK (the escalated task, if any),
 # REVIEW_VERDICT (approve, request_changes, skipped or
-# error) and REVIEW_MD (the review as Markdown).
+# error), REVIEW_MD (the review as Markdown) and FIXED (1 when AGENT_OUT holds a change Claude fixed
+# after the first review rejected it; REVIEW_VERDICT is then the second review's).
 set -euo pipefail
 
 repo="$GITHUB_REPOSITORY"
@@ -57,6 +58,10 @@ task_marker="<!-- agent-task: $(python3 -I "$CHOOSE" key "$task") -->"
   echo "---"
   echo "Automated change by the $agent_name. Run: $RUN_URL"
   echo
+  if [ "${FIXED:-0}" = 1 ]; then
+    echo "The first Claude review found blocking issues; Claude fixed them and the change was reviewed again."
+    echo
+  fi
   echo "Agent job checks: **$status**"
   echo
   cat "$AGENT_OUT/checks.md"
@@ -107,6 +112,10 @@ labels="deepseek"
 if [ "$mode" = claude ]; then
   gh label create claude --repo "$repo" --color d97757 --description "Task escalated to Claude" 2>/dev/null || true
   labels="deepseek,claude"
+fi
+if [ "${FIXED:-0}" = 1 ]; then
+  gh label create claude-fixed --repo "$repo" --color d97757 --description "Claude fixed issues found by the review" 2>/dev/null || true
+  labels="$labels,claude-fixed"
 fi
 url="$(gh pr create --repo "$repo" --base main --head "$branch" --title "$title" --body-file "$RUNNER_TEMP/body.md" --label "$labels")"
 num="${url##*/}"
