@@ -1452,7 +1452,9 @@ impl Builder<'_> {
         b: &mut BoxNode,
     ) -> Result<u64, NodeId> {
         let mut n = 0u64;
-        let mut stack = vec![(c, cs, depth, b)];
+        // About a nesting level's children: growing from a few slots was a tenth of the cost.
+        let mut stack = Vec::with_capacity(32);
+        stack.push((c, cs, depth, b));
         while let Some((el, cs, depth, b)) = stack.pop() {
             let left = self.checks_left.get();
             self.checks_left.set(left.saturating_sub(1));

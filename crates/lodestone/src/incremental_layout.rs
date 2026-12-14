@@ -281,6 +281,20 @@ fn kept_container_edits() -> Vec<Edit> {
             assert!(d.append_child(inner, p));
         }),
         class("inner", Some(2), ""),
+        // Two empty blocks with equal styles, then swapped.
+        Box::new(|d| {
+            let inner = d.element_by_id("inner").unwrap();
+            for _ in 0..2 {
+                let e = d.create_element("div");
+                assert!(d.append_child(inner, e));
+            }
+        }),
+        Box::new(|d| {
+            let inner = d.element_by_id("inner").unwrap();
+            let kids = d.children(inner);
+            let [.., a, b] = kids[..] else { unreachable!() };
+            assert!(d.insert_before(inner, b, Some(a)));
+        }),
         // Moves of a container and of a block between containers.
         Box::new(|d| {
             let inner = d.element_by_id("inner").unwrap();
