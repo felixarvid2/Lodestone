@@ -410,6 +410,10 @@ struct Builder<'a> {
 /// Most SVG `<use>` shadow trees a box generation follows: the references are bounded so that
 /// an adversarial document cannot make box generation quadratic or exponential.
 const MAX_USE_EXPANSIONS: usize = 64;
+/// A kept box to check in [`Builder::check_kept`]: its element, the element's style, the depth
+/// box generation gets for it, and the box.
+type KeptCheck<'s, 'b> = (NodeId, &'s SharedStyle, usize, &'b mut BoxNode);
+
 /// An inline element around the walk of [`Builder::same_inline_content`]: the element, its
 /// style, the opacity of the inline elements around its text, the depth `collect` gets for it,
 /// its children not yet walked, and whether it has an inline box.
@@ -1498,6 +1502,7 @@ impl Builder<'_> {
                 || depth >= MAX_DEPTH
                 || b.node != Some(el)
                 || !SharedStyle::ptr_eq(&b.style, cs)
+                || (b.kind == BoxKind::InlineBlock) != (cs.display == Display::InlineBlock)
                 || !self.plain_block(el, cs, el == c)
             {
                 return Err(el);
@@ -1505,7 +1510,7 @@ impl Builder<'_> {
             b.order = self.order(el);
             n += 1;
             if matches!(b.content, BoxContent::Inline(_)) {
-                if !self.same_inline_content(el, cs, depth, b, &mut open) {
+                if !self.same_inline_content(el, cs, depth, b, &mut open, &mut stack) {
                     return Err(el);
                 }
                 continue;
@@ -1513,41 +1518,100 @@ impl Builder<'_> {
             let BoxContent::Blocks(children) = &mut b.content else {
                 continue;
             };
-            // The child boxes are the boxes of the element children that generate boxes, in
-            // order; the text children generate nothing (white space between blocks).
-            let mut boxes = children.iter_mut();
+            // The child boxes are, in order, the boxes of the element children that are blocks,
+            // and between them an anonymous block for each run of inline content (text, inline
+            // elements) that is not blank. A run without an anonymous block must be only
+            // collapsible white space (which generates nothing between blocks).
+            let mut boxes = children.iter_mut().peekable();
+            let mut kids = self.doc.children(el);
             let mut any = false;
-            for ch in self.doc.children(el) {
-                match self.doc.data(ch) {
-                    NodeData::Text(t) => {
-                        if !(cs.white_space_collapse == WhiteSpaceCollapse::Collapse
-                            && cs.wraps()
-                            && t.chars().all(is_collapsible_ws))
+            // The style of an anonymous block in `el`, made for the first one.
+            let mut anonymous: Option<ComputedStyle> = None;
+            loop {
+                let next = match boxes.next_if(|cb| cb.kind == BoxKind::AnonymousBlock) {
+                    Some(ab) => {
+                        let left = self.checks_left.get();
+                        self.checks_left.set(left.saturating_sub(1));
+                        let style = anonymous.get_or_insert_with(|| anonymous_style(cs));
+                        if left == 0
+                            || ab.node.is_some()
+                            || ab.extra.is_some()
+                            || !ab.abs.is_empty()
+                            || ab.first_line.is_some()
+                            || ab.inline_relative.is_some()
+                            || *ab.style != *style
                         {
                             return Err(el);
                         }
-                    }
-                    NodeData::Element(e) => {
-                        let Some(ccs) = self.styles.shared(ch) else {
-                            continue;
+                        n += 1;
+                        let BoxContent::Inline(items) = &mut ab.content else {
+                            return Err(el);
                         };
-                        if !self.generates_boxes(e, ccs) {
-                            continue;
+                        // `group_from` makes no anonymous block of a blank run.
+                        if items.iter().all(|i| blank_item(i, self.doc)) {
+                            return Err(el);
                         }
-                        match boxes.next() {
-                            Some(cb) => stack.push((ch, ccs, depth + 1, cb)),
-                            None => return Err(el),
-                        }
-                        any = true;
+                        let Some((next, rest)) =
+                            self.same_inline_run(el, cs, depth, items, kids, &mut open, &mut stack)
+                        else {
+                            return Err(el);
+                        };
+                        kids = rest;
+                        next
                     }
-                    _ => {}
+                    None => self.blank_run(cs, &mut kids).map_err(|()| el)?,
+                };
+                let Some((ch, ccs)) = next else { break };
+                match boxes.next() {
+                    Some(cb) if cb.kind != BoxKind::AnonymousBlock => {
+                        stack.push((ch, ccs, depth + 1, cb));
+                    }
+                    _ => return Err(el),
                 }
+                any = true;
             }
             if !any || boxes.next().is_some() {
                 return Err(el);
             }
         }
         Ok(n)
+    }
+
+    /// Walks the children `kids` of a plain container (with style `cs`) up to its next
+    /// child that is a block (returned with its style, `None` at the end) when the children
+    /// before it are all text of collapsible white space that `el`'s style collapses and wraps
+    /// (which generates nothing between blocks) or elements that generate no box.
+    fn blank_run<'s>(
+        &'s self,
+        cs: &SharedStyle,
+        kids: &mut lode_dom::Children<'s>,
+    ) -> Result<Option<(NodeId, &'s SharedStyle)>, ()> {
+        for ch in kids.by_ref() {
+            match self.doc.data(ch) {
+                NodeData::Text(t) => {
+                    if !(cs.white_space_collapse == WhiteSpaceCollapse::Collapse
+                        && cs.wraps()
+                        && t.chars().all(is_collapsible_ws))
+                    {
+                        return Err(());
+                    }
+                }
+                NodeData::Element(e) => {
+                    let Some(ccs) = self.styles.shared(ch) else {
+                        continue;
+                    };
+                    if !self.generates_boxes(e, ccs) {
+                        continue;
+                    }
+                    if matches!(ccs.display, Display::Block | Display::FlowRoot) {
+                        return Ok(Some((ch, ccs)));
+                    }
+                    return Err(());
+                }
+                _ => {}
+            }
+        }
+        Ok(None)
     }
 
     /// Whether the inline items of the kept box `b` of the plain block `el` (with style `cs`, at
@@ -1562,28 +1626,51 @@ impl Builder<'_> {
     /// skipped, as box generation skips them. Every inline element visited is one check
     /// of [`crate::box_reuse::MAX_CHECKS`], so the walk is bounded however many empty inline
     /// elements the block holds. Iterative.
-    fn same_inline_content<'s>(
+    fn same_inline_content<'s, 'b>(
         &'s self,
         el: NodeId,
         cs: &'s SharedStyle,
         depth: usize,
-        b: &BoxNode,
+        b: &'b mut BoxNode,
         open: &mut Vec<InlineFrame<'s>>,
+        atomics: &mut Vec<KeptCheck<'s, 'b>>,
     ) -> bool {
-        let BoxContent::Inline(items) = &b.content else {
+        let BoxContent::Inline(items) = &mut b.content else {
             return false;
         };
+        matches!(
+            self.same_inline_run(el, cs, depth, items, self.doc.children(el), open, atomics),
+            Some((None, _))
+        )
+    }
+
+    /// [`Builder::same_inline_content`] for the items `items` of the run of inline content of
+    /// `el` that starts at its children `kids`: the run ends at the end of the children or at a
+    /// child of `el` that is a block (an element that generates boxes, with `display: block` or
+    /// `flow-root`). `None` when the items differ, else the block that ends the run (with its
+    /// style) and the children after it.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn same_inline_run<'s, 'b>(
+        &'s self,
+        el: NodeId,
+        cs: &'s SharedStyle,
+        depth: usize,
+        items: &'b mut [InlineItem],
+        kids: lode_dom::Children<'s>,
+        open: &mut Vec<InlineFrame<'s>>,
+        atomics: &mut Vec<KeptCheck<'s, 'b>>,
+    ) -> Option<(Option<(NodeId, &'s SharedStyle)>, lode_dom::Children<'s>)> {
         open.clear();
-        let mut items = items.iter();
+        let mut items = items.iter_mut();
         // The element whose children are walked: (element, style, the opacity of the inline
         // elements around its text, the depth `collect` gets for it, its children not yet
         // walked, whether it has an inline box). A block's text has opacity 1 and no box.
-        let mut cur = (el, cs, 1.0f32, depth, self.doc.children(el), false);
+        let mut cur = (el, cs, 1.0f32, depth, kids, false);
         // `open` holds the inline elements around `cur` (allocated once per kept subtree).
         loop {
             let Some(ch) = cur.4.next() else {
                 if cur.5 && !matches!(items.next(), Some(InlineItem::Close)) {
-                    return false;
+                    return None;
                 }
                 match open.pop() {
                     Some(up) => cur = up,
@@ -1603,7 +1690,7 @@ impl Builder<'_> {
                         && style
                             .origin()
                             .is_some_and(|o| SharedStyle::ptr_eq(o, cur.1)) => {}
-                    _ => return false,
+                    _ => return None,
                 },
                 NodeData::Element(e) => {
                     let Some(ccs) = self.styles.shared(ch) else {
@@ -1612,20 +1699,44 @@ impl Builder<'_> {
                     if !self.generates_boxes(e, ccs) {
                         continue;
                     }
+                    if open.is_empty() && matches!(ccs.display, Display::Block | Display::FlowRoot)
+                    {
+                        // A block child of `el`: the end of the run.
+                        return items.next().is_none().then_some((Some((ch, ccs)), cur.4));
+                    }
                     if plain_br(e, ccs) {
                         // `collect_element` pushes a line break and nothing else: no
                         // `::before` or `::after`, no children, no counter change, whatever
                         // the depth.
                         let left = self.checks_left.get();
                         if left == 0 || !matches!(items.next(), Some(InlineItem::LineBreak)) {
-                            return false;
+                            return None;
                         }
                         self.checks_left.set(left - 1);
                         continue;
                     }
+                    if ccs.display == Display::InlineBlock {
+                        // `collect_element` pushes the atomic item of `atomic` (the opacity of
+                        // the inline elements around it written to its style, which must leave
+                        // the allocation as it is), whose box is checked as a kept block below
+                        // the walk. Its intrinsic sizes are those of the last layout: dropped.
+                        let alpha = ccs.opacity.clamp(0.0, 1.0) * cur.2;
+                        match items.next() {
+                            Some(InlineItem::Atomic(a))
+                                if a.node.node == Some(ch)
+                                    && a.wrap == cur.1.wraps()
+                                    && alpha.to_bits() == ccs.opacity.to_bits() =>
+                            {
+                                a.intrinsic.set(None);
+                                atomics.push((ch, ccs, cur.3 + 1, &mut a.node));
+                            }
+                            _ => return None,
+                        }
+                        continue;
+                    }
                     let left = self.checks_left.get();
                     if left == 0 || cur.3 + 1 >= MAX_DEPTH || !self.plain_inline(ch, e, ccs) {
-                        return false;
+                        return None;
                     }
                     self.checks_left.set(left - 1);
                     let alpha = cur.2 * ccs.opacity.clamp(0.0, 1.0);
@@ -1643,7 +1754,7 @@ impl Builder<'_> {
                                     && o.alpha.to_bits() == alpha.to_bits()
                                     && o.first_line.is_none()
                                     && o.abs.is_none() => {}
-                            _ => return false,
+                            _ => return None,
                         }
                     }
                     let inner = (ch, ccs, alpha, cur.3 + 1, self.doc.children(ch), boxed);
@@ -1652,7 +1763,7 @@ impl Builder<'_> {
                 _ => {}
             }
         }
-        items.next().is_none()
+        items.next().is_none().then_some((None, cur.4))
     }
 
     /// Whether the element `ch` (`e`, with style `cs`) of a kept block's inline content generates
@@ -1708,7 +1819,8 @@ impl Builder<'_> {
             return false;
         };
         let plain = e.namespace == lode_dom::Namespace::Html
-            && matches!(cs.display, Display::Block | Display::FlowRoot)
+            && (matches!(cs.display, Display::Block | Display::FlowRoot)
+                || (!root && cs.display == Display::InlineBlock))
             && (root || !is_out_of_flow(cs))
             && !matches!(
                 e.name.as_str(),
@@ -2087,6 +2199,12 @@ fn boxed_copy(style: &ComputedStyle) -> SharedStyle {
 /// `text-overflow` of a block that clips (its lines are the anonymous block's lines).
 #[inline(never)]
 fn boxed_anonymous(style: &ComputedStyle) -> SharedStyle {
+    SharedStyle::new(anonymous_style(style))
+}
+
+/// [`boxed_anonymous`], not shared.
+#[inline(never)]
+fn anonymous_style(style: &ComputedStyle) -> ComputedStyle {
     let mut s = ComputedStyle::inherit_from(style);
     if style.overflow_x != lode_css::Overflow::Visible {
         s.text_overflow = style.text_overflow;
@@ -2101,7 +2219,7 @@ fn boxed_anonymous(style: &ComputedStyle) -> SharedStyle {
     ) {
         s.unicode_bidi = style.unicode_bidi;
     }
-    SharedStyle::new(s)
+    s
 }
 
 /// The marker `Open` item of the out-of-flow box number `abs` of a block with style `style`.
@@ -2277,12 +2395,7 @@ fn group_from(
             return;
         }
         let items = std::mem::take(run);
-        let blank = |i: &InlineItem| match i {
-            InlineItem::Open(o) => o.abs.is_some() || !empty_inline_box(o),
-            InlineItem::Close => true,
-            i => is_collapsible_whitespace_item(i, doc),
-        };
-        if items.iter().all(blank) {
+        if items.iter().all(|i| blank_item(i, doc)) {
             // No anonymous block: the boxes sit where the next block would start.
             for node in moved {
                 abs.push(AbsChild {
@@ -2572,6 +2685,16 @@ fn open_positioned(run: &[InlineItem]) -> Option<(lode_css::Position, Option<i32
         }
         _ => None,
     })
+}
+
+/// Whether the inline item `i` leaves a run of such items blank: such a run between blocks gets
+/// no anonymous block (see [`group_from`]).
+fn blank_item(i: &InlineItem, doc: &Document) -> bool {
+    match i {
+        InlineItem::Open(o) => o.abs.is_some() || !empty_inline_box(o),
+        InlineItem::Close => true,
+        i => is_collapsible_whitespace_item(i, doc),
+    }
 }
 
 /// Turns the pending text run of a flex container into an anonymous flex item.

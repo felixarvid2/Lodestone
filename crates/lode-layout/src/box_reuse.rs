@@ -155,7 +155,9 @@ impl Store {
             if kept >= MAX_BOXES {
                 break;
             }
+            // An inline-block's box is kept with its block (box generation takes block boxes).
             if let Some(el) = b.node
+                && b.kind == BoxKind::Block
                 && b.node != root_el
                 && let Some(n) = self.whole.get(el.index()).and_then(|w| w.checked_sub(1))
                 && n > 0
@@ -217,27 +219,30 @@ impl Store {
             // the derivation), no generated text and no first-line style, inline boxes of
             // elements that are not markers and have no first-line style. Box generation checks
             // every field of every item against the document when it takes the box.
-            BoxContent::Inline(items) => (items.len() <= MAX_ITEMS
-                && items.iter().all(|i| match i {
-                    InlineItem::Text {
-                        style,
-                        generated: None,
-                        first_line: None,
-                        ..
-                    } => style.origin().is_some(),
-                    InlineItem::Open(o) => o.abs.is_none() && o.first_line.is_none(),
-                    InlineItem::Close | InlineItem::LineBreak => true,
-                    _ => false,
-                }))
-            .then_some(1),
+            BoxContent::Inline(items) => self.inline_size(items),
             BoxContent::Blocks(v) => {
                 if v.is_empty() {
                     return None;
                 }
                 let mut n = 1u32;
                 for c in v {
-                    let ce = c.node?;
-                    let w = self.whole.get(ce.index())?.checked_sub(1)?;
+                    let w = match c.node {
+                        Some(ce) => self.whole.get(ce.index())?.checked_sub(1)?,
+                        // An anonymous block around a run of inline content, which nothing
+                        // wrote to (its style is checked by value when it is taken).
+                        None if c.kind == BoxKind::AnonymousBlock
+                            && c.extra.is_none()
+                            && c.abs.is_empty()
+                            && c.first_line.is_none()
+                            && c.inline_relative.is_none() =>
+                        {
+                            match &c.content {
+                                BoxContent::Inline(items) => self.inline_size(items)?,
+                                BoxContent::Blocks(_) => return None,
+                            }
+                        }
+                        None => return None,
+                    };
                     if w == 0 {
                         return None;
                     }
@@ -247,18 +252,51 @@ impl Store {
             }
         }
     }
+
+    /// The number of boxes of an inline content `items` kept whole (its box and the boxes of
+    /// its atomic inlines with their subtrees): items nothing wrote to, see
+    /// [`Store::whole_size`]. An atomic inline is the box of an `inline-block` kept whole.
+    fn inline_size(&self, items: &[InlineItem]) -> Option<u32> {
+        if items.len() > MAX_ITEMS {
+            return None;
+        }
+        let mut n = 1u32;
+        for i in items {
+            match i {
+                InlineItem::Text {
+                    style,
+                    generated: None,
+                    first_line: None,
+                    ..
+                } if style.origin().is_some() => {}
+                InlineItem::Open(o) if o.abs.is_none() && o.first_line.is_none() => {}
+                InlineItem::Close | InlineItem::LineBreak => {}
+                InlineItem::Atomic(a) if a.node.kind == BoxKind::InlineBlock => {
+                    let w = self.whole.get(a.node.node?.index())?.checked_sub(1)?;
+                    if w == 0 {
+                        return None;
+                    }
+                    n = n.saturating_add(w);
+                }
+                _ => return None,
+            }
+        }
+        (n as usize <= MAX_BOXES).then_some(n)
+    }
 }
 
-/// The element of `b` when `b` is an element's block box that nothing wrote to after its
-/// generation (its content aside).
+/// The element of `b` when `b` is an element's block box (or the box of an `inline-block`)
+/// that nothing wrote to after its generation (its content aside).
 fn unwritten(b: &BoxNode, styles: &StyledDocument) -> Option<NodeId> {
     let el = b.node?;
-    (b.kind == BoxKind::Block
-        && b.extra.is_none()
+    (match b.kind {
+        BoxKind::Block => matches!(b.style.display, Display::Block | Display::FlowRoot),
+        BoxKind::InlineBlock => b.style.display == Display::InlineBlock,
+        _ => false,
+    } && b.extra.is_none()
         && b.abs.is_empty()
         && b.first_line.is_none()
         && b.inline_relative.is_none()
-        && matches!(b.style.display, Display::Block | Display::FlowRoot)
         && styles
             .shared(el)
             .is_some_and(|s| SharedStyle::ptr_eq(s, &b.style)))
@@ -292,8 +330,19 @@ pub(crate) fn same_box(a: &BoxNode, b: &BoxNode) -> bool {
                 stack.extend(x.iter().zip(y));
             }
             (BoxContent::Inline(x), BoxContent::Inline(y)) if x.len() == y.len() => {
-                if !x.iter().zip(y).all(|(p, q)| same_item(p, q)) {
-                    return false;
+                for (p, q) in x.iter().zip(y) {
+                    match (p, q) {
+                        // Both without memoised sizes (a reused one has them dropped).
+                        (InlineItem::Atomic(p), InlineItem::Atomic(q))
+                            if p.wrap == q.wrap
+                                && p.intrinsic.get().is_none()
+                                && q.intrinsic.get().is_none() =>
+                        {
+                            stack.push((&p.node, &q.node));
+                        }
+                        _ if same_item(p, q) => {}
+                        _ => return false,
+                    }
                 }
             }
             _ => return false,
