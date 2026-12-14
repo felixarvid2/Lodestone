@@ -284,22 +284,29 @@ fn simple_origin(text_style: &SharedStyle, style: &SharedStyle) -> bool {
     }
 }
 
+/// The memory of one held style (see [`simple`]).
+const STYLE_BYTES: usize = size_of::<ComputedStyle>() + size_of::<lode_css::BackgroundLayerStyle>();
+
 fn cost(layout: &LayoutBox, text: &str, text_style: &SharedStyle) -> Option<usize> {
-    if !layout.children.is_empty() || layout.marker.is_some() || layout.replaced.is_some() {
-        return None;
-    }
     let styles = if foreign_origin(text_style, &layout.style) {
         3
     } else {
         2
     };
-    // The lines are held up to five times (own frame, and placed and relative at two places;
-    // see [`Placed`]), their text and glyphs once (shared).
-    let mut bytes = size_of::<Entry>()
-        + 2 * size_of::<Placed>()
-        + styles * (size_of::<ComputedStyle>() + size_of::<lode_css::BackgroundLayerStyle>())
-        + text.len()
-        + 128;
+    lines_cost(
+        layout,
+        size_of::<Entry>() + 2 * size_of::<Placed>() + styles * STYLE_BYTES + text.len() + 128,
+    )
+}
+
+/// `bytes` plus the lines of `layout`, a block of text without children, marker or replaced
+/// content, held up to five times (own frame, and placed and relative at two places; see
+/// [`Placed`]), their text and glyphs once (shared). `None` for another box, or lines with
+/// atomic inlines, inline boxes, emphasis marks, shadows or decorations.
+fn lines_cost(layout: &LayoutBox, mut bytes: usize) -> Option<usize> {
+    if !layout.children.is_empty() || layout.marker.is_some() || layout.replaced.is_some() {
+        return None;
+    }
     for line in &layout.lines {
         if !line.atomics.is_empty() || !line.inline_boxes.is_empty() {
             return None;
@@ -333,18 +340,23 @@ pub(crate) fn own_frame<'b, T: TextSystem>(
     engine: &BlockLayout<'_, T>,
     b: &'b BoxNode,
 ) -> Option<Leaf<'b>> {
-    let (Some(id), BoxContent::Inline(items)) = (b.node, &b.content) else {
+    let (id, items) = text_block(engine, b)?;
+    let [item] = items else {
         return None;
     };
-    let [
-        InlineItem::Text {
-            node,
-            style,
-            generated: None,
-            first_line: None,
-        },
-    ] = items.as_slice()
-    else {
+    single_text(engine, b, id, item)
+}
+
+/// The element and the inline items of `b` when it is an element's block box in normal flow
+/// holding inline content, with none of the features that make its layout read or write state
+/// outside its box and inputs, and no float in its formatting context: the box conditions of
+/// [`own_frame`].
+#[inline]
+fn text_block<'b, T: TextSystem>(
+    engine: &BlockLayout<'_, T>,
+    b: &'b BoxNode,
+) -> Option<(NodeId, &'b [InlineItem])> {
+    let (Some(id), BoxContent::Inline(items)) = (b.node, &b.content) else {
         return None;
     };
     if b.kind != BoxKind::Block
@@ -357,15 +369,48 @@ pub(crate) fn own_frame<'b, T: TextSystem>(
         || !b.abs.is_empty()
         || !engine.floats.borrow().is_empty()
         || !simple(&b.style)
-        || !simple(style)
-        || !simple_origin(style, &b.style)
     {
         return None;
     }
-    match engine.doc.data(*node) {
+    Some((id, items))
+}
+
+/// The style of `item` when it is the text of a DOM text node (not generated, not in a first
+/// line) with a [`simple`] style derived from `block` or another [`simple`] one.
+#[inline]
+fn plain_text<'a>(item: &'a InlineItem, block: &SharedStyle) -> Option<(NodeId, &'a SharedStyle)> {
+    match item {
+        InlineItem::Text {
+            node,
+            style,
+            generated: None,
+            first_line: None,
+        } if simple(style) && simple_origin(style, block) => Some((*node, style)),
+        _ => None,
+    }
+}
+
+/// The text node and style of an item of a [`TextBlock`] (checked by [`plain_text`]).
+fn text_item(item: &InlineItem) -> Option<(NodeId, &SharedStyle)> {
+    match item {
+        InlineItem::Text { node, style, .. } => Some((*node, style)),
+        _ => None,
+    }
+}
+
+/// [`own_frame`] for the box `b` of element `id` whose one inline item is `item`.
+#[inline]
+fn single_text<'b, T: TextSystem>(
+    engine: &BlockLayout<'_, T>,
+    b: &BoxNode,
+    id: NodeId,
+    item: &'b InlineItem,
+) -> Option<Leaf<'b>> {
+    let (node, style) = plain_text(item, &b.style)?;
+    match engine.doc.data(node) {
         NodeData::Text(text) if text.len() <= MAX_TEXT => Some(Leaf {
             id,
-            text_id: *node,
+            text_id: node,
             text_style: style,
         }),
         _ => None,
@@ -557,19 +602,22 @@ fn share(lines: &mut Lines) -> Weak<Vec<LineBox>> {
 
 // ---- Containers ----
 //
-// A block container whose whole subtree is plain containers and plain text blocks (see
-// [`plain_container`] and [`own_frame`]) is reused as a whole when it is laid out again at the
-// same place with the same inputs: the containing block, the incoming collapsed margin, the
-// adjoining edges and its vertical position (bits) equal the stored ones, no float is in the
-// block formatting context when it starts, and box for box its subtree has the same nodes,
-// styles and kinds, and its text blocks the same text nodes, texts, text styles and Greek
-// upper-casing. Layout is a function of exactly these inputs for such a subtree, so the stored
+// A block container whose whole subtree is plain containers and text blocks (see
+// [`plain_container`] and [`TextBlock`]: plain text blocks laid out in their own frame, and
+// blocks with the same box conditions holding no inline item or several plain text items, laid
+// out in place) is reused as a whole when it is laid out again at the same place with the same
+// inputs: the containing block, the incoming collapsed margin, the adjoining edges and its
+// vertical position (bits) equal the stored ones, no float is in the block formatting context
+// when it starts, and box for box its subtree has the same nodes, styles and kinds, its text
+// blocks the same number of text items, and those the same text nodes, texts, text styles and
+// Greek upper-casing. Layout is a function of exactly these inputs for such a subtree, so the stored
 // result is what a fresh layout gives, bit for bit (the tree-order keys, which layout only
 // copies into the boxes, are copied from the boxes on a hit):
 //
 // - no box of the subtree is a float, a spanner, out of flow, a list item, replaced, multicolumn,
 //   a scroll container, clamped, sized by a keyword, or holds a first line, a marker or inline
-//   content other than one plain text item: nothing inside reads or writes the floats of the
+//   content other than plain text items (no inline box, atomic inline, line break or generated
+//   text, and no anonymous block): nothing inside reads or writes the floats of the
 //   formatting context, the out-of-flow boxes, the intrinsic size memo, the counters or the flex,
 //   grid and inline budgets, and the result has no pending out-of-flow boxes;
 // - the margins that collapse through its top and bottom edges are inputs (`incoming`, `adjoin`)
@@ -586,9 +634,11 @@ fn share(lines: &mut Lines) -> Weak<Vec<LineBox>> {
 pub(crate) const MAX_CONTAINERS: usize = 2048;
 /// Most boxes in the subtree of one container entry (itself included).
 pub(crate) const MAX_CONTAINER_BOXES: usize = 256;
+/// Most text items in the text blocks of one container entry.
+pub(crate) const MAX_CONTAINER_TEXTS: usize = 1024;
 
-/// What the layout of a text block in a container entry read besides its node and style, which
-/// the stored layout box holds.
+/// What the layout of a text block in a container entry read of one of its text items besides its
+/// node and style, which the stored layout box holds.
 struct LeafKey {
     text_id: NodeId,
     text: String,
@@ -602,8 +652,14 @@ struct Container {
     /// The results at the latest position and at the one before it, the latest first (an edit
     /// above the container that toggles between two heights moves it back and forth).
     at: [Option<Box<AtY>>; 2],
-    /// The text blocks of the subtree in pre-order.
+    /// The text items of the text blocks of the subtree in pre-order.
     leaves: Vec<LeafKey>,
+    /// The number of text items of each text block of the subtree in pre-order: one for a block
+    /// laid out in its own frame, none or several for one laid out in place (see [`TextBlock`]).
+    /// A text item moved from one block to the next leaves `leaves` as it was.
+    blocks: Vec<u32>,
+    /// The number of text blocks laid out in their own frame, which a hit counts as reused.
+    own: u64,
     margin_out: CollapsedMargin,
     collapsed_through: bool,
     work: usize,
@@ -650,11 +706,40 @@ fn plain_container(b: &BoxNode) -> Option<&[BoxNode]> {
     .then_some(children.as_slice())
 }
 
-/// [`own_frame`] for a box inside a plain container: also not a float or a spanner.
-fn plain_leaf<'b, T: TextSystem>(engine: &BlockLayout<'_, T>, b: &'b BoxNode) -> Option<Leaf<'b>> {
-    (b.style.float == Float::None && b.style.column_span == ColumnSpan::None)
-        .then(|| own_frame(engine, b))
-        .flatten()
+/// A text block in the subtree of a container entry: a block laid out in its own frame
+/// ([`own_frame`], one text item), or one with the same box conditions laid out in place, whose
+/// inline content is no item at all (an empty element) or several plain text items (the text of
+/// inline elements without a box of their own, such as `em`). Such a block has no entry of its
+/// own; its inline layout reads exactly the inputs a block laid out in its own frame reads, per
+/// item: no inline box budget (no `Open` item), no float and no out-of-flow box.
+struct TextBlock<'b> {
+    own: Option<Leaf<'b>>,
+    /// Every item is a [`plain_text`] item.
+    items: &'b [InlineItem],
+}
+
+/// The text block of a box inside a plain container (also not a float or a spanner): see
+/// [`TextBlock`].
+fn plain_leaf<'b, T: TextSystem>(
+    engine: &BlockLayout<'_, T>,
+    b: &'b BoxNode,
+) -> Option<TextBlock<'b>> {
+    if b.style.float != Float::None || b.style.column_span != ColumnSpan::None {
+        return None;
+    }
+    let (id, items) = text_block(engine, b)?;
+    match items {
+        [item] => single_text(engine, b, id, item).map(|leaf| TextBlock {
+            own: Some(leaf),
+            items,
+        }),
+        _ if items.len() <= MAX_CONTAINER_TEXTS
+            && items.iter().all(|i| plain_text(i, &b.style).is_some()) =>
+        {
+            Some(TextBlock { own: None, items })
+        }
+        _ => None,
+    }
 }
 
 /// Whether `b` may be looked up or stored as a container entry: a plain container laid out where
@@ -665,15 +750,15 @@ pub(crate) fn container_root<T: TextSystem>(engine: &BlockLayout<'_, T>, b: &Box
 
 /// Walks the subtree of `b` and its layout `l` in pre-order, box by box: each pair must have the
 /// same node and style (a stored style equal to the box's is replaced by the box's allocation, and
-/// the box's tree-order key is copied), each box must be a plain container with as many laid-out children, or a plain
-/// text block (passed to `leaf` with its layout box), and there are at most
-/// [`MAX_CONTAINER_BOXES`]. The number of boxes, or `None` when one of these fails or `leaf`
-/// returns false. Iterative.
+/// the box's tree-order key is copied), each box must be a plain container with as many laid-out
+/// children, or a text block (see [`TextBlock`]; passed to `leaf` with its layout box), and there
+/// are at most [`MAX_CONTAINER_BOXES`]. The number of boxes, or `None` when one of these fails or
+/// `leaf` returns false. Iterative.
 fn walk<'b, T: TextSystem>(
     engine: &BlockLayout<'_, T>,
     b: &'b BoxNode,
     l: &mut LayoutBox,
-    mut leaf: impl FnMut(Leaf<'b>, &LayoutBox) -> bool,
+    mut leaf: impl FnMut(TextBlock<'b>, &LayoutBox) -> bool,
 ) -> Option<usize> {
     let mut stack = vec![(b, l)];
     let mut boxes = 0;
@@ -704,6 +789,24 @@ fn walk<'b, T: TextSystem>(
     Some(boxes)
 }
 
+/// Whether the subtree of `b` holds more than [`MAX_CONTAINER_BOXES`] block boxes, so that
+/// [`walk`] would fail: a cheap count, stopped there, before the walk checks each box (an
+/// ancestor of many containers is laid out on every pass).
+fn too_many_boxes(b: &BoxNode) -> bool {
+    let mut stack = vec![b];
+    let mut boxes = 0;
+    while let Some(b) = stack.pop() {
+        boxes += 1;
+        if boxes > MAX_CONTAINER_BOXES {
+            return true;
+        }
+        if let BoxContent::Blocks(children) = &b.content {
+            stack.extend(children);
+        }
+    }
+    false
+}
+
 /// Marks the entries of the boxes below the root of `layout` used, so they stay for a later pass
 /// that lays this container out again: the text blocks' entries hold the parent-relative lines of
 /// the stored lines (see [`Store::relative_lines`]).
@@ -722,15 +825,18 @@ fn keep_below(entries: &mut NodeMap<Box<Entry>>, layout: &LayoutBox, nested: &mu
     }
 }
 
-/// On a hit of a container: the key of its text block `leaf` (laid out as `l`, whose style is
-/// already the box's) and the entry of that block hold the current style allocations when they
-/// hold equal ones (as a hit of the entry itself does, see [`layout`]).
-fn hold_current(entries: &mut NodeMap<Box<Entry>>, k: &mut LeafKey, leaf: Leaf<'_>, l: &LayoutBox) {
-    if !SharedStyle::ptr_eq(&k.text_style, leaf.text_style)
-        && !same_origin(&k.text_style, leaf.text_style)
-    {
-        k.text_style = leaf.text_style.clone();
+/// On a hit of a container: the key `k` of a text item now styled `style` holds the current style
+/// allocation when it holds an equal one (as a hit of a text block entry does, see [`layout`]).
+fn hold_key(k: &mut LeafKey, style: &SharedStyle) {
+    if !SharedStyle::ptr_eq(&k.text_style, style) && !same_origin(&k.text_style, style) {
+        k.text_style = style.clone();
     }
+}
+
+/// On a hit of a container: the entry of its text block `leaf` (laid out in its own frame as `l`,
+/// whose style is already the box's) holds the current style allocations when it holds equal
+/// ones.
+fn hold_current(entries: &mut NodeMap<Box<Entry>>, leaf: Leaf<'_>, l: &LayoutBox) {
     if let Some(e) = entries.get_mut(&leaf.id)
         && e.text_id == leaf.text_id
     {
@@ -791,31 +897,36 @@ fn adopt(entries: &mut NodeMap<Box<Entry>>, layout: &mut LayoutBox) {
     }
 }
 
-/// The memory a container entry is charged: every box and its style at full size, and every text
-/// block as a text block entry ([`cost`]). `None` when a text block could not be one.
-fn container_cost(layout: &LayoutBox, leaves: &[LeafKey], boxes: usize) -> Option<usize> {
-    // Two results (see `Container::at`); the lines of the text blocks are charged five times by
-    // `cost`.
-    let mut bytes = size_of::<Container>()
-        + 2 * size_of::<AtY>()
-        + 2 * boxes
-            * (size_of::<LayoutBox>()
-                + size_of::<ComputedStyle>()
-                + size_of::<lode_css::BackgroundLayerStyle>());
-    let mut stack = vec![layout];
-    let mut next = leaves.iter();
-    while let Some(l) = stack.pop() {
-        if l.children.is_empty() && !std::ptr::eq(l, layout) {
-            let k = next.next()?;
-            bytes = bytes.checked_add(size_of::<LeafKey>() + cost(l, &k.text, &k.text_style)?)?;
-        } else {
-            stack.extend(l.children.iter().rev());
-        }
-        if bytes > MAX_BYTES {
-            return None;
-        }
+/// The memory of the text block `l` of a container entry whose text items have the keys `keys`:
+/// that of a text block entry ([`cost`]) for one laid out in its own frame, else its style, and
+/// each item's text and style (and the style it was derived from when that is not the block's),
+/// and its lines ([`lines_cost`]). `None` when its lines could not be held.
+fn text_block_cost(l: &LayoutBox, own: bool, keys: &[LeafKey]) -> Option<usize> {
+    let bytes = size_of::<u32>() + size_of_val(keys);
+    if own {
+        let [k] = keys else { return None };
+        return bytes.checked_add(cost(l, &k.text, &k.text_style)?);
     }
-    Some(bytes)
+    let mut bytes = bytes + 128 + STYLE_BYTES;
+    for k in keys {
+        let styles = if foreign_origin(&k.text_style, &l.style) {
+            2
+        } else {
+            1
+        };
+        bytes = bytes.checked_add(styles * STYLE_BYTES + k.text.len())?;
+    }
+    lines_cost(l, bytes)
+}
+
+/// The memory a container entry of `boxes` boxes whose text blocks are charged `text_blocks` is
+/// charged: every box and its style at full size, twice (see `Container::at`; the lines of the
+/// text blocks are charged five times by [`lines_cost`]).
+fn container_cost(boxes: usize, text_blocks: usize) -> Option<usize> {
+    let bytes = (size_of::<Container>() + 2 * size_of::<AtY>())
+        .checked_add(2 * boxes * (size_of::<LayoutBox>() + STYLE_BYTES))?
+        .checked_add(text_blocks)?;
+    (bytes <= MAX_BYTES).then_some(bytes)
 }
 
 /// The layout of the plain container `b` (see [`container_root`]) at `y`: a copy of the stored one
@@ -852,29 +963,41 @@ pub(crate) fn container<'b, T: TextSystem>(
                 let Container {
                     at: results,
                     leaves,
+                    blocks,
                     ..
                 } = &mut **e;
                 let mut keys = leaves.iter_mut();
+                let mut counts = blocks.iter();
                 results[0].as_mut().is_some_and(|r| {
-                    walk(engine, b, &mut r.layout, |leaf, l| {
-                        let Some(k) = keys.next() else {
+                    walk(engine, b, &mut r.layout, |block, l| {
+                        if counts.next().copied() != u32::try_from(block.items.len()).ok() {
                             return false;
-                        };
-                        let NodeData::Text(text) = engine.doc.data(leaf.text_id) else {
-                            return false;
-                        };
-                        let same = k.text_id == leaf.text_id
-                            && k.text == *text
-                            && k.text_style == *leaf.text_style
-                            && k.greek
-                                == greek_uppercase(engine.doc, leaf.text_id, leaf.text_style);
-                        if same {
-                            hold_current(entries, k, leaf, l);
                         }
-                        same
+                        for item in block.items {
+                            let (Some((node, style)), Some(k)) = (text_item(item), keys.next())
+                            else {
+                                return false;
+                            };
+                            let NodeData::Text(text) = engine.doc.data(node) else {
+                                return false;
+                            };
+                            if k.text_id != node
+                                || k.text != *text
+                                || k.text_style != *style
+                                || k.greek != greek_uppercase(engine.doc, node, style)
+                            {
+                                return false;
+                            }
+                            hold_key(k, style);
+                        }
+                        if let Some(leaf) = block.own {
+                            hold_current(entries, leaf, l);
+                        }
+                        true
                     })
                     .is_some()
                 }) && keys.next().is_none()
+                    && counts.next().is_none()
             }
         {
             e.used = true;
@@ -890,7 +1013,7 @@ pub(crate) fn container<'b, T: TextSystem>(
                     collapsed_through: e.collapsed_through,
                     abs: vec![],
                 });
-                let leaves = e.leaves.len() as u64;
+                let leaves = e.own;
                 let mut nested = Vec::new();
                 keep_below(entries, &hit.layout, &mut nested);
                 for n in nested {
@@ -939,25 +1062,43 @@ pub(crate) fn container<'b, T: TextSystem>(
     if let Some(old) = store.containers.remove(&id) {
         store.bytes -= old.bytes;
     }
-    if store.containers.len() < MAX_CONTAINERS && result.abs.is_empty() {
+    if store.containers.len() < MAX_CONTAINERS && result.abs.is_empty() && !too_many_boxes(b) {
         let mut leaves = Vec::new();
-        let boxes = walk(engine, b, &mut result.layout, |leaf, _| {
-            let NodeData::Text(text) = engine.doc.data(leaf.text_id) else {
+        let mut blocks = Vec::new();
+        let mut own = 0;
+        let mut text_blocks = 0usize;
+        let boxes = walk(engine, b, &mut result.layout, |block, l| {
+            let start = leaves.len();
+            for item in block.items {
+                let Some((node, style)) = text_item(item) else {
+                    return false;
+                };
+                let NodeData::Text(text) = engine.doc.data(node) else {
+                    return false;
+                };
+                if text.len() > MAX_TEXT || leaves.len() >= MAX_CONTAINER_TEXTS {
+                    return false;
+                }
+                leaves.push(LeafKey {
+                    text_id: node,
+                    text: text.clone(),
+                    text_style: style.clone(),
+                    greek: greek_uppercase(engine.doc, node, style),
+                });
+            }
+            let (Ok(count), Some(bytes)) = (
+                u32::try_from(block.items.len()),
+                text_block_cost(l, block.own.is_some(), &leaves[start..]),
+            ) else {
                 return false;
             };
-            if text.len() > MAX_TEXT {
-                return false;
-            }
-            leaves.push(LeafKey {
-                text_id: leaf.text_id,
-                text: text.clone(),
-                text_style: leaf.text_style.clone(),
-                greek: greek_uppercase(engine.doc, leaf.text_id, leaf.text_style),
-            });
+            blocks.push(count);
+            own += u64::from(block.own.is_some());
+            text_blocks = text_blocks.saturating_add(bytes);
             true
         });
         if let Some(boxes) = boxes
-            && let Some(bytes) = container_cost(&result.layout, &leaves, boxes)
+            && let Some(bytes) = container_cost(boxes, text_blocks)
             && bytes <= MAX_BYTES - store.bytes
         {
             adopt(&mut store.entries, &mut result.layout);
@@ -977,6 +1118,8 @@ pub(crate) fn container<'b, T: TextSystem>(
                         None,
                     ],
                     leaves,
+                    blocks,
+                    own,
                     margin_out: result.margin_out,
                     collapsed_through: result.collapsed_through,
                     work,
