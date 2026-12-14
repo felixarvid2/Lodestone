@@ -928,6 +928,62 @@ pages and the hello fixture (44 PNGs, `--png` and `--full-page --png`) render by
 `lode-fuzz relayout --iterations 3000` passes for seeds 1, 2, 3, 7 and 11, and with debug
 assertions (the box comparison on) 300 iterations for seeds 1 and 7.
 
+**Inline boxes in text blocks laid out in place (2026-12-14).** A text block laid out in place
+in a reused container may now also hold the inline boxes of elements (`Open` and `Close` items:
+`code` with a background, `a` or `span` with padding, a border, a horizontal margin, an outline,
+`vertical-align` or a relative offset), and its text items may carry text decorations (a link's
+underline). A block whose only text item is underlined is not laid out in its own frame (that
+path still refuses decorations), so it is laid out in place as before and is now accepted as
+such. The styles of these items may hold text decorations (at most `MAX_TEXT_DECORATIONS`) and
+the one `none` image layer that the `background` shorthand gives. Box and own-frame text block
+styles are unchanged. The container entry keys every item in order with its kind. Text items
+are keyed as before. An `Open` item is keyed by its element, its style and the opacity of the
+inline elements around it; a `Close` item by its position. The item cap (1024 per entry) now
+counts all items. Inline layout reads one more input for inline boxes: the inline box fragment
+budget of the pass (`MAX_INLINE_BOX_FRAGMENTS`). An entry records how many fragments its layout
+created and is stored only if the pass still had budget left at the end, so no box went without
+its fragments. A hit needs at least that many fragments left and takes them. The memory charge
+of an entry now counts each style allocation once (the text items of one element, and equal
+elements with shared styles, hold the same allocations); without that, a section of the mixed
+page was charged 413 KB and only 77 of its 100 sections fitted in the 32 MiB cap. Still refused:
+out-of-flow markers, first-line items, atomic inlines, `<br>`, generated text, emphasis marks,
+text shadows, floats and anonymous blocks. Full layouts do not change.
+Same callgrind command (`LODE_MEASURE_PASSES=4`, the 12 measured passes), base e534461 (this
+container): `measure_one_edit_in_a_mixed_inline_page` 1 343.5 to 216.7 million instructions
+(minus 83.9 percent; blocks laid out over the 4 measured passes of each case 4008 to 48, 4006 to
+46 for insert/remove); `measure_one_edit_in_a_page_with_inline_elements` 139.3 to 140.2 million
+(plus 0.7 percent) and `measure_one_edit_in_a_nested_page` 57.76 to 58.48 million (plus 1.3
+percent). Those two pages lay out nothing new; the profile moves cost between
+`block_cache::single_text`, `Store::relative_lines` and `coords::convert` (inlining) and adds a
+little to the container lookup. `text_blocks_with_inline_boxes_are_reused_in_place` checks each
+property of a `code` box that its layout reads (left and top padding, border, margin,
+background, `vertical-align`, a relative offset, an outline), text in the box, a nested box,
+links with and without an underline (and an underlined heading of one text item), and refusals
+(a box whose style holds a list, an `inline-block`, a `<br>`).
+`inline_box_keys_hold_the_element_its_opacity_and_its_end` swaps the element of a box (equal
+style, same text node), changes the opacity of a span without a box around an empty box, moves a
+text across the end of a box (same texts, styles and item count) and gives the empty box a
+style with a list. `reused_inline_boxes_take_the_fragment_budget_of_a_fresh_layout` uses
+nested boxes over many lines to leave three, then one, then ten fragments for a section of two
+boxes followed by a paragraph of two more. Every pass is compared with an uncached layout.
+Mutations (`cargo test -p lode-layout --lib block_reuse`): removing the check of the `Open`
+item's element, opacity or style, the item kind match (any mismatch accepted), the budget
+check on a hit, taking the budget on a hit, storing only when the budget lasted, the list check
+of an `Open` style, the list check of a text style, the fallback of a single underlined text
+item to a block laid out in place, the item cap or the text cap makes a test fail. Kept as
+guards (no test fails without them): the out-of-flow marker and first-line checks of an `Open`
+item and the nesting checks (a block with out-of-flow children or a first line is refused by the
+box conditions, and box generation splits an inline element only around a block, into
+anonymous blocks, which are refused), the list
+check of the style a text style was derived from (a `display: contents` parent, as for the
+blocks laid out in their own frame), the refusal of atomic inlines, emphasis marks and shadows
+on the lines (atomic inlines and shadows are refused with the items and styles; emphasis marks
+only cost memory), the budget checks of a container entry stored again at another position, and
+the memory charge of each style allocation once. The relayout fuzz styles include inline boxes
+(`.pad`, `.rel` and `[title]` on `span`, `b` and `em`). The 21 demo pages and the hello fixture
+(44 PNGs, `--png` and `--full-page --png`) render byte-identically to base e534461;
+`lode-fuzz relayout --iterations 3000` passes with 0 failures for seeds 1, 2, 3, 7 and 11.
+
 ## Commands
 
 ```sh
