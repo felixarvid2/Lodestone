@@ -1342,6 +1342,20 @@ pub enum ImageRendering {
     CrispEdges,
 }
 
+/// `image-orientation` (CSS Images 3 §5.2): whether a content image's EXIF orientation is
+/// applied. `from-image` (the initial value) shows the image upright, with the intrinsic size of
+/// the upright image; `none` ignores the EXIF orientation, so the page gets the pixels and the
+/// intrinsic size as stored in the file (a 90° or 270° orientation swaps them). The deprecated
+/// `<angle> || flip` forms are invalid: they applied to content images only, so a declaration
+/// with one is invalid. Background images are not affected (the spec applies the property to
+/// content images only); the engine keeps showing the oriented pixels for them.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum ImageOrientation {
+    #[default]
+    FromImage,
+    None,
+}
+
 /// `pointer-events` (CSS UI 4 / SVG 2, HTML boxes only): `none` makes the element and its
 /// painted fragments transparent to hit testing and pointer input; the pointer reaches whatever
 /// is painted below. Inherited, so a descendant can switch back to `auto`. The other SVG keywords
@@ -2599,6 +2613,9 @@ pub struct ComputedStyle {
     pub object_position: GradientPoint,
     /// `image-rendering` (inherited).
     pub image_rendering: ImageRendering,
+    /// `image-orientation` (inherited): whether a content image's EXIF orientation is applied;
+    /// `from-image` is the initial value.
+    pub image_orientation: ImageOrientation,
     /// `aspect-ratio` (CSS Box Sizing 4 §7) as width / height, `None` for `auto` and for the
     /// degenerate `0 / 0` (not inherited). `auto && <ratio>` is stored as `<ratio>` and
     /// [`Self::aspect_ratio_auto`].
@@ -2811,6 +2828,7 @@ impl Default for ComputedStyle {
             object_fit: ObjectFit::Fill,
             object_position: GradientPoint::CENTER,
             image_rendering: ImageRendering::Auto,
+            image_orientation: ImageOrientation::FromImage,
             content: None,
             counter_reset: Vec::new(),
             counter_increment: Vec::new(),
@@ -2923,6 +2941,7 @@ impl ComputedStyle {
             text_wrap_style: parent.text_wrap_style,
             visibility: parent.visibility,
             image_rendering: parent.image_rendering,
+            image_orientation: parent.image_orientation,
             pointer_events: parent.pointer_events,
             cursor: parent.cursor,
             user_select: parent.user_select,

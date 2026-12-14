@@ -1267,6 +1267,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     in the content box, which clips it (also with `border-radius`). `image-rendering: auto |
     smooth | high-quality | pixelated | crisp-edges` (inherited; `crisp-edges` is drawn like
     `pixelated`, nearest neighbour).
+  - `image-orientation: from-image | none` (inherited, CSS Images 3 §5.2; `from-image` is the
+    initial value): `from-image` applies the JPEG EXIF orientation, so the pixels and the
+    intrinsic size are those of the upright image; `none` shows the pixels and the intrinsic
+    size as stored in the file, so a 90° or 270° orientation gives the transposed natural size.
+    The deprecated `<angle> || flip` forms are invalid. The stored pixels are permuted back on
+    the first use and kept once per decoded image (one buffer at most, not one per element).
+    Background images are not affected (the property applies to content images only); they keep
+    showing the oriented pixels (not checked against other browsers).
   - Images added or changed by a DOM mutation (`View::mutate`): the rendering update resolves and
     loads a newly inserted or changed `<img src>` with the same policy, the same page-wide caps
     and the per-page URL map (a known URL is reused), drops the entry of a removed node or of an
@@ -1278,9 +1286,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     no canvas, so there is no tainting to observe beyond the failure.
   - Every `<img src>` loads, also under `display: none` and with `loading="lazy"` (loading is
     synchronous, there is nothing to defer to).
-  - Not supported: `usemap`, EXIF-independent
-    `image-orientation` (the EXIF orientation is always applied), the size keywords (`min-content`
-    ...) on an image.
+  - Not supported: `usemap` and the size keywords (`min-content`, ...) on an image.
   - `<iframe>` (`lodestone::frames`, parts 1 to 3i, **Implemented, partial**): a replaced box
     (`ControlMark::Frame`, `display: inline` is atomic inline) with the natural size 300 x 150
     px and no natural ratio (a lone `width` leaves the height 150), the UA border `2px inset`,

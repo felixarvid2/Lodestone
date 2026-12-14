@@ -19,16 +19,18 @@
 //! - An animated GIF decodes to its first frame only (documented deviation: there is no
 //!   animation clock yet).
 //! - EXIF orientation is applied (the browser default, `image-orientation: from-image`), so the
-//!   decoded size is that of the upright image.
+//!   decoded size is that of the upright image. [`DecodedImage::stored`] gives the pixels as
+//!   stored in the file (for `image-orientation: none`), permuted back on first use and kept
+//!   once; it allocates at most one more buffer of the image's size.
 //! - Colour: the pixels are taken as sRGB. Embedded ICC profiles and gamma chunks are ignored;
 //!   16-bit and float samples are reduced to 8 bits.
 //! - The result is premultiplied (rounded), as tiny-skia expects.
 
 use std::fmt;
 use std::io::Cursor;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use image::metadata::Orientation;
+use image::metadata::Orientation as ExifOrientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 
 /// Limits for one [`decode`] call.
@@ -62,12 +64,107 @@ impl Default for ImageLimits {
     }
 }
 
-/// A decoded image: `width * height` pixels, row-major, 4 bytes each, premultiplied RGBA8.
-#[derive(Clone, PartialEq, Eq)]
+/// A JPEG EXIF orientation (EXIF 2.32 §4.6.4, the orientation tag 0x0112): the transform from
+/// the pixels as stored in the file to the upright image. The values and the transform are those
+/// of the decoder (`image`'s `Orientation`): `Rotate90FlipH` is a 90° clockwise rotation followed
+/// by a horizontal flip, `FlipVertical` a vertical flip, and so on.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Orientation {
+    #[default]
+    NoTransforms,
+    Rotate90,
+    Rotate180,
+    Rotate270,
+    FlipHorizontal,
+    FlipVertical,
+    Rotate90FlipH,
+    Rotate270FlipH,
+}
+
+impl Orientation {
+    fn from_exif(o: ExifOrientation) -> Orientation {
+        match o {
+            ExifOrientation::NoTransforms => Orientation::NoTransforms,
+            ExifOrientation::Rotate90 => Orientation::Rotate90,
+            ExifOrientation::Rotate180 => Orientation::Rotate180,
+            ExifOrientation::Rotate270 => Orientation::Rotate270,
+            ExifOrientation::FlipHorizontal => Orientation::FlipHorizontal,
+            ExifOrientation::FlipVertical => Orientation::FlipVertical,
+            ExifOrientation::Rotate90FlipH => Orientation::Rotate90FlipH,
+            ExifOrientation::Rotate270FlipH => Orientation::Rotate270FlipH,
+        }
+    }
+
+    /// The transform as a horizontal flip first and then `turns` clockwise quarter turns (the
+    /// order the decoder applies it in).
+    fn steps(self) -> (bool, u8) {
+        match self {
+            Orientation::NoTransforms => (false, 0),
+            Orientation::Rotate90 => (false, 1),
+            Orientation::Rotate180 => (false, 2),
+            Orientation::Rotate270 => (false, 3),
+            Orientation::FlipHorizontal => (true, 0),
+            Orientation::FlipVertical => (true, 2),
+            Orientation::Rotate90FlipH => (true, 3),
+            Orientation::Rotate270FlipH => (true, 1),
+        }
+    }
+
+    /// Whether the transform swaps the width and the height (a quarter turn).
+    pub fn swaps_axes(self) -> bool {
+        self.steps().1 % 2 == 1
+    }
+
+    /// The transform that undoes `self` (the same as `self` for a flip or a half turn).
+    fn inverse(self) -> Orientation {
+        match self {
+            Orientation::Rotate90 => Orientation::Rotate270,
+            Orientation::Rotate270 => Orientation::Rotate90,
+            other => other,
+        }
+    }
+}
+
+/// `src` (`w` x `h`, premultiplied RGBA8) with `orientation` applied, and the new size; `None`
+/// unless the length is exactly `w * h * 4` and both sides are positive.
+fn transform(orientation: Orientation, src: &[u8], w: u32, h: u32) -> Option<(Vec<u8>, u32, u32)> {
+    let (flip, turns) = orientation.steps();
+    let (dw, dh) = if orientation.swaps_axes() {
+        (h, w)
+    } else {
+        (w, h)
+    };
+    if w == 0 || h == 0 || u64::from(w) * u64::from(h) * 4 != src.len() as u64 {
+        return None;
+    }
+    let mut dst = vec![0u8; src.len()];
+    for y in 0..h {
+        for x in 0..w {
+            let x1 = if flip { w - 1 - x } else { x };
+            let (x2, y2) = match turns {
+                0 => (x1, y),
+                1 => (h - 1 - y, x1),
+                2 => (w - 1 - x1, h - 1 - y),
+                _ => (y, w - 1 - x1),
+            };
+            let s = ((y * w + x) * 4) as usize;
+            let d = ((y2 * dw + x2) * 4) as usize;
+            dst[d..d + 4].copy_from_slice(&src[s..s + 4]);
+        }
+    }
+    Some((dst, dw, dh))
+}
+
+/// A decoded image: `width * height` pixels, row-major, 4 bytes each, premultiplied RGBA8, with
+/// the EXIF orientation that [`decode`] applied.
+#[derive(Clone)]
 pub struct DecodedImage {
     width: u32,
     height: u32,
     rgba: Vec<u8>,
+    orientation: Orientation,
+    /// The pixels as stored in the file, computed on first use (see [`Self::stored`]).
+    stored: OnceLock<Option<Arc<DecodedImage>>>,
 }
 
 impl fmt::Debug for DecodedImage {
@@ -76,26 +173,104 @@ impl fmt::Debug for DecodedImage {
     }
 }
 
+/// Two images are equal when their upright pixels and the recorded orientation are equal; the
+/// cache of the stored pixels does not take part.
+impl PartialEq for DecodedImage {
+    fn eq(&self, other: &Self) -> bool {
+        self.width == other.width
+            && self.height == other.height
+            && self.orientation == other.orientation
+            && self.rgba == other.rgba
+    }
+}
+
+impl Eq for DecodedImage {}
+
 impl DecodedImage {
-    /// Builds an image from premultiplied RGBA8 `rgba`; `None` unless its length is exactly
-    /// `width * height * 4` and both sides are positive.
+    /// Builds an image from premultiplied RGBA8 `rgba` (as displayed upright); `None` unless its
+    /// length is exactly `width * height * 4` and both sides are positive.
     pub fn from_premultiplied(width: u32, height: u32, rgba: Vec<u8>) -> Option<DecodedImage> {
+        Self::with_pixels(width, height, rgba, Orientation::NoTransforms)
+    }
+
+    /// Builds an image from the premultiplied RGBA8 pixels as stored in the file and the EXIF
+    /// `orientation` that makes them upright. The result is the upright image (so the width and
+    /// the height are swapped by a quarter turn) and records `orientation`; [`Self::stored`]
+    /// gives the pixels back. `None` unless the length is exactly `width * height * 4` and both
+    /// sides are positive.
+    pub fn from_stored(
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+        orientation: Orientation,
+    ) -> Option<DecodedImage> {
+        // Without a transform the stored pixels are the upright ones: no copy.
+        let (upright, w, h) = if orientation == Orientation::NoTransforms {
+            (rgba, width, height)
+        } else {
+            transform(orientation, &rgba, width, height)?
+        };
+        Self::with_pixels(w, h, upright, orientation)
+    }
+
+    fn with_pixels(
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+        orientation: Orientation,
+    ) -> Option<DecodedImage> {
         let len = u64::from(width) * u64::from(height) * 4;
         (width > 0 && height > 0 && len == rgba.len() as u64).then_some(DecodedImage {
             width,
             height,
             rgba,
+            orientation,
+            stored: OnceLock::new(),
         })
     }
+
     pub fn width(&self) -> u32 {
         self.width
     }
     pub fn height(&self) -> u32 {
         self.height
     }
-    /// The premultiplied RGBA8 pixels.
+    /// The premultiplied RGBA8 pixels, upright (the EXIF orientation applied).
     pub fn rgba(&self) -> &[u8] {
         &self.rgba
+    }
+    /// The EXIF orientation that [`decode`] applied: `NoTransforms` when there was none.
+    pub fn orientation(&self) -> Orientation {
+        self.orientation
+    }
+    /// The size of the image as stored in the file (the EXIF orientation unapplied): the size
+    /// that `image-orientation: none` gives it. The upright size otherwise.
+    pub fn stored_size(&self) -> (u32, u32) {
+        if self.orientation.swaps_axes() {
+            (self.height, self.width)
+        } else {
+            (self.width, self.height)
+        }
+    }
+    /// The image as stored in the file (the EXIF orientation unapplied), for
+    /// `image-orientation: none`; `None` when the pixels are already the stored ones (no
+    /// orientation), so there is nothing to keep. Computed on the first call and kept (`Arc`
+    /// shared), at most one buffer of the image's size.
+    pub fn stored(&self) -> Option<Arc<DecodedImage>> {
+        self.stored
+            .get_or_init(|| {
+                if self.orientation == Orientation::NoTransforms {
+                    return None;
+                }
+                let (rgba, w, h) = transform(
+                    self.orientation.inverse(),
+                    &self.rgba,
+                    self.width,
+                    self.height,
+                )?;
+                Self::with_pixels(w, h, rgba, Orientation::NoTransforms).map(Arc::new)
+            })
+            .clone()
     }
     /// Memory the pixels take, bytes (what counts against a per-page decoded-image budget).
     pub fn byte_len(&self) -> u64 {
@@ -145,7 +320,7 @@ impl std::error::Error for ImageError {}
 /// size of the upright image.
 struct Opened<D> {
     decoder: D,
-    orientation: Orientation,
+    orientation: ExifOrientation,
     size: (u32, u32),
 }
 
@@ -163,10 +338,13 @@ pub fn decode(bytes: &[u8], limits: &ImageLimits) -> Result<DecodedImage, ImageE
         orientation,
         ..
     } = open(bytes, limits)?;
-    let mut img = DynamicImage::from_decoder(decoder).map_err(|e| map_error(e, bytes))?;
-    img.apply_orientation(orientation);
-    let (width, height) = (img.width(), img.height());
-    if width == 0 || height == 0 {
+    let img = DynamicImage::from_decoder(decoder).map_err(|e| map_error(e, bytes))?;
+    // The pixels as stored in the file, premultiplied, and then the orientation applied. The
+    // per-pixel premultiplication commutes with the pixel permutation, so this is the same
+    // upright image as applying the orientation first. Keeping the order this way means the
+    // stored pixels that `stored` gives back are the premultiplied ones.
+    let (w, h) = (img.width(), img.height());
+    if w == 0 || h == 0 {
         return Err(ImageError::Empty);
     }
     let mut rgba = img.into_rgba8().into_raw();
@@ -178,10 +356,18 @@ pub fn decode(bytes: &[u8], limits: &ImageLimits) -> Result<DecodedImage, ImageE
             }
         }
     }
+    let orientation = Orientation::from_exif(orientation);
+    let (rgba, width, height) = if orientation == Orientation::NoTransforms {
+        (rgba, w, h)
+    } else {
+        transform(orientation, &rgba, w, h).ok_or(ImageError::Empty)?
+    };
     Ok(DecodedImage {
         width,
         height,
         rgba,
+        orientation,
+        stored: OnceLock::new(),
     })
 }
 
@@ -232,13 +418,15 @@ fn open<'a>(
             height: h,
         });
     }
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(ExifOrientation::NoTransforms);
     let swaps = matches!(
         orientation,
-        Orientation::Rotate90
-            | Orientation::Rotate90FlipH
-            | Orientation::Rotate270
-            | Orientation::Rotate270FlipH
+        ExifOrientation::Rotate90
+            | ExifOrientation::Rotate90FlipH
+            | ExifOrientation::Rotate270
+            | ExifOrientation::Rotate270FlipH
     );
     Ok(Opened {
         decoder,

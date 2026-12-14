@@ -36,6 +36,82 @@ fn size_of(b: &LayoutBox) -> (f32, f32) {
     (b.dimensions.content.width, b.dimensions.content.height)
 }
 
+/// Lays out an inline `<img>` showing `image` with `style`; returns the box of the `img`.
+fn image_box(image: Arc<DecodedImage>, f: impl FnOnce(&mut ComputedStyle)) -> LayoutBox {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, Some(400.0));
+    let mut s = inline();
+    f(&mut s);
+    let img = d.el(p, "img", s);
+    let mut images = ImageMap::new();
+    images.insert(img, crate::ImageEntry::loaded(image, 1.0));
+    let t = layout_images(&d.doc, &d.styles, &FakeText, VIEWPORT, None, &images);
+    get_any(&t, img).clone()
+}
+
+/// A 4 x 2 image as stored in the file, with the EXIF orientation 6 (a 90° clockwise turn),
+/// so it is upright at 2 x 4. The stored left half is red and the right half blue.
+fn rotated_image() -> Arc<DecodedImage> {
+    let mut px = Vec::new();
+    for _ in 0..2 {
+        for x in 0..4 {
+            px.extend_from_slice(if x < 2 {
+                &[255, 0, 0, 255]
+            } else {
+                &[0, 0, 255, 255]
+            });
+        }
+    }
+    Arc::new(DecodedImage::from_stored(4, 2, px, lode_image::Orientation::Rotate90).unwrap())
+}
+
+#[test]
+fn image_orientation_none_uses_the_pixels_and_size_as_stored() {
+    let image = rotated_image();
+    // `from-image` is the initial value: the upright image, 2 x 4.
+    let b = image_box(Arc::clone(&image), |_| {});
+    assert_eq!(size_of(&b), (2.0, 4.0));
+    let shown = b.replaced.as_ref().and_then(|r| r.image.clone()).unwrap();
+    assert!(Arc::ptr_eq(&shown, &image));
+    // A lone width takes the upright ratio.
+    let b = image_box(Arc::clone(&image), |s| s.width = LPA::Px(8.0));
+    assert_eq!(size_of(&b), (8.0, 16.0));
+    // `none`: the file's pixels and size, 4 x 2, and the stored ratio.
+    let b = image_box(Arc::clone(&image), |s| {
+        s.image_orientation = lode_css::ImageOrientation::None;
+    });
+    assert_eq!(size_of(&b), (4.0, 2.0));
+    let shown = b.replaced.as_ref().and_then(|r| r.image.clone()).unwrap();
+    assert!(!Arc::ptr_eq(&shown, &image));
+    assert_eq!((shown.width(), shown.height()), (4, 2));
+    assert_eq!(&shown.rgba()[..4], &[255, 0, 0, 255]);
+    let b = image_box(Arc::clone(&image), |s| {
+        s.image_orientation = lode_css::ImageOrientation::None;
+        s.width = LPA::Px(8.0);
+    });
+    assert_eq!(size_of(&b), (8.0, 4.0));
+    // The stored image is made once and shared by every box that uses it.
+    let b = image_box(image, |s| {
+        s.image_orientation = lode_css::ImageOrientation::None;
+    });
+    let again = b.replaced.as_ref().and_then(|r| r.image.clone()).unwrap();
+    assert!(Arc::ptr_eq(&again, &shown));
+}
+
+#[test]
+fn image_orientation_none_keeps_an_image_without_an_exif_orientation() {
+    // With no EXIF orientation the stored pixels are the decoded ones: `none` shows them and
+    // does not make the image broken.
+    let image = image(3, 2);
+    let b = image_box(Arc::clone(&image), |s| {
+        s.image_orientation = lode_css::ImageOrientation::None;
+    });
+    assert_eq!(size_of(&b), (3.0, 2.0));
+    let shown = b.replaced.as_ref().and_then(|r| r.image.clone()).unwrap();
+    assert!(Arc::ptr_eq(&shown, &image));
+}
+
 #[test]
 fn natural_size_is_the_default() {
     let b = img_box(Some((30, 20)), |_| {});
