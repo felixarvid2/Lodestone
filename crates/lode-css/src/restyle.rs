@@ -251,6 +251,19 @@ impl Plan<'_> {
     }
 }
 
+/// Whether `node` or an ancestor takes its direction from the text below it (`dir=auto`,
+/// `<bdi>`).
+fn under_auto_direction(doc: &Document, node: NodeId) -> bool {
+    let mut cur = Some(node);
+    while let Some(a) = cur {
+        if doc.element(a).is_some_and(crate::bidi::is_auto) {
+            return true;
+        }
+        cur = doc.get(a).and_then(|n| n.parent());
+    }
+    false
+}
+
 /// Whether `node` is in the document tree.
 fn connected(doc: &Document, node: NodeId) -> bool {
     let mut cur = node;
@@ -298,7 +311,22 @@ pub fn restyle_with_fonts(
     }
     let vp = crate::cascade::sane_viewport(viewport);
     let inc = styled.inc()?.clone();
-    if !inc.ok || inc.vp != vp {
+    if inc.vp != vp {
+        return None;
+    }
+    // A text edit that no style reads changes no style, also in a document whose styles this
+    // cannot recompute: decided before giving up below, so that the caller does not restyle
+    // everything for it (`None` means it must, even for a text edit, as one under `dir=auto`
+    // changes that element's direction).
+    if !inc.features.text
+        && roots
+            .iter()
+            .all(|r| r.text && r.attrs.is_empty() && !r.state && !r.subtree)
+        && !roots.iter().any(|r| under_auto_direction(doc, r.node))
+    {
+        return Some(RestyleOutcome::default());
+    }
+    if !inc.ok {
         return None;
     }
     let features = &inc.features;

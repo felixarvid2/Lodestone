@@ -482,7 +482,7 @@ pub fn fuzz_relayout(data: &[u8]) {
 }
 
 /// The texts, `style` attributes and widths the edits of [`fuzz_relayout`] choose from.
-const RELAYOUT_STYLES: [&str; 14] = [
+const RELAYOUT_STYLES: [&str; 26] = [
     "",
     "text-transform:uppercase",
     "text-transform:capitalize",
@@ -497,9 +497,22 @@ const RELAYOUT_STYLES: [&str; 14] = [
     "font-size:13px",
     "letter-spacing:2px",
     "word-spacing:-1px;text-align:right",
+    "display:flex",
+    "display:grid;grid-template-columns:1fr 1fr",
+    "display:table-cell",
+    "display:inline-block",
+    "display:none",
+    "position:absolute;right:0",
+    "column-count:2",
+    "list-style:decimal inside",
+    "counter-reset:n 5",
+    "white-space:pre-wrap;text-indent:-3px",
+    "overflow:hidden;height:9px",
+    "line-height:0",
 ];
-const RELAYOUT_TAGS: [&str; 10] = [
-    "p", "div", "span", "section", "article", "b", "em", "li", "ul", "body",
+const RELAYOUT_TAGS: [&str; 15] = [
+    "p", "div", "span", "section", "article", "b", "em", "li", "ul", "body", "ol", "table", "td",
+    "tr", "html",
 ];
 
 /// [`fuzz_relayout`]; returns the number of text blocks the cache reused, so that a test can
@@ -569,7 +582,7 @@ pub fn relayout_run(data: &[u8]) -> u64 {
                 }
                 let (tag, i, el) = *rng.pick(&els);
                 let name = format!("{tag}[{i}]");
-                match rng.below(12) {
+                match rng.below(15) {
                     0 | 1 => {
                         let class = generate::relayout_class(&mut rng);
                         d.set_attribute(el, "class", &class);
@@ -602,7 +615,7 @@ pub fn relayout_run(data: &[u8]) -> u64 {
                     }
                     8 => {
                         // A new paragraph or inline, at any position.
-                        let new_tag = *rng.pick(&["p", "p", "span", "div"]);
+                        let new_tag = *rng.pick(&["p", "p", "span", "div", "li", "td"]);
                         let fresh = d.create_element(new_tag);
                         let class = generate::relayout_class(&mut rng);
                         if !class.is_empty() {
@@ -620,7 +633,7 @@ pub fn relayout_run(data: &[u8]) -> u64 {
                         }
                     }
                     9 => {
-                        if tag != "body" {
+                        if tag != "body" && tag != "html" {
                             d.detach(el);
                             ops.push(format!("{name}: remove"));
                         }
@@ -632,6 +645,46 @@ pub fn relayout_run(data: &[u8]) -> u64 {
                         let at = rng.below(kids.len() as u32 + 1) as usize;
                         if d.insert_before(parent, el, kids.get(at).copied()) {
                             ops.push(format!("{name}: move into {ptag}[{pi}] at {at}"));
+                        }
+                    }
+                    12 => {
+                        // Attributes that sibling, child and attribute selectors match on
+                        // (`#a + *`, `[data-k] p`), and `dir`, which `dir=auto` resolves from
+                        // the text.
+                        let attr = *rng.pick(&["id", "data-k", "dir"]);
+                        let values: &[&str] = if attr == "dir" {
+                            &["auto", "rtl", "ltr"]
+                        } else {
+                            &["a", "b"]
+                        };
+                        if rng.chance(25) {
+                            d.remove_attribute(el, attr);
+                            ops.push(format!("{name}: remove {attr}"));
+                        } else {
+                            let v = *rng.pick(values);
+                            d.set_attribute(el, attr, v);
+                            ops.push(format!("{name}.{attr} = {v:?}"));
+                        }
+                    }
+                    13 => {
+                        // Attributes that layout reads directly or that map to styles (table
+                        // spans, list numbering, `hidden`, alignment and width hints).
+                        let (attr, value) = *rng.pick(&[
+                            ("colspan", "2"),
+                            ("rowspan", "2"),
+                            ("start", "5"),
+                            ("value", "3"),
+                            ("reversed", ""),
+                            ("hidden", ""),
+                            ("align", "center"),
+                            ("width", "40"),
+                        ]);
+                        if rng.chance(30) {
+                            d.remove_attribute(el, attr);
+                            ops.push(format!("{name}: remove {attr}"));
+                        } else {
+                            d.set_attribute(el, attr, value);
+                            ops.push(format!("{name}.{attr} = {value:?}"));
                         }
                     }
                     _ => {
@@ -702,6 +755,53 @@ mod tests {
         // The differential check proves nothing unless cached blocks are reused.
         let reused: u64 = (0..40u8).map(|i| relayout_run(&[i, 7])).sum();
         assert!(reused > 100, "only {reused} reused text blocks");
+    }
+
+    #[test]
+    fn relayout_sheets_parse_without_dropping_rules() {
+        // A rule the parser drops tests nothing, silently.
+        for css in [
+            generate::RELAYOUT_CSS,
+            generate::RELAYOUT_HAS_CSS,
+            generate::RELAYOUT_COMBINATOR_CSS,
+            ".fln::first-line { letter-spacing: 2px }",
+        ] {
+            let sheet = lode_css::parse_stylesheet(css, lode_css::Origin::Author);
+            assert_eq!(sheet.diagnostics(), &[] as &[String], "{css}");
+        }
+    }
+
+    #[test]
+    fn a_class_edit_in_a_relayout_document_restyles_incrementally() {
+        // The sheets must leave the incremental restyle on, or the target compares a full
+        // restyle with itself.
+        for extra in [
+            "",
+            generate::RELAYOUT_HAS_CSS,
+            generate::RELAYOUT_COMBINATOR_CSS,
+        ] {
+            let html = format!(
+                "<style>{}{extra}</style><div><p class=up>hello</p><p>world <b>x</b></p></div>",
+                generate::RELAYOUT_CSS
+            );
+            let mut view = Engine::new(EngineConfig::default()).create_view(
+                ViewConfig {
+                    width: 300,
+                    height: 150,
+                    scale_factor: 1.0,
+                },
+                Box::new(AllowAll),
+            );
+            view.load_html(&html, Url::parse("https://fuzz.test/").expect("static url"));
+            let before = view.debug_counters().restyles;
+            view.mutate(|d| {
+                let p = d.elements_by_tag("p")[0];
+                d.set_attribute(p, "class", "cap");
+            });
+            view.pump(std::time::Instant::now());
+            view.debug_check_incremental_layout().unwrap();
+            assert_eq!(view.debug_counters().restyles, before, "{extra}");
+        }
     }
 
     #[test]

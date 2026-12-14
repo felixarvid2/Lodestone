@@ -1979,9 +1979,10 @@ impl View {
     /// of a layout from scratch of the same document and styles, bit for bit. Call it after a
     /// `pump()`, `render()` or `resize()`; edits that were not flushed yet are an error.
     ///
-    /// The display list is compared with a plain [`lode_paint::build_display_list`]: a page
-    /// that is scrolled, has sticky boxes, scrollbars, a caret, a selection, find marks, frames
-    /// or background images paints more than that and reports a difference.
+    /// The display list is compared with a plain [`lode_paint::build_display_list`] of the
+    /// layout from scratch with its sticky boxes moved for the view's scroll position, as the
+    /// page paints them: a page with scrolled containers, scrollbars, a caret, a selection, find
+    /// marks, frames or background images paints more than that and reports a difference.
     #[doc(hidden)]
     pub fn debug_check_incremental_layout(&self) -> Result<(), String> {
         let Some(page) = self.page.as_ref() else {
@@ -2023,13 +2024,22 @@ impl View {
                 first_debug_difference(&page.layout, &expected)
             ));
         }
-        if page.display_list != lode_paint::build_display_list(&expected) {
+        // Sticky offsets depend on the scroll position, not on the layout: the page applies
+        // them to a copy of its tree before painting (see `Page::rebuild_paint`).
+        let painted = if lode_layout::has_sticky(&expected) {
+            let at = lode_layout::Point {
+                x: 0.0,
+                y: self.scroll_y,
+            };
+            lode_layout::apply_sticky(&expected, at)
+        } else {
+            expected
+        };
+        let from_scratch = lode_paint::build_display_list(&painted);
+        if page.display_list != from_scratch {
             return Err(format!(
                 "the kept display list differs from one built from scratch: {}",
-                first_debug_difference(
-                    &page.display_list,
-                    &lode_paint::build_display_list(&expected)
-                )
+                first_debug_difference(&page.display_list, &from_scratch)
             ));
         }
         Ok(())
@@ -3727,9 +3737,13 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     };
     // Whether the whole document is restyled (and laid out) or only laid out again.
     let mut full = match &outcome {
-        // Container queries restyle against the sizes of the layout before them, so a
-        // layout alone is only enough for a document without any.
-        None => restyle || lode_css::needs_container_pass(&page.document, &sheets),
+        // An incremental restyle that gave up asks for a full one, also for text edits alone
+        // (the text below `dir=auto` sets its direction). Container queries restyle against
+        // the sizes of the layout before them, so a layout alone is only enough for a document
+        // without any.
+        None => {
+            restyle || !roots.is_empty() || lode_css::needs_container_pass(&page.document, &sheets)
+        }
         Some(_) => false,
     };
     if let Some(o) = &outcome {
