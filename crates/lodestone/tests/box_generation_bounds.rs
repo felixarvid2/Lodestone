@@ -1,5 +1,5 @@
 //! End to end, on painted pixels: box generation stays linear on hostile documents (many SVG
-//! `<use>` references), and gives the same boxes as before.
+//! `<use>` references, many `display: run-in` boxes), and gives the same boxes as before.
 
 use std::time::{Duration, Instant};
 
@@ -77,4 +77,39 @@ fn many_dangling_use_references_are_not_quadratic() {
         hostile.rgba,
         render(&use_page(0, "<use href=\"#t\"></use>")).rgba
     );
+}
+
+/// `n` paragraphs, each with an `<i>` before it: a run-in box when `run_in`, otherwise
+/// written inline at the start of the paragraph (what the run-in becomes).
+fn run_in_page(n: usize, run_in: bool) -> String {
+    let mut body = String::new();
+    for k in 0..n {
+        let text = if k % 2 == 0 { "x" } else { "y" };
+        if run_in {
+            body.push_str(&format!("<i>{text}</i><p>a</p>"));
+        } else {
+            body.push_str(&format!("<p><i>{text}</i>a</p>"));
+        }
+    }
+    format!(
+        "<!DOCTYPE html><style>body{{margin:0;font-size:8px}} p{{margin:0}}\
+         i{{display:{};background:red}}</style>{body}",
+        if run_in { "run-in" } else { "inline" }
+    )
+}
+
+#[test]
+fn run_in_boxes_run_into_the_following_block() {
+    let f = render(&run_in_page(4, true));
+    assert!(count(&f, RED) > 0);
+    assert_eq!(f.rgba, render(&run_in_page(4, false)).rgba);
+}
+
+#[test]
+fn many_run_in_boxes_render_like_inline_content() {
+    // The linear-time resolution of many run-ins (see the `box_gen` unit tests) gives the
+    // same boxes as writing each run-in inline at the start of its block.
+    let hostile = render(&run_in_page(2_000, true));
+    assert!(count(&hostile, RED) > 0);
+    assert_eq!(hostile.rgba, render(&run_in_page(2_000, false)).rgba);
 }

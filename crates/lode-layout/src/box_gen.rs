@@ -2041,7 +2041,13 @@ fn group_from(
 /// run-in (the legacy rule in the tests, e.g. `overflow: scroll`), a run-in sequence is not
 /// merged as a whole, and the run-in is inserted before the following block's `::before` content
 /// rather than after it.
+///
+/// A run-in that runs in leaves a placeholder in `children`; the placeholders are all removed
+/// in one pass at the end, so the work is linear in the number of children (removing each
+/// run-in from the middle of the list shifted the rest, which was quadratic).
 fn resolve_run_in(children: &mut Vec<Child>, doc: &Document) {
+    // The indices of the run-ins that ran in, ascending.
+    let mut ran_in = Vec::new();
     let mut i = 0;
     while i < children.len() {
         let run_in = matches!(
@@ -2077,11 +2083,16 @@ fn resolve_run_in(children: &mut Vec<Child>, doc: &Document) {
             i += 1;
             continue;
         }
-        let Child::Block(run_in) = children.remove(i) else {
+        let Some(slot) = children.get_mut(i) else {
+            break;
+        };
+        let taken = std::mem::replace(slot, Child::Inline(InlineItem::Close));
+        ran_in.push(i);
+        let Child::Block(run_in) = taken else {
             i += 1;
             continue;
         };
-        let target_index = j - 1;
+        let target_index = j;
         let BoxContent::Inline(items) = run_in.content else {
             i += 1;
             continue;
@@ -2130,6 +2141,19 @@ fn resolve_run_in(children: &mut Vec<Child>, doc: &Document) {
         }
         i += 1;
     }
+    if ran_in.is_empty() {
+        return;
+    }
+    let mut ran_in = ran_in.into_iter().peekable();
+    let mut index = 0;
+    children.retain(|_| {
+        let keep = ran_in.peek() != Some(&index);
+        if !keep {
+            ran_in.next();
+        }
+        index += 1;
+        keep
+    });
 }
 
 /// Puts the run-in inline items `moved` at the start of `target`'s block content as an
@@ -2597,4 +2621,120 @@ fn order_table_children(boxes: &mut Vec<BoxNode>) {
     boxes.extend(header);
     boxes.extend(groups);
     boxes.extend(footer);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn style(display: Display) -> SharedStyle {
+        SharedStyle::new(ComputedStyle {
+            display,
+            ..ComputedStyle::default()
+        })
+    }
+
+    fn block(style: &SharedStyle, content: BoxContent) -> BoxNode {
+        BoxNode {
+            kind: BoxKind::Block,
+            node: None,
+            order: 0,
+            style: style.clone(),
+            content,
+            first_line: None,
+            extra: None,
+            abs: Vec::new(),
+            inline_relative: None,
+        }
+    }
+
+    /// A run-in box with one inline item, a block with none, and an out-of-flow box.
+    struct Kids {
+        run_in: SharedStyle,
+        block: SharedStyle,
+    }
+
+    impl Kids {
+        fn new() -> Self {
+            Kids {
+                run_in: style(Display::RunIn),
+                block: style(Display::Block),
+            }
+        }
+        fn run_in(&self) -> Child {
+            Child::Block(block(
+                &self.run_in,
+                BoxContent::Inline(vec![InlineItem::LineBreak]),
+            ))
+        }
+        fn block(&self) -> Child {
+            Child::Block(block(&self.block, BoxContent::Inline(Vec::new())))
+        }
+        fn abs(&self) -> Child {
+            Child::Abs(block(&self.block, BoxContent::Inline(Vec::new())))
+        }
+    }
+
+    /// `R` for a run-in box, `B` for a block, then the number of its inline items; `A` for an
+    /// out-of-flow box.
+    fn shape(children: &[Child]) -> Vec<String> {
+        children
+            .iter()
+            .map(|c| match c {
+                Child::Block(b) => {
+                    let kind = if b.style.display == Display::RunIn {
+                        "R"
+                    } else {
+                        "B"
+                    };
+                    let items = match &b.content {
+                        BoxContent::Inline(i) => i.len(),
+                        BoxContent::Blocks(_) => 99,
+                    };
+                    format!("{kind}{items}")
+                }
+                Child::Abs(_) => "A".into(),
+                Child::Inline(_) => "I".into(),
+                Child::Table(..) => "T".into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn run_ins_run_into_the_next_block_only() {
+        let k = Kids::new();
+        // A run-in runs into the next block, also past an out-of-flow box; one followed by
+        // another run-in, or by nothing, stays a block.
+        let mut c = vec![
+            k.run_in(),
+            k.block(),
+            k.run_in(),
+            k.run_in(),
+            k.abs(),
+            k.block(),
+            k.block(),
+            k.run_in(),
+        ];
+        resolve_run_in(&mut c, &Document::new());
+        assert_eq!(shape(&c), ["B1", "R1", "A", "B1", "B0", "R1"]);
+    }
+
+    #[test]
+    fn many_run_ins_resolve_in_linear_time() {
+        // Each run-in that ran in used to be removed from the middle of the list, shifting all
+        // the children after it: quadratic, minutes for this many. One pass now.
+        let k = Kids::new();
+        let n = 100_000;
+        let mut c = Vec::with_capacity(2 * n);
+        for _ in 0..n {
+            c.push(k.run_in());
+            c.push(k.block());
+        }
+        let start = std::time::Instant::now();
+        resolve_run_in(&mut c, &Document::new());
+        let e = start.elapsed();
+        assert!(e < std::time::Duration::from_secs(10), "took {e:?}");
+        assert_eq!(c.len(), n);
+        assert!(shape(&c).iter().all(|s| s == "B1"));
+    }
 }
