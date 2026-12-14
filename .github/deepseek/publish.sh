@@ -52,6 +52,39 @@ if [ -z "$task" ]; then
 fi
 task_marker="<!-- agent-task: $(python3 -I "$CHOOSE" key "$task") -->"
 
+# For a change Claude fixed after the review: Claude's own edits (claude-fix.diff from fix.sh), so
+# that the next agent runs can read what the review found and how it was fixed (the workflow puts
+# recent ones in claude-fixes.md). Within what is left of GitHub's 65536-character body limit, cut
+# at a line, in a fence longer than any backtick run in the diff. Never fails the run.
+claude_fix_section() {
+  local diff="$AGENT_OUT/claude-fix.diff" cut="$RUNNER_TEMP/claude-fix.cut" room fence='```'
+  [ "${FIXED:-0}" = 1 ] || return 0
+  if [ ! -s "$diff" ]; then
+    summary "Claude fixed the change, but there is no claude-fix.diff to show in the PR."
+    return 0
+  fi
+  room=$((60000 - $(wc -c <"$RUNNER_TEMP/body.md")))
+  [ "$room" -gt 15000 ] && room=15000
+  echo "## What Claude changed after the review"
+  echo
+  if [ "$room" -lt 1000 ]; then
+    echo "(Too long for the PR description; see the agent-out-fixed artifact of the run.)"
+    echo
+    return 0
+  fi
+  if [ "$(wc -c <"$diff")" -gt "$room" ]; then
+    head -c "$room" "$diff" | sed '$d' >"$cut"
+  else
+    cp "$diff" "$cut"
+  fi
+  while grep -qF -- "$fence" "$cut"; do fence="$fence\`"; done
+  echo "${fence}diff"
+  cat "$cut"
+  echo "$fence"
+  [ "$(wc -c <"$cut")" = "$(wc -c <"$diff")" ] || echo "(Cut at $room bytes.)"
+  echo
+}
+
 {
   cat "$AGENT_OUT/PR_BODY.md" 2>/dev/null || echo "(The agent wrote no PR body.)"
   echo
@@ -76,8 +109,9 @@ task_marker="<!-- agent-task: $(python3 -I "$CHOOSE" key "$task") -->"
     cat "$REVIEW_MD" 2>/dev/null || echo "(No review output.)"
   fi
   echo
-  echo "$task_marker"
 } >"$RUNNER_TEMP/body.md"
+claude_fix_section >>"$RUNNER_TEMP/body.md" || true
+echo "$task_marker" >>"$RUNNER_TEMP/body.md"
 
 git -c core.hooksPath=/dev/null commit -q -m "$title" -m "Automated change by the $agent_name. Run: $RUN_URL"
 remote="https://x-access-token:${GH_TOKEN}@github.com/${repo}.git"

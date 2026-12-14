@@ -13,7 +13,10 @@
 # Expects: BASE_SHA, AGENT_OUT (holds TASK.txt, PR_TITLE.txt, PR_BODY.md from the agent and gets
 # status, checks.md and change.patch), AGENT_TOOLS (tools copied before the patch was applied) and,
 # for `claude`, FIX_REVIEW (the review as Markdown) and ANTHROPIC_API_KEY.
-# Optional: FIX_TIME_LIMIT (default 40m), FIX_MAX_TURNS (150).
+# Optional: FIX_TIME_LIMIT (default 40m), FIX_MAX_TURNS (150), and for `checks` AGENT_TREE (the
+# tree of the agent's change, from `git write-tree` before Claude ran): then claude-fix.diff in
+# AGENT_OUT gets Claude's own edits, which publish.sh shows in the PR so later agent runs learn
+# from them. AGENT_TREE comes from the workflow, not from AGENT_OUT, which Claude can write.
 set -euo pipefail
 
 phase="${1:?usage: fix.sh claude|checks}"
@@ -75,6 +78,10 @@ checks)
   echo "$status" >"$AGENT_OUT/status"
   git add -A
   git diff --cached --binary "$BASE_SHA" >"$AGENT_OUT/change.patch"
+  rm -f "$AGENT_OUT/claude-fix.diff"
+  if [[ "${AGENT_TREE:-}" =~ ^[0-9a-f]{40}$ ]]; then
+    git diff --cached "$AGENT_TREE" >"$AGENT_OUT/claude-fix.diff" || rm -f "$AGENT_OUT/claude-fix.diff"
+  fi
   echo "status: $status, patch bytes: $(wc -c <"$AGENT_OUT/change.patch")"
   ;;
 *)

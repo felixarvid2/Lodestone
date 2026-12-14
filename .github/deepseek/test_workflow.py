@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 import choose
+import context
 
 TOOLS = Path(__file__).resolve().parent
 BACKLOG = "docs/agent/BACKLOG.md"
@@ -180,6 +181,7 @@ class WorkflowTest(unittest.TestCase):
         self.git("restore", "--source=HEAD", "--staged", "--worktree", ".")
         self.git("apply", "--index", "--binary", str(first / "change.patch"))
         self.command("bash", TOOLS / "guard.sh", self.env["BASE_SHA"])
+        self.env["AGENT_TREE"] = self.git("write-tree").strip()
         self.out = self.root / "fixed"
         self.out.mkdir()
         for name in ("PR_TITLE.txt", "PR_BODY.md"):
@@ -219,6 +221,18 @@ class WorkflowTest(unittest.TestCase):
         patch = (self.out / "change.patch").read_text()
         self.assertIn("[x] First", patch)
         self.assertIn("fixed = true", patch)
+        # Only Claude's own edits, not the agent's change.
+        diff = (self.out / "claude-fix.diff").read_text()
+        self.assertIn("+fixed = true", diff)
+        self.assertNotIn("First", diff)
+
+    def test_fix_diff_needs_a_tree_id(self):
+        self.agent("passed")
+        self.env["AGENT_TREE"] = "HEAD; touch pwned"
+        (self.out / "status").write_text("edited\n")
+        self.command("bash", TOOLS / "fix.sh", "checks")
+        self.assertFalse((self.out / "claude-fix.diff").exists())
+        self.assertFalse((self.repo / "pwned").exists())
 
     def test_fix_that_stops_early_is_not_checked(self):
         self.assertEqual(self.fix_run(claude_ok=False), "failed")
@@ -234,12 +248,51 @@ class WorkflowTest(unittest.TestCase):
             self.write(path, "x\n")
             self.assertIn("protected path changed: " + path, self.guard(False))
 
+    def fixed_review(self):
+        (self.root / "review.md").write_text(
+            "### First review\n\n| blocking | Cargo.toml | Wrong value |\n\n"
+            "### After Claude fixed the blocking issues\n\n**Verdict: approve**\n")
+
     def test_fixed_change_merges_on_the_second_approve(self):
         self.fix_run()
+        self.fixed_review()
         self.env.update(FIXED="1", REVIEW_VERDICT="approve")
         self.publish(True)
         self.assertIn("claude-fixed", (self.root / "gh.log").read_text())
-        self.assertIn("Claude fixed them", (self.root / "body.md").read_text())
+        body = (self.root / "body.md").read_text()
+        self.assertIn("Claude fixed them", body)
+        self.assertIn("## What Claude changed after the review", body)
+        self.assertIn("+fixed = true", body)
+        # What the next agent run reads, from the body publish.sh wrote.
+        learned = context.claude_fix({"title": "Title", "body": body, "mergedAt": "x"})
+        self.assertIn("Wrong value", learned)
+        self.assertNotIn("Verdict: approve", learned)
+        self.assertIn("Fixes after review", body)
+        self.assertIn("+fixed = true", learned)
+        self.assertIn("merged after Claude's fix", learned)
+
+    def test_claude_fix_section_is_fenced_and_fits_the_body_limit(self):
+        self.fix_run()
+        self.fixed_review()
+        lines = ["+```` not a fence end"] + [f"+line {i} é" for i in range(20000)]
+        (self.out / "claude-fix.diff").write_text("\n".join(lines) + "\n")
+        self.env.update(FIXED="1", REVIEW_VERDICT="approve")
+        self.publish(True)
+        body = (self.root / "body.md").read_text()
+        self.assertLess(len(body), 65536)
+        self.assertIn("\n`````diff\n", body)
+        self.assertIn("(Cut at", body)
+        self.assertTrue(body.rstrip().endswith("-->"))
+        learned = context.claude_fix({"title": "Title", "body": body})
+        self.assertIn("````` not a fence end"[1:], learned)
+        self.assertIn("(cut)", learned)
+        self.assertIn("not merged", learned)
+
+    def test_unfixed_change_has_no_claude_section(self):
+        self.agent("passed")
+        (self.out / "claude-fix.diff").write_text("+x\n")
+        self.publish(True)
+        self.assertNotIn("What Claude changed", (self.root / "body.md").read_text())
 
     def test_fixed_change_still_rejected_is_closed(self):
         self.fix_run()
