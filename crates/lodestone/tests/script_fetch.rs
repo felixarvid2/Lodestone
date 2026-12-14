@@ -672,3 +672,236 @@ fn abort_after_worker_wakeup_discards_queued_bytes_without_affecting_other_reque
         assert_eq!(mock.calls().len(), 3);
     });
 }
+
+#[test]
+fn headers_are_sorted_and_combined_and_request_edits_keep_the_core_guards() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        mock.respond("https://a.test/p", 200, &[("Set-Cookie", "private")], b"ok");
+        let result = run(
+            &mut v,
+            r#"
+            const h=new Headers([['X-B',' a '],['X-A','one'],['x-b','b']]);
+            h.append('set-cookie','one'); h.append('Set-Cookie','two');
+            const cookies=h.getSetCookie().join('/');
+            h.delete('set-cookie');
+            const names=[];
+            h.forEach((v,k)=>names.push(k+'='+v));
+            const input=new Request('/p',{headers:h});
+            input.headers.set('Cookie','forbidden');
+            input.headers.append('x-b','c');
+            const copy=input.clone();
+            input.headers.delete('x-a');
+            fetch(copy).then(r=>{
+              let guarded=false;
+              try { r.headers.append('x','bad') } catch(e) {guarded=e instanceof TypeError}
+              console.log([...h.keys()].join('/'),names.join('|'),cookies,copy.headers.has('cookie'),
+                          r.headers.getSetCookie().length,guarded);
+            });
+        "#,
+        );
+        assert_eq!(result, ["x-a/x-b x-a=one|x-b=a, b one/two false 0 true"]);
+        let req = &mock.calls()[1];
+        assert_eq!(header(req, "x-b"), Some("a, b, c"));
+        assert_eq!(header(req, "x-a"), Some("one"));
+        assert_eq!(header(req, "cookie"), None);
+    });
+}
+
+#[test]
+fn response_factories_and_clones_consume_independent_binary_views() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        mock.respond("https://a.test/bin", 200, &[], &[255, 0, 254]);
+        let result = run(
+            &mut v,
+            r#"
+            (async()=>{
+              const r=await fetch('/bin');
+              const clone=r.clone();
+              const a=new Uint8Array(await r.arrayBuffer());
+              a[0]=1;
+              const b=new Uint8Array(await clone.arrayBuffer());
+              let error='';
+              try { r.clone() } catch(e) {error=e.name}
+              const json=Response.json({ok:true},{status:201});
+              const redirect=Response.redirect('/home');
+              const invalid=new Response('not json');
+              let bad=false;try{await invalid.json()}catch(e){bad=e.name}
+              console.log(b.join('/'),r.bodyUsed,clone.bodyUsed,error,json.status,json.headers.get('content-type'),
+                (await json.json()).ok,redirect.status,redirect.headers.get('location'),Response.error().type,bad);
+            })().catch(e=>console.log(e.name,e.message));
+        "#,
+        );
+        assert_eq!(
+            result,
+            [
+                "255/0/254 true true TypeError 201 application/json true 302 https://a.test/home error SyntaxError"
+            ]
+        );
+    });
+}
+
+#[test]
+fn urlencoded_and_multipart_bodies_are_bounded_and_guarded() {
+    big_stack(|| {
+        let (mut v, mock) = setup("<form><input name=a value=x></form>");
+        mock.respond("https://a.test/form", 200, &[], br#"{"ok":1}"#);
+        let result = run(
+            &mut v,
+            r#"
+            (async()=>{
+              const data=new URLSearchParams([['a','hello world']]);
+              const req=new Request('/form',{method:'post',body:data});
+              const copy=req.clone();
+              const body=await copy.text();
+              const value=await (await fetch(req)).json();
+              const fd=new FormData(document.querySelector('form'));
+              fd.append('a','y');fd.set('b"\n','value\nnext');
+              await fetch('/form',{method:'POST',body:fd});
+              let quota=false;
+              try{fd.append('long','xx'.repeat(524289))}catch(e){quota=e.name}
+              console.log(req.bodyUsed,copy.bodyUsed,body,value.ok,fd.getAll('a').join(','),quota);
+            })().catch(e=>console.log(e.name,e.message));
+        "#,
+        );
+        assert_eq!(result, ["true true a=hello+world 1 x,y TypeError"]);
+        let calls = mock.calls();
+        assert_eq!(
+            calls[1].content_type.as_deref(),
+            Some("application/x-www-form-urlencoded;charset=UTF-8")
+        );
+        assert_eq!(calls[1].body.as_deref(), Some(&b"a=hello+world"[..]));
+        let boundary = calls[2]
+            .content_type
+            .as_deref()
+            .unwrap()
+            .strip_prefix("multipart/form-data; boundary=")
+            .unwrap();
+        let body = std::str::from_utf8(calls[2].body.as_deref().unwrap()).unwrap();
+        assert!(body.contains("name=\"b%22%0D%0A\"\r\n\r\nvalue\r\nnext\r\n"));
+        assert!(body.ends_with(&format!("--{boundary}--\r\n")));
+    });
+}
+
+#[test]
+fn xhr_uses_script_fetch_guards_and_reports_ordered_states() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        mock.respond(
+            "https://a.test/x",
+            201,
+            &[
+                ("Content-Type", "application/json"),
+                ("X-Ok", "yes"),
+                ("Set-Cookie", "private"),
+            ],
+            br#"{"ok":1}"#,
+        );
+        let result = run(
+            &mut v,
+            r#"
+            const xhr=new XMLHttpRequest(), log=[];
+            xhr.onreadystatechange=()=>log.push(xhr.readyState);
+            xhr.open('POST','/x');
+            xhr.setRequestHeader('Cookie','forbidden');
+            xhr.setRequestHeader('X-Token','one');
+            xhr.setRequestHeader('x-token','two');
+            xhr.responseType='json';
+            xhr.onload=e=>log.push(e.type,xhr.status,xhr.statusText,xhr.response.ok,
+                xhr.getResponseHeader('X-Ok'),xhr.getResponseHeader('set-cookie')===null,
+                xhr.getAllResponseHeaders()==='content-type: application/json\r\nx-ok: yes\r\n');
+            xhr.onloadend=e=>console.log(log.join('/'),e.type);
+            xhr.send('payload');
+        "#,
+        );
+        assert_eq!(result, ["1/2/3/4/load/201/Created/1/yes/true/true loadend"]);
+        let req = &mock.calls()[1];
+        assert_eq!(header(req, "cookie"), None);
+        assert_eq!(header(req, "x-token"), Some("one, two"));
+        assert_eq!(req.body.as_deref(), Some(&b"payload"[..]));
+    });
+}
+
+#[test]
+fn xhr_exposes_only_cors_visible_headers_and_refuses_sync() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        mock.respond(
+            API,
+            200,
+            &[
+                ORIGIN,
+                ("X-Private", "secret"),
+                ("X-Public", "yes"),
+                ("Access-Control-Expose-Headers", "x-public"),
+            ],
+            b"hello",
+        );
+        assert_eq!(
+            run(
+                &mut v,
+                r#"
+            const xhr=new XMLHttpRequest();
+            let sync;
+            try {xhr.open("GET","/sync",false)}catch(e){sync=e.name}
+            xhr.open("GET","https://b.test/api");
+            xhr.onload=()=>console.log(sync,xhr.status,xhr.responseText,xhr.getResponseHeader("x-private")===null,
+                xhr.getAllResponseHeaders()==="x-public: yes\r\n",xhr.readyState===XMLHttpRequest.DONE);
+            xhr.send();
+        "#
+            ),
+            ["NotSupportedError 200 hello true true true"]
+        );
+        mock.respond(API, 200, &[], b"secret");
+        assert_eq!(
+            run(
+                &mut v,
+                r#"
+            xhr.open("GET","https://b.test/api");
+            xhr.onerror=e=>console.log(e.type,xhr.status,xhr.responseText==="",xhr.getAllResponseHeaders()==="");
+            xhr.send();
+        "#
+            ),
+            ["error 0 true true"]
+        );
+        assert_eq!(mock.calls().len(), 3);
+    });
+}
+
+#[test]
+fn xhr_abort_and_timeout_cancel_the_worker_exactly_once() {
+    big_stack(|| {
+        for timed in [false, true] {
+            let transport = Arc::new(Blocked::default());
+            let mut v = view(transport.clone(), None);
+            assert!(v.evaluate_script(r#"
+                const xhr=new XMLHttpRequest();
+                xhr.open('GET','/blocked');
+                xhr.onabort=xhr.ontimeout=xhr.onerror=xhr.onload=xhr.onloadend=e=>console.log(e.type,xhr.readyState,xhr.status);
+            "#));
+            if timed {
+                assert!(v.evaluate_script("xhr.timeout=20;"));
+            }
+            assert!(v.evaluate_script("xhr.send();"));
+            wait_flag(&transport.entered);
+            if timed {
+                let t = Instant::now();
+                v.pump(t);
+                v.pump(t + Duration::from_secs(1));
+                assert_eq!(messages(&mut v), ["timeout 4 0", "loadend 4 0"]);
+            } else {
+                assert_eq!(
+                    run(
+                        &mut v,
+                        "xhr.abort();xhr.abort();console.log(xhr.readyState)"
+                    ),
+                    ["abort 4 0", "loadend 4 0", "0"]
+                );
+            }
+            wait_flag(&transport.cancelled);
+            v.pump(Instant::now());
+            assert!(messages(&mut v).is_empty());
+        }
+    });
+}

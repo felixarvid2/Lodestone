@@ -455,10 +455,13 @@ the active page's origin and uses its current URL, including same-document URL c
 ### Script Fetch
 
 `fetch(urlOrRequest, init)` returns a promise. `Request` accepts a URL or another request,
-method, mode, credentials, headers (record or pairs), a string body and an abort signal.
+method, mode, credentials, headers, an abort signal and a string, `URLSearchParams`
+or `FormData` body. Multipart encoding supports text fields.
 The supported methods are GET, HEAD, POST, PUT, PATCH and DELETE. Headers are ASCII and
-the host reserves credential and protocol fields. `Response` exposes `status`, `ok`,
-`type`, `url`, `redirected`, `headers.get`, `bodyUsed` and a single-use UTF-8 `text()`.
+the host reserves credential and protocol fields. `Headers` accepts records and pairs,
+sorts and combines names for iteration, and makes received headers immutable.
+`Request` and `Response` support `clone`, `bodyUsed`, `text`, `json` and `arrayBuffer`.
+Constructed responses support `Response.json`, `Response.redirect` and `Response.error`.
 An HTTP error status resolves normally. A network or access failure rejects with TypeError.
 
 Requests use the view's HTTP(S) transport and worker pool, including in immediate mode.
@@ -466,8 +469,13 @@ A worker wakes the view when a result arrives. Each completion runs inside the d
 lease as a bounded task and drains microtasks. `AbortController`, `AbortSignal.abort` and
 `AbortSignal.timeout` support cancellation, the abort event, `reason` and `throwIfAborted`.
 The embedding page must have a web origin. See the [security model](../SECURITY_MODEL.md)
-for limits. Streams, multipart bodies, JSON helpers, the full Headers interface, response
-construction, XMLHttpRequest and service workers remain unsupported.
+for limits. Streams, file parts and service workers remain unsupported.
+
+`XMLHttpRequest` supports asynchronous text and JSON requests through the same Fetch host.
+It dispatches ready-state changes and completion, failure, timeout and abort events.
+`open(method, url, false)` throws `NotSupportedError`. The transport returns a status
+code only, so `statusText` uses a conventional phrase for common codes and otherwise
+an empty string. Bodies are buffered before delivery. No upload progress events are sent.
 
 ### Modules
 

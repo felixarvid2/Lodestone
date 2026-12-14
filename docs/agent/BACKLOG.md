@@ -2439,20 +2439,22 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
   `replace`, `item`, `length`, `value`, iteration), `className`, `id`, `hidden`, `title`, `lang`,
   `dir` and `tabIndex` reflection, and `dataset` (`DOMStringMap`, the camelCase to `data-*` mapping,
   delete). Tests, including that restyle sees class changes.
-- [ ] (claimed: claude) (after: js-core) Attributes and tree traversal: `hasAttribute`, `toggleAttribute`,
+- [x] (after: js-core) Attributes and tree traversal: `hasAttribute`, `toggleAttribute`,
   `getAttributeNames`, `attributes` (`NamedNodeMap`, read-only list), `children`,
   `firstElementChild`, `lastElementChild`, `previousElementSibling`, `nextElementSibling`,
   `childElementCount`, `childNodes`, `lastChild`, `previousSibling`, `parentElement`, `contains`,
   `matches` and `closest` (through the `lode-css` selector engine, `SyntaxError` on bad selectors).
-- [ ] (claimed: claude) (after: js-core) Tree mutation helpers: `append`, `prepend`, `before`, `after`, `replaceWith`,
+  Live attribute and child collections, traversal and CSS selector matching are covered by `lode-js/tests/traversal.rs`.
+- [x] (after: js-core) Tree mutation helpers: `append`, `prepend`, `before`, `after`, `replaceWith`,
   `replaceChildren` (nodes and strings), `cloneNode(deep)`, `DocumentFragment` and
   `document.createDocumentFragment`, `createComment`, `<template>.content`, `normalize`, and the
   `HierarchyRequestError` checks (no cycles, no second root element). Tests per method.
-- [ ] (claimed: claude) (after: js-core) `document` members: `title` (get and set), `body`, `head`, `documentElement`,
+  Batch edits check hierarchy before committing and support fragments, templates, cloning and normalization.
+- [x] (after: js-core) `document` members: `title` (get and set), `body`, `head`, `documentElement`,
   `forms`, `images`, `links`, `scripts`, `getElementsByName`, `readyState` with
   `readystatechange`, `URL`, `characterSet`, `compatMode`, `activeElement`, `hasFocus`,
   `visibilityState`/`hidden`. Tests.
-  `documentElement`, `head` and `body` (including replacement) are available.
+  Document collections are live. Page and iframe parsing dispatch ready-state changes. Visibility follows the active document.
 - [ ] (after: js-core) Form control APIs: `value`, `defaultValue`, `checked`, `defaultChecked`,
   `selected`, `selectedIndex`, `options`, `disabled`, `readOnly`, `required`, `name`, `type`,
   `placeholder`, `form`, `labels`, `form.elements`, `form.reset()`, `select()`,
@@ -2461,10 +2463,11 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
   script-set values paint).
   Partial: inputs and textareas expose `value` and `defaultValue`. Inputs expose
   `checked` and `defaultChecked`. Other members and the edit events remain open.
-- [ ] (claimed: claude) (after: js-core) Inline style from script: `element.style` as a `CSSStyleDeclaration` (camelCase
+- [x] (after: js-core) Inline style from script: `element.style` as a `CSSStyleDeclaration` (camelCase
   and dashed properties, `cssText`, `setProperty` with `important`, `getPropertyValue`,
   `removeProperty`, custom properties) reading and writing the `style` attribute through the
   `lode-css` declaration parser. Tests, including invalid values being ignored.
+  Specified inline declarations use the CSS parser, write through the style attribute and trigger restyle.
 - [ ] (after: js-core) Geometry and scrolling: `getClientRects`, `offsetTop`/`Left`/`Width`/`Height`/
   `Parent`, `clientTop`/`Left`/`Width`/`Height`, `scrollTop`/`Left` (get and set),
   `scrollWidth`/`Height`, `scrollTo`/`scrollBy`/`scrollIntoView`, `window.scrollX`/`scrollY`,
@@ -2473,10 +2476,11 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
 - [x] (after: js-core) `matchMedia` (`MediaQueryList`, `matches`, `change` events on resize and zoom)
   through the `lode-css` media query evaluator, and `window.resize` events. Tests with a View
   resize.
-- [ ] (claimed: claude) (after: js-core) Event details: `MouseEvent` (`clientX/Y`, `offsetX/Y`, `pageX/Y`, `button`,
+- [x] (after: js-core) Event details: `MouseEvent` (`clientX/Y`, `offsetX/Y`, `pageX/Y`, `button`,
   `buttons`, modifier keys), `PointerEvent` basics, `KeyboardEvent` (`key`, `code`, `repeat`,
   modifiers, `isComposing`), `FocusEvent` with `relatedTarget`, `focusin`/`focusout`, `dblclick`,
   `contextmenu`, `wheel`, and `event.composedPath()`. Tests that View input produces the values.
+  Tested trusted input and cancellation in the page and frames. Pointer input is mouse-only and the host supplies no IME state.
 - [x] (after: js-core) `console` methods (`log`, `info`, `warn`, `error`, `debug`, `assert`, `count`,
   `countReset`, `time`/`timeEnd`, `group`/`groupEnd`) with `%s %d %i %f %o %c` formatting and a cap on
   message length, reported through the `ViewEvent` from part 17. Tests.
@@ -2502,7 +2506,7 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
   `PumpStatus::next_wakeup` instead of pumping only on input, so timers and animation frames run
   on their own (headless `--png` mode: pump until no work is due or a `--wait <ms>` limit, then
   render). Tests in `shell/tests`.
-- [ ] (after: js-core) `crypto.getRandomValues` (65536-byte cap, `QuotaExceededError`) and
+- [x] (after: js-core) `crypto.getRandomValues` (65536-byte cap, `QuotaExceededError`) and
   `crypto.randomUUID` from the operating system's random source, and `performance.mark`/`measure`
   with a cap on entries. Tests (shapes and caps, not randomness).
 
@@ -2516,15 +2520,15 @@ CORS, SRI, origin and cookie checks, the forbidden-header list and navigation ru
 code as a Claude session wrote them; call the core's entry points and test that they still refuse.
 If a task needs the core to do something it does not, stop and add a `(claude session)` task to
 part 17 instead of working around it.
+  OS randomness and bounded User Timing entries are covered by the web globals and event loop tests.
 
-- [ ] (after: js-scripts) `HTMLScriptElement` reflection (`src`, `async` with the force-async flag,
+- [x] (after: js-scripts) `HTMLScriptElement` reflection (`src`, `async` with the force-async flag,
   `defer`, `type`, `text`, `noModule`, `crossOrigin`, `integrity`, `referrerPolicy`),
   `document.currentScript`, `load`/`error` events at script elements, and uncaught exceptions as an
   `ErrorEvent` at `window` and `window.onerror` (`message`, `filename`, `lineno`, `colno`, `error`;
   muted scripts report only `Script error.`, as the core marks them). Tests through `lodestone` with
   the fake fetcher.
-  Partial: `HTMLScriptElement` properties, `document.currentScript` and element `load`/`error`
-  are wired in. The window `ErrorEvent`, `onerror` arguments and full reflection semantics remain.
+  The loader's muted flag covers script, timer and animation callback errors. Listener exceptions still use their own reporting path.
 - [x] (after: js-nav) Markup from script: `innerHTML` and `outerHTML` getters (the HTML fragment
   serialization algorithm, with escaping and void elements), the `outerHTML` setter,
   `insertAdjacentHTML`/`insertAdjacentElement`/`insertAdjacentText` (positions and their errors),
@@ -2541,24 +2545,23 @@ part 17 instead of working around it.
   `history.scrollRestoration`. Tests.
   Done for bounded plain data (including cycles and sparse arrays). Cloning built-in objects
   such as Map and Date remains unsupported. See `docs/design/JS_GATE.md`.
-- [ ] (after: js-net) Fetch API surface: `Headers` (all methods, iteration, sorted and combined
+- [x] (after: js-net) Fetch API surface: `Headers` (all methods, iteration, sorted and combined
   values, the guards), `Request` (constructor, `clone`, properties), `Response` (`json()`,
   `arrayBuffer()`, `clone`, `bodyUsed`, `Response.json`/`error`/`redirect`), string,
   `URLSearchParams` and `FormData` bodies (with caps), and `AbortController`/`AbortSignal`
   (`abort`, `AbortSignal.timeout`, `reason`, the `abort` event) wired to the core's abort hook.
   Tests with the fake fetcher.
-  The core includes string request bodies, basic Request, Response and Headers members,
-  bodyUsed and abort signals including timeout. The remaining members are still open.
-- [ ] (after: js-net) `XMLHttpRequest` on the core's script-fetch entry: `open`/`send`/`abort`,
+  Fetch supports guarded header lists, string fields in FormData, URL-encoded bodies, body readers and clones. Streams and file parts remain open.
+- [x] (after: js-net) `XMLHttpRequest` on the core's script-fetch entry: `open`/`send`/`abort`,
   `readyState` and `readystatechange`, `load`/`error`/`abort`/`timeout`/`loadend` events, `status`,
   `statusText`, `responseText`, `responseType` (`text`, `json`), `setRequestHeader` (through the
   core's forbidden-header check), `getResponseHeader`/`getAllResponseHeaders` (exposed headers
   only) and `timeout`; synchronous requests refused and documented. Tests with the fake fetcher.
-- [ ] (after: js-net) The rest of `Storage` on the core's storage trait: `length`, `key()`,
+  Async text and JSON use the Fetch host for request guards, CORS, abort and timeout. Synchronous requests are refused.
+- [x] (after: js-net) The rest of `Storage` on the core's storage trait: `length`, `key()`,
   `clear()`, named property get/set/delete and enumeration, `QuotaExceededError` at the quota, and
   `sessionStorage` per View. Tests, including that two origins never see each other's data.
-  The core includes length, key, clear, quota exceptions and isolation. Named properties and
-  enumeration remain open.
+  Named properties and enumeration use the original partition and quota checks, including during deletion.
 - [ ] (after: js-modules) Module details: `<link rel=modulepreload>` through the core's graph
   fetcher (`lodestone/src/script_modules.rs`), so a later module script reuses the fetched module.
   Tests with the fake fetcher. (`nomodule`, `import.meta` and the `error` event are done.)
