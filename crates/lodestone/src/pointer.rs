@@ -26,7 +26,8 @@
 //!   `<iframe>` element of each document on the way), restyle that frame at the next rendering
 //!   update only when one of its author sheets mentions them, and a press focuses the nearest
 //!   focusable element of the innermost frame (clearing the page's and every other frame's focus;
-//!   see the `frames` and `keyboard` modules).
+//!   see the `frames` and `keyboard` modules). The DOM events of a point inside a frame go to
+//!   that frame's document only (see the `dom_events` module).
 //!
 //! Followable links: `http`, `https` and `file` (the engine configuration and the delegate still
 //! decide whether the navigation runs). `javascript:`, `data:` (design D10: only the embedder may
@@ -91,7 +92,23 @@ pub(crate) struct Target {
     pub(crate) frame: Option<FramePoint>,
     /// The link inside that frame, if any.
     frame_link: Option<FrameLink>,
+    /// The point is inside the content box of an `<iframe>` with a document: the page's DOM
+    /// events never see it.
+    in_frame: bool,
     cursor: Cursor,
+}
+
+impl Target {
+    /// Where the DOM events of a pointer event at the viewport point `(x, y)` go: the iframes
+    /// from the page down to the document (empty for the page), the element, and the point in
+    /// that document's viewport. `None` for a point in a frame with no element under it.
+    fn dom_target(&self, x: f32, y: f32) -> Option<(Vec<NodeId>, NodeId, (f32, f32))> {
+        match &self.frame {
+            Some(f) => Some((f.path.clone(), f.node, f.client)),
+            None if self.in_frame => None,
+            None => Some((Vec::new(), self.element, (x, y))),
+        }
+    }
 }
 
 /// The view's pointer bookkeeping.
@@ -105,8 +122,13 @@ pub(crate) struct PointerState {
     link: Option<Url>,
     /// The press in progress: button and the link it started on.
     pub(crate) press: Option<(PointerButton, Option<NodeId>)>,
-    /// The element a primary press hit: where the `click` event of the release is rooted.
-    down_element: Option<NodeId>,
+    /// The element a primary press hit and the iframes down to its document (empty for the
+    /// page): where the `click` event of the release is rooted.
+    down_element: Option<(Vec<NodeId>, NodeId)>,
+    /// A press is in progress: the iframes down to the document its `mousedown` went to (empty
+    /// for the page; `None` when it went to no document). Until the release, no other document
+    /// gets a `mousemove` or the `mouseup`, so a document never learns of a press in another.
+    press_doc: Option<Option<Vec<NodeId>>>,
     /// The link inside a frame the press started on: the iframes down to its frame, and the `<a>`.
     frame_press: Option<(Vec<NodeId>, NodeId)>,
     /// The checkbox or radio a primary press started on (see the `forms` module).
@@ -168,10 +190,14 @@ impl View {
         let inside = page.subframes.inside(element, local);
         let link = if inside { None } else { page.link_of(element) };
         let mut path = Vec::new();
+        let mut client = (0.0, 0.0);
         let frame = inside
-            .then(|| page.subframes.element_at(element, local, &mut path))
+            .then(|| {
+                page.subframes
+                    .element_at(element, local, &mut path, &mut client)
+            })
             .flatten()
-            .map(|node| FramePoint { path, node });
+            .map(|node| FramePoint { path, node, client });
         let frame_link = inside
             .then(|| page.subframes.link_at(element, local, &mut Vec::new()))
             .flatten();
@@ -187,6 +213,7 @@ impl View {
             link,
             frame,
             frame_link,
+            in_frame: inside,
             cursor,
         })
     }
@@ -228,19 +255,22 @@ impl View {
         self.forms_drag(x, y);
         let target = self.pointer_target(x, y);
         self.set_hover(target.as_ref().map(|t| t.element));
-        if let Some(t) = &target {
-            self.dom_mouse(
-                "mousemove",
-                t.element,
-                (x, y),
-                PointerButton::Primary,
-                Modifiers::default(),
-            );
-        }
         self.set_frame_pointer(
             PointerKind::Hover,
             target.as_ref().and_then(|t| t.frame.as_ref()),
         );
+        if let Some((path, node, point)) = target.as_ref().and_then(|t| t.dom_target(x, y))
+            && self.press_allows(&path)
+        {
+            self.dom_mouse_at(
+                &path,
+                "mousemove",
+                node,
+                point,
+                PointerButton::Primary,
+                Modifiers::default(),
+            );
+        }
         self.report_pointer(target.as_ref());
     }
 
@@ -260,10 +290,14 @@ impl View {
         );
         // Script sees the press first; canceling it keeps the press from moving focus or
         // starting a selection (the context menu below is not affected).
-        let pressed = match &target {
-            Some(t) => self.dom_mouse("mousedown", t.element, (x, y), button, modifiers),
+        let dom_target = target.as_ref().and_then(|t| t.dom_target(x, y));
+        let pressed = match &dom_target {
+            Some((path, node, point)) => {
+                self.dom_mouse_at(path, "mousedown", *node, *point, button, modifiers)
+            }
             None => true,
         };
+        self.pointer.press_doc = Some(dom_target.as_ref().map(|(path, _, _)| path.clone()));
         if button == PointerButton::Secondary {
             // The context menu is the embedder's: no selection change, focus, `:active`, form or
             // link handling. Sent on press (the Linux convention); the release does nothing.
@@ -284,7 +318,7 @@ impl View {
             );
         }
         if button == PointerButton::Primary {
-            self.pointer.down_element = target.as_ref().map(|t| t.element);
+            self.pointer.down_element = dom_target.map(|(path, node, _)| (path, node));
             self.set_active(target.as_ref().map(|t| t.element));
             self.set_frame_pointer(
                 PointerKind::Active,
@@ -318,11 +352,16 @@ impl View {
         // Script sees `mouseup`, then the `click`; a canceled click keeps every default action
         // of the click (toggle, button, details, image document, link) from running.
         let mut clicked = true;
-        if let Some(t) = &target {
-            self.dom_mouse("mouseup", t.element, (x, y), button, modifiers);
+        let dom_target = target
+            .as_ref()
+            .and_then(|t| t.dom_target(x, y))
+            .filter(|(path, _, _)| self.press_allows(path));
+        self.pointer.press_doc = None;
+        if let Some((path, node, point)) = dom_target {
+            self.dom_mouse_at(&path, "mouseup", node, point, button, modifiers);
             if button == PointerButton::Primary {
                 let down = self.pointer.down_element.take();
-                clicked = self.dom_click(down, t.element, (x, y), modifiers);
+                clicked = self.dom_click(down, &path, node, point, modifiers);
             }
         }
         if button == PointerButton::Primary {
@@ -363,6 +402,15 @@ impl View {
             && pressed == (link.path.clone(), link.node)
         {
             self.activate_frame_link(link, button, modifiers);
+        }
+    }
+
+    /// Whether a `mousemove` or `mouseup` may go to the document at `path`: no press is in
+    /// progress, or the press's `mousedown` went to that document.
+    fn press_allows(&self, path: &[NodeId]) -> bool {
+        match &self.pointer.press_doc {
+            Some(doc) => doc.as_deref() == Some(path),
+            None => true,
         }
     }
 

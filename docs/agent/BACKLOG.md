@@ -2396,7 +2396,12 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `allow-same-origin`, inherited), `javascript:` blocked (D18, `lodestone/src/frame_script.rs`,
   `tests/iframe_scripts.rs`); `parent`/`top`/`contentWindow` stubs, `postMessage` with origin
   checks and the iframe `load` event (`lodestone/src/windows.rs`, `tests/iframe_messages.rs`).
-  Open: input events inside frames; synchronous same-origin access is not planned (D18).
+  Input events inside frames: mouse, key and focus events in the frame document's own context
+  with frame-viewport coordinates, nothing to the page (`lodestone/src/dom_events.rs`,
+  `tests/iframe_input.rs`).
+  Open: form controls inside frames (no toggling, editing or submission there), scroll keys in a
+  frame document focused without a focused element; synchronous same-origin access is not
+  planned (D18).
 - [x] (claude session) Add the `lode-fuzz` script target of part 20 to the libFuzzer list in
   `.github/workflows/ci.yml` once it is merged (the agent does not edit CI).
   Done: `fuzz-libfuzzer` runs `script` for 60 seconds on nightly in addition to the stable
@@ -2426,7 +2431,7 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
 `docs/SECURITY_MODEL.md`. Mutations go through the `lode_dom` mutation API. Tests in `lode-js`
 (script in, DOM or value out) and through `lodestone` where the page changes visibly.
 
-- [ ] (after: js-core) `classList` (`DOMTokenList`: `add`, `remove`, `toggle` with `force`, `contains`,
+- [ ] (claimed: claude) (after: js-core) `classList` (`DOMTokenList`: `add`, `remove`, `toggle` with `force`, `contains`,
   `replace`, `item`, `length`, `value`, iteration), `className`, `id`, `hidden`, `title`, `lang`,
   `dir` and `tabIndex` reflection, and `dataset` (`DOMStringMap`, the camelCase to `data-*` mapping,
   delete). Tests, including that restyle sees class changes.
@@ -2461,7 +2466,7 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
   `scrollWidth`/`Height`, `scrollTo`/`scrollBy`/`scrollIntoView`, `window.scrollX`/`scrollY`,
   `innerWidth`/`innerHeight`, `devicePixelRatio`, and `scroll` events. Uses the flush hook of
   part 17. Tests against layout results.
-- [ ] (after: js-core) `matchMedia` (`MediaQueryList`, `matches`, `change` events on resize and zoom)
+- [ ] (claimed: claude) (after: js-core) `matchMedia` (`MediaQueryList`, `matches`, `change` events on resize and zoom)
   through the `lode-css` media query evaluator, and `window.resize` events. Tests with a View
   resize.
 - [ ] (after: js-core) Event details: `MouseEvent` (`clientX/Y`, `offsetX/Y`, `pageX/Y`, `button`,
@@ -2475,7 +2480,7 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
   `TextEncoder`/`TextDecoder` (UTF-8, and the legacy encodings `lode-html` already decodes),
   `URL` and `URLSearchParams` over the `url` crate (with `URL.canParse`), and `structuredClone` for
   plain data (no transfer). Tests including the spec's edge cases.
-- [ ] (after: js-core) `MutationObserver` (`childList`, `attributes`, `characterData`, `subtree`,
+- [ ] (claimed: claude) (after: js-core) `MutationObserver` (`childList`, `attributes`, `characterData`, `subtree`,
   `attributeOldValue`, `attributeFilter`, `takeRecords`, `disconnect`) fed from the `lode_dom`
   mutation log and delivered as a microtask, with a cap on queued records. Tests.
 - [ ] (after: js-core) `ResizeObserver` and `IntersectionObserver` (root, `rootMargin`, thresholds)
