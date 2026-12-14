@@ -227,6 +227,16 @@ In place or being built:
     the 512 sibling steps and the 8192 complex-argument steps of the match call and the global budget.
     Complex arguments of `:not()`/`:is()`/`:where()`: 8192 ancestor steps per match call (on top of
     the global ancestor budget below; exhaustion fails the match, also under `:not()`).
+  - `:lang()`: an element's language tag (its inherited `lang` / `xml:lang` value) is compared with
+    at most its first 256 bytes and 32 subtags (`MAX_LANG_TAG_BYTES`, `MAX_LANG_SUBTAGS`). A longer
+    tag is truncated as RFC 5646 §4.4.2 describes (whole subtags removed from the right, then a
+    trailing single-character subtag), which §4.4.1 allows when documented; a tag whose first subtag
+    alone is longer keeps nothing and matches only ranges made of `*` subtags. Truncation only
+    removes subtags, so a range can stop matching an overlong tag but never starts matching one. The
+    tag is truncated and split once per `:lang()` test, so the work per range is bounded by the
+    range and the caps, not by the attribute (a 100 KB `lang` on the root no longer makes every
+    element × every range rescan it). Real tags are far shorter (§4.4.1 asks buffers for 35
+    characters).
   - `:has()`: every node visited while matching a relative selector (descendants, children,
     following siblings) spends one unit of a per-document budget of 2^22 + 32 × node-count visits
     and one of 2^18 per match call. Running out fails the whole match, also under `:not()`, so
@@ -392,10 +402,18 @@ In place or being built:
     (local test tool).
   - `LayoutCache` (shaped text kept by a `View` across resizes): at most
     `lode_layout::MAX_CACHE_BYTES` = 64 MiB per page (estimated: 12 bytes per glyph, the text, 72
-    bytes per entry). Its keys are hashed with a randomly keyed SipHash per cache (the hash is
-    stored with the key, not replaced by a weaker one). Past the cap the cache stops storing and lookups go on, so the cost is
+    bytes per entry). It is keyed by the shaped text itself (with font, size, spacing, features
+    and direction), so the same word anywhere on the page is shaped once, in the first layout
+    too. As the text is page-controlled, the key (text included) is hashed with a randomly keyed
+    SipHash per cache (the hash is stored with the key, not replaced by a weaker one), so a page
+    cannot pick words that collide; two texts that do share a slot only replace each other. The
+    OpenType feature list (from page CSS) enters the key as a 64-bit hash under the same random
+    key, so a page cannot pick two lists that would share entries. Past
+    the cap the cache stops storing and lookups go on, so the cost is
     shaping as before, never an error. An entry is used only if its stored text, font, size,
-    spacing and direction equal the ones being shaped, so a stale entry cannot change output.
+    spacing, features and direction equal the ones being shaped, so a stale or colliding entry
+    cannot change output. It holds glyph ids and advances only, never a shaping plan (web fonts'
+    plans stay unkept, as `lode-text` decides).
     A slice of more than 65 535 bytes or glyphs, a glyph with an offset or a cluster beyond 65 535
     is not stored. The cache is dropped with the page (a rebuild starts empty).
   - Top-level pages also retain up to 8192 normal-flow text blocks and at most 32 MiB
@@ -405,6 +423,14 @@ In place or being built:
     equal node generations, styles, placement inputs (not the vertical position: such a
     block is always laid out at y = 0 and then moved) and text. A hit charges the same
     block work as a fresh layout to preserve the flex and grid work limits.
+  - With the block cache, the box tree of the last pass is not dropped: up to 8192
+    (`box_reuse::MAX_BOXES`) plain text block boxes of at most 16 (`box_reuse::MAX_ITEMS`) text
+    items each are kept by element, plus one 4-byte slot index per node slot of the document,
+    rebuilt after every pass. The boxes share their styles with the page and refer to text nodes
+    by id (no text is kept). Box generation uses a kept box only where it would generate an equal
+    one: same node generation and style allocation, the same text children in order, no element
+    children, no generated content, `::first-letter` or `::first-line`, and not a replaced element
+    or form control; anything else is generated as before.
 - `file:` access (**Implemented**):
   - Off by default (`EngineConfig::allow_file_urls`). The shell enables it because it is a local
     test host.

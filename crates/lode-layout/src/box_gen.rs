@@ -54,7 +54,8 @@
 //! - Element nesting deeper than [`MAX_DEPTH`] is not descended into, which keeps
 //!   the recursive passes within a small, fixed stack budget.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use lode_css::{
@@ -238,12 +239,15 @@ pub(crate) fn is_out_of_flow(s: &ComputedStyle) -> bool {
 /// Builds the box of the root element, or `None` when it generates no box.
 ///
 /// `blocks` is the block cache of the previous pass, if any: the text items of the blocks it holds
-/// share their styles with it.
+/// share their styles with it. `kept` holds the plain text blocks of the previous box tree, if
+/// any: those that would be generated again unchanged are taken from it (see
+/// [`crate::box_reuse`]).
 pub(crate) fn build_root(
     doc: &Document,
     styles: &StyledDocument,
     images: &ImageMap,
     blocks: Option<&RefCell<crate::block_cache::Store>>,
+    kept: Option<&RefCell<crate::box_reuse::Store>>,
 ) -> Option<BoxNode> {
     let root = doc.document_element()?;
     let style = styles.shared(root)?;
@@ -257,8 +261,10 @@ pub(crate) fn build_root(
         counters: RefCell::new(Counters::with_styles(styles.counter_styles().clone())),
         orders: tree_order_keys(doc, root),
         blocks,
+        kept,
         spare: RefCell::new(Vec::new()),
         use_budget: Cell::new(MAX_USE_EXPANSIONS),
+        ids: OnceCell::new(),
     };
     builder.enter(root, style);
     Some(builder.block(root, style, 1))
@@ -381,6 +387,8 @@ struct Builder<'a> {
     orders: Vec<[u32; 3]>,
     /// The block cache of the previous pass (see [`build_root`]).
     blocks: Option<&'a RefCell<crate::block_cache::Store>>,
+    /// The kept boxes of the previous pass (see [`build_root`]).
+    kept: Option<&'a RefCell<crate::box_reuse::Store>>,
     /// Emptied child lists of finished containers (see [`Builder::container`]): the next
     /// container collects into one of them instead of allocating its own. At most
     /// [`MAX_SPARE_LISTS`] lists of at most [`MAX_SPARE_CHILDREN`] slots each are kept.
@@ -388,6 +396,11 @@ struct Builder<'a> {
     /// How many SVG `<use>` references [`Builder::collect_use`] may still follow in this box
     /// generation (see [`MAX_USE_EXPANSIONS`]).
     use_budget: Cell<usize>,
+    /// The first element in tree order with each `id`, for SVG `<use>` references (see
+    /// [`Builder::element_by_id`]). Built on the first lookup, so a document without `<use>`
+    /// never pays for it. The ids are page-controlled, so the map keeps std's randomly keyed
+    /// hasher.
+    ids: OnceCell<HashMap<&'a str, NodeId>>,
 }
 
 /// Most SVG `<use>` shadow trees a box generation follows: the references are bounded so that
@@ -1278,11 +1291,7 @@ impl Builder<'_> {
         if id.is_empty() {
             return;
         }
-        let Some(target) = self
-            .doc
-            .descendants(self.doc.root())
-            .find(|&n| self.doc.element(n).and_then(|e| e.id()) == Some(id))
-        else {
+        let Some(target) = self.element_by_id(id) else {
             return;
         };
         // An element cannot be its own shadow tree, and a reference to an ancestor would
@@ -1301,6 +1310,25 @@ impl Builder<'_> {
         }
         self.use_budget.set(self.use_budget.get() - 1);
         self.collect_element(target, tcs, _cs, c, alpha, depth + 1, out);
+    }
+
+    /// The first element in tree order whose `id` is `id`, as a walk over the whole document
+    /// would find it. The walk is done once per box generation (see [`Builder::ids`]): every
+    /// `<use>` costs a lookup, also one whose reference is dangling or not followed, which
+    /// does not spend the [`MAX_USE_EXPANSIONS`] budget.
+    fn element_by_id(&self, id: &str) -> Option<NodeId> {
+        self.ids
+            .get_or_init(|| {
+                let mut ids = HashMap::new();
+                for n in self.doc.descendants(self.doc.root()) {
+                    if let Some(id) = self.doc.element(n).and_then(|e| e.id()) {
+                        ids.entry(id).or_insert(n);
+                    }
+                }
+                ids
+            })
+            .get(id)
+            .copied()
     }
 
     /// The `collect` arms below are out of line: the boxes they build would otherwise all be
@@ -1356,7 +1384,10 @@ impl Builder<'_> {
         out: &mut Vec<Child>,
     ) {
         let marker = ordinal.map(|o| self.marker_for(c, cs, o));
-        let mut b = self.block(c, cs, depth);
+        let mut b = match self.reused(c, cs, depth) {
+            Some(b) => b,
+            None => self.block(c, cs, depth),
+        };
         // The opacity of the inline elements around the block applies to the block and
         // everything in it as one group (CSS 2.1 Appendix E; WPT
         // `opacity-affects-block-in-inline`). The inline elements' own fragments carry the same
@@ -1371,6 +1402,57 @@ impl Builder<'_> {
         } else {
             Child::Block(b)
         });
+    }
+
+    /// The kept box of the plain text block `c` when [`Builder::block`] would generate the same
+    /// box now (see [`crate::box_reuse`]), with its tree-order key set. The checks are the ones
+    /// the generation makes: a box with other content, a replaced element or a form control, or
+    /// generated content (which applies counters) is generated as usual.
+    #[inline(never)]
+    fn reused(&self, c: NodeId, cs: &SharedStyle, depth: usize) -> Option<BoxNode> {
+        let kept = self.kept?;
+        if depth >= MAX_DEPTH || !matches!(cs.display, Display::Block | Display::FlowRoot) {
+            return None;
+        }
+        let mut b = kept.borrow_mut().take(c)?;
+        let e = self.doc.element(c)?;
+        // The HTML elements box generation treats as replaced elements, form controls or closed
+        // `details` (`check_mark`, `img`, `control_children`, `select_arrow`, `closed_details`):
+        // any other element is none of these, whatever its attributes.
+        let same = SharedStyle::ptr_eq(&b.style, cs)
+            && e.namespace == lode_dom::Namespace::Html
+            && !matches!(
+                e.name.as_str(),
+                "img"
+                    | "input"
+                    | "textarea"
+                    | "select"
+                    | "progress"
+                    | "meter"
+                    | "iframe"
+                    | "details"
+            )
+            && self
+                .styles
+                .pseudo_shared(c, PseudoElement::Before)
+                .is_none()
+            && self.styles.pseudo_shared(c, PseudoElement::After).is_none()
+            && !self.styles.has_first_letter(c)
+            && !self.styles.has_first_line(c)
+            && self.styles.first_line(c).is_none()
+            && crate::box_reuse::same_text_children(self.doc, c, &b);
+        if !same {
+            return None;
+        }
+        debug_assert!(
+            self.check_mark(c).is_none()
+                && self.select_arrow(c).is_none()
+                && self.closed_details(c).is_none()
+                && lode_dom::forms::control_text(self.doc, c).is_none()
+        );
+        b.order = self.order(c);
+        kept.borrow_mut().hits += 1;
+        Some(b)
     }
 
     #[inline(never)]
@@ -1959,7 +2041,13 @@ fn group_from(
 /// run-in (the legacy rule in the tests, e.g. `overflow: scroll`), a run-in sequence is not
 /// merged as a whole, and the run-in is inserted before the following block's `::before` content
 /// rather than after it.
+///
+/// A run-in that runs in leaves a placeholder in `children`; the placeholders are all removed
+/// in one pass at the end, so the work is linear in the number of children (removing each
+/// run-in from the middle of the list shifted the rest, which was quadratic).
 fn resolve_run_in(children: &mut Vec<Child>, doc: &Document) {
+    // The indices of the run-ins that ran in, ascending.
+    let mut ran_in = Vec::new();
     let mut i = 0;
     while i < children.len() {
         let run_in = matches!(
@@ -1995,11 +2083,16 @@ fn resolve_run_in(children: &mut Vec<Child>, doc: &Document) {
             i += 1;
             continue;
         }
-        let Child::Block(run_in) = children.remove(i) else {
+        let Some(slot) = children.get_mut(i) else {
+            break;
+        };
+        let taken = std::mem::replace(slot, Child::Inline(InlineItem::Close));
+        ran_in.push(i);
+        let Child::Block(run_in) = taken else {
             i += 1;
             continue;
         };
-        let target_index = j - 1;
+        let target_index = j;
         let BoxContent::Inline(items) = run_in.content else {
             i += 1;
             continue;
@@ -2048,6 +2141,19 @@ fn resolve_run_in(children: &mut Vec<Child>, doc: &Document) {
         }
         i += 1;
     }
+    if ran_in.is_empty() {
+        return;
+    }
+    let mut ran_in = ran_in.into_iter().peekable();
+    let mut index = 0;
+    children.retain(|_| {
+        let keep = ran_in.peek() != Some(&index);
+        if !keep {
+            ran_in.next();
+        }
+        index += 1;
+        keep
+    });
 }
 
 /// Puts the run-in inline items `moved` at the start of `target`'s block content as an
@@ -2515,4 +2621,120 @@ fn order_table_children(boxes: &mut Vec<BoxNode>) {
     boxes.extend(header);
     boxes.extend(groups);
     boxes.extend(footer);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn style(display: Display) -> SharedStyle {
+        SharedStyle::new(ComputedStyle {
+            display,
+            ..ComputedStyle::default()
+        })
+    }
+
+    fn block(style: &SharedStyle, content: BoxContent) -> BoxNode {
+        BoxNode {
+            kind: BoxKind::Block,
+            node: None,
+            order: 0,
+            style: style.clone(),
+            content,
+            first_line: None,
+            extra: None,
+            abs: Vec::new(),
+            inline_relative: None,
+        }
+    }
+
+    /// A run-in box with one inline item, a block with none, and an out-of-flow box.
+    struct Kids {
+        run_in: SharedStyle,
+        block: SharedStyle,
+    }
+
+    impl Kids {
+        fn new() -> Self {
+            Kids {
+                run_in: style(Display::RunIn),
+                block: style(Display::Block),
+            }
+        }
+        fn run_in(&self) -> Child {
+            Child::Block(block(
+                &self.run_in,
+                BoxContent::Inline(vec![InlineItem::LineBreak]),
+            ))
+        }
+        fn block(&self) -> Child {
+            Child::Block(block(&self.block, BoxContent::Inline(Vec::new())))
+        }
+        fn abs(&self) -> Child {
+            Child::Abs(block(&self.block, BoxContent::Inline(Vec::new())))
+        }
+    }
+
+    /// `R` for a run-in box, `B` for a block, then the number of its inline items; `A` for an
+    /// out-of-flow box.
+    fn shape(children: &[Child]) -> Vec<String> {
+        children
+            .iter()
+            .map(|c| match c {
+                Child::Block(b) => {
+                    let kind = if b.style.display == Display::RunIn {
+                        "R"
+                    } else {
+                        "B"
+                    };
+                    let items = match &b.content {
+                        BoxContent::Inline(i) => i.len(),
+                        BoxContent::Blocks(_) => 99,
+                    };
+                    format!("{kind}{items}")
+                }
+                Child::Abs(_) => "A".into(),
+                Child::Inline(_) => "I".into(),
+                Child::Table(..) => "T".into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn run_ins_run_into_the_next_block_only() {
+        let k = Kids::new();
+        // A run-in runs into the next block, also past an out-of-flow box; one followed by
+        // another run-in, or by nothing, stays a block.
+        let mut c = vec![
+            k.run_in(),
+            k.block(),
+            k.run_in(),
+            k.run_in(),
+            k.abs(),
+            k.block(),
+            k.block(),
+            k.run_in(),
+        ];
+        resolve_run_in(&mut c, &Document::new());
+        assert_eq!(shape(&c), ["B1", "R1", "A", "B1", "B0", "R1"]);
+    }
+
+    #[test]
+    fn many_run_ins_resolve_in_linear_time() {
+        // Each run-in that ran in used to be removed from the middle of the list, shifting all
+        // the children after it: quadratic, minutes for this many. One pass now.
+        let k = Kids::new();
+        let n = 100_000;
+        let mut c = Vec::with_capacity(2 * n);
+        for _ in 0..n {
+            c.push(k.run_in());
+            c.push(k.block());
+        }
+        let start = std::time::Instant::now();
+        resolve_run_in(&mut c, &Document::new());
+        let e = start.elapsed();
+        assert!(e < std::time::Duration::from_secs(10), "took {e:?}");
+        assert_eq!(c.len(), n);
+        assert!(shape(&c).iter().all(|s| s == "B1"));
+    }
 }

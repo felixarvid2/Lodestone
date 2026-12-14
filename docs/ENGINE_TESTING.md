@@ -504,6 +504,25 @@ block that moves still copies its lines once. The cache charges its entries for 
 the lines. Same measurement: 187.9 to 170.6 million instructions (`LayoutBox` clone 19.8 to 1.8
 million, line list clone 18.1 to 6.6 million).
 
+**Line-break opportunities of simple ASCII text (2026-12-14).** `lode_text::break_opportunities`
+answers text made only of ASCII letters, digits, spaces and `, . : ; ' " )` without the UAX #14
+state machine: among those classes the only break is after spaces, before a letter, digit or
+quote, so one scan with a 128-entry class table finds them. A test compares it with
+`unicode_linebreak` for every string of those characters up to three long, every string of one
+character per class up to seven long, and 20 000 random longer ones; any other text goes to the
+library. Same callgrind command, after the text-keyed cache: total 1 180M to 1 128M instructions
+(minus 4.5 percent; `break_opportunities` 68.9M to 16.7M). The demo pages and the hello
+fixture render byte-identically.
+
+**Shaping cache keyed by text (2026-12-14).** The `LayoutCache` was keyed by node and offset, so
+the first layout shaped every word of the page again (85 953 entries, all misses, for the 540 KB
+page). Each slice is shaped on its own, so its shaping depends only on the text, font, size,
+spacing, features and direction: the key is now those with the text itself, hashed with the same
+randomly keyed SipHash and verified by text on every hit. Under callgrind (`lode-shell --timings
+540000 --timings-iterations 1`): total 1 680M to 1 180M instructions (minus 29.8 percent); the cache
+holds 333 entries instead of 85 953. The 21 demo pages and the hello fixture render
+byte-identically (`--png` and `--full-page --png`).
+
 **Shaping cache key hash (2026-12-13).** Measured on the code before the shared styles. Under callgrind (`lode-shell --timings 540000
 --timings-iterations 1`, one full pass and one resize), hashing the `LayoutCache` key cost
 375M of 4 360M instructions (8.6 percent, about 530 per hash): the derived `Hash` made one
@@ -529,6 +548,26 @@ its children. Only the frames above the hits would go: 13.1M, or 6.9 percent. Th
 validating the children. This page is the best case, since every section holds only text blocks.
 The rest of the cost is box generation (36.7 percent, of which text-style derivation is 17.7), the
 display list (21 percent), and cloning and then dropping the reused boxes (about 16 percent).
+
+**Kept text block boxes (2026-12-14).** With the block cache, the box tree is no longer dropped
+after layout: its plain text blocks (a block box holding only the text items of its element's own
+text children) are kept by element (`lode_layout::box_reuse`, at most 8192), and the next box
+generation takes such a box instead of generating it again where that would give an equal box:
+the same style allocation, the same text children in order, no element children, no generated
+content, `::first-letter` or `::first-line`, not a replaced element or form control (only its
+tree-order key is set anew). A box something wrote to after its generation (a parent's
+`::first-letter` or `::first-line`, a run-in, a marker, inline effects, overflow propagation) is
+not kept. Same callgrind command (`LODE_MEASURE_PASSES=4`, the 12 measured passes): 88.4 to 78.3
+million instructions (minus 11.4 percent); `build_root` 25.8 to 17.1 million, of which checking
+the kept boxes is 4.6 million (10 796 of the 10 800 text blocks of those passes reused);
+`layout_images` 68.3 to 58.2 million. The display list (18.2 million) and the drop of the layout
+tree are unchanged. `kept_text_block_boxes_follow_edits_around_them` edits around kept boxes
+(pseudo-elements, own and parent `::first-letter`, counters, a run-in, a list item, an own style
+change, element and text children, moves) and checks each pass against a layout from scratch;
+removing any one of the style, pseudo-element, `::first-letter` or text-children checks makes it
+fail. A sheet with `::first-line` rules restyles the whole document on every edit, so the styles
+are new and nothing is reused there. The 21 demo pages and the hello fixture render
+byte-identically; `lode-fuzz relayout --iterations 3000` passes for seeds 1, 2 and 3.
 
 ## Commands
 

@@ -198,3 +198,56 @@ fn hostile_insets_do_not_panic() {
         let _ = v.hit_test(5.0, 5.0);
     }
 }
+
+#[test]
+fn a_sticky_box_in_a_multicol_container_sticks_to_the_viewport_not_its_column() {
+    // A 40 px red block, then a two-column container (200 px wide, no gap) holding a 20 px blue
+    // `top: 1px` sticky box and two green blocks (40 + 20 px tall). The columns balance to 40 px
+    // (doc 40..80). Column boxes are anonymous fragmentation containers (CSS Multicol 1 §2), not
+    // scroll containers, so the sticky box's scrollport (CSS Positioned Layout 3 §3.4) is the
+    // viewport: at scroll 0 the box, already below the `top: 1px` line, must not move, wherever
+    // its column starts. (Alone in the container it fills its column, whose end limits it.)
+    let page = |content: &str| {
+        format!(
+            "<!DOCTYPE html><style>body{{margin:0}}#pre{{height:40px;background:red}}\
+             #mc{{column-count:2;column-gap:0;width:200px}}\
+             #s{{position:sticky;top:1px;height:20px;background:blue}}\
+             .f{{background:green}}#post{{height:300px}}</style>\
+             <div id=pre></div><div id=mc>{content}</div><div id=post></div>"
+        )
+    };
+    // [green 40][sticky, green 20]: the box starts the second column (x 100..200).
+    let second = page(
+        "<div class=f style='height:40px'></div><div id=s></div>\
+         <div class=f style='height:20px'></div>",
+    );
+    // [sticky, green 20][green 40]: the box starts the first column (x 0..100).
+    let first = page(
+        "<div id=s></div><div class=f style='height:20px'></div>\
+         <div class=f style='height:40px'></div>",
+    );
+    for (html, x) in [(&second, 150), (&first, 50)] {
+        let mut v = view(html, 200, 100);
+        let f = v.render();
+        assert_eq!(px(&f, x, 39), RED, "x {x}");
+        assert_eq!(
+            px(&f, x, 40),
+            BLUE,
+            "unscrolled, the box keeps its place (x {x})"
+        );
+        assert_eq!(px(&f, x, 59), BLUE, "x {x}");
+        assert_eq!(px(&f, x, 60), GREEN, "the box ends at 60 (x {x})");
+        assert_eq!(id(&v, x as f32, 40.5), "s");
+        // Scrolled past it: pinned 1 px below the viewport top (doc 46..66, inside its column).
+        scroll_to(&mut v, 45.0);
+        let f = v.render();
+        assert_ne!(px(&f, x, 0), BLUE, "x {x}");
+        assert_eq!(px(&f, x, 1), BLUE, "pinned at the viewport top + 1 (x {x})");
+        assert_eq!(px(&f, x, 20), BLUE, "x {x}");
+        assert_ne!(px(&f, x, 21), BLUE, "x {x}");
+    }
+    // Alone in the container, it does not move either.
+    let f = view(&page("<div id=s></div>"), 200, 100).render();
+    assert_eq!(px(&f, 50, 40), BLUE);
+    assert_ne!(px(&f, 50, 60), BLUE);
+}
