@@ -6726,6 +6726,161 @@ fn skip_ink_comes_from_the_decorating_element() {
     assert_eq!(ss.text_decorations[0].skip_ink, TextDecorationSkipInk::None);
 }
 
+// ---------- hanging-punctuation ----------
+
+#[test]
+fn hanging_punctuation_parses_computes_and_inherits() {
+    use HangingEnd as E;
+    use HangingPunctuation as H;
+    assert_eq!(one("color: red").hanging_punctuation, H::NONE);
+    for (v, want) in [
+        ("none", H::NONE),
+        (
+            "first",
+            H {
+                first: true,
+                ..H::NONE
+            },
+        ),
+        (
+            "last",
+            H {
+                last: true,
+                ..H::NONE
+            },
+        ),
+        (
+            "force-end",
+            H {
+                end: E::Force,
+                ..H::NONE
+            },
+        ),
+        (
+            "allow-end",
+            H {
+                end: E::Allow,
+                ..H::NONE
+            },
+        ),
+        (
+            "first last",
+            H {
+                first: true,
+                last: true,
+                ..H::NONE
+            },
+        ),
+    ] {
+        assert_eq!(
+            one(&format!("hanging-punctuation: {v}")).hanging_punctuation,
+            want,
+            "{v}"
+        );
+    }
+    // The keywords come in any order, and are ASCII case-insensitive.
+    for (v, end, last) in [
+        ("force-end first", E::Force, false),
+        ("last first force-end", E::Force, true),
+        ("LAST FIRST FORCE-END", E::Force, true),
+        ("allow-end last first", E::Allow, true),
+    ] {
+        let want = H {
+            first: true,
+            end,
+            last,
+        };
+        assert_eq!(
+            one(&format!("hanging-punctuation: {v}")).hanging_punctuation,
+            want,
+            "{v}"
+        );
+    }
+    // Invalid values drop the declaration (the earlier one stays).
+    for v in [
+        "",
+        "1px",
+        "auto",
+        "first first",
+        "last last",
+        "force-end allow-end",
+        "none first",
+        "first none",
+        "first last last",
+        "-webkit-auto",
+    ] {
+        let s = one(&format!(
+            "hanging-punctuation: last; hanging-punctuation: {v}"
+        ));
+        assert!(
+            s.hanging_punctuation.last && !s.hanging_punctuation.first,
+            "{v:?}"
+        );
+    }
+    // A CSS-wide keyword sets it too.
+    for (v, want) in [("initial", H::NONE), ("inherit", H::NONE)] {
+        let s = one(&format!(
+            "hanging-punctuation: first; hanging-punctuation: {v}"
+        ));
+        assert_eq!(s.hanging_punctuation, want, "{v}");
+    }
+    // Inherited, and set on a descendant by itself.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "hanging-punctuation: first force-end")],
+    );
+    let inner = el(&mut d, outer, "span", &[("style", "color: red")]);
+    let own = el(
+        &mut d,
+        outer,
+        "b",
+        &[("style", "hanging-punctuation: last")],
+    );
+    let s = styled_only_style(&d);
+    let outer_value = s.get(outer).unwrap().hanging_punctuation;
+    assert!(outer_value.first && outer_value.end == E::Force);
+    assert_eq!(s.get(inner).unwrap().hanging_punctuation, outer_value);
+    assert_eq!(
+        s.get(own).unwrap().hanging_punctuation,
+        H {
+            last: true,
+            ..H::NONE
+        }
+    );
+}
+
+#[test]
+fn hanging_punctuation_serializes_the_specified_keywords() {
+    for (v, want) in [
+        ("none", "none"),
+        ("first", "first"),
+        ("force-end", "force-end"),
+        ("allow-end", "allow-end"),
+        ("last", "last"),
+        ("last first allow-end", "first allow-end last"),
+        ("force-end last", "force-end last"),
+    ] {
+        let s = one(&format!("hanging-punctuation: {v}"));
+        assert_eq!(
+            computed_property_value(&s, "hanging-punctuation", None).unwrap(),
+            want,
+            "{v}"
+        );
+    }
+}
+
+#[test]
+fn hanging_punctuation_takes_important_and_var() {
+    let s = one("hanging-punctuation: first; hanging-punctuation: last !important");
+    assert!(s.hanging_punctuation.last && !s.hanging_punctuation.first);
+    // Through a custom property (any property takes one).
+    let s = one("--hp: first; hanging-punctuation: var(--hp)");
+    assert!(s.hanging_punctuation.first);
+}
+
 // ---------- font-variant-caps / font-variant / font shorthand ----------
 
 #[test]

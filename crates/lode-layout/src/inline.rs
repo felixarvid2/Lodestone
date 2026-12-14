@@ -45,6 +45,14 @@
 //!   only: the last line of a block and lines before a forced break use `text-align-last`
 //!   (`auto`: `justify` becomes start). Lines without separators or without free space, and
 //!   hanging trailing spaces, are left alone. There is no inter-character justification.
+//! - `hanging-punctuation` (CSS Text 3 §8.2.1) hangs the glyphs of one opening bracket or
+//!   quote before the block's first line, of one closing bracket or quote after its last one and
+//!   of one stop or comma at a line end (`allow-end` only when the line would otherwise
+//!   overflow): they are split into a piece of their own (`hung`, like a preserved space at the
+//!   end of a line) and are not measured for the line's width, fitting, alignment or
+//!   justification. A border or padding between the character and the line edge prevents the hang.
+//!   Deviation: nothing hangs in a right-to-left or bidi line, and only the characters of
+//!   [`crate::hanging`] (the listed forms of the Unicode categories) hang.
 //! - Adjacent pieces from the same inline item on one line are merged into one
 //!   fragment.
 //! - Inline elements with their own box (background, border, horizontal padding or margin; see
@@ -105,9 +113,10 @@
 use std::ops::Range;
 
 use lode_css::{
-    ComputedStyle, Direction, LengthPercentage, LineBreak, LineHeight, Overflow, OverflowWrap,
-    TabSize, TextAlign, TextAlignLast, TextDecoration, TextDecorationSkipInk,
-    TextDecorationThickness, TextUnderlineOffset, TextUnderlinePosition, VerticalAlign, WordBreak,
+    ComputedStyle, Direction, HangingEnd, HangingPunctuation, LengthPercentage, LineBreak,
+    LineHeight, Overflow, OverflowWrap, TabSize, TextAlign, TextAlignLast, TextDecoration,
+    TextDecorationSkipInk, TextDecorationThickness, TextUnderlineOffset, TextUnderlinePosition,
+    VerticalAlign, WordBreak,
 };
 use lode_text::{FontId, ShapedGlyph};
 
@@ -155,6 +164,10 @@ const MAX_INK_GAPS: usize = 256;
 
 /// Tolerance when testing whether content fits on a line.
 const FIT_EPSILON: f32 = 1e-3;
+
+/// Most glyphs one hanging character is measured over. A cluster of a character is a few glyphs
+/// (the character and its marks); past this, the character does not hang.
+const MAX_HANG_GLYPHS: usize = 64;
 
 /// Bisection steps of `text-wrap: balance`: the balanced width is found to within 1/4096 of the
 /// block's width.
@@ -242,6 +255,9 @@ fn layout_lines<T: TextSystem>(
             ellipsis: ellipsis.then_some(block_style),
             align: block_style.text_align,
             align_last: block_style.text_align_last,
+            hang: block_style.hanging_punctuation,
+            last_para: false,
+            last_line: false,
             block: block_style,
             rtl: block_style.direction == Direction::Rtl,
             bidi: None,
@@ -286,7 +302,7 @@ fn layout_lines<T: TextSystem>(
     }
     let mut cx = make(atomics, false);
     for (i, p) in paragraphs.iter().enumerate() {
-        cx.layout_paragraph(p, i);
+        cx.layout_paragraph(p, i, i + 1 == paragraphs.len());
     }
     let last_break = cx.last_break;
     let statics = take_statics(&mut cx);
@@ -393,7 +409,7 @@ fn probe_first_line<'a, T: TextSystem + 'a>(
     let mut cx = make(atomics(), true);
     let mut end = (items.len(), 0);
     for (i, p) in probe.iter().enumerate() {
-        cx.layout_paragraph(p, i);
+        cx.layout_paragraph(p, i, i + 1 == probe.len());
         if let Some(cut) = cx.cut {
             end = p.source_after(cut).unwrap_or(end);
             break;
@@ -436,7 +452,7 @@ fn balance_lines<'a, T: TextSystem + 'a>(
         trial.cap = Some(mid);
         trial.abort_after = target;
         for (i, p) in paragraphs.iter().enumerate() {
-            trial.layout_paragraph(p, i);
+            trial.layout_paragraph(p, i, i + 1 == paragraphs.len());
         }
         if trial.lines.len() == target {
             hi = mid;
@@ -500,7 +516,7 @@ fn pretty_lines<'a, T: TextSystem + 'a>(
         trial.force_break = Some((para, at));
         trial.abort_after = target;
         for (i, p) in paragraphs.iter().enumerate() {
-            trial.layout_paragraph(p, i);
+            trial.layout_paragraph(p, i, i + 1 == paragraphs.len());
         }
         // The trial must break the block the same way (no line added or lost) and end in a last
         // line of at least a quarter of the width that fits the range there.
@@ -930,6 +946,15 @@ struct InlineContext<'a, T> {
     ellipsis: Option<&'a ComputedStyle>,
     align: TextAlign,
     align_last: TextAlignLast,
+    /// The block's `hanging-punctuation` (CSS Text 3 §8.2.1): which punctuation of an edge
+    /// hangs outside the line box, and is not measured for the line's width, fitting,
+    /// alignment or justification.
+    hang: HangingPunctuation,
+    /// The paragraph being laid out is the block's last one.
+    last_para: bool,
+    /// Finishing the block's last formatted line (the `finish_line` call that ends the last
+    /// paragraph, see [`Self::layout_paragraph`]).
+    last_line: bool,
     /// The block's own style (its `direction` and `unicode-bidi` start the bidi analysis).
     block: &'a ComputedStyle,
     /// The block's `direction` is `rtl`: `text-align: start | end` and `text-indent` follow it.
@@ -1292,7 +1317,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
 
     /// Lays out paragraph `index` of the paragraphs of the context (the index picks the paragraph
     /// of a `pretty` trial's forced break, see [`Self::force_break`]).
-    fn layout_paragraph(&mut self, p: &Paragraph, index: usize) {
+    fn layout_paragraph(&mut self, p: &Paragraph, index: usize, last: bool) {
+        self.last_para = last;
         if p.text.is_empty() && !p.forced_end && !p.marks.iter().any(|m| m.open) {
             // Only end edges of elements opened earlier: nothing to show, no line.
             for _ in &p.marks {
@@ -1366,7 +1392,17 @@ impl<T: TextSystem> InlineContext<'_, T> {
             // `box-decoration-break: clone`: a break here ends the fragments of the elements
             // still open, which then get their own end edges.
             let reserve = self.clone_end_edges(&stack, clone_end, &segment, &mut extra);
-            let fits = line_width + body + hyphen + reserve <= avail + FIT_EPSILON;
+            // `hanging-punctuation` (CSS Text 3 §8.2.1): a hanging glyph "is not considered
+            // when measuring the line's contents for fit". The opening punctuation of the
+            // block's first line and a stop or comma at the end of the line (which then hangs
+            // instead of being carried, `force-end` / `allow-end`) do not count.
+            let hang = self.leading_hang(&p.text, &line);
+            let mut fits = line_width + body + hyphen + reserve - hang <= avail + FIT_EPSILON;
+            if !fits && !line.is_empty() && !all_hang {
+                let trailing = self.trailing_hang(&p.text, &line);
+                fits =
+                    line_width + body + hyphen + reserve - hang - trailing <= avail + FIT_EPSILON;
+            }
             if !line.is_empty() && !all_hang && !fits {
                 // The line breaks at the cut before this one: `text-wrap: pretty` moves that
                 // break there (`None` at the start of a paragraph).
@@ -1474,7 +1510,11 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 let h = self.hyphen_piece(item);
                 insert_hyphen(&mut line, h);
             }
+            // `hanging-punctuation: last` hangs a closing bracket at the end of the block's
+            // last formatted line (a line ending a paragraph, after any forced breaks).
+            self.last_line = last && !p.soft_end && !self.probe;
             self.carry = self.finish_line(&p.text, line, p.soft_end);
+            self.last_line = false;
             self.probe_hit(len);
         }
     }
@@ -2195,6 +2235,102 @@ impl<T: TextSystem> InlineContext<'_, T> {
     /// Lays out the pieces of one line, which belong to the paragraph whose text is `para`. With
     /// `carry`, start edges left at the end of the line (no content follows them on it) are taken
     /// off and returned for the next line.
+    /// The advance of the opening punctuation that starts the line in `pieces`, when it may hang
+    /// (`hanging-punctuation: first`, on the block's first line), and the width of a leading
+    /// character that would hang for [`Self::split_hang_start`]: the same width, or 0 when
+    /// nothing hangs. Not split: the caller splits the piece.
+    fn leading_hang(&self, para: &str, pieces: &[Piece]) -> f32 {
+        if !self.hang.first || !self.lines.is_empty() {
+            return 0.0;
+        }
+        match leading_char(para, pieces) {
+            Some((_, c, _, width)) if crate::hanging::hangs_first(c) => width,
+            _ => 0.0,
+        }
+    }
+
+    /// The advance of the stop or comma at the end of the line in `pieces`, when `force-end` or
+    /// `allow-end` hangs it: 0 otherwise. `allow-end` hangs it only when the line does not fit,
+    /// which the caller knows (it asks then).
+    fn trailing_hang(&self, para: &str, pieces: &[Piece]) -> f32 {
+        if self.hang.end == HangingEnd::None {
+            return 0.0;
+        }
+        match trailing_char(para, pieces) {
+            Some((_, c, _, _, width)) if crate::hanging::is_stop_or_comma(c) => width,
+            _ => 0.0,
+        }
+    }
+
+    /// Splits the opening punctuation that starts the block's first line off `pieces`
+    /// (`hanging-punctuation: first`), marked `hung` so that it is not measured for the line,
+    /// and returns its advance (0 when nothing hangs). A border or padding between the
+    /// punctuation and the line edge takes width, so the punctuation does not hang then
+    /// (CSS Text 3 §8.2.1).
+    fn split_hang_start(&self, para: &str, pieces: &mut Vec<Piece>) -> f32 {
+        if !self.hang.first || !self.lines.is_empty() {
+            return 0.0;
+        }
+        let Some((i, c, glyphs, width)) = leading_char(para, pieces) else {
+            return 0.0;
+        };
+        if !crate::hanging::hangs_first(c) || width <= 0.0 {
+            return 0.0;
+        }
+        // A border or padding before the punctuation takes width: it does not hang.
+        if pieces[..i]
+            .iter()
+            .any(|p| p.edge != Edge::None && p.width > 0.0)
+        {
+            return 0.0;
+        }
+        let piece = pieces.remove(i);
+        let rest_width = finite(piece.width - width);
+        let (mut hung, rest) = split_piece(piece, c.len_utf8(), glyphs, rest_width);
+        hung.hung = true;
+        // Not a space that hangs at the end of a line (the ideographic space is one).
+        hung.hang = false;
+        pieces.insert(i, rest);
+        pieces.insert(i, hung);
+        width
+    }
+
+    /// Splits the stop or comma at the end of the line off `pieces` (`force-end`, or
+    /// `allow-end` when the line `used` (with the clone edges) overflows `avail`), or the
+    /// closing bracket or quote at the end of the block's last line (`last`). The glyphs are
+    /// marked `hung` and their advance is returned (0 when nothing hangs). A border or padding
+    /// between the punctuation and the line edge prevents the hang.
+    fn split_hang_end(&self, para: &str, pieces: &mut Vec<Piece>, used: f32, avail: f32) -> f32 {
+        let Some((i, c, at, glyphs, width)) = trailing_char(para, pieces) else {
+            return 0.0;
+        };
+        let stop = crate::hanging::is_stop_or_comma(c);
+        let hangs = (self.hang.last && self.last_line && crate::hanging::hangs_last(c))
+            || match self.hang.end {
+                HangingEnd::None => false,
+                HangingEnd::Force => stop,
+                HangingEnd::Allow => stop && used > avail + FIT_EPSILON,
+            };
+        if !hangs || width <= 0.0 {
+            return 0.0;
+        }
+        // A border or padding after the punctuation takes width: it does not hang.
+        if pieces[i + 1..]
+            .iter()
+            .any(|p| p.edge != Edge::None && p.width > 0.0)
+        {
+            return 0.0;
+        }
+        let piece = pieces.remove(i);
+        let (rest, mut hung) = split_piece(piece, at, glyphs, width);
+        hung.hung = true;
+        // Not a space that hangs at the end of a line.
+        hung.hang = false;
+        pieces.insert(i, rest);
+        pieces.insert(i + 1, hung);
+        width
+    }
+
     fn finish_line(&mut self, para: &str, mut pieces: Vec<Piece>, carry: bool) -> Vec<Piece> {
         // Hanging spaces after the last content go; end edges after them stay.
         let last_content = pieces.iter().rposition(|p| !p.hang && p.edge == Edge::None);
@@ -2241,6 +2377,28 @@ impl<T: TextSystem> InlineContext<'_, T> {
             self.clone_end_edges(&stack, base, &pieces, &mut extra)
         };
         let (line_x, avail) = (self.line_x(), self.full_line_width());
+        // `hanging-punctuation` (CSS Text 3 §8.2.1): the opening punctuation of the block's
+        // first line and a stop or comma at the end of the line (or a closing bracket or quote
+        // at the end of the last one) hang outside the line box. Their glyphs are split into
+        // pieces of their own, marked `hung` like a preserved space at the end of a line, so
+        // they are not measured for the line's width, alignment or justification. Nothing
+        // hangs in a right-to-left line or a bidi paragraph (see the module docs).
+        let ltr = !self.rtl && self.base_level() == 0 && pieces.iter().all(|p| p.level == 0);
+        let hang_start = if ltr {
+            self.split_hang_start(para, &mut pieces)
+        } else {
+            0.0
+        };
+        let hang_end = if ltr {
+            let used = finite(
+                pieces.iter().map(|p| p.width).sum::<f32>() - hanging - hang_start
+                    + clone_start
+                    + clone_end,
+            );
+            self.split_hang_end(para, &mut pieces, used, avail)
+        } else {
+            0.0
+        };
         // Soft-wrapped lines follow `text-align`; the last line of the block and lines before a
         // forced break (the calls without `carry`) follow `text-align-last`.
         // `start` / `end` are the left / right side of a left-to-right block and the right / left
@@ -2288,10 +2446,11 @@ impl<T: TextSystem> InlineContext<'_, T> {
             }
         }
         if align == TextAlign::Justify {
+            // A hung glyph's advance is not expanded (its piece is `hung`).
             justify(
                 &mut pieces,
                 para,
-                non_negative(avail - clone_start - clone_end),
+                non_negative(avail - clone_start - clone_end - hang_start - hang_end),
             );
         }
         // (item, text, glyphs, width, small capitals, bidi level). Pieces at an odd level are not
@@ -2303,11 +2462,12 @@ impl<T: TextSystem> InlineContext<'_, T> {
         while i < pieces.len() {
             let (item, small, level) = (pieces[i].item, pieces[i].small, pieces[i].level);
             let mut j = i + 1;
-            if level % 2 == 0 {
-                while pieces
-                    .get(j)
-                    .is_some_and(|p| p.item == item && p.small == small && p.level == level)
-                {
+            // A hanging punctuation character (`hung`, not a hanging space) keeps a piece of its
+            // own, so its position stays outside the line box.
+            if level % 2 == 0 && !(pieces[i].hung && !pieces[i].hang) {
+                while pieces.get(j).is_some_and(|p| {
+                    p.item == item && p.small == small && p.level == level && !(p.hung && !p.hang)
+                }) {
                     j += 1;
                 }
             }
@@ -2366,7 +2526,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
         pieces.clear();
         self.line_spare = pieces;
         let content_width = non_negative(finite(
-            runs.iter().map(|r| r.3).sum::<f32>() + clone_start + clone_end - hanging,
+            runs.iter().map(|r| r.3).sum::<f32>() + clone_start + clone_end
+                - hanging
+                - hang_start
+                - hang_end,
         ));
         let slack = non_negative(avail - content_width);
         let shift = match align {
@@ -2388,7 +2551,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
         // Preserved spaces hanging at the end of a right-to-left line are at its left (L1 gives
         // them the paragraph level): they stick out past the start of the content.
         let hang_left = if self.rtl { hanging } else { 0.0 };
-        let mut pen = finite(line_x + shift - hang_left);
+        // An opening punctuation hangs before the line's content (outside the line box).
+        let mut pen = finite(line_x + shift - hang_left - hang_start);
         // Elements continuing from an earlier line add their start edge here
         // (`box-decoration-break: clone`; elements opened on this line get theirs from their
         // `Open` edge).
@@ -3329,6 +3493,109 @@ pub(crate) fn hyphen_run<T: TextSystem>(
         "-",
         shape_spaced(text, font, size_px, "-", spacing, false, features),
     )
+}
+
+/// The text of `p` in the paragraph `para` (`""` for an empty synthesized piece).
+fn piece_text<'s>(p: &'s Piece, para: &'s str) -> &'s str {
+    p.text.get(para)
+}
+
+/// The first character of the line in `pieces`, skipping a hung piece: the index of its
+/// piece, the character, the number of the character's glyphs and their advance. `None`
+/// without a text character.
+fn leading_char(para: &str, pieces: &[Piece]) -> Option<(usize, char, usize, f32)> {
+    let (i, p) = pieces
+        .iter()
+        .enumerate()
+        .find(|(_, p)| !p.hung && !piece_text(p, para).is_empty())?;
+    let c = piece_text(p, para).chars().next()?;
+    let mut glyphs = 0;
+    let mut width = 0.0f32;
+    for g in p.glyphs.iter().take(MAX_HANG_GLYPHS) {
+        // A glyph whose cluster starts before the piece's text is not its first character's.
+        if g.cluster != 0 {
+            break;
+        }
+        glyphs += 1;
+        width = finite(width + g.x_advance);
+    }
+    (glyphs != 0).then_some((i, c, glyphs, width))
+}
+
+/// The last character of the line in `pieces` (of the last piece with text, skipping a hung
+/// piece): the index of its piece, the character, its offset in the piece's text, the number
+/// of its glyphs and their advance. `None` without one.
+fn trailing_char(para: &str, pieces: &[Piece]) -> Option<(usize, char, usize, usize, f32)> {
+    let (i, p) = pieces
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, p)| !p.hung && !piece_text(p, para).is_empty())?;
+    let text = piece_text(p, para);
+    let c = text.chars().next_back()?;
+    let offset = text.len() - c.len_utf8();
+    let cluster = u32::try_from(offset).ok()?;
+    let mut glyphs = 0;
+    let mut width = 0.0f32;
+    for g in p.glyphs.iter().skip_while(|g| g.cluster < cluster) {
+        if g.cluster != cluster || glyphs == MAX_HANG_GLYPHS {
+            break;
+        }
+        glyphs += 1;
+        width = finite(width + g.x_advance);
+    }
+    (glyphs != 0).then_some((i, c, offset, glyphs, width))
+}
+
+/// Splits `piece` before the character at byte `at` of its text, whose glyphs start at index
+/// `glyphs`: the part before it (with the piece's other properties) and the part from it,
+/// whose advance is `second_width` and whose glyph clusters are made relative to its own text.
+/// A synthesized piece has no range of the paragraph to split: it is returned whole, with an
+/// empty part.
+fn split_piece(mut piece: Piece, at: usize, glyphs: usize, second_width: f32) -> (Piece, Piece) {
+    let range = match &piece.text {
+        PieceText::Para(range) => range.clone(),
+        PieceText::Fixed(_) => {
+            let second = Piece {
+                edge: Edge::None,
+                item: piece.item,
+                text: PieceText::Fixed(""),
+                glyphs: PieceGlyphs::default(),
+                width: 0.0,
+                small: piece.small,
+                hang: false,
+                keep: false,
+                hung: false,
+                level: piece.level,
+            };
+            return (piece, second);
+        }
+    };
+    let mut first_glyphs = piece.glyphs.to_vec();
+    let shift = u32::try_from(at).unwrap_or(u32::MAX);
+    let second_glyphs: Vec<ShapedGlyph> = first_glyphs
+        .drain(glyphs.min(first_glyphs.len())..)
+        .map(|g| ShapedGlyph {
+            cluster: g.cluster.saturating_sub(shift),
+            ..g
+        })
+        .collect();
+    let first = Piece {
+        edge: piece.edge,
+        item: piece.item,
+        text: PieceText::Para(range.start..range.start + at),
+        glyphs: PieceGlyphs::from(first_glyphs),
+        width: finite(piece.width - second_width),
+        small: piece.small,
+        hang: piece.hang,
+        keep: piece.keep,
+        hung: piece.hung,
+        level: piece.level,
+    };
+    piece.text = PieceText::Para(range.start + at..range.end);
+    piece.glyphs = PieceGlyphs::from(second_glyphs);
+    piece.width = second_width;
+    (first, piece)
 }
 
 /// Puts the hyphen `h` after the last content of `line`, before trailing element edges.

@@ -220,7 +220,13 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `list-style-image` is not supported. `line-clamp: auto` and the block-ellipsis forms of
   `line-clamp` are not supported (`text-wrap: balance` handles blocks of up to 6 lines and
   `text-wrap: pretty` the last line of blocks of up to 16 lines; `text-wrap: stable` lays out as
-  `auto`).
+  `auto`). `hanging-punctuation: first | last | force-end | allow-end` hangs the glyphs of an
+  opening bracket or quote before the block's first line, a closing one after its last line and a
+  stop or comma at a line end (`allow-end` only when the line would otherwise overflow); they are
+  not measured for the line's width, fitting, alignment or justification. It applies to
+  left-to-right lines only (a right-to-left line or bidi paragraph hangs nothing) and to the
+  listed characters of the Unicode categories (`Ps`, `Pe`, `Pf`, `Pi`, `'`, `"`, U+3000 and the
+  stops and commas of CSS Text 3), not to the whole categories.
 - Fonts: the bundled DejaVu faces (Sans, Sans Bold, Serif, Sans Mono), plus opt-in system fonts
   (`EngineConfig::system_fonts`, `lode-shell --system-fonts`; named `font-family` entries only, no
   `font-stretch`); `@font-face` loads TrueType, OpenType, WOFF 1.0 and WOFF2 faces (no collections, no `local()`); italics are a synthetic oblique of the upright faces and bold serif and monospace are synthesized (`font-synthesis` controls both); `font-kerning` (the `kern` feature) and

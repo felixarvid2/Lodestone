@@ -1916,6 +1916,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   makes the clamp inert). Not supported: `line-clamp: auto`, percentages and the block-ellipsis
   forms (invalid), lines in tables, flex or grid items and inline-blocks (they count as no lines),
   and floats that follow line N in the clamped block's own inline content stay.
+- `hanging-punctuation: none | [first || [force-end | allow-end] || last]` (CSS Text 3 §8.2.1):
+  **Implemented** (partial). Inherited, up to three keywords in any order. The glyphs of a
+  hanging character are split into a piece of their own that does not count in the line's width,
+  fitting, alignment or justification: `first` hangs the opening bracket, quote (`Ps`, `Pf`, `Pi`,
+  `'`, `"`) or ideographic space (U+3000) that starts the block's first formatted line before
+  the line's start (outside the line box), `last` hangs the closing bracket or quote (`Pe`, `Pf`,
+  `Pi`, `'`, `"`) at the end of its last formatted line, and `force-end` hangs a stop or comma
+  (the list of CSS Text 3) at the end of every line, `allow-end` only when the line would
+  otherwise overflow. At most one character hangs at each edge, a border or padding between it and
+  the line edge prevents the hang, and nothing hangs in a right-to-left line or a bidi paragraph
+  (documented deviation). Not supported: the general categories beyond the listed characters (the
+  ASCII, Latin-1, general punctuation, CJK and fullwidth forms).
 - `text-overflow: clip | ellipsis` (CSS Overflow 3 §5.1): **Implemented** for the end of a line in a
   block with `overflow-x` other than `visible` (also in the anonymous blocks of such a block). Not
   inherited. A line whose content is wider than the content box loses whole shaping clusters from the

@@ -2268,10 +2268,20 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   and `width`. Tests: `lode-css/tests/css.rs`, `lode-layout/src/tests.rs` (fake glyph ink),
   `lodestone/tests/text_decoration_skip_ink.rs` ("gjpqy" gaps with `auto`, a solid bar with
   `none`) and `lode-fuzz/tests/regressions.rs`.
-- [ ] `hanging-punctuation: none | [first || [force-end | allow-end] || last]`: hang an opening
+- [x] `hanging-punctuation: none | [first || [force-end | allow-end] || last]`: hang an opening
   bracket or quote at the start of the first line and a closing one at the end of the last line
   outside the line box; `allow-end`/`force-end` for stops and commas at line ends. Layout tests of
   glyph positions.
+  Done: `lode-css` parses the inherited value (any of `first`, `force-end`, `allow-end` and
+  `last` in any order, each at most once, `none` alone; `force-end`/`allow-end` exclusive) and
+  inherits it. `lode-layout` splits the glyphs of a hanging character into a piece of its own
+  that is marked `hung` (as a preserved trailing space), so it is not measured for the line's
+  width, fitting, alignment or justification: `first` on the block's first line (before the
+  line's start), `last` on its last formatted line, `force-end` on every line end and
+  `allow-end` when the line would otherwise overflow; at most one character at each edge, and
+  no hang beside a border or padding or in a right-to-left/bidi line (documented). Tests:
+  `lode-css/tests/css.rs`, `lode-layout/src/hanging.rs` (the character classes) and
+  `lodestone/tests/hanging_punctuation.rs` (15 glyph-position and width tests).
 - [ ] `initial-letter: normal | <number> <integer>?` on `::first-letter` (drop caps): size the letter
   to span N lines and sink it, with the following lines wrapping around it like a float. Layout
   tests with Ahem (the letter's box and the inline offset of lines 1 to N) and a pixel test.

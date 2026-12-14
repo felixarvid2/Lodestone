@@ -79,6 +79,7 @@ mod first_letter;
 mod first_line;
 mod flex;
 mod grid;
+mod hanging;
 mod inline;
 mod intrinsic;
 mod line_clamp;

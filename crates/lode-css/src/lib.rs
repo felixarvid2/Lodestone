@@ -1318,6 +1318,47 @@ pub enum Hyphens {
     None,
 }
 
+/// `hanging-punctuation` (CSS Text 3 §8.2.1): which punctuation may be placed outside the line
+/// box instead of taking part in the line's width. At most one character hangs at each edge.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct HangingPunctuation {
+    /// `first`: an opening bracket, quote or the ideographic space (U+3000) at the start of the
+    /// block's first formatted line hangs before the line's start.
+    pub first: bool,
+    /// `force-end` / `allow-end`: a stop or comma at the end of a line hangs.
+    pub end: HangingEnd,
+    /// `last`: a closing bracket or quote at the end of the block's last formatted line hangs
+    /// after the line's end.
+    pub last: bool,
+}
+
+impl HangingPunctuation {
+    /// `none`.
+    pub const NONE: HangingPunctuation = HangingPunctuation {
+        first: false,
+        end: HangingEnd::None,
+        last: false,
+    };
+
+    /// Whether any punctuation hangs.
+    pub fn hangs(self) -> bool {
+        self.first || self.end != HangingEnd::None || self.last
+    }
+}
+
+/// The `force-end | allow-end` keyword of [`HangingPunctuation`].
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum HangingEnd {
+    /// `none`: a stop or comma at the end of a line stays in the line.
+    #[default]
+    None,
+    /// `force-end`: a stop or comma at the end of a line hangs whether it fits or not.
+    Force,
+    /// `allow-end`: a stop or comma at the end of a line hangs only when the line would
+    /// otherwise overflow (before justification).
+    Allow,
+}
+
 /// `visibility` (CSS 2.1 §11.2). `Collapse` removes table rows, row groups, columns and column
 /// groups from the table (CSS 2.1 §17.5.5, CSS Tables 3 §4.4); everywhere else it paints like
 /// `Hidden`, so painting code compares with `Visible` only. It is inherited as `collapse`.
@@ -2488,6 +2529,9 @@ pub struct ComputedStyle {
     /// First-line indent of a block container; percentages are of its content width. May be
     /// negative.
     pub text_indent: LengthPercentage,
+    /// Inherited. Which punctuation of a line edge hangs outside the line box; see
+    /// [`HangingPunctuation`].
+    pub hanging_punctuation: HangingPunctuation,
     /// `vertical-align` (not inherited).
     pub vertical_align: VerticalAlign,
     pub list_style_type: ListStyleType,
@@ -2813,6 +2857,7 @@ impl Default for ComputedStyle {
             table_layout: TableLayout::Auto,
             empty_cells: EmptyCells::Show,
             text_indent: LengthPercentage::Px(0.0),
+            hanging_punctuation: HangingPunctuation::NONE,
             vertical_align: VerticalAlign::Baseline,
             list_style_type: ListStyleType::Disc,
             list_style_position: ListStylePosition::Outside,
@@ -3059,6 +3104,7 @@ impl ComputedStyle {
             caption_side: parent.caption_side,
             empty_cells: parent.empty_cells,
             text_indent: parent.text_indent.clone(),
+            hanging_punctuation: parent.hanging_punctuation,
             list_style_type: parent.list_style_type.clone(),
             list_style_position: parent.list_style_position,
             quotes: parent.quotes.clone(),

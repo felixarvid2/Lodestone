@@ -43,11 +43,11 @@ use std::fmt::Write as _;
 use crate::{
     AlignContent, AlignItems, BlendMode, BorderStyle, Clear, Color, ComputedStyle, Cursor,
     Direction, Display, FlexBasis, FlexDirection, FlexWrap, Float, FontStyle, Gap, GenericFamily,
-    Hyphens, JustifyContent, LengthPercentage, LengthPercentageAuto, LineHeight, ListStylePosition,
-    ListStyleType, ObjectFit, Overflow, OverflowWrap, PointerEvents, Position, SizeKeyword,
-    TabSize, TextAlign, TextDecorationSkipInk, TextDecorationStyle, TextOverflow, TextTransform,
-    TransformFunction, UnicodeBidi, UserSelect, VerticalAlign, Visibility, WhiteSpaceCollapse,
-    WordBreak,
+    HangingEnd, Hyphens, JustifyContent, LengthPercentage, LengthPercentageAuto, LineHeight,
+    ListStylePosition, ListStyleType, ObjectFit, Overflow, OverflowWrap, PointerEvents, Position,
+    SizeKeyword, TabSize, TextAlign, TextDecorationSkipInk, TextDecorationStyle, TextOverflow,
+    TextTransform, TransformFunction, UnicodeBidi, UserSelect, VerticalAlign, Visibility,
+    WhiteSpaceCollapse, WordBreak,
 };
 
 /// The used values of a box (CSSOM §6.5: `width`, `height`, the margins, the paddings and the
@@ -626,6 +626,26 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         FontStyle::Oblique(d) => format!("oblique {}deg", number(f64::from(d))),
     }),
     ("font-weight", |s, _| s.font_weight.to_string()),
+    ("hanging-punctuation", |s, _| {
+        let h = s.hanging_punctuation;
+        let mut v = Vec::new();
+        if h.first {
+            v.push("first");
+        }
+        match h.end {
+            HangingEnd::None => {}
+            HangingEnd::Force => v.push("force-end"),
+            HangingEnd::Allow => v.push("allow-end"),
+        }
+        if h.last {
+            v.push("last");
+        }
+        if v.is_empty() {
+            "none".into()
+        } else {
+            v.join(" ")
+        }
+    }),
     ("height", |s, u| match u {
         Some(u) => px(u.height),
         None => {
@@ -1069,6 +1089,7 @@ mod tests {
             ("opacity", "1"),
             ("width", "auto"),
             ("height", "auto"),
+            ("hanging-punctuation", "none"),
             ("min-width", "auto"),
             ("max-width", "none"),
             ("margin-top", "0px"),
