@@ -875,3 +875,20 @@ fn web_globals_and_formatted_console_reach_the_host() {
         );
     });
 }
+
+#[test]
+fn retained_class_list_and_dataset_changes_restyle_on_the_next_pump() {
+    big_stack(|| {
+        let html = r#"<style>body{margin:0}p{margin:0;height:50px;background:red}
+        #changed.active[data-ready=yes]{background:blue}</style><p id=original></p>
+        <script>
+            let p=document.getElementById('original'), classes=p.classList, data=p.dataset;
+            setTimeout(()=>{p.id='changed'; classes.add('active'); data.ready='yes';},0)
+        </script>"#;
+        let (mut view, events) = load(true, html);
+        assert!(errors(&events).is_empty());
+        assert!(is(&view.render(), 10, 10, RED));
+        view.pump(Instant::now());
+        assert!(is(&view.render(), 10, 10, BLUE));
+    });
+}

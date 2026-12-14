@@ -67,17 +67,17 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
     let character_data = define(ctx, "CharacterData", Some(&node), tree::child_node_members)?;
     let element = define(ctx, "Element", Some(&node), |b| {
         node::element_members(b);
+        super::reflection::element_members(b);
         lookup::element_members(b);
         markup::element_members(b);
         tree::child_node_members(b);
         cssom::element_members(b);
     })?;
-    let html_element = define(
-        ctx,
-        "HTMLElement",
-        Some(&element),
-        event_handlers::handler_members,
-    )?;
+    let html_element = define(ctx, "HTMLElement", Some(&element), |b| {
+        event_handlers::handler_members(b);
+        super::reflection::html_members(b);
+    })?;
+    super::reflection::install(ctx)?;
     let script = define(
         ctx,
         "HTMLScriptElement",
