@@ -1125,7 +1125,25 @@ walk of inline content is now a function of its own that also stops at block chi
 every block and inline element looks up its `::before` and `::after`; looking them up inline
 and calling out only for one that exists took the nested page from 57.09M to 56.32M before
 the image check added 0.45M). On the new page (minus 9.1 percent) box generation costs 45
-percent less; the page is still dominated by layout (4412
+percent less. A line-level profile of the nested page (lode-layout built with line tables)
+showed that the `::before` and `::after` lookups are not the added cost: the walk makes as many
+as the checks it replaced (`plain_block` and `plain_inline` looked both up for every element),
+so a flag on kept entries could not skip them exactly. The cost was the call of the run walk
+(about 35 instructions per block for moving arguments and registers) and of the blank-run walk
+(once per block child of a container). Both are now `#[inline(always)]`. Same command, after
+that change (base 75bbed5 as above):
+
+| Measurement | total | change from base | `build_root` |
+|---|---|---|---|
+| `measure_one_edit_in_a_nested_page` | 56.14M | plus 1.1 percent | 8.55M |
+| `measure_one_edit_in_a_page_with_inline_elements` | 130.82M | plus 1.5 percent | 25.44M |
+| `measure_one_edit_in_a_mixed_inline_page` | 202.82M | plus 1.7 percent | 42.09M |
+| `measure_one_edit_in_a_page_with_anonymous_blocks` | 742.54M | minus 9.4 percent | 48.53M |
+
+Inlining wins back 0.6 million on the nested page and 2.1 million in box generation on the new
+page; the pages with inline elements do not gain (the mixed page's `build_root` rises 0.7
+million), as their walk is dominated by the per-element checks of inline elements, which the
+calls did not dominate; the page is still dominated by layout (4412
 blocks laid out over the 12 passes), since the block cache does not reuse anonymous blocks or
 generated text. `lode-layout/src/tests/box_reuse.rs` checks reuse counts and refusals: an
 inline-block with text, an inline element and a block (text edits reused; a new style for a
