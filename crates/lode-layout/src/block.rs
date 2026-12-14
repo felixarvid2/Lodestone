@@ -1442,6 +1442,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 }
             };
         }
+        if matches!(flow, Flow::Normal)
+            && let Some(blocks) = self.cache.and_then(|cache| cache.blocks.as_ref())
+            && crate::block_cache::container_root(self, b)
+        {
+            let placement = crate::block_cache::Placement {
+                cb,
+                incoming,
+                adjoin,
+            };
+            return crate::block_cache::container(self, blocks, b, placement, y, || pass(y));
+        }
         pass(y)
     }
 

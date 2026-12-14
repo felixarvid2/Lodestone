@@ -504,6 +504,28 @@ block that moves still copies its lines once. The cache charges its entries for 
 the lines. Same measurement: 187.9 to 170.6 million instructions (`LayoutBox` clone 19.8 to 1.8
 million, line list clone 18.1 to 6.6 million).
 
+**Shrink-to-fit measuring through the shaping cache (2026-12-14).** Min- and max-content
+measuring (`Measure::text_widths`, used for table cells, inline blocks and floats) shaped every
+slice again outside the `LayoutCache`: 4 992 uncached shapings cost 26.4M instructions on the
+`--timings` page. It now looks the slice up by the same key as line layout (left to right) and
+reads only the stored width, which is the width of the same shaping; a miss shapes and stores.
+Under callgrind (`lode-shell --timings 540000 --timings-iterations 1`): total 1 129.7M to
+1 105.2M instructions (minus 2.2 percent); layout 769.5M to 745.1M.
+
+**Shared cached glyphs (2026-12-14).** A cache hit built a new glyph vector from the cache's
+compact arena for every word (171 906 hits for 333 entries on that page), and line layout copied
+it again into a fragment's shared slice. Each entry now keeps its glyphs as one shared slice: a
+hit hands it out, a fragment of one piece keeps it, and a piece whose glyphs change
+(justification) copies it first. The size estimate is 24 bytes per glyph and 96 per entry under
+the same 64 MiB cap. Same command: total 1 105.2M to 1 071.8M (minus 3.0 percent);
+`get_hashed` 58.6M to 24.6M, `shape_segment` 298.0M to 266.6M, allocation 61.4M to 50.6M.
+Together with the entry above: 1 129.7M to 1 071.8M (minus 5.1 percent). The 21 demo pages and
+the hello fixture render byte-identically (`--png` and `--full-page --png`); `lode-fuzz relayout
+--iterations 3000` passes for seeds 1, 2 and 3. Not kept: a stable sort for `DisplayIndex::build`
+(meant to merge the ascending runs of a list in paint order) added 4M instructions, as the runs are
+too short and the sort falls back to its quicksort. Run-to-run noise of the total (random hash
+keys) is about 0.25M.
+
 **Line-break opportunities of simple ASCII text (2026-12-14).** `lode_text::break_opportunities`
 answers text made only of ASCII letters, digits, spaces and `, . : ; ' " )` without the UAX #14
 state machine: among those classes the only break is after spaces, before a letter, digit or
@@ -568,6 +590,46 @@ removing any one of the style, pseudo-element, `::first-letter` or text-children
 fail. A sheet with `::first-line` rules restyles the whole document on every edit, so the styles
 are new and nothing is reused there. The 21 demo pages and the hello fixture render
 byte-identically; `lode-fuzz relayout --iterations 3000` passes for seeds 1, 2 and 3.
+
+**Unchanged containers (2026-12-14).** The block cache now also keeps block containers whose whole
+subtree is plain containers and plain text blocks (`block_cache::container`, at most 2048 of at
+most 256 boxes). Such a container laid out again with the same containing block, incoming
+margin, adjoining edges and vertical position (bits), with no float in its formatting context and,
+box for box, the same nodes, styles, texts, text styles and Greek upper-casing, gets a copy of the
+stored result; its text blocks' entries are kept, with their stored parent-relative lines. The
+entry holds the results at the last two positions, so a container that an edit above it moves
+back and forth is reused at both. The vertical position is part of the key because containers are
+laid out in document coordinates: moving a stored subtree would round differently from laying it
+out at the new place, and laying containers out in their own frame (as text blocks are) would
+change every full layout. Same callgrind command (`LODE_MEASURE_PASSES=4`, the 12 measured
+passes): 78.7 to 67.4 million instructions (minus 14.3 percent); `layout_images` 58.6 to 44.2
+million, of which the block layout itself 28.5 to 14.3 million; box generation (17.1 million)
+and the conversion to parent-relative coordinates (6.5 to 6.3 million) are about unchanged, and
+the display list rose from 18.2 to 19.4 million. Blocks laid out over the 4 measured passes of each case: 16 (same height), 16
+(new height), 14 (insert/remove; before the two positions per entry and the copied tree-order
+keys, 212 and 210). This is more than the 2026-12-13 estimate for one level of reuse because
+the sections below the edit are now reused as a whole at their previous positions instead of
+copying and moving each of their text blocks. `cargo test -p lode-layout --lib block_reuse`
+checks reuse and misses (edits inside, moves, tree-order shifts, collapsing margins through the
+edges, floats before and inside, clearance, percentages, direction, positioned descendants, other
+elements, text styles and languages) against an uncached layout;
+`containers_are_reused_around_floats_margins_and_positioned_boxes` and the nested random edits in
+`lodestone/src/incremental_layout.rs` compare with a full layout and paint and require container
+hits. Mutations (each check removed in turn, `cargo test -p lode-layout --lib block_reuse` only,
+not the `lodestone` harness): removing the check of the placement, the position, the node, the
+style, the number of children, the text, the text style, the Greek upper-casing or the copy of
+the tree-order key makes a test fail. Removing the out-of-flow checks (none in the subtree,
+none pending in the result) together makes a test fail; each alone is backed up by the other.
+No test fails without these: the three float checks (the text block check inside the subtree
+also fails with a float in the formatting context, at the lookup and after a pass that
+registered one), the text node and the number of text blocks (backed up by the node, text and
+child checks), `::first-line`, markers and replaced content (a box with them is not a plain text
+block or holds inline content), the inline-relative offset (applied by the parent after the
+hit; a box inside such an inline is next to anonymous blocks, so its parent is not plain), and
+the exclusions that only keep the argument short (display type, scroll containers, multicol,
+spanners, line clamp, size keywords, and the equal work and margins of a result kept at a
+second position). The 21 demo pages and the hello fixture render byte-identically (`--png` and
+`--full-page --png`); `lode-fuzz relayout --iterations 3000` passes for seeds 1, 2 and 3.
 
 ## Commands
 

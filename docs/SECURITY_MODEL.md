@@ -401,7 +401,7 @@ In place or being built:
     1..=100, `--resize-width` at least 1; larger values are rejected before any page is generated
     (local test tool).
   - `LayoutCache` (shaped text kept by a `View` across resizes): at most
-    `lode_layout::MAX_CACHE_BYTES` = 64 MiB per page (estimated: 12 bytes per glyph, the text, 72
+    `lode_layout::MAX_CACHE_BYTES` = 64 MiB per page (estimated: 24 bytes per glyph, the text, 96
     bytes per entry). It is keyed by the shaped text itself (with font, size, spacing, features
     and direction), so the same word anywhere on the page is shaped once, in the first layout
     too. As the text is page-controlled, the key (text included) is hashed with a randomly keyed
@@ -423,6 +423,21 @@ In place or being built:
     equal node generations, styles, placement inputs (not the vertical position: such a
     block is always laid out at y = 0 and then moved) and text. A hit charges the same
     block work as a fresh layout to preserve the flex and grid work limits.
+  - The same cache keeps up to 2048 (`block_cache::MAX_CONTAINERS`) block containers whose
+    subtree is at most 256 boxes (`MAX_CONTAINER_BOXES`) of plain containers and plain text
+    blocks, each with its results at its last two vertical positions. They share the 32 MiB
+    budget with the text blocks and are charged for every box and style of both results at full
+    size and for each text block as a text block entry, so nested containers are charged once
+    per level; when the budget is spent, new entries of either kind are not stored (nothing is
+    evicted for them). Checking an entry walks its subtree with an explicit stack (no recursion)
+    and stops after 256 boxes; a container laid out again (also one that cannot be stored, for
+    example because the budget is spent) is walked once more to store it, copying the texts of its
+    text blocks, so a text block nested in k containers costs up to k such steps per pass. A
+    stored subtree is at most 256 boxes, so cloning and dropping it recurses at most 256 deep.
+    Reuse requires equal placement inputs including the vertical
+    position, no float in the formatting context, and box for box equal nodes, styles and texts;
+    a hit charges the stored block work like a text block hit. Unused entries are evicted after
+    each pass, like the text blocks.
   - With the block cache, the box tree of the last pass is not dropped: up to 8192
     (`box_reuse::MAX_BOXES`) plain text block boxes of at most 16 (`box_reuse::MAX_ITEMS`) text
     items each are kept by element, plus one 4-byte slot index per node slot of the document,

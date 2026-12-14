@@ -21,9 +21,10 @@
 //! fonts produced an entry. It holds glyphs only, never shaping plans (so it keeps nothing of a
 //! web font's but glyph ids and advances).
 //!
-//! Glyphs are stored compactly (12 bytes instead of 24). A run whose glyphs have offsets (marks,
-//! positioned glyphs) or a cluster beyond `u16::MAX`, or that is longer than `u16::MAX` glyphs
-//! or bytes, is simply not cached.
+//! The glyphs of an entry are one shared slice: a hit hands it out without copying it, and line
+//! layout keeps it as the glyphs of a text fragment made of that slice alone. A run whose glyphs
+//! have offsets (marks, positioned glyphs) or a cluster beyond `u16::MAX`, or that is longer than
+//! `u16::MAX` glyphs or bytes, is simply not cached.
 //!
 //! Shaping memory is bounded by [`MAX_CACHE_BYTES`]. Once the estimated size reaches
 //! the limit, lookups keep working on what is there. [`LayoutCache::with_block_reuse`]
@@ -34,15 +35,17 @@ use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, BuildHasherDefault, Hash, Hasher};
 
+use std::sync::Arc;
+
 use lode_text::{FontId, ShapedGlyph, ShapedRun};
 
 /// Most memory the cache may use (estimated: glyphs, text and a fixed cost per entry), bytes.
 /// Past it the cache stops storing (see the module docs); documented in `docs/SECURITY_MODEL.md`.
 pub const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
-/// Estimated per-entry cost besides glyphs and text: key (with its stored hash), value and hash
-/// table slack.
-const ENTRY_OVERHEAD: usize = 72;
+/// Estimated per-entry cost besides glyphs and text: key (with its stored hash), value, hash
+/// table slack and the header of the shared glyph slice.
+const ENTRY_OVERHEAD: usize = 96;
 
 /// How a slice of text was shaped (the text itself is hashed with it, see
 /// [`LayoutCache::hash_key`], and compared on every hit).
@@ -128,19 +131,8 @@ impl Hasher for PassThrough {
     }
 }
 
-/// A glyph without offsets, `cluster` relative to the slice.
-#[derive(Copy, Clone)]
-struct CompactGlyph {
-    font: FontId,
-    glyph_id: u16,
-    cluster: u16,
-    x_advance: f32,
-}
-
-#[derive(Copy, Clone)]
 struct Entry {
-    glyphs_at: u32,
-    glyphs_len: u16,
+    glyphs: Arc<[ShapedGlyph]>,
     text_at: u32,
     text_len: u16,
     width: f32,
@@ -149,16 +141,16 @@ struct Entry {
 #[derive(Default)]
 struct Store {
     map: HashMap<HashedKey, Entry, BuildHasherDefault<PassThrough>>,
-    glyphs: Vec<CompactGlyph>,
+    /// Bytes of the glyphs of every entry stored since the last clear (a replaced entry's
+    /// included, like its text in `text`).
+    glyph_bytes: usize,
     text: String,
     full: bool,
 }
 
 impl Store {
     fn bytes(&self) -> usize {
-        self.glyphs.len() * std::mem::size_of::<CompactGlyph>()
-            + self.text.len()
-            + self.map.len() * ENTRY_OVERHEAD
+        self.glyph_bytes + self.text.len() + self.map.len() * ENTRY_OVERHEAD
     }
 }
 
@@ -201,6 +193,14 @@ impl LayoutCache {
             .map_or(0, |blocks| blocks.borrow().hits)
     }
 
+    /// Cumulative block containers reused as a whole (with their text blocks, which
+    /// [`LayoutCache::reused_blocks`] counts too) since creation or the last clear.
+    pub fn reused_containers(&self) -> u64 {
+        self.blocks
+            .as_ref()
+            .map_or(0, |blocks| blocks.borrow().container_hits)
+    }
+
     /// Cumulative kept block boxes box generation used instead of generating them again, since
     /// creation or the last clear (see [`LayoutCache::with_block_reuse`]).
     pub fn reused_boxes(&self) -> u64 {
@@ -227,7 +227,8 @@ impl LayoutCache {
     /// Drops the reused blocks of the nodes whose arena index is in `nodes` (their text
     /// changed). Shaped text is keyed by the text, not by node, and may be shared with other
     /// nodes, so it is kept: an entry for the old text is simply no longer asked for, and the
-    /// arenas, which only grow until [`LayoutCache::clear`], stay bounded by the cap.
+    /// stored text and glyphs, which only grow until [`LayoutCache::clear`], stay bounded by
+    /// the cap.
     pub fn forget_nodes(&self, nodes: &std::collections::HashSet<u32>) {
         if nodes.is_empty() {
             return;
@@ -280,7 +281,11 @@ impl LayoutCache {
     /// The cached shaping of `text` for `key`, if there is one for exactly this text.
     #[cfg(test)]
     pub(crate) fn get(&self, key: &ShapeKey, text: &str) -> Option<ShapedRun> {
-        self.get_hashed(&self.hash_key(*key, text), text)
+        let (glyphs, width) = self.get_hashed(&self.hash_key(*key, text), text)?;
+        Some(ShapedRun {
+            glyphs: glyphs.to_vec(),
+            width,
+        })
     }
 
     /// Stores the shaping of `text` for `key` (see [`LayoutCache::put_hashed`]).
@@ -289,73 +294,57 @@ impl LayoutCache {
         self.put_hashed(self.hash_key(key, text), text, run);
     }
 
-    /// The cached shaping of `text` for `key`, if there is one for exactly this text.
-    pub(crate) fn get_hashed(&self, key: &HashedKey, text: &str) -> Option<ShapedRun> {
+    /// The cached glyphs and width of `text` for `key`, if there is an entry for exactly this
+    /// text. The glyphs are the stored slice itself, not a copy.
+    pub(crate) fn get_hashed(
+        &self,
+        key: &HashedKey,
+        text: &str,
+    ) -> Option<(Arc<[ShapedGlyph]>, f32)> {
         let s = self.store.borrow();
         let e = s.map.get(key)?;
         let text_at = e.text_at as usize;
         let stored = s
             .text
             .get(text_at..text_at.checked_add(usize::from(e.text_len))?)?;
-        if stored != text {
-            return None;
-        }
-        let at = e.glyphs_at as usize;
-        let glyphs = s
-            .glyphs
-            .get(at..at.checked_add(usize::from(e.glyphs_len))?)?;
-        Some(ShapedRun {
-            glyphs: glyphs
-                .iter()
-                .map(|g| ShapedGlyph {
-                    font: g.font,
-                    glyph_id: g.glyph_id,
-                    cluster: u32::from(g.cluster),
-                    x_advance: g.x_advance,
-                    x_offset: 0.0,
-                    y_offset: 0.0,
-                })
-                .collect(),
-            width: e.width,
-        })
+        (stored == text).then(|| (Arc::clone(&e.glyphs), e.width))
+    }
+
+    /// The width of the cached shaping of `text` for `key`, if there is one for exactly this
+    /// text (what [`LayoutCache::get_hashed`] gives, without building its glyphs).
+    pub(crate) fn width_hashed(&self, key: &HashedKey, text: &str) -> Option<f32> {
+        let s = self.store.borrow();
+        let e = s.map.get(key)?;
+        let text_at = e.text_at as usize;
+        let stored = s
+            .text
+            .get(text_at..text_at.checked_add(usize::from(e.text_len))?)?;
+        (stored == text).then_some(e.width)
     }
 
     /// Stores the shaping of `text` for `key` (hashed with that text) unless the cap is reached
-    /// or the run cannot be stored compactly. A different text in the same slot (a hash
-    /// collision) replaces the entry (its old text and
-    /// glyphs stay in the arenas until [`LayoutCache::clear`], so repeated replacement is bounded
-    /// by the cap too).
+    /// or the run has glyph offsets, a cluster past `u16::MAX` or more than `u16::MAX` glyphs or
+    /// bytes. A different text in the same slot (a hash collision) replaces the entry (its old
+    /// text stays in the arena and its glyphs stay counted until [`LayoutCache::clear`], so
+    /// repeated replacement is bounded by the cap too).
     pub(crate) fn put_hashed(&self, key: HashedKey, text: &str, run: &ShapedRun) {
         let compact = |g: &ShapedGlyph| {
-            (g.x_offset == 0.0 && g.y_offset == 0.0)
-                .then(|| u16::try_from(g.cluster).ok())
-                .flatten()
-                .map(|cluster| CompactGlyph {
-                    font: g.font,
-                    glyph_id: g.glyph_id,
-                    cluster,
-                    x_advance: g.x_advance,
-                })
+            g.x_offset == 0.0 && g.y_offset == 0.0 && u16::try_from(g.cluster).is_ok()
         };
         let mut s = self.store.borrow_mut();
         if s.full {
             return;
         }
-        let (Ok(glyphs_len), Ok(text_len)) =
-            (u16::try_from(run.glyphs.len()), u16::try_from(text.len()))
+        let (Ok(_), Ok(text_len)) = (u16::try_from(run.glyphs.len()), u16::try_from(text.len()))
         else {
             return;
         };
-        // Checked before anything is written, then converted straight into the arena (no
-        // temporary vector per stored run).
-        if !run.glyphs.iter().all(|g| compact(g).is_some()) {
+        if !run.glyphs.iter().all(compact) {
             return;
         }
-        let extra =
-            run.glyphs.len() * std::mem::size_of::<CompactGlyph>() + text.len() + ENTRY_OVERHEAD;
-        let (Ok(glyphs_at), Ok(text_at)) =
-            (u32::try_from(s.glyphs.len()), u32::try_from(s.text.len()))
-        else {
+        let glyph_bytes = run.glyphs.len() * std::mem::size_of::<ShapedGlyph>();
+        let extra = glyph_bytes + text.len() + ENTRY_OVERHEAD;
+        let Ok(text_at) = u32::try_from(s.text.len()) else {
             s.full = true;
             return;
         };
@@ -363,13 +352,12 @@ impl LayoutCache {
             s.full = true;
             return;
         }
-        s.glyphs.extend(run.glyphs.iter().filter_map(compact));
+        s.glyph_bytes += glyph_bytes;
         s.text.push_str(text);
         s.map.insert(
             key,
             Entry {
-                glyphs_at,
-                glyphs_len,
+                glyphs: Arc::from(run.glyphs.as_slice()),
                 text_at,
                 text_len,
                 width: run.width,
@@ -468,15 +456,18 @@ mod tests {
         let c = LayoutCache::new();
         let slot = c.hash_key(key(), "ab ");
         c.put_hashed(slot, "ab ", &run(3));
-        assert_eq!(c.get_hashed(&slot, "cd "), None);
+        assert!(c.get_hashed(&slot, "cd ").is_none());
         c.put_hashed(slot, "cd ", &run(2));
-        assert_eq!(c.get_hashed(&slot, "cd "), Some(run(2)));
-        assert_eq!(c.get_hashed(&slot, "ab "), None);
+        assert_eq!(
+            c.get_hashed(&slot, "cd ").map(|(g, w)| (g.to_vec(), w)),
+            Some((run(2).glyphs, run(2).width))
+        );
+        assert!(c.get_hashed(&slot, "ab ").is_none());
         assert_eq!(c.len(), 1);
     }
 
     #[test]
-    fn skips_runs_it_cannot_store_compactly() {
+    fn skips_runs_with_offsets_or_long_clusters() {
         let c = LayoutCache::new();
         let mut r = run(2);
         r.glyphs[1].y_offset = 1.0;
@@ -486,7 +477,7 @@ mod tests {
         c.put(key(), "a", &far);
         c.put(key(), &"x".repeat(70_000), &run(1));
         assert!(c.is_empty());
-        assert_eq!(c.bytes(), 0, "a skipped run leaves nothing in the arenas");
+        assert_eq!(c.bytes(), 0, "a skipped run leaves nothing stored");
     }
 
     #[test]
@@ -513,13 +504,13 @@ mod tests {
     #[test]
     fn stops_storing_at_the_cap() {
         let c = LayoutCache::new();
-        // Each entry is 12 * 60_000 of glyphs: the cap is reached after ~93.
+        // Each entry is 24 * 60_000 of glyphs: the cap is reached after ~46.
         for i in 0..300 {
             c.put(key(), &format!("t{i}"), &run(60_000));
         }
         assert!(c.is_full());
         assert!(c.bytes() <= MAX_CACHE_BYTES);
-        assert!(c.len() < 300 && c.len() > 60);
+        assert!(c.len() < 300 && c.len() > 40);
         assert!(c.get(&key(), "t0").is_some(), "lookups still work");
         assert!(c.get(&key(), "t299").is_none());
     }
