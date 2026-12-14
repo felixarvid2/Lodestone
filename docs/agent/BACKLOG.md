@@ -2732,7 +2732,7 @@ those two files; a change that box generation or layout must see goes through th
 marking, and the relayout fuzz (`lode-fuzz relayout`) must stay at 0 failures. Shadow DOM and CSS
 transitions and animations are left out on purpose: they change the cascade and incremental restyle.
 
-- [ ] (claimed: claude) `structuredClone` for built-ins: `Map`, `Set`, `Date`, `RegExp`,
+- [x] (claimed: claude) `structuredClone` for built-ins: `Map`, `Set`, `Date`, `RegExp`,
   `ArrayBuffer` and the typed array and `DataView` views, `Blob` and `File`, the `Error` types and
   boxed primitives, with cycles and shared references kept, `DataCloneError` for functions, symbols
   and DOM nodes, and caps on depth and total bytes. One algorithm for `structuredClone`,

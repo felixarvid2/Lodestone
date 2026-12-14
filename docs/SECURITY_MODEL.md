@@ -1676,9 +1676,9 @@ these facts:
 - **History.** Only URLs with unchanged scheme, credentials, host and port can replace the
   document URL through the History API. File URLs also keep their path and other non-HTTP
   URLs keep the path and query. Redirects that violate this rule cannot read the previous
-  entry's state or share its same-document entries. Only plain data is copied into history,
+  entry's state or share its same-document entries. History stores a bounded graph including built-ins,
   without retaining VM objects or invoking accessors. The limits are 64 KiB of serialized
-  payload and 2048 properties per state, 16 KiB per script URL, 256 script navigation
+  payload, 64 levels and 2048 fields per state, 16 KiB per script URL, 256 script navigation
   operations per realm and a 256-entry limit for adding script history state. One script
   navigation can run per pump. A page may still reload on subsequent pumps.
 - **Document lease.** The page owns its `Document`; the context sees an empty one except while a
@@ -1707,7 +1707,7 @@ these facts:
     TextDecoder takes at most 1 MiB per call and retains only decoder state across chunks.
     Buffer views use the internal byte offset and length. URL input and serialized URLs or
     parameters are capped at 16 KiB, with up to 2048 pairs. Constructing a URL performs
-    no navigation or fetch. `structuredClone` uses the 64 KiB, 2048-key plain data graph
+    no navigation or fetch. `structuredClone` uses the 64 KiB, 2048-field, 64-level graph
     limits of history and does not transfer resources.
   - Multi-node edits validate hierarchy, node count and tree depth before moving nodes.
     String arguments together are capped at 16 MiB per edit. A clone is limited to 16 MiB

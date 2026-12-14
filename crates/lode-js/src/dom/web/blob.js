@@ -54,4 +54,11 @@
         get [Symbol.toStringTag](){return "File"}
     }
     for (const ctor of [Blob,File]) define(globalThis,ctor.name,{value:ctor,writable:true,configurable:true});
+    // Private to the structured copier. Read only the original byte store.
+    return function(o){
+        const s=get(blobs,o), f=get(files,o);
+        if(!s)return null;
+        if(s.size>65536)throw new DOMException("Clone size limit","QuotaExceededError");
+        return f?["File",read(s.data).buffer,s.type,f.name,f.last]:["Blob",read(s.data).buffer,s.type];
+    };
 })

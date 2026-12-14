@@ -1,4 +1,4 @@
-//! Bounded copies of plain script data. Store a graph of indices, with no
+//! Bounded copies of script data. Store a graph of indices, with no
 //! references to objects from a page that may have been unloaded.
 
 use std::{collections::HashMap, rc::Rc};
@@ -8,7 +8,29 @@ use boa_engine::{
     property::PropertyKey,
 };
 
-use super::super::errors::exception;
+use super::super::{errors::exception, illegal};
+use boa_engine::{
+    JsBigInt, Script, Source,
+    object::builtins::{JsArrayBuffer, JsProxy},
+};
+
+struct Codec(JsObject);
+
+pub(in crate::dom) fn install_copier(ctx: &mut Context, blob: JsValue) -> JsResult<()> {
+    let factory =
+        Script::parse(Source::from_bytes(include_str!("clone.js")), None, ctx)?.evaluate(ctx)?;
+    let f = factory
+        .as_callable()
+        .ok_or_else(illegal)?
+        .call(&JsValue::undefined(), &[blob], ctx)?;
+    ctx.insert_data(Codec(f.as_callable().ok_or_else(illegal)?));
+    Ok(())
+}
+
+fn codec(ctx: &mut Context, args: &[JsValue]) -> JsResult<JsValue> {
+    let f = ctx.get_data::<Codec>().ok_or_else(illegal)?.0.clone();
+    f.call(&JsValue::undefined(), args, ctx)
+}
 
 pub const MAX_STATE_BYTES: usize = 64 * 1024;
 const MAX_ITEMS: usize = 2048;
@@ -22,8 +44,11 @@ struct Graph {
     nodes: Vec<Node>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Node {
+    bytes: Option<Vec<u8>>,
+    kind: String,
+    fields: Vec<Value>,
     length: Option<u32>,
     properties: Vec<(Vec<u16>, Value)>,
 }
@@ -34,6 +59,7 @@ enum Value {
     Null,
     Bool(bool),
     Number(f64),
+    BigInt(JsBigInt),
     Text(Vec<u16>),
     Ref(usize),
 }
@@ -42,7 +68,8 @@ struct Writer<'a> {
     proto: &'a JsObject,
     left: usize,
     ids: HashMap<JsObject, usize>,
-    todo: Vec<JsObject>,
+    todo: Vec<(JsObject, usize)>,
+    depth: usize,
     items: usize,
 }
 
@@ -80,11 +107,23 @@ impl Writer<'_> {
         if let Some(s) = v.as_string() {
             return self.text(&s).map(Value::Text);
         }
+        if let Some(n) = v.as_bigint() {
+            self.charge(n.to_string_radix(16).len())?;
+            return Ok(Value::BigInt(n.clone()));
+        }
         if let Some(o) = v.as_object()
-            && (o.is_array() || o.is_ordinary())
+            && !o.is_callable()
+            && JsProxy::from_object(o.clone()).is_err()
         {
+            if self.depth >= 64 && !self.ids.contains_key(&o) {
+                return Err(exception(
+                    self.proto,
+                    "QuotaExceededError",
+                    "Clone depth exceeded",
+                ));
+            }
             let id = *self.ids.entry(o.clone()).or_insert_with(|| {
-                self.todo.push(o);
+                self.todo.push((o, self.depth + 1));
                 self.todo.len() - 1
             });
             return Ok(Value::Ref(id));
@@ -92,11 +131,57 @@ impl Writer<'_> {
         Err(exception(
             self.proto,
             "DataCloneError",
-            "only plain data can be copied",
+            "Value cannot be cloned",
         ))
     }
 
     fn node(&mut self, o: &JsObject, ctx: &mut Context) -> JsResult<Node> {
+        if let Ok(buf) = JsArrayBuffer::from_object(o.clone()) {
+            let data = buf
+                .data()
+                .ok_or_else(|| exception(self.proto, "DataCloneError", "Detached buffer"))?;
+            self.charge(data.len())?;
+            return Ok(Node {
+                bytes: Some(data.to_vec()),
+                ..Default::default()
+            });
+        }
+        if !o.is_array() {
+            let info = codec(ctx, &[0.into(), o.clone().into()])?;
+            if let Some(obj) = info.as_object() {
+                let a = JsArray::from_object(obj)?;
+                let kind = a
+                    .get(0u32, ctx)?
+                    .as_string()
+                    .ok_or_else(illegal)?
+                    .to_std_string_lossy();
+                let n = a.length(ctx)? as usize - 1;
+                self.items += n;
+                if self.items > MAX_ITEMS {
+                    return Err(exception(
+                        self.proto,
+                        "QuotaExceededError",
+                        "Too many entries",
+                    ));
+                }
+                let mut fields = Vec::with_capacity(n);
+                for i in 1..=n {
+                    fields.push(self.value(&a.get(i as u32, ctx)?)?)
+                }
+                return Ok(Node {
+                    kind,
+                    fields,
+                    ..Default::default()
+                });
+            }
+            if !o.is_ordinary() {
+                return Err(exception(
+                    self.proto,
+                    "DataCloneError",
+                    "Unsupported object",
+                ));
+            }
+        }
         let length = if o.is_array() {
             let n = o
                 .get(js_string!("length"), ctx)?
@@ -150,7 +235,11 @@ impl Writer<'_> {
             };
             properties.push((k, self.value(v)?));
         }
-        Ok(Node { length, properties })
+        Ok(Node {
+            length,
+            properties,
+            ..Default::default()
+        })
     }
 }
 
@@ -165,11 +254,13 @@ impl HistoryState {
             left: MAX_STATE_BYTES,
             ids: HashMap::new(),
             todo: vec![],
+            depth: 0,
             items: 0,
         };
         let root = writer.value(value)?;
         let mut nodes = Vec::new();
-        while let Some(obj) = writer.todo.get(nodes.len()).cloned() {
+        while let Some((obj, depth)) = writer.todo.get(nodes.len()).cloned() {
+            writer.depth = depth;
             nodes.push(writer.node(&obj, ctx)?);
         }
         Ok(Self(Rc::new(Graph { root, nodes })))
@@ -182,7 +273,11 @@ impl HistoryState {
     pub(in crate::dom) fn read(&self, ctx: &mut Context) -> JsResult<JsValue> {
         let mut objects = Vec::with_capacity(self.0.nodes.len());
         for node in &self.0.nodes {
-            let o = if let Some(len) = node.length {
+            let o = if let Some(bytes) = &node.bytes {
+                let b = JsArrayBuffer::new(bytes.len(), ctx)?;
+                b.data_mut().ok_or_else(illegal)?.copy_from_slice(bytes);
+                JsObject::from(b)
+            } else if let Some(len) = node.length {
                 let array = JsArray::new(ctx)?;
                 array.set(js_string!("length"), len, true, ctx)?;
                 JsObject::from(array)
@@ -191,25 +286,51 @@ impl HistoryState {
             };
             objects.push(o);
         }
-        let decode = |v: &Value| -> JsValue {
+        let decode = |v: &Value, objects: &[JsObject]| -> JsValue {
             match v {
                 Value::Null => JsValue::null(),
                 Value::Undefined => JsValue::undefined(),
                 Value::Bool(b) => (*b).into(),
                 Value::Number(n) => (*n).into(),
+                Value::BigInt(n) => n.clone().into(),
                 Value::Text(s) => JsString::from(s.as_slice()).into(),
                 Value::Ref(idx) => objects[*idx].clone().into(),
             }
         };
+        // Buffers and arrays exist before views. Populate containers and
+        // error causes only after every identity is available, including cycles.
+        for mode in [1, 2] {
+            for (i, node) in self.0.nodes.iter().enumerate() {
+                if node.kind.is_empty()
+                    || (mode == 2 && !matches!(node.kind.as_str(), "Map" | "Set" | "Error"))
+                {
+                    continue;
+                }
+                let values =
+                    JsArray::from_iter(node.fields.iter().map(|v| decode(v, &objects)), ctx);
+                let out = codec(
+                    ctx,
+                    &[
+                        mode.into(),
+                        objects[i].clone().into(),
+                        JsString::from(node.kind.as_str()).into(),
+                        values.into(),
+                    ],
+                )?;
+                if mode == 1 {
+                    objects[i] = out.as_object().ok_or_else(illegal)?;
+                }
+            }
+        }
         for (o, node) in objects.iter().zip(&self.0.nodes) {
             for (key, value) in &node.properties {
                 o.create_data_property_or_throw(
                     JsString::from(key.as_slice()),
-                    decode(value),
+                    decode(value, &objects),
                     ctx,
                 )?;
             }
         }
-        Ok(decode(&self.0.root))
+        Ok(decode(&self.0.root, &objects))
     }
 }
