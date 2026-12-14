@@ -432,6 +432,186 @@ fn a_kept_container_moved_too_deep_is_cut_off() {
         .unwrap();
 }
 
+/// Paragraphs with inline elements (links, emphasis, code with a background, an empty span) are
+/// reused whole while nothing they generate from changes.
+#[test]
+fn blocks_with_inline_elements_are_reused_whole() {
+    let mut v = loaded(
+        "<style>code{background:#eee}.red{color:red}</style>\
+         <section><p>a <a href=#x><em>link</em></a> and <code><i>f()</i></code>.</p>\
+         <p>b <span></span><strong>c</strong></p></section><p id=far>far</p>",
+    );
+    let reused = |v: &View| v.page.as_ref().map_or(0, |p| p.layout_cache.reused_boxes());
+    for step in 0..2 {
+        let before = reused(&v);
+        v.mutate(|d| {
+            let far = d.element_by_id("far").unwrap();
+            let t = d.children(far)[0];
+            assert!(d.set_text(t, ["far away", "far"][step]));
+        });
+        v.pump(Instant::now());
+        verify(&v, step);
+        // Boxes hold no text: the body with its section and three paragraphs.
+        assert_eq!(reused(&v) - before, 5);
+    }
+    // A new style for the `em`: the first paragraph is generated again, the section is split
+    // and the second paragraph and `#far` are reused on their own.
+    let before = reused(&v);
+    v.mutate(|d| {
+        let em = d.elements_by_tag("em")[0];
+        d.set_attribute(em, "class", "red");
+    });
+    v.pump(Instant::now());
+    verify(&v, 2);
+    assert_eq!(reused(&v) - before, 2);
+}
+
+/// Kept boxes of blocks with inline elements: edits of the inline elements and around them that
+/// change what the block generates, mostly without a new style allocation for the elements whose
+/// text items would still match (pseudo-elements, counters and list numbers read after the
+/// block, quotes, opacity and inline boxes of elements without text of their own, `display`,
+/// `position`, bidi, `dir`, `white-space` and text-transform changes, `<br>`, replaced elements
+/// and form controls, ruby, an empty element that gets content, moves), each followed by a pass
+/// of its own and by an unrelated edit that lets the next pass reuse what is kept, both checked
+/// against a layout from scratch (and, in builds with debug assertions, every reused box against
+/// the box generated again).
+#[test]
+fn kept_inline_blocks_follow_edits_inside_and_around_them() {
+    for first_line in ["", ".fn::first-line{color:blue}"] {
+        let mut v = loaded(&format!(
+            "<style>.b::before{{content:'B'}} .a::after{{content:'A'}} \
+             .q::before{{content:open-quote}} .fl::first-letter{{color:red}} \
+             .c{{counter-increment:n}} .show::before{{content:counter(n) ' ' counter(list-item)}} \
+             .op{{opacity:.5}} .bg{{background:#eee}} .pad{{padding:0 2px}} \
+             .ib{{display:inline-block}} .blk{{display:block}} .none{{display:none}} \
+             .contents{{display:contents}} .rel{{position:relative}} .iso{{unicode-bidi:isolate}} \
+             .up{{text-transform:uppercase}} .pre{{white-space:pre}} .red{{color:red}} \
+             .big{{font-size:30px}} .abs{{position:absolute}} .flt{{float:left}} \
+             .va{{vertical-align:super}} .ri{{display:run-in}} code{{background:#eee}} \
+             {first_line}</style>\
+             <main><section id=s><p id=p1>one <a href=#x id=a1><em id=e1><b>link</b></em></a> \
+             and <code id=c1><i>code()</i></code> end</p>\
+             <p id=p2>two <span id=s2></span> <strong id=st>strong</strong></p>\
+             <p id=p3>three <li value=5 style=display:inline>five</li></p></section>\
+             <p class=show>end</p><div id=far><p>far</p></div></main>"
+        ));
+        let reused = |v: &View| v.page.as_ref().map_or(0, |p| p.layout_cache.reused_boxes());
+        let before = reused(&v);
+        for (step, edit) in kept_inline_edits().iter().enumerate() {
+            v.mutate(|d| edit(d));
+            v.pump(Instant::now());
+            verify(&v, 2 * step);
+            v.mutate(|d| {
+                let far = d.element_by_id("far").unwrap();
+                let p = d.children(far)[0];
+                let t = d.children(p)[0];
+                assert!(d.set_text(t, ["far away", "far"][step % 2]));
+            });
+            v.pump(Instant::now());
+            verify(&v, 2 * step + 1);
+        }
+        assert!(reused(&v) > before);
+    }
+}
+
+/// The edits of [`kept_inline_blocks_follow_edits_inside_and_around_them`].
+fn kept_inline_edits() -> Vec<Edit> {
+    fn class(id: &'static str, class: &'static str) -> Edit {
+        Box::new(move |d| {
+            let el = d.element_by_id(id).unwrap();
+            d.set_attribute(el, "class", class);
+        })
+    }
+    fn attr(id: &'static str, name: &'static str, value: Option<&'static str>) -> Edit {
+        Box::new(move |d| {
+            let el = d.element_by_id(id).unwrap();
+            match value {
+                Some(v) => assert!(d.set_attribute(el, name, v)),
+                None => assert!(d.remove_attribute(el, name)),
+            }
+        })
+    }
+    /// Inserts an element `tag` (with the text `text` when given) as the first child of `id`.
+    fn insert(id: &'static str, tag: &'static str, text: Option<&'static str>) -> Edit {
+        Box::new(move |d| {
+            let at = d.element_by_id(id).unwrap();
+            let el = d.create_element(tag);
+            if let Some(t) = text {
+                let t = d.create_text(t);
+                assert!(d.append_child(el, t));
+            }
+            let first = d.children(at).first().copied();
+            assert!(d.insert_before(at, el, first));
+        })
+    }
+    /// Removes the first child of `id`.
+    fn remove_first(id: &'static str) -> Edit {
+        Box::new(move |d| {
+            let at = d.element_by_id(id).unwrap();
+            let first = d.children(at)[0];
+            d.detach(first);
+        })
+    }
+    let mut edits = Vec::new();
+    for id in ["e1", "a1", "c1", "s2", "st", "p1"] {
+        for c in [
+            "b", "a", "q", "c", "op", "bg", "pad", "ib", "blk", "none", "contents", "rel", "iso",
+            "up", "pre", "red", "big", "abs", "flt", "va", "ri", "fl", "fn",
+        ] {
+            edits.push(class(id, c));
+            edits.push(class(id, ""));
+        }
+    }
+    edits.extend([
+        attr("e1", "dir", Some("rtl")),
+        attr("e1", "dir", None),
+        attr("p1", "dir", Some("rtl")),
+        attr("p1", "dir", None),
+        attr("e1", "lang", Some("tr")),
+        attr("e1", "lang", None),
+        attr("a1", "href", Some("#y")),
+        attr("a1", "href", None),
+        attr("c1", "style", Some("background:none")),
+        attr("c1", "style", None),
+        insert("e1", "br", None),
+        remove_first("e1"),
+        insert("a1", "img", None),
+        remove_first("a1"),
+        insert("e1", "input", None),
+        remove_first("e1"),
+        insert("e1", "button", Some("go")),
+        remove_first("e1"),
+        insert("s2", "ruby", Some("base")),
+        remove_first("s2"),
+        insert("s2", "wbr", None),
+        remove_first("s2"),
+        // The empty span gets content (and its line box no strut of its own), then loses it.
+        Box::new(|d| {
+            let s2 = d.element_by_id("s2").unwrap();
+            let t = d.create_text("filled");
+            assert!(d.append_child(s2, t));
+        }),
+        remove_first("s2"),
+        // A text edit inside nested inline elements, then a move of an inline element.
+        Box::new(|d| {
+            let b = d.elements_by_tag("b")[0];
+            let t = d.children(b)[0];
+            assert!(d.set_text(t, "a much longer link text that wraps"));
+        }),
+        Box::new(|d| {
+            let e1 = d.element_by_id("e1").unwrap();
+            let p2 = d.element_by_id("p2").unwrap();
+            assert!(d.append_child(p2, e1));
+        }),
+        Box::new(|d| {
+            let e1 = d.element_by_id("e1").unwrap();
+            let a1 = d.element_by_id("a1").unwrap();
+            assert!(d.append_child(a1, e1));
+        }),
+    ]);
+    edits
+}
+
 /// A `uppercase` paragraph under `<div lang={lang}>`, then a sibling paragraph.
 fn greek_uppercase(lang: &str) -> View {
     loaded(&format!(

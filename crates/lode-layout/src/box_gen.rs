@@ -239,7 +239,7 @@ pub(crate) fn is_out_of_flow(s: &ComputedStyle) -> bool {
 /// Builds the box of the root element, or `None` when it generates no box.
 ///
 /// `blocks` is the block cache of the previous pass, if any: the text items of the blocks it holds
-/// share their styles with it. `kept` holds the plain text blocks of the previous box tree, if
+/// share their styles with it. `kept` holds the plain blocks of the previous box tree, if
 /// any: those that would be generated again unchanged are taken from it (see
 /// [`crate::box_reuse`]).
 pub(crate) fn build_root(
@@ -1410,10 +1410,11 @@ impl Builder<'_> {
         });
     }
 
-    /// The kept box of the plain block `c` (a text block, or a container with its subtree) when
-    /// [`Builder::block`] would generate the same box now (see [`crate::box_reuse`]), with the
-    /// tree-order keys of its subtree set. A kept container that fails its check is split: its
-    /// child boxes go back to the store, to be checked on their own.
+    /// The kept box of the plain block `c` (a block of inline content, or a container with its
+    /// subtree) when [`Builder::block`] would generate the same box now (see
+    /// [`crate::box_reuse`]), with the tree-order keys of its subtree set. A kept container that
+    /// fails its check is split: its child boxes go back to the store, to be checked on their
+    /// own.
     #[inline(never)]
     fn reused(&self, c: NodeId, cs: &SharedStyle, depth: usize) -> Option<BoxNode> {
         let kept = self.kept?;
@@ -1427,6 +1428,17 @@ impl Builder<'_> {
         match self.check_kept(c, cs, depth, &mut b) {
             Ok(n) => {
                 kept.borrow_mut().hits += n;
+                // The box generated again must be the reused box: the subtree's elements are
+                // not in the store on their own, and their generation changes no counter or
+                // quote state, so this changes nothing else.
+                #[cfg(debug_assertions)]
+                {
+                    let fresh = self.block(c, cs, depth);
+                    debug_assert!(
+                        crate::box_reuse::same_box(&b, &fresh),
+                        "the reused box of {c:?} differs from the box generated again"
+                    );
+                }
                 Some(b)
             }
             Err(failed) => {
@@ -1471,7 +1483,7 @@ impl Builder<'_> {
             b.order = self.order(el);
             n += 1;
             if matches!(b.content, BoxContent::Inline(_)) {
-                if !crate::box_reuse::same_text_children(self.doc, el, b) {
+                if !self.same_inline_content(el, cs, depth, b) {
                     return Err(el);
                 }
                 continue;
@@ -1514,6 +1526,132 @@ impl Builder<'_> {
             }
         }
         Ok(n)
+    }
+
+    /// Whether the inline items of the kept box `b` of the plain block `el` (with style `cs`, at
+    /// `depth`) are the items [`Builder::collect`] would push for `el`'s children now, item for
+    /// item and field for field: the text items of its text children and of the text children of
+    /// its plain inline descendants (see [`Builder::plain_inline`]) in tree order, each with the
+    /// style derived from its parent's style allocation with the opacity of the inline elements
+    /// around it and no generated text or first-line style, and an `Open` and a `Close` item
+    /// around the content of exactly those inline elements that get an inline box now (with their
+    /// style allocation and opacity, no first-line style, not a marker). Elements that generate no
+    /// box are skipped, as box generation skips them. Every inline element visited is one check
+    /// of [`crate::box_reuse::MAX_CHECKS`], so the walk is bounded however many empty inline
+    /// elements the block holds. Iterative.
+    fn same_inline_content(&self, el: NodeId, cs: &SharedStyle, depth: usize, b: &BoxNode) -> bool {
+        let BoxContent::Inline(items) = &b.content else {
+            return false;
+        };
+        let mut items = items.iter();
+        // The element whose children are walked: (element, style, the opacity of the inline
+        // elements around its text, the depth `collect` gets for it, its children not yet
+        // walked, whether it has an inline box). A block's text has opacity 1 and no box.
+        let mut cur = (el, cs, 1.0f32, depth, self.doc.children(el), false);
+        // The inline elements around `cur`; allocated only when the block holds inline elements.
+        let mut open = Vec::new();
+        loop {
+            let Some(ch) = cur.4.next() else {
+                if cur.5 && !matches!(items.next(), Some(InlineItem::Close)) {
+                    return false;
+                }
+                match open.pop() {
+                    Some(up) => cur = up,
+                    None => break,
+                }
+                continue;
+            };
+            match self.doc.data(ch) {
+                NodeData::Text(_) => match items.next() {
+                    Some(InlineItem::Text {
+                        node,
+                        style,
+                        generated: None,
+                        first_line: None,
+                    }) if *node == ch
+                        && style.opacity.to_bits() == cur.2.to_bits()
+                        && style
+                            .origin()
+                            .is_some_and(|o| SharedStyle::ptr_eq(o, cur.1)) => {}
+                    _ => return false,
+                },
+                NodeData::Element(e) => {
+                    let Some(ccs) = self.styles.shared(ch) else {
+                        continue;
+                    };
+                    if !self.generates_boxes(e, ccs) {
+                        continue;
+                    }
+                    let left = self.checks_left.get();
+                    if left == 0 || cur.3 + 1 >= MAX_DEPTH || !self.plain_inline(ch, e, ccs) {
+                        return false;
+                    }
+                    self.checks_left.set(left - 1);
+                    let alpha = cur.2 * ccs.opacity.clamp(0.0, 1.0);
+                    // As `collect_element` decides it for an inline element.
+                    let boxed = has_inline_box(ccs)
+                        || (self.doc.children(ch).next().is_none()
+                            && (ccs.line_height != cur.1.line_height
+                                || ccs.font_size != cur.1.font_size));
+                    if boxed {
+                        match items.next() {
+                            Some(InlineItem::Open(o))
+                                if o.node == ch
+                                    && SharedStyle::ptr_eq(&o.style, ccs)
+                                    && o.alpha.to_bits() == alpha.to_bits()
+                                    && o.first_line.is_none()
+                                    && o.abs.is_none() => {}
+                            _ => return false,
+                        }
+                    }
+                    let inner = (ch, ccs, alpha, cur.3 + 1, self.doc.children(ch), boxed);
+                    open.push(std::mem::replace(&mut cur, inner));
+                }
+                _ => {}
+            }
+        }
+        items.next().is_none()
+    }
+
+    /// Whether the element `ch` (`e`, with style `cs`) of a kept block's inline content generates
+    /// only what [`Builder::same_inline_content`] checks: an HTML `inline` element whose
+    /// generation is an optional inline box around the items of its children (not `<br>`, a
+    /// replaced element, form control or `details`), that changes no counter (no counter
+    /// properties and not `li`, `ol`, `ul` or `menu`, whose `list-item` changes are implicit),
+    /// has no `::before` or `::after` style and is in no first-line context (its `Open` item and
+    /// its text items would get a first-line style). Its own `::first-letter` and `::first-line`
+    /// rules do not apply (they apply to block containers only).
+    fn plain_inline(&self, ch: NodeId, e: &lode_dom::ElementData, cs: &SharedStyle) -> bool {
+        e.namespace == lode_dom::Namespace::Html
+            && cs.display == Display::Inline
+            && !matches!(
+                e.name.as_str(),
+                "br" | "img"
+                    | "input"
+                    | "textarea"
+                    | "select"
+                    | "button"
+                    | "progress"
+                    | "meter"
+                    | "iframe"
+                    | "details"
+                    | "li"
+                    | "ol"
+                    | "ul"
+                    | "menu"
+            )
+            && cs.counter_reset.is_empty()
+            && cs.counter_increment.is_empty()
+            && cs.counter_set.is_empty()
+            && self
+                .styles
+                .pseudo_shared(ch, PseudoElement::Before)
+                .is_none()
+            && self
+                .styles
+                .pseudo_shared(ch, PseudoElement::After)
+                .is_none()
+            && self.styles.first_line(ch).is_none()
     }
 
     /// Whether `el` (with style `cs`) generates a plain block's box: an HTML `block` or
