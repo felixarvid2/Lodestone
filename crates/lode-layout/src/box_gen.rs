@@ -248,7 +248,7 @@ pub(crate) fn build_root(
     images: &ImageMap,
     blocks: Option<&RefCell<crate::block_cache::Store>>,
     kept: Option<&RefCell<crate::box_reuse::Store>>,
-) -> Option<BoxNode> {
+) -> Option<(BoxNode, Vec<BoxNode>)> {
     let root = doc.document_element()?;
     let style = styles.shared(root)?;
     if style.display == Display::None {
@@ -268,7 +268,45 @@ pub(crate) fn build_root(
         ids: OnceCell::new(),
     };
     builder.enter(root, style);
-    Some(builder.block(root, style, 1))
+    let base = builder.block(root, style, 1);
+    // Detached formatting contexts are claimed against the viewport, outside
+    // ancestor transform, clipping and stacking contexts.
+    let mut layers = Vec::new();
+    for &(id, _) in doc.top_layer() {
+        let Some(s) = styles.shared(id).filter(|s| s.display != Display::None) else {
+            continue;
+        };
+        if let Some(ps) = styles
+            .pseudo_shared(id, lode_css::PseudoElement::Backdrop)
+            .filter(|s| s.display != Display::None)
+        {
+            let mut ps = ps.clone();
+            ps.position = lode_css::Position::Fixed;
+            ps.z_index = Some(i32::MAX);
+            layers.push(BoxNode {
+                node: None,
+                order: u32::MAX - 64 + layers.len() as u32,
+                style: ps,
+                kind: BoxKind::Block,
+                content: BoxContent::Blocks(vec![]),
+                extra: None,
+                abs: vec![],
+                inline_relative: None,
+                first_line: None,
+            });
+        }
+        let mut s = s.clone();
+        s.position = lode_css::Position::Fixed;
+        s.z_index = Some(i32::MAX);
+        if matches!(s.display, Display::Inline | Display::InlineBlock) {
+            s.display = Display::Block
+        }
+        builder.enter(id, &s);
+        let mut b = builder.block(id, &s, 1);
+        b.order = u32::MAX - 64 + layers.len() as u32;
+        layers.push(b);
+    }
+    Some((base, layers))
 }
 
 /// The tree-order keys of the elements below `root`, indexed by node slot: `[box, ::before,
@@ -1154,6 +1192,9 @@ impl Builder<'_> {
         let Some(e) = self.doc.element(c) else {
             return;
         };
+        if self.doc.layer(c).is_some() {
+            return;
+        }
         let svg = e.namespace == lode_dom::Namespace::Svg;
         if svg && svg_never_rendered(&e.name) {
             return;

@@ -897,3 +897,79 @@ fn fixed_navigator_and_page_lifecycle() {
         assert_eq!(messages(&settle(&mut v)), ["pagehide false true"]);
     })
 }
+
+#[test]
+fn modal_top_layer_backdrop_inert_focus_cancel_and_submission() {
+    big_stack(|| {
+        let (mut v, events) = load(
+            true,
+            r#"
+        <style>#cover{position:fixed;inset:0;background:red;z-index:9999;height:300px}
+        dialog{background:lime;inset:20px auto auto 20px;width:90px;height:80px;padding:0;border:0;margin:0}
+        dialog::backdrop{background:blue}</style>
+        <div id=cover></div><button id=outside>Outside</button>
+        <section style='overflow:hidden;transform:translateX(130px);height:0'>
+        <dialog><form method=dialog><button value=ok>Done</button></form></dialog></section>
+        <script>
+        const d=document.querySelector('dialog'),out=document.querySelector('#outside');
+        d.addEventListener('cancel',e=>{console.log('cancel');e.preventDefault()},{once:true});
+        d.addEventListener('close',()=>console.log('closed',d.returnValue));
+        out.focus();d.showModal();out.focus();
+        console.log(d.open,d.matches(':modal'),document.activeElement===out,document.elementFromPoint(5,5)===d);
+        </script>"#,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(messages(&events), ["true true false true"]);
+        let f = v.render();
+        assert_eq!(px(&f, 5, 5), [0, 0, 255, 255]);
+        assert_eq!(px(&f, 30, 90), [0, 255, 0, 255]);
+        key(&mut v, Key::Escape);
+        assert_eq!(messages(&settle(&mut v)), ["cancel"]);
+        v.evaluate_script("d.querySelector('form').requestSubmit(d.querySelector('button'));console.log(d.open,document.activeElement===out)");
+        let events = settle(&mut v);
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(messages(&events), ["closed ok", "false true"]);
+        assert!(navigations(&events).is_empty());
+        assert_eq!(px(&v.render(), 5, 5), [255, 0, 0, 255]);
+        v.evaluate_script("d.showModal()");
+        key(&mut v, Key::Escape);
+        assert_eq!(messages(&settle(&mut v)), ["closed ok"]);
+    })
+}
+
+#[test]
+fn popover_button_nested_light_dismiss_and_paint() {
+    big_stack(|| {
+        let (mut v, events) = load(
+            true,
+            r#"<style>
+        [popover]{position:fixed;inset:100px auto auto 40px;background:lime;width:100px;height:60px;border:0;padding:0;margin:0}
+        </style>
+        <button popovertarget=p>Open</button>
+        <div popover id=p><span id=n popover>Nested</span></div>
+        <div id=other popover=manual></div>
+        <script>
+        const p=document.getElementById("p"),n=document.getElementById('n'),other=document.getElementById('other');
+        p.addEventListener("beforetoggle",e=>console.log("will",e.newState));
+        p.addEventListener("toggle",e=>console.log("now",e.newState));
+        </script>"#,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        click_row(&mut v, 0);
+        let e = settle(&mut v);
+        assert_eq!(messages(&e), ["will open", "now open"], "{e:?}");
+        assert_eq!(px(&v.render(), 45, 115), [0, 255, 0, 255]);
+        v.evaluate_script(
+            "n.showPopover();console.log(document.querySelectorAll(':popover-open').length)",
+        );
+        key(&mut v, Key::Escape);
+        v.evaluate_script("console.log(p.matches(':popover-open'),n.matches(':popover-open'));other.showPopover()");
+        assert_eq!(messages(&settle(&mut v)), ["2", "true false"]);
+        click_at(&mut v, 180., 255.);
+        v.evaluate_script("console.log(other.matches(':popover-open'))");
+        assert_eq!(
+            messages(&settle(&mut v)),
+            ["will closed", "now closed", "true"]
+        );
+    });
+}

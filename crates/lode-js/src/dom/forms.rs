@@ -368,10 +368,11 @@ fn focus(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
         let e = d.element(id).ok_or_else(illegal)?;
         let eligible = matches!(
             e.name.as_str(),
-            "input" | "select" | "button" | "textarea" | "summary"
+            "input" | "select" | "button" | "textarea" | "summary" | "dialog"
         ) || (e.name == "a" && e.attr("href").is_some())
             || e.attr("tabindex").is_some();
-        if !eligible
+        if d.inert(id)
+            || !eligible
             || forms::is_disabled(&d, id)
             || !d.is_inclusive_ancestor(d.root(), id)
             || matches!(

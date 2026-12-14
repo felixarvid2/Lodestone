@@ -197,6 +197,7 @@ pub(crate) struct ScriptHost {
     /// The cell the context's wrappers see; empty between runs (see the module documentation).
     pub(crate) cell: Rc<RefCell<Document>>,
     pub(crate) out: Rc<Out>,
+    pub(crate) modals: bool,
     /// The clock and the frame pacing of the loop, see `script_loop`.
     pub(crate) timing: crate::script_loop::Timing,
     /// The page lease for geometry and computed style (see the `cssom` module): empty between
@@ -341,6 +342,7 @@ impl ScriptHost {
             fetch: None,
             cell: Rc::new(RefCell::new(Document::new())),
             out: Rc::new(Out::default()),
+            modals: true,
             timing: crate::script_loop::Timing::default(),
             initial_scroll: Default::default(),
             reported_scroll: Default::default(),
@@ -840,6 +842,21 @@ impl ScriptHost {
         if self.el.is_none() {
             let mut el = EventLoop::new(Limits::default(), LoopLimits::default());
             el.js_mut().set_user_agent(lode_net::DEFAULT_USER_AGENT);
+            if self.modals
+                && let Some(windows) = self.windows.clone()
+            {
+                let out = self.out.clone();
+                el.js_mut().set_dialog_handler(
+                    move || windows.reserve_dialog(),
+                    move |kind, message, default_value| {
+                        out.push(ViewEvent::SimpleDialog {
+                            kind,
+                            message,
+                            default_value,
+                        })
+                    },
+                );
+            }
             let out = self.out.clone();
             let ready = el
                 .js_mut()

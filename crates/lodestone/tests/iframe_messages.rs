@@ -450,3 +450,25 @@ fn page_globals_named_like_window_members_still_work() {
         assert_eq!(console(&events), ["1 x mine true"], "{events:?}");
     });
 }
+
+#[test]
+fn builtin_graphs_cross_history_and_message_boundaries() {
+    big_stack(|| {
+        let (_, events) = run(
+            r#"<script>
+            let value=new Map();value.set(value,new File(['ab'],'n',{lastModified:5}));
+            history.pushState(value,"");
+            const m=history.state;
+            addEventListener("message",e=>console.log(e.data.get(e.data).name,e.data.get(e.data).size));
+            postMessage(m,"*");value.clear();
+        </script>"#,
+            1,
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e,ViewEvent::Console{message,..} if message=="n 2")),
+            "{events:?}"
+        );
+    });
+}

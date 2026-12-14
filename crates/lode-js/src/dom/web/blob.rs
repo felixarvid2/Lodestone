@@ -102,10 +102,10 @@ fn read(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
 
 pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     ctx.insert_data(Usage(Rc::default()));
-    crate::dom::platform::factory(
+    let blob = crate::dom::platform::factory(
         ctx,
         include_str!("blob.js"),
         &[allocate, append, read, discard],
     )?;
-    Ok(())
+    crate::dom::navigation::install_copier(ctx, blob)
 }

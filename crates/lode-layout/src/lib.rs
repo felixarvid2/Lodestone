@@ -617,7 +617,7 @@ pub(crate) fn layout_images<T: TextSystem>(
             cache.and_then(|c| c.boxes.as_ref()),
         )
     };
-    let mut root = built.and_then(|mut root_box| {
+    let mut root = built.and_then(|(mut root_box, layers)| {
         propagate_overflow_boxes(doc, styles, &mut root_box);
         let cb = ContainingBlock {
             x: 0.0,
@@ -666,6 +666,14 @@ pub(crate) fn layout_images<T: TextSystem>(
             (b, r.abs)
         };
         engine.claim(pending, icb, &mut laid_out.children, true);
+        for layer in &layers {
+            engine.claim(
+                vec![block::PendingAbs::new(layer, 0., 0.)],
+                icb,
+                &mut laid_out.children,
+                true,
+            );
+        }
         match cache.and_then(|cache| cache.blocks.as_ref()) {
             Some(blocks) => coords::make_relative(&mut laid_out, Some(&mut blocks.borrow_mut())),
             None => coords::make_relative(&mut laid_out, None),

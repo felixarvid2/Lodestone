@@ -122,6 +122,7 @@ pub(crate) struct RuleIndex<'a> {
     first_letter: Buckets<'a>,
     first_line: Buckets<'a>,
     selection: Buckets<'a>,
+    backdrop: Buckets<'a>,
     /// Whether any `::first-line` rule is indexed (most documents have none).
     pub(crate) has_first_line: bool,
     /// Per sheet, per layer of the sheet: the cascade keys of the layer, or `None` when it was
@@ -285,6 +286,7 @@ impl<'a> RuleIndex<'a> {
             first_letter: Buckets::default(),
             first_line: Buckets::default(),
             selection: Buckets::default(),
+            backdrop: Buckets::default(),
             has_first_line: false,
             layer_keys: layer_keys(sheets, viewport),
             cands: Vec::new(),
@@ -322,6 +324,7 @@ impl<'a> RuleIndex<'a> {
                         Some(PseudoElement::Marker) => &mut ix.marker,
                         Some(PseudoElement::FirstLetter) => &mut ix.first_letter,
                         Some(PseudoElement::Selection) => &mut ix.selection,
+                        Some(PseudoElement::Backdrop) => &mut ix.backdrop,
                         Some(PseudoElement::FirstLine) => {
                             ix.has_first_line = true;
                             &mut ix.first_line
@@ -357,6 +360,7 @@ impl<'a> RuleIndex<'a> {
             Some(PseudoElement::FirstLetter) => &self.first_letter,
             Some(PseudoElement::FirstLine) => &self.first_line,
             Some(PseudoElement::Selection) => &self.selection,
+            Some(PseudoElement::Backdrop) => &self.backdrop,
         };
         let Some(el) = path.last() else {
             return Vec::new();
@@ -3578,7 +3582,14 @@ impl<'a, 'o> Pass<'a, 'o> {
             out.set_first_line(el, f.style.clone(), is_first_line_root);
         }
         // Generated boxes: `::before` and `::after` inherit from this element's style.
-        for which in [PseudoElement::Before, PseudoElement::After] {
+        for which in [
+            PseudoElement::Before,
+            PseudoElement::After,
+            PseudoElement::Backdrop,
+        ] {
+            if which == PseudoElement::Backdrop && doc.layer(el).is_none() {
+                continue;
+            }
             let mut matched = index.matching_rules(path, filter, &mut *budget, scopes, Some(which));
             cq.filter(sheets, &mut matched, vp, rem);
             if matched.is_empty() {
@@ -3603,6 +3614,11 @@ impl<'a, 'o> Pass<'a, 'o> {
                 &mut *spare,
             );
             let (ps, _) = compute_element(&pc, &style, &extra, rem, vp, cq.units(vp), fonts);
+            if which == PseudoElement::Backdrop {
+                spare.give(pc);
+                out.keep_pseudo(el, which, ps, pseudos_before.get(which));
+                continue;
+            }
             // `content: none` (an empty list) generates no box either.
             let Some(items) = ps.content.as_ref().filter(|i| !i.is_empty()) else {
                 spare.give(pc);

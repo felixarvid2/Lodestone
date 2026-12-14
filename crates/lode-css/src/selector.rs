@@ -252,6 +252,8 @@ pub(crate) enum Logical {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum State {
     Defined,
+    Modal,
+    PopoverOpen,
     Hover,
     Active,
     Link,
@@ -474,6 +476,8 @@ fn parse_compound(
                         "first-of-type" => Some(Pseudo::Nth(Nth::single(false, true))),
                         "last-of-type" => Some(Pseudo::Nth(Nth::single(true, true))),
                         "only-of-type" => Some(Pseudo::Only { of_type: true }),
+                        "modal" => Some(Pseudo::State(State::Modal)),
+                        "popover-open" => Some(Pseudo::State(State::PopoverOpen)),
                         "defined" => Some(Pseudo::State(State::Defined)),
                         "hover" => Some(Pseudo::State(State::Hover)),
                         "active" => Some(Pseudo::State(State::Active)),
@@ -569,6 +573,7 @@ fn pseudo_element_at(toks: &[Token], pos: usize) -> Option<(PseudoElement, usize
         "first-line" => Some((PseudoElement::FirstLine, len)),
         // The newer pseudo-elements have no legacy single-colon form.
         "marker" if len == 3 => Some((PseudoElement::Marker, len)),
+        "backdrop" if len == 3 => Some((PseudoElement::Backdrop, len)),
         "selection" if len == 3 => Some((PseudoElement::Selection, len)),
         _ => None,
     }
@@ -2161,6 +2166,11 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
                 e[0] == 1 && e[1] == 1
             }
         }
+        Pseudo::State(State::Modal) => el.doc.layer(el.node) == Some(lode_dom::Layer::Modal),
+        Pseudo::State(State::PopoverOpen) => matches!(
+            el.doc.layer(el.node),
+            Some(lode_dom::Layer::Auto | lode_dom::Layer::Manual)
+        ),
         Pseudo::State(State::Defined) => el.doc.is_defined(el.node),
         Pseudo::State(State::Hover) => el.doc.in_chain_of(el.node, el.doc.hover()),
         Pseudo::State(State::Active) => el.doc.in_chain_of(el.node, el.doc.active()),
@@ -3310,7 +3320,7 @@ mod tests {
             "li::marker.x",
             ":not(::marker)",
             ":is(li::marker)",
-            "p::backdrop",
+            "p::unknown-pseudo-element",
             "p::after(1)",
             "p::",
             "p:",

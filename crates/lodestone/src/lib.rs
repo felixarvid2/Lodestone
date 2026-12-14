@@ -647,6 +647,12 @@ impl NavigationId {
 /// output emits `FrameInvalidated`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ViewEvent {
+    /// A page requested a simple dialog. The headless answer has already been supplied.
+    SimpleDialog {
+        kind: &'static str,
+        message: String,
+        default_value: Option<String>,
+    },
     NavigationStarted {
         nav: NavigationId,
         url: Url,
@@ -2355,6 +2361,9 @@ impl View {
                 doc.document_element()?
             }
         };
+        if doc.inert(node) {
+            return Some((doc.modal()?, (0., 0.), false));
+        }
         Some((node, local, text))
     }
 

@@ -580,8 +580,10 @@ than replacement. The decoder accepts buffers and views, respects offsets and su
 `fatal` and `ignoreBOM`. `URL` uses the URL crate's web setters. Its `searchParams`
 object stays live across changes to `search` and `href`. `URLSearchParams` preserves
 duplicates and sorts stably by UTF-16 name. `structuredClone` shares the history and
-message graph copier for plain primitives, arrays and objects, including cycles. Functions,
-accessors, symbols, BigInt, host objects and transfers are outside this subset.
+message graph copier for primitives including BigInt, arrays, plain objects, boxed
+primitives, Map, Set, Date, RegExp, Error types, ArrayBuffer and its typed and
+DataView views, Blob and File. Cycles and shared buffers survive. Functions,
+accessors, symbols, DOM nodes, proxies and transfers are outside this subset.
 
 The optional console implements `log`, `info`, `warn`, `error`, `debug`, `assert`,
 `count`, `countReset`, `time`, `timeEnd`, `group`, `groupCollapsed` and `groupEnd`.
@@ -678,6 +680,19 @@ Successful construction updates `:defined`. The registry retains the wrapper
 of each attempted upgrade for this realm's lifetime, including failed attempts.
 Shadow DOM, customized built-ins (`is=`) and form-associated custom elements
 are unsupported.
+
+### Simple dialogs
+
+The host receives `ViewEvent::SimpleDialog`. Alert and print return undefined,
+confirm returns false and prompt returns null. No native UI blocks the script.
+
+### Dialogs and popovers
+
+A modal dialog and its `::backdrop` use the top layer. Escape requests a
+cancelable close. A dialog form closes its ancestor without navigation.
+Auto popovers support nested invokers and light dismissal. The `hint` value
+uses manual behavior. Anchor positioning is unsupported. Toggle and close
+events run synchronously in this implementation.
 
 ### What does not exist
 

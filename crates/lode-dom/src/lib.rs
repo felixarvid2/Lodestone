@@ -12,6 +12,8 @@
 //! attributes may carry a namespace prefix (`xlink`, `xml`, `xmlns`).
 
 pub mod custom;
+mod layers;
+pub use layers::Layer;
 pub mod forms;
 mod observations;
 pub mod positions;
@@ -296,17 +298,29 @@ impl std::error::Error for DomError {}
 #[non_exhaustive]
 pub enum Mutation {
     /// A change to the author sheets adopted by this document.
-    Sheets { node: NodeId },
+    Sheets {
+        node: NodeId,
+    },
+    TopLayer {
+        node: NodeId,
+    },
     /// An attribute of the element `node` was set (to a different value), added or removed.
     /// `name` is the attribute's local name as passed to the mutation method, lower-cased.
-    Attribute { node: NodeId, name: String },
+    Attribute {
+        node: NodeId,
+        name: String,
+    },
     /// The character data of the text or comment node `node` changed.
-    Text { node: NodeId },
+    Text {
+        node: NodeId,
+    },
     /// The interaction state of the element `node` (`:hover`, `:active` or the focus pseudo-classes,
     /// see [`Document::set_hover`], [`Document::set_focus`]) changed. Also logged for the
     /// ancestors of a `:hover`, `:active` or `:focus` target whose subtree is moved or
     /// detached: the chain of ancestors that match those pseudo-classes changes.
-    State { node: NodeId },
+    State {
+        node: NodeId,
+    },
     /// `added` were inserted into, and `removed` were taken out of, the children of `parent`.
     /// Moving a node produces one record for the old parent and one for the new one.
     Children {
@@ -356,6 +370,7 @@ pub struct Document {
     prune_at: usize,
     /// Counted pins, see [`Document::pin`].
     pins: HashMap<NodeId, u32>,
+    layers: Vec<(NodeId, Layer)>,
     custom: Option<Box<custom::Registry>>,
     positions: positions::Positions,
     log: MutationLog,
@@ -392,6 +407,7 @@ impl Document {
             candidates: Vec::new(),
             prune_at: MIN_CANDIDATE_PRUNE,
             pins: HashMap::new(),
+            layers: vec![],
             custom: None,
             positions: Default::default(),
             log: MutationLog::default(),
@@ -556,6 +572,9 @@ impl Document {
     /// anything changed; the elements whose `:focus`, `:focus-visible` or `:focus-within` state
     /// changed are logged as [`Mutation::State`].
     pub fn set_focus(&mut self, node: Option<NodeId>, visible: bool) -> bool {
+        if node.is_some_and(|id| self.inert(id)) {
+            return false;
+        }
         let visible = visible && node.is_some();
         let old = std::mem::replace(&mut self.focus, node);
         let old_visible = std::mem::replace(&mut self.focus_visible, visible);
@@ -789,6 +808,17 @@ impl Document {
         previous: Option<NodeId>,
         next: Option<NodeId>,
     ) {
+        if let Mutation::Attribute { node, name } = &m
+            && let Some(kind) = self.layer(*node)
+            && ((kind == Layer::Modal
+                && name == "open"
+                && self
+                    .element(*node)
+                    .is_some_and(|e| e.attr("open").is_none()))
+                || (kind != Layer::Modal && name == "popover"))
+        {
+            self.set_layer(*node, None);
+        }
         self.react(&m, old);
         self.observe_change(&m, old, previous, next);
         if !self.log.enabled || self.log.overflowed {
@@ -1129,6 +1159,7 @@ impl Document {
         let Some(n) = self.get(id) else { return false };
         let Some(parent) = n.parent else { return false };
         let (prev, next) = (n.prev_sibling, n.next_sibling);
+        self.drop_layers_under(id);
         self.before_remove(id, parent);
         match prev {
             Some(p) => self.nodes[p.index()].next_sibling = next,

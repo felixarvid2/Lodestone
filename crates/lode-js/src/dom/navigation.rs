@@ -4,6 +4,7 @@
 mod form;
 pub(super) mod state;
 pub(super) use form::{form_members, install_request_submit};
+pub(super) use state::install_copier;
 pub use state::{HistoryState, MAX_STATE_BYTES};
 
 use std::{cell::RefCell, rc::Rc};

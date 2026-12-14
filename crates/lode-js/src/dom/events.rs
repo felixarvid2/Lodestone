@@ -740,7 +740,14 @@ const DRIVER: &str = r"(function (begin, step, end, report, reported, takeHost) 
   }
   return [
     function dispatchEvent(event) { return run(this, event); },
-    function () { var p = takeHost(); if (p !== undefined) { return run(p[0], p[1]); } }
+    function () {
+        var p = takeHost();
+        if (p === undefined) return;
+        if (run(p[0],p[1])) {
+            return __lodeLayerDefault(p[0],p[1]);
+        }
+        return false;
+    }
   ];
 })";
 
@@ -1246,7 +1253,9 @@ pub(super) fn prepare_host(
         HostTarget::Window => Recv::Key(Tk::Window),
     };
     let path = build_path(shared, &recv, &event.type_)?;
-    if !any_listener(shared, &path, &event.type_) {
+    if !any_listener(shared, &path, &event.type_)
+        && !super::layers::needs_default(shared, &recv, &event.type_)?
+    {
         return Ok(false);
     }
     let target_obj = recv_object(shared, &recv)?
