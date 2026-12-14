@@ -271,3 +271,230 @@ fn kept_wrapper_works_in_a_later_run() {
         assert_eq!(m, "9");
     });
 }
+
+const SCROLL_PAGE: &str = r#"<style>body{margin:0;height:1500px}
+    #port{position:relative;overflow:auto;width:100px;height:80px;border:3px solid;margin:20px}
+    #target{width:300px;height:220px}
+    </style><div id=port><div id=target></div></div><script>
+    var port=document.getElementById('port'), target=document.getElementById('target');
+    </script>"#;
+
+#[test]
+fn layout_metrics_and_scrolling_elements() {
+    big_stack(|| {
+        let (mut v, _) = load(SCROLL_PAGE);
+        assert_eq!(
+            one(
+                &mut v,
+                r#"console.log([port.clientLeft,port.clientTop,port.clientWidth,port.clientHeight,
+          port.offsetWidth,port.offsetHeight,port.scrollWidth,port.scrollHeight,
+          target.offsetLeft,target.offsetTop,target.offsetParent===port].join(','))"#
+            ),
+            "3,3,100,80,106,86,300,220,0,0,true"
+        );
+        assert_eq!(
+            one(
+                &mut v,
+                r#"port.scrollLeft=40; port.scrollTop=20; port.scrollBy({top:10});
+            let boxes=target.getClientRects();
+            console.log([port.scrollTop,port.scrollLeft,boxes.length,boxes.item(0).x,boxes[0].y,
+              boxes.item(1),target.offsetTop,document.createElement('a').getClientRects().length].join(','))"#
+            ),
+            "30,40,1,-17,-7,,0,0"
+        );
+        assert_eq!(
+            one(
+                &mut v,
+                r#"port.scrollTo(999,999);console.log([port.scrollLeft,port.scrollTop].join(','))"#
+            ),
+            "200,140"
+        );
+        assert_eq!(
+            one(
+                &mut v,
+                r#"target.scrollIntoView({inline:'start'});console.log([port.scrollLeft,port.scrollTop,window.scrollY].join(','))"#
+            ),
+            "0,0,23"
+        );
+    });
+}
+
+#[test]
+fn scroll_events_are_coalesced_after_layout() {
+    big_stack(|| {
+        let (mut v, _) = load(SCROLL_PAGE);
+        assert!(run(&mut v,r#"window.onscroll=()=>console.log('view '+scrollY);
+             port.onscroll=()=>console.log('port '+port.scrollTop);
+             window.scrollTo(0,30); window.scrollBy({top:10}); port.scrollTop=17; port.scrollTop=20;"#).is_empty());
+        assert_eq!(v.scroll_y(), 40.);
+        v.pump(std::time::Instant::now());
+        assert_eq!(messages(&v.drain_events()), ["view 40", "port 20"]);
+        v.pump(std::time::Instant::now());
+        assert!(messages(&v.drain_events()).is_empty());
+    });
+}
+
+#[test]
+fn parser_scroll_carries_into_the_committed_page() {
+    big_stack(|| {
+        let html = format!("{SCROLL_PAGE}<script>port.scrollTop=40;scrollTo(0,100)</script>");
+        let (mut v, _) = load(&html);
+        assert_eq!(
+            one(
+                &mut v,
+                "console.log([port.scrollTop,scrollX,scrollY,document.documentElement.scrollTop].join(','))"
+            ),
+            "40,0,100,100"
+        );
+    });
+}
+
+fn sample(v: &mut View) -> Vec<String> {
+    v.pump(std::time::Instant::now());
+    messages(&v.drain_events())
+}
+
+#[test]
+fn resize_observer_samples_once_per_rendering_update() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>body{margin:0}div{width:50vw;height:20px;padding:2px;border:1px solid}</style><div></div>",
+        );
+        assert!(run(&mut v,r#"var div=document.querySelector('div'), ro=new ResizeObserver(([e],o)=>{
+          console.log([e.target===div,ro===o,e.contentRect.x,e.contentRect.width,e.borderBoxSize[0].inlineSize].join(','));
+          if(e.contentRect.width===200) div.style.width="25vw";
+        });ro.observe(div);ro.observe(div);__lodeLayoutObservers();"#).is_empty());
+        assert_eq!(sample(&mut v), ["true,true,2,200,206"]);
+        assert_eq!(sample(&mut v), ["true,true,2,100,106"]);
+        assert!(sample(&mut v).is_empty());
+        v.resize(ViewConfig {
+            width: 800,
+            height: 300,
+            scale_factor: 1.,
+        });
+        assert_eq!(sample(&mut v), ["true,true,2,200,206"]);
+        run(&mut v, "ro.unobserve(div);div.style.width='300px';");
+        assert!(sample(&mut v).is_empty());
+    })
+}
+
+#[test]
+fn intersections_follow_view_scrolling_clips_and_threshold_crossings() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>body{margin:0;height:1500px}div{position:absolute;top:320px;width:50px;height:100px}</style><div></div>",
+        );
+        assert_eq!(
+            one(
+                &mut v,
+                r#"var box=document.querySelector('div'), io=new IntersectionObserver(([e])=>{
+           console.log([e.isIntersecting,e.intersectionRatio,e.rootBounds.bottom].join(','));
+        },{rootMargin:'0px 0px 2.5%', threshold:[1,0.5,0]});
+        console.log(io.rootMargin+' '+io.thresholds.join(','));io.observe(box);"#
+            ),
+            "0px 0px 2.5% 0px 0,0.5,1"
+        );
+        assert_eq!(sample(&mut v), ["false,0,310"]);
+        for (y, expected) in [
+            (20, "true,0.1,310"),
+            (60, "true,0.5,310"),
+            (110, "true,1,310"),
+        ] {
+            run(&mut v, &format!("scrollTo(0,{y})"));
+            assert_eq!(sample(&mut v), [expected]);
+        }
+        run(&mut v, "scrollBy(0,30)");
+        assert!(sample(&mut v).is_empty());
+        assert_eq!(
+            one(
+                &mut v,
+                "io.disconnect();scrollTo(0,0);console.log(io.takeRecords().length)"
+            ),
+            "0"
+        );
+        assert!(sample(&mut v).is_empty());
+    });
+}
+
+#[test]
+fn explicit_intersection_root_and_observer_limits() {
+    big_stack(|| {
+        let (mut v, _) = load(SCROLL_PAGE);
+        assert!(run(&mut v,r#"target.style.width="100px";target.style.height="40px";target.style.marginTop="100px";
+           var io=new IntersectionObserver(([e])=>console.log(e.intersectionRatio),{root:port,threshold:[.5]});
+           io.observe(target);"#).is_empty());
+        assert_eq!(sample(&mut v), ["0"]);
+        run(&mut v, "port.scrollTop=40;");
+        assert_eq!(sample(&mut v), ["0.5"]);
+        assert_eq!(
+            run(
+                &mut v,
+                r#"io.disconnect();
+          for(const opts of [{threshold:-1},{rootMargin:'1em'},{root:{}}]){
+             try { new IntersectionObserver(()=>{},opts); }catch(e){console.log(e.name)}
+          }
+          try { for(let i=0;i<65;i++)new ResizeObserver(()=>{}).observe(target); }catch(e){console.log(e.name)}"#
+            ),
+            [
+                "RangeError",
+                "SyntaxError",
+                "TypeError",
+                "QuotaExceededError"
+            ]
+        );
+    })
+}
+
+#[test]
+fn observer_target_quota_recovers_after_disconnect() {
+    big_stack(|| {
+        let (mut v, _) = load(SCROLL_PAGE);
+        assert_eq!(
+            run(
+                &mut v,
+                r#"let a=new ResizeObserver(()=>{});let b=new IntersectionObserver(()=>{});
+            for(let i=0;i<256;i++)a.observe(document.createElement('span'));
+            try{b.observe(port)}catch(e){console.log(e.name)}
+            a.disconnect();b.observe(port);b.disconnect();console.log('done')"#
+            ),
+            ["QuotaExceededError", "done"]
+        );
+    })
+}
+
+#[test]
+fn inline_fragments_are_counted_once_and_offsets_ignore_viewport_scroll() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>body{margin:0;width:100px;height:1200px;font:16px/20px sans-serif}</style>\
+            <div style='height:80px'></div><span style='background:red'>aaa bbb ccc ddd eee fff ggg hhh</span>",
+        );
+        assert_eq!(
+            one(
+                &mut v,
+                r#"let s=document.querySelector('span');
+          const y=s.offsetTop;scrollTo(0,40);
+          console.log([s.getClientRects().length,s.offsetParent===document.body,s.offsetTop===y,
+            Math.round(s.getClientRects()[0].top)===y-40].join(','))"#
+            ),
+            "3,true,true,true"
+        );
+    });
+}
+
+#[test]
+fn visible_overflow_is_measured_but_does_not_scroll() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<div style='width:60px;height:60px'><div style='width:300px;height:120px'></div></div>",
+        );
+        assert_eq!(
+            one(
+                &mut v,
+                r#"let p=document.querySelector('div');p.scrollTo(120,50);
+            console.log([p.scrollWidth,p.scrollHeight,p.scrollLeft,p.scrollTop].join(','))"#
+            ),
+            "300,120,0,0"
+        );
+    })
+}

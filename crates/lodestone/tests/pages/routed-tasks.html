@@ -1,0 +1,59 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Routed tasks</title>
+<style>
+  body { margin: 0; background: white; }
+  nav { display: flex; }
+  input, button { display: block; width: 200px; height: 50px; box-sizing: border-box;
+    background: #eee; padding: 0; border: 0; margin: 0; }
+  nav button { width: 65px; }
+  #tasks button { background: red; color: white; }
+  #tasks button.done { background: blue; }
+</style>
+<input id="entry" placeholder="New task">
+<nav><button data-route="all">All</button><button data-route="open">Open</button><button data-route="done">Done</button></nav>
+<section id="tasks"></section>
+<template id="row"><button><span></span></button></template>
+<script>
+  const tasks = [], entry = document.getElementById("entry");
+  const list = document.getElementById("tasks"), template = document.getElementById("row");
+  function row(task, index) {
+    const fragment = template.content.cloneNode(true);
+    const button = fragment.firstElementChild;
+    button.dataset.index = index;
+    button.classList.toggle("done", task.done);
+    button.firstElementChild.textContent = task.title;
+    return fragment;
+  }
+  function render() {
+    const filter = location.hash === "#done" ? "done" : history.state?.route ?? "all";
+    const view = document.createDocumentFragment();
+    tasks.forEach((task, index) => {
+      if (filter === "all" || task.done === (filter === "done")) view.append(row(task, index));
+    });
+    list.replaceChildren(view);
+  }
+  entry.addEventListener("keydown", event => {
+    if (event.key !== "Enter" || !entry.value.trim()) return;
+    event.preventDefault();
+    tasks.push({title: entry.value.trim(), done: false});
+    entry.value = "";
+    render();
+  });
+  document.addEventListener("click", event => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    const {index, route} = button.dataset;
+    if (route === "done") {
+      location.hash = "done";
+      return; // hashchange drives this filter.
+    }
+    if (route) history.pushState({route}, "", "/" + route);
+    else tasks[index].done = !tasks[index].done;
+    render();
+  });
+  window.addEventListener("popstate", render);
+  window.addEventListener("hashchange", render);
+  history.replaceState({route:"all"}, "", "/all");
+  render();
+</script>

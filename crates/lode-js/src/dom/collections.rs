@@ -61,6 +61,15 @@ pub(super) enum Source {
     Links {
         root: NodeId,
     },
+    Controls {
+        root: NodeId,
+    },
+    Options {
+        root: NodeId,
+    },
+    Labels {
+        root: NodeId,
+    },
     /// A fixed list (`querySelectorAll`).
     Static {
         ids: Vec<NodeId>,
@@ -74,6 +83,9 @@ impl Source {
             | Source::Class { root, .. }
             | Source::Children { root, .. }
             | Source::Named { root, .. }
+            | Source::Controls { root }
+            | Source::Options { root }
+            | Source::Labels { root }
             | Source::Links { root } => Some(*root),
             Source::Static { .. } => None,
         }
@@ -101,7 +113,11 @@ impl Source {
                     && matches!(e.name.as_str(), "a" | "area")
                     && e.attr("href").is_some()
             }
-            Source::Children { .. } | Source::Static { .. } => true,
+            Source::Children { .. }
+            | Source::Controls { .. }
+            | Source::Options { .. }
+            | Source::Labels { .. }
+            | Source::Static { .. } => true,
         }
     }
 
@@ -109,6 +125,11 @@ impl Source {
     fn iter<'a>(&'a self, doc: &'a Document) -> Box<dyn Iterator<Item = NodeId> + 'a> {
         match self {
             Source::Static { ids } => Box::new(ids.iter().copied()),
+            Source::Controls { root } => {
+                Box::new(lode_dom::forms::form_controls(doc, *root).into_iter())
+            }
+            Source::Options { root } => Box::new(lode_dom::forms::options(doc, *root).into_iter()),
+            Source::Labels { root } => Box::new(super::forms::labels(doc, *root).into_iter()),
             Source::Children { root, elements } => {
                 Box::new(doc.children(*root).filter(move |&n| {
                     !matches!(doc.data(n), NodeData::TemplateContents)
@@ -148,6 +169,19 @@ impl Finalize for Collection {
 }
 
 impl Collection {
+    fn named(&self, name: &str) -> JsResult<Option<NodeId>> {
+        if name.is_empty() {
+            return Ok(None);
+        }
+        self.read(|doc| {
+            self.src.iter(doc).find(|&id| {
+                doc.element(id).is_some_and(|e| {
+                    e.id() == Some(name)
+                        || e.namespace == Namespace::Html && e.attr("name") == Some(name)
+                })
+            })
+        })
+    }
     /// Runs `f` on the document; a freed root is a stale error.
     fn read<R>(&self, f: impl FnOnce(&Document) -> R) -> JsResult<R> {
         let doc = self.shared.doc()?;
@@ -255,6 +289,19 @@ fn item_value(target: &JsObject, i: usize) -> JsResult<Option<JsValue>> {
     id.map(|id| wrap(&shared, id)).transpose()
 }
 
+// Form and options collections expose non-shadowing ID/name properties.
+fn named_control(target: &JsObject, key: &PropertyKey) -> JsResult<Option<(Rc<Shared>, NodeId)>> {
+    let PropertyKey::String(name) = key else {
+        return Ok(None);
+    };
+    let c = target.downcast_ref::<Collection>().ok_or_else(illegal)?;
+    if !matches!(c.src, Source::Controls { .. } | Source::Options { .. }) {
+        return Ok(None);
+    }
+    Ok(c.named(&name.to_std_string_escaped())?
+        .map(|node| (c.shared.clone(), node)))
+}
+
 fn trap_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let target = args
         .first()
@@ -271,6 +318,12 @@ fn trap_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
             return Ok(item_value(&target, i.get() as usize)?.unwrap_or_default());
         }
         _ => {}
+    }
+    if matches!(key, PropertyKey::String(_))
+        && !target.has_property(key.clone(), ctx)?
+        && let Some((s, node)) = named_control(&target, &key)?
+    {
+        return wrap(&s, node);
     }
     target.get(key, ctx)
 }
@@ -289,7 +342,9 @@ fn trap_has(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         let c = target.downcast_ref::<Collection>().ok_or_else(illegal)?;
         return Ok(JsValue::from((i.get() as usize) < c.len()?));
     }
-    Ok(JsValue::from(target.has_property(key, ctx)?))
+    Ok(JsValue::from(
+        target.has_property(key.clone(), ctx)? || named_control(&target, &key)?.is_some(),
+    ))
 }
 
 /// Pins `pins`, creates the collection object `src` with prototype `proto` and wraps it in the
@@ -462,14 +517,7 @@ pub(super) fn html_collection_members(b: &mut Builder<'_>) {
             return Ok(JsValue::null());
         }
         with_collection(this, ctx, |c| {
-            let found = c.read(|doc| {
-                c.src.iter(doc).find(|&id| {
-                    doc.element(id).is_some_and(|e| {
-                        e.id() == Some(&name)
-                            || e.namespace == Namespace::Html && e.attr("name") == Some(&name)
-                    })
-                })
-            })?;
+            let found = c.named(&name)?;
             super::wrap_opt(&c.shared, found)
         })
     });

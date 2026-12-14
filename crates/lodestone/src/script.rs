@@ -202,6 +202,8 @@ pub(crate) struct ScriptHost {
     /// The page lease for geometry and computed style (see the `cssom` module): empty between
     /// runs; during the parse it holds the partial document's layout host.
     layout: LayoutSlot,
+    pub(crate) initial_scroll: Rc<RefCell<crate::cssom::ScrollState>>,
+    pub(crate) reported_scroll: crate::cssom::ScrollState,
     /// The `Content-Security-Policy` header policies; `<meta>` ones are added per script.
     header_csp: Csp,
     pub(crate) observed_csp: Csp,
@@ -340,6 +342,8 @@ impl ScriptHost {
             cell: Rc::new(RefCell::new(Document::new())),
             out: Rc::new(Out::default()),
             timing: crate::script_loop::Timing::default(),
+            initial_scroll: Default::default(),
+            reported_scroll: Default::default(),
             layout: Rc::new(RefCell::new(None)),
             observed_csp: Csp::default(),
             header_csp,

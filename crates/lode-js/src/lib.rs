@@ -50,7 +50,7 @@ pub mod event_loop;
 pub mod modules;
 
 pub use console::ConsoleLevel;
-pub use dom::cssom::{LayoutError, LayoutHost, LayoutSlot, Pseudo};
+pub use dom::cssom::{Geometry, LayoutError, LayoutHost, LayoutSlot, Pseudo};
 pub use event_loop::{EventLoop, LoopLimits, QueueError, TaskReport, TaskSource};
 
 use std::future::Future;

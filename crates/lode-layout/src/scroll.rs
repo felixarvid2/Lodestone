@@ -283,6 +283,26 @@ fn container_of_shifted(
     if !is_container(b) {
         return None;
     }
+    Some(ScrollContainer {
+        node,
+        port: placed(b, frame).padding_box(),
+        area: shifted_area(b, frame, offset),
+        scrolls_x: scrolls(b.style.overflow_x),
+        scrolls_y: scrolls(b.style.overflow_y),
+        user_x: user_scrolls(b.style.overflow_x),
+        user_y: user_scrolls(b.style.overflow_y),
+        always_x: b.style.overflow_x == Overflow::Scroll,
+        always_y: b.style.overflow_y == Overflow::Scroll,
+    })
+}
+
+/// The overflow extent of a box in an unscrolled layout. CSSOM exposes the
+/// size even for visible overflow, which cannot be scrolled.
+pub fn overflow_area(b: &LayoutBox, frame: Point) -> Rect {
+    shifted_area(b, frame, (0., 0.))
+}
+
+fn shifted_area(b: &LayoutBox, frame: Point, offset: (f32, f32)) -> Rect {
     let d = placed(b, frame);
     let port = d.padding_box();
     let (x0, y0) = (port.x, port.y);
@@ -291,22 +311,13 @@ fn container_of_shifted(
         x1 = x1.max(cx1 + offset.0 + d.padding.right);
         y1 = y1.max(cy1 + offset.1 + d.padding.bottom);
     }
-    Some(ScrollContainer {
-        node,
-        port,
-        area: Rect {
-            x: finite(x0),
-            y: finite(y0),
-            width: finite(x1 - x0),
-            height: finite(y1 - y0),
-        },
-        scrolls_x: scrolls(b.style.overflow_x),
-        scrolls_y: scrolls(b.style.overflow_y),
-        user_x: user_scrolls(b.style.overflow_x),
-        user_y: user_scrolls(b.style.overflow_y),
-        always_x: b.style.overflow_x == Overflow::Scroll,
-        always_y: b.style.overflow_y == Overflow::Scroll,
-    })
+
+    Rect {
+        x: finite(x0),
+        y: finite(y0),
+        width: finite(x1 - x0),
+        height: finite(y1 - y0),
+    }
 }
 
 /// A copy of `tree` with the content of every container in `offsets` moved up and left by its
