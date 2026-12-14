@@ -1793,7 +1793,9 @@ these facts:
     `MutationObserver` callback) is reported with an unknown origin too, not the draining
     task's: `Script error.` for the page, the full message for the embedder only (muted
     for the embedder as well when the task is muted). The page's own microtask errors
-    therefore also show `Script error.` to the page. The `ErrorEvent` is dispatched by the bytecode driver, so its listeners
+    therefore also show `Script error.` to the page. Custom element reactions that run before a
+    script (for elements the parser inserted) follow the same location rule, and what they throw
+    is reported to the embedder only. The `ErrorEvent` is dispatched by the bytecode driver, so its listeners
     run under the same limits and deadline as any listener. While it is dispatched the
     window is in error reporting mode, so an `error` listener or `onerror` that throws is
     reported only to the embedder and cannot recurse; a failure of the error dispatch itself

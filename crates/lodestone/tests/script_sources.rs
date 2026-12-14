@@ -963,3 +963,42 @@ fn checkpoint_errors_of_cross_origin_callbacks_are_muted_for_the_page() {
         check(mock, &["onerror Script error.  0 0 null"]);
     });
 }
+
+#[test]
+fn custom_element_reactions_of_a_cross_origin_definition_do_not_reach_the_page() {
+    // The parser inserts an element a no-CORS script defined; its reactions run before the next
+    // page script. What they throw goes to the host only: it is not the page script's own error,
+    // the page's `onerror` never sees it, and the page script still runs.
+    big_stack(|| {
+        let mock = setup(
+            &format!(
+                r#"
+            <script>
+                window.onerror = function (m, f, l, c, e) {{
+                    console.log('onerror', m.includes('SECRET') ? 'secret' : m, f, l, c,
+                        e === null ? 'null' : 'value');
+                    return true;
+                }};
+            </script>
+            <script src="{CDN}"></script>
+            <x-secret></x-secret>
+            <script>
+                console.log('page ran');
+            </script>
+        "#
+            ),
+            "",
+        );
+        mock.respond(
+            CDN,
+            200,
+            &[JS],
+            br#"
+            customElements.define('x-secret', class extends HTMLElement {
+                connectedCallback() { throw new Error('SECRET-CE'); }
+            });
+        "#,
+        );
+        check(mock, &["Error: SECRET-CE", "page ran"]);
+    });
+}
