@@ -34,7 +34,11 @@ fn counts(b: &LayoutBox) -> bool {
         BoxKind::AnonymousBlock => true,
         BoxKind::Block => matches!(
             b.style.display,
-            Display::Block | Display::FlowRoot | Display::ListItem | Display::FlowRootListItem
+            Display::Block
+                | Display::FlowRoot
+                | Display::ListItem
+                | Display::FlowRootListItem
+                | Display::RunIn
         ),
         BoxKind::InlineBlock => false,
     };

@@ -258,6 +258,7 @@ pub(crate) fn build_root(
         orders: tree_order_keys(doc, root),
         blocks,
         spare: RefCell::new(Vec::new()),
+        use_budget: Cell::new(MAX_USE_EXPANSIONS),
     };
     builder.enter(root, style);
     Some(builder.block(root, style, 1))
@@ -384,8 +385,14 @@ struct Builder<'a> {
     /// container collects into one of them instead of allocating its own. At most
     /// [`MAX_SPARE_LISTS`] lists of at most [`MAX_SPARE_CHILDREN`] slots each are kept.
     spare: RefCell<Vec<Vec<Child>>>,
+    /// How many SVG `<use>` references [`Builder::collect_use`] may still follow in this box
+    /// generation (see [`MAX_USE_EXPANSIONS`]).
+    use_budget: Cell<usize>,
 }
 
+/// Most SVG `<use>` shadow trees a box generation follows: the references are bounded so that
+/// an adversarial document cannot make box generation quadratic or exponential.
+const MAX_USE_EXPANSIONS: usize = 64;
 /// Most emptied child lists a [`Builder`] keeps for reuse.
 const MAX_SPARE_LISTS: usize = 64;
 /// Largest capacity of an emptied child list a [`Builder`] keeps for reuse.
@@ -1087,86 +1094,213 @@ impl Builder<'_> {
                     if !self.generates_boxes(e, cs) {
                         continue;
                     }
-                    let ordinal = self.enter(c, cs);
-                    match cs.display {
-                        Display::None => {}
-                        // No box: the children (and `::before` / `::after`) are laid out as
-                        // children of `parent`, with the contents element's inherited style.
-                        Display::Contents => self.collect(c, cs, alpha, depth + 1, out),
-                        // A block-level `grid-lanes` container is a block here: this collects
-                        // inline content, and the container's own items are its children.
-                        Display::Block | Display::FlowRoot | Display::GridLanes => {
-                            self.push_block(c, cs, depth + 1, None, alpha, out);
-                        }
-                        Display::ListItem | Display::FlowRootListItem => {
-                            self.push_block(c, cs, depth + 1, Some(ordinal), alpha, out);
-                        }
-                        Display::Inline if e.name == "br" => {
-                            out.push(Child::Inline(InlineItem::LineBreak));
-                        }
-                        // A replaced element is an atomic inline.
-                        Display::Inline
-                            if e.name == "img"
-                                || (e.namespace == lode_dom::Namespace::Html
-                                    && matches!(
-                                        e.name.as_str(),
-                                        "input" | "textarea" | "select" | "button" | "iframe"
-                                    )) =>
-                        {
-                            let wrap = style.wraps();
-                            self.push_atomic(c, cs, wrap, alpha, depth + 1, out);
-                        }
-                        Display::Inline => {
-                            let a = alpha * cs.opacity.clamp(0.0, 1.0);
-                            // An empty element with its own line height or font size still
-                            // influences the line it is in (CSS 2.1 §10.8.1).
-                            let boxed = has_inline_box(cs)
-                                || (self.doc.children(c).next().is_none()
-                                    && (cs.line_height != style.line_height
-                                        || cs.font_size != style.font_size));
-                            if boxed {
-                                self.push_open(c, cs, a, out);
-                            }
-                            self.collect(c, cs, a, depth + 1, out);
-                            if boxed {
-                                out.push(Child::Inline(InlineItem::Close));
-                            }
-                        }
-                        Display::Flex | Display::Grid | Display::Table => {
-                            self.push_block(c, cs, depth + 1, None, alpha, out);
-                        }
-                        Display::TableRowGroup
-                        | Display::TableHeaderGroup
-                        | Display::TableFooterGroup
-                        | Display::TableRow
-                        | Display::TableCell
-                        | Display::TableCaption => {
-                            self.push_table_part(
-                                c,
-                                cs,
-                                style.display == Display::Inline,
-                                depth + 1,
-                                out,
-                            );
-                        }
-                        Display::TableColumn | Display::TableColumnGroup => {
-                            out.push(Child::Table(self.column_box(c, cs), false));
-                        }
-                        Display::InlineBlock
-                        | Display::InlineFlex
-                        | Display::InlineGrid
-                        | Display::InlineGridLanes
-                        | Display::InlineTable => {
-                            let wrap = style.wraps();
-                            self.push_atomic(c, cs, wrap, alpha, depth + 1, out);
-                        }
-                    }
+                    self.collect_element(c, cs, style, parent, alpha, depth, out);
                 }
                 _ => {}
             }
         }
         self.generated(parent, PseudoElement::After, style, alpha, out);
         self.counters.borrow_mut().exit_frame();
+    }
+
+    /// Appends the boxes and inline items generated by one element child `c` of `parent`.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    fn collect_element(
+        &self,
+        c: NodeId,
+        cs: &SharedStyle,
+        parent_style: &SharedStyle,
+        parent: NodeId,
+        alpha: f32,
+        depth: usize,
+        out: &mut Vec<Child>,
+    ) {
+        let Some(e) = self.doc.element(c) else {
+            return;
+        };
+        let svg = e.namespace == lode_dom::Namespace::Svg;
+        if svg && svg_never_rendered(&e.name) {
+            return;
+        }
+        let ordinal = self.enter(c, cs);
+        // An SVG text content child (`tspan`, `textPath`) is laid out as inline text content
+        // whatever its `display` says, except `none`; `contents` just hoists its children
+        // (CSS Display 3 Appendix B.2, SVG 2 §11.3).
+        if svg && matches!(e.name.as_str(), "tspan" | "textPath") && cs.display != Display::None {
+            if cs.display == Display::Contents {
+                self.collect(c, cs, alpha, depth + 1, out);
+                return;
+            }
+            let a = alpha * cs.opacity.clamp(0.0, 1.0);
+            let boxed = has_inline_box(cs);
+            if boxed {
+                self.push_open(c, cs, a, out);
+            }
+            self.collect(c, cs, a, depth + 1, out);
+            if boxed {
+                out.push(Child::Inline(InlineItem::Close));
+            }
+            return;
+        }
+        // `<use>` renders the element it references as its shadow content. `display: contents`
+        // strips the `use` box and hoists the shadow content (Appendix B.2).
+        if svg && e.name == "use" {
+            if cs.display == Display::Contents {
+                self.collect_use(c, cs, alpha, depth, out);
+                return;
+            }
+            let a = alpha * cs.opacity.clamp(0.0, 1.0);
+            let boxed = has_inline_box(cs);
+            if boxed {
+                self.push_open(c, cs, a, out);
+            }
+            self.collect_use(c, cs, a, depth, out);
+            if boxed {
+                out.push(Child::Inline(InlineItem::Close));
+            }
+            return;
+        }
+        match cs.display {
+            Display::None => {}
+            // No box: the children (and `::before` / `::after`) are laid out as
+            // children of `parent`, with the contents element's inherited style.
+            Display::Contents => {
+                if !svg || svg_contents_hoists(&e.name, self.parent_is_svg(parent)) {
+                    self.collect(c, cs, alpha, depth + 1, out);
+                }
+            }
+            // A block-level `grid-lanes` container is a block here: this collects
+            // inline content, and the container's own items are its children.
+            // A `run-in` box is a block until [`group_from`] decides whether it
+            // runs into the block that follows it (CSS Display 3 §5).
+            Display::Block | Display::FlowRoot | Display::GridLanes | Display::RunIn => {
+                self.push_block(c, cs, depth + 1, None, alpha, out);
+            }
+            Display::ListItem | Display::FlowRootListItem => {
+                self.push_block(c, cs, depth + 1, Some(ordinal), alpha, out);
+            }
+            Display::Inline if e.name == "br" => {
+                out.push(Child::Inline(InlineItem::LineBreak));
+            }
+            // A replaced element is an atomic inline.
+            Display::Inline
+                if e.name == "img"
+                    || (e.namespace == lode_dom::Namespace::Html
+                        && matches!(
+                            e.name.as_str(),
+                            "input" | "textarea" | "select" | "button" | "iframe"
+                        )) =>
+            {
+                let wrap = parent_style.wraps();
+                self.push_atomic(c, cs, wrap, alpha, depth + 1, out);
+            }
+            Display::Inline => {
+                let a = alpha * cs.opacity.clamp(0.0, 1.0);
+                // An empty element with its own line height or font size still
+                // influences the line it is in (CSS 2.1 §10.8.1).
+                let boxed = has_inline_box(cs)
+                    || (self.doc.children(c).next().is_none()
+                        && (cs.line_height != parent_style.line_height
+                            || cs.font_size != parent_style.font_size));
+                if boxed {
+                    self.push_open(c, cs, a, out);
+                }
+                self.collect(c, cs, a, depth + 1, out);
+                if boxed {
+                    out.push(Child::Inline(InlineItem::Close));
+                }
+            }
+            Display::Flex | Display::Grid | Display::Table => {
+                self.push_block(c, cs, depth + 1, None, alpha, out);
+            }
+            Display::TableRowGroup
+            | Display::TableHeaderGroup
+            | Display::TableFooterGroup
+            | Display::TableRow
+            | Display::TableCell
+            | Display::TableCaption => {
+                self.push_table_part(
+                    c,
+                    cs,
+                    parent_style.display == Display::Inline,
+                    depth + 1,
+                    out,
+                );
+            }
+            Display::TableColumn | Display::TableColumnGroup => {
+                out.push(Child::Table(self.column_box(c, cs), false));
+            }
+            Display::InlineBlock
+            | Display::InlineFlex
+            | Display::InlineGrid
+            | Display::InlineGridLanes
+            | Display::InlineTable => {
+                let wrap = parent_style.wraps();
+                self.push_atomic(c, cs, wrap, alpha, depth + 1, out);
+            }
+        }
+    }
+
+    /// Whether `node` is in the SVG namespace (the parent of an element in a text content or
+    /// shadow tree).
+    fn parent_is_svg(&self, node: NodeId) -> bool {
+        self.doc.namespace(node) == lode_dom::Namespace::Svg
+    }
+
+    /// The shadow content of an SVG `<use>` element `c`: the element its `href` (or
+    /// `xlink:href`) names, rendered in place of the `use`'s children. At most
+    /// [`MAX_USE_EXPANSIONS`] references are followed per box generation, and a reference to an
+    /// ancestor of the `use` (or to the `use` itself) is ignored, so a self-referential SVG
+    /// cannot recurse or blow up.
+    #[inline(never)]
+    fn collect_use(
+        &self,
+        c: NodeId,
+        _cs: &SharedStyle,
+        alpha: f32,
+        depth: usize,
+        out: &mut Vec<Child>,
+    ) {
+        if depth >= MAX_DEPTH || self.use_budget.get() == 0 {
+            return;
+        }
+        let Some(href) = self
+            .doc
+            .element(c)
+            .and_then(|e| e.attr("href").or_else(|| e.attr("xlink:href")))
+        else {
+            return;
+        };
+        let Some(id) = href.strip_prefix('#') else {
+            return;
+        };
+        if id.is_empty() {
+            return;
+        }
+        let Some(target) = self
+            .doc
+            .descendants(self.doc.root())
+            .find(|&n| self.doc.element(n).and_then(|e| e.id()) == Some(id))
+        else {
+            return;
+        };
+        // An element cannot be its own shadow tree, and a reference to an ancestor would
+        // expand the tree into itself.
+        if target == c || self.doc.ancestors(c).any(|a| a == target) {
+            return;
+        }
+        let Some(tcs) = self.styles.shared(target) else {
+            return;
+        };
+        let Some(te) = self.doc.element(target) else {
+            return;
+        };
+        if !self.generates_boxes(te, tcs) {
+            return;
+        }
+        self.use_budget.set(self.use_budget.get() - 1);
+        self.collect_element(target, tcs, _cs, c, alpha, depth + 1, out);
     }
 
     /// The `collect` arms below are out of line: the boxes they build would otherwise all be
@@ -1334,6 +1468,7 @@ impl Builder<'_> {
             | Display::GridLanes
             | Display::ListItem
             | Display::FlowRootListItem
+            | Display::RunIn
             | Display::Table
             | Display::TableRowGroup
             | Display::TableHeaderGroup
@@ -1350,7 +1485,10 @@ impl Builder<'_> {
                 if !internal
                     && !matches!(
                         ps.display,
-                        Display::ListItem | Display::FlowRootListItem | Display::FlowRoot
+                        Display::ListItem
+                            | Display::FlowRootListItem
+                            | Display::FlowRoot
+                            | Display::RunIn
                     )
                 {
                     style.display = Display::Block;
@@ -1699,6 +1837,7 @@ fn group_from(
     doc: &Document,
 ) -> (BoxContent, Vec<AbsChild>) {
     let mut abs: Vec<AbsChild> = Vec::new();
+    resolve_run_in(children, doc);
     if children.iter().any(|c| matches!(c, Child::Table(..))) {
         *children = wrap_in_tables(std::mem::take(children), style, doc);
     }
@@ -1805,6 +1944,137 @@ fn group_from(
     }
     flush(&mut run, &mut blocks, &mut abs, &mut run_abs);
     (BoxContent::Blocks(blocks), abs)
+}
+
+/// Resolves the `display: run-in` children of a block container (CSS Display 3 §5, following the
+/// CSS 2 rule the tests use): a run-in box runs in when its next in-flow sibling, ignoring
+/// collapsible white space and out-of-flow boxes, is a block box whose display is `block`,
+/// `flow-root` or a list item, and the run-in's own contents are inline-only. It then becomes
+/// inline content at the start of that block (with an inline box of its own when it has a border,
+/// background, padding or margin). Every other run-in box lays out as a block. A run-in that is
+/// itself followed by another run-in box does not run in: the second one may still run into the
+/// block after it (the "run-in that has run in prevents running in" rule of the tests).
+///
+/// Deliberate deviations: the block formatting context of the following block does not stop the
+/// run-in (the legacy rule in the tests, e.g. `overflow: scroll`), a run-in sequence is not
+/// merged as a whole, and the run-in is inserted before the following block's `::before` content
+/// rather than after it.
+fn resolve_run_in(children: &mut Vec<Child>, doc: &Document) {
+    let mut i = 0;
+    while i < children.len() {
+        let run_in = matches!(
+            &children[i],
+            Child::Block(b)
+                if b.style.display == Display::RunIn
+                    && matches!(b.content, BoxContent::Inline(_))
+        );
+        if !run_in {
+            i += 1;
+            continue;
+        }
+        // The next in-flow sibling that is not collapsible white space or out of flow.
+        let mut j = i + 1;
+        while let Some(c) = children.get(j) {
+            match c {
+                Child::Inline(item) if is_collapsible_whitespace_item(item, doc) => j += 1,
+                Child::Abs(_) => j += 1,
+                _ => break,
+            }
+        }
+        if !matches!(
+            children.get(j),
+            Some(Child::Block(b))
+                if matches!(
+                    b.style.display,
+                    Display::Block
+                        | Display::FlowRoot
+                        | Display::ListItem
+                        | Display::FlowRootListItem
+                )
+        ) {
+            i += 1;
+            continue;
+        }
+        let Child::Block(run_in) = children.remove(i) else {
+            i += 1;
+            continue;
+        };
+        let target_index = j - 1;
+        let BoxContent::Inline(items) = run_in.content else {
+            i += 1;
+            continue;
+        };
+        let mut moved = Vec::with_capacity(items.len() + 2);
+        let wrap = run_in.node.is_some() && has_inline_box(&run_in.style);
+        if let (true, Some(node)) = (wrap, run_in.node) {
+            moved.push(open_item(
+                node,
+                &run_in.style,
+                run_in.style.opacity.clamp(0.0, 1.0),
+                None,
+            ));
+        }
+        moved.extend(items);
+        if wrap {
+            moved.push(InlineItem::Close);
+        }
+        let Child::Block(target) = &mut children[target_index] else {
+            i += 1;
+            continue;
+        };
+        if matches!(&target.content, BoxContent::Blocks(b) if !b.is_empty()) {
+            // The block starts with a block child: the run-in gets an anonymous block of its
+            // own before it, which holds the out-of-flow boxes anchored in it.
+            blocks_insert_run_in(target, moved, run_in.abs);
+        } else {
+            // The marker items in `moved` index into `run_in.abs`; they now index the
+            // target's list after its own out-of-flow boxes.
+            let base = target.abs.len();
+            if base != 0 {
+                for item in &mut moved {
+                    if let InlineItem::Open(o) = item
+                        && let Some(k) = o.abs.as_mut()
+                    {
+                        *k += base;
+                    }
+                }
+            }
+            target.abs.extend(run_in.abs);
+            if let BoxContent::Inline(target_items) = &mut target.content {
+                target_items.splice(0..0, moved);
+            } else {
+                target.content = BoxContent::Inline(moved);
+            }
+        }
+        i += 1;
+    }
+}
+
+/// Puts the run-in inline items `moved` at the start of `target`'s block content as an
+/// anonymous block, carrying the out-of-flow boxes `abs` that were anchored in them.
+fn blocks_insert_run_in(target: &mut BoxNode, moved: Vec<InlineItem>, abs: Vec<AbsChild>) {
+    let BoxContent::Blocks(blocks) = &mut target.content else {
+        return;
+    };
+    // The target's out-of-flow anchors count the in-flow blocks before them: one more now.
+    for a in &mut target.abs {
+        a.anchor += 1;
+    }
+    let style = boxed_anonymous(&target.style);
+    blocks.insert(
+        0,
+        BoxNode {
+            first_line: None,
+            kind: BoxKind::AnonymousBlock,
+            node: None,
+            order: 0,
+            style,
+            content: BoxContent::Inline(moved),
+            extra: None,
+            abs,
+            inline_relative: None,
+        },
+    );
 }
 
 /// The `inset` of every `position: relative` inline element still open at the end of the inline
@@ -1942,6 +2212,48 @@ fn empty_inline_box(o: &OpenItem) -> bool {
         ]
         .iter()
         .any(|w| *w > 0.0)
+}
+
+/// Whether an SVG element with `display: contents` hoists its contents (CSS Display 3
+/// Appendix B.2): a renderable SVG container element (`g`, `a`, `switch`, a nested `svg`), an
+/// SVG text content child (`tspan`, `textPath`), or `use`. Every other SVG element computes to
+/// `display: none` instead: the `svg` element with CSS box layout (a child of an HTML element
+/// or the document root), a `text` element (its contents cannot render outside a text
+/// formatting context), shapes and the never-rendered containers (see
+/// [`svg_never_rendered`]).
+fn svg_contents_hoists(name: &str, parent_is_svg: bool) -> bool {
+    match name {
+        "g" | "a" | "switch" | "tspan" | "textPath" | "use" => true,
+        "svg" => parent_is_svg,
+        _ => false,
+    }
+}
+
+/// SVG elements whose subtree is never rendered (the SVG rendering model): resource
+/// containers and metadata. The engine has no SVG renderer, so this is a box-tree filter:
+/// these elements generate no box.
+fn svg_never_rendered(name: &str) -> bool {
+    matches!(
+        name,
+        "defs"
+            | "symbol"
+            | "clipPath"
+            | "mask"
+            | "pattern"
+            | "marker"
+            | "linearGradient"
+            | "radialGradient"
+            | "filter"
+            | "metadata"
+            | "title"
+            | "desc"
+            | "style"
+            | "script"
+            | "animate"
+            | "animateMotion"
+            | "animateTransform"
+            | "set"
+    )
 }
 
 fn is_collapsible_whitespace_item(item: &InlineItem, doc: &Document) -> bool {

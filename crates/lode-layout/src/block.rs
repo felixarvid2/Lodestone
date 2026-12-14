@@ -1324,6 +1324,7 @@ fn is_float(child: &BoxNode) -> bool {
                 | Display::Flex
                 | Display::Grid
                 | Display::GridLanes
+                | Display::RunIn
         )
 }
 

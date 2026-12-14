@@ -405,6 +405,9 @@ pub enum Display {
     /// `contents` (CSS Display 3 §2.5): the element generates no box of its own; its children
     /// and pseudo-elements take part in the layout of its parent as if they were its children.
     Contents,
+    /// `run-in` (CSS Display 3 §5): a block-level box that runs into the block that immediately
+    /// follows it (see `lode-layout`'s box generation); otherwise it lays out as a block.
+    RunIn,
     None,
 }
 

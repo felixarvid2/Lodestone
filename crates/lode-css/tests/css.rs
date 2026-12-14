@@ -1671,6 +1671,9 @@ fn display_values() {
         ("flow list-item", Display::ListItem),
         ("flow-root list-item", Display::FlowRootListItem),
         ("block flow-root list-item", Display::FlowRootListItem),
+        // `run-in` is a block-level box that can run into the following block (Display 3 §5).
+        ("run-in", Display::RunIn),
+        ("run-in flow", Display::RunIn),
     ] {
         assert_eq!(one(&format!("display: {css}")).display, d, "{css}");
     }
@@ -1678,8 +1681,10 @@ fn display_values() {
         "block block",
         "flex flex",
         "inline list-item",
-        "run-in",
         "block run-in",
+        "inline run-in",
+        "run-in flow-root",
+        "run-in table",
         "block ruby",
         "block flow flex",
         "block flow list-item list-item",

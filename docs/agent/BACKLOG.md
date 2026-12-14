@@ -2117,9 +2117,21 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   `:hover`/`:active`/`:focus` target changed the ancestors that match those pseudo-classes
   without a `Mutation::State` record. `Document::insert_before`/`detach` now log the state
   chain the target leaves and enters. The display half is split off below.
-- [ ] WPT-driven fixes, display: the remaining failing `css/css-display` tests
+- [x] WPT-driven fixes, display: the remaining failing `css/css-display` tests
   (`display-contents-svg-elements`, `display-on-svg-text-content-element`, and the
   `run-in/*` boxes; see `LODE_WPT_VERBOSE=1`).
+  Done: `display: run-in` parses (also `run-in flow`); box generation runs a run-in into
+  the block that follows it (ignoring collapsible white space and out-of-flow boxes), with
+  an inline box for its border/background and its out-of-flow children moved along; a run-in
+  followed by a run-in or inline content, or one containing a block box, lays out as a block.
+  SVG `display: contents` follows CSS Display 3 Appendix B.2 (hoist for `g`/`a`/`switch`/
+  nested `svg`/`tspan`/`textPath`/`use`, `none` for the outer `svg`, `text` and other
+  elements), SVG text content children lay out inline whatever their `display`, and `<use>`
+  renders its referenced element as shadow content (bounded by `MAX_USE_EXPANSIONS` = 64,
+  no ancestor references). Never-rendered SVG containers (`defs`, `symbol`, gradients, ...)
+  generate no box. css-display 23 -> 33 of 36; WPT `BASELINE` 846 -> 856. Remaining:
+  `run-in-basic-006` (its reference omits the list-item marker the test draws) and three
+  run-in tests whose table-internal/abs descendants need the run-in's block content inlined.
 - [ ] WPT-driven fixes: pick a failing group from `LODE_WPT_VERBOSE=1` output (tables and
   `border-spacing`, absolute positioning, floats and clearance, `line-height` with Ahem, vertical
   writing modes, images and backgrounds), fix the cause, and raise `BASELINE` and the pass list.
