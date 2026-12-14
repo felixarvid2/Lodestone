@@ -209,6 +209,9 @@ fn layout_lines<T: TextSystem>(
             features: vec![None; items.len() * 2],
             spare: Vec::new(),
             line_spare: Vec::new(),
+            run_spare: Vec::new(),
+            joined_spare: Vec::new(),
+            align_spare: AlignBuffers::default(),
             para_tabs: true,
             space_runs: Vec::new(),
             shaping_open: Vec::new(),
@@ -795,6 +798,12 @@ struct InlineContext<'a, T> {
     spare: Vec<Piece>,
     /// An emptied line buffer for [`Self::finish_line`] to hand back as the next line.
     line_spare: Vec<Piece>,
+    /// Emptied buffers of [`Self::finish_line`] for the next line: its merged runs, the joined
+    /// glyphs of a run of several pieces (copied into the run's shared slice), and the frames,
+    /// open-element and run placements of [`Self::align_line`].
+    run_spare: Vec<LineRun>,
+    joined_spare: Vec<ShapedGlyph>,
+    align_spare: AlignBuffers,
     /// Whether the text of the paragraph being laid out holds a tab (see
     /// [`Self::layout_paragraph`]).
     para_tabs: bool,
@@ -1844,13 +1853,20 @@ impl<T: TextSystem> InlineContext<'_, T> {
     /// runs and open elements.
     fn align_line(&mut self, runs: &[LineRun]) -> LineAlign {
         let strut = self.cur_strut();
-        let mut frames = vec![Frame {
+        let AlignBuffers {
+            mut frames,
+            mut start,
+            runs: mut placed_runs,
+        } = std::mem::take(&mut self.align_spare);
+        frames.clear();
+        start.clear();
+        placed_runs.clear();
+        frames.push(Frame {
             top_bottom: None,
             extent: Some((strut.above, strut.below)),
             baseline: 0.0,
-        }];
+        });
         let mut stack: Vec<(ItemFont, usize, f32)> = Vec::new();
-        let mut start = Vec::new();
         // The box of an inline element (CSS 2.1 §10.8.1: its `line-height` and font, even with
         // nothing in it) counts on a line that has content; one with only edges is left to the
         // strut.
@@ -1873,7 +1889,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             start.push((placed.1, placed.2));
             stack.push(placed);
         }
-        let mut placed_runs = Vec::with_capacity(runs.len());
+        placed_runs.reserve(runs.len());
         for (item, ..) in runs {
             let (frame, dy) = match self.items.get(self.real(*item)) {
                 Some(InlineItem::Open(_)) => {
@@ -2125,7 +2141,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }
         // (item, text, glyphs, width, small capitals, bidi level). Pieces at an odd level are not
         // merged: their glyphs are in visual order, so joining two would swap them.
-        let mut runs: Vec<LineRun> = Vec::new();
+        let mut runs: Vec<LineRun> = std::mem::take(&mut self.run_spare);
+        runs.clear();
+        let mut joined_glyphs = std::mem::take(&mut self.joined_spare);
         let mut i = 0;
         while i < pieces.len() {
             let (item, small, level) = (pieces[i].item, pieces[i].small, pieces[i].level);
@@ -2158,16 +2176,19 @@ impl<T: TextSystem> InlineContext<'_, T> {
             }
             // Several pieces: their glyphs are joined with the clusters made relative to the
             // joined text, which is a range of the paragraph when the pieces are contiguous in it.
-            let mut glyphs = Vec::with_capacity(group.iter().map(|p| p.glyphs.len()).sum());
+            joined_glyphs.clear();
+            joined_glyphs.reserve(group.iter().map(|p| p.glyphs.len()).sum());
             let mut len = 0usize;
             for p in group.iter() {
                 let offset = u32::try_from(len).unwrap_or(u32::MAX);
-                glyphs.extend(p.glyphs.iter().map(|g| ShapedGlyph {
+                joined_glyphs.extend(p.glyphs.iter().map(|g| ShapedGlyph {
                     cluster: g.cluster.saturating_add(offset),
                     ..*g
                 }));
                 len += p.text.get(para).len();
             }
+            // One copy, straight into the slice the fragment keeps.
+            let glyphs = PieceGlyphs::Shared(std::sync::Arc::from(&joined_glyphs[..]));
             let contiguous = group.windows(2).all(|w| match (&w[0].text, &w[1].text) {
                 (PieceText::Para(a), PieceText::Para(b)) => a.end == b.start,
                 _ => false,
@@ -2184,8 +2205,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     RunText::Owned(joined)
                 }
             };
-            runs.push((item, text, glyphs.into(), width, small, level));
+            runs.push((item, text, glyphs, width, small, level));
         }
+        self.joined_spare = joined_glyphs;
         pieces.clear();
         self.line_spare = pieces;
         let content_width = non_negative(finite(
@@ -2283,7 +2305,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 k.and_then(|k| rel.get(k).copied()).unwrap_or((0.0, 0.0))
             })
             .collect();
-        for (run_index, (item, text, glyphs, width, small, _)) in runs.into_iter().enumerate() {
+        for (run_index, (item, text, glyphs, width, small, _)) in runs.drain(..).enumerate() {
             let base = align.baseline(align.runs.get(run_index).copied());
             if let Some(xs) = &xs {
                 pen = xs[run_index];
@@ -2428,6 +2450,12 @@ impl<T: TextSystem> InlineContext<'_, T> {
             fragments.push(fragment);
             pen = finite(pen + width);
         }
+        self.run_spare = runs;
+        self.align_spare = AlignBuffers {
+            frames: align.frames,
+            start: align.start,
+            runs: align.runs,
+        };
         // Elements still open continue on the next line: their fragment ends here, without an
         // end edge (`box-decoration-break: slice`), or after their own end edge (`clone`,
         // innermost first).
@@ -2668,6 +2696,15 @@ struct Frame {
     extent: Option<(f32, f32)>,
     /// Absolute y of the frame's baseline.
     baseline: f32,
+}
+
+/// The buffers of a [`LineAlign`], kept emptied between lines for the next one (see
+/// [`InlineContext::align_line`]).
+#[derive(Default)]
+struct AlignBuffers {
+    frames: Vec<Frame>,
+    start: Vec<(usize, f32)>,
+    runs: Vec<(usize, f32)>,
 }
 
 /// The result of [`InlineContext::align_line`].

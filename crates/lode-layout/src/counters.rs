@@ -37,7 +37,7 @@ pub(crate) const MAX_LIVE_COUNTERS: usize = 1 << 16;
 /// Most bytes of computed generated text (not counting literal strings) in one document.
 pub(crate) const MAX_DYNAMIC_BYTES: usize = 4 << 20;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Counter {
     value: i32,
     /// The implicit increment of a `list-item` counter (-1 for `ol reversed`).
@@ -59,7 +59,7 @@ pub(crate) struct ListInfo {
 }
 
 /// The counter and quote state of one box generation pass.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Counters {
     by_name: HashMap<Arc<str>, Vec<Counter>>,
     /// The names of the counters created, in creation order; each frame owns a suffix.
@@ -77,6 +77,28 @@ pub(crate) struct Counters {
 const LIST_ITEM: &str = "list-item";
 
 impl Counters {
+    /// Whether `self` and `other` are the same state: the same counters with the same values,
+    /// steps and frames, the same frames and quote depth (used by debug builds to check that
+    /// generating a reused box again changes nothing, see `crate::box_reuse`).
+    #[cfg(debug_assertions)]
+    pub fn same_state(&self, other: &Self) -> bool {
+        let same = |a: &[Counter], b: &[Counter]| {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(x, y)| x.value == y.value && x.step == y.step && x.frame == y.frame)
+        };
+        self.by_name.len() == other.by_name.len()
+            && self
+                .by_name
+                .iter()
+                .all(|(k, v)| other.by_name.get(k).is_some_and(|w| same(v, w)))
+            && self.created == other.created
+            && self.frames == other.frames
+            && self.quote_depth == other.quote_depth
+            && self.dynamic_bytes == other.dynamic_bytes
+    }
+
     #[cfg(test)]
     pub fn new() -> Self {
         Counters::default()

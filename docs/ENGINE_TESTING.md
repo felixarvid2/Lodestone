@@ -399,6 +399,9 @@ the function `measured_relayout`, so a profiler can select it
 (`valgrind --tool=callgrind --collect-atstart=no --toggle-collect='*measured_relayout*'`).
 `measure_one_edit_in_a_page_with_inline_elements` is the same with an `em` and a `strong` in
 every paragraph and an empty `div` in every section.
+`measure_one_edit_in_a_mixed_inline_page` (same flags) makes the same edits in a page whose
+paragraphs hold a link, emphasis, strong text and `code` with a background, as article text
+does.
 
 ### Resize timings
 
@@ -513,6 +516,38 @@ slice again outside the `LayoutCache`: 4 992 uncached shapings cost 26.4M instru
 reads only the stored width, which is the width of the same shaping; a miss shapes and stores.
 Under callgrind (`lode-shell --timings 540000 --timings-iterations 1`): total 1 129.7M to
 1 105.2M instructions (minus 2.2 percent); layout 769.5M to 745.1M.
+
+**Line assembly buffers and display index sort (2026-12-14).** Profile of the 540 KB page
+(`lode-shell --timings 540000 --timings-iterations 1`, 1 071.7M instructions): line layout
+(`layout_paragraph`, 571M inclusive) is dominated by `shape_segment` (266.5M) and `finish_line`
+(180.8M, with about 120 000 allocations for 15 055 lines); the cascade is 177.9M and HTML parsing
+85.9M. Two changes. `InlineContext::finish_line` keeps its run list, the joined glyphs of
+multi-piece runs and `align_line`'s three frame and run buffers between the lines of a paragraph
+instead of allocating them per line; a multi-piece run copies its glyphs into its shared slice
+directly. `each_line_is_aligned_from_its_own_runs_and_open_elements` lays out four lines (a
+raised element, lines starting inside one and two of them, a plain line) and fails when any of
+the frame, open-element or run placement buffers is not emptied for the next line; not emptying
+the joined glyphs fails two justification and wrapping tests. `DisplayIndex::build` sorted `(top, bottom, item)` tuples with a comparator
+(`total_cmp`, then the item index); it now sorts one `u64` per entry, the top's bits mapped so
+that unsigned order is `total_cmp` order, then the entry's position (entries are pushed in item
+order, so the position orders like the index), and gathers the tuples in that order. The order
+is total, so the result is the same. `index_order_matches_the_pair_comparator` compares it with
+the old comparator on random lists with signed zeros, infinities, subnormals, extremes and
+repeated tops; mapping negative or positive tops without the bit flip, or breaking ties in the
+other direction, makes it fail. Totals: 1 071.7M to 1 053.0M (minus 1.74 percent);
+`finish_line` 180.8M to 171.0M, `DisplayIndex::build` 28.7M to 17.8M, `_int_malloc` plus
+`_int_free` 59.6M to 54.2M. `--timings` of the demo pages: typography 20.14M to 20.14M (minus
+0.02 percent), tables 17.15M to 17.13M (minus 0.13 percent); their lines are short and their
+display lists small. The counts (nodes, display items, cache entries) are unchanged; the 21
+demo pages and the hello fixture render byte-identically (`--png` and `--full-page --png`);
+`lode-fuzz relayout --iterations 3000` passes for seeds 1, 2 and 3. Not kept: a single-entry
+memo of the SipHash state after the shaping key's fields (so each word hashes only its text)
+saved about 3.7M (0.35 percent), too little for the extra state. Remaining larger costs: the
+cascade computes each element's declarations again even when an earlier sibling matched the same
+rules (sharing matched results could save an estimated 8 to 9 percent, not tried here); hashing
+the shaping key per word (45M); and in `--png` runs of the demo pages about three quarters of
+the instructions are PNG encoding in the shell, and about a fifth of the total is zero-filling
+the encoder's 32 KB spare output space on every row write.
 
 **Shared cached glyphs (2026-12-14).** A cache hit built a new glyph vector from the cache's
 compact arena for every word (171 906 hits for 333 entries on that page), and line layout copied
@@ -685,8 +720,8 @@ base commit 2c66c8e (59.6 million there for `measure_one_edit_in_a_nested_page`,
 million instructions (minus 3.6 percent, from skipping that walk; nothing else on the page
 changes); `measure_one_edit_in_a_page_with_inline_elements` 899.5 to 251.9 million (minus 72
 percent): blocks laid out over the 4 measured passes of each case 4008 to 48 (4006 to 46 for
-insert/remove). Of the 252 million, box generation is 112.5 million (`box_reuse` does not keep
-such text blocks yet), the conversion to parent-relative coordinates 29.2 million and the
+insert/remove). Of the 252 million, box generation is 112.5 million (`box_reuse` did not keep
+such text blocks yet; see the next entry), the conversion to parent-relative coordinates 29.2 million and the
 display list 35.4 million. `text_blocks_with_inline_elements_and_empty_blocks_are_reused_in_place`
 edits a section with such blocks (an `em`'s text and style, the `em` moved to the next
 paragraph with every text and style kept in order, text put into and taken out of the empty
@@ -709,6 +744,57 @@ building (an item that is not text, or whose node is not a text node, is refused
 box conditions (`::first-line`). The demo pages and the hello fixture (44 PNGs, `--png` and
 `--full-page --png`) render byte-identically; `lode-fuzz relayout --iterations 3000` passes
 for seeds 1, 2, 3, 7 and 11.
+
+**Kept boxes of blocks with inline elements (2026-12-14).** `lode_layout::box_reuse` now also
+keeps a block whose inline content holds plain inline elements (`a`, `em`, `strong`, `code` and
+the like, with or without an inline box of their own), and so the containers of such blocks
+whole. Taking the box walks the block's DOM subtree against its items as box generation would
+push them now: text nodes in order with styles derived from the parent's current allocation and
+the current opacity of the inline elements around them, and `Open` and `Close` items exactly
+around the elements that get an inline box now (same allocation and opacity). The inline
+elements must be HTML `inline` elements that are not `<br>`, replaced elements, form controls or
+`details`, with no counter change, no `::before` or `::after` and no first-line style. Each one
+costs a check of the 32 768 per box generation, and the walk stops at `MAX_DEPTH`; at most 64
+items per kept block. Builds with debug assertions generate every reused box again and compare
+the two field for field, so every differential test in debug also compares box trees. Same
+callgrind command (`LODE_MEASURE_PASSES=4`, the 12 measured passes), base: the previous entry's
+code: `measure_one_edit_in_a_page_with_inline_elements` 252.3 to 139.2 million instructions
+(minus 44.8 percent), box generation (`build_root`) 112.5 to 34.7 million, of which the walk
+(`Builder::reused`) is 24.8 million; `measure_one_edit_in_a_mixed_inline_page` (whose `code`
+has an inline box, so its paragraphs are still laid out again) 1 533.3 to 1 340.5
+million (minus 12.6 percent; `build_root` 201.3 to 60.4 million);
+`measure_one_edit_in_a_nested_page` 57.37 to 57.75 million (plus 0.7 percent; `build_root`
+10.27 to 10.46 million: the text items are now checked for their style's derivation and opacity
+at take time instead of at keep time, by the general walk that replaced the text-only one).
+`lode-layout/src/tests/box_reuse.rs` checks reuse counts and refusals (opacity and an inline box
+on an element without text of its own, an inline box that goes away, `::before`, `::after`,
+`inline-block`, `contents`, `<br>`, `<img>`, an empty element with its own font size that gets
+content, inline elements moved below `MAX_DEPTH`, the check budget), and
+`kept_inline_blocks_follow_edits_inside_and_around_them` makes 349 edits of inline elements and
+around them (23 classes on 7 elements, among them generated content, quotes, counters read after
+the block, `display`, `position`, `unicode-bidi`, `white-space`, text-transform, floats and
+run-ins; `dir`, `lang`, `href`; `<br>`, `<img>`, `<input>`, `<button>`, ruby and `<wbr>`
+inserted and removed; an empty span filled; text edits and moves), in a document with and one
+without a `::first-line` rule, and checks the pass after each edit and the pass after an
+unrelated edit against a layout from scratch. The debug check also puts the counter and quote
+state back after generating the reused box again and checks that it did not change. Mutations
+(each check removed in turn, `cargo test -p lode-layout --lib box_reuse`, then `cargo test -p
+lodestone --lib incremental_layout`): removing the text item's node, opacity or derivation check,
+the check budget charge, the depth check, the `inline` display check, `<br>`, `<img>`,
+`<input>`/`<button>`, `li`, the counter properties, `::before`, `::after`, either half of the
+inline-box decision (`has_inline_box`, the empty-element rule), the `Open` item's style or
+opacity, the `Close` item or the check that no item is left over makes a test fail. No test fails
+without these, kept as guards: the text item's `generated` and `first_line` and the `Open` item's
+`first_line` and marker checks (the keep-time filter rejects such items, and the take-time walk
+backs up the keep-time filter in turn), the `Open` item's node (every element's style is an
+allocation of its own), the HTML namespace (no test has a non-HTML inline element; an SVG
+`<use>` would generate its target's content, which the walk does not look at) and the
+first-line context of an inline element (a sheet with `::first-line` rules restyles everything
+on every edit). The 21 demo pages, the hello
+fixture and the 5 reftest pages render byte-identically (`--png` and `--full-page --png`);
+`lode-fuzz relayout --iterations 3000` passes for seeds 1, 2, 3, 7 and 11 (its documents have
+`span`, `b` and `em` in paragraphs, not nested, with the classes of its sheet), and with debug
+assertions (the box comparison on) 300 to 400 iterations for seeds 1, 3 and 7.
 
 ## Commands
 

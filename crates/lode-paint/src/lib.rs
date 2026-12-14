@@ -6227,6 +6227,42 @@ fn transform_groups(items: &[DisplayItem]) -> Vec<TransformGroup> {
     out
 }
 
+/// The positions of `entries` (top, bottom, item index; pushed in increasing item index) in the
+/// order of [`DisplayIndex`]: by top as `f32::total_cmp` orders it, then by item index. Each entry
+/// is sorted as one `u64`: the top's bits mapped so that unsigned order is `total_cmp` order,
+/// then the position, which orders like the item index. Lists of more than `u32::MAX` entries
+/// (never built: an index is `u32`) fall back to sorting the pairs.
+fn index_order(entries: &[(f32, f32, u32)]) -> Vec<usize> {
+    if u32::try_from(entries.len()).is_err() {
+        let mut order: Vec<usize> = (0..entries.len()).collect();
+        order.sort_unstable_by(|&a, &b| {
+            let (a, b) = (entries[a], entries[b]);
+            a.0.total_cmp(&b.0).then(a.2.cmp(&b.2))
+        });
+        return order;
+    }
+    let mut keys: Vec<u64> = entries
+        .iter()
+        .enumerate()
+        .map(|(k, e)| (u64::from(total_order_bits(e.0)) << 32) | k as u64)
+        .collect();
+    keys.sort_unstable();
+    keys.iter()
+        .map(|&key| (key & 0xFFFF_FFFF) as usize)
+        .collect()
+}
+
+/// `x`'s bits mapped so that unsigned integer order is the order of `f32::total_cmp`: negative
+/// values (sign bit set) have all bits flipped, others only the sign bit.
+fn total_order_bits(x: f32) -> u32 {
+    let bits = x.to_bits();
+    if bits & 0x8000_0000 != 0 {
+        !bits
+    } else {
+        bits | 0x8000_0000
+    }
+}
+
 impl DisplayIndex {
     /// Builds the index in `O(n log n)` time and `O(n)` memory.
     pub fn build(list: &DisplayList) -> DisplayIndex {
@@ -6250,16 +6286,17 @@ impl DisplayIndex {
                 _ => always.push(i),
             }
         }
-        // The item index is unique, so the order is total and an unstable sort gives the same
-        // result as a stable one, without its buffer.
-        entries.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+        // Ordered by top (`f32::total_cmp`), then item index. The index is unique, so the order is
+        // total and any sort gives the same result; it is sorted as one integer per entry (see
+        // `index_order`), which compares much faster than the pair.
+        let order = index_order(&entries);
         let n = entries.len();
         let mut index = DisplayIndex {
             item_count: list.items.len(),
             always,
-            top: entries.iter().map(|e| e.0).collect(),
-            bottom: entries.iter().map(|e| e.1).collect(),
-            item: entries.iter().map(|e| e.2).collect(),
+            top: order.iter().map(|&k| entries[k].0).collect(),
+            bottom: order.iter().map(|&k| entries[k].1).collect(),
+            item: order.iter().map(|&k| entries[k].2).collect(),
             max_bottom: vec![f32::NEG_INFINITY; n],
         };
         index.fill_max(0, n);
@@ -10882,6 +10919,62 @@ mod index_tests {
         assert_same(&l, &f, 50, 50, f32::NAN, 120.0);
         let ix = DisplayIndex::build(&l);
         let _ = ix.query(f32::NAN, 1.0);
+    }
+
+    /// The packed-integer sort of `DisplayIndex::build` gives exactly the order of the pair
+    /// comparator it replaced (top by `f32::total_cmp`, then item index), including signed
+    /// zeros, infinities, subnormals, extremes and repeated tops.
+    #[test]
+    fn index_order_matches_the_pair_comparator() {
+        let special = [
+            0.0,
+            -0.0,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::MIN,
+            f32::MAX,
+            f32::MIN_POSITIVE,
+            -f32::MIN_POSITIVE,
+            f32::from_bits(1),
+            -f32::from_bits(1),
+            1.0,
+            -1.0,
+            25.0,
+            25.5,
+        ];
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for len in [0usize, 1, 2, 3, 17, 200, 2000] {
+            let mut entries = Vec::new();
+            let mut item = 0u32;
+            for _ in 0..len {
+                let r = next();
+                let top = match r % 4 {
+                    0 => special[(r >> 8) as usize % special.len()],
+                    1 => f32::from_bits((r >> 16) as u32),
+                    _ => ((r >> 16) % 64) as f32 * 12.5 - 200.0,
+                };
+                if top.is_nan() {
+                    continue;
+                }
+                item += 1 + (r >> 60) as u32;
+                entries.push((top, top + 1.0, item));
+            }
+            let mut expected = entries.clone();
+            expected.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+            let got: Vec<(f32, f32, u32)> =
+                index_order(&entries).iter().map(|&k| entries[k]).collect();
+            assert_eq!(got.len(), expected.len());
+            for (g, e) in got.iter().zip(&expected) {
+                assert_eq!(g.0.to_bits(), e.0.to_bits(), "len {len}");
+                assert_eq!(g.2, e.2, "len {len}");
+            }
+        }
     }
 
     #[test]
