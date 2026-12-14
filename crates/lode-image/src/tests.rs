@@ -210,7 +210,7 @@ fn corrupt_and_truncated_files_are_errors() {
 }
 
 #[test]
-fn other_formats_are_unsupported() {
+fn truncated_core_bmp_and_unsupported_formats_fail() {
     let bmp = b"BM\x1a\0\0\0\0\0\0\0\x1a\0\0\0\x0c\0\0\0\x01\0\x01\0\x01\0\x18\0\0\0\xff";
     assert!(decode(bmp, &ImageLimits::DEFAULT).is_err());
     assert!(
@@ -359,4 +359,122 @@ fn from_stored_and_stored_round_trip_every_orientation() {
     // A bad length or an empty side is rejected.
     assert!(DecodedImage::from_stored(3, 2, vec![0; 23], Orientation::Rotate90).is_none());
     assert!(DecodedImage::from_stored(0, 2, vec![], Orientation::Rotate90).is_none());
+}
+
+fn bitmap(bits: u16, h: i32, compression: u32, data: &[u8]) -> Vec<u8> {
+    let offset = if bits <= 8 { 62 } else { 54 };
+    let mut b = vec![0u8; offset];
+    b[..2].copy_from_slice(b"BM");
+    b[2..6].copy_from_slice(&((offset + data.len()) as u32).to_le_bytes());
+    b[10..14].copy_from_slice(&(offset as u32).to_le_bytes());
+    b[14] = 40;
+    b[18] = 3;
+    b[22..26].copy_from_slice(&h.to_le_bytes());
+    b[26] = 1;
+    b[28..30].copy_from_slice(&bits.to_le_bytes());
+    b[30..34].copy_from_slice(&compression.to_le_bytes());
+    if bits <= 8 {
+        b[46] = 2;
+        b[60] = 255
+    }
+    b.extend_from_slice(data);
+    b
+}
+
+#[test]
+fn bmp_depths_padding_order_and_reserved_bytes() {
+    for (bits, line) in [
+        (1, vec![0xa0, 0, 0, 0]),
+        (4, vec![0x10, 0x10, 0, 0]),
+        (8, vec![1, 0, 1, 0]),
+        (24, vec![0, 0, 255, 0, 0, 0, 0, 0, 255, 0, 0, 0]),
+        (32, vec![0, 0, 255, 0, 0, 0, 0, 99, 0, 0, 255, 32]),
+    ] {
+        let mut bytes = line.clone();
+        bytes.resize(line.len() * 2, 0);
+        for h in [2, -2] {
+            let b = bitmap(bits, h, 0, &bytes);
+            assert_eq!(probe(&b, &ImageLimits::DEFAULT), Ok((3, 2)));
+            let decoded = decode(&b, &ImageLimits::DEFAULT).unwrap();
+            let start = if h < 0 { 0 } else { 12 };
+            assert_eq!(
+                &decoded.rgba()[start..start + 12],
+                &[255, 0, 0, 255, 0, 0, 0, 255, 255, 0, 0, 255]
+            );
+            assert_eq!(decoded.rgba()[12 - start], 0);
+        }
+    }
+}
+
+#[test]
+fn bmp_rle_encoded_literal_delta_and_end_markers() {
+    for (bits, mode, literal, encoded) in
+        [(4, 2, vec![0x10, 0x10], 0x11), (8, 1, vec![1, 0, 1, 0], 1)]
+    {
+        let mut commands = vec![0, 3];
+        commands.extend(literal);
+        commands.extend([0, 0, 0, 2, 1, 0, 2, encoded, 0, 1]);
+        for h in [-2, 2] {
+            let img = decode(&bitmap(bits, h, mode, &commands), &ImageLimits::DEFAULT).unwrap();
+            let red: Vec<_> = img.rgba().chunks_exact(4).map(|p| p[0]).collect();
+            assert_eq!(
+                red,
+                if h < 0 {
+                    [255, 0, 255, 0, 255, 255]
+                } else {
+                    [0, 255, 255, 255, 0, 255]
+                }
+            );
+        }
+    }
+    let b = bitmap(4, 1, 2, &[3, 0x10, 0, 1]);
+    let img = decode(&b, &ImageLimits::DEFAULT).unwrap();
+    assert_eq!(img.rgba(), &[255, 0, 0, 255, 0, 0, 0, 255, 255, 0, 0, 255]);
+}
+
+#[test]
+fn bmp_rejects_bad_headers_limits_and_malformed_runs() {
+    let caps = ImageLimits::DEFAULT;
+    for b in [bitmap(24, 1, 0, &[0; 12]), bitmap(8, -1, 1, &[3, 1, 0, 1])] {
+        for n in 0..b.len() {
+            assert!(decode(&b[..n], &caps).is_err());
+        }
+        for at in [2, 10, 14, 18, 22] {
+            let mut bad = b.clone();
+            bad[at..at + 4].copy_from_slice(&i32::MAX.to_le_bytes());
+            assert!(probe(&bad, &caps).is_err());
+        }
+        for limit in [
+            ImageLimits {
+                max_alloc: 11,
+                ..caps
+            },
+            ImageLimits {
+                max_pixels: 2,
+                ..caps
+            },
+            ImageLimits {
+                max_side: 2,
+                ..caps
+            },
+            ImageLimits {
+                max_encoded_bytes: 5,
+                ..caps
+            },
+        ] {
+            assert!(decode(&b, &limit).is_err());
+            assert!(probe(&b, &limit).is_err());
+        }
+    }
+    for bytes in [
+        &[0, 2, 1][..],
+        &[0, 2, 3, 0, 0, 1],
+        &[0, 3, 1, 0, 1],
+        &[4, 1, 0, 1],
+        &[1, 2, 0, 1],
+        &[3, 1],
+        &[0, 0, 1, 1, 0, 1],
+    ] {
+        assert!(decode(&bitmap(8, 1, 1, bytes), &caps).is_err());
+    }
 }

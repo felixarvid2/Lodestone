@@ -2,8 +2,8 @@
 //! the image centred on a dark page, as in browsers (HTML Standard, "navigate: an image
 //! document").
 //!
-//! [`build`] decides (`image/png`, `jpeg`, `gif`, `webp`, by declared type or by signature when
-//! the type is missing or generic; `image/svg+xml` and `image/bmp` are not supported, so they stay
+//! [`build`] decides (`image/png`, `jpeg`, `gif`, `webp`, `bmp`, by declared type or by signature when
+//! the type is missing or generic; `image/svg+xml` is unsupported and stays
 //! [`crate::LoadError::NotRenderable`]) and builds the document as an escaped HTML string that
 //! goes through the normal parser, like the plain-text document: the name and the URL are
 //! escaped as text and attribute values, so a hostile URL cannot inject markup. The document has
@@ -45,7 +45,7 @@ pub(crate) struct ImageDocument {
 pub(crate) fn decodable_mime(mime: &str) -> bool {
     matches!(
         mime,
-        "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp"
+        "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp" | "image/bmp"
     )
 }
 

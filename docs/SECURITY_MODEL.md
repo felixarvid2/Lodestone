@@ -944,8 +944,10 @@ for M3.2.
 
 ### Images (`lode-image`, phase 6 M3.7 part 1)
 
-- Format sniffing is by content (magic bytes); a MIME type or file name is never trusted. Only
-  PNG, JPEG, GIF and WebP decode (`image` 0.25 with no default features, D10: `png`, `jpeg`
+- Format sniffing is by content (magic bytes); a MIME type or file name is never trusted.
+  BMP uses a bounded scanline decoder for uncompressed 1/4/8/24/32-bit images and RLE4/RLE8.
+  It borrows the palette, validates offsets, limits each run to its row and writes one RGBA buffer.
+  The reserved byte of 32-bit BI_RGB is ignored. PNG, JPEG, GIF and WebP decode (`image` 0.25 with no default features, D10: `png`, `jpeg`
   (zune-jpeg), `gif`, `webp`); anything else, SVG included, is a broken image.
 - Per image (`lode_image::ImageLimits`, defaults from `lode_net::limits`): at most 16 MiB of encoded
   bytes (checked before a decoder exists), 16384 px per side and 2^25 px (checked from the
@@ -999,8 +1001,8 @@ for M3.2.
   budget. A hostile server can keep an image pending for 120 s, which delays `LoadFinished`
   (it waits for images) but never `pump()`.
 - Image documents (`lodestone::image_document`): a document response whose type is `image/png`,
-  `jpeg`, `gif` or `webp` (declared, or sniffed from the signature when the type is missing or
-  generic) renders as a synthetic document. SVG and BMP stay `NotRenderable`. The body is decoded
+  `jpeg`, `gif`, `webp` or `bmp` (declared, or sniffed from the signature when the type is missing or
+  generic) renders as a synthetic document. SVG stays `NotRenderable`. The body is decoded
   once, on the embedder thread when the navigation commits (like `data:` and `file:` images), under
   the same limits as an `<img>` (16 MiB encoded, 16384 px per side, 2^25 px; the document fetch is
   also bounded by `max_document_bytes`), and handed to the page's image map under the document URL:

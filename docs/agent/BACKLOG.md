@@ -1272,7 +1272,7 @@ DeepSeek agents skip them.
   Done: PNG, JPEG, GIF and WebP responses (declared or sniffed) become an escaped synthetic
   document with the response body seeded into the page's images (no second fetch); fit to the
   window, a click toggles the `actual` class, zoom cursors only when larger than the viewport.
-  Not done: SVG and BMP (downloads), top-level `file:`/`data:` image navigation.
+  Not done: SVG (downloads), top-level `file:`/`data:` image navigation.
 - [x] `Referrer-Policy`: the response header, `<meta name=referrer>` and the
   `referrerpolicy` attribute on `<a>`, `<area>`, `<img>`, `<link>` and forms (`rel=noreferrer` on
   links), feeding the existing `referrer_for` for navigations and subresources.
@@ -2292,7 +2292,7 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   tests.
 - [ ] `outline-style: auto` (a focus-ring style: two pixels in the UA focus colour, following
   `border-radius`) and `:focus-visible` using it in the UA sheet for keyboard focus. Pixel tests.
-- [ ] BMP images in `lode-image`: uncompressed 1/4/8/24/32-bit and RLE4/RLE8, bottom-up and top-down,
+- [x] BMP images in `lode-image`: uncompressed 1/4/8/24/32-bit and RLE4/RLE8, bottom-up and top-down,
   with the same size and memory caps as the other formats; content sniffing for `BM`. Unit tests
   with BMPs built in the test (including truncated and oversized headers) and a fuzz target or
   extension of the image target.

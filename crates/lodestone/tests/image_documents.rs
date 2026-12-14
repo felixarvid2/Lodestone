@@ -224,7 +224,7 @@ fn hostile_names_and_urls_cannot_inject_markup() {
 }
 
 #[test]
-fn svg_bmp_and_other_types_are_downloads_not_image_documents() {
+fn svg_and_other_types_are_downloads_not_image_documents() {
     let mock = Arc::new(MockFetcher::new());
     mock.respond(
         "http://a.test/i.svg",
@@ -233,15 +233,15 @@ fn svg_bmp_and_other_types_are_downloads_not_image_documents() {
         b"<svg xmlns='http://www.w3.org/2000/svg'/>",
     );
     mock.respond(
-        "http://a.test/i.bmp",
+        "http://a.test/i.tiff",
         200,
-        &[("Content-Type", "image/bmp")],
-        b"BM....",
+        &[("Content-Type", "image/tiff")],
+        b"II*....",
     );
     let mut v = setup(&mock);
     for (url, mime) in [
         ("http://a.test/i.svg", "image/svg+xml"),
-        ("http://a.test/i.bmp", "image/bmp"),
+        ("http://a.test/i.tiff", "image/tiff"),
     ] {
         v.load_url(url);
         let events = v.drain_events();
@@ -290,4 +290,28 @@ fn history_and_reload_work_for_image_documents() {
     assert_px(&v.render(), 100, 50, RED);
     // A reload is one fetch; the image itself adds none.
     assert_eq!(calls_for(&mock, "http://a.test/a.png"), before + 1);
+}
+
+#[test]
+fn bmp_sniffing_and_declared_type_render_the_same_document() {
+    let mut b = vec![0; 54];
+    b[..2].copy_from_slice(b"BM");
+    b[2] = 102;
+    b[10] = 54;
+    b[14] = 40;
+    b[18] = 4;
+    b[22] = 4;
+    b[26] = 1;
+    b[28] = 24;
+    b.extend([0, 0, 255].repeat(16));
+    let mock = Arc::new(MockFetcher::new());
+    mock.respond("http://a.test/p", 200, &[], &b);
+    mock.respond("http://a.test/q", 200, &[("Content-Type", "image/bmp")], &b);
+    let mut v = setup(&mock);
+    for name in ["p", "q"] {
+        v.load_url(&format!("http://a.test/{name}"));
+        assert_eq!(v.title().unwrap(), format!("{name} (4×4)"));
+        assert_px(&v.render(), 100, 50, RED);
+    }
+    assert_eq!(mock.calls().len(), 2);
 }
