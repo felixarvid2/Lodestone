@@ -6,13 +6,14 @@
 //! disagree. Boxes are visited outermost first, so a sticky box inside another sticky box (or
 //! inside a box one moved) starts from its final containing block.
 //!
-//! The scrollport of a box is the padding box of its nearest ancestor with `overflow` of
+//! The scrollport of a box is the padding box of its nearest element ancestor with `overflow` of
 //! `hidden`, `scroll` or `auto` (such a box never scrolls here, so its scroll offset is zero),
-//! else the viewport at the given scroll offset. Only block-level boxes move (like `relative`,
+//! else the viewport at the given scroll offset. Anonymous boxes that layout makes clip (the
+//! column boxes of a multicol container) are not scrollports. Only block-level boxes move (like `relative`,
 //! an `inline-block` or an inline element does not). The containing block is the content box
 //! of the parent box.
 
-use lode_css::{LengthPercentageAuto, Overflow, Position};
+use lode_css::{LengthPercentageAuto, Position};
 
 use crate::block::resolve_inset;
 use crate::text_system::finite;
@@ -143,9 +144,14 @@ pub fn has_sticky(tree: &LayoutTree) -> bool {
     false
 }
 
+/// Whether `b` is the scrollport of its descendants: an element box with `overflow` of `hidden`,
+/// `scroll` or `auto` (the rule of the `scroll` module). Anonymous boxes never are: layout gives
+/// some of them `overflow: hidden` only to clip, like the column boxes of a multicol container
+/// (CSS Multicol 1 §2: anonymous fragmentation containers, with no `overflow` of their own, so
+/// not scroll containers), and treating one as the scrollport would push a sticky box at the top
+/// of its column down by its `top` inset even unscrolled.
 fn is_scroll_container(b: &LayoutBox) -> bool {
-    let c = |o: Overflow| matches!(o, Overflow::Hidden | Overflow::Scroll | Overflow::Auto);
-    c(b.style.overflow_x) || c(b.style.overflow_y)
+    b.node.is_some() && (b.style.overflow_x.is_scrollable() || b.style.overflow_y.is_scrollable())
 }
 
 /// A copy of `tree` with every sticky box moved for the viewport scrolled to `scroll` (CSS px;
