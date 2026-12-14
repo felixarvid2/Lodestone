@@ -183,6 +183,7 @@ impl FrameScript {
         let mut loaded = false;
         if !self.host.load_fired && !self.host.disabled && self.host.pending_loads() == 0 {
             self.host.load_fired = true;
+            self.host.set_ready(doc, lode_js::dom::ReadyState::Complete);
             loaded = true;
             self.host.dispatch(
                 doc,

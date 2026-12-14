@@ -3252,6 +3252,7 @@ impl View {
         let parsed = match script.as_mut() {
             Some(host) => {
                 host.set_viewport(self.viewport.style_viewport());
+                host.charset = encoding.name();
                 host.windows = window.as_ref().map(windows::WindowHandle::context);
                 host.loader = script_loader::Loader::new(
                     &self.net.script_net(),

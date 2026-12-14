@@ -1,0 +1,145 @@
+//! HTML document members. Lifecycle transitions come from the parser and
+//! resource loader; a standalone or inert, already parsed document is complete.
+use super::{
+    Builder, MAX_DOC_NODES, MAX_TEXT_BYTES, accessor, arg_string, arg_string_required,
+    collections::{self, Source},
+    getter, method, navigation, node, read, this_document, tree, wrap, wrap_opt,
+};
+use boa_engine::{Context, JsResult, JsString, JsValue};
+use lode_dom::Document;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadyState {
+    Loading,
+    Interactive,
+    Complete,
+}
+
+impl crate::JsContext {
+    /// Set the host's document readiness. Returns true only for a transition.
+    pub fn set_document_ready_state(&mut self, state: ReadyState) -> bool {
+        self.dom
+            .as_ref()
+            .is_some_and(|s| s.ready.replace(state) != state)
+    }
+    /// The canonical name of the encoding used by the document loader.
+    pub fn set_document_charset(&mut self, charset: &'static str) {
+        if let Some(s) = &self.dom {
+            s.charset.set(charset)
+        }
+    }
+}
+
+fn title(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (id, s) = this_document(this)?;
+    Ok(JsString::from(read(&s, id, Document::title)?.unwrap_or_default()).into())
+}
+
+fn set_title(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (root, s) = this_document(this)?;
+    let value = arg_string(args, 0, ctx)?;
+    if value.len() > MAX_TEXT_BYTES {
+        return Err(s.exc("QuotaExceededError", "the title is too long"));
+    }
+    let id = {
+        let mut d = s.doc_mut()?;
+        let existing = collections::ElementsBelow::new(&d, root)
+            .find(|&n| d.is_html_element(n) && d.is_element(n, "title"));
+        if let Some(id) = existing {
+            id
+        } else {
+            let Some(head) = d.head() else {
+                return Ok(JsValue::undefined());
+            };
+            if d.live_count() + 1 + usize::from(!value.is_empty()) > MAX_DOC_NODES {
+                return Err(s.exc("QuotaExceededError", "too many nodes"));
+            }
+            let id = d.create_element("title", vec![]);
+            d.append_child(head, id)
+                .map_err(|e| tree::dom_error(&s, e))?;
+            id
+        }
+    };
+    tree::set_text_content(&wrap(&s, id)?, &[JsString::from(value).into()], ctx)
+}
+
+fn list(this: &JsValue, ctx: &mut Context, tag: &str) -> JsResult<JsValue> {
+    let (root, s) = this_document(this)?;
+    collections::new_by_tag_name(ctx, &s, root, tag)
+}
+
+pub(super) fn members(b: &mut Builder<'_>) {
+    accessor(b, "title", title, set_title);
+    getter(b, "forms", |t, _, c| list(t, c, "form"));
+    getter(b, "images", |t, _, c| list(t, c, "img"));
+    getter(b, "scripts", |t, _, c| list(t, c, "script"));
+    getter(b, "links", |t, _, ctx| {
+        let (root, s) = this_document(t)?;
+        collections::live_list(ctx, &s, Source::Links { root }, true)
+    });
+    method(b, "getElementsByName", 1, |t, args, ctx| {
+        let (root, s) = this_document(t)?;
+        let name = arg_string_required(args, 0, ctx, "getElementsByName")?;
+        collections::live_list(ctx, &s, Source::Named { root, name }, false)
+    });
+    getter(b, "readyState", |t, _, _| {
+        let (_, s) = this_document(t)?;
+        Ok(JsString::from(match s.ready.get() {
+            ReadyState::Loading => "loading",
+            ReadyState::Interactive => "interactive",
+            ReadyState::Complete => "complete",
+        })
+        .into())
+    });
+    getter(b, "URL", |t, _, _| {
+        let (_, s) = this_document(t)?;
+        Ok(JsString::from(
+            navigation::document_url(&s)
+                .as_ref()
+                .map_or("about:blank", |u| u.as_str()),
+        )
+        .into())
+    });
+    getter(b, "characterSet", |t, _, _| {
+        Ok(JsString::from(this_document(t)?.1.charset.get()).into())
+    });
+    getter(b, "compatMode", |t, _, _| {
+        let (id, s) = this_document(t)?;
+        Ok(JsString::from(if read(&s, id, Document::quirks_mode)? {
+            "BackCompat"
+        } else {
+            "CSS1Compat"
+        })
+        .into())
+    });
+    getter(b, "activeElement", |t, _, _| {
+        let (id, s) = this_document(t)?;
+        if !s.scripting() {
+            return Ok(JsValue::null());
+        }
+        let active = read(&s, id, |d| {
+            d.focus()
+                .filter(|&n| d.is_inclusive_ancestor(id, n))
+                .or_else(|| node::document_body(d))
+                .or_else(|| d.document_element())
+        })?;
+        wrap_opt(&s, active)
+    });
+    method(b, "hasFocus", 0, |t, _, _| {
+        let (id, s) = this_document(t)?;
+        read(&s, id, |d| {
+            (s.scripting() && d.focus().is_some_and(|n| d.is_inclusive_ancestor(id, n))).into()
+        })
+    });
+    getter(b, "visibilityState", |t, _, _| {
+        Ok(JsString::from(if this_document(t)?.1.scripting() {
+            "visible"
+        } else {
+            "hidden"
+        })
+        .into())
+    });
+    getter(b, "hidden", |t, _, _| {
+        Ok((!this_document(t)?.1.scripting()).into())
+    });
+}

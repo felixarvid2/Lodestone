@@ -996,3 +996,51 @@ fn parser_edits_reach_subtree_observers_as_the_document_grows() {
         assert_eq!(messages(&events), ["seen true"], "{events:?}");
     });
 }
+
+#[test]
+fn document_transitions_and_title_follow_the_page_lifecycle() {
+    big_stack(|| {
+        let html = r#"<!doctype html><title>Before</title><body><script>
+            function report(e){console.log(e.type,document.readyState,e.target===document)}
+            document.onreadystatechange=report;
+            document.addEventListener('DOMContentLoaded',report);
+            window.addEventListener('load',report);
+            console.log(document.readyState,document.title,document.characterSet,document.compatMode,document.URL);
+            document.title='After';
+            setTimeout(()=>document.title='From timer',0);
+        </script>"#;
+        let (mut view, events) = load(true, html);
+        assert_eq!(
+            messages(&events),
+            [
+                "loading Before UTF-8 CSS1Compat https://a.test/",
+                "readystatechange interactive true",
+                "DOMContentLoaded interactive true",
+                "readystatechange complete true",
+                "load complete false"
+            ],
+            "{events:?}"
+        );
+        assert_eq!(view.title().as_deref(), Some("After"));
+        view.pump(Instant::now());
+        assert_eq!(view.title().as_deref(), Some("From timer"));
+    });
+}
+
+#[test]
+fn fragment_clone_and_variadic_replacement_restyle_together() {
+    big_stack(|| {
+        let (mut view, events) = load(
+            true,
+            r#"<style>body{margin:0}div{height:60px;background:red}div.new{background:blue}</style><div></div>
+        <template><div class=new></div></template><script>
+        const c=document.querySelector('template').content.cloneNode(true);
+        setTimeout(()=>document.body.replaceChildren(c),0)
+        </script>"#,
+        );
+        assert!(errors(&events).is_empty());
+        assert!(is(&view.render(), 10, 10, RED));
+        view.pump(Instant::now());
+        assert!(is(&view.render(), 10, 10, BLUE));
+    });
+}

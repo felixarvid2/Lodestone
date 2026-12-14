@@ -1644,6 +1644,12 @@ these facts:
     parameters are capped at 16 KiB, with up to 2048 pairs. Constructing a URL performs
     no navigation or fetch. `structuredClone` uses the 64 KiB, 2048-key plain data graph
     limits of history and does not transfer resources.
+  - Multi-node edits validate hierarchy, node count and tree depth before moving nodes.
+    String arguments together are capped at 16 MiB per edit. A clone is limited to 16 MiB
+    of names, attributes and text, the document node budget and 512 levels. Document
+    clones share the existing cap on live parsed documents. The attribute map caches at
+    most 1024 attribute objects per element. `matches` and `closest` share the selector
+    parser, matcher budgets and 64 KiB selector limit with `querySelector`.
   - `classList` accepts up to 4096 tokens per call and per resulting list. Reflected
     attributes and `dataset` use the document's attribute count, name and value limits.
   - `MutationObserver` allows 256 registrations per realm, with up to 64 names per

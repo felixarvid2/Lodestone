@@ -52,6 +52,7 @@ pub const HANDLER_EVENTS: &[&str] = &[
     "hashchange",
     "message",
     "resize",
+    "readystatechange",
 ];
 
 /// The handler attributes of `<body>` that belong to `window`.

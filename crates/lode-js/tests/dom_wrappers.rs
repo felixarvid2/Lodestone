@@ -123,9 +123,8 @@ fn bindings_read_the_tree() {
         Ok(Value::Null)
     );
     assert_eq!(
-        c.eval("document.getElementById('a').parentNode.lastChild"),
-        Ok(Value::Undefined),
-        "lastChild is not bound"
+        c.eval("document.getElementById('a').parentNode.lastChild.nodeName"),
+        s("#comment")
     );
     assert_eq!(
         c.eval("document.getElementById('a').nextSibling.nodeName"),
