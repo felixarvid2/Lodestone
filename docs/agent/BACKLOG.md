@@ -2537,7 +2537,12 @@ part 17 instead of working around it.
   `ErrorEvent` at `window` and `window.onerror` (`message`, `filename`, `lineno`, `colno`, `error`;
   muted scripts report only `Script error.`, as the core marks them). Tests through `lodestone` with
   the fake fetcher.
-  The loader's muted flag covers script, timer and animation callback errors. Listener exceptions still use their own reporting path.
+  The loader's muted flag covers script, timer and animation callback errors.
+- [ ] (claude session) Preserve the source and muted flag for exceptions from DOM listeners
+  and event handlers in the core. The current listener report contains only a string.
+  Pass the original exception to `ErrorEvent` only when allowed, redact muted reports,
+  prevent recursion when an error handler throws and keep dispatching subsequent listeners.
+  Test a cross-origin classic script whose listener runs after the script has returned.
 - [x] (after: js-nav) Markup from script: `innerHTML` and `outerHTML` getters (the HTML fragment
   serialization algorithm, with escaping and void elements), the `outerHTML` setter,
   `insertAdjacentHTML`/`insertAdjacentElement`/`insertAdjacentText` (positions and their errors),
@@ -2560,7 +2565,10 @@ part 17 instead of working around it.
   `URLSearchParams` and `FormData` bodies (with caps), and `AbortController`/`AbortSignal`
   (`abort`, `AbortSignal.timeout`, `reason`, the `abort` event) wired to the core's abort hook.
   Tests with the fake fetcher.
-  Fetch supports guarded header lists, string fields in FormData, URL-encoded bodies, body readers and clones. Streams and file parts remain open.
+  Fetch supports guarded header lists, string fields in FormData, URL-encoded bodies, body readers and clones.
+- [ ] (claude session) Provide bounded binary request bodies for `FormData` file parts in the
+  script Fetch host before accepting them in the bindings. Keep the existing size, redirect,
+  origin and CORS checks. Test rejection before transport for oversized encoded bodies.
 - [x] (after: js-net) `XMLHttpRequest` on the core's script-fetch entry: `open`/`send`/`abort`,
   `readyState` and `readystatechange`, `load`/`error`/`abort`/`timeout`/`loadend` events, `status`,
   `statusText`, `responseText`, `responseType` (`text`, `json`), `setRequestHeader` (through the
