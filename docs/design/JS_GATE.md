@@ -490,7 +490,10 @@ the active page's origin and uses its current URL, including same-document URL c
 
 `fetch(urlOrRequest, init)` returns a promise. `Request` accepts a URL or another request,
 method, mode, credentials, headers, an abort signal and a string, `URLSearchParams`
-or `FormData` body. Multipart encoding supports text fields.
+or `FormData` body. Multipart encoding in the bindings supports text fields. The core
+entry for binary file parts is `lode_js::dom::fetch::encode_form_data` (bounded on the
+encoded size; no JS `Blob`/`File` uses it yet), and the script Fetch host refuses any
+request body over 1 MiB before transport.
 The supported methods are GET, HEAD, POST, PUT, PATCH and DELETE. Headers are ASCII and
 the host reserves credential and protocol fields. `Headers` accepts records and pairs,
 sorts and combines names for iteration, and makes received headers immutable.

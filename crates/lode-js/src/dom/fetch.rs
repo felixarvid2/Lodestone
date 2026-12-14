@@ -3,7 +3,12 @@
 //! and a completion runs as a normal bounded event-loop task.
 
 mod abort;
+mod form_body;
 use abort::Signals;
+pub use form_body::{
+    FormPart, MAX_FORM_PARTS, MAX_REQUEST_BODY_BYTES, encode_form_data,
+    encode_form_data_with_boundary,
+};
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
