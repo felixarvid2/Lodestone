@@ -2447,6 +2447,7 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
 - [ ] (claude session) Provide bounded binary request bodies for `FormData` file parts in the
   script Fetch host before accepting them in the bindings. Keep the existing size, redirect,
   origin and CORS checks. Test rejection before transport for oversized encoded bodies.
+  Extend the string-only request entry to accept bounded Blob bodies for Fetch and XHR.
 - [ ] (claude session) Add bounded upload and incremental download notifications to the
   script Fetch host. Account for `XMLHttpRequest.upload` listeners in the core CORS
   preflight decision before sending anything. Test redirects, cancellation, denied origins
@@ -2677,7 +2678,7 @@ where the incremental layout work is going on.
   holding at most one range (`addRange`, `removeAllRanges`, `collapse`, `toString`, the
   `selectionchange` event). Selection is not painted: document it. Tests in `lode-js` and
   `lodestone`.
-- [ ] (claimed: claude) CSSOM style sheets: `document.styleSheets`, `.sheet` on `<style>` and
+- [x] (claimed: claude) CSSOM style sheets: `document.styleSheets`, `.sheet` on `<style>` and
   `<link rel=stylesheet>`, `CSSStyleSheet` (`cssRules`, `insertRule`, `deleteRule`, `disabled`,
   `href`, `ownerNode`, `media`, `title`), `CSSStyleRule` (`selectorText` and a writable `style`),
   `CSSMediaRule` with its own `cssRules`, read-only `CSSImportRule`, `CSSFontFaceRule` and

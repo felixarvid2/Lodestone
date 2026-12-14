@@ -294,6 +294,8 @@ impl std::error::Error for DomError {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Mutation {
+    /// A change to the author sheets adopted by this document.
+    Sheets { node: NodeId },
     /// An attribute of the element `node` was set (to a different value), added or removed.
     /// `name` is the attribute's local name as passed to the mutation method, lower-cased.
     Attribute { node: NodeId, name: String },
@@ -368,6 +370,7 @@ pub struct Document {
     form: forms::FormState,
     /// A Content Security Policy forbids inline styles: `style` attributes are not applied.
     inline_styles_blocked: bool,
+    adopted_styles: Vec<String>,
     quirks_mode: bool,
 }
 
@@ -395,6 +398,7 @@ impl Document {
             focus_visible: false,
             form: forms::FormState::default(),
             inline_styles_blocked: false,
+            adopted_styles: Vec::new(),
             quirks_mode: false,
         }
     }
@@ -790,6 +794,18 @@ impl Document {
             self.log.overflowed = true;
         } else {
             self.log.records.push(m);
+        }
+    }
+
+    /// Constructed sheet sources. The rendering host must authorize these
+    /// through its inline-style CSP gate before parsing them.
+    pub fn adopted_styles(&self) -> &[String] {
+        &self.adopted_styles
+    }
+    pub fn set_adopted_styles(&mut self, styles: Vec<String>) {
+        if styles != self.adopted_styles {
+            self.adopted_styles = styles;
+            self.record(Mutation::Sheets { node: self.root() });
         }
     }
 

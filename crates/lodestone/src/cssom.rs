@@ -831,13 +831,14 @@ impl ParseHost {
         // The inline `<style>` elements so far, as the page's CSP so far allows them.
         let csp = crate::csp::csp_so_far(doc, &self.header_csp);
         crate::csp::apply_to_document(&csp, doc);
-        let author = lode_css::author_stylesheets_gated(
+        let mut author = lode_css::author_stylesheets_gated(
             doc,
             None,
             |_| Vec::new(),
             |_| Vec::new(),
             |n| crate::csp::style_element_allowed(&csp, doc, n),
         );
+        crate::stylesheets::append_constructed(&mut author, doc, &csp, None);
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());
         let (styles, layout, _, _) = crate::style_and_layout(

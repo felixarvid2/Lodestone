@@ -1445,6 +1445,15 @@ Known remaining gaps (not fixed, by decision or scope):
 - Time-of-check differences between a `file:` path check and its read (a symlink swapped in between) are not
   addressed: the loader opens the path it checked with `metadata` but does not pin the handle.
 
+### Script-visible stylesheets
+
+External rules remain opaque. The cache holds decoded text but does not attest
+to the final origin-clean flag after redirects. Only inline and constructed
+rules are readable. The host checks a constructed sheet as a nonce-less inline
+style under the document CSP. It cannot load imports. Each CSSOM sheet is
+limited to 256 KiB and each rule list to 1024 rules with 16 levels of nesting.
+A document adopts up to 64 sheets totaling 1 MiB.
+
 ### DOM positions and device information
 
 The network default supplies the user agent and app version. The remaining Navigator

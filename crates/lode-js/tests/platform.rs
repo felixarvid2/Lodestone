@@ -90,3 +90,17 @@ fn range_capacity() {
     throws("QuotaExceededError",()=>new Range());"###,
     );
 }
+
+#[test]
+fn cssom_rule_boundaries_and_errors() {
+    check(
+        r###"
+    let s=new CSSStyleSheet();
+    s.replaceSync('a{content:"}"} /* { */ @font-face {font-family: X;src:url("font.woff")} @keyframes spin{from{opacity:0}to{opacity:1}}');
+    let list=s.cssRules;ok(list.length===3&&list[1] instanceof CSSFontFaceRule&&list[2].name==="spin","rules");
+    ok(list[2].cssRules.length===2 && list[1].style.getPropertyValue("font-family")==="X","descriptors");
+    throws("SyntaxError",()=>s.insertRule("a{}b{}"));
+    throws("IndexSizeError",()=>s.deleteRule(3));
+    throws("QuotaExceededError",()=>s.replaceSync("x".repeat(262145)));"###,
+    );
+}

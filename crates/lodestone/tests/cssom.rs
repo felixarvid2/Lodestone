@@ -518,3 +518,74 @@ fn range_rects_use_laid_out_glyphs_and_selection_is_unpainted() {
         assert!(v.render().rgba == before.rgba);
     })
 }
+
+#[test]
+fn cssom_rule_mutations_restyle_and_external_rules_stay_opaque() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            r#"<style title=local>body{margin:0}div{width:50px;height:50px;background:red}</style>
+            <link rel=stylesheet href="https://elsewhere.test/other.css"><div></div>"#,
+        );
+        assert_eq!(&v.render().rgba[..4], &[255, 0, 0, 255]);
+        assert_eq!(
+            one(
+                &mut v,
+                r#"let list=document.styleSheets,s=list[0],rs=s.cssRules;
+            console.log(list.length,s===document.querySelector("style").sheet,s.title,rs.length,rs[1].selectorText)"#
+            ),
+            "2 true local 2 div"
+        );
+        assert_eq!(
+            one(
+                &mut v,
+                r#"s.insertRule("div { background:blue }",2);
+          console.log(rs.length,getComputedStyle(document.querySelector("div")).backgroundColor)"#
+            ),
+            "3 rgb(0, 0, 255)"
+        );
+        assert_eq!(&v.render().rgba[..4], &[0, 0, 255, 255]);
+        assert_eq!(
+            one(
+                &mut v,
+                r#"rs[2].style.backgroundColor="lime";console.log(rs[2].style.backgroundColor)"#
+            ),
+            "lime"
+        );
+        assert_eq!(&v.render().rgba[..4], &[0, 255, 0, 255]);
+        assert_eq!(
+            run(
+                &mut v,
+                r#"s.deleteRule(2);
+            for(const op of [()=>list[1].cssRules,()=>list[1].insertRule("a{}"),()=>list[1].deleteRule(0)]){
+                try{op()}catch(e){console.log(e.name)}
+            }"#
+            ),
+            ["SecurityError", "SecurityError", "SecurityError"]
+        );
+        assert_eq!(&v.render().rgba[..4], &[255, 0, 0, 255]);
+    })
+}
+
+#[test]
+fn constructed_sheets_apply_media_and_respect_csp() {
+    big_stack(|| {
+        let script = r#"const sheet=new CSSStyleSheet();sheet.replaceSync("@media (min-width: 100px){body{background:blue}}");
+          document.adoptedStyleSheets=[sheet];console.log(sheet.cssRules[0].cssRules[0].selectorText);"#;
+        let (mut v, _) = load("<body>");
+        assert_eq!(one(&mut v, script), "body");
+        assert_eq!(&v.render().rgba[..4], &[0, 0, 255, 255]);
+        run(&mut v, "sheet.disabled=true");
+        assert_eq!(&v.render().rgba[..4], &[255; 4]);
+        run(
+            &mut v,
+            "sheet.disabled=false;sheet.cssRules[0].insertRule('body { background: red }',1)",
+        );
+        assert_eq!(&v.render().rgba[..4], &[255, 0, 0, 255]);
+        run(&mut v, "document.adoptedStyleSheets=[]");
+        assert_eq!(&v.render().rgba[..4], &[255; 4]);
+        let (mut denied, _) =
+            load(r#"<meta http-equiv="Content-Security-Policy" content="style-src 'none'"><body>"#);
+        assert_eq!(one(&mut denied, script), "body");
+        assert_eq!(&denied.render().rgba[..4], &[255; 4]);
+    })
+}

@@ -101,6 +101,7 @@ mod platform;
 mod positions;
 mod reflection;
 mod scripts;
+mod sheets;
 pub mod storage;
 mod traversal;
 mod tree;
@@ -222,6 +223,7 @@ struct Protos {
     form: JsObject,
     script: JsObject,
     link: JsObject,
+    style_element: JsObject,
     iframe: JsObject,
     text: JsObject,
     comment: JsObject,
@@ -508,6 +510,7 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
                 "form" => &p.form,
                 "script" => &p.script,
                 "link" => &p.link,
+                "style" => &p.style_element,
                 "iframe" => &p.iframe,
                 "template" => &p.template,
                 _ => &p.html_element,
@@ -649,5 +652,6 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     geometry::install(ctx)?;
     forms::install(ctx)?;
     platform::install(ctx)?;
+    sheets::install(ctx)?;
     Ok(shared)
 }
