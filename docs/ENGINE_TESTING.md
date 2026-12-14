@@ -504,6 +504,28 @@ block that moves still copies its lines once. The cache charges its entries for 
 the lines. Same measurement: 187.9 to 170.6 million instructions (`LayoutBox` clone 19.8 to 1.8
 million, line list clone 18.1 to 6.6 million).
 
+**Shrink-to-fit measuring through the shaping cache (2026-12-14).** Min- and max-content
+measuring (`Measure::text_widths`, used for table cells, inline blocks and floats) shaped every
+slice again outside the `LayoutCache`: 4 992 uncached shapings cost 26.4M instructions on the
+`--timings` page. It now looks the slice up by the same key as line layout (left to right) and
+reads only the stored width, which is the width of the same shaping; a miss shapes and stores.
+Under callgrind (`lode-shell --timings 540000 --timings-iterations 1`): total 1 129.7M to
+1 105.2M instructions (minus 2.2 percent); layout 769.5M to 745.1M.
+
+**Shared cached glyphs (2026-12-14).** A cache hit built a new glyph vector from the cache's
+compact arena for every word (171 906 hits for 333 entries on that page), and line layout copied
+it again into a fragment's shared slice. Each entry now keeps its glyphs as one shared slice: a
+hit hands it out, a fragment of one piece keeps it, and a piece whose glyphs change
+(justification) copies it first. The size estimate is 24 bytes per glyph and 96 per entry under
+the same 64 MiB cap. Same command: total 1 105.2M to 1 071.8M (minus 3.0 percent);
+`get_hashed` 58.6M to 24.6M, `shape_segment` 298.0M to 266.6M, allocation 61.4M to 50.6M.
+Together with the entry above: 1 129.7M to 1 071.8M (minus 5.1 percent). The 21 demo pages and
+the hello fixture render byte-identically (`--png` and `--full-page --png`); `lode-fuzz relayout
+--iterations 3000` passes for seeds 1, 2 and 3. Not kept: a stable sort for `DisplayIndex::build`
+(meant to merge the ascending runs of a list in paint order) added 4M instructions, as the runs are
+too short and the sort falls back to its quicksort. Run-to-run noise of the total (random hash
+keys) is about 0.25M.
+
 **Line-break opportunities of simple ASCII text (2026-12-14).** `lode_text::break_opportunities`
 answers text made only of ASCII letters, digits, spaces and `, . : ; ' " )` without the UAX #14
 state machine: among those classes the only break is after spaces, before a letter, digit or
