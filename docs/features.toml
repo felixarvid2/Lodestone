@@ -93,6 +93,12 @@ note = "Relative selector lists (descendant, >, +, ~, compound/complex arguments
 demo = "color"
 
 [[category.feature]]
+name = "`:lang()`"
+status = "supported"
+note = "A comma list of identifiers or strings, each matched against the element's content language (the nearest `lang` or `xml:lang` attribute at or above it; an empty value is explicitly unknown) with the extended filtering algorithm of RFC 4647 §3.3.2: ASCII case-insensitive subtags, `*` matches one tag subtag, a tag subtag the range leaves out is skipped unless it is a singleton, trailing range subtags match anything; unforgiving list, specificity (0,1,0); the ranges are not validated against the RFC range syntax; a `lang` change restyles the element, its subtree and the following siblings"
+demo = "selectors"
+
+[[category.feature]]
 name = "`:hover`, `:focus` and other dynamic pseudo-classes"
 status = "partial"
 note = "`:hover` and `:active` (the element under the pointer or being pressed, and its ancestors; driven by View pointer events, restyled through the mutation log; a page without such rules is not restyled when the pointer moves), `:link` / `:any-link` (a/area with href), `:focus`, `:focus-visible` (true after keyboard focus, false after pointer focus) and `:focus-within` (the focused element and its ancestors; held in the document and logged like hover); no `:visited`, `:target`, `:checked` or other state pseudo-classes"

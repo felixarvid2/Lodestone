@@ -5,6 +5,7 @@
 //! compounds, descendant (` `), child (`>`), next-sibling (`+`) and subsequent-sibling (`~`)
 //! combinators, selector lists, and these pseudo-classes:
 //!
+//! - `:lang()` with a list of language ranges (Selectors 4 §3.3): see below.
 //! - structural: `:first-child`, `:last-child`, `:only-child`, `:first-of-type`,
 //!   `:last-of-type`, `:only-of-type`, `:nth-child()`, `:nth-last-child()`,
 //!   `:nth-of-type()`, `:nth-last-of-type()` with the CSS Syntax `an+b` microsyntax
@@ -30,6 +31,25 @@
 //!   [`MAX_SELECTOR_NODES`] compounds invalidate the whole selector, also inside `:is()`.
 //!   Specificity per Selectors 4: `:where` is zero, `:is` and `:not` take their most specific
 //!   argument (a complex argument counts as the sum of its compounds).
+//!
+//! `:lang(<ident>|<string>#)` (Selectors 4 §3.3) matches when one of its language ranges
+//! matches the element's content language with the extended filtering algorithm of RFC 4647
+//! §3.3.2: subtags are compared ASCII case-insensitively, a `*` subtag matches any one tag
+//! subtag, a tag subtag the range does not name is skipped unless it is a singleton (one
+//! letter or digit, which fails the match), and the range's trailing subtags match anything.
+//! So `:lang(en-US)` and `:lang(en)` match the descendants of `<html lang=en-US>`,
+//! `:lang("fr")` matches `lang="fr-CH"` and `lang="fr-Latn-FR"`, and
+//! `:lang("*-CH")` matches `lang="fr-Latn-CH"`. The list is unforgiving, and a
+//! pseudo-class counts `(0,1,0)` whatever the ranges are. The language comes from the
+//! nearest `lang` (or `xml:lang`) attribute at or above the element (HTML §3.2.6.2); an
+//! empty value makes it explicitly unknown, and with no attribute anywhere nothing
+//! matches. The ancestor path resolves the language once per element when the element info
+//! is built, so matching costs `O(1)`; a light element (a sibling visited by `+`/`~`, or a
+//! `:has()` candidate) looks it up instead, spending one unit of the [`MatchBudget`] per
+//! ancestor visited. Each range counts as a selector node against [`MAX_SELECTOR_NODES`].
+//! Deviation: the ranges are not validated against the RFC 4647 language range syntax
+//! (Selectors 4 only requires CSS identifiers and strings), so an empty subtag (`-fr` or
+//! `fr-`) makes the range match nothing rather than the selector invalid.
 //!
 //! A complex argument is matched against the element on its own, independently of the
 //! selector around it: its rightmost compound must match the element and its combinators then
@@ -271,6 +291,10 @@ pub(crate) enum Pseudo {
     Logical(Logical, Vec<Complex>),
     /// `:has()` with its non-empty relative selector list (all arguments valid).
     Has(Vec<Relative>),
+    /// `:lang()` with its non-empty list of language ranges (Selectors 4 §3.3): each is
+    /// matched against the element's content language with the extended filtering algorithm of
+    /// RFC 4647 §3.3.2.
+    Lang(Vec<String>),
     /// A state pseudo-class: `:hover`, `:active`, `:link` / `:any-link`, the focus ones.
     State(State),
     /// The nesting selector `&` (CSS Nesting 1). Only a parse-time marker: it is replaced by
@@ -499,6 +523,7 @@ fn parse_compound(
                             }
                             Pseudo::Has(parse_has_list(toks, pos, depth + 1, nodes)?)
                         }
+                        "lang" => Pseudo::Lang(parse_lang_list(toks, pos, nodes)?),
                         other => return Err(format!("unsupported pseudo-class `:{other}()`")),
                     };
                     c.pseudos.push(pseudo);
@@ -613,7 +638,11 @@ fn compound_contains_has(c: &Compound) -> bool {
         Pseudo::Has(_) => true,
         Pseudo::Logical(_, args) => args.iter().any(|a| complex_contains_has(a)),
         Pseudo::NthOf { of, .. } => of.iter().any(|a| complex_contains_has(a)),
-        Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::State(_) | Pseudo::Nesting => false,
+        Pseudo::Nth(_)
+        | Pseudo::Only { .. }
+        | Pseudo::State(_)
+        | Pseudo::Lang(_)
+        | Pseudo::Nesting => false,
     })
 }
 
@@ -629,7 +658,7 @@ fn compound_uses_pointer_state(c: &Compound) -> bool {
         Pseudo::Has(rels) => rels.iter().any(|r| complex_uses_pointer_state(&r.parts)),
         Pseudo::Logical(_, args) => args.iter().any(|a| complex_uses_pointer_state(a)),
         Pseudo::NthOf { of, .. } => of.iter().any(|a| complex_uses_pointer_state(a)),
-        Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::Nesting => false,
+        Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::Nesting | Pseudo::Lang(_) => false,
     })
 }
 
@@ -740,6 +769,15 @@ fn scan_compound(c: &Compound, pos: Pos, tag: Option<&str>, f: &mut Features) {
     for p in &c.pseudos {
         match p {
             Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::Nesting => {}
+            Pseudo::Lang(_) => {
+                // The nearest `lang` attribute at or above an element gives its language
+                // (HTML §3.2.6.2), so a change to it can change the element and
+                // everything below it, and the following siblings.
+                f.anc.attrs.insert(String::from("lang"));
+                f.anc.attrs.insert(String::from("xml:lang"));
+                f.sib.attrs.insert(String::from("lang"));
+                f.sib.attrs.insert(String::from("xml:lang"));
+            }
             Pseudo::NthOf { of, .. } => {
                 let inner = if pos == Pos::Own { Pos::Sib } else { Pos::Both };
                 of.iter().for_each(|a| scan_complex(a, inner, None, f));
@@ -843,6 +881,49 @@ fn parse_has_list(
     }
     *pos = end + 1;
     Ok(out)
+}
+
+/// Parses the comma-separated language ranges of `:lang()` (Selectors 4 §3.3: identifiers or
+/// strings); `pos` is just after the `(`. Consumes the closing `)`. The list is unforgiving,
+/// as in Selectors 4: one missing or invalid range fails the whole pseudo-class. Each range
+/// counts as a selector node, so [`MAX_SELECTOR_NODES`] bounds the list.
+fn parse_lang_list(
+    toks: &[Token],
+    pos: &mut usize,
+    nodes: &mut usize,
+) -> Result<Vec<String>, String> {
+    let end = closing_paren(toks, *pos).ok_or_else(|| String::from("unclosed `(`"))?;
+    let inner = &toks[*pos..end];
+    let mut ranges = Vec::new();
+    let mut i = 0;
+    loop {
+        i = skip_ws_at(inner, i);
+        let range = match inner.get(i) {
+            Some(Token::Ident(v) | Token::String(v)) => v.clone(),
+            _ => return Err(String::from("expected a language range")),
+        };
+        ranges.push(range);
+        *nodes += 1;
+        if *nodes > MAX_SELECTOR_NODES {
+            return Err("selector too complex".into());
+        }
+        i = skip_ws_at(inner, i + 1);
+        match inner.get(i) {
+            None => break,
+            Some(Token::Comma) => i += 1,
+            Some(_) => return Err(String::from("expected `,` between language ranges")),
+        }
+    }
+    *pos = end + 1;
+    Ok(ranges)
+}
+
+/// The index of the first non-whitespace token at or after `i` in `toks`.
+fn skip_ws_at(toks: &[Token], mut i: usize) -> usize {
+    while toks.get(i) == Some(&Token::Whitespace) {
+        i += 1;
+    }
+    i
 }
 
 /// Parses the argument of an `:nth-*()` pseudo-class; `pos` is just after the `(`.
@@ -1113,7 +1194,7 @@ fn compound_specificity(c: &Compound) -> Specificity {
     );
     for p in &c.pseudos {
         let extra = match p {
-            Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::State(_) => (0, 1, 0),
+            Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::State(_) | Pseudo::Lang(_) => (0, 1, 0),
             // Replaced before the selector is used (see `Pseudo::Nesting`).
             Pseudo::Nesting => (0, 0, 0),
             // The pseudo-class itself plus the most specific selector of S (Selectors 4).
@@ -1328,7 +1409,7 @@ fn count_nesting(c: &Compound) -> usize {
             Pseudo::Logical(_, args) => args.iter().map(complex).sum(),
             Pseudo::NthOf { of, .. } => of.iter().map(complex).sum(),
             Pseudo::Has(rels) => rels.iter().map(|r| complex(&r.parts)).sum(),
-            Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::State(_) => 0,
+            Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::State(_) | Pseudo::Lang(_) => 0,
         })
         .sum()
 }
@@ -1360,7 +1441,7 @@ fn resolve_compound(c: &mut Compound, repl: &Repl<'_>) {
             Pseudo::Has(rels) => rels
                 .iter_mut()
                 .for_each(|r| resolve_complex(&mut r.parts, repl)),
-            Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::State(_) => {}
+            Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::State(_) | Pseudo::Lang(_) => {}
         }
         c.pseudos.push(p);
     }
@@ -1383,7 +1464,11 @@ fn complex_depth(parts: &[Part]) -> usize {
                     .max()
                     .unwrap_or(0)
             }
-            Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::State(_) | Pseudo::Nesting => 0,
+            Pseudo::Nth(_)
+            | Pseudo::Only { .. }
+            | Pseudo::State(_)
+            | Pseudo::Lang(_)
+            | Pseudo::Nesting => 0,
         })
         .max()
         .unwrap_or(0)
@@ -1402,6 +1487,7 @@ fn complex_nodes(parts: &[Part]) -> usize {
                     Pseudo::Logical(_, args) => args.iter().map(|x| complex_nodes(x)).sum(),
                     Pseudo::NthOf { of, .. } => of.iter().map(|x| complex_nodes(x)).sum(),
                     Pseudo::Has(rels) => rels.iter().map(|r| complex_nodes(&r.parts)).sum(),
+                    Pseudo::Lang(ranges) => ranges.len(),
                     Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::State(_) | Pseudo::Nesting => 0,
                 })
                 .sum::<usize>()
@@ -1538,7 +1624,11 @@ fn compound_contains_scope(c: &Compound) -> bool {
                 args.iter().any(|a| complex_contains_scope(a))
             }
             Pseudo::Has(rels) => rels.iter().any(|r| complex_contains_scope(&r.parts)),
-            Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::State(_) | Pseudo::Nesting => false,
+            Pseudo::Nth(_)
+            | Pseudo::Only { .. }
+            | Pseudo::State(_)
+            | Pseudo::Nesting
+            | Pseudo::Lang(_) => false,
         })
 }
 
@@ -1766,6 +1856,10 @@ pub(crate) struct ElementInfo<'a> {
     id: Option<&'a str>,
     /// Sorted, without duplicates. Empty (and unused) for light elements.
     classes: Vec<&'a str>,
+    /// The content language the nearest `lang` (or `xml:lang`) attribute at or above the
+    /// element gives (HTML §3.2.6.2), trimmed; a light element sets it to `None` and looks
+    /// it up when `:lang()` is matched against it.
+    lang: Option<&'a str>,
     light: bool,
     is_root: bool,
     /// Tag, id, classes and attribute names, as inserted into the [`AncestorFilter`].
@@ -1774,12 +1868,19 @@ pub(crate) struct ElementInfo<'a> {
 }
 
 impl<'a> ElementInfo<'a> {
+    /// `parent_lang` is the language of the parent element, from the element info of the
+    /// ancestor path (`None` at its top or when the parent has none).
     pub(crate) fn new(
         doc: &'a Document,
         node: NodeId,
         data: &'a ElementData,
         sibling_index: &'a SiblingIndex,
+        parent_lang: Option<&'a str>,
     ) -> Self {
+        let lang = match own_language(data) {
+            Some(lang) => lang,
+            None => parent_lang,
+        };
         let mut classes: Vec<&str> = data.classes().collect();
         classes.sort_unstable();
         classes.dedup();
@@ -1800,6 +1901,7 @@ impl<'a> ElementInfo<'a> {
             data,
             id,
             classes,
+            lang,
             light: false,
             is_root: doc.node(node).parent() == Some(doc.root()),
             hashes,
@@ -1815,6 +1917,7 @@ impl<'a> ElementInfo<'a> {
             data,
             id: data.id(),
             classes: Vec::new(),
+            lang: None,
             light: true,
             is_root: self.doc.node(node).parent() == Some(self.doc.root()),
             hashes: Vec::new(),
@@ -1830,6 +1933,31 @@ impl<'a> ElementInfo<'a> {
     /// The distinct classes, sorted.
     pub(crate) fn classes(&self) -> &[&'a str] {
         &self.classes
+    }
+    /// The language the path resolved for the element at construction, for its children.
+    pub(crate) fn lang(&self) -> Option<&'a str> {
+        self.lang
+    }
+    /// The element's content language (HTML §3.2.6.2): the value of the nearest `lang` (or
+    /// `xml:lang`) attribute at or above it, trimmed, which an empty value leaves unknown. A
+    /// path element inherited it from its parent at construction; a light element looks it up,
+    /// one budget unit per ancestor visited.
+    fn language(&self, m: &Meter) -> Option<&'a str> {
+        if !self.light {
+            return self.lang;
+        }
+        let mut cur = Some(self.node);
+        while let Some(id) = cur {
+            let data = self.doc.element(id)?;
+            if let Some(lang) = own_language(data) {
+                return lang;
+            }
+            if !m.spend() {
+                return None;
+            }
+            cur = self.doc.node(id).parent();
+        }
+        None
     }
     fn has_class(&self, class: &str) -> bool {
         if self.light {
@@ -1859,6 +1987,65 @@ impl<'a> ElementInfo<'a> {
         let n = self.doc.prev_element_sibling(self.node)?;
         Some((n, self.doc.element(n)?))
     }
+}
+
+/// The language an element's own `lang` or `xml:lang` attribute names (HTML §3.2.6.2): `None`
+/// without either attribute, `Some(None)` for an explicitly empty value (unknown, which an
+/// ancestor does not override), and `Some(Some(lang))` otherwise, trimmed.
+fn own_language(data: &ElementData) -> Option<Option<&str>> {
+    let v = data.attr("lang").or_else(|| data.attr("xml:lang"))?;
+    let v = v.trim();
+    Some((!v.is_empty()).then_some(v))
+}
+
+/// `:lang()`: whether one of `ranges` matches the element's content language (Selectors 4
+/// §3.3, the extended filtering algorithm of RFC 4647 §3.3.2).
+fn matches_lang(ranges: &[String], el: &ElementInfo<'_>, m: &Meter) -> bool {
+    let Some(lang) = el.language(m) else {
+        return false;
+    };
+    ranges.iter().any(|r| language_range_matches(r, lang))
+}
+
+/// Whether the extended language range `range` matches the language tag `tag` (RFC 4647
+/// §3.3.2): subtags are matched ASCII case-insensitively, a `*` subtag of the range matches
+/// any one tag subtag, and a tag subtag the range does not name is skipped unless it is a
+/// singleton (one letter or digit), which fails the match. Subtags the range leaves out at
+/// the end match any, so `fr` matches `fr-CH` and `de-DE` matches `de-Latn-DE`.
+fn language_range_matches(range: &str, tag: &str) -> bool {
+    let mut range = range.split('-');
+    let mut tag = tag.split('-');
+    let (Some(first), Some(first_tag)) = (range.next(), tag.next()) else {
+        return false;
+    };
+    if first != "*" && !first.eq_ignore_ascii_case(first_tag) {
+        return false;
+    }
+    for sub in range {
+        // step 3A: `*` moves the range on without consuming a tag subtag.
+        if sub == "*" {
+            continue;
+        }
+        loop {
+            let Some(t) = tag.next() else {
+                return false;
+            };
+            if sub.eq_ignore_ascii_case(t) {
+                break;
+            }
+            // step 3D: a singleton is never skipped.
+            if is_singleton(t) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// A subtag of one letter or digit, which RFC 4647 §3.3.2 step 3D (`x` included) fails on.
+fn is_singleton(subtag: &str) -> bool {
+    let mut chars = subtag.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphanumeric()) && chars.next().is_none()
 }
 
 /// Work budget for ancestor walks, shared by all elements of one style computation.
@@ -1939,6 +2126,7 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
         Pseudo::State(State::Link) => {
             (el.data.name == "a" || el.data.name == "area") && el.data.attr("href").is_some()
         }
+        Pseudo::Lang(ranges) => matches_lang(ranges, el, m),
         Pseudo::Logical(Logical::Not, args) => !args.iter().any(|c| matches_complex(c, el, m)),
         Pseudo::Logical(_, args) => args.iter().any(|c| matches_complex(c, el, m)),
         Pseudo::Has(rels) => rels
@@ -2507,9 +2695,12 @@ mod tests {
     }
 
     fn path<'a>(d: &'a Document, ids: &[NodeId], ix: &'a SiblingIndex) -> Vec<ElementInfo<'a>> {
-        ids.iter()
-            .map(|&n| ElementInfo::new(d, n, d.element(n).unwrap(), ix))
-            .collect()
+        let mut out: Vec<ElementInfo<'a>> = Vec::new();
+        for &n in ids {
+            let lang = out.last().and_then(|p| p.lang());
+            out.push(ElementInfo::new(d, n, d.element(n).unwrap(), ix, lang));
+        }
+        out
     }
 
     fn exact_filter(p: &[ElementInfo<'_>]) -> AncestorFilter {
@@ -2669,6 +2860,18 @@ mod tests {
         (1..ids.len())
             .filter(|&i| matches_at(d, ids, i, s))
             .collect()
+    }
+
+    /// Whether `ids[at]` matches `s`, with the path `ids[..=at]` (so inheritance applies).
+    fn matches_in(d: &Document, ids: &[NodeId], at: usize, s: &str) -> bool {
+        let ix = SiblingIndex::build(d);
+        let p = path(d, &ids[..=at], &ix);
+        let f = exact_filter(&p);
+        let mut b = MatchBudget::new(1_000);
+        parse(s)
+            .unwrap()
+            .iter()
+            .any(|sl| matches(sl, &p, &f, &mut b))
     }
 
     #[test]
@@ -3442,6 +3645,173 @@ mod tests {
             };
         }
         assert!(parse(&mixed).is_err());
+    }
+
+    // ---------- `:lang()` ----------
+
+    /// `html[lang=en-US] > div > span[lang=fr-CH] > em`, plus `b[lang=""]` inside the span
+    /// and `i[xml=lang=de-DE]` inside the div; returns the doc and
+    /// `[html, div, span, em, b, i]`.
+    fn lang_chain() -> (Document, Vec<NodeId>) {
+        let mut d = Document::new();
+        let root = d.root();
+        let mut ids = Vec::new();
+        let html = d.create_element("html", vec![Attribute::new("lang", "en-US")]);
+        d.append_child(root, html).unwrap();
+        ids.push(html);
+        let div = d.create_element("div", vec![]);
+        d.append_child(html, div).unwrap();
+        ids.push(div);
+        let span = d.create_element("span", vec![Attribute::new("lang", "fr-CH")]);
+        d.append_child(div, span).unwrap();
+        ids.push(span);
+        let em = d.create_element("em", vec![]);
+        d.append_child(span, em).unwrap();
+        ids.push(em);
+        let b = d.create_element("b", vec![Attribute::new("lang", "")]);
+        d.append_child(span, b).unwrap();
+        ids.push(b);
+        let i = d.create_element("i", vec![Attribute::new("xml:lang", "de-DE")]);
+        d.append_child(div, i).unwrap();
+        ids.push(i);
+        (d, ids)
+    }
+
+    #[test]
+    fn lang_matches_the_inherited_content_language() {
+        let (d, ids) = lang_chain();
+        // The html element's language reaches its descendants.
+        assert!(matches_in(&d, &ids, 1, ":lang(en)"));
+        assert!(matches_in(&d, &ids, 1, ":lang(en-US)"));
+        assert!(matches_in(&d, &ids, 1, ":lang(\"EN-us\")"));
+        assert!(!matches_in(&d, &ids, 1, ":lang(fr)"));
+        // The nearest `lang` attribute wins, and its descendants inherit it.
+        assert!(matches_in(&d, &ids, 2, ":lang(fr)"));
+        assert!(matches_in(&d, &ids, 2, ":lang(fr-CH)"));
+        assert!(!matches_in(&d, &ids, 2, ":lang(en)"));
+        assert!(matches_in(&d, &ids, 3, ":lang(fr)"));
+        assert!(!matches_in(&d, &ids, 3, ":lang(en-US)"));
+        // A list matches when one range does.
+        assert!(matches_in(&d, &ids, 2, ":lang(de, nl, fr)"));
+        assert!(matches_in(&d, &ids, 2, ":lang(\"de\", \"nl\", \"fr-CH\")"));
+        assert!(!matches_in(&d, &ids, 2, ":lang(de, nl)"));
+        // `*` in the range, and a script subtag the range leaves out (RFC 4647 §3.3.2).
+        assert!(matches_in(&d, &ids, 2, ":lang(\"*-CH\")"));
+        assert!(matches_in(&d, &ids, 2, ":lang(\"fr-*-CH\")"));
+        // `xml:lang` is read too.
+        assert!(matches_in(&d, &ids, 5, ":lang(de)"));
+        assert!(matches_in(&d, &ids, 5, ":lang(de-DE)"));
+    }
+
+    #[test]
+    fn lang_unknown_when_no_language_is_known() {
+        let (d, ids) = lang_chain();
+        // An empty `lang` is an explicitly unknown language: it does not inherit.
+        assert!(!matches_in(&d, &ids, 4, ":lang(fr)"));
+        assert!(!matches_in(&d, &ids, 4, ":lang(\"\")"));
+        // No `lang` anywhere.
+        let mut e = Document::new();
+        let root = e.root();
+        let p = e.create_element("p", vec![]);
+        e.append_child(root, p).unwrap();
+        assert!(!matches_in(&e, &[p], 0, ":lang(en)"));
+        assert!(!matches_in(&e, &[p], 0, ":lang(\"*\")"));
+    }
+
+    #[test]
+    fn lang_on_a_light_sibling_is_looked_up() {
+        let mut d = Document::new();
+        let root = d.root();
+        let html = d.create_element("html", vec![Attribute::new("lang", "fr")]);
+        d.append_child(root, html).unwrap();
+        let div = d.create_element("div", vec![]);
+        d.append_child(html, div).unwrap();
+        let p = d.create_element("p", vec![]);
+        d.append_child(div, p).unwrap();
+        let span = d.create_element("span", vec![]);
+        d.append_child(div, span).unwrap();
+        let ix = SiblingIndex::build(&d);
+        // `p` is only visited as a light element in the sibling walk.
+        let path = path(&d, &[html, div, span], &ix);
+        let f = exact_filter(&path);
+        let mut b = MatchBudget::new(1_000);
+        assert!(matches(&sel("p:lang(fr) + span"), &path, &f, &mut b));
+        let mut b = MatchBudget::new(1_000);
+        assert!(!matches(&sel("p:lang(de) + span"), &path, &f, &mut b));
+    }
+
+    #[test]
+    fn lang_pseudo_class_parses_only_language_ranges() {
+        for s in [
+            ":lang(en)",
+            ":lang(\"en-US\")",
+            ":lang(de, nl, fr)",
+            ":lang( \"de\" , fr )",
+            "p:lang(zh-Hant)",
+            ":is(:lang(fr), .x)",
+            ":not(:lang(fr))",
+            ":nth-child(1 of :lang(fr))",
+        ] {
+            assert!(parse(s).is_ok(), "{s}");
+        }
+        for s in [
+            ":lang()",
+            ":lang(en,)",
+            ":lang(, en)",
+            ":lang(2)",
+            ":lang(.x)",
+            ":lang(en",
+            ":lang(en fr)",
+            ":lang(en; fr)",
+        ] {
+            assert!(parse(s).is_err(), "{s}");
+        }
+        // Specificity is one pseudo-class, whatever the ranges are.
+        assert_eq!(spec(":lang(fr)"), (0, 1, 0));
+        assert_eq!(spec("p:lang(de, fr)"), (0, 1, 1));
+        assert_eq!(spec(":is(:lang(fr))"), (0, 1, 0));
+        // The unconditional list is unforgiving inside `:is()`; the error drops only the
+        // `:is()` argument, while `:not()` propagates it.
+        assert!(parse(":is(:lang())").is_ok());
+        assert!(parse(":not(:lang())").is_err());
+        // Each range counts against the selector size limit.
+        let many = ":lang(".to_string() + &"fr,".repeat(MAX_SELECTOR_NODES) + "fr)";
+        assert!(parse(&many).is_err());
+    }
+
+    #[test]
+    fn extended_filtering_follows_rfc_4647() {
+        // RFC 4647 §3.3.2 expects `de-*-DE` and `de-DE` to match all of these.
+        for tag in [
+            "de-DE",
+            "de-de",
+            "de-Latn-DE",
+            "de-Latf-DE",
+            "de-DE-x-goethe",
+            "de-Latn-DE-1996",
+            "de-Deva-DE",
+        ] {
+            assert!(language_range_matches("de-*-DE", tag), "{tag}");
+            assert!(language_range_matches("de-DE", tag), "{tag}");
+        }
+        for tag in ["de", "de-x-DE", "de-Deva"] {
+            assert!(!language_range_matches("de-*-DE", tag), "{tag}");
+            assert!(!language_range_matches("de-DE", tag), "{tag}");
+        }
+        // A trailing subtag the range leaves out is a wildcard.
+        assert!(language_range_matches("fr", "fr-CH"));
+        assert!(language_range_matches("fr", "fr-Latn-CH"));
+        assert!(language_range_matches("*-CH", "fr-Latn-CH"));
+        assert!(!language_range_matches("en", "fr-CH"));
+        // An empty range never matches; a leading `*` still needs a tag.
+        assert!(!language_range_matches("", "fr"));
+        assert!(!language_range_matches("-fr", "fr"));
+        assert!(!language_range_matches("fr", ""));
+        assert!(language_range_matches("*", "fr"));
+        // ASCII case-insensitive, and non-ASCII never compares equal.
+        assert!(language_range_matches("FR-ch", "fr-CH"));
+        // Only ASCII case is folded: `\u{e9}` and `\u{c9}` are different subtags.
+        assert!(!language_range_matches("fr-\u{e9}", "fr-\u{c9}"));
     }
 
     #[test]

@@ -297,7 +297,9 @@ pub enum Mutation {
     /// The character data of the text or comment node `node` changed.
     Text { node: NodeId },
     /// The interaction state of the element `node` (`:hover`, `:active` or the focus pseudo-classes,
-    /// see [`Document::set_hover`], [`Document::set_focus`]) changed.
+    /// see [`Document::set_hover`], [`Document::set_focus`]) changed. Also logged for the
+    /// ancestors of a `:hover`, `:active` or `:focus` target whose subtree is moved or
+    /// detached: the chain of ancestors that match those pseudo-classes changes.
     State { node: NodeId },
     /// `added` were inserted into, and `removed` were taken out of, the children of `parent`.
     /// Moving a node produces one record for the old parent and one for the new one.
@@ -553,6 +555,26 @@ impl Document {
             cur = self.get(c).and_then(|n| n.parent());
         }
         false
+    }
+
+    /// The `:hover`, `:active` and `:focus` targets that `subtree` contains (itself or a
+    /// descendant): moving such a subtree changes the targets' ancestor chains.
+    fn targets_in(&self, subtree: NodeId) -> [Option<NodeId>; 3] {
+        [self.hover, self.active, self.focus].map(|t| {
+            let t = t?;
+            self.is_inclusive_ancestor(subtree, t).then_some(t)
+        })
+    }
+
+    /// Records a [`Mutation::State`] for `node` and each of its ancestors: a move of the
+    /// hover, active or focus target can change which ancestors match `:hover`, `:active`
+    /// and `:focus-within`, so the subtrees of the chains it leaves and enters are restyled.
+    fn log_state_chain(&mut self, node: Option<NodeId>) {
+        let mut cur = node.filter(|&n| self.get(n).is_some());
+        while let Some(c) = cur {
+            self.record(Mutation::State { node: c });
+            cur = self.get(c).and_then(|n| n.parent());
+        }
     }
 
     fn log_state_change(&mut self, old: Option<NodeId>, new: Option<NodeId>) -> bool {
@@ -1006,6 +1028,12 @@ impl Document {
     /// [`Document::collect`] frees it (it can be inserted again before that).
     /// Detaching a node without a parent (or a stale id) does nothing.
     pub fn detach(&mut self, id: NodeId) {
+        // Moving the hover, active or focus target changes which ancestors of it match
+        // `:hover`, `:active` and `:focus-within`: log the chain it leaves.
+        let targets = self.targets_in(id);
+        for t in targets {
+            self.log_state_chain(t);
+        }
         let Some(parent) = self.unlink(id) else {
             return;
         };
@@ -1075,6 +1103,13 @@ impl Document {
                 return Ok(());
             }
         }
+        // The hover, active and focus targets keep their identity when their subtree moves,
+        // but the chain of ancestors that match `:hover`, `:active` and `:focus-within`
+        // changes: log the chain they leave and the one they enter.
+        let targets = self.targets_in(child);
+        for t in targets {
+            self.log_state_chain(t);
+        }
         if let Some(old) = self.unlink(child) {
             self.record(Mutation::Children {
                 parent: old,
@@ -1105,6 +1140,9 @@ impl Document {
             added: vec![child],
             removed: Vec::new(),
         });
+        for t in targets {
+            self.log_state_chain(t);
+        }
         Ok(())
     }
 
@@ -1861,6 +1899,70 @@ mod tests {
         assert_eq!(d.collect_keeping(&[k]), 3);
         assert!(d.get(k).is_some());
         assert_eq!(d.collect(), 1);
+    }
+
+    #[test]
+    fn moving_a_hover_target_logs_the_ancestor_chains() {
+        let (mut d, html, body, p) = tree();
+        let x = el(&mut d, "x");
+        d.append_child(p, x).unwrap();
+        d.enable_mutation_log();
+        d.set_hover(Some(x));
+        // Hovering logs the chain `:hover` matches: the target and its ancestors.
+        let b = d.take_mutations();
+        assert_eq!(
+            b.records,
+            vec![
+                Mutation::State { node: x },
+                Mutation::State { node: p },
+                Mutation::State { node: body },
+                Mutation::State { node: html },
+                Mutation::State { node: d.root() },
+            ]
+        );
+        // Moving the hovered node under `html` logs the chain it leaves and the one it
+        // enters, so every subtree whose `:hover` matching changes is restyled.
+        d.append_child(html, x).unwrap();
+        let b = d.take_mutations();
+        assert_eq!(
+            b.records,
+            vec![
+                Mutation::State { node: x },
+                Mutation::State { node: p },
+                Mutation::State { node: body },
+                Mutation::State { node: html },
+                Mutation::State { node: d.root() },
+                Mutation::Children {
+                    parent: p,
+                    added: vec![],
+                    removed: vec![x]
+                },
+                Mutation::Children {
+                    parent: html,
+                    added: vec![x],
+                    removed: vec![],
+                },
+                Mutation::State { node: x },
+                Mutation::State { node: html },
+                Mutation::State { node: d.root() },
+            ]
+        );
+        // Detaching it logs the chain it leaves too.
+        d.detach(x);
+        let b = d.take_mutations();
+        assert_eq!(
+            b.records,
+            vec![
+                Mutation::State { node: x },
+                Mutation::State { node: html },
+                Mutation::State { node: d.root() },
+                Mutation::Children {
+                    parent: html,
+                    added: vec![],
+                    removed: vec![x]
+                },
+            ]
+        );
     }
 
     #[test]

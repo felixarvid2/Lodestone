@@ -833,6 +833,16 @@ css/selectors/nth-child-of-pseudo.html
 css/selectors/nth-child-specificity-1.html
 css/selectors/nth-child-specificity-3.html
 css/selectors/nth-last-child-of-classname.html
+css/selectors/selectors-4/lang-000.html
+css/selectors/selectors-4/lang-003.html
+css/selectors/selectors-4/lang-004.html
+css/selectors/selectors-4/lang-009.html
+css/selectors/selectors-4/lang-010.html
+css/selectors/selectors-4/lang-011.html
+css/selectors/selectors-4/lang-012.html
+css/selectors/selectors-4/lang-020.html
+css/selectors/selectors-4/lang-022.html
+css/selectors/selectors-4/lang-023.html
 css/selectors/sharing-in-svg-use.html
 css/selectors/text-emphasis-visited-inheritance.html
 css/selectors/visited-nested.html

@@ -41,6 +41,7 @@ const STYLES: &[&str] = &[
     "",
 ];
 const TEXTS: &[&str] = &["x", "hello world", "", "שלום", "abc def"];
+const LANGS: &[&str] = &["en", "fr", "fr-CH", "en-US", "de-DE", ""];
 
 /// Rules of every flavour the matcher supports that depends on other nodes.
 const FULL_SHEET: &str = "
@@ -70,6 +71,9 @@ const FULL_SHEET: &str = "
     .a::before { content: 'x'; color: red }
     li::marker { color: green }
     li { display: list-item }
+    :lang(fr) { width: 33px }
+    :lang(en-US) > span { margin: 2px }
+    div:lang(de, fr) { color: #246 }
     @media (min-width: 100px) { .c { height: 7px } }
     @layer base { .e { color: #333 } }
     ";
@@ -150,6 +154,9 @@ fn new_element(rng: &mut Rng, doc: &mut Document) -> NodeId {
     if rng.below(5) == 0 {
         attrs.push(Attribute::new("style", *rng.pick(STYLES)));
     }
+    if rng.below(5) == 0 {
+        attrs.push(Attribute::new("lang", *rng.pick(LANGS)));
+    }
     doc.create_element(rng.pick(TAGS), attrs)
 }
 
@@ -178,7 +185,7 @@ fn mutate(rng: &mut Rng, doc: &mut Document) {
         return;
     }
     let n = *rng.pick(&inner);
-    match rng.below(11) {
+    match rng.below(12) {
         0 | 1 => {
             let v = class_list(rng);
             doc.set_attribute(n, "class", v);
@@ -235,6 +242,14 @@ fn mutate(rng: &mut Rng, doc: &mut Document) {
             // Move a node under another (cycles are refused by the DOM).
             let target = *rng.pick(&els);
             let _ = doc.append_child(target, n);
+        }
+        10 => {
+            // `:lang()` reads the nearest `lang` attribute: change it at any depth.
+            if rng.below(3) == 0 {
+                doc.remove_attribute(n, "lang");
+            } else {
+                doc.set_attribute(n, "lang", *rng.pick(LANGS));
+            }
         }
         _ => {
             let target = if rng.below(4) == 0 { None } else { Some(n) };
