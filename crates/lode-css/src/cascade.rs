@@ -1148,6 +1148,23 @@ fn compute_element_into(
         Act::Value(Value::Color(c)) => c.resolve(parent.color),
         Act::Value(_) => parent.color,
     };
+    // `accent-color` and `caret-color` take `currentcolor` from the element's own `color`.
+    let own_color = |v: &Option<ColorValue>| match v {
+        None => None,
+        Some(ColorValue::CurrentColor) => Some(s.color),
+        Some(c @ ColorValue::Relative(_)) => Some(c.resolve(s.color)),
+        Some(ColorValue::Color(c)) => Some(*c),
+    };
+    s.accent_color = match act(cascaded, Prop::AccentColor) {
+        Act::Inherit => parent.accent_color,
+        Act::Value(Value::ColorAuto(v)) => own_color(v),
+        Act::Initial | Act::Value(_) => None,
+    };
+    s.caret_color = match act(cascaded, Prop::CaretColor) {
+        Act::Inherit => parent.caret_color,
+        Act::Value(Value::ColorAuto(v)) => own_color(v),
+        Act::Initial | Act::Value(_) => None,
+    };
 
     s.display = match act(cascaded, Prop::Display) {
         Act::Inherit => parent.display,
@@ -1273,6 +1290,12 @@ fn compute_element_into(
         Act::Initial => Visibility::Visible,
         Act::Value(Value::Visibility(v)) => *v,
         Act::Value(_) => parent.visibility,
+    };
+    s.appearance = match act(cascaded, Prop::Appearance) {
+        Act::Inherit => parent.appearance,
+        Act::Initial => crate::Appearance::None,
+        Act::Value(Value::Appearance(v)) => *v,
+        Act::Value(_) => crate::Appearance::None,
     };
     s.pointer_events = match act(cascaded, Prop::PointerEvents) {
         Act::Inherit => parent.pointer_events,

@@ -142,7 +142,10 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   a colour picker and a file picker (`color` shows a swatch and `file` a disabled-looking button; clicking
   does nothing), vertical sliders and tick marks, `<datalist>`, `<dialog>`'s `showModal`, top layer and
   `::backdrop`. `<progress>` and `<meter>` are drawn as bars, `input type=range` as a slider (mouse and
-  keys) and `<dialog open>` as a centred box.
+  keys) and `<dialog open>` as a centred box. `accent-color` and `caret-color` (inherited, `auto` or a
+  colour) and `appearance: none | auto | <compat keywords>` are parsed and computed but not used by
+  the controls yet (the accent parts stay blue, the caret uses the text colour, and `appearance`
+  changes no drawing).
 - Subresources: `<img>` images (PNG, JPEG, GIF first frame, WebP) load from `data:` URLs and, next to a
   `file:` document, from `file:` URLs, and are decoded under size limits; `http(s)` images load
   asynchronously through the embedder `Fetcher` on the worker pool (broken until they arrive), `<link rel=stylesheet>` and `@import` load from `data:`, `file:` and an embedder

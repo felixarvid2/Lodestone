@@ -2,7 +2,7 @@
 
 ## Status
 
-Last updated: 2026-12-12
+Last updated: 2026-12-14
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope). Most of
   the scope of **M2 (static web)** and **M3 (interactive static web)** from
@@ -2169,9 +2169,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   attributes. Hit testing reports the controls like any element. Caps: see "Form controls" in
   SECURITY_MODEL.md. Not done: list boxes (`multiple` / `size` above 1 show one line and no arrow), the
   drop-down pop-up, `<option>` styling, `<optgroup>` labels, `<label>`, `<fieldset>` / `<legend>`
-  borders beyond the generic block UA style, `<datalist>`, `appearance`
-  (an author background or border on a checkbox is drawn around the mark, not instead of it), the
-  `form` attribute, `:valid` / `:invalid` / `:in-range`, `:user-valid`.
+  borders beyond the generic block UA style, `<datalist>`, the `form` attribute,
+  `:valid` / `:invalid` / `:in-range`, `:user-valid`. `accent-color` and `caret-color`
+  (inherited; `auto` or a colour, `currentcolor` against the element's own `color`) and
+  `appearance: none | auto | <compat-auto>` (the 14 legacy keywords kept as written, all like
+  `auto`; `base` and `base-select` invalid) are parsed and computed, but no control reads them
+  yet: the accent parts keep the fixed blue, the caret the text colour, and an author background
+  or border on a checkbox is still drawn around the mark (`appearance: none` changes nothing).
+  The UA sheet does not set `appearance: auto` on controls yet.
 - Form controls, phase C part 5 (`progress`, `meter`, `range`, `color`, `file`, `<dialog open>`;
   `lode-dom::forms`, UA sheet, `box_gen`, `lode-paint::controls`, `crates/lodestone/src/forms.rs`):
   **Done** (partial). `<progress>` and `<meter>` are inline-block replaced boxes, 10em x 1em, a pill

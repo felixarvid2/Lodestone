@@ -2183,9 +2183,16 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   and inline margins, and the margins stay outside each fragment's border box (wrapped fragments
   too). Not done: multicol column fragments (always sliced), `clone` in bidi paragraphs (sliced),
   per-fragment `border-radius`, `box-shadow` and `border-image` on inline boxes.
-- [ ] `accent-color` and `caret-color` (parsed, inherited, `auto` or a colour; used later by form
+- [x] `accent-color` and `caret-color` (parsed, inherited, `auto` or a colour; used later by form
   controls) and `appearance: none | auto | <compat keywords>` (parsed; `none` turns off UA control
   styling once form controls exist). Parse and computed-value tests only; document what uses them.
+  Done: the three properties in lode-css (`Option<Color>` for the two inherited colours, `None` as
+  `auto`, `currentcolor` and relative colours resolved against the element's own `color`; `Appearance`
+  with `None` (initial), `Auto` and `CompatAppearance` for the 14 legacy `<compat-auto>` keywords,
+  kept as written and all equal to `auto`; `base`/`base-select` invalid), the cascade, computed
+  values and `@supports`; 10 `tests/appearance.rs` tests and the fuzz declarations. Nothing reads
+  them yet: the form controls keep their fixed accent blue and text-colour caret, and `appearance`
+  changes no drawing; documented in README, ENGINE_ROADMAP and features.toml.
 - [ ] `image-orientation: from-image | none` for JPEG EXIF orientation in `lode-image` and `<img>`
   layout (rotated intrinsic size). Tests with small EXIF-rotated JPEGs built in the test.
 
