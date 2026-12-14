@@ -166,7 +166,13 @@ status = "supported"
 [[category.feature]]
 name = "Colors: `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color-mix()`"
 status = "partial"
-note = "Modern syntax only (none, percentages, hue units, / alpha); color-mix in srgb, srgb-linear, lab, lch, oklab, oklch, hsl, hwb with hue methods. `color()` with srgb, srgb-linear, display-p3(-linear), a98-rgb, prophoto-rgb, rec2020, xyz, xyz-d50, xyz-d65; out-of-gamut colours use the CSS gamut mapping algorithm; system colours (fixed light scheme); `currentcolor` in color-mix and legacy commas are invalid. Relative colour syntax (`rgb|hsl|hwb|lab|lch|oklab|oklch(from <color> ...)` and `color(from <color> <space> ...)`) with channel keywords, also inside calc(); `currentcolor` as origin resolves against the element's own color (inherited unresolved by background and border colours); no angle units inside calc() there"
+note = "Modern syntax only (none, percentages, hue units, / alpha); color-mix in srgb, srgb-linear, lab, lch, oklab, oklch, hsl, hwb with hue methods. `color()` with srgb, srgb-linear, display-p3(-linear), a98-rgb, prophoto-rgb, rec2020, xyz, xyz-d50, xyz-d65; out-of-gamut colours use the CSS gamut mapping algorithm; system colours (fixed light scheme); `currentcolor` in color-mix and legacy commas are invalid. Relative colour syntax (`rgb|hsl|hwb|lab|lch|oklab|oklch(from <color> ...)` and `color(from <color> <space> ...)`) with channel keywords, also inside calc(); `currentcolor` as origin resolves against the element's own color (inherited unresolved by background and border colours); no angle units inside calc() there. `light-dark()` and `color-scheme` have their own row"
+demo = "color"
+
+[[category.feature]]
+name = "`color-scheme` and `light-dark()`"
+status = "partial"
+note = "`color-scheme: normal | [light | dark]+ && only?` (inherited, `normal` initial; `only` alone is invalid). The environment is light, so the used scheme is light for `normal`, a list with `light` and `only light`, and dark for `dark`, a list without `light` and `only dark`. `light-dark(<color>, <color>)` picks its first colour for a light used scheme and the second for a dark one, in every colour property, gradient stop and shadow; the colour is kept as tokens (at most 256, also inside `color-mix()`, and `currentcolor` may be an arm) and resolved at computed-value time. Not done: `color-scheme` changes no drawing (system colours, form controls and scrollbars keep their fixed colours); a descendant that changes `color-scheme` keeps an inherited value resolved for the ancestor's scheme (`color`, `text-emphasis-color`, `scrollbar-color`, `accent-color`, `caret-color`, shadows and gradients copied by `inherit`); `background-color` and the border colours with `inherit` resolve it again"
 demo = "color"
 
 [[category.feature]]

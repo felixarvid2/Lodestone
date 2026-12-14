@@ -36,10 +36,10 @@ use crate::{
     BackgroundLayerStyle, BackgroundRepeat, BackgroundRepeatStyle, BackgroundSize,
     BackgroundSizeDim, BlendMode, BorderCollapse, BorderImage, BorderImageOutset, BorderImageSlice,
     BorderImageWidth, BorderStyle, BoxShadow, BoxSizing, Calc, CaptionSide, Clear, Color,
-    ComputedStyle, CornerRadius, Cursor, Direction, Display, Edges, EmptyCells, FilterFunction,
-    FitTolerance, FlexBasis, FlexDirection, FlexWrap, Float, FontKerning, FontSizeAdjust,
-    FontStyle, FontVariantCaps, FontVariantLigatures, FontVariantNumeric, Gap, Gradient,
-    GradientPoint, GridAutoFlow, GridLanesDirection, GridLine, GridPlacement, Hyphens,
+    ColorScheme, ComputedStyle, CornerRadius, Cursor, Direction, Display, Edges, EmptyCells,
+    FilterFunction, FitTolerance, FlexBasis, FlexDirection, FlexWrap, Float, FontKerning,
+    FontSizeAdjust, FontStyle, FontVariantCaps, FontVariantLigatures, FontVariantNumeric, Gap,
+    Gradient, GradientPoint, GridAutoFlow, GridLanesDirection, GridLine, GridPlacement, Hyphens,
     ImageOrientation, ImageRendering, JustifyContent, LengthPercentage, LengthPercentageAuto,
     LineBreak, LineHeight, Linear, MaskComposite, MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin,
     Overflow, OverflowClipBox, OverflowWrap, PointerEvents, Position, PseudoElement,
@@ -472,6 +472,7 @@ fn compute_mask(
     parent: &ComputedStyle,
     ctx: &Ctx,
     color: Color,
+    dark: bool,
 ) -> Vec<MaskLayerStyle> {
     fn at<T: Copy>(list: &[T], i: usize, initial: T) -> T {
         if list.is_empty() {
@@ -488,7 +489,7 @@ fn compute_mask(
         |v| match v {
             Value::BackgroundImage(l) => l
                 .iter()
-                .map(|g| g.as_ref().map(|g| g.compute(ctx, color)))
+                .map(|g| g.as_ref().map(|g| g.compute(ctx, color, dark)))
                 .collect(),
             _ => Vec::new(),
         },
@@ -784,12 +785,13 @@ fn compute_border_image(
     parent: &ComputedStyle,
     ctx: &Ctx,
     color: Color,
+    dark: bool,
 ) -> BorderImage {
     let mut b = BorderImage::default();
     match act(cascaded, Prop::BorderImageSource) {
         Act::Inherit => b.source = parent.border_image.source.clone(),
         Act::Value(Value::BorderImageSource(g)) => {
-            b.source = g.as_ref().map(|g| g.compute(ctx, color));
+            b.source = g.as_ref().map(|g| g.compute(ctx, color, dark));
         }
         _ => {}
     }
@@ -1142,18 +1144,25 @@ fn compute_element_into(
     let fs = clamp_font_size(fs);
     s.font_size = fs;
 
+    // `color-scheme` is inherited and independent of every other property: compute it first so
+    // that `light-dark()` in the colours below resolves against this element's scheme.
+    s.color_scheme = match act(cascaded, Prop::ColorScheme) {
+        Act::Inherit => parent.color_scheme,
+        Act::Value(Value::ColorScheme(v)) => *v,
+        Act::Initial | Act::Value(_) => ColorScheme::Normal,
+    };
+    let dark = s.color_scheme.uses_dark();
     s.color = match act(cascaded, Prop::Color) {
         Act::Inherit | Act::Value(Value::Color(ColorValue::CurrentColor)) => parent.color,
         Act::Initial => Color::BLACK,
-        Act::Value(Value::Color(c)) => c.resolve(parent.color),
+        Act::Value(Value::Color(c)) => c.resolve(parent.color, dark),
         Act::Value(_) => parent.color,
     };
     // `accent-color` and `caret-color` take `currentcolor` from the element's own `color`.
     let own_color = |v: &Option<ColorValue>| match v {
         None => None,
         Some(ColorValue::CurrentColor) => Some(s.color),
-        Some(c @ ColorValue::Relative(_)) => Some(c.resolve(s.color)),
-        Some(ColorValue::Color(c)) => Some(*c),
+        Some(c) => Some(c.resolve(s.color, dark)),
     };
     s.accent_color = match act(cascaded, Prop::AccentColor) {
         Act::Inherit => parent.accent_color,
@@ -1477,7 +1486,7 @@ fn compute_element_into(
     s.text_decoration_color = match act(cascaded, Prop::TextDecorationColor) {
         Act::Inherit => parent.text_decoration_color,
         Act::Initial => s.color,
-        Act::Value(Value::Color(c)) => c.resolve(s.color),
+        Act::Value(Value::Color(c)) => c.resolve(s.color, dark),
         Act::Value(_) => s.color,
     };
     s.text_emphasis_style = match act(cascaded, Prop::TextEmphasisStyle) {
@@ -1488,7 +1497,7 @@ fn compute_element_into(
     s.text_emphasis_color = match act(cascaded, Prop::TextEmphasisColor) {
         Act::Inherit => parent.text_emphasis_color,
         Act::Value(Value::Color(ColorValue::Color(c))) => Some(*c),
-        Act::Value(Value::Color(c @ ColorValue::Relative(_))) => Some(c.resolve(s.color)),
+        Act::Value(Value::Color(c @ ColorValue::Deferred(_))) => Some(c.resolve(s.color, dark)),
         Act::Initial | Act::Value(_) => None,
     };
     s.text_emphasis_position = match act(cascaded, Prop::TextEmphasisPosition) {
@@ -1694,7 +1703,7 @@ fn compute_element_into(
     s.column_rule_color = match act(cascaded, Prop::ColumnRuleColor) {
         Act::Inherit => parent.column_rule_color,
         Act::Initial => s.color,
-        Act::Value(Value::Color(c)) => c.resolve(s.color),
+        Act::Value(Value::Color(c)) => c.resolve(s.color, dark),
         Act::Value(_) => s.color,
     };
     (s.grid_template_columns, s.grid_columns_extra) = template(
@@ -1853,7 +1862,7 @@ fn compute_element_into(
                 s.color
             } else if let Some(r) = &pextra.relative[0] {
                 x.relative[0] = Some(r.clone());
-                ColorValue::Relative(r.clone()).resolve(s.color)
+                ColorValue::Deferred(r.clone()).resolve(s.color, dark)
             } else {
                 parent.background_color
             }
@@ -1864,9 +1873,9 @@ fn compute_element_into(
             s.color
         }
         Act::Value(Value::Color(ColorValue::Color(c))) => *c,
-        Act::Value(Value::Color(c @ ColorValue::Relative(r))) => {
+        Act::Value(Value::Color(c @ ColorValue::Deferred(r))) => {
             x.relative[0] = Some(r.clone());
-            c.resolve(s.color)
+            c.resolve(s.color, dark)
         }
         Act::Value(_) => Color::TRANSPARENT,
     };
@@ -1903,7 +1912,7 @@ fn compute_element_into(
             .map(|g| {
                 g.as_ref().map(|g| match g {
                     crate::background::SpecImg::Gradient(g) => {
-                        Img::Gradient(g.compute(&ctx, s.color))
+                        Img::Gradient(g.compute(&ctx, s.color, dark))
                     }
                     crate::background::SpecImg::Url(u) => Img::Url(u.as_str().into()),
                 })
@@ -2126,7 +2135,7 @@ fn compute_element_into(
                     s.color
                 } else if let Some(r) = &pextra.relative[i + 1] {
                     x.relative[i + 1] = Some(r.clone());
-                    ColorValue::Relative(r.clone()).resolve(s.color)
+                    ColorValue::Deferred(r.clone()).resolve(s.color, dark)
                 } else {
                     get(&parent.border_color, side)
                 }
@@ -2136,9 +2145,9 @@ fn compute_element_into(
                 s.color
             }
             Act::Value(Value::Color(ColorValue::Color(c))) => *c,
-            Act::Value(Value::Color(c @ ColorValue::Relative(r))) => {
+            Act::Value(Value::Color(c @ ColorValue::Deferred(r))) => {
                 x.relative[i + 1] = Some(r.clone());
-                c.resolve(s.color)
+                c.resolve(s.color, dark)
             }
             Act::Value(_) => s.color,
         };
@@ -2160,7 +2169,7 @@ fn compute_element_into(
     s.outline_color = match act(cascaded, Prop::OutlineColor) {
         Act::Inherit => parent.outline_color,
         Act::Initial => s.color,
-        Act::Value(Value::Color(c)) => c.resolve(s.color),
+        Act::Value(Value::Color(c)) => c.resolve(s.color, dark),
         Act::Value(_) => s.color,
     };
     s.outline_offset = match act(cascaded, Prop::OutlineOffset) {
@@ -2168,7 +2177,7 @@ fn compute_element_into(
         Act::Value(Value::BorderWidth(l)) => clamp_length(resolve_border_width(l, &ctx)),
         _ => 0.0,
     };
-    s.border_image = compute_border_image(cascaded, parent, &ctx, s.color).into();
+    s.border_image = compute_border_image(cascaded, parent, &ctx, s.color, dark).into();
     s.box_shadow = match act(cascaded, Prop::BoxShadow) {
         Act::Inherit => parent.box_shadow.clone(),
         Act::Value(Value::BoxShadow(list)) => {
@@ -2186,7 +2195,7 @@ fn compute_element_into(
                     color: match &sh.color {
                         ColorValue::Color(c) => Some(*c),
                         ColorValue::CurrentColor => None,
-                        c @ ColorValue::Relative(_) => Some(c.resolve(s.color)),
+                        c @ ColorValue::Deferred(_) => Some(c.resolve(s.color, dark)),
                     },
                     inset: sh.inset,
                 })
@@ -2210,7 +2219,7 @@ fn compute_element_into(
                     color: match &sh.color {
                         ColorValue::Color(c) => Some(*c),
                         ColorValue::CurrentColor => None,
-                        c @ ColorValue::Relative(_) => Some(c.resolve(s.color)),
+                        c @ ColorValue::Deferred(_) => Some(c.resolve(s.color, dark)),
                     },
                 })
                 .collect()
@@ -2314,7 +2323,7 @@ fn compute_element_into(
                         color: match color {
                             ColorValue::Color(c) => Some(*c),
                             ColorValue::CurrentColor => None,
-                            c @ ColorValue::Relative(_) => Some(c.resolve(s.color)),
+                            c @ ColorValue::Deferred(_) => Some(c.resolve(s.color, dark)),
                         },
                     },
                 })
@@ -2322,7 +2331,7 @@ fn compute_element_into(
         }
         Act::Initial | Act::Value(_) => Vec::new(),
     };
-    s.mask = compute_mask(cascaded, parent, &ctx, s.color);
+    s.mask = compute_mask(cascaded, parent, &ctx, s.color, dark);
     s.clip_path = match act(cascaded, Prop::ClipPath) {
         Act::Inherit => parent.clip_path.clone(),
         Act::Value(Value::ClipPath(Some(c))) => Some(Arc::new(resolve_clip_path(c, &ctx))),
@@ -2366,7 +2375,7 @@ fn compute_element_into(
         Act::Value(Value::ScrollbarColor(pair)) => match pair {
             None => ScrollbarColor::Auto,
             Some((thumb, track)) => {
-                let resolve = |c: &ColorValue| c.resolve(s.color);
+                let resolve = |c: &ColorValue| c.resolve(s.color, dark);
                 ScrollbarColor::Colors {
                     thumb: resolve(thumb),
                     track: resolve(track),

@@ -80,8 +80,9 @@ pub(crate) struct SpecGradient {
 }
 
 impl SpecGradient {
-    /// Resolves lengths and `currentcolor` (`color` is the element's computed colour).
-    pub(crate) fn compute(&self, ctx: &Ctx, color: crate::Color) -> Gradient {
+    /// Resolves lengths and `currentcolor` (`color` is the element's computed colour and `dark`
+    /// its used colour scheme, for `light-dark()`).
+    pub(crate) fn compute(&self, ctx: &Ctx, color: crate::Color, dark: bool) -> Gradient {
         let pos = |p: SpecPos| match p {
             SpecPos::Len(l) => GradientPosition::Px(finite(l.resolve(ctx))),
             SpecPos::Percent(v) => GradientPosition::Percent(v),
@@ -120,7 +121,7 @@ impl SpecGradient {
                 .iter()
                 .map(|i| match i {
                     SpecItem::Stop { color: c, position } => GradientItem::Stop {
-                        color: c.resolve(color),
+                        color: c.resolve(color, dark),
                         position: position.map(pos),
                     },
                     SpecItem::Hint(p) => GradientItem::Hint(pos(*p)),

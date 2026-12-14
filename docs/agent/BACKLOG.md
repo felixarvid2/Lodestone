@@ -2211,10 +2211,23 @@ Static features with no networking, JavaScript or public API break. Each task: p
 computed-value tests in `lode-css`, layout or pixel tests where the feature draws, and a note in
 `docs/features.toml` if a feature row exists. Say what is not supported instead of stubbing it.
 
-- [ ] `light-dark(<color>, <color>)` and `color-scheme: normal | [light | dark]+ | only`: parse both,
+- [x] `light-dark(<color>, <color>)` and `color-scheme: normal | [light | dark]+ | only`: parse both,
   inherit `color-scheme`, and resolve `light-dark()` against the used scheme (the environment is
   light today, so `light-dark()` picks the first colour unless the element's `color-scheme` is only
   `dark`). Tests for computed colours, nesting inside `color-mix()` and custom properties.
+  Done: `lode-css` parses and computes the inherited `color-scheme` (`normal` initial; one or
+  more of `light`/`dark` with an optional `only` anywhere; `only` alone is invalid), with seven
+  computed values and `ColorScheme::uses_dark` for the used scheme (light for `normal`, a list
+  with `light` or `only light`; dark for `dark`, a list without `light` or `only dark`).
+  `light-dark()` is a colour in every colour property, gradient stop and shadow: both arms are
+  parsed (an invalid arm makes the colour invalid) and its `currentcolor` arm resolves against
+  the element. A colour containing it is kept as tokens (at most 256, like a `currentcolor`
+  relative origin) and resolved at computed-value time, so it also works inside `color-mix()`,
+  relative-colour origins and custom properties (registered `<color>` ones too).
+  `background-color` and the border colours store it for `inherit`, so the child resolves it
+  against its own scheme; inherited properties that keep a resolved colour (`color`, shadows,
+  `text-emphasis-color`, ...) do not, which is documented as a deviation. 11 `tests/color_scheme.rs`
+  tests; README/roadmap/features.toml updated.
 - [ ] Logical `border-*-radius` (`border-start-start-radius`, `border-start-end-radius`,
   `border-end-start-radius`, `border-end-end-radius`) mapped through `logical.rs` for every
   `writing-mode` and `direction`, and `overflow-block` / `overflow-inline` mapped to `overflow-x/y`.

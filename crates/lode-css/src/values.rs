@@ -175,21 +175,25 @@ pub(crate) enum Lpa {
 pub(crate) enum ColorValue {
     Color(Color),
     CurrentColor,
-    /// A relative colour whose origin is `currentcolor` (`rgb(from currentcolor r g b)`): the
-    /// tokens of the function, resolved against the element's `color` at used-value time.
-    Relative(Arc<Vec<Token>>),
+    /// A colour whose value depends on the element: a relative colour whose origin is
+    /// `currentcolor` (`rgb(from currentcolor r g b)`), or a colour that contains
+    /// `light-dark()`. The tokens of the function, resolved at computed-value time against
+    /// the element's `color` (`current`) and used colour scheme (`dark`).
+    Deferred(Arc<Vec<Token>>),
 }
 
 impl ColorValue {
-    /// The colour for an element whose own `color` is `current`.
-    pub(crate) fn resolve(&self, current: Color) -> Color {
+    /// The colour for an element whose own `color` is `current` and whose used colour scheme is
+    /// dark iff `dark` (see [`crate::ColorScheme::uses_dark`]).
+    pub(crate) fn resolve(&self, current: Color, dark: bool) -> Color {
         match self {
             ColorValue::Color(c) => *c,
             ColorValue::CurrentColor => current,
-            ColorValue::Relative(toks) => {
-                match crate::color4::resolve_relative(
+            ColorValue::Deferred(toks) => {
+                match crate::color4::resolve_deferred(
                     toks,
                     [current.r, current.g, current.b, current.a],
+                    dark,
                 ) {
                     Some([r, g, b, a]) => Color { r, g, b, a },
                     None => Color::TRANSPARENT,
@@ -828,7 +832,13 @@ pub(crate) fn parse_color(toks: &[Token]) -> Option<(ColorValue, usize)> {
         return Some((ColorValue::CurrentColor, 1));
     }
     if let Some((all, n)) = crate::color4::deferred_relative(toks) {
-        return Some((ColorValue::Relative(Arc::new(all)), n));
+        return Some((ColorValue::Deferred(Arc::new(all)), n));
+    }
+    if crate::color4::colour_has_light_dark(toks) {
+        // A colour with `light-dark()` is only valid when it can be deferred: a token cap or an
+        // invalid arm makes it invalid, never resolved for the light scheme alone.
+        let (all, n) = crate::color4::deferred_light_dark(toks)?;
+        return Some((ColorValue::Deferred(Arc::new(all)), n));
     }
     let (raw, n) = parse_raw(toks, 0)?;
     let [r, g, b, a] = raw.to_rgba8();
