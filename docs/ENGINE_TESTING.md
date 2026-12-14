@@ -397,6 +397,8 @@ removal and re-insertion. It prints the blocks reused and laid out and the stage
 (`LODE_MEASURE_PASSES` sets the number of passes, 20 by default). The measured pass is
 the function `measured_relayout`, so a profiler can select it
 (`valgrind --tool=callgrind --collect-atstart=no --toggle-collect='*measured_relayout*'`).
+`measure_one_edit_in_a_page_with_inline_elements` is the same with an `em` and a `strong` in
+every paragraph and an empty `div` in every section.
 
 ### Resize timings
 
@@ -666,6 +668,47 @@ whole and its text blocks are still kept on their own
 (`the_text_blocks_of_a_flex_item_are_still_reused`). The 21 demo pages and the hello fixture
 render byte-identically (`--png` and `--full-page --png`); `lode-fuzz relayout --iterations
 3000` passes for seeds 1, 2 and 3.
+
+**Text blocks laid out in place (2026-12-14).** A reused container may now also hold text
+blocks that hold no inline item (an empty element) or several plain text items (the text of
+inline elements without a box of their own, such as `em` or `strong`). They meet the box
+conditions of a text block laid out in its own frame, but are laid out in place, as before,
+so full layouts do not change; the container entry keys each of their text items (node, text,
+text style, Greek upper-casing) and the number of items of each block, at most 1024 items per
+entry. Items with an inline box (background, border, padding, margin, relative position,
+`vertical-align`, bidi), atomic inlines, line breaks, generated text and anonymous blocks are
+still refused. The walk that stores an entry is skipped after a plain count when the subtree
+has more than 256 boxes (before, an ancestor of many sections checked 256 boxes on every pass
+and then failed). Same callgrind command (`LODE_MEASURE_PASSES=4`, the 12 measured passes),
+base commit 2c66c8e (59.6 million there for `measure_one_edit_in_a_nested_page`, not the
+70.96 million of the last entry; same command, this container): the nested page 59.6 to 57.5
+million instructions (minus 3.6 percent, from skipping that walk; nothing else on the page
+changes); `measure_one_edit_in_a_page_with_inline_elements` 899.5 to 251.9 million (minus 72
+percent): blocks laid out over the 4 measured passes of each case 4008 to 48 (4006 to 46 for
+insert/remove). Of the 252 million, box generation is 112.5 million (`box_reuse` does not keep
+such text blocks yet), the conversion to parent-relative coordinates 29.2 million and the
+display list 35.4 million. `text_blocks_with_inline_elements_and_empty_blocks_are_reused_in_place`
+edits a section with such blocks (an `em`'s text and style, the `em` moved to the next
+paragraph with every text and style kept in order, text put into and taken out of the empty
+block and moved into it, an `em` that gets a background or a font feature list, loose text next
+to the blocks) and compares each pass with an uncached layout;
+`in_place_text_blocks_count_their_items_against_the_cap` checks the item cap across blocks and
+`in_place_text_blocks_hold_texts_up_to_the_text_cap` the length of one item's text; the
+nested random edits in `lodestone/src/incremental_layout.rs` already hold paragraphs with `b`
+and `i`. Mutations (`cargo test -p lode-layout --lib block_reuse`): removing the check of the
+number of items per block (the moved `em` is then reused at its old place and the layout
+differs), the item cap, the text length cap, the plain-text-item check of a block laid out in place (the font
+feature case), or counting every text item instead of the blocks laid out in their own frame
+as reused text blocks makes a test fail. Removing the check that no block count is left over
+does not: a missing block is a missing box, which the box walk refuses; nor does removing the
+item cap of a single block, which only saves checking the items of a block that the entry's cap
+refuses anyway. Making the box count before the walk always refuse makes tests fail; it only
+refuses subtrees the walk refuses. For `Open` items,
+generated text and first-line items, the plain-text-item check is backed up by the key
+building (an item that is not text, or whose node is not a text node, is refused) and by the
+box conditions (`::first-line`). The demo pages and the hello fixture (44 PNGs, `--png` and
+`--full-page --png`) render byte-identically; `lode-fuzz relayout --iterations 3000` passes
+for seeds 1, 2, 3, 7 and 11.
 
 ## Commands
 

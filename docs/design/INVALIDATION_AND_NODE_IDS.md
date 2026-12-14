@@ -477,6 +477,17 @@ out again (its text blocks are still reused): the layout algorithms still comput
 document coordinates, and laying containers out in their own frame would change the
 arithmetic of every full layout. See `docs/ENGINE_TESTING.md` for the measurement.
 
+**Text blocks laid out in place (2026-12-14).** A reused container may also hold blocks with
+the box conditions of a plain text block whose inline content is no item (an empty element)
+or several plain text items (the text of inline elements without a box of their own, such as
+`em`). They are laid out in place in every layout, as before, so full layouts are unchanged,
+and they have no entry of their own: the container entry keys each text item (node, text,
+text style, Greek upper-casing) and the number of items of each block, since moving an inline
+element from one block to the next can keep every text in order. Their inline layout reads no
+budget (no inline box), no float and no out-of-flow box, so the stored result is still the
+fresh one bit for bit. Inline boxes, atomic inlines, line breaks, generated text and
+anonymous blocks still make a container be laid out again.
+
 ## 6. Risks
 
 - **Stale caches** are the main correctness risk of incremental work. Mitigation: differential
