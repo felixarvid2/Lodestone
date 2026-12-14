@@ -1086,6 +1086,60 @@ it holds, and a container nested in another reused container is charged again, a
 are not stored, where before such containers cost nothing (`block_cache::image_bytes`,
 `lines_bytes`). Refusing atomic inlines whose image is above a size threshold would be tighter.
 
+**Kept inline-blocks, anonymous blocks and generated strings (2026-12-14).** `lode_layout::box_reuse`
+now also keeps three more shapes, each checked against the DOM when box generation takes it.
+An `inline-block` in a kept block's inline content: an HTML element with `display:
+inline-block` whose atomic item has the `wrap` of its parent's style and whose box has the
+element's style allocation (the opacity of the inline elements around it is 1, so box
+generation writes none); its box is then checked as a kept block of its own with its whole
+subtree, and its intrinsic sizes (memoised by the last layout) are dropped. Its box is kept only
+with its block, never as an entry of its own. Replaced elements (`<img>`) and form controls are
+still not kept. Anonymous blocks in a kept container: the container's children are walked run by
+run; a run of inline content between block children must match the kept anonymous block's items
+as an inline block's items are matched, must still not be blank (text changes keep the node, and
+a blank run gets no anonymous block), and the anonymous block's style must equal by value the
+one made from the container's style (it has no provenance to check); a run without an anonymous
+block must still be only collapsible white space. A block child inside an inline element
+(block-in-inline) is not part of a run, so such a container is generated again (the block's own
+box is still taken). Generated content: the `::before` and `::after` of a kept block of inline
+content and of its inline elements, when `display: inline`, without an inline box, counter
+properties or first-line style, and with `content` of strings only; the walk checks the text
+item's element, its style's derivation from the pseudo-element's style allocation, its opacity
+and its text. Content with `counter()`, quotes or `attr()` is never kept, nor is a container with
+`::before` or `::after`, nor list markers. The debug-build comparison with a box generated again
+now also compares atomic items (`wrap`, no memoised sizes, the box recursively) and anonymous
+blocks. Same callgrind command (`LODE_MEASURE_PASSES=4`, the 12 measured passes), base 75bbed5
+(which adds the new measurement page to 30d35a9):
+
+| Measurement | total, before | after | `build_root`, before | after |
+|---|---|---|---|---|
+| `measure_one_edit_in_a_nested_page` | 55.51M | 56.32M | 7.77M | 8.97M |
+| `measure_one_edit_in_a_page_with_inline_elements` | 128.88M | 130.34M | 23.30M | 25.01M |
+| `measure_one_edit_in_a_mixed_inline_page` | 199.51M | 201.17M | 38.58M | 40.54M |
+| `measure_one_edit_in_a_page_with_anonymous_blocks` | 819.45M | 744.34M | 92.86M | 50.34M |
+
+The first three pages have none of the new shapes; their walk costs 0.8 to 1.5 percent more (the
+walk of inline content is now a function of its own that also stops at block children, and
+every block and inline element looks up its `::before` and `::after`; looking them up inline
+and calling out only for one that exists took the nested page from 57.09M back to 56.32M). On
+the new page box generation costs 46 percent less; the page is still dominated by layout (4412
+blocks laid out over the 12 passes), since the block cache does not reuse anonymous blocks or
+generated text. `lode-layout/src/tests/box_reuse.rs` checks reuse counts and refusals: an
+inline-block with text, an inline element and a block (text edits reused; a new style for a
+descendant block or inline, an element with text added to a descendant, a descendant moved out
+or removed, `display: inline`, opacity around it); a container with two anonymous blocks (text
+edits reused; an inline moved into a block, a block moved into an inline, an inline moved from
+one run to the other, a block moved to the end, a run made blank, a blank run made non-blank, the
+last block removed, every block removed, an inline made a block); generated strings on a block
+and an inline element (reused; refused for a changed string, a new `::after`, a counter property
+on the pseudo-element, `display: block`, an inline box); and generated content with `counter()`
+and `attr()`, never kept, with the counter changed before it. `lode-fuzz relayout` containers
+now sometimes hold text and an inline element between their blocks (`relayout_mixed_run`); its
+sheet already gives `::before` and `::after` strings, quotes, counters and `attr()` through
+classes, and its edits change classes, text, insert inline and block elements into containers
+and move elements. `lode-fuzz relayout --iterations 2000` passes for seeds 1, 2, 3, 7 and 11,
+and with debug assertions (the box comparison on) 300 iterations for the same seeds.
+
 ## Commands
 
 ```sh
