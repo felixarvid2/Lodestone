@@ -1136,6 +1136,50 @@ pub enum ScrollbarColor {
     },
 }
 
+/// `appearance` (CSS Basic User Interface 4 §7.2): whether a form control is drawn with the
+/// user agent's own appearance. Not inherited; the initial value is `none`, so a control keeps
+/// none of it unless the UA sheet asks for `auto` (it does not yet: nothing reads the property,
+/// see [`Appearance::draws_native`]). `base` and `base-select` are not supported (invalid).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum Appearance {
+    /// The control has no user-agent appearance: an author background or border replaces it.
+    #[default]
+    None,
+    /// The control keeps the user agent's own appearance.
+    Auto,
+    /// A legacy `<compat-auto>` keyword, which behaves like `auto` and stays as written.
+    Compat(CompatAppearance),
+}
+
+impl Appearance {
+    /// Whether the user agent draws the control with its own appearance (`auto` and the legacy
+    /// keywords, not `none`). Nothing consults it yet: form controls keep their fixed styling
+    /// (`lode-paint::controls`), `appearance: none` included.
+    pub fn draws_native(self) -> bool {
+        !matches!(self, Appearance::None)
+    }
+}
+
+/// The legacy `<compat-auto>` keywords of `appearance` (CSS Basic User Interface 4 §7.2). They
+/// all have the same effect as `auto` and are kept in the computed value as written.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum CompatAppearance {
+    Searchfield,
+    Textarea,
+    PushButton,
+    SquareButton,
+    MenulistButton,
+    Button,
+    Textfield,
+    Checkbox,
+    Radio,
+    Menulist,
+    Listbox,
+    Meter,
+    ProgressBar,
+    SliderHorizontal,
+}
+
 /// The `<visual-box>` of `overflow-clip-margin` (CSS Overflow 3 §3.2): the box edge the clip
 /// starts from.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
@@ -2581,6 +2625,17 @@ pub struct ComputedStyle {
     pub scrollbar_width: ScrollbarWidth,
     /// `scrollbar-color` (inherited).
     pub scrollbar_color: ScrollbarColor,
+    /// `accent-color` (inherited): the colour of the accent parts of form controls. `None` is
+    /// `auto`, the user agent's colour: nothing reads the property yet, so the controls keep
+    /// painting the fixed blue.
+    pub accent_color: Option<Color>,
+    /// `caret-color` (inherited): the colour of the text caret in a form field. `None` is
+    /// `auto`, the element's own `color`: nothing reads the property yet, so a field paints its
+    /// caret in the text colour.
+    pub caret_color: Option<Color>,
+    /// `appearance` (not inherited): whether a form control keeps the user agent's own
+    /// appearance. Nothing reads it yet (see [`Appearance::draws_native`]).
+    pub appearance: Appearance,
 }
 
 /// `parent`'s decorations plus `own`, merged by colour and capped.
@@ -2764,6 +2819,9 @@ impl Default for ComputedStyle {
             text_overflow: TextOverflow::Clip,
             scrollbar_width: ScrollbarWidth::Auto,
             scrollbar_color: ScrollbarColor::Auto,
+            accent_color: None,
+            caret_color: None,
+            appearance: Appearance::None,
         }
     }
 }
@@ -2887,6 +2945,8 @@ impl ComputedStyle {
             word_spacing: parent.word_spacing,
             tab_size: parent.tab_size,
             scrollbar_color: parent.scrollbar_color,
+            accent_color: parent.accent_color,
+            caret_color: parent.caret_color,
             border_spacing: parent.border_spacing,
             border_collapse: parent.border_collapse,
             caption_side: parent.caption_side,

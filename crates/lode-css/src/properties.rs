@@ -236,9 +236,12 @@ pub(crate) enum Prop {
     ScrollPaddingRight,
     ScrollPaddingBottom,
     ScrollPaddingLeft,
+    AccentColor,
+    CaretColor,
+    Appearance,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::ScrollPaddingLeft as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::Appearance as usize + 1;
 
 /// Every longhand, in declaration order (`ALL_PROPS[p as usize] == p`, checked by a test).
 pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
@@ -431,6 +434,9 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::ScrollPaddingRight,
     Prop::ScrollPaddingBottom,
     Prop::ScrollPaddingLeft,
+    Prop::AccentColor,
+    Prop::CaretColor,
+    Prop::Appearance,
 ];
 
 /// The `border-image` longhands.
@@ -560,6 +566,8 @@ impl Prop {
                 | Prop::TextEmphasisStyle
                 | Prop::TextEmphasisColor
                 | Prop::TextEmphasisPosition
+                | Prop::AccentColor
+                | Prop::CaretColor
         )
     }
 }
@@ -654,6 +662,8 @@ fn parse_size_lpa(toks: &[Token], max: bool) -> Option<Value> {
 pub(crate) enum Value {
     Display(Display),
     Color(ColorValue),
+    /// `accent-color` / `caret-color`: `None` is `auto`.
+    ColorAuto(Option<ColorValue>),
     Lpa(Lpa),
     /// `min-content`, `max-content`, `fit-content` or `fit-content(<length-percentage>)`.
     Size(SpecSize),
@@ -830,6 +840,8 @@ pub(crate) enum Value {
     ContainerType(crate::ContainerType),
     /// `container-name`: empty for `none`.
     ContainerName(Vec<Arc<str>>),
+    /// `appearance`.
+    Appearance(crate::Appearance),
 }
 
 /// Container names kept per element (`container-name: a b c ...`); a longer list is invalid.
@@ -994,6 +1006,28 @@ fn wrap_style(tok: &Token) -> Option<TextWrapStyle> {
         "balance" => Some(TextWrapStyle::Balance),
         _ => None,
     }
+}
+
+/// A legacy `<compat-auto>` keyword of `appearance`; all of them behave like `auto`.
+fn compat_appearance(k: &str) -> Option<crate::CompatAppearance> {
+    use crate::CompatAppearance::*;
+    Some(match k {
+        "searchfield" => Searchfield,
+        "textarea" => Textarea,
+        "push-button" => PushButton,
+        "square-button" => SquareButton,
+        "menulist-button" => MenulistButton,
+        "button" => Button,
+        "textfield" => Textfield,
+        "checkbox" => Checkbox,
+        "radio" => Radio,
+        "menulist" => Menulist,
+        "listbox" => Listbox,
+        "meter" => Meter,
+        "progress-bar" => ProgressBar,
+        "slider-horizontal" => SliderHorizontal,
+        _ => return None,
+    })
 }
 
 fn kw(tok: &Token) -> Option<String> {
@@ -1288,6 +1322,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "object-fit" => vec![Prop::ObjectFit],
         "object-position" => vec![Prop::ObjectPosition],
         "image-rendering" => vec![Prop::ImageRendering],
+        "accent-color" => vec![Prop::AccentColor],
+        "caret-color" => vec![Prop::CaretColor],
+        "appearance" => vec![Prop::Appearance],
         "container-type" => vec![Prop::ContainerType],
         "container-name" => vec![Prop::ContainerName],
         "container" => vec![Prop::ContainerName, Prop::ContainerType],
@@ -4828,6 +4865,25 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::TextOverflow, Value::TextOverflow(v));
+        }
+        "accent-color" | "caret-color" => {
+            // `auto` or one colour (`currentcolor` and a relative colour resolve against the
+            // element's own `color`).
+            let p = longhands_of(name)?[0];
+            let v = match toks {
+                [t] if kw(t).as_deref() == Some("auto") => None,
+                _ => Some(parse_single_color(toks)?),
+            };
+            spec(out, p, Value::ColorAuto(v));
+        }
+        "appearance" => {
+            // `base`, `base-select` and two keywords are not supported (invalid).
+            let v = match kw(one()?)?.as_str() {
+                "none" => crate::Appearance::None,
+                "auto" => crate::Appearance::Auto,
+                k => crate::Appearance::Compat(compat_appearance(k)?),
+            };
+            spec(out, Prop::Appearance, Value::Appearance(v));
         }
         "scrollbar-width" => {
             let v = match kw(one()?)?.as_str() {

@@ -741,6 +741,9 @@ const PROPS: &[&str] = &[
     "border-image-width",
     "border-image-outset",
     "border-image-repeat",
+    "accent-color",
+    "caret-color",
+    "appearance",
 ];
 const VALUES: &[&str] = &[
     "balance",
@@ -791,6 +794,8 @@ const VALUES: &[&str] = &[
     "wavy",
     "from-font",
     "none",
+    "button",
+    "menulist-button",
     "block",
     "inline",
     "inline-block",
