@@ -348,3 +348,116 @@ fn parser_scroll_carries_into_the_committed_page() {
         );
     });
 }
+
+fn sample(v: &mut View) -> Vec<String> {
+    v.pump(std::time::Instant::now());
+    messages(&v.drain_events())
+}
+
+#[test]
+fn resize_observer_samples_once_per_rendering_update() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>body{margin:0}div{width:50vw;height:20px;padding:2px;border:1px solid}</style><div></div>",
+        );
+        assert!(run(&mut v,r#"var div=document.querySelector('div'), ro=new ResizeObserver(([e],o)=>{
+          console.log([e.target===div,ro===o,e.contentRect.x,e.contentRect.width,e.borderBoxSize[0].inlineSize].join(','));
+          if(e.contentRect.width===200) div.style.width="25vw";
+        });ro.observe(div);ro.observe(div);__lodeLayoutObservers();"#).is_empty());
+        assert_eq!(sample(&mut v), ["true,true,2,200,206"]);
+        assert_eq!(sample(&mut v), ["true,true,2,100,106"]);
+        assert!(sample(&mut v).is_empty());
+        v.resize(ViewConfig {
+            width: 800,
+            height: 300,
+            scale_factor: 1.,
+        });
+        assert_eq!(sample(&mut v), ["true,true,2,200,206"]);
+        run(&mut v, "ro.unobserve(div);div.style.width='300px';");
+        assert!(sample(&mut v).is_empty());
+    })
+}
+
+#[test]
+fn intersections_follow_view_scrolling_clips_and_threshold_crossings() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>body{margin:0;height:1500px}div{position:absolute;top:320px;width:50px;height:100px}</style><div></div>",
+        );
+        assert_eq!(
+            one(
+                &mut v,
+                r#"var box=document.querySelector('div'), io=new IntersectionObserver(([e])=>{
+           console.log([e.isIntersecting,e.intersectionRatio,e.rootBounds.bottom].join(','));
+        },{rootMargin:'0px 0px 2.5%', threshold:[1,0.5,0]});
+        console.log(io.rootMargin+' '+io.thresholds.join(','));io.observe(box);"#
+            ),
+            "0px 0px 2.5% 0px 0,0.5,1"
+        );
+        assert_eq!(sample(&mut v), ["false,0,310"]);
+        for (y, expected) in [
+            (20, "true,0.1,310"),
+            (60, "true,0.5,310"),
+            (110, "true,1,310"),
+        ] {
+            run(&mut v, &format!("scrollTo(0,{y})"));
+            assert_eq!(sample(&mut v), [expected]);
+        }
+        run(&mut v, "scrollBy(0,30)");
+        assert!(sample(&mut v).is_empty());
+        assert_eq!(
+            one(
+                &mut v,
+                "io.disconnect();scrollTo(0,0);console.log(io.takeRecords().length)"
+            ),
+            "0"
+        );
+        assert!(sample(&mut v).is_empty());
+    });
+}
+
+#[test]
+fn explicit_intersection_root_and_observer_limits() {
+    big_stack(|| {
+        let (mut v, _) = load(SCROLL_PAGE);
+        assert!(run(&mut v,r#"target.style.width="100px";target.style.height="40px";target.style.marginTop="100px";
+           var io=new IntersectionObserver(([e])=>console.log(e.intersectionRatio),{root:port,threshold:[.5]});
+           io.observe(target);"#).is_empty());
+        assert_eq!(sample(&mut v), ["0"]);
+        run(&mut v, "port.scrollTop=40;");
+        assert_eq!(sample(&mut v), ["0.5"]);
+        assert_eq!(
+            run(
+                &mut v,
+                r#"io.disconnect();
+          for(const opts of [{threshold:-1},{rootMargin:'1em'},{root:{}}]){
+             try { new IntersectionObserver(()=>{},opts); }catch(e){console.log(e.name)}
+          }
+          try { for(let i=0;i<65;i++)new ResizeObserver(()=>{}).observe(target); }catch(e){console.log(e.name)}"#
+            ),
+            [
+                "RangeError",
+                "SyntaxError",
+                "TypeError",
+                "QuotaExceededError"
+            ]
+        );
+    })
+}
+
+#[test]
+fn observer_target_quota_recovers_after_disconnect() {
+    big_stack(|| {
+        let (mut v, _) = load(SCROLL_PAGE);
+        assert_eq!(
+            run(
+                &mut v,
+                r#"let a=new ResizeObserver(()=>{});let b=new IntersectionObserver(()=>{});
+            for(let i=0;i<256;i++)a.observe(document.createElement('span'));
+            try{b.observe(port)}catch(e){console.log(e.name)}
+            a.disconnect();b.observe(port);b.disconnect();console.log('done')"#
+            ),
+            ["QuotaExceededError", "done"]
+        );
+    })
+}

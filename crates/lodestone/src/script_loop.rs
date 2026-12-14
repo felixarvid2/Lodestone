@@ -262,7 +262,8 @@ impl crate::View {
                 }
             }
         }
-        if !viewport && changed.is_empty() {
+        let scrolled = viewport || !changed.is_empty();
+        if !scrolled && !host.el.as_ref().is_some_and(|el| el.js().observes_layout()) {
             return false;
         }
         self.run_in_page(|host, doc| {
@@ -282,7 +283,34 @@ impl crate::View {
                     );
                 }
             }
-        });
-        true
+            host.deliver_layout(doc) || scrolled
+        })
+        .unwrap_or(false)
+    }
+}
+
+impl ScriptHost {
+    fn deliver_layout(&mut self, doc: &mut Document) -> bool {
+        let Some(el) = self
+            .el
+            .as_mut()
+            .filter(|el| !el.is_poisoned() && el.js().observes_layout())
+        else {
+            return false;
+        };
+        let (result, reports) = {
+            let _lease = Lease::new(&self.cell, doc);
+            let result = el.js_mut().deliver_layout();
+            (result, el.js_mut().take_event_reports())
+        };
+        let poisoned = el.is_poisoned();
+        self.report_events(reports);
+        match result {
+            Ok(delivered) => delivered,
+            Err(error) => {
+                self.report_failure(error, poisoned, true);
+                true
+            }
+        }
     }
 }

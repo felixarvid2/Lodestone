@@ -63,7 +63,52 @@ fn scroll(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
     Ok(JsValue::undefined())
 }
 
+#[derive(Default)]
+struct Delivery {
+    active: std::cell::Cell<bool>,
+    ready: std::cell::Cell<bool>,
+}
+
+fn gate(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let d = ctx.get_data::<Delivery>().ok_or_else(illegal)?;
+    if let Some(active) = args.first().and_then(JsValue::as_boolean) {
+        d.active.set(active);
+        return Ok(JsValue::undefined());
+    }
+    Ok(d.ready.replace(false).into())
+}
+
+fn validate(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    this_element(args.first().ok_or_else(illegal)?)?;
+    Ok(JsValue::undefined())
+}
+
+impl crate::JsContext {
+    /// Whether a layout update has any observer targets to sample.
+    pub fn observes_layout(&self) -> bool {
+        self.ctx
+            .get_data::<Delivery>()
+            .is_some_and(|d| d.active.get())
+    }
+
+    /// The one-shot gate only opens after layout. The usual eval deadline
+    /// and microtask checkpoint cover all samples and callbacks together.
+    pub fn deliver_layout(&mut self) -> Result<bool, crate::JsError> {
+        if let Some(d) = self.ctx.get_data::<Delivery>().filter(|d| d.active.get()) {
+            d.ready.set(true);
+            let result = self.eval("__lodeLayoutObservers()");
+            if let Some(d) = self.ctx.get_data::<Delivery>() {
+                d.ready.set(false)
+            }
+            result.map(|v| matches!(v, crate::Value::Bool(true)))
+        } else {
+            Ok(false)
+        }
+    }
+}
+
 pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
+    ctx.insert_data(Delivery::default());
     let factory =
         Script::parse(Source::from_bytes(include_str!("geometry.js")), None, ctx)?.evaluate(ctx)?;
     let hooks = [metrics as Native, fragments, scroll].map(|f| {
@@ -75,5 +120,25 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
         .as_callable()
         .ok_or_else(illegal)?
         .call(&JsValue::undefined(), &hooks, ctx)?;
-    Ok(())
+    let factory = Script::parse(
+        Source::from_bytes(include_str!("layout_observers.js")),
+        None,
+        ctx,
+    )?
+    .evaluate(ctx)?;
+    let hooks = [metrics as Native, validate, gate].map(|f| {
+        NativeFunction::from_fn_ptr(f)
+            .to_js_function(ctx.realm())
+            .into()
+    });
+    let run =
+        factory
+            .as_callable()
+            .ok_or_else(illegal)?
+            .call(&JsValue::undefined(), &hooks, ctx)?;
+    ctx.register_global_property(
+        boa_engine::js_string!("__lodeLayoutObservers"),
+        run,
+        boa_engine::property::Attribute::empty(),
+    )
 }
