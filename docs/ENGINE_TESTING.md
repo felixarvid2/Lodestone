@@ -683,11 +683,11 @@ and then failed). Same callgrind command (`LODE_MEASURE_PASSES=4`, the 12 measur
 base commit 2c66c8e (59.6 million there for `measure_one_edit_in_a_nested_page`, not the
 70.96 million of the last entry; same command, this container): the nested page 59.6 to 57.5
 million instructions (minus 3.6 percent, from skipping that walk; nothing else on the page
-changes); `measure_one_edit_in_a_page_with_inline_elements` 899.5 to 251.1 million (minus 72
+changes); `measure_one_edit_in_a_page_with_inline_elements` 899.5 to 251.9 million (minus 72
 percent): blocks laid out over the 4 measured passes of each case 4008 to 48 (4006 to 46 for
-insert/remove). Of the 251 million, box generation is 112.5 million (`box_reuse` does not keep
+insert/remove). Of the 252 million, box generation is 112.5 million (`box_reuse` does not keep
 such text blocks yet), the conversion to parent-relative coordinates 29.2 million and the
-display list 34.6 million. `text_blocks_with_inline_elements_and_empty_blocks_are_reused_in_place`
+display list 35.4 million. `text_blocks_with_inline_elements_and_empty_blocks_are_reused_in_place`
 edits a section with such blocks (an `em`'s text and style, the `em` moved to the next
 paragraph with every text and style kept in order, text put into and taken out of the empty
 block and moved into it, an `em` that gets a background or a font feature list, loose text next
