@@ -787,9 +787,10 @@ opacity, the `Close` item or the check that no item is left over makes a test fa
 without these, kept as guards: the text item's `generated` and `first_line` and the `Open` item's
 `first_line` and marker checks (the keep-time filter rejects such items, and the take-time walk
 backs up the keep-time filter in turn), the `Open` item's node (every element's style is an
-allocation of its own), the HTML namespace (SVG elements that generate differently push items
-the walk does not expect) and the first-line context of an inline element (a sheet with
-`::first-line` rules restyles everything on every edit). The 21 demo pages, the hello
+allocation of its own), the HTML namespace (no test has a non-HTML inline element; an SVG
+`<use>` would generate its target's content, which the walk does not look at) and the
+first-line context of an inline element (a sheet with `::first-line` rules restyles everything
+on every edit). The 21 demo pages, the hello
 fixture and the 5 reftest pages render byte-identically (`--png` and `--full-page --png`);
 `lode-fuzz relayout --iterations 3000` passes for seeds 1, 2, 3, 7 and 11 (its documents have
 `span`, `b` and `em` in paragraphs, not nested, with the classes of its sheet), and with debug
