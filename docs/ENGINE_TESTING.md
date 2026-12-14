@@ -757,15 +757,15 @@ elements must be HTML `inline` elements that are not `<br>`, replaced elements, 
 costs a check of the 32 768 per box generation, and the walk stops at `MAX_DEPTH`; at most 64
 items per kept block. Builds with debug assertions generate every reused box again and compare
 the two field for field, so every differential test in debug also compares box trees. Same
-callgrind command (`LODE_MEASURE_PASSES=4`, the 12 measured passes), base commit 2c66c8e (the
-70.96 million of the last entry is 59.50 million there, after #204 and #206):
-`measure_one_edit_in_a_mixed_inline_page` 1 534.4 to 1 343.2 million instructions (minus 12.5
-percent), `build_root` 201.4 to 59.3 million, of which the walk (`Builder::reused`) is 38.8
-million; the rest is layout, which reuses no block of this page (`block_cache` takes plain text
-blocks only: 0 reused, 4008 laid out over the 4 passes of each case).
-`measure_one_edit_in_a_nested_page` 59.50 to 59.84 million (plus 0.6 percent; `build_root` 10.27
-to 10.46 million: the text items are now checked for their style's derivation and opacity at
-take time instead of at keep time, and the general walk replaced the text-only one).
+callgrind command (`LODE_MEASURE_PASSES=4`, the 12 measured passes), base: the previous entry's
+code: `measure_one_edit_in_a_page_with_inline_elements` 252.3 to 139.2 million instructions
+(minus 44.8 percent), box generation (`build_root`) 112.5 to 34.7 million, of which the walk
+(`Builder::reused`) is 24.8 million; `measure_one_edit_in_a_mixed_inline_page` (whose `code`
+has an inline box, so its paragraphs are still laid out again) 1 533.3 to 1 340.5
+million (minus 12.6 percent; `build_root` 201.3 to 60.4 million);
+`measure_one_edit_in_a_nested_page` 57.37 to 57.75 million (plus 0.7 percent; `build_root`
+10.27 to 10.46 million: the text items are now checked for their style's derivation and opacity
+at take time instead of at keep time, by the general walk that replaced the text-only one).
 `lode-layout/src/tests/box_reuse.rs` checks reuse counts and refusals (opacity and an inline box
 on an element without text of its own, an inline box that goes away, `::before`, `::after`,
 `inline-block`, `contents`, `<br>`, `<img>`, an empty element with its own font size that gets
@@ -792,7 +792,8 @@ the walk does not expect) and the first-line context of an inline element (a she
 `::first-line` rules restyles everything on every edit). The 21 demo pages, the hello
 fixture and the 5 reftest pages render byte-identically (`--png` and `--full-page --png`);
 `lode-fuzz relayout --iterations 3000` passes for seeds 1, 2, 3, 7 and 11 (its documents have
-`span`, `b` and `em` in paragraphs, not nested, with the classes of its sheet).
+`span`, `b` and `em` in paragraphs, not nested, with the classes of its sheet), and with debug
+assertions (the box comparison on) 300 to 400 iterations for seeds 1, 3 and 7.
 
 ## Commands
 
