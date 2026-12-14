@@ -279,6 +279,30 @@ pub fn fuzz_image_decode(data: &[u8]) {
                 .chunks_exact(4)
                 .all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3])
         );
+        // The image as stored (the `image-orientation: none` pixels) has the same invariant
+        // and its own size: the sides are only exchanged by a quarter turn.
+        let stored = img.stored();
+        assert_eq!(
+            stored.orientation(),
+            lode_image::ExifOrientation::NoTransforms
+        );
+        assert_eq!(
+            stored.byte_len(),
+            u64::from(stored.width()) * u64::from(stored.height()) * 4
+        );
+        assert_eq!(
+            stored.rgba().len() as u64,
+            u64::from(stored.width()) * u64::from(stored.height()) * 4
+        );
+        assert!(stored.width() <= limits.max_side && stored.height() <= limits.max_side);
+        assert!(u64::from(stored.width()) * u64::from(stored.height()) <= limits.max_pixels);
+        assert_eq!(stored.stored_size(), (stored.width(), stored.height()));
+        assert!(
+            stored
+                .rgba()
+                .chunks_exact(4)
+                .all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3])
+        );
     }
 }
 

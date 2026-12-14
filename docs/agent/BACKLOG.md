@@ -2193,8 +2193,15 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   values and `@supports`; 10 `tests/appearance.rs` tests and the fuzz declarations. Nothing reads
   them yet: the form controls keep their fixed accent blue and text-colour caret, and `appearance`
   changes no drawing; documented in README, ENGINE_ROADMAP and features.toml.
-- [ ] `image-orientation: from-image | none` for JPEG EXIF orientation in `lode-image` and `<img>`
+- [x] `image-orientation: from-image | none` for JPEG EXIF orientation in `lode-image` and `<img>`
   layout (rotated intrinsic size). Tests with small EXIF-rotated JPEGs built in the test.
+  Done: the property is parsed and inherited in `lode-css` (`from-image` initial, `none`; the
+  deprecated `<angle> || flip` forms invalid). `lode-image` records the EXIF orientation it
+  applies and `DecodedImage::stored`/`stored_size` give the image as stored; `<img>` layout picks
+  the stored pixels and size for `none` (kept once per image in `ImageEntry`), so the natural size
+  and the painted pixels are those of the file. Background images keep `from-image`. 4
+  `tests/image_orientation.rs` CSS tests, 2 `lode-layout` tests, 2 `lode-image` tests and an
+  end-to-end `tests/images.rs` test with a JPEG that carries an EXIF APP1 segment.
 
 ## CSS, layout and paint, part 16
 

@@ -477,3 +477,68 @@ fn out_of_flow_given_width_still_overrides_the_natural_one() {
     });
     assert_eq!(size_of(&b), (30.0, 20.0));
 }
+
+/// An `<img>` whose image is 4 x 2 as stored in the file and 2 x 4 upright (a quarter turn
+/// clockwise, EXIF orientation 6); `f` sets the style.
+fn exif_box(f: impl FnOnce(&mut ComputedStyle)) -> LayoutBox {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, Some(400.0));
+    let mut s = inline();
+    f(&mut s);
+    let img = d.el(p, "img", s);
+    let upright = DecodedImage::from_stored(
+        4,
+        2,
+        vec![255; 4 * 2 * 4],
+        lode_image::ExifOrientation::Rotate90,
+    )
+    .expect("image");
+    let mut images = ImageMap::new();
+    images.insert(img, crate::ImageEntry::loaded(Arc::new(upright), 1.0));
+    let t = layout_images(&d.doc, &d.styles, &FakeText, VIEWPORT, None, &images);
+    get_any(&t, img).clone()
+}
+
+#[test]
+fn image_orientation_none_uses_the_size_in_the_file() {
+    // `from-image` (the initial value) uses the upright image: 4 x 2 stored, 2 x 4 upright.
+    let b = exif_box(|s| s.image_orientation = lode_css::ImageOrientation::FromImage);
+    assert_eq!(size_of(&b), (2.0, 4.0));
+    let image = b.replaced.as_ref().unwrap().image.clone().unwrap();
+    assert_eq!((image.width(), image.height()), (2, 4));
+    // `none` uses the image as stored in the file, pixels included.
+    let b = exif_box(|s| s.image_orientation = lode_css::ImageOrientation::None);
+    assert_eq!(size_of(&b), (4.0, 2.0));
+    let image = b.replaced.as_ref().unwrap().image.clone().unwrap();
+    assert_eq!((image.width(), image.height()), (4, 2));
+    // A lone `width` takes the ratio of the chosen image: 2 for the stored 4 x 2 and 0.5
+    // for the upright 2 x 4.
+    let b = exif_box(|s| {
+        s.image_orientation = lode_css::ImageOrientation::None;
+        s.width = LPA::Px(8.0);
+    });
+    assert_eq!(size_of(&b), (8.0, 4.0));
+    let b = exif_box(|s| s.width = LPA::Px(8.0));
+    assert_eq!(size_of(&b), (8.0, 16.0));
+}
+
+#[test]
+fn the_stored_pixels_of_an_image_are_decoded_once() {
+    let upright = DecodedImage::from_stored(
+        4,
+        2,
+        vec![255; 4 * 2 * 4],
+        lode_image::ExifOrientation::Rotate90,
+    )
+    .expect("image");
+    let entry = crate::ImageEntry::loaded(Arc::new(upright), 1.0);
+    // `from-image` shares the image itself.
+    let a = entry.image_for(false).unwrap();
+    assert!(Arc::ptr_eq(&a, entry.image.as_ref().unwrap()));
+    // `none` decodes the stored pixels once and keeps them for the next layout.
+    let a = entry.image_for(true).unwrap();
+    let b = entry.image_for(true).unwrap();
+    assert!(Arc::ptr_eq(&a, &b));
+    assert_eq!((a.width(), a.height()), (4, 2));
+}

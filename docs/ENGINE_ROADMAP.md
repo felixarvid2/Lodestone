@@ -1278,8 +1278,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     no canvas, so there is no tainting to observe beyond the failure.
   - Every `<img src>` loads, also under `display: none` and with `loading="lazy"` (loading is
     synchronous, there is nothing to defer to).
-  - Not supported: `usemap`, EXIF-independent
-    `image-orientation` (the EXIF orientation is always applied), the size keywords (`min-content`
+  - `image-orientation: from-image | none` (inherited; CSS Images 3 §5.2): `from-image` (the
+    initial value) applies the EXIF orientation of the image and `none` shows it as stored, with
+    the pixels and the natural size of the file (a rotated intrinsic size); the deprecated
+    `<angle> || flip` forms are invalid. Only `<img>` reads it: a `background-image` always
+    applies the orientation.
+  - Not supported: `usemap`, the size keywords (`min-content`
     ...) on an image.
   - `<iframe>` (`lodestone::frames`, parts 1 to 3i, **Implemented, partial**): a replaced box
     (`ControlMark::Frame`, `display: inline` is atomic inline) with the natural size 300 x 150
@@ -2075,7 +2079,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 - Images (phase 6, M3.7 part 1): **Implemented** without a network. `lode-image` decodes PNG, JPEG,
   GIF (first frame) and WebP under limits (16384 px per side, 2^25 px, 16 MiB encoded, checked from
-  the header before allocating); `lodestone` loads `<img src>` from `data:` URLs and from `file:`
+  the header before allocating), applies the EXIF orientation of a JPEG (the initial
+  `image-orientation: from-image`) and keeps it, so `DecodedImage::stored` gives the pixels and
+  `stored_size` the size as stored for `image-orientation: none`; `lodestone` loads `<img src>` from `data:` URLs and from `file:`
   URLs next to a `file:` document (when file access is enabled), through `lode_net::policy`
   (destination `Image`), synchronously while the page is built, with a per-page resource map keyed by
   URL (one decode per URL) and page caps (1024 URLs, 128 MiB encoded, 512 MiB decoded). `http(s)`

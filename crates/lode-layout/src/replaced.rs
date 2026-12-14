@@ -10,7 +10,10 @@
 //!
 //! The natural size is the decoded size divided by the image's density (HTML §4.8.4.3: an image
 //! chosen from a `srcset` at `2x`, or by a width descriptor, has density 2 or width / source
-//! size; a plain `src` has density 1), in CSS px. No `image-resolution`. The `width` and `height` attributes are presentational hints that
+//! size; a plain `src` has density 1), in CSS px. The decoded size is that of the upright image
+//! (`image-orientation: from-image`, the initial value); with `image-orientation: none` the size
+//! and the pixels are those of the image as stored in the file, before its EXIF orientation
+//! (CSS Images 3 §5.2). No `image-resolution`. The `width` and `height` attributes are presentational hints that
 //! `lode-css` turns into `width`/`height` declarations below every author rule.
 //!
 //! Used content size ([`used_size`]), with W and H the CSS `width`/`height` (`auto` when a
@@ -43,6 +46,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 use lode_css::ComputedStyle;
 use lode_dom::NodeId;
@@ -64,6 +68,9 @@ pub struct ImageEntry {
     /// 1 for a plain `src`): the natural size is the pixel size divided by it. Used when it is
     /// finite and positive, clamped to [`MIN_DENSITY`, `MAX_DENSITY`]; otherwise it counts as 1.
     pub density: f32,
+    /// The pixels as stored in the file (EXIF orientation not applied), computed once when an
+    /// `<img>` asks for one (`image-orientation: none`).
+    stored: OnceLock<Arc<DecodedImage>>,
 }
 
 /// Longest alt text that is rendered, in characters; the rest is dropped.
@@ -79,6 +86,7 @@ impl ImageEntry {
         ImageEntry {
             image: Some(image),
             density,
+            stored: OnceLock::new(),
         }
     }
 
@@ -87,7 +95,23 @@ impl ImageEntry {
         ImageEntry {
             image: None,
             density: 1.0,
+            stored: OnceLock::new(),
         }
+    }
+
+    /// The image to show: the pixels as stored in the file when `stored` (an `<img>` with
+    /// `image-orientation: none`), else the upright pixels with the EXIF orientation applied
+    /// (`from-image`, the initial value). The stored pixels are computed from the upright ones
+    /// once and kept, so the next layout of an element with `none` does not allocate them
+    /// again. `None` while the image loads, or for a URL without an image.
+    pub(crate) fn image_for(&self, stored: bool) -> Option<Arc<DecodedImage>> {
+        let image = self.image.as_ref()?;
+        if !stored {
+            return Some(Arc::clone(image));
+        }
+        Some(Arc::clone(
+            self.stored.get_or_init(|| Arc::new(image.stored())),
+        ))
     }
 }
 

@@ -1342,6 +1342,19 @@ pub enum ImageRendering {
     CrispEdges,
 }
 
+/// `image-orientation` (CSS Images 3 §5.2): how an `<img>` honours the EXIF orientation of
+/// its image. Inherited. `from-image` (the initial value) applies the orientation in the file
+/// and `none` ignores it, so the image shows as stored and its natural size is that of the file
+/// (not the rotated one). The deprecated `<angle> || flip` forms are invalid: they apply to
+/// content images only and the engine never supported them. Only `<img>` reads it; a
+/// `background-image` always applies the orientation.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum ImageOrientation {
+    #[default]
+    FromImage,
+    None,
+}
+
 /// `pointer-events` (CSS UI 4 / SVG 2, HTML boxes only): `none` makes the element and its
 /// painted fragments transparent to hit testing and pointer input; the pointer reaches whatever
 /// is painted below. Inherited, so a descendant can switch back to `auto`. The other SVG keywords
@@ -2599,6 +2612,9 @@ pub struct ComputedStyle {
     pub object_position: GradientPoint,
     /// `image-rendering` (inherited).
     pub image_rendering: ImageRendering,
+    /// `image-orientation` (inherited): whether an `<img>` applies the EXIF orientation of
+    /// its image.
+    pub image_orientation: ImageOrientation,
     /// `aspect-ratio` (CSS Box Sizing 4 §7) as width / height, `None` for `auto` and for the
     /// degenerate `0 / 0` (not inherited). `auto && <ratio>` is stored as `<ratio>` and
     /// [`Self::aspect_ratio_auto`].
@@ -2811,6 +2827,7 @@ impl Default for ComputedStyle {
             object_fit: ObjectFit::Fill,
             object_position: GradientPoint::CENTER,
             image_rendering: ImageRendering::Auto,
+            image_orientation: ImageOrientation::FromImage,
             content: None,
             counter_reset: Vec::new(),
             counter_increment: Vec::new(),
@@ -2923,6 +2940,7 @@ impl ComputedStyle {
             text_wrap_style: parent.text_wrap_style,
             visibility: parent.visibility,
             image_rendering: parent.image_rendering,
+            image_orientation: parent.image_orientation,
             pointer_events: parent.pointer_events,
             cursor: parent.cursor,
             user_select: parent.user_select,

@@ -147,7 +147,9 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   the controls yet (the accent parts stay blue, the caret uses the text colour, and `appearance`
   changes no drawing).
 - Subresources: `<img>` images (PNG, JPEG, GIF first frame, WebP) load from `data:` URLs and, next to a
-  `file:` document, from `file:` URLs, and are decoded under size limits; `http(s)` images load
+  `file:` document, from `file:` URLs, and are decoded under size limits with their EXIF
+  orientation applied (`image-orientation: from-image`, the initial value; `none` on an `<img>`
+  shows the pixels and the natural size as stored in the file); `http(s)` images load
   asynchronously through the embedder `Fetcher` on the worker pool (broken until they arrive), `<link rel=stylesheet>` and `@import` load from `data:`, `file:` and an embedder
   `Fetcher` (on the worker pool in deferred mode: the first paint waits at most 2 s for the sheets pending at the build, later arrivals restyle the page; inline with a 2 s budget in the default immediate mode), and a broken image shows its `alt` text (no
   broken-image icon). `<base href>` is honoured for links, images and sheets, and `url()` in a sheet is relative to the sheet. `srcset`, `sizes` and `<picture>` choose the source (re-chosen on resize and zoom). Not supported: animated GIFs

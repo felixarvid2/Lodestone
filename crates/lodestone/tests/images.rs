@@ -4,6 +4,8 @@
 
 use std::path::PathBuf;
 
+use image::codecs::jpeg::JpegEncoder;
+use image::{ExtendedColorType, ImageEncoder, Rgb};
 use lodestone::{AllowAll, Engine, EngineConfig, Frame, Url, View, ViewConfig};
 
 fn view_with(config: EngineConfig, w: u32, h: u32) -> (Engine, View) {
@@ -83,6 +85,40 @@ fn base64(data: &[u8]) -> String {
 
 fn data_url(png: &[u8]) -> String {
     format!("data:image/png;base64,{}", base64(png))
+}
+
+/// A JPEG of `w` x `h` where `color(x, y)` gives each stored pixel, with an EXIF APP1
+/// segment that names `orientation` (an EXIF value, 1 to 8) after the SOI marker.
+fn jpeg_exif(w: u32, h: u32, color: impl Fn(u32, u32) -> [u8; 4], orientation: u8) -> String {
+    let img = image::RgbImage::from_fn(w, h, |x, y| {
+        let [r, g, b, _] = color(x, y);
+        Rgb([r, g, b])
+    });
+    let mut out = Vec::new();
+    JpegEncoder::new_with_quality(&mut out, 100)
+        .write_image(&img, w, h, ExtendedColorType::Rgb8)
+        .unwrap();
+    // A little-endian TIFF header with IFD0 at offset 8 and one entry: the orientation
+    // tag (0x0112, SHORT, one value), then a zero next-IFD offset.
+    let mut tiff = Vec::new();
+    tiff.extend_from_slice(b"II*\0");
+    tiff.extend_from_slice(&8u32.to_le_bytes());
+    tiff.extend_from_slice(&1u16.to_le_bytes());
+    tiff.extend_from_slice(&0x0112u16.to_le_bytes());
+    tiff.extend_from_slice(&3u16.to_le_bytes());
+    tiff.extend_from_slice(&1u32.to_le_bytes());
+    tiff.extend_from_slice(&u16::from(orientation).to_le_bytes());
+    tiff.extend_from_slice(&[0, 0]);
+    tiff.extend_from_slice(&0u32.to_le_bytes());
+    let mut app1 = vec![0xFF, 0xE1];
+    app1.extend_from_slice(&((2 + 6 + tiff.len()) as u16).to_be_bytes());
+    app1.extend_from_slice(b"Exif\0\0");
+    app1.extend_from_slice(&tiff);
+    let mut whole = Vec::with_capacity(out.len() + app1.len());
+    whole.extend_from_slice(&out[..2]);
+    whole.extend_from_slice(&app1);
+    whole.extend_from_slice(&out[2..]);
+    format!("data:image/jpeg;base64,{}", base64(&whole))
 }
 
 const RESET: &str = "<!DOCTYPE html><style>body{margin:0;background:#fff}</style>";
@@ -892,4 +928,30 @@ fn a_mutated_page_looks_like_the_loaded_one() {
         d.append_child(b, img);
     });
     assert_eq!(v.render(), want);
+}
+
+#[test]
+fn image_orientation_none_shows_the_image_as_stored() {
+    // 20 x 10 as stored, left half red and right half blue; EXIF orientation 6 turns it a
+    // quarter clockwise into 10 x 20 with red on top.
+    let src = jpeg_exif(20, 10, |x, _| if x < 10 { RED } else { BLUE }, 6);
+    // `from-image` (the initial value) applies the orientation: a 10 x 20 box on the page.
+    let (_engine, f) = render_html(&format!("<img src=\"{src}\">"), 40, 40);
+    assert!(near(px(&f, 4, 4), RED, 24), "{:?}", px(&f, 4, 4));
+    assert!(near(px(&f, 4, 15), BLUE, 24), "{:?}", px(&f, 4, 15));
+    // Right of the 10 px wide upright box is the page.
+    assert_px(&f, 15, 4, WHITE);
+    // `none`: the 20 x 10 image as stored, left red and right blue, sitting on the line's
+    // baseline (its bottom at 15, so rows 5 to 14).
+    let (view, f) = render_html(
+        &format!("<style>img{{image-orientation:none}}</style><img src=\"{src}\">"),
+        40,
+        40,
+    );
+    assert!(near(px(&f, 4, 9), RED, 24), "{:?}", px(&f, 4, 9));
+    assert!(near(px(&f, 15, 9), BLUE, 24), "{:?}", px(&f, 15, 9));
+    // Above and below the 10 px tall stored box is the page.
+    assert_px(&f, 4, 3, WHITE);
+    assert_px(&f, 4, 16, WHITE);
+    assert_eq!(view.image_stats().decoded, 1);
 }

@@ -228,3 +228,140 @@ fn from_premultiplied_checks_the_length() {
     assert!(DecodedImage::from_premultiplied(2, 2, vec![0; 15]).is_none());
     assert!(DecodedImage::from_premultiplied(0, 2, vec![]).is_none());
 }
+
+/// The JPEG encoding of `img`, with no EXIF segment.
+fn jpeg(img: &RgbaImage) -> Vec<u8> {
+    let rgb = image::DynamicImage::ImageRgba8(img.clone()).to_rgb8();
+    let mut out = Vec::new();
+    JpegEncoder::new_with_quality(&mut out, 100)
+        .write_image(&rgb, rgb.width(), rgb.height(), ExtendedColorType::Rgb8)
+        .unwrap();
+    out
+}
+
+/// `jpeg`-encoded `img` with an EXIF APP1 segment that names `orientation` (an EXIF value, 1
+/// to 8), inserted after the SOI marker as a camera writes it.
+fn jpeg_with_exif(img: &RgbaImage, orientation: u8) -> Vec<u8> {
+    let out = jpeg(img);
+    // A little-endian TIFF header with IFD0 at offset 8 and one entry: the orientation tag
+    // (0x0112, SHORT, one value), then a zero next-IFD offset.
+    let mut tiff = Vec::new();
+    tiff.extend_from_slice(b"II*\0");
+    tiff.extend_from_slice(&8u32.to_le_bytes());
+    tiff.extend_from_slice(&1u16.to_le_bytes());
+    tiff.extend_from_slice(&0x0112u16.to_le_bytes());
+    tiff.extend_from_slice(&3u16.to_le_bytes());
+    tiff.extend_from_slice(&1u32.to_le_bytes());
+    tiff.extend_from_slice(&u16::from(orientation).to_le_bytes());
+    tiff.extend_from_slice(&[0, 0]);
+    tiff.extend_from_slice(&0u32.to_le_bytes());
+    let mut app1 = vec![0xFF, 0xE1];
+    app1.extend_from_slice(&((2 + 6 + tiff.len()) as u16).to_be_bytes());
+    app1.extend_from_slice(b"Exif\0\0");
+    app1.extend_from_slice(&tiff);
+    let mut whole = Vec::with_capacity(out.len() + app1.len());
+    whole.extend_from_slice(&out[..2]);
+    whole.extend_from_slice(&app1);
+    whole.extend_from_slice(&out[2..]);
+    whole
+}
+
+/// A 4 x 2 image whose left half is red and right half blue, so a rotated one is telling.
+fn halves() -> RgbaImage {
+    RgbaImage::from_fn(4, 2, |x, _| {
+        if x < 2 {
+            Rgba([255, 0, 0, 255])
+        } else {
+            Rgba([0, 0, 255, 255])
+        }
+    })
+}
+
+#[test]
+fn jpeg_exif_orientation_is_applied_by_default() {
+    let raw = halves();
+    let stored = decode(&jpeg(&raw), &ImageLimits::DEFAULT).unwrap();
+    let upright = decode(&jpeg_with_exif(&raw, 6), &ImageLimits::DEFAULT).unwrap();
+    // EXIF 6 is a quarter turn clockwise: the sides swap.
+    assert_eq!((upright.width(), upright.height()), (2, 4));
+    assert_eq!(
+        upright.orientation(),
+        image::metadata::Orientation::Rotate90
+    );
+    assert_eq!(upright.stored_size(), (4, 2));
+    // The top-right of the stored image is the top-left of the upright one.
+    assert_eq!(pixel(&upright, 0, 0), pixel(&stored, 0, 0));
+    assert_eq!(pixel(&upright, 0, 3), pixel(&stored, 3, 0));
+    // `stored` gives the image as encoded, exactly the decode without an EXIF segment.
+    let as_stored = upright.stored();
+    assert_eq!((as_stored.width(), as_stored.height()), (4, 2));
+    assert_eq!(as_stored.rgba(), stored.rgba());
+    assert_eq!(
+        as_stored.orientation(),
+        image::metadata::Orientation::NoTransforms
+    );
+}
+
+#[test]
+fn stored_undoes_every_exif_orientation() {
+    let raw = halves();
+    let plain = decode(&jpeg(&raw), &ImageLimits::DEFAULT).unwrap();
+    for exif in 2..=8u8 {
+        let upright = decode(&jpeg_with_exif(&raw, exif), &ImageLimits::DEFAULT).unwrap();
+        let expected = image::metadata::Orientation::from_exif(exif).unwrap();
+        assert_eq!(upright.orientation(), expected, "EXIF {exif}");
+        let stored = upright.stored();
+        assert_eq!(stored.stored_size(), (4, 2), "EXIF {exif}");
+        assert_eq!(stored.rgba(), plain.rgba(), "EXIF {exif}");
+        // The upright size swaps the sides exactly for the quarter turns.
+        let swaps = matches!(
+            expected,
+            image::metadata::Orientation::Rotate90
+                | image::metadata::Orientation::Rotate90FlipH
+                | image::metadata::Orientation::Rotate270
+                | image::metadata::Orientation::Rotate270FlipH
+        );
+        let upright_size = (upright.width(), upright.height());
+        assert_eq!(
+            upright_size,
+            if swaps { (2, 4) } else { (4, 2) },
+            "EXIF {exif}"
+        );
+    }
+}
+
+#[test]
+fn from_stored_applies_the_orientation() {
+    use image::metadata::Orientation;
+    let raw = vec![
+        10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255,
+    ];
+    let upright = DecodedImage::from_stored(4, 1, raw.clone(), Orientation::Rotate90).unwrap();
+    assert_eq!((upright.width(), upright.height()), (1, 4));
+    assert_eq!(upright.orientation(), Orientation::Rotate90);
+    assert_eq!(upright.stored_size(), (4, 1));
+    assert_eq!(upright.rgba(), raw);
+    // The identity keeps the pixels and reports itself.
+    let plain = DecodedImage::from_stored(4, 1, raw.clone(), Orientation::NoTransforms).unwrap();
+    assert_eq!(plain.rgba(), raw);
+    assert_eq!(plain.stored().rgba(), raw);
+    // A buffer that does not match its size is refused, for every orientation.
+    for o in [
+        Orientation::NoTransforms,
+        Orientation::Rotate90,
+        Orientation::Rotate180,
+        Orientation::Rotate270,
+        Orientation::FlipHorizontal,
+        Orientation::FlipVertical,
+        Orientation::Rotate90FlipH,
+        Orientation::Rotate270FlipH,
+    ] {
+        assert!(
+            DecodedImage::from_stored(3, 2, raw.clone(), o).is_none(),
+            "{o:?}"
+        );
+        let img = DecodedImage::from_stored(1, 4, raw.clone(), o).unwrap();
+        assert_eq!(img.stored_size(), (1, 4), "{o:?}");
+        assert_eq!(img.stored().rgba(), raw, "{o:?}");
+    }
+}

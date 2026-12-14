@@ -463,6 +463,10 @@ impl Builder<'_> {
             {
                 return self.alt_box(kind, el, style, alt);
             }
+            // `image-orientation: none` shows the image as stored in the file (and sizes
+            // it so); the initial `from-image` applies its EXIF orientation (CSS Images 3
+            // §5.2). Only an `<img>` has an entry here: a form control has no image.
+            let stored = style.image_orientation == lode_css::ImageOrientation::None;
             return BoxNode {
                 kind,
                 node: Some(el),
@@ -470,7 +474,7 @@ impl Builder<'_> {
                 style: boxed_clone(style),
                 content: BoxContent::Blocks(Vec::new()),
                 extra: Some(Box::new(BoxExtra::Replaced(ReplacedContent {
-                    image: entry.and_then(|e| e.image.clone()),
+                    image: entry.and_then(|e| e.image_for(stored)),
                     control: mark,
                     density: entry.map_or(1.0, |e| crate::replaced::sane_density(e.density)),
                 }))),

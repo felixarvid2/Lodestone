@@ -27,3 +27,4 @@ unicode-segmentation.workspace = true
 
 [dev-dependencies]
 png.workspace = true
+image.workspace = true
