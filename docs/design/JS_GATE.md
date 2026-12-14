@@ -486,6 +486,23 @@ between promise jobs. A runaway module ends scripting for the page. The import j
 they are polled, so they share the capped microtask FIFO; nothing waits on the network inside
 the engine.
 
+### Encoding, URLs and console output
+
+Standalone and page contexts expose `atob` and `btoa` for byte strings, `TextEncoder`
+(UTF-8 including `encodeInto`), and streaming `TextDecoder` for the HTML encodings other
+than replacement. The decoder accepts buffers and views, respects offsets and supports
+`fatal` and `ignoreBOM`. `URL` uses the URL crate's web setters. Its `searchParams`
+object stays live across changes to `search` and `href`. `URLSearchParams` preserves
+duplicates and sorts stably by UTF-16 name. `structuredClone` shares the history and
+message graph copier for plain primitives, arrays and objects, including cycles. Functions,
+accessors, symbols, BigInt, host objects and transfers are outside this subset.
+
+The optional console implements `log`, `info`, `warn`, `error`, `debug`, `assert`,
+`count`, `countReset`, `time`, `timeEnd`, `group`, `groupCollapsed` and `groupEnd`.
+The text sink consumes `%c` without styling, handles `%s %d %i %f %o %O` and `%%`,
+and indents groups. Object previews are shallow. The sink receives the same `ViewEvent`
+levels as before. See `tests/web_globals.rs`, `src/console.rs` and the View scripting tests.
+
 ### What does not exist
 
 XHTML documents, synchronous cross-frame access (`contentDocument`, another window's
@@ -498,9 +515,7 @@ events, `DocumentFragment` and `template.content`, `Attr` and `attributes`,
 `matches`, `closest`, `id` / `className` / `classList`, `element.style`
 (writes through the CSSOM; `getComputedStyle` is read-only and exists, see below), `offsetWidth` and the other geometry properties, `getClientRects`,
 `document.title`, named access on collections, `Object.keys` on collections,
-string timer handlers (they throw), `rejectionhandled` / `unhandledrejection` events, a full
-`console` (only `log`, `info`, `warn`, `error`, `debug`, without format
-specifiers), and any process or sandbox boundary. `features.toml`
+string timer handlers (they throw), `rejectionhandled` / `unhandledrejection` events, a full developer console, and any process or sandbox boundary. `features.toml`
 lists JavaScript as "partial" (classic scripts behind an engine flag, off by default).
 
 ## Reproduce

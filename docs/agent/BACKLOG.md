@@ -2477,10 +2477,10 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
   `buttons`, modifier keys), `PointerEvent` basics, `KeyboardEvent` (`key`, `code`, `repeat`,
   modifiers, `isComposing`), `FocusEvent` with `relatedTarget`, `focusin`/`focusout`, `dblclick`,
   `contextmenu`, `wheel`, and `event.composedPath()`. Tests that View input produces the values.
-- [ ] (claimed: claude) (after: js-core) `console` methods (`log`, `info`, `warn`, `error`, `debug`, `assert`, `count`,
+- [x] (after: js-core) `console` methods (`log`, `info`, `warn`, `error`, `debug`, `assert`, `count`,
   `countReset`, `time`/`timeEnd`, `group`/`groupEnd`) with `%s %d %i %f %o %c` formatting and a cap on
   message length, reported through the `ViewEvent` from part 17. Tests.
-- [ ] (claimed: claude) (after: js-core) Encoding and URL globals: `atob`/`btoa` (`InvalidCharacterError`),
+- [x] (after: js-core) Encoding and URL globals: `atob`/`btoa` (`InvalidCharacterError`),
   `TextEncoder`/`TextDecoder` (UTF-8, and the legacy encodings `lode-html` already decodes),
   `URL` and `URLSearchParams` over the `url` crate (with `URL.canParse`), and `structuredClone` for
   plain data (no transfer). Tests including the spec's edge cases.

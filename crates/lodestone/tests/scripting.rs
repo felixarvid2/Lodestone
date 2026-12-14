@@ -849,3 +849,29 @@ fn core_dom_bindings_change_the_painted_page() {
         assert!(!is(&f, 25, 25, RED));
     });
 }
+
+#[test]
+fn web_globals_and_formatted_console_reach_the_host() {
+    big_stack(|| {
+        let (_, events) = load(
+            true,
+            r#"<script>
+            const u=new URL('/?s=ok','https://a.test');
+            console.group('status');
+            console.info('%s %d %c%s', new TextDecoder().decode(new TextEncoder().encode(u.searchParams.get('s'))),
+                structuredClone({n:3}).n, 'color:red', atob(btoa('!')));
+            console.groupEnd();
+            console.assert(false,'missing %i', 4.25);
+        </script>"#,
+        );
+        assert!(errors(&events).is_empty());
+        assert_eq!(
+            console(&events),
+            [
+                (ConsoleLevel::Log, "status".into()),
+                (ConsoleLevel::Info, "  ok 3 !".into()),
+                (ConsoleLevel::Error, "Assertion failed: missing 4".into())
+            ]
+        );
+    });
+}

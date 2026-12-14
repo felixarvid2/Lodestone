@@ -234,6 +234,7 @@ impl JsContext {
         micro: Option<Rc<event_loop::Microtasks>>,
         modules: Rc<modules::WebModuleLoader>,
     ) -> Self {
+        dom::web::install(&mut ctx).expect("installing the web globals on a fresh context");
         let rt = ctx.runtime_limits_mut();
         rt.set_loop_iteration_limit(limits.loop_iteration_limit);
         rt.set_recursion_limit(limits.recursion_limit);
