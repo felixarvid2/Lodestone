@@ -974,3 +974,31 @@ fn xhr_cannot_follow_a_redirect_blocked_by_connect_src() {
         assert_eq!(mock.calls().len(), 2);
     });
 }
+
+#[test]
+fn response_blob_preserves_exposed_type_and_binary_data() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        mock.respond(
+            "https://a.test/bin",
+            200,
+            &[("Content-Type", "application/octet-stream")],
+            &[255, 0, 254],
+        );
+        let result = run(
+            &mut v,
+            r#"
+            (async()=>{
+                const r=await fetch("/bin"), b=await r.blob();
+                let denied;
+                try{new Request("/bin",{method:"POST",body:b})}catch(e){denied=e.name}
+                console.log(b.type,b.size,(await b.bytes()).join("/"),r.bodyUsed,denied);
+            })().catch(e=>console.log(e.name,e.message));
+        "#,
+        );
+        assert_eq!(
+            result,
+            ["application/octet-stream 3 255/0/254 true TypeError"]
+        );
+    });
+}

@@ -631,6 +631,15 @@ UTF-16 units. The scalar string representation replaces isolated surrogates.
 The single script selection is independent of the View's painted user selection.
 Script selections are not painted.
 
+### Binary files
+
+`Blob` and `File` copy input bytes and return fresh output buffers. Each
+object can contain 1 MiB from up to 4096 parts. Slices count toward the
+16 MiB per-context total until collection. `FileReader` completes at a
+microtask checkpoint with one progress sample per successful buffered read.
+`Response.blob()` uses only the bytes and Content-Type visible to Fetch.
+Binary uploads and object URLs await the core support tracked in part 17.
+
 ### What does not exist
 
 XHTML documents, synchronous cross-frame access (`contentDocument`, another window's

@@ -2688,7 +2688,7 @@ where the incremental layout work is going on.
   another origin without CORS must throw `SecurityError`; if the loader does not record that, add a
   `(claude session)` task and expose no rules for such sheets until it does. Tests through
   `lodestone`, including a pixel test after `insertRule`.
-- [ ] (claimed: claude) `Blob`, `File` and `FileReader`: constructors from strings, `ArrayBuffer`s,
+- [x] (claimed: claude) `Blob`, `File` and `FileReader`: constructors from strings, `ArrayBuffer`s,
   typed arrays and other blobs (`type`, `endings`), `size`, `type`, `slice`, `text()`,
   `arrayBuffer()` and `bytes()`; `File` with `name` and `lastModified`; `FileReader`
   (`readAsText` through the existing `TextDecoder`, `readAsArrayBuffer`, `readAsDataURL`, `abort`,

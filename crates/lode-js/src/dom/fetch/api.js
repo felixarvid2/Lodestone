@@ -15,7 +15,7 @@
     const uuid = crypto.randomUUID.bind(crypto);
     const encode = TextEncoder.prototype.encode.bind(new TextEncoder());
     const Decoder = TextDecoder, decode = bind(Decoder.prototype.decode), Bytes = Uint8Array;
-    const Params = URLSearchParams, params = bind(Params.prototype.toString);
+    const BlobCtor = Blob, Params = URLSearchParams, params = bind(Params.prototype.toString);
     const checkAbort = bind(AbortSignal.prototype.throwIfAborted);
     const headerData = new WeakMap(), formData = new WeakMap(), requests = new WeakMap(), responses = new WeakMap();
     const required = (store, obj) => {
@@ -271,6 +271,7 @@
         const fields=init.headers;
         const h=new Headers(fields===undefined ? previous?.headers : fields);
         const item=init.body;
+        if (item instanceof BlobCtor) throw new Type('Binary uploads are not supported');
         const body=item==null ? previous?.body ?? null : extract(item,h);
         const options={method:init.method,mode:init.mode,credentials:init.credentials,
             signal:init.signal,headers:get(headerData,h).list,body};
@@ -390,6 +391,10 @@
         const methods={
             async text(){return readText(required(store,this))},
             async json(){return parse(readText(required(store,this)))},
+            async blob(){
+                const s=required(store,this);
+                return new BlobCtor([consume(s)],{type:find(s.headers,"content-type")??""});
+            },
             async arrayBuffer(){return copyBuffer(consume(required(store,this)),0)}
         };
         for (const key of keys(methods))

@@ -1,4 +1,10 @@
 //! Document-independent globals, also installed in a standalone JS context.
+mod blob;
+
+pub(super) fn data_url(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let b = encoding::bytes(args.first().ok_or_else(illegal)?, ctx)?;
+    Ok(JsString::from(BASE64_STANDARD.encode(b)).into())
+}
 mod crypto;
 mod encoding;
 mod url;
@@ -129,5 +135,6 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     }
     crypto::install(ctx)?;
     encoding::install(ctx)?;
-    url::install(ctx)
+    url::install(ctx)?;
+    blob::install(ctx)
 }

@@ -7,6 +7,7 @@ fn check(src: &'static str) {
         c.attach_document(Rc::new(RefCell::new(d))).unwrap();
         let prelude="const d=document, m=d.querySelector('main'),a=m.firstChild,b=m.lastChild; function ok(v,k){if(!v)throw Error(k)} function throws(name,fn){try{fn()}catch(e){if(e.name===name)return;throw e;}throw Error('missing '+name)}";
         assert_eq!(c.eval(&format!("{prelude}\n{src}\ntrue")),Ok(Value::Bool(true)));
+        assert_eq!(c.eval("globalThis.asyncResult ?? true"),Ok(Value::Bool(true)));
     }).unwrap().join().unwrap();
 }
 
@@ -102,5 +103,41 @@ fn cssom_rule_boundaries_and_errors() {
     throws("SyntaxError",()=>s.insertRule("a{}b{}"));
     throws("IndexSizeError",()=>s.deleteRule(3));
     throws("QuotaExceededError",()=>s.replaceSync("x".repeat(262145)));"###,
+    );
+}
+
+#[test]
+fn blob_file_and_reader() {
+    check(
+        r###"
+    const src=new Uint8Array([5,65,66,8]);
+    const f=new File([src.subarray(1,3),new Blob(["é"]),"\r\nz"],"f",{type:"TEXT/PLAIN",endings:"native",lastModified:81});
+    src.fill(0);ok(f.name==="f"&&f.type==="text/plain"&&f.size===6&&f.lastModified===81,"file");
+    const r=new FileReader(),log=[];
+    for (const t of ["loadstart","progress","load","loadend","abort"])
+        r.addEventListener(t,e=>log.push(e.type));
+    r.readAsArrayBuffer(f);r.abort();
+    r.onload=()=>log.push(r.result);
+    r.readAsDataURL(f.slice(0,2,"TEXT/PLAIN"));
+    throws("InvalidStateError",()=>r.readAsText(f));
+    globalThis.asyncResult=false;
+    (async()=>{
+        const bytes=await f.bytes();bytes.fill(0);
+        const t=await f.text(), z=await f.slice(-1).arrayBuffer();
+        globalThis.asyncResult=[log.join(),t,new Uint8Array(z)[0],r.readyState].join("|");
+        if(asyncResult==="abort,loadend,loadstart,progress,load,data:text/plain;base64,QUI=,loadend|ABé\nz|122|2")
+            globalThis.asyncResult=true;
+    })().catch(e=>globalThis.asyncResult=e.message);"###,
+    );
+}
+
+#[test]
+fn blob_budget_limits() {
+    check(
+        r###"
+    const block=new ArrayBuffer(1048576);
+    throws("QuotaExceededError",()=>new Blob([block,"a"]));
+    const hold=[];for(let i=0;i<16;i++)hold.push(new Blob([block]));
+    throws("QuotaExceededError",()=>new Blob(["a"]));"###,
     );
 }
