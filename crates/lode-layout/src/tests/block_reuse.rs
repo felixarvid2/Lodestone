@@ -1278,3 +1278,58 @@ fn atomic_inline_keys_hold_whether_lines_wrap_around_them() {
     assert_eq!(first_line(&d), 0);
     let _ = section;
 }
+
+#[test]
+fn atomic_inline_keys_hold_the_image_and_entries_charge_its_pixels() {
+    use std::sync::Arc;
+    let image = |w: u32, h: u32| {
+        Arc::new(
+            lode_image::DecodedImage::from_premultiplied(w, h, vec![255; (w * h * 4) as usize])
+                .expect("image"),
+        )
+    };
+    // `body > (section > p > (text, img), p)`: the image has no size of its own, so its natural
+    // size sizes it.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let section = d.el(body, "section", block());
+    let p = d.el(section, "p", block());
+    d.text(p, "a picture ");
+    let img = d.el(p, "img", inline());
+    let other = d.el(body, "p", block());
+    let other_text = d.text(other, "other");
+    let cache = LayoutCache::with_block_reuse();
+    let mut images = crate::ImageMap::new();
+    let pass = |d: &mut Doc, images: &crate::ImageMap, i: usize| {
+        d.doc.set_text(other_text, ["other", "x"][i % 2]);
+        let before = cache.reused_containers();
+        let size = crate::Size {
+            width: 200.,
+            height: 600.,
+        };
+        let actual = crate::layout_images(&d.doc, &d.styles, &FakeText, size, Some(&cache), images);
+        let expected = crate::layout_images(&d.doc, &d.styles, &FakeText, size, None, images);
+        assert!(actual == expected, "layout differs after pass {i}");
+        cache.reused_containers() - before
+    };
+    let twice = |d: &mut Doc, images: &crate::ImageMap| [pass(d, images, 0), pass(d, images, 1)];
+    twice(&mut d, &images);
+    assert_eq!(twice(&mut d, &images), [1, 1]);
+    // The image loads, then another one of another size takes its place, then one of the same
+    // size, then the same one at another density.
+    for (w, h, density) in [(10, 10, 1.), (24, 6, 1.), (24, 6, 1.), (24, 6, 2.)] {
+        let shown = match images.get(&img).and_then(|e| e.image.clone()) {
+            Some(i) if (i.width(), i.height()) == (w, h) && density != 1. => i,
+            _ => image(w, h),
+        };
+        images.insert(img, crate::ImageEntry::loaded(shown, density));
+        assert_eq!(twice(&mut d, &images), [0, 1], "{w}x{h} at {density}");
+    }
+    // An image whose pixels alone take more than the cache may hold: the section is laid out on
+    // every pass.
+    images.insert(img, crate::ImageEntry::loaded(image(2100, 2100), 1.));
+    assert_eq!(twice(&mut d, &images), [0, 0]);
+    images.insert(img, crate::ImageEntry::loaded(image(20, 20), 1.));
+    assert_eq!(twice(&mut d, &images), [0, 1]);
+    let _ = section;
+}
