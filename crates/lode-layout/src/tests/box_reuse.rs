@@ -25,14 +25,15 @@ fn background() -> ComputedStyle {
     with(|s| s.background_color = Color::rgb(200, 200, 200))
 }
 
-/// A body of two paragraphs `text <em><b>b</b></em> <code><i>code</i></code> text`, where `code`
-/// has a background (an inline box of its own) and `em`, `b` and `i` have none: (body, the
-/// paragraphs, the `em`, `b` and `code` of the first). `em` and `code` have no text children, so
-/// what they generate is checked through their own styles only.
-fn two_paragraphs(d: &mut Doc) -> (NodeId, [NodeId; 2], [NodeId; 3]) {
+/// A body of two paragraphs `text <em><b>b</b></em> <code><i>code</i></code> text <u><span>
+/// </span></u>`, where `code` and the empty `span` have a background (an inline box of their own)
+/// and `em`, `b`, `i` and `u` have none: (body, the paragraphs, the `em`, `b`, `code` and `u` of
+/// the first). `em`, `code` and `u` have no text children, so what they generate is checked
+/// through their own styles only.
+fn two_paragraphs(d: &mut Doc) -> (NodeId, [NodeId; 2], [NodeId; 4]) {
     let (_, body) = d.html_body();
     let mut ps = [body; 2];
-    let mut first = [body; 3];
+    let mut first = [body; 4];
     for (i, p) in ps.iter_mut().enumerate() {
         *p = d.el(body, "p", block());
         d.text(*p, "text ");
@@ -43,9 +44,11 @@ fn two_paragraphs(d: &mut Doc) -> (NodeId, [NodeId; 2], [NodeId; 3]) {
         let code = d.el(*p, "code", background());
         let i_ = d.el(code, "i", inline());
         d.text(i_, "code");
-        d.text(*p, " text");
+        d.text(*p, " text ");
+        let u = d.el(*p, "u", inline());
+        d.el(u, "span", background());
         if i == 0 {
-            first = [em, b, code];
+            first = [em, b, code, u];
         }
     }
     (body, ps, first)
@@ -54,7 +57,7 @@ fn two_paragraphs(d: &mut Doc) -> (NodeId, [NodeId; 2], [NodeId; 3]) {
 #[test]
 fn blocks_with_inline_elements_are_kept_whole() {
     let mut d = Doc::new();
-    let (_, [p, _], [_, b, _]) = two_paragraphs(&mut d);
+    let (_, [p, _], [_, b, ..]) = two_paragraphs(&mut d);
     let cache = LayoutCache::with_block_reuse();
     assert_eq!(reused(&d, &cache), 0);
     // The body and both paragraphs.
@@ -74,20 +77,32 @@ fn blocks_with_inline_elements_are_kept_whole() {
     assert_eq!(reused(&d, &cache), 3);
 }
 
-/// Edits that change what the first paragraph generates without changing the style allocation
-/// of its `b` (whose text item would still match), each of which must make box generation
-/// generate the paragraph again.
+/// Edits that change what the first paragraph generates, mostly without changing the style
+/// allocation of its `b` (whose text item's style would still match), each of which must make
+/// box generation generate the paragraph again.
 #[test]
 fn an_inline_element_that_generates_something_else_is_not_reused() {
-    type Edit = fn(&mut Doc, [NodeId; 3]);
-    let edits: [(&str, Edit); 9] = [
+    type Edit = fn(&mut Doc, [NodeId; 4]);
+    let edits: [(&str, Edit); 11] = [
+        (
+            "a new text node in place of the old one",
+            |d, [_, b, ..]| {
+                let t = d.doc.children(b).next().unwrap();
+                d.doc.detach(t);
+                let t = d.doc.create_text("b");
+                d.doc.append_child(b, t).unwrap();
+            },
+        ),
         ("opacity around the text", |d, [em, ..]| {
             d.styles.set(em, with(|s| s.opacity = 0.5));
+        }),
+        ("opacity around an empty inline box", |d, [.., u]| {
+            d.styles.set(u, with(|s| s.opacity = 0.5));
         }),
         ("an inline box around the text", |d, [em, ..]| {
             d.styles.set(em, background());
         }),
-        ("an inline box that goes away", |d, [_, _, code]| {
+        ("an inline box that goes away", |d, [_, _, code, _]| {
             d.styles.set(code, inline());
         }),
         ("::before", |d, [em, ..]| {

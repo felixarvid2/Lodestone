@@ -1428,15 +1428,22 @@ impl Builder<'_> {
         match self.check_kept(c, cs, depth, &mut b) {
             Ok(n) => {
                 kept.borrow_mut().hits += n;
-                // The box generated again must be the reused box: the subtree's elements are
-                // not in the store on their own, and their generation changes no counter or
-                // quote state, so this changes nothing else.
+                // The box generated again must be the reused box, and generating it must not
+                // change the counter and quote state (which is put back either way, so that a
+                // change shows in the layout too). The subtree's elements are not in the store
+                // on their own, so nothing else changes.
                 #[cfg(debug_assertions)]
                 {
+                    let before = self.counters.borrow().clone();
                     let fresh = self.block(c, cs, depth);
+                    let after = self.counters.replace(before);
                     debug_assert!(
                         crate::box_reuse::same_box(&b, &fresh),
                         "the reused box of {c:?} differs from the box generated again"
+                    );
+                    debug_assert!(
+                        self.counters.borrow().same_state(&after),
+                        "generating the reused box of {c:?} again changes the counters"
                     );
                 }
                 Some(b)

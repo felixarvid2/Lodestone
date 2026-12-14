@@ -488,11 +488,11 @@ fn kept_inline_blocks_follow_edits_inside_and_around_them() {
              .up{{text-transform:uppercase}} .pre{{white-space:pre}} .red{{color:red}} \
              .big{{font-size:30px}} .abs{{position:absolute}} .flt{{float:left}} \
              .va{{vertical-align:super}} .ri{{display:run-in}} code{{background:#eee}} \
-             {first_line}</style>\
+             main{{counter-reset:n list-item}} {first_line}</style>\
              <main><section id=s><p id=p1>one <a href=#x id=a1><em id=e1><b>link</b></em></a> \
              and <code id=c1><i>code()</i></code> end</p>\
              <p id=p2>two <span id=s2></span> <strong id=st>strong</strong></p>\
-             <p id=p3>three <li value=5 style=display:inline>five</li></p></section>\
+             <div id=p3>three <li value=5 style=display:inline>five</li></div></section>\
              <p class=show>end</p><div id=far><p>far</p></div></main>"
         ));
         let reused = |v: &View| v.page.as_ref().map_or(0, |p| p.layout_cache.reused_boxes());
@@ -532,10 +532,18 @@ fn kept_inline_edits() -> Vec<Edit> {
         })
     }
     /// Inserts an element `tag` (with the text `text` when given) as the first child of `id`.
+    /// Replaced elements and form controls get `display: inline` (which they treat as atomic) and
+    /// nothing that would give an inline element a box of its own.
     fn insert(id: &'static str, tag: &'static str, text: Option<&'static str>) -> Edit {
         Box::new(move |d| {
             let at = d.element_by_id(id).unwrap();
             let el = d.create_element(tag);
+            if matches!(tag, "img" | "input" | "button") {
+                let style = "display:inline;border:0;padding:0;margin:0;background:none;\
+                             outline:none;vertical-align:baseline;font-size:inherit;\
+                             line-height:inherit";
+                assert!(d.set_attribute(el, "style", style));
+            }
             if let Some(t) = text {
                 let t = d.create_text(t);
                 assert!(d.append_child(el, t));
@@ -553,7 +561,7 @@ fn kept_inline_edits() -> Vec<Edit> {
         })
     }
     let mut edits = Vec::new();
-    for id in ["e1", "a1", "c1", "s2", "st", "p1"] {
+    for id in ["e1", "a1", "c1", "s2", "st", "p1", "s"] {
         for c in [
             "b", "a", "q", "c", "op", "bg", "pad", "ib", "blk", "none", "contents", "rel", "iso",
             "up", "pre", "red", "big", "abs", "flt", "va", "ri", "fl", "fn",
