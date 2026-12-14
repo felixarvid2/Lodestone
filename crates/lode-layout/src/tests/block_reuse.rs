@@ -708,8 +708,8 @@ fn text_blocks_with_inline_elements_and_empty_blocks_are_reused_in_place() {
         .insert_before(em, texts[0], d.doc.node(em).first_child())
         .unwrap();
     assert_eq!(twice(&mut d, &cache, other), [0, 1]);
-    // An `em` with a box of its own (an `Open` item): the paragraph holding it is not a text
-    // block, so the section is laid out on every pass.
+    // An `em` with a box of its own (an `Open` item): the paragraph holding it is laid out in
+    // place too, keyed with the box (see `text_blocks_with_inline_boxes_are_reused_in_place`).
     d.styles.set(
         em,
         ComputedStyle {
@@ -717,7 +717,7 @@ fn text_blocks_with_inline_elements_and_empty_blocks_are_reused_in_place() {
             ..inline()
         },
     );
-    assert_eq!(twice(&mut d, &cache, other), [0, 0]);
+    assert_eq!(twice(&mut d, &cache, other), [0, 1]);
     // An `em` whose style (and so its text item's) holds a list an entry does not keep.
     d.styles.set(
         em,
@@ -784,5 +784,263 @@ fn in_place_text_blocks_hold_texts_up_to_the_text_cap() {
     containers_reused(&d, &cache, 300.);
     assert_eq!(twice(&mut d, &cache, other_text), [0, 0]);
     d.doc.set_text(long, "x".repeat(MAX_TEXT));
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+}
+
+// ---- Text blocks with inline boxes ----
+
+fn boxed() -> ComputedStyle {
+    ComputedStyle {
+        background_color: lode_css::Color::rgb(9, 9, 9),
+        ..inline()
+    }
+}
+
+fn underlined() -> ComputedStyle {
+    ComputedStyle {
+        text_decorations: vec![super::deco(true, false, false, lode_css::Color::BLACK)],
+        ..inline()
+    }
+}
+
+/// The inline boxes and decorated fragments on the lines of `node` in `t`.
+fn boxes_and_decorations(t: &crate::LayoutTree, node: lode_dom::NodeId) -> (usize, usize) {
+    let b = super::get(t, node);
+    let boxes = b.lines.iter().map(|l| l.inline_boxes.len()).sum();
+    let decorated = b
+        .lines
+        .iter()
+        .flat_map(|l| &l.fragments)
+        .filter(|f| !f.decorations.is_empty())
+        .count();
+    (boxes, decorated)
+}
+
+#[test]
+fn text_blocks_with_inline_boxes_are_reused_in_place() {
+    // `body > (section > (h2 > a > text, p > (text, code > text, text, a > text, text)), p)`: the
+    // heading's one text item is underlined, so it is laid out in place, not in its own frame.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let section = d.el(body, "section", block());
+    let h2 = d.el(section, "h2", block());
+    let heading_link = d.el(h2, "a", underlined());
+    d.text(heading_link, "A linked heading");
+    let p = d.el(section, "p", block());
+    d.text(p, "Words with ");
+    let code = d.el(p, "code", boxed());
+    let code_text = d.text(code, "code()");
+    d.text(p, " and ");
+    let link = d.el(p, "a", underlined());
+    d.text(link, "a link");
+    d.text(p, " to wrap a couple of lines at this width.");
+    let other = d.el(body, "p", block());
+    let other_text = d.text(other, "other");
+    let cache = LayoutCache::with_block_reuse();
+    containers_reused(&d, &cache, 200.);
+    let t = uncached_at(&d, 200.);
+    let (boxes, decorated) = boxes_and_decorations(&t, p);
+    assert!(boxes == 1 && decorated > 0, "{boxes} {decorated}");
+    assert!(boxes_and_decorations(&t, h2).1 > 0);
+    assert_eq!(twice(&mut d, &cache, other_text), [1, 1]);
+    // The text in the inline box.
+    d.doc.set_text(code_text, "a_longer_call()");
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    // Each property of the inline box that its layout reads: the text items inside keep their
+    // styles (none of these is inherited), so only the key of the box sees the change.
+    let lp = |v| LP::Px(v);
+    type Edit = Box<dyn Fn(&mut ComputedStyle)>;
+    let edits: Vec<Edit> = vec![
+        Box::new(move |s| s.padding.left = lp(6.)),
+        Box::new(move |s| s.padding.top = lp(4.)),
+        Box::new(|s| {
+            s.border_width = lode_css::Edges::all(2.);
+            s.border_style = lode_css::Edges::all(lode_css::BorderStyle::Solid);
+        }),
+        Box::new(|s| s.margin.left = LPA::Px(9.)),
+        Box::new(|s| s.background_color = lode_css::Color::rgb(200, 9, 9)),
+        Box::new(|s| s.vertical_align = lode_css::VerticalAlign::Super),
+        Box::new(|s| {
+            s.position = lode_css::Position::Relative;
+            s.inset.top = LPA::Px(3.);
+        }),
+        Box::new(|s| {
+            s.outline_style = lode_css::BorderStyle::Solid;
+            s.outline_width = 2.;
+        }),
+    ];
+    for edit in edits {
+        let mut s = boxed();
+        edit(&mut s);
+        d.styles.set(code, s);
+        assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+        let t = uncached_at(&d, 200.);
+        assert_eq!(boxes_and_decorations(&t, p).0, 1);
+    }
+    // The box nests another one.
+    let inner = d.el(code, "span", boxed());
+    d.text(inner, "inner");
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    // The link of the paragraph loses its underline, the heading's gets another colour.
+    d.styles.set(link, inline());
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    d.styles.set(
+        heading_link,
+        ComputedStyle {
+            text_decorations: vec![super::deco(true, false, false, lode_css::Color::WHITE)],
+            ..inline()
+        },
+    );
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    // A box whose style holds a list an entry does not keep (the text item inside is refused
+    // for the style it is derived from; see the next test for an empty box), then an atomic
+    // inline and a line break: the section is laid out on every pass.
+    d.styles.set(
+        code,
+        ComputedStyle {
+            counter_reset: vec![lode_css::CounterOp {
+                name: "n".into(),
+                value: 0,
+            }],
+            ..boxed()
+        },
+    );
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 0]);
+    d.styles.set(code, boxed());
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    let atomic = d.el(
+        p,
+        "span",
+        ComputedStyle {
+            display: Display::InlineBlock,
+            ..inline()
+        },
+    );
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 0]);
+    d.doc.detach(atomic);
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    let br = d.el(p, "br", inline());
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 0]);
+    d.doc.detach(br);
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    let _ = section;
+}
+
+#[test]
+fn inline_box_keys_hold_the_element_its_opacity_and_its_end() {
+    // `p > (text, span > code (empty, boxed), text, code > text, text)`.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let section = d.el(body, "section", block());
+    let p = d.el(section, "p", block());
+    d.text(p, "before ");
+    let span = d.el(p, "span", inline());
+    let empty = d.el(span, "code", boxed());
+    d.text(p, " middle ");
+    let code = d.el(p, "code", boxed());
+    let inside = d.text(code, "inside");
+    let after = d.text(p, " after");
+    let other = d.el(body, "p", block());
+    let other_text = d.text(other, "other");
+    let cache = LayoutCache::with_block_reuse();
+    containers_reused(&d, &cache, 200.);
+    assert_eq!(twice(&mut d, &cache, other_text), [1, 1]);
+    // The opacity of the span (no box of its own) around the empty box: no text style changes,
+    // only the box's opacity.
+    d.styles.set(
+        span,
+        ComputedStyle {
+            opacity: 0.5,
+            ..inline()
+        },
+    );
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    // Another element of an equal style in place of the second box, holding the same text node.
+    let code2 = d.el(p, "code", boxed());
+    d.doc.append_child(code2, inside).unwrap();
+    d.doc.insert_before(p, code2, Some(after)).unwrap();
+    d.doc.detach(code);
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    // The text after the box moves into it: the same texts with equal styles in the same order
+    // and as many items, but the end of the box comes after it.
+    d.doc.append_child(code2, after).unwrap();
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    // The empty box's style holds a list an entry does not keep (no text item is derived from
+    // it): the section is laid out on every pass.
+    d.styles.set(
+        empty,
+        ComputedStyle {
+            counter_reset: vec![lode_css::CounterOp {
+                name: "n".into(),
+                value: 0,
+            }],
+            ..boxed()
+        },
+    );
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 0]);
+    d.styles.set(empty, boxed());
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+}
+
+#[test]
+fn reused_inline_boxes_take_the_fragment_budget_of_a_fresh_layout() {
+    // A paragraph of nested boxes over many lines takes most of the inline box fragments of a
+    // pass, and one of single boxes (of a fixed height, so nothing after it moves) takes some
+    // more: the section's paragraph, with two boxes, and the paragraph after it, with two more,
+    // share what is left.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let nested = d.el(body, "p", with(|s| s.width = LPA::Px(40.)));
+    let mut parent = nested;
+    for _ in 0..100 {
+        parent = d.el(parent, "span", boxed());
+    }
+    d.text(parent, &"ab ".repeat(1990));
+    let t = uncached_at(&d, 200.);
+    let taken = boxes_and_decorations(&t, nested).0;
+    let spare = crate::inline::MAX_INLINE_BOX_FRAGMENTS - taken;
+    assert!((20..1000).contains(&spare), "{taken} fragments");
+    let singles = d.el(body, "p", super::sized(30.));
+    // Three fragments left for the section.
+    let mut spans = Vec::new();
+    for _ in 0..spare - 3 {
+        let s = d.el(singles, "span", boxed());
+        d.text(s, "x ");
+        spans.push(s);
+    }
+    let section = d.el(body, "section", block());
+    let p = d.el(section, "p", block());
+    let after = d.el(body, "p", block());
+    for parent in [p, after] {
+        for text in ["one", "two"] {
+            let code = d.el(parent, "code", boxed());
+            d.text(code, text);
+        }
+    }
+    let other = d.el(body, "p", block());
+    let other_text = d.text(other, "other");
+    let fragments = |d: &Doc| {
+        let t = uncached_at(d, 200.);
+        [p, after].map(|n| boxes_and_decorations(&t, n).0)
+    };
+    let cache = LayoutCache::with_block_reuse();
+    containers_reused(&d, &cache, 200.);
+    // The section takes two, and a hit takes them too: the paragraph after it paints one box.
+    assert_eq!(fragments(&d), [2, 1]);
+    assert_eq!(twice(&mut d, &cache, other_text), [1, 1]);
+    // One left: the stored layout's two are too many, and a layout that ran out of budget is
+    // not stored.
+    for _ in 0..2 {
+        let s = d.el(singles, "span", boxed());
+        d.text(s, "x ");
+        spans.push(s);
+    }
+    assert_eq!(fragments(&d), [1, 0]);
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 0]);
+    // Ten left: the section is stored again, with both boxes.
+    for &s in &spans[..9] {
+        d.doc.detach(s);
+    }
+    assert_eq!(fragments(&d), [2, 2]);
     assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
 }
