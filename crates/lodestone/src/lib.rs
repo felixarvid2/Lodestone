@@ -853,11 +853,7 @@ impl fmt::Debug for Frame {
 impl Frame {
     /// Encodes the frame as PNG.
     pub fn to_png(&self) -> Vec<u8> {
-        lode_paint::encode_png(&lode_paint::Image {
-            width: self.width,
-            height: self.height,
-            rgba: self.rgba.clone(),
-        })
+        lode_paint::encode_png_rgba(self.width, self.height, &self.rgba)
     }
 }
 
@@ -1748,6 +1744,12 @@ impl View {
             next_wakeup = Some(now);
         }
         self.flush_rendering(true);
+        if self.post_layout_scripts() {
+            // Callbacks can write styles, scroll, or schedule a task. Paint their
+            // writes now and sample again on the next pump, never recursively.
+            self.flush_rendering(true);
+            next_wakeup = Some(now);
+        }
         // Frames built by this rendering update run their scripts at the next pump, and the
         // `load` events of their iframes are delivered then.
         if self
@@ -2751,7 +2753,15 @@ impl View {
             }
             NavTarget::Invalid { .. } => return,
         };
-        let y = restore.unwrap_or_else(|| self.fragment_scroll_y());
+        let initial = self
+            .page
+            .as_ref()
+            .filter(|p| p.url.fragment().is_none())
+            .and_then(|p| p.script.as_ref())
+            .map(|host| host.initial_scroll.take().y);
+        let y = restore
+            .or(initial)
+            .unwrap_or_else(|| self.fragment_scroll_y());
         self.set_scroll(y);
         self.activate_script_history();
     }
@@ -3292,6 +3302,7 @@ impl View {
                     self.fonts.clone(),
                     self.viewport,
                     header_csp.clone(),
+                    host.initial_scroll.clone(),
                 )));
                 let mut parsed = lode_html::parse_document_with_script_and_preload_hook(
                     &html,
@@ -3484,6 +3495,9 @@ impl View {
             script,
             script_events,
         };
+        if let Some(host) = &page.script {
+            page.offsets = std::mem::take(&mut host.initial_scroll.borrow_mut().offsets);
+        }
         page.blocked_at_build = loaded.newly_blocked;
         page.refresh_scroll();
         if page.sheet_cache.pending() > 0 {

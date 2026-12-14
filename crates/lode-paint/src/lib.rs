@@ -92,6 +92,7 @@ mod filter;
 mod gradient;
 mod image;
 mod mask;
+mod png_encode;
 pub mod transform;
 
 pub use background::MAX_TILE_SIZE;
@@ -7137,23 +7138,18 @@ fn rasterize_inner(
 /// well-formed image; if the image is malformed (buffer length does not match
 /// the dimensions, or a zero dimension) an empty `Vec` is returned.
 pub fn encode_png(image: &Image) -> Vec<u8> {
-    let expected = (image.width as usize) * (image.height as usize) * 4;
-    if image.width == 0 || image.height == 0 || image.rgba.len() != expected {
+    encode_png_rgba(image.width, image.height, &image.rgba)
+}
+
+/// [`encode_png`] for borrowed pixels: `rgba` is `width * height` straight-alpha RGBA8 pixels,
+/// rows top to bottom. The bytes are those of the `png` crate's default settings (adaptive
+/// filter, zlib level 6), written without its per-row overhead (see the `png_encode` module).
+pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    let expected = (width as usize) * (height as usize) * 4;
+    if width == 0 || height == 0 || rgba.len() != expected {
         return Vec::new();
     }
-    let mut out = Vec::new();
-    let result = (|| -> Result<(), png::EncodingError> {
-        let mut enc = png::Encoder::new(&mut out, image.width, image.height);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        let mut writer = enc.write_header()?;
-        writer.write_image_data(&image.rgba)?;
-        writer.finish()
-    })();
-    if result.is_err() {
-        out.clear();
-    }
-    out
+    png_encode::encode(width, height, rgba).unwrap_or_default()
 }
 
 /// Decodes a PNG (any colour type / depth) into straight-alpha RGBA8.

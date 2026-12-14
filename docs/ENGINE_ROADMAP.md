@@ -4,10 +4,13 @@
 
 Last updated: 2026-12-14
 
-- Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope). Most of
-  the scope of **M2 (static web)** and **M3 (interactive static web)** from
-  [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md) is implemented (phase 6 below; networking is opt-in in the
-  shell). Next: **M4 (scripted basics)**, phase 7: classic scripts run only behind the opt-in `EngineConfig::scripting` flag (off by default); timers, `requestAnimationFrame` and microtasks run from `pump`; trusted DOM events (click, mouse, key, focus, submit, reset, `DOMContentLoaded`, `load`) reach listeners and `on*` attributes; CSSOM basics; most DOM APIs are still to do.
+- **M1 (minimal pipeline)** is functionally complete. Most of the scope of **M2 (static web)**
+  and **M3 (interactive static web)** in [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md) is implemented.
+  Networking remains opt-in in the shell.
+- **M4 (scripted basics)** passes both application tests with scripting enabled.
+  On 2026-12-14, `cargo test -p lodestone --test dom_events` exercised the vanilla and
+  routed task lists through the public input API. The tests verify DOM state and pixels.
+  JavaScript remains opt-in and runs in process.
 - Test results (2026-12-08, Linux x86_64, Rust 1.97, `cargo test --workspace`): 4429 passed, 0
   failed, 0 ignored. Per crate: lode-css 835, lode-dom 64, lode-fuzz 31, lode-html 111,
   lode-layout 923, lode-net 236, lode-image 11, lode-paint 407, lode-text 68, lode-js 66,
@@ -122,6 +125,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   integration points, CDATA and fragment contexts all run).
 
 ### CSS
+
+- Paged media (parser only). Stylesheets keep named and pseudo-class page selectors, `size`,
+  page margins and margin boxes. Screen layout ignores them. There is no print path.
+- Colour font palettes. `font-palette` computes and inherits. `@font-palette-values` stores
+  family names, the base palette and colour overrides. `lode-text` does not draw COLR layers,
+  so these settings have no visible effect.
 
 - CSS Syntax 3 tokenizer and parser: **Implemented** (minimal scope)
 - CSS Logical Properties 1 (`lode-css`, `logical.rs`): **Implemented** for `margin-`, `padding-`,
@@ -2354,14 +2363,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `insertAdjacentText`, `ownerDocument`, `document.body` and `document.head` work.
   `DOMParser.parseFromString` supports inert HTML documents only. The HTML input cap is
   16 KiB per call. Inputs and textareas expose live and default values. Inputs also expose
-  live and default checkedness. A vanilla JavaScript task list passes the first M4 end-to-end
-  test. Script navigation now covers `location`, the History API with bounded plain-data state,
-  `popstate`, `hashchange` and form submission with CSP `form-action`. Web Storage is partitioned
-  by origin, with optional local persistence. `document.cookie` uses the opt-in jar. The framework test remains
-  open. Remaining work includes modules,
-  `DocumentFragment`, `Attr`, `parentElement`, `childNodes`, `children`,
-  `lastChild`, `previousSibling`, `id` / `className` / `classList`, `style`,
-  `cloneNode`, `matches` / `closest`, named collection access and string timer handlers.
+  live and default checkedness. Live form controls, option and label lists, text selection,
+  reset, focus and user edit events share the editor state. The View delivers bounded resize
+  and intersection notifications after layout. Element scrolling works on both axes and
+  viewport scrolling is vertical.
+  Both M4 task-list pages pass. The second page clones a template, delegates clicks and
+  switches filters using `history`, `popstate` and `hashchange`. Script navigation includes
+  form submission under CSP `form-action`. Web Storage is partitioned by origin, with
+  optional local persistence. `document.cookie` uses the opt-in jar. See
+  [JS_GATE.md](design/JS_GATE.md) for the remaining limitations.
 - Ferrite integration: **Planned** (phase 8, explicit approval required)
 
 ## Next steps
@@ -2378,8 +2388,7 @@ security boundaries, M3.0 to M3.12; see the status table).
 
 Next, in order:
 
-1. Phase 7, JavaScript (milestone M4). Classic scripts are wired in (D16, opt-in).
-   Continue with modules, frame isolation and the DOM APIs in [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md) phase D.
+1. Phase 7, JavaScript beyond M4. Continue improving Web API coverage and isolation.
 2. Step 7 of [design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md):
    extend incremental relayout beyond plain text leaves to nested subtrees and moved boxes.
 3. The remaining phase 6 gaps: HTTP `Content-Type` charsets, SVG images, `multipart/form-data`,

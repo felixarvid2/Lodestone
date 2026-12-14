@@ -1272,7 +1272,7 @@ DeepSeek agents skip them.
   Done: PNG, JPEG, GIF and WebP responses (declared or sniffed) become an escaped synthetic
   document with the response body seeded into the page's images (no second fetch); fit to the
   window, a click toggles the `actual` class, zoom cursors only when larger than the viewport.
-  Not done: SVG and BMP (downloads), top-level `file:`/`data:` image navigation.
+  Not done: SVG (downloads), top-level `file:`/`data:` image navigation.
 - [x] `Referrer-Policy`: the response header, `<meta name=referrer>` and the
   `referrerpolicy` attribute on `<a>`, `<area>`, `<img>`, `<link>` and forms (`rel=noreferrer` on
   links), feeding the existing `referrer_for` for navigations and subresources.
@@ -2303,15 +2303,15 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   tests.
 - [ ] `outline-style: auto` (a focus-ring style: two pixels in the UA focus colour, following
   `border-radius`) and `:focus-visible` using it in the UA sheet for keyboard focus. Pixel tests.
-- [ ] BMP images in `lode-image`: uncompressed 1/4/8/24/32-bit and RLE4/RLE8, bottom-up and top-down,
+- [x] BMP images in `lode-image`: uncompressed 1/4/8/24/32-bit and RLE4/RLE8, bottom-up and top-down,
   with the same size and memory caps as the other formats; content sniffing for `BM`. Unit tests
   with BMPs built in the test (including truncated and oversized headers) and a fuzz target or
   extension of the image target.
-- [ ] `font-palette: normal | light | dark | <palette-identifier>` and `@font-palette-values` (with
+- [x] `font-palette: normal | light | dark | <palette-identifier>` and `@font-palette-values` (with
   `base-palette` and `override-colors`) for COLR fonts, if lode-text renders COLR glyphs; if it does
   not, parse and compute both and document that colour fonts draw their default palette only.
   Parsing and computed-value tests (pixel tests only if COLR is drawn).
-- [ ] `@page` rules: parse `@page` with page selectors (`:first`, `:left`, `:right`, `:blank`), `size`,
+- [x] `@page` rules: parse `@page` with page selectors (`:first`, `:left`, `:right`, `:blank`), `size`,
   `margin` and the margin boxes into the stylesheet without affecting screen rendering, so that a
   later print path can use them; document that printing does not exist. Parser tests and a test
   that screen layout is unchanged.
@@ -2517,20 +2517,20 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
   `readystatechange`, `URL`, `characterSet`, `compatMode`, `activeElement`, `hasFocus`,
   `visibilityState`/`hidden`. Tests.
   Document collections are live. Page and iframe parsing dispatch ready-state changes. Visibility follows the active document.
-- [ ] (claimed: claude) (after: js-core) Form control APIs: `value`, `defaultValue`, `checked`, `defaultChecked`,
+- [x] (after: js-core) Form control APIs: `value`, `defaultValue`, `checked`, `defaultChecked`,
   `selected`, `selectedIndex`, `options`, `disabled`, `readOnly`, `required`, `name`, `type`,
   `placeholder`, `form`, `labels`, `form.elements`, `form.reset()`, `select()`,
   `setSelectionRange`, `focus()`/`blur()`, and `input`/`change` events when the user edits a
   control through the `lodestone` input API. Tests through `lodestone` (typing fires `input`,
   script-set values paint).
-  Partial: inputs and textareas expose `value` and `defaultValue`. Inputs expose
-  `checked` and `defaultChecked`. Other members and the edit events remain open.
+  Tested in `lodestone/tests/dom_events.rs` including label and option collections, selection,
+  reset cancellation and user input.
 - [x] (after: js-core) Inline style from script: `element.style` as a `CSSStyleDeclaration` (camelCase
   and dashed properties, `cssText`, `setProperty` with `important`, `getPropertyValue`,
   `removeProperty`, custom properties) reading and writing the `style` attribute through the
   `lode-css` declaration parser. Tests, including invalid values being ignored.
   Specified inline declarations use the CSS parser, write through the style attribute and trigger restyle.
-- [ ] (claimed: claude) (after: js-core) Geometry and scrolling: `getClientRects`, `offsetTop`/`Left`/`Width`/`Height`/
+- [x] (after: js-core) Geometry and scrolling: `getClientRects`, `offsetTop`/`Left`/`Width`/`Height`/
   `Parent`, `clientTop`/`Left`/`Width`/`Height`, `scrollTop`/`Left` (get and set),
   `scrollWidth`/`Height`, `scrollTo`/`scrollBy`/`scrollIntoView`, `window.scrollX`/`scrollY`,
   `innerWidth`/`innerHeight`, `devicePixelRatio`, and `scroll` events. Uses the flush hook of
@@ -2553,7 +2553,7 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
 - [x] (after: js-core) `MutationObserver` (`childList`, `attributes`, `characterData`, `subtree`,
   `attributeOldValue`, `attributeFilter`, `takeRecords`, `disconnect`) fed from the `lode_dom`
   mutation log and delivered as a microtask, with a cap on queued records. Tests.
-- [ ] (after: js-core) `ResizeObserver` and `IntersectionObserver` (root, `rootMargin`, thresholds)
+- [x] (after: js-core) `ResizeObserver` and `IntersectionObserver` (root, `rootMargin`, thresholds)
   run in the frame loop of part 17 after layout, with caps on observers and targets. Tests with View
   resizes and scrolling.
 - [ ] (after: js-core) Computed-value serializers: extend `crates/lode-css/src/computed_value.rs`
@@ -2643,6 +2643,8 @@ part 17 instead of working around it.
   Done: `lodestone/tests/dom_events.rs` drives `tests/pages/todos.html` through the public
   input API. It checks task labels in the DOM and row colours in the rendered frame through
   add, toggle, filter, edit and delete. The entry uses the live input value.
-- [ ] (claimed: claude) (after: js-nav) M4 end-to-end, part 2: a small framework-style page (template cloning, event
+- [x] (after: js-nav) M4 end-to-end, part 2: a small framework-style page (template cloning, event
   delegation, `history` routing and `hashchange` filters) in the same style; when both parts pass,
   update `docs/features.toml`, the roadmap and STATUS.
+  `lodestone/tests/pages/routed-tasks.html` passes the DOM and pixel checks in `dom_events.rs`,
+  including back and forward traversal.

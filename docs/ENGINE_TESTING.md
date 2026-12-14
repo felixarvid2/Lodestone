@@ -796,6 +796,35 @@ fixture and the 5 reftest pages render byte-identically (`--png` and `--full-pag
 `span`, `b` and `em` in paragraphs, not nested, with the classes of its sheet), and with debug
 assertions (the box comparison on) 300 to 400 iterations for seeds 1, 3 and 7.
 
+**PNG encoding without per-row zero-filling (2026-12-14).** `lode_paint::encode_png` (used by
+`Frame::to_png`, so by `lode-shell --png`) went through `png` 0.18's `write_image_data`, which hands
+each row to flate2 as two writes (the filter byte, then the row). flate2 zero-fills its 32 KiB
+output buffer before every write, so an 800-pixel row (3 200 bytes) cost 64 KiB of `memset`.
+`lode-paint/src/png_encode.rs` now filters the rows itself with the same adaptive filter (Up, Sub,
+Avg, Paeth in that order, smallest sum of signed magnitudes, ties to the later filter, stop at
+zero), collects them in 256 KiB batches and writes each batch once to a flate2 `ZlibEncoder` at
+the same level (6, miniz_oxide); the `png` crate still writes the signature, `IHDR`, the `IDAT`
+chunk and `IEND`. The deflate stream does not depend on how its input is split into writes, so
+the files are byte-identical. `Frame::to_png` also no longer copies the frame's pixels first
+(the new `encode_png_rgba` borrows them). Under callgrind (release build, `lode-shell <page>
+--full-page --png`, 800 pixels wide), base e534461: `images.html` (800x1319) 489.6 to 402.5
+million instructions (minus 17.8 percent), `tables.html` (800x1088) 420.8 to 349.5 million (minus
+17.0 percent), `floats.html` (800x1068) 406.8 to 336.4 million (minus 17.3 percent);
+`tables.html --png` (800x600) 198.2 to 158.8 million (minus 19.9 percent). In `images.html`,
+`memset` fell from 91.5 to 9.9 million and the row filter from 25.1 to 21.5 million (the Paeth
+predictor in `png`'s all-`u8` form); deflate itself (`miniz_oxide::deflate::core::compress_inner`,
+220.5 million, 55 percent of the run) is unchanged and is now most of what is left, since the
+level, and so the bytes, stay the same. Wall time barely moves: `memset` is cheap per
+instruction, and on this shared 4-core container (load average about 18 during the runs) 40
+alternated runs per page gave CPU time medians of 65.0 to 61.4 ms, 60.9 to 62.9 ms and 52.7 to
+51.0 ms, within the noise. `cargo test -p lode-paint --lib png_encode` compares whole files with
+the `png` crate's own path for noise, gradients, flat fills, stripes and their mix at 8 sizes from
+1x1 to 800x61 and three batch sizes (one row, three rows and a bit, the default), and for 400x300
+noise (about 480 KB of zlib output, two batches); keeping the first of equal costs instead of the
+last, or a wrong first-pixel Paeth prediction, makes both fail. The 21 demo pages, the hello
+fixture and the 5 reftest pages render byte-identically (`--png` and `--full-page --png`, 54
+files).
+
 ## Commands
 
 ```sh

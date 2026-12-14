@@ -47,6 +47,21 @@ use boa_engine::{
 use boa_gc::{Finalize, Trace};
 use lode_dom::{Document, NodeId};
 
+/// Metrics from a single layout snapshot in CSS pixels.
+#[derive(Debug, Default)]
+pub struct Geometry {
+    /// Left border, top border, padding-box width and height.
+    pub client: [f32; 4],
+    /// Current x and y offsets and total scrollable width and height.
+    pub scroll: [f32; 4],
+    /// Position relative to offset_parent and border-box dimensions.
+    pub offset: [f32; 4],
+    pub offset_parent: Option<NodeId>,
+    /// Content rect relative to the padding edge.
+    pub content: [f32; 4],
+    pub clips: [bool; 2],
+}
+
 use super::{
     Builder, Native, Shared, arg_string, getter, illegal, method, this_element, type_error,
 };
@@ -99,6 +114,30 @@ pub trait LayoutHost {
     /// all zeros for an element without a box.
     fn bounding_rect(&mut self, doc: &mut Document, node: NodeId) -> Result<[f64; 4], LayoutError>;
 
+    /// Untransformed layout metrics. A missing node denotes the viewport.
+    fn geometry(&mut self, _: &mut Document, _: Option<NodeId>) -> Result<Geometry, LayoutError> {
+        Ok(Geometry::default())
+    }
+
+    /// The CSS border fragments in viewport coordinates.
+    fn client_rects(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+    ) -> Result<Vec<[f64; 4]>, LayoutError> {
+        Ok(vec![self.bounding_rect(doc, node)?])
+    }
+
+    /// Scroll the viewport or a scrolling box to an absolute position in CSS pixels.
+    fn scroll_to(
+        &mut self,
+        _: &mut Document,
+        _: Option<NodeId>,
+        _: [f32; 2],
+    ) -> Result<(), LayoutError> {
+        Ok(())
+    }
+
     /// The resolved value of the property `property` (lower case, or a custom property starting
     /// with `--`) of `node` or its pseudo-element: `Ok(None)` when the pseudo-element does not
     /// exist; `Ok(Some(""))` for a property the host does not serialize.
@@ -115,7 +154,7 @@ pub trait LayoutHost {
 pub type LayoutSlot = Rc<RefCell<Option<Box<dyn LayoutHost>>>>;
 
 /// Runs `f` with the host and the real document, or throws.
-fn query<R>(
+pub(super) fn query<R>(
     shared: &Rc<Shared>,
     f: impl FnOnce(&mut dyn LayoutHost, &mut Document) -> Result<R, LayoutError>,
 ) -> JsResult<R> {

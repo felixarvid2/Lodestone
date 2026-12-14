@@ -1405,6 +1405,7 @@ dependencies = [
 name = "lode-paint"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "lode-css",
  "lode-dom",
  "lode-image",

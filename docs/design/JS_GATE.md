@@ -348,7 +348,21 @@ unscrolled), include transforms (bounding box, non-invertible ones ignored), and
 boxless elements (`display: none`, `display: contents`, detached). Not done: serialization of
 `box-shadow`, `background-*` other than the colour, `grid-*`, `filter`, `clip-path`, `mask-*`,
 `font-variant` / `font-synthesis`, `text-emphasis`, scroll and column properties, `aspect-ratio`,
-`content`, counters and shorthands (they read as the empty string), `getClientRects`.
+`content`, counters and shorthands (they read as the empty string).
+
+`getClientRects()` returns up to 16,384 viewport-relative fragments. Offset and client
+metrics use untransformed layout. Element scroll offsets support both axes and clamp
+to the layout scroll range. The top-level viewport scrolls vertically (`scrollX` is
+zero). `scrollTo`, `scrollBy` and `scrollIntoView` are immediate. The host coalesces
+`scroll` notifications per pump and delivers up to 128 changed containers per turn.
+
+The top-level View samples `ResizeObserver` and `IntersectionObserver` after layout.
+Content, border and device-pixel sizes come from the layout snapshot. Intersections use
+axis-aligned bounds, intermediate overflow clips, the viewport or a same-document root,
+one to four px or percentage margins and sorted thresholds. The two APIs share a budget
+of 64 active observers and 256 observed pairs per realm. Each intersection observer has
+at most 256 thresholds. Exceeding these caps throws `QuotaExceededError`. The host
+samples before running callbacks and defers the next sample until a later pump.
 
 ### Events (J3)
 
@@ -420,6 +434,15 @@ returns a separate inert document. Its nodes support the tree and query methods,
 documents and XML parsing through this API remain unsupported.
 
 ### Navigation and forms
+
+`form.elements`, `select.options` and control `labels` are live. Controls expose their
+form owner. `form.reset()` dispatches a cancelable event and restores the default state.
+Selectedness is separate from the `selected` attribute. The selection API converts UTF-16
+indices to the character offsets used by the editor. An offset inside a surrogate pair
+snaps to the preceding character boundary. `focus()` and `blur()` update document focus.
+The View emits bubbling `input` events for edits. Text controls commit on blur or
+single-line Enter, while toggles, selects and sliders commit each change. Assigning a
+value in script is silent.
 
 The active top-level document and window share a `Location` object. `href`, `assign`,
 `replace`, `reload` and the `hash`, `pathname` and `search` setters schedule work on the
@@ -599,9 +622,8 @@ XHTML documents, synchronous cross-frame access (`contentDocument`, another wind
 `document` or globals: windows talk through `postMessage` only), `MessageEvent` as an interface
 (a `message` event is an `Event` with its members), indexed `window[0]`, the `signal`
 option of `addEventListener`, `SubmitEvent`, `mouseover` / `mouseout` / `mouseenter` /
-`mouseleave` / form `input` and `change` / `scroll` events, touch events, writable `Attr` objects,
-`offsetWidth` and the other geometry properties, `getClientRects`,
-named access by property on HTML collections, `Object.keys` on collections,
+`mouseleave` events, touch events, writable `Attr` objects,
+named property access on general HTML collections outside forms and options, `Object.keys` on collections,
 string timer handlers (they throw), `rejectionhandled` / `unhandledrejection` events, a full developer console, and any process or sandbox boundary. `features.toml`
 lists JavaScript as "partial" (classic scripts behind an engine flag, off by default).
 

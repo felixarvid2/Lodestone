@@ -125,6 +125,7 @@ pub(crate) enum Prop {
     OverflowClipMargin,
     OverflowY,
     TextTransform,
+    FontPalette,
     FontVariantCaps,
     FontVariantLigatures,
     FontVariantNumeric,
@@ -325,6 +326,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::OverflowClipMargin,
     Prop::OverflowY,
     Prop::TextTransform,
+    Prop::FontPalette,
     Prop::FontVariantCaps,
     Prop::FontVariantLigatures,
     Prop::FontVariantNumeric,
@@ -534,6 +536,7 @@ impl Prop {
                 | Prop::TextWrapMode
                 | Prop::TextWrapStyle
                 | Prop::TextTransform
+                | Prop::FontPalette
                 | Prop::FontVariantCaps
                 | Prop::FontVariantLigatures
                 | Prop::FontVariantNumeric
@@ -752,6 +755,7 @@ pub(crate) enum Value {
     OverflowWrap(OverflowWrap),
     LineBreak(LineBreak),
     Hyphens(Hyphens),
+    FontPalette(crate::FontPalette),
     FontVariantCaps(FontVariantCaps),
     FontVariantLigatures(FontVariantLigatures),
     FontVariantNumeric(FontVariantNumeric),
@@ -1172,6 +1176,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
             Prop::FontSize,
             Prop::LineHeight,
             Prop::FontFamily,
+            Prop::FontPalette,
             Prop::FontVariantCaps,
             Prop::FontVariantLigatures,
             Prop::FontVariantNumeric,
@@ -1188,6 +1193,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "font-size" => vec![Prop::FontSize],
         "font-weight" => vec![Prop::FontWeight],
         "font-style" => vec![Prop::FontStyle],
+        "font-palette" => vec![Prop::FontPalette],
         "font-variant" | "font-variant-caps" => vec![Prop::FontVariantCaps],
         "font-variant-ligatures" => vec![Prop::FontVariantLigatures],
         "font-variant-numeric" => vec![Prop::FontVariantNumeric],
@@ -1858,6 +1864,11 @@ fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
     spec(out, Prop::LineHeight, Value::LineHeight(line_height));
     spec(out, Prop::FontFamily, Value::FontFamily(family, names));
     // The shorthand resets the other font properties it covers to their initial values.
+    spec(
+        out,
+        Prop::FontPalette,
+        Value::FontPalette(crate::FontPalette::Normal),
+    );
     spec(
         out,
         Prop::FontVariantLigatures,
@@ -3906,6 +3917,11 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             spec(out, Prop::BoxDecorationBreak, Value::BoxDecorationBreak(b));
         }
         "font" => parse_font_shorthand(toks, out)?,
+        "font-palette" => spec(
+            out,
+            Prop::FontPalette,
+            Value::FontPalette(crate::FontPalette::parse(one()?)?),
+        ),
         // `font-variant` only takes the caps keywords the engine implements; its other
         // sub-properties (ligatures, numerics, ...) are not supported, so every other value
         // (`none`, `petite-caps`, `unicase`, ...) is invalid.

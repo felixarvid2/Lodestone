@@ -36,7 +36,10 @@ pub const MAX_CONTROL_CHARS: usize = 2000;
 pub struct FormState {
     values: HashMap<NodeId, String>,
     checked: HashMap<NodeId, bool>,
-    selected: HashMap<NodeId, NodeId>,
+    // An empty vector is an explicit empty selection, distinct from the HTML default.
+    selected: HashMap<NodeId, Vec<NodeId>>,
+    detached_options: HashMap<NodeId, bool>,
+    edited: Option<NodeId>,
     carets: HashMap<NodeId, usize>,
     anchors: HashMap<NodeId, usize>,
 }
@@ -47,8 +50,13 @@ impl FormState {
         let gone: std::collections::HashSet<NodeId> = ids.iter().copied().collect();
         self.values.retain(|k, _| !gone.contains(k));
         self.checked.retain(|k, _| !gone.contains(k));
-        self.selected
-            .retain(|k, v| !gone.contains(k) && !gone.contains(v));
+        self.selected.retain(|k, v| {
+            let empty = v.is_empty();
+            v.retain(|node| !gone.contains(node));
+            !gone.contains(k) && (empty || !v.is_empty())
+        });
+        self.detached_options.retain(|k, _| !gone.contains(k));
+        self.edited = self.edited.filter(|n| !gone.contains(n));
         self.carets.retain(|k, _| !gone.contains(k));
         self.anchors.retain(|k, _| !gone.contains(k));
     }
@@ -176,7 +184,7 @@ impl Document {
             return false;
         }
         let before = selected_options(self, select);
-        self.form.selected.insert(select, option);
+        self.form.selected.insert(select, vec![option]);
         if before != [option] {
             for o in before.into_iter().chain([option]) {
                 self.record(Mutation::Attribute {
@@ -186,6 +194,79 @@ impl Document {
             }
         }
         true
+    }
+
+    /// Set selectedness without modifying defaultSelected. Unlike a user
+    /// gesture, a script can select a disabled option, or clear a select.
+    pub fn select_index(&mut self, select: NodeId, index: Option<usize>) {
+        if !self.is_element(select, "select") {
+            return;
+        }
+        let choice = index.and_then(|i| options(self, select).get(i).copied());
+        self.set_options(select, choice.into_iter().collect());
+    }
+
+    /// The option.selected setter preserves other choices in a multiple list.
+    pub fn set_option_selected(&mut self, option: NodeId, selected: bool) {
+        if !self.is_element(option, "option") {
+            return;
+        }
+        let Some(select) = select_of(self, option) else {
+            self.form.detached_options.insert(option, selected);
+            return;
+        };
+        let mut choices = selected_options(self, select);
+        if selected
+            && !self
+                .element(select)
+                .is_some_and(|e| has_attr(e, "multiple"))
+        {
+            choices.clear();
+        }
+        choices.retain(|&id| id != option);
+        if selected {
+            choices.push(option)
+        }
+        self.set_options(select, choices);
+    }
+
+    fn set_options(&mut self, select: NodeId, choices: Vec<NodeId>) {
+        let before = selected_options(self, select);
+        self.form.selected.insert(select, choices);
+        let after = selected_options(self, select);
+        if before != after {
+            for node in before.into_iter().chain(after) {
+                self.record(Mutation::Attribute {
+                    node,
+                    name: "selected".to_owned(),
+                });
+            }
+        }
+    }
+
+    /// A user edit to a text field is committed at blur or Enter.
+    pub fn mark_text_edit(&mut self, node: NodeId) {
+        self.form.edited = Some(node);
+    }
+
+    pub fn commit_text_edit(&mut self, node: NodeId) -> bool {
+        if self.form.edited != Some(node) {
+            return false;
+        }
+        self.form.edited = None;
+        true
+    }
+
+    /// Set a script selection and invalidate the selection paint.
+    pub fn set_text_selection(&mut self, node: NodeId, anchor: usize, caret: usize) {
+        if text_kind(self, node).is_none() {
+            return;
+        }
+        self.set_control_caret(node, caret);
+        self.set_control_anchor(node, Some(anchor));
+        if self.focus() == Some(node) {
+            self.record(Mutation::State { node });
+        }
     }
 
     /// The caret of the text field or textarea `node` as a character index into its value
@@ -573,15 +654,29 @@ pub fn selected_options(doc: &Document, select: NodeId) -> Vec<NodeId> {
         return Vec::new();
     };
     let opts = options(doc, select);
-    let marked = |o: &NodeId| doc.element(*o).is_some_and(|e| has_attr(e, "selected"));
-    if has_attr(sd, "multiple") {
-        return opts.into_iter().filter(marked).collect();
+    let multiple = has_attr(sd, "multiple");
+    if let Some(chosen) = doc.form.selected.get(&select) {
+        let mut live: Vec<_> = opts
+            .iter()
+            .copied()
+            .filter(|o| chosen.contains(o))
+            .collect();
+        if !multiple {
+            live.truncate(1);
+        }
+        if chosen.is_empty() || !live.is_empty() {
+            return live;
+        }
     }
-    // The user's choice, as long as that option is still there.
-    if let Some(&o) = doc.form.selected.get(&select)
-        && opts.contains(&o)
-    {
-        return vec![o];
+    let marked = |o: &NodeId| {
+        doc.form
+            .detached_options
+            .get(o)
+            .copied()
+            .unwrap_or_else(|| doc.element(*o).is_some_and(|e| has_attr(e, "selected")))
+    };
+    if multiple {
+        return opts.into_iter().filter(marked).collect();
     }
     if let Some(&last) = opts.iter().rev().find(|o| marked(o)) {
         return vec![last];
@@ -596,7 +691,7 @@ pub fn selected_options(doc: &Document, select: NodeId) -> Vec<NodeId> {
 }
 
 /// The `select` that owns `option` (its parent, or its `optgroup`'s parent).
-fn select_of(doc: &Document, option: NodeId) -> Option<NodeId> {
+pub fn select_of(doc: &Document, option: NodeId) -> Option<NodeId> {
     let p = doc.node(option).parent()?;
     let pe = doc.element(p)?;
     if html(pe) && pe.name == "select" {
@@ -616,7 +711,12 @@ fn select_of(doc: &Document, option: NodeId) -> Option<NodeId> {
 pub fn option_is_selected(doc: &Document, option: NodeId) -> bool {
     match select_of(doc, option) {
         Some(s) => selected_options(doc, s).contains(&option),
-        None => doc.element(option).is_some_and(|e| has_attr(e, "selected")),
+        None => doc
+            .form
+            .detached_options
+            .get(&option)
+            .copied()
+            .unwrap_or_else(|| doc.element(option).is_some_and(|e| has_attr(e, "selected"))),
     }
 }
 
@@ -1335,9 +1435,15 @@ impl Document {
                 name: "checked".to_owned(),
             });
         }
+        self.commit_text_edit(node);
+        if self.is_element(node, "select") && !self.form.detached_options.is_empty() {
+            for option in options(self, node) {
+                self.form.detached_options.remove(&option);
+            }
+        }
         if let Some(chosen) = self.form.selected.remove(&node) {
             let now = selected_options(self, node);
-            for o in now.into_iter().chain([chosen]) {
+            for o in now.into_iter().chain(chosen) {
                 self.record(Mutation::Attribute {
                     node: o,
                     name: "selected".to_owned(),

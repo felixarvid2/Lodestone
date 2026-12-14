@@ -614,6 +614,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         .into()
     }),
     ("font-family", |s, _| font_family(s)),
+    ("font-palette", |s, _| s.font_palette.as_str().to_owned()),
     ("font-size", |s, _| px(s.font_size)),
     ("font-style", |s, _| match s.font_style {
         FontStyle::Normal => "normal".into(),

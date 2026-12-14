@@ -1198,6 +1198,11 @@ fn compute_element_into(
         Act::Value(Value::FontStyle(v)) => *v,
         Act::Value(_) => parent.font_style,
     };
+    s.font_palette = match act(cascaded, Prop::FontPalette) {
+        Act::Initial => crate::FontPalette::Normal,
+        Act::Value(Value::FontPalette(v)) => v.clone(),
+        _ => parent.font_palette.clone(),
+    };
     s.font_variant_caps = match act(cascaded, Prop::FontVariantCaps) {
         Act::Inherit => parent.font_variant_caps,
         Act::Initial => FontVariantCaps::Normal,
@@ -2440,11 +2445,12 @@ fn content_cost(i: &crate::ContentItem) -> usize {
 /// The properties that apply to `::marker` (CSS Pseudo-Elements 4 §4.4, CSS Lists 3 §3.1) among
 /// the supported ones. `direction`, `unicode-bidi` and `text-combine-upright` are not supported
 /// properties. Custom properties always apply.
-const MARKER_PROPS: [Prop; 20] = [
+const MARKER_PROPS: [Prop; 21] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
     Prop::FontStyle,
+    Prop::FontPalette,
     Prop::FontVariantCaps,
     Prop::FontVariantLigatures,
     Prop::FontVariantNumeric,
@@ -2467,11 +2473,12 @@ const MARKER_PROPS: [Prop; 20] = [
 /// ones: the font properties, `color`, the background, margin, padding and border properties,
 /// `text-decoration`, `text-shadow`, `vertical-align`, `text-transform`, `line-height`,
 /// `letter-spacing` and `word-spacing`. (`float` and `initial-letter` are not supported.)
-pub(crate) const FIRST_LETTER_PROPS: [Prop; 59] = [
+pub(crate) const FIRST_LETTER_PROPS: [Prop; 60] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
     Prop::FontStyle,
+    Prop::FontPalette,
     Prop::FontVariantCaps,
     Prop::FontVariantLigatures,
     Prop::FontVariantNumeric,
@@ -2534,11 +2541,12 @@ pub(crate) const FIRST_LETTER_PROPS: [Prop; 59] = [
 /// `text-decoration` and its longhands, `text-transform`, `line-height` and `text-shadow`. The
 /// other background properties and `vertical-align` are not supported on the first line
 /// (the first-line wrapper paints a background colour only), so they are ignored there.
-pub(crate) const FIRST_LINE_PROPS: [Prop; 25] = [
+pub(crate) const FIRST_LINE_PROPS: [Prop; 26] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
     Prop::FontStyle,
+    Prop::FontPalette,
     Prop::FontVariantCaps,
     Prop::FontVariantLigatures,
     Prop::FontVariantNumeric,

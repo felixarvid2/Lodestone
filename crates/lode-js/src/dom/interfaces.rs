@@ -120,6 +120,19 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         Some(&html_element),
         forms::textarea_members,
     )?;
+    let select = define(
+        ctx,
+        "HTMLSelectElement",
+        Some(&html_element),
+        forms::select_members,
+    )?;
+    let option = define(
+        ctx,
+        "HTMLOptionElement",
+        Some(&html_element),
+        forms::option_members,
+    )?;
+    let button = define(ctx, "HTMLButtonElement", Some(&html_element), |_| {})?;
     let form = define(
         ctx,
         "HTMLFormElement",
@@ -163,6 +176,9 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         html_element: html_element.proto,
         input: input.proto,
         textarea: textarea.proto,
+        select: select.proto,
+        option: option.proto,
+        button: button.proto,
         form: form.proto,
         script: script.proto,
         link: link.proto,

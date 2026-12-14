@@ -90,8 +90,9 @@ Ferrite integration (D14).
 
 ### D. JavaScript (about 2 to 3 months, phase 7)
 
-Status: gate done (D11, Boa with caveats); `lode-js` event loop and DOM wrappers exist but are not
-wired into pages. Next phase.
+The Boa gate and both M4 application tests pass. Scripting is opt-in. The View drives
+DOM events, timers, animation frames and post-layout observers. The remaining platform
+gaps are tracked in [JS_GATE.md](design/JS_GATE.md).
 
 - The Boa evaluation gate (D11): startup, DOM micro-benchmark, memory per wrapper, interrupts.
 - `lode-js`: Web IDL code generation, the event loop (tasks, microtasks, timers), script loading
