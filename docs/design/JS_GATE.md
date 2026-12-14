@@ -353,7 +353,7 @@ and additions do not, `once` listeners are removed before they run, `stopPropaga
 `stopImmediatePropagation`, `preventDefault` (a no-op for non-cancelable events and inside
 `passive` listeners), `cancelBubble` and `returnValue`, `composedPath`, and re-dispatching an event
 that is being dispatched throws `InvalidStateError`. Event interfaces: `Event`, `CustomEvent`,
-`UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent` (constructors read their
+`UIEvent`, `MouseEvent`, `PointerEvent`, `WheelEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent` (constructors read their
 dictionaries as WebIDL does and subclass through `new.target`). `isTrusted` is a prototype getter
 (a deviation: it is an own, unforgeable property in browsers).
 
@@ -363,7 +363,8 @@ host frees the node. The dispatch loop is a small JavaScript driver, so every li
 from bytecode and runs under the loop limits, recursion limit and deadline of the evaluation that
 started it; the host starts it through `JsContext::dispatch_event`, which does nothing (and
 creates no wrapper) when no listener or handler attribute is on the event's path. `on*`
-properties and content attributes (`click`, `mousedown`, `mouseup`, `mousemove`, `keydown`,
+properties and content attributes (`pointerdown`, `pointerup`, `pointermove`, `dblclick`,
+`contextmenu`, `wheel`, `focusin`, `focusout`, `click`, `mousedown`, `mouseup`, `mousemove`, `keydown`,
 `keyup`, `focus`, `blur`, `submit`, `reset`, `load`; `<body>` reflects `onload`, `onfocus`,
 `onblur` to `window`) are listeners of a special kind that keep their place in registration
 order; an attribute compiles on first dispatch or read as `function (event) { ... }` and
@@ -372,10 +373,25 @@ that captures the detached node it is registered on keeps both until the context
 `timeStamp` counts from the context's creation, not from the page's time origin.
 
 `lodestone` turns input into events (see `crates/lodestone/src/dom_events.rs` for the table):
-`mousedown`, `mouseup`, `click`, `mousemove`, `keydown`, `keyup`, `focus`, `blur`, `submit`,
+`pointerdown`, `pointerup`, `pointermove`, `mousedown`, `mouseup`, `click`, `dblclick`, `mousemove`,
+`contextmenu`, `wheel`, `keydown`, `keyup`, `focus`, `blur`, `focusin`, `focusout`, `submit`,
 `reset`, `DOMContentLoaded` and `load`, and `preventDefault` cancels the engine's own action
 (link following, toggles, form submission and reset, focus on press, the text of a key). The
 `click` of a checkbox is dispatched before it toggles and a canceled click leaves it as it was.
+
+The host reports one primary mouse pointer. Offsets use the hit box, including text
+fragments, and page coordinates include the receiving document's scroll. Keyboard
+repeat follows key-down and key-up input. The host supplies no IME composition state.
+Canceling `wheel` prevents scroll chaining, and canceling `contextmenu` suppresses
+the embedder's menu request.
+
+### Inline CSS declarations
+
+`element.style` is a live `CSSStyleDeclaration` over the attribute. Both `cssText`
+and property edits use the `lode-css` declaration parser. The object exposes the
+specified declarations, including custom properties, priorities and shorthands as
+written. It does not synthesize shorthands from longhands. Attribute mutations
+follow the usual observer and restyle path. Computed styles remain read-only.
 
 ### Form control properties
 
@@ -556,9 +572,8 @@ XHTML documents, synchronous cross-frame access (`contentDocument`, another wind
 `document` or globals: windows talk through `postMessage` only), `MessageEvent` as an interface
 (a `message` event is an `Event` with its members), indexed `window[0]`, the `signal`
 option of `addEventListener`, `SubmitEvent`, `mouseover` / `mouseout` / `mouseenter` /
-`mouseleave` / `focusin` / `focusout` / form `input` and `change` / `scroll` events, `wheel` and touch
-events, writable `Attr` objects, `element.style`
-(writes through the CSSOM; `getComputedStyle` is read-only and exists, see below), `offsetWidth` and the other geometry properties, `getClientRects`,
+`mouseleave` / form `input` and `change` / `scroll` events, touch events, writable `Attr` objects,
+`offsetWidth` and the other geometry properties, `getClientRects`,
 named access by property on HTML collections, `Object.keys` on collections,
 string timer handlers (they throw), `rejectionhandled` / `unhandledrejection` events, a full developer console, and any process or sandbox boundary. `features.toml`
 lists JavaScript as "partial" (classic scripts behind an engine flag, off by default).

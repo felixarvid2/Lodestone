@@ -581,3 +581,132 @@ fn a_runaway_listener_ends_scripting_but_not_the_page() {
         assert_eq!(navigations(&events).len(), 1);
     });
 }
+
+#[test]
+fn trusted_pointer_clicks_and_cancelable_context_menu() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            r#"<div></div><div id="box"></div><script>
+          const box=document.getElementById('box');
+          box.onpointermove=e=>console.log([e.button,e.offsetY,e.pageY,e.clientY].join('/'));
+          box.onpointerdown=e=>console.log([e instanceof PointerEvent,e.isTrusted,e.pointerType,e.pressure,e.buttons].join('/'));
+          box.onpointerup=e=>console.log('up '+e.pressure);
+          box.ondblclick=e=>console.log('double '+e.detail+' '+e.composedPath()[0].id);
+          box.oncontextmenu=e=>{console.log('menu '+e.button);e.preventDefault()};
+        </script>"#,
+        );
+        v.send_input(InputEvent::PointerMove { x: 10., y: 75. });
+        click_row(&mut v, 1);
+        click_row(&mut v, 1);
+        v.send_input(InputEvent::PointerDown {
+            x: 10.,
+            y: 75.,
+            button: PointerButton::Secondary,
+            modifiers: Modifiers::default(),
+        });
+        let events = settle(&mut v);
+        assert!(errors(&events).is_empty());
+        assert_eq!(
+            messages(&events),
+            [
+                "-1/25/75/75",
+                "true/true/mouse/0.5/1",
+                "up 0",
+                "true/true/mouse/0.5/1",
+                "up 0",
+                "double 2 box",
+                "true/true/mouse/0.5/2",
+                "menu 2"
+            ]
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ViewEvent::ContextMenuRequested { .. }))
+        );
+    });
+}
+
+#[test]
+fn wheel_cancelation_precedes_scroll_and_coordinates_follow_scroll() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            r#"<div style="height:1000px"></div><script>
+          document.onwheel=e=>{
+             console.log([e instanceof WheelEvent,e.deltaX,e.deltaY,e.deltaMode].join('/'));
+             if(e.deltaX) e.preventDefault();
+          };
+          document.onpointermove=e=>console.log([e.clientY,e.pageY].join('/'));
+        </script>"#,
+        );
+        v.send_input(InputEvent::WheelAt {
+            x: 5.,
+            y: 20.,
+            delta_x: 4.,
+            delta_y: 60.,
+        });
+        assert_eq!(v.scroll_y(), 0.);
+        v.send_input(InputEvent::Wheel { delta_y: 50. });
+        assert_eq!(v.scroll_y(), 50.);
+        v.send_input(InputEvent::PointerMove { x: 10., y: 20. });
+        assert_eq!(
+            messages(&settle(&mut v)),
+            ["true/4/60/0", "true/0/50/0", "20/70"]
+        );
+    });
+}
+
+#[test]
+fn focus_events_bubble_and_key_repeat_resets_at_release() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            r#"<input id=a><input id=b><script>
+            document.onfocusin=document.onfocusout=e=>console.log([e.type,e.target.id,e.relatedTarget?.id,e instanceof FocusEvent].join('/'));
+            document.onkeydown=e=>console.log([e.key,e.repeat,e.getModifierState('Shift')].join('/'));
+        </script>"#,
+        );
+        click_row(&mut v, 0);
+        click_row(&mut v, 1);
+        for pressed in [true, true, false, true, false] {
+            v.send_input(InputEvent::Key {
+                key: Key::Char('X'),
+                modifiers: Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+                pressed,
+            });
+        }
+        assert_eq!(
+            messages(&settle(&mut v)),
+            [
+                "focusin/a//true",
+                "focusout/a/b/true",
+                "focusin/b/a/true",
+                "X/false/true",
+                "X/true/true",
+                "X/false/true"
+            ]
+        );
+    });
+}
+
+#[test]
+fn canceled_pointerdown_suppresses_compatibility_mouse_until_release() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            r#"<button id=b></button><script>
+            document.addEventListener('pointerdown',e=>e.preventDefault(),{once:true});
+            document.onmousedown=document.onmouseup=e=>console.log(e.type);
+        </script>"#,
+        );
+        click_row(&mut v, 0);
+        assert!(v.focused_id().is_none());
+        click_row(&mut v, 0);
+        assert_eq!(messages(&settle(&mut v)), ["mousedown", "mouseup"]);
+    });
+}

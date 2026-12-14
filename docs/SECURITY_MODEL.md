@@ -1650,6 +1650,9 @@ these facts:
     clones share the existing cap on live parsed documents. The attribute map caches at
     most 1024 attribute objects per element. `matches` and `closest` share the selector
     parser, matcher budgets and 64 KiB selector limit with `querySelector`.
+  - Inline style edits use the attribute byte limit and at most 4096 declarations.
+    Per-page keyboard repeat tracking retains at most 64 pressed keys. Pointer and
+    wheel events target one document. Coordinates and focus targets stay local to it.
   - `classList` accepts up to 4096 tokens per call and per resulting list. Reflected
     attributes and `dataset` use the document's attribute count, name and value limits.
   - `MutationObserver` allows 256 registrations per realm, with up to 64 names per

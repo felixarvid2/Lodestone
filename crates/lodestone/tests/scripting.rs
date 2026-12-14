@@ -1044,3 +1044,24 @@ fn fragment_clone_and_variadic_replacement_restyle_together() {
         assert!(is(&view.render(), 10, 10, BLUE));
     });
 }
+
+#[test]
+fn inline_style_uses_the_cascade_and_live_computed_values() {
+    big_stack(|| {
+        let html = r#"<style>body{margin:0}p{margin:0;height:50px;background-color:red!important}</style>
+        <p></p><script>const p=document.querySelector('p'),s=p.style,c=getComputedStyle(p);
+        s.backgroundColor='green';
+        setTimeout(()=>{
+            s.setProperty('--box','blue');
+            s.setProperty('background-color','var(--box)','important');
+            console.log(c.backgroundColor);
+        },0)</script>"#;
+        let (mut v, events) = load(true, html);
+        assert!(errors(&events).is_empty());
+        assert!(is(&v.render(), 10, 10, RED));
+        v.pump(Instant::now());
+        let events = v.drain_events();
+        assert_eq!(messages(&events), ["rgb(0, 0, 255)"], "{events:?}");
+        assert!(is(&v.render(), 10, 10, BLUE));
+    });
+}

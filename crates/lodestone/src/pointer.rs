@@ -102,7 +102,7 @@ impl Target {
     /// Where the DOM events of a pointer event at the viewport point `(x, y)` go: the iframes
     /// from the page down to the document (empty for the page), the element, and the point in
     /// that document's viewport. `None` for a point in a frame with no element under it.
-    fn dom_target(&self, x: f32, y: f32) -> Option<(Vec<NodeId>, NodeId, (f32, f32))> {
+    pub(crate) fn dom_target(&self, x: f32, y: f32) -> Option<(Vec<NodeId>, NodeId, (f32, f32))> {
         match &self.frame {
             Some(f) => Some((f.path.clone(), f.node, f.client)),
             None if self.in_frame => None,
@@ -125,6 +125,9 @@ pub(crate) struct PointerState {
     /// The element a primary press hit and the iframes down to its document (empty for the
     /// page): where the `click` event of the release is rooted.
     down_element: Option<(Vec<NodeId>, NodeId)>,
+    pub(crate) last_click: Option<(Vec<NodeId>, NodeId)>,
+    /// A canceled pointerdown suppresses compatibility mouse events until release.
+    pub(crate) suppress_mouse: bool,
     /// A press is in progress: the iframes down to the document its `mousedown` went to (empty
     /// for the page; `None` when it went to no document). Until the release, no other document
     /// gets a `mousemove` or the `mouseup`, so a document never learns of a press in another.
@@ -291,6 +294,10 @@ impl View {
         // Script sees the press first; canceling it keeps the press from moving focus or
         // starting a selection (the context menu below is not affected).
         let dom_target = target.as_ref().and_then(|t| t.dom_target(x, y));
+        if button == PointerButton::Primary {
+            self.count_press(x, y);
+        }
+        self.pointer.suppress_mouse = false;
         let pressed = match &dom_target {
             Some((path, node, point)) => {
                 self.dom_mouse_at(path, "mousedown", *node, *point, button, modifiers)
@@ -303,7 +310,10 @@ impl View {
             // link handling. Sent on press (the Linux convention); the release does nothing.
             self.pointer.press = None;
             self.pointer.frame_press = None;
-            if target.is_some() {
+            let allowed = dom_target.as_ref().is_none_or(|(path, node, point)| {
+                self.dom_mouse_at(path, "contextmenu", *node, *point, button, modifiers)
+            });
+            if target.is_some() && allowed {
                 self.events
                     .push_back(ViewEvent::ContextMenuRequested { x, y });
             }
@@ -364,6 +374,7 @@ impl View {
                 clicked = self.dom_click(down, &path, node, point, modifiers);
             }
         }
+        self.pointer.suppress_mouse = false;
         if button == PointerButton::Primary {
             self.pointer.down_element = None;
             self.set_active(None);

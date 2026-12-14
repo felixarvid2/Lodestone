@@ -965,6 +965,7 @@ struct Page {
     /// (the iframes from the page down): key events go to its `<body>` (see the `dom_events`
     /// module). Cleared when the page's or another document's element gets the focus.
     focused_frame: Option<Vec<lode_dom::NodeId>>,
+    held_keys: Vec<Key>,
     /// The page's place in the view's window tree; `None` without scripts.
     window: Option<windows::WindowHandle>,
     frame_env: frames::FrameEnv,
@@ -2209,13 +2210,24 @@ impl View {
                     self.text_input(&text);
                 }
             }
-            InputEvent::Wheel { delta_y } => self.scroll_page_by(delta_y),
+            InputEvent::Wheel { delta_y } => {
+                if delta_y.is_finite() && self.dom_wheel(None, 0.0, delta_y) {
+                    self.scroll_page_by(delta_y);
+                }
+            }
             InputEvent::WheelAt {
                 x,
                 y,
                 delta_x,
                 delta_y,
-            } => self.wheel_at(x, y, delta_x, delta_y),
+            } => {
+                if delta_x.is_finite()
+                    && delta_y.is_finite()
+                    && self.dom_wheel(Some((x, y)), delta_x, delta_y)
+                {
+                    self.wheel_at(x, y, delta_x, delta_y);
+                }
+            }
             InputEvent::Key {
                 key,
                 modifiers,
@@ -3462,6 +3474,7 @@ impl View {
             policy,
             subframes: frames::FrameSet::default(),
             focused_frame: None,
+            held_keys: Vec::new(),
             window,
             frames_reported: Default::default(),
             frames_blocked: Vec::new(),

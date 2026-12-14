@@ -1615,3 +1615,40 @@ fn the_page_cannot_forge_a_host_dispatch_or_break_the_driver() {
         is(&mut c, "log.join()", "works");
     });
 }
+
+#[test]
+fn pointer_and_wheel_inherit_mouse_fields_and_dispatch_path() {
+    big_stack(|| {
+        let (_f, mut c) = ready();
+        yes(
+            &mut c,
+            r#"
+            class Pen extends PointerEvent {}
+            const pen=new Pen('pointerdown',{bubbles:true,clientX:7,clientY:9,ctrlKey:true,
+                pointerId:41,pointerType:'pen',pressure:0.25,tiltX:-4,width:2,isPrimary:true});
+            const btn=byId('btn');
+            byId('outer').onpointerdown=e=>log.push(e.composedPath()[0]===btn);
+            btn.dispatchEvent(pen);
+            log[0] && pen.composedPath().length===0 && pen instanceof Pen &&
+            pen instanceof MouseEvent && pen instanceof UIEvent && pen.pointerId===41 &&
+            pen.pointerType==='pen' && pen.isPrimary && pen.pressure===0.25 && pen.tiltX===-4 &&
+            pen.width===2 && pen.height===1 && pen.x===7 && pen.pageY===9 &&
+            pen.getModifierState('Control') && !pen.getModifierState('Alt') && !pen.isTrusted
+        "#,
+        );
+        yes(
+            &mut c,
+            r#"
+            const wheel=new WheelEvent('wheel',{deltaX:-2.5,deltaY:3,deltaMode:WheelEvent.DOM_DELTA_LINE});
+            wheel instanceof MouseEvent && wheel.deltaX===-2.5 && wheel.deltaY===3 &&
+            wheel.deltaZ===0 && wheel.deltaMode===1 && wheel.DOM_DELTA_PAGE===2 &&
+            new KeyboardEvent('keydown',{metaKey:true}).getModifierState('Meta')
+        "#,
+        );
+        thrown(&mut c, "new WheelEvent('wheel',{deltaX:Infinity})");
+        thrown(
+            &mut c,
+            "Object.getOwnPropertyDescriptor(PointerEvent.prototype,'pressure').get.call(wheel)",
+        );
+    });
+}
