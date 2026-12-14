@@ -510,9 +510,9 @@ const RELAYOUT_STYLES: [&str; 26] = [
     "overflow:hidden;height:9px",
     "line-height:0",
 ];
-const RELAYOUT_TAGS: [&str; 15] = [
+const RELAYOUT_TAGS: [&str; 16] = [
     "p", "div", "span", "section", "article", "b", "em", "li", "ul", "body", "ol", "table", "td",
-    "tr", "html",
+    "tr", "html", "br",
 ];
 
 /// [`fuzz_relayout`]; returns the number of text blocks and of containers the cache reused, so

@@ -1900,9 +1900,18 @@ fn relayout_block(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool, de
                 let tag = *rng.pick(&["span", "b", "em", "span"]);
                 relayout_open(rng, s, tag, langs);
                 s.push_str(&relayout_text(rng, greek));
+                if rng.chance(25) {
+                    // A line break inside the inline element.
+                    relayout_open(rng, s, "br", langs);
+                    s.push_str(&relayout_text(rng, greek));
+                }
                 s.push_str("</");
                 s.push_str(tag);
                 s.push_str("> ");
+                if rng.chance(30) {
+                    // A line break between inline elements, with a class (`clr` among them).
+                    relayout_open(rng, s, "br", langs);
+                }
                 s.push_str(&relayout_text(rng, greek));
             }
             s.push_str("</p>");

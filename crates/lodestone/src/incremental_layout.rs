@@ -466,6 +466,66 @@ fn blocks_with_inline_elements_are_reused_whole() {
     assert_eq!(reused(&v) - before, 2);
 }
 
+/// Containers of article text with inline boxes (`lode_layout` block cache): a link with its
+/// underline, emphasis, strong text and `code` with a background, laid out in place and reused
+/// with their sections while an edit elsewhere keeps or changes the height of one paragraph, or
+/// removes and puts it back. Each pass is compared with a full layout.
+#[test]
+fn containers_with_inline_boxes_are_reused_whole() {
+    let mut html = String::from(
+        "<style>section{margin:8px;padding:4px}code{background:#eee;padding:0 2px}\
+         a{color:#06c}</style>",
+    );
+    for s in 0..4 {
+        html.push_str(&format!("<section><h2>Section <em>{s}</em></h2>"));
+        for p in 0..3 {
+            html.push_str(&format!(
+                "<p>Paragraph {p} of section {s} with <a href=\"#s{s}\">a link</a>, some \
+                 <em>emphasis</em>, <strong>strong words</strong> and <code>code()</code> \
+                 to wrap a couple of lines.</p>"
+            ));
+        }
+        html.push_str("</section>");
+    }
+    let mut v = loaded(&html);
+    verify(&v, 0);
+    let long = "a much longer replacement text that wraps onto several lines at this width";
+    let mut reused = Vec::new();
+    for (step, text) in ["one", "two", long, "one", long, "two"]
+        .into_iter()
+        .enumerate()
+    {
+        let before = reused_containers(&v);
+        v.mutate(|d| {
+            let p = d.elements_by_tag("p")[4];
+            assert!(d.set_text(d.children(p)[0], text));
+        });
+        v.pump(Instant::now());
+        verify(&v, step);
+        reused.push(reused_containers(&v) - before);
+    }
+    for step in 0..4 {
+        let before = reused_containers(&v);
+        v.mutate(|d| {
+            let section = d.elements_by_tag("section")[1];
+            let p = d.elements_by_tag("p")[4];
+            if step % 2 == 0 {
+                d.detach(p);
+            } else {
+                assert!(d.append_child(section, p));
+            }
+        });
+        v.pump(Instant::now());
+        verify(&v, 6 + step);
+        reused.push(reused_containers(&v) - before);
+    }
+    // The other three sections are reused while they stay where they were (the later ones are
+    // laid out again when the paragraph first grows, then reused at both heights); after a removal
+    // and re-insertion the later sections have been laid out at both places too.
+    assert_eq!(reused[..6], [3, 3, 1, 3, 3, 3], "{reused:?}");
+    assert!(reused[9] >= 2, "{reused:?}");
+}
+
 /// Kept boxes of blocks with inline elements: edits of the inline elements and around them that
 /// change what the block generates, mostly without a new style allocation for the elements whose
 /// text items would still match (pseudo-elements, counters and list numbers read after the

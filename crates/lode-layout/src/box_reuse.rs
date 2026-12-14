@@ -2,8 +2,8 @@
 //!
 //! After a layout pass with block reuse ([`crate::LayoutCache::with_block_reuse`]), the box tree
 //! is not dropped: its plain inline blocks (a block box whose content is only the inline items of
-//! its element's text children and plain inline descendants: text, and the inline boxes of
-//! elements such as `<a>`, `<em>` or `<code>`) and its plain containers (a block box whose
+//! its element's text children and plain inline descendants: text, the inline boxes of elements
+//! such as `<a>`, `<em>` or `<code>`, and the line breaks of `<br>`) and its plain containers (a block box whose
 //! content is only the boxes of plain blocks, one per element child) are kept by element
 //! ([`Store::keep`]), a container with its whole subtree, and the next box generation takes such
 //! a box instead of generating it again ([`crate::box_gen`], `Builder::reused`).
@@ -21,10 +21,14 @@
 //! same_inline_content`): each text child (of the block or of an inline descendant) is the next
 //! text item, whose style was derived from its parent's current style allocation with the
 //! current opacity of the inline elements around it (the text itself is not part of the box);
-//! each descendant element that generates boxes is an HTML `inline` element that is not `<br>`,
-//! a replaced element, form control or `details`, with no `::before` or `::after` style and in no
-//! first-line context, whose `Open` and `Close` items are there exactly when it gets an inline
-//! box now (with its style allocation and opacity); no item is left over. Below the subtree's
+//! each descendant element that generates boxes is either an HTML `<br>` with `display: inline`
+//! and no counter properties, which is the next item, a line break (box generation gives it
+//! nothing else: no generated content, none of its children and no style, so its other
+//! properties, `clear` among them, are not part of the box; layout does not read a line break's
+//! `clear`), or an HTML `inline` element that is not `<br>`, a replaced element, form control or
+//! `details`, with no `::before` or `::after` style and in no first-line context, whose `Open`
+//! and `Close` items are there exactly when it gets an inline box now (with its style allocation
+//! and opacity); no item is left over. Below the subtree's
 //! root, the elements (inline ones included) also have no counter properties, are not `li`,
 //! `ol`, `ul` or `menu` (which reset, set or increment `list-item` implicitly) and are not list
 //! items (their style is `block`, `flow-root` or `inline`): skipping their generation skips no
@@ -222,7 +226,7 @@ impl Store {
                         ..
                     } => style.origin().is_some(),
                     InlineItem::Open(o) => o.abs.is_none() && o.first_line.is_none(),
-                    InlineItem::Close => true,
+                    InlineItem::Close | InlineItem::LineBreak => true,
                     _ => false,
                 }))
             .then_some(1),

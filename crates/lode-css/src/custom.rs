@@ -378,6 +378,8 @@ pub(crate) struct Budget {
     document_spent: bool,
     /// Total units charged.
     pub(crate) used: u64,
+    /// Charges refused by either allowance.
+    pub(crate) refusals: u64,
     /// Tokens copied by substitution.
     pub(crate) tokens_copied: u64,
     /// Entries added to custom property maps.
@@ -394,6 +396,7 @@ impl Budget {
             element: ELEMENT_BUDGET,
             document_spent: false,
             used: 0,
+            refusals: 0,
             tokens_copied: 0,
             map_inserts: 0,
             map_nodes: 0,
@@ -406,6 +409,11 @@ impl Budget {
         self.document_spent
     }
 
+    /// Units the document allowance can still pay.
+    pub(crate) fn document_left(&self) -> u64 {
+        self.document
+    }
+
     pub(crate) fn start_element(&mut self) {
         self.element = ELEMENT_BUDGET;
     }
@@ -416,9 +424,24 @@ impl Budget {
             self.document_spent = true;
         }
         if n > self.element || n > self.document {
+            self.refusals += 1;
             return false;
         }
         self.element -= n;
+        self.document -= n;
+        self.used += n;
+        true
+    }
+
+    /// Charges the document allowance for an element whose style is taken from an earlier
+    /// element that computed it with `n` units and no refused charge (style sharing, see
+    /// `cascade.rs`): the element's own computation would repeat the same charges from a fresh
+    /// element allowance, so it would succeed exactly when the document can pay `n`. Nothing is
+    /// charged and `false` is returned when it cannot.
+    pub(crate) fn replay(&mut self, n: u64) -> bool {
+        if n > self.document {
+            return false;
+        }
         self.document -= n;
         self.used += n;
         true

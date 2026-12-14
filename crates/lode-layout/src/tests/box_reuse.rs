@@ -220,3 +220,238 @@ fn the_inline_elements_of_a_block_count_against_the_check_budget() {
     reused(&d, &cache);
     assert_eq!(reused(&d, &cache), 0);
 }
+
+/// A body of two paragraphs `a<br>b <em>c<br>d</em>` and `<br>` (a paragraph of a line break
+/// alone): (body, the paragraphs, the first paragraph's `<br>`, `em` and the `em`'s `<br>`).
+fn paragraphs_with_line_breaks(d: &mut Doc) -> (NodeId, [NodeId; 2], [NodeId; 3]) {
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", block());
+    d.text(p, "a");
+    let br = d.el(p, "br", inline());
+    d.text(p, "b ");
+    let em = d.el(p, "em", inline());
+    d.text(em, "c");
+    let inner = d.el(em, "br", inline());
+    d.text(em, "d");
+    let alone = d.el(body, "p", block());
+    d.el(alone, "br", inline());
+    (body, [p, alone], [br, em, inner])
+}
+
+#[test]
+fn blocks_with_line_breaks_are_kept_whole() {
+    let mut d = Doc::new();
+    let (_, [p, _], [br, em, inner]) = paragraphs_with_line_breaks(&mut d);
+    let cache = LayoutCache::with_block_reuse();
+    assert_eq!(reused(&d, &cache), 0);
+    // The body and both paragraphs.
+    assert_eq!(reused(&d, &cache), 3);
+    // A `<br>` inside an inline box.
+    d.styles.set(em, background());
+    assert_eq!(reused(&d, &cache), 1);
+    assert_eq!(reused(&d, &cache), 3);
+    // A `<br>` replaced by a new `<br>` node generates the same line break.
+    let fresh = d.doc.create_element("br", vec![]);
+    d.doc.insert_before(p, fresh, Some(br)).unwrap();
+    d.styles.set(fresh, inline());
+    d.doc.detach(br);
+    assert_eq!(reused(&d, &cache), 3);
+    // A `<br>`'s other properties are not part of its line break: its style is not read.
+    d.styles
+        .set(inner, with(|s| s.color = Color::rgb(200, 0, 0)));
+    assert_eq!(reused(&d, &cache), 3);
+    // Children of a `<br>` (possible through the DOM) generate nothing.
+    d.text(inner, "never shown");
+    assert_eq!(reused(&d, &cache), 3);
+}
+
+/// A `<br>` with `clear` next to a float: layout does not read a line break's `clear` (the line
+/// after it is not moved below the float), so the paragraph is reused and still laid out as a
+/// layout from scratch lays it out.
+#[test]
+fn a_line_break_with_clear_is_reused_and_laid_out_as_from_scratch() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(
+        body,
+        "div",
+        ComputedStyle {
+            float: lode_css::Float::Left,
+            width: lode_css::LengthPercentageAuto::Px(40.0),
+            height: lode_css::LengthPercentageAuto::Px(60.0),
+            ..block()
+        },
+    );
+    let p = d.el(body, "p", block());
+    d.text(p, "before");
+    let br = d.el(p, "br", inline());
+    d.text(p, "after");
+    let cache = LayoutCache::with_block_reuse();
+    reused(&d, &cache);
+    // The body, the float and the paragraph.
+    assert_eq!(reused(&d, &cache), 3);
+    for clear in [
+        lode_css::Clear::Both,
+        lode_css::Clear::Left,
+        lode_css::Clear::None,
+    ] {
+        d.styles.set(br, with(|s| s.clear = clear));
+        assert_eq!(reused(&d, &cache), 3, "{clear:?}");
+    }
+}
+
+/// Edits of the line breaks of the first paragraph that change what it generates, each of which
+/// must make box generation generate it again.
+#[test]
+fn a_line_break_that_generates_something_else_is_not_reused() {
+    type Edit = fn(&mut Doc, NodeId, [NodeId; 3]);
+    let edits: [(&str, Edit); 12] = [
+        ("a <br> added", |d, p, _| {
+            d.el(p, "br", inline());
+        }),
+        ("a <br> added inside the em", |d, _, [_, em, _]| {
+            d.el(em, "br", inline());
+        }),
+        ("a <br> removed", |d, _, [br, ..]| d.doc.detach(br)),
+        ("the em's <br> removed", |d, _, [.., inner]| {
+            d.doc.detach(inner)
+        }),
+        ("a <br> moved after the next text", |d, p, [br, em, _]| {
+            d.doc.detach(br);
+            d.doc.insert_before(p, br, Some(em)).unwrap();
+        }),
+        ("a <br> moved into the em", |d, _, [br, em, inner]| {
+            d.doc.detach(br);
+            d.doc.insert_before(em, br, Some(inner)).unwrap();
+        }),
+        ("a <br> moved out of the em", |d, p, [br, em, inner]| {
+            d.doc.detach(inner);
+            d.doc.insert_before(p, inner, Some(em)).unwrap();
+            let _ = br;
+        }),
+        ("display: block", |d, _, [br, ..]| {
+            d.styles.set(br, with(|s| s.display = Display::Block));
+        }),
+        ("display: none", |d, _, [br, ..]| {
+            d.styles.set(br, with(|s| s.display = Display::None));
+        }),
+        ("display: contents", |d, _, [br, ..]| {
+            d.styles.set(br, with(|s| s.display = Display::Contents));
+        }),
+        ("display: inline-block", |d, _, [br, ..]| {
+            d.styles.set(br, with(|s| s.display = Display::InlineBlock));
+        }),
+        ("an SVG br", |d, p, [br, ..]| {
+            let svg = d
+                .doc
+                .create_element_in("br", lode_dom::Namespace::Svg, vec![]);
+            d.doc.insert_before(p, svg, Some(br)).unwrap();
+            d.styles.set(svg, inline());
+            d.doc.detach(br);
+        }),
+    ];
+    for (what, edit) in edits {
+        let mut d = Doc::new();
+        let (_, [p, _], brs) = paragraphs_with_line_breaks(&mut d);
+        let cache = LayoutCache::with_block_reuse();
+        reused(&d, &cache);
+        assert_eq!(reused(&d, &cache), 3, "{what}");
+        edit(&mut d, p, brs);
+        // Only the second paragraph: the body fails on its way to the first one.
+        assert_eq!(reused(&d, &cache), 1, "{what}");
+    }
+}
+
+/// A `<br>` moved from one paragraph to the next keeps every item of both in order but one: both
+/// paragraphs are generated again.
+#[test]
+fn a_line_break_moved_to_the_next_paragraph_is_not_reused_in_either() {
+    let mut d = Doc::new();
+    let (body, [_, alone], [br, ..]) = paragraphs_with_line_breaks(&mut d);
+    let cache = LayoutCache::with_block_reuse();
+    reused(&d, &cache);
+    assert_eq!(reused(&d, &cache), 3);
+    d.doc.detach(br);
+    d.doc.append_child(alone, br).unwrap();
+    assert_eq!(reused(&d, &cache), 0);
+    assert_eq!(reused(&d, &cache), 3);
+    let _ = body;
+}
+
+/// A `<br>` with a counter property changes the counters that content after the block reads: the
+/// block is generated again (and the counter applied), here with `counter-increment`, read by a
+/// `::before` after the block.
+#[test]
+fn a_line_break_with_a_counter_is_not_reused() {
+    let mut d = Doc::new();
+    let (body, _, [br, ..]) = paragraphs_with_line_breaks(&mut d);
+    let after = d.el(body, "p", block());
+    d.text(after, "after");
+    let mut s = inline();
+    s.content = Some(std::sync::Arc::from([lode_css::ContentItem::Counter {
+        name: "n".into(),
+        style: lode_css::ListStyleType::Decimal,
+    }]));
+    d.styles.set_pseudo(after, PseudoElement::Before, s);
+    let cache = LayoutCache::with_block_reuse();
+    reused(&d, &cache);
+    // The two paragraphs with line breaks (the third has a `::before`).
+    assert_eq!(reused(&d, &cache), 2);
+    d.styles.set(
+        br,
+        with(|s| {
+            s.counter_increment = vec![lode_css::CounterOp {
+                name: "n".into(),
+                value: 3,
+            }];
+        }),
+    );
+    assert_eq!(reused(&d, &cache), 1);
+    assert_eq!(reused(&d, &cache), 1);
+}
+
+/// Line breaks cost checks: blocks of more of them than one box generation may check are
+/// generated again (and still laid out right). A block holds at most
+/// [`crate::box_reuse::MAX_ITEMS`] items, so the line breaks are spread over many blocks.
+#[test]
+fn the_line_breaks_of_blocks_count_against_the_check_budget() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let per_block = crate::box_reuse::MAX_ITEMS - 1;
+    let blocks = crate::box_reuse::MAX_CHECKS / per_block + 8;
+    for _ in 0..blocks {
+        let p = d.el(body, "p", block());
+        d.text(p, "x");
+        for _ in 0..per_block - 1 {
+            d.el(p, "br", inline());
+        }
+    }
+    let cache = LayoutCache::with_block_reuse();
+    reused(&d, &cache);
+    let r = reused(&d, &cache);
+    assert!(r < 1 + blocks as u64, "{r} of {} boxes reused", 1 + blocks);
+}
+
+/// An empty inline element with an inline box (an `Open` and a `Close` item) replaced by two
+/// `<br>`: as many items as before, the same text around them, but line breaks in their place.
+#[test]
+fn line_breaks_in_place_of_other_items_are_not_reused() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", block());
+    d.text(p, "a");
+    let code = d.el(p, "code", background());
+    d.text(p, "b");
+    let cache = LayoutCache::with_block_reuse();
+    reused(&d, &cache);
+    assert_eq!(reused(&d, &cache), 2);
+    let first = d.doc.create_element("br", vec![]);
+    d.doc.insert_before(p, first, Some(code)).unwrap();
+    d.styles.set(first, inline());
+    let second = d.doc.create_element("br", vec![]);
+    d.doc.insert_before(p, second, Some(code)).unwrap();
+    d.styles.set(second, inline());
+    d.doc.detach(code);
+    assert_eq!(reused(&d, &cache), 0);
+    assert_eq!(reused(&d, &cache), 2);
+}

@@ -410,6 +410,18 @@ struct Builder<'a> {
 /// Most SVG `<use>` shadow trees a box generation follows: the references are bounded so that
 /// an adversarial document cannot make box generation quadratic or exponential.
 const MAX_USE_EXPANSIONS: usize = 64;
+/// An inline element around the walk of [`Builder::same_inline_content`]: the element, its
+/// style, the opacity of the inline elements around its text, the depth `collect` gets for it,
+/// its children not yet walked, and whether it has an inline box.
+type InlineFrame<'s> = (
+    NodeId,
+    &'s SharedStyle,
+    f32,
+    usize,
+    lode_dom::Children<'s>,
+    bool,
+);
+
 /// Most emptied child lists a [`Builder`] keeps for reuse.
 const MAX_SPARE_LISTS: usize = 64;
 /// Largest capacity of an emptied child list a [`Builder`] keeps for reuse.
@@ -1475,6 +1487,9 @@ impl Builder<'_> {
         let mut n = 0u64;
         // About a nesting level's children: growing from a few slots was a tenth of the cost.
         let mut stack = Vec::with_capacity(32);
+        // The inline elements around the walk of an inline block's items (see
+        // `same_inline_content`), one list for all the blocks of the subtree.
+        let mut open = Vec::new();
         stack.push((c, cs, depth, b));
         while let Some((el, cs, depth, b)) = stack.pop() {
             let left = self.checks_left.get();
@@ -1490,7 +1505,7 @@ impl Builder<'_> {
             b.order = self.order(el);
             n += 1;
             if matches!(b.content, BoxContent::Inline(_)) {
-                if !self.same_inline_content(el, cs, depth, b) {
+                if !self.same_inline_content(el, cs, depth, b, &mut open) {
                     return Err(el);
                 }
                 continue;
@@ -1542,21 +1557,29 @@ impl Builder<'_> {
     /// style derived from its parent's style allocation with the opacity of the inline elements
     /// around it and no generated text or first-line style, and an `Open` and a `Close` item
     /// around the content of exactly those inline elements that get an inline box now (with their
-    /// style allocation and opacity, no first-line style, not a marker). Elements that generate no
-    /// box are skipped, as box generation skips them. Every inline element visited is one check
+    /// style allocation and opacity, no first-line style, not a marker), and a line break for each
+    /// `<br>` that generates only that (see [`plain_br`]). Elements that generate no box are
+    /// skipped, as box generation skips them. Every inline element visited is one check
     /// of [`crate::box_reuse::MAX_CHECKS`], so the walk is bounded however many empty inline
     /// elements the block holds. Iterative.
-    fn same_inline_content(&self, el: NodeId, cs: &SharedStyle, depth: usize, b: &BoxNode) -> bool {
+    fn same_inline_content<'s>(
+        &'s self,
+        el: NodeId,
+        cs: &'s SharedStyle,
+        depth: usize,
+        b: &BoxNode,
+        open: &mut Vec<InlineFrame<'s>>,
+    ) -> bool {
         let BoxContent::Inline(items) = &b.content else {
             return false;
         };
+        open.clear();
         let mut items = items.iter();
         // The element whose children are walked: (element, style, the opacity of the inline
         // elements around its text, the depth `collect` gets for it, its children not yet
         // walked, whether it has an inline box). A block's text has opacity 1 and no box.
         let mut cur = (el, cs, 1.0f32, depth, self.doc.children(el), false);
-        // The inline elements around `cur`; allocated only when the block holds inline elements.
-        let mut open = Vec::new();
+        // `open` holds the inline elements around `cur` (allocated once per kept subtree).
         loop {
             let Some(ch) = cur.4.next() else {
                 if cur.5 && !matches!(items.next(), Some(InlineItem::Close)) {
@@ -1589,17 +1612,29 @@ impl Builder<'_> {
                     if !self.generates_boxes(e, ccs) {
                         continue;
                     }
+                    if plain_br(e, ccs) {
+                        // `collect_element` pushes a line break and nothing else: no
+                        // `::before` or `::after`, no children, no counter change, whatever
+                        // the depth.
+                        let left = self.checks_left.get();
+                        if left == 0 || !matches!(items.next(), Some(InlineItem::LineBreak)) {
+                            return false;
+                        }
+                        self.checks_left.set(left - 1);
+                        continue;
+                    }
                     let left = self.checks_left.get();
                     if left == 0 || cur.3 + 1 >= MAX_DEPTH || !self.plain_inline(ch, e, ccs) {
                         return false;
                     }
                     self.checks_left.set(left - 1);
                     let alpha = cur.2 * ccs.opacity.clamp(0.0, 1.0);
-                    // As `collect_element` decides it for an inline element.
+                    // As `collect_element` decides it for an inline element (the same terms, the
+                    // DOM lookup last).
                     let boxed = has_inline_box(ccs)
-                        || (self.doc.children(ch).next().is_none()
-                            && (ccs.line_height != cur.1.line_height
-                                || ccs.font_size != cur.1.font_size));
+                        || ((ccs.line_height != cur.1.line_height
+                            || ccs.font_size != cur.1.font_size)
+                            && self.doc.children(ch).next().is_none());
                     if boxed {
                         match items.next() {
                             Some(InlineItem::Open(o))
@@ -1622,8 +1657,9 @@ impl Builder<'_> {
 
     /// Whether the element `ch` (`e`, with style `cs`) of a kept block's inline content generates
     /// only what [`Builder::same_inline_content`] checks: an HTML `inline` element whose
-    /// generation is an optional inline box around the items of its children (not `<br>`, a
-    /// replaced element, form control or `details`), that changes no counter (no counter
+    /// generation is an optional inline box around the items of its children (not `<br>`, which
+    /// the walk checks before with [`plain_br`] and which is listed here as a guard, a replaced
+    /// element, form control or `details`), that changes no counter (no counter
     /// properties and not `li`, `ol`, `ul` or `menu`, whose `list-item` changes are implicit),
     /// has no `::before` or `::after` style and is in no first-line context (its `Open` item and
     /// its text items would get a first-line style). Its own `::first-letter` and `::first-line`
@@ -1953,6 +1989,21 @@ fn is_column(display: Display) -> bool {
     matches!(display, Display::TableColumn | Display::TableColumnGroup)
 }
 
+/// Whether the element `e` (with style `cs`, which generates boxes) of a kept block's inline
+/// content generates exactly one [`InlineItem::LineBreak`] and changes nothing else: an HTML
+/// `<br>` with `display: inline` and no counter properties. `collect_element` gives such an
+/// element a line break and nothing else: no `::before` or `::after` (`generated` skips
+/// `<br>`), none of its children, no style (so its other properties, `clear` among them, are not
+/// part of the box), and no implicit counter change (`list_info` changes nothing for `br`).
+fn plain_br(e: &lode_dom::ElementData, cs: &ComputedStyle) -> bool {
+    e.name == "br"
+        && e.namespace == lode_dom::Namespace::Html
+        && cs.display == Display::Inline
+        && cs.counter_reset.is_empty()
+        && cs.counter_increment.is_empty()
+        && cs.counter_set.is_empty()
+}
+
 /// Whether an inline element needs its own box in the item list: it paints a background or
 /// border, takes horizontal space with padding or margin (vertical padding and margin alone
 /// have no effect on an inline box), has a `vertical-align` other than `baseline` (the
@@ -1962,9 +2013,10 @@ fn is_column(display: Display) -> bool {
 /// (`unicode-bidi` other than `normal`).
 pub(crate) fn has_inline_box(s: &ComputedStyle) -> bool {
     let zero_lp = |v: &LengthPercentage| matches!(*v, LengthPercentage::Px(p) if p == 0.0);
-    let zero_m = |v: LengthPercentageAuto| {
+    // By reference: a copy of a `calc()` margin would count its reference up and down.
+    let zero_m = |v: &LengthPercentageAuto| {
         matches!(v, LengthPercentageAuto::Auto)
-            || matches!(v, LengthPercentageAuto::Px(p) if p == 0.0)
+            || matches!(*v, LengthPercentageAuto::Px(p) if p == 0.0)
     };
     let b = s.border_width;
     s.vertical_align != VerticalAlign::Baseline
@@ -1982,8 +2034,8 @@ pub(crate) fn has_inline_box(s: &ComputedStyle) -> bool {
         || b.left > 0.0
         || !zero_lp(&s.padding.left)
         || !zero_lp(&s.padding.right)
-        || !zero_m(s.margin.left.clone())
-        || !zero_m(s.margin.right.clone())
+        || !zero_m(&s.margin.left)
+        || !zero_m(&s.margin.right)
 }
 
 /// The `Open` item of an inline element; out of line so the style copy stays off the

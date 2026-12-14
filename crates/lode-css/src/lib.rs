@@ -44,6 +44,8 @@ mod registered;
 mod restyle;
 mod scope;
 mod selector;
+#[cfg(test)]
+mod share_tests;
 mod sizes;
 mod supports;
 mod tokenizer;
@@ -3262,6 +3264,7 @@ impl StyledDocument {
     }
     /// Whether a `::first-line` rule matched the block container `id` and its first-line style
     /// exists (the cascade caps the number of first-line styles; see `docs/SECURITY_MODEL.md`).
+    #[inline]
     pub fn has_first_line(&self, id: NodeId) -> bool {
         self.first_line_roots.contains(&id)
     }
@@ -3272,6 +3275,7 @@ impl StyledDocument {
     /// own declarations win; everything else inherits from the first-line style). Only the
     /// inherited properties (and `background-color` of the block's own entry) matter to layout.
     /// `None` outside those subtrees.
+    #[inline]
     pub fn first_line(&self, id: NodeId) -> Option<&ComputedStyle> {
         self.first_line.get(&id)
     }
@@ -3285,6 +3289,7 @@ impl StyledDocument {
         !self.first_line.is_empty()
     }
     /// Whether a `::first-letter` rule matched the block container `id`.
+    #[inline]
     pub fn has_first_letter(&self, id: NodeId) -> bool {
         self.first_letter.contains_key(&id)
     }
@@ -3445,6 +3450,7 @@ impl StyledDocument {
     }
     /// The style of the generated box of `which` on element `id`, shared (see
     /// [`shared`](Self::shared)).
+    #[inline]
     pub fn pseudo_shared(&self, id: NodeId, which: PseudoElement) -> Option<&SharedStyle> {
         self.pseudo.get(&(id, which))
     }
@@ -4067,6 +4073,20 @@ pub fn compute_styles_with_fonts(
     fonts: &dyn FontMetricsSource,
 ) -> StyledDocument {
     cascade::run(doc, sheets, viewport, containers, fonts)
+}
+
+/// [`compute_styles_with_fonts`] without style sharing (an element taking a copy of an earlier
+/// element's computed style when every input of its cascade is the same). The results are the
+/// same; this exists for the tests that check that.
+#[doc(hidden)]
+pub fn compute_styles_unshared(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    viewport: Viewport,
+    containers: &ContainerSizes,
+    fonts: &dyn FontMetricsSource,
+) -> StyledDocument {
+    cascade::run_unshared(doc, sheets, viewport, containers, fonts)
 }
 
 /// How far below a whole number of device pixels a line width may fall, from float error, and
