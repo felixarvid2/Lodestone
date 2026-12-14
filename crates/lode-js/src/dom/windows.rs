@@ -207,7 +207,7 @@ fn post_message(target: WindowId, args: &[JsValue], ctx: &mut Context) -> JsResu
                 .map_err(|_| s.exc("SyntaxError", format!("invalid targetOrigin {text:?}")))?,
         ),
     };
-    let data = Message(HistoryState::copy(&message, &s, ctx)?);
+    let data = Message(HistoryState::copy(&message, &s.protos.dom_exception, ctx)?);
     if let Some(host) = host_of(&s) {
         host.post(target, target_origin, data);
     }

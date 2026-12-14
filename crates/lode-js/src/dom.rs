@@ -97,6 +97,7 @@ mod node;
 mod scripts;
 pub mod storage;
 mod tree;
+pub(crate) mod web;
 pub mod windows;
 
 use std::cell::{Ref, RefCell, RefMut};

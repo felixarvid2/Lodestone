@@ -1593,7 +1593,15 @@ these facts:
   - 1000 `Console` events per page, then one final `Warn` "further console messages are
     dropped"; 4 KiB per console message and per `ScriptError` message (cut at a character
     boundary, `...` appended). Conversion of a message stops at the cap, so one huge argument is
-    not copied whole.
+    not copied whole. Console previews show up to 16 own data properties and do not call
+    getters. Indentation stops at 32 levels. Counters and timers each hold up to 128 labels
+    of at most 4096 bytes per realm. Formatting runs under the current script limits.
+  - Base64 and text encoding accept at most 1,048,576 UTF-16 code units per input string.
+    TextDecoder takes at most 1 MiB per call and retains only decoder state across chunks.
+    Buffer views use the internal byte offset and length. URL input and serialized URLs or
+    parameters are capped at 16 KiB, with up to 2048 pairs. Constructing a URL performs
+    no navigation or fetch. `structuredClone` uses the 64 KiB, 2048-key plain data graph
+    limits of history and does not transfer resources.
   - Timers, animation frames and promise jobs run from `View::pump` (512 live timers and 512
     queued frame callbacks, as in `LoopLimits`): a pump starts at most **100 tasks** and stops
     starting tasks (and cuts a frame) after **16 ms** of wall-clock time

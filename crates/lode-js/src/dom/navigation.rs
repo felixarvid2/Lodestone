@@ -400,7 +400,7 @@ fn update(this: &JsValue, args: &[JsValue], replace: bool, ctx: &mut Context) ->
         .filter(|v| !v.is_null_or_undefined())
         .map(|v| text(&s, v, ctx))
         .transpose()?;
-    let state = HistoryState::copy(data, &s, ctx)?;
+    let state = HistoryState::copy(data, &s.protos.dom_exception, ctx)?;
     let mut n = n.borrow_mut();
     let url = match input.filter(|x| !x.is_empty()) {
         Some(value) => {

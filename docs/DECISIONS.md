@@ -154,6 +154,15 @@ licence from the allowlist, and no framework that takes over core browser behavi
 **Consequences.** Fewer dependencies and a clearer record of why each one exists. Adding a
 dependency takes more review time.
 
+**TextDecoder (2026-12-14).** `lode-js` uses `encoding_rs` 0.8.44 for incremental
+decoding, BOM handling across chunks, and fatal errors. The document decoders produce a
+complete string with replacement, so they cannot distinguish malformed input from a
+literal replacement character. The JS binding checks labels against `lode_html::Encoding`.
+The HTML parser and its decoding path stay unchanged. The current crates.io release
+requires Rust 1.88. Its licence permits MIT and BSD-3-Clause. The lockfile adds
+`core_detect` and `multiversion_no_op` alongside it. Base64 and URL parsing already use
+workspace dependencies.
+
 ## D10: Networking in `lode-net`
 
 Date: 2026-12-06
