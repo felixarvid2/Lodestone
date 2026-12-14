@@ -180,7 +180,9 @@ fn pump_snapshot(view: &mut View, options: &Options) -> Result<(), String> {
         }
         let next = match status.next_wakeup {
             Some(t) => t,
-            None if view.pending_subresources() > 0 => deadline,
+            // Fetch and XHR do not delay LoadFinished or count as pending
+            // subresources. Their workers can still wake us until --wait expires.
+            None if options.allow_network || view.pending_subresources() > 0 => deadline,
             None => break,
         };
         if next <= now {
