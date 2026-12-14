@@ -439,13 +439,19 @@ In place or being built:
     a hit charges the stored block work like a text block hit. Unused entries are evicted after
     each pass, like the text blocks.
   - With the block cache, the box tree of the last pass is not dropped: up to 8192
-    (`box_reuse::MAX_BOXES`) plain text block boxes of at most 16 (`box_reuse::MAX_ITEMS`) text
-    items each are kept by element, plus one 4-byte slot index per node slot of the document,
-    rebuilt after every pass. The boxes share their styles with the page and refer to text nodes
-    by id (no text is kept). Box generation uses a kept box only where it would generate an equal
-    one: same node generation and style allocation, the same text children in order, no element
-    children, no generated content, `::first-letter` or `::first-line`, and not a replaced element
-    or form control; anything else is generated as before.
+    (`box_reuse::MAX_BOXES`) boxes are kept by element, counting every box of a kept subtree:
+    plain text block boxes of at most 16 (`box_reuse::MAX_ITEMS`) text items each, and plain
+    containers whose boxes are all such blocks or containers (a subtree of more than 8192 boxes
+    is not kept whole). Two 4-byte slot indexes per node slot of the document are rebuilt after
+    every pass. The boxes share their styles with the page and refer to text nodes by id (no
+    text is kept). Box generation uses a kept box only where it would generate an equal one,
+    checking every element of the subtree in one iterative walk: same node generation and style
+    allocation, the same element and text children in order (text between blocks still
+    collapsible white space), no generated content, `::first-letter` or `::first-line`, not a
+    replaced element or form control, no counter change below the root and a nesting depth
+    under `MAX_DEPTH`; anything else is generated as before. A kept container that fails the
+    check puts its other child boxes back, to be checked again when taken; a box generation
+    checks at most 32 768 (`box_reuse::MAX_CHECKS`) boxes, then uses no more kept boxes.
 - `file:` access (**Implemented**):
   - Off by default (`EngineConfig::allow_file_urls`). The shell enables it because it is a local
     test host.

@@ -576,3 +576,32 @@ fn a_container_is_not_reused_with_another_element_text_style_or_language() {
     edit(&mut d, 1);
     assert_eq!(containers_reused(&d, &cache, 200.), 1);
 }
+
+#[test]
+fn unchanged_containers_are_kept_whole() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let mut paragraphs = Vec::new();
+    for _ in 0..3 {
+        let section = d.el(body, "section", block());
+        for _ in 0..2 {
+            let p = d.el(section, "p", block());
+            d.text(p, "text");
+            paragraphs.push(p);
+        }
+    }
+    let cache = LayoutCache::with_block_reuse();
+    let layout = |d: &Doc, cache: &LayoutCache| {
+        let before = cache.reused_boxes();
+        assert!(layout_cached_at(d, 200., cache) == uncached_at(d, 200.));
+        cache.reused_boxes() - before
+    };
+    assert_eq!(layout(&d, &cache), 0);
+    // The body with its 3 sections and 6 paragraphs.
+    assert_eq!(layout(&d, &cache), 10);
+    // A new style for the third paragraph: the body and the second section are generated again,
+    // the other sections are reused whole and so is the fourth paragraph.
+    d.styles.set(paragraphs[2], block());
+    assert_eq!(layout(&d, &cache), 7);
+    assert_eq!(layout(&d, &cache), 10);
+}
