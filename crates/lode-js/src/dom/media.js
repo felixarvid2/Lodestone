@@ -4,6 +4,7 @@
     const key = {}, lists = new WeakMap(), events = new WeakMap();
     const bind = fn => Function.call.bind(fn);
     const get = bind(WeakMap.prototype.get), set = bind(WeakMap.prototype.set);
+    const call = bind(Function.prototype.call);
     const listen = bind(EventTarget.prototype.addEventListener);
     const remove = bind(EventTarget.prototype.removeEventListener);
     const dispatch = bind(EventTarget.prototype.dispatchEvent);
@@ -34,7 +35,7 @@
                 return;
             }
             if (!s.wrapper) {
-                const f = e => bind(s.handler)(this, e);
+                const f = e => call(s.handler, this, e);
                 listen(this, "change", f);
                 s.wrapper = f;
             }

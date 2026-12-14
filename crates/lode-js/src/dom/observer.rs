@@ -12,6 +12,7 @@ use boa_gc::{Finalize, Trace};
 use lode_dom::{Mutation, NodeId, Observation};
 use std::{
     cell::{Cell, RefCell},
+    collections::HashSet,
     rc::Rc,
 };
 
@@ -46,7 +47,7 @@ struct Registration {
     _pin: JsValue,
     options: Options,
     // Removed subtrees continue to be observed until the notification job.
-    removed: Vec<NodeId>,
+    removed: HashSet<NodeId>,
 }
 
 struct Active {
@@ -59,6 +60,8 @@ struct Active {
 struct State {
     proto: JsObject,
     active: RefCell<Vec<Active>>,
+    // In order of the first matching change, which can differ from registration order.
+    pending: RefCell<Vec<JsObject>>,
     scheduled: Cell<bool>,
     remaining: Cell<usize>,
 }
@@ -172,7 +175,7 @@ fn observe(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
         node,
         _pin: target.clone(),
         options,
-        removed: Vec::new(),
+        removed: HashSet::new(),
     };
     if let Some(old) = active
         .iter_mut()
@@ -208,6 +211,7 @@ fn disconnect(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
     harvest(ctx)?;
     let state = state(ctx)?;
     let mut active = state.active.borrow_mut();
+    state.pending.borrow_mut().retain(|o| o != &object);
     if let Some(i) = active.iter().position(|a| a.object == object) {
         for target in active.remove(i).targets {
             if !active
@@ -244,9 +248,13 @@ impl Registration {
     /// if it does not observe this change.
     fn interested(&mut self, r: &Observation) -> Option<bool> {
         let opt = &self.options;
-        let contains = |id| id == r.target() || r.ancestors.contains(&id);
+        let transient = || {
+            !self.removed.is_empty()
+                && (self.removed.contains(&r.target())
+                    || r.ancestors.iter().any(|a| self.removed.contains(a)))
+        };
         if self.node != r.target()
-            && !(opt.subtree && (contains(self.node) || self.removed.iter().copied().any(contains)))
+            && !(opt.subtree && (r.ancestors.contains(&self.node) || transient()))
         {
             return None;
         }
@@ -377,7 +385,11 @@ pub(crate) fn harvest(ctx: &mut Context) -> JsResult<()> {
                 if bytes + cost > MAX_BYTES {
                     continue;
                 }
-                a.records.push(record(ctx, &state.proto, &doc, r, old)?);
+                let item = record(ctx, &state.proto, &doc, r, old)?;
+                if a.records.is_empty() && !state.pending.borrow().contains(&a.object) {
+                    state.pending.borrow_mut().push(a.object.clone());
+                }
+                a.records.push(item);
                 a.bytes += cost;
                 bytes += cost;
                 count += 1;
@@ -398,6 +410,7 @@ pub(crate) fn harvest(ctx: &mut Context) -> JsResult<()> {
 fn notify(ctx: &mut Context) -> JsResult<JsValue> {
     let state = state(ctx)?;
     state.scheduled.set(false);
+    let pending = state.pending.take();
     // Standalone realms have no EventLoop microtask budget.
     let Some(left) = state.remaining.get().checked_sub(1) else {
         for a in &mut *state.active.borrow_mut() {
@@ -410,17 +423,11 @@ fn notify(ctx: &mut Context) -> JsResult<JsValue> {
         return Err(type_error("MutationObserver delivery limit exceeded"));
     };
     state.remaining.set(left);
-    let pending: Vec<_> = state
-        .active
-        .borrow_mut()
-        .iter_mut()
-        .filter_map(|a| {
-            for t in &mut a.targets {
-                t.removed.clear()
-            }
-            (!a.records.is_empty()).then(|| a.object.clone())
-        })
-        .collect();
+    for a in &mut *state.active.borrow_mut() {
+        for t in &mut a.targets {
+            t.removed.clear();
+        }
+    }
     let mut first_error = None;
     for object in pending {
         let records = take(&state, &object);
@@ -453,6 +460,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     ctx.insert_data(Rc::new(State {
         proto,
         active: RefCell::default(),
+        pending: RefCell::default(),
         scheduled: Cell::new(false),
         remaining: Cell::new(MAX_RECORDS),
     }));

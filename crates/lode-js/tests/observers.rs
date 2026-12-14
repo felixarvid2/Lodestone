@@ -136,3 +136,49 @@ fn realm_cap_survives_flood_and_resets_after_take() {
         "1024|p|1022|1|1099",
     );
 }
+
+#[test]
+fn reentrant_option_getters_keep_the_old_config_and_can_cancel_another_observer() {
+    check(
+        r#"
+        const first=new MutationObserver(rs=>{
+            out.push(rs.map(r=>r.attributeName).join());
+            second.disconnect();
+        });
+        const second=new MutationObserver(()=>out.push('unexpected'));
+        first.observe(p,{attributeFilter:['id']});
+        second.observe(p,{attributes:true});
+        first.observe(p,{get attributeFilter(){p.id='temp';return ['lang']}});
+        p.id='ignored';p.lang='fr';
+    "#,
+        "id,lang",
+    );
+}
+
+#[test]
+fn old_value_budget_is_shared_by_observers_and_recovers_on_disconnect() {
+    check(
+        r#"
+        const a=new MutationObserver(()=>{}), b=new MutationObserver(()=>{});
+        a.observe(t,{characterDataOldValue:true}); b.observe(t,{characterDataOldValue:true});
+        const data='x'.repeat(262144);
+        for(let i=0;i<12;i++) t.data=data;
+        out.push(a.takeRecords().length+b.takeRecords().length);
+        a.disconnect();t.data='small';out.push(b.takeRecords()[0].oldValue.length);
+    "#,
+        "9|262144",
+    );
+}
+
+#[test]
+fn notify_in_order_of_first_matching_change() {
+    check(
+        r#"
+        const attrs=new MutationObserver(rs=>out.push('attr',rs.length));
+        const text=new MutationObserver(rs=>out.push('text',rs.length));
+        attrs.observe(p,{attributes:true});text.observe(t,{characterData:true});
+        t.data='first';p.id='second';t.data='third';
+    "#,
+        "text|2|attr|1",
+    );
+}
