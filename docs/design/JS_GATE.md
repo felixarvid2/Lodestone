@@ -472,7 +472,9 @@ The embedding page must have a web origin. See the [security model](../SECURITY_
 for limits. Streams, file parts and service workers remain unsupported.
 
 `XMLHttpRequest` supports asynchronous text and JSON requests through the same Fetch host.
-It dispatches ready-state changes and completion, failure, timeout and abort events.
+It dispatches `readystatechange` and `ProgressEvent` for `loadstart`, `progress`, `load`,
+`error`, `timeout`, `abort` and `loadend`. A single download progress event reports the
+buffered byte count. A valid positive exposed Content-Length supplies the total.
 `open(method, url, false)` throws `NotSupportedError`. The transport returns a status
 code only, so `statusText` uses a conventional phrase for common codes and otherwise
 an empty string. Bodies are buffered before delivery. No upload progress events are sent.
@@ -492,6 +494,13 @@ resource policy apply to every module and every redirect. The response must have
 MIME type; a missing type fails. `integrity` applies to the root only. Graphs share one module
 map per page, keyed by URL without the fragment, so a module is fetched and evaluated once.
 
+- `<link rel=modulepreload>` hints fetch the root through the module loader. The parser
+  reports hints as it encounters them. Links created with `document.createElement('link')`
+  are eligible once, when connected with a URL and the matching relation. Fragment markup stays inert.
+  Each eligible link gets `load` or `error`. Links neither evaluate code nor freeze the import map.
+  A matching script or import can share an in-flight or completed fetch. Dependencies resolve
+  when a script uses the source. Changing the CSP, nonce, credentials, document, referrer policy
+  or integrity metadata requires a separate fetch. Up to 256 hints share the module fetch limits.
 - Parser-inserted modules without `async` are deferred and run in document order together with
   classic `defer` scripts, before `DOMContentLoaded`. `async` modules and modules inserted by
   script run when their graph is ready. Inline modules resolve against the document base URL.
@@ -510,7 +519,7 @@ map per page, keyed by URL without the fragment, so a module is fetched and eval
   page's script byte budget for all module sources, and the 10 s fetch timeout. The parser's
   waits for deferred graphs share one 10 s budget per page.
 - A classic script with `nomodule` does not run.
-- Not supported: JSON and CSS modules (import attributes), `modulepreload`, merging several
+- Not supported: JSON and CSS modules (import attributes), merging several
   import maps, and module workers. A top-level `await` that waits on a timer finishes later,
   in a later task.
 

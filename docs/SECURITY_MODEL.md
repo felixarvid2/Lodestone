@@ -1553,7 +1553,7 @@ these facts:
   (`new Array(2**32-1).fill(0)`, a catastrophic regular expression, a huge `sort`) and overflow
   the native stack. Enable it only for trusted pages until the sandboxed renderer (D12, phase F).
   The view must run on a thread with a **64 MiB or larger stack** (`lode-shell
-  --enable-javascript` uses 256 MiB, headless only).
+  --enable-javascript` reserves 256 MiB for the view thread in both window and PNG modes).
 - **Classic scripts.** The top-level HTML parser can run inline scripts. HTTP(S) pages with
   a fetcher can load external scripts. Data blocks, XHTML, SVG scripts, templates,
   iframe documents, HTML fragments and DOMParser documents remain inert. The host prepares
@@ -1565,7 +1565,9 @@ these facts:
   `file:`). Caps: 256 modules per page, 16 fetches in flight, 256 requests per module, the
   page's script byte budget, a 10 s timeout per fetch and a shared 10 s wait for deferred
   graphs. Import maps: 256 KiB and 4096 entries. Import jobs are ready when polled and count
-  against the page's microtask limits.
+  against the page's microtask limits. Module preload hints share the page's
+  count, byte and concurrency limits. A hint is never executed by itself. Reuse requires
+  matching request URL, document, nonce, CSP, credentials, referrer policy and integrity.
 - **Script CSP.** Each policy observed up to the element must grant access. `script-src-elem`
   falls back to `script-src` then `default-src`. A nonce or hash disables the blanket
   `'unsafe-inline'` grant. External grants can use URLs, a nonce or a list covering all

@@ -250,7 +250,10 @@ pub(super) fn set_named_attribute(
     if name.eq_ignore_ascii_case("async") {
         shared.scripts.borrow_mut().forced.remove(&id);
     }
-    if name.eq_ignore_ascii_case("src") {
+    if name.eq_ignore_ascii_case("src")
+        || name.eq_ignore_ascii_case("href")
+        || name.eq_ignore_ascii_case("rel")
+    {
         shared.scripts.borrow_mut().consider(&doc, id);
     }
     drop(doc);

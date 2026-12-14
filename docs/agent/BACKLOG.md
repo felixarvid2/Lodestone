@@ -2319,7 +2319,7 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   context (O(1) swap, restored by a guard); `console` and `ScriptError` as `ViewEvent`s; CSP
   `script-src` for inline scripts; a loop-limit, deadline or microtask-cap stop ends scripting for
   the page; caps per page (1000 scripts, 4 MiB source, 5 s, 1000 console events, 4 KiB messages);
-  `lode-shell --enable-javascript` (headless, 256 MiB thread). External scripts are covered below.
+  `lode-shell --enable-javascript` (window and PNG, 256 MiB thread). External scripts are covered below.
   Module, iframe and XHTML scripts are separate items.
 - [x] (claude session) (tag: js-scripts) External classic scripts: fetch `<script src>` through the
   `Fetcher` with CSP `script-src` (`'self'`, hosts, nonces, hashes, `'unsafe-inline'`,
@@ -2372,7 +2372,7 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `queueMicrotask`, `performance.now()` / `timeOrigin` (100 us), unhandled rejections as
   `ScriptError`; a runaway task ends scripting for the page; timers, frames and listeners run
   through the page lease. Not done: string timer handlers, `unhandledrejection` events,
-  background throttling, `lode-shell` waking for `next_wakeup`.
+  background throttling.
 - [x] (claude session) (tag: js-core) CSSOM basics: `getComputedStyle`, `getBoundingClientRect`, and
   forced style and layout flushes when script reads style or geometry after a mutation (the hook
   that the geometry bindings of part 19 use). Tests against layout results.
@@ -2428,6 +2428,18 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `.github/workflows/ci.yml` once it is merged (the agent does not edit CI).
   Done: `fuzz-libfuzzer` runs `script` for 60 seconds on nightly in addition to the stable
   driver's seeded sequences. Both use the same DOM, form and event-loop checks.
+- [ ] (claude session) Preserve the source and muted flag for exceptions from DOM listeners
+  and event handlers in the core. The current listener report contains only a string.
+  Pass the original exception to `ErrorEvent` only when allowed, redact muted reports,
+  prevent recursion when an error handler throws and keep dispatching subsequent listeners.
+  Test a cross-origin classic script whose listener runs after the script has returned.
+- [ ] (claude session) Provide bounded binary request bodies for `FormData` file parts in the
+  script Fetch host before accepting them in the bindings. Keep the existing size, redirect,
+  origin and CORS checks. Test rejection before transport for oversized encoded bodies.
+- [ ] (claude session) Add bounded upload and incremental download notifications to the
+  script Fetch host. Account for `XMLHttpRequest.upload` listeners in the core CORS
+  preflight decision before sending anything. Test redirects, cancellation, denied origins
+  and credential modes before exposing these events to script.
 
 ## Engine work, part 18 (Claude sessions)
 
@@ -2439,11 +2451,15 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   flow, also after they moved (they are laid out in their own frame, so the reuse is exact).
   `lodestone/src/incremental_layout.rs` checks layout and display list equality after
   random edits on nested pages (four seeds) and resizes. Block containers whose subtree is only
-  plain containers and plain text blocks are reused as a whole at their last two positions
-  (same placement inputs including the vertical position, no float in the formatting context).
+  plain containers and text blocks are reused as a whole at their last two positions (same
+  placement inputs including the vertical position, no float in the formatting context); the
+  text blocks may hold several plain text items (inline elements without a box of their own,
+  such as `em`) or none (empty elements). Box generation reuses plain container subtrees whole
+  (`box_reuse.rs`).
   Open: reusing a moved container at a new position exactly (needs containers laid out in their
-  own frame, which changes full layouts), containers with floats, mixed inline content, empty
-  or anonymous children, and box generation reuse of containers.
+  own frame, which changes full layouts), containers with floats, inline content with inline
+  boxes, atomic inlines, line breaks or generated text, anonymous block children, and box
+  generation reuse of text blocks with inline elements.
 - [ ] (claude session) Ferrite integration opt-in (phase H, decision D14; needs the owner's
   approval before it starts; for now the owner chose a separate alpha download instead, D19): a Ferrite build option that renders pages with Lodestone instead of
   CEF for an allow-list of URLs, scripting off. Ferrite keeps CEF as the default.
@@ -2477,7 +2493,7 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
   `readystatechange`, `URL`, `characterSet`, `compatMode`, `activeElement`, `hasFocus`,
   `visibilityState`/`hidden`. Tests.
   Document collections are live. Page and iframe parsing dispatch ready-state changes. Visibility follows the active document.
-- [ ] (after: js-core) Form control APIs: `value`, `defaultValue`, `checked`, `defaultChecked`,
+- [ ] (claimed: claude) (after: js-core) Form control APIs: `value`, `defaultValue`, `checked`, `defaultChecked`,
   `selected`, `selectedIndex`, `options`, `disabled`, `readOnly`, `required`, `name`, `type`,
   `placeholder`, `form`, `labels`, `form.elements`, `form.reset()`, `select()`,
   `setSelectionRange`, `focus()`/`blur()`, and `input`/`change` events when the user edits a
@@ -2490,7 +2506,7 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
   `removeProperty`, custom properties) reading and writing the `style` attribute through the
   `lode-css` declaration parser. Tests, including invalid values being ignored.
   Specified inline declarations use the CSS parser, write through the style attribute and trigger restyle.
-- [ ] (after: js-core) Geometry and scrolling: `getClientRects`, `offsetTop`/`Left`/`Width`/`Height`/
+- [ ] (claimed: claude) (after: js-core) Geometry and scrolling: `getClientRects`, `offsetTop`/`Left`/`Width`/`Height`/
   `Parent`, `clientTop`/`Left`/`Width`/`Height`, `scrollTop`/`Left` (get and set),
   `scrollWidth`/`Height`, `scrollTo`/`scrollBy`/`scrollIntoView`, `window.scrollX`/`scrollY`,
   `innerWidth`/`innerHeight`, `devicePixelRatio`, and `scroll` events. Uses the flush hook of
@@ -2524,7 +2540,7 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
   `padding`, `border`, `background`, `font`, `flex`, `grid`, ...) serialized from their longhands.
   A unit test per property and a `getComputedStyle` test in `crates/lodestone/tests/cssom.rs`;
   update the "not serialized" lists in `docs/features.toml` and `docs/design/JS_GATE.md`.
-- [ ] (after: js-core) `lode-shell` with `--enable-javascript`: sleep until
+- [x] (after: js-core) `lode-shell` with `--enable-javascript`: sleep until
   `PumpStatus::next_wakeup` instead of pumping only on input, so timers and animation frames run
   on their own (headless `--png` mode: pump until no work is due or a `--wait <ms>` limit, then
   render). Tests in `shell/tests`.
@@ -2550,7 +2566,7 @@ part 17 instead of working around it.
   `ErrorEvent` at `window` and `window.onerror` (`message`, `filename`, `lineno`, `colno`, `error`;
   muted scripts report only `Script error.`, as the core marks them). Tests through `lodestone` with
   the fake fetcher.
-  The loader's muted flag covers script, timer and animation callback errors. Listener exceptions still use their own reporting path.
+  The loader's muted flag covers script, timer and animation callback errors.
 - [x] (after: js-nav) Markup from script: `innerHTML` and `outerHTML` getters (the HTML fragment
   serialization algorithm, with escaping and void elements), the `outerHTML` setter,
   `insertAdjacentHTML`/`insertAdjacentElement`/`insertAdjacentText` (positions and their errors),
@@ -2573,18 +2589,19 @@ part 17 instead of working around it.
   `URLSearchParams` and `FormData` bodies (with caps), and `AbortController`/`AbortSignal`
   (`abort`, `AbortSignal.timeout`, `reason`, the `abort` event) wired to the core's abort hook.
   Tests with the fake fetcher.
-  Fetch supports guarded header lists, string fields in FormData, URL-encoded bodies, body readers and clones. Streams and file parts remain open.
+  Fetch supports guarded header lists, string fields in FormData, URL-encoded bodies, body readers and clones.
 - [x] (after: js-net) `XMLHttpRequest` on the core's script-fetch entry: `open`/`send`/`abort`,
   `readyState` and `readystatechange`, `load`/`error`/`abort`/`timeout`/`loadend` events, `status`,
   `statusText`, `responseText`, `responseType` (`text`, `json`), `setRequestHeader` (through the
   core's forbidden-header check), `getResponseHeader`/`getAllResponseHeaders` (exposed headers
   only) and `timeout`; synchronous requests refused and documented. Tests with the fake fetcher.
-  Async text and JSON use the Fetch host for request guards, CORS, abort and timeout. Synchronous requests are refused.
+  Async text and JSON use the Fetch host for request guards, CORS, abort and timeout.
+  Download progress reports the single buffered response. Synchronous requests are refused.
 - [x] (after: js-net) The rest of `Storage` on the core's storage trait: `length`, `key()`,
   `clear()`, named property get/set/delete and enumeration, `QuotaExceededError` at the quota, and
   `sessionStorage` per View. Tests, including that two origins never see each other's data.
   Named properties and enumeration use the original partition and quota checks, including during deletion.
-- [ ] (after: js-modules) Module details: `<link rel=modulepreload>` through the core's graph
+- [x] (after: js-modules) Module details: `<link rel=modulepreload>` through the core's graph
   fetcher (`lodestone/src/script_modules.rs`), so a later module script reuses the fetched module.
   Tests with the fake fetcher. (`nomodule`, `import.meta` and the `error` event are done.)
 - [x] Fuzzing scripts: a `lode-fuzz` target (registered in `lode-fuzz all` like the others) that
@@ -2602,6 +2619,6 @@ part 17 instead of working around it.
   Done: `lodestone/tests/dom_events.rs` drives `tests/pages/todos.html` through the public
   input API. It checks task labels in the DOM and row colours in the rendered frame through
   add, toggle, filter, edit and delete. The entry uses the live input value.
-- [ ] (after: js-nav) M4 end-to-end, part 2: a small framework-style page (template cloning, event
+- [ ] (claimed: claude) (after: js-nav) M4 end-to-end, part 2: a small framework-style page (template cloning, event
   delegation, `history` routing and `hashchange` filters) in the same style; when both parts pass,
   update `docs/features.toml`, the roadmap and STATUS.

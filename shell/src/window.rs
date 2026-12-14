@@ -2,7 +2,8 @@
 
 use std::num::NonZeroU32;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::time::Instant;
 
 use lodestone::{
     Cursor, InputEvent, Key as EngineKey, Modifiers, PointerButton, View, ViewConfig, ViewEvent,
@@ -17,16 +18,76 @@ use winit::window::{CursorIcon, Window, WindowId};
 /// Pixels scrolled per mouse-wheel line (CSS px); keys scroll in the engine.
 const LINE_PX: f32 = 40.0;
 
-pub fn run(view: View, print_events: bool) -> Result<(), String> {
+// A View contains a thread-local JS heap. Only owned inputs, events and
+// rendered frames cross the boundary, with at most one call outstanding.
+type Operation = Box<dyn FnOnce(&mut View) + Send>;
+enum WindowView {
+    Local(Box<View>),
+    Worker(mpsc::SyncSender<Operation>),
+}
+
+impl WindowView {
+    fn call<R: Send + 'static>(&mut self, f: impl FnOnce(&mut View) -> R + Send + 'static) -> R {
+        match self {
+            Self::Local(view) => f(view),
+            Self::Worker(tx) => {
+                let (reply, result) = mpsc::sync_channel(0);
+                tx.send(Box::new(move |view| {
+                    let _ = reply.send(f(view));
+                }))
+                .expect("view worker stopped");
+                result.recv().expect("view worker stopped")
+            }
+        }
+    }
+}
+
+pub fn run(options: &crate::Options) -> Result<(), String> {
+    if !options.enable_javascript {
+        return show(
+            WindowView::Local(Box::new(crate::load_view(options)?)),
+            options.events,
+        );
+    }
+    let (send, commands) = mpsc::sync_channel::<Operation>(0);
+    let (ready, started) = mpsc::sync_channel(0);
+    std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new()
+            .stack_size(crate::SCRIPT_STACK_BYTES)
+            .spawn_scoped(scope, move || {
+                let mut view = match crate::load_view(options) {
+                    Ok(view) => view,
+                    Err(error) => {
+                        let _ = ready.send(Err(error));
+                        return;
+                    }
+                };
+                if ready.send(Ok(())).is_err() {
+                    return;
+                }
+                for command in commands {
+                    command(&mut view);
+                }
+            })
+            .map_err(|e| format!("cannot start script thread: {e}"))?;
+        started
+            .recv()
+            .map_err(|_| "view worker failed to start")??;
+        let result = show(WindowView::Worker(send), options.events);
+        worker.join().map_err(|_| "view worker panicked")?;
+        result
+    })
+}
+
+fn show(mut view: WindowView, print_events: bool) -> Result<(), String> {
     let event_loop =
         EventLoop::<()>::new().map_err(|e| format!("cannot create event loop: {e}"))?;
-    event_loop.set_control_flow(ControlFlow::Wait);
-    // A network load finishes on a worker thread: the waker wakes the event loop, which pumps.
     let proxy = event_loop.create_proxy();
-    let mut view = view;
-    view.set_waker(Arc::new(move || {
-        let _ = proxy.send_event(());
-    }));
+    view.call(move |v| {
+        v.set_waker(Arc::new(move || {
+            let _ = proxy.send_event(());
+        }))
+    });
     let mut app = App {
         view,
         print_events,
@@ -34,6 +95,7 @@ pub fn run(view: View, print_events: bool) -> Result<(), String> {
         modifiers: ModifiersState::empty(),
         pointer: (0.0, 0.0),
         error: None,
+        next_wakeup: None,
     };
     event_loop
         .run_app(&mut app)
@@ -47,7 +109,8 @@ struct Gfx {
 }
 
 struct App {
-    view: View,
+    view: WindowView,
+    next_wakeup: Option<Instant>,
     print_events: bool,
     gfx: Option<Gfx>,
     modifiers: ModifiersState,
@@ -88,12 +151,39 @@ fn icon(cursor: Cursor) -> CursorIcon {
 
 impl App {
     fn sync_events(&mut self) {
-        if let Err(e) = crate::report_events(&mut self.view, self.print_events) {
-            // Keep the window open on a failed navigation; just report it.
+        let (next, title, events) = self.view.call(|view| {
+            let status = view.pump(Instant::now());
+            (
+                status.next_wakeup,
+                view.title().unwrap_or_default(),
+                view.drain_events(),
+            )
+        });
+        self.next_wakeup = next;
+        for event in &events {
+            match event {
+                ViewEvent::CursorChanged { cursor } => {
+                    if let Some(gfx) = &self.gfx {
+                        gfx.window.set_cursor(icon(*cursor));
+                    }
+                }
+                ViewEvent::OpenInNewViewRequested { url, disposition } => {
+                    eprintln!("lode-shell: new view requested ({disposition:?}): {url}");
+                }
+                ViewEvent::ContextMenuRequested { x, y } => {
+                    let (x, y) = (*x, *y);
+                    eprintln!(
+                        "lode-shell: context menu at ({x}, {y}): {:?}",
+                        self.view.call(move |v| v.context_info(x, y))
+                    );
+                }
+                _ => {}
+            }
+        }
+        if let Err(e) = crate::report_events(events, self.print_events) {
             eprintln!("lode-shell: {e}");
         }
         if let Some(gfx) = &self.gfx {
-            let title = self.view.title().unwrap_or_default();
             gfx.window.set_title(&format!("{title} \u{2014} Lodestone"));
             gfx.window.request_redraw();
         }
@@ -107,21 +197,25 @@ impl App {
             .gfx
             .as_ref()
             .map_or(1.0, |g| g.window.scale_factor() as f32);
-        self.view.resize(ViewConfig {
-            width: size.width,
-            height: size.height,
-            scale_factor: scale,
+        self.view.call(move |v| {
+            v.resize(ViewConfig {
+                width: size.width,
+                height: size.height,
+                scale_factor: scale,
+            })
         });
         self.sync_events();
     }
 
     fn scroll(&mut self, dx: f32, dy: f32) {
         let (x, y) = self.pointer;
-        self.view.send_input(InputEvent::WheelAt {
-            x,
-            y,
-            delta_x: dx,
-            delta_y: dy,
+        self.view.call(move |v| {
+            v.send_input(InputEvent::WheelAt {
+                x,
+                y,
+                delta_x: dx,
+                delta_y: dy,
+            })
         });
         self.sync_events();
     }
@@ -135,37 +229,8 @@ impl App {
         }
     }
 
-    /// Sends a pointer or key event and acts on the events it caused: the window cursor, new-view
-    /// requests (this host has one view, so they are only reported) and a failed navigation. The
-    /// events are taken here because the shared reporting (`report_events`) would drop them.
     fn pointer_input(&mut self, event: InputEvent) {
-        self.view.send_input(event);
-        for e in self.view.drain_events() {
-            if self.print_events {
-                eprintln!("event: {e:?}");
-            }
-            match e {
-                ViewEvent::CursorChanged { cursor } => {
-                    if let Some(gfx) = &self.gfx {
-                        gfx.window.set_cursor(icon(cursor));
-                    }
-                }
-                ViewEvent::OpenInNewViewRequested { url, disposition } => {
-                    eprintln!("lode-shell: new view requested ({disposition:?}): {url}");
-                }
-                ViewEvent::ContextMenuRequested { x, y } => {
-                    // No menu in this host: print what is there, for manual testing.
-                    eprintln!(
-                        "lode-shell: context menu at ({x}, {y}): {:?}",
-                        self.view.context_info(x, y)
-                    );
-                }
-                ViewEvent::LoadFailed { url, error, .. } => {
-                    eprintln!("lode-shell: failed to load {url}: {error}");
-                }
-                _ => {}
-            }
-        }
+        self.view.call(move |v| v.send_input(event));
         self.sync_events();
     }
 
@@ -175,7 +240,7 @@ impl App {
         let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
             return;
         };
-        let frame = self.view.render();
+        let frame = self.view.call(View::render);
         if gfx.surface.resize(w, h).is_err() {
             return;
         }
@@ -211,20 +276,21 @@ impl App {
             // Page zoom; handled here and never sent to the engine as text or `Char`.
             Key::Character(c) if zoom_command(c, ctrl, alt).is_some() => {
                 if let Some(cmd) = zoom_command(c, ctrl, alt) {
-                    self.view.set_zoom(cmd.apply(self.view.zoom()));
+                    self.view.call(move |v| v.set_zoom(cmd.apply(v.zoom())));
                     self.sync_events();
                 }
             }
             Key::Named(named) if history_command(*named, ctrl, alt, shift).is_some() => {
-                match history_command(*named, ctrl, alt, shift) {
+                let cmd = history_command(*named, ctrl, alt, shift);
+                self.view.call(move |v| match cmd {
                     Some(HistoryCommand::Back) => {
-                        self.view.go_back();
+                        v.go_back();
                     }
                     Some(HistoryCommand::Forward) => {
-                        self.view.go_forward();
+                        v.go_forward();
                     }
                     None => {}
-                }
+                });
                 self.sync_events();
             }
             // Other Ctrl + character keys (select all, copy) go to the engine as `Key::Char`.
@@ -272,7 +338,7 @@ impl App {
     }
 
     fn reload(&mut self) {
-        self.view.reload();
+        self.view.call(View::reload);
         self.sync_events();
     }
 }
@@ -332,6 +398,19 @@ fn history_command(key: NamedKey, ctrl: bool, alt: bool, shift: bool) -> Option<
 }
 
 impl ApplicationHandler for App {
+    fn new_events(&mut self, _event_loop: &ActiveEventLoop, cause: winit::event::StartCause) {
+        if matches!(cause, winit::event::StartCause::ResumeTimeReached { .. }) {
+            self.sync_events();
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        event_loop.set_control_flow(
+            self.next_wakeup
+                .map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
+        );
+    }
+
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, (): ()) {
         self.sync_events();
     }
@@ -340,7 +419,7 @@ impl ApplicationHandler for App {
         if self.gfx.is_some() {
             return;
         }
-        let vp = self.view.viewport();
+        let vp = self.view.call(|v| v.viewport());
         let attrs = Window::default_attributes()
             .with_title("Lodestone")
             .with_inner_size(winit::dpi::LogicalSize::new(
@@ -363,7 +442,6 @@ impl ApplicationHandler for App {
                 let size = gfx.window.inner_size();
                 self.gfx = Some(gfx);
                 self.resize(size);
-                self.sync_events();
             }
             Err(e) => {
                 self.error = Some(e);
@@ -385,7 +463,7 @@ impl ApplicationHandler for App {
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::MouseWheel { delta, .. } => {
                 // The engine's coordinates are CSS px of the zoomed layout.
-                let scale = self.view.effective_scale();
+                let scale = self.view.call(|v| v.effective_scale());
                 let (dx, dy) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => (-x * LINE_PX, -y * LINE_PX),
                     MouseScrollDelta::PixelDelta(p) => {
@@ -395,7 +473,7 @@ impl ApplicationHandler for App {
                 self.scroll(dx, dy);
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let scale = self.view.effective_scale();
+                let scale = self.view.call(|v| v.effective_scale());
                 let (x, y) = (position.x as f32 / scale, position.y as f32 / scale);
                 self.pointer = (x, y);
                 self.pointer_input(InputEvent::PointerMove { x, y });

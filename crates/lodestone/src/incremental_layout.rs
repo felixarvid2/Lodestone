@@ -1031,6 +1031,31 @@ fn measure_one_edit_in_a_nested_page() {
         }
         html.push_str("</section>");
     }
+    measure_one_edit(&html);
+}
+
+#[test]
+#[ignore = "release-mode measurement, see ENGINE_TESTING.md"]
+fn measure_one_edit_in_a_page_with_inline_elements() {
+    // `measure_one_edit_in_a_nested_page` with `em` and `strong` in every paragraph and an empty
+    // block in every section (the edited text is the paragraph's first text node).
+    let mut html = String::from("<style>section{margin:8px;padding:4px}</style>");
+    for s in 0..100 {
+        html.push_str(&format!("<section><h2>Section {s}</h2><div></div>"));
+        for p in 0..8 {
+            html.push_str(&format!(
+                "<p>Paragraph {p} of <em>section {s}</em> with <strong>enough</strong> words \
+                 to wrap a couple of lines.</p>"
+            ));
+        }
+        html.push_str("</section>");
+    }
+    measure_one_edit(&html);
+}
+
+/// Times one edit of the 400th paragraph of `html` three ways (see
+/// `measure_one_edit_in_a_nested_page`).
+fn measure_one_edit(html: &str) {
     let passes: usize = std::env::var("LODE_MEASURE_PASSES")
         .ok()
         .and_then(|n| n.parse().ok())
@@ -1042,7 +1067,7 @@ fn measure_one_edit_in_a_nested_page() {
         ("new height", "one", long),
         ("insert/remove", "", ""),
     ] {
-        let mut v = loaded(&html);
+        let mut v = loaded(html);
         let page = v.page.as_mut().unwrap();
         let paragraph = page
             .document
