@@ -158,7 +158,7 @@ pub(crate) fn opens_block(t: &Token) -> bool {
 }
 
 /// Skips an at-rule starting at `toks[i]` (the at-keyword); returns the index after it.
-fn skip_at_rule(toks: &[Token], i: usize) -> usize {
+pub(crate) fn skip_at_rule(toks: &[Token], i: usize) -> usize {
     let mut j = i + 1;
     while j < toks.len() {
         match &toks[j] {
@@ -202,7 +202,11 @@ pub(crate) fn find_semicolon(toks: &[Token], mut i: usize) -> usize {
     toks.len()
 }
 
-fn parse_one_declaration(toks: &[Token], diags: &mut Vec<String>, out: &mut Vec<Declaration>) {
+pub(crate) fn parse_one_declaration(
+    toks: &[Token],
+    diags: &mut Vec<String>,
+    out: &mut Vec<Declaration>,
+) {
     let Some(Token::Ident(raw_name)) = toks.first() else {
         return;
     };

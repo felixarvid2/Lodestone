@@ -88,6 +88,7 @@ mod event_types;
 mod events;
 pub mod fetch;
 mod forms;
+mod inline_style;
 mod interfaces;
 mod lookup;
 mod markup;

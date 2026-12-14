@@ -491,6 +491,15 @@ impl Tokenizer {
 
 /// Tokenizes `input` (after CSS preprocessing). Never fails.
 pub(crate) fn tokenize(input: &str) -> Vec<Token> {
+    tokenize_with_ends(input, |_| {}).0
+}
+
+/// Token end positions in the preprocessed character buffer let CSSOM keep
+/// the original spelling, including escapes and quoted semicolons.
+pub(crate) fn tokenize_with_ends(
+    input: &str,
+    mut save: impl FnMut(usize),
+) -> (Vec<Token>, Vec<char>) {
     let mut t = Tokenizer {
         c: preprocess(input),
         i: 0,
@@ -503,9 +512,10 @@ pub(crate) fn tokenize(input: &str) -> Vec<Token> {
             Token::Semicolon | Token::LBrace | Token::RBrace => t.unicode_range = false,
             _ => {}
         }
+        save(t.i);
         out.push(tok);
     }
-    out
+    (out, t.c)
 }
 
 #[cfg(test)]
