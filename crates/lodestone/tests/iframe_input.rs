@@ -166,6 +166,11 @@ fn key(v: &mut View, k: Key) {
     }
 }
 
+fn px(f: &lodestone::Frame, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * f.width + x) * 4) as usize;
+    [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2], f.rgba[i + 3]]
+}
+
 fn frame_doc(body: &str) -> String {
     format!("{FRAME_STYLE}{body}{FRAME_LISTENERS}")
 }
@@ -227,13 +232,19 @@ fn a_click_on_the_iframe_border_belongs_to_the_page() {
 #[test]
 fn the_page_and_its_frames_get_their_own_mousemoves() {
     big_stack(|| {
-        let doc = frame_doc("<style>#a:hover{color:red}</style><div id=a></div>");
+        let doc = frame_doc(
+            "<style>#a{background:rgb(0,0,255)}#a:hover{background:rgb(255,0,0)}</style>\
+             <div id=a></div>",
+        );
         let mut v = load(&page_html(&format!("srcdoc=\"{}\"", srcdoc(&doc)), ""));
         lines(&mut v);
+        assert_eq!(px(&v.render(), 40, 15), [0, 0, 255, 255]);
         v.send_input(InputEvent::PointerMove {
             x: INSET + 30.0,
             y: INSET + 5.0,
         });
+        // `:hover` applies in the scripted frame's document.
+        assert_eq!(px(&v.render(), 40, 15), [255, 0, 0, 255]);
         // Below the frame: the page's input.
         v.send_input(InputEvent::PointerMove { x: 10.0, y: 130.0 });
         assert_eq!(
@@ -450,5 +461,110 @@ fn a_canceled_keydown_in_a_frame_keeps_the_frame_from_scrolling() {
             .and_then(|h| h.frame)
             .map(|f| f.scroll_y);
         assert_eq!(scroll, Some(0.0));
+    });
+}
+
+#[test]
+fn keys_in_a_cross_origin_frame_reach_only_its_listeners() {
+    big_stack(|| {
+        let doc = frame_doc("<input id=k>");
+        let mut v = load_with(
+            &page_html(&format!("src=\"{OTHER}\""), ""),
+            &[(OTHER, &doc)],
+            true,
+        );
+        click(&mut v, INSET + 10.0, INSET + 10.0);
+        lines(&mut v);
+        key(&mut v, Key::Char('q'));
+        assert_eq!(lines(&mut v), ["frame keydown k q", "frame keyup k q"]);
+    });
+}
+
+#[test]
+fn a_canceled_mousedown_in_a_frame_leaves_the_focus_alone() {
+    big_stack(|| {
+        let doc = format!(
+            "{FRAME_STYLE}<input id=f>{FRAME_LISTENERS}<script>\
+             document.addEventListener('mousedown', e => e.preventDefault())</script>"
+        );
+        let mut v = load(&page_html(&format!("srcdoc=\"{}\"", srcdoc(&doc)), ""));
+        click(&mut v, 10.0, 130.0);
+        lines(&mut v);
+        click(&mut v, INSET + 10.0, INSET + 10.0);
+        key(&mut v, Key::Char('z'));
+        assert_eq!(
+            lines(&mut v),
+            [
+                "frame mousedown f 10,10 10,10",
+                "frame mouseup f 10,10 10,10",
+                "frame click f 10,10 10,10",
+                "page keydown p",
+                "page keyup p",
+            ]
+        );
+    });
+}
+
+#[test]
+fn enter_on_a_focused_frame_link_is_a_cancelable_click_there() {
+    big_stack(|| {
+        let doc = format!(
+            "{FRAME_STYLE}<a id=l href=\"https://a.test/next\" style=\"display:block;\
+             height:50px\">go</a><script>document.addEventListener('click', e => {{ \
+             console.log('frame click ' + e.target.getAttribute('id')); e.preventDefault(); }})\
+             </script>"
+        );
+        let next = frame_doc("<div id=next></div>");
+        let mut v = load_with(
+            &page_html(&format!("srcdoc=\"{}\"", srcdoc(&doc)), ""),
+            &[("https://a.test/next", &next)],
+            true,
+        );
+        click(&mut v, INSET + 5.0, INSET + 10.0);
+        assert_eq!(lines(&mut v), ["frame click l"]);
+        key(&mut v, Key::Enter);
+        assert_eq!(lines(&mut v), ["frame click l"]);
+        for _ in 0..20 {
+            v.pump(Instant::now());
+            v.render();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let url = v
+            .hit_test(INSET + 5.0, INSET + 10.0)
+            .and_then(|h| h.frame)
+            .map(|f| f.url.to_string());
+        assert_eq!(url.as_deref(), Some("about:srcdoc"));
+    });
+}
+
+#[test]
+fn a_press_tells_no_other_document_of_itself() {
+    big_stack(|| {
+        let doc = frame_doc("<div id=a></div>");
+        let mut v = load_with(
+            &page_html(&format!("src=\"{OTHER}\""), ""),
+            &[(OTHER, &doc)],
+            true,
+        );
+        lines(&mut v);
+        // Pressed in the frame, dragged and released over the page.
+        down(&mut v, INSET + 10.0, INSET + 10.0);
+        v.send_input(InputEvent::PointerMove { x: 10.0, y: 130.0 });
+        up(&mut v, 10.0, 130.0);
+        assert_eq!(lines(&mut v), ["frame mousedown a 10,10 10,10"]);
+        // Pressed on the page, dragged and released over the frame.
+        down(&mut v, 10.0, 130.0);
+        v.send_input(InputEvent::PointerMove {
+            x: INSET + 10.0,
+            y: INSET + 10.0,
+        });
+        up(&mut v, INSET + 10.0, INSET + 10.0);
+        assert_eq!(lines(&mut v), ["page mousedown p", "page focus p"]);
+        // Afterwards each gets its own moves again.
+        v.send_input(InputEvent::PointerMove {
+            x: INSET + 11.0,
+            y: INSET + 10.0,
+        });
+        assert_eq!(lines(&mut v), ["frame mousemove a 11,10 11,10"]);
     });
 }

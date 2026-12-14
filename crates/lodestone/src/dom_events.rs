@@ -39,6 +39,10 @@
 //! gives no screen position, and a frame learns nothing of where it sits in the page. `click`
 //! needs the press and the release in the same document; it then goes to their nearest common
 //! inclusive ancestor there (Pointer Events, "`click`, `auxclick`, and `contextmenu`").
+//! While a button is down, only the document its `mousedown` went to gets `mousemove`s and
+//! the `mouseup` (and only for points over it): a press in a frame released over the page, or
+//! the reverse, tells the other document nothing (browsers instead keep sending the drag to
+//! the pressing document; that capture is not done).
 //!
 //! The pointer press focuses inside the frame (see the `keyboard` module) and `blur` / `focus`
 //! go to the context of the document that lost or got the focus; `relatedTarget` is set only
@@ -188,8 +192,9 @@ impl View {
         };
         page.frames_stale |= mutated;
         self.frame_events(events.into_iter().map(|e| (url.clone(), e)).collect());
+        // A listener may have set a timer or posted a message: the next pump handles them.
+        self.wake();
         if mutated {
-            self.wake();
             self.invalidate_frame();
         }
         allowed
@@ -337,6 +342,10 @@ impl View {
                 })
             });
         if let Some((path, node)) = in_frame {
+            // Text typed while a frame has focus goes to no field of the page.
+            if let Some(host) = self.page.as_mut().and_then(|p| p.script.as_mut()) {
+                host.text_suppressed = false;
+            }
             let event = key_event(key, modifiers, pressed);
             return self.frame_dispatch(&path, HostTarget::Node(node), &event);
         }
