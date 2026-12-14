@@ -227,6 +227,16 @@ In place or being built:
     the 512 sibling steps and the 8192 complex-argument steps of the match call and the global budget.
     Complex arguments of `:not()`/`:is()`/`:where()`: 8192 ancestor steps per match call (on top of
     the global ancestor budget below; exhaustion fails the match, also under `:not()`).
+  - `:lang()`: an element's language tag (its inherited `lang` / `xml:lang` value) is compared with
+    at most its first 256 bytes and 32 subtags (`MAX_LANG_TAG_BYTES`, `MAX_LANG_SUBTAGS`). A longer
+    tag is truncated as RFC 5646 §4.4.2 describes (whole subtags removed from the right, then a
+    trailing single-character subtag), which §4.4.1 allows when documented; a tag whose first subtag
+    alone is longer keeps nothing and matches only ranges made of `*` subtags. Truncation only
+    removes subtags, so a range can stop matching an overlong tag but never starts matching one. The
+    tag is truncated and split once per `:lang()` test, so the work per range is bounded by the
+    range and the caps, not by the attribute (a 100 KB `lang` on the root no longer makes every
+    element × every range rescan it). Real tags are far shorter (§4.4.1 asks buffers for 35
+    characters).
   - `:has()`: every node visited while matching a relative selector (descendants, children,
     following siblings) spends one unit of a per-document budget of 2^22 + 32 × node-count visits
     and one of 2^18 per match call. Running out fails the whole match, also under `:not()`, so

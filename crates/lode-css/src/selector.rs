@@ -179,6 +179,14 @@ pub(crate) const MAX_COMPLEX_ARG_STEPS: u32 = 8192;
 /// Nodes one match call may visit while testing `:has()` arguments. Reaching it fails the match.
 pub(crate) const MAX_HAS_VISITS: u32 = 1 << 18;
 
+/// Longest prefix of an element's language tag, in bytes, that `:lang()` compares; a longer tag
+/// is truncated first (see [`truncate_language_tag`]).
+pub(crate) const MAX_LANG_TAG_BYTES: usize = 256;
+
+/// Most subtags of an element's language tag that `:lang()` compares; a tag with more is
+/// truncated first (see [`truncate_language_tag`]).
+pub(crate) const MAX_LANG_SUBTAGS: usize = 32;
+
 /// Default per-document budget of `:has()` node visits for [`MatchBudget::new`]; the cascade
 /// uses [`MatchBudget::with_has_budget`] with a size that scales with the document.
 pub(crate) const DEFAULT_HAS_BUDGET: u64 = 1 << 22;
@@ -2000,21 +2008,75 @@ fn own_language(data: &ElementData) -> Option<Option<&str>> {
 
 /// `:lang()`: whether one of `ranges` matches the element's content language (Selectors 4
 /// §3.3, the extended filtering algorithm of RFC 4647 §3.3.2).
+///
+/// The language comes from a page attribute, inherited by every descendant, and is compared
+/// with every range of every `:lang()` the element is tested against, so it is first truncated
+/// to at most [`MAX_LANG_TAG_BYTES`] bytes and [`MAX_LANG_SUBTAGS`] subtags (see
+/// [`truncate_language_tag`]) and split once: the work per range is then bounded by the range
+/// and the caps, not by the attribute.
 fn matches_lang(ranges: &[String], el: &ElementInfo<'_>, m: &Meter) -> bool {
     let Some(lang) = el.language(m) else {
         return false;
     };
-    ranges.iter().any(|r| language_range_matches(r, lang))
+    let truncated = truncate_language_tag(lang);
+    if truncated.is_empty() {
+        // No subtag is kept: only a range of `*` subtags, which matches any tag, matches. (An
+        // empty tag would split into one empty subtag, which the range `""` would match.)
+        return ranges.iter().any(|r| r.split('-').all(|s| s == "*"));
+    }
+    let mut subtags = [""; MAX_LANG_SUBTAGS];
+    let mut len = 0;
+    for (i, (slot, subtag)) in subtags.iter_mut().zip(truncated.split('-')).enumerate() {
+        *slot = subtag;
+        len = i + 1;
+    }
+    let tag = subtags.get(..len).unwrap_or_default();
+    ranges.iter().any(|r| language_range_matches(r, tag))
 }
 
-/// Whether the extended language range `range` matches the language tag `tag` (RFC 4647
-/// §3.3.2): subtags are matched ASCII case-insensitively, a `*` subtag of the range matches
-/// any one tag subtag, and a tag subtag the range does not name is skipped unless it is a
-/// singleton (one letter or digit), which fails the match. Subtags the range leaves out at
-/// the end match any, so `fr` matches `fr-CH` and `de-DE` matches `de-Latn-DE`.
-fn language_range_matches(range: &str, tag: &str) -> bool {
+/// `tag` truncated to at most [`MAX_LANG_TAG_BYTES`] bytes and [`MAX_LANG_SUBTAGS`] subtags
+/// the way RFC 5646 §4.4.2 truncates a language tag for a limited buffer: whole subtags are
+/// removed from the right, and then a single-character subtag left at the end too. A tag within
+/// both limits (every real-world one: §4.4.1 asks for at least 35 characters) is returned as it
+/// is. Truncation only removes subtags, so it can make a range stop matching but never makes
+/// one match. A tag whose first subtag alone is too long keeps nothing (an empty string, which
+/// [`matches_lang`] lets only ranges made of `*` subtags match). Reads at most
+/// `MAX_LANG_TAG_BYTES + 1` bytes of `tag`.
+fn truncate_language_tag(tag: &str) -> &str {
+    // The ends of the subtags that fit in the byte limit: each `-` in the first
+    // `MAX_LANG_TAG_BYTES + 1` bytes, then the end of a tag that fits whole.
+    let dashes = tag
+        .bytes()
+        .take(MAX_LANG_TAG_BYTES + 1)
+        .enumerate()
+        .filter(|&(_, b)| b == b'-')
+        .map(|(i, _)| i);
+    let whole = (tag.len() <= MAX_LANG_TAG_BYTES).then_some(tag.len());
+    let mut kept = 0;
+    for end in dashes.chain(whole).take(MAX_LANG_SUBTAGS) {
+        kept = end;
+    }
+    if kept == tag.len() {
+        return tag;
+    }
+    // `kept` is at a `-` (ASCII), so on a character boundary.
+    let mut out = tag.get(..kept).unwrap_or_default();
+    if let Some(dash) = out.rfind('-')
+        && out.len() - dash == 2
+    {
+        out = out.get(..dash).unwrap_or_default();
+    }
+    out
+}
+
+/// Whether the extended language range `range` matches the language tag whose subtags are
+/// `tag` (RFC 4647 §3.3.2): subtags are matched ASCII case-insensitively, a `*` subtag of the
+/// range matches any one tag subtag, and a tag subtag the range does not name is skipped
+/// unless it is a singleton (one letter or digit), which fails the match. Subtags the range
+/// leaves out at the end match any, so `fr` matches `fr-CH` and `de-DE` matches `de-Latn-DE`.
+fn language_range_matches(range: &str, tag: &[&str]) -> bool {
     let mut range = range.split('-');
-    let mut tag = tag.split('-');
+    let mut tag = tag.iter();
     let (Some(first), Some(first_tag)) = (range.next(), tag.next()) else {
         return false;
     };
@@ -3741,6 +3803,76 @@ mod tests {
     }
 
     #[test]
+    fn language_tags_are_truncated_at_subtag_boundaries() {
+        // Within both caps: unchanged, however odd.
+        for tag in ["en", "en-US", "zh-Hant-x-foo", "en-a", "-", "x-"] {
+            assert_eq!(truncate_language_tag(tag), tag);
+        }
+        let max = "a".repeat(MAX_LANG_TAG_BYTES);
+        assert_eq!(truncate_language_tag(&max), max);
+        let at_cap = format!("en-{}", "b".repeat(MAX_LANG_TAG_BYTES - 3));
+        assert_eq!(truncate_language_tag(&at_cap), at_cap);
+        // One byte over: the last subtag goes.
+        let over = format!("en-{}", "b".repeat(MAX_LANG_TAG_BYTES - 2));
+        assert_eq!(truncate_language_tag(&over), "en");
+        // RFC 5646 §4.4.2: whole subtags, then a trailing singleton, go.
+        let ext = format!("de-CH-1996-x-{}", "p".repeat(MAX_LANG_TAG_BYTES));
+        assert_eq!(truncate_language_tag(&ext), "de-CH-1996");
+        // A first subtag over the byte cap keeps nothing.
+        assert_eq!(
+            truncate_language_tag(&"q".repeat(MAX_LANG_TAG_BYTES + 1)),
+            ""
+        );
+        // The subtag cap: 32 subtags stay, the 33rd goes.
+        let many: Vec<String> = (0..40).map(|i| format!("s{i}")).collect();
+        let kept = many[..MAX_LANG_SUBTAGS].join("-");
+        assert_eq!(
+            truncate_language_tag(&many[..MAX_LANG_SUBTAGS].join("-")),
+            kept
+        );
+        assert_eq!(truncate_language_tag(&many.join("-")), kept);
+        // Non-ASCII bytes around the cut are fine (cuts are only at `-`).
+        let wide = format!("é-{}", "é".repeat(MAX_LANG_TAG_BYTES));
+        assert_eq!(truncate_language_tag(&wide), "é");
+    }
+
+    #[test]
+    fn lang_on_an_overlong_tag_compares_a_bounded_prefix() {
+        let lang = |tag: &str, range: &str| {
+            let mut d = Document::new();
+            let root = d.root();
+            let p = d.create_element("p", vec![Attribute::new("lang", tag)]);
+            d.append_child(root, p).unwrap();
+            matches_in(&d, &[p], 0, &format!(":lang(\"{range}\")"))
+        };
+        let tail: String = (0..20_000).map(|i| format!("-t{i}")).collect();
+        let long = format!("en-Latn-US{tail}");
+        // The prefix still matches; ranges that need the cut part do not.
+        assert!(lang(&long, "en"));
+        assert!(lang(&long, "en-US"));
+        assert!(lang(&long, "*-Latn"));
+        assert!(lang(&long, "en-US-t5-t28"));
+        assert!(lang(&long, "*"));
+        assert!(!lang(&long, "fr"));
+        assert!(!lang(&long, "en-zz"));
+        // `t29` is the 33rd subtag: cut, so this stops matching.
+        assert!(!lang(&long, "en-US-t29"));
+        // A first subtag over the cap: only ranges of `*` match, as they match any tag.
+        let huge = "e".repeat(100_000);
+        assert!(lang(&huge, "*"));
+        assert!(lang(&huge, "*-*"));
+        assert!(!lang(&huge, &huge));
+        assert!(!lang(&huge, ""));
+        assert!(!lang(&huge, "-*"));
+        assert!(!lang(&huge, "*-e"));
+        // The same tags, without the hostile tail, match as they always did.
+        assert!(lang("en-Latn-US-bb", "en-US-bb"));
+        assert!(lang("en-Latn-US-bb", "*-bb"));
+        assert!(!lang("en-Latn-US-bb", "en-zz"));
+        assert!(!lang("en-a-US", "en-US"));
+    }
+
+    #[test]
     fn lang_pseudo_class_parses_only_language_ranges() {
         for s in [
             ":lang(en)",
@@ -3777,6 +3909,12 @@ mod tests {
         // Each range counts against the selector size limit.
         let many = ":lang(".to_string() + &"fr,".repeat(MAX_SELECTOR_NODES) + "fr)";
         assert!(parse(&many).is_err());
+    }
+
+    /// The crate's [`super::language_range_matches`] on a tag written out in full.
+    fn language_range_matches(range: &str, tag: &str) -> bool {
+        let subtags: Vec<&str> = tag.split('-').collect();
+        super::language_range_matches(range, &subtags)
     }
 
     #[test]
