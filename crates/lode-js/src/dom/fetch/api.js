@@ -15,7 +15,9 @@
     const uuid = crypto.randomUUID.bind(crypto);
     const encode = TextEncoder.prototype.encode.bind(new TextEncoder());
     const Decoder = TextDecoder, decode = bind(Decoder.prototype.decode), Bytes = Uint8Array;
-    const Params = URLSearchParams, params = bind(Params.prototype.toString);
+    const BlobCtor = Blob, Params = URLSearchParams, params = bind(Params.prototype.toString);
+    const blobText=bind(BlobCtor.prototype.text), blobBuffer=bind(BlobCtor.prototype.arrayBuffer);
+    const blobType=bind(Object.getOwnPropertyDescriptor(BlobCtor.prototype,"type").get);
     const checkAbort = bind(AbortSignal.prototype.throwIfAborted);
     const headerData = new WeakMap(), formData = new WeakMap(), requests = new WeakMap(), responses = new WeakMap();
     const required = (store, obj) => {
@@ -162,6 +164,7 @@
     function formEdit(form, name, value, mode) {
         const data = required(formData,form);
         name = bounded(str(name),1048576);
+        if (mode !== "delete" && value instanceof BlobCtor) throw new Type("Binary uploads are not supported");
         if (mode !== "delete") value = bounded(str(value),1048576);
         const list = slice(data.list);
         let pos = list.length;
@@ -271,6 +274,7 @@
         const fields=init.headers;
         const h=new Headers(fields===undefined ? previous?.headers : fields);
         const item=init.body;
+        if (item instanceof BlobCtor) throw new Type('Binary uploads are not supported');
         const body=item==null ? previous?.body ?? null : extract(item,h);
         const options={method:init.method,mode:init.mode,credentials:init.credentials,
             signal:init.signal,headers:get(headerData,h).list,body};
@@ -325,7 +329,9 @@
         if (body!=null && (status===204 || status===205 || status===304)) throw new Type("Status forbids a body");
         const headers=responseHeaders(init?.headers,false);
         if (json && find(headers,"content-type")===null) edit(headers,"content-type","application/json","set");
-        const value=extract(body,headers);
+        const value=body instanceof BlobCtor?body:extract(body,headers);
+        if (value instanceof BlobCtor && blobType(value) && find(headers,"content-type")===null)
+            edit(headers,"content-type",blobType(value),"set");
         set(responses,target,{status,statusText,type:"default",url:"",redirected:false,
             headers,body:value,used:false});
     }
@@ -375,7 +381,8 @@
         return typeof body==="string" ? encode(body).buffer : body;
     }
     function readText(s) {
-        return decodeText(consume(s));
+        const data=consume(s);
+        return data instanceof BlobCtor?blobText(data):decodeText(data);
     }
     function decodeText(bytes) {
         const dec=new Decoder();
@@ -389,8 +396,18 @@
     function bodyMethods(proto,store,name) {
         const methods={
             async text(){return readText(required(store,this))},
-            async json(){return parse(readText(required(store,this)))},
-            async arrayBuffer(){return copyBuffer(consume(required(store,this)),0)}
+            async json(){
+                const text=readText(required(store,this));
+                return parse(typeof text==="string"?text:await text);
+            },
+            async blob(){
+                const s=required(store,this);
+                return new BlobCtor([consume(s)],{type:find(s.headers,"content-type")??""});
+            },
+            async arrayBuffer(){
+                const data=consume(required(store,this));
+                return data instanceof BlobCtor?blobBuffer(data):copyBuffer(data,0);
+            }
         };
         for (const key of keys(methods))
             define(proto,key,{value:methods[key],writable:true,configurable:true});

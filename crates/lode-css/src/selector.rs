@@ -251,6 +251,7 @@ pub(crate) enum Logical {
 /// elements with an `href` (no history, so nothing is `:visited`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum State {
+    Defined,
     Hover,
     Active,
     Link,
@@ -473,6 +474,7 @@ fn parse_compound(
                         "first-of-type" => Some(Pseudo::Nth(Nth::single(false, true))),
                         "last-of-type" => Some(Pseudo::Nth(Nth::single(true, true))),
                         "only-of-type" => Some(Pseudo::Only { of_type: true }),
+                        "defined" => Some(Pseudo::State(State::Defined)),
                         "hover" => Some(Pseudo::State(State::Hover)),
                         "active" => Some(Pseudo::State(State::Active)),
                         "link" | "any-link" => Some(Pseudo::State(State::Link)),
@@ -2159,6 +2161,7 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
                 e[0] == 1 && e[1] == 1
             }
         }
+        Pseudo::State(State::Defined) => el.doc.is_defined(el.node),
         Pseudo::State(State::Hover) => el.doc.in_chain_of(el.node, el.doc.hover()),
         Pseudo::State(State::Active) => el.doc.in_chain_of(el.node, el.doc.active()),
         Pseudo::State(State::Focus) => el.doc.focus() == Some(el.node),

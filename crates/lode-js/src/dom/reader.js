@@ -1,0 +1,85 @@
+(function(base64){
+    "use strict";
+    const bind=f=>Function.call.bind(f), slots=new WeakMap(), progress=new WeakMap();
+    const get=bind(WeakMap.prototype.get), set=bind(WeakMap.prototype.set);
+    const dispatch=bind(EventTarget.prototype.dispatchEvent), EventCtor=Event, define=Object.defineProperty;
+    const bytes=bind(Blob.prototype.arrayBuffer), size=bind(Object.getOwnPropertyDescriptor(Blob.prototype,"size").get);
+    const mime=bind(Object.getOwnPropertyDescriptor(Blob.prototype,"type").get), Decode=TextDecoder;
+    const decode=bind(Decode.prototype.decode), Exception=DOMException;
+    class ProgressEvent extends EventCtor {
+        constructor(type,init={}) {
+            super(type,init);
+            set(progress,this,{lengthComputable:!!init?.lengthComputable,
+                loaded:+(init?.loaded ?? 0),total:+(init?.total ?? 0)});
+        }
+        get lengthComputable() {return get(progress,this).lengthComputable}
+        get loaded() {return get(progress,this).loaded}
+        get total() {return get(progress,this).total}
+    }
+
+    function state(reader){
+        const s=get(slots,reader);
+        if (!s) throw new TypeError("Illegal invocation");
+        return s;
+    }
+    function fire(reader,type,loaded=0,total=0){
+        dispatch(reader,new ProgressEvent(type,{loaded,total,lengthComputable:total>0}));
+    }
+    function start(r,file,mode,encoding){
+        const s=state(r), total=size(file);
+        if(s.ready===1) throw new Exception("Already reading","InvalidStateError");
+        s.ready=1; s.result=s.error=null;
+        const id=++s.id;
+        // A listener can abort and start another read, including at loadstart.
+        bytes(file).then(buffer=>{
+            if(s.id!==id)return;
+            fire(r,"loadstart",0,total);
+            if(s.id!==id)return;
+            fire(r,"progress",total,total);
+            if(s.id!==id)return;
+            try{
+                if(mode==="text"){
+                    let decoder;
+                    try{decoder=new Decode(encoding)}catch{decoder=new Decode()}
+                    s.result=decode(decoder,buffer);
+                }else if(mode==="url"){
+                    s.result="data:"+(mime(file)||"application/octet-stream")+";base64,"+base64(buffer);
+                }else s.result=buffer;
+            }catch(e){s.error=new Exception("Read failed","NotReadableError")}
+            s.ready=2;
+            fire(r,s.error?"error":"load",total,total);
+            if(s.id===id)fire(r,"loadend",total,total);
+        });
+    }
+    class FileReader extends EventTarget{
+        constructor(){super();set(slots,this,{ready:0,id:0,result:null,error:null,handlers:Object.create(null)})}
+        get readyState(){return state(this).ready}
+        get result(){return state(this).result}
+        get error(){return state(this).error}
+        readAsText(blob,encoding){start(this,blob,"text",encoding===undefined?undefined:String(encoding))}
+        readAsArrayBuffer(blob){start(this,blob,"buffer")}
+        readAsDataURL(blob){start(this,blob,"url")}
+        abort(){
+            const s=state(this);
+            s.result=null;
+            if(s.ready!==1)return;
+            s.ready=2;
+            const id=++s.id;
+            fire(this,"abort");
+            if(s.id===id)fire(this,"loadend");
+        }
+    }
+    for(const [name,value] of [["EMPTY",0],["LOADING",1],["DONE",2]])
+        for(const target of [FileReader,FileReader.prototype])define(target,name,{value,enumerable:true});
+    for(const type of ["loadstart","progress","load","error","abort","loadend"])
+        define(FileReader.prototype,"on"+type,{configurable:true,enumerable:true,
+            get(){return state(this).handlers[type]??null},
+            set(fn){
+                const h=state(this).handlers;
+                if(h[type])this.removeEventListener(type,h[type]);
+                h[type]=typeof fn==="function"?fn:null;
+                if(h[type])this.addEventListener(type,fn);
+            }
+        });
+    for(const ctor of [FileReader,ProgressEvent])define(globalThis,ctor.name,{value:ctor,writable:true,configurable:true});
+})

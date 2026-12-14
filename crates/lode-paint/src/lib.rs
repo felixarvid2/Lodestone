@@ -5990,13 +5990,30 @@ impl HitMap {
     /// non-finite scroll component counts as 0, as when rasterizing. The returned `rect` and
     /// `point` of such a target are in the box's own (unscrolled layout) coordinates.
     pub fn hit_scrolled(&self, x: f32, y: f32, scroll: Point) -> Option<HitRegion> {
+        let mut top = None;
+        self.visit_hits(x, y, scroll, |hit| top = hit);
+        top
+    }
+
+    /// All hit owners in front-to-back paint order, including repeated fragments.
+    pub fn hit_stack_scrolled(&self, x: f32, y: f32, scroll: Point) -> Vec<lode_dom::NodeId> {
+        let mut hits = vec![];
+        self.visit_hits(x, y, scroll, |hit| {
+            if let Some(h) = hit {
+                hits.push(h.node)
+            }
+        });
+        hits.reverse();
+        hits
+    }
+
+    fn visit_hits(&self, x: f32, y: f32, scroll: Point, mut visit: impl FnMut(Option<HitRegion>)) {
         if !(x.is_finite() && y.is_finite()) {
-            return None;
+            return;
         }
         let sx = if scroll.x.is_finite() { scroll.x } else { 0.0 };
         let sy = if scroll.y.is_finite() { scroll.y } else { 0.0 };
         let q = self.index.query(y, y);
-        let mut found = None;
         // Query points, innermost last: the document point, then one per open transform group
         // (`None` for a group that cannot be hit).
         let mut points: Vec<Option<(f32, f32)>> = vec![Some((x, y))];
@@ -6060,11 +6077,11 @@ impl HitMap {
                     if let Some((px, py)) = point.filter(|_| out == 0)
                         && rect_contains(*rect, px, py)
                     {
-                        found = self.owners[i].map(|node| HitRegion {
+                        visit(self.owners[i].map(|node| HitRegion {
                             node,
                             rect: *rect,
                             point: Point { x: px, y: py },
-                        });
+                        }));
                     }
                 }
                 DisplayItem::RoundedRect { rect, radii, .. } => {
@@ -6072,17 +6089,16 @@ impl HitMap {
                         && rect_contains(*rect, px, py)
                         && in_rounded(*rect, radii, px, py)
                     {
-                        found = self.owners[i].map(|node| HitRegion {
+                        visit(self.owners[i].map(|node| HitRegion {
                             node,
                             rect: *rect,
                             point: Point { x: px, y: py },
-                        });
+                        }));
                     }
                 }
                 _ => {}
             }
         }
-        found
     }
 }
 

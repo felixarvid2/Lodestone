@@ -119,6 +119,11 @@ pub trait LayoutHost {
         Ok(Geometry::default())
     }
 
+    /// Element owners in front-to-back paint order, for a viewport point.
+    fn hits(&mut self, _: &mut Document, _: f32, _: f32) -> Result<Vec<NodeId>, LayoutError> {
+        Ok(vec![])
+    }
+
     /// Text fragments clipped to a pair of UTF-16 boundary offsets.
     fn text_rects(
         &mut self,

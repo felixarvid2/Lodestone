@@ -386,13 +386,14 @@ pub(crate) fn author_sheets(
     let base = services.base_url;
     // The loader is used by both callbacks, one after the other, never at the same time.
     let loader = std::cell::RefCell::new(loader);
-    let sheets = lode_css::author_stylesheets_gated(
+    let mut sheets = lode_css::author_stylesheets_gated(
         document,
         Some(base),
         |node| loader.borrow_mut().link(document, node),
         |sheet| loader.borrow_mut().style_imports(sheet),
         |node| crate::csp::style_element_allowed(services.csp, document, node),
     );
+    append_constructed(&mut sheets, document, services.csp, Some(base));
     let mut loader = loader.into_inner();
     loader.stats.bytes = loader.cache.bytes;
     loader.stats.pending = loader.cache.pending.len();
@@ -400,6 +401,23 @@ pub(crate) fn author_sheets(
         sheets,
         stats: loader.stats,
         newly_blocked: std::mem::take(&mut loader.cache.blocked),
+    }
+}
+
+/// Constructed sheets have no nonce and no import loader. Use the same
+/// policy as a nonce-less inline style, including in the partial document.
+pub(crate) fn append_constructed(
+    sheets: &mut Vec<Stylesheet>,
+    doc: &Document,
+    csp: &lode_net::Csp,
+    base: Option<&Url>,
+) {
+    if csp.allows_inline(lode_net::InlineStyle::Element { nonce: None }) {
+        sheets.extend(
+            doc.adopted_styles()
+                .iter()
+                .map(|text| lode_css::parse_stylesheet_with_base(text, Origin::Author, &[], base)),
+        );
     }
 }
 

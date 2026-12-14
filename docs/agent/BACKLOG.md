@@ -2470,6 +2470,7 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
 - [ ] (claude session) Provide bounded binary request bodies for `FormData` file parts in the
   script Fetch host before accepting them in the bindings. Keep the existing size, redirect,
   origin and CORS checks. Test rejection before transport for oversized encoded bodies.
+  Extend the string-only request entry to accept bounded Blob bodies for Fetch and XHR.
 - [ ] (claude session) Add bounded upload and incremental download notifications to the
   script Fetch host. Account for `XMLHttpRequest.upload` listeners in the core CORS
   preflight decision before sending anything. Test redirects, cancellation, denied origins
@@ -2577,14 +2578,15 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
 - [x] (after: js-core) `ResizeObserver` and `IntersectionObserver` (root, `rootMargin`, thresholds)
   run in the frame loop of part 17 after layout, with caps on observers and targets. Tests with View
   resizes and scrolling.
-- [ ] (after: js-core) Computed-value serializers: extend `crates/lode-css/src/computed_value.rs`
-  (one `PROPERTIES` row per longhand) for `box-shadow`, `background-image` / `-position` / `-size` /
-  `-repeat` / `-clip` / `-origin`, `grid-template-*`, `grid-auto-*`, `grid-row-*` / `grid-column-*`,
-  `filter`, `clip-path`, `mask-*`, `font-variant-*`, `font-synthesis`, `text-emphasis-*`,
-  `scroll-*`, `column-*`, `aspect-ratio`, `content` and counters, then the shorthands (`margin`,
-  `padding`, `border`, `background`, `font`, `flex`, `grid`, ...) serialized from their longhands.
-  A unit test per property and a `getComputedStyle` test in `crates/lodestone/tests/cssom.rs`;
-  update the "not serialized" lists in `docs/features.toml` and `docs/design/JS_GATE.md`.
+- [ ] (claimed: claude) (after: js-core) Computed-value serializers: extend
+  `crates/lode-css/src/computed_value.rs` (one `PROPERTIES` row per longhand) for `box-shadow`,
+  `background-image` / `-position` / `-size` / `-repeat` / `-clip` / `-origin`, `grid-template-*`,
+  `grid-auto-*`, `grid-row-*` / `grid-column-*`, `filter`, `clip-path`, `mask-*`, `font-variant-*`,
+  `font-synthesis`, `text-emphasis-*`, `scroll-*`, `column-*`, `aspect-ratio`, `content` and
+  counters, then the shorthands (`margin`, `padding`, `border`, `background`, `font`, `flex`,
+  `grid`, ...) serialized from their longhands. A unit test per property and a `getComputedStyle`
+  test in `crates/lodestone/tests/cssom.rs`; update the "not serialized" lists in
+  `docs/features.toml` and `docs/design/JS_GATE.md`.
 - [x] (after: js-core) `lode-shell` with `--enable-javascript`: sleep until
   `PumpStatus::next_wakeup` instead of pumping only on input, so timers and animation frames run
   on their own (headless `--png` mode: pump until no work is due or a `--wait <ms>` limit, then
@@ -2700,7 +2702,7 @@ where the incremental layout work is going on.
   holding at most one range (`addRange`, `removeAllRanges`, `collapse`, `toString`, the
   `selectionchange` event). Selection is not painted: document it. Tests in `lode-js` and
   `lodestone`.
-- [ ] (claimed: claude) CSSOM style sheets: `document.styleSheets`, `.sheet` on `<style>` and
+- [x] (claimed: claude) CSSOM style sheets: `document.styleSheets`, `.sheet` on `<style>` and
   `<link rel=stylesheet>`, `CSSStyleSheet` (`cssRules`, `insertRule`, `deleteRule`, `disabled`,
   `href`, `ownerNode`, `media`, `title`), `CSSStyleRule` (`selectorText` and a writable `style`),
   `CSSMediaRule` with its own `cssRules`, read-only `CSSImportRule`, `CSSFontFaceRule` and
@@ -2710,7 +2712,7 @@ where the incremental layout work is going on.
   another origin without CORS must throw `SecurityError`; if the loader does not record that, add a
   `(claude session)` task and expose no rules for such sheets until it does. Tests through
   `lodestone`, including a pixel test after `insertRule`.
-- [ ] (claimed: claude) `Blob`, `File` and `FileReader`: constructors from strings, `ArrayBuffer`s,
+- [x] (claimed: claude) `Blob`, `File` and `FileReader`: constructors from strings, `ArrayBuffer`s,
   typed arrays and other blobs (`type`, `endings`), `size`, `type`, `slice`, `text()`,
   `arrayBuffer()` and `bytes()`; `File` with `name` and `lastModified`; `FileReader`
   (`readAsText` through the existing `TextDecoder`, `readAsArrayBuffer`, `readAsDataURL`, `abort`,
@@ -2719,15 +2721,76 @@ where the incremental layout work is going on.
   already takes bytes (see the `FormData` task in part 17); `URL.createObjectURL` needs a `blob:`
   scheme in the core: add a `(claude session)` task for it, do not implement it in the bindings.
   Tests in `lode-js`.
-- [ ] (claimed: claude) `requestIdleCallback` / `cancelIdleCallback` (`IdleDeadline` with
+- [x] (claimed: claude) `requestIdleCallback` / `cancelIdleCallback` (`IdleDeadline` with
   `timeRemaining()` and `didTimeout`, the `timeout` option, callbacks after rendering when the frame
   budget has time left, a cap on pending callbacks) and `document.elementFromPoint` /
   `elementsFromPoint` through the layout host's hit test (viewport coordinates, `pointer-events:
   none` skipped, `null` outside the viewport). Tests through `lodestone`.
-- [ ] (claimed: claude) Custom elements without shadow DOM: `customElements.define`, `get`,
+- [x] (claimed: claude) Custom elements without shadow DOM: `customElements.define`, `get`,
   `whenDefined`, `upgrade` and `getName`; valid names; `connectedCallback`, `disconnectedCallback`,
   `adoptedCallback` and `attributeChangedCallback` with `observedAttributes`; upgrades of elements
   that exist when a name is defined; elements the parser creates after the definition; the reaction
   queue run at the spec's points; the `:defined` pseudo-class. Customized built-ins (`is=`) and
   form-associated custom elements are documented as not supported. Caps on definitions and reaction
   depth. Tests in `lode-js` and an end-to-end page in `lodestone`.
+
+## JavaScript APIs, part 22
+
+More web APIs for the outside session that did part 21. The rules of part 20 apply: keep every
+limit of `lode-js`, cap what a script can grow and list the caps in `docs/SECURITY_MODEL.md`, and
+**never change the security decision of a core**. If a task needs a core to do something it does
+not, stop and add a `(claude session)` task to part 17 instead of working around it. Incremental
+layout is being worked on in `crates/lode-layout/src/box_reuse.rs` and `block_cache.rs`: do not edit
+those two files; a change that box generation or layout must see goes through the existing dirty
+marking, and the relayout fuzz (`lode-fuzz relayout`) must stay at 0 failures. Shadow DOM and CSS
+transitions and animations are left out on purpose: they change the cascade and incremental restyle.
+
+- [ ] (claimed: claude) `structuredClone` for built-ins: `Map`, `Set`, `Date`, `RegExp`,
+  `ArrayBuffer` and the typed array and `DataView` views, `Blob` and `File`, the `Error` types and
+  boxed primitives, with cycles and shared references kept, `DataCloneError` for functions, symbols
+  and DOM nodes, and caps on depth and total bytes. One algorithm for `structuredClone`,
+  `history.state` and `postMessage`. Tests in `lode-js`, and update `docs/design/JS_GATE.md`.
+- [ ] (claimed: claude) Simple dialogs: `window.alert`, `confirm`, `prompt` and `print` through a
+  host `ViewEvent`, with a documented headless answer (`alert` and `print` do nothing, `confirm`
+  returns `false`, `prompt` returns `null`) and a per-page cap after which they return at once.
+  They are never shown from a sandboxed frame without `allow-modals`. Tests through `lodestone`.
+- [ ] (claimed: claude) `<dialog>` and the top layer: `show`, `showModal`, `close(returnValue)`,
+  `requestClose`, `returnValue`, `open` reflection, the `cancel` and `close` events, Escape closing
+  a modal dialog, `<form method=dialog>` closing its dialog; the top layer (a modal dialog laid out
+  and painted above everything else, the `::backdrop` box painted under it) and a modal dialog
+  making the rest of the document inert for hit testing and focus. Pixel tests and `lodestone`
+  tests.
+- [ ] (claimed: claude) Popover API on the top layer: the `popover` attribute (`auto`, `manual`,
+  `hint` as `manual`, documented), `showPopover`, `hidePopover`, `togglePopover`, `popovertarget`
+  and `popovertargetaction` on buttons, light dismiss for `auto` popovers (outside click, Escape),
+  nested `auto` popovers, `:popover-open`, and the `beforetoggle` and `toggle` events. Anchor
+  positioning is not supported: document it. Pixel tests and `lodestone` tests.
+- [ ] (claimed: claude) Streams: `ReadableStream` (default reader, underlying source `start` /
+  `pull` / `cancel`, queuing strategies with `highWaterMark`, `tee`, async iteration),
+  `WritableStream`, `TransformStream`, `pipeTo` / `pipeThrough`, `TextEncoderStream` /
+  `TextDecoderStream`, `Blob.stream()` and `Response.body` from the already buffered body.
+  Incremental download is a core task in part 17: do not fake it, document it. Caps on queued
+  bytes. Tests in `lode-js`.
+- [ ] (claimed: claude) Canvas 2D: `<canvas>` with `width` / `height` (300×150 by default) as a
+  replaced element that paints its bitmap, and `getContext("2d")`:
+  - the state stack, transforms, rectangle operations;
+  - paths (`moveTo`, `lineTo`, Bézier and quadratic curves, `arc`, `arcTo`, `ellipse`, `rect`,
+    `roundRect`, `closePath`), `fill` and `stroke` with `nonzero` / `evenodd`, line width, caps,
+    joins, miter limit and dashes, `clip`;
+  - colours through the `lode-css` colour parser, linear and radial gradients, `globalAlpha`,
+    `globalCompositeOperation` `source-over` (others documented as not supported);
+  - `fillText`, `strokeText` and `measureText` through `lode-text`;
+  - `drawImage` from `<img>` and other canvases, `getImageData`, `putImageData`,
+    `createImageData`, and `toDataURL("image/png")` through the existing PNG encoder.
+
+  An image that is not CORS-same-origin taints the canvas, and a tainted canvas throws
+  `SecurityError` from `getImageData` and `toDataURL`. If the core does not record whether an
+  image load was CORS-same-origin, treat every cross-origin image as tainting and add a
+  `(claude session)` task. Caps on the bitmap area (the image decoder's cap) and on path segments.
+  Pixel tests.
+- [ ] (claimed: claude) CSS Font Loading: `document.fonts` (`FontFaceSet` with `add`, `delete`,
+  `has`, iteration, `check`, `load`, `ready`, `status` and the `loading` / `loadingdone` /
+  `loadingerror` events) and `new FontFace(family, source, descriptors)` with `ArrayBuffer`
+  sources parsed by the existing font loader under its caps, and `url()` sources fetched through
+  the core's font fetch with its CORS rule unchanged. Faces from `@font-face` appear in the set,
+  and a face that finishes loading relays out the page. Tests through `lodestone`.
