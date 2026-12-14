@@ -17,7 +17,10 @@
 //! - inserted or removed children (`subtree`) recompute the whole subtree of the parent, so
 //!   `:first-child`, `:nth-*` and `+`/`~` see the new structure;
 //! - elements that compute their direction from their content (`dir=auto`, `<bdi>`) above a
-//!   change, and elements that are the anchor of a `:has()` above a change, are recomputed
+//!   change, elements that are the anchor of a `:has()` above a change, and the ancestors of a
+//!   `:hover` / `:active` / `:focus` target whose subtree moved (a structural mutation logs
+//!   their [`Mutation::State`] chains, so a `:hover` that newly reaches or no longer reaches a
+//!   descendant restyles the subtrees under the chains), are recomputed
 //!   (`:has()` with any other anchor, `:checked`, `:default` and `:indeterminate` make the whole
 //!   document fall back to a full restyle).
 //!
@@ -575,5 +578,17 @@ mod tests {
         let f = features("input:disabled { color: red }");
         assert!(f.anc.attr_matters("disabled") && !f.anc.attr_matters("class"));
         assert!(features("textarea:placeholder-shown { color: red }").text);
+    }
+
+    #[test]
+    fn lang_reads_the_nearest_lang_attribute() {
+        // `:lang()` reads the nearest `lang` attribute at or above the element, so a change
+        // there can change the element and everything below it, and the following siblings.
+        let f = features("p:lang(fr) { color: red }");
+        assert!(f.anc.attr_matters("lang") && f.anc.attr_matters("xml:lang"));
+        assert!(f.sib.attr_matters("lang"));
+        assert!(!f.global && !f.anc.attr_matters("class"));
+        let f = features(":lang(en) span { color: red }");
+        assert!(f.anc.attr_matters("lang"));
     }
 }

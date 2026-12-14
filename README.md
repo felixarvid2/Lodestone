@@ -12,7 +12,7 @@ Progress page: <https://felixarvid2.github.io/Lodestone/> (backlog, tests, agent
 
 ## Status
 
-Last updated: 2026-12-12
+Last updated: 2026-12-14
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope; see the
   roadmap for what is not included)
@@ -161,7 +161,9 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - CSS: selectors include `+`, `~`, the structural and `:nth-*` pseudo-classes, and `:not()`,
   `:is()`, `:where()` with complex arguments (combinators, forgiving lists for `:is()`/`:where()`).
   `:has()` with relative selector lists (descendant, `>`, `+`, `~`; budgeted).
-  `:nth-child(An+B of S)` takes a complex selector list. `:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within`, `:link` and `:any-link` are supported. Not supported: other pseudo-classes and pseudo-elements (only `::before` and
+  `:nth-child(An+B of S)` takes a complex selector list. `:lang()` takes a list of identifiers or
+  strings, matched against the element's content language (the nearest `lang` or `xml:lang`
+  attribute) with the RFC 4647 extended filtering algorithm. `:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within`, `:link` and `:any-link` are supported. Not supported: other pseudo-classes and pseudo-elements (only `::before` and
   `::after` with `content` made of strings, counters, `attr()` and quotes, no images, `::marker`,
   `::first-letter` and `::first-line` are supported).
   `@import layer()`,
@@ -221,7 +223,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - No standards compliance is claimed. Parser behaviour is checked against a small set of
   html5lib tree-construction tests (vendored from web-platform-tests, plus 48 hand-written cases
   in the same format: 1877 passed, 0 failed, 0 skipped; see the testing document). A vendored
-  subset of 1000 WPT CSS reftests is rendered and compared with a pass-count floor (817 pass; a
+  subset of 1000 WPT CSS reftests is rendered and compared with a pass-count floor (846 pass; a
   measuring tool, see `tests/wpt/README.md`).
 
 ## Security

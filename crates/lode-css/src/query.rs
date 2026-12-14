@@ -147,7 +147,8 @@ impl SelectorList {
         }
         for &a in chain.iter().rev() {
             if let Some(data) = doc.element(a) {
-                path.push(ElementInfo::new(doc, a, data, &sibling_index));
+                let parent_lang = path.last().and_then(|p| p.lang());
+                path.push(ElementInfo::new(doc, a, data, &sibling_index, parent_lang));
                 if let Some(me) = path.last() {
                     filter.insert_all(&me.hashes);
                 }
@@ -165,7 +166,14 @@ impl SelectorList {
                         filter.remove_all(&done.hashes);
                     }
                 }
-                path.push(ElementInfo::new(doc, node, data, &sibling_index));
+                let parent_lang = path.last().and_then(|p| p.lang());
+                path.push(ElementInfo::new(
+                    doc,
+                    node,
+                    data,
+                    &sibling_index,
+                    parent_lang,
+                ));
                 let hit = live
                     .iter()
                     .any(|s| matches_scoped(s, &path, &filter, &mut budget, scope_el));

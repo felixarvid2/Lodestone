@@ -3189,7 +3189,8 @@ impl<'a, 'o> Pass<'a, 'o> {
         let no_vars = VarMap::default();
         let pseudos_before = out.take_pseudos(el);
         let parent_vars = var_path.last().unwrap_or(&no_vars);
-        path.push(ElementInfo::new(doc, el, data, sibling_index));
+        let parent_lang = path.last().and_then(|p| p.lang());
+        path.push(ElementInfo::new(doc, el, data, sibling_index, parent_lang));
         scopes.enter(sheets, path, filter, &mut *budget);
         let attr_decls = match data.attr("style") {
             _ if doc.inline_styles_blocked() => Vec::new(),

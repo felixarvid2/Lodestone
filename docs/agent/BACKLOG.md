@@ -2101,8 +2101,25 @@ large dependencies, so these items are for Claude sessions; DeepSeek agents skip
   `translateZ`, `preserve-3d`), the individual `translate` / `rotate` / `scale` properties (with
   `transform-box: fill-box` on SVG), and a transformed `tbody` as the containing block of a fixed
   box.
-- [ ] WPT-driven fixes, selectors and display: the failing `css/selectors` tests and the
+- [x] WPT-driven fixes, selectors and display: the failing `css/selectors` tests and the
   rest of `css/css-display`.
+  Done for the selectors half: `:lang(<ident>|<string>#)` (Selectors 4 §3.3) parses, is a
+  pseudo-class `(0,1,0)`, and matches the element's content language (the nearest `lang` or
+  `xml:lang` attribute at or above it, inherited; an empty value is explicitly unknown) with
+  the extended filtering algorithm of RFC 4647 §3.3.2 (ASCII case-insensitive subtags, `*`
+  for one tag subtag, a tag subtag skipped unless it is a singleton, trailing range subtags
+  matching anything). The ancestor path keeps the language per element
+  (`ElementInfo::lang`), so matching is `O(1)`; a light sibling or `:has()` candidate looks
+  it up within the match budget. A `lang` change restyles the element, its subtree and the
+  following siblings (`Features::anc`/`sib`). The 10 `css/selectors/selectors-4/lang-*`
+  tests pass: WPT `BASELINE` 836 -> 846, `css/selectors` 21/37 -> 31/37. The differential
+  restyle test, now building `lang` attributes, also found a pre-existing gap: moving a
+  `:hover`/`:active`/`:focus` target changed the ancestors that match those pseudo-classes
+  without a `Mutation::State` record. `Document::insert_before`/`detach` now log the state
+  chain the target leaves and enters. The display half is split off below.
+- [ ] WPT-driven fixes, display: the remaining failing `css/css-display` tests
+  (`display-contents-svg-elements`, `display-on-svg-text-content-element`, and the
+  `run-in/*` boxes; see `LODE_WPT_VERBOSE=1`).
 - [ ] WPT-driven fixes: pick a failing group from `LODE_WPT_VERBOSE=1` output (tables and
   `border-spacing`, absolute positioning, floats and clearance, `line-height` with Ahem, vertical
   writing modes, images and backgrounds), fix the cause, and raise `BASELINE` and the pass list.
