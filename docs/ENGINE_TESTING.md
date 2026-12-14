@@ -549,6 +549,26 @@ validating the children. This page is the best case, since every section holds o
 The rest of the cost is box generation (36.7 percent, of which text-style derivation is 17.7), the
 display list (21 percent), and cloning and then dropping the reused boxes (about 16 percent).
 
+**Kept text block boxes (2026-12-14).** With the block cache, the box tree is no longer dropped
+after layout: its plain text blocks (a block box holding only the text items of its element's own
+text children) are kept by element (`lode_layout::box_reuse`, at most 8192), and the next box
+generation takes such a box instead of generating it again where that would give an equal box:
+the same style allocation, the same text children in order, no element children, no generated
+content, `::first-letter` or `::first-line`, not a replaced element or form control (only its
+tree-order key is set anew). A box something wrote to after its generation (a parent's
+`::first-letter` or `::first-line`, a run-in, a marker, inline effects, overflow propagation) is
+not kept. Same callgrind command (`LODE_MEASURE_PASSES=4`, the 12 measured passes): 88.4 to 78.3
+million instructions (minus 11.4 percent); `build_root` 25.8 to 17.1 million, of which checking
+the kept boxes is 4.6 million (10 796 of the 10 800 text blocks of those passes reused);
+`layout_images` 68.3 to 58.2 million. The display list (18.2 million) and the drop of the layout
+tree are unchanged. `kept_text_block_boxes_follow_edits_around_them` edits around kept boxes
+(pseudo-elements, own and parent `::first-letter`, counters, a run-in, a list item, an own style
+change, element and text children, moves) and checks each pass against a layout from scratch;
+removing any one of the style, pseudo-element, `::first-letter` or text-children checks makes it
+fail. A sheet with `::first-line` rules restyles the whole document on every edit, so the styles
+are new and nothing is reused there. The 21 demo pages and the hello fixture render
+byte-identically; `lode-fuzz relayout --iterations 3000` passes for seeds 1, 2 and 3.
+
 ## Commands
 
 ```sh

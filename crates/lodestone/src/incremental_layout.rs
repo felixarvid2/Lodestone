@@ -37,6 +37,113 @@ fn unchanged_text_blocks_survive_a_sibling_edit() {
     verify(&v, 0);
 }
 
+/// Kept boxes of plain text blocks (`lode_layout` box reuse): edits that change what a block's box
+/// would be, mostly without changing the block's own style (pseudo-elements, a parent's
+/// `::first-letter`, counters, a run-in, element and text children), each followed by the
+/// full-layout oracle. A sheet with `::first-line` rules restyles the whole document on every
+/// edit, so those rules get their own document, where the styles are all new after a restyle.
+#[test]
+fn kept_text_block_boxes_follow_edits_around_them() {
+    for first_line in ["", ".fn::first-line{color:blue}"] {
+        let mut v = loaded(&format!(
+            "<style>.b::before{{content:'B'}} .a::after{{content:'A'}} \
+             .fl::first-letter{{color:red}} .c{{counter-increment:n}} \
+             .c::before{{content:counter(n)}} .ri{{display:run-in}} .op{{opacity:.5}} \
+             .li{{display:list-item}} .red{{color:red}} {first_line}</style>\
+             <div><p>one</p><p>two</p><p>three</p><span>in</span><p>four</p><p>five</p></div>"
+        ));
+        let reused = |v: &View| v.page.as_ref().map_or(0, |p| p.layout_cache.reused_boxes());
+        let before = reused(&v);
+        for (step, edit) in kept_box_edits().iter().enumerate() {
+            v.mutate(|d| edit(d));
+            v.pump(Instant::now());
+            verify(&v, step);
+        }
+        assert!(reused(&v) > before);
+    }
+}
+
+type Edit = Box<dyn Fn(&mut super::DomEditor<'_>)>;
+
+/// The edits of [`kept_text_block_boxes_follow_edits_around_them`].
+fn kept_box_edits() -> Vec<Edit> {
+    fn class(tag: &'static str, i: usize, class: &'static str) -> Edit {
+        Box::new(move |d| {
+            let el = d.elements_by_tag(tag)[i];
+            d.set_attribute(el, "class", class);
+        })
+    }
+    fn text(i: usize, text: &'static str) -> Edit {
+        Box::new(move |d| {
+            let p = d.elements_by_tag("p")[i];
+            assert!(d.set_text(d.children(p)[0], text));
+        })
+    }
+    vec![
+        text(4, "five again"),
+        class("p", 0, "b"),
+        text(4, "five"),
+        class("p", 1, "a"),
+        text(4, "five again"),
+        class("div", 0, "fl"),
+        text(4, "five"),
+        class("p", 3, "fl"),
+        text(4, "five again"),
+        class("p", 3, "red"),
+        text(4, "five"),
+        class("p", 3, ""),
+        class("div", 0, "fn"),
+        text(4, "five again"),
+        class("div", 0, ""),
+        class("p", 0, "c"),
+        class("p", 2, "c"),
+        text(4, "five"),
+        class("p", 0, ""),
+        class("span", 0, "ri"),
+        text(4, "five again"),
+        class("span", 0, ""),
+        class("p", 1, "li"),
+        text(4, "five"),
+        class("p", 1, ""),
+        text(2, "  "),
+        Box::new(|d| {
+            let p = d.elements_by_tag("p")[2];
+            let b = d.create_element("b");
+            let t = d.create_text("bold");
+            assert!(d.append_child(b, t));
+            assert!(d.append_child(p, b));
+        }),
+        Box::new(|d| {
+            let b = d.elements_by_tag("b")[0];
+            d.detach(b);
+        }),
+        Box::new(|d| {
+            let p = d.elements_by_tag("p")[3];
+            let t = d.create_text(" more");
+            assert!(d.append_child(p, t));
+        }),
+        Box::new(|d| {
+            let p = d.elements_by_tag("p")[3];
+            let first = d.children(p)[0];
+            d.detach(first);
+        }),
+        Box::new(|d| {
+            let [div] = d.elements_by_tag("div")[..] else {
+                unreachable!()
+            };
+            let p = d.elements_by_tag("p")[1];
+            d.detach(p);
+            assert!(d.append_child(div, p));
+        }),
+        Box::new(|d| {
+            let span = d.elements_by_tag("span")[0];
+            let p = d.elements_by_tag("p")[0];
+            d.set_attribute(span, "class", "op");
+            assert!(d.append_child(span, p));
+        }),
+    ]
+}
+
 /// A `uppercase` paragraph under `<div lang={lang}>`, then a sibling paragraph.
 fn greek_uppercase(lang: &str) -> View {
     loaded(&format!(

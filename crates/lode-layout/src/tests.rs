@@ -2922,7 +2922,14 @@ fn text_children_of_one_element_share_their_style() {
     );
     d.text(faded, "d");
     d.text(p, "e");
-    let root = build_root(&d.doc, &d.styles, &crate::replaced::ImageMap::new(), None).unwrap();
+    let root = build_root(
+        &d.doc,
+        &d.styles,
+        &crate::replaced::ImageMap::new(),
+        None,
+        None,
+    )
+    .unwrap();
     let mut boxes = vec![&root];
     let mut texts = Vec::new();
     while let Some(b) = boxes.pop() {

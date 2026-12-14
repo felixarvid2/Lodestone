@@ -413,6 +413,14 @@ In place or being built:
     equal node generations, styles, placement inputs (not the vertical position: such a
     block is always laid out at y = 0 and then moved) and text. A hit charges the same
     block work as a fresh layout to preserve the flex and grid work limits.
+  - With the block cache, the box tree of the last pass is not dropped: up to 8192
+    (`box_reuse::MAX_BOXES`) plain text block boxes of at most 16 (`box_reuse::MAX_ITEMS`) text
+    items each are kept by element, plus one 4-byte slot index per node slot of the document,
+    rebuilt after every pass. The boxes share their styles with the page and refer to text nodes
+    by id (no text is kept). Box generation uses a kept box only where it would generate an equal
+    one: same node generation and style allocation, the same text children in order, no element
+    children, no generated content, `::first-letter` or `::first-line`, and not a replaced element
+    or form control; anything else is generated as before.
 - `file:` access (**Implemented**):
   - Off by default (`EngineConfig::allow_file_urls`). The shell enables it because it is a local
     test host.

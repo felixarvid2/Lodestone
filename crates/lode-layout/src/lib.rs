@@ -69,6 +69,7 @@ mod bidi;
 mod block;
 mod block_cache;
 mod box_gen;
+mod box_reuse;
 mod cache;
 mod coords;
 mod counters;
@@ -607,7 +608,13 @@ pub(crate) fn layout_images<T: TextSystem>(
     };
     let built = {
         let _t = timing::scope(timing::Stage::BoxGen);
-        box_gen::build_root(doc, styles, images, cache.and_then(|c| c.blocks.as_ref()))
+        box_gen::build_root(
+            doc,
+            styles,
+            images,
+            cache.and_then(|c| c.blocks.as_ref()),
+            cache.and_then(|c| c.boxes.as_ref()),
+        )
     };
     let mut root = built.and_then(|mut root_box| {
         propagate_overflow_boxes(doc, styles, &mut root_box);
@@ -664,6 +671,11 @@ pub(crate) fn layout_images<T: TextSystem>(
         }
         if let Some(cache) = cache {
             cache.laid_out_blocks.set(engine.blocks_begun.get());
+            // The plain text blocks of this box tree are kept for the next pass.
+            if let Some(kept) = &cache.boxes {
+                drop(engine);
+                kept.borrow_mut().keep(root_box, doc, styles);
+            }
         }
         Some(laid_out)
     });

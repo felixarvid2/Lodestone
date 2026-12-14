@@ -170,6 +170,9 @@ pub struct LayoutCache {
     /// [`LayoutCache::clear`], so a key hashed before a clear still finds its entries after it.
     hasher: RandomState,
     pub(crate) blocks: Option<RefCell<crate::block_cache::Store>>,
+    /// The plain text block boxes of the last box tree, with block reuse (see
+    /// [`crate::box_reuse`]).
+    pub(crate) boxes: Option<RefCell<crate::box_reuse::Store>>,
     /// Blocks the last pass with this cache laid out itself (see [`LayoutCache::laid_out_blocks`]).
     pub(crate) laid_out_blocks: std::cell::Cell<usize>,
 }
@@ -179,12 +182,14 @@ impl LayoutCache {
         LayoutCache::default()
     }
 
-    /// Also preserve bounded normal-flow text blocks across layouts. Use
+    /// Also preserve bounded normal-flow text blocks across layouts, and the boxes of
+    /// plain text blocks across box generations (see `box_reuse`). Use
     /// one cache per document with a fixed font context. Shaping statistics
     /// keep their existing meaning. Block hits are counted separately.
     pub fn with_block_reuse() -> Self {
         Self {
             blocks: Some(RefCell::default()),
+            boxes: Some(RefCell::default()),
             ..Self::default()
         }
     }
@@ -194,6 +199,12 @@ impl LayoutCache {
         self.blocks
             .as_ref()
             .map_or(0, |blocks| blocks.borrow().hits)
+    }
+
+    /// Cumulative kept block boxes box generation used instead of generating them again, since
+    /// creation or the last clear (see [`LayoutCache::with_block_reuse`]).
+    pub fn reused_boxes(&self) -> u64 {
+        self.boxes.as_ref().map_or(0, |boxes| boxes.borrow().hits)
     }
 
     /// How many block boxes the last layout pass with this cache laid out itself (a reused block
@@ -207,6 +218,9 @@ impl LayoutCache {
         *self.store.borrow_mut() = Store::default();
         if let Some(blocks) = &self.blocks {
             *blocks.borrow_mut() = Default::default();
+        }
+        if let Some(boxes) = &self.boxes {
+            *boxes.borrow_mut() = Default::default();
         }
     }
 

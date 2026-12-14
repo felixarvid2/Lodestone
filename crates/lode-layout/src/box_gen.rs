@@ -238,12 +238,15 @@ pub(crate) fn is_out_of_flow(s: &ComputedStyle) -> bool {
 /// Builds the box of the root element, or `None` when it generates no box.
 ///
 /// `blocks` is the block cache of the previous pass, if any: the text items of the blocks it holds
-/// share their styles with it.
+/// share their styles with it. `kept` holds the plain text blocks of the previous box tree, if
+/// any: those that would be generated again unchanged are taken from it (see
+/// [`crate::box_reuse`]).
 pub(crate) fn build_root(
     doc: &Document,
     styles: &StyledDocument,
     images: &ImageMap,
     blocks: Option<&RefCell<crate::block_cache::Store>>,
+    kept: Option<&RefCell<crate::box_reuse::Store>>,
 ) -> Option<BoxNode> {
     let root = doc.document_element()?;
     let style = styles.shared(root)?;
@@ -257,6 +260,7 @@ pub(crate) fn build_root(
         counters: RefCell::new(Counters::with_styles(styles.counter_styles().clone())),
         orders: tree_order_keys(doc, root),
         blocks,
+        kept,
         spare: RefCell::new(Vec::new()),
         use_budget: Cell::new(MAX_USE_EXPANSIONS),
     };
@@ -381,6 +385,8 @@ struct Builder<'a> {
     orders: Vec<[u32; 3]>,
     /// The block cache of the previous pass (see [`build_root`]).
     blocks: Option<&'a RefCell<crate::block_cache::Store>>,
+    /// The kept boxes of the previous pass (see [`build_root`]).
+    kept: Option<&'a RefCell<crate::box_reuse::Store>>,
     /// Emptied child lists of finished containers (see [`Builder::container`]): the next
     /// container collects into one of them instead of allocating its own. At most
     /// [`MAX_SPARE_LISTS`] lists of at most [`MAX_SPARE_CHILDREN`] slots each are kept.
@@ -1356,7 +1362,10 @@ impl Builder<'_> {
         out: &mut Vec<Child>,
     ) {
         let marker = ordinal.map(|o| self.marker_for(c, cs, o));
-        let mut b = self.block(c, cs, depth);
+        let mut b = match self.reused(c, cs, depth) {
+            Some(b) => b,
+            None => self.block(c, cs, depth),
+        };
         // The opacity of the inline elements around the block applies to the block and
         // everything in it as one group (CSS 2.1 Appendix E; WPT
         // `opacity-affects-block-in-inline`). The inline elements' own fragments carry the same
@@ -1371,6 +1380,57 @@ impl Builder<'_> {
         } else {
             Child::Block(b)
         });
+    }
+
+    /// The kept box of the plain text block `c` when [`Builder::block`] would generate the same
+    /// box now (see [`crate::box_reuse`]), with its tree-order key set. The checks are the ones
+    /// the generation makes: a box with other content, a replaced element or a form control, or
+    /// generated content (which applies counters) is generated as usual.
+    #[inline(never)]
+    fn reused(&self, c: NodeId, cs: &SharedStyle, depth: usize) -> Option<BoxNode> {
+        let kept = self.kept?;
+        if depth >= MAX_DEPTH || !matches!(cs.display, Display::Block | Display::FlowRoot) {
+            return None;
+        }
+        let mut b = kept.borrow_mut().take(c)?;
+        let e = self.doc.element(c)?;
+        // The HTML elements box generation treats as replaced elements, form controls or closed
+        // `details` (`check_mark`, `img`, `control_children`, `select_arrow`, `closed_details`):
+        // any other element is none of these, whatever its attributes.
+        let same = SharedStyle::ptr_eq(&b.style, cs)
+            && e.namespace == lode_dom::Namespace::Html
+            && !matches!(
+                e.name.as_str(),
+                "img"
+                    | "input"
+                    | "textarea"
+                    | "select"
+                    | "progress"
+                    | "meter"
+                    | "iframe"
+                    | "details"
+            )
+            && self
+                .styles
+                .pseudo_shared(c, PseudoElement::Before)
+                .is_none()
+            && self.styles.pseudo_shared(c, PseudoElement::After).is_none()
+            && !self.styles.has_first_letter(c)
+            && !self.styles.has_first_line(c)
+            && self.styles.first_line(c).is_none()
+            && crate::box_reuse::same_text_children(self.doc, c, &b);
+        if !same {
+            return None;
+        }
+        debug_assert!(
+            self.check_mark(c).is_none()
+                && self.select_arrow(c).is_none()
+                && self.closed_details(c).is_none()
+                && lode_dom::forms::control_text(self.doc, c).is_none()
+        );
+        b.order = self.order(c);
+        kept.borrow_mut().hits += 1;
+        Some(b)
     }
 
     #[inline(never)]
