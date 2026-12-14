@@ -419,7 +419,7 @@ untrusted content.
 | 4 (**done**) | `NodeId { index, gen }`, free list, checked `get`, generation-tagged `StyledDocument`; `Document::collect()` with engine pins | Stale id after free reads `None`; reused slot never shows the old style; collection keeps pinned components. Done, see "As built (step 4)" below |
 | 5 (**done**) | Parent-relative layout coordinates (contract change) | Reftests byte-identical; layout tests ported. Done, see "As built (step 5)" below: all 21 demo pages in `lode-shell/.github/pages/demo` byte-identical with `--png` (three renderings each, base commit against this change), reftests and pixel tests unchanged, layout tests assert the same geometry through `LayoutTree::into_absolute`, `lode-fuzz pipeline` clean |
 | 6 (**done**, relayout still full) | Incremental restyle with change kinds; paint-only fast path skips layout | Differential test: random mutation sequences, incremental styles equal full restyle. Done: `lode_css::restyle` (below, "As built (step 6)"); incremental for attribute, class, id, `style`, state, text and child changes whenever the sheets allow it; a block's `background-color` change skips layout; every other change relays out the whole document, and sheet changes, `@scope`, container queries, `::first-line`, unanchored `:has()` and viewport changes restyle everything |
-| 7 (**partial**) | Reuse unchanged plain text blocks with identical placement and inputs. Box generation also reuses unchanged plain container subtrees whole (`lode_layout::box_reuse`). General subtree reuse in layout remains open. | Compare boxes and display lists after random mutations (see below) |
+| 7 (**partial**) | Reuse unchanged plain text blocks with identical placement and inputs. Box generation also reuses unchanged plain container subtrees whole, and blocks with plain inline elements (`lode_layout::box_reuse`). General subtree reuse in layout remains open. | Compare boxes and display lists after random mutations (see below) |
 | 8 (phase 7) | `lode-js` on Boa: wrappers, pins, weak map, event loop, forced layout | Evaluation report; GC tests for wrapper identity and detached-tree collection |
 
 Steps 1 to 3 pay off in phase 6 already. Step 5 must precede step 7.
@@ -487,6 +487,25 @@ element from one block to the next can keep every text in order. Their inline la
 budget (no inline box), no float and no out-of-flow box, so the stored result is still the
 fresh one bit for bit. Inline boxes, atomic inlines, line breaks, generated text and
 anonymous blocks still make a container be laid out again.
+
+**Kept boxes of blocks with inline elements (2026-12-14).** Box generation
+(`lode_layout::box_reuse`) keeps the boxes of plain containers whole and of blocks whose inline
+content is text and plain inline elements (`a`, `em`, `strong`, `code`, `span` and the like,
+with or without an inline box of their own). When it takes such a block's box, one walk over the
+block's DOM subtree checks every item as `collect` would push it now: each text item's node, its
+style derived from the parent's current allocation with the current opacity of the inline
+elements around it, and `Open` and `Close` items exactly around the elements that get an inline
+box now (background, border, padding, margin, `vertical-align`, `position: relative`,
+`unicode-bidi`, or an empty element with its own font size or line height). Every inline element
+must be an HTML `inline` element that is not `<br>`, a replaced element, form control or
+`details`, with no counter change, no `::before` or `::after` and no first-line style; anything
+else (`display` changes, generated content, atomic inlines) is
+generated again. Text, `white-space`, `text-transform`, `direction` and `lang` are not part of the
+box (styles are compared by allocation, the text is read by layout). Builds with debug
+assertions generate every reused box again and compare the two, so every differential test also
+compares box trees. Remaining: anonymous blocks (their style is a fresh allocation per
+generation and a parent writes inline effects into the blocks next to them), `<br>`, atomic
+inlines and generated content.
 
 ## 6. Risks
 

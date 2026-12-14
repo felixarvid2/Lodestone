@@ -399,6 +399,9 @@ the function `measured_relayout`, so a profiler can select it
 (`valgrind --tool=callgrind --collect-atstart=no --toggle-collect='*measured_relayout*'`).
 `measure_one_edit_in_a_page_with_inline_elements` is the same with an `em` and a `strong` in
 every paragraph and an empty `div` in every section.
+`measure_one_edit_in_a_mixed_inline_page` (same flags) makes the same edits in a page whose
+paragraphs hold a link, emphasis, strong text and `code` with a background, as article text
+does.
 
 ### Resize timings
 
@@ -717,8 +720,8 @@ base commit 2c66c8e (59.6 million there for `measure_one_edit_in_a_nested_page`,
 million instructions (minus 3.6 percent, from skipping that walk; nothing else on the page
 changes); `measure_one_edit_in_a_page_with_inline_elements` 899.5 to 251.9 million (minus 72
 percent): blocks laid out over the 4 measured passes of each case 4008 to 48 (4006 to 46 for
-insert/remove). Of the 252 million, box generation is 112.5 million (`box_reuse` does not keep
-such text blocks yet), the conversion to parent-relative coordinates 29.2 million and the
+insert/remove). Of the 252 million, box generation is 112.5 million (`box_reuse` did not keep
+such text blocks yet; see the next entry), the conversion to parent-relative coordinates 29.2 million and the
 display list 35.4 million. `text_blocks_with_inline_elements_and_empty_blocks_are_reused_in_place`
 edits a section with such blocks (an `em`'s text and style, the `em` moved to the next
 paragraph with every text and style kept in order, text put into and taken out of the empty
@@ -741,6 +744,55 @@ building (an item that is not text, or whose node is not a text node, is refused
 box conditions (`::first-line`). The demo pages and the hello fixture (44 PNGs, `--png` and
 `--full-page --png`) render byte-identically; `lode-fuzz relayout --iterations 3000` passes
 for seeds 1, 2, 3, 7 and 11.
+
+**Kept boxes of blocks with inline elements (2026-12-14).** `lode_layout::box_reuse` now also
+keeps a block whose inline content holds plain inline elements (`a`, `em`, `strong`, `code` and
+the like, with or without an inline box of their own), and so the containers of such blocks
+whole. Taking the box walks the block's DOM subtree against its items as box generation would
+push them now: text nodes in order with styles derived from the parent's current allocation and
+the current opacity of the inline elements around them, and `Open` and `Close` items exactly
+around the elements that get an inline box now (same allocation and opacity). The inline
+elements must be HTML `inline` elements that are not `<br>`, replaced elements, form controls or
+`details`, with no counter change, no `::before` or `::after` and no first-line style. Each one
+costs a check of the 32 768 per box generation, and the walk stops at `MAX_DEPTH`; at most 64
+items per kept block. Builds with debug assertions generate every reused box again and compare
+the two field for field, so every differential test in debug also compares box trees. Same
+callgrind command (`LODE_MEASURE_PASSES=4`, the 12 measured passes), base commit 2c66c8e (the
+70.96 million of the last entry is 59.50 million there, after #204 and #206):
+`measure_one_edit_in_a_mixed_inline_page` 1 534.4 to 1 343.2 million instructions (minus 12.5
+percent), `build_root` 201.4 to 59.3 million, of which the walk (`Builder::reused`) is 38.8
+million; the rest is layout, which reuses no block of this page (`block_cache` takes plain text
+blocks only: 0 reused, 4008 laid out over the 4 passes of each case).
+`measure_one_edit_in_a_nested_page` 59.50 to 59.84 million (plus 0.6 percent; `build_root` 10.27
+to 10.46 million: the text items are now checked for their style's derivation and opacity at
+take time instead of at keep time, and the general walk replaced the text-only one).
+`lode-layout/src/tests/box_reuse.rs` checks reuse counts and refusals (opacity and an inline box
+on an element without text of its own, an inline box that goes away, `::before`, `::after`,
+`inline-block`, `contents`, `<br>`, `<img>`, an empty element with its own font size that gets
+content, inline elements moved below `MAX_DEPTH`, the check budget), and
+`kept_inline_blocks_follow_edits_inside_and_around_them` makes 349 edits of inline elements and
+around them (23 classes on 7 elements, among them generated content, quotes, counters read after
+the block, `display`, `position`, `unicode-bidi`, `white-space`, text-transform, floats and
+run-ins; `dir`, `lang`, `href`; `<br>`, `<img>`, `<input>`, `<button>`, ruby and `<wbr>`
+inserted and removed; an empty span filled; text edits and moves), in a document with and one
+without a `::first-line` rule, and checks the pass after each edit and the pass after an
+unrelated edit against a layout from scratch. The debug check also puts the counter and quote
+state back after generating the reused box again and checks that it did not change. Mutations
+(each check removed in turn, `cargo test -p lode-layout --lib box_reuse`, then `cargo test -p
+lodestone --lib incremental_layout`): removing the text item's node, opacity or derivation check,
+the check budget charge, the depth check, the `inline` display check, `<br>`, `<img>`,
+`<input>`/`<button>`, `li`, the counter properties, `::before`, `::after`, either half of the
+inline-box decision (`has_inline_box`, the empty-element rule), the `Open` item's style or
+opacity, the `Close` item or the check that no item is left over makes a test fail. No test fails
+without these, kept as guards: the text item's `generated` and `first_line` and the `Open` item's
+`first_line` and marker checks (the keep-time filter rejects such items, and the take-time walk
+backs up the keep-time filter in turn), the `Open` item's node (every element's style is an
+allocation of its own), the HTML namespace (SVG elements that generate differently push items
+the walk does not expect) and the first-line context of an inline element (a sheet with
+`::first-line` rules restyles everything on every edit). The 21 demo pages, the hello
+fixture and the 5 reftest pages render byte-identically (`--png` and `--full-page --png`);
+`lode-fuzz relayout --iterations 3000` passes for seeds 1, 2, 3, 7 and 11 (its documents have
+`span`, `b` and `em` in paragraphs, not nested, with the classes of its sheet).
 
 ## Commands
 
