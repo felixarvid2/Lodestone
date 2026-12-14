@@ -299,11 +299,10 @@ fn white_space_and_text_wrap_mode_interact_as_in_text_4() {
 #[test]
 fn invalid_values_leave_the_wrapping_alone() {
     for bad in [
-        "text-wrap:pretty",
-        "text-wrap:stable",
         "text-wrap:nonsense",
-        "text-wrap-style:pretty",
         "text-wrap-mode:balance",
+        "text-wrap:pretty stable",
+        "text-wrap-style:nonsense",
     ] {
         let l = lines("", &para(bad, 15));
         assert_eq!(l.len(), 3, "{bad}");
@@ -311,7 +310,137 @@ fn invalid_values_leave_the_wrapping_alone() {
     }
     // An invalid declaration after a valid one does not undo it.
     assert_balanced(
-        &lines("", &para("text-wrap:balance;text-wrap:pretty", 15)),
+        &lines("", &para("text-wrap:balance;text-wrap:nonsense", 15)),
         3,
     );
+}
+
+#[test]
+fn pretty_lengthens_the_last_line() {
+    // 15 words: greedy is 7, 7, 1 (24 px on the last line, under a quarter of 250 px). Moving
+    // the word before it down gives 7, 6, 2 (60 px, still short), and one more 7, 5, 3 (96 px).
+    let plain = lines("", &para("", 15));
+    let pretty = lines("", &para("text-wrap: pretty", 15));
+    assert_eq!(plain.len(), 3);
+    assert_eq!(pretty.len(), 3, "{pretty:?}");
+    assert_eq!(plain[2].text, "ab");
+    assert_eq!(pretty[0].text, ab(7));
+    assert_eq!(pretty[1].text, ab(5));
+    assert_eq!(pretty[2].text, ab(3));
+    assert!(pretty[2].width() >= 250.0 / 4.0, "{pretty:?}");
+    assert!(pretty[2].width() < 250.0 / 4.0 + 48.0, "{pretty:?}");
+    // 8 words: greedy 7, 1; one word down is 6, 2 (60 px, still short), two 5, 3 (96 px).
+    let plain = lines("", &para("", 8));
+    assert_eq!(plain.len(), 2);
+    assert_eq!(&*plain[1].text, "ab");
+    let pretty = lines("", &para("text-wrap: pretty", 8));
+    assert_eq!(pretty.len(), 2, "{pretty:?}");
+    assert_eq!(pretty[0].text, ab(5));
+    assert_eq!(pretty[1].text, ab(3));
+}
+
+#[test]
+fn pretty_is_skipped_for_atomic_inlines_and_nowrap() {
+    let body = |style: &str| {
+        format!(
+            "<div class=c id=a style=\"{style}\">{} <span style=\"display:inline-block\">x</span></div>",
+            ab(15)
+        )
+    };
+    assert_eq!(lines("", &body("text-wrap:pretty")), lines("", &body("")));
+    assert_eq!(lines("", &para("text-wrap:nowrap pretty", 15)).len(), 1);
+}
+
+#[test]
+fn pretty_leaves_a_long_last_line_alone() {
+    // 10 words: greedy 7, 3 (96 px, a quarter of 250 px is 62.5) needs no words.
+    let plain = lines("", &para("", 10));
+    assert_eq!(plain.len(), 2);
+    assert!(plain[1].width() >= 250.0 / 4.0);
+    assert_eq!(lines("", &para("text-wrap: pretty", 10)), plain);
+    // A single line is already everything there is.
+    assert_eq!(
+        lines("", &para("text-wrap: pretty", 3)),
+        lines("", &para("", 3))
+    );
+}
+
+#[test]
+fn pretty_applies_up_to_sixteen_lines() {
+    // 15 lines of 7 words and 1: greedy 16 lines with 24 px on the last line; the words move
+    // down to 3 of them (96 px).
+    let plain = lines("", &para("", 106));
+    assert_eq!(plain.len(), 16);
+    assert_eq!(&*plain[15].text, "ab");
+    let pretty = lines("", &para("text-wrap: pretty", 106));
+    assert_eq!(pretty.len(), 16, "{pretty:?}");
+    assert_eq!(&*pretty[15].text, ab(3));
+    // 17 lines are over the cap: the layout stays the greedy one.
+    let plain = lines("", &para("", 113));
+    assert_eq!(plain.len(), 17);
+    assert_eq!(&*plain[16].text, "ab");
+    assert_eq!(lines("", &para("text-wrap: pretty", 113)), plain);
+}
+
+#[test]
+fn pretty_does_not_move_words_across_a_forced_break() {
+    // The last line ("ab" after the <br>) is short, but the words before a forced break are
+    // another paragraph: nothing moves down across the break.
+    let body = |style: &str| format!("<div class=c id=a style=\"{style}\">{}<br>ab</div>", ab(15));
+    let plain = lines("", &body(""));
+    assert_eq!(plain.len(), 4, "{plain:?}");
+    assert_eq!(&*plain[3].text, "ab");
+    assert_eq!(lines("", &body("text-wrap: pretty")), plain);
+}
+
+#[test]
+fn pretty_works_up_to_a_trailing_forced_break() {
+    // "15 words<br>": the line before the forced break is the last line of the block, and its
+    // words move down as they do without the <br> (a forced break only ends the line).
+    let body = format!(
+        "<div class=c id=a style=\"text-wrap:pretty\">{}<br></div>",
+        ab(15)
+    );
+    let l = lines("", &body);
+    assert_eq!(l.len(), 3, "{l:?}");
+    assert_eq!(l[2].text, ab(3));
+}
+
+#[test]
+fn pretty_works_through_the_longhand_and_inheritance() {
+    let pretty = lines("", &para("text-wrap-style: pretty", 15));
+    assert_eq!(pretty[2].text, ab(3));
+    // Inherited from the parent into an anonymous block / inline content.
+    let body = format!(
+        "<section style=\"text-wrap-style:pretty\"><div class=c id=a>{}</div></section>",
+        ab(15)
+    );
+    assert_eq!(lines("", &body)[2].text, ab(3));
+    // `text-wrap: wrap` on the child switches it off again.
+    let body = format!(
+        "<section style=\"text-wrap:pretty\"><div class=c id=a style=\"text-wrap:wrap\">{}</div></section>",
+        ab(15)
+    );
+    assert_eq!(&*lines("", &body)[2].text, "ab");
+}
+
+#[test]
+fn stable_wraps_like_auto() {
+    // `stable` is a hint against re-flowing a rendered block; the engine never re-flows, so it
+    // lays out as `auto` (and not as `pretty` or `balance`).
+    let plain = lines("", &para("", 15));
+    assert_eq!(lines("", &para("text-wrap: stable", 15)), plain);
+    assert_eq!(lines("", &para("text-wrap-style: stable", 15)), plain);
+    // The shorthand takes the mode too: `nowrap` keeps everything on one line.
+    assert_eq!(lines("", &para("text-wrap: nowrap stable", 15)).len(), 1);
+}
+
+#[test]
+fn pretty_keeps_the_middle_lines_justified() {
+    // The line before the last one stays a justified middle line (not a `text-align-last` one).
+    let l = lines("", &para("text-wrap:pretty;text-align:justify", 15));
+    assert_eq!(l.len(), 3, "{l:?}");
+    assert_eq!(l[1].text, ab(5));
+    assert!((l[1].width() - 250.0).abs() < 0.5, "{l:?}");
+    assert_eq!(l[2].text, ab(3));
 }

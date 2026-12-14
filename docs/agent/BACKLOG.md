@@ -2243,10 +2243,21 @@ computed-value tests in `lode-css`, layout or pixel tests where the feature draw
   cascade against physical declarations, `inherit` / `initial` / `var()`, invalid and unknown
   names, the overflow axes, `@supports`) and 2 `tests/logical_radius.rs` pixel tests of one
   rounded corner (one per direction).
-- [ ] `text-wrap-style: pretty | stable`: `stable` behaves as `auto` (documented: no reflow on edit
+- [x] `text-wrap-style: pretty | stable`: `stable` behaves as `auto` (documented: no reflow on edit
   exists yet); `pretty` avoids a last line shorter than a quarter of the line width by moving words
   from the previous line when that fits, for paragraphs up to a cap (document it). Layout tests of
   line texts with the bundled Ahem face.
+  Done: `TextWrapStyle::Pretty | Stable` parse in the longhand and the shorthand; `stable` lays
+  out as `auto` (there is no reflow on edit). `pretty` lays a block of 2 to 16 lines
+  (`MAX_PRETTY_LINES`) out again (`PRETTY_STEPS` = 4 trials), each breaking the line before the
+  last up to 4 break opportunities earlier, and keeps the first trial that holds the line count
+  and ends in a last line of at least a quarter of the width (and inside it); no word crosses a
+  forced break, and a losing trial costs at most `target + 1` lines. The winning trial's static
+  positions and containing blocks are used, so out-of-flow boxes follow the re-broken lines. Over
+  the cap, `nowrap` blocks, blocks with atomic inlines and a last line that already has a quarter
+  of the width wrap as with `auto`. Tests: `lode-css/tests/text_wrap.rs`,
+  `lodestone/tests/text_wrap.rs` (monospace, 12 px per character at 20 px),
+  `lode-fuzz/tests/regressions.rs`.
 - [ ] `text-decoration-skip-ink: auto | none | all`: with `auto`, interrupt underlines and overlines
   where they cross glyph ink (descenders), using the glyph outline bounds lode-text already has.
   Pixel tests with "gjpqy" (gaps under the descenders with `auto`, a solid line with `none`).

@@ -1853,8 +1853,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (`hidden` on `<html>` still shows a viewport bar). Not supported: `scroll-behavior`, `overscroll-behavior`,
   scroll snapping, `overflow-anchor`, horizontal scrolling of the page. `position: sticky` inside a
   container uses its scrolled padding box as scrollport; the viewport-level sticky offset is unchanged.
-- `text-wrap-mode: wrap | nowrap`, `text-wrap-style: auto | balance` and the `text-wrap` shorthand
-  (CSS Text 4 §5): **Implemented** (partial). `text-wrap-mode` and `text-wrap-style` are inherited. Soft
+- `text-wrap-mode: wrap | nowrap`, `text-wrap-style: auto | balance | pretty | stable` and the
+  `text-wrap` shorthand (CSS Text 4 §5): **Implemented** (partial). `text-wrap-mode` and
+  `text-wrap-style` are inherited. Soft
   wrapping follows `text-wrap-mode` alone; the `white-space` shorthand sets it as in Text 4 (`pre`
   and `nowrap` give `nowrap`, the others `wrap`) in declaration order, so `white-space: nowrap;
   text-wrap-mode: wrap` collapses spaces and wraps, and `white-space: pre-wrap; text-wrap-mode:
@@ -1865,8 +1866,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   also inside the range left beside floats. The static positions of the block's out-of-flow
   children are those of the balanced lines (a marker that moves to another line moves its box).
   Over 6 lines, `text-align: justify`, a block with
-  atomic inlines and `nowrap` blocks wrap as with `auto`. `stable` and `pretty` are invalid (not
-  treated as `auto`).
+  atomic inlines and `nowrap` blocks wrap as with `auto`. `pretty` keeps the last line of a block
+  of 2 to 16 lines (`MAX_PRETTY_LINES`) from being shorter than a quarter of the line width: the
+  block is laid out again with the line before the last one broken up to `PRETTY_STEPS` (4) break
+  opportunities earlier, and the first trial that keeps the line count and ends in a last line of
+  at least a quarter of the width (and inside it) wins, so the words of the line before move
+  down. The static positions of the out-of-flow children follow the re-broken lines, the line
+  before the last stays a middle line for `text-align` / `text-align-last` and justification, and
+  no word moves across a forced break (a last line after a `<br>` stays short). Over 16 lines,
+  `nowrap` and blocks with atomic inlines wrap as with `auto`; only the last line of a block is
+  looked at (not the last line of each paragraph). The last line is measured with the widths of
+  its text fragments, and a quarter of the block's content width (not of the range left beside
+  floats). `stable` is a hint against re-flowing a rendered block; the engine never re-flows, so it
+  lays out as `auto`.
 - `white-space-collapse: collapse | preserve | preserve-breaks | preserve-spaces | break-spaces`
   (CSS Text 4 §4.1, inherited) and the `white-space` shorthand's Text 4 syntax `normal | pre |
   pre-wrap | pre-line | <'white-space-collapse'> || <'text-wrap-mode'>`: **Implemented**. The

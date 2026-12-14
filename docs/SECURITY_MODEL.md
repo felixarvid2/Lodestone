@@ -709,6 +709,12 @@ Known limits of these controls:
   plus one line more per trial, independent of the page's values; `line-clamp` (CSS Overflow 4)
   adds one pass over the lines and boxes of the clamped block (linear, and it only removes
   content). `line-clamp` counts are clamped to `lode_css::MAX_LINE_CLAMP` (1 000 000).
+- `text-wrap-style: pretty` (CSS Text 4) lays a block of 2 to 16 lines (`MAX_PRETTY_LINES`) out
+  again up to `PRETTY_STEPS` = 4 times, each trial abandoned as soon as it has more lines than
+  the block had and only for a last line shorter than a quarter of the width: at most 4 layouts of
+  a block of at most 16 lines (about 4 x the text of those lines), independent of the page's
+  values. Inline box fragments created by a losing trial count against
+  `MAX_INLINE_BOX_FRAGMENTS` (they are freed with the trial).
 - Memory use is not bounded per document beyond the input size and the caps above. The tokenizer
   uses about 12 bytes of memory per input byte.
 

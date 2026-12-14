@@ -11,6 +11,9 @@
 //! - Lines are filled greedily against the available width. A segment that does
 //!   not fit on an empty line is placed alone and overflows. Collapsible spaces
 //!   at the end of a line are removed and do not count towards fitting.
+//! - `text-wrap: balance` and `text-wrap: pretty` (CSS Text 4 §5.5, §5.2) fill the
+//!   block again and keep the re-broken lines (see [`balance_lines`] and
+//!   [`pretty_lines`]); `text-wrap-style: stable` behaves as `auto`.
 //! - Vertical metrics use the half-leading model: every fragment contributes its
 //!   font's ascent and descent plus half the leading of its `line-height`, and so
 //!   does the block's strut.
@@ -148,6 +151,11 @@ const FIT_EPSILON: f32 = 1e-3;
 /// block's width.
 const BALANCE_STEPS: usize = 12;
 
+/// Break opportunities of the line before the last that `text-wrap: pretty` tries to break at: a
+/// last line that is still shorter than a quarter of the line width after moving the word at the
+/// nearest one takes the word before it too.
+const PRETTY_STEPS: usize = 4;
+
 /// Lines of an inline formatting context laid out in the content box starting
 /// at (`x`, `y`) with `width` available (the `(x, y, width)` tuple), with `text-overflow:
 /// ellipsis` when `ellipsis`. Kept out of line so its locals do not
@@ -241,6 +249,8 @@ fn layout_lines<T: TextSystem>(
             floats: floats.clone(),
             cap: None,
             abort_after: usize::MAX,
+            force_break: None,
+            last_break: None,
             statics: Vec::new(),
             cbs: Vec::new(),
             cb_index: std::collections::HashMap::new(),
@@ -266,9 +276,10 @@ fn layout_lines<T: TextSystem>(
         return (Vec::new(), InlineStatics::default());
     }
     let mut cx = make(atomics, false);
-    for p in &paragraphs {
-        cx.layout_paragraph(p);
+    for (i, p) in paragraphs.iter().enumerate() {
+        cx.layout_paragraph(p, i);
     }
+    let last_break = cx.last_break;
     let statics = take_statics(&mut cx);
     let (lines, balanced) = balance_lines(
         &make,
@@ -276,9 +287,17 @@ fn layout_lines<T: TextSystem>(
         std::mem::take(&mut cx.lines),
         (items, block_style, width),
     );
-    // The static positions follow the balanced lines when `text-wrap: balance` re-broke them;
-    // otherwise they are those of the layout above (CSS Text 4 §5.5: balance only moves breaks).
-    (lines, balanced.unwrap_or(statics))
+    let (lines, prettied) = pretty_lines(
+        &make,
+        &paragraphs,
+        lines,
+        (items, block_style, width),
+        last_break,
+    );
+    // The static positions follow the re-broken lines when `text-wrap: balance` or `pretty`
+    // re-broke them; otherwise they are those of the layout above (CSS Text 4 §5.5: the styles
+    // only move breaks).
+    (lines, prettied.or(balanced).unwrap_or(statics))
 }
 
 /// Takes the static positions and containing blocks recorded in `cx` (see [`InlineStatics`]).
@@ -364,8 +383,8 @@ fn probe_first_line<'a, T: TextSystem + 'a>(
     }
     let mut cx = make(atomics(), true);
     let mut end = (items.len(), 0);
-    for p in &probe {
-        cx.layout_paragraph(p);
+    for (i, p) in probe.iter().enumerate() {
+        cx.layout_paragraph(p, i);
         if let Some(cut) = cx.cut {
             end = p.source_after(cut).unwrap_or(end);
             break;
@@ -407,8 +426,8 @@ fn balance_lines<'a, T: TextSystem + 'a>(
         let mut trial = make(Vec::new(), false);
         trial.cap = Some(mid);
         trial.abort_after = target;
-        for p in paragraphs {
-            trial.layout_paragraph(p);
+        for (i, p) in paragraphs.iter().enumerate() {
+            trial.layout_paragraph(p, i);
         }
         if trial.lines.len() == target {
             hi = mid;
@@ -419,6 +438,78 @@ fn balance_lines<'a, T: TextSystem + 'a>(
         } else {
             lo = mid;
         }
+    }
+    (best, statics)
+}
+
+/// The width of what is drawn on `line`: the widths of its fragments (in the order they are
+/// drawn in, so the alignment of the line does not change it; atomics excluded, see
+/// [`pretty_lines`]).
+fn line_width_of(line: &LineBox) -> f32 {
+    finite(line.fragments.iter().map(|f| f.width).sum())
+}
+
+/// `text-wrap-style: pretty` (when it applies, else `lines` unchanged): the last line of a block
+/// keeps at least a quarter of the `width`. Moving words from the line before it makes the last
+/// line longer, so a trial breaks that line one break opportunity earlier (`last_break` is the cut
+/// where it starts now); the trials walk back [`PRETTY_STEPS`] opportunities and the first one
+/// that keeps the line count of `lines` and gives a last line of at least a quarter of `width`
+/// that fits it wins. A block of 1 line or more than `MAX_PRETTY_LINES` lines, a `nowrap` block
+/// and a block with atomic inlines (they are laid out once and consumed) are left alone. So is a
+/// last line after a forced break: `last_break` is `None` there, and otherwise no trial that
+/// breaks the paragraphs after the break can lengthen that line. Kept out of line: the trial
+/// context would otherwise grow the frame of [`layout_inline`], which is on the recursive path
+/// through atomic inlines.
+#[inline(never)]
+fn pretty_lines<'a, T: TextSystem + 'a>(
+    make: &impl Fn(Vec<Option<Box<PlacedAtomic>>>, bool) -> InlineContext<'a, T>,
+    paragraphs: &[Paragraph],
+    lines: Vec<LineBox>,
+    (items, block_style, width): (&[InlineItem], &ComputedStyle, f32),
+    last_break: Option<(usize, usize)>,
+) -> (Vec<LineBox>, Option<InlineStatics>) {
+    // "much shorter" is a quarter of the line width (a last line that is longer does not need
+    // the words, and one that overflows is wider than that).
+    let min = width / 4.0;
+    let last = lines.last().map_or(0.0, line_width_of);
+    let pretty = block_style.text_wrap_style == lode_css::TextWrapStyle::Pretty
+        && block_style.wraps()
+        && !items.iter().any(|i| matches!(i, InlineItem::Atomic(_)))
+        && (2..=lode_css::MAX_PRETTY_LINES).contains(&lines.len())
+        && last < min;
+    let Some((para, cut)) = last_break.filter(|_| pretty) else {
+        return (lines, None);
+    };
+    let target = lines.len();
+    let mut best = lines;
+    let mut statics = None;
+    for step in 1..=PRETTY_STEPS {
+        let Some(at) = cut.checked_sub(step) else {
+            break;
+        };
+        let mut trial = make(Vec::new(), false);
+        trial.force_break = Some((para, at));
+        trial.abort_after = target;
+        for (i, p) in paragraphs.iter().enumerate() {
+            trial.layout_paragraph(p, i);
+        }
+        // The trial must break the block the same way (no line added or lost) and end in a last
+        // line of at least a quarter of the width that fits the range there.
+        if trial.lines.len() != target {
+            continue;
+        }
+        let last = match trial.lines.last() {
+            Some(line) => (line_width_of(line), line.rect.width),
+            None => continue,
+        };
+        if last.0 < min || last.0 > last.1 + FIT_EPSILON {
+            continue;
+        }
+        best = std::mem::take(&mut trial.lines);
+        // The markers' positions and the containing blocks of the winning trial: the out-of-flow
+        // boxes follow the re-broken lines (CSS Text 4 §5.5).
+        statics = Some(take_statics(&mut trial));
+        break;
     }
     (best, statics)
 }
@@ -861,9 +952,16 @@ struct InlineContext<'a, T> {
     /// `text-wrap: balance` trial: lines break as if the line were this wide (px) but are aligned
     /// within the full range.
     cap: Option<f32>,
-    /// Stop laying out once there are more than this many lines (a balance trial that already
-    /// has more lines than the unbalanced layout).
+    /// Stop laying out once there are more than this many lines (a balance or `pretty` trial that
+    /// already has more lines than the unbalanced layout).
     abort_after: usize,
+    /// `text-wrap: pretty` trial: break the line at cut `1` of paragraph `0` (a soft break, see
+    /// [`Self::layout_paragraph`]) as if the text after it did not fit.
+    force_break: Option<(usize, usize)>,
+    /// The paragraph and cut where the last soft break started the line after it (`None` before
+    /// the first line and after a forced break inside a paragraph, where no word moves across
+    /// one): where `text-wrap: pretty` moves the break of the line before the last one.
+    last_break: Option<(usize, usize)>,
     /// Out-of-flow markers placed so far (see [`StaticPos`]).
     statics: Vec<StaticPos>,
     /// Padding boxes of the first and last fragments of the `position: relative` inline
@@ -1156,7 +1254,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
         out
     }
 
-    fn layout_paragraph(&mut self, p: &Paragraph) {
+    /// Lays out paragraph `index` of the paragraphs of the context (the index picks the paragraph
+    /// of a `pretty` trial's forced break, see [`Self::force_break`]).
+    fn layout_paragraph(&mut self, p: &Paragraph, index: usize) {
         if p.text.is_empty() && !p.forced_end && !p.marks.iter().any(|m| m.open) {
             // Only end edges of elements opened earlier: nothing to show, no line.
             for _ in &p.marks {
@@ -1193,10 +1293,12 @@ impl<T: TextSystem> InlineContext<'_, T> {
         // shaped again when it moves to a new line.
         let tabs = p.text.contains('\t');
         self.para_tabs = tabs;
-        for &(end, mandatory) in &cuts {
+        for (cut, &(end, mandatory)) in cuts.iter().enumerate() {
             if self.lines.len() > self.abort_after {
                 return;
             }
+            // A `pretty` trial breaks the line at this cut whether the segment after it fits.
+            let forced = self.force_break == Some((index, cut));
             let open_before = (emergency || tabs).then(|| self.shaping_open.clone());
             let origin = finite(self.line_indent() + line_width);
             let mut segment = self.shape_segment(p, start..end, origin);
@@ -1230,6 +1332,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
             let reserve = self.clone_end_edges(&stack, clone_end, &segment, &mut extra);
             let fits = line_width + body + hyphen + reserve <= avail + FIT_EPSILON;
             if !line.is_empty() && !all_hang && !fits {
+                // The line breaks at the cut before this one: `text-wrap: pretty` moves that
+                // break there (`None` at the start of a paragraph).
+                self.last_break = cut.checked_sub(1).map(|c| (index, c));
                 if let Some(item) = pending_hyphen.take() {
                     let h = self.hyphen_piece(item);
                     insert_hyphen(&mut line, h);
@@ -1299,6 +1404,18 @@ impl<T: TextSystem> InlineContext<'_, T> {
             self.spare = segment;
             line_width += full;
             pending_hyphen = shy_item;
+            if forced {
+                // The trial breaks a soft line here: what follows goes on the next line (the
+                // hyphen of a soft hyphen at the cut is shown, as at any soft break).
+                if let Some(item) = pending_hyphen.take() {
+                    let h = self.hyphen_piece(item);
+                    insert_hyphen(&mut line, h);
+                }
+                line = self.finish_line(&p.text, std::mem::take(&mut line), true);
+                (stack, clone_end) = self.line_open(&line);
+                line_width = line.iter().map(|p| p.width).sum::<f32>() + self.clone_start_edges();
+                self.last_break = None;
+            }
             if mandatory {
                 // Nothing is carried past a forced break: `line` gets an empty buffer back.
                 line = self.finish_line(&p.text, std::mem::take(&mut line), false);
@@ -1307,6 +1424,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 }
                 (stack, clone_end) = self.line_open(&[]);
                 line_width = self.clone_start_edges();
+                // No word moves across a forced break (`text-wrap: pretty`).
+                self.last_break = None;
             }
         }
         if !line.is_empty() || p.forced_end {

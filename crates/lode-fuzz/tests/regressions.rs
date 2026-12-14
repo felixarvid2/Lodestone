@@ -588,6 +588,29 @@ fn many_lines_in_deeply_nested_bordered_spans() {
     );
 }
 
+/// `text-wrap: pretty` lays a block of at most `MAX_PRETTY_LINES` lines out again at most
+/// `PRETTY_STEPS` times, each trial stopping once it has more lines than the block: many break
+/// opportunities (one per character with `word-break: break-all`), a short last line, floats
+/// and a first-line style stay within the budget.
+#[test]
+fn pretty_rebreaks_bounded_blocks() {
+    let css = "p{width:60px;font-size:10px;line-height:10px;text-wrap:pretty;word-break:break-all}\
+               p::first-line{font-size:12px}";
+    // 2000 characters break per character into many lines: far past `MAX_PRETTY_LINES`.
+    let long = format!("<p>{}</p>", "ab ".repeat(666));
+    run_all("pretty long", &page(css, &long));
+    // Four lines, the last of them a single character: the trials re-break it.
+    let few = format!("<p>{}a</p>", "ab ".repeat(6));
+    run_all("pretty short", &page(css, &few));
+    // Justified, with a float beside the lines.
+    let floats = format!(
+        "<p style='text-align:justify'><span style='float:left;width:20px;height:100px'></span>{}</p>",
+        "ab ".repeat(7)
+    );
+    run_all("pretty floats", &page(css, &floats));
+    fuzz_css(css.as_bytes());
+}
+
 #[test]
 fn csp_targets_hostile_policies() {
     use lode_fuzz::fuzz_csp;
