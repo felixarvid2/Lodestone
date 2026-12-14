@@ -6255,6 +6255,26 @@ mod justify {
     }
 
     #[test]
+    fn justifying_shared_cached_glyphs_leaves_the_cache_unchanged() {
+        // Repeated words share their cache entry's glyphs; a word holding U+00A0 has a
+        // justification opportunity inside its glyphs, so stretching it copies them first.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        for width in [80.0, 120.0, 200.0] {
+            let p = d.el(body, "p", jblock(width, |_| {}));
+            d.text(p, "aa bb\u{a0}cc dd aa bb\u{a0}cc dd ee aa bb\u{a0}cc");
+        }
+        let cache = crate::LayoutCache::new();
+        for w in [800.0, 300.0, 800.0] {
+            assert_eq!(
+                layout_cached_at(&d, w, &cache),
+                uncached_at(&d, w),
+                "width {w}"
+            );
+        }
+    }
+
+    #[test]
     fn spaces_stretch_and_last_line_stays_at_start() {
         let mut d = Doc::new();
         let (_, body) = d.html_body();
