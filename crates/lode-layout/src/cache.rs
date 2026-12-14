@@ -162,8 +162,8 @@ pub struct LayoutCache {
     /// [`LayoutCache::clear`], so a key hashed before a clear still finds its entries after it.
     hasher: RandomState,
     pub(crate) blocks: Option<RefCell<crate::block_cache::Store>>,
-    /// The plain text block boxes of the last box tree, with block reuse (see
-    /// [`crate::box_reuse`]).
+    /// The plain block boxes of the last box tree (blocks of plain inline content and plain
+    /// containers with their subtree), with block reuse (see [`crate::box_reuse`]).
     pub(crate) boxes: Option<RefCell<crate::box_reuse::Store>>,
     /// Blocks the last pass with this cache laid out itself (see [`LayoutCache::laid_out_blocks`]).
     pub(crate) laid_out_blocks: std::cell::Cell<usize>,
@@ -175,7 +175,7 @@ impl LayoutCache {
     }
 
     /// Also preserve bounded normal-flow text blocks across layouts, and the boxes of
-    /// plain text blocks across box generations (see `box_reuse`). Use
+    /// plain blocks across box generations (see `box_reuse`). Use
     /// one cache per document with a fixed font context. Shaping statistics
     /// keep their existing meaning. Block hits are counted separately.
     pub fn with_block_reuse() -> Self {

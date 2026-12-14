@@ -1,45 +1,55 @@
 //! Reuse of the boxes of unchanged blocks across box generations.
 //!
 //! After a layout pass with block reuse ([`crate::LayoutCache::with_block_reuse`]), the box tree
-//! is not dropped: its plain text blocks (a block box whose content is only the text items of its
-//! element's own text children) and its plain containers (a block box whose content is only the
-//! boxes of plain blocks, one per element child) are kept by element ([`Store::keep`]), a
-//! container with its whole subtree, and the next box generation takes such a box instead of
-//! generating it again ([`crate::box_gen`], `Builder::reused`).
+//! is not dropped: its plain inline blocks (a block box whose content is only the inline items of
+//! its element's text children and plain inline descendants: text, and the inline boxes of
+//! elements such as `<a>`, `<em>` or `<code>`) and its plain containers (a block box whose
+//! content is only the boxes of plain blocks, one per element child) are kept by element
+//! ([`Store::keep`]), a container with its whole subtree, and the next box generation takes such
+//! a box instead of generating it again ([`crate::box_gen`], `Builder::reused`).
 //!
 //! A kept box is used only where generating it again would give the same box, field for field
 //! except the tree-order keys (which are set anew on every box of the subtree). For every element
 //! of the subtree, box generation checks what generating it reads: the element has the same style
 //! allocation; it has no `::before`, `::after`, `::first-letter` or `::first-line` style and is
 //! not a replaced element, form control or closed `details` (the checks box generation itself
-//! makes for these); a text block's text children are the same nodes in the same order (their
-//! text is not part of the box) and it has no element children; a container's element children
-//! that generate boxes are the elements of its child boxes in the same order, and its text
-//! children are all collapsible white space under a style that collapses and wraps it (which is
-//! what makes such text generate nothing between blocks; the text itself is checked, since it
-//! changes without a new node). Below the subtree's root, the elements also have no counter
-//! properties, are not `li`, `ol`, `ul` or `menu` (which reset, set or increment `list-item`
-//! implicitly) and are not list items (their style is `block` or `flow-root`): skipping their
-//! generation skips no counter change (the root's own counter properties are applied before it
-//! is taken, as for a generated box). Such a subtree touches no quote state (no generated
-//! content), no image, no `<use>` reference (HTML elements only), no table fix-up, run-in or
-//! out-of-flow box (its boxes are all `block` or `flow-root`, in flow), and generating it again
-//! would apply no `::first-letter` or `::first-line` of its own; the nesting depth is checked
-//! against [`crate::box_gen::MAX_DEPTH`] for every element. So skipping its generation changes
-//! nothing else.
+//! makes for these); a container's element children that generate boxes are the elements of its
+//! child boxes in the same order, and its text children are all collapsible white space under a
+//! style that collapses and wraps it (which is what makes such text generate nothing between
+//! blocks; the text itself is checked, since it changes without a new node). An inline block's
+//! items are walked against its DOM subtree as `collect` would push them (`Builder::
+//! same_inline_content`): each text child (of the block or of an inline descendant) is the next
+//! text item, whose style was derived from its parent's current style allocation with the
+//! current opacity of the inline elements around it (the text itself is not part of the box);
+//! each descendant element that generates boxes is an HTML `inline` element that is not `<br>`,
+//! a replaced element, form control or `details`, with no `::before` or `::after` style and in no
+//! first-line context, whose `Open` and `Close` items are there exactly when it gets an inline
+//! box now (with its style allocation and opacity); no item is left over. Below the subtree's
+//! root, the elements (inline ones included) also have no counter properties, are not `li`,
+//! `ol`, `ul` or `menu` (which reset, set or increment `list-item` implicitly) and are not list
+//! items (their style is `block`, `flow-root` or `inline`): skipping their generation skips no
+//! counter change (the root's own counter properties are applied before it is taken, as for a
+//! generated box). Such a subtree touches no quote state (no generated content), no image, no
+//! `<use>` reference (HTML elements only), no table fix-up, run-in, atomic inline or out-of-flow
+//! box (its boxes are all `block` or `flow-root`, in flow, and its inline elements `inline`), and
+//! generating it again would apply no `::first-letter` or `::first-line` of its own; the nesting
+//! depth is checked against [`crate::box_gen::MAX_DEPTH`] for every element. So skipping its
+//! generation changes nothing else. Builds with debug assertions generate every reused box again
+//! and compare the two (`same_box`).
 //!
 //! A box is kept only when nothing wrote to it or to any box below it after it was generated (a
 //! parent's `::first-letter` or `::first-line`, a run-in, a marker, inline effects, overflow
 //! propagation): its style is still the element's allocation (a write to a shared style copies it
-//! first), its text item styles are still derived from it with opacity 1 (a write clears the
-//! derivation), it has no extra data, and a container's child boxes are all element boxes (a
-//! run-in adds an anonymous one). No kept box holds a memoised layout value.
+//! first), its text item styles are still derived (a write clears the derivation), its inline
+//! boxes are not markers and have no first-line style, it has no extra data, and a container's
+//! child boxes are all element boxes (a run-in adds an anonymous one). No kept box holds a
+//! memoised layout value (no atomic inline).
 //!
 //! A container whose check fails is not dropped: its child boxes that are not on the way to the
 //! element that failed are put back in the store, each to be taken (and checked) on its own.
 
 use lode_css::{Display, SharedStyle, StyledDocument};
-use lode_dom::{Document, NodeData, NodeId};
+use lode_dom::{Document, NodeId};
 
 use crate::BoxKind;
 use crate::box_gen::{BoxContent, BoxNode, InlineItem};
@@ -51,8 +61,9 @@ pub(crate) const MAX_BOXES: usize = 8192;
 /// checked more than once; past this many checks, kept boxes are not used (box generation is then
 /// what it is without them).
 pub(crate) const MAX_CHECKS: usize = 4 * MAX_BOXES;
-/// Most text items of a kept box (one per text child of its element).
-pub(crate) const MAX_ITEMS: usize = 16;
+/// Most inline items of a kept box (text items, and the `Open` and `Close` items of inline
+/// boxes).
+pub(crate) const MAX_ITEMS: usize = 64;
 
 /// The plain blocks of the last box tree, by element.
 #[derive(Default)]
@@ -198,15 +209,21 @@ impl Store {
     fn whole_size(&self, b: &BoxNode, styles: &StyledDocument) -> Option<u32> {
         unwritten(b, styles)?;
         match &b.content {
+            // Items nothing wrote to: text items with the style derived for them (a write clears
+            // the derivation), no generated text and no first-line style, inline boxes of
+            // elements that are not markers and have no first-line style. Box generation checks
+            // every field of every item against the document when it takes the box.
             BoxContent::Inline(items) => (items.len() <= MAX_ITEMS
-                && items.iter().all(|i| {
-                    matches!(i, InlineItem::Text {
+                && items.iter().all(|i| match i {
+                    InlineItem::Text {
                         style,
                         generated: None,
                         first_line: None,
                         ..
-                    } if style.opacity.to_bits() == 1f32.to_bits()
-                        && style.origin().is_some_and(|o| SharedStyle::ptr_eq(o, &b.style)))
+                    } => style.origin().is_some(),
+                    InlineItem::Open(o) => o.abs.is_none() && o.first_line.is_none(),
+                    InlineItem::Close => true,
+                    _ => false,
                 }))
             .then_some(1),
             BoxContent::Blocks(v) => {
@@ -244,22 +261,73 @@ fn unwritten(b: &BoxNode, styles: &StyledDocument) -> Option<NodeId> {
     .then_some(el)
 }
 
-/// Whether the text item nodes of the kept box `b` are exactly the text children of `el`, and
-/// `el` has no element children.
-pub(crate) fn same_text_children(doc: &Document, el: NodeId, b: &BoxNode) -> bool {
-    let BoxContent::Inline(items) = &b.content else {
-        return false;
-    };
-    let mut items = items.iter();
-    for c in doc.children(el) {
-        match doc.data(c) {
-            NodeData::Text(_) => match items.next() {
-                Some(InlineItem::Text { node, .. }) if *node == c => {}
-                _ => return false,
-            },
-            NodeData::Element(_) => return false,
-            _ => {}
+/// Whether the boxes `a` and `b` (a reused box and the box generated again for it) are equal
+/// field for field, styles by value, with no extra data, out-of-flow children, inline-relative
+/// offsets, first-line data or atomic inlines (none of which a kept box has). Iterative.
+#[cfg(debug_assertions)]
+pub(crate) fn same_box(a: &BoxNode, b: &BoxNode) -> bool {
+    let mut stack = vec![(a, b)];
+    while let Some((a, b)) = stack.pop() {
+        let bare = |b: &BoxNode| {
+            b.extra.is_none()
+                && b.abs.is_empty()
+                && b.inline_relative.is_none()
+                && b.first_line.is_none()
+        };
+        if a.kind != b.kind
+            || a.node != b.node
+            || a.order != b.order
+            || a.style != b.style
+            || !bare(a)
+            || !bare(b)
+        {
+            return false;
+        }
+        match (&a.content, &b.content) {
+            (BoxContent::Blocks(x), BoxContent::Blocks(y)) if x.len() == y.len() => {
+                stack.extend(x.iter().zip(y));
+            }
+            (BoxContent::Inline(x), BoxContent::Inline(y)) if x.len() == y.len() => {
+                if !x.iter().zip(y).all(|(p, q)| same_item(p, q)) {
+                    return false;
+                }
+            }
+            _ => return false,
         }
     }
-    items.next().is_none()
+    true
+}
+
+/// [`same_box`] for two inline items.
+#[cfg(debug_assertions)]
+fn same_item(a: &InlineItem, b: &InlineItem) -> bool {
+    match (a, b) {
+        (
+            InlineItem::Text {
+                node,
+                style,
+                generated,
+                first_line,
+            },
+            InlineItem::Text {
+                node: node2,
+                style: style2,
+                generated: generated2,
+                first_line: first_line2,
+            },
+        ) => {
+            node == node2 && style == style2 && generated == generated2 && first_line == first_line2
+        }
+        (InlineItem::Open(x), InlineItem::Open(y)) => {
+            x.node == y.node
+                && x.style == y.style
+                && x.alpha.to_bits() == y.alpha.to_bits()
+                && x.first_line == y.first_line
+                && x.abs == y.abs
+        }
+        (InlineItem::Close, InlineItem::Close) | (InlineItem::LineBreak, InlineItem::LineBreak) => {
+            true
+        }
+        _ => false,
+    }
 }

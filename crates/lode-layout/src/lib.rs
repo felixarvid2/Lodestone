@@ -671,7 +671,7 @@ pub(crate) fn layout_images<T: TextSystem>(
         }
         if let Some(cache) = cache {
             cache.laid_out_blocks.set(engine.blocks_begun.get());
-            // The plain text blocks of this box tree are kept for the next pass.
+            // The plain blocks of this box tree are kept for the next pass.
             if let Some(kept) = &cache.boxes {
                 drop(engine);
                 kept.borrow_mut().keep(root_box, doc, styles);
