@@ -254,3 +254,47 @@ fn muted_origins_follow_handlers_timers_and_content_attributes() {
         );
     });
 }
+
+#[test]
+fn error_listeners_of_a_listener_exception_run_under_the_deadline() {
+    big_stack(|| {
+        let mut d = Document::new();
+        let root = d.root();
+        let html = d.create_element("html", vec![]);
+        d.append_child(root, html).unwrap();
+        let doc = Rc::new(RefCell::new(d));
+        let mut l = EventLoop::new(
+            Limits {
+                loop_iteration_limit: u64::MAX,
+                deadline: Some(std::time::Duration::from_millis(100)),
+                ..Limits::default()
+            },
+            LoopLimits::default(),
+        );
+        l.js_mut().attach_document(doc).unwrap();
+        // Bounded, so a build that runs the error listener off the deadline path finishes
+        // (and fails) instead of hanging.
+        script(
+            &mut l,
+            PAGE,
+            false,
+            "addEventListener('error', function () {\
+               var x = 0; for (var i = 0; i < 300; i++) for (var j = 0; j < 100000; j++) x++;\
+             });\
+             addEventListener('ping', function () { throw new Error('go'); });",
+        );
+        let start = std::time::Instant::now();
+        let r = l.with_script_location(PAGE, false, |l| {
+            l.run_script_now("dispatchEvent(new Event('ping'));")
+        });
+        assert_eq!(r.unwrap().result, Err(lode_js::JsError::DeadlineExceeded));
+        assert!(l.is_poisoned());
+        // Off the deadline path the nested loops alone take far longer (over a minute in a
+        // debug build); under it the dispatch stops at about 100 ms.
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            start.elapsed()
+        );
+    });
+}
