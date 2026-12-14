@@ -515,9 +515,9 @@ const RELAYOUT_TAGS: [&str; 15] = [
     "tr", "html",
 ];
 
-/// [`fuzz_relayout`]; returns the number of text blocks the cache reused, so that a test can
-/// check that the target exercises the cache at all.
-pub fn relayout_run(data: &[u8]) -> u64 {
+/// [`fuzz_relayout`]; returns the number of text blocks and of containers the cache reused, so
+/// that a test can check that the target exercises the cache at all.
+pub fn relayout_run(data: &[u8]) -> (u64, u64) {
     use lodestone::NodeHandle;
     let seed = data.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
@@ -706,7 +706,8 @@ pub fn relayout_run(data: &[u8]) -> u64 {
         view.pump(std::time::Instant::now());
         check(&view, &log, &format!("after step {step}"));
     }
-    view.debug_counters().reused_text_blocks
+    let counters = view.debug_counters();
+    (counters.reused_text_blocks, counters.reused_containers)
 }
 
 #[cfg(test)]
@@ -753,8 +754,11 @@ mod tests {
     #[test]
     fn relayout_exercises_the_layout_cache() {
         // The differential check proves nothing unless cached blocks are reused.
-        let reused: u64 = (0..40u8).map(|i| relayout_run(&[i, 7])).sum();
+        let runs: Vec<(u64, u64)> = (0..40u8).map(|i| relayout_run(&[i, 7])).collect();
+        let reused: u64 = runs.iter().map(|r| r.0).sum();
         assert!(reused > 100, "only {reused} reused text blocks");
+        let containers: u64 = runs.iter().map(|r| r.1).sum();
+        assert!(containers > 5, "only {containers} reused containers");
     }
 
     #[test]
