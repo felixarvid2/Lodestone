@@ -95,6 +95,9 @@
 //! [`crate::View::focused_id`] and [`crate::View::has_focus`] report the frame's too. A frame
 //! whose author sheets mention neither `:hover` nor `:active` stores no pointer position (as for
 //! the page); a change restyles and lays out the frame's document at the next rendering update.
+//! A frame document that runs scripts gets the DOM events of that input (mouse, key, focus) in
+//! its own context with coordinates in its viewport, and the page gets none of them (see the
+//! `dom_events` module).
 //!
 //! Keyboard input (part 3c), with a frame's document focused by the pointer or by Tab: the
 //! scroll keys act on the frame's user-scrollable containers around the focused element and
@@ -572,6 +575,9 @@ pub(crate) enum PointerKind {
 pub(crate) struct FramePoint {
     pub path: Vec<NodeId>,
     pub node: NodeId,
+    /// The point in the innermost frame's viewport: CSS px from the top-left of its content
+    /// box, the frame's own scroll not added (`clientX` / `clientY` of a mouse event there).
+    pub client: (f32, f32),
 }
 
 /// A point inside a frame, see [`crate::HitTestResult::frame`]: the element under it in the
@@ -1546,13 +1552,15 @@ impl FrameSet {
     }
 
     /// The element under `local` in the innermost frame under it (see [`FrameSet::inside`]);
-    /// `path` collects the iframes down to that frame. `None` when the point is not inside a
-    /// frame with a document.
+    /// `path` collects the iframes down to that frame and `client` gets the point in that
+    /// frame's viewport. `None` when the point is not inside a frame with a document. The
+    /// recursion follows the nesting of frame documents, which [`MAX_FRAME_DEPTH`] bounds.
     pub(crate) fn element_at(
         &self,
         node: NodeId,
         local: (f32, f32),
         path: &mut Vec<NodeId>,
+        client: &mut (f32, f32),
     ) -> Option<NodeId> {
         if !self.inside(node, local) {
             return None;
@@ -1561,7 +1569,48 @@ impl FrameSet {
         let frame = slot.doc.as_ref()?;
         path.push(node);
         let (x, y) = (local.0 - slot.inset.0, local.1 - slot.inset.1);
-        frame.element_at(x + frame.scroll_x, y + frame.scroll_y, path)
+        *client = (x, y);
+        frame.element_at(x + frame.scroll_x, y + frame.scroll_y, path, client)
+    }
+
+    /// Dispatches `event` at `target` in the script context of the frame document at `path`
+    /// (see the `dom_events` module). The second value is that document's URL; `None` when
+    /// there is no such document.
+    pub(crate) fn dispatch(
+        &mut self,
+        path: &[NodeId],
+        target: lode_js::dom::HostTarget,
+        event: &lode_js::dom::HostEvent,
+    ) -> Option<(crate::frame_script::Delivery, Url)> {
+        let d = self.frame_mut(path)?;
+        let delivery = match d.script.as_mut() {
+            Some(script) => script.deliver(&mut d.document, target, event),
+            None => crate::frame_script::Delivery::Gone,
+        };
+        if let crate::frame_script::Delivery::Done { mutated: true, .. } = delivery {
+            d.restyle = true;
+        }
+        Some((delivery, d.url.clone()))
+    }
+
+    /// Where key events go in the frame document at `path` when none of its elements has
+    /// focus: its `<body>`, else its root element.
+    pub(crate) fn key_root(&self, path: &[NodeId]) -> Option<NodeId> {
+        let doc = &self.frame_at(path)?.document;
+        doc.body().or_else(|| doc.document_element())
+    }
+
+    /// The closest common ancestor-or-self of `a` and `b` in the frame document at `path`
+    /// (where the `click` of a press at `a` and a release at `b` goes); `None` when either is
+    /// gone.
+    pub(crate) fn common_ancestor(&self, path: &[NodeId], a: NodeId, b: NodeId) -> Option<NodeId> {
+        let doc = &self.frame_at(path)?.document;
+        doc.get(a)?;
+        doc.get(b)?;
+        let chain: Vec<NodeId> = std::iter::once(a).chain(doc.ancestors(a)).collect();
+        std::iter::once(b)
+            .chain(doc.ancestors(b))
+            .find(|n| chain.contains(n))
     }
 
     /// Sets `:hover` or `:active` on the element `node` of the frame at `path` and on the
@@ -3180,11 +3229,21 @@ impl FrameDoc {
     }
 
     /// The element under the document point `(x, y)` of this frame (one of a nested frame when
-    /// the point is inside one, with the iframes down to it pushed onto `path`).
-    fn element_at(&self, x: f32, y: f32, path: &mut Vec<NodeId>) -> Option<NodeId> {
-        let (node, local) = self.hit_node(x, y)?;
+    /// the point is inside one, with the iframes down to it pushed onto `path` and the point in
+    /// its viewport in `client`). A point over no box is over the root element, as in
+    /// [`FrameDoc::hit_at`].
+    fn element_at(
+        &self,
+        x: f32,
+        y: f32,
+        path: &mut Vec<NodeId>,
+        client: &mut (f32, f32),
+    ) -> Option<NodeId> {
+        let Some((node, local)) = self.hit_node(x, y) else {
+            return self.document.document_element();
+        };
         if self.frames.inside(node, local)
-            && let Some(inner) = self.frames.element_at(node, local, path)
+            && let Some(inner) = self.frames.element_at(node, local, path, client)
         {
             return Some(inner);
         }

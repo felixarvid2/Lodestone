@@ -29,8 +29,8 @@
 //! frame's URL (the parent's for `srcdoc` and `about:blank`). A navigation a frame script asks
 //! for (`location.href = ...`, `history.back()`, `form.submit()`) is dropped; a `javascript:`
 //! URL throws. A frame has no storage or `document.cookie`, its requests carry the top-level
-//! page's URL (third-party cookies are blocked for them), and input inside a frame does not
-//! dispatch DOM events yet.
+//! page's URL (third-party cookies are blocked for them). Pointer and key input inside a frame is
+//! dispatched in the frame's own context, never the page's (see the `dom_events` module).
 
 use std::time::Instant;
 
@@ -50,6 +50,8 @@ use crate::{
 /// What came of handing a host event to a frame's context.
 pub(crate) enum Delivery {
     Done {
+        /// The event was not canceled.
+        allowed: bool,
         mutated: bool,
         events: Vec<ScriptEvent>,
     },
@@ -219,8 +221,9 @@ impl FrameScript {
         {
             return Delivery::Gone;
         }
-        self.host.dispatch(doc, target, event);
+        let allowed = self.host.dispatch(doc, target, event);
         Delivery::Done {
+            allowed,
             mutated: take_mutated(doc),
             events: self.host.take_events(),
         }
