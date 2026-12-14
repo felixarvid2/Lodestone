@@ -1,0 +1,92 @@
+// User Timing entries share the event loop's coarsened clock and never escape
+// through the mutable backing array. Script may clear entries to free space.
+(function (performance) {
+    "use strict";
+    const now = performance.now, string = String, number = Number, finite = Number.isFinite;
+    const clone = structuredClone, freeze = Object.freeze, define = Object.defineProperties;
+    const Exception = DOMException, Invalid = TypeError;
+    const push = Function.call.bind(Array.prototype.push);
+    const sort = Function.call.bind(Array.prototype.sort);
+    const entries = Object.create(null);
+    entries.length = 0;
+    function store(name, entryType, startTime, duration, detail) {
+        const copy = detail === undefined ? null : clone(detail);
+        if (entries.length >= 256 || name.length > 1024)
+            throw new Exception("User Timing limit", "QuotaExceededError");
+        const entry = freeze({ name, entryType, startTime, duration, detail: copy });
+        push(entries, entry);
+        return entry;
+    }
+    function time(value) {
+        const n = number(value);
+        if (!finite(n) || n < 0) throw new Invalid("Invalid time");
+        return n;
+    }
+    function resolve(value) {
+        if (typeof value === "number") return time(value);
+        const name = string(value);
+        for (let i = entries.length - 1; i >= 0; --i) {
+            const e = entries[i];
+            if (e.entryType === "mark" && e.name === name) return e.startTime;
+        }
+        throw new Exception("Unknown mark", "SyntaxError");
+    }
+    function mark(name, options = {}) {
+        if (!arguments.length) throw new Invalid("Missing mark name");
+        name = string(name);
+        const start = options?.startTime;
+        return store(name, "mark", start === undefined ? now() : time(start), 0, options?.detail);
+    }
+    function measure(name, from, to) {
+        if (!arguments.length) throw new Invalid("Missing measure name");
+        name = string(name);
+        let duration, detail;
+        if (from && typeof from === "object") {
+            const opts = from;
+            from = opts.start;
+            const end = opts.end;
+            duration = opts.duration;
+            detail = opts.detail;
+            if (from !== undefined || end !== undefined || duration !== undefined || detail !== undefined) {
+                if (to !== undefined || (from === undefined && end === undefined) ||
+                    (from !== undefined && end !== undefined && duration !== undefined))
+                    throw new Invalid("Invalid measure options");
+                to = end;
+                if (duration !== undefined) duration = time(duration);
+            }
+        }
+        let start = from === undefined ? 0 : resolve(from);
+        let end = to === undefined ? now() : resolve(to);
+        if (duration !== undefined) {
+            if (from === undefined) start = end - duration;
+            else end = start + duration;
+        }
+        return store(name, "measure", start, end - start, detail);
+    }
+    function select(type, name, clear) {
+        if (type !== undefined) type = string(type);
+        if (name !== undefined) name = string(name);
+        const result = [];
+        let keep = 0;
+        for (let i = 0; i < entries.length; ++i) {
+            const e = entries[i];
+            if ((name === undefined || name === e.name) && (type === undefined || type === e.entryType)) {
+                if (!clear) push(result, e);
+            } else if (clear) entries[keep++] = e;
+        }
+        if (clear) {
+            while (entries.length > keep) delete entries[--entries.length];
+            return;
+        }
+        return sort(result, (a, b) => a.startTime - b.startTime);
+    }
+    const methods = {mark, measure,
+        getEntries() { return select(); },
+        getEntriesByName(name, type) { return select(type, string(name)); },
+        getEntriesByType(type) { return select(string(type)); },
+        clearMarks(name) { select("mark", name, true); },
+        clearMeasures(name) { select("measure", name, true); }
+    };
+    for (const key of Object.keys(methods))
+        define(performance, { [key]: {value: methods[key], configurable: true, writable: true} });
+})(performance);

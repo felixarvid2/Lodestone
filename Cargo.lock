@@ -1371,6 +1371,7 @@ dependencies = [
  "boa_engine",
  "boa_gc",
  "encoding_rs",
+ "getrandom 0.4.3",
  "lode-css",
  "lode-dom",
  "lode-html",

@@ -619,3 +619,35 @@ fn run_script_now_reports_errors_and_refuses_when_poisoned() {
     assert!(l.is_poisoned());
     assert_eq!(l.run_script_now("1").map(|_| ()), Err(QueueError::Poisoned));
 }
+
+#[test]
+fn user_timing_uses_the_loop_clock_and_bounded_snapshots() {
+    let mut l = new_loop();
+    l.set_time(13);
+    run(&mut l, "var log=[];performance.mark('a');");
+    l.set_time(27);
+    run(
+        &mut l,
+        r#"
+        const p=performance;
+        log.push(p.measure('elapsed','a').duration);
+        p.mark('a',{startTime:5});
+        log.push(p.measure('other',{start:'a',duration:4}).startTime);
+        log.push(p.getEntriesByName('a','mark').map(e=>e.startTime).join('/'));
+        p.clearMarks('a');
+        try {p.measure('missing','a')} catch(e) {log.push(e.name)}
+        log.push(p.getEntriesByType('measure').length);
+        p.clearMeasures();
+        for(let i=0;i<257;++i) {
+            try {p.mark('m')} catch(e) {log.push(e.name)}
+        }
+        log.push(p.getEntries().length);
+        p.clearMarks();
+        log.push(p.getEntries().length);
+    "#,
+    );
+    assert_eq!(
+        log(&mut l),
+        "14,5,5/13,SyntaxError,2,QuotaExceededError,256,0"
+    );
+}

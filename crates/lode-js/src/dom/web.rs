@@ -1,4 +1,5 @@
 //! Document-independent globals, also installed in a standalone JS context.
+mod crypto;
 mod encoding;
 mod url;
 
@@ -126,6 +127,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
             NativeFunction::from_fn_ptr(f),
         )?;
     }
+    crypto::install(ctx)?;
     encoding::install(ctx)?;
     url::install(ctx)
 }

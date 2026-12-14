@@ -686,3 +686,73 @@ fn classic_imports_of_unfetched_modules_reject_and_modules_use_cors() {
         assert!(modes.contains(&RequestMode::Cors) && modes.contains(&RequestMode::NoCors));
     });
 }
+
+#[test]
+fn window_error_preserves_the_throw_and_honors_muted_scripts() {
+    big_stack(|| {
+        let mock = setup(
+            &format!(
+                r#"
+            <script>
+                var original = new Error('detail');
+                window.addEventListener('error', e=>console.log(e instanceof ErrorEvent,e.isTrusted,e.cancelable,e.error===original));
+                window.onerror=function(m,f,l,c,e) {{
+                    if (e===null) console.log(m,f==='',l,c);
+                    else console.log(m.includes('detail'),f,l>0,c>0,e===original);
+                    return true;
+                }};
+            </script>
+            <script src=code onload="console.log('load')"></script>
+            <script src="{CDN}"></script>
+        "#
+            ),
+            "",
+        );
+        mock.respond(SOURCE, 200, &[JS], b"throw original;");
+        mock.respond(CDN, 200, &[JS], b"throw new Error('cross-origin details');");
+        check(
+            mock,
+            &[
+                "true true true true",
+                "true https://a.test/dir/code true true true",
+                "load",
+                "true true true false",
+                "Script error. true 0 0",
+            ],
+        );
+    });
+}
+
+#[test]
+fn synthetic_errors_and_script_reflection_use_the_correct_receiver() {
+    big_stack(|| {
+        let mock = setup(
+            r#"<script>
+            const s=document.createElement('script');
+            console.log(s.async,s.crossOrigin);
+            s.setAttribute('async',''); s.removeAttribute('async');
+            s.crossOrigin='WRONG'; s.referrerPolicy='NO-REFERRER'; s.defer=true; s.noModule=true;
+            s.text='text'; s.integrity='hash';
+            console.log(s.async,s.crossOrigin,s.referrerPolicy,s.defer,s.noModule,s.textContent,s.getAttribute('integrity'));
+            s.crossOrigin=null;s.referrerPolicy='wrong';
+            console.log(s.crossOrigin,s.referrerPolicy==='');
+            window.onerror=(m,f,l,c,v)=>{console.log(m,f,l,c,v);return true};
+            console.log(dispatchEvent(new ErrorEvent('error',{message:'fake',filename:'file',lineno:2,colno:8,error:42,cancelable:true})));
+            s.onerror=e=>console.log(e instanceof Event);
+            s.dispatchEvent(new Event('error'));
+        </script>"#,
+            "",
+        );
+        check(
+            mock,
+            &[
+                "true null",
+                "false anonymous no-referrer true true text hash",
+                "null true",
+                "fake file 2 8 42",
+                "false",
+                "true",
+            ],
+        );
+    });
+}

@@ -297,8 +297,12 @@ scripts created with `document.createElement` at the end of the current script t
 including turns started by timers and listeners. External insertions default to async.
 Setting `async = false` before insertion preserves insertion order. Fragment parsing
 and `DOMParser` do not create executable scripts. `document.currentScript` is cleared
-before the microtask checkpoint. Errors are reported to the embedder. Window `ErrorEvent`
-delivery remains open.
+before the microtask checkpoint. Uncaught script, timer and animation callback errors
+dispatch a cancelable `ErrorEvent` at the window. `window.onerror` receives the message,
+filename, line, column and thrown value. Returning true suppresses the embedder report.
+Muted errors expose only "Script error.", an empty filename, zero coordinates and null.
+Coordinates refer to the script source and default to zero when Boa supplies no position.
+Exceptions thrown by DOM listeners still use the separate listener reporting channel.
 
 ### Timers and the frame loop (`View::pump`)
 
@@ -313,7 +317,12 @@ the next; a frame is cut off after the same 16 ms budget), then the rendering up
 timer's DOM change is painted by the same pump. `next_wakeup` carries the next timer and the next
 frame. `View::render` never runs script and `View::stop` does not stop timers. Navigation drops
 the loop with the page. `queueMicrotask` enqueues a promise job; `performance.now()` is the clock
-rounded down to 100 microseconds. Unhandled rejections come from Boa's
+rounded down to 100 microseconds. `performance.mark` and `measure` use that clock, support
+named marks and numeric options, and expose snapshots via `getEntries`, `getEntriesByName`
+and `getEntriesByType`. Clear entries with `clearMarks` and `clearMeasures`.
+`crypto.getRandomValues` fills integer typed arrays via the OS. `crypto.randomUUID` creates
+version 4 UUIDs. These globals are also available in standalone realms.
+Unhandled rejections come from Boa's
 `HostPromiseRejectionTracker` hook (`HostHooks::promise_rejection_tracker`): promises rejected
 without a handler are remembered until a handler is added, and the ones left at the end of a task
 (after its microtask checkpoint) become `ScriptError` "Uncaught (in promise) ...". A runaway timer
@@ -436,7 +445,8 @@ Constraint validation and dedicated event constructors remain open.
 ### Web storage
 
 `localStorage` and `sessionStorage` implement `length`, `key`, `getItem`, `setItem`,
-`removeItem` and `clear`. Named property access and storage events are still open.
+`removeItem` and `clear`, including named reads, writes, deletion and enumeration.
+Names on the prototype remain accessible through `getItem`. Storage events remain open.
 String keys and values preserve UTF-16 code units. An optional `StorageBackend` provides
 local persistence. Private storage and session storage stay in memory.
 `document.cookie` reads and writes through the transport's `CookieJar`. The host checks

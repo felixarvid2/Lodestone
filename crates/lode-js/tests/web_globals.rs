@@ -126,3 +126,20 @@ fn caps_do_not_commit_partial_changes() {
         "RangeError|RangeError|RangeError|QuotaExceededError|https://a.test/?x=ok|x=ok",
     );
 }
+
+#[test]
+fn crypto_integer_views_uuid_shape_and_byte_quota() {
+    check(
+        r#"
+        const a = new Uint32Array(16386).fill(42), part = a.subarray(1,16385);
+        const out=[crypto.getRandomValues(part)===part,a[0],a[16385],
+          /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(crypto.randomUUID())];
+        for (const bad of [a,new Float32Array(2),new DataView(a.buffer)]) {
+          try {crypto.getRandomValues(bad)} catch(e) {out.push(e.name)}
+        }
+        out.push(crypto.getRandomValues(new BigInt64Array(0)).length);
+        out.join(',')
+    "#,
+        "true,42,42,true,QuotaExceededError,TypeMismatchError,TypeMismatchError,0",
+    );
+}

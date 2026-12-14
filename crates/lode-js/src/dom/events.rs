@@ -639,7 +639,12 @@ const DRIVER: &str = r"(function (begin, step, end, report, takeHost) {
             throw new TypeError('the event listener object has no callable handleEvent');
           }
         }
-        r = callBind(f, s[1])(event);
+        if (s[2] === 2) {
+          // Window.onerror is the one handler where returning true cancels.
+          r = callBind(f, s[1])(event.message,event.filename,event.lineno,event.colno,event.error) !== true;
+        } else {
+          r = callBind(f, s[1])(event);
+        }
       } catch (e) {
         report(e);
       }
@@ -940,7 +945,10 @@ fn step_frame(
                 Cb::Handler(cell) => match event_handlers::resolve(shared, ctx, cell)? {
                     Some(c) => {
                         f.last_handler = true;
-                        (c, f.current_target.clone(), 0)
+                        let special = matches!(f.cur, Some(Recv::Key(Tk::Window)))
+                            && ev.st.borrow().kind == event_types::Kind::Error
+                            && ev.st.borrow().ty == "error";
+                        (c, f.current_target.clone(), if special { 2 } else { 0 })
                     }
                     None => continue,
                 },

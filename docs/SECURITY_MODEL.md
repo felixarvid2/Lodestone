@@ -1650,6 +1650,14 @@ these facts:
     clones share the existing cap on live parsed documents. The attribute map caches at
     most 1024 attribute objects per element. `matches` and `closest` share the selector
     parser, matcher budgets and 64 KiB selector limit with `querySelector`.
+  - `crypto.getRandomValues` accepts at most 65536 bytes of an integer typed array
+    view. It and `crypto.randomUUID` use the operating system random source and fail
+    on source errors. User Timing retains up to 256 marks and measures per realm,
+    with names up to 1024 UTF-16 code units and the structured clone limits for detail.
+  - Script errors at the window retain a single thrown value for dispatch and cap
+    messages at 4096 characters. Timers and animation callbacks inherit the loader's
+    muted flag and the script URL. Muted errors expose no URL, location or thrown value.
+    Named storage operations use the existing origin checks and UTF-16 quota.
   - Inline style edits use the attribute byte limit and at most 4096 declarations.
     Per-page keyboard repeat tracking retains at most 64 pressed keys. Pointer and
     wheel events target one document. Coordinates and focus targets stay local to it.

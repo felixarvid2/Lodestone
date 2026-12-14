@@ -208,11 +208,31 @@ impl crate::JsContext {
 
 fn install(ctx: &mut Context) -> JsResult<()> {
     let interface = interfaces::define(ctx, "Storage", None, members)?;
+    let factory = boa_engine::Script::parse(
+        boa_engine::Source::from_bytes(include_str!("storage.js")),
+        None,
+        ctx,
+    )?
+    .evaluate(ctx)?;
+    let wrap = factory
+        .as_callable()
+        .ok_or_else(illegal)?
+        .call(
+            &JsValue::undefined(),
+            &[interface.proto.clone().into()],
+            ctx,
+        )?
+        .as_callable()
+        .ok_or_else(illegal)?;
     for (name, area) in [
         ("localStorage", Area::Local),
         ("sessionStorage", Area::Session),
     ] {
         let object = JsObject::from_proto_and_data(interface.proto.clone(), Storage(area));
+        let object = wrap
+            .call(&JsValue::undefined(), &[object.into()], ctx)?
+            .as_object()
+            .ok_or_else(illegal)?;
         let get = NativeFunction::from_copy_closure_with_captures(
             |_, _, obj: &JsObject, ctx| {
                 let s = events::shared_of(ctx)?;

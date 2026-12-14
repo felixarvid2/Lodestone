@@ -373,7 +373,7 @@ impl ScriptHost {
         if self.disabled {
             return false;
         }
-        self.run(doc, source, false, None);
+        self.run(doc, source, false, None, None);
         true
     }
 
@@ -442,7 +442,7 @@ impl ScriptHost {
         if !self.inline_allowed(&policy, doc, script, &source) {
             return;
         }
-        self.execute(doc, script, &source, false);
+        self.execute(doc, script, &source, false, None);
     }
 
     /// The CSP check of an inline script, module or import map; reports the first block.
@@ -595,7 +595,14 @@ impl ScriptHost {
         }
     }
 
-    fn execute(&mut self, doc: &mut Document, id: NodeId, source: &str, muted: bool) {
+    fn execute(
+        &mut self,
+        doc: &mut Document,
+        id: NodeId,
+        source: &str,
+        muted: bool,
+        url: Option<&str>,
+    ) {
         if self.scripts >= MAX_SCRIPTS_PER_PAGE
             || self.bytes.saturating_add(source.len()) > MAX_SCRIPT_BYTES_PER_PAGE
         {
@@ -609,7 +616,7 @@ impl ScriptHost {
         }
         self.scripts += 1;
         self.bytes += source.len();
-        self.run(doc, source, muted, Some(id));
+        self.run(doc, source, muted, Some(id), url);
     }
 
     fn script_event(&mut self, doc: &mut Document, id: NodeId, ty: &str) {
@@ -625,8 +632,8 @@ impl ScriptHost {
 
     fn completed(&mut self, doc: &mut Document, (id, outcome): Completion) {
         let event = match outcome {
-            Outcome::Loaded { source, muted, .. } => {
-                self.execute(doc, id, &source, muted);
+            Outcome::Loaded { source, muted, url } => {
+                self.execute(doc, id, &source, muted, Some(url.as_str()));
                 "load"
             }
             Outcome::Blocked(url) => {
@@ -747,7 +754,7 @@ impl ScriptHost {
         }
         self.scripts += 1;
         self.bytes += new;
-        self.run_task(doc, false, |el| {
+        self.run_task(doc, false, meta, |el| {
             let js = el.js_mut();
             for (key, url, source) in &sources {
                 js.add_module_source_at(key, url, source);
@@ -830,8 +837,19 @@ impl ScriptHost {
     }
 
     /// Runs `source` with `doc` leased to the context and reports what came of it.
-    fn run(&mut self, doc: &mut Document, source: &str, muted: bool, script: Option<NodeId>) {
-        self.run_task(doc, muted, |el| match script {
+    fn run(
+        &mut self,
+        doc: &mut Document,
+        source: &str,
+        muted: bool,
+        script: Option<NodeId>,
+        url: Option<&str>,
+    ) {
+        let document = self.url();
+        let filename = url
+            .or_else(|| document.as_ref().map(|u| u.as_str()))
+            .unwrap_or_default();
+        self.run_task(doc, muted, filename, |el| match script {
             Some(id) => el.run_script_element_now(source, id),
             None => el.run_script_now(source),
         });
@@ -842,6 +860,7 @@ impl ScriptHost {
         &mut self,
         doc: &mut Document,
         muted: bool,
+        filename: &str,
         task: impl FnOnce(&mut EventLoop) -> Result<TaskReport, QueueError>,
     ) {
         let cell = self.cell.clone();
@@ -853,11 +872,13 @@ impl ScriptHost {
         let start = Instant::now();
         let report = {
             let _lease = Lease::new(&cell, doc);
-            task(el)
+            el.with_script_location(filename, muted, task)
         };
+        let reports = el.js_mut().take_event_reports();
         let poisoned = el.is_poisoned();
         let rejections = el.take_unhandled_rejections();
         self.spent += start.elapsed();
+        self.report_events(reports);
         let result = match report {
             Ok(TaskReport { result, .. }) => result,
             Err(QueueError::Poisoned | _) => {

@@ -453,3 +453,40 @@ fn a_transport_without_a_jar_never_grows_a_separate_script_cookie_store() {
         );
     });
 }
+
+#[test]
+fn named_storage_is_live_enumerable_and_cannot_shadow_methods() {
+    big_stack(|| {
+        let mut v = view(&engine(StorageConfig::default()), pages(&[PAGE]));
+        v.load_url(PAGE);
+        let result = run(
+            &mut v,
+            r#"
+            const s=localStorage;
+            s.a=42;
+            s['second key']=null;
+            sessionStorage.a='tab';
+            console.log(s.getItem('a'),s['second key']==='null',sessionStorage.a);
+            s.setItem('a','updated');
+            s.setItem('getItem','reserved');
+            s.setItem('__proto__','safe');
+            console.log(Storage.prototype.getItem.call(s,'getItem'),s.a,s instanceof Storage);
+            console.log(Object.keys(s).join(','),'a' in s,s.length);
+            delete s.a;
+            console.log(s.a===undefined,s.getItem('a')===null,Object.entries(s).length);
+            s.clear();
+            console.log(Object.keys(s).length,sessionStorage.a);
+        "#,
+        );
+        assert_eq!(
+            result,
+            [
+                "42 true tab",
+                "reserved updated true",
+                "a,second key true 4",
+                "true true 1",
+                "0 tab"
+            ]
+        );
+    });
+}
