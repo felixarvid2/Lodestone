@@ -2566,14 +2566,15 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
 - [x] (after: js-core) `ResizeObserver` and `IntersectionObserver` (root, `rootMargin`, thresholds)
   run in the frame loop of part 17 after layout, with caps on observers and targets. Tests with View
   resizes and scrolling.
-- [ ] (after: js-core) Computed-value serializers: extend `crates/lode-css/src/computed_value.rs`
-  (one `PROPERTIES` row per longhand) for `box-shadow`, `background-image` / `-position` / `-size` /
-  `-repeat` / `-clip` / `-origin`, `grid-template-*`, `grid-auto-*`, `grid-row-*` / `grid-column-*`,
-  `filter`, `clip-path`, `mask-*`, `font-variant-*`, `font-synthesis`, `text-emphasis-*`,
-  `scroll-*`, `column-*`, `aspect-ratio`, `content` and counters, then the shorthands (`margin`,
-  `padding`, `border`, `background`, `font`, `flex`, `grid`, ...) serialized from their longhands.
-  A unit test per property and a `getComputedStyle` test in `crates/lodestone/tests/cssom.rs`;
-  update the "not serialized" lists in `docs/features.toml` and `docs/design/JS_GATE.md`.
+- [ ] (claimed: claude) (after: js-core) Computed-value serializers: extend
+  `crates/lode-css/src/computed_value.rs` (one `PROPERTIES` row per longhand) for `box-shadow`,
+  `background-image` / `-position` / `-size` / `-repeat` / `-clip` / `-origin`, `grid-template-*`,
+  `grid-auto-*`, `grid-row-*` / `grid-column-*`, `filter`, `clip-path`, `mask-*`, `font-variant-*`,
+  `font-synthesis`, `text-emphasis-*`, `scroll-*`, `column-*`, `aspect-ratio`, `content` and
+  counters, then the shorthands (`margin`, `padding`, `border`, `background`, `font`, `flex`,
+  `grid`, ...) serialized from their longhands. A unit test per property and a `getComputedStyle`
+  test in `crates/lodestone/tests/cssom.rs`; update the "not serialized" lists in
+  `docs/features.toml` and `docs/design/JS_GATE.md`.
 - [x] (after: js-core) `lode-shell` with `--enable-javascript`: sleep until
   `PumpStatus::next_wakeup` instead of pumping only on input, so timers and animation frames run
   on their own (headless `--png` mode: pump until no work is due or a `--wait <ms>` limit, then
