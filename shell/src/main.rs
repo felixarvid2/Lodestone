@@ -14,7 +14,8 @@ mod timings;
 mod window;
 
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use lodestone::{
     AllowAll, Engine, EngineConfig, LoadMode, View, ViewConfig, ViewEvent, ViewServices,
@@ -47,7 +48,7 @@ fn main() -> ExitCode {
     };
     // The script engine recurses on the native stack: with `--enable-javascript` everything
     // (view, parsing, scripts) runs on a thread with a large one (`EngineConfig::scripting`).
-    let outcome = if options.enable_javascript {
+    let outcome = if options.enable_javascript && options.png.is_some() {
         std::thread::Builder::new()
             .stack_size(SCRIPT_STACK_BYTES)
             .spawn(move || run(&options))
@@ -100,6 +101,17 @@ fn run(options: &Options) -> Result<(), String> {
         print!("{report}");
         return Ok(());
     }
+    let Some(out) = &options.png else {
+        return window::run(options);
+    };
+    let mut view = load_view(options)?;
+    pump_snapshot(&mut view, options)?;
+    render_png(&mut view, options, out)
+}
+
+/// A window creates its scripted View on a large-stack worker. The native
+/// event loop stays on the main thread on every platform.
+fn load_view(options: &Options) -> Result<View, String> {
     let url = cli::resolve_target(&options.target)?;
     if !options.allow_network && matches!(url.scheme(), "http" | "https") {
         return Err(format!(
@@ -137,29 +149,64 @@ fn run(options: &Options) -> Result<(), String> {
         };
     }
     let mut view = engine.create_view_with(config, services);
-    // In a window the shell drives the view the way an embedder with an event loop does: loads
-    // run in `pump()` (called by `report_events`), network loads on the engine's workers. A
-    // headless render has nothing to wake, so it loads synchronously and renders the result.
+    // Window loads run in pump(). A snapshot loads synchronously before pumping timers.
     view.set_load_mode(if options.png.is_some() {
         LoadMode::Immediate
     } else {
         LoadMode::Deferred
     });
     view.load_url(url.as_str());
-    report_events(&mut view, options.events)?;
-
-    match &options.png {
-        Some(out) => render_png(&mut view, options, out),
-        None => window::run(view, options.events),
-    }
+    Ok(view)
 }
 
-/// Pumps the view (runs queued loads and rendering updates), then drains and reports events; a
-/// `LoadFailed` becomes an error.
-pub(crate) fn report_events(view: &mut View, print_all: bool) -> Result<(), String> {
-    view.pump(std::time::Instant::now());
+/// Drain due work even without --wait. A repeating zero-delay timer cannot
+/// hold a snapshot forever. A worker wake interrupts a wait for a later timer.
+fn pump_snapshot(view: &mut View, options: &Options) -> Result<(), String> {
+    let (wake, ready) = mpsc::sync_channel(1);
+    view.set_waker(Arc::new(move || {
+        let _ = wake.try_send(());
+    }));
+    let start = Instant::now();
+    let deadline = start + Duration::from_millis(u64::from(options.wait_ms.unwrap_or(100)));
+    loop {
+        let status = view.pump(Instant::now());
+        report_events(view.drain_events(), options.events)?;
+        let now = Instant::now();
+        if !options.enable_javascript || now >= deadline {
+            break;
+        }
+        if ready.try_recv().is_ok() {
+            continue;
+        }
+        let next = match status.next_wakeup {
+            Some(t) => t,
+            // Fetch and XHR do not delay LoadFinished or count as pending
+            // subresources. Their workers can still wake us until --wait expires.
+            None if options.allow_network || view.pending_subresources() > 0 => deadline,
+            None => break,
+        };
+        if next <= now {
+            continue;
+        }
+        if options.wait_ms.is_none() {
+            break;
+        }
+        let until = next.min(deadline);
+        if ready
+            .recv_timeout(until.saturating_duration_since(now))
+            .is_err()
+            && next > deadline
+        {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Report the events of a pump. A failed navigation is an error in PNG mode.
+pub(crate) fn report_events(events: Vec<ViewEvent>, print_all: bool) -> Result<(), String> {
     let mut failure = None;
-    for event in view.drain_events() {
+    for event in events {
         if print_all {
             eprintln!("event: {event:?}");
         }

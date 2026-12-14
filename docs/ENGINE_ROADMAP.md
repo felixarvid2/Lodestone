@@ -2268,7 +2268,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   is **done: pass with caveats** (2026-12-06, `docs/design/JS_GATE.md`): `crates/lode-js` wraps
   `boa_engine` 0.22.0 with source, nesting, loop, recursion, stack and wall-clock limits and a
   benchmark example. **Wired into `lodestone` (D16), opt-in:** with `EngineConfig::scripting`
-  (default off; `lode-shell --enable-javascript`, headless) the page is parsed with the scripting
+  (default off; `lode-shell --enable-javascript` in window and PNG modes) the page is parsed with the scripting
   flag and **inline classic `<script>` elements run while the parser reaches them** (through
   `lode_html::parse_document_with_script_hook`, called after each parser-inserted HTML `script`
   end tag: a script sees the tree up to itself and may change it). The page keeps its `Document`

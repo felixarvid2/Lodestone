@@ -1553,7 +1553,7 @@ these facts:
   (`new Array(2**32-1).fill(0)`, a catastrophic regular expression, a huge `sort`) and overflow
   the native stack. Enable it only for trusted pages until the sandboxed renderer (D12, phase F).
   The view must run on a thread with a **64 MiB or larger stack** (`lode-shell
-  --enable-javascript` uses 256 MiB, headless only).
+  --enable-javascript` reserves 256 MiB for the view thread in both window and PNG modes).
 - **Classic scripts.** The top-level HTML parser can run inline scripts. HTTP(S) pages with
   a fetcher can load external scripts. Data blocks, XHTML, SVG scripts, templates,
   iframe documents, HTML fragments and DOMParser documents remain inert. The host prepares
