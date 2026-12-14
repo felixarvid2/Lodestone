@@ -586,7 +586,29 @@ impl JsContext {
         Ok(Value::Undefined)
     }
 
+    /// The microtask checkpoint. Promise jobs and observer callbacks run with an **unknown**
+    /// script location: a reaction can belong to any script (a cross-origin script loaded
+    /// without CORS can attach one to a promise a page task settles), so the timers and DOM
+    /// listeners they register get no origin, and listener errors are muted for the page (see
+    /// `dom/events.rs`). A muted task keeps its muted location (never less strict than before).
+    /// The task's own location is restored afterwards for its error report.
     fn drain_jobs(&mut self, deadline: Option<Instant>) -> Result<(), JsError> {
+        let cell = self
+            .ctx
+            .get_data::<event_loop::CurrentLocation>()
+            .map(|c| c.0.clone());
+        let saved = cell.as_ref().map(|c| {
+            let muted = c.borrow().clone().filter(|l| l.muted);
+            c.replace(muted)
+        });
+        let r = self.drain_jobs_inner(deadline);
+        if let (Some(c), Some(saved)) = (cell, saved) {
+            c.replace(saved);
+        }
+        r
+    }
+
+    fn drain_jobs_inner(&mut self, deadline: Option<Instant>) -> Result<(), JsError> {
         dom::observer::checkpoint(&mut self.ctx).map_err(convert_error)?;
         let Some(micro) = self.micro.clone() else {
             return self.ctx.run_jobs().map_err(convert_error);

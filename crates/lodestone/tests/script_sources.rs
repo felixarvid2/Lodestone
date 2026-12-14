@@ -888,3 +888,43 @@ fn a_throwing_error_handler_does_not_recurse_and_dispatch_goes_on() {
         assert!(errors.iter().any(|m| m.contains("first")), "{errors:?}");
     });
 }
+
+#[test]
+fn a_cross_origin_reaction_drained_by_a_page_script_registers_a_muted_listener() {
+    big_stack(|| {
+        let mock = setup(
+            &format!(
+                r#"
+            <script>
+                var thrown = null, resolveIt;
+                var p = new Promise(function (r) {{ resolveIt = r; }});
+                window.onerror = function (m, f, l, c, e) {{
+                    console.log('onerror', m.includes('secret') ? 'secret' : m, f, l, c,
+                        e === null ? 'null' : 'value');
+                    return true;
+                }};
+            </script>
+            <script src="{CDN}"></script>
+            <script>
+                resolveIt();
+            </script>
+            <script>
+                dispatchEvent(new Event('later'));
+            </script>
+        "#
+            ),
+            "",
+        );
+        mock.respond(
+            CDN,
+            200,
+            &[JS],
+            br#"
+            p.then(function () {
+                addEventListener('later', function () { thrown = new Error('secret'); throw thrown; });
+            });
+        "#,
+        );
+        check(mock, &["onerror Script error.  0 0 null"]);
+    });
+}

@@ -298,3 +298,76 @@ fn error_listeners_of_a_listener_exception_run_under_the_deadline() {
         );
     });
 }
+
+#[test]
+fn a_muted_reaction_drained_by_a_page_task_registers_a_muted_listener() {
+    big_stack(|| {
+        let (_d, mut l, _btn) = page();
+        script(
+            &mut l,
+            PAGE,
+            false,
+            &format!(
+                "{LOGGER} var resolveIt; var p = new Promise(function (r) {{ resolveIt = r; }});"
+            ),
+        );
+        // The cross-origin script attaches a reaction; a page task settles the promise, so the
+        // reaction runs at the page task's microtask checkpoint.
+        script(
+            &mut l,
+            CDN,
+            true,
+            "p.then(function () {\
+               addEventListener('later', function () { thrown = new Error('secret'); throw thrown; });\
+             });",
+        );
+        script(&mut l, PAGE, false, "resolveIt();");
+        l.js_mut()
+            .dispatch_event(HostTarget::Window, &HostEvent::new("later", false, false))
+            .unwrap();
+        assert_eq!(
+            log(&mut l),
+            "event:Script error.,,0,0,null|onerror:Script error.,,null"
+        );
+    });
+}
+
+#[test]
+fn reactions_of_a_muted_task_stay_muted_and_page_reactions_fail_closed() {
+    big_stack(|| {
+        let (_d, mut l, _btn) = page();
+        script(&mut l, PAGE, false, LOGGER);
+        // A muted script's own reaction: muted for the page and the host.
+        script(
+            &mut l,
+            CDN,
+            true,
+            "Promise.resolve().then(function () {\
+               addEventListener('a', function () { throw new Error('secret'); });\
+             });",
+        );
+        // The page's own reaction: unknown origin, muted for the page only.
+        script(
+            &mut l,
+            PAGE,
+            false,
+            "Promise.resolve().then(function () {\
+               addEventListener('b', function () { throw new Error('own'); });\
+             });",
+        );
+        script(
+            &mut l,
+            PAGE,
+            false,
+            "onerror = null; dispatchEvent(new Event('a')); dispatchEvent(new Event('b'));",
+        );
+        assert_eq!(
+            log(&mut l),
+            "event:Script error.,,0,0,null|event:Script error.,,0,0,null"
+        );
+        let r = l.js_mut().take_event_reports();
+        assert_eq!(r.errors.len(), 2, "{r:?}");
+        assert_eq!(r.errors[0], "Script error.");
+        assert!(r.errors[1].contains("own"), "{r:?}");
+    });
+}
