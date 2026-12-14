@@ -54,7 +54,8 @@
 //! - Element nesting deeper than [`MAX_DEPTH`] is not descended into, which keeps
 //!   the recursive passes within a small, fixed stack budget.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use lode_css::{
@@ -263,6 +264,7 @@ pub(crate) fn build_root(
         kept,
         spare: RefCell::new(Vec::new()),
         use_budget: Cell::new(MAX_USE_EXPANSIONS),
+        ids: OnceCell::new(),
     };
     builder.enter(root, style);
     Some(builder.block(root, style, 1))
@@ -394,6 +396,11 @@ struct Builder<'a> {
     /// How many SVG `<use>` references [`Builder::collect_use`] may still follow in this box
     /// generation (see [`MAX_USE_EXPANSIONS`]).
     use_budget: Cell<usize>,
+    /// The first element in tree order with each `id`, for SVG `<use>` references (see
+    /// [`Builder::element_by_id`]). Built on the first lookup, so a document without `<use>`
+    /// never pays for it. The ids are page-controlled, so the map keeps std's randomly keyed
+    /// hasher.
+    ids: OnceCell<HashMap<&'a str, NodeId>>,
 }
 
 /// Most SVG `<use>` shadow trees a box generation follows: the references are bounded so that
@@ -1284,11 +1291,7 @@ impl Builder<'_> {
         if id.is_empty() {
             return;
         }
-        let Some(target) = self
-            .doc
-            .descendants(self.doc.root())
-            .find(|&n| self.doc.element(n).and_then(|e| e.id()) == Some(id))
-        else {
+        let Some(target) = self.element_by_id(id) else {
             return;
         };
         // An element cannot be its own shadow tree, and a reference to an ancestor would
@@ -1307,6 +1310,25 @@ impl Builder<'_> {
         }
         self.use_budget.set(self.use_budget.get() - 1);
         self.collect_element(target, tcs, _cs, c, alpha, depth + 1, out);
+    }
+
+    /// The first element in tree order whose `id` is `id`, as a walk over the whole document
+    /// would find it. The walk is done once per box generation (see [`Builder::ids`]): every
+    /// `<use>` costs a lookup, also one whose reference is dangling or not followed, which
+    /// does not spend the [`MAX_USE_EXPANSIONS`] budget.
+    fn element_by_id(&self, id: &str) -> Option<NodeId> {
+        self.ids
+            .get_or_init(|| {
+                let mut ids = HashMap::new();
+                for n in self.doc.descendants(self.doc.root()) {
+                    if let Some(id) = self.doc.element(n).and_then(|e| e.id()) {
+                        ids.entry(id).or_insert(n);
+                    }
+                }
+                ids
+            })
+            .get(id)
+            .copied()
     }
 
     /// The `collect` arms below are out of line: the boxes they build would otherwise all be
