@@ -2448,16 +2448,16 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
   `replace`, `item`, `length`, `value`, iteration), `className`, `id`, `hidden`, `title`, `lang`,
   `dir` and `tabIndex` reflection, and `dataset` (`DOMStringMap`, the camelCase to `data-*` mapping,
   delete). Tests, including that restyle sees class changes.
-- [ ] (after: js-core) Attributes and tree traversal: `hasAttribute`, `toggleAttribute`,
+- [ ] (claimed: claude) (after: js-core) Attributes and tree traversal: `hasAttribute`, `toggleAttribute`,
   `getAttributeNames`, `attributes` (`NamedNodeMap`, read-only list), `children`,
   `firstElementChild`, `lastElementChild`, `previousElementSibling`, `nextElementSibling`,
   `childElementCount`, `childNodes`, `lastChild`, `previousSibling`, `parentElement`, `contains`,
   `matches` and `closest` (through the `lode-css` selector engine, `SyntaxError` on bad selectors).
-- [ ] (after: js-core) Tree mutation helpers: `append`, `prepend`, `before`, `after`, `replaceWith`,
+- [ ] (claimed: claude) (after: js-core) Tree mutation helpers: `append`, `prepend`, `before`, `after`, `replaceWith`,
   `replaceChildren` (nodes and strings), `cloneNode(deep)`, `DocumentFragment` and
   `document.createDocumentFragment`, `createComment`, `<template>.content`, `normalize`, and the
   `HierarchyRequestError` checks (no cycles, no second root element). Tests per method.
-- [ ] (after: js-core) `document` members: `title` (get and set), `body`, `head`, `documentElement`,
+- [ ] (claimed: claude) (after: js-core) `document` members: `title` (get and set), `body`, `head`, `documentElement`,
   `forms`, `images`, `links`, `scripts`, `getElementsByName`, `readyState` with
   `readystatechange`, `URL`, `characterSet`, `compatMode`, `activeElement`, `hasFocus`,
   `visibilityState`/`hidden`. Tests.
@@ -2470,7 +2470,7 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
   script-set values paint).
   Partial: inputs and textareas expose `value` and `defaultValue`. Inputs expose
   `checked` and `defaultChecked`. Other members and the edit events remain open.
-- [ ] (after: js-core) Inline style from script: `element.style` as a `CSSStyleDeclaration` (camelCase
+- [ ] (claimed: claude) (after: js-core) Inline style from script: `element.style` as a `CSSStyleDeclaration` (camelCase
   and dashed properties, `cssText`, `setProperty` with `important`, `getPropertyValue`,
   `removeProperty`, custom properties) reading and writing the `style` attribute through the
   `lode-css` declaration parser. Tests, including invalid values being ignored.
@@ -2482,7 +2482,7 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
 - [x] (after: js-core) `matchMedia` (`MediaQueryList`, `matches`, `change` events on resize and zoom)
   through the `lode-css` media query evaluator, and `window.resize` events. Tests with a View
   resize.
-- [ ] (after: js-core) Event details: `MouseEvent` (`clientX/Y`, `offsetX/Y`, `pageX/Y`, `button`,
+- [ ] (claimed: claude) (after: js-core) Event details: `MouseEvent` (`clientX/Y`, `offsetX/Y`, `pageX/Y`, `button`,
   `buttons`, modifier keys), `PointerEvent` basics, `KeyboardEvent` (`key`, `code`, `repeat`,
   modifiers, `isComposing`), `FocusEvent` with `relatedTarget`, `focusin`/`focusout`, `dblclick`,
   `contextmenu`, `wheel`, and `event.composedPath()`. Tests that View input produces the values.
