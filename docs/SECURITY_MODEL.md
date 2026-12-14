@@ -1100,6 +1100,25 @@ script ends scripting for that frame only. Removing or replacing a frame, `View:
 that goes away cancel the frame's script, module and `fetch()` requests. The contexts share one
 process and one thread with the page: this is isolation of script-visible state, not a security
 boundary against an engine bug.
+Input in frames (`lodestone::dom_events`). A pointer event whose point is inside an `<iframe>`'s
+content box is dispatched only in the context of the innermost frame document under it, and a
+key event only in the context of the document that has the focus; the page and every enclosing
+frame get no event for it (the `<iframe>` element neither), so a parent never learns where or
+when the user clicks or types in a frame of another origin, and a frame never sees the page's
+input. The coordinates a frame sees are in its own viewport (`screenX`/`screenY` equal
+`clientX`/`clientY`): it learns nothing of where it sits in the page. `blur`/`focus` go to each
+document's own context and carry a `relatedTarget` only within one document, so no node id of
+one document is handed to another context. A frame without a script context (scripting off,
+`sandbox` without `allow-scripts`, past the 16-frame cap, its scripts not started yet or ended)
+gets nothing dispatched and cannot cancel default actions. Dispatching needs the page out of its
+script lease (`View::run_in_page` takes the page while a page script runs), so input never runs a
+frame listener inside another context's script; each input is one event (two for a release that
+clicks) in one context, under that context's own per-task deadline, like the page's own input.
+The press and its `click` must be in the same document (the press records the iframe path) and a
+node that is gone ends the dispatch. Frame link activation after a `click` goes through the frame
+navigation rules (a frame navigates itself or a named frame, `_top` goes through the delegate as
+a page link click), never a script navigation. Descending into frames for hit testing and
+dispatch follows the frame document tree, which `MAX_FRAME_DEPTH` (8) bounds.
 
 A frame's scroll containers and sticky boxes add no unbounded work: `scroll_containers` and
 `has_sticky` are one linear pass over the frame's layout tree, each offset is clamped to its
