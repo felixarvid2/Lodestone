@@ -80,6 +80,7 @@
 
 mod collections;
 pub mod cssom;
+pub(crate) mod custom;
 mod document;
 mod errors;
 pub use document::ReadyState;
@@ -89,6 +90,7 @@ mod events;
 pub mod fetch;
 mod forms;
 mod geometry;
+mod idle;
 mod inline_style;
 mod interfaces;
 mod lookup;
@@ -101,6 +103,7 @@ mod platform;
 mod positions;
 mod reflection;
 mod scripts;
+mod sheets;
 pub mod storage;
 mod traversal;
 mod tree;
@@ -222,6 +225,7 @@ struct Protos {
     form: JsObject,
     script: JsObject,
     link: JsObject,
+    style_element: JsObject,
     iframe: JsObject,
     text: JsObject,
     comment: JsObject,
@@ -508,6 +512,7 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
                 "form" => &p.form,
                 "script" => &p.script,
                 "link" => &p.link,
+                "style" => &p.style_element,
                 "iframe" => &p.iframe,
                 "template" => &p.template,
                 _ => &p.html_element,
@@ -649,5 +654,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     geometry::install(ctx)?;
     forms::install(ctx)?;
     platform::install(ctx)?;
+    sheets::install(ctx)?;
+    custom::install(ctx)?;
     Ok(shared)
 }

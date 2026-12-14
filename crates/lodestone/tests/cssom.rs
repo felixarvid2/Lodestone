@@ -518,3 +518,164 @@ fn range_rects_use_laid_out_glyphs_and_selection_is_unpainted() {
         assert!(v.render().rgba == before.rgba);
     })
 }
+
+#[test]
+fn cssom_rule_mutations_restyle_and_external_rules_stay_opaque() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            r#"<style title=local>body{margin:0}div{width:50px;height:50px;background:red}</style>
+            <link rel=stylesheet href="https://elsewhere.test/other.css"><div></div>"#,
+        );
+        assert_eq!(&v.render().rgba[..4], &[255, 0, 0, 255]);
+        assert_eq!(
+            one(
+                &mut v,
+                r#"let list=document.styleSheets,s=list[0],rs=s.cssRules;
+            console.log(list.length,s===document.querySelector("style").sheet,s.title,rs.length,rs[1].selectorText)"#
+            ),
+            "2 true local 2 div"
+        );
+        assert_eq!(
+            one(
+                &mut v,
+                r#"s.insertRule("div { background:blue }",2);
+          console.log(rs.length,getComputedStyle(document.querySelector("div")).backgroundColor)"#
+            ),
+            "3 rgb(0, 0, 255)"
+        );
+        assert_eq!(&v.render().rgba[..4], &[0, 0, 255, 255]);
+        assert_eq!(
+            one(
+                &mut v,
+                r#"rs[2].style.backgroundColor="lime";console.log(rs[2].style.backgroundColor)"#
+            ),
+            "lime"
+        );
+        assert_eq!(&v.render().rgba[..4], &[0, 255, 0, 255]);
+        assert_eq!(
+            run(
+                &mut v,
+                r#"s.deleteRule(2);
+            for(const op of [()=>list[1].cssRules,()=>list[1].insertRule("a{}"),()=>list[1].deleteRule(0)]){
+                try{op()}catch(e){console.log(e.name)}
+            }"#
+            ),
+            ["SecurityError", "SecurityError", "SecurityError"]
+        );
+        assert_eq!(&v.render().rgba[..4], &[255, 0, 0, 255]);
+    })
+}
+
+#[test]
+fn constructed_sheets_apply_media_and_respect_csp() {
+    big_stack(|| {
+        let script = r#"const sheet=new CSSStyleSheet();sheet.replaceSync("@media (min-width: 100px){body{background:blue}}");
+          document.adoptedStyleSheets=[sheet];console.log(sheet.cssRules[0].cssRules[0].selectorText);"#;
+        let (mut v, _) = load("<body>");
+        assert_eq!(one(&mut v, script), "body");
+        assert_eq!(&v.render().rgba[..4], &[0, 0, 255, 255]);
+        run(&mut v, "sheet.disabled=true");
+        assert_eq!(&v.render().rgba[..4], &[255; 4]);
+        run(
+            &mut v,
+            "sheet.disabled=false;sheet.cssRules[0].insertRule('body { background: red }',1)",
+        );
+        assert_eq!(&v.render().rgba[..4], &[255, 0, 0, 255]);
+        run(&mut v, "document.adoptedStyleSheets=[]");
+        assert_eq!(&v.render().rgba[..4], &[255; 4]);
+        let (mut denied, _) =
+            load(r#"<meta http-equiv="Content-Security-Policy" content="style-src 'none'"><body>"#);
+        assert_eq!(one(&mut denied, script), "body");
+        assert_eq!(&denied.render().rgba[..4], &[255; 4]);
+    })
+}
+
+#[test]
+fn hit_testing_uses_paint_order_and_current_layout() {
+    big_stack(|| {
+        let (mut v, log) = load(
+            r#"<style>div{position:absolute;left:15px;top:15px;width:50px;height:50px}#skip{pointer-events:none}</style><div id=a></div><div id=b></div><div id=skip></div><script>console.log(document.elementFromPoint(20,20).id)</script>"#,
+        );
+        assert_eq!(log, ["b"]);
+        let log = run(
+            &mut v,
+            r#"
+            console.log(document.elementsFromPoint(20,20).map(e=>e.id).filter(Boolean).join());
+            document.querySelector('#b').style.display='none';
+            console.log(document.elementFromPoint(20,20).id,document.elementFromPoint(400,0),document.elementsFromPoint(0,-1).length);
+        "#,
+        );
+        assert_eq!(log, ["b,a", "a null 0"]);
+    });
+}
+#[test]
+fn idle_work_runs_after_animation_and_can_cancel_or_reschedule() {
+    big_stack(|| {
+        let (mut v, _) = load("<script>void 0</script><p>hi");
+        let start = std::time::Instant::now();
+        v.pump(start);
+        run(
+            &mut v,
+            r#"
+            requestAnimationFrame(()=>console.log('frame'));
+            const id=requestIdleCallback(()=>console.log('cancelled'));cancelIdleCallback(id);
+            requestIdleCallback(d=>{
+                console.log('idle',d instanceof IdleDeadline,d.didTimeout,d.timeRemaining());
+                requestIdleCallback(d=>console.log('next',d.didTimeout,d.timeRemaining()>=0));
+            },{timeout:5});
+        "#,
+        );
+        let status = v.pump(start + std::time::Duration::from_millis(32));
+        assert!(status.next_wakeup.is_some());
+        assert_eq!(messages(&v.drain_events()), ["frame", "idle true true 0"]);
+        for i in 2..12 {
+            v.pump(start + std::time::Duration::from_millis(i * 32));
+            let out = messages(&v.drain_events());
+            if !out.is_empty() {
+                assert_eq!(out, ["next false true"]);
+                return;
+            }
+        }
+        panic!("no idle turn");
+    });
+}
+
+#[test]
+fn parser_upgrades_registered_elements_and_restyles_defined() {
+    big_stack(|| {
+        let (mut v, log) = load(
+            r#"<style>x-note{display:block;color:red}x-note:defined{color:green}</style>
+        <x-note id="before"></x-note>
+        <script>
+        class Note extends HTMLElement{
+            connectedCallback(){console.log(this.id,this.matches(':defined'))}
+        }
+        console.log(getComputedStyle(document.querySelector('x-note')).color);
+        customElements.define('x-note',Note);
+        console.log(getComputedStyle(document.querySelector('x-note')).color);
+        document.addEventListener("DOMContentLoaded",()=>console.log("ready"));
+        </script>
+        <x-note id="mid"></x-note><script>console.log(document.querySelector('#mid') instanceof Note)</script>
+        <x-note id="end"></x-note>"#,
+        );
+        assert_eq!(
+            log,
+            [
+                "rgb(255, 0, 0)",
+                "before true",
+                "rgb(0, 128, 0)",
+                "mid true",
+                "true",
+                "end true",
+                "ready"
+            ]
+        );
+        assert_eq!(
+            one(
+                &mut v,
+                "document.body.innerHTML='<x-note id=late></x-note>'"
+            ),
+            "late true"
+        );
+    });
+}

@@ -2458,6 +2458,7 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
 - [ ] (claude session) Provide bounded binary request bodies for `FormData` file parts in the
   script Fetch host before accepting them in the bindings. Keep the existing size, redirect,
   origin and CORS checks. Test rejection before transport for oversized encoded bodies.
+  Extend the string-only request entry to accept bounded Blob bodies for Fetch and XHR.
 - [ ] (claude session) Add bounded upload and incremental download notifications to the
   script Fetch host. Account for `XMLHttpRequest.upload` listeners in the core CORS
   preflight decision before sending anything. Test redirects, cancellation, denied origins
@@ -2688,7 +2689,7 @@ where the incremental layout work is going on.
   holding at most one range (`addRange`, `removeAllRanges`, `collapse`, `toString`, the
   `selectionchange` event). Selection is not painted: document it. Tests in `lode-js` and
   `lodestone`.
-- [ ] (claimed: claude) CSSOM style sheets: `document.styleSheets`, `.sheet` on `<style>` and
+- [x] (claimed: claude) CSSOM style sheets: `document.styleSheets`, `.sheet` on `<style>` and
   `<link rel=stylesheet>`, `CSSStyleSheet` (`cssRules`, `insertRule`, `deleteRule`, `disabled`,
   `href`, `ownerNode`, `media`, `title`), `CSSStyleRule` (`selectorText` and a writable `style`),
   `CSSMediaRule` with its own `cssRules`, read-only `CSSImportRule`, `CSSFontFaceRule` and
@@ -2698,7 +2699,7 @@ where the incremental layout work is going on.
   another origin without CORS must throw `SecurityError`; if the loader does not record that, add a
   `(claude session)` task and expose no rules for such sheets until it does. Tests through
   `lodestone`, including a pixel test after `insertRule`.
-- [ ] (claimed: claude) `Blob`, `File` and `FileReader`: constructors from strings, `ArrayBuffer`s,
+- [x] (claimed: claude) `Blob`, `File` and `FileReader`: constructors from strings, `ArrayBuffer`s,
   typed arrays and other blobs (`type`, `endings`), `size`, `type`, `slice`, `text()`,
   `arrayBuffer()` and `bytes()`; `File` with `name` and `lastModified`; `FileReader`
   (`readAsText` through the existing `TextDecoder`, `readAsArrayBuffer`, `readAsDataURL`, `abort`,
@@ -2707,12 +2708,12 @@ where the incremental layout work is going on.
   already takes bytes (see the `FormData` task in part 17); `URL.createObjectURL` needs a `blob:`
   scheme in the core: add a `(claude session)` task for it, do not implement it in the bindings.
   Tests in `lode-js`.
-- [ ] (claimed: claude) `requestIdleCallback` / `cancelIdleCallback` (`IdleDeadline` with
+- [x] (claimed: claude) `requestIdleCallback` / `cancelIdleCallback` (`IdleDeadline` with
   `timeRemaining()` and `didTimeout`, the `timeout` option, callbacks after rendering when the frame
   budget has time left, a cap on pending callbacks) and `document.elementFromPoint` /
   `elementsFromPoint` through the layout host's hit test (viewport coordinates, `pointer-events:
   none` skipped, `null` outside the viewport). Tests through `lodestone`.
-- [ ] (claimed: claude) Custom elements without shadow DOM: `customElements.define`, `get`,
+- [x] (claimed: claude) Custom elements without shadow DOM: `customElements.define`, `get`,
   `whenDefined`, `upgrade` and `getName`; valid names; `connectedCallback`, `disconnectedCallback`,
   `adoptedCallback` and `attributeChangedCallback` with `observedAttributes`; upgrades of elements
   that exist when a name is defined; elements the parser creates after the definition; the reaction

@@ -17,7 +17,9 @@ mod clip_path;
 mod color4;
 mod computed_value;
 mod inline_style;
+mod rule_text;
 pub use inline_style::InlineStyle;
+pub use rule_text::{RuleText, split_rule_text};
 mod container;
 mod content;
 mod counter_style;
@@ -3997,11 +3999,20 @@ pub fn author_stylesheets_gated(
             continue;
         }
         if doc.is_element(n, "style") {
-            if !style_allowed(n) {
+            let element = doc.element(n);
+            if !style_allowed(n) || element.is_some_and(|e| e.attr("disabled").is_some()) {
                 continue;
             }
-            let mut sheet =
-                parse_stylesheet_with_base(&doc.text_content(n), Origin::Author, &[], base);
+            let media = element
+                .and_then(|e| e.attr("media"))
+                .filter(|m| !m.trim().is_empty())
+                .map(MediaCondition::parse);
+            let mut sheet = parse_stylesheet_with_base(
+                &doc.text_content(n),
+                Origin::Author,
+                media.as_slice(),
+                base,
+            );
             out.extend(style_imports(&sheet));
             // A prelude-less `@scope` is rooted at the parent element of its `<style>`.
             sheet.scope_owner = doc.node(n).parent().filter(|&p| doc.element(p).is_some());

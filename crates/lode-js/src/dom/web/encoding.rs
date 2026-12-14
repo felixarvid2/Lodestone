@@ -122,7 +122,7 @@ fn construct(target: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<
     .into())
 }
 
-fn bytes(value: &JsValue, ctx: &mut Context) -> JsResult<Vec<u8>> {
+pub(super) fn bytes(value: &JsValue, ctx: &mut Context) -> JsResult<Vec<u8>> {
     if value.is_undefined() {
         return Ok(vec![]);
     }

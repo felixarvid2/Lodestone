@@ -14,18 +14,9 @@
     const EventCtor = Event, Exception = DOMException, Invalid = TypeError;
     const define = Object.defineProperty, str = String, parse = JSON.parse;
     const timer = setTimeout, clear = clearTimeout, now = performance.now, min = Math.min;
-    const slots = new WeakMap(), progress = new WeakMap();
+    const slots = new WeakMap();
     const isSafe = Number.isSafeInteger, digits = bind(RegExp.prototype.test);
-    class ProgressEvent extends EventCtor {
-        constructor(type,init={}) {
-            super(type,init);
-            set(progress,this,{lengthComputable:!!init?.lengthComputable,
-                loaded:+(init?.loaded ?? 0),total:+(init?.total ?? 0)});
-        }
-        get lengthComputable() {return get(progress,this).lengthComputable}
-        get loaded() {return get(progress,this).loaded}
-        get total() {return get(progress,this).total}
-    }
+    const ProgressEvent=globalThis.ProgressEvent;
     function state(xhr) {
         const s=get(slots,xhr);
         if (!s) throw new Invalid("Illegal invocation");
@@ -209,6 +200,5 @@
             }
         });
     }
-    define(globalThis,"ProgressEvent",{value:ProgressEvent,configurable:true,writable:true});
     define(globalThis,"XMLHttpRequest",{value:XMLHttpRequest,configurable:true,writable:true});
 })(fetch, Request, AbortController);

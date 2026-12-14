@@ -1,0 +1,66 @@
+//! Idle work is serviced by the embedder only after the rendering update.
+use super::{cssom::query, events::shared_of, illegal, platform::factory, wrap};
+use boa_engine::{Context, JsResult, JsValue, object::builtins::JsArray};
+use std::{cell::Cell, time::Instant};
+
+#[derive(Default)]
+struct Idle {
+    pending: Cell<bool>,
+    ready: Cell<bool>,
+    end: Cell<Option<Instant>>,
+}
+
+fn hits(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let s = shared_of(ctx)?;
+    let xy = |i: usize| args.get(i).and_then(JsValue::as_number).unwrap_or(f64::NAN) as f32;
+    let ids = query(&s, |host, doc| host.hits(doc, xy(0), xy(1)))?;
+    let elements = ids
+        .into_iter()
+        .map(|id| wrap(&s, id))
+        .collect::<JsResult<Vec<_>>>()?;
+    Ok(JsArray::from_iter(elements, ctx).into())
+}
+
+fn gate(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let idle = ctx.get_data::<Idle>().ok_or_else(illegal)?;
+    if let Some(active) = args.first().and_then(JsValue::as_boolean) {
+        idle.pending.set(active);
+        return Ok(JsValue::undefined());
+    }
+    Ok(idle.ready.replace(false).into())
+}
+
+fn remaining(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let idle = ctx.get_data::<Idle>().ok_or_else(illegal)?;
+    let ms = idle.end.get().map_or(0, |t| {
+        t.saturating_duration_since(Instant::now()).as_millis()
+    });
+    Ok((ms as f64).into())
+}
+
+impl crate::JsContext {
+    /// Whether a callback is waiting for the end of a rendering update.
+    pub fn pending_idle(&self) -> bool {
+        self.ctx.get_data::<Idle>().is_some_and(|s| s.pending.get())
+    }
+    /// Run one bounded snapshot. Only expired callbacks run after the deadline.
+    pub fn deliver_idle(&mut self, end: Instant) -> Result<bool, crate::JsError> {
+        let Some(s) = self.ctx.get_data::<Idle>().filter(|s| s.pending.get()) else {
+            return Ok(false);
+        };
+        s.ready.set(true);
+        s.end.set(Some(end));
+        let result = self.eval("__lodeIdle()");
+        if let Some(s) = self.ctx.get_data::<Idle>() {
+            s.ready.set(false);
+            s.end.set(None);
+        }
+        result.map(|v| matches!(v, crate::Value::Bool(true)))
+    }
+}
+
+pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
+    ctx.insert_data(Idle::default());
+    factory(ctx, include_str!("idle.js"), &[gate, remaining, hits])?;
+    Ok(())
+}

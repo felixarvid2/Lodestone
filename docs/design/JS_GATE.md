@@ -631,6 +631,34 @@ UTF-16 units. The scalar string representation replaces isolated surrogates.
 The single script selection is independent of the View's painted user selection.
 Script selections are not painted.
 
+### Binary files
+
+`Blob` and `File` copy input bytes and return fresh output buffers. Each
+object can contain 1 MiB from up to 4096 parts. Slices count toward the
+16 MiB per-context total until collection. `FileReader` completes at a
+microtask checkpoint with one progress sample per successful buffered read.
+`Response.blob()` uses only the bytes and Content-Type visible to Fetch.
+Binary uploads and object URLs await the core support tracked in part 17.
+
+### Hit testing and idle work
+
+The document's point queries use CSS viewport pixels and the paint hit map,
+including clipping, transforms, scroll and `pointer-events`. Idle work runs
+after the top-level View's rendering update. At most 128 callbacks wait for
+the remaining part of a 16.666 ms frame. Expired callbacks receive a zero
+budget. A callback queued by another waits for a later pump.
+
+### Autonomous custom elements
+
+`customElements` supports `define`, `get`, `getName`, `whenDefined` and
+`upgrade`. Existing connected elements are upgraded in tree order. DOM
+operations deliver reactions synchronously after releasing document borrows.
+Parser-created elements are upgraded at the next script or event checkpoint.
+Successful construction updates `:defined`. The registry retains the wrapper
+of each attempted upgrade for this realm's lifetime, including failed attempts.
+Shadow DOM, customized built-ins (`is=`) and form-associated custom elements
+are unsupported.
+
 ### What does not exist
 
 XHTML documents, synchronous cross-frame access (`contentDocument`, another window's

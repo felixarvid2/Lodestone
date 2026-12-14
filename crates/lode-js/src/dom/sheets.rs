@@ -1,0 +1,76 @@
+//! CSSOM only receives inline and explicitly constructed source. External
+//! response bytes never enter the realm, even after a redirect.
+use super::{events, illegal, this_document};
+use boa_engine::{Context, JsResult, JsString, JsValue, object::builtins::JsArray};
+
+fn quota(ctx: &Context) -> boa_engine::JsError {
+    events::shared_of(ctx).map_or_else(
+        |e| e,
+        |s| s.exc("QuotaExceededError", "Stylesheet limit exceeded"),
+    )
+}
+
+fn split(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let s = args
+        .first()
+        .and_then(JsValue::as_string)
+        .ok_or_else(illegal)?;
+    if s.len() > 262144 {
+        return Err(quota(ctx));
+    }
+    let source = s.to_std_string_lossy();
+    if source.len() > 262144 {
+        return Err(quota(ctx));
+    }
+    let rules = lode_css::split_rule_text(&source).ok_or_else(|| {
+        events::shared_of(ctx).map_or_else(
+            |e| e,
+            |s| s.exc("SyntaxError", "Invalid or oversized CSS rule list"),
+        )
+    })?;
+    let mut list = Vec::new();
+    for rule in rules {
+        let valid = !rule.kind.is_empty() || lode_css::SelectorList::parse(&rule.prelude).is_ok();
+        list.extend([
+            JsValue::from(JsString::from(rule.kind)),
+            JsString::from(rule.prelude).into(),
+            rule.body
+                .map_or_else(JsValue::null, |b| JsString::from(b).into()),
+            valid.into(),
+        ]);
+    }
+    Ok(JsArray::from_iter(list, ctx).into())
+}
+
+fn adopt(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (_, shared) = this_document(args.first().ok_or_else(illegal)?)?;
+    let list = JsArray::from_object(
+        args.get(1)
+            .and_then(JsValue::as_object)
+            .ok_or_else(illegal)?,
+    )?;
+    let n = list.length(ctx)?;
+    if n > 64 {
+        return Err(quota(ctx));
+    }
+    let mut total = 0;
+    let mut sheets = Vec::new();
+    for i in 0..n {
+        let value = list.get(i as u32, ctx)?.as_string().ok_or_else(illegal)?;
+        if value.len() > 262144 {
+            return Err(quota(ctx));
+        }
+        let value = value.to_std_string_lossy();
+        total += value.len();
+        if value.len() > 262144 || total > 1048576 {
+            return Err(quota(ctx));
+        }
+        sheets.push(value)
+    }
+    shared.doc_mut()?.set_adopted_styles(sheets);
+    Ok(JsValue::undefined())
+}
+pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
+    super::platform::factory(ctx, include_str!("sheets.js"), &[split, adopt])?;
+    Ok(())
+}

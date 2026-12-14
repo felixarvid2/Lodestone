@@ -1451,6 +1451,15 @@ Known remaining gaps (not fixed, by decision or scope):
 - Time-of-check differences between a `file:` path check and its read (a symlink swapped in between) are not
   addressed: the loader opens the path it checked with `metadata` but does not pin the handle.
 
+### Script-visible stylesheets
+
+External rules remain opaque. The cache holds decoded text but does not attest
+to the final origin-clean flag after redirects. Only inline and constructed
+rules are readable. The host checks a constructed sheet as a nonce-less inline
+style under the document CSP. It cannot load imports. Each CSSOM sheet is
+limited to 256 KiB and each rule list to 1024 rules with 16 levels of nesting.
+A document adopts up to 64 sheets totaling 1 MiB.
+
 ### DOM positions and device information
 
 The network default supplies the user agent and app version. The remaining Navigator
@@ -1461,6 +1470,21 @@ Each document tracks at most 256 live ranges and 256 iterators. Dead handles sto
 keeping nodes alive at collection. A selection holds at most one range. Range rects
 are capped at 16,384, text at 16 MiB. Imports and adoption check the existing node,
 text and depth limits before detaching anything.
+
+### File data, idle callbacks and custom elements
+
+Immutable blob data is limited to 4096 parts and 1 MiB per object with a
+16 MiB per-context total. Failed part conversion releases the partial allocation.
+Blob data stays in memory. There is no filesystem access, object URL scheme
+or binary request upload path. The idle queue has 128 slots. Remaining frame
+time is rounded down to whole milliseconds.
+
+The registry allows 256 definitions, 256 outstanding names and 256 observed
+attribute names per definition. Names for registration are limited to 1024
+UTF-16 units. Each realm retains up to 4096 custom instances or failed
+upgrades. A mutation batch carries up to 4096 reactions and 2 MiB of
+attribute data. Excess records and reactions beyond 12 nested calls are
+dropped. Constructors and callbacks run after releasing the DOM borrow.
 
 ### JavaScript evaluation gate (`lode-js`, D11)
 

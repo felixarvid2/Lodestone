@@ -11,6 +11,7 @@
 //! and MathML namespaces keep the case the parser adjusted them to, and their
 //! attributes may carry a namespace prefix (`xlink`, `xml`, `xmlns`).
 
+pub mod custom;
 pub mod forms;
 mod observations;
 pub mod positions;
@@ -294,6 +295,8 @@ impl std::error::Error for DomError {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Mutation {
+    /// A change to the author sheets adopted by this document.
+    Sheets { node: NodeId },
     /// An attribute of the element `node` was set (to a different value), added or removed.
     /// `name` is the attribute's local name as passed to the mutation method, lower-cased.
     Attribute { node: NodeId, name: String },
@@ -353,6 +356,7 @@ pub struct Document {
     prune_at: usize,
     /// Counted pins, see [`Document::pin`].
     pins: HashMap<NodeId, u32>,
+    custom: Option<Box<custom::Registry>>,
     positions: positions::Positions,
     log: MutationLog,
     /// The innermost element under the pointer; it and its ancestors match `:hover`.
@@ -368,6 +372,7 @@ pub struct Document {
     form: forms::FormState,
     /// A Content Security Policy forbids inline styles: `style` attributes are not applied.
     inline_styles_blocked: bool,
+    adopted_styles: Vec<String>,
     quirks_mode: bool,
 }
 
@@ -387,6 +392,7 @@ impl Document {
             candidates: Vec::new(),
             prune_at: MIN_CANDIDATE_PRUNE,
             pins: HashMap::new(),
+            custom: None,
             positions: Default::default(),
             log: MutationLog::default(),
             hover: None,
@@ -395,6 +401,7 @@ impl Document {
             focus_visible: false,
             form: forms::FormState::default(),
             inline_styles_blocked: false,
+            adopted_styles: Vec::new(),
             quirks_mode: false,
         }
     }
@@ -716,6 +723,7 @@ impl Document {
     fn free_component(&mut self, root: NodeId) -> usize {
         let ids: Vec<NodeId> = self.descendants(root).collect();
         for &id in &ids {
+            self.forget_upgrade(id);
             let n = &mut self.nodes[id.index()];
             n.data = NodeData::Comment(String::new());
             n.parent = None;
@@ -781,6 +789,7 @@ impl Document {
         previous: Option<NodeId>,
         next: Option<NodeId>,
     ) {
+        self.react(&m, old);
         self.observe_change(&m, old, previous, next);
         if !self.log.enabled || self.log.overflowed {
             return;
@@ -790,6 +799,18 @@ impl Document {
             self.log.overflowed = true;
         } else {
             self.log.records.push(m);
+        }
+    }
+
+    /// Constructed sheet sources. The rendering host must authorize these
+    /// through its inline-style CSP gate before parsing them.
+    pub fn adopted_styles(&self) -> &[String] {
+        &self.adopted_styles
+    }
+    pub fn set_adopted_styles(&mut self, styles: Vec<String>) {
+        if styles != self.adopted_styles {
+            self.adopted_styles = styles;
+            self.record(Mutation::Sheets { node: self.root() });
         }
     }
 
@@ -822,6 +843,7 @@ impl Document {
         {
             if a.value == value {
                 // A same-value write is observable but needs no restyle.
+                self.react(&change, Some(&value));
                 self.observe_change(&change, Some(&value), None, None);
                 return true;
             }
