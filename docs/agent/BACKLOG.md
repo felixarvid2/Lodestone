@@ -2403,7 +2403,12 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `allow-same-origin`, inherited), `javascript:` blocked (D18, `lodestone/src/frame_script.rs`,
   `tests/iframe_scripts.rs`); `parent`/`top`/`contentWindow` stubs, `postMessage` with origin
   checks and the iframe `load` event (`lodestone/src/windows.rs`, `tests/iframe_messages.rs`).
-  Open: input events inside frames; synchronous same-origin access is not planned (D18).
+  Input events inside frames: mouse, key and focus events in the frame document's own context
+  with frame-viewport coordinates, nothing to the page (`lodestone/src/dom_events.rs`,
+  `tests/iframe_input.rs`).
+  Open: form controls inside frames (no toggling, editing or submission there), scroll keys in a
+  frame document focused without a focused element; synchronous same-origin access is not
+  planned (D18).
 - [x] (claude session) Add the `lode-fuzz` script target of part 20 to the libFuzzer list in
   `.github/workflows/ci.yml` once it is merged (the agent does not edit CI).
   Done: `fuzz-libfuzzer` runs `script` for 60 seconds on nightly in addition to the stable
