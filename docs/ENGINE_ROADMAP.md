@@ -123,6 +123,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 ### CSS
 
+- Paged media (parser only). Stylesheets keep named and pseudo-class page selectors, `size`,
+  page margins and margin boxes. Screen layout ignores them. There is no print path.
+- Colour font palettes. `font-palette` computes and inherits. `@font-palette-values` stores
+  family names, the base palette and colour overrides. `lode-text` does not draw COLR layers,
+  so these settings have no visible effect.
+
 - CSS Syntax 3 tokenizer and parser: **Implemented** (minimal scope)
 - CSS Logical Properties 1 (`lode-css`, `logical.rs`): **Implemented** for `margin-`, `padding-`,
   `inset-` and `border-` `{inline,block}[-start|-end][-width|-style|-color]`,

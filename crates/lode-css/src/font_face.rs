@@ -125,7 +125,7 @@ fn name_ok(s: &str) -> bool {
 }
 
 /// A family name: one string, or identifiers joined by single spaces.
-fn family_name(v: &[Token]) -> Option<String> {
+pub(crate) fn family_name(v: &[Token]) -> Option<String> {
     let name = match v {
         [Token::String(s)] => s.clone(),
         [] => return None,

@@ -99,6 +99,8 @@ pub(crate) struct ParsedRules {
     pub scopes: Vec<ScopeBlock>,
     pub counter_styles: Vec<SheetCounterStyle>,
     pub font_faces: Vec<SheetFontFace>,
+    pub pages: Vec<crate::PageRule>,
+    pub palettes: Vec<crate::FontPaletteValues>,
     pub properties: Vec<SheetProperty>,
     pub imports: Vec<ImportRule>,
 }
@@ -407,6 +409,8 @@ struct RuleParser<'a> {
     counter_styles: Vec<SheetCounterStyle>,
     counter_styles_dropped: usize,
     font_faces: Vec<SheetFontFace>,
+    pages: Vec<crate::PageRule>,
+    palettes: Vec<crate::FontPaletteValues>,
     font_faces_dropped: usize,
     properties: Vec<SheetProperty>,
     properties_dropped: usize,
@@ -482,6 +486,12 @@ impl RuleParser<'_> {
                 }
                 Token::AtKeyword(name) if name.eq_ignore_ascii_case("counter-style") => {
                     i = self.parse_counter_style(toks, i, parent);
+                }
+                Token::AtKeyword(name)
+                    if name.eq_ignore_ascii_case("page")
+                        || name.eq_ignore_ascii_case("font-palette-values") =>
+                {
+                    i = self.parse_descriptor_rule(toks, i, parent, name);
                 }
                 Token::AtKeyword(name) if name.eq_ignore_ascii_case("font-face") => {
                     i = self.parse_font_face(toks, i, parent);
@@ -959,6 +969,50 @@ impl RuleParser<'_> {
         end
     }
 
+    fn parse_descriptor_rule(
+        &mut self,
+        toks: &[Token],
+        i: usize,
+        parent: Option<usize>,
+        name: &str,
+    ) -> usize {
+        let mut j = i + 1;
+        while j < toks.len() && !matches!(toks[j], Token::LBrace | Token::Semicolon) {
+            j = if opens_block(&toks[j]) {
+                skip_block(toks, j).0
+            } else {
+                j + 1
+            };
+        }
+        if toks.get(j) != Some(&Token::LBrace) {
+            self.diags.push(format!("@{name} without a block dropped"));
+            return (j + 1).min(toks.len());
+        }
+        let (end, closed) = skip_block(toks, j);
+        let prelude = &toks[i + 1..j];
+        let body = &toks[j + 1..end - usize::from(closed)];
+        let page = name.eq_ignore_ascii_case("page");
+        if !self.in_container(parent) {
+            if page
+                && self.pages.len() < crate::MAX_PAGE_RULES
+                && let Some(rule) = crate::page::parse(prelude, body, parent, self.diags)
+            {
+                self.pages.push(rule);
+                return end;
+            }
+            if !page
+                && self.palettes.len() < crate::MAX_FONT_PALETTE_RULES
+                && let Some(rule) = crate::font_palette::parse(prelude, body, parent)
+            {
+                self.palettes.push(rule);
+                return end;
+            }
+        }
+        self.diags
+            .push(format!("invalid or over-limit @{name} rule dropped"));
+        end
+    }
+
     /// Handles the `@font-face` at `toks[i]`; returns the index after it.
     fn parse_font_face(&mut self, toks: &[Token], i: usize, parent: Option<usize>) -> usize {
         let mut j = i + 1;
@@ -1378,6 +1432,8 @@ pub(crate) fn parse_rules(
         counter_styles: Vec::new(),
         counter_styles_dropped: 0,
         font_faces: Vec::new(),
+        pages: Vec::new(),
+        palettes: Vec::new(),
         font_faces_dropped: 0,
         properties: Vec::new(),
         properties_dropped: 0,
@@ -1456,6 +1512,8 @@ pub(crate) fn parse_rules(
         imports: p.imports,
         counter_styles: p.counter_styles,
         font_faces: p.font_faces,
+        pages: p.pages,
+        palettes: p.palettes,
         properties: p.properties,
         rules: p.rules,
         media: p.media,

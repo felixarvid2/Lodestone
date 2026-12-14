@@ -26,6 +26,13 @@ mod emphasis;
 mod filter;
 mod font_face;
 mod font_features;
+mod font_palette;
+mod page;
+pub use font_palette::{BasePalette, FontPalette, FontPaletteValues, MAX_FONT_PALETTE_RULES};
+pub use page::{
+    MAX_PAGE_RULES, MarginBox, PageLength, PageOrientation, PagePseudo, PageRule, PageSelector,
+    PageSize,
+};
 mod gradient;
 mod logical;
 mod mask;
@@ -2404,6 +2411,8 @@ pub struct ComputedStyle {
     pub text_transform: TextTransform,
     /// Inherited. The `full-width` / `full-size-kana` parts of `text-transform`.
     pub text_transform_extra: TextTransformExtra,
+    /// Inherited palette selection. The rasterizer does not draw COLR layers.
+    pub font_palette: FontPalette,
     /// Inherited. Synthesized small capitals (see [`FontVariantCaps`]).
     pub font_variant_caps: FontVariantCaps,
     /// Inherited. `font-variant-ligatures` (see [`ComputedStyle::font_features`]).
@@ -2749,6 +2758,7 @@ impl Default for ComputedStyle {
             user_select: UserSelect::Auto,
             text_transform: TextTransform::None,
             text_transform_extra: TextTransformExtra::default(),
+            font_palette: FontPalette::Normal,
             font_variant_caps: FontVariantCaps::Normal,
             font_variant_ligatures: FontVariantLigatures::default(),
             font_variant_numeric: FontVariantNumeric::default(),
@@ -2991,6 +3001,7 @@ impl ComputedStyle {
             user_select: parent.user_select,
             text_transform: parent.text_transform,
             text_transform_extra: parent.text_transform_extra,
+            font_palette: parent.font_palette.clone(),
             font_variant_caps: parent.font_variant_caps,
             font_variant_ligatures: parent.font_variant_ligatures,
             font_variant_numeric: parent.font_variant_numeric,
@@ -3315,6 +3326,7 @@ impl StyledDocument {
                     s.text_transform = fl.text_transform;
                     s.text_transform_extra = fl.text_transform_extra;
                 }
+                Prop::FontPalette => s.font_palette = fl.font_palette.clone(),
                 Prop::FontVariantCaps => s.font_variant_caps = fl.font_variant_caps,
                 Prop::FontVariantLigatures => s.font_variant_ligatures = fl.font_variant_ligatures,
                 Prop::FontVariantNumeric => s.font_variant_numeric = fl.font_variant_numeric,
@@ -3634,6 +3646,8 @@ pub struct Stylesheet {
     pub(crate) counter_styles: Vec<counter_style::SheetCounterStyle>,
     /// The valid `@font-face` rules in source order.
     pub(crate) font_faces: Vec<font_face::SheetFontFace>,
+    pages: Vec<PageRule>,
+    palettes: Vec<FontPaletteValues>,
     /// The valid `@property` rules in source order.
     pub(crate) properties: Vec<registered::SheetProperty>,
     /// Whether the source may use a container query length unit (see [`mentions_cq_units`]).
@@ -3668,6 +3682,8 @@ impl Default for Stylesheet {
             scope_owner: None,
             counter_styles: Vec::new(),
             font_faces: Vec::new(),
+            pages: Vec::new(),
+            palettes: Vec::new(),
             properties: Vec::new(),
             cq_units: false,
             imports: Vec::new(),
@@ -3724,6 +3740,34 @@ impl Stylesheet {
     /// Number of `@counter-style` rules that were kept.
     pub fn counter_style_count(&self) -> usize {
         self.counter_styles.len()
+    }
+    /// All parsed page rules in source order, including print-only rules.
+    pub fn page_rules(&self) -> &[PageRule] {
+        &self.pages
+    }
+
+    /// Page rules whose enclosing media conditions match the screen viewport.
+    /// The screen renderer never applies them.
+    pub fn matching_page_rules(&self, viewport: Viewport) -> Vec<&PageRule> {
+        let active = self.active_media(viewport);
+        self.pages
+            .iter()
+            .filter(|r| {
+                r.media
+                    .is_none_or(|i| active.get(i).copied().unwrap_or(false))
+            })
+            .collect()
+    }
+    /// Palette rules whose enclosing conditions match the viewport.
+    pub fn font_palette_values(&self, viewport: Viewport) -> Vec<&FontPaletteValues> {
+        let active = self.active_media(viewport);
+        self.palettes
+            .iter()
+            .filter(|r| {
+                r.media
+                    .is_none_or(|i| active.get(i).copied().unwrap_or(false))
+            })
+            .collect()
     }
     /// Number of valid `@font-face` rules that were kept (whether or not their `@media`
     /// condition currently matches).
@@ -3846,6 +3890,8 @@ pub fn parse_stylesheet_with_base(
         scope_owner: None,
         counter_styles: parsed.counter_styles,
         font_faces: parsed.font_faces,
+        pages: parsed.pages,
+        palettes: parsed.palettes,
         properties: parsed.properties,
         cq_units: mentions_cq_units(source),
         imports: parsed.imports,
