@@ -199,7 +199,7 @@ fn kept_container_boxes_follow_edits_inside_and_around_them() {
                 let far = d.element_by_id("far").unwrap();
                 let p = d.children(far)[0];
                 let t = d.children(p)[0];
-                assert!(d.set_text(t, if step % 2 == 0 { "far away" } else { "far" }));
+                assert!(d.set_text(t, ["far away", "far"][step % 2]));
             });
             v.pump(Instant::now());
             verify(&v, 2 * step + 1);
@@ -365,7 +365,7 @@ fn kept_containers_follow_new_white_space_and_closed_details() {
         v.mutate(|d| {
             let far = d.element_by_id("far").unwrap();
             let t = d.children(far)[0];
-            assert!(d.set_text(t, if step % 2 == 0 { "far away" } else { "far" }));
+            assert!(d.set_text(t, ["far away", "far"][step % 2]));
         });
         v.pump(Instant::now());
         verify(v, step);
