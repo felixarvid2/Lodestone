@@ -94,6 +94,7 @@ mod geometry;
 mod idle;
 mod inline_style;
 mod interfaces;
+mod layers;
 mod lookup;
 mod markup;
 mod media;
@@ -227,6 +228,7 @@ struct Protos {
     script: JsObject,
     link: JsObject,
     style_element: JsObject,
+    dialog: JsObject,
     iframe: JsObject,
     text: JsObject,
     comment: JsObject,
@@ -514,6 +516,7 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
                 "script" => &p.script,
                 "link" => &p.link,
                 "style" => &p.style_element,
+                "dialog" => &p.dialog,
                 "iframe" => &p.iframe,
                 "template" => &p.template,
                 _ => &p.html_element,
@@ -658,5 +661,6 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     sheets::install(ctx)?;
     custom::install(ctx)?;
     dialogs::install(ctx)?;
+    layers::install(ctx)?;
     Ok(shared)
 }

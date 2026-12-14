@@ -2741,13 +2741,13 @@ transitions and animations are left out on purpose: they change the cascade and 
   host `ViewEvent`, with a documented headless answer (`alert` and `print` do nothing, `confirm`
   returns `false`, `prompt` returns `null`) and a per-page cap after which they return at once.
   They are never shown from a sandboxed frame without `allow-modals`. Tests through `lodestone`.
-- [ ] (claimed: claude) `<dialog>` and the top layer: `show`, `showModal`, `close(returnValue)`,
+- [x] (claimed: claude) `<dialog>` and the top layer: `show`, `showModal`, `close(returnValue)`,
   `requestClose`, `returnValue`, `open` reflection, the `cancel` and `close` events, Escape closing
   a modal dialog, `<form method=dialog>` closing its dialog; the top layer (a modal dialog laid out
   and painted above everything else, the `::backdrop` box painted under it) and a modal dialog
   making the rest of the document inert for hit testing and focus. Pixel tests and `lodestone`
   tests.
-- [ ] (claimed: claude) Popover API on the top layer: the `popover` attribute (`auto`, `manual`,
+- [x] (claimed: claude) Popover API on the top layer: the `popover` attribute (`auto`, `manual`,
   `hint` as `manual`, documented), `showPopover`, `hidePopover`, `togglePopover`, `popovertarget`
   and `popovertargetaction` on buttons, light dismiss for `auto` popovers (outside click, Escape),
   nested `auto` popovers, `:popover-open`, and the `beforetoggle` and `toggle` events. Anchor

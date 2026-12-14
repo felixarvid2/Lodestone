@@ -3121,6 +3121,7 @@ pub(crate) struct PseudoSet {
     before: Option<SharedStyle>,
     after: Option<SharedStyle>,
     marker: Option<SharedStyle>,
+    backdrop: Option<SharedStyle>,
     first_letter: Option<Box<FirstLetterEntry>>,
     selection: Option<SelectionStyle>,
 }
@@ -3132,6 +3133,7 @@ impl PseudoSet {
             PseudoElement::Before => self.before.as_ref(),
             PseudoElement::After => self.after.as_ref(),
             PseudoElement::Marker => self.marker.as_ref(),
+            PseudoElement::Backdrop => self.backdrop.as_ref(),
             _ => None,
         }
     }
@@ -3180,6 +3182,7 @@ pub enum PseudoElement {
     /// The selected part of an element's text (CSS Pseudo-Elements 4 §3.2); only `color` and
     /// `background-color` apply (see [`StyledDocument::selection_style`]).
     Selection,
+    Backdrop,
 }
 
 impl StyledDocument {
@@ -3598,6 +3601,7 @@ impl StyledDocument {
             before: take(&mut self.pseudo, &(i, PseudoElement::Before)),
             after: take(&mut self.pseudo, &(i, PseudoElement::After)),
             marker: take(&mut self.pseudo, &(i, PseudoElement::Marker)),
+            backdrop: take(&mut self.pseudo, &(i, PseudoElement::Backdrop)),
             first_letter: take(&mut self.first_letter, &i),
             selection: take(&mut self.selection, &i),
         }
@@ -3610,6 +3614,7 @@ impl StyledDocument {
             before: self.pseudo.get(&(i, PseudoElement::Before)).cloned(),
             after: self.pseudo.get(&(i, PseudoElement::After)).cloned(),
             marker: self.pseudo.get(&(i, PseudoElement::Marker)).cloned(),
+            backdrop: self.pseudo.get(&(i, PseudoElement::Backdrop)).cloned(),
             first_letter: self.first_letter.get(&i).cloned(),
             selection: self.selection.get(&i).copied(),
         }

@@ -126,7 +126,11 @@ progress, meter {
 /* `iframe` (HTML §15.4.1): a replaced box of 300 x 150 px (lode-layout `replaced`) with an inset
    border; the nested document is painted by lodestone `frames`. */
 iframe { border: 2px inset; }
-dialog:not([open]) { display: none }
+dialog:not([open]), [popover]:not(:popover-open) { display: none }
+dialog:modal { position: fixed; inset: 0 }
+dialog::backdrop { display: block; position: fixed; inset: 0; background-color: rgba(0,0,0,0.3) }
+[popover] { position: fixed; inset: 0; margin: auto; width: fit-content; height: fit-content;
+ border: solid; padding: 0.25em; background-color: white; color: black }
 dialog {
   position: absolute; inset-inline: 0; width: fit-content; height: fit-content; margin: auto;
   border: solid; padding: 1em; background-color: #fff; color: #000

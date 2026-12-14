@@ -583,13 +583,18 @@ impl Snapshot<'_> {
             let mut node = Some(id);
             while let Some(n) = node {
                 if self.doc.element(n).is_some() {
-                    if seen.insert(n) {
+                    if !self.doc.inert(n) && seen.insert(n) {
                         result.push(n)
                     }
                     break;
                 }
                 node = self.doc.node(n).parent();
             }
+        }
+        if result.is_empty()
+            && let Some(m) = self.doc.modal()
+        {
+            result.push(m)
         }
         result
     }

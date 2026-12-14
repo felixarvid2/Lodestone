@@ -666,6 +666,14 @@ are unsupported.
 The host receives `ViewEvent::SimpleDialog`. Alert and print return undefined,
 confirm returns false and prompt returns null. No native UI blocks the script.
 
+### Dialogs and popovers
+
+A modal dialog and its `::backdrop` use the top layer. Escape requests a
+cancelable close. A dialog form closes its ancestor without navigation.
+Auto popovers support nested invokers and light dismissal. The `hint` value
+uses manual behavior. Anchor positioning is unsupported. Toggle and close
+events run synchronously in this implementation.
+
 ### What does not exist
 
 XHTML documents, synchronous cross-frame access (`contentDocument`, another window's

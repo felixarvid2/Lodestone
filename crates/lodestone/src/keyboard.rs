@@ -89,6 +89,9 @@ pub(crate) fn tabindex(doc: &Document, node: NodeId) -> Option<i32> {
 
 /// Whether `node` is an element that can take focus.
 pub(crate) fn focusable(doc: &Document, node: NodeId) -> bool {
+    if doc.inert(node) {
+        return false;
+    }
     doc.element(node).is_some_and(|e| {
         (e.name == "a" && e.attr("href").is_some()) || tabindex(doc, node).is_some()
     }) || crate::forms::focusable_control(doc, node)

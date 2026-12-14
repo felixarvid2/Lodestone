@@ -2361,6 +2361,9 @@ impl View {
                 doc.document_element()?
             }
         };
+        if doc.inert(node) {
+            return Some((doc.modal()?, (0., 0.), false));
+        }
         Some((node, local, text))
     }
 
