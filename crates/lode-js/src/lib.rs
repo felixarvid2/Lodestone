@@ -180,6 +180,9 @@ pub struct JsContext {
     /// The original throw is retained for one evaluation so ErrorEvent.error
     /// preserves identity. It never crosses the realm or the worker boundary.
     last_throw: Option<JsValue>,
+    /// The error of the last evaluation came out of the microtask checkpoint (a promise job or
+    /// an observer callback), not from the script itself: its origin is unknown.
+    checkpoint_error: bool,
     /// The bounded promise-job queue, when the context belongs to an [`EventLoop`].
     micro: Option<Rc<event_loop::Microtasks>>,
     /// Promises rejected without a handler (only under an [`EventLoop`]).
@@ -247,6 +250,7 @@ impl JsContext {
             limits,
             poisoned: false,
             last_throw: None,
+            checkpoint_error: false,
             micro,
             rejections: None,
             dom: None,
@@ -305,6 +309,7 @@ impl JsContext {
     /// limits apply, but the wall-clock deadline is only checked between promise jobs.
     pub fn eval_module(&mut self, key: &str, meta_url: &str) -> Result<(), JsError> {
         self.last_throw = None;
+        self.checkpoint_error = false;
         let result = self.eval_module_inner(key, meta_url);
         self.set_current_script(None);
         if let Some(d) = &self.dom {
@@ -335,6 +340,9 @@ impl JsContext {
             }
             _ => Ok(()),
         };
+        if result.is_ok() {
+            self.mark_checkpoint_error(&drained);
+        }
         drained?;
         result
     }
@@ -496,6 +504,7 @@ impl JsContext {
     /// jobs are drained afterwards under the same limits.
     pub fn eval(&mut self, source: &str) -> Result<Value, JsError> {
         self.last_throw = None;
+        self.checkpoint_error = false;
         let result = self.eval_inner(source);
         // Also clear it on syntax errors and early limits.
         self.set_current_script(None);
@@ -533,23 +542,17 @@ impl JsContext {
         let deadline = self.limits.deadline.map(|d| start + d);
         let budget = self.limits.budget.max(1);
         let value = {
-            dom::observer::harvest(&mut self.ctx).map_err(convert_error)?;
-            // The parser can have inserted already-registered custom elements
-            // since the preceding script. Use the same execution budget.
+            let harvested = dom::observer::harvest(&mut self.ctx).map_err(convert_error);
+            self.mark_checkpoint_error(&harvested);
+            harvested?;
+            // The parser can have inserted already-registered custom elements since the
+            // preceding script. Use the same execution budget. Their reactions belong to the
+            // script that defined the element, not to this one, so they run like the checkpoint:
+            // with an unknown location, and an error they throw is muted for the page.
             if dom::custom::pending(&self.ctx) {
-                let delivery =
-                    Script::parse(Source::from_bytes("__lodeCustom()"), None, &mut self.ctx)
-                        .map_err(convert_error)?;
-                let fut = delivery.evaluate_async_with_budget(&mut self.ctx, budget);
-                match drive(fut, deadline) {
-                    Some(result) => {
-                        result.map_err(convert_error)?;
-                    }
-                    None => {
-                        self.poisoned = true;
-                        return Err(JsError::DeadlineExceeded);
-                    }
-                }
+                let delivered = self.deliver_custom_reactions(budget, deadline);
+                self.mark_checkpoint_error(&delivered);
+                delivered?;
             }
             let fut = script.evaluate_async_with_budget(&mut self.ctx, budget);
             match drive(fut, deadline) {
@@ -572,6 +575,7 @@ impl JsContext {
             }
             convert_error(e)
         })?;
+        self.mark_checkpoint_error(&drained);
         drained?;
         self.summarize(&value)
     }
@@ -584,6 +588,18 @@ impl JsContext {
         let deadline = self.limits.deadline.map(|d| Instant::now() + d);
         self.drain_jobs(deadline)?;
         Ok(Value::Undefined)
+    }
+
+    fn mark_checkpoint_error(&mut self, r: &Result<(), JsError>) {
+        if matches!(r, Err(JsError::Thrown(_) | JsError::Syntax(_))) {
+            self.checkpoint_error = true;
+        }
+    }
+
+    /// Whether the error of the last evaluation came out of the microtask checkpoint (promise
+    /// jobs, observer callbacks), whose origin is unknown. Cleared by the next evaluation.
+    pub(crate) fn checkpoint_error(&self) -> bool {
+        self.checkpoint_error
     }
 
     /// The microtask checkpoint. Promise jobs and observer callbacks run with an **unknown**
@@ -602,6 +618,39 @@ impl JsContext {
             c.replace(muted)
         });
         let r = self.drain_jobs_inner(deadline);
+        if let (Some(c), Some(saved)) = (cell, saved) {
+            c.replace(saved);
+        }
+        r
+    }
+
+    /// Runs the pending custom element reactions before a script, with the checkpoint's
+    /// location rule (see [`Self::drain_jobs`]).
+    fn deliver_custom_reactions(
+        &mut self,
+        budget: u32,
+        deadline: Option<Instant>,
+    ) -> Result<(), JsError> {
+        let cell = self
+            .ctx
+            .get_data::<event_loop::CurrentLocation>()
+            .map(|c| c.0.clone());
+        let saved = cell.as_ref().map(|c| {
+            let muted = c.borrow().clone().filter(|l| l.muted);
+            c.replace(muted)
+        });
+        let r = (|| {
+            let delivery = Script::parse(Source::from_bytes("__lodeCustom()"), None, &mut self.ctx)
+                .map_err(convert_error)?;
+            let fut = delivery.evaluate_async_with_budget(&mut self.ctx, budget);
+            match drive(fut, deadline) {
+                Some(result) => result.map(|_| ()).map_err(convert_error),
+                None => {
+                    self.poisoned = true;
+                    Err(JsError::DeadlineExceeded)
+                }
+            }
+        })();
         if let (Some(c), Some(saved)) = (cell, saved) {
             c.replace(saved);
         }

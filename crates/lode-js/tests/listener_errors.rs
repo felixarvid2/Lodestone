@@ -371,3 +371,39 @@ fn reactions_of_a_muted_task_stay_muted_and_page_reactions_fail_closed() {
         assert!(r.errors[1].contains("own"), "{r:?}");
     });
 }
+
+#[test]
+fn errors_from_the_microtask_checkpoint_of_a_page_task_are_muted_for_the_page() {
+    big_stack(|| {
+        let (_d, mut l, _btn) = page();
+        script(&mut l, PAGE, false, LOGGER);
+        script(
+            &mut l,
+            CDN,
+            true,
+            "new MutationObserver(function () { throw new Error('SECRET-MO'); })\
+               .observe(document.body, { childList: true, subtree: true });\
+             addEventListener('q', function () {\
+               queueMicrotask(function () { throw new Error('SECRET-MT'); });\
+             });",
+        );
+        // A page task drains the observer callback at its checkpoint.
+        let r = l.with_script_location(PAGE, false, |l| {
+            l.run_script_now("document.body.appendChild(document.createElement('p'));")
+        });
+        assert!(r.unwrap().result.is_ok());
+        assert_eq!(
+            log(&mut l),
+            "event:Script error.,,0,0,null|onerror:Script error.,,null"
+        );
+        // A muted listener queues a microtask that a page task drains.
+        let r = l.with_script_location(PAGE, false, |l| {
+            l.run_script_now("log.length = 0; dispatchEvent(new Event('q'));")
+        });
+        assert!(r.unwrap().result.is_ok());
+        assert_eq!(
+            log(&mut l),
+            "event:Script error.,,0,0,null|onerror:Script error.,,null"
+        );
+    });
+}

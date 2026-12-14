@@ -893,9 +893,13 @@ impl EventLoop {
         let Some(location) = self.state.location.borrow().clone() else {
             return result;
         };
+        // An error from the microtask checkpoint (a promise job or an observer callback) may
+        // belong to any script, not the task's: muted for the page, the full message for the
+        // host unless the task itself is muted.
+        let page_muted = location.muted || self.js.checkpoint_error();
         if !self
             .js
-            .report_exception(error, &location.filename, location.muted)?
+            .report_exception(error, &location.filename, page_muted)?
         {
             return Ok(Value::Undefined);
         }
