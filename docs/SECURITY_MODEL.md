@@ -1653,6 +1653,14 @@ these facts:
 - **Fetch bounds.** Per page, 8 simultaneous requests, 256 total. Requests and constructed
   responses accept up to 1 MiB of UTF-8 data, including any multipart overhead.
   `FormData` stores up to 1024 text fields totaling at most 1 Mi UTF-16 code units.
+  Binary `FormData` file parts have one core entry, `lode_js::dom::fetch::encode_form_data`:
+  at most 1024 parts and 1 MiB for the encoded body (delimiters and part headers
+  included), checked before the body is built. Names and file names escape `"`, CR and
+  LF; a part type that is not printable ASCII becomes `application/octet-stream`; the
+  boundary has 128 random bits, and a part that contains the delimiter is refused. The
+  script Fetch host refuses every request body over 1 MiB (`MAX_REQUEST_BODY_BYTES`) in
+  `normalize` and again in `start`, before transport, whatever binding built it. No
+  script API passes file parts to it yet.
   `XMLHttpRequest` uses the same Fetch host, cancellation, guards and filtered headers.
   It cannot make synchronous requests. Responses are capped at 2 MiB after decompression. Script header
   processing is limited to 128 pairs and 64 KiB. Workers return owned data to the realm.
@@ -1720,8 +1728,9 @@ these facts:
     on source errors. User Timing retains up to 256 marks and measures per realm,
     with names up to 1024 UTF-16 code units and the structured clone limits for detail.
   - Script errors at the window retain a single thrown value for dispatch and cap
-    messages at 4096 characters. Timers and animation callbacks inherit the loader's
-    muted flag and the script URL. Muted errors expose no URL, location or thrown value.
+    messages at 4096 characters. Timers, animation callbacks and DOM listeners inherit the
+    loader's muted flag and the script URL (listeners: see Events below). Muted errors
+    expose no URL, location or thrown value.
     Named storage operations use the existing origin checks and UTF-16 quota.
   - Inline style edits use the attribute byte limit and at most 4096 declarations.
     Per-page keyboard repeat tracking retains at most 64 pressed keys. Pointer and
@@ -1759,8 +1768,40 @@ these facts:
     exceptions queued for the host between two takes (the rest are only counted). Listeners run
     in bytecode under the same loop, recursion, stack and deadline limits as any script (a runaway
     listener ends scripting for the page); like timers they do not count against the 5 s parse-time
-    budget (each runs under the 1 s deadline). A listener's
-    exception becomes a `ScriptError` and dispatch goes on. Handler content attributes
+    budget (each runs under the 1 s deadline). A listener's exception is reported as HTML's
+    "report an exception": a cancelable `ErrorEvent` at `window` (and `window.onerror`), then a
+    `ScriptError` unless a handler canceled it, and dispatch goes on with the next listener.
+    Muted errors follow the listener's origin, the script location (URL and the loader's
+    muted flag) in effect when it was registered: at `addEventListener`, at an `on*` property
+    assignment (the origin belongs to the handler value, so a muted script that replaces the
+    page's handler is muted), or for a content attribute the document's URL, muted only when
+    `setAttribute` set it, or its handler was first created, while a muted script ran.
+    Handler markup a muted script inserts with `innerHTML` or `insertAdjacentHTML` is
+    usually materialized later and then gets the page's origin; the page can read that
+    source anyway, so no detail of the muted script's own code is exposed. A listener registered by a
+    muted listener, and a timer it sets, inherit its origin. Muted origins give the page and
+    the embedder only `Script error.` (empty filename, line and column 0, `error` null).
+    The dispatcher's origin never unmutes a listener. An unknown origin (no event loop, a
+    host-run setup script, a layout observer callback, a reaction to a `fetch` or
+    `XMLHttpRequest` completion) fails closed: muted for the page, the full message for the
+    embedder only. The microtask checkpoint (promise jobs, `queueMicrotask`, mutation
+    observer callbacks) runs with an unknown location, because a reaction can belong to any
+    script: a cross-origin script can attach one to a promise a page task settles. In a
+    muted task the checkpoint keeps the muted location instead. So listeners and timers
+    registered from a reaction, or after an `await`, are muted for the page. An exception
+    that comes out of the checkpoint itself (a promise job, `queueMicrotask` or a
+    `MutationObserver` callback) is reported with an unknown origin too, not the draining
+    task's: `Script error.` for the page, the full message for the embedder only (muted
+    for the embedder as well when the task is muted). The page's own microtask errors
+    therefore also show `Script error.` to the page. Custom element reactions that run before a
+    script (for elements the parser inserted) follow the same location rule, and what they throw
+    is reported to the embedder only. The `ErrorEvent` is dispatched by the bytecode driver, so its listeners
+    run under the same limits and deadline as any listener. While it is dispatched the
+    window is in error reporting mode, so an `error` listener or `onerror` that throws is
+    reported only to the embedder and cannot recurse; a failure of the error dispatch itself
+    (for example `MAX_DISPATCH_DEPTH`) never stops the outer dispatch. Known gap: a function
+    created by a muted script but registered by a page script takes the page's origin (the
+    page has to obtain the function and register it itself). Handler content attributes
     (`onclick="..."`) compile lazily through the intrinsic `Function` constructor, under the same
     source size and nesting caps, and only when the page's CSP allows inline script (otherwise
     one `ResourceBlocked` with `Destination::Script`). A listener that captures the detached node

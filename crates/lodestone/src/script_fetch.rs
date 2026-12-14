@@ -17,7 +17,7 @@ use std::{
 };
 
 use lode_dom::Document;
-use lode_js::dom::fetch::{Completion, Failure, FetchHost, Request};
+use lode_js::dom::fetch::{Completion, Failure, FetchHost, MAX_REQUEST_BODY_BYTES, Request};
 use lode_net::{CancelToken, Csp, Method, Origin, ReferrerPolicy, Url};
 
 use crate::{
@@ -140,6 +140,17 @@ fn method(name: &str) -> Result<Method, Failure> {
     })
 }
 
+/// Whether the request body is over [`MAX_REQUEST_BODY_BYTES`]. Bodies are bytes (string bodies
+/// as UTF-8, `FormData` bodies with file parts as encoded by
+/// [`lode_js::dom::fetch::encode_form_data`]); the host checks the cap itself, in `normalize` and
+/// again in `start`, so no binding can hand the transport a larger body.
+fn oversized(request: &Request) -> bool {
+    request
+        .body
+        .as_ref()
+        .is_some_and(|b| b.len() > MAX_REQUEST_BODY_BYTES)
+}
+
 impl FetchHost for ScriptFetch {
     fn abort(&self, id: u64) {
         if let Some(token) = self.pending.borrow_mut().remove(&id) {
@@ -158,6 +169,7 @@ impl FetchHost for ScriptFetch {
                 "include" | "same-origin" | "omit"
             )
             || (matches!(method, Method::Get | Method::Head) && request.body.is_some())
+            || oversized(request)
             || (request.mode == "no-cors" && !headers::safe_method(method))
         {
             return Err(Failure::Network);
@@ -175,6 +187,7 @@ impl FetchHost for ScriptFetch {
         let client = self.client.clone().ok_or(Failure::Network)?;
         let id = self.next_id.get();
         if id >= MAX_REQUESTS
+            || oversized(&request)
             || self.pending.borrow().len() + self.ready.borrow().len() >= MAX_IN_FLIGHT
             || !client.origin.same_origin(&Origin::of(source))
         {
@@ -207,5 +220,108 @@ impl FetchHost for ScriptFetch {
         self.pending.borrow_mut().insert(id, token);
         self.next_id.set(id + 1);
         Ok(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use lode_js::dom::fetch::{FormPart, encode_form_data};
+    use lode_net::MockFetcher;
+
+    use super::*;
+    use crate::net::{NetState, WorkerPool};
+
+    const PAGE: &str = "https://a.test/page";
+
+    fn host(mock: &Arc<MockFetcher>) -> ScriptFetch {
+        let net = NetState::new(Arc::new(WorkerPool::new()), Some(mock.clone()), None);
+        let page = Url::parse(PAGE).unwrap();
+        ScriptFetch::new(
+            &net.script_net(),
+            Origin::of(&page),
+            ReferrerPolicy::default(),
+        )
+    }
+
+    fn post(body: Vec<u8>, content_type: String) -> Request {
+        Request {
+            url: Url::parse("https://a.test/upload").unwrap(),
+            method: "post".into(),
+            headers: vec![("Content-Type".into(), content_type)],
+            body: Some(body),
+            mode: "cors".into(),
+            credentials: "same-origin".into(),
+        }
+    }
+
+    fn file(len: usize) -> FormPart {
+        FormPart::File {
+            name: "upload".into(),
+            filename: "data.bin".into(),
+            content_type: "application/x-test".into(),
+            bytes: (0..len).map(|i| i as u8).collect(),
+        }
+    }
+
+    #[test]
+    fn binary_form_bodies_reach_the_transport_unchanged() {
+        let mock = Arc::new(MockFetcher::new());
+        mock.respond("https://a.test/upload", 200, &[], b"ok");
+        let fetch = host(&mock);
+        let (body, ty) = encode_form_data(&[
+            FormPart::Text {
+                name: "note".into(),
+                value: "hi".into(),
+            },
+            file(300),
+        ])
+        .unwrap();
+        let mut request = post(body.clone(), ty.clone());
+        fetch.normalize(&mut request).unwrap();
+        let doc = lode_html::parse("");
+        let page = Url::parse(PAGE).unwrap();
+        let id = fetch.start(&doc, &page, request).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let done = loop {
+            if let Some(done) = fetch.next() {
+                break done;
+            }
+            assert!(Instant::now() < deadline, "no completion");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!(done.id, id);
+        assert_eq!(done.result.unwrap().body, b"ok");
+        let calls = mock.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].body.as_deref(), Some(&body[..]));
+        assert_eq!(calls[0].content_type.as_deref(), Some(ty.as_str()));
+    }
+
+    #[test]
+    fn oversized_encoded_bodies_are_refused_before_transport() {
+        let mock = Arc::new(MockFetcher::new());
+        mock.respond("https://a.test/upload", 200, &[], b"ok");
+        let fetch = host(&mock);
+        // Raw bytes under the cap whose encoding is over it: the encoder refuses.
+        assert_eq!(
+            encode_form_data(&[file(MAX_REQUEST_BODY_BYTES - 8)]),
+            Err(Failure::Network)
+        );
+        // A body over the cap handed to the host directly: refused by `normalize` and `start`.
+        let big = vec![0u8; MAX_REQUEST_BODY_BYTES + 1];
+        let mut request = post(big, "application/octet-stream".into());
+        assert_eq!(fetch.normalize(&mut request), Err(Failure::Network));
+        let doc = lode_html::parse("");
+        let page = Url::parse(PAGE).unwrap();
+        assert_eq!(
+            fetch.start(&doc, &page, request).err(),
+            Some(Failure::Network)
+        );
+        // Exactly at the cap is fine.
+        let mut request = post(vec![0u8; MAX_REQUEST_BODY_BYTES], "text/plain".into());
+        fetch.normalize(&mut request).unwrap();
+        assert!(mock.calls().is_empty(), "nothing reached the fetcher");
     }
 }

@@ -37,8 +37,18 @@
 //!
 //! - No shadow trees, no `composed` retargeting (`composedPath()` is the whole path), no
 //!   activation behaviour hooks (the host implements default actions), no `signal` option
-//!   for listener removal, no `uncaught exception -> window.onerror` (a throwing
-//!   listener is reported to the host and dispatch goes on).
+//!   for listener removal.
+//!
+//! # Listener exceptions
+//!
+//! A listener that throws is reported as HTML's "report an exception" says: a cancelable
+//! `ErrorEvent` is dispatched at `window` (and `window.onerror` called) right away, then dispatch
+//! goes on with the next listener. Unless a handler cancels it, the message also goes to the host
+//! ([`EventReports::errors`]). Which details the page and the host see depends on the listener's
+//! [`Origin`], the script location recorded when the listener was registered (see
+//! [`report_listener_exception`]). While such an `ErrorEvent` is being dispatched, the window is
+//! in "error reporting mode": an exception thrown by an `error` listener goes only to the host,
+//! so an `error` handler that throws cannot recurse.
 //! - A node's path stops at its tree root; `window` is added only below a document node and
 //!   not for `load`, as in the standard.
 //! - `isTrusted` is a getter on the prototype (not an unforgeable own property).
@@ -63,6 +73,7 @@ use super::event_types::{self, EventData, EventProtos};
 use super::interfaces::Interface;
 use super::{NodeWrapper, Shared, arg_string, illegal, read, type_error, wrap};
 use crate::Limits;
+use crate::event_loop::ScriptLocation;
 
 /// Most listeners one target holds; `addEventListener` and a first `on*` assignment past it throw
 /// `QuotaExceededError`.
@@ -96,6 +107,26 @@ pub(super) enum Recv {
     Obj(JsObject),
 }
 
+/// Where a listener (or event handler value) came from: the script location in effect when it
+/// was registered. `None` when no location was known (no event loop, a host-run setup script,
+/// observer callbacks): such a listener's errors are muted for the page (fail closed) and reported
+/// in full only to the host.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Trace, Finalize)]
+#[boa_gc(unsafe_empty_trace)]
+pub(super) struct Origin(pub Option<ScriptLocation>);
+
+impl Origin {
+    /// Whether the page may see the details of an error thrown by this listener.
+    fn page_may_see(&self) -> bool {
+        self.0.as_ref().is_some_and(|l| !l.muted)
+    }
+
+    /// Whether the host may see the message.
+    fn host_may_see(&self) -> bool {
+        self.0.as_ref().is_none_or(|l| !l.muted)
+    }
+}
+
 /// What a listener calls.
 #[derive(Clone, Trace, Finalize)]
 pub(super) enum Cb {
@@ -119,6 +150,8 @@ pub(super) struct Listener {
     /// Set when the listener was removed, so an in-flight dispatch skips it.
     #[unsafe_ignore_trace]
     pub removed: Rc<Cell<bool>>,
+    /// The script location at `addEventListener` (event handlers keep theirs with the value).
+    pub origin: Origin,
 }
 
 #[derive(Default, Trace, Finalize)]
@@ -171,6 +204,10 @@ struct Frame {
     current_target: JsValue,
     /// The last callback handed out was an event handler: its `false` result cancels.
     last_handler: bool,
+    /// The origin of the last callback handed out (its exceptions are reported with it).
+    origin: Origin,
+    /// The script location in effect when the dispatch began, restored at its end.
+    outer: Option<ScriptLocation>,
 }
 
 /// Event state of a context ([`Shared::events`]).
@@ -186,6 +223,12 @@ pub(super) struct EventsShared {
     global: JsObject,
     origin: Instant,
     last_live: Cell<usize>,
+    /// The event loop's location cell ([`crate::event_loop::CurrentLocation`]), if any.
+    location: Option<Rc<RefCell<Option<ScriptLocation>>>>,
+    /// HTML's "in error reporting mode" of the window.
+    reporting: Cell<bool>,
+    /// The host message of the listener exception whose `ErrorEvent` is being dispatched.
+    pending_report: RefCell<Option<String>>,
 }
 
 impl EventsShared {
@@ -203,7 +246,39 @@ impl EventsShared {
             global: ctx.global_object(),
             origin: Instant::now(),
             last_live: Cell::new(usize::MAX),
+            location: ctx
+                .get_data::<crate::event_loop::CurrentLocation>()
+                .map(|c| c.0.clone()),
+            reporting: Cell::new(false),
+            pending_report: RefCell::new(None),
         }
+    }
+
+    /// The script location in effect now (`None` without an event loop or outside a task).
+    pub(super) fn current_location(&self) -> Option<ScriptLocation> {
+        self.location
+            .as_ref()
+            .and_then(|c| c.try_borrow().ok().and_then(|l| l.clone()))
+    }
+
+    /// Replaces the script location in effect and returns the previous one.
+    fn swap_location(&self, new: Option<ScriptLocation>) -> Option<ScriptLocation> {
+        match &self.location {
+            Some(c) => c
+                .try_borrow_mut()
+                .map(|mut l| std::mem::replace(&mut *l, new))
+                .unwrap_or_default(),
+            None => None,
+        }
+    }
+
+    /// Enters HTML's "error reporting mode"; `false` if the window is in it already.
+    pub(super) fn enter_reporting(&self) -> bool {
+        !self.reporting.replace(true)
+    }
+
+    pub(super) fn leave_reporting(&self) {
+        self.reporting.set(false);
     }
 
     /// The listener map, for the handler module that creates entries itself.
@@ -277,6 +352,11 @@ impl EventsShared {
             Ok(mut f) => std::mem::take(&mut *f),
             Err(_) => return,
         };
+        if let Some(first) = frames.first() {
+            self.swap_location(first.outer.clone());
+        }
+        self.reporting.set(false);
+        self.pending_report.borrow_mut().take();
         for f in frames {
             if let Some(ev) = f.event.downcast_ref::<EventData>() {
                 ev.finish_dispatch();
@@ -550,6 +630,7 @@ fn add_event_listener(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> Js
             once,
             passive,
             removed: Rc::new(Cell::new(false)),
+            origin: Origin(shared.events.current_location()),
         },
     )?;
     Ok(JsValue::undefined())
@@ -622,7 +703,7 @@ fn construct_event_target(
 /// returned array holds `dispatchEvent` and the entry the host runs. `callBind` is the original
 /// `Function.prototype.bind` applied with `call`, captured here so that page script cannot
 /// replace it.
-const DRIVER: &str = r"(function (begin, step, end, report, takeHost) {
+const DRIVER: &str = r"(function (begin, step, end, report, reported, takeHost) {
   var callBind = Function.prototype.call.bind(Function.prototype.bind);
   function run(target, event) {
     begin(target, event);
@@ -646,7 +727,13 @@ const DRIVER: &str = r"(function (begin, step, end, report, takeHost) {
           r = callBind(f, s[1])(event);
         }
       } catch (e) {
-        report(e);
+        // The ErrorEvent of the exception, dispatched here so its listeners run in bytecode.
+        var p = report(e, event);
+        if (p !== undefined) {
+          var ok = true;
+          try { ok = run(p[0], p[1]); } catch (_) {}
+          reported(ok);
+        }
       }
     }
     return end(event);
@@ -681,6 +768,7 @@ fn build_driver(ctx: &mut Context) -> JsResult<(JsObject, JsObject)> {
         native_fn(ctx, native_step),
         native_fn(ctx, native_end),
         native_fn(ctx, native_report),
+        native_fn(ctx, native_reported),
         native_fn(ctx, native_take_host),
     ];
     let pair = maker.call(&JsValue::undefined(), &args, ctx)?;
@@ -841,6 +929,8 @@ fn native_begin(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
         cur: None,
         current_target: JsValue::null(),
         last_handler: false,
+        origin: Origin::default(),
+        outer: shared.events.current_location(),
     });
     Ok(JsValue::undefined())
 }
@@ -852,6 +942,7 @@ fn native_end(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
     let Some(frame) = frame else {
         return Ok(JsValue::from(true));
     };
+    shared.events.swap_location(frame.outer.clone());
     let ev = frame
         .event
         .downcast_ref::<EventData>()
@@ -861,17 +952,105 @@ fn native_end(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
     Ok(JsValue::from(!canceled))
 }
 
-/// Queues the exception of a listener for the host.
+/// Reports the exception a listener of `event` threw (`report(e, event)` in the driver).
 fn native_report(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let shared = shared_of(ctx)?;
     let thrown = args.first().cloned().unwrap_or_default();
-    let message = match crate::convert_error(BoaError::from_opaque(thrown)) {
-        crate::JsError::Thrown(m) => m,
+    // The frame of this event, not the top one: a nested dispatch whose `step` threw leaves its
+    // frame on the stack until the evaluation ends.
+    let origin = args
+        .get(1)
+        .and_then(JsValue::as_object)
+        .and_then(|event| {
+            shared
+                .events
+                .frames
+                .borrow()
+                .iter()
+                .rev()
+                .find(|f| JsObject::equals(&f.event, &event))
+                .map(|f| f.origin.clone())
+        })
+        .unwrap_or_default();
+    report_listener_exception(&shared, ctx, thrown, &origin)
+}
+
+/// HTML "report an exception" for an exception a listener (or an event handler) threw.
+///
+/// - Origin known and not muted: the `ErrorEvent` has the message, the listener's script URL,
+///   the position when Boa gives one, and the thrown value itself; the host gets the message.
+/// - Origin muted (a cross-origin script loaded without CORS registered the listener):
+///   `Script error.`, an empty filename, line and column 0 and `error` null, for the page and
+///   for the host.
+/// - Origin unknown: muted for the page, the full message for the host.
+///
+/// Returns `[window, errorEvent]` for the driver to dispatch (in bytecode, under the deadline
+/// like any listener), then the driver calls `reported(notCanceled)`; or `undefined` when there
+/// is nothing to dispatch and the message went to the host already. While the `ErrorEvent` is
+/// dispatched the window is in error reporting mode: a nested report goes only to the host.
+pub(super) fn report_listener_exception(
+    shared: &Rc<Shared>,
+    ctx: &mut Context,
+    thrown: JsValue,
+    origin: &Origin,
+) -> JsResult<JsValue> {
+    let error = crate::convert_error(BoaError::from_opaque(thrown.clone()));
+    let message = match &error {
+        crate::JsError::Thrown(m) => m.clone(),
         other => other.to_string(),
     };
-    shared.events.report_error(message);
+    let host_message = if origin.host_may_see() {
+        message
+    } else {
+        MUTED_MESSAGE.to_owned()
+    };
+    if !shared.events.enter_reporting() {
+        shared.events.report_error(host_message);
+        return Ok(JsValue::undefined());
+    }
+    let info = if origin.page_may_see() {
+        let filename = origin.0.as_ref().map(|l| &*l.filename).unwrap_or_default();
+        event_types::thrown_info(&error, filename, thrown)
+    } else {
+        event_types::muted_info()
+    };
+    let event = event_types::HostEvent {
+        kind: event_types::HostEventKind::Error,
+        ..event_types::HostEvent::new("error", false, true)
+    };
+    ctx.insert_data(info);
+    let prepared = prepare_host(shared, ctx, HostTarget::Window, &event);
+    ctx.remove_data::<event_types::Thrown>();
+    let pending = shared.events.pending_host.borrow_mut().take();
+    match (prepared, pending) {
+        (Ok(true), Some((target, event))) => {
+            *shared.events.pending_report.borrow_mut() = Some(host_message);
+            Ok(JsArray::from_iter([target.into(), event.into()], ctx).into())
+        }
+        _ => {
+            shared.events.leave_reporting();
+            shared.events.report_error(host_message);
+            Ok(JsValue::undefined())
+        }
+    }
+}
+
+/// `reported(notCanceled)` in the driver: the `ErrorEvent` of a listener exception was
+/// dispatched. Leaves error reporting mode and gives the host the message unless a handler
+/// canceled the event.
+fn native_reported(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let shared = shared_of(ctx)?;
+    let not_canceled = args.first().and_then(JsValue::as_boolean).unwrap_or(true);
+    let message = shared.events.pending_report.borrow_mut().take();
+    shared.events.leave_reporting();
+    if let Some(m) = message.filter(|_| not_canceled) {
+        shared.events.report_error(m);
+    }
     Ok(JsValue::undefined())
 }
+
+/// The message of a muted error report.
+pub(super) const MUTED_MESSAGE: &str = "Script error.";
 
 fn native_take_host(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let shared = shared_of(ctx)?;
@@ -904,6 +1083,10 @@ fn native_step(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
         return Ok(JsValue::undefined());
     };
     let out = step_frame(&shared, ctx, &mut frame, &prev);
+    if out.is_err() {
+        // `end` will not run: the caller goes on under its own location, not the listener's.
+        shared.events.swap_location(frame.outer.clone());
+    }
     shared.events.frames.borrow_mut().push(frame);
     out
 }
@@ -939,11 +1122,13 @@ fn step_frame(
             {
                 remove_listener(shared, cur, &l.removed);
             }
+            f.origin = l.origin.clone();
             let (callback, this, kind): (JsObject, JsValue, i32) = match &l.cb {
                 Cb::Func(c) => (c.clone(), f.current_target.clone(), 0),
                 Cb::Object(o) => (o.clone(), o.clone().into(), 1),
                 Cb::Handler(cell) => match event_handlers::resolve(shared, ctx, cell)? {
                     Some(c) => {
+                        f.origin = event_handlers::origin(cell);
                         f.last_handler = true;
                         let special = matches!(f.cur, Some(Recv::Key(Tk::Window)))
                             && ev.st.borrow().kind == event_types::Kind::Error
@@ -954,6 +1139,9 @@ fn step_frame(
                 },
             };
             ev.st.borrow_mut().in_passive = l.passive;
+            // The listener runs with its own location: the timers and listeners it registers
+            // inherit it, as its errors do.
+            shared.events.swap_location(f.origin.0.clone());
             return Ok(
                 JsArray::from_iter([callback.into(), this, JsValue::from(kind)], ctx).into(),
             );

@@ -302,7 +302,24 @@ dispatch a cancelable `ErrorEvent` at the window. `window.onerror` receives the 
 filename, line, column and thrown value. Returning true suppresses the embedder report.
 Muted errors expose only "Script error.", an empty filename, zero coordinates and null.
 Coordinates refer to the script source and default to zero when Boa supplies no position.
-Exceptions thrown by DOM listeners still use the separate listener reporting channel.
+Exceptions thrown by DOM listeners and event handlers are reported the same way, right
+away, and dispatch goes on with the next listener. Their filename and muted flag come
+from the listener's origin: the script location in effect when it was registered with
+`addEventListener` or assigned to an `on*` property (a content attribute has the
+document's URL, muted only if a muted script set it with `setAttribute` or its handler was
+first created while one ran; markup a muted script inserted with `innerHTML` is usually
+materialized later with the page's origin, and the page can read that source anyway). A listener whose origin is unknown
+is muted for the page and reported in full only to the embedder. An `error` listener or
+`onerror` that throws while the `ErrorEvent` is dispatched is reported only to the
+embedder (HTML's error reporting mode), so it cannot recurse. Promise jobs and observer
+callbacks run with an unknown location (a muted task keeps its muted one), as do the
+layout observers delivered after layout and fetch completions: a reaction can belong to
+any script, so listeners registered from one are muted for the page. An exception
+that comes out of the checkpoint (a promise job or an observer callback) is reported
+with an unknown origin as well: `Script error.` for the page, the full message for the
+embedder unless the task is muted. Not yet covered: a
+function created by a muted script but registered by a same-origin one takes the
+registering script's origin.
 
 ### Timers and the frame loop (`View::pump`)
 
@@ -479,7 +496,10 @@ the active page's origin and uses its current URL, including same-document URL c
 
 `fetch(urlOrRequest, init)` returns a promise. `Request` accepts a URL or another request,
 method, mode, credentials, headers, an abort signal and a string, `URLSearchParams`
-or `FormData` body. Multipart encoding supports text fields.
+or `FormData` body. Multipart encoding in the bindings supports text fields. The core
+entry for binary file parts is `lode_js::dom::fetch::encode_form_data` (bounded on the
+encoded size; no JS `Blob`/`File` uses it yet), and the script Fetch host refuses any
+request body over 1 MiB before transport.
 The supported methods are GET, HEAD, POST, PUT, PATCH and DELETE. Headers are ASCII and
 the host reserves credential and protocol fields. `Headers` accepts records and pairs,
 sorts and combines names for iteration, and makes received headers immutable.

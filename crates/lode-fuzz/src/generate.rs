@@ -1883,6 +1883,31 @@ pub fn relayout_doc(rng: &mut Rng, langs: &[&str], greek: bool) -> String {
     s
 }
 
+/// In a `mixed` container, sometimes, inline content between its blocks (which box generation
+/// wraps in an anonymous block): text, and an inline element, with generated content at times.
+fn relayout_mixed_run(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool, mixed: bool) {
+    if !mixed || !rng.chance(50) {
+        return;
+    }
+    s.push_str(&relayout_text(rng, greek));
+    if rng.chance(50) {
+        s.push(' ');
+        let tag = *rng.pick(&["span", "em", "b"]);
+        if rng.chance(30) {
+            // `::before` or `::after` strings from the sheet.
+            s.push('<');
+            s.push_str(tag);
+            s.push_str(rng.pick(&[" class=bef>", " class=aft>", " class=\"bef aft\">"]));
+        } else {
+            relayout_open(rng, s, tag, langs);
+        }
+        s.push_str(&relayout_text(rng, greek));
+        s.push_str("</");
+        s.push_str(tag);
+        s.push_str("> ");
+    }
+}
+
 fn relayout_block(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool, depth: u32) {
     match rng.below(if depth == 0 { 4 } else { 12 }) {
         // Plain text paragraphs, the common case and what the cache reuses.
@@ -1913,15 +1938,43 @@ fn relayout_block(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool, de
                     relayout_open(rng, s, "br", langs);
                 }
                 s.push_str(&relayout_text(rng, greek));
+                if rng.chance(30) {
+                    // Atomic inlines: an image of a known size (never loaded) and an
+                    // `inline-block` of text.
+                    s.push(' ');
+                    if rng.chance(50) {
+                        s.push_str(rng.pick(&[
+                            "<img width=12 height=9>",
+                            "<img width=30 height=14 class=va>",
+                            "<img width=7 height=21 class=op>",
+                        ]));
+                    } else {
+                        let (open, close) = *rng.pick(&[
+                            ("<span class=ib>", "</span>"),
+                            ("<b class=\"ib bdr\">", "</b>"),
+                            ("<span class=\"ib pad\">", "</span>"),
+                            ("<em style=\"display:inline-block\">", "</em>"),
+                        ]);
+                        s.push_str(open);
+                        s.push_str(&relayout_text(rng, greek));
+                        s.push_str(close);
+                    }
+                    s.push_str(&relayout_text(rng, greek));
+                }
             }
             s.push_str("</p>");
         }
         4..=5 => {
             let tag = *rng.pick(&["section", "div", "article", "div"]);
             relayout_open(rng, s, tag, langs);
+            // Some containers mix inline content with their blocks (the others are what the
+            // layout cache reuses whole).
+            let mixed = rng.chance(25);
             for _ in 0..1 + rng.below(4) {
+                relayout_mixed_run(rng, s, langs, greek, mixed);
                 relayout_block(rng, s, langs, greek, depth - 1);
             }
+            relayout_mixed_run(rng, s, langs, greek, mixed);
             s.push_str("</");
             s.push_str(tag);
             s.push('>');

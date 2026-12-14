@@ -401,7 +401,9 @@ the function `measured_relayout`, so a profiler can select it
 every paragraph and an empty `div` in every section.
 `measure_one_edit_in_a_mixed_inline_page` (same flags) makes the same edits in a page whose
 paragraphs hold a link, emphasis, strong text and `code` with a background, as article text
-does.
+does. `measure_one_edit_in_a_page_with_anonymous_blocks` (same flags) puts each section's
+paragraphs in a `div` with text and an inline element between them (anonymous blocks), and
+gives two of every three paragraphs a `::before` or `::after` of a string from a style rule.
 
 ### Resize timings
 
@@ -989,6 +991,183 @@ whose border paints a fragment); its documents are far from the fragment budget,
 unit test above reaches. The 21 demo pages and the hello fixture
 (44 PNGs, `--png` and `--full-page --png`) render byte-identically to base e534461;
 `lode-fuzz relayout --iterations 3000` passes with 0 failures for seeds 1, 2, 3, 7 and 11.
+
+**Line breaks and atomic inlines in text blocks laid out in place (2026-12-14).** A text block
+laid out in place in a reused container may now also hold `<br>` and atomic inlines. A line
+break is keyed as a bare item in sequence: box generation makes one for a `<br>` with
+`display: inline` and nothing of the element enters the layout, so a break that moves, appears
+or goes away changes the item sequence (or a block's item count). Atomic inlines are accepted
+when they are an element's box (not generated content) without out-of-flow boxes, a first line,
+a relative inline offset, a size keyword, scrolling, columns or clamping, and are either an
+image (replaced content without a control mark; form controls and frames stay refused) or an
+`inline-block` whose content is no item, or text, inline boxes and line breaks (an atomic inline
+or a block inside it is refused). The key of an atomic inline holds its element, its box style
+(compared by value: the box takes the element's style, with the opacity of the inline elements
+around it), whether lines may wrap before and after it (from the `white-space` of the element
+around it, not its own style), its replaced content (image identity, density) and its item
+count; the keys of its own items follow it in the entry's flat list, so the item cap, the text
+cap and `forget` see them. Its line width and containing block are the text block's, which the
+container key fixes. Layout only copies the tree-order key into the atomic box, as into block
+boxes, so a hit copies the current keys into the stored atomic boxes on the lines (copying the
+lines once when one moved, then sharing them again); an entry is stored only when the atomic
+boxes on the lines pair one for one, in order, with the atomic items. The shrink-to-fit width of
+an `inline-block` reads and fills the pass's intrinsic size memo, which has no budget and only
+saves work, so skipping it on a hit changes nothing a later read gets. Memory: the atomic boxes
+and their lines are charged five times, like the lines that hold them, their styles once per
+allocation, and the pixels of each image the entry holds once (8 bytes a pixel: the decoded
+pixels and the copy as stored in the file that a decoded image may keep), because the entry may
+be the last holder of an image the page has replaced; an entry over the 32 MiB cap is not
+stored. Anonymous blocks holding inline content (text next to block siblings, the parts of an
+inline element around a block) are now text blocks laid out in place too, with the box
+conditions of a text block but for the element and the `display` (a table wrapper or a block
+with out-of-flow boxes, a first line or a float beside it is refused). Their style is inherited
+from the parent's, a new allocation with every box tree, so the walk compares it by value as it
+does every box style. Full layouts do not change. Still refused: generated text, emphasis marks,
+text shadows, floats, inline-blocks holding blocks or atomic inlines, form controls with
+generated text or marks, and an inline element with a box of its own split around a block.
+Same callgrind command (`LODE_MEASURE_PASSES=4`, the 12 measured passes), base 8631bc3 (the
+previous code with the new measurement): `measure_one_edit_in_a_page_with_breaks_and_atomic_inlines`
+(new: every paragraph holds a `<br>`, an `<img width=16 height=16>` and an `inline-block` with
+padding and a border) 1 578.4 to 312.2 million instructions (minus 80.2 percent; blocks laid out
+over the 4 measured passes of each case 10 008 to 108, 10 002 to 102 for insert/remove; of what
+is left, with the anonymous blocks below, box generation (`build_root`, which does not keep
+blocks with atomic inlines yet) is 108.0 million, the rest of layout 132.0 million and the
+display list 47.6 million);
+`measure_one_edit_in_a_nested_page` 55.48 to 55.53 million,
+`measure_one_edit_in_a_page_with_inline_elements` 128.88 to 128.45 million and
+`measure_one_edit_in_a_mixed_inline_page` 199.54 to 198.34 million, unchanged within the noise
+(two runs of one binary differed by up to 0.16 percent). With the anonymous blocks as well
+(none of these pages has one): 312.24, 55.63, 128.60 and 198.39 million.
+`lode-layout/src/tests/block_reuse.rs`: `text_blocks_with_line_breaks_are_reused_in_place`
+(a break moved after a text, into an `em`, doubled, removed, put between texts, the texts around
+it changed, a break that is a block), `text_blocks_with_atomic_inlines_are_reused_in_place`
+(an image's width and height, the opacity of the element around it, its wrapping, an
+`inline-block`'s padding, `vertical-align` and text; refused: an image moved into the
+`inline-block`, a block in the `inline-block`, a scrolling `inline-block`, an image that is a
+block), `atomic_inline_keys_hold_whether_lines_wrap_around_them` (a `nowrap` paragraph whose
+wide image may go to the next line only when the span around it wraps),
+`atomic_inline_keys_hold_the_image_and_entries_charge_its_pixels` (an image that loads, another
+image of another size, a new image of the same size, the same image at another density; a
+2100 x 2100 image is over the cap, so its section is laid out on every pass) and
+`reused_atomic_inlines_take_their_new_tree_order` (an element inserted before a reused section
+and removed again), `atomic_inline_keys_hold_the_element` (two images of equal styles trade
+places) and `anonymous_blocks_are_reused_in_place` (loose text before and after a block, an
+inline element split around a block: their texts and its style change; refused: the split
+element with a box of its own, a float before the loose text). Every pass is compared with an uncached layout. Mutations (`cargo test -p lode-layout
+--lib block_reuse`): removing the patch of the atomic boxes' tree-order keys, the element key,
+the `wrap` key, the replaced-content key or the image charge makes a test fail. Kept as guards
+(no test fails without them): the atomic inline's item count (the flat keys of its items follow
+it, so a different count shifts the keys after it) and the refusal of control marks (no test has
+a checkbox, radio button or other marked control in a reused container; the replaced-content
+key holds the mark, so a changed state would miss anyway). Form controls reach layout only
+through their box: a text field, `select` or `textarea` holds generated text (refused), a
+checkbox or radio button is a replaced box with a mark (refused), and a `<button>` with DOM
+text is a plain `inline-block` (accepted: block, inline and intrinsic layout read no attribute
+or form state). `containers_with_breaks_and_atomic_inlines_are_reused_whole`
+(`lodestone/src/incremental_layout.rs`) runs the new page's markup in four sections through the
+real cascade, makes the text edits of the measurement (sections reused per pass: 3, 3, 1, 3, 3,
+3), then seven edits in another section (an image's `width` and `height` attributes, a class
+that widens an `inline-block`, its text, a break moved after the image, a break removed from the
+`inline-block`, a new break) and checks layout and display list against a full layout after
+each, and that the three other sections are reused on the pass after; removing the atomic style
+key makes it fail. `containers_with_anonymous_blocks_are_reused_whole` does the same for
+sections with loose text next to a paragraph and an `em` split around a block (edits of the
+loose text, of the block's text and of the `em`'s class). The relayout fuzz documents now put an image of a known size (never loaded)
+or an `inline-block` of text in some paragraphs with inline formatting, and its edits pick `img`
+elements, set `width` and `height` attributes and apply a fixed size or an `inline-block` with
+padding and a border through `style`. `lode-fuzz relayout --iterations 2000` passes with 0
+failures for seeds 1, 2, 3, 7 and 11 (run with the new generator, before and after the
+anonymous blocks; its documents have loose text next to blocks through `display: contents`
+wrappers and `.il` paragraphs, and inline elements split by `.blk` blocks; the fuzz does not count
+how many reused containers held atomic inlines). Risk: an entry charges the pixels of each image
+it holds, and a container nested in another reused container is charged again, against the one
+32 MiB cap that text block entries share; a page of large loaded images (a 1200 x 800 photo is
+7.7 MB) under two levels of containers can fill the cap, after which new text block entries
+are not stored, where before such containers cost nothing (`block_cache::image_bytes`,
+`lines_bytes`). Refusing atomic inlines whose image is above a size threshold would be tighter.
+
+**Kept inline-blocks, anonymous blocks and generated strings (2026-12-14).** `lode_layout::box_reuse`
+now also keeps three more shapes, each checked against the DOM when box generation takes it.
+An `inline-block` in a kept block's inline content: an HTML element with `display:
+inline-block` whose atomic item has the `wrap` of its parent's style and whose box has the
+element's style allocation (the opacity of the inline elements around it is 1, so box
+generation writes none); its box is then checked as a kept block of its own with its whole
+subtree, and its intrinsic sizes (memoised by the last layout) are dropped. Its box is kept only
+with its block, never as an entry of its own. An HTML `img` (`display: inline` or
+`inline-block`, no counter properties) in a kept block's inline content is generated again in
+place of its kept atomic item (its box reads the image map and `alt`, which the walk does not
+prove unchanged), so the block around it is still kept; form controls are not kept. Anonymous blocks in a kept container: the container's children are walked run by
+run; a run of inline content between block children must match the kept anonymous block's items
+as an inline block's items are matched, must still not be blank (text changes keep the node, and
+a blank run gets no anonymous block), and the anonymous block's style must equal by value the
+one made from the container's style (it has no provenance to check); a run without an anonymous
+block must still be only collapsible white space. A block child inside an inline element
+(block-in-inline) is not part of a run, so such a container is generated again (the block's own
+box is still taken). Generated content: the `::before` and `::after` of a kept block of inline
+content and of its inline elements, when `display: inline`, without an inline box, counter
+properties or first-line style, and with `content` of strings only; the walk checks the text
+item's element, its style's derivation from the pseudo-element's style allocation, its opacity
+and its text. Content with `counter()`, quotes or `attr()` is never kept, nor is a container with
+`::before` or `::after`, nor list markers. The debug-build comparison with a box generated again
+now also compares atomic items (`wrap`, no memoised sizes, the box recursively) and anonymous
+blocks. Same callgrind command (`LODE_MEASURE_PASSES=4`, the 12 measured passes), base 75bbed5
+(which adds the new measurement page to 30d35a9):
+
+| Measurement | total, before | after | `build_root`, before | after |
+|---|---|---|---|---|
+| `measure_one_edit_in_a_nested_page` | 55.51M | 56.77M | 7.77M | 9.15M |
+| `measure_one_edit_in_a_page_with_inline_elements` | 128.88M | 130.85M | 23.30M | 25.41M |
+| `measure_one_edit_in_a_mixed_inline_page` | 199.51M | 201.85M | 38.58M | 41.35M |
+| `measure_one_edit_in_a_page_with_anonymous_blocks` | 819.45M | 744.84M | 92.86M | 50.65M |
+
+The first three pages have none of the new shapes; their totals rise 1.2 to 2.3 percent (the
+walk of inline content is now a function of its own that also stops at block children, and
+every block and inline element looks up its `::before` and `::after`; looking them up inline
+and calling out only for one that exists took the nested page from 57.09M to 56.32M before
+the image check added 0.45M). On the new page (minus 9.1 percent) box generation costs 45
+percent less. A line-level profile of the nested page (lode-layout built with line tables)
+showed that the `::before` and `::after` lookups are not the added cost: the walk makes as many
+as the checks it replaced (`plain_block` and `plain_inline` looked both up for every element),
+so a flag on kept entries could not skip them exactly. The cost was the call of the run walk
+(about 35 instructions per block for moving arguments and registers) and of the blank-run walk
+(once per block child of a container). Both are now `#[inline(always)]`. Same command, after
+that change (base 75bbed5 as above):
+
+| Measurement | total | change from base | `build_root` |
+|---|---|---|---|
+| `measure_one_edit_in_a_nested_page` | 56.14M | plus 1.1 percent | 8.55M |
+| `measure_one_edit_in_a_page_with_inline_elements` | 130.82M | plus 1.5 percent | 25.44M |
+| `measure_one_edit_in_a_mixed_inline_page` | 202.82M | plus 1.7 percent | 42.09M |
+| `measure_one_edit_in_a_page_with_anonymous_blocks` | 742.54M | minus 9.4 percent | 48.53M |
+
+Inlining wins back 0.6 million on the nested page and 2.1 million in box generation on the new
+page; the pages with inline elements do not gain (the mixed page's `build_root` rises 0.7
+million), as their walk is dominated by the per-element checks of inline elements, which the
+calls did not dominate. The new page is still dominated by layout (4412
+blocks laid out over the 12 passes), since the block cache does not reuse anonymous blocks or
+generated text. `lode-layout/src/tests/box_reuse.rs` checks reuse counts and refusals: an
+inline-block with text, an inline element and a block (text edits reused; a new style for a
+descendant block or inline, an element with text added to a descendant, a descendant moved out
+or removed, `display: inline`, opacity around it); a container with two anonymous blocks (text
+edits reused; an inline moved into a block, a block moved into an inline, an inline moved from
+one run to the other, a block moved to the end, a run made blank, a blank run made non-blank, the
+last block removed, every block removed, an inline made a block); generated strings on a block
+and an inline element (reused; refused for a changed string, a new `::after`, a counter property
+on the pseudo-element, `display: block`, an inline box); and generated content with `counter()`
+and `attr()`, never kept, with the counter changed before it; images (`inline` and
+`inline-block`, reused around a new style of the image; refused for an image removed, added or
+moved, `display: block` and a counter property). `lode-fuzz relayout` containers
+now sometimes hold text and an inline element between their blocks (`relayout_mixed_run`); its
+sheet already gives `::before` and `::after` strings, quotes, counters and `attr()` through
+classes, and its edits change classes, text, insert inline and block elements into containers
+and move elements. A quarter of its containers mix inline content with their blocks, and the
+inline element of such a run sometimes has the `bef` or `aft` class; with temporary markers, 100
+debug iterations of seed 1 took 193 kept anonymous blocks, 304 kept inline-blocks and 85 kept
+generated strings (each then compared with a box generated again). The mixed containers lowered
+the containers the layout cache reuses whole in the 40 documents of
+`relayout_exercises_the_layout_cache` from 9 to 4 (its threshold is more than 5), so the test
+now runs 80 documents with the same thresholds (25 containers, 688 text blocks). `lode-fuzz relayout --iterations 2000` passes for seeds 1, 2, 3, 7 and 11,
+and with debug assertions (the box comparison on) 300 iterations for the same seeds.
 
 ## Commands
 

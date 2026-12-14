@@ -732,9 +732,10 @@ fn text_blocks_with_inline_elements_and_empty_blocks_are_reused_in_place() {
     assert_eq!(twice(&mut d, &cache, other), [0, 0]);
     d.styles.set(em, inline());
     assert_eq!(twice(&mut d, &cache, other), [0, 1]);
-    // A text directly in the section, next to its blocks (an anonymous block): not reused.
+    // A text directly in the section, next to its blocks: an anonymous block, laid out in place
+    // (see `anonymous_blocks_are_reused_in_place`).
     let loose = d.text(section, "loose text");
-    assert_eq!(twice(&mut d, &cache, other), [0, 0]);
+    assert_eq!(twice(&mut d, &cache, other), [0, 1]);
     d.doc.detach(loose);
     assert_eq!(twice(&mut d, &cache, other), [0, 1]);
     let _ = p1;
@@ -893,8 +894,9 @@ fn text_blocks_with_inline_boxes_are_reused_in_place() {
     );
     assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
     // A box whose style holds a list an entry does not keep (the text item inside is refused
-    // for the style it is derived from; see the next test for an empty box), then an atomic
-    // inline and a line break: the section is laid out on every pass.
+    // for the style it is derived from; see the next test for an empty box): the section is laid
+    // out on every pass. Then an empty `inline-block` and a line break, which are reused (see
+    // `text_blocks_with_atomic_inlines_are_reused_in_place`).
     d.styles.set(
         code,
         ComputedStyle {
@@ -916,11 +918,11 @@ fn text_blocks_with_inline_boxes_are_reused_in_place() {
             ..inline()
         },
     );
-    assert_eq!(twice(&mut d, &cache, other_text), [0, 0]);
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
     d.doc.detach(atomic);
     assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
     let br = d.el(p, "br", inline());
-    assert_eq!(twice(&mut d, &cache, other_text), [0, 0]);
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
     d.doc.detach(br);
     assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
     let _ = section;
@@ -1043,4 +1045,374 @@ fn reused_inline_boxes_take_the_fragment_budget_of_a_fresh_layout() {
     }
     assert_eq!(fragments(&d), [2, 2]);
     assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+}
+
+// ---- Text blocks with line breaks and atomic inlines ----
+
+#[test]
+fn text_blocks_with_line_breaks_are_reused_in_place() {
+    // `body > (section > p > (text, br, text, em > text), p)`.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let section = d.el(body, "section", block());
+    let p = d.el(section, "p", block());
+    let first = d.text(p, "first line");
+    let br = d.el(p, "br", inline());
+    let second = d.text(p, "second line ");
+    let em = d.el(p, "em", inline());
+    let third = d.text(em, "and more");
+    let other = d.el(body, "p", block());
+    let other_text = d.text(other, "other");
+    let cache = LayoutCache::with_block_reuse();
+    containers_reused(&d, &cache, 200.);
+    assert_eq!(super::get(&uncached_at(&d, 200.), p).lines.len(), 2);
+    assert_eq!(twice(&mut d, &cache, other_text), [1, 1]);
+    // The break moves to after the second text: the same texts in the same order.
+    d.doc.insert_before(p, br, Some(em)).unwrap();
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    // Into the `em`, after its text: the same items in the same order but for the break.
+    d.doc.append_child(em, br).unwrap();
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    // Two breaks in a row, then none.
+    let br2 = d.el(p, "br", inline());
+    d.doc.insert_before(p, br2, Some(second)).unwrap();
+    d.doc.insert_before(p, br, Some(second)).unwrap();
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    d.doc.detach(br);
+    d.doc.detach(br2);
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    // A break between texts that were one item apart: the item count of the block changes.
+    d.doc.insert_before(p, br, Some(second)).unwrap();
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    // The texts around it change.
+    d.doc.set_text(first, "first");
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    d.doc
+        .set_text(third, "and much more text to wrap onto another line");
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    // A break that is a block: anonymous blocks around it, laid out in place too.
+    d.styles.set(br, block());
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    d.styles.set(br, inline());
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    let _ = section;
+}
+
+fn image(width: f32, height: f32) -> ComputedStyle {
+    ComputedStyle {
+        width: LPA::Px(width),
+        height: LPA::Px(height),
+        ..inline()
+    }
+}
+
+fn inline_block(padding: f32) -> ComputedStyle {
+    ComputedStyle {
+        display: Display::InlineBlock,
+        padding: lode_css::Edges::all(LP::Px(padding)),
+        border_width: lode_css::Edges::all(1.),
+        border_style: lode_css::Edges::all(lode_css::BorderStyle::Solid),
+        ..inline()
+    }
+}
+
+/// The atomic inlines on the lines of `node` in `t`.
+fn atomics(t: &crate::LayoutTree, node: lode_dom::NodeId) -> usize {
+    super::get(t, node)
+        .lines
+        .iter()
+        .map(|l| l.atomics.len())
+        .sum()
+}
+
+#[test]
+fn text_blocks_with_atomic_inlines_are_reused_in_place() {
+    // `body > (section > p > (text, span > img, text, b(inline-block) > (text, br, text), text),
+    // p)`: an image of a known size (never loaded) and an `inline-block` holding a break.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let section = d.el(body, "section", block());
+    let p = d.el(section, "p", block());
+    d.text(p, "an icon ");
+    let around = d.el(p, "span", inline());
+    let img = d.el(around, "img", image(12., 9.));
+    d.text(p, " and a tag ");
+    let tag = d.el(p, "b", inline_block(2.));
+    let tag_text = d.text(tag, "tag");
+    d.el(tag, "br", inline());
+    d.text(tag, "text");
+    d.text(p, " to wrap a couple of lines at this width.");
+    let other = d.el(body, "p", block());
+    let other_text = d.text(other, "other");
+    let cache = LayoutCache::with_block_reuse();
+    containers_reused(&d, &cache, 200.);
+    assert_eq!(atomics(&uncached_at(&d, 200.), p), 2);
+    assert_eq!(twice(&mut d, &cache, other_text), [1, 1]);
+    // The size of the image.
+    d.styles.set(img, image(30., 9.));
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    d.styles.set(img, image(30., 25.));
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    // Its opacity, which a box takes from the inline elements around it.
+    d.styles.set(
+        around,
+        ComputedStyle {
+            opacity: 0.5,
+            ..inline()
+        },
+    );
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    // Whether a line may wrap around it, which the element around it decides (see also
+    // `atomic_inline_keys_hold_whether_lines_wrap_around_them`).
+    d.styles.set(
+        around,
+        ComputedStyle {
+            text_wrap_mode: lode_css::TextWrapMode::Nowrap,
+            ..inline()
+        },
+    );
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    // The style of the `inline-block`, and the text inside it.
+    d.styles.set(tag, inline_block(4.));
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    d.styles.set(
+        tag,
+        ComputedStyle {
+            vertical_align: lode_css::VerticalAlign::Middle,
+            ..inline_block(4.)
+        },
+    );
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    d.doc.set_text(tag_text, "a longer tag");
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    // The image moves into the `inline-block`: an atomic inline inside an atomic inline is not
+    // reused.
+    d.doc.insert_before(tag, img, Some(tag_text)).unwrap();
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 0]);
+    d.doc.append_child(around, img).unwrap();
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    // A block inside the `inline-block`: not reused.
+    let inner = d.el(tag, "div", block());
+    d.text(inner, "inner block");
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 0]);
+    d.doc.detach(inner);
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    // A scrolling `inline-block`: not reused.
+    d.styles.set(
+        tag,
+        ComputedStyle {
+            overflow_x: lode_css::Overflow::Hidden,
+            overflow_y: lode_css::Overflow::Hidden,
+            ..inline_block(4.)
+        },
+    );
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 0]);
+    d.styles.set(tag, inline_block(4.));
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    // The image becomes a block: the paragraph is split into anonymous blocks, not reused.
+    d.styles.set(
+        img,
+        ComputedStyle {
+            display: Display::Block,
+            ..image(30., 25.)
+        },
+    );
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 0]);
+    d.styles.set(img, image(30., 25.));
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+}
+
+#[test]
+fn reused_atomic_inlines_take_their_new_tree_order() {
+    // An element inserted before the section moves the tree-order key of every box after it,
+    // the atomic inlines on the reused lines too (`containers_reused` compares them).
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let first = d.el(body, "p", block());
+    d.text(first, "first");
+    let section = d.el(body, "section", block());
+    let p = d.el(section, "p", block());
+    d.text(p, "an icon ");
+    d.el(p, "img", image(12., 9.));
+    let tag = d.el(p, "span", inline_block(1.));
+    d.text(tag, "tag");
+    let cache = LayoutCache::with_block_reuse();
+    assert_eq!(containers_reused(&d, &cache, 200.), 0);
+    assert_eq!(containers_reused(&d, &cache, 200.), 1);
+    let empty = d.doc.create_element("div", vec![]);
+    d.doc.insert_before(body, empty, Some(section)).unwrap();
+    d.styles.set(empty, block());
+    assert_eq!(containers_reused(&d, &cache, 200.), 1);
+    assert_eq!(containers_reused(&d, &cache, 200.), 1);
+    d.doc.detach(empty);
+    assert_eq!(containers_reused(&d, &cache, 200.), 1);
+}
+
+#[test]
+fn atomic_inline_keys_hold_whether_lines_wrap_around_them() {
+    // `p(nowrap) > (text, span > img, text)`: the text around the image does not wrap, so the
+    // line may break before the wide image only when the span around it lets it.
+    let nowrap = |s: ComputedStyle| ComputedStyle {
+        text_wrap_mode: lode_css::TextWrapMode::Nowrap,
+        ..s
+    };
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let section = d.el(body, "section", block());
+    let p = d.el(section, "p", nowrap(block()));
+    d.text(p, "words");
+    let around = d.el(p, "span", inline());
+    d.el(around, "img", image(195., 9.));
+    d.text(p, "after");
+    let other = d.el(body, "p", block());
+    let other_text = d.text(other, "other");
+    let first_line = |d: &Doc| super::get(&uncached_at(d, 200.), p).lines[0].atomics.len();
+    let cache = LayoutCache::with_block_reuse();
+    containers_reused(&d, &cache, 200.);
+    assert_eq!(twice(&mut d, &cache, other_text), [1, 1]);
+    assert_eq!(first_line(&d), 0);
+    d.styles.set(around, nowrap(inline()));
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    assert_eq!(first_line(&d), 1);
+    d.styles.set(around, inline());
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    assert_eq!(first_line(&d), 0);
+    let _ = section;
+}
+
+#[test]
+fn atomic_inline_keys_hold_the_image_and_entries_charge_its_pixels() {
+    use std::sync::Arc;
+    let image = |w: u32, h: u32| {
+        Arc::new(
+            lode_image::DecodedImage::from_premultiplied(w, h, vec![255; (w * h * 4) as usize])
+                .expect("image"),
+        )
+    };
+    // `body > (section > p > (text, img), p)`: the image has no size of its own, so its natural
+    // size sizes it.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let section = d.el(body, "section", block());
+    let p = d.el(section, "p", block());
+    d.text(p, "a picture ");
+    let img = d.el(p, "img", inline());
+    let other = d.el(body, "p", block());
+    let other_text = d.text(other, "other");
+    let cache = LayoutCache::with_block_reuse();
+    let mut images = crate::ImageMap::new();
+    let pass = |d: &mut Doc, images: &crate::ImageMap, i: usize| {
+        d.doc.set_text(other_text, ["other", "x"][i % 2]);
+        let before = cache.reused_containers();
+        let size = crate::Size {
+            width: 200.,
+            height: 600.,
+        };
+        let actual = crate::layout_images(&d.doc, &d.styles, &FakeText, size, Some(&cache), images);
+        let expected = crate::layout_images(&d.doc, &d.styles, &FakeText, size, None, images);
+        assert!(actual == expected, "layout differs after pass {i}");
+        cache.reused_containers() - before
+    };
+    let twice = |d: &mut Doc, images: &crate::ImageMap| [pass(d, images, 0), pass(d, images, 1)];
+    twice(&mut d, &images);
+    assert_eq!(twice(&mut d, &images), [1, 1]);
+    // The image loads, then another one of another size takes its place, then one of the same
+    // size, then the same one at another density.
+    for (w, h, density) in [(10, 10, 1.), (24, 6, 1.), (24, 6, 1.), (24, 6, 2.)] {
+        let shown = match images.get(&img).and_then(|e| e.image.clone()) {
+            Some(i) if (i.width(), i.height()) == (w, h) && density != 1. => i,
+            _ => image(w, h),
+        };
+        images.insert(img, crate::ImageEntry::loaded(shown, density));
+        assert_eq!(twice(&mut d, &images), [0, 1], "{w}x{h} at {density}");
+    }
+    // An image whose pixels alone take more than the cache may hold: the section is laid out on
+    // every pass.
+    images.insert(img, crate::ImageEntry::loaded(image(2100, 2100), 1.));
+    assert_eq!(twice(&mut d, &images), [0, 0]);
+    images.insert(img, crate::ImageEntry::loaded(image(20, 20), 1.));
+    assert_eq!(twice(&mut d, &images), [0, 1]);
+    let _ = section;
+}
+
+#[test]
+fn atomic_inline_keys_hold_the_element() {
+    // Two images of equal styles (and so equal keys but for the element) trade places.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let section = d.el(body, "section", block());
+    let p = d.el(section, "p", block());
+    d.text(p, "first ");
+    let a = d.el(p, "img", image(12., 9.));
+    let middle = d.text(p, " second ");
+    let b = d.el(p, "img", image(12., 9.));
+    let other = d.el(body, "p", block());
+    let other_text = d.text(other, "other");
+    let cache = LayoutCache::with_block_reuse();
+    containers_reused(&d, &cache, 200.);
+    assert_eq!(twice(&mut d, &cache, other_text), [1, 1]);
+    d.doc.insert_before(p, b, Some(middle)).unwrap();
+    d.doc.append_child(p, a).unwrap();
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    let _ = section;
+}
+
+#[test]
+fn anonymous_blocks_are_reused_in_place() {
+    // `body > (section > (text, p > text, text, div > (text, span > (text, p > text, text))), p)`:
+    // loose text next to blocks, and an inline element split around a block.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let section = d.el(body, "section", block());
+    let loose = d.text(section, "loose text before");
+    let p = d.el(section, "p", block());
+    d.text(p, "a paragraph");
+    d.text(section, "loose text after");
+    let div = d.el(section, "div", block());
+    d.text(div, "before the span ");
+    let span = d.el(div, "span", inline());
+    d.text(span, "inside ");
+    let inner = d.el(span, "p", block());
+    let inner_text = d.text(inner, "a block in an inline");
+    d.text(span, " after the block");
+    let other = d.el(body, "p", block());
+    let other_text = d.text(other, "other");
+    let cache = LayoutCache::with_block_reuse();
+    containers_reused(&d, &cache, 200.);
+    assert_eq!(twice(&mut d, &cache, other_text), [1, 1]);
+    // The loose text, the block inside the span and the span's style change. The div, a container
+    // of its own, is reused when only the loose text changes and it stays where it was.
+    d.doc.set_text(loose, "other loose text before");
+    assert_eq!(twice(&mut d, &cache, other_text), [1, 1]);
+    d.doc.set_text(inner_text, "another block in an inline");
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    d.styles.set(
+        span,
+        ComputedStyle {
+            font_size: 21.,
+            ..inline()
+        },
+    );
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    // The span gets a box of its own, split around the block: not reused.
+    d.styles.set(span, boxed());
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 0]);
+    d.styles.set(span, inline());
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    // The loose text goes, and the section holds blocks only.
+    d.doc.detach(loose);
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    // A float at the start of the section, next to the text after it: not reused.
+    let mut floating = block();
+    floating.float = lode_css::Float::Left;
+    floating.width = LPA::Px(30.);
+    let f = d.el(section, "div", floating);
+    d.text(f, "float");
+    d.doc
+        .insert_before(section, f, d.doc.node(section).first_child())
+        .unwrap();
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 0]);
+    d.doc.detach(f);
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    let _ = p;
 }
