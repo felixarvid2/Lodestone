@@ -732,9 +732,10 @@ fn text_blocks_with_inline_elements_and_empty_blocks_are_reused_in_place() {
     assert_eq!(twice(&mut d, &cache, other), [0, 0]);
     d.styles.set(em, inline());
     assert_eq!(twice(&mut d, &cache, other), [0, 1]);
-    // A text directly in the section, next to its blocks (an anonymous block): not reused.
+    // A text directly in the section, next to its blocks: an anonymous block, laid out in place
+    // (see `anonymous_blocks_are_reused_in_place`).
     let loose = d.text(section, "loose text");
-    assert_eq!(twice(&mut d, &cache, other), [0, 0]);
+    assert_eq!(twice(&mut d, &cache, other), [0, 1]);
     d.doc.detach(loose);
     assert_eq!(twice(&mut d, &cache, other), [0, 1]);
     let _ = p1;
@@ -1089,9 +1090,9 @@ fn text_blocks_with_line_breaks_are_reused_in_place() {
     d.doc
         .set_text(third, "and much more text to wrap onto another line");
     assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
-    // A break that is a block: an anonymous block around the texts, not reused.
+    // A break that is a block: anonymous blocks around it, laid out in place too.
     d.styles.set(br, block());
-    assert_eq!(twice(&mut d, &cache, other_text), [0, 0]);
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
     d.styles.set(br, inline());
     assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
     let _ = section;
@@ -1354,4 +1355,64 @@ fn atomic_inline_keys_hold_the_element() {
     d.doc.append_child(p, a).unwrap();
     assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
     let _ = section;
+}
+
+#[test]
+fn anonymous_blocks_are_reused_in_place() {
+    // `body > (section > (text, p > text, text, div > (text, span > (text, p > text, text))), p)`:
+    // loose text next to blocks, and an inline element split around a block.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let section = d.el(body, "section", block());
+    let loose = d.text(section, "loose text before");
+    let p = d.el(section, "p", block());
+    d.text(p, "a paragraph");
+    d.text(section, "loose text after");
+    let div = d.el(section, "div", block());
+    d.text(div, "before the span ");
+    let span = d.el(div, "span", inline());
+    d.text(span, "inside ");
+    let inner = d.el(span, "p", block());
+    let inner_text = d.text(inner, "a block in an inline");
+    d.text(span, " after the block");
+    let other = d.el(body, "p", block());
+    let other_text = d.text(other, "other");
+    let cache = LayoutCache::with_block_reuse();
+    containers_reused(&d, &cache, 200.);
+    assert_eq!(twice(&mut d, &cache, other_text), [1, 1]);
+    // The loose text, the block inside the span and the span's style change. The div, a container
+    // of its own, is reused when only the loose text changes and it stays where it was.
+    d.doc.set_text(loose, "other loose text before");
+    assert_eq!(twice(&mut d, &cache, other_text), [1, 1]);
+    d.doc.set_text(inner_text, "another block in an inline");
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    d.styles.set(
+        span,
+        ComputedStyle {
+            font_size: 21.,
+            ..inline()
+        },
+    );
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    // The span gets a box of its own, split around the block: not reused.
+    d.styles.set(span, boxed());
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 0]);
+    d.styles.set(span, inline());
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    // The loose text goes, and the section holds blocks only.
+    d.doc.detach(loose);
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    // A float at the start of the section, next to the text after it: not reused.
+    let mut floating = block();
+    floating.float = lode_css::Float::Left;
+    floating.width = LPA::Px(30.);
+    let f = d.el(section, "div", floating);
+    d.text(f, "float");
+    d.doc
+        .insert_before(section, f, d.doc.node(section).first_child())
+        .unwrap();
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 0]);
+    d.doc.detach(f);
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    let _ = p;
 }

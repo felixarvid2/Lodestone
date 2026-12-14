@@ -454,6 +454,33 @@ fn text_block<'b, T: TextSystem>(
     Some((id, items))
 }
 
+/// The inline items of `b` when it is an anonymous block box holding inline content (text next to
+/// block siblings, or the parts of an inline element around a block) with the box conditions of
+/// [`text_block`] but for the element and the `display`: its style is inherited from its parent's
+/// (a new allocation with every box tree, compared by value like any box style, see [`walk`]),
+/// with that parent's `text-overflow` when the parent clips (a plain container does not) and
+/// its bidi override. Its layout reads what a text block laid out in place reads.
+#[inline]
+fn anonymous_items<'b, T: TextSystem>(
+    engine: &BlockLayout<'_, T>,
+    b: &'b BoxNode,
+) -> Option<&'b [InlineItem]> {
+    let BoxContent::Inline(items) = &b.content else {
+        return None;
+    };
+    (b.kind == BoxKind::AnonymousBlock
+        && !b.style.display.is_table()
+        && !b.style.is_multicol()
+        && !b.style.size_keywords.any()
+        && b.first_line.is_none()
+        && b.extra.is_none()
+        && b.inline_relative.is_none()
+        && b.abs.is_empty()
+        && engine.floats.borrow().is_empty()
+        && simple(&b.style))
+    .then_some(items.as_slice())
+}
+
 /// The style of `item` when it is the text of a DOM text node (not generated, not in a first
 /// line) with a [`simple`] style derived from `block` or another [`simple`] one.
 #[inline]
@@ -693,7 +720,8 @@ fn share(lines: &mut Lines) -> Weak<Vec<LineBox>> {
 //   a scroll container, clamped, sized by a keyword, or holds a first line, a marker or inline
 //   content other than text items, inline boxes, line breaks and the atomic inlines of
 //   [`plain_atomic`] (images, and `inline-block`s of such inline content without atomic inlines
-//   of their own; no generated text or marker of an out-of-flow box, and no anonymous block):
+//   of their own; no generated text or marker of an out-of-flow box; an anonymous block holding
+//   such content is a text block laid out in place, see [`anonymous_items`]):
 //   nothing inside reads or writes the floats of the formatting context, the out-of-flow boxes,
 //   the counters or the flex and grid budgets, and the result has no pending out-of-flow boxes
 //   (an inline box's relative offset reads the containing block, which these inputs fix). The
@@ -833,7 +861,8 @@ fn plain_container(b: &BoxNode) -> Option<&[BoxNode]> {
 }
 
 /// A text block in the subtree of a container entry: a block laid out in its own frame
-/// ([`own_frame`], one text item), or one with the same box conditions laid out in place, whose
+/// ([`own_frame`], one text item), or one with the same box conditions (or an anonymous block,
+/// see [`anonymous_items`]) laid out in place, whose
 /// inline content is no item at all (an empty element) or [`in_place_items`]: text items (the
 /// text of inline elements, such as `em`, `a` with its underline), the inline boxes of
 /// elements (`Open` and `Close` items, such as a `code` with a background), line breaks and
@@ -922,13 +951,18 @@ fn plain_atomic(a: &AtomicItem, block: &SharedStyle) -> bool {
 
 /// The text block of a box inside a plain container (also not a float or a spanner): see
 /// [`TextBlock`]. A block of one text item that is not laid out in its own frame (a link's text,
-/// with its underline) is laid out in place.
+/// with its underline) is laid out in place, and so is an anonymous block ([`anonymous_items`]).
 fn plain_leaf<'b, T: TextSystem>(
     engine: &BlockLayout<'_, T>,
     b: &'b BoxNode,
 ) -> Option<TextBlock<'b>> {
     if b.style.float != Float::None || b.style.column_span != ColumnSpan::None {
         return None;
+    }
+    if b.node.is_none() {
+        let items = anonymous_items(engine, b)?;
+        return (items.len() <= MAX_CONTAINER_TEXTS && in_place_items(items, &b.style, true))
+            .then_some(TextBlock { own: None, items });
     }
     let (id, items) = text_block(engine, b)?;
     if let [item] = items
