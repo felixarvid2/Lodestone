@@ -50,6 +50,14 @@ produced nothing does not chain, and the schedule takes over.
      Anthropic key away from agent-written code.
    - **rereview** job (read-only): reviews the fixed patch again with `review.py`. The PR body gets
      both reviews, and the PR the label `claude-fixed`.
+   - **Learning from the fix.** The checks step diffs the fixed tree against the agent's own tree
+     (recorded before Claude ran), so `claude-fix.diff` holds only Claude's edits. `publish.sh`
+     puts it in the PR body as "What Claude changed after the review", within the body size limit.
+     Before each run, the agent job builds `claude-fixes.md` from the last 5 `claude-fixed` PRs
+     with `.github/deepseek/context.py`: the first review's findings, Claude's notes and its diff,
+     and whether the fix merged. The agent is told to read it and not repeat those mistakes.
+     `recent-failures.md` shows each failed PR's checks and review, found by heading, not only
+     the start of its body.
    - The publish job takes the fixed patch only if its checks passed, and then merges only on the
      second review's `approve`. A second `request_changes` closes the PR; a second review that
      could not run leaves it open with `needs-review`. If the fix fails its checks, the agent's
