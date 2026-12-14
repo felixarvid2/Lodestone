@@ -1960,6 +1960,10 @@ fn group_from(
 /// merged as a whole, and the run-in is inserted before the following block's `::before` content
 /// rather than after it.
 fn resolve_run_in(children: &mut Vec<Child>, doc: &Document) {
+    // First pass: for each run-in box that runs in, the index of the block it runs into. A
+    // run-in's target lies after it with only collapsible white space and out-of-flow boxes in
+    // between, so the pairs are ordered and never overlap; the scan is linear overall.
+    let mut targets: Vec<(usize, usize)> = Vec::new();
     let mut i = 0;
     while i < children.len() {
         let run_in = matches!(
@@ -1981,7 +1985,7 @@ fn resolve_run_in(children: &mut Vec<Child>, doc: &Document) {
                 _ => break,
             }
         }
-        if !matches!(
+        if matches!(
             children.get(j),
             Some(Child::Block(b))
                 if matches!(
@@ -1992,61 +1996,88 @@ fn resolve_run_in(children: &mut Vec<Child>, doc: &Document) {
                         | Display::FlowRootListItem
                 )
         ) {
-            i += 1;
-            continue;
-        }
-        let Child::Block(run_in) = children.remove(i) else {
-            i += 1;
-            continue;
-        };
-        let target_index = j - 1;
-        let BoxContent::Inline(items) = run_in.content else {
-            i += 1;
-            continue;
-        };
-        let mut moved = Vec::with_capacity(items.len() + 2);
-        let wrap = run_in.node.is_some() && has_inline_box(&run_in.style);
-        if let (true, Some(node)) = (wrap, run_in.node) {
-            moved.push(open_item(
-                node,
-                &run_in.style,
-                run_in.style.opacity.clamp(0.0, 1.0),
-                None,
-            ));
-        }
-        moved.extend(items);
-        if wrap {
-            moved.push(InlineItem::Close);
-        }
-        let Child::Block(target) = &mut children[target_index] else {
-            i += 1;
-            continue;
-        };
-        if matches!(&target.content, BoxContent::Blocks(b) if !b.is_empty()) {
-            // The block starts with a block child: the run-in gets an anonymous block of its
-            // own before it, which holds the out-of-flow boxes anchored in it.
-            blocks_insert_run_in(target, moved, run_in.abs);
-        } else {
-            // The marker items in `moved` index into `run_in.abs`; they now index the
-            // target's list after its own out-of-flow boxes.
-            let base = target.abs.len();
-            if base != 0 {
-                for item in &mut moved {
-                    if let InlineItem::Open(o) = item
-                        && let Some(k) = o.abs.as_mut()
-                    {
-                        *k += base;
-                    }
-                }
-            }
-            target.abs.extend(run_in.abs);
-            if let BoxContent::Inline(target_items) = &mut target.content {
-                target_items.splice(0..0, moved);
-            } else {
-                target.content = BoxContent::Inline(moved);
-            }
+            targets.push((i, j));
         }
         i += 1;
+    }
+    if targets.is_empty() {
+        return;
+    }
+    // Second pass: rebuild the list once, taking each run-in out and merging it into its
+    // target, so the work is linear in the number of children (a `Vec::remove` per run-in
+    // would be quadratic on a long list of run-ins).
+    let old = std::mem::take(children);
+    children.reserve(old.len());
+    let mut next = targets.iter().copied().peekable();
+    let mut pending: Option<(usize, BoxNode)> = None;
+    for (k, child) in old.into_iter().enumerate() {
+        if let Some(&(ri, ti)) = next.peek()
+            && ri == k
+        {
+            next.next();
+            if let Child::Block(run_in) = child {
+                pending = Some((ti, run_in));
+                continue;
+            }
+            children.push(child);
+            continue;
+        }
+        match (pending.take(), child) {
+            (Some((ti, run_in)), Child::Block(mut target)) if ti == k => {
+                run_into(run_in, &mut target);
+                children.push(Child::Block(target));
+            }
+            (p, child) => {
+                pending = p;
+                children.push(child);
+            }
+        }
+    }
+}
+
+/// Makes the run-in box `run_in` inline content at the start of `target` (see
+/// [`resolve_run_in`]).
+fn run_into(run_in: BoxNode, target: &mut BoxNode) {
+    let BoxContent::Inline(items) = run_in.content else {
+        return;
+    };
+    let mut moved = Vec::with_capacity(items.len() + 2);
+    let wrap = run_in.node.is_some() && has_inline_box(&run_in.style);
+    if let (true, Some(node)) = (wrap, run_in.node) {
+        moved.push(open_item(
+            node,
+            &run_in.style,
+            run_in.style.opacity.clamp(0.0, 1.0),
+            None,
+        ));
+    }
+    moved.extend(items);
+    if wrap {
+        moved.push(InlineItem::Close);
+    }
+    if matches!(&target.content, BoxContent::Blocks(b) if !b.is_empty()) {
+        // The block starts with a block child: the run-in gets an anonymous block of its
+        // own before it, which holds the out-of-flow boxes anchored in it.
+        blocks_insert_run_in(target, moved, run_in.abs);
+    } else {
+        // The marker items in `moved` index into `run_in.abs`; they now index the
+        // target's list after its own out-of-flow boxes.
+        let base = target.abs.len();
+        if base != 0 {
+            for item in &mut moved {
+                if let InlineItem::Open(o) = item
+                    && let Some(k) = o.abs.as_mut()
+                {
+                    *k += base;
+                }
+            }
+        }
+        target.abs.extend(run_in.abs);
+        if let BoxContent::Inline(target_items) = &mut target.content {
+            target_items.splice(0..0, moved);
+        } else {
+            target.content = BoxContent::Inline(moved);
+        }
     }
 }
 
