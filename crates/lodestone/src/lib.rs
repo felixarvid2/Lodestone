@@ -961,6 +961,10 @@ struct Page {
     csp: Arc<lode_net::Csp>,
     /// The nested documents of the page's `<iframe>`s (see the `frames` module).
     subframes: frames::FrameSet,
+    /// The frame document a pointer press inside it focused without focusing an element of it
+    /// (the iframes from the page down): key events go to its `<body>` (see the `dom_events`
+    /// module). Cleared when the page's or another document's element gets the focus.
+    focused_frame: Option<Vec<lode_dom::NodeId>>,
     /// The page's place in the view's window tree; `None` without scripts.
     window: Option<windows::WindowHandle>,
     frame_env: frames::FrameEnv,
@@ -1874,7 +1878,12 @@ impl View {
                 break;
             };
             match page.subframes.deliver_to_window(window, target, &event) {
-                Some((frame_script::Delivery::Done { mutated, events }, url)) => {
+                Some((
+                    frame_script::Delivery::Done {
+                        mutated, events, ..
+                    },
+                    url,
+                )) => {
                     delivered = true;
                     page.frames_stale |= mutated;
                     self.frame_events(events.into_iter().map(|e| (url.clone(), e)).collect());
@@ -3444,6 +3453,7 @@ impl View {
             csp,
             policy,
             subframes: frames::FrameSet::default(),
+            focused_frame: None,
             window,
             frames_reported: Default::default(),
             frames_blocked: Vec::new(),

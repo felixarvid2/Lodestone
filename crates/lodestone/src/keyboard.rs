@@ -433,6 +433,18 @@ impl View {
             return;
         }
         if let Some(link) = page.subframes.focused_link() {
+            // A click in the frame's context first; canceled, the link is not followed.
+            let (path, node) = (link.path.clone(), link.node);
+            if !self.dom_mouse_at(
+                &path,
+                "click",
+                node,
+                (0.0, 0.0),
+                PointerButton::Primary,
+                modifiers,
+            ) {
+                return;
+            }
             self.activate_frame_link(link, PointerButton::Primary, modifiers);
         }
     }
@@ -476,10 +488,12 @@ impl View {
             self.set_focus(Some(stop.node), true);
             return;
         }
+        let before = self.focused_position();
         let Some(page) = self.page.as_mut() else {
             return;
         };
         let mut changed = page.document.set_focus(None, false);
+        page.focused_frame = Some(stop.path.clone());
         let mut set = std::mem::take(&mut page.subframes);
         changed |= set.focus_in(&stop.path, stop.node, true);
         page.subframes = set;
@@ -487,6 +501,8 @@ impl View {
             page.frames_stale = true;
             self.invalidate_frame();
         }
+        let after = self.focused_position();
+        self.dom_focus_changed(before, after);
     }
 
     /// Brings a Tab stop into view: through its frame's containers and scroll, then each
@@ -549,6 +565,7 @@ impl View {
         target: Option<NodeId>,
         frame: Option<&crate::frames::FramePoint>,
     ) {
+        let before = self.focused_position();
         let Some(page) = self.page.as_mut() else {
             return;
         };
@@ -557,9 +574,8 @@ impl View {
             Some(_) => None,
             None => target.and_then(|t| focus_target(&page.document, t)),
         };
-        let before = page.document.focus();
         let page_changed = page.document.set_focus(node, false);
-        let after = page.document.focus();
+        page.focused_frame = frame.map(|p| p.path.clone());
         let mut set = std::mem::take(&mut page.subframes);
         let frame_changed = match frame {
             Some(p) => set.focus_in(&p.path, p.node, false),
@@ -572,18 +588,17 @@ impl View {
         if page_changed || frame_changed {
             self.invalidate_frame();
         }
-        if page_changed {
-            self.dom_focus_changed(before, after);
-        }
+        let after = self.focused_position();
+        self.dom_focus_changed(before, after);
     }
 
     pub(crate) fn set_focus(&mut self, node: Option<NodeId>, visible: bool) {
+        let before = self.focused_position();
         let Some(page) = self.page.as_mut() else {
             return;
         };
-        let before = page.document.focus();
         let mut changed = page.document.set_focus(node, visible);
-        let after = page.document.focus();
+        page.focused_frame = None;
         // Only one document has focus: focus on the page clears every frame's.
         let mut set = std::mem::take(&mut page.subframes);
         let frames_changed = set.clear_focus();
@@ -595,6 +610,7 @@ impl View {
         if changed {
             self.invalidate_frame();
         }
+        let after = self.focused_position();
         self.dom_focus_changed(before, after);
     }
 
