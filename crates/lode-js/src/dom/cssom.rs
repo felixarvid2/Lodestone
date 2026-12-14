@@ -110,6 +110,19 @@ pub enum LayoutError {
 /// layout up to date with the document. `doc` is the real document (leased into the context for
 /// the run); an implementation that needs it elsewhere swaps it out and back before returning.
 pub trait LayoutHost {
+    /// The partial document's applicable inline faces while parsing.
+    /// After commit a flush updates the shared registry directly.
+    fn font_rules(&mut self, _: &mut Document) -> Result<Vec<lode_css::FontFaceRule>, LayoutError> {
+        Ok(Vec::new())
+    }
+    /// An image already loaded by the core and its origin-clean flag.
+    fn canvas_image(
+        &mut self,
+        _: &mut Document,
+        _: NodeId,
+    ) -> Result<Option<(std::sync::Arc<lode_image::DecodedImage>, bool)>, LayoutError> {
+        Ok(None)
+    }
     /// The border box of `node` as `[x, y, width, height]` in CSS px relative to the viewport;
     /// all zeros for an element without a box.
     fn bounding_rect(&mut self, doc: &mut Document, node: NodeId) -> Result<[f64; 4], LayoutError>;

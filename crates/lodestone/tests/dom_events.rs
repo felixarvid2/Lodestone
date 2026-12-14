@@ -973,3 +973,42 @@ fn popover_button_nested_light_dismiss_and_paint() {
         );
     });
 }
+
+#[test]
+fn canvas_paints_and_reads_pixels_across_state_changes() {
+    big_stack(|| {
+        let (mut v, events) = load(
+            true,
+            r#"<canvas></canvas><script>
+        const c=document.querySelector("canvas"),g=c.getContext("2d");
+        console.log(c.width,c.height,g===c.getContext("2d"));
+        c.width=100;c.height=80;
+        g.fillStyle="red";g.fillRect(0,0,100,60);
+        g.save();g.translate(10,10);g.beginPath();g.rect(0,0,10,10);g.clip();
+        g.fillStyle="blue";g.fillRect(0,0,40,40);g.restore();
+        let grad=g.createLinearGradient(0,0,100,0);grad.addColorStop(0,'#fff');grad.addColorStop(1,"black");
+        g.fillStyle=grad;g.fillRect(0,60,100,20);
+        let b=g.createImageData(1,1);b.data.set([2,4,6,255]);g.putImageData(b,5,5);
+        console.log(g.getImageData(5,5,1,1).data.join(),c.toDataURL().startsWith("data:image/png;base64,"));
+        g.font="14px sans-serif";g.fillStyle="black";g.fillText("Text",50,20);
+        console.log(g.measureText("Text").width>5);
+        </script>"#,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(
+            messages(&events),
+            ["300 150 true", "2,4,6,255 true", "true"]
+        );
+        let f = v.render();
+        assert_eq!(px(&f, 15, 15), [0, 0, 255, 255]);
+        assert_eq!(px(&f, 25, 25), [255, 0, 0, 255]);
+        assert!(px(&f, 3, 70)[0] > px(&f, 95, 70)[0]);
+        v.evaluate_script("g.fillStyle='lime';g.fillRect(0,0,10,10)");
+        settle(&mut v);
+        assert_eq!(px(&v.render(), 5, 5), [0, 255, 0, 255]);
+        v.evaluate_script(
+            "c.width=c.width;console.log(g.fillStyle,g.getImageData(1,1,1,1).data.join())",
+        );
+        assert_eq!(messages(&settle(&mut v)), ["#000000 0,0,0,0"]);
+    });
+}

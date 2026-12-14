@@ -84,7 +84,7 @@ pub use emphasis::{
 pub use filter::MAX_FILTER_FUNCTIONS;
 pub use font_face::{
     FontDisplay, FontFaceRule, FontFaceStyle, FontSource, MAX_FONT_FACE_RULES,
-    MAX_FONT_FACE_SOURCES, MAX_FONT_NAME_BYTES, MAX_UNICODE_RANGES,
+    MAX_FONT_FACE_SOURCES, MAX_FONT_NAME_BYTES, MAX_UNICODE_RANGES, script_font_face,
 };
 pub use font_features::{
     FontFeatureSetting, FontKerning, FontSizeAdjust, FontVariantLigatures, FontVariantNumeric,
@@ -4187,4 +4187,12 @@ impl Default for Viewport {
             device_pixel_ratio: 1.0,
         }
     }
+}
+
+/// Canvas uses the same colour grammar as CSS declarations.
+pub fn canvas_color(text: &str) -> Option<Color> {
+    if text.len() > 1024 {
+        return None;
+    }
+    values::parse_single_color(&tokenizer::tokenize(text)).map(|c| c.resolve(Color::BLACK, false))
 }

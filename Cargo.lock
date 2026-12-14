@@ -1375,7 +1375,11 @@ dependencies = [
  "lode-css",
  "lode-dom",
  "lode-html",
+ "lode-image",
+ "lode-paint",
+ "lode-text",
  "serde_json",
+ "tiny-skia 0.12.0",
  "url",
 ]
 

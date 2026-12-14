@@ -78,12 +78,14 @@
 //! build) and [`MAX_SELECTOR_BYTES`]. All mutations go through [`Document`]'s mutation API, so
 //! the mutation log sees them.
 
+mod canvas;
 mod collections;
 pub mod cssom;
 pub(crate) mod custom;
 mod dialogs;
 mod document;
 mod errors;
+pub mod fonts;
 pub use document::ReadyState;
 mod event_handlers;
 mod event_types;
@@ -229,6 +231,7 @@ struct Protos {
     link: JsObject,
     style_element: JsObject,
     dialog: JsObject,
+    canvas: JsObject,
     iframe: JsObject,
     text: JsObject,
     comment: JsObject,
@@ -517,6 +520,7 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
                 "link" => &p.link,
                 "style" => &p.style_element,
                 "dialog" => &p.dialog,
+                "canvas" => &p.canvas,
                 "iframe" => &p.iframe,
                 "template" => &p.template,
                 _ => &p.html_element,
@@ -662,5 +666,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     custom::install(ctx)?;
     dialogs::install(ctx)?;
     layers::install(ctx)?;
+    canvas::install(ctx)?;
+    fonts::install(ctx)?;
     Ok(shared)
 }

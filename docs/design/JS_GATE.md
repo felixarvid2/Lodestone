@@ -512,7 +512,7 @@ A worker wakes the view when a result arrives. Each completion runs inside the d
 lease as a bounded task and drains microtasks. `AbortController`, `AbortSignal.abort` and
 `AbortSignal.timeout` support cancellation, the abort event, `reason` and `throwIfAborted`.
 The embedding page must have a web origin. See the [security model](../SECURITY_MODEL.md)
-for limits. Streams, file parts and service workers remain unsupported.
+for limits. Response streams read the buffered body. File parts and service workers remain unsupported.
 
 `XMLHttpRequest` supports asynchronous text and JSON requests through the same Fetch host.
 It dispatches `readystatechange` and `ProgressEvent` for `loadstart`, `progress`, `load`,
@@ -693,6 +693,47 @@ cancelable close. A dialog form closes its ancestor without navigation.
 Auto popovers support nested invokers and light dismissal. The `hint` value
 uses manual behavior. Anchor positioning is unsupported. Toggle and close
 events run synchronously in this implementation.
+
+### Buffered streams
+
+Default streams support queuing strategies, piping, transforms, tee, async
+iteration and incremental text encoding and decoding. Transforms wait for
+read demand by default. `pipeTo` accepts an abort signal and releases its
+locks on cancellation, including while awaiting the first read. `Blob.stream()` and
+`Response.body` read immutable or buffered data. Network delivery remains
+a complete, filtered Fetch response. No BYOB reader or incremental transport.
+
+### Canvas 2D
+
+`HTMLCanvasElement` owns a transparent 300 × 150 bitmap by default. The bitmap is painted
+as replaced content. Changing either dimension resets the bitmap, drawing state, current
+path and origin-clean flag, even when setting the same dimension. `getContext("2d")`
+supports transforms, save/restore, rectangles, paths, clipping, dashed strokes, solid CSS
+colours, linear and radial gradients and global alpha. Curved arcs are tessellated. Only
+`source-over` compositing is supported. Text uses `lode-text` outlines, a px size and
+bundled families. `drawImage` accepts loaded page images and canvas bitmaps. Pixel reads
+and writes use unpremultiplied RGBA. `toDataURL` encodes PNG.
+
+A successful CORS load or a same-origin image throughout its redirect chain can be read
+back. Other image draws propagate taint, including canvas-to-canvas copies. Reading a
+tainted bitmap through `getImageData` or `toDataURL` throws `SecurityError`. Clearing or
+overwriting pixels does not restore permission.
+
+### CSS Font Loading
+
+`document.fonts` is a `FontFaceSet` for the document's applicable `@font-face` rules
+and script additions. The set supports iteration, `add`, `has`, `delete`, `clear`,
+`check`, `load`, `status`, `ready` and loading events. CSS-connected faces cannot be
+removed by script. `FontFace` accepts a source list or a copy of an ArrayBuffer or
+view. Binary sources start loading on construction. Calling `load` on a detached
+face works without making it selectable. Adding or removing a loaded face updates
+the next layout and keeps existing display-list font IDs valid.
+
+The loader reports completion after a rendering update. `ready` resolves after layout
+even when a face failed. Individual failures reject `loaded` and `load()`. Font
+queries support common size and family shorthands, style, weight and Unicode ranges.
+Descriptor properties are read-only in this implementation. The existing font
+loader's limits on supported formats, local sources and font selection still apply.
 
 ### What does not exist
 

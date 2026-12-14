@@ -2774,13 +2774,13 @@ transitions and animations are left out on purpose: they change the cascade and 
   and `popovertargetaction` on buttons, light dismiss for `auto` popovers (outside click, Escape),
   nested `auto` popovers, `:popover-open`, and the `beforetoggle` and `toggle` events. Anchor
   positioning is not supported: document it. Pixel tests and `lodestone` tests.
-- [ ] (claimed: claude) Streams: `ReadableStream` (default reader, underlying source `start` /
+- [x] (claimed: claude) Streams: `ReadableStream` (default reader, underlying source `start` /
   `pull` / `cancel`, queuing strategies with `highWaterMark`, `tee`, async iteration),
   `WritableStream`, `TransformStream`, `pipeTo` / `pipeThrough`, `TextEncoderStream` /
   `TextDecoderStream`, `Blob.stream()` and `Response.body` from the already buffered body.
   Incremental download is a core task in part 17: do not fake it, document it. Caps on queued
   bytes. Tests in `lode-js`.
-- [ ] (claimed: claude) Canvas 2D: `<canvas>` with `width` / `height` (300×150 by default) as a
+- [x] (claimed: claude) Canvas 2D: `<canvas>` with `width` / `height` (300×150 by default) as a
   replaced element that paints its bitmap, and `getContext("2d")`:
   - the state stack, transforms, rectangle operations;
   - paths (`moveTo`, `lineTo`, Bézier and quadratic curves, `arc`, `arcTo`, `ellipse`, `rect`,
@@ -2797,7 +2797,7 @@ transitions and animations are left out on purpose: they change the cascade and 
   image load was CORS-same-origin, treat every cross-origin image as tainting and add a
   `(claude session)` task. Caps on the bitmap area (the image decoder's cap) and on path segments.
   Pixel tests.
-- [ ] (claimed: claude) CSS Font Loading: `document.fonts` (`FontFaceSet` with `add`, `delete`,
+- [x] (claimed: claude) CSS Font Loading: `document.fonts` (`FontFaceSet` with `add`, `delete`,
   `has`, iteration, `check`, `load`, `ready`, `status` and the `loading` / `loadingdone` /
   `loadingerror` events) and `new FontFace(family, source, descriptors)` with `ArrayBuffer`
   sources parsed by the existing font loader under its caps, and `url()` sources fetched through

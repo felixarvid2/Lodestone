@@ -3398,6 +3398,7 @@ impl View {
             self.engine_config.allow_file_urls,
             (Some(font_net), referrer_policy),
         );
+        fonts.script = script.as_ref().map(|h| h.fonts.clone());
         // A new document starts with an empty cache: nothing is kept across a rebuild.
         let mut layout_cache = lode_layout::LayoutCache::with_block_reuse();
         let (mut styles, mut layout, _, _) = style_and_layout(

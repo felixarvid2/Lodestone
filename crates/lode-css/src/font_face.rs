@@ -498,6 +498,37 @@ pub(crate) fn parse_font_face_rule(
     Some(rule)
 }
 
+/// Parse the individual FontFace constructor arguments with the same
+/// descriptor grammar as @font-face. No argument can inject other rules.
+pub fn script_font_face(
+    family: &str,
+    source: Option<&str>,
+    descriptors: [&str; 5],
+) -> Option<FontFaceRule> {
+    use crate::tokenizer::tokenize;
+    let tokens = |s: &str| {
+        tokenize(s)
+            .into_iter()
+            .filter(|t| *t != Token::Whitespace)
+            .collect::<Vec<_>>()
+    };
+    let [weight, style, stretch, range, display] = descriptors;
+    let sources = match source {
+        Some(src) => parse_src(&tokenize(src), &mut Vec::new())?,
+        None => vec![],
+    };
+    Some(FontFaceRule {
+        family: family_name(&tokens(family))?.into(),
+        sources,
+        weight: parse_weight(&tokens(weight))?,
+        style: parse_style(&tokens(style))?,
+        stretch: parse_stretch(&tokens(stretch))?,
+        // Tokenization of U+ ranges is enabled only inside this descriptor.
+        unicode_range: parse_unicode_range(tokens(&format!("unicode-range:{range}")).get(2..)?)?,
+        display: parse_display(&tokens(display))?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

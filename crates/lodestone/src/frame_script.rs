@@ -134,6 +134,10 @@ pub(crate) struct FrameRun {
 }
 
 impl FrameScript {
+    pub(crate) fn font_registry(&self) -> lode_js::dom::fonts::Registry {
+        self.host.fonts.clone()
+    }
+
     /// The scripts of a frame document at `url` (what stands for it in policy checks, also what
     /// its `location` reports: the parent's URL for `srcdoc` and `about:blank`) with
     /// `origin`, under the response's (or the inherited) `header_csp`.
@@ -185,6 +189,14 @@ impl FrameScript {
             self.host.finish(doc);
         }
         let tick = self.host.tick(doc, now);
+        if self
+            .host
+            .el
+            .as_ref()
+            .is_some_and(|el| el.js().pending_fonts())
+        {
+            self.host.deliver_layout(doc);
+        }
         let mut loaded = false;
         if !self.host.load_fired && !self.host.disabled && self.host.pending_loads() == 0 {
             self.host.load_fired = true;

@@ -1498,6 +1498,31 @@ The DOM holds at most 32 top-layer entries. Layer changes use the normal
 dirty path. Detached subtrees lose layer membership. Focus, pointer hits and
 document hit queries exclude content outside the topmost modal and newer layers.
 
+### Buffered streams
+
+Default stream queues allow 1024 chunks and 2 MiB of string or binary
+storage per stream. A view charges its backing buffer. Object chunks are
+counted by reference. Up to 1024 reads may be pending at once.
+
+### Canvas 2D
+
+Canvas backing storage is limited to the image decoder's maximum side and pixel count,
+with the pixel budget shared by the document. The DOM keeps taint alongside each bitmap.
+The core reports the origin status of the decoded image. Unknown provenance fails closed.
+No JavaScript drawing state can declare a bitmap origin-clean. Paths have at most 8,192
+commands, with 32 clips, 64 saved states and 256 stops or dash entries. Draw commands
+are capped at 1,048,576 UTF-16 units and text at 16,384 UTF-8 bytes.
+
+### CSS Font Loading
+
+The registry retains at most 256 face identities per document, including removed
+ones. Constructor sources have a 262,144 UTF-16 unit limit and individual descriptors
+4,096. Binary data is copied under the core's 16 MiB per face and 64 MiB total caps.
+The loader charges encoded bytes against the same budget as CSS faces and uses the
+same WebFont parser. URL sources go through the existing Font destination, policy,
+CSP, CORS, credential and redirect checks. The registry only exposes descriptors
+and status to script, never a stylesheet's source URLs or the fetched bytes.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in

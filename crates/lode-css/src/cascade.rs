@@ -2634,7 +2634,7 @@ fn presentational_hint_css(
     let mut css = String::new();
     let html = data.namespace == lode_dom::Namespace::Html;
     match data.name.as_str() {
-        "img" | "iframe" => {
+        "img" | "iframe" | "canvas" => {
             for name in ["width", "height"] {
                 if let Some(v) = data.attr(name).and_then(html_dimension) {
                     css.push_str(&format!("{name}:{v};"));
