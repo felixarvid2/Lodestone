@@ -461,3 +461,40 @@ fn observer_target_quota_recovers_after_disconnect() {
         );
     })
 }
+
+#[test]
+fn inline_fragments_are_counted_once_and_offsets_ignore_viewport_scroll() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>body{margin:0;width:100px;height:1200px;font:16px/20px sans-serif}</style>\
+            <div style='height:80px'></div><span style='background:red'>aaa bbb ccc ddd eee fff ggg hhh</span>",
+        );
+        assert_eq!(
+            one(
+                &mut v,
+                r#"let s=document.querySelector('span');
+          const y=s.offsetTop;scrollTo(0,40);
+          console.log([s.getClientRects().length,s.offsetParent===document.body,s.offsetTop===y,
+            Math.round(s.getClientRects()[0].top)===y-40].join(','))"#
+            ),
+            "3,true,true,true"
+        );
+    });
+}
+
+#[test]
+fn visible_overflow_is_measured_but_does_not_scroll() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<div style='width:60px;height:60px'><div style='width:300px;height:120px'></div></div>",
+        );
+        assert_eq!(
+            one(
+                &mut v,
+                r#"let p=document.querySelector('div');p.scrollTo(120,50);
+            console.log([p.scrollWidth,p.scrollHeight,p.scrollLeft,p.scrollTop].join(','))"#
+            ),
+            "300,120,0,0"
+        );
+    })
+}

@@ -38,8 +38,8 @@
 //! - Transforms: the rectangle is the bounding box of the transformed border box (the transforms
 //!   of the element and its ancestors, nested ones composed). A transform that is not invertible
 //!   (`scale(0)`) is ignored: the untransformed box is reported.
-//! - Not supported: elements of an `<iframe>`'s document (no script runs there), per-fragment
-//!   rects (`getClientRects`), multicolumn fragmentation (the box is reported where it is
+//! - `getClientRects` visits the same fragments, capped at 16,384 per call.
+//! - Not supported: iframe layout queries, multicolumn fragmentation (the box is reported where it is
 //!   laid out), `transform-box` other than the border box.
 //!
 //! # `getComputedStyle` rules
@@ -217,22 +217,23 @@ impl Snapshot<'_> {
     /// `[x, y, width, height]` of the border box of `node` in viewport CSS px (see the module
     /// documentation); zeros when it has no box.
     fn bounding_rect(&self, node: NodeId) -> [f64; 4] {
+        self.bounds(node, true).unwrap_or_default()
+    }
+
+    fn bounds(&self, node: NodeId, viewport: bool) -> Option<[f64; 4]> {
         let mut union: Option<[f64; 4]> = None;
-        self.visit_rects(node, |[x, y, w, h]| {
+        self.visit_rects(node, viewport, |[x, y, w, h]| {
             union = Some(match union {
                 None => [x, y, x + w, y + h],
                 Some(u) => [u[0].min(x), u[1].min(y), u[2].max(x + w), u[3].max(y + h)],
             });
         });
-        match union {
-            Some([x0, y0, x1, y1]) => [x0, y0, x1 - x0, y1 - y0],
-            None => [0.0; 4],
-        }
+        union.map(|[x0, y0, x1, y1]| [x0, y0, x1 - x0, y1 - y0])
     }
 
     fn client_rects(&self, node: NodeId) -> Vec<[f64; 4]> {
         let mut rects = Vec::new();
-        self.visit_rects(node, |r| {
+        self.visit_rects(node, true, |r| {
             if rects.len() < 16384 {
                 rects.push(r)
             }
@@ -240,7 +241,7 @@ impl Snapshot<'_> {
         rects
     }
 
-    fn visit_rects(&self, node: NodeId, mut visit: impl FnMut([f64; 4])) {
+    fn visit_rects(&self, node: NodeId, viewport: bool, mut visit: impl FnMut([f64; 4])) {
         let Some(root) = self.layout.root.as_ref() else {
             return;
         };
@@ -248,7 +249,11 @@ impl Snapshot<'_> {
             return;
         }
         let doc = self.doc;
-        let to_viewport = Matrix::translate(0.0, -f64::from(self.scroll_y));
+        let to_viewport = if viewport {
+            Matrix::translate(0.0, -f64::from(self.scroll_y))
+        } else {
+            Matrix::IDENTITY
+        };
         let own_only = self.layout_contains_box(node);
         let mut add = |r: Option<Rect>| {
             if let Some(r) = r {
@@ -266,7 +271,7 @@ impl Snapshot<'_> {
             } else {
                 parent_m
             };
-            let m = if b.style.transform.is_empty() {
+            let m = if !viewport || b.style.transform.is_empty() {
                 base
             } else {
                 match lode_paint::transform::box_matrix(&b.style, bb) {
@@ -286,6 +291,16 @@ impl Snapshot<'_> {
             }
             if !own_only {
                 for line in &b.lines {
+                    // When a decorated inline has its own border fragment, its
+                    // text runs must not be reported again as separate boxes.
+                    if let Some(ib) = line.inline_boxes.iter().find(|ib| ib.node == node) {
+                        add(m.bounds_rect(Rect {
+                            x: own.x + ib.rect.x,
+                            y: own.y + ib.rect.y,
+                            ..ib.rect
+                        }));
+                        continue;
+                    }
                     for f in &line.fragments {
                         if doc.is_inclusive_ancestor(node, f.node) {
                             add(m.bounds_rect(Rect {
@@ -339,12 +354,11 @@ impl Snapshot<'_> {
         }
         let Some(id) = node else { return g };
         let Some(f) = self.find_box(id) else {
-            if self
-                .styles
-                .get(id)
-                .is_some_and(|s| !lode_css::has_no_box(s))
+            if let Some(style) = self.styles.get(id)
+                && let Some(bounds) = self.bounds(id, false)
             {
-                g.offset = self.bounding_rect(id).map(|v| v as f32);
+                g.offset = bounds.map(|v| v as f32);
+                self.offset_parent(id, style.position, &mut g);
             }
             return g;
         };
@@ -361,11 +375,9 @@ impl Snapshot<'_> {
         if !is_view {
             g.client = [d.border.left, d.border.top, port.width, port.height];
             g.clips = [style.overflow_x.clips(), style.overflow_y.clips()];
-            g.scroll = [offset.0, offset.1, port.width, port.height];
-            if let Some(c) = container {
-                g.scroll[2] += c.max_x();
-                g.scroll[3] += c.max_y();
-            }
+            let area =
+                container.map_or_else(|| lode_layout::overflow_area(f.b, f.frame), |c| c.area);
+            g.scroll = [offset.0, offset.1, area.width, area.height];
         }
         g.offset = [0., 0., bb.width, bb.height];
         if is_view || Some(id) == self.doc.body() {
@@ -373,10 +385,15 @@ impl Snapshot<'_> {
         }
         g.offset[0] = bb.x;
         g.offset[1] = bb.y;
-        if style.position != Position::Fixed {
+        self.offset_parent(id, style.position, &mut g);
+        g
+    }
+
+    fn offset_parent(&self, id: NodeId, position: Position, g: &mut Geometry) {
+        if position != Position::Fixed {
             let mut cur = self.doc.node(id).parent();
             while let Some(p) = cur {
-                let table = style.position == Position::Static
+                let table = position == Position::Static
                     && self
                         .doc
                         .element(p)
@@ -398,7 +415,6 @@ impl Snapshot<'_> {
                 cur = self.doc.node(p).parent();
             }
         }
-        g
     }
 
     /// Whether some box is generated by `node` itself.

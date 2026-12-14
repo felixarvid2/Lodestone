@@ -113,7 +113,8 @@ pub use replaced::{
     MIN_DENSITY, ReplacedContent,
 };
 pub use scroll::{
-    ScrollContainer, ScrollFrame, apply_scroll, scroll_containers, scroll_frames, scrollable_area,
+    ScrollContainer, ScrollFrame, apply_scroll, overflow_area, scroll_containers, scroll_frames,
+    scrollable_area,
 };
 pub use sticky::{apply_sticky, has_sticky};
 
