@@ -115,7 +115,7 @@ use crate::block::{
 };
 use crate::box_gen::FirstLine;
 use crate::box_gen::{AtomicItem, InlineItem, OpenItem};
-use crate::cache::{ShapeKey, features_key};
+use crate::cache::ShapeKey;
 use crate::ellipsis::{Ellipsis, apply_ellipsis};
 use crate::text_system::{
     MAX_COORD, TextSystem, finite, non_negative, select_font, shape_spaced, used_font_size,
@@ -1602,7 +1602,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             letter_spacing_bits: spacing.0.to_bits(),
             word_spacing_bits: spacing.1.to_bits(),
             rtl,
-            features: features_key(features),
+            features: cache.features_key(features),
         };
         // Hashed once for the lookup and, on a miss, the store.
         let key = cache.hash_key(key, body);

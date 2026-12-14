@@ -396,7 +396,9 @@ In place or being built:
     and direction), so the same word anywhere on the page is shaped once, in the first layout
     too. As the text is page-controlled, the key (text included) is hashed with a randomly keyed
     SipHash per cache (the hash is stored with the key, not replaced by a weaker one), so a page
-    cannot pick words that collide; two texts that do share a slot only replace each other. Past
+    cannot pick words that collide; two texts that do share a slot only replace each other. The
+    OpenType feature list (from page CSS) enters the key as a 64-bit hash under the same random
+    key, so a page cannot pick two lists that would share entries. Past
     the cap the cache stops storing and lookups go on, so the cost is
     shaping as before, never an error. An entry is used only if its stored text, font, size,
     spacing, features and direction equal the ones being shaped, so a stale or colliding entry

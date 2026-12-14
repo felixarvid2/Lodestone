@@ -53,7 +53,7 @@ pub(crate) struct ShapeKey {
     pub letter_spacing_bits: u32,
     pub word_spacing_bits: u32,
     pub rtl: bool,
-    /// [`features_key`] of the OpenType features the text was shaped with.
+    /// [`LayoutCache::features_key`] of the OpenType features the text was shaped with.
     pub features: u64,
 }
 
@@ -126,18 +126,6 @@ impl Hasher for PassThrough {
     fn write_u64(&mut self, n: u64) {
         self.0 = n;
     }
-}
-
-/// A hash of an OpenType feature list (tag, value), for [`ShapeKey`]. Two lists that differ
-/// (including in order, which decides which of two values for one tag wins) get different keys
-/// except for a 64-bit hash collision; the empty list is 0.
-pub(crate) fn features_key(features: &[([u8; 4], u32)]) -> u64 {
-    if features.is_empty() {
-        return 0;
-    }
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    features.hash(&mut h);
-    h.finish()
 }
 
 /// A glyph without offsets, `cluster` relative to the slice.
@@ -252,6 +240,18 @@ impl LayoutCache {
     /// Whether the cache reached [`MAX_CACHE_BYTES`] and stopped storing.
     pub fn is_full(&self) -> bool {
         self.store.borrow().full
+    }
+
+    /// A hash of an OpenType feature list (tag, value), for [`ShapeKey::features`]. Two lists
+    /// that differ (including in order, which decides which of two values for one tag wins) get
+    /// different keys except for a 64-bit hash collision; the empty list is 0. The lists come
+    /// from page CSS and an entry is shared by every node showing the same text, so the hash is
+    /// the cache's randomly keyed one: a page cannot pick two lists that collide.
+    pub(crate) fn features_key(&self, features: &[([u8; 4], u32)]) -> u64 {
+        if features.is_empty() {
+            return 0;
+        }
+        self.hasher.hash_one(features).max(1)
     }
 
     /// `key` with the hash of it and `text`, for [`LayoutCache::get_hashed`] and
