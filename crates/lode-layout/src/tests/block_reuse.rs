@@ -302,6 +302,11 @@ fn unchanged_containers_are_reused_and_edited_ones_laid_out() {
     // A restyle of the section itself.
     d.styles.set(s1, with(|s| s.padding.left = LP::Px(3.)));
     assert_eq!(containers_reused(&d, &cache, 150.), 1);
+    // A block appended to the first section, after everything it held.
+    let p = d.el(s1, "p", block());
+    d.text(p, "appended");
+    assert_eq!(containers_reused(&d, &cache, 150.), 1);
+    assert_eq!(containers_reused(&d, &cache, 150.), 1);
 }
 
 #[test]
