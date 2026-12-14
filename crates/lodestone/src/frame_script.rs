@@ -160,7 +160,13 @@ impl FrameScript {
 
     /// Runs what is due in the frame's document `doc`: its parsed scripts the first time, then
     /// its loads, timers and animation frames.
-    pub(crate) fn run(&mut self, doc: &mut Document, now: Instant) -> OneRun {
+    pub(crate) fn run(
+        &mut self,
+        doc: &mut Document,
+        now: Instant,
+        viewport: lode_css::Viewport,
+    ) -> OneRun {
+        self.host.set_viewport(viewport);
         if !self.started {
             self.started = true;
             for id in std::mem::take(&mut self.parsed) {

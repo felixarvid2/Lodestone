@@ -92,6 +92,7 @@ mod forms;
 mod interfaces;
 mod lookup;
 mod markup;
+mod media;
 pub mod navigation;
 mod node;
 pub(crate) mod observer;
@@ -621,5 +622,6 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
         global,
         Attribute::WRITABLE | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
     )?;
+    media::install(ctx)?;
     Ok(shared)
 }

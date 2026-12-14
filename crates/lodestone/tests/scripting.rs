@@ -915,3 +915,51 @@ fn observers_receive_host_edits_and_restyle_in_the_same_pump() {
         assert!(is(&view.render(), 10, 10, BLUE));
     });
 }
+
+#[test]
+fn media_queries_use_the_views_css_viewport_on_parse_resize_and_zoom() {
+    big_stack(|| {
+        let html = r#"<style>body{margin:0}p{margin:0;height:50px;background:red}
+        @media(min-width:300px){p.wide{background:blue}}</style><p id=p></p><script>
+            const p=document.getElementById('p'),m=matchMedia('(min-width: 300px)');
+            console.log(innerWidth,innerHeight,m.matches);
+            window.onresize=e=>console.log('size',innerWidth,devicePixelRatio,e.isTrusted);
+            m.onchange=e=>{p.classList.toggle('wide',e.matches);console.log('match',e.matches,m.matches)};
+        </script>"#;
+        let (mut v, events) = load(true, html);
+        assert!(errors(&events).is_empty(), "{events:?}");
+        let messages = |events: &[ViewEvent]| {
+            console(events)
+                .into_iter()
+                .map(|(_, m)| m)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(messages(&events), ["200 200 false"]);
+        v.resize(ViewConfig {
+            width: 400,
+            ..config()
+        });
+        assert!(messages(&v.drain_events()).is_empty());
+        v.pump(Instant::now());
+        assert_eq!(
+            messages(&v.drain_events()),
+            ["size 400 1 true", "match true true"]
+        );
+        assert!(is(&v.render(), 10, 10, BLUE));
+        v.resize(ViewConfig {
+            width: 420,
+            ..config()
+        });
+        v.pump(Instant::now());
+        assert_eq!(messages(&v.drain_events()), ["size 420 1 true"]);
+        v.set_zoom(2.0);
+        v.pump(Instant::now());
+        assert_eq!(
+            messages(&v.drain_events()),
+            ["size 210 2 true", "match false false"]
+        );
+        assert!(is(&v.render(), 10, 10, RED));
+        v.pump(Instant::now());
+        assert!(messages(&v.drain_events()).is_empty());
+    });
+}

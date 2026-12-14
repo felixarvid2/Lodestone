@@ -177,6 +177,7 @@ impl Drop for Lease<'_> {
 
 /// The script state of one page.
 pub(crate) struct ScriptHost {
+    viewport: lode_css::Viewport,
     pub(crate) loader: Option<Loader>,
     /// Module graphs and the import map; absent only in unit tests without a page.
     pub(crate) modules: Option<Modules>,
@@ -322,6 +323,7 @@ fn has_handler_attribute(doc: &Document) -> bool {
 impl ScriptHost {
     pub(crate) fn new(header_csp: Csp) -> Self {
         ScriptHost {
+            viewport: lode_css::Viewport::default(),
             el: None,
             loader: None,
             modules: None,
@@ -772,6 +774,14 @@ impl ScriptHost {
         ran
     }
 
+    /// Geometry is live as soon as the host resizes. Listener dispatch waits for a pump.
+    pub(crate) fn set_viewport(&mut self, viewport: lode_css::Viewport) {
+        self.viewport = viewport;
+        if let Some(el) = self.el.as_mut() {
+            el.js_mut().set_viewport(viewport);
+        }
+    }
+
     /// The context, created (with its `console` and the document cell) on first use.
     fn event_loop(&mut self) -> Option<&mut EventLoop> {
         if self.el.is_none() {
@@ -807,6 +817,7 @@ impl ScriptHost {
             el.js_mut()
                 .set_eval_allowed(self.observed_csp.allows_eval());
             el.js_mut().set_inline_handlers_allowed(self.inline_ok);
+            el.js_mut().init_viewport(self.viewport);
             self.el = Some(el);
         }
         self.el.as_mut()
@@ -1013,6 +1024,17 @@ impl ScriptHost {
             (result, js.take_event_reports())
         };
         let poisoned = el.is_poisoned();
+        self.report_events(reports);
+        match result {
+            Ok(allowed) => allowed,
+            Err(e) => {
+                self.report_failure(e, poisoned, true);
+                true
+            }
+        }
+    }
+
+    pub(crate) fn report_events(&mut self, reports: lode_js::dom::EventReports) {
         for message in reports.errors {
             self.out.task_error(message);
         }
@@ -1021,13 +1043,6 @@ impl ScriptHost {
                 .events
                 .borrow_mut()
                 .push(ScriptEvent::InlineBlocked);
-        }
-        match result {
-            Ok(allowed) => allowed,
-            Err(e) => {
-                self.report_failure(e, poisoned, true);
-                true
-            }
         }
     }
 }
