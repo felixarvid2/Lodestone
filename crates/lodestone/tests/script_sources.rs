@@ -928,3 +928,38 @@ fn a_cross_origin_reaction_drained_by_a_page_script_registers_a_muted_listener()
         check(mock, &["onerror Script error.  0 0 null"]);
     });
 }
+
+#[test]
+fn checkpoint_errors_of_cross_origin_callbacks_are_muted_for_the_page() {
+    big_stack(|| {
+        let mock = setup(
+            &format!(
+                r#"
+            <script>
+                window.onerror = function (m, f, l, c, e) {{
+                    console.log('onerror', m.includes('SECRET') ? 'secret' : m, f, l, c,
+                        e === null ? 'null' : 'value');
+                    return true;
+                }};
+            </script>
+            <script src="{CDN}"></script>
+            <script>
+                dispatchEvent(new Event('q'));
+            </script>
+        "#
+            ),
+            "",
+        );
+        mock.respond(
+            CDN,
+            200,
+            &[JS],
+            br#"
+            addEventListener('q', function () {
+                queueMicrotask(function () { throw new Error('SECRET-MT'); });
+            });
+        "#,
+        );
+        check(mock, &["onerror Script error.  0 0 null"]);
+    });
+}

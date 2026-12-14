@@ -1775,7 +1775,10 @@ these facts:
     muted flag) in effect when it was registered: at `addEventListener`, at an `on*` property
     assignment (the origin belongs to the handler value, so a muted script that replaces the
     page's handler is muted), or for a content attribute the document's URL, muted only when
-    the attribute was set or first seen while a muted script ran. A listener registered by a
+    `setAttribute` set it, or its handler was first created, while a muted script ran.
+    Handler markup a muted script inserts with `innerHTML` or `insertAdjacentHTML` is
+    usually materialized later and then gets the page's origin; the page can read that
+    source anyway, so no detail of the muted script's own code is exposed. A listener registered by a
     muted listener, and a timer it sets, inherit its origin. Muted origins give the page and
     the embedder only `Script error.` (empty filename, line and column 0, `error` null).
     The dispatcher's origin never unmutes a listener. An unknown origin (no event loop, a
@@ -1785,7 +1788,12 @@ these facts:
     observer callbacks) runs with an unknown location, because a reaction can belong to any
     script: a cross-origin script can attach one to a promise a page task settles. In a
     muted task the checkpoint keeps the muted location instead. So listeners and timers
-    registered from a reaction, or after an `await`, are muted for the page. The `ErrorEvent` is dispatched by the bytecode driver, so its listeners
+    registered from a reaction, or after an `await`, are muted for the page. An exception
+    that comes out of the checkpoint itself (a promise job, `queueMicrotask` or a
+    `MutationObserver` callback) is reported with an unknown origin too, not the draining
+    task's: `Script error.` for the page, the full message for the embedder only (muted
+    for the embedder as well when the task is muted). The page's own microtask errors
+    therefore also show `Script error.` to the page. The `ErrorEvent` is dispatched by the bytecode driver, so its listeners
     run under the same limits and deadline as any listener. While it is dispatched the
     window is in error reporting mode, so an `error` listener or `onerror` that throws is
     reported only to the embedder and cannot recurse; a failure of the error dispatch itself
