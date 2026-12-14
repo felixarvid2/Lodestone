@@ -230,5 +230,9 @@ impl<'a> Bitmap<'a> {
 }
 
 fn nibble(byte: u8, x: usize) -> usize {
-    usize::from(if x.is_multiple_of(2) { byte >> 4 } else { byte & 15 })
+    usize::from(if x.is_multiple_of(2) {
+        byte >> 4
+    } else {
+        byte & 15
+    })
 }
