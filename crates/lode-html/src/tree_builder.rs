@@ -1875,6 +1875,7 @@ impl TreeBuilder {
                 let rest = rest.to_string();
                 self.err("missing-doctype");
                 self.quirks = QuirksMode::Quirks;
+                self.doc.set_quirks_mode(true);
                 self.mode = Mode::BeforeHtml;
                 Some(Token::Character(rest))
             }
@@ -1901,6 +1902,7 @@ impl TreeBuilder {
                     system_id.as_deref(),
                     force_quirks,
                 );
+                self.doc.set_quirks_mode(self.quirks == QuirksMode::Quirks);
                 let d = self.doc.create_doctype(
                     &name,
                     &public_id.unwrap_or_default(),
@@ -1914,6 +1916,7 @@ impl TreeBuilder {
             t => {
                 self.err("missing-doctype");
                 self.quirks = QuirksMode::Quirks;
+                self.doc.set_quirks_mode(true);
                 self.mode = Mode::BeforeHtml;
                 Some(t)
             }

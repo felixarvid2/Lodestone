@@ -46,15 +46,35 @@ pub(super) enum Source {
         exact: String,
     },
     /// Elements below `root` that have every class of `classes` (`getElementsByClassName`).
-    Class { root: NodeId, classes: Vec<String> },
+    Class {
+        root: NodeId,
+        classes: Vec<String>,
+    },
+    Children {
+        root: NodeId,
+        elements: bool,
+    },
+    Named {
+        root: NodeId,
+        name: String,
+    },
+    Links {
+        root: NodeId,
+    },
     /// A fixed list (`querySelectorAll`).
-    Static { ids: Vec<NodeId> },
+    Static {
+        ids: Vec<NodeId>,
+    },
 }
 
 impl Source {
     fn root(&self) -> Option<NodeId> {
         match self {
-            Source::Tag { root, .. } | Source::Class { root, .. } => Some(*root),
+            Source::Tag { root, .. }
+            | Source::Class { root, .. }
+            | Source::Children { root, .. }
+            | Source::Named { root, .. }
+            | Source::Links { root } => Some(*root),
             Source::Static { .. } => None,
         }
     }
@@ -73,7 +93,15 @@ impl Source {
                     }
             }
             Source::Class { classes, .. } => classes.iter().all(|c| e.has_class(c)),
-            Source::Static { .. } => true,
+            Source::Named { name, .. } => {
+                e.namespace == Namespace::Html && e.attr("name") == Some(name.as_str())
+            }
+            Source::Links { .. } => {
+                e.namespace == Namespace::Html
+                    && matches!(e.name.as_str(), "a" | "area")
+                    && e.attr("href").is_some()
+            }
+            Source::Children { .. } | Source::Static { .. } => true,
         }
     }
 
@@ -81,7 +109,16 @@ impl Source {
     fn iter<'a>(&'a self, doc: &'a Document) -> Box<dyn Iterator<Item = NodeId> + 'a> {
         match self {
             Source::Static { ids } => Box::new(ids.iter().copied()),
-            Source::Tag { root, .. } | Source::Class { root, .. } => {
+            Source::Children { root, elements } => {
+                Box::new(doc.children(*root).filter(move |&n| {
+                    !matches!(doc.data(n), NodeData::TemplateContents)
+                        && (!elements || doc.element(n).is_some())
+                }))
+            }
+            Source::Tag { root, .. }
+            | Source::Class { root, .. }
+            | Source::Named { root, .. }
+            | Source::Links { root } => {
                 Box::new(ElementsBelow::new(doc, *root).filter(move |&n| self.matches(doc, n)))
             }
         }
@@ -257,6 +294,21 @@ fn trap_has(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
 
 /// Pins `pins`, creates the collection object `src` with prototype `proto` and wraps it in the
 /// indexing proxy.
+pub(super) fn live_list(
+    ctx: &mut Context,
+    shared: &Rc<Shared>,
+    src: Source,
+    html: bool,
+) -> JsResult<JsValue> {
+    let root = src.root().ok_or_else(illegal)?;
+    let proto = if html {
+        &shared.protos.html_collection
+    } else {
+        &shared.protos.node_list
+    };
+    make(ctx, shared, proto, &[root], src)
+}
+
 fn make(
     ctx: &mut Context,
     shared: &Rc<Shared>,
@@ -404,6 +456,23 @@ fn iterator_binding() -> boa_engine::object::FunctionBinding {
 pub(super) fn html_collection_members(b: &mut Builder<'_>) {
     getter(b, "length", length);
     method(b, "item", 1, item);
+    method(b, "namedItem", 1, |this, args, ctx| {
+        let name = super::arg_string_required(args, 0, ctx, "namedItem")?;
+        if name.is_empty() {
+            return Ok(JsValue::null());
+        }
+        with_collection(this, ctx, |c| {
+            let found = c.read(|doc| {
+                c.src.iter(doc).find(|&id| {
+                    doc.element(id).is_some_and(|e| {
+                        e.id() == Some(&name)
+                            || e.namespace == Namespace::Html && e.attr("name") == Some(&name)
+                    })
+                })
+            })?;
+            super::wrap_opt(&c.shared, found)
+        })
+    });
     b.method(
         boa_engine::NativeFunction::from_fn_ptr(values),
         iterator_binding(),

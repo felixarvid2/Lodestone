@@ -137,7 +137,24 @@ impl Document {
         if bytes > MAX_BYTES {
             return;
         }
-        let ancestors: Vec<_> = self.ancestors(target).take(MAX_DEPTH).collect();
+        // The link owning template contents is internal, not part of the DOM tree.
+        let fragment = |n| matches!(self.data(n), super::NodeData::TemplateContents);
+        if let Mutation::Children { added, removed, .. } = change
+            && added.iter().chain(removed).copied().any(fragment)
+        {
+            return;
+        }
+        let mut ancestors = Vec::new();
+        if !fragment(target) {
+            for n in self.ancestors(target).take(MAX_DEPTH) {
+                ancestors.push(n);
+                if fragment(n) {
+                    break;
+                }
+            }
+        }
+        let previous = previous.filter(|&n| !fragment(n));
+        let next = next.filter(|&n| !fragment(n));
         let bytes = bytes + size_of_val(ancestors.as_slice());
         if bytes > MAX_BYTES {
             return;

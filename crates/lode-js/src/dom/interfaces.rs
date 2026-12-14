@@ -37,7 +37,12 @@ pub(super) fn define(
     parent: Option<&Interface>,
     members: impl FnOnce(&mut Builder<'_>),
 ) -> JsResult<Interface> {
-    let mut b = ConstructorBuilder::new(ctx, NativeFunction::from_fn_ptr(illegal_constructor));
+    let ctor = if name == "DocumentFragment" {
+        tree::construct_fragment as super::Native
+    } else {
+        illegal_constructor
+    };
+    let mut b = ConstructorBuilder::new(ctx, NativeFunction::from_fn_ptr(ctor));
     b.name(name).length(0);
     if let Some(p) = parent {
         b.inherit(Some(p.proto.clone()))
@@ -68,9 +73,12 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
     let character_data = define(ctx, "CharacterData", Some(&node), |b| {
         tree::child_node_members(b);
         node::character_data_members(b);
+        node::sibling_members(b);
     })?;
     let element = define(ctx, "Element", Some(&node), |b| {
         node::element_members(b);
+        node::sibling_members(b);
+        node::parent_members(b);
         super::reflection::element_members(b);
         lookup::element_members(b);
         markup::element_members(b);
@@ -117,12 +125,22 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
     let comment = define(ctx, "Comment", Some(&character_data), |_| {})?;
     let document = define(ctx, "Document", Some(&node), |b| {
         node::document_members(b);
+        super::document::members(b);
+        node::parent_members(b);
         super::navigation::document_members(b);
         super::storage::document_members(b);
         lookup::document_members(b);
         tree::document_members(b);
         event_handlers::handler_members(b);
     })?;
+    let fragment = define(ctx, "DocumentFragment", Some(&node), |b| {
+        node::parent_members(b);
+        lookup::fragment_members(b);
+    })?;
+    let template = define(ctx, "HTMLTemplateElement", Some(&html_element), |b| {
+        super::getter(b, "content", tree::template_content)
+    })?;
+    super::traversal::install(ctx)?;
     let doctype = define(ctx, "DocumentType", Some(&node), tree::child_node_members)?;
     let html_collection = define(
         ctx,
@@ -145,6 +163,8 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         comment: comment.proto,
         document: document.proto,
         doctype: doctype.proto,
+        fragment: fragment.proto,
+        template: template.proto,
         dom_exception,
         html_collection: html_collection.proto,
         node_list: node_list.proto,

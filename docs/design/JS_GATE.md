@@ -503,6 +503,30 @@ The text sink consumes `%c` without styling, handles `%s %d %i %f %o %O` and `%%
 and indents groups. Object previews are shallow. The sink receives the same `ViewEvent`
 levels as before. See `tests/web_globals.rs`, `src/console.rs` and the View scripting tests.
 
+### DOM traversal, mutation and document lifecycle
+
+The DOM exposes `hasAttribute`, `toggleAttribute`, `getAttributeNames` and a read-only
+`NamedNodeMap`. `children` and `childNodes` are live collections. Parent, child and
+sibling navigation, `contains`, `matches` and `closest` work on detached trees too.
+Selector matching shares the cascade matcher and its work budgets. `:scope` stays
+bound to the starting element throughout `closest`.
+
+`append`, `prepend`, `before`, `after`, `replaceWith` and `replaceChildren` accept nodes
+and strings. The tree is checked before moves. Inserting a `DocumentFragment` moves
+its children and empties the fragment. `template.content` is a separate tree for
+traversal, selectors, text and observation. `cloneNode` copies structure and attributes
+without event listeners. Document clones are inert. `normalize` merges adjacent text
+and removes empty text nodes.
+
+`document.title` reads and writes the HTML title. `forms`, `images`, `links`, `scripts`
+and `getElementsByName` are live. `readyState` changes to `interactive` before deferred
+scripts and to `complete` before `load`. Both transitions fire `readystatechange`.
+`URL` follows session history, `characterSet` uses the loader's encoding and `compatMode`
+uses the parser's mode. `activeElement` falls back to the body or root in active documents.
+`hasFocus()` follows the document's focused node. The host has no window visibility
+input, so active documents are visible and inert documents hidden. See `tests/traversal.rs`
+and the View scripting tests.
+
 ### Attribute reflection, observation and viewport changes
 
 `id` and `className` reflect element attributes. HTML elements also expose `hidden`,
@@ -533,11 +557,9 @@ XHTML documents, synchronous cross-frame access (`contentDocument`, another wind
 (a `message` event is an `Event` with its members), indexed `window[0]`, the `signal`
 option of `addEventListener`, `SubmitEvent`, `mouseover` / `mouseout` / `mouseenter` /
 `mouseleave` / `focusin` / `focusout` / form `input` and `change` / `scroll` events, `wheel` and touch
-events, `DocumentFragment` and `template.content`, `Attr` and `attributes`,
-`parentElement`, `childNodes`, `children`, `lastChild`, `previousSibling`, `cloneNode`, `contains`,
-`matches`, `closest`, `element.style`
+events, writable `Attr` objects, `element.style`
 (writes through the CSSOM; `getComputedStyle` is read-only and exists, see below), `offsetWidth` and the other geometry properties, `getClientRects`,
-`document.title`, named access on collections, `Object.keys` on collections,
+named access by property on HTML collections, `Object.keys` on collections,
 string timer handlers (they throw), `rejectionhandled` / `unhandledrejection` events, a full developer console, and any process or sandbox boundary. `features.toml`
 lists JavaScript as "partial" (classic scripts behind an engine flag, off by default).
 

@@ -8,6 +8,7 @@ use boa_engine::{
     object::ConstructorBuilder, property::Attribute,
 };
 use boa_gc::{Finalize, Trace};
+use lode_dom::Document;
 
 use crate::dom::{
     MAX_DOC_NODES, MAX_PARSED_DOCUMENTS, MAX_TREE_DEPTH, Shared, events, illegal, method,
@@ -41,14 +42,20 @@ fn parse(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         return Err(type_error("parseFromString supports only text/html"));
     }
 
+    let doc = lode_html::parse(&input);
+    let root = doc.root();
+    super::validate(&page, &doc, root, MAX_TREE_DEPTH, MAX_DOC_NODES - 1)?;
+    inert(ctx, doc)
+}
+
+pub(in crate::dom) fn inert(ctx: &mut Context, doc: Document) -> JsResult<JsValue> {
+    let page = events::shared_of(ctx)?;
+    let root = doc.root();
     let registry = page.parsed.as_ref().ok_or_else(illegal)?;
     registry.borrow_mut().retain(|d| d.strong_count() != 0);
     if registry.borrow().len() >= MAX_PARSED_DOCUMENTS {
         return Err(page.exc("QuotaExceededError", "too many live DOMParser documents"));
     }
-    let doc = lode_html::parse(&input);
-    let root = doc.root();
-    super::validate(&page, &doc, root, MAX_TREE_DEPTH, MAX_DOC_NODES - 1)?;
     let parsed = Shared::new(ctx, Rc::new(RefCell::new(doc)), page.protos.clone(), false);
     let result = wrap(&parsed, root)?;
     registry.borrow_mut().push(Rc::downgrade(&parsed));

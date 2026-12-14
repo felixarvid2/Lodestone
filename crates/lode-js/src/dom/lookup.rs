@@ -13,22 +13,23 @@ use lode_dom::Document;
 
 use super::{
     Builder, MAX_ID_SCAN, MAX_SELECTOR_BYTES, Shared, arg_string, arg_string_required, collections,
-    method, read, this_document, this_parent_node, wrap_opt,
+    method, read, this_element, this_parent_node, wrap_opt,
 };
 use std::rc::Rc;
 
 fn get_element_by_id(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (id, shared) = this_document(this)?;
+    let (id, shared) = this_parent_node(this)?;
     let wanted = arg_string(args, 0, ctx)?;
     if wanted.is_empty() {
         return Ok(JsValue::null());
     }
     let found = read(&shared, id, |d| {
-        d.descendants(id).take(MAX_ID_SCAN).find(|&n| {
-            d.element(n)
-                .is_some_and(|e| e.id() == Some(wanted.as_str()))
-                && !d.in_template_contents(n)
-        })
+        collections::ElementsBelow::new(d, id)
+            .take(MAX_ID_SCAN)
+            .find(|&n| {
+                d.element(n)
+                    .is_some_and(|e| e.id() == Some(wanted.as_str()))
+            })
     })?;
     wrap_opt(&shared, found)
 }
@@ -63,6 +64,13 @@ fn query(
 ) -> JsResult<(Rc<Shared>, Vec<lode_dom::NodeId>)> {
     let (id, shared) = this_parent_node(this)?;
     let text = arg_string_required(args, 0, ctx, name)?;
+    let list = parse(&shared, &text)?;
+    let found = read(&shared, id, |d: &Document| list.select(d, id, first_only))?
+        .map_err(|e| shared.exc("QuotaExceededError", e.to_string()))?;
+    Ok((shared, found))
+}
+
+fn parse(shared: &Shared, text: &str) -> JsResult<SelectorList> {
     let shown: String = text.chars().take(80).collect();
     let ellipsis = if shown.len() < text.len() { "..." } else { "" };
     let syntax = |why: &str| {
@@ -74,10 +82,25 @@ fn query(
     if text.len() > MAX_SELECTOR_BYTES {
         return Err(syntax("it is too long"));
     }
-    let list = SelectorList::parse(&text).map_err(|why| syntax(&why))?;
-    let found = read(&shared, id, |d: &Document| list.select(d, id, first_only))?
+    SelectorList::parse(text).map_err(|why| syntax(&why))
+}
+
+fn closest(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+    ancestors: bool,
+) -> JsResult<JsValue> {
+    let (id, shared) = this_element(this)?;
+    let name = if ancestors { "closest" } else { "matches" };
+    let list = parse(&shared, &arg_string_required(args, 0, ctx, name)?)?;
+    let found = read(&shared, id, |d| list.closest(d, id, ancestors))?
         .map_err(|e| shared.exc("QuotaExceededError", e.to_string()))?;
-    Ok((shared, found))
+    if ancestors {
+        wrap_opt(&shared, found)
+    } else {
+        Ok(found.is_some().into())
+    }
 }
 
 fn query_selector(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -101,10 +124,18 @@ fn parent_node_members(b: &mut Builder<'_>) {
 /// `Element.prototype`: the lookup methods.
 pub(super) fn element_members(b: &mut Builder<'_>) {
     parent_node_members(b);
+    method(b, "matches", 1, |t, a, c| closest(t, a, c, false));
+    method(b, "closest", 1, |t, a, c| closest(t, a, c, true));
 }
 
 /// `Document.prototype`: `getElementById` and the lookup methods.
 pub(super) fn document_members(b: &mut Builder<'_>) {
     method(b, "getElementById", 1, get_element_by_id);
     parent_node_members(b);
+}
+
+pub(super) fn fragment_members(b: &mut Builder<'_>) {
+    method(b, "getElementById", 1, get_element_by_id);
+    method(b, "querySelector", 1, query_selector);
+    method(b, "querySelectorAll", 1, query_selector_all);
 }

@@ -4,7 +4,7 @@
 
 mod parser;
 mod serialize;
-pub(super) use parser::install_parser;
+pub(super) use parser::{inert, install_parser};
 
 use boa_engine::{Context, JsResult, JsString, JsValue};
 use lode_dom::{Document, NodeData, NodeId};

@@ -177,6 +177,8 @@ impl Drop for Lease<'_> {
 
 /// The script state of one page.
 pub(crate) struct ScriptHost {
+    ready: lode_js::dom::ReadyState,
+    pub(crate) charset: &'static str,
     viewport: lode_css::Viewport,
     pub(crate) loader: Option<Loader>,
     /// Module graphs and the import map; absent only in unit tests without a page.
@@ -323,6 +325,8 @@ fn has_handler_attribute(doc: &Document) -> bool {
 impl ScriptHost {
     pub(crate) fn new(header_csp: Csp) -> Self {
         ScriptHost {
+            ready: lode_js::dom::ReadyState::Loading,
+            charset: "UTF-8",
             viewport: lode_css::Viewport::default(),
             el: None,
             loader: None,
@@ -818,6 +822,8 @@ impl ScriptHost {
                 .set_eval_allowed(self.observed_csp.allows_eval());
             el.js_mut().set_inline_handlers_allowed(self.inline_ok);
             el.js_mut().init_viewport(self.viewport);
+            el.js_mut().set_document_ready_state(self.ready);
+            el.js_mut().set_document_charset(self.charset);
             self.el = Some(el);
         }
         self.el.as_mut()
@@ -956,6 +962,7 @@ impl ScriptHost {
         if let Some(fetch) = &self.fetch {
             fetch.set_policy(policy, Some(doc));
         }
+        self.set_ready(doc, lode_js::dom::ReadyState::Interactive);
         while !self.disabled
             && let Some((id, module)) = self.deferred.pop_front()
         {
@@ -1031,6 +1038,19 @@ impl ScriptHost {
                 self.report_failure(e, poisoned, true);
                 true
             }
+        }
+    }
+
+    pub(crate) fn set_ready(&mut self, doc: &mut Document, ready: lode_js::dom::ReadyState) {
+        self.ready = ready;
+        if let Some(el) = self.el.as_mut()
+            && el.js_mut().set_document_ready_state(ready)
+        {
+            self.dispatch(
+                doc,
+                HostTarget::Node(doc.root()),
+                &HostEvent::new("readystatechange", false, false),
+            );
         }
     }
 

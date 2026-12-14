@@ -366,6 +366,7 @@ pub struct Document {
     form: forms::FormState,
     /// A Content Security Policy forbids inline styles: `style` attributes are not applied.
     inline_styles_blocked: bool,
+    quirks_mode: bool,
 }
 
 impl Default for Document {
@@ -391,7 +392,16 @@ impl Document {
             focus_visible: false,
             form: forms::FormState::default(),
             inline_styles_blocked: false,
+            quirks_mode: false,
         }
+    }
+
+    /// HTML parser mode. Removing a doctype later does not change it.
+    pub fn quirks_mode(&self) -> bool {
+        self.quirks_mode
+    }
+    pub fn set_quirks_mode(&mut self, quirks: bool) {
+        self.quirks_mode = quirks
     }
 
     /// Whether `style` attributes are ignored by styling (a Content Security Policy without
