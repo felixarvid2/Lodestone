@@ -2,22 +2,24 @@
 //! layouts of one document (a resize shapes every text again otherwise).
 //!
 //! What is cached is the output of `shape_spaced` for one piece of text: the glyphs and the width
-//! of a run slice (a word with its trailing space, between two line-break opportunities) of one
-//! text node, shaped with one font, size, `letter-spacing`, `word-spacing` and direction. It is a
-//! pure function of exactly those inputs, so a hit is the very value shaping would produce and a
-//! cached layout is identical to an uncached one.
+//! of a run slice (a word with its trailing space, between two line-break opportunities), shaped
+//! with one font, size, `letter-spacing`, `word-spacing`, OpenType features and direction. Each
+//! slice is already shaped on its own, without the text around it, so its shaping is a pure
+//! function of exactly those inputs: a hit is the very value shaping would produce and a cached
+//! layout is identical to an uncached one.
 //!
-//! **Correctness does not rest on invalidation.** An entry is found by `(node, offset of the
-//! slice in its paragraph, font, size, spacing, direction)` and is used only if its stored text
-//! equals the text being shaped. A changed text, a restyle that changes the font, or a new
-//! document reusing node indices therefore misses (and is shaped and stored again) rather than
-//! returning stale glyphs. [`LayoutCache::clear`] and [`LayoutCache::forget_nodes`] only bound the
-//! memory: the page clears the cache when it rebuilds the document, drops the entries of nodes
-//! whose text a mutation changed, and keeps the rest across a resize or a mutation flush (see
+//! **Entries are keyed by the text itself**, not by where it is: the same word in another node,
+//! or again in the same node, with the same font and settings, is shaped once (in the first
+//! layout too, not only after a resize). The key is the text with the other inputs, hashed with a
+//! randomly keyed SipHash; an entry is used only if its stored text and inputs equal the ones
+//! being shaped, so a hash collision (which a page cannot aim for, see [`HashedKey`]) is a miss,
+//! never wrong glyphs. Nothing depends on invalidation: [`LayoutCache::clear`] only bounds the
+//! memory (the page clears the cache when it rebuilds the document; see
 //! `docs/design/INVALIDATION_AND_NODE_IDS.md`).
 //!
 //! The cache must be used with one `FontContext` for its whole life: it does not record which
-//! fonts produced an entry.
+//! fonts produced an entry. It holds glyphs only, never shaping plans (so it keeps nothing of a
+//! web font's but glyph ids and advances).
 //!
 //! Glyphs are stored compactly (12 bytes instead of 24). A run whose glyphs have offsets (marks,
 //! positioned glyphs) or a cluster beyond `u16::MAX`, or that is longer than `u16::MAX` glyphs
@@ -42,13 +44,10 @@ pub const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;
 /// table slack.
 const ENTRY_OVERHEAD: usize = 72;
 
-/// Where a slice of text came from and how it was shaped.
+/// How a slice of text was shaped (the text itself is hashed with it, see
+/// [`LayoutCache::hash_key`], and compared on every hit).
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub(crate) struct ShapeKey {
-    /// `NodeId::index()` of the text node (or of the element of generated content).
-    pub node: u32,
-    /// Byte offset of the slice in its paragraph's processed text.
-    pub offset: u32,
     pub font: FontId,
     pub size_bits: u32,
     pub letter_spacing_bits: u32,
@@ -58,33 +57,38 @@ pub(crate) struct ShapeKey {
     pub features: u64,
 }
 
-/// All fields, packed into one buffer and fed to the hasher in a single `write`: the derived
-/// impl made one `write` per field, and SipHash's per-call cost made hashing the key (on every
-/// lookup, insert and table growth) about half as costly as shaping the text. The packing is
-/// injective, so keys that differ still hash their differences, and the key is still hashed with
-/// the cache's randomly keyed hasher (page-controlled keys cannot be chosen to collide; see
-/// [`HashedKey`]).
-impl Hash for ShapeKey {
+/// A [`ShapeKey`] with the text it is for, as hashed: all fields packed into one buffer, then
+/// the text. The buffer has a fixed length and the text comes last, so the input is injective:
+/// keys or texts that differ still hash their differences. Fed to the hasher in two `write`s
+/// (SipHash's per-call cost made one `write` per field about half as costly as shaping).
+struct TextKey<'a> {
+    key: &'a ShapeKey,
+    text: &'a str,
+}
+
+impl Hash for TextKey<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        let mut bytes = [0u8; 32];
-        bytes[0..4].copy_from_slice(&self.node.to_le_bytes());
-        bytes[4..8].copy_from_slice(&self.offset.to_le_bytes());
-        bytes[8..12].copy_from_slice(&self.size_bits.to_le_bytes());
-        bytes[12..16].copy_from_slice(&self.letter_spacing_bits.to_le_bytes());
-        bytes[16..20].copy_from_slice(&self.word_spacing_bits.to_le_bytes());
-        bytes[20..22].copy_from_slice(&self.font.0.to_le_bytes());
-        bytes[22] = u8::from(self.rtl);
-        bytes[24..32].copy_from_slice(&self.features.to_le_bytes());
+        let k = self.key;
+        let mut bytes = [0u8; 24];
+        bytes[0..4].copy_from_slice(&k.size_bits.to_le_bytes());
+        bytes[4..8].copy_from_slice(&k.letter_spacing_bits.to_le_bytes());
+        bytes[8..12].copy_from_slice(&k.word_spacing_bits.to_le_bytes());
+        bytes[12..14].copy_from_slice(&k.font.0.to_le_bytes());
+        bytes[14] = u8::from(k.rtl);
+        bytes[16..24].copy_from_slice(&k.features.to_le_bytes());
         state.write(&bytes);
+        state.write(self.text.as_bytes());
     }
 }
 
-/// A [`ShapeKey`] with its hash under the cache's randomly keyed SipHash
+/// A [`ShapeKey`] with the hash of it and its text under the cache's randomly keyed SipHash
 /// ([`LayoutCache::hash_key`]), computed once: a miss looks the key up, shapes and stores it with
 /// the same hash, and a growing table moves its entries by their stored hashes instead of
 /// hashing every key again. The map only passes the stored hash on ([`PassThrough`]), so its
-/// buckets are still chosen by the keyed hash and page-controlled keys cannot be chosen to
-/// collide; equality compares the whole key.
+/// buckets are still chosen by the keyed hash and page-controlled texts cannot be chosen to
+/// collide; equality compares the hash and the whole key, and a hit also compares the text (two
+/// texts with one 64-bit hash share a slot: the later replaces the earlier, neither is ever
+/// returned for the other).
 #[derive(Copy, Clone)]
 pub(crate) struct HashedKey {
     hash: u64,
@@ -218,10 +222,10 @@ impl LayoutCache {
         }
     }
 
-    /// Drops the entries of the nodes whose arena index is in `nodes` (their text changed). Only
-    /// memory hygiene, as with [`LayoutCache::clear`]: entries are verified by text, so a stale
-    /// one could never be used. The glyph and text arenas keep the dropped bytes until `clear`
-    /// (and still count against the cap), so repeated edits stay bounded by it.
+    /// Drops the reused blocks of the nodes whose arena index is in `nodes` (their text
+    /// changed). Shaped text is keyed by the text, not by node, and may be shared with other
+    /// nodes, so it is kept: an entry for the old text is simply no longer asked for, and the
+    /// arenas, which only grow until [`LayoutCache::clear`], stay bounded by the cap.
     pub fn forget_nodes(&self, nodes: &std::collections::HashSet<u32>) {
         if nodes.is_empty() {
             return;
@@ -229,10 +233,6 @@ impl LayoutCache {
         if let Some(blocks) = &self.blocks {
             blocks.borrow_mut().forget(nodes);
         }
-        self.store
-            .borrow_mut()
-            .map
-            .retain(|key, _| !nodes.contains(&key.key.node));
     }
 
     /// Number of cached shaped slices.
@@ -254,10 +254,11 @@ impl LayoutCache {
         self.store.borrow().full
     }
 
-    /// `key` with its hash, for [`LayoutCache::get_hashed`] and [`LayoutCache::put_hashed`].
-    pub(crate) fn hash_key(&self, key: ShapeKey) -> HashedKey {
+    /// `key` with the hash of it and `text`, for [`LayoutCache::get_hashed`] and
+    /// [`LayoutCache::put_hashed`] of that same text.
+    pub(crate) fn hash_key(&self, key: ShapeKey, text: &str) -> HashedKey {
         HashedKey {
-            hash: self.hasher.hash_one(key),
+            hash: self.hasher.hash_one(TextKey { key: &key, text }),
             key,
         }
     }
@@ -265,13 +266,13 @@ impl LayoutCache {
     /// The cached shaping of `text` for `key`, if there is one for exactly this text.
     #[cfg(test)]
     pub(crate) fn get(&self, key: &ShapeKey, text: &str) -> Option<ShapedRun> {
-        self.get_hashed(&self.hash_key(*key), text)
+        self.get_hashed(&self.hash_key(*key, text), text)
     }
 
     /// Stores the shaping of `text` for `key` (see [`LayoutCache::put_hashed`]).
     #[cfg(test)]
     pub(crate) fn put(&self, key: ShapeKey, text: &str, run: &ShapedRun) {
-        self.put_hashed(self.hash_key(key), text, run);
+        self.put_hashed(self.hash_key(key, text), text, run);
     }
 
     /// The cached shaping of `text` for `key`, if there is one for exactly this text.
@@ -305,8 +306,9 @@ impl LayoutCache {
         })
     }
 
-    /// Stores the shaping of `text` for `key` unless the cap is reached or the run cannot be
-    /// stored compactly. A different text for the same key replaces the entry (its old text and
+    /// Stores the shaping of `text` for `key` (hashed with that text) unless the cap is reached
+    /// or the run cannot be stored compactly. A different text in the same slot (a hash
+    /// collision) replaces the entry (its old text and
     /// glyphs stay in the arenas until [`LayoutCache::clear`], so repeated replacement is bounded
     /// by the cap too).
     pub(crate) fn put_hashed(&self, key: HashedKey, text: &str, run: &ShapedRun) {
@@ -375,10 +377,8 @@ impl std::fmt::Debug for LayoutCache {
 mod tests {
     use super::*;
 
-    fn key(node: u32) -> ShapeKey {
+    fn key() -> ShapeKey {
         ShapeKey {
-            node,
-            offset: 0,
             font: FontId(0),
             size_bits: 16f32.to_bits(),
             letter_spacing_bits: 0,
@@ -408,14 +408,14 @@ mod tests {
     #[test]
     fn hit_needs_equal_text_and_key() {
         let c = LayoutCache::new();
-        c.put(key(1), "ab ", &run(3));
-        assert_eq!(c.get(&key(1), "ab "), Some(run(3)));
-        assert_eq!(c.get(&key(1), "ab"), None, "different text misses");
-        assert_eq!(c.get(&key(2), "ab "), None, "different node misses");
-        let mut other = key(1);
+        c.put(key(), "ab ", &run(3));
+        assert_eq!(c.get(&key(), "ab "), Some(run(3)));
+        assert_eq!(c.get(&key(), "ab"), None, "different text misses");
+        assert_eq!(c.get(&key(), "ab  "), None, "longer text misses");
+        let mut other = key();
         other.size_bits = 17f32.to_bits();
         assert_eq!(c.get(&other, "ab "), None, "different size misses");
-        other = key(1);
+        other = key();
         other.rtl = true;
         assert_eq!(c.get(&other, "ab "), None, "different direction misses");
     }
@@ -423,9 +423,7 @@ mod tests {
     #[test]
     fn every_key_field_tells_entries_apart() {
         let c = LayoutCache::new();
-        let variants: [fn(&mut ShapeKey); 8] = [
-            |k| k.node = 2,
-            |k| k.offset = 1,
+        let variants: [fn(&mut ShapeKey); 6] = [
             |k| k.font = FontId(1),
             |k| k.size_bits = 17f32.to_bits(),
             |k| k.letter_spacing_bits = 1f32.to_bits(),
@@ -433,9 +431,9 @@ mod tests {
             |k| k.rtl = true,
             |k| k.features = 1,
         ];
-        c.put(key(1), "ab ", &run(3));
+        c.put(key(), "ab ", &run(3));
         for (i, change) in variants.iter().enumerate() {
-            let mut k = key(1);
+            let mut k = key();
             change(&mut k);
             assert_eq!(c.get(&k, "ab "), None, "variant {i} misses");
             c.put(k, "ab ", &run(i + 1));
@@ -443,10 +441,24 @@ mod tests {
         }
         assert_eq!(c.len(), 1 + variants.len());
         assert_eq!(
-            c.get(&key(1), "ab "),
+            c.get(&key(), "ab "),
             Some(run(3)),
             "the first entry is kept"
         );
+    }
+
+    #[test]
+    fn a_hash_collision_misses_and_replaces() {
+        // Two texts in one slot, as a 64-bit hash collision would put them: the stored text
+        // decides, so neither is returned for the other.
+        let c = LayoutCache::new();
+        let slot = c.hash_key(key(), "ab ");
+        c.put_hashed(slot, "ab ", &run(3));
+        assert_eq!(c.get_hashed(&slot, "cd "), None);
+        c.put_hashed(slot, "cd ", &run(2));
+        assert_eq!(c.get_hashed(&slot, "cd "), Some(run(2)));
+        assert_eq!(c.get_hashed(&slot, "ab "), None);
+        assert_eq!(c.len(), 1);
     }
 
     #[test]
@@ -454,36 +466,31 @@ mod tests {
         let c = LayoutCache::new();
         let mut r = run(2);
         r.glyphs[1].y_offset = 1.0;
-        c.put(key(1), "ab", &r);
+        c.put(key(), "ab", &r);
         let mut far = run(1);
         far.glyphs[0].cluster = 70_000;
-        c.put(key(2), "a", &far);
-        c.put(key(3), &"x".repeat(70_000), &run(1));
+        c.put(key(), "a", &far);
+        c.put(key(), &"x".repeat(70_000), &run(1));
         assert!(c.is_empty());
         assert_eq!(c.bytes(), 0, "a skipped run leaves nothing in the arenas");
     }
 
     #[test]
-    fn forgets_only_the_given_nodes() {
+    fn forgetting_nodes_keeps_shared_text() {
         let c = LayoutCache::new();
-        c.put(key(1), "ab ", &run(3));
-        c.put(key(2), "cd ", &run(3));
-        c.forget_nodes(&std::collections::HashSet::new());
-        assert_eq!(c.len(), 2);
-        c.forget_nodes(&std::collections::HashSet::from([key(1).node]));
-        assert_eq!(c.get(&key(1), "ab "), None);
-        assert!(c.get(&key(2), "cd ").is_some());
-        assert_eq!(c.len(), 1);
+        c.put(key(), "ab ", &run(3));
+        c.forget_nodes(&std::collections::HashSet::from([1, 2]));
+        assert_eq!(c.get(&key(), "ab "), Some(run(3)));
     }
 
     #[test]
     fn replaces_changed_text_and_clears() {
         let c = LayoutCache::new();
-        c.put(key(1), "ab ", &run(3));
-        c.put(key(1), "xyz", &run(3));
-        assert_eq!(c.get(&key(1), "ab "), None);
-        assert!(c.get(&key(1), "xyz").is_some());
-        assert_eq!(c.len(), 1);
+        c.put(key(), "ab ", &run(3));
+        c.put(key(), "xyz", &run(2));
+        assert_eq!(c.get(&key(), "ab "), Some(run(3)));
+        assert_eq!(c.get(&key(), "xyz"), Some(run(2)));
+        assert_eq!(c.len(), 2);
         c.clear();
         assert!(c.is_empty());
         assert_eq!(c.bytes(), 0);
@@ -494,12 +501,12 @@ mod tests {
         let c = LayoutCache::new();
         // Each entry is 12 * 60_000 of glyphs: the cap is reached after ~93.
         for i in 0..300 {
-            c.put(key(i), "t", &run(60_000));
+            c.put(key(), &format!("t{i}"), &run(60_000));
         }
         assert!(c.is_full());
         assert!(c.bytes() <= MAX_CACHE_BYTES);
         assert!(c.len() < 300 && c.len() > 60);
-        assert!(c.get(&key(0), "t").is_some(), "lookups still work");
-        assert!(c.get(&key(299), "t").is_none());
+        assert!(c.get(&key(), "t0").is_some(), "lookups still work");
+        assert!(c.get(&key(), "t299").is_none());
     }
 }

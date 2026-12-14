@@ -270,10 +270,11 @@ Targets, to confirm after step 0: resize of the 540 KB page under 100 ms; of the
   alone. Either way the display list is rebuilt once. There is no paint-only flush: no mutation
   maps to "paint only" before step 6 (a change to `color` is only known to be paint-only after a
   restyle). A `TitleChanged` event is queued when a mutation changes the title.
-- `LayoutCache` is kept across flushes (as across a resize). Its entries are verified by text
-  equality, so a stale entry can never be used, and so keeping it is safe whatever the log says;
-  `LayoutCache::forget_nodes` drops the entries of the nodes whose text changed to free memory (the
-  arenas keep their bytes, which still count against the 64 MiB cap).
+- `LayoutCache` is kept across flushes (as across a resize). Its shaping entries are keyed and
+  verified by the text itself, so a stale entry can never be used, and so keeping it is safe
+  whatever the log says; they are not tied to nodes (the same word in many nodes is one entry), so
+  `LayoutCache::forget_nodes` only drops reused blocks of the nodes whose text changed, and shaped
+  text stays until a rebuild, bounded by the 64 MiB cap.
 - `View::mutate(|editor| ...)` is the embedder and test interface: `DomEditor` takes and returns
   `NodeHandle`s (arena indices) and offers lookup (`element_by_id`, `elements_by_tag`, `children`,
   `text_content`), `create_element`, `create_text`, `set_attribute`, `remove_attribute`,

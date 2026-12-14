@@ -1531,8 +1531,6 @@ impl<T: TextSystem> InlineContext<'_, T> {
                                 Some(hit) => hit,
                                 None => {
                                     let shaped = self.shape_cached(
-                                        run.item,
-                                        body_at,
                                         body,
                                         (f.font, f.size),
                                         spacing,
@@ -1586,44 +1584,28 @@ impl<T: TextSystem> InlineContext<'_, T> {
         pieces
     }
 
-    /// [`shape_spaced`] through the page's [`LayoutCache`]. `at` is the offset of `body` in the
-    /// paragraph text and `item` the inline item it belongs to; the key is the item's text node,
-    /// so nothing is cached for text without one.
+    /// [`shape_spaced`] through the page's [`LayoutCache`], which is keyed by the text: `body`
+    /// is shaped on its own, so its shaping depends on nothing but the key's inputs.
     fn shape_cached(
         &self,
-        item: usize,
-        at: usize,
         body: &str,
         (font, size): (FontId, f32),
         spacing: (f32, f32),
         (rtl, features): (bool, &[([u8; 4], u32)]),
     ) -> lode_text::ShapedRun {
-        let key = match (self.cache, self.items.get(real_item(self.items, item))) {
-            (Some(cache), Some(InlineItem::Text { node, .. })) => u32::try_from(node.index())
-                .ok()
-                .zip(u32::try_from(at).ok())
-                .map(|(node, offset)| {
-                    (
-                        cache,
-                        ShapeKey {
-                            node,
-                            offset,
-                            font,
-                            size_bits: size.to_bits(),
-                            letter_spacing_bits: spacing.0.to_bits(),
-                            word_spacing_bits: spacing.1.to_bits(),
-                            rtl,
-                            features: features_key(features),
-                        },
-                    )
-                }),
-            _ => None,
-        };
-        let Some((cache, key)) = key else {
+        let Some(cache) = self.cache else {
             return shape_spaced(self.text, font, size, body, spacing, rtl, features);
         };
+        let key = ShapeKey {
+            font,
+            size_bits: size.to_bits(),
+            letter_spacing_bits: spacing.0.to_bits(),
+            word_spacing_bits: spacing.1.to_bits(),
+            rtl,
+            features: features_key(features),
+        };
         // Hashed once for the lookup and, on a miss, the store.
-        let key = cache.hash_key(key);
+        let key = cache.hash_key(key, body);
         if let Some(hit) = cache.get_hashed(&key, body) {
             return hit;
         }

@@ -504,6 +504,15 @@ block that moves still copies its lines once. The cache charges its entries for 
 the lines. Same measurement: 187.9 to 170.6 million instructions (`LayoutBox` clone 19.8 to 1.8
 million, line list clone 18.1 to 6.6 million).
 
+**Shaping cache keyed by text (2026-12-14).** The `LayoutCache` was keyed by node and offset, so
+the first layout shaped every word of the page again (85 953 entries, all misses, for the 540 KB
+page). Each slice is shaped on its own, so its shaping depends only on the text, font, size,
+spacing, features and direction: the key is now those with the text itself, hashed with the same
+randomly keyed SipHash and verified by text on every hit. Under callgrind (`lode-shell --timings
+540000 --timings-iterations 1`): total 1 680M to 1 180M instructions (minus 29.8 percent); the cache
+holds 333 entries instead of 85 953. The 21 demo pages and the hello fixture render
+byte-identically (`--png` and `--full-page --png`).
+
 **Shaping cache key hash (2026-12-13).** Measured on the code before the shared styles. Under callgrind (`lode-shell --timings 540000
 --timings-iterations 1`, one full pass and one resize), hashing the `LayoutCache` key cost
 375M of 4 360M instructions (8.6 percent, about 530 per hash): the derived `Hash` made one
