@@ -16,6 +16,7 @@
     const encode = TextEncoder.prototype.encode.bind(new TextEncoder());
     const Decoder = TextDecoder, decode = bind(Decoder.prototype.decode), Bytes = Uint8Array;
     const BlobCtor = Blob, Params = URLSearchParams, params = bind(Params.prototype.toString);
+    const Stream=ReadableStream,locked=bind(Object.getOwnPropertyDescriptor(Stream.prototype,"locked").get);
     const blobText=bind(BlobCtor.prototype.text), blobBuffer=bind(BlobCtor.prototype.arrayBuffer);
     const blobType=bind(Object.getOwnPropertyDescriptor(BlobCtor.prototype,"type").get);
     const checkAbort = bind(AbortSignal.prototype.throwIfAborted);
@@ -345,11 +346,28 @@
         get redirected(){return required(responses,this).redirected}
         get headers(){return required(responses,this).headers}
         get bodyUsed(){return required(responses,this).used}
+        get body(){
+            const s=required(responses,this);
+            if(s.stream)return s.stream;
+            if(s.body===null)return null;
+            // Only already filtered, complete responses reach this point.
+            s.stream=new Stream({
+                start(c){s.controller=c},
+                async pull(c){
+                    const body=consume(s,true);
+                    const bytes=body instanceof BlobCtor?new Bytes(await blobBuffer(body)):new Bytes(copyBuffer(body,0));
+                    if(bytes.byteLength)c.enqueue(bytes);
+                    c.close();
+                },
+                cancel(){s.used=true;s.body=null}
+            },{highWaterMark:0});
+            return s.stream;
+        }
         clone(){
             const s=required(responses,this);
-            if (s.used) throw new Type("Body already used");
+            if (s.used || (s.stream&&locked(s.stream))) throw new Type("Body already used");
             const headers=responseHeaders(s.headers,get(headerData,s.headers).guard==="immutable");
-            return makeResponse({...s,headers});
+            return makeResponse({...s,headers,stream:null,controller:null});
         }
         static json(data,init=undefined){
             const value=stringify(data);
@@ -372,10 +390,11 @@
         }
     }
     // The shared byte buffer is never exposed. A clone can be consumed independently.
-    function consume(s) {
-        if (s.used) throw new Type("Body already used");
+    function consume(s,streamRead=false) {
+        if (s.used || (!streamRead&&s.stream&&locked(s.stream))) throw new Type("Body already used");
         if (s.body===null) return new Bytes(0).buffer;
         s.used=true;
+        if(!streamRead&&s.controller)s.controller.close();
         const body=s.body;
         s.body=null;
         return typeof body==="string" ? encode(body).buffer : body;

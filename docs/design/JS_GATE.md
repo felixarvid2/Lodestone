@@ -674,6 +674,13 @@ Auto popovers support nested invokers and light dismissal. The `hint` value
 uses manual behavior. Anchor positioning is unsupported. Toggle and close
 events run synchronously in this implementation.
 
+### Buffered streams
+
+Default streams support queuing strategies, piping, transforms, tee, async
+iteration and incremental text encoding and decoding. `Blob.stream()` and
+`Response.body` read immutable or buffered data. Network delivery remains
+a complete, filtered Fetch response. No BYOB reader or incremental transport.
+
 ### What does not exist
 
 XHTML documents, synchronous cross-frame access (`contentDocument`, another window's

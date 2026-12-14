@@ -1498,6 +1498,12 @@ The DOM holds at most 32 top-layer entries. Layer changes use the normal
 dirty path. Detached subtrees lose layer membership. Focus, pointer hits and
 document hit queries exclude content outside the topmost modal and newer layers.
 
+### Buffered streams
+
+Default stream queues allow 1024 chunks and 2 MiB of string or binary
+storage per stream. A view charges its backing buffer. Object chunks are
+counted by reference. Up to 1024 reads may be pending at once.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in

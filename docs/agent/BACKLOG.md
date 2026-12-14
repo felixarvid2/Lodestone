@@ -2752,7 +2752,7 @@ transitions and animations are left out on purpose: they change the cascade and 
   and `popovertargetaction` on buttons, light dismiss for `auto` popovers (outside click, Escape),
   nested `auto` popovers, `:popover-open`, and the `beforetoggle` and `toggle` events. Anchor
   positioning is not supported: document it. Pixel tests and `lodestone` tests.
-- [ ] (claimed: claude) Streams: `ReadableStream` (default reader, underlying source `start` /
+- [x] (claimed: claude) Streams: `ReadableStream` (default reader, underlying source `start` /
   `pull` / `cancel`, queuing strategies with `highWaterMark`, `tee`, async iteration),
   `WritableStream`, `TransformStream`, `pipeTo` / `pipeThrough`, `TextEncoderStream` /
   `TextDecoderStream`, `Blob.stream()` and `Response.body` from the already buffered body.

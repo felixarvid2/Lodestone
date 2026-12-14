@@ -233,3 +233,43 @@ fn reader_label_and_reentrant_load() {
     reader.readAsText(f,"windows-1252");"###,
     );
 }
+
+#[test]
+fn stream_flow_tee_iteration_and_backpressure() {
+    check(
+        r###"
+    globalThis.asyncResult=false;
+    (async()=>{
+        const log=[],stream=new ReadableStream({start(c){c.enqueue("A");c.enqueue("B");c.close()}});
+        const [left,right]=stream.tee();
+        const copy=left.pipeThrough(new TransformStream({transform(v,c){c.enqueue(v+v)},flush(c){c.enqueue("!")}}));
+        await copy.pipeTo(new WritableStream({write(v){log.push(v)},close(){log.push("end")}}));
+        for await(const part of right)log.push(part);
+        const w=new WritableStream({write(v){log.push(v)}}).getWriter();
+        const p=w.write("q");log.push(w.desiredSize);await w.ready;await p;await w.close();
+        globalThis.asyncResult=log.join()==="AA,BB,!,end,A,B,0,q"||log.join();
+    })().catch(e=>globalThis.asyncResult=e.name+":"+e.message);"###,
+    );
+}
+
+#[test]
+fn stream_cancel_error_limits_and_encoding() {
+    check(
+        r###"
+    globalThis.asyncResult=false;
+    (async()=>{
+        let reason;
+        const r=new ReadableStream({pull(c){c.enqueue(3)},cancel(e){reason=e}},{highWaterMark:0}).getReader();
+        const first=await r.read();await r.cancel("bye");
+        let source;
+        const limited=new ReadableStream({start(c){source=c}});
+        throws("QuotaExceededError",()=>source.enqueue(new Uint8Array(2097153)));
+        const bytes=new ReadableStream({start(c){c.enqueue(new Uint8Array([0xc3]));c.enqueue(new Uint8Array([0xa9]));c.close()}});
+        const encoded=bytes.pipeThrough(new TextDecoderStream()).pipeThrough(new TextEncoderStream());
+        const piece=await encoded.getReader().read();
+        const blob=await new Blob(["hi"]).stream().getReader().read();
+        const t=[reason,first.value,piece.value.join("/"),blob.value.join("/")].join();
+        globalThis.asyncResult=t==="bye,3,195/169,104/105"||t;
+    })().catch(e=>globalThis.asyncResult=e.name+":"+e.message);"###,
+    );
+}

@@ -1004,3 +1004,23 @@ fn response_blob_preserves_exposed_type_and_binary_data() {
         );
     });
 }
+
+#[test]
+fn buffered_response_stream_locks_and_clones_independently() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        mock.respond("https://a.test/bin", 200, &[], &[1, 2, 255]);
+        let result = run(
+            &mut v,
+            r#"
+            (async()=>{
+                const r=await fetch("/bin"), s=r.body, clone=r.clone(),reader=s.getReader();
+                let error;try{await r.text()}catch(e){error=e.name}
+                const b=await reader.read(),end=await reader.read();b.value[0]=4;
+                console.log(error,s===r.body,r.bodyUsed,end.done,new Uint8Array(await clone.arrayBuffer()).join("/"),Response.error().body);
+            })().catch(e=>console.log(e.name,e.message));
+        "#,
+        );
+        assert_eq!(result, ["TypeError true true true 1/2/255 null"]);
+    });
+}
