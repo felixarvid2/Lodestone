@@ -1690,7 +1690,7 @@ pub fn csp(rng: &mut Rng) -> Vec<u8> {
 /// The style sheet of [`relayout_doc`] documents: a class per property that the incremental
 /// layout has to notice (text transforms, `white-space`, floats, `display: contents`, generated
 /// content, `attr()` in generated content, opacity, inline formatting, first-letter and
-/// first-line styles, `:lang()`), plus geometry that moves blocks around (margins, widths,
+/// first-line styles, `lang` attribute selectors), plus geometry that moves blocks around (margins, widths,
 /// positioning).
 pub const RELAYOUT_CSS: &str = "
 body { margin: 2px; line-height: 1.3; font-size: 14px }
@@ -1713,13 +1713,44 @@ li { margin: 0.5px 0 }
 .atl::after { content: \"/\" attr(lang) } .atm::marker { content: attr(title) \") \" }
 .big { font-size: 19px } .sm { font-size: 11.5px } .ls { letter-spacing: 1.5px }
 .ws { word-spacing: 3.25px } .ti { text-indent: 7.5px } .ctr { text-align: center }
-.jus { text-align: justify } .rtl { direction: rtl } .hy { hyphens: auto }
+.jus { text-align: justify } .rtl { direction: rtl } .hy { hyphens: none }
 .pad { padding: 2.5px 1px } .w { width: 60% } .nar { width: 47px } .mb { margin-bottom: 6.5px }
 .abs { position: absolute; top: 3px; left: 5px } .rel { position: relative; top: 1.5px }
 .flt::first-letter { font-size: 150%; float: left }
 .ul { text-decoration: underline } .sh { text-shadow: 1px 1px red }
-:lang(tr) { word-spacing: 2px } :lang(de) .up { letter-spacing: 1px } :lang(el) { color: navy }
+[lang|=tr] { word-spacing: 2px } [lang|=de] .up { letter-spacing: 1px } [lang|=el] { color: navy }
 [title] { margin-left: 1.5px }
+p:first-child { margin-top: 3px } li:nth-child(2n) { letter-spacing: 1px }
+span:last-child { font-weight: bold } :only-child { word-spacing: 1px }
+p:nth-last-of-type(2) { text-transform: uppercase } [data-k=b] { white-space: pre }
+#a { width: 70% } li:first-of-type::marker { content: \"* \" }
+.fx { display: flex; gap: 1.5px } .fxc { display: flex; flex-direction: column }
+.gr { display: grid; grid-template-columns: 1fr 23px } .tb { display: table }
+.trw { display: table-row } .tc { display: table-cell } .cr { counter-reset: n 2 }
+.mc { column-count: 2 } .ovh { overflow: hidden; height: 13px } .vh { visibility: hidden }
+.olp { list-style: upper-roman inside } .mx { margin: 0 auto; width: 70px } .lh { line-height: 2 }
+.ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.fix { position: fixed; bottom: 2px; right: 3px } .stk { position: sticky; top: 1px }
+.bdr { border: solid; border-width: 1.5px 3px } .ba { word-break: break-all }
+.va { vertical-align: super } .sc { font-variant: small-caps }
+";
+
+/// Rules that put classes, ids and attributes left of descendant, child and sibling
+/// combinators, so that an edit restyles the subtree or the following siblings: added to some
+/// [`relayout_doc`] documents only, so that in the others a class edit restyles the element
+/// alone and its children only through what they inherit.
+pub const RELAYOUT_COMBINATOR_CSS: &str = "
+.up + p { padding-left: 2px } .nw ~ span { font-size: 12px } .ib ~ p { display: inline }
+p:nth-child(odd of .cap) { text-indent: 4px } [data-k] p { font-size: 12.5px }
+[title=tt] + p { width: 80% } #b + * { margin-top: 4px } #a > p { text-align: center }
+:not(.up) > b { text-transform: capitalize } :is(.cap, .low) em { white-space: nowrap }
+[dir=rtl] p { text-align: end }
+";
+
+/// Rules with `:has()` on tagged anchors, which the incremental restyle handles by restyling the
+/// anchors above a change: added to some [`relayout_doc`] documents only.
+pub const RELAYOUT_HAS_CSS: &str = "
+section:has(> .up) { width: 80% } div:has(.nw) { padding: 3px } ul:has(li.cnt) { margin: 4px }
 ";
 
 /// The classes [`RELAYOUT_CSS`] defines.
@@ -1727,7 +1758,8 @@ pub const RELAYOUT_CLASSES: &[&str] = &[
     "up", "cap", "low", "fw", "pre", "pw", "nw", "pl", "bs", "fl", "fr", "clr", "dc", "ib", "il",
     "blk", "none", "li", "op", "op0", "bef", "aft", "q", "cnt", "big", "sm", "ls", "ws", "ti",
     "ctr", "jus", "rtl", "hy", "pad", "w", "nar", "mb", "abs", "rel", "flt", "fln", "ul", "sh",
-    "at", "atc", "atl", "atm",
+    "at", "atc", "atl", "atm", "fx", "fxc", "gr", "tb", "trw", "tc", "cr", "mc", "ovh", "vh",
+    "olp", "mx", "lh", "ell", "fix", "stk", "bdr", "ba", "va", "sc",
 ];
 
 /// Words for [`relayout_text`]: case mappings that depend on the language or change the length
@@ -1800,6 +1832,12 @@ fn relayout_open(rng: &mut Rng, out: &mut String, tag: &str, langs: &[&str]) {
     if rng.chance(8) {
         out.push_str(" title=t");
     }
+    if rng.chance(5) {
+        out.push_str(rng.pick(&[" id=a", " id=b", " data-k=a", " data-k=b"]));
+    }
+    if rng.chance(5) {
+        out.push_str(rng.pick(&[" dir=auto", " dir=rtl", " dir=ltr"]));
+    }
     out.push('>');
 }
 
@@ -1816,6 +1854,12 @@ pub fn relayout_doc(rng: &mut Rng, langs: &[&str], greek: bool) -> String {
     if rng.chance(15) {
         s.push_str(".fln::first-line { letter-spacing: 2px }");
     }
+    if rng.chance(25) {
+        s.push_str(RELAYOUT_HAS_CSS);
+    }
+    if rng.chance(50) {
+        s.push_str(RELAYOUT_COMBINATOR_CSS);
+    }
     s.push_str("</style><body");
     if rng.chance(30) {
         s.push_str(" lang=");
@@ -1829,7 +1873,7 @@ pub fn relayout_doc(rng: &mut Rng, langs: &[&str], greek: bool) -> String {
 }
 
 fn relayout_block(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool, depth: u32) {
-    match rng.below(if depth == 0 { 4 } else { 9 }) {
+    match rng.below(if depth == 0 { 4 } else { 12 }) {
         // Plain text paragraphs, the common case and what the cache reuses.
         0..=2 => {
             relayout_open(rng, s, "p", langs);
@@ -1884,6 +1928,49 @@ fn relayout_block(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool, de
                 s.push_str("</li>");
             }
             s.push_str("</ul>");
+        }
+        9 => {
+            // A flex or grid container, or a multi-column one, of blocks.
+            s.push_str(rng.pick(&[
+                "<div class=fx>",
+                "<div class=\"fx fxc\">",
+                "<div class=gr>",
+                "<div class=mc>",
+            ]));
+            for _ in 0..1 + rng.below(3) {
+                relayout_block(rng, s, langs, greek, depth - 1);
+            }
+            s.push_str("</div>");
+        }
+        10 => {
+            // A table of text cells.
+            s.push_str("<table>");
+            for _ in 0..1 + rng.below(2) {
+                s.push_str("<tr>");
+                for _ in 0..1 + rng.below(3) {
+                    relayout_open(rng, s, "td", langs);
+                    s.push_str(&relayout_text(rng, greek));
+                    s.push_str("</td>");
+                }
+                s.push_str("</tr>");
+            }
+            s.push_str("</table>");
+        }
+        11 => {
+            // A numbered list, and a positioned box with an inline-block in its text.
+            relayout_open(rng, s, "ol", langs);
+            for _ in 0..1 + rng.below(3) {
+                relayout_open(rng, s, "li", langs);
+                s.push_str(&relayout_text(rng, greek));
+                s.push_str("</li>");
+            }
+            s.push_str("</ol><section class=rel><div class=abs>");
+            s.push_str(&relayout_text(rng, greek));
+            s.push_str("</div><p>");
+            s.push_str(&relayout_text(rng, greek));
+            s.push_str(" <span class=ib>");
+            s.push_str(&relayout_text(rng, greek));
+            s.push_str("</span></p></section>");
         }
         _ => {
             // A `display: contents` wrapper or generated content around plain paragraphs.
