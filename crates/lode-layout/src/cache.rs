@@ -328,6 +328,18 @@ impl LayoutCache {
         })
     }
 
+    /// The width of the cached shaping of `text` for `key`, if there is one for exactly this
+    /// text (what [`LayoutCache::get_hashed`] gives, without building its glyphs).
+    pub(crate) fn width_hashed(&self, key: &HashedKey, text: &str) -> Option<f32> {
+        let s = self.store.borrow();
+        let e = s.map.get(key)?;
+        let text_at = e.text_at as usize;
+        let stored = s
+            .text
+            .get(text_at..text_at.checked_add(usize::from(e.text_len))?)?;
+        (stored == text).then_some(e.width)
+    }
+
     /// Stores the shaping of `text` for `key` (hashed with that text) unless the cap is reached
     /// or the run cannot be stored compactly. A different text in the same slot (a hash
     /// collision) replaces the entry (its old text and

@@ -9691,6 +9691,36 @@ fn cached_layout_equals_uncached_at_every_width() {
 }
 
 #[test]
+fn shrink_to_fit_measuring_shares_the_shaping_cache() {
+    // Inline blocks are measured (min/max-content) before they are laid out: both go through
+    // the cache, tabs included, and give what a layout without it gives.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, None);
+    for text in [
+        "alpha beta gamma",
+        "kappa\tlambda mu",
+        "alpha beta gamma delta",
+    ] {
+        let b = d.el(p, "span", ib());
+        d.text(b, text);
+        d.text(p, " nu ");
+    }
+    let cache = crate::LayoutCache::new();
+    for w in [800.0, 120.0, 57.0, 800.0] {
+        assert_eq!(
+            layout_cached_at(&d, w, &cache),
+            uncached_at(&d, w),
+            "width {w}"
+        );
+    }
+    let entries = cache.len();
+    assert!(entries > 5, "{entries}");
+    layout_cached_at(&d, 333.0, &cache);
+    assert_eq!(cache.len(), entries, "measuring again adds nothing");
+}
+
+#[test]
 fn a_relayout_reuses_the_cache_instead_of_adding_to_it() {
     let (d, _, _) = cache_doc();
     let cache = crate::LayoutCache::new();

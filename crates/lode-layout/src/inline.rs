@@ -1596,16 +1596,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let Some(cache) = self.cache else {
             return shape_spaced(self.text, font, size, body, spacing, rtl, features);
         };
-        let key = ShapeKey {
-            font,
-            size_bits: size.to_bits(),
-            letter_spacing_bits: spacing.0.to_bits(),
-            word_spacing_bits: spacing.1.to_bits(),
-            rtl,
-            features: cache.features_key(features),
-        };
         // Hashed once for the lookup and, on a miss, the store.
-        let key = cache.hash_key(key, body);
+        let key = cache.hash_key(shape_key(cache, (font, size), spacing, rtl, features), body);
         if let Some(hit) = cache.get_hashed(&key, body) {
             return hit;
         }
@@ -2796,9 +2788,56 @@ impl TabContext {
     }
 }
 
-/// The width of `s` laid out from distance `x` from the content edge, tabs included.
+/// The [`ShapeKey`] of text shaped with these inputs.
+fn shape_key(
+    cache: &LayoutCache,
+    (font, size): (FontId, f32),
+    spacing: (f32, f32),
+    rtl: bool,
+    features: &[([u8; 4], u32)],
+) -> ShapeKey {
+    ShapeKey {
+        font,
+        size_bits: size.to_bits(),
+        letter_spacing_bits: spacing.0.to_bits(),
+        word_spacing_bits: spacing.1.to_bits(),
+        rtl,
+        features: cache.features_key(features),
+    }
+}
+
+/// The width of `body` shaped left to right on its own ([`shape_spaced`]), through the page's
+/// [`LayoutCache`] when there is one: the same entries as [`InlineContext::shape_cached`], whose
+/// stored width is that of the same shaping.
+fn shaped_width<T: TextSystem>(
+    cache: Option<&LayoutCache>,
+    text: &T,
+    (font, size): (FontId, f32),
+    body: &str,
+    spacing: (f32, f32),
+    features: &[([u8; 4], u32)],
+) -> f32 {
+    let Some(cache) = cache else {
+        return shape_spaced(text, font, size, body, spacing, false, features).width;
+    };
+    let key = cache.hash_key(
+        shape_key(cache, (font, size), spacing, false, features),
+        body,
+    );
+    if let Some(width) = cache.width_hashed(&key, body) {
+        return width;
+    }
+    let shaped = shape_spaced(text, font, size, body, spacing, false, features);
+    cache.put_hashed(key, body, &shaped);
+    shaped.width
+}
+
+/// The width of `s` laid out from distance `x` from the content edge, tabs included. Its
+/// pieces are shaped through `cache` when there is one (see [`shaped_width`]).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn tabbed_width<T: TextSystem>(
     text: &T,
+    cache: Option<&LayoutCache>,
     (font, size): (FontId, f32),
     spacing: (f32, f32),
     tab: TabSize,
@@ -2807,7 +2846,14 @@ pub(crate) fn tabbed_width<T: TextSystem>(
     features: &[([u8; 4], u32)],
 ) -> f32 {
     if !s.contains('\t') {
-        return non_negative(shape_spaced(text, font, size, s, spacing, false, features).width);
+        return non_negative(shaped_width(
+            cache,
+            text,
+            (font, size),
+            s,
+            spacing,
+            features,
+        ));
     }
     let ctx = TabContext::new(text, font, size, spacing, features);
     let mut at = x;
@@ -2816,9 +2862,14 @@ pub(crate) fn tabbed_width<T: TextSystem>(
         let plain = body.unwrap_or(chunk);
         if !plain.is_empty() {
             at = finite(
-                at + non_negative(
-                    shape_spaced(text, font, size, plain, spacing, false, features).width,
-                ),
+                at + non_negative(shaped_width(
+                    cache,
+                    text,
+                    (font, size),
+                    plain,
+                    spacing,
+                    features,
+                )),
             );
         }
         if body.is_some() {
