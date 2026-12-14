@@ -1883,6 +1883,24 @@ pub fn relayout_doc(rng: &mut Rng, langs: &[&str], greek: bool) -> String {
     s
 }
 
+/// Sometimes, inline content between the blocks of a container (which box generation wraps in
+/// an anonymous block): text, and an inline element, with generated content at times.
+fn relayout_mixed_run(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool) {
+    if !rng.chance(30) {
+        return;
+    }
+    s.push_str(&relayout_text(rng, greek));
+    if rng.chance(50) {
+        s.push(' ');
+        let tag = *rng.pick(&["span", "em", "b"]);
+        relayout_open(rng, s, tag, langs);
+        s.push_str(&relayout_text(rng, greek));
+        s.push_str("</");
+        s.push_str(tag);
+        s.push_str("> ");
+    }
+}
+
 fn relayout_block(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool, depth: u32) {
     match rng.below(if depth == 0 { 4 } else { 12 }) {
         // Plain text paragraphs, the common case and what the cache reuses.
@@ -1943,8 +1961,10 @@ fn relayout_block(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool, de
             let tag = *rng.pick(&["section", "div", "article", "div"]);
             relayout_open(rng, s, tag, langs);
             for _ in 0..1 + rng.below(4) {
+                relayout_mixed_run(rng, s, langs, greek);
                 relayout_block(rng, s, langs, greek, depth - 1);
             }
+            relayout_mixed_run(rng, s, langs, greek);
             s.push_str("</");
             s.push_str(tag);
             s.push('>');
