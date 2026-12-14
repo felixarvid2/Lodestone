@@ -853,11 +853,7 @@ impl fmt::Debug for Frame {
 impl Frame {
     /// Encodes the frame as PNG.
     pub fn to_png(&self) -> Vec<u8> {
-        lode_paint::encode_png(&lode_paint::Image {
-            width: self.width,
-            height: self.height,
-            rgba: self.rgba.clone(),
-        })
+        lode_paint::encode_png_rgba(self.width, self.height, &self.rgba)
     }
 }
 
