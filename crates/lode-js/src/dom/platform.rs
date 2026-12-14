@@ -53,6 +53,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
             super::positions::rects,
         ],
     )?;
+    super::idle::install(ctx)?;
     factory(ctx, include_str!("reader.js"), &[super::web::data_url])?;
     Ok(())
 }

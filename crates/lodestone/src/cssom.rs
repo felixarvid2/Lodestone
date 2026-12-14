@@ -563,7 +563,46 @@ impl PageHost {
     }
 }
 
+impl Snapshot<'_> {
+    fn hits(&self, map: &lode_paint::HitMap, x: f32, y: f32) -> Vec<NodeId> {
+        let vp = self.layout.viewport;
+        if !(x >= 0. && y >= 0. && x < vp.width && y < vp.height) {
+            return vec![];
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut result = Vec::new();
+        let scroll = Point {
+            x: 0.,
+            y: self.scroll_y,
+        };
+        for id in map
+            .hit_stack_scrolled(x, y + scroll.y, scroll)
+            .into_iter()
+            .chain(self.doc.document_element())
+        {
+            let mut node = Some(id);
+            while let Some(n) = node {
+                if self.doc.element(n).is_some() {
+                    if seen.insert(n) {
+                        result.push(n)
+                    }
+                    break;
+                }
+                node = self.doc.node(n).parent();
+            }
+        }
+        result
+    }
+}
+
 impl LayoutHost for PageLease {
+    fn hits(&mut self, doc: &mut Document, x: f32, y: f32) -> Result<Vec<NodeId>, LayoutError> {
+        let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
+        Ok(slot
+            .as_mut()
+            .ok_or_else(gone)?
+            .with_fresh_page(doc, |h| h.snapshot().hits(&h.page.hit_map, x, y)))
+    }
     fn text_rects(
         &mut self,
         doc: &mut Document,
@@ -886,6 +925,12 @@ pub(crate) struct ScrollState {
 }
 
 impl LayoutHost for ParseHost {
+    fn hits(&mut self, doc: &mut Document, x: f32, y: f32) -> Result<Vec<NodeId>, LayoutError> {
+        self.with_snapshot(doc, |s| {
+            let (_, map) = lode_paint::build_display_list_with_hits(s.layout);
+            s.hits(&map, x, y)
+        })
+    }
     fn text_rects(
         &mut self,
         doc: &mut Document,

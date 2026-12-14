@@ -640,6 +640,14 @@ microtask checkpoint with one progress sample per successful buffered read.
 `Response.blob()` uses only the bytes and Content-Type visible to Fetch.
 Binary uploads and object URLs await the core support tracked in part 17.
 
+### Hit testing and idle work
+
+The document's point queries use CSS viewport pixels and the paint hit map,
+including clipping, transforms, scroll and `pointer-events`. Idle work runs
+after the top-level View's rendering update. At most 128 callbacks wait for
+the remaining part of a 16.666 ms frame. Expired callbacks receive a zero
+budget. A callback queued by another waits for a later pump.
+
 ### What does not exist
 
 XHTML documents, synchronous cross-frame access (`contentDocument`, another window's

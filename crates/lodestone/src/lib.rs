@@ -1725,6 +1725,7 @@ impl View {
     /// `now`. [`View::render`] never runs script. [`View::stop`] does not stop timers. Errors
     /// become `ScriptError` events. See the `script_loop` module for the details.
     pub fn pump(&mut self, now: Instant) -> PumpStatus {
+        let idle_end = Instant::now() + script_loop::FRAME_INTERVAL;
         self.net.hub.rearm();
         self.run_script_request();
         self.apply_net_results();
@@ -1748,6 +1749,9 @@ impl View {
             // Callbacks can write styles, scroll, or schedule a task. Paint their
             // writes now and sample again on the next pump, never recursively.
             self.flush_rendering(true);
+            next_wakeup = Some(now);
+        }
+        if self.idle_scripts(idle_end) {
             next_wakeup = Some(now);
         }
         // Frames built by this rendering update run their scripts at the next pump, and the

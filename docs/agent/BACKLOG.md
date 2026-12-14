@@ -2697,7 +2697,7 @@ where the incremental layout work is going on.
   already takes bytes (see the `FormData` task in part 17); `URL.createObjectURL` needs a `blob:`
   scheme in the core: add a `(claude session)` task for it, do not implement it in the bindings.
   Tests in `lode-js`.
-- [ ] (claimed: claude) `requestIdleCallback` / `cancelIdleCallback` (`IdleDeadline` with
+- [x] (claimed: claude) `requestIdleCallback` / `cancelIdleCallback` (`IdleDeadline` with
   `timeRemaining()` and `didTimeout`, the `timeout` option, callbacks after rendering when the frame
   budget has time left, a cap on pending callbacks) and `document.elementFromPoint` /
   `elementsFromPoint` through the layout host's hit test (viewport coordinates, `pointer-events:

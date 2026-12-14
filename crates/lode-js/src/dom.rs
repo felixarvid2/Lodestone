@@ -89,6 +89,7 @@ mod events;
 pub mod fetch;
 mod forms;
 mod geometry;
+mod idle;
 mod inline_style;
 mod interfaces;
 mod lookup;

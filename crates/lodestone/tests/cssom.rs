@@ -589,3 +589,53 @@ fn constructed_sheets_apply_media_and_respect_csp() {
         assert_eq!(&denied.render().rgba[..4], &[255; 4]);
     })
 }
+
+#[test]
+fn hit_testing_uses_paint_order_and_current_layout() {
+    big_stack(|| {
+        let (mut v, log) = load(
+            r#"<style>div{position:absolute;left:15px;top:15px;width:50px;height:50px}#skip{pointer-events:none}</style><div id=a></div><div id=b></div><div id=skip></div><script>console.log(document.elementFromPoint(20,20).id)</script>"#,
+        );
+        assert_eq!(log, ["b"]);
+        let log = run(
+            &mut v,
+            r#"
+            console.log(document.elementsFromPoint(20,20).map(e=>e.id).filter(Boolean).join());
+            document.querySelector('#b').style.display='none';
+            console.log(document.elementFromPoint(20,20).id,document.elementFromPoint(400,0),document.elementsFromPoint(0,-1).length);
+        "#,
+        );
+        assert_eq!(log, ["b,a", "a null 0"]);
+    });
+}
+#[test]
+fn idle_work_runs_after_animation_and_can_cancel_or_reschedule() {
+    big_stack(|| {
+        let (mut v, _) = load("<script>void 0</script><p>hi");
+        let start = std::time::Instant::now();
+        v.pump(start);
+        run(
+            &mut v,
+            r#"
+            requestAnimationFrame(()=>console.log('frame'));
+            const id=requestIdleCallback(()=>console.log('cancelled'));cancelIdleCallback(id);
+            requestIdleCallback(d=>{
+                console.log('idle',d instanceof IdleDeadline,d.didTimeout,d.timeRemaining());
+                requestIdleCallback(d=>console.log('next',d.didTimeout,d.timeRemaining()>=0));
+            },{timeout:5});
+        "#,
+        );
+        let status = v.pump(start + std::time::Duration::from_millis(32));
+        assert!(status.next_wakeup.is_some());
+        assert_eq!(messages(&v.drain_events()), ["frame", "idle true true 0"]);
+        for i in 2..12 {
+            v.pump(start + std::time::Duration::from_millis(i * 32));
+            let out = messages(&v.drain_events());
+            if !out.is_empty() {
+                assert_eq!(out, ["next false true"]);
+                return;
+            }
+        }
+        panic!("no idle turn");
+    });
+}
