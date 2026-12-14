@@ -45,6 +45,13 @@ fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color { r, g, b, a: 255 }
 }
 
+fn corner(h: f32, v: f32) -> CornerRadius {
+    CornerRadius {
+        horizontal: lp(h),
+        vertical: lp(v),
+    }
+}
+
 // ---- place-* ----
 
 #[test]
@@ -262,6 +269,197 @@ fn logical_borders() {
     );
     assert_eq!(s.border_color.top, rgb(0, 0, 255));
     assert_eq!(s.border_width.bottom, 7.0);
+}
+
+#[test]
+fn logical_corners_follow_direction() {
+    // The first keyword is the block side and the second the inline side, so the four corners
+    // in `ltr` order are top-left, top-right, bottom-left, bottom-right.
+    let s = one(
+        "border-start-start-radius: 1px; border-start-end-radius: 2px; \
+         border-end-start-radius: 3px; border-end-end-radius: 4px",
+    );
+    assert_eq!(s.border_radius.top_left, corner(1.0, 1.0));
+    assert_eq!(s.border_radius.top_right, corner(2.0, 2.0));
+    assert_eq!(s.border_radius.bottom_left, corner(3.0, 3.0));
+    assert_eq!(s.border_radius.bottom_right, corner(4.0, 4.0));
+    // `rtl` mirrors the inline side and keeps the block side.
+    let s = one(
+        "direction: rtl; border-start-start-radius: 1px; border-start-end-radius: 2px; \
+         border-end-start-radius: 3px; border-end-end-radius: 4px",
+    );
+    assert_eq!(s.border_radius.top_right, corner(1.0, 1.0));
+    assert_eq!(s.border_radius.top_left, corner(2.0, 2.0));
+    assert_eq!(s.border_radius.bottom_right, corner(3.0, 3.0));
+    assert_eq!(s.border_radius.bottom_left, corner(4.0, 4.0));
+    // A corner takes the physical longhand's one or two values; they are the horizontal and
+    // the vertical radius of the corner, so they do not depend on the direction.
+    let s = one("border-start-end-radius: 1px 2px");
+    assert_eq!(s.border_radius.top_right, corner(1.0, 2.0));
+    let s = one("direction: rtl; border-start-end-radius: 1px 2px");
+    assert_eq!(s.border_radius.top_left, corner(1.0, 2.0));
+    let s = one("border-end-end-radius: 10% 20%");
+    assert_eq!(
+        s.border_radius.bottom_right,
+        CornerRadius {
+            horizontal: LengthPercentage::Percent(10.0),
+            vertical: LengthPercentage::Percent(20.0),
+        }
+    );
+    // `direction` from another rule selects the reading.
+    let (mut d, body) = page();
+    let n = el(&mut d, body, "p", &[("class", "x")]);
+    let st = styles(
+        &d,
+        "p { border-start-start-radius: 8px } .x { direction: rtl }",
+    );
+    let s = st.get(n).unwrap();
+    assert_eq!(s.border_radius.top_right, corner(8.0, 8.0));
+    assert_eq!(s.border_radius.top_left, CornerRadius::ZERO);
+    // The block side is top to bottom: `border-end-*` is never the top corner.
+    let s = one("direction: rtl; border-end-start-radius: 6px");
+    assert_eq!(s.border_radius.bottom_right, corner(6.0, 6.0));
+    assert_eq!(s.border_radius.top_right, CornerRadius::ZERO);
+}
+
+#[test]
+fn logical_corners_cascade_against_physical() {
+    let s = one("border-radius: 1px; border-start-start-radius: 6px");
+    assert_eq!(s.border_radius.top_left, corner(6.0, 6.0));
+    assert_eq!(s.border_radius.top_right, corner(1.0, 1.0));
+    let s = one("border-start-start-radius: 6px; border-top-left-radius: 1px");
+    assert_eq!(s.border_radius.top_left, corner(1.0, 1.0));
+    let s = one("border-start-start-radius: 6px; border-radius: 7px");
+    assert_eq!(s.border_radius.top_left, corner(7.0, 7.0));
+    // In `rtl` the logical corner lands on the top-right corner.
+    let s = one("direction: rtl; border-top-right-radius: 1px; border-start-start-radius: 6px");
+    assert_eq!(s.border_radius.top_right, corner(6.0, 6.0));
+    assert_eq!(s.border_radius.top_left, CornerRadius::ZERO);
+}
+
+#[test]
+fn logical_corners_css_wide_keywords_and_var() {
+    let (mut d, body) = page();
+    let a = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "border-start-start-radius: 5px 7px")],
+    );
+    let b = el(
+        &mut d,
+        a,
+        "div",
+        &[("style", "border-start-start-radius: inherit")],
+    );
+    let c = el(
+        &mut d,
+        a,
+        "div",
+        &[("style", "border-start-start-radius: initial")],
+    );
+    // `inherit` copies the parent's whole `border-radius`, so the other corner stays zero.
+    let e = el(
+        &mut d,
+        a,
+        "div",
+        &[("style", "border-start-end-radius: inherit")],
+    );
+    let st = styles(&d, "");
+    assert_eq!(st.get(b).unwrap().border_radius.top_left, corner(5.0, 7.0));
+    assert_eq!(st.get(c).unwrap().border_radius, BorderRadius::ZERO);
+    assert_eq!(st.get(e).unwrap().border_radius, BorderRadius::ZERO);
+    let s = one("--r: 2px 3px; direction: rtl; border-start-start-radius: var(--r)");
+    assert_eq!(s.border_radius.top_right, corner(2.0, 3.0));
+    // Invalid at computed-value time.
+    let s = one("--r: red; border-start-start-radius: var(--r)");
+    assert_eq!(s.border_radius.top_left, CornerRadius::ZERO);
+}
+
+#[test]
+fn invalid_logical_corners_are_dropped() {
+    for bad in [
+        "border-start-start-radius: -1px",
+        "border-start-start-radius: 1px 2px 3px",
+        "border-start-start-radius: auto",
+        "border-start-end-radius: red",
+        "border-start-start-radius:",
+        "border-end-end-radius: 1px /",
+    ] {
+        let s = one(&format!("border-start-start-radius: 5px; {bad}"));
+        assert_eq!(s.border_radius.top_left, corner(5.0, 5.0), "{bad}");
+        assert_eq!(s.border_radius.top_right, CornerRadius::ZERO, "{bad}");
+    }
+    // A valid declaration after an invalid one still applies.
+    let s = one("border-start-start-radius: -1px; border-start-start-radius: 4px");
+    assert_eq!(s.border_radius.top_left, corner(4.0, 4.0));
+    // Only the four corners have a logical name; these are unknown properties.
+    for bad in [
+        "border-inline-start-radius: 4px",
+        "border-block-end-radius: 4px",
+        "border-start-radius: 4px",
+    ] {
+        let s = one(bad);
+        assert_eq!(s.border_radius, BorderRadius::ZERO, "{bad}");
+    }
+}
+
+#[test]
+fn logical_overflow_maps_to_the_physical_axes() {
+    // The axes are the inline (horizontal) and block (vertical) ones whatever the direction.
+    let s = one("overflow-inline: hidden");
+    assert_eq!(s.overflow_x, Overflow::Hidden);
+    assert_eq!(s.overflow_y, Overflow::Auto);
+    let s = one("overflow-block: scroll");
+    assert_eq!(s.overflow_x, Overflow::Auto);
+    assert_eq!(s.overflow_y, Overflow::Scroll);
+    let s = one("direction: rtl; overflow-inline: clip");
+    assert_eq!(s.overflow_x, Overflow::Clip);
+    assert_eq!(s.overflow_y, Overflow::Visible);
+    // Cascade order with the physical longhands and the shorthand.
+    let s = one("overflow: hidden; overflow-inline: visible");
+    assert_eq!(s.overflow_x, Overflow::Auto);
+    assert_eq!(s.overflow_y, Overflow::Hidden);
+    let s = one("overflow-inline: hidden; overflow: visible");
+    assert_eq!(
+        (s.overflow_x, s.overflow_y),
+        (Overflow::Visible, Overflow::Visible)
+    );
+    let s = one("overflow-inline: hidden; overflow-x: scroll");
+    assert_eq!(s.overflow_x, Overflow::Scroll);
+    let s = one("overflow-block: hidden; overflow-y: clip");
+    assert_eq!(s.overflow_y, Overflow::Clip);
+    // Invalid and unsupported values leave the earlier declaration alone.
+    for bad in [
+        "overflow-inline: sideways",
+        "overflow-inline: hidden hidden",
+        "overflow-block:",
+        "overflow-inline: auto auto",
+    ] {
+        let s = one(&format!("overflow-inline: hidden; {bad}"));
+        assert_eq!(s.overflow_x, Overflow::Hidden, "{bad}");
+        assert_eq!(s.overflow_y, Overflow::Auto, "{bad}");
+    }
+}
+
+#[test]
+fn supports_reports_logical_corners_and_overflow() {
+    let (mut d, body) = page();
+    let n = el(&mut d, body, "p", &[]);
+    let css = |q: &str| {
+        format!(
+            "p {{ border-top-left-radius: 1px }} @supports {q} \
+         {{ p {{ border-top-left-radius: 2px }} }}"
+        )
+    };
+    let lt = styles(&d, &css("(border-start-start-radius: 3px)"));
+    assert_eq!(lt.get(n).unwrap().border_radius.top_left, corner(2.0, 2.0));
+    let lt = styles(&d, &css("(overflow-inline: hidden)"));
+    assert_eq!(lt.get(n).unwrap().border_radius.top_left, corner(2.0, 2.0));
+    let lt = styles(&d, &css("(border-start-start-radius: -1px)"));
+    assert_eq!(lt.get(n).unwrap().border_radius.top_left, corner(1.0, 1.0));
+    let lt = styles(&d, &css("(overflow-inline: sideways)"));
+    assert_eq!(lt.get(n).unwrap().border_radius.top_left, corner(1.0, 1.0));
 }
 
 #[test]

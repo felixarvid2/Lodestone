@@ -125,20 +125,26 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 - CSS Syntax 3 tokenizer and parser: **Implemented** (minimal scope)
 - CSS Logical Properties 1 (`lode-css`, `logical.rs`): **Implemented** for `margin-`, `padding-`,
-  `inset-` and `border-` `{inline,block}[-start|-end][-width|-style|-color]`, `{,min-,max-}{inline,
-  block}-size` and the `inset` shorthand. Writing mode is always `horizontal-tb`: block-start/-end
-  are top/bottom, `inline-size` is `width`, and those names are rewritten when parsing. The inline
-  axis depends on `direction` (inline-start is left under `ltr`, right under `rtl`): the parser
-  keeps both physical readings (`DeclKind::Logical`) and the cascade picks one per element in
-  cascade order, so a later physical declaration beats an earlier logical one and vice versa, with
-  origin, layer, specificity and `!important` as for any declaration. `direction` is found first
-  in the same declaration set (the winning `direction`, or the parent's computed one if none;
-  `initial` is `ltr`; `inherit`/`unset` are the parent's). Limits: on `dir=auto` elements (and
-  `<bdi>`) without a declared `direction` the inherited direction is used, because their direction
-  is resolved from the text after the cascade; a `direction` set with `var()` counts as inherited;
-  a two-value logical shorthand with `var()` is split before substitution, so a `var()` holding
-  two values is invalid at computed-value time. Not supported: logical `overflow-*`,
-  `border-*-radius`, `scroll-*`, `float`/`clear`/`text-align` values, vertical writing modes.
+  `inset-` and `border-` `{inline,block}[-start|-end][-width|-style|-color]`,
+  `border-{start,end}-{start,end}-radius`, `overflow-{inline,block}`,
+  `{,min-,max-}{inline,block}-size` and the `inset` shorthand. Writing mode is always
+  `horizontal-tb`: block-start/-end are top/bottom, `inline-size` is `width`, `overflow-inline`
+  and `overflow-block` are `overflow-x` and `overflow-y`, and those names are rewritten when
+  parsing. The inline axis depends on `direction` (inline-start is left under `ltr`, right under
+  `rtl`): the parser keeps both physical readings (`DeclKind::Logical`) and the cascade picks one
+  per element in cascade order, so a later physical declaration beats an earlier logical one and
+  vice versa, with origin, layer, specificity and `!important` as for any declaration. A corner
+  names its block side first and its inline side second (`border-start-start-radius` is the
+  top-left corner under `ltr` and the top-right under `rtl`), so only the inline side swaps; its
+  value is the corner's horizontal and vertical radius, which is physical either way.
+  `direction` is found first in the same declaration set (the winning `direction`, or the
+  parent's computed one if none; `initial` is `ltr`; `inherit`/`unset` are the parent's).
+  Limits: on `dir=auto` elements (and `<bdi>`) without a declared `direction` the inherited
+  direction is used, because their direction is resolved from the text after the cascade; a
+  `direction` set with `var()` counts as inherited; a two-value logical shorthand with `var()` is
+  split before substitution, so a `var()` holding two values is invalid at computed-value time.
+  Not supported: logical `scroll-*`, `float`/`clear`/`text-align` values, `contain-intrinsic-*`,
+  vertical writing modes.
 - CSS Box Alignment 3 `place-items`, `place-content`, `place-self`: **Implemented** as shorthands for
   the `align-*` and `justify-*` longhands (one value sets both and must be valid for both, so
   `place-items: auto` is invalid; `place-self` takes `auto`).
