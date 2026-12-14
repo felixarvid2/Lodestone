@@ -1143,7 +1143,7 @@ that change (base 75bbed5 as above):
 Inlining wins back 0.6 million on the nested page and 2.1 million in box generation on the new
 page; the pages with inline elements do not gain (the mixed page's `build_root` rises 0.7
 million), as their walk is dominated by the per-element checks of inline elements, which the
-calls did not dominate; the page is still dominated by layout (4412
+calls did not dominate. The new page is still dominated by layout (4412
 blocks laid out over the 12 passes), since the block cache does not reuse anonymous blocks or
 generated text. `lode-layout/src/tests/box_reuse.rs` checks reuse counts and refusals: an
 inline-block with text, an inline element and a block (text edits reused; a new style for a
