@@ -3036,7 +3036,7 @@ fn text_children_of_one_element_share_their_style() {
     );
     d.text(faded, "d");
     d.text(p, "e");
-    let root = build_root(
+    let (root, _) = build_root(
         &d.doc,
         &d.styles,
         &crate::replaced::ImageMap::new(),

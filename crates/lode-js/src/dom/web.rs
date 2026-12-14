@@ -136,5 +136,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     crypto::install(ctx)?;
     encoding::install(ctx)?;
     url::install(ctx)?;
-    blob::install(ctx)
+    blob::install(ctx)?;
+    super::platform::factory(ctx, include_str!("web/streams.js"), &[])?;
+    Ok(())
 }

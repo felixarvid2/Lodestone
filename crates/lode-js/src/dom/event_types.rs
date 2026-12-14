@@ -1253,7 +1253,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<EventProtos> {
 }
 
 // Private to a single dispatch. The host sees only plain error reports.
-struct Thrown {
+pub(super) struct Thrown {
     message: String,
     filename: String,
     line: u32,
@@ -1276,10 +1276,42 @@ fn position(text: &str) -> Option<(u32, u32)> {
     })
 }
 
+/// The report of a muted error: `Script error.`, no URL, no position, `error` null.
+pub(super) fn muted_info() -> Thrown {
+    Thrown {
+        message: events::MUTED_MESSAGE.into(),
+        filename: String::new(),
+        line: 0,
+        column: 0,
+        value: JsValue::null(),
+    }
+}
+
+/// The full report of `e`, thrown by script from `filename`; `value` is the thrown value.
+pub(super) fn thrown_info(e: &crate::JsError, filename: &str, value: JsValue) -> Thrown {
+    let text = e.to_string();
+    let (line, column) = position(&text).unwrap_or_default();
+    Thrown {
+        message: text
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(4096)
+            .collect(),
+        filename: filename.into(),
+        line,
+        column,
+        value,
+    }
+}
+
 impl crate::JsContext {
     /// Report a script's uncaught exception before evaluating the next script.
     /// The caller supplies the final script URL and the loader's muted-errors flag.
-    /// A canceled error should not also be reported to the console.
+    /// A canceled error should not also be reported to the console. While the window is in
+    /// error reporting mode (an `ErrorEvent` is being dispatched) nothing is dispatched and the
+    /// error goes to the console.
     pub fn report_exception(
         &mut self,
         e: &crate::JsError,
@@ -1291,30 +1323,16 @@ impl crate::JsContext {
             return Ok(true);
         }
         let info = if muted {
-            Thrown {
-                message: "Script error.".into(),
-                filename: String::new(),
-                line: 0,
-                column: 0,
-                value: JsValue::null(),
-            }
+            muted_info()
         } else {
-            let text = e.to_string();
-            let (line, column) = position(&text).unwrap_or_default();
-            Thrown {
-                message: text
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .chars()
-                    .take(4096)
-                    .collect(),
-                filename: filename.into(),
-                line,
-                column,
-                value,
-            }
+            thrown_info(e, filename, value)
         };
+        let Some(shared) = self.dom.clone() else {
+            return Ok(true);
+        };
+        if !shared.events.enter_reporting() {
+            return Ok(true);
+        }
         self.ctx.insert_data(info);
         let event = HostEvent {
             kind: HostEventKind::Error,
@@ -1322,6 +1340,7 @@ impl crate::JsContext {
         };
         let result = self.dispatch_event(events::HostTarget::Window, &event);
         self.ctx.remove_data::<Thrown>();
+        shared.events.leave_reporting();
         result
     }
 }

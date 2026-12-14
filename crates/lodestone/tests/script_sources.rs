@@ -796,3 +796,209 @@ fn muted_timers_and_animation_frames_keep_the_loader_error_policy() {
         );
     });
 }
+
+#[test]
+fn listener_errors_keep_the_muted_flag_of_the_script_that_added_them() {
+    big_stack(|| {
+        let mock = setup(
+            &format!(
+                r#"
+            <script>
+                var thrown = null;
+                window.addEventListener('error', e => console.log(
+                    'event', e.message.includes('detail') ? 'detail' : e.message, e.filename,
+                    e.lineno > 0, e.colno > 0, e.error === null ? 'null' : e.error === thrown));
+                window.onerror = function (m, f, l, c, e) {{
+                    console.log('onerror', m.includes('detail') ? 'detail' : m, f,
+                        e === null ? 'null' : e === thrown);
+                    return true;
+                }};
+            </script>
+            <script src="{CDN}"></script>
+            <script src=code></script>
+            <script>
+                console.log('dispatch');
+                dispatchEvent(new Event('ping'));
+            </script>
+        "#
+            ),
+            "",
+        );
+        let listener = br#"
+            addEventListener('load', function () { thrown = new Error('detail'); throw thrown; });
+            addEventListener('ping', function () { thrown = new Error('detail'); throw thrown; });
+            addEventListener('load', function () { console.log('next listener'); });
+        "#;
+        mock.respond(CDN, 200, &[JS], listener);
+        mock.respond(SOURCE, 200, &[JS], listener);
+        check(
+            mock,
+            &[
+                "dispatch",
+                "event Script error.  false false null",
+                "onerror Script error.  null",
+                "event detail https://a.test/dir/code true true true",
+                "onerror detail https://a.test/dir/code true",
+                "event Script error.  false false null",
+                "onerror Script error.  null",
+                "next listener",
+                "event detail https://a.test/dir/code true true true",
+                "onerror detail https://a.test/dir/code true",
+                "next listener",
+            ],
+        );
+    });
+}
+
+#[test]
+fn a_throwing_error_handler_does_not_recurse_and_dispatch_goes_on() {
+    big_stack(|| {
+        let mock = setup(
+            r#"
+            <script>
+                var calls = 0;
+                window.onerror = function () { calls++; throw new Error('handler'); };
+                addEventListener('ping', function () { throw new Error('first'); });
+                addEventListener('ping', function () { console.log('second', calls); });
+                dispatchEvent(new Event('ping'));
+                console.log('calls', calls);
+            </script>
+        "#,
+            "",
+        );
+        let mut v = view(mock, None);
+        let events = settle(&mut v);
+        let console: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                ViewEvent::Console { message, .. } => Some(message.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(console, ["second 1", "calls 1"], "{events:?}");
+        let errors: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                ViewEvent::ScriptError { message } => Some(message.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(errors.len(), 2, "{events:?}");
+        assert!(errors.iter().any(|m| m.contains("handler")), "{errors:?}");
+        assert!(errors.iter().any(|m| m.contains("first")), "{errors:?}");
+    });
+}
+
+#[test]
+fn a_cross_origin_reaction_drained_by_a_page_script_registers_a_muted_listener() {
+    big_stack(|| {
+        let mock = setup(
+            &format!(
+                r#"
+            <script>
+                var thrown = null, resolveIt;
+                var p = new Promise(function (r) {{ resolveIt = r; }});
+                window.onerror = function (m, f, l, c, e) {{
+                    console.log('onerror', m.includes('secret') ? 'secret' : m, f, l, c,
+                        e === null ? 'null' : 'value');
+                    return true;
+                }};
+            </script>
+            <script src="{CDN}"></script>
+            <script>
+                resolveIt();
+            </script>
+            <script>
+                dispatchEvent(new Event('later'));
+            </script>
+        "#
+            ),
+            "",
+        );
+        mock.respond(
+            CDN,
+            200,
+            &[JS],
+            br#"
+            p.then(function () {
+                addEventListener('later', function () { thrown = new Error('secret'); throw thrown; });
+            });
+        "#,
+        );
+        check(mock, &["onerror Script error.  0 0 null"]);
+    });
+}
+
+#[test]
+fn checkpoint_errors_of_cross_origin_callbacks_are_muted_for_the_page() {
+    big_stack(|| {
+        let mock = setup(
+            &format!(
+                r#"
+            <script>
+                window.onerror = function (m, f, l, c, e) {{
+                    console.log('onerror', m.includes('SECRET') ? 'secret' : m, f, l, c,
+                        e === null ? 'null' : 'value');
+                    return true;
+                }};
+            </script>
+            <script src="{CDN}"></script>
+            <script>
+                dispatchEvent(new Event('q'));
+            </script>
+        "#
+            ),
+            "",
+        );
+        mock.respond(
+            CDN,
+            200,
+            &[JS],
+            br#"
+            addEventListener('q', function () {
+                queueMicrotask(function () { throw new Error('SECRET-MT'); });
+            });
+        "#,
+        );
+        check(mock, &["onerror Script error.  0 0 null"]);
+    });
+}
+
+#[test]
+fn custom_element_reactions_of_a_cross_origin_definition_do_not_reach_the_page() {
+    // The parser inserts an element a no-CORS script defined; its reactions run before the next
+    // page script. What they throw goes to the host only: it is not the page script's own error,
+    // the page's `onerror` never sees it, and the page script still runs.
+    big_stack(|| {
+        let mock = setup(
+            &format!(
+                r#"
+            <script>
+                window.onerror = function (m, f, l, c, e) {{
+                    console.log('onerror', m.includes('SECRET') ? 'secret' : m, f, l, c,
+                        e === null ? 'null' : 'value');
+                    return true;
+                }};
+            </script>
+            <script src="{CDN}"></script>
+            <x-secret></x-secret>
+            <script>
+                console.log('page ran');
+            </script>
+        "#
+            ),
+            "",
+        );
+        mock.respond(
+            CDN,
+            200,
+            &[JS],
+            br#"
+            customElements.define('x-secret', class extends HTMLElement {
+                connectedCallback() { throw new Error('SECRET-CE'); }
+            });
+        "#,
+        );
+        check(mock, &["Error: SECRET-CE", "page ran"]);
+    });
+}

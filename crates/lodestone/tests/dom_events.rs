@@ -897,3 +897,118 @@ fn fixed_navigator_and_page_lifecycle() {
         assert_eq!(messages(&settle(&mut v)), ["pagehide false true"]);
     })
 }
+
+#[test]
+fn modal_top_layer_backdrop_inert_focus_cancel_and_submission() {
+    big_stack(|| {
+        let (mut v, events) = load(
+            true,
+            r#"
+        <style>#cover{position:fixed;inset:0;background:red;z-index:9999;height:300px}
+        dialog{background:lime;inset:20px auto auto 20px;width:90px;height:80px;padding:0;border:0;margin:0}
+        dialog::backdrop{background:blue}</style>
+        <div id=cover></div><button id=outside>Outside</button>
+        <section style='overflow:hidden;transform:translateX(130px);height:0'>
+        <dialog><form method=dialog><button value=ok>Done</button></form></dialog></section>
+        <script>
+        const d=document.querySelector('dialog'),out=document.querySelector('#outside');
+        d.addEventListener('cancel',e=>{console.log('cancel');e.preventDefault()},{once:true});
+        d.addEventListener('close',()=>console.log('closed',d.returnValue));
+        out.focus();d.showModal();out.focus();
+        console.log(d.open,d.matches(':modal'),document.activeElement===out,document.elementFromPoint(5,5)===d);
+        </script>"#,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(messages(&events), ["true true false true"]);
+        let f = v.render();
+        assert_eq!(px(&f, 5, 5), [0, 0, 255, 255]);
+        assert_eq!(px(&f, 30, 90), [0, 255, 0, 255]);
+        key(&mut v, Key::Escape);
+        assert_eq!(messages(&settle(&mut v)), ["cancel"]);
+        v.evaluate_script("d.querySelector('form').requestSubmit(d.querySelector('button'));console.log(d.open,document.activeElement===out)");
+        let events = settle(&mut v);
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(messages(&events), ["closed ok", "false true"]);
+        assert!(navigations(&events).is_empty());
+        assert_eq!(px(&v.render(), 5, 5), [255, 0, 0, 255]);
+        v.evaluate_script("d.showModal()");
+        key(&mut v, Key::Escape);
+        assert_eq!(messages(&settle(&mut v)), ["closed ok"]);
+    })
+}
+
+#[test]
+fn popover_button_nested_light_dismiss_and_paint() {
+    big_stack(|| {
+        let (mut v, events) = load(
+            true,
+            r#"<style>
+        [popover]{position:fixed;inset:100px auto auto 40px;background:lime;width:100px;height:60px;border:0;padding:0;margin:0}
+        </style>
+        <button popovertarget=p>Open</button>
+        <div popover id=p><span id=n popover>Nested</span></div>
+        <div id=other popover=manual></div>
+        <script>
+        const p=document.getElementById("p"),n=document.getElementById('n'),other=document.getElementById('other');
+        p.addEventListener("beforetoggle",e=>console.log("will",e.newState));
+        p.addEventListener("toggle",e=>console.log("now",e.newState));
+        </script>"#,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        click_row(&mut v, 0);
+        let e = settle(&mut v);
+        assert_eq!(messages(&e), ["will open", "now open"], "{e:?}");
+        assert_eq!(px(&v.render(), 45, 115), [0, 255, 0, 255]);
+        v.evaluate_script(
+            "n.showPopover();console.log(document.querySelectorAll(':popover-open').length)",
+        );
+        key(&mut v, Key::Escape);
+        v.evaluate_script("console.log(p.matches(':popover-open'),n.matches(':popover-open'));other.showPopover()");
+        assert_eq!(messages(&settle(&mut v)), ["2", "true false"]);
+        click_at(&mut v, 180., 255.);
+        v.evaluate_script("console.log(other.matches(':popover-open'))");
+        assert_eq!(
+            messages(&settle(&mut v)),
+            ["will closed", "now closed", "true"]
+        );
+    });
+}
+
+#[test]
+fn canvas_paints_and_reads_pixels_across_state_changes() {
+    big_stack(|| {
+        let (mut v, events) = load(
+            true,
+            r#"<canvas></canvas><script>
+        const c=document.querySelector("canvas"),g=c.getContext("2d");
+        console.log(c.width,c.height,g===c.getContext("2d"));
+        c.width=100;c.height=80;
+        g.fillStyle="red";g.fillRect(0,0,100,60);
+        g.save();g.translate(10,10);g.beginPath();g.rect(0,0,10,10);g.clip();
+        g.fillStyle="blue";g.fillRect(0,0,40,40);g.restore();
+        let grad=g.createLinearGradient(0,0,100,0);grad.addColorStop(0,'#fff');grad.addColorStop(1,"black");
+        g.fillStyle=grad;g.fillRect(0,60,100,20);
+        let b=g.createImageData(1,1);b.data.set([2,4,6,255]);g.putImageData(b,5,5);
+        console.log(g.getImageData(5,5,1,1).data.join(),c.toDataURL().startsWith("data:image/png;base64,"));
+        g.font="14px sans-serif";g.fillStyle="black";g.fillText("Text",50,20);
+        console.log(g.measureText("Text").width>5);
+        </script>"#,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(
+            messages(&events),
+            ["300 150 true", "2,4,6,255 true", "true"]
+        );
+        let f = v.render();
+        assert_eq!(px(&f, 15, 15), [0, 0, 255, 255]);
+        assert_eq!(px(&f, 25, 25), [255, 0, 0, 255]);
+        assert!(px(&f, 3, 70)[0] > px(&f, 95, 70)[0]);
+        v.evaluate_script("g.fillStyle='lime';g.fillRect(0,0,10,10)");
+        settle(&mut v);
+        assert_eq!(px(&v.render(), 5, 5), [0, 255, 0, 255]);
+        v.evaluate_script(
+            "c.width=c.width;console.log(g.fillStyle,g.getImageData(1,1,1,1).data.join())",
+        );
+        assert_eq!(messages(&settle(&mut v)), ["#000000 0,0,0,0"]);
+    });
+}

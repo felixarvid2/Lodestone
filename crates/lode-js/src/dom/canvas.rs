@@ -1,0 +1,206 @@
+//! The bitmap and its origin-clean bit stay in the DOM. Only checked read
+//! operations can copy pixels to script. No borrow is held across coercion.
+mod draw;
+use super::{Shared, cssom::query, illegal, this_element};
+use base64::{Engine, prelude::BASE64_STANDARD};
+use boa_engine::{
+    Context, JsResult, JsString, JsValue,
+    object::builtins::{JsArray, JsArrayBuffer, JsTypedArray, JsUint8ClampedArray},
+};
+use lode_image::{DecodedImage, ImageLimits};
+use std::{rc::Rc, sync::Arc};
+
+const LIMITS: ImageLimits = ImageLimits::DEFAULT;
+fn size(w: u32, h: u32, s: &Shared) -> JsResult<usize> {
+    let area = u64::from(w) * u64::from(h);
+    if area > LIMITS.max_pixels || w > LIMITS.max_side || h > LIMITS.max_side {
+        return Err(s.exc("QuotaExceededError", "Canvas area limit"));
+    }
+    Ok(area as usize * 4)
+}
+fn meta(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
+    let d = s.doc()?;
+    if !d.is_element(id, "canvas") {
+        return Err(illegal());
+    }
+    let (w, h) = d.canvas_size(id);
+    let epoch = d.canvas_epoch(id);
+    drop(d);
+    Ok(JsArray::from_iter([w.into(), h.into(), epoch.into()], ctx).into())
+}
+
+fn valid(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    Ok(args
+        .first()
+        .and_then(JsValue::as_string)
+        .is_some_and(|s| {
+            s.len() <= 1024 && lode_css::canvas_color(&s.to_std_string_lossy()).is_some()
+        })
+        .into())
+}
+
+fn image(o: &JsValue, shared: &Rc<Shared>) -> JsResult<(Arc<DecodedImage>, bool)> {
+    let (id, s) = this_element(o)?;
+    if !Rc::ptr_eq(shared, &s) {
+        return Err(illegal());
+    }
+    let invalid = || s.exc("InvalidStateError", "Image unavailable");
+    let d = s.doc()?;
+    if d.is_element(id, "canvas") {
+        let (w, h) = d.canvas_size(id);
+        let len = size(w, h, &s)?;
+        let bitmap = d.canvas(id);
+        let pixels = bitmap.map_or_else(|| vec![0; len], |b| b.pixels.clone());
+        let img = DecodedImage::from_premultiplied(w, h, pixels).ok_or_else(invalid)?;
+        return Ok((Arc::new(img), !bitmap.is_some_and(|b| b.tainted)));
+    }
+    if !d.is_element(id, "img") {
+        return Err(illegal());
+    }
+    drop(d);
+    query(&s, |host, doc| host.canvas_image(doc, id))?.ok_or_else(invalid)
+}
+
+struct Fonts(lode_text::FontContext);
+fn paint(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
+    let json = args
+        .get(1)
+        .and_then(JsValue::as_string)
+        .ok_or_else(illegal)?;
+    if json.len() > 1048576 {
+        return Err(s.exc("QuotaExceededError", "Canvas command limit"));
+    }
+    let v: serde_json::Value =
+        serde_json::from_str(&json.to_std_string_lossy()).map_err(|_| illegal())?;
+    let mut path = None;
+    if let Some(value) = v["text"].as_str() {
+        if value.len() > 16384 {
+            return Err(s.exc("QuotaExceededError", "Canvas text limit"));
+        }
+        let measure = v["op"] == "measure";
+        if ctx.get_data::<Fonts>().is_none() {
+            ctx.insert_data(Fonts(lode_text::FontContext::with_bundled_fonts()));
+        }
+        let (width, p) = draw::text(&ctx.get_data::<Fonts>().ok_or_else(illegal)?.0, &v, measure);
+        if measure {
+            return Ok(f64::from(width).into());
+        }
+        path = p;
+    }
+    let source = args
+        .get(2)
+        .filter(|v| !v.is_undefined())
+        .map(|o| image(o, &s))
+        .transpose()?;
+    let mut d = s.doc_mut()?;
+    if !d.is_element(id, "canvas") {
+        return Err(illegal());
+    }
+    let (w, h) = d.canvas_size(id);
+    if w == 0 || h == 0 {
+        return Ok(JsValue::undefined());
+    }
+    let bitmap = d
+        .draw_canvas(id, LIMITS.max_side, LIMITS.max_pixels)
+        .ok_or_else(|| s.exc("QuotaExceededError", "Canvas backing store limit"))?;
+    if let Some((_, false)) = &source {
+        bitmap.tainted = true
+    }
+    draw::paint(bitmap, &v, path, source.as_ref().map(|p| p.0.as_ref()));
+    Ok(JsValue::undefined())
+}
+
+fn pixels(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
+    let d = s.doc()?;
+    if !d.is_element(id, "canvas") {
+        return Err(illegal());
+    }
+    let n = |i: usize| args.get(i).and_then(JsValue::as_number).unwrap_or_default() as i32;
+    let (w, h) = d.canvas_size(id);
+    let png = args.len() == 1;
+    let (x, y, ow, oh) = if png {
+        (0, 0, w, h)
+    } else {
+        (n(1), n(2), n(3) as u32, n(4) as u32)
+    };
+    if png && (w == 0 || h == 0) {
+        return Ok(JsString::from("data:,").into());
+    }
+    let len = size(ow, oh, &s)?;
+    if let Some(value) = args.get(5) {
+        drop(d);
+        let a = JsTypedArray::from_object(value.as_object().ok_or_else(illegal)?)?;
+        if a.byte_length(ctx)? != len {
+            return Err(illegal());
+        }
+        let buf = JsArrayBuffer::from_object(a.buffer(ctx)?.as_object().ok_or_else(illegal)?)?;
+        let offset = a.byte_offset(ctx)?;
+        let bytes = buf.data().ok_or_else(illegal)?;
+        let b = bytes.get(offset..offset + len).ok_or_else(illegal)?;
+        if w == 0 || h == 0 {
+            return Ok(JsValue::undefined());
+        }
+        let mut doc = s.doc_mut()?;
+        let canvas = doc
+            .draw_canvas(id, LIMITS.max_side, LIMITS.max_pixels)
+            .ok_or_else(|| s.exc("QuotaExceededError", "Canvas limit"))?;
+        for (i, p) in b.chunks_exact(4).enumerate() {
+            if let Some(at) = index(i, ow, x, y, w, h) {
+                for j in 0..3 {
+                    canvas.pixels[at + j] = ((u16::from(p[j]) * u16::from(p[3]) + 127) / 255) as u8
+                }
+                canvas.pixels[at + 3] = p[3];
+            }
+        }
+        return Ok(JsValue::undefined());
+    }
+    let src = d.canvas(id);
+    if src.is_some_and(|b| b.tainted) {
+        return Err(s.exc("SecurityError", "Canvas is not origin-clean"));
+    }
+    let mut bytes = vec![0; len];
+    if let Some(b) = src {
+        for (i, p) in bytes.chunks_exact_mut(4).enumerate() {
+            if let Some(at) = index(i, ow, x, y, w, h) {
+                let q = &b.pixels[at..at + 4];
+                let a = u32::from(q[3]);
+                for j in 0..3 {
+                    p[j] = (u32::from(q[j]) * 255 + a / 2)
+                        .checked_div(a)
+                        .unwrap_or_default()
+                        .min(255) as u8;
+                }
+                p[3] = q[3];
+            }
+        }
+    }
+    drop(d);
+    if png {
+        let data = lode_paint::encode_png_rgba(w, h, &bytes);
+        return Ok(JsString::from(format!(
+            "data:image/png;base64,{}",
+            BASE64_STANDARD.encode(data)
+        ))
+        .into());
+    }
+    let buf = JsArrayBuffer::new(len, ctx)?;
+    buf.data_mut().ok_or_else(illegal)?.copy_from_slice(&bytes);
+    Ok(JsUint8ClampedArray::from_array_buffer(buf, ctx)?.into())
+}
+fn index(i: usize, stride: u32, x: i32, y: i32, w: u32, h: u32) -> Option<usize> {
+    let px = x.saturating_add((i as u32 % stride) as i32) as u32;
+    let py = y.saturating_add((i as u32 / stride) as i32) as u32;
+    (px < w && py < h).then(|| (py as usize * w as usize + px as usize) * 4)
+}
+
+pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
+    super::platform::factory(
+        ctx,
+        include_str!("canvas.js"),
+        &[meta, valid, paint, pixels],
+    )?;
+    Ok(())
+}

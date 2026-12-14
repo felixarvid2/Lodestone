@@ -526,6 +526,140 @@ fn containers_with_inline_boxes_are_reused_whole() {
     assert!(reused[9] >= 2, "{reused:?}");
 }
 
+/// Containers whose paragraphs hold line breaks, images of a known size and `inline-block`s
+/// (`lode_layout` block cache): reused with their sections while an edit elsewhere keeps or
+/// changes the height of one paragraph, and laid out again after edits of their atomic inlines
+/// and breaks (an image's size, an `inline-block`'s style and text, a moved break), then reused.
+/// Each pass is compared with a full layout, layout and display list.
+#[test]
+fn containers_with_breaks_and_atomic_inlines_are_reused_whole() {
+    let mut html = String::from(
+        "<style>section{margin:8px;padding:4px}.tag{display:inline-block;padding:0 4px;\
+         border:1px solid #ccc}.wide{padding:0 9px}</style>",
+    );
+    for s in 0..4 {
+        html.push_str(&format!("<section><h2>Section {s}</h2>"));
+        for p in 0..3 {
+            html.push_str(&format!(
+                "<p>Paragraph {p} of section {s}<br>with <img width=16 height=16> an icon and \
+                 <span class=tag>a tag<br>{p}</span> to wrap a couple of lines.</p>"
+            ));
+        }
+        html.push_str("</section>");
+    }
+    let mut v = loaded(&html);
+    verify(&v, 0);
+    // The first text of the fifth paragraph (section 1), and the reused containers per pass.
+    let mut reused = Vec::new();
+    let long = "a much longer replacement text that wraps onto several lines at this width";
+    for (step, text) in ["one", "two", long, "one", long, "two"]
+        .into_iter()
+        .enumerate()
+    {
+        let before = reused_containers(&v);
+        v.mutate(|d| {
+            let p = d.elements_by_tag("p")[4];
+            assert!(d.set_text(d.children(p)[0], text));
+        });
+        v.pump(Instant::now());
+        verify(&v, step);
+        reused.push(reused_containers(&v) - before);
+    }
+    assert_eq!(reused, [3, 3, 1, 3, 3, 3]);
+    // Edits inside section 2 (its third paragraph): each is laid out again with its section, then
+    // the section is reused when the first paragraph's text changes again.
+    for step in 0..7 {
+        v.mutate(|d| {
+            let p = d.elements_by_tag("p")[8];
+            let img = d.elements_by_tag("img")[8];
+            let tag = d.elements_by_tag("span")[8];
+            match step {
+                0 => _ = d.set_attribute(img, "width", "40"),
+                1 => _ = d.set_attribute(img, "height", "30"),
+                2 => _ = d.set_attribute(tag, "class", "tag wide"),
+                3 => assert!(d.set_text(d.children(tag)[0], "another tag")),
+                4 => {
+                    // The paragraph's break moves after the image.
+                    let br = d.elements_by_tag("br")[16];
+                    let kids = d.children(p);
+                    assert!(d.insert_before(p, br, Some(kids[4])));
+                }
+                5 => {
+                    // The break inside the tag goes.
+                    let br = d.elements_by_tag("br")[17];
+                    d.detach(br);
+                }
+                _ => {
+                    let br = d.create_element("br");
+                    assert!(d.insert_before(p, br, Some(img)));
+                }
+            }
+        });
+        v.pump(Instant::now());
+        verify(&v, 10 + 2 * step);
+        let before = reused_containers(&v);
+        v.mutate(|d| {
+            let p = d.elements_by_tag("p")[4];
+            assert!(d.set_text(d.children(p)[0], ["one", "two"][step % 2]));
+        });
+        v.pump(Instant::now());
+        verify(&v, 11 + 2 * step);
+        // Section 1's paragraph keeps its height: the other three sections are reused, the edited
+        // one with its new atomic inlines and breaks.
+        assert_eq!(reused_containers(&v) - before, 3, "edit {step}");
+    }
+}
+
+/// Containers with anonymous block children (`lode_layout` block cache): text next to block
+/// siblings and an inline element split around a block, reused with their sections while an
+/// edit elsewhere keeps the height of one paragraph, and laid out again after edits of the loose
+/// text and inside the split element. Each pass is compared with a full layout.
+#[test]
+fn containers_with_anonymous_blocks_are_reused_whole() {
+    let mut html = String::from("<style>section{margin:8px;padding:4px}</style>");
+    for s in 0..4 {
+        html.push_str(&format!(
+            "<section>Loose text of section {s}<p>Paragraph of section {s}.</p>more loose \
+             text<div>Before <em>a split <p>block {s}</p> element</em> after.</div></section>"
+        ));
+    }
+    let mut v = loaded(&html);
+    verify(&v, 0);
+    let mut reused = Vec::new();
+    for step in 0..8 {
+        let before = reused_containers(&v);
+        v.mutate(|d| match step {
+            // The first paragraph's text, keeping its height.
+            0 | 2 | 4 | 6 => {
+                let p = d.elements_by_tag("p")[0];
+                assert!(d.set_text(d.children(p)[0], ["one", "two"][step / 2 % 2]));
+            }
+            // Loose text of section 1.
+            1 => {
+                let section = d.elements_by_tag("section")[1];
+                assert!(d.set_text(d.children(section)[0], "Other loose text"));
+            }
+            // Text inside the split element of section 2.
+            3 => {
+                let p = d.elements_by_tag("p")[5];
+                assert!(d.set_text(d.children(p)[0], "another block"));
+            }
+            // The split element of section 3 gets a class.
+            _ => {
+                let em = d.elements_by_tag("em")[3];
+                d.set_attribute(em, "class", ["x", "y"][step % 3 % 2]);
+            }
+        });
+        v.pump(Instant::now());
+        verify(&v, step);
+        reused.push(reused_containers(&v) - before);
+    }
+    // On each text edit of the first paragraph, the three other sections are reused, and the
+    // `div` of the edited section (a container of its own, with the split `em`).
+    assert_eq!(reused[2], 4, "{reused:?}");
+    assert_eq!(reused[4], 4, "{reused:?}");
+}
+
 /// Kept boxes of blocks with inline elements: edits of the inline elements and around them that
 /// change what the block generates, mostly without a new style allocation for the elements whose
 /// text items would still match (pseudo-elements, counters and list numbers read after the
@@ -1320,6 +1454,58 @@ fn measure_one_edit_in_a_mixed_inline_page() {
             ));
         }
         html.push_str("</section>");
+    }
+    measure_one_edit(&html);
+}
+
+#[test]
+#[ignore = "release-mode measurement, see ENGINE_TESTING.md"]
+fn measure_one_edit_in_a_page_with_breaks_and_atomic_inlines() {
+    // As `measure_one_edit_in_a_nested_page`, but the paragraphs hold a line break, an image of
+    // a known size and an `inline-block` with text, as forms, bylines and icons in text do.
+    let mut html = String::from(
+        "<style>section{margin:8px;padding:4px}.tag{display:inline-block;padding:0 4px;\
+         border:1px solid #ccc}</style>",
+    );
+    for s in 0..100 {
+        html.push_str(&format!("<section><h2>Section {s}</h2>"));
+        for p in 0..8 {
+            html.push_str(&format!(
+                "<p>Paragraph {p} of section {s}<br>with <img width=16 height=16> an icon and \
+                 <span class=tag>a tag {p}</span> to wrap a couple of lines.</p>"
+            ));
+        }
+        html.push_str("</section>");
+    }
+    measure_one_edit(&html);
+}
+
+#[test]
+#[ignore = "release-mode measurement, see ENGINE_TESTING.md"]
+fn measure_one_edit_in_a_page_with_anonymous_blocks() {
+    // As `measure_one_edit_in_a_nested_page`, but each section's paragraphs are in a `div` with
+    // text and inline elements between them (anonymous blocks), and the paragraphs have
+    // `::before` or `::after` text from a style rule.
+    let mut html = String::from(
+        "<style>section{margin:8px;padding:4px}.n::before{content:\"Note: \"}\
+         .e::after{content:\" (end)\"}</style>",
+    );
+    for s in 0..100 {
+        html.push_str(&format!(
+            "<section><h2>Section {s}</h2><div>Introduction to section {s} with \
+             <em>emphasis</em> before the paragraphs."
+        ));
+        for p in 0..8 {
+            let class = ["", " class=n", " class=e"][p % 3];
+            html.push_str(&format!(
+                "<p{class}>Paragraph {p} of section {s} with enough words to wrap a couple of \
+                 lines.</p>"
+            ));
+            if p % 3 == 2 {
+                html.push_str("Text between the paragraphs with <a href=\"#\">a link</a>.");
+            }
+        }
+        html.push_str(" Closing words.</div></section>");
     }
     measure_one_edit(&html);
 }

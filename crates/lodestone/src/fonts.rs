@@ -199,19 +199,34 @@ enum FontOutcome {
     Blocked,
 }
 
-#[derive(Copy, Clone, PartialEq, Eq)]
-enum Status {
-    Idle,
-    Loading,
-    Loaded,
-    Failed,
-}
+use lode_js::dom::fonts::{Registry, Status};
 
 struct Declared {
     rule: FontFaceRule,
+    // A JS-created face has identity even for identical descriptors.
+    constructed: bool,
+    id: Option<usize>,
+    enabled: bool,
+    requested: bool,
+    bytes: Option<Vec<u8>>,
     status: Status,
     /// The next `src` entry to try.
     next_source: usize,
+}
+
+impl Declared {
+    fn new(rule: FontFaceRule) -> Self {
+        Self {
+            rule,
+            constructed: false,
+            id: None,
+            enabled: true,
+            requested: false,
+            bytes: None,
+            status: Status::Idle,
+            next_source: 0,
+        }
+    }
 }
 
 struct QueuedFetch {
@@ -239,6 +254,7 @@ pub(crate) struct PageFonts {
     generation: u64,
     cancel: CancelToken,
     declared: Vec<Declared>,
+    pub(crate) script: Option<Registry>,
     queue: VecDeque<QueuedFetch>,
     in_flight: usize,
     attempts: usize,
@@ -297,6 +313,7 @@ impl PageFonts {
             generation: next_generation(),
             cancel: CancelToken::new(),
             declared: Vec::new(),
+            script: None,
             queue: VecDeque::new(),
             in_flight: 0,
             attempts: 0,
@@ -313,25 +330,80 @@ impl PageFonts {
         viewport: Viewport,
         used: &HashSet<String>,
     ) -> bool {
-        for sheet in sheets {
-            for rule in sheet.font_faces(viewport) {
-                if self.declared.len() >= MAX_DECLARED_FACES {
-                    break;
+        let rules: Vec<_> = sheets
+            .iter()
+            .flat_map(|s| s.font_faces(viewport))
+            .take(MAX_DECLARED_FACES)
+            .collect();
+        for rule in &rules {
+            if self.declared.len() >= MAX_DECLARED_FACES {
+                break;
+            }
+            if !self
+                .declared
+                .iter()
+                .any(|d| !d.constructed && d.rule == **rule)
+            {
+                self.declared.push(Declared::new((*rule).clone()));
+            }
+        }
+        let mut changed = false;
+        if let Some(bridge) = &self.script {
+            let mut set = bridge.0.borrow_mut();
+            set.update_css(rules.into_iter(), true);
+            let mut rejected = vec![];
+            for (id, f) in set.faces.iter_mut().enumerate() {
+                if !f.css
+                    && !f.member
+                    && !f.requested
+                    && !self.declared.iter().any(|d| d.id == Some(id))
+                {
+                    continue;
                 }
-                if !self.declared.iter().any(|d| d.rule == *rule) {
-                    self.declared.push(Declared {
-                        rule: rule.clone(),
-                        status: Status::Idle,
-                        next_source: 0,
-                    });
+                let slot = self.declared.iter().position(|d| {
+                    if f.css {
+                        !d.constructed && d.rule == f.rule
+                    } else {
+                        d.constructed && d.id == Some(id)
+                    }
+                });
+                let i = if let Some(i) = slot {
+                    i
+                } else {
+                    if f.css || self.declared.len() >= MAX_DECLARED_FACES {
+                        if f.requested {
+                            rejected.push(id)
+                        }
+                        continue;
+                    }
+                    let mut d = Declared::new(f.rule.clone());
+                    d.constructed = true;
+                    d.bytes = f.bytes.take();
+                    self.declared.push(d);
+                    self.declared.len() - 1
+                };
+                let d = &mut self.declared[i];
+                d.id = Some(id);
+                d.requested = f.requested;
+                if d.enabled != f.member {
+                    d.enabled = f.member;
+                    if d.status == Status::Loaded {
+                        self.ctx.enable_web_face(i as u32, d.enabled);
+                        changed = true;
+                    }
                 }
+            }
+            for id in rejected {
+                set.publish(id, Status::Failed)
             }
         }
         self.stats.declared = self.declared.len();
-        let mut changed = false;
         for idx in 0..self.declared.len() {
             let d = &self.declared[idx];
-            if d.status == Status::Idle && used.contains(&d.rule.family.to_ascii_lowercase()) {
+            if d.status == Status::Idle
+                && (d.requested
+                    || (d.enabled && used.contains(&d.rule.family.to_ascii_lowercase())))
+            {
                 changed |= self.advance(idx);
             }
         }
@@ -340,6 +412,14 @@ impl PageFonts {
     }
 
     fn refresh(&mut self) {
+        if let Some(bridge) = &self.script {
+            let mut set = bridge.0.borrow_mut();
+            for d in &self.declared {
+                if let Some(id) = d.id {
+                    set.publish(id, d.status)
+                }
+            }
+        }
         self.stats.pending = self
             .declared
             .iter()
@@ -448,6 +528,9 @@ impl PageFonts {
         };
         if self.ctx.add_web_face(desc, font).is_ok() {
             self.declared[rule].status = Status::Loaded;
+            if !self.declared[rule].enabled {
+                self.ctx.enable_web_face(rule as u32, false)
+            }
             self.stats.loaded += 1;
             true
         } else {
@@ -459,6 +542,22 @@ impl PageFonts {
     /// is loaded now (the return value says a face was registered), an `http(s)` one is queued
     /// (status `Loading`); with none left the rule has failed.
     fn advance(&mut self, idx: usize) -> bool {
+        // Binary FontFace data uses the same parser, registration, per-face
+        // cap and shared encoded-byte budget as received font bodies.
+        if let Some(bytes) = self.declared[idx].bytes.take() {
+            let size = bytes.len() as u64;
+            self.stats.bytes = self.stats.bytes.saturating_add(size);
+            if size <= limits::MAX_FONT_BYTES
+                && self.stats.bytes <= limits::MAX_FONTS_TOTAL_BYTES
+                && let Ok(font) = WebFont::parse(bytes)
+                && self.register(idx, &font)
+            {
+                return true;
+            }
+            self.declared[idx].status = Status::Failed;
+            self.stats.failed += 1;
+            return false;
+        }
         loop {
             let d = &mut self.declared[idx];
             let Some(src) = d.rule.sources.get(d.next_source).cloned() else {

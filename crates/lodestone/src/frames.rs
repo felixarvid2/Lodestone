@@ -253,6 +253,7 @@ pub(crate) struct Sandbox {
     pub scripts: bool,
     /// The document keeps its origin (every sandbox on the way allows it).
     pub same_origin: bool,
+    pub modals: bool,
 }
 
 impl Sandbox {
@@ -271,12 +272,14 @@ impl Sandbox {
                 active: true,
                 scripts: self.scripts && scripts,
                 same_origin: self.same_origin && same_origin,
+                modals: self.modals && has("allow-modals"),
             }
         } else {
             Sandbox {
                 active: true,
                 scripts,
                 same_origin,
+                modals: has("allow-modals"),
             }
         }
     }
@@ -2759,6 +2762,7 @@ impl FrameDoc {
                 loaded.referrer_policy,
                 parsed_scripts,
             )
+            .with_modals(!sandbox.active || sandbox.modals)
         });
         let csp = Arc::new(csp::document_csp(&document, header_csp));
         csp::apply_to_document(&csp, &mut document);
@@ -2806,6 +2810,7 @@ impl FrameDoc {
             env.allow_file,
             (Some(font_net), referrer_policy),
         );
+        fonts.script = script.as_ref().map(|s| s.font_registry());
         let mut layout_cache = lode_layout::LayoutCache::new();
         let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());

@@ -455,3 +455,429 @@ fn line_breaks_in_place_of_other_items_are_not_reused() {
     assert_eq!(reused(&d, &cache), 0);
     assert_eq!(reused(&d, &cache), 2);
 }
+
+/// A body of a paragraph `a <span>b <i>c</i><div>d</div></span> e` where the `span` is an
+/// `inline-block` holding text, an inline element and a block, and a second paragraph: (the
+/// paragraph, the `span`, the `i` and the `div`).
+fn a_paragraph_with_an_inline_block(d: &mut Doc) -> [NodeId; 4] {
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", block());
+    d.text(p, "a ");
+    let ib = d.el(p, "span", with(|s| s.display = Display::InlineBlock));
+    d.text(ib, "b ");
+    let i = d.el(ib, "i", inline());
+    d.text(i, "c");
+    let div = d.el(ib, "div", block());
+    d.text(div, "d");
+    d.text(p, " e");
+    let other = d.el(body, "p", block());
+    d.text(other, "other");
+    [p, ib, i, div]
+}
+
+#[test]
+fn inline_blocks_are_kept_with_their_block() {
+    let mut d = Doc::new();
+    let [p, ib, i, div] = a_paragraph_with_an_inline_block(&mut d);
+    let cache = LayoutCache::with_block_reuse();
+    assert_eq!(reused(&d, &cache), 0);
+    // The body, both paragraphs, the inline-block, its anonymous block and its `div`.
+    assert_eq!(reused(&d, &cache), 6);
+    // Text edits keep the nodes; the inline-block's sizes are measured again.
+    let t = d.doc.children(div).next().unwrap();
+    assert!(d.doc.set_text(t, "a longer text in the inline-block"));
+    assert_eq!(reused(&d, &cache), 6);
+    let t = d.doc.children(i).next().unwrap();
+    assert!(d.doc.set_text(t, "x"));
+    assert_eq!(reused(&d, &cache), 6);
+    // A new style for the inline-block itself.
+    d.styles.set(ib, with(|s| s.display = Display::InlineBlock));
+    assert_eq!(reused(&d, &cache), 1);
+    assert_eq!(reused(&d, &cache), 6);
+    let _ = p;
+}
+
+/// Edits of the inline-block's subtree, or of what is around it, that change what the first
+/// paragraph generates: it is generated again.
+#[test]
+fn an_inline_block_with_a_changed_descendant_is_not_reused() {
+    type Edit = fn(&mut Doc, [NodeId; 4]);
+    let edits: [(&str, Edit); 7] = [
+        ("a new style for a descendant block", |d, [.., div]| {
+            d.styles.set(div, block());
+        }),
+        ("a new style for a descendant inline", |d, [_, _, i, _]| {
+            d.styles.set(i, inline());
+        }),
+        ("an element added to a descendant", |d, [.., div]| {
+            let b = d.el(div, "b", inline());
+            d.text(b, "f");
+        }),
+        ("a descendant moved out", |d, [p, _, i, _]| {
+            d.doc.detach(i);
+            d.doc.append_child(p, i).unwrap();
+        }),
+        ("a descendant removed", |d, [.., div]| d.doc.detach(div)),
+        ("display: inline", |d, [_, ib, ..]| {
+            d.styles.set(ib, inline());
+        }),
+        ("opacity around the inline-block", |d, [p, ib, ..]| {
+            let em = d.doc.create_element("em", vec![]);
+            d.doc.insert_before(p, em, Some(ib)).unwrap();
+            d.styles.set(em, with(|s| s.opacity = 0.5));
+            d.doc.detach(ib);
+            d.doc.append_child(em, ib).unwrap();
+        }),
+    ];
+    for (what, edit) in edits {
+        let mut d = Doc::new();
+        let nodes = a_paragraph_with_an_inline_block(&mut d);
+        let cache = LayoutCache::with_block_reuse();
+        reused(&d, &cache);
+        assert_eq!(reused(&d, &cache), 6, "{what}");
+        edit(&mut d, nodes);
+        // Only the second paragraph: the body fails on its way to the first one.
+        assert_eq!(reused(&d, &cache), 1, "{what}");
+    }
+}
+
+/// A body of a `div` `a <em>b</em> <p>c</p> d <p>e</p>` (blocks between runs of inline content,
+/// which get anonymous blocks) and a paragraph: (the `div`, the `em`, the `div`'s paragraphs).
+fn a_container_with_anonymous_blocks(d: &mut Doc) -> [NodeId; 4] {
+    let (_, body) = d.html_body();
+    let div = d.el(body, "div", block());
+    d.text(div, "a ");
+    let em = d.el(div, "em", inline());
+    d.text(em, "b");
+    d.text(div, " ");
+    let p = d.el(div, "p", block());
+    d.text(p, "c");
+    d.text(div, " d ");
+    let q = d.el(div, "p", block());
+    d.text(q, "e");
+    let other = d.el(body, "p", block());
+    d.text(other, "other");
+    [div, em, p, q]
+}
+
+#[test]
+fn containers_with_anonymous_blocks_are_kept_whole() {
+    let mut d = Doc::new();
+    let [div, em, ..] = a_container_with_anonymous_blocks(&mut d);
+    let cache = LayoutCache::with_block_reuse();
+    assert_eq!(reused(&d, &cache), 0);
+    // The body, the `div`, its two anonymous blocks and two paragraphs, and the last paragraph.
+    assert_eq!(reused(&d, &cache), 7);
+    // Text edits keep the nodes.
+    let t = d.doc.children(em).next().unwrap();
+    assert!(d.doc.set_text(t, "more words"));
+    assert_eq!(reused(&d, &cache), 7);
+    // A new style for the `div`: its paragraphs and the last one are reused on their own.
+    d.styles.set(div, block());
+    assert_eq!(reused(&d, &cache), 3);
+    assert_eq!(reused(&d, &cache), 7);
+}
+
+/// Edits that change the anonymous blocks of the `div` (or whether it has any): the `div` is
+/// generated again, its paragraphs are taken on their own when they did not change.
+#[test]
+fn changed_anonymous_blocks_are_not_reused() {
+    type Edit = fn(&mut Doc, [NodeId; 4]);
+    let edits: [(&str, Edit, u64); 9] = [
+        // The paragraph is now inside a run; the `em` is a child of the paragraph.
+        (
+            "an inline moved into a block",
+            |d, [_, em, p, _]| {
+                d.doc.detach(em);
+                d.doc.append_child(p, em).unwrap();
+            },
+            2,
+        ),
+        // The paragraph's own box is still taken (block-in-inline).
+        (
+            "a block moved into an inline",
+            |d, [_, em, p, _]| {
+                d.doc.detach(p);
+                d.doc.append_child(em, p).unwrap();
+            },
+            3,
+        ),
+        (
+            "an inline moved from one run to the other",
+            |d, [div, em, _, q]| {
+                d.doc.detach(em);
+                d.doc.insert_before(div, em, Some(q)).unwrap();
+            },
+            3,
+        ),
+        (
+            "a block moved to the end",
+            |d, [div, _, p, _]| {
+                d.doc.detach(p);
+                d.doc.append_child(div, p).unwrap();
+            },
+            3,
+        ),
+        (
+            "a run made blank",
+            |d, [div, em, ..]| {
+                d.doc.detach(em);
+                let t = d.doc.children(div).next().unwrap();
+                assert!(d.doc.set_text(t, " "));
+            },
+            3,
+        ),
+        (
+            "a blank run made non-blank",
+            |d, [div, ..]| {
+                d.text(div, "f");
+            },
+            3,
+        ),
+        (
+            "the last block removed",
+            |d, [_, _, _, q]| d.doc.detach(q),
+            2,
+        ),
+        (
+            "every block removed",
+            |d, [_, _, p, q]| {
+                d.doc.detach(p);
+                d.doc.detach(q);
+            },
+            1,
+        ),
+        (
+            "an inline made a block",
+            |d, [_, em, ..]| d.styles.set(em, block()),
+            3,
+        ),
+    ];
+    for (what, edit, after) in edits {
+        let mut d = Doc::new();
+        let nodes = a_container_with_anonymous_blocks(&mut d);
+        let cache = LayoutCache::with_block_reuse();
+        reused(&d, &cache);
+        assert_eq!(reused(&d, &cache), 7, "{what}");
+        edit(&mut d, nodes);
+        assert_eq!(reused(&d, &cache), after, "{what}");
+    }
+}
+
+/// A `::before` or `::after` style with `content: <items>`.
+fn generated(items: Vec<lode_css::ContentItem>) -> ComputedStyle {
+    let mut s = inline();
+    s.content = Some(std::sync::Arc::from(items));
+    s
+}
+
+fn string(t: &str) -> lode_css::ContentItem {
+    lode_css::ContentItem::Text(t.into())
+}
+
+/// A body of a paragraph `a <em>b</em> c` with a `::before` of strings and an `em` with an
+/// `::after` of a string, and a second paragraph: (the paragraph, the `em`).
+fn a_paragraph_with_generated_text(d: &mut Doc) -> [NodeId; 2] {
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", block());
+    d.text(p, "a ");
+    let em = d.el(p, "em", inline());
+    d.text(em, "b");
+    d.text(p, " c");
+    d.styles.set_pseudo(
+        p,
+        PseudoElement::Before,
+        generated(vec![string("Note"), string(": ")]),
+    );
+    d.styles
+        .set_pseudo(em, PseudoElement::After, generated(vec![string(" (e)")]));
+    let other = d.el(body, "p", block());
+    d.text(other, "other");
+    [p, em]
+}
+
+#[test]
+fn blocks_with_generated_strings_are_kept_whole() {
+    let mut d = Doc::new();
+    let [_, em] = a_paragraph_with_generated_text(&mut d);
+    let cache = LayoutCache::with_block_reuse();
+    assert_eq!(reused(&d, &cache), 0);
+    // The body and both paragraphs.
+    assert_eq!(reused(&d, &cache), 3);
+    let t = d.doc.children(em).next().unwrap();
+    assert!(d.doc.set_text(t, "more words"));
+    assert_eq!(reused(&d, &cache), 3);
+    // An empty string generates nothing.
+    d.styles
+        .set_pseudo(em, PseudoElement::After, generated(vec![string("")]));
+    assert_eq!(reused(&d, &cache), 1);
+    assert_eq!(reused(&d, &cache), 3);
+}
+
+/// Edits of the generated content of the first paragraph, or of what it reads: it is generated
+/// again.
+#[test]
+fn changed_generated_content_is_not_reused() {
+    type Edit = fn(&mut Doc, [NodeId; 2]);
+    let edits: [(&str, Edit); 6] = [
+        ("a changed content string", |d, [p, _]| {
+            d.styles.set_pseudo(
+                p,
+                PseudoElement::Before,
+                generated(vec![string("Note"), string("! ")]),
+            );
+        }),
+        ("a changed string on an inline element", |d, [_, em]| {
+            d.styles
+                .set_pseudo(em, PseudoElement::After, generated(vec![string(" (f)")]));
+        }),
+        ("a new ::after", |d, [p, _]| {
+            d.styles
+                .set_pseudo(p, PseudoElement::After, generated(vec![string(" end")]));
+        }),
+        ("a counter property on the pseudo-element", |d, [p, _]| {
+            let mut s = generated(vec![string("Note: ")]);
+            s.counter_increment = vec![lode_css::CounterOp {
+                name: "n".into(),
+                value: 1,
+            }];
+            d.styles.set_pseudo(p, PseudoElement::Before, s);
+        }),
+        ("display: block", |d, [_, em]| {
+            let mut s = generated(vec![string(" (e)")]);
+            s.display = Display::Block;
+            d.styles.set_pseudo(em, PseudoElement::After, s);
+        }),
+        ("an inline box", |d, [p, _]| {
+            let mut s = generated(vec![string("Note: ")]);
+            s.background_color = Color::rgb(200, 200, 200);
+            d.styles.set_pseudo(p, PseudoElement::Before, s);
+        }),
+    ];
+    for (what, edit) in edits {
+        let mut d = Doc::new();
+        let nodes = a_paragraph_with_generated_text(&mut d);
+        let cache = LayoutCache::with_block_reuse();
+        reused(&d, &cache);
+        assert_eq!(reused(&d, &cache), 3, "{what}");
+        edit(&mut d, nodes);
+        // Only the second paragraph: the body fails on its way to the first one.
+        assert_eq!(reused(&d, &cache), 1, "{what}");
+    }
+}
+
+/// Generated content that reads counters, quotes or attributes is never kept: a counter that
+/// changes before the block changes its text without a change to the block.
+#[test]
+fn generated_content_that_reads_counters_or_attributes_is_not_kept() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let first = d.el(body, "p", block());
+    d.text(first, "first");
+    let p = d.el(body, "p", block());
+    d.text(p, "a");
+    d.styles.set_pseudo(
+        p,
+        PseudoElement::Before,
+        generated(vec![lode_css::ContentItem::Counter {
+            name: "n".into(),
+            style: lode_css::ListStyleType::Decimal,
+        }]),
+    );
+    let q = d.el(body, "p", block());
+    d.text(q, "b");
+    d.styles.set_pseudo(
+        q,
+        PseudoElement::After,
+        generated(vec![lode_css::ContentItem::Attr("title".into())]),
+    );
+    let cache = LayoutCache::with_block_reuse();
+    reused(&d, &cache);
+    // The first paragraph only.
+    assert_eq!(reused(&d, &cache), 1);
+    // The counter changes before the paragraph that shows it.
+    d.styles.set(
+        first,
+        ComputedStyle {
+            counter_increment: vec![lode_css::CounterOp {
+                name: "n".into(),
+                value: 3,
+            }],
+            ..block()
+        },
+    );
+    assert_eq!(reused(&d, &cache), 0);
+    assert_eq!(reused(&d, &cache), 1);
+}
+
+/// A body of a paragraph `a <img> b <em><img></em>` and a second paragraph: (the paragraph, the
+/// images).
+fn a_paragraph_with_images(d: &mut Doc) -> [NodeId; 3] {
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", block());
+    d.text(p, "a ");
+    let img = d.el(p, "img", inline());
+    d.text(p, " b ");
+    let em = d.el(p, "em", inline());
+    let inner = d.el(em, "img", with(|s| s.display = Display::InlineBlock));
+    let other = d.el(body, "p", block());
+    d.text(other, "other");
+    [p, img, inner]
+}
+
+/// Images are generated again in place of the kept ones (their boxes read the image map and
+/// `alt`), and the block around them is reused.
+#[test]
+fn blocks_with_images_are_kept_whole() {
+    let mut d = Doc::new();
+    let [_, img, inner] = a_paragraph_with_images(&mut d);
+    let cache = LayoutCache::with_block_reuse();
+    assert_eq!(reused(&d, &cache), 0);
+    // The body and both paragraphs (the images are generated again).
+    assert_eq!(reused(&d, &cache), 3);
+    // A new style for an image: generated again anyway.
+    d.styles.set(img, with(|s| s.opacity = 0.5));
+    assert_eq!(reused(&d, &cache), 3);
+    d.styles.set(inner, inline());
+    assert_eq!(reused(&d, &cache), 3);
+}
+
+/// Edits around the images that change what the first paragraph generates.
+#[test]
+fn changed_images_are_not_reused() {
+    type Edit = fn(&mut Doc, [NodeId; 3]);
+    let edits: [(&str, Edit); 5] = [
+        ("an image removed", |d, [_, img, _]| d.doc.detach(img)),
+        ("an image added", |d, [p, ..]| {
+            d.el(p, "img", inline());
+        }),
+        ("an image moved", |d, [p, img, inner]| {
+            d.doc.detach(inner);
+            d.doc.insert_before(p, inner, Some(img)).unwrap();
+        }),
+        ("display: block", |d, [_, img, _]| {
+            d.styles.set(img, with(|s| s.display = Display::Block));
+        }),
+        ("a counter property", |d, [_, img, _]| {
+            d.styles.set(
+                img,
+                with(|s| {
+                    s.counter_increment = vec![lode_css::CounterOp {
+                        name: "n".into(),
+                        value: 1,
+                    }];
+                }),
+            );
+        }),
+    ];
+    for (what, edit) in edits {
+        let mut d = Doc::new();
+        let nodes = a_paragraph_with_images(&mut d);
+        let cache = LayoutCache::with_block_reuse();
+        reused(&d, &cache);
+        assert_eq!(reused(&d, &cache), 3, "{what}");
+        edit(&mut d, nodes);
+        // Only the second paragraph: the body fails on its way to the first one.
+        assert_eq!(reused(&d, &cache), 1, "{what}");
+    }
+}

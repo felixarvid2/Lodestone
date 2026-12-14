@@ -28,6 +28,9 @@ impl Observation {
         match self.mutation {
             Mutation::Attribute { node, .. }
             | Mutation::Text { node }
+            | Mutation::Canvas { node }
+            | Mutation::TopLayer { node }
+            | Mutation::Fonts { node }
             | Mutation::Sheets { node }
             | Mutation::State { node } => node,
             Mutation::Children { parent, .. } => parent,
@@ -132,7 +135,11 @@ impl Document {
                 added,
                 removed,
             } => (*parent, (added.len() + removed.len()) * size_of::<NodeId>()),
-            Mutation::Sheets { .. } | Mutation::State { .. } => return,
+            Mutation::Canvas { .. }
+            | Mutation::TopLayer { .. }
+            | Mutation::Fonts { .. }
+            | Mutation::Sheets { .. }
+            | Mutation::State { .. } => return,
         };
         let bytes = log.bytes + extra + old.map_or(0, str::len);
         if bytes > MAX_BYTES {

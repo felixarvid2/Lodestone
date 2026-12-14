@@ -54,7 +54,7 @@
     setProto(HTMLElement,Element);
     for(const ctor of [HTMLInputElement,HTMLTextAreaElement,HTMLSelectElement,HTMLOptionElement,
         HTMLButtonElement,HTMLFormElement,HTMLTemplateElement,HTMLScriptElement,HTMLStyleElement,
-        HTMLLinkElement,HTMLIFrameElement])setProto(ctor,HTMLElement);
+        HTMLLinkElement,HTMLIFrameElement,HTMLDialogElement,HTMLCanvasElement])setProto(ctor,HTMLElement);
     def(H.prototype,"constructor",{value:HTMLElement,configurable:true,writable:true});
     def(globalThis,"HTMLElement",{value:HTMLElement,writable:true,configurable:true});
 

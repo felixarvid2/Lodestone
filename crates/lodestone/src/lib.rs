@@ -647,6 +647,12 @@ impl NavigationId {
 /// output emits `FrameInvalidated`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ViewEvent {
+    /// A page requested a simple dialog. The headless answer has already been supplied.
+    SimpleDialog {
+        kind: &'static str,
+        message: String,
+        default_value: Option<String>,
+    },
     NavigationStarted {
         nav: NavigationId,
         url: Url,
@@ -2355,6 +2361,9 @@ impl View {
                 doc.document_element()?
             }
         };
+        if doc.inert(node) {
+            return Some((doc.modal()?, (0., 0.), false));
+        }
         Some((node, local, text))
     }
 
@@ -3389,6 +3398,7 @@ impl View {
             self.engine_config.allow_file_urls,
             (Some(font_net), referrer_policy),
         );
+        fonts.script = script.as_ref().map(|h| h.fonts.clone());
         // A new document starts with an empty cache: nothing is kept across a rebuild.
         let mut layout_cache = lode_layout::LayoutCache::with_block_reuse();
         let (mut styles, mut layout, _, _) = style_and_layout(

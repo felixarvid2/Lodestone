@@ -233,3 +233,88 @@ fn reader_label_and_reentrant_load() {
     reader.readAsText(f,"windows-1252");"###,
     );
 }
+
+#[test]
+fn stream_flow_tee_iteration_and_backpressure() {
+    check(
+        r###"
+    globalThis.asyncResult=false;
+    (async()=>{
+        const log=[],stream=new ReadableStream({start(c){c.enqueue("A");c.enqueue("B");c.close()}});
+        const [left,right]=stream.tee();
+        const copy=left.pipeThrough(new TransformStream({transform(v,c){c.enqueue(v+v)},flush(c){c.enqueue("!")}}));
+        await copy.pipeTo(new WritableStream({write(v){log.push(v)},close(){log.push("end")}}));
+        for await(const part of right)log.push(part);
+        const w=new WritableStream({write(v){log.push(v)}}).getWriter();
+        const p=w.write("q");log.push(w.desiredSize);await w.ready;await p;await w.close();
+        globalThis.asyncResult=log.join()==="AA,BB,!,end,A,B,0,q"||log.join();
+    })().catch(e=>globalThis.asyncResult=e.name+":"+e.message);"###,
+    );
+}
+
+#[test]
+fn stream_cancel_error_limits_and_encoding() {
+    check(
+        r###"
+    globalThis.asyncResult=false;
+    (async()=>{
+        let reason;
+        const r=new ReadableStream({pull(c){c.enqueue(3)},cancel(e){reason=e}},{highWaterMark:0}).getReader();
+        const first=await r.read();await r.cancel("bye");
+        let source;
+        const limited=new ReadableStream({start(c){source=c}});
+        throws("QuotaExceededError",()=>source.enqueue(new Uint8Array(2097153)));
+        const bytes=new ReadableStream({start(c){c.enqueue(new Uint8Array([0xc3]));c.enqueue(new Uint8Array([0xa9]));c.close()}});
+        const encoded=bytes.pipeThrough(new TextDecoderStream()).pipeThrough(new TextEncoderStream());
+        const piece=await encoded.getReader().read();
+        const blob=await new Blob(["hi"]).stream().getReader().read();
+        const t=[reason,first.value,piece.value.join("/"),blob.value.join("/")].join();
+        globalThis.asyncResult=t==="bye,3,195/169,104/105"||t;
+    })().catch(e=>globalThis.asyncResult=e.name+":"+e.message);"###,
+    );
+}
+
+#[test]
+fn canvas_paths_pixels_and_limits() {
+    check(
+        r###"
+    let el=d.createElement("canvas"), c=el.getContext("2d");
+    ok(c===el.getContext("2d") && el.width===300 && el.height===150,"defaults");
+    let alpha=(x,y)=>c.getImageData(x,y,1,1).data[3];
+    c.beginPath();c.rect(0,0,20,20);c.rect(5,5,10,10);c.fill("evenodd");
+    ok(alpha(1,1)===255 && !alpha(8,8),"hole");
+    c.beginPath();c.arc(60,20,12,0,Math.PI*2);c.fill();
+    ok(alpha(60,20)===255 && !alpha(60,35),"arc");
+    c.beginPath();c.moveTo(10,60);c.bezierCurveTo(20,60,30,60,40,60);
+    c.quadraticCurveTo(60,60,80,60);c.setLineDash([10,10]);c.lineWidth=4;c.stroke();
+    ok(alpha(15,60)===255 && !alpha(25,60),"dashes");
+    throws("IndexSizeError",()=>c.arc(0,0,-1,0,Math.PI));
+    throws("QuotaExceededError",()=>c.getImageData(0,0,16384,16384));
+    throws("QuotaExceededError",()=>{for(let i=0;i<65;i++)c.save()});
+    el.height=150;ok(!alpha(1,1) && c.getLineDash().length===0,"reset");
+    "###,
+    );
+}
+
+#[test]
+fn stream_transform_waits_for_demand_and_strategy_does_not_receive_the_queue() {
+    check(
+        r###"
+    globalThis.asyncResult=false;
+    (async()=>{
+        let moved=0,receiver;
+        const t=new TransformStream({transform(chunk,c){moved++;c.enqueue(chunk)}});
+        const writer=t.writable.getWriter();
+        const p=writer.write(5);
+        await Promise.resolve();await Promise.resolve();await Promise.resolve();
+        ok(moved===0,"premature write");
+        const r=t.readable.getReader();
+        ok((await r.read()).value===5 && moved===1,"demand");
+        await p;await writer.close();
+        const input=new ReadableStream({start(c){c.enqueue(2);c.close()}},{size(){"use strict";receiver=this;return 0}});
+        ok(receiver===undefined,"private queue");
+        try{await input.pipeTo({})}catch{}
+        globalThis.asyncResult=!input.locked;
+    })().catch(e=>globalThis.asyncResult=e.name+":"+e.message);"###,
+    );
+}

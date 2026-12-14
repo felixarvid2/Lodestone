@@ -133,6 +133,7 @@ pub(crate) fn sane_density(d: f32) -> f32 {
 /// What a replaced box shows (see [`crate::LayoutBox::replaced`]).
 #[derive(Clone, Debug)]
 pub struct ReplacedContent {
+    pub canvas_size: Option<(u32, u32)>,
     /// The image; `None` for a broken image (nothing paints).
     pub image: Option<Arc<DecodedImage>>,
     /// The mark of a form control that paints itself (see [`ControlMark`]); `None` for an image.
@@ -200,10 +201,11 @@ pub(crate) struct Natural {
 impl PartialEq for ReplacedContent {
     /// Images compare by identity: they are immutable and shared.
     fn eq(&self, other: &Self) -> bool {
-        self.control == other.control
+        self.canvas_size == other.canvas_size
+            && self.control == other.control
             && self.density == other.density
             && match (&self.image, &other.image) {
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || (self.canvas_size.is_some() && a == b),
                 (None, None) => true,
                 _ => false,
             }
@@ -214,6 +216,12 @@ impl ReplacedContent {
     /// The natural size in CSS px, if the image loaded: the pixel size divided by the density;
     /// 300 x 150 for a frame.
     pub(crate) fn natural(&self) -> Option<Natural> {
+        if let Some((w, h)) = self.canvas_size {
+            return Some(Natural {
+                size: (w as f32, h as f32),
+                has_ratio: w > 0 && h > 0,
+            });
+        }
         if self.control == Some(ControlMark::Frame) {
             return Some(Natural {
                 size: (FRAME_WIDTH, FRAME_HEIGHT),

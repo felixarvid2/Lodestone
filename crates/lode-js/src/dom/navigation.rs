@@ -4,6 +4,7 @@
 mod form;
 pub(super) mod state;
 pub(super) use form::{form_members, install_request_submit};
+pub(super) use state::install_copier;
 pub use state::{HistoryState, MAX_STATE_BYTES};
 
 use std::{cell::RefCell, rc::Rc};
@@ -502,6 +503,11 @@ pub(super) fn request_url(s: &Shared, input: &str) -> JsResult<Url> {
     let url = resolve(s, &handle.borrow(), input)?;
     check_url(s, &url)?;
     Ok(url)
+}
+
+pub(super) fn font_url(s: &Shared, input: &str) -> Option<Url> {
+    let navigation = s.navigation.borrow();
+    resolve(s, &navigation.as_ref()?.borrow(), input).ok()
 }
 
 pub(super) fn document_url(s: &Shared) -> Option<Url> {

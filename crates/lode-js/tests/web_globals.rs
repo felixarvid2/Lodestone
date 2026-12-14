@@ -102,7 +102,7 @@ fn clone_copies_graphs_and_rejects_non_data_and_transfer() {
         let a={x:1}, m=[a,,a];a.self=m;
         let c=structuredClone(m,{transfer:[]});c[0].x=2;
         const out=[a.x,c[0]===c[2],c[0].self===c,1 in c,c.length];
-        for (const v of [()=>{}, Symbol('a'),new URL('https://a/'),new Date()]){
+        for (const v of [()=>{}, Symbol('a'),new URL('https://a/'),new WeakMap()]){
             try{structuredClone(v)}catch(e){out.push(e.name)}
         }
         try{structuredClone({}, {transfer:[new ArrayBuffer(4)]})} catch(e){out.push(e.name)}
@@ -141,5 +141,38 @@ fn crypto_integer_views_uuid_shape_and_byte_quota() {
         out.join(',')
     "#,
         "true,42,42,true,QuotaExceededError,TypeMismatchError,TypeMismatchError,0",
+    );
+}
+
+#[test]
+fn clone_builtins_preserves_shared_buffers_cycles_and_file_identity() {
+    check(
+        r#"
+    let a=new Uint16Array([5,12,44]), b=new DataView(a.buffer,2,2);
+    const m=new Map(), s=new Set([m]),f=new File(["é"],"f",{type:"A/B",lastModified:9});
+    const e=new TypeError("no",{cause:m});
+    m.set(m,s);
+    let r=/hi/ig;r.lastIndex=42;
+    const c=structuredClone({m,s,a,b,e,r,f,g:f,d:new Date(82),boxed:Object(42n),n:8n});
+    a[1]=0;
+    [c.m.get(c.m)===c.s,c.s.has(c.m),c.a.buffer===c.b.buffer,c.a[1],c.b.byteOffset,
+        c.e instanceof TypeError,c.e.message,c.e.cause===c.m,c.r.flags,c.r.lastIndex,c.d.getTime(),
+        c.f===c.g,c.f!==f,c.f.size,c.f.name,c.f.type,c.f.lastModified,c.boxed.valueOf()===42n,c.n].join("|")
+    "#,
+        "true|true|true|12|2|true|no|true|gi|0|82|true|true|2|f|a/b|9|true|8",
+    );
+}
+#[test]
+fn clone_limits_are_shared_by_containers() {
+    check(
+        r#"
+    let n={},out=[];
+    for(let i=0;i<65;i++)n=new Set([n]);
+    for(const v of [n,new Uint8Array(66000),new Map([[1,()=>1]])]){
+        try{structuredClone(v)}catch(e){out.push(e.name)}
+    }
+    out.join()
+    "#,
+        "QuotaExceededError,QuotaExceededError,DataCloneError",
     );
 }

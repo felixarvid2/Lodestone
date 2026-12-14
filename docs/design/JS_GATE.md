@@ -302,7 +302,24 @@ dispatch a cancelable `ErrorEvent` at the window. `window.onerror` receives the 
 filename, line, column and thrown value. Returning true suppresses the embedder report.
 Muted errors expose only "Script error.", an empty filename, zero coordinates and null.
 Coordinates refer to the script source and default to zero when Boa supplies no position.
-Exceptions thrown by DOM listeners still use the separate listener reporting channel.
+Exceptions thrown by DOM listeners and event handlers are reported the same way, right
+away, and dispatch goes on with the next listener. Their filename and muted flag come
+from the listener's origin: the script location in effect when it was registered with
+`addEventListener` or assigned to an `on*` property (a content attribute has the
+document's URL, muted only if a muted script set it with `setAttribute` or its handler was
+first created while one ran; markup a muted script inserted with `innerHTML` is usually
+materialized later with the page's origin, and the page can read that source anyway). A listener whose origin is unknown
+is muted for the page and reported in full only to the embedder. An `error` listener or
+`onerror` that throws while the `ErrorEvent` is dispatched is reported only to the
+embedder (HTML's error reporting mode), so it cannot recurse. Promise jobs and observer
+callbacks run with an unknown location (a muted task keeps its muted one), as do the
+layout observers delivered after layout and fetch completions: a reaction can belong to
+any script, so listeners registered from one are muted for the page. An exception
+that comes out of the checkpoint (a promise job or an observer callback) is reported
+with an unknown origin as well: `Script error.` for the page, the full message for the
+embedder unless the task is muted. Not yet covered: a
+function created by a muted script but registered by a same-origin one takes the
+registering script's origin.
 
 ### Timers and the frame loop (`View::pump`)
 
@@ -479,7 +496,10 @@ the active page's origin and uses its current URL, including same-document URL c
 
 `fetch(urlOrRequest, init)` returns a promise. `Request` accepts a URL or another request,
 method, mode, credentials, headers, an abort signal and a string, `URLSearchParams`
-or `FormData` body. Multipart encoding supports text fields.
+or `FormData` body. Multipart encoding in the bindings supports text fields. The core
+entry for binary file parts is `lode_js::dom::fetch::encode_form_data` (bounded on the
+encoded size; no JS `Blob`/`File` uses it yet), and the script Fetch host refuses any
+request body over 1 MiB before transport.
 The supported methods are GET, HEAD, POST, PUT, PATCH and DELETE. Headers are ASCII and
 the host reserves credential and protocol fields. `Headers` accepts records and pairs,
 sorts and combines names for iteration, and makes received headers immutable.
@@ -492,7 +512,7 @@ A worker wakes the view when a result arrives. Each completion runs inside the d
 lease as a bounded task and drains microtasks. `AbortController`, `AbortSignal.abort` and
 `AbortSignal.timeout` support cancellation, the abort event, `reason` and `throwIfAborted`.
 The embedding page must have a web origin. See the [security model](../SECURITY_MODEL.md)
-for limits. Streams, file parts and service workers remain unsupported.
+for limits. Response streams read the buffered body. File parts and service workers remain unsupported.
 
 `XMLHttpRequest` supports asynchronous text and JSON requests through the same Fetch host.
 It dispatches `readystatechange` and `ProgressEvent` for `loadstart`, `progress`, `load`,
@@ -560,8 +580,10 @@ than replacement. The decoder accepts buffers and views, respects offsets and su
 `fatal` and `ignoreBOM`. `URL` uses the URL crate's web setters. Its `searchParams`
 object stays live across changes to `search` and `href`. `URLSearchParams` preserves
 duplicates and sorts stably by UTF-16 name. `structuredClone` shares the history and
-message graph copier for plain primitives, arrays and objects, including cycles. Functions,
-accessors, symbols, BigInt, host objects and transfers are outside this subset.
+message graph copier for primitives including BigInt, arrays, plain objects, boxed
+primitives, Map, Set, Date, RegExp, Error types, ArrayBuffer and its typed and
+DataView views, Blob and File. Cycles and shared buffers survive. Functions,
+accessors, symbols, DOM nodes, proxies and transfers are outside this subset.
 
 The optional console implements `log`, `info`, `warn`, `error`, `debug`, `assert`,
 `count`, `countReset`, `time`, `timeEnd`, `group`, `groupCollapsed` and `groupEnd`.
@@ -658,6 +680,60 @@ Successful construction updates `:defined`. The registry retains the wrapper
 of each attempted upgrade for this realm's lifetime, including failed attempts.
 Shadow DOM, customized built-ins (`is=`) and form-associated custom elements
 are unsupported.
+
+### Simple dialogs
+
+The host receives `ViewEvent::SimpleDialog`. Alert and print return undefined,
+confirm returns false and prompt returns null. No native UI blocks the script.
+
+### Dialogs and popovers
+
+A modal dialog and its `::backdrop` use the top layer. Escape requests a
+cancelable close. A dialog form closes its ancestor without navigation.
+Auto popovers support nested invokers and light dismissal. The `hint` value
+uses manual behavior. Anchor positioning is unsupported. Toggle and close
+events run synchronously in this implementation.
+
+### Buffered streams
+
+Default streams support queuing strategies, piping, transforms, tee, async
+iteration and incremental text encoding and decoding. Transforms wait for
+read demand by default. `pipeTo` accepts an abort signal and releases its
+locks on cancellation, including while awaiting the first read. `Blob.stream()` and
+`Response.body` read immutable or buffered data. Network delivery remains
+a complete, filtered Fetch response. No BYOB reader or incremental transport.
+
+### Canvas 2D
+
+`HTMLCanvasElement` owns a transparent 300 × 150 bitmap by default. The bitmap is painted
+as replaced content. Changing either dimension resets the bitmap, drawing state, current
+path and origin-clean flag, even when setting the same dimension. `getContext("2d")`
+supports transforms, save/restore, rectangles, paths, clipping, dashed strokes, solid CSS
+colours, linear and radial gradients and global alpha. Curved arcs are tessellated. Only
+`source-over` compositing is supported. Text uses `lode-text` outlines, a px size and
+bundled families. `drawImage` accepts loaded page images and canvas bitmaps. Pixel reads
+and writes use unpremultiplied RGBA. `toDataURL` encodes PNG.
+
+A successful CORS load or a same-origin image throughout its redirect chain can be read
+back. Other image draws propagate taint, including canvas-to-canvas copies. Reading a
+tainted bitmap through `getImageData` or `toDataURL` throws `SecurityError`. Clearing or
+overwriting pixels does not restore permission.
+
+### CSS Font Loading
+
+`document.fonts` is a `FontFaceSet` for the document's applicable `@font-face` rules
+and script additions. The set supports iteration, `add`, `has`, `delete`, `clear`,
+`check`, `load`, `status`, `ready` and loading events. CSS-connected faces cannot be
+removed by script. `FontFace` accepts a source list or a copy of an ArrayBuffer or
+view. Binary sources start loading on construction. Calling `load` on a detached
+face works without making it selectable. Adding or removing a loaded face updates
+the next layout and keeps existing display-list font IDs valid.
+
+The loader reports completion after a rendering update. `ready` resolves after layout
+even when a face failed. Individual failures reject `loaded` and `load()`. Font
+queries support common size and family shorthands, style, weight and Unicode ranges.
+Descriptor properties are read-only in this implementation. The existing font
+loader's limits on supported formats, local sources and font selection still apply.
 
 ### What does not exist
 

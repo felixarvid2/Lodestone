@@ -482,7 +482,7 @@ pub fn fuzz_relayout(data: &[u8]) {
 }
 
 /// The texts, `style` attributes and widths the edits of [`fuzz_relayout`] choose from.
-const RELAYOUT_STYLES: [&str; 26] = [
+const RELAYOUT_STYLES: [&str; 28] = [
     "",
     "text-transform:uppercase",
     "text-transform:capitalize",
@@ -509,10 +509,12 @@ const RELAYOUT_STYLES: [&str; 26] = [
     "white-space:pre-wrap;text-indent:-3px",
     "overflow:hidden;height:9px",
     "line-height:0",
+    "width:23px;height:7px;vertical-align:middle",
+    "display:inline-block;padding:2px;border:1px solid",
 ];
-const RELAYOUT_TAGS: [&str; 16] = [
+const RELAYOUT_TAGS: [&str; 17] = [
     "p", "div", "span", "section", "article", "b", "em", "li", "ul", "body", "ol", "table", "td",
-    "tr", "html", "br",
+    "tr", "html", "br", "img",
 ];
 
 /// [`fuzz_relayout`]; returns the number of text blocks and of containers the cache reused, so
@@ -678,6 +680,9 @@ pub fn relayout_run(data: &[u8]) -> (u64, u64) {
                             ("hidden", ""),
                             ("align", "center"),
                             ("width", "40"),
+                            // The size of an image (and of an atomic inline on a line).
+                            ("width", "17"),
+                            ("height", "11"),
                         ]);
                         if rng.chance(30) {
                             d.remove_attribute(el, attr);
@@ -753,8 +758,10 @@ mod tests {
 
     #[test]
     fn relayout_exercises_the_layout_cache() {
-        // The differential check proves nothing unless cached blocks are reused.
-        let runs: Vec<(u64, u64)> = (0..40u8).map(|i| relayout_run(&[i, 7])).collect();
+        // The differential check proves nothing unless cached blocks are reused. 80 documents:
+        // in the first 40, the few containers the layout cache reuses whole vary with the shapes
+        // the generator draws.
+        let runs: Vec<(u64, u64)> = (0..80u8).map(|i| relayout_run(&[i, 7])).collect();
         let reused: u64 = runs.iter().map(|r| r.0).sum();
         assert!(reused > 100, "only {reused} reused text blocks");
         let containers: u64 = runs.iter().map(|r| r.1).sum();
