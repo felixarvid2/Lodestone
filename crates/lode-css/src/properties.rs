@@ -3232,16 +3232,24 @@ pub(crate) fn parse_property(name: &str, toks: &[Token], out: &mut Out) -> Resul
 
 /// The legacy `display` that a two- or three-keyword value stands for (CSS Display 3 §2.1):
 /// `<display-outside> || <display-inside>` or `[<display-outside>? && [flow | flow-root]? &&
-/// list-item]`. `run-in`, `ruby` and an inline list item have no box here: invalid.
+/// list-item]`. `ruby` and an inline list item have no box here: invalid. `run-in` is accepted
+/// on its own (and with the `flow` inner display it implies): its layout rules are in
+/// `lode-layout`'s box generation.
 fn parse_display_pair(toks: &[Token]) -> Option<Display> {
     if toks.len() > 3 {
         return None;
     }
+    // The `<display-outside>` kind: 0 block, 1 inline, 2 run-in.
     let (mut outside, mut inside, mut list_item) = (None, None, false);
     for t in toks {
         match kw(t)?.as_str() {
-            k @ ("block" | "inline") => {
-                if outside.replace(k == "inline").is_some() {
+            k @ ("block" | "inline" | "run-in") => {
+                let kind = match k {
+                    "inline" => 1,
+                    "run-in" => 2,
+                    _ => 0,
+                };
+                if outside.replace(kind).is_some() {
                     return None;
                 }
             }
@@ -3258,18 +3266,27 @@ fn parse_display_pair(toks: &[Token]) -> Option<Display> {
             _ => return None,
         }
     }
-    let inline = outside.unwrap_or(false);
+    let outside = outside.unwrap_or(0);
+    let inline = outside == 1;
     let inside = inside.as_deref();
     if list_item {
-        return match (inline, inside) {
-            (false, None | Some("flow")) => Some(Display::ListItem),
-            (false, Some("flow-root")) => Some(Display::FlowRootListItem),
+        return match (outside, inside) {
+            (0, None | Some("flow")) => Some(Display::ListItem),
+            (0, Some("flow-root")) => Some(Display::FlowRootListItem),
             _ => None,
         };
     }
     // Two keywords that are not one of each kind (`block block`) were rejected above.
     if toks.len() != 2 {
         return None;
+    }
+    if outside == 2 {
+        // `run-in <display-inside>`: only the flow inner display has a box here (a run-in that
+        // inlinifies its contents, CSS Display 3 §5); the other inner displays are invalid.
+        return match inside? {
+            "flow" => Some(Display::RunIn),
+            _ => None,
+        };
     }
     Some(match (inline, inside?) {
         (false, "flow") => Display::Block,
@@ -3324,6 +3341,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                     "inline-block" => Display::InlineBlock,
                     "list-item" => Display::ListItem,
                     "contents" => Display::Contents,
+                    "run-in" => Display::RunIn,
                     "none" => Display::None,
                     _ => return None,
                 };

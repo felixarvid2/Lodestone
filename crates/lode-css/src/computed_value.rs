@@ -169,6 +169,7 @@ fn display(d: Display) -> &'static str {
         Display::ListItem => "list-item",
         Display::FlowRootListItem => "flow-root list-item",
         Display::Contents => "contents",
+        Display::RunIn => "run-in",
         Display::None => "none",
     }
 }
