@@ -1333,3 +1333,25 @@ fn atomic_inline_keys_hold_the_image_and_entries_charge_its_pixels() {
     assert_eq!(twice(&mut d, &images), [0, 1]);
     let _ = section;
 }
+
+#[test]
+fn atomic_inline_keys_hold_the_element() {
+    // Two images of equal styles (and so equal keys but for the element) trade places.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let section = d.el(body, "section", block());
+    let p = d.el(section, "p", block());
+    d.text(p, "first ");
+    let a = d.el(p, "img", image(12., 9.));
+    let middle = d.text(p, " second ");
+    let b = d.el(p, "img", image(12., 9.));
+    let other = d.el(body, "p", block());
+    let other_text = d.text(other, "other");
+    let cache = LayoutCache::with_block_reuse();
+    containers_reused(&d, &cache, 200.);
+    assert_eq!(twice(&mut d, &cache, other_text), [1, 1]);
+    d.doc.insert_before(p, b, Some(middle)).unwrap();
+    d.doc.append_child(p, a).unwrap();
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    let _ = section;
+}

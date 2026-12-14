@@ -1038,14 +1038,18 @@ wide image may go to the next line only when the span around it wraps),
 image of another size, a new image of the same size, the same image at another density; a
 2100 x 2100 image is over the cap, so its section is laid out on every pass) and
 `reused_atomic_inlines_take_their_new_tree_order` (an element inserted before a reused section
-and removed again). Every pass is compared with an uncached layout. Mutations (`cargo test -p
-lode-layout --lib block_reuse`): removing the patch of the atomic boxes' tree-order keys, the
-`wrap` key, the replaced-content key or the image charge makes a test fail. Kept as guards (no
-test fails without them): the atomic inline's element key (box generation gives each element a
-style allocation of its own, and an equal style on another element would need equal items
-too), its item count (the flat keys of its items follow it, so a different count shifts the
-keys after it) and the refusal of control marks (form controls are boxes with children or other
-content the checks refuse). `containers_with_breaks_and_atomic_inlines_are_reused_whole`
+and removed again) and `atomic_inline_keys_hold_the_element` (two images of equal styles trade
+places). Every pass is compared with an uncached layout. Mutations (`cargo test -p lode-layout
+--lib block_reuse`): removing the patch of the atomic boxes' tree-order keys, the element key,
+the `wrap` key, the replaced-content key or the image charge makes a test fail. Kept as guards
+(no test fails without them): the atomic inline's item count (the flat keys of its items follow
+it, so a different count shifts the keys after it) and the refusal of control marks (no test has
+a checkbox, radio button or other marked control in a reused container; the replaced-content
+key holds the mark, so a changed state would miss anyway). Form controls reach layout only
+through their box: a text field, `select` or `textarea` holds generated text (refused), a
+checkbox or radio button is a replaced box with a mark (refused), and a `<button>` with DOM
+text is a plain `inline-block` (accepted: block, inline and intrinsic layout read no attribute
+or form state). `containers_with_breaks_and_atomic_inlines_are_reused_whole`
 (`lodestone/src/incremental_layout.rs`) runs the new page's markup in four sections through the
 real cascade, makes the text edits of the measurement (sections reused per pass: 3, 3, 1, 3, 3,
 3), then seven edits in another section (an image's `width` and `height` attributes, a class
@@ -1056,7 +1060,13 @@ key makes it fail. The relayout fuzz documents now put an image of a known size 
 or an `inline-block` of text in some paragraphs with inline formatting, and its edits pick `img`
 elements, set `width` and `height` attributes and apply a fixed size or an `inline-block` with
 padding and a border through `style`. `lode-fuzz relayout --iterations 2000` passes with 0
-failures for seeds 1, 2, 3, 7 and 11.
+failures for seeds 1, 2, 3, 7 and 11 (run once, with the new generator; the fuzz does not count
+how many reused containers held atomic inlines). Risk: an entry charges the pixels of each image
+it holds, and a container nested in another reused container is charged again, against the one
+32 MiB cap that text block entries share; a page of large loaded images (a 1200 x 800 photo is
+7.7 MB) under two levels of containers can fill the cap, after which new text block entries
+are not stored, where before such containers cost nothing (`block_cache::image_bytes`,
+`lines_bytes`). Refusing atomic inlines whose image is above a size threshold would be tighter.
 
 ## Commands
 
