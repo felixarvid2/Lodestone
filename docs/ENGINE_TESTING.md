@@ -1093,8 +1093,10 @@ inline-block` whose atomic item has the `wrap` of its parent's style and whose b
 element's style allocation (the opacity of the inline elements around it is 1, so box
 generation writes none); its box is then checked as a kept block of its own with its whole
 subtree, and its intrinsic sizes (memoised by the last layout) are dropped. Its box is kept only
-with its block, never as an entry of its own. Replaced elements (`<img>`) and form controls are
-still not kept. Anonymous blocks in a kept container: the container's children are walked run by
+with its block, never as an entry of its own. An HTML `img` (`display: inline` or
+`inline-block`, no counter properties) in a kept block's inline content is generated again in
+place of its kept atomic item (its box reads the image map and `alt`, which the walk does not
+prove unchanged), so the block around it is still kept; form controls are not kept. Anonymous blocks in a kept container: the container's children are walked run by
 run; a run of inline content between block children must match the kept anonymous block's items
 as an inline block's items are matched, must still not be blank (text changes keep the node, and
 a blank run gets no anonymous block), and the anonymous block's style must equal by value the

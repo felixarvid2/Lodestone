@@ -1739,6 +1739,34 @@ impl Builder<'_> {
                         self.checks_left.set(left - 1);
                         continue;
                     }
+                    if e.namespace == lode_dom::Namespace::Html
+                        && e.name == "img"
+                        && matches!(ccs.display, Display::Inline | Display::InlineBlock)
+                    {
+                        // An image is a leaf (no children, no `::before` or `::after`) whose box
+                        // reads the image map and the `alt` attribute: it is generated again, as
+                        // `collect_element` generates it, in place of the kept one. No counter
+                        // change, so generating it touches no other state.
+                        let left = self.checks_left.get();
+                        if left == 0
+                            || !ccs.counter_reset.is_empty()
+                            || !ccs.counter_increment.is_empty()
+                            || !ccs.counter_set.is_empty()
+                        {
+                            return None;
+                        }
+                        self.checks_left.set(left - 1);
+                        match items.next() {
+                            Some(InlineItem::Atomic(a)) if a.node.node == Some(ch) => {
+                                match self.atomic(ch, ccs, cur.1.wraps(), cur.2, cur.3 + 1) {
+                                    InlineItem::Atomic(fresh) => *a = fresh,
+                                    _ => return None,
+                                }
+                            }
+                            _ => return None,
+                        }
+                        continue;
+                    }
                     if ccs.display == Display::InlineBlock {
                         // `collect_element` pushes the atomic item of `atomic` (the opacity of
                         // the inline elements around it written to its style, which must leave

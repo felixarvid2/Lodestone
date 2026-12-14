@@ -4,8 +4,8 @@
 //! is not dropped: its plain inline blocks (a block box whose content is only the inline items of
 //! its element's text children and plain inline descendants: text, the inline boxes of elements
 //! such as `<a>`, `<em>` or `<code>`, the line breaks of `<br>`, the text of `::before` and
-//! `::after` whose `content` is strings, and the atomic boxes of `inline-block` elements that
-//! are plain blocks themselves, with their subtrees) and its plain containers (a block box whose
+//! `::after` whose `content` is strings, the atomic boxes of `inline-block` elements that
+//! are plain blocks themselves, with their subtrees, and images) and its plain containers (a block box whose
 //! content is only the boxes of plain blocks, one per element child, and the anonymous blocks
 //! around the runs of inline content between them) are kept by element
 //! ([`Store::keep`]), a container with its whole subtree, and the next box generation takes such
@@ -40,7 +40,10 @@
 //! and opacity), or an HTML `inline-block` element whose atomic item has the `wrap` of its
 //! parent's style and a box whose style is the element's allocation (the opacity of the inline
 //! elements around it is 1, so `atomic` writes none), the box then checked as a kept block of
-//! its own (its intrinsic sizes, memoised by the last layout, are dropped). Before and after the
+//! its own (its intrinsic sizes, memoised by the last layout, are dropped), or an HTML `img`
+//! with `display: inline` or `inline-block` and no counter properties, whose atomic item is
+//! replaced by the one box generation makes for it now (its box reads the image map and `alt`;
+//! an image has no children and no generated content). Before and after the
 //! children of the block and of each inline element, the items of its `::before` and `::after`
 //! are checked (`Builder::same_generated`): none when it generates nothing, else a
 //! `display: inline` pseudo-element without an inline box, counter properties or first-line
@@ -53,8 +56,8 @@
 //! items (their style is `block`, `flow-root` or `inline`): skipping their generation skips no
 //! counter change (the root's own counter properties are applied before it is taken, as for a
 //! generated box). Such a subtree touches no quote state (generated content of strings only), no
-//! image, no `<use>` reference (HTML elements only), no table fix-up, run-in, replaced or form
-//! control atomic inline or out-of-flow box (its boxes are all `block`, `flow-root` or
+//! image it does not generate again, no `<use>` reference (HTML elements only), no table
+//! fix-up, run-in, form control atomic inline or out-of-flow box (its boxes are all `block`, `flow-root` or
 //! `inline-block`, in flow, and its inline elements `inline`), and
 //! generating it again would apply no `::first-letter` or `::first-line` of its own; the nesting
 //! depth is checked against [`crate::box_gen::MAX_DEPTH`] for every element. So skipping its
@@ -79,7 +82,7 @@ use lode_css::{Display, SharedStyle, StyledDocument};
 use lode_dom::{Document, NodeId};
 
 use crate::BoxKind;
-use crate::box_gen::{BoxContent, BoxNode, InlineItem};
+use crate::box_gen::{BoxContent, BoxExtra, BoxNode, InlineItem};
 
 /// Most boxes kept between passes, counting every box of a kept subtree.
 pub(crate) const MAX_BOXES: usize = 8192;
@@ -296,6 +299,11 @@ impl Store {
                 } if style.origin().is_some() => {}
                 InlineItem::Open(o) if o.abs.is_none() && o.first_line.is_none() => {}
                 InlineItem::Close | InlineItem::LineBreak => {}
+                // An image, which box generation generates again when it takes the box.
+                InlineItem::Atomic(a) if matches!(a.node.extra.as_deref(), Some(BoxExtra::Replaced(r)) if r.control.is_none()) =>
+                {
+                    n = n.saturating_add(1);
+                }
                 InlineItem::Atomic(a) if a.node.kind == BoxKind::InlineBlock => {
                     let w = self.whole.get(a.node.node?.index())?.checked_sub(1)?;
                     if w == 0 {
@@ -363,7 +371,35 @@ pub(crate) fn same_box(a: &BoxNode, b: &BoxNode) -> bool {
                                 && p.intrinsic.get().is_none()
                                 && q.intrinsic.get().is_none() =>
                         {
-                            stack.push((&p.node, &q.node));
+                            match (p.node.extra.as_deref(), q.node.extra.as_deref()) {
+                                (None, None) => stack.push((&p.node, &q.node)),
+                                // An image generated again in place of the kept one.
+                                (Some(BoxExtra::Replaced(x)), Some(BoxExtra::Replaced(y))) => {
+                                    let (a, b) = (&p.node, &q.node);
+                                    if !(a.kind == b.kind
+                                        && a.node == b.node
+                                        && a.order == b.order
+                                        && a.style == b.style
+                                        && matches!((&a.content, &b.content), (BoxContent::Blocks(u), BoxContent::Blocks(v)) if u.is_empty() && v.is_empty())
+                                        && a.abs.is_empty()
+                                        && b.abs.is_empty()
+                                        && a.first_line.is_none()
+                                        && b.first_line.is_none()
+                                        && a.inline_relative.is_none()
+                                        && b.inline_relative.is_none()
+                                        && match (&x.image, &y.image) {
+                                            (Some(i), Some(j)) => std::sync::Arc::ptr_eq(i, j),
+                                            (None, None) => true,
+                                            _ => false,
+                                        }
+                                        && x.control == y.control
+                                        && x.density.to_bits() == y.density.to_bits())
+                                    {
+                                        return false;
+                                    }
+                                }
+                                _ => return false,
+                            }
                         }
                         _ if same_item(p, q) => {}
                         _ => return false,

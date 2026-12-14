@@ -809,3 +809,75 @@ fn generated_content_that_reads_counters_or_attributes_is_not_kept() {
     assert_eq!(reused(&d, &cache), 0);
     assert_eq!(reused(&d, &cache), 1);
 }
+
+/// A body of a paragraph `a <img> b <em><img></em>` and a second paragraph: (the paragraph, the
+/// images).
+fn a_paragraph_with_images(d: &mut Doc) -> [NodeId; 3] {
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", block());
+    d.text(p, "a ");
+    let img = d.el(p, "img", inline());
+    d.text(p, " b ");
+    let em = d.el(p, "em", inline());
+    let inner = d.el(em, "img", with(|s| s.display = Display::InlineBlock));
+    let other = d.el(body, "p", block());
+    d.text(other, "other");
+    [p, img, inner]
+}
+
+/// Images are generated again in place of the kept ones (their boxes read the image map and
+/// `alt`), and the block around them is reused.
+#[test]
+fn blocks_with_images_are_kept_whole() {
+    let mut d = Doc::new();
+    let [_, img, inner] = a_paragraph_with_images(&mut d);
+    let cache = LayoutCache::with_block_reuse();
+    assert_eq!(reused(&d, &cache), 0);
+    // The body and both paragraphs (the images are generated again).
+    assert_eq!(reused(&d, &cache), 3);
+    // A new style for an image: generated again anyway.
+    d.styles.set(img, with(|s| s.opacity = 0.5));
+    assert_eq!(reused(&d, &cache), 3);
+    d.styles.set(inner, inline());
+    assert_eq!(reused(&d, &cache), 3);
+}
+
+/// Edits around the images that change what the first paragraph generates.
+#[test]
+fn changed_images_are_not_reused() {
+    type Edit = fn(&mut Doc, [NodeId; 3]);
+    let edits: [(&str, Edit); 5] = [
+        ("an image removed", |d, [_, img, _]| d.doc.detach(img)),
+        ("an image added", |d, [p, ..]| {
+            d.el(p, "img", inline());
+        }),
+        ("an image moved", |d, [p, img, inner]| {
+            d.doc.detach(inner);
+            d.doc.insert_before(p, inner, Some(img)).unwrap();
+        }),
+        ("display: block", |d, [_, img, _]| {
+            d.styles.set(img, with(|s| s.display = Display::Block));
+        }),
+        ("a counter property", |d, [_, img, _]| {
+            d.styles.set(
+                img,
+                with(|s| {
+                    s.counter_increment = vec![lode_css::CounterOp {
+                        name: "n".into(),
+                        value: 1,
+                    }];
+                }),
+            );
+        }),
+    ];
+    for (what, edit) in edits {
+        let mut d = Doc::new();
+        let nodes = a_paragraph_with_images(&mut d);
+        let cache = LayoutCache::with_block_reuse();
+        reused(&d, &cache);
+        assert_eq!(reused(&d, &cache), 3, "{what}");
+        edit(&mut d, nodes);
+        // Only the second paragraph: the body fails on its way to the first one.
+        assert_eq!(reused(&d, &cache), 1, "{what}");
+    }
+}
