@@ -2650,3 +2650,65 @@ part 17 instead of working around it.
   update `docs/features.toml`, the roadmap and STATUS.
   `lodestone/tests/pages/routed-tasks.html` passes the DOM and pixel checks in `dom_events.rs`,
   including back and forward traversal.
+
+## JavaScript APIs, part 21
+
+More web APIs on the finished JavaScript foundation, claimed for an outside session. The rules of
+part 20 apply: keep every limit of `lode-js`, cap what a script can grow and list the caps in
+`docs/SECURITY_MODEL.md`, and **never change the security decision of a core**. If a task needs a
+core to do something it does not, stop and add a `(claude session)` task to part 17 instead of
+working around it. Shadow DOM is not here on purpose: it changes the cascade and box generation,
+where the incremental layout work is going on.
+
+- [ ] (claimed: claude) `navigator` and page lifecycle: `navigator.userAgent` (the same string the
+  network layer sends), `appName`, `appVersion`, `platform`, `vendor`, `language`, `languages`,
+  `onLine`, `cookieEnabled`, `hardwareConcurrency`, `maxTouchPoints` and `webdriver`, with fixed,
+  documented values that add no fingerprinting surface beyond the user agent string; `pageshow` and
+  `pagehide` (`persisted` always `false`, no back-forward cache). Tests through `lodestone`.
+- [ ] (claimed: claude) Tree utilities: `compareDocumentPosition` (with the disconnected and
+  implementation-specific bits), `isConnected`, `getRootNode`, `isEqualNode`, `isSameNode`,
+  `normalize`, `document.importNode` and `adoptNode`, and `document.createTreeWalker` /
+  `createNodeIterator` with `NodeFilter` (the constants, function and object filters, exceptions
+  from a filter propagating, `InvalidStateError` on a re-entrant filter, and the iterator's
+  pre-removal steps when its reference node is removed). Tests in `lode-js`.
+- [ ] (claimed: claude) `Range` and `Selection`: `document.createRange` and `new Range()`, the
+  boundary setters, `collapse`, `selectNode`, `selectNodeContents`, `compareBoundaryPoints`,
+  `comparePoint`, `isPointInRange`, `intersectsNode`, `cloneContents`, `extractContents`,
+  `deleteContents`, `insertNode`, `surroundContents`, `cloneRange` and `toString`; live ranges that
+  follow insertions, removals and text changes (`splitText`, `replaceData`), with a cap on live
+  ranges per document because each one costs on every mutation; `getBoundingClientRect` and
+  `getClientRects` through the layout host; `window.getSelection()` / `document.getSelection()`
+  holding at most one range (`addRange`, `removeAllRanges`, `collapse`, `toString`, the
+  `selectionchange` event). Selection is not painted: document it. Tests in `lode-js` and
+  `lodestone`.
+- [ ] (claimed: claude) CSSOM style sheets: `document.styleSheets`, `.sheet` on `<style>` and
+  `<link rel=stylesheet>`, `CSSStyleSheet` (`cssRules`, `insertRule`, `deleteRule`, `disabled`,
+  `href`, `ownerNode`, `media`, `title`), `CSSStyleRule` (`selectorText` and a writable `style`),
+  `CSSMediaRule` with its own `cssRules`, read-only `CSSImportRule`, `CSSFontFaceRule` and
+  `CSSKeyframesRule`, `cssText` serialization, constructable `new CSSStyleSheet()` with
+  `replaceSync` and `document.adoptedStyleSheets`. A change marks the styles dirty through the host
+  so the next frame restyles. Caps on rule count and rule text. `cssRules` of a sheet loaded from
+  another origin without CORS must throw `SecurityError`; if the loader does not record that, add a
+  `(claude session)` task and expose no rules for such sheets until it does. Tests through
+  `lodestone`, including a pixel test after `insertRule`.
+- [ ] (claimed: claude) `Blob`, `File` and `FileReader`: constructors from strings, `ArrayBuffer`s,
+  typed arrays and other blobs (`type`, `endings`), `size`, `type`, `slice`, `text()`,
+  `arrayBuffer()` and `bytes()`; `File` with `name` and `lastModified`; `FileReader`
+  (`readAsText` through the existing `TextDecoder`, `readAsArrayBuffer`, `readAsDataURL`, `abort`,
+  `readyState`, `result`, `error` and the progress events); `Response.blob()`. Caps on bytes per
+  blob and per context. Blob bodies for `fetch` and `XMLHttpRequest` only if the core's body entry
+  already takes bytes (see the `FormData` task in part 17); `URL.createObjectURL` needs a `blob:`
+  scheme in the core: add a `(claude session)` task for it, do not implement it in the bindings.
+  Tests in `lode-js`.
+- [ ] (claimed: claude) `requestIdleCallback` / `cancelIdleCallback` (`IdleDeadline` with
+  `timeRemaining()` and `didTimeout`, the `timeout` option, callbacks after rendering when the frame
+  budget has time left, a cap on pending callbacks) and `document.elementFromPoint` /
+  `elementsFromPoint` through the layout host's hit test (viewport coordinates, `pointer-events:
+  none` skipped, `null` outside the viewport). Tests through `lodestone`.
+- [ ] (claimed: claude) Custom elements without shadow DOM: `customElements.define`, `get`,
+  `whenDefined`, `upgrade` and `getName`; valid names; `connectedCallback`, `disconnectedCallback`,
+  `adoptedCallback` and `attributeChangedCallback` with `observedAttributes`; upgrades of elements
+  that exist when a name is defined; elements the parser creates after the definition; the reaction
+  queue run at the spec's points; the `:defined` pseudo-class. Customized built-ins (`is=`) and
+  form-associated custom elements are documented as not supported. Caps on definitions and reaction
+  depth. Tests in `lode-js` and an end-to-end page in `lodestone`.
