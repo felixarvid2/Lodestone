@@ -410,7 +410,7 @@ demo = "text"
 [[category.feature]]
 name = "`text-wrap`, `text-wrap-mode`, `text-wrap-style`"
 status = "partial"
-note = "`text-wrap-mode: wrap | nowrap` (inherited; `white-space` sets it), `text-wrap-style: auto | balance` (inherited) and the `text-wrap` shorthand. `balance` evens out the lines of a block of 2 to 6 lines (the cap, as in Chrome) by bisection on the line width (12 steps; lines break at the narrowest width that keeps the line count and are aligned within the full width, also beside floats), and an out-of-flow box's static position follows the balanced lines; longer blocks, justified text and blocks with atomic inlines wrap normally. `stable` and `pretty` are not supported (invalid)"
+note = "`text-wrap-mode: wrap | nowrap` (inherited; `white-space` sets it), `text-wrap-style: auto | balance | pretty | stable` (inherited) and the `text-wrap` shorthand. `balance` evens out the lines of a block of 2 to 6 lines (the cap, as in Chrome) by bisection on the line width (12 steps; lines break at the narrowest width that keeps the line count and are aligned within the full width, also beside floats), and an out-of-flow box's static position follows the balanced lines; longer blocks, justified text and blocks with atomic inlines wrap normally. `pretty` keeps the last line of a block of 2 to 16 lines from being shorter than a quarter of the line width: it breaks the line before it up to 4 break opportunities earlier and keeps the first trial that holds the line count, so words of the line before move down (never across a forced break; longer blocks, `nowrap` and blocks with atomic inlines wrap normally). `stable` lays out as `auto` (there is no reflow on edit)"
 demo = "wrapping"
 
 [[category.feature]]

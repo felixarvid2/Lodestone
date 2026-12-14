@@ -1505,18 +1505,28 @@ pub enum TextWrapMode {
     Nowrap,
 }
 
-/// `text-wrap-style` (CSS Text 4 §5.2). Inherited. `stable` and `pretty` are not supported.
+/// `text-wrap-style` (CSS Text 4 §5.2). Inherited.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum TextWrapStyle {
     #[default]
     Auto,
     /// Evens out the lines of a block of at most [`MAX_BALANCE_LINES`] lines.
     Balance,
+    /// Keeps the last line of a block of at most [`MAX_PRETTY_LINES`] lines from being much
+    /// shorter than a quarter of the line width: layout moves words from the line before it.
+    Pretty,
+    /// Behaves as `auto`: the engine does not re-flow a block that is already on screen (there
+    /// is no reflow on edit).
+    Stable,
 }
 
 /// Longest block (in lines) `text-wrap: balance` is applied to (Chrome uses 6 as well); longer
 /// blocks wrap as with `auto`.
 pub const MAX_BALANCE_LINES: usize = 6;
+
+/// Longest block (in lines) `text-wrap: pretty` is applied to (a short last line of a longer
+/// block stays short); the work is bounded by it, not by the page.
+pub const MAX_PRETTY_LINES: usize = 16;
 
 /// Largest `line-clamp` count kept (larger values are clamped to it).
 pub const MAX_LINE_CLAMP: u32 = 1_000_000;

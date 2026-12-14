@@ -1009,11 +1009,14 @@ fn wrap_mode(tok: &Token) -> Option<TextWrapMode> {
     }
 }
 
-/// `stable` and `pretty` are not supported (they are hints that would lay out like `auto`).
+/// `pretty` keeps the last line of a block from being much shorter than the others; `stable`
+/// is a hint that layout treats as `auto` (nothing is re-flowed on edit).
 fn wrap_style(tok: &Token) -> Option<TextWrapStyle> {
     match kw(tok)?.as_str() {
         "auto" => Some(TextWrapStyle::Auto),
         "balance" => Some(TextWrapStyle::Balance),
+        "pretty" => Some(TextWrapStyle::Pretty),
+        "stable" => Some(TextWrapStyle::Stable),
         _ => None,
     }
 }

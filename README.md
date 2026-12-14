@@ -215,7 +215,10 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `rowspan`, `border-collapse`, `caption-side`, `vertical-align` in cells, `empty-cells`
   and `min-width` / `max-width` on cells and columns (no table wrapper box).
   Flexbox supports `flex-wrap`, `order` and `gap` (baseline alignment in rows only); an item's `aspect-ratio` gives its auto cross size from its main size, and `flex-basis: content` takes it from a definite cross size.
-  `list-style-image` is not supported. `text-wrap: pretty | stable`, `line-clamp: auto` and the block-ellipsis forms of `line-clamp` are not supported (`text-wrap: balance` handles blocks of up to 6 lines).
+  `list-style-image` is not supported. `line-clamp: auto` and the block-ellipsis forms of
+  `line-clamp` are not supported (`text-wrap: balance` handles blocks of up to 6 lines and
+  `text-wrap: pretty` the last line of blocks of up to 16 lines; `text-wrap: stable` lays out as
+  `auto`).
 - Fonts: the bundled DejaVu faces (Sans, Sans Bold, Serif, Sans Mono), plus opt-in system fonts
   (`EngineConfig::system_fonts`, `lode-shell --system-fonts`; named `font-family` entries only, no
   `font-stretch`); `@font-face` loads TrueType, OpenType, WOFF 1.0 and WOFF2 faces (no collections, no `local()`); italics are a synthetic oblique of the upright faces and bold serif and monospace are synthesized (`font-synthesis` controls both); `font-kerning` (the `kern` feature) and

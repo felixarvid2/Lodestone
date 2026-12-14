@@ -76,23 +76,43 @@ fn text_wrap_longhands() {
     let s = one("text-wrap-style: balance; text-wrap-mode: nowrap");
     assert_eq!(s.text_wrap_style, TextWrapStyle::Balance);
     assert_eq!(s.text_wrap_mode, TextWrapMode::Nowrap);
+    // `pretty` and `stable` (which lays out as `auto`) are keywords of the longhand and the
+    // shorthand.
+    assert_eq!(
+        one("text-wrap-style: pretty").text_wrap_style,
+        TextWrapStyle::Pretty
+    );
+    assert_eq!(
+        one("text-wrap-style: stable").text_wrap_style,
+        TextWrapStyle::Stable
+    );
+    let s = one("text-wrap: PRETTY");
+    assert_eq!(s.text_wrap_style, TextWrapStyle::Pretty);
+    assert_eq!(s.text_wrap_mode, TextWrapMode::Wrap);
+    let s = one("text-wrap: nowrap stable");
+    assert_eq!(s.text_wrap_style, TextWrapStyle::Stable);
+    assert_eq!(s.text_wrap_mode, TextWrapMode::Nowrap);
+    let s = one("text-wrap: stable nowrap");
+    assert_eq!(s.text_wrap_style, TextWrapStyle::Stable);
+    assert_eq!(s.text_wrap_mode, TextWrapMode::Nowrap);
 }
 
 #[test]
 fn text_wrap_invalid_values_are_ignored() {
     for bad in [
-        "text-wrap: pretty",
-        "text-wrap: stable",
         "text-wrap: balance balance",
         "text-wrap: wrap nowrap",
         "text-wrap: balance, nowrap",
+        "text-wrap: pretty pretty",
+        "text-wrap: stable pretty",
         "text-wrap: 1",
         "text-wrap: ",
         "text-wrap-mode: balance",
         "text-wrap-mode: wrap nowrap",
+        "text-wrap-mode: pretty",
         "text-wrap-style: nowrap",
-        "text-wrap-style: pretty",
-        "text-wrap-style: stable",
+        "text-wrap-style: pretty pretty",
+        "text-wrap-style: stable pretty",
     ] {
         // A later invalid declaration leaves the earlier valid one alone.
         let s = one(&format!("text-wrap: nowrap balance; {bad}"));
@@ -115,6 +135,12 @@ fn text_wrap_is_inherited_and_css_wide_keywords_work() {
     );
     assert_eq!(c.text_wrap_mode, TextWrapMode::Nowrap);
     assert_eq!(c.text_wrap_style, TextWrapStyle::Balance);
+    let (_, c) = pair("text-wrap: pretty", "");
+    assert_eq!(c.text_wrap_style, TextWrapStyle::Pretty);
+    let (_, c) = pair("text-wrap-style: stable", "");
+    assert_eq!(c.text_wrap_style, TextWrapStyle::Stable);
+    let (_, c) = pair("text-wrap-style: stable", "text-wrap: initial");
+    assert_eq!(c.text_wrap_style, TextWrapStyle::Auto);
 }
 
 #[test]
