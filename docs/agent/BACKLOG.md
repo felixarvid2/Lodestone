@@ -2431,7 +2431,7 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
 `docs/SECURITY_MODEL.md`. Mutations go through the `lode_dom` mutation API. Tests in `lode-js`
 (script in, DOM or value out) and through `lodestone` where the page changes visibly.
 
-- [ ] (after: js-core) `classList` (`DOMTokenList`: `add`, `remove`, `toggle` with `force`, `contains`,
+- [ ] (claimed: claude) (after: js-core) `classList` (`DOMTokenList`: `add`, `remove`, `toggle` with `force`, `contains`,
   `replace`, `item`, `length`, `value`, iteration), `className`, `id`, `hidden`, `title`, `lang`,
   `dir` and `tabIndex` reflection, and `dataset` (`DOMStringMap`, the camelCase to `data-*` mapping,
   delete). Tests, including that restyle sees class changes.
@@ -2466,21 +2466,21 @@ microtask caps), cap anything a script can grow (strings, lists, observers) and 
   `scrollWidth`/`Height`, `scrollTo`/`scrollBy`/`scrollIntoView`, `window.scrollX`/`scrollY`,
   `innerWidth`/`innerHeight`, `devicePixelRatio`, and `scroll` events. Uses the flush hook of
   part 17. Tests against layout results.
-- [ ] (after: js-core) `matchMedia` (`MediaQueryList`, `matches`, `change` events on resize and zoom)
+- [ ] (claimed: claude) (after: js-core) `matchMedia` (`MediaQueryList`, `matches`, `change` events on resize and zoom)
   through the `lode-css` media query evaluator, and `window.resize` events. Tests with a View
   resize.
 - [ ] (after: js-core) Event details: `MouseEvent` (`clientX/Y`, `offsetX/Y`, `pageX/Y`, `button`,
   `buttons`, modifier keys), `PointerEvent` basics, `KeyboardEvent` (`key`, `code`, `repeat`,
   modifiers, `isComposing`), `FocusEvent` with `relatedTarget`, `focusin`/`focusout`, `dblclick`,
   `contextmenu`, `wheel`, and `event.composedPath()`. Tests that View input produces the values.
-- [ ] (after: js-core) `console` methods (`log`, `info`, `warn`, `error`, `debug`, `assert`, `count`,
+- [ ] (claimed: claude) (after: js-core) `console` methods (`log`, `info`, `warn`, `error`, `debug`, `assert`, `count`,
   `countReset`, `time`/`timeEnd`, `group`/`groupEnd`) with `%s %d %i %f %o %c` formatting and a cap on
   message length, reported through the `ViewEvent` from part 17. Tests.
-- [ ] (after: js-core) Encoding and URL globals: `atob`/`btoa` (`InvalidCharacterError`),
+- [ ] (claimed: claude) (after: js-core) Encoding and URL globals: `atob`/`btoa` (`InvalidCharacterError`),
   `TextEncoder`/`TextDecoder` (UTF-8, and the legacy encodings `lode-html` already decodes),
   `URL` and `URLSearchParams` over the `url` crate (with `URL.canParse`), and `structuredClone` for
   plain data (no transfer). Tests including the spec's edge cases.
-- [ ] (after: js-core) `MutationObserver` (`childList`, `attributes`, `characterData`, `subtree`,
+- [ ] (claimed: claude) (after: js-core) `MutationObserver` (`childList`, `attributes`, `characterData`, `subtree`,
   `attributeOldValue`, `attributeFilter`, `takeRecords`, `disconnect`) fed from the `lode_dom`
   mutation log and delivered as a microtask, with a cap on queued records. Tests.
 - [ ] (after: js-core) `ResizeObserver` and `IntersectionObserver` (root, `rootMargin`, thresholds)
