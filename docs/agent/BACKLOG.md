@@ -2737,7 +2737,7 @@ transitions and animations are left out on purpose: they change the cascade and 
   boxed primitives, with cycles and shared references kept, `DataCloneError` for functions, symbols
   and DOM nodes, and caps on depth and total bytes. One algorithm for `structuredClone`,
   `history.state` and `postMessage`. Tests in `lode-js`, and update `docs/design/JS_GATE.md`.
-- [ ] (claimed: claude) Simple dialogs: `window.alert`, `confirm`, `prompt` and `print` through a
+- [x] (claimed: claude) Simple dialogs: `window.alert`, `confirm`, `prompt` and `print` through a
   host `ViewEvent`, with a documented headless answer (`alert` and `print` do nothing, `confirm`
   returns `false`, `prompt` returns `null`) and a per-page cap after which they return at once.
   They are never shown from a sandboxed frame without `allow-modals`. Tests through `lodestone`.

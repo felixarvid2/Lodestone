@@ -160,6 +160,11 @@ impl FrameScript {
         }
     }
 
+    pub(crate) fn with_modals(mut self, allowed: bool) -> Self {
+        self.host.modals = allowed;
+        self
+    }
+
     /// Runs what is due in the frame's document `doc`: its parsed scripts the first time, then
     /// its loads, timers and animation frames.
     pub(crate) fn run(

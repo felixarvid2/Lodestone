@@ -512,3 +512,38 @@ fn removing_a_frame_cancels_its_script_loads() {
         assert_eq!(v.pending_subresources(), 0);
     });
 }
+
+#[test]
+fn modal_permission_is_inherited_and_budget_is_page_wide() {
+    big_stack(|| {
+        let nested = srcdoc(
+            r#"<script>alert('blocked')</script><iframe sandbox="allow-scripts allow-modals" srcdoc="<script>print()</script>"></iframe>"#,
+        );
+        let mock = page(&format!(
+            r#"
+        <script>console.log(alert("a"),confirm("c"),prompt("p","init"),print())</script>
+        <iframe sandbox="allow-scripts" srcdoc="{nested}"></iframe>
+        <iframe sandbox="allow-scripts allow-modals" srcdoc="<script>for(let i=0;i<20;i++)alert('allowed')</script>"></iframe>"#
+        ));
+        let (_, events) = run(mock);
+        assert_eq!(console(&events), ["undefined false null undefined"]);
+        let dialogs: Vec<_> = events
+            .iter()
+            .filter_map(|e| {
+                if let ViewEvent::SimpleDialog {
+                    kind,
+                    message,
+                    default_value,
+                } = e
+                {
+                    Some((*kind, message.as_str(), default_value.as_deref()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(dialogs.len(), 8, "{dialogs:?}");
+        assert_eq!(dialogs[2], ("prompt", "p", Some("init")));
+        assert!(dialogs[4..].iter().all(|e| e.1 == "allowed"));
+    });
+}

@@ -31,6 +31,7 @@ pub(crate) type Tree = Rc<RefCell<WindowTree>>;
 
 #[derive(Default)]
 pub(crate) struct WindowTree {
+    dialogs: u8,
     next: WindowId,
     windows: HashMap<WindowId, Entry>,
     top: Option<WindowId>,
@@ -129,6 +130,7 @@ impl WindowTree {
             },
         );
         if parent.is_none() {
+            t.dialogs = 0;
             t.top = Some(id);
         }
         WindowHandle {
@@ -200,6 +202,14 @@ struct ContextWindows {
 }
 
 impl WindowsHost for ContextWindows {
+    fn reserve_dialog(&self) -> bool {
+        let mut t = self.tree.borrow_mut();
+        if t.dialogs >= 8 || !t.windows.contains_key(&self.own) {
+            return false;
+        }
+        t.dialogs += 1;
+        true
+    }
     fn own(&self) -> WindowId {
         self.own
     }

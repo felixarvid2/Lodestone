@@ -661,6 +661,11 @@ of each attempted upgrade for this realm's lifetime, including failed attempts.
 Shadow DOM, customized built-ins (`is=`) and form-associated custom elements
 are unsupported.
 
+### Simple dialogs
+
+The host receives `ViewEvent::SimpleDialog`. Alert and print return undefined,
+confirm returns false and prompt returns null. No native UI blocks the script.
+
 ### What does not exist
 
 XHTML documents, synchronous cross-frame access (`contentDocument`, another window's

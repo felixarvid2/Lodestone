@@ -72,6 +72,10 @@ impl PartialEq for MessageEventInit {
 
 /// The host's side: the window tree as one context may see it, and the outbox.
 pub trait WindowsHost {
+    /// Reserve one page-wide simple dialog slot.
+    fn reserve_dialog(&self) -> bool {
+        false
+    }
     /// This context's own window.
     fn own(&self) -> WindowId;
     /// The parent of `id`; `None` for the top-level window and for a window that is gone.

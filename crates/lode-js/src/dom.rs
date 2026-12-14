@@ -81,6 +81,7 @@
 mod collections;
 pub mod cssom;
 pub(crate) mod custom;
+mod dialogs;
 mod document;
 mod errors;
 pub use document::ReadyState;
@@ -656,5 +657,6 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     platform::install(ctx)?;
     sheets::install(ctx)?;
     custom::install(ctx)?;
+    dialogs::install(ctx)?;
     Ok(shared)
 }

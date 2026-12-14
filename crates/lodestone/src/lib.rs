@@ -647,6 +647,12 @@ impl NavigationId {
 /// output emits `FrameInvalidated`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ViewEvent {
+    /// A page requested a simple dialog. The headless answer has already been supplied.
+    SimpleDialog {
+        kind: &'static str,
+        message: String,
+        default_value: Option<String>,
+    },
     NavigationStarted {
         nav: NavigationId,
         url: Url,

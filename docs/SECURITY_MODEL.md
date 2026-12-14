@@ -1486,6 +1486,12 @@ upgrades. A mutation batch carries up to 4096 reactions and 2 MiB of
 attribute data. Excess records and reactions beyond 12 nested calls are
 dropped. Constructors and callbacks run after releasing the DOM borrow.
 
+### Simple dialogs
+
+Up to eight requests per top-level page across all its windows. Dialog strings
+are truncated at 2048 UTF-16 units. Every sandbox in the ancestor chain must
+grant `allow-modals`. Suppressed calls use the same headless return values.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in
