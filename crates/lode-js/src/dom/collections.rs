@@ -4,8 +4,10 @@
 //! give it indexed access (`list[0]`, `2 in list`); everything else is the interface prototype.
 //! Boa has no exotic-object hook a crate that forbids `unsafe` can use, so the proxy is the
 //! mechanism. Consequences: methods run with `this` set to the proxy, and [`this_collection`]
-//! finds the real object by asking the proxy for a private symbol (`target_key`), which the `get`
-//! trap answers; `Object.getPrototypeOf(list)` is the interface prototype as usual; `Object.keys`,
+//! finds the real object in a per-context weak map from proxy to target (never by a property
+//! read, which a page `Proxy` passed as `this` would see); a page accessor on the prototype gets
+//! the proxy as receiver, as for a platform object; `Object.getPrototypeOf(list)` is the interface
+//! prototype as usual; `Object.keys`,
 //! `Object.getOwnPropertyDescriptor(list, 0)` and `for ... in` do not see the indices (no
 //! `ownKeys` trap). Iteration (`values`, `Symbol.iterator`) walks a snapshot of the nodes taken
 //! when the iterator is created.
@@ -19,7 +21,7 @@
 use std::rc::Rc;
 
 use boa_engine::object::FunctionObjectBuilder;
-use boa_engine::object::builtins::JsArray;
+use boa_engine::object::builtins::{JsArray, JsWeakMap};
 use boa_engine::property::PropertyKey;
 use boa_engine::{
     Context, JsData, JsObject, JsResult, JsSymbol, JsValue, NativeFunction, js_string,
@@ -29,14 +31,37 @@ use lode_dom::{Document, Namespace, NodeData, NodeId};
 
 use super::{Builder, Shared, getter, illegal, method, type_error, wrap};
 
-thread_local! {
-    /// The private key under which a collection proxy hands out its target object.
-    static TARGET_KEY: JsSymbol =
-        JsSymbol::new(Some(js_string!("lode.collection.target"))).expect("symbol ids are not exhausted");
+/// Per context, made before any page script: the collection behind each proxy, and the original
+/// `Reflect.get` (a page may replace the global one later).
+#[derive(Clone)]
+struct Unwrap {
+    targets: JsWeakMap,
+    reflect_get: JsObject,
 }
 
-fn target_key() -> JsSymbol {
-    TARGET_KEY.with(Clone::clone)
+/// Captures what [`this_collection`] and the `get` trap need; call before any page script.
+pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
+    if ctx.get_data::<Unwrap>().is_some() {
+        return Ok(());
+    }
+    let reflect_get = ctx
+        .intrinsics()
+        .objects()
+        .reflect()
+        .get(js_string!("get"), ctx)?
+        .as_object()
+        .ok_or_else(illegal)?
+        .clone();
+    let targets = JsWeakMap::new(ctx);
+    ctx.insert_data(Unwrap {
+        targets,
+        reflect_get,
+    });
+    Ok(())
+}
+
+fn unwrap_data(ctx: &Context) -> JsResult<Unwrap> {
+    ctx.get_data::<Unwrap>().cloned().ok_or_else(illegal)
 }
 
 /// What a collection contains.
@@ -266,7 +291,7 @@ fn this_collection(this: &JsValue, ctx: &mut Context) -> JsResult<JsObject> {
     if obj.is::<Collection>() {
         return Ok(obj.clone());
     }
-    let t = obj.get(PropertyKey::from(target_key()), ctx)?;
+    let t = unwrap_data(ctx)?.targets.get(&obj, ctx)?;
     match t.as_object() {
         Some(o) if o.is::<Collection>() => Ok(o.clone()),
         _ => Err(illegal()),
@@ -310,17 +335,10 @@ fn trap_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         .first()
         .and_then(JsValue::as_object)
         .ok_or_else(illegal)?;
-    let key = args
-        .get(1)
-        .cloned()
-        .unwrap_or_default()
-        .to_property_key(ctx)?;
-    match &key {
-        PropertyKey::Symbol(s) if *s == target_key() => return Ok(target.clone().into()),
-        PropertyKey::Index(i) => {
-            return Ok(item_value(&target, i.get() as usize)?.unwrap_or_default());
-        }
-        _ => {}
+    let raw = args.get(1).cloned().unwrap_or_default();
+    let key = raw.to_property_key(ctx)?;
+    if let PropertyKey::Index(i) = &key {
+        return Ok(item_value(&target, i.get() as usize)?.unwrap_or_default());
     }
     if matches!(key, PropertyKey::String(_))
         && !target.has_property(key.clone(), ctx)?
@@ -328,7 +346,15 @@ fn trap_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     {
         return wrap(&s, node);
     }
-    target.get(key, ctx)
+    // The receiver is the proxy, the platform object, not the target: a page accessor on the
+    // prototype chain must not get the collection behind it.
+    let receiver = args.get(2).cloned().unwrap_or_default();
+    let reflect_get = unwrap_data(ctx)?.reflect_get;
+    reflect_get.call(
+        &JsValue::undefined(),
+        &[target.clone().into(), raw, receiver],
+        ctx,
+    )
 }
 
 fn trap_has(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -409,7 +435,8 @@ fn make(
         .constructors()
         .proxy()
         .constructor()
-        .construct(&[target.into(), handler.into()], None, ctx)?;
+        .construct(&[target.clone().into(), handler.into()], None, ctx)?;
+    unwrap_data(ctx)?.targets.set(&proxy, target.into(), ctx)?;
     Ok(proxy.into())
 }
 
