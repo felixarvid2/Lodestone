@@ -164,7 +164,9 @@ function is `measured_relayout_update` (one `pump`), so the callgrind command ab
 Instructions (`LODE_MEASURE_PASSES=4`, the 4 measured passes), 2026-12-15: 248.5M before
 `after_style` was limited to the restyled elements, 239.8M after; `Transitions::after_style`
 itself went from 9.31M (a walk over every element with a transition style) to 0.04M. Layout
-(204M) dominates both.
+(204M) dominates both. Deciding the transitions before the layout (one rendering update) and
+passing inherited after-change values down the cascade: 241.07M to 240.52M on this page, and
+57.15M to 56.99M on `measure_one_edit_in_a_nested_page` (same command, 2026-12-15).
 
 ### Reftests
 

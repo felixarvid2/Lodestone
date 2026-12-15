@@ -466,3 +466,38 @@ fn a_media_change_starts_transitions_from_the_old_styles() {
     v.pump(t0 + ms(1000));
     assert!(near(px(&v.render(), 10, 10), [0, 0, 255, 255]));
 }
+
+#[test]
+fn a_child_inheriting_an_animated_colour_keeps_pace_with_its_parent() {
+    // The child transitions `color` itself and inherits it, through a `span`, from a parent
+    // whose `color` transitions: its after-change colour is the parent's, so its transition is
+    // not cancelled and restarted every frame (incremental restyles through `View::pump`).
+    big_stack(|| {
+        let mut v = load(
+            "<div id=p style='color:rgb(255,0,0);transition:color 1s linear'><span>\
+             <em id=c style='transition:color 1s linear'>x</em></span></div>\
+             <script>\
+             var p = document.getElementById('p'), c = document.getElementById('c');\
+             c.addEventListener('transitioncancel', function () { console.log('cancel'); });\
+             c.addEventListener('transitionend', function () { console.log('end'); });\
+             setTimeout(function () { p.style.color = 'rgb(0, 0, 255)'; }, 100);\
+             setTimeout(function () {\
+               console.log(getComputedStyle(p).color + ' ' + getComputedStyle(c).color);\
+             }, 600);\
+             </script>",
+            true,
+        );
+        let t0 = Instant::now();
+        let mut log = Vec::new();
+        let mut t = 0;
+        while t <= 1200 {
+            v.pump(t0 + ms(t));
+            log.extend(console(&v.drain_events()));
+            t += if t < 100 { 100 } else { 16 };
+        }
+        assert_eq!(log.len(), 2, "{log:?}");
+        let colours: Vec<&str> = log[0].split(") ").collect();
+        assert_eq!(format!("{})", colours[0]), colours[1], "{log:?}");
+        assert_eq!(log[1], "end");
+    });
+}
