@@ -89,9 +89,7 @@
     }
     function tree(root,filter){
         type(root);
-        // Internal: prototype-less, so that no index setter on Array.prototype sees them.
-        const stack=setProto([],null), list=setProto([],null);
-        stack[0]=root;
+        const stack=setProto([root],null), list=setProto([],null);
         while(stack.length){
             const n=stack[stack.length-1];stack.length--;
             if(type(n)===1&&filter(n))push(list,n);

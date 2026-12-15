@@ -206,13 +206,13 @@ pub(super) static PATTERN: lazy::Binding = lazy::Binding {
 /// needs a stream.
 pub(super) static STREAMS: lazy::Binding = lazy::Binding {
     source: concat!(
-        "(function (record, share, C, open, step) { const S = (",
+        "(function (record, share, C, open, step, move) { const S = (",
         include_str!("web/streams.js"),
-        ")(record, share, C);\n(",
+        ")(record, share, C, move);\n(",
         include_str!("web/compression.js"),
-        ")(C, share, S.TransformStream, open, step);\nreturn S; })"
+        ")(C, share, S.TransformStream, S.enqueue, open, step);\nreturn S; })"
     ),
-    hooks: &[compression::open, compression::step],
+    hooks: &[compression::open, compression::step, encoding::transfer],
 };
 
 /// The globals of [`STREAMS`], in the order it defines them.
@@ -220,6 +220,9 @@ const STREAM_GLOBALS: &[&str] = &[
     "ReadableStream",
     "ReadableStreamDefaultReader",
     "ReadableStreamDefaultController",
+    "ReadableStreamBYOBReader",
+    "ReadableStreamBYOBRequest",
+    "ReadableByteStreamController",
     "WritableStream",
     "WritableStreamDefaultWriter",
     "WritableStreamDefaultController",
@@ -249,7 +252,27 @@ const STREAMS_CAPTURE: &str = r#"(function () {
         dataViewBuffer: uncurry(desc(DataView.prototype, "buffer").get),
         byteLength: uncurry(desc(ArrayBuffer.prototype, "byteLength").get),
         blobBytes: uncurry(Blob.prototype.bytes), BlobPrototype: Blob.prototype,
-        asyncIterator: Symbol.asyncIterator,
+        asyncIterator: Symbol.asyncIterator, iterator: Symbol.iterator,
+        setPrototypeOf: O.setPrototypeOf, create: O.create, RangeError,
+        arrayShift: uncurry(Array.prototype.shift), call: uncurry(F.call),
+        promiseThen: uncurry(Promise.prototype.then), min: Math.min,
+        isSafeInteger: Number.isSafeInteger, DataView,
+        typedTag: uncurry(desc(typed, Symbol.toStringTag).get),
+        typedOffset: uncurry(desc(typed, "byteOffset").get),
+        typedLength: uncurry(desc(typed, "byteLength").get),
+        dataViewOffset: uncurry(desc(DataView.prototype, "byteOffset").get),
+        dataViewLength: uncurry(desc(DataView.prototype, "byteLength").get),
+        typedSet: uncurry(typed.set),
+        typedKinds: O.freeze({
+            __proto__: null, Uint8Array, Int8Array, Uint8ClampedArray, Uint16Array, Int16Array,
+            Uint32Array, Int32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array,
+        }),
+        construct: Reflect.construct, TextEncoder, TextDecoder,
+        encode: uncurry(TextEncoder.prototype.encode), decode: uncurry(TextDecoder.prototype.decode),
+        charCodeAt: uncurry(String.prototype.charCodeAt), stringSlice: uncurry(String.prototype.slice),
+        decoderEncoding: uncurry(desc(TextDecoder.prototype, "encoding").get),
+        decoderFatal: uncurry(desc(TextDecoder.prototype, "fatal").get),
+        decoderIgnoreBOM: uncurry(desc(TextDecoder.prototype, "ignoreBOM").get),
     });
 })()"#;
 

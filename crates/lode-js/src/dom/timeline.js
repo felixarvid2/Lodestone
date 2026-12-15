@@ -59,7 +59,7 @@
                 for(let i=0;i<records.length;i+=3){
                     const o=records[i],callback=records[i+1],list=records[i+2];
                     if(!mapHas(observers,o))continue;
-                    try{callback.call(o,new PerformanceObserverEntryList(list),o)}catch(e){queue(()=>{throw e})}
+                    try{apply(callback,o,[new PerformanceObserverEntryList(list),o])}catch(e){queue(()=>{throw e})}
                 }
             });
         }

@@ -182,6 +182,7 @@ pub(crate) struct ScriptHost {
     max_touch: u8,
     pub(crate) online: bool,
     pub(crate) modified: Option<i64>,
+    pub(crate) document_referrer: Option<lode_net::Url>,
     pub(crate) window_name: String,
     ready: lode_js::dom::ReadyState,
     pub(crate) charset: &'static str,
@@ -344,6 +345,7 @@ impl ScriptHost {
             max_touch: 0,
             online: true,
             modified: None,
+            document_referrer: None,
             window_name: String::new(),
             el: None,
             fonts: lode_js::dom::fonts::Registry::new(
@@ -979,6 +981,8 @@ impl ScriptHost {
             el.js_mut().init_viewport(self.viewport);
             el.js_mut().set_document_ready_state(self.ready);
             el.js_mut().set_document_charset(self.charset);
+            el.js_mut()
+                .set_document_referrer(self.document_referrer.as_ref());
             self.el = Some(el);
         }
         self.el.as_mut()

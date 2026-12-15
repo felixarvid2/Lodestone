@@ -843,3 +843,37 @@ fn same_document_history_restores_custom_control_state() {
         assert_eq!(messages(&mut v), ["twelve restore"]);
     });
 }
+
+#[test]
+fn document_metadata_uses_final_request_referrer_and_never_relaxes_domain() {
+    big_stack(|| {
+        let (mut v, mock) = view(AllowAll);
+        v.set_load_mode(LoadMode::Immediate);
+        respond(
+            &mock,
+            PAGE,
+            "<!doctype html><meta name=referrer content=origin><a href='test'>next</a>",
+        );
+        respond(
+            &mock,
+            "https://a.test/dest",
+            "<!doctype html><script>document.dir='rtl';console.log(document.referrer,document.characterSet===document.inputEncoding,document.charset===document.inputEncoding,document.contentType,document.domain,document.dir,document.documentURI===document.URL,document.currentScript.localName);try{document.domain='test'}catch(e){console.log(e.name)}</script>",
+        );
+        v.load_url(PAGE);
+        pump(&mut v);
+        messages(&mut v);
+        run(
+            &mut v,
+            "console.log(document.querySelector('a').href,document.referrer==='');location.href='/dest'",
+        );
+        assert_eq!(messages(&mut v), ["https://a.test/dir/test true"]);
+        pump(&mut v);
+        assert_eq!(
+            messages(&mut v),
+            [
+                "https://a.test/ true true text/html a.test rtl true script",
+                "SecurityError"
+            ]
+        );
+    });
+}

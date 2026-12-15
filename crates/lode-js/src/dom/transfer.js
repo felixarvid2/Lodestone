@@ -8,23 +8,26 @@
     const put=(o,k,v)=>def(o,k,{__proto__:null,value:v,enumerable:true,configurable:true});
     const mode=t=>get(slots,t);
     const mime=k=>{k=lower(str(k));return k==="text"?"text/plain":k==="url"?"text/uri-list":k};
-    // The drag data store, its entries and these tables are internal: prototype-less and read
-    // by index, never handed to a method the page can replace.
-    const bare=Object.setPrototypeOf, freeze=Object.freeze, construct=Reflect.construct;
+    // The drag data store, its entries and files and these tables are internal: prototype-less and
+    // read by index, never handed to a method the page can replace.
+    const bare=Object.setPrototypeOf, freeze=Object.freeze, construct=Reflect.construct, FileCtor=File;
     const lower=bind(String.prototype.toLowerCase), contains=bind(String.prototype.includes);
     const table=(...v)=>{const t=bare([],null);for(let i=0;i<v.length;i++)t[i]=v[i];return t};
     const effects=table("none","copy","link","move");
     const allowed=table("none","copy","link","move","copyLink","copyMove","linkMove","all","uninitialized");
     const among=(t,v)=>{for(let i=0;i<t.length;i++)if(t[i]===v)return true;return false};
     const permits=(s,k)=>s==="all"||s==="uninitialized"||contains(lower(s),k);
-    const empty=()=>({__proto__:null,entries:bare([],null),allowed:"uninitialized"});
+    const empty=()=>({__proto__:null,entries:bare([],null),files:bare([],null),allowed:"uninitialized"});
     const position=(a,k)=>{for(let i=0;i<a.length;i++)if(a[i].type===k)return i;return -1};
     class DataTransferItem{
-        constructor(t,k){put(this,"kind","string");put(this,"type",k);set(slots,this,{__proto__:null,t,k})}
-        getAsFile(){return null}
+        constructor(t,k,index=-1){put(this,"kind",index<0?"string":"file");put(this,"type",k);set(slots,this,{__proto__:null,t,k,index})}
+        getAsFile(){
+            const h=mode(this),s=mode(h.t);
+            return h.index>=0&&s.access==="read"?s.store.files[h.index]?.file??null:null;
+        }
         getAsString(cb){
             const own=mode(this),t=own.t,k=own.k,s=mode(t);
-            if(!cb||!s||s.access==="protected"||s.access==="closed")return;
+            if(own.index>=0||!cb||!s||s.access==="protected"||s.access==="closed")return;
             const v=t.getData(k);
             queueMicrotask(()=>cb(v));
         }
@@ -34,6 +37,7 @@
         for(let i=0;i<list.length;i++)delete list[i];
         let count=0;
         if(access!=="closed")for(let i=0;i<store.entries.length;i++)put(list,count++,new DataTransferItem(t,store.entries[i].type));
+        if(access!=="closed")for(let i=0;i<store.files.length;i++)put(list,count++,new DataTransferItem(t,store.files[i].type,i));
         put(list,"length",count);
     }
     class DataTransferItemList{
@@ -59,10 +63,15 @@
             set(slots,this,{__proto__:null,list,store:empty(),access:"write",effect:"none"});
         }
         get items(){return mode(this).list}
-        get files(){return []}
+        get files(){
+            const s=mode(this),out=[];
+            if(s.access==="read")for(let i=0;i<s.store.files.length;i++)put(out,i,s.store.files[i].file);
+            return freeze(out);
+        }
         get types(){
             const s=mode(this);const types=[];
             if(s.access!=="closed")for(let i=0;i<s.store.entries.length;i++)put(types,i,s.store.entries[i].type);
+            if(s.access!=="closed"&&s.store.files.length)put(types,types.length,"Files");
             return freeze(types);
         }
         getData(k){
@@ -106,13 +115,13 @@
     }
     class DragEvent extends MouseEvent{
         constructor(type,init={}){
-            super(type,init);Object.setPrototypeOf(this,new.target.prototype);
+            super(type,init);bare(this,new.target.prototype);
             put(this,"dataTransfer",init.dataTransfer??null);
         }
     }
     class ClipboardEvent extends Event{
         constructor(type,init={}){
-            super(type,init);Object.setPrototypeOf(this,new.target.prototype);
+            super(type,init);bare(this,new.target.prototype);
             put(this,"clipboardData",init.clipboardData??null);
         }
     }
@@ -144,7 +153,31 @@
         if(over)event(over,"dragleave",x,y,el);
         over=el;effect="none";
     }
-    return function(cmd,el,n,data,x,y){
+    return function(cmd,el,n,data,x,y,files){
+        if(cmd==="externalDrop"){
+            if(drag||!el)return false;
+            drag=empty();drag.allowed="copy";effect="none";over=null;
+            try{
+                if(data)drag.entries[0]={__proto__:null,type:"text/plain",value:data};
+                if(files)for(let i=0;i<files.length;i+=4)
+                    drag.files[i/4]={__proto__:null,type:files[i+1],file:null};
+                leave(el,x,y);event(el,"dragover",x,y);
+                if(effect==="none"||!el.isConnected){leave(null,x,y);return false}
+                // During protected events only the MIME type is available.
+                // Construct files only once dragover has accepted the drop.
+                if(files)for(let i=0;i<files.length;i+=4){
+                    const parts={__proto__:null,[Symbol.iterator](){
+                        let done=false;
+                        return {__proto__:null,next(){
+                            if(done)return {__proto__:null,done:true};
+                            done=true;return {__proto__:null,value:files[i+3],done:false};
+                        }};
+                    }};
+                    drag.files[i/4].file=new FileCtor(parts,files[i],{__proto__:null,type:files[i+1],lastModified:files[i+2]});
+                }
+                event(el,"drop",x,y);return true;
+            }finally{drag=null;over=null;effect="none"}
+        }
         if(cmd==="copy"||cmd==="cut"||cmd==="clipboardPaste"){
             const paste=cmd==="clipboardPaste",t=new DataTransfer(),s=mode(t);
             if(paste){t.setData("text",data);s.access="read"}

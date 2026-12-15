@@ -958,8 +958,7 @@ confirm returns false and prompt returns null. No native UI blocks the script.
 
 A modal dialog and its `::backdrop` use the top layer. Escape requests a
 cancelable close. A dialog form closes its ancestor without navigation.
-Auto popovers support nested invokers and light dismissal. The `hint` value
-uses manual behavior. Anchor positioning is unsupported. Toggle and close
+Auto popovers support nested invokers and light dismissal. Hint popovers can open above an auto popover. Anchor positioning is unsupported. Toggle and close
 events run synchronously in this implementation.
 
 ### Buffered streams
@@ -969,7 +968,7 @@ iteration and incremental text encoding and decoding. Transforms wait for
 read demand by default. `pipeTo` accepts an abort signal and releases its
 locks on cancellation, including while awaiting the first read. `Blob.stream()` and
 `Response.body` read immutable or buffered data. Network delivery remains
-a complete, filtered Fetch response. No BYOB reader or incremental transport.
+a complete, filtered Fetch response. Incremental network transport remains unsupported.
 
 ### Canvas 2D
 
@@ -1037,12 +1036,19 @@ Send InputEvent::Paste for an explicit paste, or Text immediately after Ctrl/Met
 and paste use string DataTransfer items. CopyRequested remains the host output. Within the page
 a primary pointer drag starts at four CSS pixels. Cancel dragover to accept a drop. Only dragstart
 can set the strings and only drop can read them after that. setDragImage is accepted without
-painting. Files and drags between applications, pages or frames are unsupported.
+painting. View::drop_external delivers only host-supplied text and file bytes.
+It requires a target in the current page that accepts dragover. Protected items
+do not expose file contents. No cross-frame drags or OS data access are implicit.
 
 Set View::set_permission_handler before loading to handle WebPermission events synchronously.
 Check the supplied origin and WebRequest and return WebDecision. The same request appears in
 the event queue. Without a handler, permission queries return denied and clipboard promises reject.
-Clipboard access is plain text. A read needs an explicit Text reply. Fullscreen needs Grant,
+A clipboard read needs an explicit Text or ClipboardPng reply. Writes use
+WriteClipboard or WriteClipboardPng with one preferred representation. User
+activation is single-use, local to the context and expires after five seconds.
+execCommand copy uses the same host grant. Print uses the dialog budget and
+host event. Print queries match during beforeprint and afterprint. The window
+continues to render the screen stylesheet. Fullscreen needs Grant,
 uses the top layer and exits on Escape or exitFullscreen. A second top layer prevents entry.
 The host manages the OS window. PermissionStatus is a snapshot.
 
@@ -1243,12 +1249,37 @@ The editor still renders calendar fields as text. Numeric value conversion,
 validity and stepping share the step base. The value attribute supplies that
 base when min is absent. Number and range keyboard steps fire input and change.
 
+### Part 26 – documents and CSSOM View
+
+Document.parseHTMLUnsafe uses the inert DOMParser path. getHTML and
+setHTMLUnsafe use the element context without shadow roots. HTML and XML
+serialization use separate escaping for raw text and empty HTML elements.
+Link components, relList and ping reflect attributes. Ping never sends a request.
+checkVisibility reads current layout boxes and can check visibility and ancestor
+opacity. The contentVisibilityAuto option has no effect until layout can skip
+auto subtrees. CSSOM offsets, scroll geometry and point queries continue to use
+the view's layout and hit-test providers.
+
+### Part 26 – encoding and readable byte streams
+
+Byte sources can supply a BYOB request, enqueue a view, or use automatic
+allocation for default readers. Blob and Response streams expose already
+buffered bytes. ReadableStream.from accepts iterables. Iterator cancellation,
+pipe propagation and abort signals honor the corresponding options. Each
+branch of a byte tee receives its own storage.
+
+TextDecoder uses the core label table, supports fatal decoding and BOM
+handling, and retains split sequences in streaming mode. TextEncoder.encodeInto
+writes complete scalars. TextEncoderStream joins surrogate pairs split across
+chunks. Text and compression transforms construct their internal transformer
+through captured bindings.
+
 ### What does not exist
 
 Synchronous cross-frame access (`contentDocument`, another window's
 `document` or globals: windows communicate by message passing), `MessageEvent` as an interface
 (a `message` event is an `Event` with its members), indexed `window[0]`, the `signal`
-option of `addEventListener`, `SubmitEvent`, writable `Attr` objects,
+option of `addEventListener`, writable `Attr` objects,
 named property access on general HTML collections outside forms and options, `Object.keys` on collections,
 string timer handlers (they throw), a full developer console, and any process or sandbox boundary. `features.toml`
 lists JavaScript as "partial" (classic scripts behind an engine flag, off by default).

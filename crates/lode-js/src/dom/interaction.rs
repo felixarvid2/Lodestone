@@ -10,6 +10,7 @@ pub struct Action {
     pub target: Option<NodeId>,
     pub other: Option<NodeId>,
     pub text: String,
+    pub files: Vec<super::permissions::PickedFile>,
     pub point: (f64, f64),
     pub extend: bool,
 }
@@ -23,6 +24,11 @@ fn take(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         return Ok(JsValue::null());
     }
     let s = shared_of(ctx)?;
+    let files = if a.files.is_empty() {
+        JsValue::null()
+    } else {
+        super::devices::file_list(&s, a.files, true, ctx)?
+    };
     Ok(JsArray::from_iter(
         [
             JsString::from(a.kind).into(),
@@ -32,6 +38,7 @@ fn take(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             a.point.0.into(),
             a.point.1.into(),
             a.extend.into(),
+            files,
         ],
         ctx,
     )

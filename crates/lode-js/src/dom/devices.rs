@@ -57,30 +57,7 @@ fn pick(el: &JsValue, ctx: &mut Context) -> JsResult<JsValue> {
             directory,
         },
     ) {
-        Decision::Files(files) if kind == "file" => {
-            if files.len() > 32
-                || (!multiple && files.len() > 1)
-                || files.iter().any(|f| {
-                    f.name.len() > 255
-                        || f.content_type.len() > 255
-                        || f.name.contains(['/', '\\', '\0'])
-                })
-                || files.iter().map(|f| f.bytes.len()).sum::<usize>() > 1048576
-            {
-                return Err(s.exc("QuotaExceededError", "Selected file limit"));
-            }
-            if files.is_empty() {
-                return Ok(JsValue::null());
-            }
-            let mut list = Vec::<JsValue>::new();
-            for f in files {
-                list.push(JsString::from(f.name).into());
-                list.push(JsString::from(f.content_type).into());
-                list.push((f.last_modified as f64).into());
-                list.push(JsUint8Array::from_iter(f.bytes, ctx)?.into());
-            }
-            Ok(JsArray::from_iter(list, ctx).into())
-        }
+        Decision::Files(files) if kind == "file" => file_list(&s, files, multiple, ctx),
         Decision::Text(v) if kind != "file" && v.len() <= 128 => Ok(JsString::from(v).into()),
         Decision::Cancel => Ok(JsValue::null()),
         _ => Err(s.exc("NotSupportedError", "No host picker")),
@@ -193,4 +170,35 @@ pub(super) fn device(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<
         _ => false,
     };
     Ok(granted.into())
+}
+
+pub(super) fn file_list(
+    s: &super::Shared,
+    files: Vec<super::permissions::PickedFile>,
+    multiple: bool,
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    if files.len() > 32
+        || (!multiple && files.len() > 1)
+        || files.iter().any(|f| {
+            f.name.len() > 255 || f.content_type.len() > 255 || f.name.contains(['/', '\\', '\0'])
+        })
+        || files
+            .iter()
+            .fold(0usize, |size, f| size.saturating_add(f.bytes.len()))
+            > 1048576
+    {
+        return Err(s.exc("QuotaExceededError", "Selected file limit"));
+    }
+    if files.is_empty() {
+        return Ok(JsValue::null());
+    }
+    let mut list = Vec::<JsValue>::new();
+    for f in files {
+        list.push(JsString::from(f.name).into());
+        list.push(JsString::from(f.content_type).into());
+        list.push((f.last_modified as f64).into());
+        list.push(JsUint8Array::from_iter(f.bytes, ctx)?.into());
+    }
+    Ok(JsArray::from_iter(list, ctx).into())
 }

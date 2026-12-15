@@ -1691,11 +1691,19 @@ invalid patterns are ignored. Validation shares the existing bounded control sca
 
 ### Editing, data transfer and host permissions
 
-Clipboard writes and fullscreen requests require an unconsumed dispatch of trusted primary
-input or a non-shortcut key press in the same context and a host grant. This activation is
-limited to the native dispatch, with no grace period or sharing across frames. Synthetic events
-cannot grant it. Opaque contexts cannot call the handler. Every embedding iframe must have
-allowfullscreen. Requests are capped at 128 per document and clipboard strings at 64 KiB.
+Clipboard writes, sharing and fullscreen require a host grant and an unconsumed
+primary pointer press or non-shortcut key press in the same context. The JS binding
+expires transient activation after five seconds of monotonic time. Compatibility
+mouse and click events do not renew it. Synthetic events cannot grant it. No token
+crosses frames. Opaque contexts cannot call the handler. Every embedding iframe
+must have allowfullscreen. Requests are capped at 128 per document and clipboard
+strings at 64 KiB. Clipboard writes accept one item with up to two representations.
+PNG bytes take precedence and are limited to 1 MiB. The binding checks the PNG
+signature only. Hosts must treat the bytes as untrusted. External drops take up
+to 512 KiB of UTF-8 and 32 host files totalling at most 1 MiB. File names and MIME
+types have the same 255-byte limits and path checks as file selection.
+Protected drag events expose types only. File construction is deferred until the target
+accepts the drop by canceling dragover.
 A drag store has at most 64 items and 524288 UTF-16 code units. Earlier event facades close
 after dispatch. Editor traversal stops at 8192 nodes and a single insertion at 65536 code units.
 
@@ -1903,7 +1911,8 @@ text code units. The internal JSON bridge accepts 8 Mi UTF-16 code units for
 escaping overhead. Submission checks the normalized entry list and the encoded
 request against the native 1 MiB limits. Associated controls have a combined
 4 MiB allowance for live values and restoration data, counting two bytes per
-text code unit, file sizes and 32 bytes per pair. Same-document history keeps
+text code unit including filenames, file sizes and 32 bytes per pair. File
+sizes come from internal blob data even if script overrides the size getter. Same-document history keeps
 up to 32 snapshots within another 4 MiB. The native custom-entry cap still applies.
 
 ### Numeric control conversion
@@ -1912,6 +1921,26 @@ Calendar fields accept positive years with four to six digits within the
 ECMAScript time range of ±8,640,000,000,000,000 ms. Fractional seconds have
 at most three digits. Stepping uses arithmetic and a bounded year search,
 independent of the requested step count. Existing control size limits apply.
+
+### Document and hyperlink bindings
+
+HTML parsing and replacement reuse the 16 KiB input, tree depth, document and
+node limits. Serialization retains the 1 MiB output limit, including escaping
+and XML namespace declarations. Rel lists use the class token limits.
+The final request's already-filtered referrer is passed to the document.
+No navigation or additional network request is performed by link reflection.
+Setting document.domain always raises SecurityError.
+
+### Byte streams and text conversion
+
+Each readable byte stream has separate 2 MiB budgets for queued chunks
+and pending reads. Both queues are limited to 1,024 entries. A subview
+charges the full backing buffer. This includes caller-supplied buffers
+and automatic allocation. Transferring a buffer detaches the old view.
+Each tee branch has its own queue limits. Overflow errors the branches
+and cancels the source. Text decoding accepts at most 1 MiB per input.
+The decoder retains the encoding's incremental state across chunks.
+The encoding stream holds at most one trailing high surrogate.
 
 ### JavaScript evaluation gate (`lode-js`, D11)
 

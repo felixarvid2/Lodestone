@@ -180,14 +180,8 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             doc.data(id),
             NodeData::Document | NodeData::TemplateContents
         );
-        let xml = shared.xml.get().is_some() || doc.namespace(id) == Namespace::Xml;
-        let v = super::serialize::serialize(&doc, id, outer, shared.scripting())
+        let v = super::serialize::write_tree(&doc, id, outer, shared.scripting(), true)
             .map_err(|_| shared.exc("QuotaExceededError", "Serialization too large"))?;
-        let v = if xml {
-            v.replace("&nbsp;", "&#160;")
-        } else {
-            v
-        };
         return Ok(JsString::from(v).into());
     }
     if action == "mime" {

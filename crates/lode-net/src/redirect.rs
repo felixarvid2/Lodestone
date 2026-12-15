@@ -115,6 +115,8 @@ pub type HopHook<'a> = dyn FnMut(&RedirectHop<'_>) -> HopDecision + 'a;
 /// The final, non-redirect response with where it came from.
 #[non_exhaustive]
 pub struct FinalResponse {
+    /// Referrer after applying the request and redirect policies on the final hop.
+    pub referrer: Option<Url>,
     /// Status and headers are final; the body is not read yet.
     pub response: FetchResponse,
     /// The URL that produced `response`, with the inherited fragment.
@@ -232,6 +234,7 @@ pub fn fetch_with_redirects(
             return Ok(FinalResponse {
                 response,
                 url: req.url,
+                referrer: req.referrer,
                 chain,
                 max_body_bytes: limits.max_body_bytes,
                 deadline,

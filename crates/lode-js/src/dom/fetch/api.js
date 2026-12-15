@@ -21,7 +21,6 @@
     };
     const add = (a, v) => { a[a.length] = v; };
     const removeAt = (a, i) => { for (let j = i; j < a.length - 1; ++j) a[j] = a[j + 1]; a.length--; };
-    const insertAt = (a, i, v) => { for (let j = a.length; j > i; --j) a[j] = a[j - 1]; a[i] = v; };
     const keys = Object.keys, create = Object.create, define = Object.defineProperty;
     const apply = Reflect.apply, iterator = Symbol.iterator, tag = Symbol.toStringTag;
     const Type = TypeError, Range = RangeError, finite = Number.isFinite;
@@ -181,22 +180,35 @@
     iterable(Headers.prototype,headerData,"Headers");
 
     const customEntries=globalThis.__lodeFormEntries,FileCtor=File;
+    const fileName=bind(Object.getOwnPropertyDescriptor(FileCtor.prototype,"name").get);
+    const blobSize=bind(Object.getOwnPropertyDescriptor(BlobCtor.prototype,"size").get);
+    function field(v){
+        if(v!==null&&typeof v==="object"){
+            try{fileName(v);return v}catch{}
+            let blob=false;
+            try{blobSize(v);blob=true}catch{}
+            if(blob)throw new Type("Expected a File");
+        }
+        return bounded(str(v),1048576);
+    }
     function formEdit(form, name, value, mode) {
         const data = required(formData,form);
         name = bounded(str(name),1048576);
-        if (mode !== "delete" && value instanceof BlobCtor && !(value instanceof FileCtor)) throw new Type("Binary uploads are not supported");
-        if (mode !== "delete" && !(value instanceof FileCtor)) value = bounded(str(value),1048576);
-        const list = copy(data.list);
-        let pos = list.length;
-        if (mode !== "append") {
-            for (let i = list.length-1; i >= 0; --i) {
-                if (list[i][0] === name) {pos = i; removeAt(list,i);}
-            }
+        const pair=mode==="delete"?null:bare([name,field(value)],null);
+        const list=bare([],null),previous=data.list;
+        let size=0,placed=false;
+        function add(p){
+            const v=p[1];
+            size+=p[0].length+(typeof v==="string"?v.length:blobSize(v));
+            if(list.length>=1024||size>1048576)throw new Type("FormData limit");
+            list[list.length]=p;
         }
-        if (mode !== "delete") insertAt(list,pos,tuple(name,value));
-        let size = 0;
-        for (let i = 0; i < list.length; ++i) size += list[i][0].length + (list[i][1] instanceof FileCtor?list[i][1].size:list[i][1].length);
-        if (list.length > 1024 || size > 1048576) throw new Type("FormData limit");
+        for(let i=0;i<previous.length;i++){
+            const item=previous[i];
+            if(mode==="append"||item[0]!==name)add(item);
+            else if(pair&&!placed){add(pair);placed=true}
+        }
+        if(pair&&!placed)add(pair);
         data.list = list;
     }
     const dispatchForm=bind(EventTarget.prototype.dispatchEvent);
@@ -423,7 +435,7 @@
             if(s.stream)return s.stream;
             if(s.body===null)return null;
             // Only already filtered, complete responses reach this point.
-            s.stream=new (streamApi().ReadableStream)({__proto__:null,
+            s.stream=new (streamApi().ReadableStream)({__proto__:null,type:"bytes",
                 start(c){s.controller=c},
                 async pull(c){
                     const body=consume(s,true);
@@ -545,7 +557,7 @@
         const out=bare([],null);
         for(let i=0;i<data.list.length;i++){
             const item=data.list[i],v=item[1];
-            out[i]=bare([item[0],v instanceof FileCtor?v.name:v],null);
+            out[i]=bare([item[0],typeof v==="string"?v:fileName(v)],null);
         }
         return stringify(out);
     }});

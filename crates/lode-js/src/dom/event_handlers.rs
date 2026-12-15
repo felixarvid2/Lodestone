@@ -92,6 +92,8 @@ pub const HANDLER_EVENTS: &[&str] = &[
     "dragleave",
     "drop",
     "dragend",
+    "beforeprint",
+    "afterprint",
     "fullscreenerror",
     "fullscreenchange",
     "unhandledrejection",
