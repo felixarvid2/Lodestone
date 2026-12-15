@@ -336,3 +336,133 @@ fn events_of_several_elements_come_in_tree_order() {
         assert_eq!(log, ["a", "b", "c"]);
     });
 }
+
+fn invalidations(events: &[ViewEvent]) -> usize {
+    events
+        .iter()
+        .filter(|e| matches!(e, ViewEvent::FrameInvalidated))
+        .count()
+}
+
+#[test]
+fn a_pump_that_starts_a_transition_lays_out_once() {
+    // The transitions are decided before the layout: the update that starts one restyles its
+    // element with the start value and lays out once, with one `FrameInvalidated`.
+    let style = "height:50px;background:rgb(255,0,0);transition:width 1s linear";
+    let mut v = load(
+        &format!("<body style='margin:0'><div id=a style='{style};width:100px'></div>"),
+        false,
+    );
+    let t0 = Instant::now();
+    v.pump(t0);
+    v.drain_events();
+    let before = v.debug_counters();
+    set_style(&mut v, "a", &format!("{style};width:200px"));
+    v.pump(t0);
+    let after = v.debug_counters();
+    assert_eq!(after.relayouts - before.relayouts, 1, "one layout");
+    assert_eq!(invalidations(&v.drain_events()), 1, "one FrameInvalidated");
+    // The layout shows the start value: the box is still 100px wide.
+    let f = v.render();
+    assert!(near(px(&f, 95, 10), [255, 0, 0, 255]));
+    assert!(!near(px(&f, 105, 10), [255, 0, 0, 255]));
+    // Half way, the next frame lays out once too.
+    let before = v.debug_counters();
+    v.pump(t0 + ms(500));
+    assert_eq!(v.debug_counters().relayouts - before.relayouts, 1);
+    assert_eq!(invalidations(&v.drain_events()), 1);
+    let f = v.render();
+    assert!(near(px(&f, 145, 10), [255, 0, 0, 255]));
+    assert!(!near(px(&f, 155, 10), [255, 0, 0, 255]));
+}
+
+#[test]
+fn a_resize_that_starts_a_transition_shows_its_start_value() {
+    let mut v = load(
+        "<body style='margin:0'><div id=a style='height:50px;width:50vw;background:rgb(255,0,0);\
+         transition:width 1s linear'></div>",
+        false,
+    );
+    let t0 = Instant::now();
+    v.pump(t0);
+    v.drain_events();
+    v.resize(ViewConfig {
+        width: 400,
+        height: 200,
+        scale_factor: 1.0,
+    });
+    assert_eq!(invalidations(&v.drain_events()), 1, "one FrameInvalidated");
+    // From 100px to 200px: still 100px wide.
+    let f = v.render();
+    assert!(near(px(&f, 95, 10), [255, 0, 0, 255]));
+    assert!(!near(px(&f, 105, 10), [255, 0, 0, 255]));
+    // A resize outside a pump: the transition starts at the next pump.
+    v.pump(t0 + ms(100));
+    v.pump(t0 + ms(600));
+    let f = v.render();
+    assert!(near(px(&f, 145, 10), [255, 0, 0, 255]));
+    assert!(!near(px(&f, 155, 10), [255, 0, 0, 255]));
+}
+
+fn style_text(v: &mut View, id: &str, text: &str) {
+    v.mutate(|d| {
+        let el = d.element_by_id(id).unwrap();
+        let t = d.children(el)[0];
+        assert!(d.set_text(t, text));
+    });
+}
+
+#[test]
+fn a_stylesheet_edit_starts_transitions_from_the_old_styles() {
+    // The edit adds the transition and changes the colour: a full restyle, whose before-change
+    // styles are the stored ones.
+    let mut v = load(
+        "<style id=s>#a{height:50px;background:rgb(255,0,0)}</style>\
+         <body style='margin:0'><div id=a></div>",
+        false,
+    );
+    let t0 = Instant::now();
+    v.pump(t0);
+    style_text(
+        &mut v,
+        "s",
+        "#a{height:50px;background:rgb(0,0,255);transition:background-color 1s linear}",
+    );
+    v.pump(t0);
+    assert!(near(px(&v.render(), 10, 10), [255, 0, 0, 255]));
+    v.pump(t0 + ms(500));
+    assert!(
+        near(px(&v.render(), 10, 10), [128, 0, 128, 255]),
+        "{:?}",
+        px(&v.render(), 10, 10)
+    );
+    v.pump(t0 + ms(1000));
+    assert!(near(px(&v.render(), 10, 10), [0, 0, 255, 255]));
+}
+
+#[test]
+fn a_media_change_starts_transitions_from_the_old_styles() {
+    let mut v = load(
+        "<style>#a{height:50px;background:rgb(255,0,0)}</style>\
+         <style id=m media='(min-width: 1000px)'>\
+         #a{background:rgb(0,0,255);transition:background-color 1s linear}</style>\
+         <body style='margin:0'><div id=a></div>",
+        false,
+    );
+    let t0 = Instant::now();
+    v.pump(t0);
+    v.mutate(|d| {
+        let m = d.element_by_id("m").unwrap();
+        assert!(d.set_attribute(m, "media", "all"));
+    });
+    v.pump(t0);
+    assert!(near(px(&v.render(), 10, 10), [255, 0, 0, 255]));
+    v.pump(t0 + ms(500));
+    assert!(
+        near(px(&v.render(), 10, 10), [128, 0, 128, 255]),
+        "{:?}",
+        px(&v.render(), 10, 10)
+    );
+    v.pump(t0 + ms(1000));
+    assert!(near(px(&v.render(), 10, 10), [0, 0, 255, 255]));
+}

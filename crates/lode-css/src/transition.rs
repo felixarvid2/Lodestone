@@ -23,6 +23,10 @@
 //! had a transition style (an incremental restyle visits every element whose style can have
 //! changed, children reached by an inherited change included), plus the elements with running
 //! transitions; only after a full restyle (a new `StyledDocument`) does it walk the document.
+//! The before-change value of a property no transition was recorded for is the element's stored
+//! style: the cascade notes it when it restyles the element, and after a full restyle (a sheet
+//! change, container queries, a resize) the embedder hands the replaced document over with
+//! [`crate::StyledDocument::keep_before_change`].
 //! The embedder also calls [`Transitions::tick`] with the frame time, which advances them,
 //! completes them and queues
 //! the `transitionrun` / `transitionstart` / `transitionend` / `transitioncancel` events.
@@ -49,9 +53,6 @@
 //!   parent's *animated* style, not from the parent's after-change style: a child with its own
 //!   transition on `color` under a parent whose `color` transitions restarts its transition
 //!   every frame (it follows the parent with a lag), see [`Transitions::after_style`].
-//! - The before-change value of a property no transition was recorded for comes from the stored
-//!   style only after an incremental restyle; after a full restyle (a sheet change, container
-//!   queries) such a property does not transition.
 //! - `currentcolor` in `box-shadow` resolves against the element's own colour when it starts.
 //! - Iframe documents do not run transitions.
 //!
@@ -1559,6 +1560,39 @@ impl Run {
     }
 }
 
+/// The before-change styles of one rendering update (see [`Transitions::after_style`]): the
+/// ones the cascade noted, then the styles of the document a full restyle replaced.
+pub(crate) struct BeforeChange {
+    noted: HashMap<NodeId, crate::SharedStyle>,
+    prior: Vec<Option<(u32, crate::SharedStyle)>>,
+}
+
+impl BeforeChange {
+    pub(crate) fn new(
+        noted: HashMap<NodeId, crate::SharedStyle>,
+        prior: Vec<Option<(u32, crate::SharedStyle)>>,
+    ) -> Self {
+        BeforeChange { noted, prior }
+    }
+
+    fn get(&self, el: NodeId) -> Option<&ComputedStyle> {
+        if let Some(s) = self.noted.get(&el) {
+            return Some(&**s);
+        }
+        match self.prior.get(el.index()) {
+            Some(Some((g, s))) if *g == el.generation() => Some(&**s),
+            _ => None,
+        }
+    }
+
+    fn remove(&mut self, el: NodeId) {
+        self.noted.remove(&el);
+        if let Some(slot) = self.prior.get_mut(el.index()) {
+            *slot = None;
+        }
+    }
+}
+
 #[derive(Default, Debug)]
 struct Rec {
     /// The after-change values of the tracked properties, as of the last style change.
@@ -1690,7 +1724,7 @@ impl Transitions {
         // Elements taken out of the tree lose their before-change style and their transitions.
         let mut gone = Vec::new();
         for el in std::mem::take(&mut self.removed) {
-            previous.remove(&el);
+            previous.remove(el);
             self.detached.insert(el);
             gone.push(el);
         }
@@ -1751,7 +1785,7 @@ impl Transitions {
             let base = |p: Prop| styles.anim_base(el, p).cloned().or_else(|| read(style, p));
             // Back in the tree: no before-change style.
             let back = !self.detached.is_empty() && self.detached.remove(&el);
-            let prev = previous.get(&el).filter(|_| !back);
+            let prev = previous.get(el).filter(|_| !back);
             let rec = self.records.entry(el).or_default();
             let mut new_after = Vec::with_capacity(tracked.len());
             let mut touched = false;

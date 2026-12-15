@@ -11,9 +11,13 @@
 //!    `transitioncancel` events to the page's script, in the order they happened (each with
 //!    `propertyName`, `elapsedTime` and an empty `pseudoElement`);
 //! 3. runs the rendering update, which restyles incrementally with the animated values applied
-//!    on top of the cascade and lays out again. After every rendering update the styles are
-//!    compared with the last after-change styles (`after_style`): style changes start, reverse
-//!    or cancel transitions, and the elements concerned are restyled again in the same update.
+//!    on top of the cascade and lays out again. Between the restyle and the layout the new
+//!    styles are compared with the last after-change styles ([`settle`]): style changes start,
+//!    reverse or cancel transitions, and the elements concerned are restyled again before the
+//!    update's one layout (one `FrameInvalidated`). A full restyle (a sheet change, a resize)
+//!    does the same, with the replaced styles as the before-change styles; a document with
+//!    container queries decides them once its passes converged, and lays out once more when an
+//!    animated value changed.
 //!
 //! A transition started inside a pump starts at that pump's `now`; one started by a rendering
 //! update outside a pump (a script reading layout, `View::mutate` in immediate mode) starts at
@@ -27,20 +31,73 @@ use std::time::Instant;
 
 use crate::{Page, View};
 
-/// Compares the page's styles with the last after-change styles and starts or cancels
-/// transitions (see `lode_css::Transitions::after_style`); marks the elements whose animated
-/// values changed for a restyle and returns whether there were any.
-pub(crate) fn after_style(page: &mut Page, now: Option<Instant>) -> bool {
+/// Compares the page's first styles with nothing: records the after-change styles later style
+/// changes transition from (see `lode_css::Transitions::after_style`).
+pub(crate) fn first_styles(page: &mut Page) {
     if !page.transitions.needs_scan(&page.styles) {
-        return false;
+        return;
     }
     let changed = page
         .transitions
-        .after_style(&page.document, &mut page.styles, now);
+        .after_style(&page.document, &mut page.styles, None);
     for &n in &changed {
         page.dirty.restyle_element(&page.document, n);
     }
-    !changed.is_empty()
+}
+
+/// What [`settle`] needs besides the styles: the inputs of a restyle.
+pub(crate) struct RestyleInputs<'a> {
+    pub(crate) doc: &'a lode_dom::Document,
+    pub(crate) sheets: &'a [&'a lode_css::Stylesheet],
+    pub(crate) viewport: lode_css::Viewport,
+    pub(crate) fonts: &'a dyn lode_css::FontMetricsSource,
+}
+
+/// What [`settle`] did.
+pub(crate) enum Settled {
+    /// No animated value changed.
+    Unchanged,
+    /// The elements whose animated values changed were restyled.
+    Restyled(lode_css::RestyleOutcome),
+    /// Animated values changed, but the incremental restyle could not run: the caller restyles
+    /// the whole document (with the new animated values).
+    RestyleAll,
+}
+
+/// Decides the transitions of the styles a rendering update just computed, before their layout:
+/// compares them with the last after-change styles and starts, reverses or cancels transitions
+/// (see `lode_css::Transitions::after_style`), then restyles the elements whose animated values
+/// changed, so that the update's one layout shows them.
+pub(crate) fn settle(
+    inputs: &RestyleInputs<'_>,
+    styles: &mut lode_css::StyledDocument,
+    transitions: &mut lode_css::Transitions,
+    now: Option<Instant>,
+) -> Settled {
+    if !transitions.needs_scan(styles) {
+        return Settled::Unchanged;
+    }
+    let changed = transitions.after_style(inputs.doc, styles, now);
+    if changed.is_empty() {
+        return Settled::Unchanged;
+    }
+    let roots: Vec<lode_css::DirtyRoot> = changed
+        .iter()
+        .filter(|&&n| inputs.doc.contains(n))
+        .map(|&n| lode_css::DirtyRoot::new(n))
+        .collect();
+    match lode_css::restyle_animated(
+        inputs.doc,
+        inputs.sheets,
+        inputs.viewport,
+        styles,
+        &roots,
+        inputs.fonts,
+        transitions.overrides(),
+    ) {
+        Some(o) => Settled::Restyled(o),
+        None => Settled::RestyleAll,
+    }
 }
 
 /// Notes the elements a mutation batch took out of the tree: they have no before-change style
