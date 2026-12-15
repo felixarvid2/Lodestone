@@ -198,7 +198,7 @@ const LAYOUT_CAPTURE: &str = r#"(function () {
         RangeError, freeze: O.freeze, isArray: Array.isArray, Number, isFinite: Number.isFinite,
         sort: bind(Array.prototype.sort), join: bind(Array.prototype.join), min: Math.min,
         max: Math.max, round: Math.round, trim: bind(String.prototype.trim),
-        split: bind(String.prototype.split), exec: bind(RegExp.prototype.exec), String,
+        rectData: bind(DOMRectReadOnly.prototype.toJSON), exec: bind(RegExp.prototype.exec), String,
         now: globalThis.performance?.now?.bind(globalThis.performance) ?? (() => 0),
         ratio: O.getOwnPropertyDescriptor(globalThis, "devicePixelRatio").get,
     });

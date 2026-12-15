@@ -394,6 +394,10 @@ lists the shared properties in definition order. Examples include
 - `iterators.js` installs `TreeWalker`, `NodeIterator`, `NodeFilter` and both document factories.
   The factories are enumerable prototype methods. The core node methods in `walk.js` return
   frozen, private accessors for navigation. Neither ARIA nor a document load needs an iterator.
+- `media.js` installs `matchMedia`, the query list and event, `screen`, `Screen` and
+  `ScreenOrientation`. The getters for viewport dimensions and pixel ratio stay eager so
+  layout can use the original getters. Host resize delivery only calls into the binding
+  after a list has a listener or the page has read the screen orientation.
 
 At the point of the install sequence where the binding used to be evaluated, each of these
 properties gets a configurable placeholder with the property's final enumerability (declared with
@@ -532,8 +536,8 @@ the page never sees it. Invariants, tested in `crates/lode-js/tests/lazy_binding
   install), `geometry` (`DOMRect` and friends are read by ranges and observers at install and used
   by layout code), `reader.js` and `xhr.js` (`reader.js` defines `ProgressEvent`, which `xhr.js`
   reads at install; XHR shares fetch's request machinery), `fetch/api.js` (entered from Rust when
-  a response arrives), fonts, idle and media (entered from Rust by `__lodeFonts`,
-  `__lodeIdle`, `__lodeMediaChange` whatever the page does), and custom elements (`custom.js`
+  a response arrives), fonts and idle (entered from Rust by `__lodeFonts` and
+  `__lodeIdle` whatever the page does), and custom elements (`custom.js`
   redefines the core `HTMLElement` constructor, `Element.prototype` `localName` and `tagName`
   and `document.createElement`, so every page reaches it). Each would need its readers changed to
   go through `ensure` first, or a split of the binding.

@@ -2581,8 +2581,9 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   would put one context's objects within another's reach, and a fork costs upkeep), so the work
   goes on with lazy bindings. Open:
   the other bindings, which eager shims or Rust read when they install (ranges, the core
-  operations in walk and traversal, geometry, reader, fonts, idle, media, custom elements).
-  Streams, layout observers and the TreeWalker and NodeIterator factories are now lazy.
+  operations in walk and traversal, geometry, reader, fonts, idle, custom elements).
+  Streams, layout observers, media queries, screen and the TreeWalker and NodeIterator
+  factories are now lazy. Reading viewport dimensions does not install query objects.
 - [x] (claude session) Shims without `Object.prototype` in Proxy handlers, descriptors and
   option tables, and the native collections' proxy built with a prototype-less handler (see
   "JavaScript shims" in `docs/design/JS_BINDINGS.md`; tested in `lode-js/tests/inherited_traps.rs`).
@@ -2613,7 +2614,9 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   the constructors reparented. The performance entry list also uses the captured sort.
   Tree comparison, equality, split text, NodeIterator, TreeWalker and ARIA use original methods
   and private traversal state, including the live native cursor result and detached ID lookup.
-  Left: streams, `Range`/`Selection`, layout observers, media, URL,
+  Media queries and screen orientation use captured event targets. Layout observers keep
+  their margins, queues, target records and geometry out of replaceable page operations.
+  Left: streams, `Range`/`Selection`, URL,
   internal transformers in compression and streams,
   `await`/`.then` on internal promises and the remaining uses of replaceable built-ins
   (`.values()`, `.entries()`, `.forEach(`, `.sort(`, `Promise.all`, `Array.from(`).

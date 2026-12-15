@@ -2141,7 +2141,8 @@ on the documents that scripts can create and modify.
   `call` and `apply`, `Reflect` and `Object` statics, `Map`/`Set`/`WeakMap` methods) and a
   superclass a page swaps under a derived interface never receive an internal object from the
   audited shims (CSSOM sheets and rules, collections, reflection, traversal, canvas, Typed OM,
-  fonts, SVG, patterns, validation, channels, tree walking, ARIA, `IndexedDB` requests, transaction snapshots,
+  fonts, SVG, patterns, validation, channels, tree walking, ARIA, media, layout observers,
+  `IndexedDB` requests, transaction snapshots,
   keys and cursor state, fetch, `Headers`,
   `FormData`, `Request`, `Response`, XHR, abort signals, file reader, drag and clipboard data,
   blob, structured clone, cookie store, idle callbacks, user timing, the timeline's entry buffers,
@@ -2152,7 +2153,7 @@ on the documents that scripts can create and modify.
   drag, clipboard, toggle and composition) are made by the original
   parent constructor, and every init record they hand an event constructor has no prototype, so
   that a parent the page swaps under the interface never runs. Not yet audited: the
-  `Range` and `Selection` part of ranges, media and URL, plus `await` and `.then`
+  `Range` and `Selection` part of ranges and URL, plus `await` and `.then`
   on internal promises (fetch, XHR, file reader). The
   `adoptedStyleSheets` array applies its quota, checks and sync to `defineProperty`, `delete` and
   `length` writes as to assignments, and the canvas option lists and the payload handed to the
@@ -2340,7 +2341,13 @@ these facts:
     1024 rounds per checkpoint and uses the existing microtask and execution limits.
   - `matchMedia` accepts up to 4096 UTF-8 bytes per query, subject to the CSS parser's
     media limits. At most 256 lists per realm can subscribe to changes. The host batches
-    viewport changes until the next pump and uses normal event dispatch limits.
+    viewport changes until the next pump and uses normal event dispatch limits. The media
+    binding installs on first use. The window and visual viewport still receive resize events
+    without a query listener. Orientation observation starts when the page reads the orientation.
+  - Resize and intersection observers together allow 64 active observers and 256 targets per
+    realm. An intersection observer takes at most 256 thresholds and a root margin of at most
+    256 trimmed UTF-16 units. Geometry sampling uses the native rectangle values and dispatch
+    transfers only complete batches of entries to callbacks.
   - Timers, animation frames and promise jobs run from `View::pump` (512 live timers and 512
     queued frame callbacks, as in `LoopLimits`): a pump starts at most **100 tasks** and stops
     starting tasks (and cuts a frame) after **16 ms** of wall-clock time

@@ -1,14 +1,14 @@
 //! CSSOM View. Queries use the same parsed conditions and CSS viewport as
 //! stylesheets. Only lists with change listeners need a host reference.
 use super::{
-    HostEvent, HostTarget, Native, event_types,
+    HostEvent, HostTarget, event_types,
     events::{self, EventTargetData, Recv},
-    illegal, type_error,
+    illegal, lazy, type_error,
 };
 use crate::{JsContext, JsError, Value};
 use boa_engine::{
-    Context, JsObject, JsResult, JsString, JsValue, NativeFunction, Script, Source, js_string,
-    object::builtins::JsArray, property::Attribute,
+    Context, JsObject, JsResult, JsString, JsValue, js_string, object::builtins::JsArray,
+    property::Attribute,
 };
 use lode_css::{MediaCondition, Viewport};
 use std::cell::{Cell, RefCell};
@@ -29,6 +29,7 @@ struct State {
     active: RefCell<Vec<JsObject>>,
     order: Cell<u64>,
     dispatching: Cell<bool>,
+    watching_orientation: Cell<bool>,
 }
 
 fn state(ctx: &Context) -> JsResult<&State> {
@@ -161,26 +162,56 @@ fn size(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::from(f64::from(value)))
 }
 
-pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
+fn watch_orientation(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    state(ctx)?.watching_orientation.set(true);
+    Ok(JsValue::undefined())
+}
+
+pub(super) static MEDIA: lazy::Binding = lazy::Binding {
+    source: include_str!("media.js"),
+    hooks: &[init, matches, changes, size, watch_orientation],
+};
+
+pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {
     ctx.insert_data(State {
         current: Cell::default(),
         reported: Cell::default(),
         active: RefCell::default(),
         order: Cell::new(0),
         dispatching: Cell::new(false),
+        watching_orientation: Cell::new(false),
     });
-    let factory =
-        Script::parse(Source::from_bytes(include_str!("media.js")), None, ctx)?.evaluate(ctx)?;
-    let hooks = [init as Native, matches, changes, size].map(|f| {
-        NativeFunction::from_fn_ptr(f)
-            .to_js_function(ctx.realm())
-            .into()
-    });
-    let run =
-        factory
-            .as_callable()
-            .ok_or_else(illegal)?
-            .call(&JsValue::undefined(), &hooks, ctx)?;
+    // Layout observers capture the original pixel ratio getter at startup.
+    // A script that only reads the viewport need not install the media API.
+    super::platform::factory(
+        ctx,
+        r#"(function(size){
+            const names=["innerWidth","innerHeight","devicePixelRatio"];
+            for(let i=0;i<names.length;i++)Object.defineProperty(globalThis,names[i],
+                {__proto__:null,get:()=>size(i),enumerable:true,configurable:true});
+        })"#,
+        &[size],
+    )?;
+    let g = ctx.global_object();
+    let ensure = lazy.defer(
+        ctx,
+        &MEDIA,
+        &[
+            (&g, "matchMedia", lazy::HIDDEN),
+            (&g, "MediaQueryList", lazy::HIDDEN),
+            (&g, "MediaQueryListEvent", lazy::HIDDEN),
+            (&g, "screen", lazy::READ_ONLY),
+            (&g, "Screen", lazy::HIDDEN),
+            (&g, "ScreenOrientation", lazy::HIDDEN),
+        ],
+    )?;
+    let run = lazy::capture(
+        ctx,
+        "(function(ensure){return function(){return ensure()()}})",
+    )?
+    .as_callable()
+    .ok_or_else(illegal)?
+    .call(&JsValue::undefined(), &[ensure.into()], ctx)?;
     ctx.register_global_property(js_string!("__lodeMediaChange"), run, Attribute::empty())
 }
 
@@ -225,8 +256,8 @@ impl JsContext {
         }
         let state = self.ctx.get_data::<State>()?;
         if state.active.borrow().is_empty()
-            && old.width == current.width
-            && old.height == current.height
+            && (!state.watching_orientation.get()
+                || (old.width == current.width && old.height == current.height))
         {
             return Some(Ok(Value::Undefined));
         }
