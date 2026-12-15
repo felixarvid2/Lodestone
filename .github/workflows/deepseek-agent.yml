@@ -364,7 +364,9 @@ jobs:
     # is left open for a person instead of being merged.
     if: always() && needs.agent.result == 'success' && needs.agent.outputs.has_change == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # Up to three CI rounds of about 40 minutes each; publish.sh starts the last round only before
+    # PUBLISH_RETEST_BEFORE_MIN, so the job ends on its own well before this timeout.
+    timeout-minutes: 180
     permissions:
       contents: write
       pull-requests: write
@@ -410,6 +412,7 @@ jobs:
           FIX_CHECKS: ${{ needs.fix.outputs.checks }}
           FIX_HAS_CHANGE: ${{ needs.fix.outputs.has_change }}
           SECOND_VERDICT: ${{ needs.rereview.outputs.verdict }}
+          PUBLISH_RETEST_BEFORE_MIN: "110"
         run: |
           cp .github/deepseek/guard.sh .github/deepseek/publish.sh .github/deepseek/choose.py "$RUNNER_TEMP/"
           # A change Claude fixed after the review is published instead of the agent's, and merges

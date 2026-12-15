@@ -192,7 +192,14 @@ run_ci
 if [ "$verdict" = approve ] || [ "$verdict" = skipped ]; then
   # Before merging, take in what reached main during CI and test the result again, at most twice
   # more; after that the last green run stands and GitHub's own merge checks for conflicts.
+  # Another round only starts while there is time for it: CI takes up to about 40 minutes, and a
+  # publish job that hits its timeout is cancelled, which leaves the PR open and stops the chain
+  # of runs (the next job only follows a publish that succeeded or failed).
   for _ in 1 2; do
+    if [ "$SECONDS" -ge $((${PUBLISH_RETEST_BEFORE_MIN:-110} * 60)) ]; then
+      summary "No time left to merge main and run CI again; merging on the last green run ($ci_url)."
+      break
+    fi
     sync_main || close_conflict "Main changed during CI and now conflicts with this change. The task stays open for the next run. Last CI: $ci_url"
     [ "$(git rev-parse HEAD)" = "$sha" ] && break
     sha="$(git rev-parse HEAD)"
