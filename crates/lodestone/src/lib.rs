@@ -1804,7 +1804,8 @@ impl View {
             next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
         }
         let crossed = self.refresh_boundaries();
-        if self.post_layout_scripts() || crossed {
+        let images_fired = self.fire_image_events();
+        if self.post_layout_scripts() || crossed || images_fired {
             // Callbacks can write styles, scroll, or schedule a task. Paint their
             // writes now and sample again on the next pump, never recursively.
             self.flush_rendering(true);

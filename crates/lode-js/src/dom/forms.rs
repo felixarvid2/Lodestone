@@ -321,9 +321,27 @@ pub(super) fn option_members(b: &mut Builder<'_>) {
 }
 
 pub(super) fn collection(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    use super::collections::{Source, live_list};
+    use super::collections::{HtmlList, Source, live_list};
     let (root, s) = this_element(args.first().ok_or_else(illegal)?)?;
     match args.get(1).and_then(JsValue::as_number) {
+        Some(k @ 3.0..=9.0) => {
+            let kind = match k as u8 {
+                3 => HtmlList::Rows,
+                4 => HtmlList::Section,
+                5 => HtmlList::Bodies,
+                6 => HtmlList::Cells,
+                7 => HtmlList::Selected,
+                8 => HtmlList::DataList,
+                _ => {
+                    let name = super::arg_string(args, 2, ctx)?;
+                    if name.len() > super::MAX_ATTR_VALUE_BYTES {
+                        return Err(s.exc("QuotaExceededError", "Control name too long"));
+                    }
+                    HtmlList::Radios(name)
+                }
+            };
+            live_list(ctx, &s, Source::Html { root, kind }, k != 9.)
+        }
         Some(0.) => live_list(ctx, &s, Source::Controls { root }, true),
         Some(1.) => live_list(ctx, &s, Source::Options { root }, true),
         Some(2.) => {

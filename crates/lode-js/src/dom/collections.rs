@@ -73,10 +73,67 @@ pub(super) enum Source {
     Labels {
         root: NodeId,
     },
+    Html {
+        root: NodeId,
+        kind: HtmlList,
+    },
     /// A fixed list (`querySelectorAll`).
     Static {
         ids: Vec<NodeId>,
     },
+}
+
+pub(super) enum HtmlList {
+    Rows,
+    Section,
+    Bodies,
+    Cells,
+    Selected,
+    DataList,
+    Radios(String),
+    Anchors,
+}
+impl HtmlList {
+    fn ids(&self, d: &Document, root: NodeId) -> Vec<NodeId> {
+        let is = |n: NodeId, t: &str| d.is_html_element(n) && d.is_element(n, t);
+        let children = |t: &str| d.children(root).filter(|&n| is(n, t)).collect::<Vec<_>>();
+        match self {
+            Self::Section => children("tr"),
+            Self::Bodies => children("tbody"),
+            Self::Cells => d
+                .children(root)
+                .filter(|&n| is(n, "td") || is(n, "th"))
+                .collect(),
+            Self::Rows => {
+                let mut rows = Vec::new();
+                // Header rows precede the body, even for out-of-order sections.
+                for part in ["thead", "tbody", "tfoot"] {
+                    for n in d.children(root) {
+                        if is(n, part) {
+                            rows.extend(d.children(n).filter(|&r| is(r, "tr")))
+                        } else if part == "tbody" && is(n, "tr") {
+                            rows.push(n)
+                        }
+                    }
+                }
+                rows
+            }
+            Self::Selected => lode_dom::forms::selected_options(d, root),
+            Self::DataList => ElementsBelow::new(d, root)
+                .filter(|&n| is(n, "option"))
+                .collect(),
+            Self::Anchors => ElementsBelow::new(d, root)
+                .filter(|&n| is(n, "a") && d.element(n).is_some_and(|e| e.attr("name").is_some()))
+                .collect(),
+            Self::Radios(name) => lode_dom::forms::form_controls(d, root)
+                .into_iter()
+                .filter(|&n| {
+                    d.element(n)
+                        .is_some_and(|e| e.id() == Some(name) || e.attr("name") == Some(name))
+                })
+                .collect(),
+        }
+    }
 }
 
 impl Source {
@@ -86,6 +143,7 @@ impl Source {
             | Source::Class { root, .. }
             | Source::Children { root, .. }
             | Source::Named { root, .. }
+            | Source::Html { root, .. }
             | Source::Controls { root }
             | Source::Options { root }
             | Source::Labels { root }
@@ -117,6 +175,7 @@ impl Source {
                     && e.attr("href").is_some()
             }
             Source::Children { .. }
+            | Source::Html { .. }
             | Source::Controls { .. }
             | Source::Options { .. }
             | Source::Labels { .. }
@@ -127,6 +186,7 @@ impl Source {
     /// The matching nodes in document order.
     fn iter<'a>(&'a self, doc: &'a Document) -> Box<dyn Iterator<Item = NodeId> + 'a> {
         match self {
+            Source::Html { root, kind } => Box::new(kind.ids(doc, *root).into_iter()),
             Source::Static { ids } => Box::new(ids.iter().copied()),
             Source::Controls { root } => {
                 Box::new(lode_dom::forms::form_controls(doc, *root).into_iter())
@@ -298,7 +358,14 @@ fn named_control(target: &JsObject, key: &PropertyKey) -> JsResult<Option<(Rc<Sh
         return Ok(None);
     };
     let c = target.downcast_ref::<Collection>().ok_or_else(illegal)?;
-    if !matches!(c.src, Source::Controls { .. } | Source::Options { .. }) {
+    if !matches!(
+        c.src,
+        Source::Controls { .. }
+            | Source::Options { .. }
+            | Source::Tag { .. }
+            | Source::Links { .. }
+            | Source::Html { .. }
+    ) {
         return Ok(None);
     }
     Ok(c.named(&name.to_std_string_escaped())?

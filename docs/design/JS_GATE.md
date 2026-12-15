@@ -1039,6 +1039,16 @@ metadata without a default platform squiggle. Text positions use the same
 shaped fragment boundaries as selection, including its limitations for
 collapsed whitespace.
 
+### HTML elements and media
+
+Tables, select controls, forms and document collections use the live document.
+Image metadata is supplied by the page loader after synchronization, including
+the chosen URL and density-corrected size. As with other image requests in this
+engine a detached Image needs to be inserted before loading. Decode promises
+are serviced at a rendering update. Video has a 300 by 150 fallback box, audio
+and video have no playback. The script Fetch host only completes a buffered
+body. EventSource awaits incremental delivery (backlog part 17).
+
 ### What does not exist
 
 Synchronous cross-frame access (`contentDocument`, another window's

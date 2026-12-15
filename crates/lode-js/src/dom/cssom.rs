@@ -115,6 +115,14 @@ pub trait LayoutHost {
     fn font_rules(&mut self, _: &mut Document) -> Result<Vec<lode_css::FontFaceRule>, LayoutError> {
         Ok(Vec::new())
     }
+    /// Selected URL, density-corrected intrinsic size and completion state from the image loader.
+    fn image_status(
+        &mut self,
+        _: &mut Document,
+        _: NodeId,
+    ) -> Result<Option<(String, u32, u32, bool)>, LayoutError> {
+        Ok(None)
+    }
     /// An image already loaded by the core and its origin-clean flag.
     fn canvas_image(
         &mut self,

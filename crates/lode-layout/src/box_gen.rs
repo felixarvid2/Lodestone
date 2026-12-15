@@ -550,7 +550,7 @@ impl Builder<'_> {
         let mark = self.check_mark(el);
         if mark.is_some()
             || self.doc.element(el).is_some_and(|e| {
-                matches!(e.name.as_str(), "img" | "canvas") || self.replaced_svg(el, e)
+                matches!(e.name.as_str(), "img" | "canvas" | "video") || self.replaced_svg(el, e)
             })
         {
             let entry = self.images.get(&el);
@@ -570,10 +570,9 @@ impl Builder<'_> {
                     // `image-orientation: none` shows the pixels (and the size) as stored in
                     // the file; `from-image` (initial) the upright ones.
                     image: entry.and_then(|e| e.image_for(style.image_orientation)),
-                    canvas_size: self
-                        .doc
-                        .is_element(el, "canvas")
-                        .then(|| self.doc.canvas_size(el)),
+                    canvas_size: (self.doc.is_element(el, "canvas")
+                        || (self.doc.is_element(el, "video") && entry.is_none()))
+                    .then(|| self.doc.canvas_size(el)),
                     control: mark,
                     density: entry.map_or(1.0, |e| crate::replaced::sane_density(e.density)),
                 }))),
@@ -1351,7 +1350,7 @@ impl Builder<'_> {
             }
             // A replaced element is an atomic inline.
             Display::Inline
-                if matches!(e.name.as_str(), "img" | "canvas")
+                if matches!(e.name.as_str(), "img" | "canvas" | "video")
                     || self.replaced_svg(c, e)
                     || (e.namespace == lode_dom::Namespace::Html
                         && matches!(
@@ -2042,6 +2041,8 @@ impl Builder<'_> {
             && !matches!(
                 e.name.as_str(),
                 "br" | "img"
+                    | "video"
+                    | "canvas"
                     | "input"
                     | "textarea"
                     | "select"
@@ -2247,6 +2248,7 @@ impl Builder<'_> {
                 e.name.as_str(),
                 "img"
                     | "canvas"
+                    | "video"
                     | "input"
                     | "textarea"
                     | "select"

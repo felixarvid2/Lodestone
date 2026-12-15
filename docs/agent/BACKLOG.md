@@ -2340,6 +2340,10 @@ security boundaries, so they are reserved for Claude sessions (`(claude session)
 for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, navigation) inside
 `lodestone`; part 20 builds the API surface on top of it.
 
+- [ ] (claude session) Add incremental script-fetch body delivery for EventSource. The current
+  completion returns one buffered Vec. Preserve CSP, mixed content, CORS, credentials and redirect
+  checks before exposing any bytes. Include cancellation on teardown and bounded backpressure.
+  Then enable the EventSource binding and local-server tests described in part 25.
 - [ ] (claude session) Carry the verified Timing-Allow-Origin result, including redirects,
   through all subresource loaders. Keep detailed cross-origin timings and sizes zero until
   every hop is accounted for. Provide the missing phase timestamps and byte counts.
@@ -3088,7 +3092,7 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
 `docs/design/JS_GATE.md`) also follows that section's install-time rules and extends
 `lode-js/tests/lazy_bindings.rs`. A new dependency must pass `cargo deny` and be named in the PR.
 
-- [ ] (claimed: claude) Table APIs: `HTMLTableElement` (`caption`, `tHead`, `tFoot`, `tBodies`,
+- [x] (claimed: claude) Table APIs: `HTMLTableElement` (`caption`, `tHead`, `tFoot`, `tBodies`,
   `rows`, `createCaption`/`deleteCaption`, `createTHead`/`deleteTHead`, `createTFoot`/
   `deleteTFoot`, `createTBody`, `insertRow`/`deleteRow` with `-1` and `IndexSizeError`),
   `HTMLTableSectionElement` (`rows`, `insertRow`, `deleteRow`), `HTMLTableRowElement` (`cells`,
@@ -3096,27 +3100,27 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   (`cellIndex`, `colSpan`/`rowSpan` clamped as the spec says, `headers`, `scope`, `abbr`). Live
   collections in tree order across sections. Tests in `lode-js` and a pixel test of a table built
   by script.
-- [ ] (claimed: claude) Select and option APIs: `HTMLSelectElement` (`options` as an
+- [x] (claimed: claude) Select and option APIs: `HTMLSelectElement` (`options` as an
   `HTMLOptionsCollection` with `add(before)`, `remove`, `length` setter (capped), indexed setter and
   `selectedIndex`), `selectedIndex`, `selectedOptions`, `value`, `type`, `multiple`, `size`,
   `item`/`namedItem`, `new Option(text, value, defaultSelected, selected)`,
   `HTMLOptionElement` (`index`, `text`, `label`, `selected`, `defaultSelected`, `form`),
   `HTMLOptGroupElement` and `HTMLDataListElement.options`. Selection changes repaint the control
   and fire no events unless the user changed it. Tests through `lode-js` and `lodestone`.
-- [ ] (claimed: claude) Form and document collections: `form.elements` as an
+- [x] (claimed: claude) Form and document collections: `form.elements` as an
   `HTMLFormControlsCollection` whose `namedItem` returns a `RadioNodeList` (with `value` get and
   set) for repeated names, named and indexed access on the form (`form.username`, `form[0]`,
   shadowed by real properties as the spec says), `form.length`, `document.forms`, `images`,
   `links`, `anchors`, `embeds`, `plugins` and `scripts` as live collections, and
   `HTMLOutputElement` (`value`, `defaultValue`, `htmlFor`, `form`, `name`, `type`). Tests in
   `lode-js`.
-- [ ] (claimed: claude) The image element from script: `new Image(width, height)`, `complete`,
+- [x] (claimed: claude) The image element from script: `new Image(width, height)`, `complete`,
   `naturalWidth`/`naturalHeight`, `currentSrc` (the candidate the core chose from `srcset` and
   `sizes`), `decode()` (resolves once decoded, rejects with `EncodingError` on a broken image or
   when `src` changes first), and reflection of `srcset`, `sizes`, `loading`, `decoding`,
   `crossOrigin`, `referrerPolicy` and `useMap`. `load` and `error` fire once per load, after the
   core's decode. No change to how the core fetches or taints images. Tests through `lodestone`.
-- [ ] (claimed: claude) Media elements without playback: `HTMLMediaElement`,
+- [x] (claimed: claude) Media elements without playback: `HTMLMediaElement`,
   `HTMLVideoElement` (`videoWidth`/`videoHeight` 0, `poster`) and `HTMLAudioElement`
   (`new Audio(src)`) with reflection of `src`, `controls`, `autoplay`, `loop`, `muted`,
   `defaultMuted`, `preload`, `crossOrigin`, `volume` (`IndexSizeError` outside 0 to 1),

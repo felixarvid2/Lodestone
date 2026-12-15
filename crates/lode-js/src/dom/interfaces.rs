@@ -90,7 +90,26 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         event_handlers::handler_members(b);
         super::reflection::html_members(b);
     })?;
-    super::reflection::install(ctx)?;
+    let mut extra_html = std::collections::HashMap::new();
+    for (tags, name) in [
+        ("table", "HTMLTableElement"),
+        ("caption", "HTMLTableCaptionElement"),
+        ("thead tbody tfoot", "HTMLTableSectionElement"),
+        ("tr", "HTMLTableRowElement"),
+        ("td th", "HTMLTableCellElement"),
+        ("optgroup", "HTMLOptGroupElement"),
+        ("datalist", "HTMLDataListElement"),
+        ("img", "HTMLImageElement"),
+    ] {
+        let interface = define(ctx, name, Some(&html_element), |_| {})?;
+        for tag in tags.split_whitespace() {
+            extra_html.insert(tag, interface.proto.clone());
+        }
+    }
+    let media = define(ctx, "HTMLMediaElement", Some(&html_element), |_| {})?;
+    for (tag, name) in [("audio", "HTMLAudioElement"), ("video", "HTMLVideoElement")] {
+        extra_html.insert(tag, define(ctx, name, Some(&media), |_| {})?.proto);
+    }
     let script = define(
         ctx,
         "HTMLScriptElement",
@@ -138,6 +157,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
     )?;
     let fieldset = define(ctx, "HTMLFieldSetElement", Some(&html_element), |_| {})?;
     let output = define(ctx, "HTMLOutputElement", Some(&html_element), |_| {})?;
+    super::reflection::install(ctx)?;
     let object = define(ctx, "HTMLObjectElement", Some(&html_element), |_| {})?;
     let button = define(ctx, "HTMLButtonElement", Some(&html_element), |_| {})?;
     let form = define(
@@ -183,6 +203,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         element: element.proto,
         svg_element: svg_element.proto,
         html_element: html_element.proto,
+        extra_html,
         input: input.proto,
         textarea: textarea.proto,
         select: select.proto,
