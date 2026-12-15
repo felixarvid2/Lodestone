@@ -2543,13 +2543,22 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
 - [x] (claude session) Shims without `Object.prototype` in Proxy handlers, descriptors and
   option tables, and the native collections' proxy built with a prototype-less handler (see
   "JavaScript shims" in `docs/design/JS_BINDINGS.md`; tested in `lode-js/tests/inherited_traps.rs`).
-- [ ] (claude session) Shim hardening, second part: the `adoptedStyleSheets` proxy has only a
-  `set` trap, so `Object.defineProperty` or `delete` on an index changes the internal array past
-  the quota and without telling Rust. Call-time code still reads built-ins the page can replace
-  with the internal object as `this` or argument (`t.slice()` and `t[k]=v` in that `set` trap,
-  `v.bind(t)`/`v.apply(t,args)` in the rule-style proxy, spread in `ownKeys` traps). The state
-  objects in `sheets.js` inherit page properties. Collection getters on `HTMLCollection.prototype`
-  see the unwrapped collection.
+- [x] (claude session) Shim hardening, second part: observable-array traps for
+  `adoptedStyleSheets` (quota, checks and sync on every write), call-time built-ins taken before
+  any page script in the audited shims, prototype-less state records, collections unwrapped
+  through a host weak map with the proxy as receiver, and CSSOM and Typed OM objects made without
+  running a superclass the page can swap (`lode-js/tests/call_time_builtins.rs`).
+- [ ] (claude session) Shim hardening, third part: audit the remaining shims for internal objects
+  handed to page-replaceable built-ins or a swapped superclass (fetch, XHR, abort, streams,
+  `IndexedDB`, walk, ranges, custom elements, layout observers, interaction, layers, forms, media,
+  reader, transfer, blob, subtle, URL, clone, cookies, ARIA, idle, user timing, and the timeline's
+  entry buffers); `super(type, init)` in the event shims (cookie change, progress, transfer, media,
+  `IndexedDB` version change, blob, `FontFaceSetLoadEvent`) and the internal transformers passed
+  to a swappable parent in compression and streams; patterns not yet swept (`.values()`,
+  `.entries()`, `.forEach(`, `.sort(`, `Promise.all`, `Array.from(`). From the review: separate
+  state maps per CSSOM interface instead of one shared `states` map, a brand check instead of
+  `instanceof HTMLLinkElement` in `linked()`, and Typed OM's math size budget taking a negative
+  value from a `CSSUnitValue` whose prototype was swapped.
 
 ## Engine work, part 18 (Claude sessions)
 
