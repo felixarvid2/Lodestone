@@ -62,6 +62,7 @@ impl LayoutHost for Fake {
             "display" => "block".into(),
             "color" => "rgb(1, 2, 3)".into(),
             "margin-top" => "7px".into(),
+            "margin" => "7px 0px 0px".into(),
             "float" => "left".into(),
             "--x" => "10px".into(),
             _ => String::new(),
@@ -296,13 +297,14 @@ fn computed_style_declaration_is_read_only_and_live() {
             "cs.getPropertyValue('--x') === '10px'",
             // Case matters for custom properties.
             "cs.getPropertyValue('--X') === ''",
-            // A property the host does not serialize, an unknown one and a shorthand are empty.
+            // Supported names have getters even if this host supplies an empty value.
             "cs.getPropertyValue('box-shadow') === '' && cs.getPropertyValue('nonsense') === ''",
-            "cs.getPropertyValue('margin') === '' && cs.boxShadow === undefined",
+            "cs.boxShadow === '' && cs.nonsense === undefined",
+            "cs.getPropertyValue('margin') === '7px 0px 0px' && cs.margin === '7px 0px 0px'",
             "cs.getPropertyPriority('color') === '' && cs.cssText === '' && cs.parentRule === null",
             "cs.length > 90 && typeof cs.item(0) === 'string' && cs.item(0) !== ''",
             "cs.item(100000) === '' && cs.item(-1) === ''",
-            "cs.item(0) === 'align-content'",
+            "cs.item(0) === 'accent-color' && cs.item(1) === 'align-content'",
             "getComputedStyle(p, null) instanceof CSSStyleDeclaration",
             "getComputedStyle(p, undefined).color === 'rgb(1, 2, 3)'",
             "getComputedStyle(p, '').color === 'rgb(1, 2, 3)'",
@@ -317,6 +319,8 @@ fn computed_style_declaration_is_read_only_and_live() {
             "cs.removeProperty('color')",
             "cs.color = 'red'",
             "cs.marginTop = '1px'",
+            "cs.margin = '1px'",
+            "cs.boxShadow = 'none'",
             "cs['margin-top'] = '1px'",
             "cs.cssText = 'color: red'",
         ] {
