@@ -668,6 +668,28 @@ fn act<'a>(cascaded: &'a [Option<DeclValue>; PROP_COUNT], p: Prop) -> Act<'a> {
     }
 }
 
+/// The `transition-*` longhands (see `transition.rs`); `None` when all are initial.
+fn compute_transition(
+    cascaded: &[Option<DeclValue>; PROP_COUNT],
+    parent: &ComputedStyle,
+) -> Option<Arc<crate::TransitionStyle>> {
+    let mut out: Option<crate::TransitionStyle> = None;
+    for (i, p) in crate::transition::TRANSITION_PROPS.iter().enumerate() {
+        let v = match act(cascaded, *p) {
+            Act::Initial => continue,
+            Act::Inherit => match &parent.transition {
+                Some(t) => t.longhand(i),
+                None => continue,
+            },
+            Act::Value(Value::Transition(v)) => v.clone(),
+            Act::Value(_) => continue,
+        };
+        out.get_or_insert_with(Default::default).set(i, &v);
+    }
+    out.filter(|t| *t != crate::TransitionStyle::default())
+        .map(Arc::new)
+}
+
 fn pick<T>(e: &mut Edges<T>, s: Side) -> &mut T {
     match s {
         Side::Top => &mut e.top,
@@ -1574,6 +1596,7 @@ fn compute_element_into(
             skip_ink: s.text_decoration_skip_ink,
         },
     );
+    s.transition = compute_transition(cascaded, parent);
     s.opacity = match act(cascaded, Prop::Opacity) {
         Act::Inherit => parent.opacity,
         Act::Initial => 1.0,
@@ -3040,7 +3063,19 @@ pub(crate) fn run(
     containers: &crate::ContainerSizes,
     fonts: &dyn crate::FontMetricsSource,
 ) -> StyledDocument {
-    run_with_budget(doc, sheets, vp, containers, fonts, true).0
+    run_with_budget(doc, sheets, vp, containers, fonts, true, None).0
+}
+
+/// [`run`] with the animated values of running transitions applied.
+pub(crate) fn run_animated(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    vp: Viewport,
+    containers: &crate::ContainerSizes,
+    fonts: &dyn crate::FontMetricsSource,
+    anim: &crate::Overrides,
+) -> StyledDocument {
+    run_with_budget(doc, sheets, vp, containers, fonts, true, Some(anim)).0
 }
 
 /// [`run`] without style sharing (see [`ShareEntry`]), for the tests that compare the two.
@@ -3051,7 +3086,7 @@ pub(crate) fn run_unshared(
     containers: &crate::ContainerSizes,
     fonts: &dyn crate::FontMetricsSource,
 ) -> StyledDocument {
-    run_with_budget(doc, sheets, vp, containers, fonts, false).0
+    run_with_budget(doc, sheets, vp, containers, fonts, false, None).0
 }
 
 /// [`run`] with sharing on or off, also returning how many elements could share a result and
@@ -3070,6 +3105,7 @@ pub(crate) fn run_share_counts(
         &crate::ContainerSizes::default(),
         &crate::NoFontMetrics,
         share,
+        None,
     );
     (out, tried, hits)
 }
@@ -3089,6 +3125,7 @@ pub(crate) fn run_with_stats(
         &crate::ContainerSizes::default(),
         &crate::NoFontMetrics,
         true,
+        None,
     );
     (out, budget)
 }
@@ -3209,6 +3246,9 @@ pub(crate) struct Pass<'a, 'o> {
     next_id: u64,
     pub(crate) share_tried: u64,
     pub(crate) share_hits: u64,
+    /// The animated values of running transitions (see `transition.rs`), applied on top of the
+    /// computed style of their elements; `None` when there are none.
+    anim: Option<&'a crate::Overrides>,
 }
 
 impl<'a, 'o> Pass<'a, 'o> {
@@ -3267,7 +3307,14 @@ impl<'a, 'o> Pass<'a, 'o> {
             next_id: 0,
             share_tried: 0,
             share_hits: 0,
+            anim: None,
         }
+    }
+
+    /// Applies the animated values of `anim` (nothing when it is empty).
+    pub(crate) fn with_animations(mut self, anim: &'a crate::Overrides) -> Self {
+        self.anim = (!anim.is_empty()).then_some(anim);
+        self
     }
 
     /// Turns style sharing off (the differential tests compare with and without it).
@@ -3348,9 +3395,13 @@ impl<'a, 'o> Pass<'a, 'o> {
             next_id,
             share_tried,
             share_hits,
+            anim,
             ..
         } = self;
         let data = doc.element(el)?;
+        // An element with animated values neither shares nor is shared (its result is not a
+        // function of the cascade inputs alone).
+        let animated = anim.and_then(|a| a.get(el));
         let parent_id = doc.node(el).parent();
         // Leave the elements whose subtrees are finished. Afterwards `path` holds exactly the
         // element ancestors of `el` (pre-order keeps them on the stack).
@@ -3370,6 +3421,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             _ => None,
         };
         let shareable = *share
+            && animated.is_none()
             && parent_result.is_some()
             && Some(el) != *root_el
             && !index.has_first_line
@@ -3501,6 +3553,24 @@ impl<'a, 'o> Pass<'a, 'o> {
                 *rem_changed = true;
             }
             rem = style.font_size;
+        }
+        // The animations origin: running transitions replace their properties' values, and the
+        // after-change values they replace are kept for `Transitions::after_style`.
+        if style.transition.is_some() {
+            out.note_transitions();
+        }
+        match animated {
+            Some(values) => {
+                let base = values
+                    .iter()
+                    .filter_map(|(p, _)| crate::transition::read(&style, *p).map(|v| (*p, v)))
+                    .collect();
+                for (p, v) in values {
+                    crate::transition::write(&mut style, *p, v);
+                }
+                out.set_anim_base(el, base);
+            }
+            None => out.clear_anim_base(el),
         }
         // The element is a query container for its pseudo-elements and descendants.
         cq.push(path.len() - 1, el, &style);
@@ -3907,6 +3977,7 @@ fn run_with_budget(
     containers: &crate::ContainerSizes,
     fonts: &dyn crate::FontMetricsSource,
     share: bool,
+    anim: Option<&crate::Overrides>,
 ) -> (StyledDocument, Budget, u64, u64) {
     let vp = sane_viewport(vp);
     let mut out = StyledDocument::new(doc.len());
@@ -3928,6 +3999,9 @@ fn run_with_budget(
     );
     if !share {
         pass = pass.without_sharing();
+    }
+    if let Some(anim) = anim {
+        pass = pass.with_animations(anim);
     }
     let has_first_line = pass.has_first_line();
     // Iterative pre-order walk: parents are always computed before their children, and

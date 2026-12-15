@@ -52,6 +52,12 @@ mod sizes;
 mod supports;
 mod tokenizer;
 mod transform;
+mod transition;
+pub use transition::{
+    AnimValue, MAX_RUNNING_PER_DOCUMENT, MAX_RUNNING_PER_ELEMENT, MAX_TRANSITION_LIST, Overrides,
+    PropId, StepPosition, TimingFunction, TransitionEvent, TransitionEventKind, TransitionStyle,
+    TransitionTarget, Transitions, interpolate, interpolate_color,
+};
 mod ua;
 mod values;
 #[cfg(test)]
@@ -94,8 +100,8 @@ pub use properties::{Declaration, MAX_BOX_SHADOWS, MAX_CONTAINER_NAMES, MAX_CONT
 pub use query::{QUERY_BUDGET_BASE, QUERY_BUDGET_PER_NODE, QueryError, SelectorList};
 pub use registered::{MAX_INITIAL_TOKENS, MAX_PROPERTY_RULES, MAX_REGISTRATIONS, MAX_SYNTAX_BYTES};
 pub use restyle::{
-    DirtyKind, DirtyRoot, MAX_RESTYLE_ROOTS, RestyleOutcome, restyle, restyle_with_fonts,
-    roots_from_mutations,
+    DirtyKind, DirtyRoot, MAX_RESTYLE_ROOTS, RestyleOutcome, restyle, restyle_animated,
+    restyle_with_fonts, roots_from_mutations,
 };
 pub use sizes::{MAX_SIZES_ENTRIES, source_size};
 pub use transform::MAX_TRANSFORM_FUNCTIONS;
@@ -2695,6 +2701,8 @@ pub struct ComputedStyle {
     /// `transform` as a list of functions applied left to right in the box's local coordinate
     /// system; empty for `none`; at most [`MAX_TRANSFORM_FUNCTIONS`] (not inherited).
     pub transform: Vec<TransformFunction>,
+    /// The `transition-*` longhands (not inherited); `None` when all have their initial values.
+    pub transition: Option<Arc<TransitionStyle>>,
     /// `transform-origin` (not inherited).
     pub transform_origin: TransformOrigin,
     /// `filter` (Filter Effects 1) as a list of functions applied in order; empty for `none`
@@ -2927,6 +2935,7 @@ impl Default for ComputedStyle {
             overflow_clip_box: OverflowClipBox::PaddingBox,
             overflow_clip_margin: 0.0,
             transform: Vec::new(),
+            transition: None,
             transform_origin: TransformOrigin::CENTER,
             filter: Vec::new(),
             clip_path: None,
@@ -3138,6 +3147,11 @@ pub struct StyledDocument {
     vars: Vec<Option<(u32, varmap::VarMap)>>,
     /// What the walk that made this document knew, for [`restyle`].
     inc: Option<cascade::IncState>,
+    /// The after-change values that animated values replaced, per element with running
+    /// transitions (see `transition.rs`).
+    anim_base: HashMap<NodeId, Vec<(properties::Prop, AnimValue)>>,
+    /// Some element got a non-initial `transition-*` style.
+    has_transitions: bool,
 }
 
 impl PseudoSet {
@@ -3246,6 +3260,32 @@ impl StyledDocument {
             extras: vec![None; node_count],
             vars: vec![None; node_count],
             inc: None,
+            anim_base: HashMap::new(),
+            has_transitions: false,
+        }
+    }
+    /// Whether some element was computed with a non-initial `transition-*` style (a document
+    /// without any skips all transition bookkeeping).
+    pub fn has_transitions(&self) -> bool {
+        self.has_transitions
+    }
+    pub(crate) fn note_transitions(&mut self) {
+        self.has_transitions = true;
+    }
+    /// The after-change value of `p` on `el` when an animated value replaced it.
+    pub(crate) fn anim_base(&self, el: NodeId, p: properties::Prop) -> Option<&AnimValue> {
+        self.anim_base
+            .get(&el)?
+            .iter()
+            .find(|(q, _)| *q == p)
+            .map(|(_, v)| v)
+    }
+    pub(crate) fn set_anim_base(&mut self, el: NodeId, base: Vec<(properties::Prop, AnimValue)>) {
+        self.anim_base.insert(el, base);
+    }
+    pub(crate) fn clear_anim_base(&mut self, el: NodeId) {
+        if !self.anim_base.is_empty() {
+            self.anim_base.remove(&el);
         }
     }
     /// The lowercase `font-family` names (the named families before the first generic keyword)
@@ -3599,6 +3639,7 @@ impl StyledDocument {
     /// tagged with the generation); this releases their memory.
     pub fn forget_dead(&mut self, doc: &Document) {
         let live = |id: &NodeId| doc.contains(*id);
+        self.anim_base.retain(|id, _| live(id));
         self.pseudo.retain(|(id, _), _| live(id));
         self.first_letter.retain(|id, _| live(id));
         self.first_line.retain(|id, _| live(id));
@@ -4139,6 +4180,19 @@ pub fn compute_styles_with_fonts(
     fonts: &dyn FontMetricsSource,
 ) -> StyledDocument {
     cascade::run(doc, sheets, viewport, containers, fonts)
+}
+
+/// [`compute_styles_with_fonts`] with the animated values of running transitions applied on top
+/// of the cascade (see [`Transitions`]).
+pub fn compute_styles_animated(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    viewport: Viewport,
+    containers: &ContainerSizes,
+    fonts: &dyn FontMetricsSource,
+    anim: &Overrides,
+) -> StyledDocument {
+    cascade::run_animated(doc, sheets, viewport, containers, fonts, anim)
 }
 
 /// [`compute_styles_with_fonts`] without style sharing (an element taking a copy of an earlier

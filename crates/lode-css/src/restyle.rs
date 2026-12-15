@@ -306,6 +306,29 @@ pub fn restyle_with_fonts(
     roots: &[DirtyRoot],
     fonts: &dyn crate::FontMetricsSource,
 ) -> Option<RestyleOutcome> {
+    restyle_animated(
+        doc,
+        sheets,
+        viewport,
+        styled,
+        roots,
+        fonts,
+        &crate::Overrides::default(),
+    )
+}
+
+/// [`restyle_with_fonts`] with the animated values of running transitions applied (see
+/// `transition.rs`); `styled` must have been computed with the same overrides except at the
+/// elements in `roots`.
+pub fn restyle_animated(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    viewport: Viewport,
+    styled: &mut StyledDocument,
+    roots: &[DirtyRoot],
+    fonts: &dyn crate::FontMetricsSource,
+    anim: &crate::Overrides,
+) -> Option<RestyleOutcome> {
     if roots.len() > MAX_RESTYLE_ROOTS {
         return None;
     }
@@ -417,7 +440,8 @@ pub fn restyle_with_fonts(
             &sibling_index,
             (rem, hasher, generated),
             index,
-        );
+        )
+        .with_animations(anim);
         struct Frame {
             next: Option<NodeId>,
             all: bool,

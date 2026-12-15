@@ -1466,6 +1466,22 @@ style under the document CSP. It cannot load imports. Each CSSOM sheet is
 limited to 256 KiB and each rule list to 1024 rules with 16 levels of nesting.
 A document adopts up to 64 sheets totaling 1 MiB.
 
+### CSS transitions (`lode-css::transition`, `lodestone::transitions`)
+
+A page can start transitions on every element at every style change. At most 64
+transitions run per element and 4096 per document (`MAX_RUNNING_PER_ELEMENT`,
+`MAX_RUNNING_PER_DOCUMENT`); a transition past a cap is not started and the
+property takes its new value at once. A `transition-*` list holds at most 256
+items, a `linear()` easing at most 256 stops, durations and delays are clamped
+to 10^7 s and `steps()` to 10^6 steps. Time comes only from `View::pump(now)`:
+while transitions run, `next_wakeup` is one frame (1/60 s) after `now`, never
+`now` itself, so a page cannot make the embedder busy-loop with transitions.
+Each frame restyles only the elements with running transitions (and what
+inherits from them) and relayouts incrementally. Interpolated lengths and
+numbers are clamped to the property's range (non-negative widths, paddings and
+blur, opacity in 0..1). Transition events are dispatched once per pump, at most
+four per transition.
+
 ### DOM positions and device information
 
 The network default supplies the user agent and app version. The remaining Navigator

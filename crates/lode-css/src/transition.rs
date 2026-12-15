@@ -1,0 +1,2116 @@
+//! CSS Transitions Level 1: the `transition-*` properties, timing functions, interpolation of
+//! computed values, and the state of the running transitions of one document.
+//!
+//! # Model
+//!
+//! The five longhands (`transition-property`, `-duration`, `-timing-function`, `-delay`,
+//! `-behavior`) and the `transition` shorthand are parsed here and computed into one
+//! [`TransitionStyle`] per element (`ComputedStyle::transition`, `None` when all five have their
+//! initial values, which is the common case and costs nothing).
+//!
+//! The animated values are not part of the cascade proper. A [`Transitions`] (owned by the
+//! embedder, `lodestone`) holds the running transitions and their current values as
+//! [`Overrides`]; the cascade applies them on top of an element's computed style (the
+//! "animations origin") before its children inherit from it, and keeps the values it replaced
+//! (the after-change values) in the [`crate::StyledDocument`] (see
+//! [`crate::StyledDocument::anim_base`]). An element with overrides is never a style sharing
+//! source or target.
+//!
+//! After each rendering update the embedder calls [`Transitions::after_style`], which compares
+//! the after-change values of every element that has a non-initial `transition-*` style with the
+//! ones it saw last time and starts, reverses or cancels transitions (CSS Transitions 1 §3), and
+//! [`Transitions::tick`] with the frame time, which advances them, completes them and queues
+//! the `transitionrun` / `transitionstart` / `transitionend` / `transitioncancel` events.
+//! Both return the elements whose overrides changed; the embedder restyles them.
+//!
+//! # What interpolates
+//!
+//! See [`ANIMATABLE`]: colours (sRGB, premultiplied by alpha), `opacity`, lengths, percentages
+//! and `calc()` of a length and a percentage (`width`, `height`, `min-*`, `max-*`, margins,
+//! paddings, insets, `text-indent`), px values (border and outline widths, `outline-offset`,
+//! `letter-spacing`, `word-spacing`), numbers (`flex-grow`, `flex-shrink`), integers (`order`,
+//! `z-index` other than `auto`), `visibility`, `transform` (matching function lists, or a 2D
+//! matrix decomposition when both lists are free of percentages) and `box-shadow` (lists are
+//! padded with transparent zero shadows; matching `inset`). Any other property, and a pair of
+//! values of a listed property that cannot be interpolated (`auto` and a length, a `calc()` with
+//! `min()` / `max()`, ...), is discrete: it does not transition, unless
+//! `transition-behavior: allow-discrete` is set, which flips the value half way (only for the
+//! listed properties). Not supported: `display` / `content-visibility` with `allow-discrete`,
+//! pseudo-element transitions, `getAnimations()` and the Web Animations API.
+//!
+//! # Caps
+//!
+//! At most [`MAX_RUNNING_PER_ELEMENT`] running transitions per element and
+//! [`MAX_RUNNING_PER_DOCUMENT`] per document; a transition that would exceed a cap is not
+//! started (the property takes its after-change value at once). Lists in the `transition-*`
+//! properties hold at most [`MAX_TRANSITION_LIST`] items (a longer one is invalid).
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Instant;
+
+use lode_dom::{Document, NodeId};
+
+use crate::properties::{Prop, longhands_of};
+use crate::tokenizer::Token;
+use crate::{
+    BoxShadow, Calc, Color, ComputedStyle, Display, LengthPercentage, LengthPercentageAuto, Linear,
+    StyledDocument, TransformFunction, Visibility,
+};
+
+/// Most items in one `transition-*` list; a longer list is invalid.
+pub const MAX_TRANSITION_LIST: usize = 256;
+/// Most running transitions on one element.
+pub const MAX_RUNNING_PER_ELEMENT: usize = 64;
+/// Most running transitions in one document.
+pub const MAX_RUNNING_PER_DOCUMENT: usize = 4096;
+/// Longest duration or delay kept, in seconds (larger values are clamped).
+const MAX_TIME_S: f32 = 1.0e7;
+
+/// The `transition-*` longhands, in the order of [`TransitionStyle`]'s lists.
+pub(crate) const TRANSITION_PROPS: [Prop; 5] = [
+    Prop::TransitionProperty,
+    Prop::TransitionDuration,
+    Prop::TransitionTimingFunction,
+    Prop::TransitionDelay,
+    Prop::TransitionBehavior,
+];
+
+/// The `<step-position>` of `steps()`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum StepPosition {
+    JumpStart,
+    JumpEnd,
+    JumpNone,
+    JumpBoth,
+}
+
+/// An `<easing-function>`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TimingFunction {
+    Linear,
+    /// `cubic-bezier(x1, y1, x2, y2)`; the keywords `ease`, `ease-in`, ... are stored as this.
+    CubicBezier(f32, f32, f32, f32),
+    /// `steps(n, position)`; `step-start` and `step-end` too.
+    Steps(u32, StepPosition),
+    /// `linear(...)`: (input, output) points with ascending inputs.
+    Points(Arc<[(f32, f32)]>),
+}
+
+impl TimingFunction {
+    pub const EASE: TimingFunction = TimingFunction::CubicBezier(0.25, 0.1, 0.25, 1.0);
+
+    /// The output progress for the input progress `x` (`0..=1`).
+    pub fn apply(&self, x: f32) -> f32 {
+        match self {
+            TimingFunction::Linear => x,
+            TimingFunction::CubicBezier(x1, y1, x2, y2) => cubic_bezier(*x1, *y1, *x2, *y2, x),
+            TimingFunction::Steps(n, pos) => steps(*n, *pos, x),
+            TimingFunction::Points(points) => linear_points(points, x),
+        }
+    }
+}
+
+fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
+    if x <= 0.0 || x >= 1.0 {
+        return x.clamp(0.0, 1.0);
+    }
+    let (x1, y1, x2, y2) = (x1 as f64, y1 as f64, x2 as f64, y2 as f64);
+    let bez = |t: f64, a: f64, b: f64| {
+        let mt = 1.0 - t;
+        3.0 * mt * mt * t * a + 3.0 * mt * t * t * b + t * t * t
+    };
+    let target = x as f64;
+    // Bisection on t: x(t) is monotonic because x1, x2 are in 0..=1.
+    let (mut lo, mut hi) = (0.0f64, 1.0f64);
+    let mut t = target;
+    for _ in 0..64 {
+        let v = bez(t, x1, x2);
+        if (v - target).abs() < 1e-9 {
+            break;
+        }
+        if v < target {
+            lo = t;
+        } else {
+            hi = t;
+        }
+        t = (lo + hi) / 2.0;
+    }
+    bez(t, y1, y2) as f32
+}
+
+fn steps(n: u32, pos: StepPosition, x: f32) -> f32 {
+    let n = n.max(1) as f32;
+    let x = x.clamp(0.0, 1.0);
+    let mut step = (x * n).floor();
+    if matches!(pos, StepPosition::JumpStart | StepPosition::JumpBoth) {
+        step += 1.0;
+    }
+    let jumps = match pos {
+        StepPosition::JumpStart | StepPosition::JumpEnd => n,
+        StepPosition::JumpNone => n - 1.0,
+        StepPosition::JumpBoth => n + 1.0,
+    };
+    if x >= 1.0 {
+        // At the end the output is 1 (the last step's top).
+        return 1.0;
+    }
+    if jumps <= 0.0 {
+        return 0.0;
+    }
+    (step / jumps).clamp(0.0, 1.0)
+}
+
+fn linear_points(points: &[(f32, f32)], x: f32) -> f32 {
+    let Some(first) = points.first() else {
+        return x;
+    };
+    let last = points[points.len() - 1];
+    if x <= first.0 {
+        return first.1;
+    }
+    if x >= last.0 {
+        return last.1;
+    }
+    for w in points.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if x >= a.0 && x <= b.0 {
+            if b.0 <= a.0 {
+                return b.1;
+            }
+            return a.1 + (b.1 - a.1) * (x - a.0) / (b.0 - a.0);
+        }
+    }
+    last.1
+}
+
+/// One item of `transition-property`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TransitionTarget {
+    All,
+    None,
+    /// A longhand, or the longhands of a shorthand, with the name as written (lower case).
+    Props(Arc<str>, Arc<[PropId]>),
+    /// A name this engine does not know: it keeps its place in the list.
+    Unknown(Arc<str>),
+}
+
+/// A longhand, opaque outside this crate.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct PropId(pub(crate) Prop);
+
+impl PropId {
+    /// The CSS name, for the animatable longhands (see [`ANIMATABLE`]); `""` for others.
+    pub fn name(self) -> &'static str {
+        prop_name(self.0)
+    }
+}
+
+/// The specified value of one `transition-*` longhand.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TransitionValue {
+    Property(Vec<TransitionTarget>),
+    /// Durations or delays, in seconds.
+    Times(Vec<f32>),
+    Timing(Vec<TimingFunction>),
+    /// `allow-discrete` (true) or `normal`.
+    Behavior(Vec<bool>),
+}
+
+/// The computed `transition-*` longhands of an element. The lists other than `property` repeat
+/// to its length (CSS Transitions 1 §2).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TransitionStyle {
+    pub property: Vec<TransitionTarget>,
+    pub duration: Vec<f32>,
+    pub timing: Vec<TimingFunction>,
+    pub delay: Vec<f32>,
+    pub allow_discrete: Vec<bool>,
+}
+
+impl Default for TransitionStyle {
+    fn default() -> Self {
+        TransitionStyle {
+            property: vec![TransitionTarget::All],
+            duration: vec![0.0],
+            timing: vec![TimingFunction::EASE],
+            delay: vec![0.0],
+            allow_discrete: vec![false],
+        }
+    }
+}
+
+impl TransitionStyle {
+    pub(crate) fn longhand(&self, i: usize) -> TransitionValue {
+        match i {
+            0 => TransitionValue::Property(self.property.clone()),
+            1 => TransitionValue::Times(self.duration.clone()),
+            2 => TransitionValue::Timing(self.timing.clone()),
+            3 => TransitionValue::Times(self.delay.clone()),
+            _ => TransitionValue::Behavior(self.allow_discrete.clone()),
+        }
+    }
+
+    pub(crate) fn set(&mut self, i: usize, v: &TransitionValue) {
+        match (i, v) {
+            (0, TransitionValue::Property(p)) => self.property = p.clone(),
+            (1, TransitionValue::Times(t)) => self.duration = t.clone(),
+            (2, TransitionValue::Timing(t)) => self.timing = t.clone(),
+            (3, TransitionValue::Times(t)) => self.delay = t.clone(),
+            (4, TransitionValue::Behavior(b)) => self.allow_discrete = b.clone(),
+            _ => {}
+        }
+    }
+
+    /// The parameters that apply to `p`: the last matching item of `transition-property` (CSS
+    /// Transitions 1 §2.1). `None` when no item names it.
+    pub(crate) fn params(&self, p: Prop) -> Option<Params> {
+        let i = self.property.iter().rposition(|t| match t {
+            TransitionTarget::All => true,
+            TransitionTarget::Props(_, ps) => ps.iter().any(|x| x.0 == p),
+            _ => false,
+        })?;
+        let pick = |v: &[f32]| v.get(i % v.len().max(1)).copied().unwrap_or(0.0);
+        Some(Params {
+            duration: pick(&self.duration).max(0.0),
+            delay: pick(&self.delay),
+            timing: self
+                .timing
+                .get(i % self.timing.len().max(1))
+                .cloned()
+                .unwrap_or(TimingFunction::EASE),
+            allow_discrete: self
+                .allow_discrete
+                .get(i % self.allow_discrete.len().max(1))
+                .copied()
+                .unwrap_or(false),
+        })
+    }
+
+    /// The animatable properties some item names.
+    fn tracked(&self, out: &mut Vec<Prop>) {
+        if self.property.iter().any(|t| *t == TransitionTarget::All) {
+            out.extend_from_slice(&ANIMATABLE);
+            return;
+        }
+        for t in &self.property {
+            if let TransitionTarget::Props(_, ps) = t {
+                for p in ps.iter() {
+                    if ANIMATABLE.contains(&p.0) && !out.contains(&p.0) {
+                        out.push(p.0);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The parameters of one property's transition.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Params {
+    duration: f32,
+    delay: f32,
+    timing: TimingFunction,
+    allow_discrete: bool,
+}
+
+// ---- serialization ----
+
+fn list<T>(v: &[T], f: impl Fn(&T) -> String) -> String {
+    v.iter().map(f).collect::<Vec<_>>().join(", ")
+}
+
+fn time(t: f32) -> String {
+    format!("{}s", crate::computed_value::number(f64::from(t)))
+}
+
+impl TimingFunction {
+    /// The serialization `getComputedStyle` reports.
+    pub fn to_css(&self) -> String {
+        let n = |v: f32| crate::computed_value::number(f64::from(v));
+        match self {
+            TimingFunction::Linear => "linear".into(),
+            TimingFunction::CubicBezier(a, b, c, d) => match (*a, *b, *c, *d) {
+                (0.25, 0.1, 0.25, 1.0) => "ease".into(),
+                (0.42, 0.0, 1.0, 1.0) => "ease-in".into(),
+                (0.0, 0.0, 0.58, 1.0) => "ease-out".into(),
+                (0.42, 0.0, 0.58, 1.0) => "ease-in-out".into(),
+                _ => format!("cubic-bezier({}, {}, {}, {})", n(*a), n(*b), n(*c), n(*d)),
+            },
+            TimingFunction::Steps(k, StepPosition::JumpEnd) => format!("steps({k})"),
+            TimingFunction::Steps(k, p) => format!(
+                "steps({k}, {})",
+                match p {
+                    StepPosition::JumpStart => "jump-start",
+                    StepPosition::JumpNone => "jump-none",
+                    StepPosition::JumpBoth => "jump-both",
+                    StepPosition::JumpEnd => "jump-end",
+                }
+            ),
+            TimingFunction::Points(p) => format!(
+                "linear({})",
+                list(p, |(i, o)| format!("{} {}%", n(*o), n(*i * 100.0)))
+            ),
+        }
+    }
+}
+
+/// The resolved values of the `transition-*` longhands, for `getComputedStyle`.
+pub(crate) fn serialize(s: &ComputedStyle, longhand: usize) -> String {
+    let d = TransitionStyle::default();
+    let t = s.transition.as_deref().unwrap_or(&d);
+    match longhand {
+        0 => list(&t.property, |p| match p {
+            TransitionTarget::All => "all".into(),
+            TransitionTarget::None => "none".into(),
+            TransitionTarget::Props(n, _) | TransitionTarget::Unknown(n) => n.to_string(),
+        }),
+        1 => list(&t.duration, |v| time(*v)),
+        2 => list(&t.timing, TimingFunction::to_css),
+        3 => list(&t.delay, |v| time(*v)),
+        _ => list(&t.allow_discrete, |b| {
+            if *b { "allow-discrete" } else { "normal" }.into()
+        }),
+    }
+}
+
+// ---- parsing ----
+
+/// Splits a value into its top-level components: whitespace separates them, a function with its
+/// arguments is one.
+fn components(toks: &[Token]) -> Vec<&[Token]> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < toks.len() {
+        if matches!(toks[i], Token::Whitespace) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        if matches!(toks[i], Token::Function(_) | Token::LParen) {
+            let mut depth = 0usize;
+            while i < toks.len() {
+                match toks[i] {
+                    Token::Function(_) | Token::LParen => depth += 1,
+                    Token::RParen => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+        }
+        i += 1;
+        out.push(&toks[start..i.min(toks.len())]);
+    }
+    out
+}
+
+fn args(toks: &[Token]) -> Vec<&[Token]> {
+    // `toks` is `Function(..) ... RParen`.
+    let inner = &toks[1..toks.len().saturating_sub(1)];
+    crate::gradient::split_commas(inner)
+        .into_iter()
+        .map(|a| {
+            let s = a
+                .iter()
+                .position(|t| !matches!(t, Token::Whitespace))
+                .unwrap_or(a.len());
+            let e = a
+                .iter()
+                .rposition(|t| !matches!(t, Token::Whitespace))
+                .map_or(s, |e| e + 1);
+            &a[s..e.max(s)]
+        })
+        .collect()
+}
+
+fn number(toks: &[Token]) -> Option<f32> {
+    match toks {
+        [Token::Number { value, .. }] if value.is_finite() => Some(*value as f32),
+        _ => None,
+    }
+}
+
+fn parse_time(c: &[Token]) -> Option<f32> {
+    match c {
+        [Token::Dimension { value, unit, .. }] if value.is_finite() => {
+            let v = match unit.to_ascii_lowercase().as_str() {
+                "s" => *value,
+                "ms" => *value / 1000.0,
+                _ => return None,
+            };
+            Some((v as f32).clamp(-MAX_TIME_S, MAX_TIME_S))
+        }
+        _ => None,
+    }
+}
+
+fn ident_of(c: &[Token]) -> Option<String> {
+    match c {
+        [Token::Ident(s)] => Some(s.to_ascii_lowercase()),
+        _ => None,
+    }
+}
+
+/// An `<easing-function>` component.
+pub(crate) fn parse_timing(c: &[Token]) -> Option<TimingFunction> {
+    if let Some(k) = ident_of(c) {
+        return Some(match k.as_str() {
+            "linear" => TimingFunction::Linear,
+            "ease" => TimingFunction::EASE,
+            "ease-in" => TimingFunction::CubicBezier(0.42, 0.0, 1.0, 1.0),
+            "ease-out" => TimingFunction::CubicBezier(0.0, 0.0, 0.58, 1.0),
+            "ease-in-out" => TimingFunction::CubicBezier(0.42, 0.0, 0.58, 1.0),
+            "step-start" => TimingFunction::Steps(1, StepPosition::JumpStart),
+            "step-end" => TimingFunction::Steps(1, StepPosition::JumpEnd),
+            _ => return None,
+        });
+    }
+    let Some(Token::Function(name)) = c.first() else {
+        return None;
+    };
+    if !matches!(c.last(), Some(Token::RParen)) || c.len() < 2 {
+        return None;
+    }
+    let a = args(c);
+    match name.to_ascii_lowercase().as_str() {
+        "cubic-bezier" => {
+            if a.len() != 4 {
+                return None;
+            }
+            let v: Vec<f32> = a.iter().map(|t| number(t)).collect::<Option<_>>()?;
+            if !(0.0..=1.0).contains(&v[0]) || !(0.0..=1.0).contains(&v[2]) {
+                return None;
+            }
+            Some(TimingFunction::CubicBezier(v[0], v[1], v[2], v[3]))
+        }
+        "steps" => {
+            let n = match a.first()? {
+                [
+                    Token::Number {
+                        value,
+                        is_int: true,
+                    },
+                ] if *value >= 1.0 => (*value).min(1e6) as u32,
+                _ => return None,
+            };
+            let pos = match a.len() {
+                1 => StepPosition::JumpEnd,
+                2 => match ident_of(a[1])?.as_str() {
+                    "jump-start" | "start" => StepPosition::JumpStart,
+                    "jump-end" | "end" => StepPosition::JumpEnd,
+                    "jump-none" => StepPosition::JumpNone,
+                    "jump-both" => StepPosition::JumpBoth,
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            if pos == StepPosition::JumpNone && n < 2 {
+                return None;
+            }
+            Some(TimingFunction::Steps(n, pos))
+        }
+        "linear" => parse_linear(&a),
+        _ => None,
+    }
+}
+
+/// `linear(<number> <percentage>{0,2}, ...)` (CSS Easing 2 §3.1), with the missing inputs
+/// filled in as the specification says.
+fn parse_linear(a: &[&[Token]]) -> Option<TimingFunction> {
+    if a.len() > MAX_TRANSITION_LIST {
+        return None;
+    }
+    let mut pts: Vec<(Option<f32>, f32)> = Vec::new();
+    for item in a {
+        let parts = components(item);
+        let mut out = None;
+        let mut ins = Vec::new();
+        for p in parts {
+            match p {
+                [Token::Number { value, .. }] if out.is_none() && value.is_finite() => {
+                    out = Some(*value as f32)
+                }
+                [Token::Percentage(v)] if ins.len() < 2 && v.is_finite() => {
+                    ins.push(*v as f32 / 100.0)
+                }
+                _ => return None,
+            }
+        }
+        let out = out?;
+        if ins.is_empty() {
+            pts.push((None, out));
+        }
+        for i in ins {
+            pts.push((Some(i), out));
+        }
+    }
+    if pts.len() < 2 {
+        return None;
+    }
+    let n = pts.len();
+    if pts[0].0.is_none() {
+        pts[0].0 = Some(0.0);
+    }
+    if pts[n - 1].0.is_none() {
+        pts[n - 1].0 =
+            Some(1.0f32.max(pts[..n - 1].iter().filter_map(|p| p.0).fold(0.0, f32::max)));
+    }
+    // Inputs never decrease.
+    let mut max = f32::MIN;
+    for p in pts.iter_mut() {
+        if let Some(i) = p.0 {
+            max = max.max(i);
+            p.0 = Some(max);
+        }
+    }
+    // Runs of missing inputs are spaced evenly between their neighbours.
+    let mut i = 0;
+    while i < n {
+        if pts[i].0.is_some() {
+            i += 1;
+            continue;
+        }
+        let start = i - 1;
+        let mut end = i;
+        while pts[end].0.is_none() {
+            end += 1;
+        }
+        let (a0, b0) = (pts[start].0.unwrap_or(0.0), pts[end].0.unwrap_or(1.0));
+        for (k, j) in (start + 1..end).enumerate() {
+            pts[j].0 = Some(a0 + (b0 - a0) * (k + 1) as f32 / (end - start) as f32);
+        }
+        i = end;
+    }
+    let points: Vec<(f32, f32)> = pts
+        .into_iter()
+        .map(|(i, o)| (i.unwrap_or(0.0), o))
+        .collect();
+    Some(TimingFunction::Points(points.into()))
+}
+
+fn parse_target(name: &str) -> Option<TransitionTarget> {
+    Some(match name {
+        "all" => TransitionTarget::All,
+        "none" => TransitionTarget::None,
+        "initial" | "inherit" | "unset" | "default" | "revert" | "revert-layer" => return None,
+        n => match longhands_of(n) {
+            Some(ps) => TransitionTarget::Props(n.into(), ps.into_iter().map(PropId).collect()),
+            None => TransitionTarget::Unknown(n.into()),
+        },
+    })
+}
+
+/// Parses a `transition-*` longhand or the `transition` shorthand into longhand values.
+pub(crate) fn parse(name: &str, toks: &[Token]) -> Option<Vec<(Prop, TransitionValue)>> {
+    let items = crate::gradient::split_commas(toks);
+    if items.len() > MAX_TRANSITION_LIST {
+        return None;
+    }
+    let comps: Vec<Vec<&[Token]>> = items.iter().map(|i| components(i)).collect();
+    if comps.iter().any(|c| c.is_empty()) {
+        return None;
+    }
+    fn single<'t>(c: &[&'t [Token]]) -> Option<&'t [Token]> {
+        if c.len() == 1 { Some(c[0]) } else { None }
+    }
+    let v = match name {
+        "transition-property" => {
+            let mut out = Vec::new();
+            for c in &comps {
+                let t = parse_target(&ident_of(single(c)?)?)?;
+                if t == TransitionTarget::None && comps.len() > 1 {
+                    return None;
+                }
+                out.push(t);
+            }
+            vec![(Prop::TransitionProperty, TransitionValue::Property(out))]
+        }
+        "transition-duration" | "transition-delay" => {
+            let mut out = Vec::new();
+            for c in &comps {
+                let t = parse_time(single(c)?)?;
+                if name == "transition-duration" && t < 0.0 {
+                    return None;
+                }
+                out.push(t);
+            }
+            let p = if name == "transition-duration" {
+                Prop::TransitionDuration
+            } else {
+                Prop::TransitionDelay
+            };
+            vec![(p, TransitionValue::Times(out))]
+        }
+        "transition-timing-function" => {
+            let out = comps
+                .iter()
+                .map(|c| parse_timing(single(c)?))
+                .collect::<Option<Vec<_>>>()?;
+            vec![(Prop::TransitionTimingFunction, TransitionValue::Timing(out))]
+        }
+        "transition-behavior" => {
+            let out = comps
+                .iter()
+                .map(|c| match ident_of(single(c)?)?.as_str() {
+                    "allow-discrete" => Some(true),
+                    "normal" => Some(false),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()?;
+            vec![(Prop::TransitionBehavior, TransitionValue::Behavior(out))]
+        }
+        "transition" => {
+            let mut s = TransitionStyle {
+                property: Vec::new(),
+                duration: Vec::new(),
+                timing: Vec::new(),
+                delay: Vec::new(),
+                allow_discrete: Vec::new(),
+            };
+            for c in &comps {
+                let (mut prop, mut dur, mut delay, mut timing, mut beh) =
+                    (None, None, None, None, None);
+                for part in c {
+                    if let Some(t) = parse_time(part) {
+                        if dur.is_none() {
+                            if t < 0.0 {
+                                return None;
+                            }
+                            dur = Some(t);
+                        } else if delay.is_none() {
+                            delay = Some(t);
+                        } else {
+                            return None;
+                        }
+                    } else if let Some(f) = parse_timing(part).filter(|_| timing.is_none()) {
+                        timing = Some(f);
+                    } else if let Some(k) = ident_of(part) {
+                        match k.as_str() {
+                            "allow-discrete" | "normal" if beh.is_none() => {
+                                beh = Some(k == "allow-discrete")
+                            }
+                            _ if prop.is_none() => prop = Some(parse_target(&k)?),
+                            _ => return None,
+                        }
+                    } else {
+                        return None;
+                    }
+                }
+                if prop == Some(TransitionTarget::None) && comps.len() > 1 {
+                    return None;
+                }
+                s.property.push(prop.unwrap_or(TransitionTarget::All));
+                s.duration.push(dur.unwrap_or(0.0));
+                s.delay.push(delay.unwrap_or(0.0));
+                s.timing.push(timing.unwrap_or(TimingFunction::EASE));
+                s.allow_discrete.push(beh.unwrap_or(false));
+            }
+            (0..5)
+                .map(|i| (TRANSITION_PROPS[i], s.longhand(i)))
+                .collect()
+        }
+        _ => return None,
+    };
+    Some(v)
+}
+
+// ---- values ----
+
+/// The properties that interpolate (see the module documentation).
+pub const ANIMATABLE_COUNT: usize = 41;
+pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
+    Prop::Color,
+    Prop::BackgroundColor,
+    Prop::BorderTopColor,
+    Prop::BorderRightColor,
+    Prop::BorderBottomColor,
+    Prop::BorderLeftColor,
+    Prop::OutlineColor,
+    Prop::TextDecorationColor,
+    Prop::Opacity,
+    Prop::Width,
+    Prop::Height,
+    Prop::MinWidth,
+    Prop::MinHeight,
+    Prop::MaxWidth,
+    Prop::MaxHeight,
+    Prop::MarginTop,
+    Prop::MarginRight,
+    Prop::MarginBottom,
+    Prop::MarginLeft,
+    Prop::PaddingTop,
+    Prop::PaddingRight,
+    Prop::PaddingBottom,
+    Prop::PaddingLeft,
+    Prop::Top,
+    Prop::Right,
+    Prop::Bottom,
+    Prop::Left,
+    Prop::BorderTopWidth,
+    Prop::BorderRightWidth,
+    Prop::BorderBottomWidth,
+    Prop::BorderLeftWidth,
+    Prop::OutlineWidth,
+    Prop::OutlineOffset,
+    Prop::LetterSpacing,
+    Prop::WordSpacing,
+    Prop::TextIndent,
+    Prop::FlexGrow,
+    Prop::FlexShrink,
+    Prop::Order,
+    Prop::ZIndex,
+    Prop::Visibility,
+];
+// `transform` and `box-shadow` are animatable too; kept out of the array above so the array's
+// length stays a simple constant to check.
+const ANIMATABLE_LISTS: [Prop; 2] = [Prop::Transform, Prop::BoxShadow];
+
+fn is_animatable(p: Prop) -> bool {
+    ANIMATABLE.contains(&p) || ANIMATABLE_LISTS.contains(&p)
+}
+
+fn prop_name(p: Prop) -> &'static str {
+    match p {
+        Prop::Color => "color",
+        Prop::BackgroundColor => "background-color",
+        Prop::BorderTopColor => "border-top-color",
+        Prop::BorderRightColor => "border-right-color",
+        Prop::BorderBottomColor => "border-bottom-color",
+        Prop::BorderLeftColor => "border-left-color",
+        Prop::OutlineColor => "outline-color",
+        Prop::TextDecorationColor => "text-decoration-color",
+        Prop::Opacity => "opacity",
+        Prop::Width => "width",
+        Prop::Height => "height",
+        Prop::MinWidth => "min-width",
+        Prop::MinHeight => "min-height",
+        Prop::MaxWidth => "max-width",
+        Prop::MaxHeight => "max-height",
+        Prop::MarginTop => "margin-top",
+        Prop::MarginRight => "margin-right",
+        Prop::MarginBottom => "margin-bottom",
+        Prop::MarginLeft => "margin-left",
+        Prop::PaddingTop => "padding-top",
+        Prop::PaddingRight => "padding-right",
+        Prop::PaddingBottom => "padding-bottom",
+        Prop::PaddingLeft => "padding-left",
+        Prop::Top => "top",
+        Prop::Right => "right",
+        Prop::Bottom => "bottom",
+        Prop::Left => "left",
+        Prop::BorderTopWidth => "border-top-width",
+        Prop::BorderRightWidth => "border-right-width",
+        Prop::BorderBottomWidth => "border-bottom-width",
+        Prop::BorderLeftWidth => "border-left-width",
+        Prop::OutlineWidth => "outline-width",
+        Prop::OutlineOffset => "outline-offset",
+        Prop::LetterSpacing => "letter-spacing",
+        Prop::WordSpacing => "word-spacing",
+        Prop::TextIndent => "text-indent",
+        Prop::FlexGrow => "flex-grow",
+        Prop::FlexShrink => "flex-shrink",
+        Prop::Order => "order",
+        Prop::ZIndex => "z-index",
+        Prop::Visibility => "visibility",
+        Prop::Transform => "transform",
+        Prop::BoxShadow => "box-shadow",
+        _ => "",
+    }
+}
+
+/// A computed value of an animatable property.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AnimValue {
+    Color(Color),
+    /// px, or a plain number.
+    Number(f32),
+    Integer(i32),
+    ZIndex(Option<i32>),
+    Lpa(LengthPercentageAuto),
+    Lp(LengthPercentage),
+    Visibility(Visibility),
+    Transform(Vec<TransformFunction>),
+    Shadows(Vec<BoxShadow>),
+}
+
+fn lpa_side(e: &crate::Edges<LengthPercentageAuto>, i: usize) -> &LengthPercentageAuto {
+    [&e.top, &e.right, &e.bottom, &e.left][i]
+}
+
+fn side_index(p: Prop) -> usize {
+    match p {
+        Prop::MarginTop
+        | Prop::PaddingTop
+        | Prop::Top
+        | Prop::BorderTopWidth
+        | Prop::BorderTopColor => 0,
+        Prop::MarginRight
+        | Prop::PaddingRight
+        | Prop::Right
+        | Prop::BorderRightWidth
+        | Prop::BorderRightColor => 1,
+        Prop::MarginBottom
+        | Prop::PaddingBottom
+        | Prop::Bottom
+        | Prop::BorderBottomWidth
+        | Prop::BorderBottomColor => 2,
+        _ => 3,
+    }
+}
+
+fn edge_mut<T>(e: &mut crate::Edges<T>, i: usize) -> &mut T {
+    match i {
+        0 => &mut e.top,
+        1 => &mut e.right,
+        2 => &mut e.bottom,
+        _ => &mut e.left,
+    }
+}
+
+fn edge<T: Clone>(e: &crate::Edges<T>, i: usize) -> T {
+    match i {
+        0 => e.top.clone(),
+        1 => e.right.clone(),
+        2 => e.bottom.clone(),
+        _ => e.left.clone(),
+    }
+}
+
+/// The value of `p` in `s`, `None` for a property that does not animate.
+pub(crate) fn read(s: &ComputedStyle, p: Prop) -> Option<AnimValue> {
+    use AnimValue as V;
+    let i = side_index(p);
+    Some(match p {
+        Prop::Color => V::Color(s.color),
+        Prop::BackgroundColor => V::Color(s.background_color),
+        Prop::BorderTopColor
+        | Prop::BorderRightColor
+        | Prop::BorderBottomColor
+        | Prop::BorderLeftColor => V::Color(edge(&s.border_color, i)),
+        Prop::OutlineColor => V::Color(s.outline_color),
+        Prop::TextDecorationColor => V::Color(s.text_decoration_color),
+        Prop::Opacity => V::Number(s.opacity),
+        Prop::Width => V::Lpa(s.width.clone()),
+        Prop::Height => V::Lpa(s.height.clone()),
+        Prop::MinWidth => V::Lpa(s.min_width.clone()),
+        Prop::MinHeight => V::Lpa(s.min_height.clone()),
+        Prop::MaxWidth => V::Lpa(s.max_width.clone()),
+        Prop::MaxHeight => V::Lpa(s.max_height.clone()),
+        Prop::MarginTop | Prop::MarginRight | Prop::MarginBottom | Prop::MarginLeft => {
+            V::Lpa(lpa_side(&s.margin, i).clone())
+        }
+        Prop::PaddingTop | Prop::PaddingRight | Prop::PaddingBottom | Prop::PaddingLeft => {
+            V::Lp(edge(&s.padding, i))
+        }
+        Prop::Top | Prop::Right | Prop::Bottom | Prop::Left => {
+            V::Lpa(lpa_side(&s.inset, i).clone())
+        }
+        Prop::BorderTopWidth
+        | Prop::BorderRightWidth
+        | Prop::BorderBottomWidth
+        | Prop::BorderLeftWidth => V::Number(edge(&s.border_width, i)),
+        Prop::OutlineWidth => V::Number(s.outline_width),
+        Prop::OutlineOffset => V::Number(s.outline_offset),
+        Prop::LetterSpacing => V::Number(s.letter_spacing),
+        Prop::WordSpacing => V::Number(s.word_spacing),
+        Prop::TextIndent => V::Lp(s.text_indent.clone()),
+        Prop::FlexGrow => V::Number(s.flex_grow),
+        Prop::FlexShrink => V::Number(s.flex_shrink),
+        Prop::Order => V::Integer(s.order),
+        Prop::ZIndex => V::ZIndex(s.z_index),
+        Prop::Visibility => V::Visibility(s.visibility),
+        Prop::Transform => V::Transform(s.transform.clone()),
+        Prop::BoxShadow => V::Shadows(
+            s.box_shadow
+                .iter()
+                .map(|b| BoxShadow {
+                    color: Some(b.color.unwrap_or(s.color)),
+                    ..b.clone()
+                })
+                .collect(),
+        ),
+        _ => return None,
+    })
+}
+
+fn non_negative(v: f32) -> f32 {
+    if v.is_finite() { v.max(0.0) } else { 0.0 }
+}
+
+fn lpa_non_negative(v: &LengthPercentageAuto) -> LengthPercentageAuto {
+    match v {
+        LengthPercentageAuto::Px(x) => LengthPercentageAuto::Px(non_negative(*x)),
+        LengthPercentageAuto::Percent(x) => LengthPercentageAuto::Percent(non_negative(*x)),
+        o => o.clone(),
+    }
+}
+
+/// Writes `v` as the value of `p` in `s` (a value of another type is ignored).
+pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
+    use AnimValue as V;
+    let i = side_index(p);
+    match (p, v) {
+        (Prop::Color, V::Color(c)) => s.color = *c,
+        (Prop::BackgroundColor, V::Color(c)) => s.background_color = *c,
+        (
+            Prop::BorderTopColor
+            | Prop::BorderRightColor
+            | Prop::BorderBottomColor
+            | Prop::BorderLeftColor,
+            V::Color(c),
+        ) => *edge_mut(&mut s.border_color, i) = *c,
+        (Prop::OutlineColor, V::Color(c)) => s.outline_color = *c,
+        (Prop::TextDecorationColor, V::Color(c)) => s.text_decoration_color = *c,
+        (Prop::Opacity, V::Number(n)) => s.opacity = n.clamp(0.0, 1.0),
+        (Prop::Width, V::Lpa(l)) => s.width = lpa_non_negative(l),
+        (Prop::Height, V::Lpa(l)) => s.height = lpa_non_negative(l),
+        (Prop::MinWidth, V::Lpa(l)) => s.min_width = lpa_non_negative(l),
+        (Prop::MinHeight, V::Lpa(l)) => s.min_height = lpa_non_negative(l),
+        (Prop::MaxWidth, V::Lpa(l)) => s.max_width = lpa_non_negative(l),
+        (Prop::MaxHeight, V::Lpa(l)) => s.max_height = lpa_non_negative(l),
+        (
+            Prop::MarginTop | Prop::MarginRight | Prop::MarginBottom | Prop::MarginLeft,
+            V::Lpa(l),
+        ) => *edge_mut(&mut s.margin, i) = l.clone(),
+        (
+            Prop::PaddingTop | Prop::PaddingRight | Prop::PaddingBottom | Prop::PaddingLeft,
+            V::Lp(l),
+        ) => {
+            *edge_mut(&mut s.padding, i) = match l {
+                LengthPercentage::Px(x) => LengthPercentage::Px(non_negative(*x)),
+                LengthPercentage::Percent(x) => LengthPercentage::Percent(non_negative(*x)),
+                o => o.clone(),
+            }
+        }
+        (Prop::Top | Prop::Right | Prop::Bottom | Prop::Left, V::Lpa(l)) => {
+            *edge_mut(&mut s.inset, i) = l.clone()
+        }
+        (
+            Prop::BorderTopWidth
+            | Prop::BorderRightWidth
+            | Prop::BorderBottomWidth
+            | Prop::BorderLeftWidth,
+            V::Number(n),
+        ) => *edge_mut(&mut s.border_width, i) = non_negative(*n),
+        (Prop::OutlineWidth, V::Number(n)) => s.outline_width = non_negative(*n),
+        (Prop::OutlineOffset, V::Number(n)) => s.outline_offset = *n,
+        (Prop::LetterSpacing, V::Number(n)) => s.letter_spacing = *n,
+        (Prop::WordSpacing, V::Number(n)) => s.word_spacing = *n,
+        (Prop::TextIndent, V::Lp(l)) => s.text_indent = l.clone(),
+        (Prop::FlexGrow, V::Number(n)) => s.flex_grow = non_negative(*n),
+        (Prop::FlexShrink, V::Number(n)) => s.flex_shrink = non_negative(*n),
+        (Prop::Order, V::Integer(n)) => s.order = *n,
+        (Prop::ZIndex, V::ZIndex(z)) => s.z_index = *z,
+        (Prop::Visibility, V::Visibility(v)) => s.visibility = *v,
+        (Prop::Transform, V::Transform(t)) => s.transform = t.clone(),
+        (Prop::BoxShadow, V::Shadows(b)) => {
+            s.box_shadow = b
+                .iter()
+                .map(|b| BoxShadow {
+                    blur: non_negative(b.blur),
+                    ..b.clone()
+                })
+                .collect()
+        }
+        _ => {}
+    }
+}
+
+fn lerp(a: f32, b: f32, p: f32) -> f32 {
+    a + (b - a) * p
+}
+
+/// Interpolates colours in sRGB premultiplied by alpha (CSS Color 4 §12.3 for legacy colours).
+pub fn interpolate_color(a: Color, b: Color, p: f32) -> Color {
+    let (aa, ba) = (a.a as f32 / 255.0, b.a as f32 / 255.0);
+    let alpha = lerp(aa, ba, p).clamp(0.0, 1.0);
+    let ch = |x: u8, y: u8| {
+        if alpha <= 0.0 {
+            return 0u8;
+        }
+        let v = lerp(x as f32 * aa, y as f32 * ba, p) / alpha;
+        v.round().clamp(0.0, 255.0) as u8
+    };
+    Color {
+        r: ch(a.r, b.r),
+        g: ch(a.g, b.g),
+        b: ch(a.b, b.b),
+        a: (alpha * 255.0).round().clamp(0.0, 255.0) as u8,
+    }
+}
+
+/// `px + percent`, for a length, a percentage or a `calc()` without functions.
+fn linear_of_lp(l: &LengthPercentage) -> Option<(Linear, bool)> {
+    match l {
+        LengthPercentage::Px(x) => Some((
+            Linear {
+                px: *x,
+                percent: 0.0,
+            },
+            false,
+        )),
+        LengthPercentage::Percent(x) => Some((
+            Linear {
+                px: 0.0,
+                percent: *x,
+            },
+            true,
+        )),
+        LengthPercentage::Calc(c) => plain_calc(c),
+    }
+}
+
+fn linear_of_lpa(l: &LengthPercentageAuto) -> Option<(Linear, bool)> {
+    match l {
+        LengthPercentageAuto::Px(x) => Some((
+            Linear {
+                px: *x,
+                percent: 0.0,
+            },
+            false,
+        )),
+        LengthPercentageAuto::Percent(x) => Some((
+            Linear {
+                px: 0.0,
+                percent: *x,
+            },
+            true,
+        )),
+        LengthPercentageAuto::Calc(c) => plain_calc(c),
+        LengthPercentageAuto::Auto => None,
+    }
+}
+
+fn plain_calc(c: &Calc) -> Option<(Linear, bool)> {
+    (c.lo == [None, None] && c.hi == [None, None] && c.nl.is_none()).then_some((c.value, true))
+}
+
+fn calc_of(l: Linear) -> Calc {
+    Calc {
+        value: l,
+        lo: [None, None],
+        hi: [None, None],
+        nl: None,
+    }
+}
+
+/// Interpolated lengths: px if both are px, a percentage if both are percentages, else a
+/// `calc()` of both.
+fn lerp_linear(a: (Linear, bool), b: (Linear, bool), p: f32) -> (Linear, u8) {
+    let v = Linear {
+        px: lerp(a.0.px, b.0.px, p),
+        percent: lerp(a.0.percent, b.0.percent, p),
+    };
+    let pure_px = !a.1 && !b.1;
+    let pure_pct = a.1 && b.1 && a.0.px == 0.0 && b.0.px == 0.0;
+    (
+        v,
+        if pure_px {
+            0
+        } else if pure_pct {
+            1
+        } else {
+            2
+        },
+    )
+}
+
+/// The value `p` of the way from `a` to `b`, `None` when the two cannot be interpolated.
+pub fn interpolate(a: &AnimValue, b: &AnimValue, p: f32) -> Option<AnimValue> {
+    use AnimValue as V;
+    Some(match (a, b) {
+        (V::Color(x), V::Color(y)) => V::Color(interpolate_color(*x, *y, p)),
+        (V::Number(x), V::Number(y)) => V::Number(lerp(*x, *y, p)),
+        (V::Integer(x), V::Integer(y)) => V::Integer(lerp(*x as f32, *y as f32, p).round() as i32),
+        (V::ZIndex(Some(x)), V::ZIndex(Some(y))) => {
+            V::ZIndex(Some(lerp(*x as f32, *y as f32, p).round() as i32))
+        }
+        (V::Lpa(x), V::Lpa(y)) => {
+            let (v, kind) = lerp_linear(linear_of_lpa(x)?, linear_of_lpa(y)?, p);
+            V::Lpa(match kind {
+                0 => LengthPercentageAuto::Px(v.px),
+                1 => LengthPercentageAuto::Percent(v.percent),
+                _ => LengthPercentageAuto::calc(calc_of(v)),
+            })
+        }
+        (V::Lp(x), V::Lp(y)) => {
+            let (v, kind) = lerp_linear(linear_of_lp(x)?, linear_of_lp(y)?, p);
+            V::Lp(match kind {
+                0 => LengthPercentage::Px(v.px),
+                1 => LengthPercentage::Percent(v.percent),
+                _ => LengthPercentage::calc(calc_of(v)),
+            })
+        }
+        (V::Visibility(x), V::Visibility(y)) => {
+            // CSS Values 4 / Web Animations: `visible` wins strictly between the ends.
+            if *x != Visibility::Visible && *y != Visibility::Visible {
+                return None;
+            }
+            V::Visibility(if p <= 0.0 {
+                *x
+            } else if p >= 1.0 {
+                *y
+            } else {
+                Visibility::Visible
+            })
+        }
+        (V::Transform(x), V::Transform(y)) => V::Transform(interpolate_transform(x, y, p)?),
+        (V::Shadows(x), V::Shadows(y)) => V::Shadows(interpolate_shadows(x, y, p)?),
+        _ => return None,
+    })
+}
+
+fn identity_like(f: &TransformFunction) -> TransformFunction {
+    match f {
+        TransformFunction::Matrix(_) => TransformFunction::Matrix([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+        TransformFunction::Translate(..) => {
+            TransformFunction::Translate(LengthPercentage::Px(0.0), LengthPercentage::Px(0.0))
+        }
+        TransformFunction::Scale(..) => TransformFunction::Scale(1.0, 1.0),
+        TransformFunction::Rotate(_) => TransformFunction::Rotate(0.0),
+        TransformFunction::Skew(..) => TransformFunction::Skew(0.0, 0.0),
+    }
+}
+
+fn lerp_lp(a: &LengthPercentage, b: &LengthPercentage, p: f32) -> Option<LengthPercentage> {
+    match interpolate(&AnimValue::Lp(a.clone()), &AnimValue::Lp(b.clone()), p)? {
+        AnimValue::Lp(l) => Some(l),
+        _ => None,
+    }
+}
+
+/// CSS Transforms 1 §9: matching lists interpolate per function; otherwise both lists become
+/// 2D matrices that are decomposed, interpolated and recomposed (only when neither list has a
+/// percentage, which needs the box).
+fn interpolate_transform(
+    a: &[TransformFunction],
+    b: &[TransformFunction],
+    p: f32,
+) -> Option<Vec<TransformFunction>> {
+    use TransformFunction as F;
+    let (a, b): (Vec<F>, Vec<F>) = if a.is_empty() && !b.is_empty() {
+        (b.iter().map(identity_like).collect(), b.to_vec())
+    } else if b.is_empty() && !a.is_empty() {
+        (a.to_vec(), a.iter().map(identity_like).collect())
+    } else {
+        (a.to_vec(), b.to_vec())
+    };
+    let matching = a.len() == b.len()
+        && a.iter()
+            .zip(&b)
+            .all(|(x, y)| std::mem::discriminant(x) == std::mem::discriminant(y));
+    if matching {
+        let mut out = Vec::with_capacity(a.len());
+        for (x, y) in a.iter().zip(&b) {
+            out.push(match (x, y) {
+                (F::Translate(x1, y1), F::Translate(x2, y2)) => {
+                    F::Translate(lerp_lp(x1, x2, p)?, lerp_lp(y1, y2, p)?)
+                }
+                (F::Scale(x1, y1), F::Scale(x2, y2)) => {
+                    F::Scale(lerp(*x1, *x2, p), lerp(*y1, *y2, p))
+                }
+                (F::Rotate(r1), F::Rotate(r2)) => F::Rotate(lerp(*r1, *r2, p)),
+                (F::Skew(x1, y1), F::Skew(x2, y2)) => F::Skew(lerp(*x1, *x2, p), lerp(*y1, *y2, p)),
+                (F::Matrix(m1), F::Matrix(m2)) => F::Matrix(interpolate_matrix(*m1, *m2, p)?),
+                _ => return None,
+            });
+        }
+        return Some(out);
+    }
+    let (m1, m2) = (to_matrix(&a)?, to_matrix(&b)?);
+    Some(vec![F::Matrix(interpolate_matrix(m1, m2, p)?)])
+}
+
+fn mul(m: [f32; 6], n: [f32; 6]) -> [f32; 6] {
+    [
+        m[0] * n[0] + m[2] * n[1],
+        m[1] * n[0] + m[3] * n[1],
+        m[0] * n[2] + m[2] * n[3],
+        m[1] * n[2] + m[3] * n[3],
+        m[0] * n[4] + m[2] * n[5] + m[4],
+        m[1] * n[4] + m[3] * n[5] + m[5],
+    ]
+}
+
+/// The matrix of a list without percentages.
+fn to_matrix(list: &[TransformFunction]) -> Option<[f32; 6]> {
+    use TransformFunction as F;
+    let mut m = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    for f in list {
+        let n = match f {
+            F::Matrix(n) => *n,
+            F::Translate(LengthPercentage::Px(x), LengthPercentage::Px(y)) => {
+                [1.0, 0.0, 0.0, 1.0, *x, *y]
+            }
+            F::Translate(..) => return None,
+            F::Scale(x, y) => [*x, 0.0, 0.0, *y, 0.0, 0.0],
+            F::Rotate(d) => {
+                let (s, c) = d.to_radians().sin_cos();
+                [c, s, -s, c, 0.0, 0.0]
+            }
+            F::Skew(x, y) => [
+                1.0,
+                y.to_radians().tan(),
+                x.to_radians().tan(),
+                1.0,
+                0.0,
+                0.0,
+            ],
+        };
+        m = mul(m, n);
+    }
+    Some(m)
+}
+
+/// `[a b c d e f]` as translate, rotation (radians), scale x / y and shear: M = T·R·K·S with
+/// K = [[1, k], [0, 1]].
+fn decompose(m: [f32; 6]) -> Option<[f32; 6]> {
+    let sx = (m[0] * m[0] + m[1] * m[1]).sqrt();
+    if sx.is_nan() || sx <= 1e-12 {
+        return None;
+    }
+    let angle = m[1].atan2(m[0]);
+    let (s, c) = angle.sin_cos();
+    let det = m[0] * m[3] - m[1] * m[2];
+    let sy = det / sx;
+    // v · u_hat = k * sy
+    let k = if sy.abs() > 1e-12 {
+        (m[2] * c + m[3] * s) / sy
+    } else {
+        return None;
+    };
+    Some([m[4], m[5], angle, sx, sy, k])
+}
+
+fn recompose(d: [f32; 6]) -> [f32; 6] {
+    let [tx, ty, angle, sx, sy, k] = d;
+    let (s, c) = angle.sin_cos();
+    [
+        sx * c,
+        sx * s,
+        c * k * sy - s * sy,
+        s * k * sy + c * sy,
+        tx,
+        ty,
+    ]
+}
+
+fn interpolate_matrix(a: [f32; 6], b: [f32; 6], p: f32) -> Option<[f32; 6]> {
+    let (mut x, y) = (decompose(a)?, decompose(b)?);
+    // The shorter way round.
+    let pi = std::f32::consts::PI;
+    if x[2] - y[2] > pi {
+        x[2] -= 2.0 * pi;
+    } else if y[2] - x[2] > pi {
+        x[2] += 2.0 * pi;
+    }
+    let mut d = [0.0; 6];
+    for ((o, a), b) in d.iter_mut().zip(x).zip(y) {
+        *o = lerp(a, b, p);
+    }
+    Some(recompose(d))
+}
+
+fn interpolate_shadows(a: &[BoxShadow], b: &[BoxShadow], p: f32) -> Option<Vec<BoxShadow>> {
+    let n = a.len().max(b.len());
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let pad = |other: &BoxShadow| BoxShadow {
+            offset_x: 0.0,
+            offset_y: 0.0,
+            blur: 0.0,
+            spread: 0.0,
+            color: Some(Color::TRANSPARENT),
+            inset: other.inset,
+        };
+        let (x, y) = match (a.get(i), b.get(i)) {
+            (Some(x), Some(y)) => (x.clone(), y.clone()),
+            (Some(x), None) => (x.clone(), pad(x)),
+            (None, Some(y)) => (pad(y), y.clone()),
+            (None, None) => return None,
+        };
+        if x.inset != y.inset {
+            return None;
+        }
+        let c = |s: &BoxShadow| s.color.unwrap_or(Color::TRANSPARENT);
+        out.push(BoxShadow {
+            offset_x: lerp(x.offset_x, y.offset_x, p),
+            offset_y: lerp(x.offset_y, y.offset_y, p),
+            blur: lerp(x.blur, y.blur, p).max(0.0),
+            spread: lerp(x.spread, y.spread, p),
+            color: Some(interpolate_color(c(&x), c(&y), p)),
+            inset: x.inset,
+        });
+    }
+    Some(out)
+}
+
+// ---- running transitions ----
+
+/// The animated values of the elements with running transitions, for the cascade.
+#[derive(Clone, Debug, Default)]
+pub struct Overrides {
+    map: HashMap<NodeId, Vec<(Prop, AnimValue)>>,
+}
+
+impl Overrides {
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+    pub(crate) fn get(&self, el: NodeId) -> Option<&[(Prop, AnimValue)]> {
+        self.map.get(&el).map(|v| v.as_slice())
+    }
+}
+
+/// What a transition event reports.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TransitionEventKind {
+    Run,
+    Start,
+    End,
+    Cancel,
+}
+
+impl TransitionEventKind {
+    /// The DOM event type.
+    pub fn event_type(self) -> &'static str {
+        match self {
+            TransitionEventKind::Run => "transitionrun",
+            TransitionEventKind::Start => "transitionstart",
+            TransitionEventKind::End => "transitionend",
+            TransitionEventKind::Cancel => "transitioncancel",
+        }
+    }
+}
+
+/// One queued transition event (`TransitionEvent`; `pseudoElement` is always empty).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TransitionEvent {
+    pub node: NodeId,
+    pub kind: TransitionEventKind,
+    pub property: &'static str,
+    /// Seconds.
+    pub elapsed: f32,
+}
+
+#[derive(Clone, Debug)]
+struct Run {
+    prop: Prop,
+    from: AnimValue,
+    to: AnimValue,
+    reversing_start: AnimValue,
+    factor: f32,
+    /// The time of the style change that started it; `None` until the next [`Transitions::tick`]
+    /// when it was started outside a frame.
+    start: Option<Instant>,
+    delay: f32,
+    duration: f32,
+    timing: TimingFunction,
+    /// Not interpolable: flips half way (`allow-discrete`).
+    discrete: bool,
+    current: AnimValue,
+    run_sent: bool,
+    start_sent: bool,
+}
+
+impl Run {
+    fn elapsed(&self, now: Instant) -> f32 {
+        match self.start {
+            Some(s) => now.saturating_duration_since(s).as_secs_f32() - self.delay,
+            None => -self.delay.max(0.0) - f32::MIN_POSITIVE,
+        }
+    }
+
+    /// The output progress at `now` (before the delay: 0, the start value).
+    fn output(&self, now: Option<Instant>) -> f32 {
+        let e = now.map_or(-1.0, |n| self.elapsed(n));
+        if e < 0.0 {
+            return 0.0;
+        }
+        let x = if self.duration > 0.0 {
+            (e / self.duration).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        self.timing.apply(x)
+    }
+
+    fn value(&self, now: Option<Instant>) -> AnimValue {
+        let p = self.output(now);
+        if self.discrete {
+            return if p < 0.5 {
+                self.from.clone()
+            } else {
+                self.to.clone()
+            };
+        }
+        interpolate(&self.from, &self.to, p).unwrap_or_else(|| self.to.clone())
+    }
+
+    fn cancel_elapsed(&self, now: Option<Instant>) -> f32 {
+        now.map_or(0.0, |n| self.elapsed(n))
+            .clamp(0.0, self.duration)
+    }
+}
+
+#[derive(Default, Debug)]
+struct Rec {
+    /// The after-change values of the tracked properties, as of the last style change.
+    after: Vec<(Prop, AnimValue)>,
+    running: Vec<Run>,
+}
+
+/// The running transitions of one document (see the module documentation).
+#[derive(Default, Debug)]
+pub struct Transitions {
+    records: HashMap<NodeId, Rec>,
+    overrides: Overrides,
+    running: usize,
+    events: Vec<TransitionEvent>,
+}
+
+impl Transitions {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The current animated values, for the cascade.
+    pub fn overrides(&self) -> &Overrides {
+        &self.overrides
+    }
+
+    /// Running transitions (started and not finished or cancelled).
+    pub fn running(&self) -> usize {
+        self.running
+    }
+
+    /// Takes the queued events, in order.
+    pub fn take_events(&mut self) -> Vec<TransitionEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// Whether events wait for [`Transitions::take_events`].
+    pub fn has_events(&self) -> bool {
+        !self.events.is_empty()
+    }
+
+    /// Whether [`Transitions::after_style`] has anything to do for `styles`.
+    pub fn needs_scan(&self, styles: &StyledDocument) -> bool {
+        styles.has_transitions() || !self.records.is_empty()
+    }
+
+    fn refresh_override(&mut self, el: NodeId) {
+        match self.records.get(&el) {
+            Some(r) if !r.running.is_empty() => {
+                self.overrides.map.insert(
+                    el,
+                    r.running
+                        .iter()
+                        .map(|t| (t.prop, t.current.clone()))
+                        .collect(),
+                );
+            }
+            _ => {
+                self.overrides.map.remove(&el);
+            }
+        }
+    }
+
+    /// Compares the after-change styles in `styles` with the last ones and starts, reverses or
+    /// cancels transitions (CSS Transitions 1 §3). `now` is the time of the style change, `None`
+    /// outside a frame (the transitions then start at the next [`Transitions::tick`]). Returns
+    /// the elements whose animated values changed.
+    pub fn after_style(
+        &mut self,
+        doc: &Document,
+        styles: &StyledDocument,
+        now: Option<Instant>,
+    ) -> Vec<NodeId> {
+        let mut changed = Vec::new();
+        if !self.needs_scan(styles) {
+            return changed;
+        }
+        let mut seen: HashSet<NodeId> = HashSet::new();
+        let mut tracked = Vec::new();
+        let with_style = styles.has_transitions();
+        for el in doc.descendants(doc.root()) {
+            if doc.element(el).is_none() {
+                continue;
+            }
+            let has_rec = self.records.contains_key(&el);
+            let Some(style) = styles.get(el) else {
+                continue;
+            };
+            let ts = if with_style {
+                style.transition.as_deref()
+            } else {
+                None
+            };
+            if ts.is_none() && !has_rec {
+                continue;
+            }
+            if style.display == Display::None {
+                continue;
+            }
+            seen.insert(el);
+            tracked.clear();
+            if let Some(ts) = ts {
+                ts.tracked(&mut tracked);
+                for p in ANIMATABLE_LISTS {
+                    if ts.params(p).is_some() {
+                        tracked.push(p);
+                    }
+                }
+            }
+            let base = |p: Prop| styles.anim_base(el, p).cloned().or_else(|| read(style, p));
+            let rec = self.records.entry(el).or_default();
+            let mut new_after = Vec::with_capacity(tracked.len());
+            let mut touched = false;
+            for &p in &tracked {
+                let Some(after) = base(p) else { continue };
+                let old_after = rec.after.iter().find(|(q, _)| *q == p).map(|(_, v)| v);
+                let params = ts.and_then(|t| t.params(p));
+                let ri = rec.running.iter().position(|r| r.prop == p);
+                let old_after_differs = old_after.is_some_and(|o| *o != after);
+                match ri {
+                    None => {
+                        if let (true, Some(before), Some(params)) =
+                            (old_after_differs, old_after, params.as_ref())
+                            && let Some(run) = new_run(p, before, &after, params, now)
+                            && rec.running.len() < MAX_RUNNING_PER_ELEMENT
+                            && self.running < MAX_RUNNING_PER_DOCUMENT
+                        {
+                            rec.running.push(run);
+                            self.running += 1;
+                            touched = true;
+                        }
+                    }
+                    Some(i) if rec.running[i].to != after => {
+                        let old = rec.running.remove(i);
+                        self.running -= 1;
+                        touched = true;
+                        self.events.push(TransitionEvent {
+                            node: el,
+                            kind: TransitionEventKind::Cancel,
+                            property: prop_name(p),
+                            elapsed: old.cancel_elapsed(now),
+                        });
+                        let current = old.current.clone();
+                        if current == after {
+                            new_after.push((p, after));
+                            continue;
+                        }
+                        let Some(params) = params.as_ref() else {
+                            new_after.push((p, after));
+                            continue;
+                        };
+                        let run = if old.reversing_start == after {
+                            // Reversing (§3.1 step 4.3): shortened by how far the old one got.
+                            let factor = (old.output(now) * old.factor + 1.0 - old.factor)
+                                .abs()
+                                .clamp(0.0, 1.0);
+                            let mut adj = params.clone();
+                            adj.duration *= factor;
+                            if adj.delay < 0.0 {
+                                adj.delay *= factor;
+                            }
+                            new_run(p, &current, &after, &adj, now).map(|mut r| {
+                                r.factor = factor;
+                                r.reversing_start = old.to.clone();
+                                r
+                            })
+                        } else {
+                            new_run(p, &current, &after, params, now)
+                        };
+                        if let Some(run) = run
+                            && self.running < MAX_RUNNING_PER_DOCUMENT
+                        {
+                            rec.running.push(run);
+                            self.running += 1;
+                        }
+                    }
+                    Some(_) => {}
+                }
+                new_after.push((p, after));
+            }
+            // Transitions of properties no longer listed are cancelled.
+            let before = rec.running.len();
+            let events = &mut self.events;
+            rec.running.retain(|r| {
+                let keep = tracked.contains(&r.prop);
+                if !keep {
+                    events.push(TransitionEvent {
+                        node: el,
+                        kind: TransitionEventKind::Cancel,
+                        property: prop_name(r.prop),
+                        elapsed: r.cancel_elapsed(now),
+                    });
+                }
+                keep
+            });
+            self.running -= before - rec.running.len();
+            touched |= before != rec.running.len();
+            rec.after = new_after;
+            if touched {
+                changed.push(el);
+            }
+        }
+        // Elements that left the tree, lost their transition style or are `display: none`.
+        let gone: Vec<NodeId> = self
+            .records
+            .keys()
+            .filter(|k| !seen.contains(k))
+            .copied()
+            .collect();
+        for el in gone {
+            if let Some(rec) = self.records.remove(&el) {
+                self.running -= rec.running.len();
+                if !rec.running.is_empty() {
+                    if doc.contains(el) {
+                        for r in &rec.running {
+                            self.events.push(TransitionEvent {
+                                node: el,
+                                kind: TransitionEventKind::Cancel,
+                                property: prop_name(r.prop),
+                                elapsed: r.cancel_elapsed(now),
+                            });
+                        }
+                    }
+                    changed.push(el);
+                }
+            }
+        }
+        // Records without running transitions and without a transition style are dropped.
+        self.records.retain(|el, r| {
+            !r.running.is_empty() || styles.get(*el).is_some_and(|s| s.transition.is_some())
+        });
+        for &el in &changed {
+            if let (Some(r), Some(_)) = (self.records.get_mut(&el), now) {
+                for run in &mut r.running {
+                    run.current = run.value(now);
+                }
+            }
+            self.refresh_override(el);
+        }
+        changed
+    }
+
+    /// Advances the running transitions to `now`: queues their events, drops the finished ones
+    /// and updates the animated values. Returns the elements whose values changed.
+    pub fn tick(&mut self, now: Instant) -> Vec<NodeId> {
+        let mut changed = Vec::new();
+        let mut finished = 0;
+        for (&el, rec) in self.records.iter_mut() {
+            if rec.running.is_empty() {
+                continue;
+            }
+            let mut touched = false;
+            let events = &mut self.events;
+            rec.running.retain_mut(|r| {
+                if r.start.is_none() {
+                    r.start = Some(now);
+                }
+                let name = prop_name(r.prop);
+                let at_start = (-r.delay).max(0.0).min(r.duration);
+                if !r.run_sent {
+                    r.run_sent = true;
+                    events.push(TransitionEvent {
+                        node: el,
+                        kind: TransitionEventKind::Run,
+                        property: name,
+                        elapsed: at_start,
+                    });
+                }
+                let e = r.elapsed(now);
+                if e >= 0.0 && !r.start_sent {
+                    r.start_sent = true;
+                    events.push(TransitionEvent {
+                        node: el,
+                        kind: TransitionEventKind::Start,
+                        property: name,
+                        elapsed: at_start,
+                    });
+                }
+                if e >= r.duration {
+                    events.push(TransitionEvent {
+                        node: el,
+                        kind: TransitionEventKind::End,
+                        property: name,
+                        elapsed: r.duration,
+                    });
+                    touched = true;
+                    finished += 1;
+                    return false;
+                }
+                let v = r.value(Some(now));
+                if v != r.current {
+                    r.current = v;
+                    touched = true;
+                }
+                true
+            });
+            if touched {
+                changed.push(el);
+            }
+        }
+        self.running -= finished;
+        // Elements in a deterministic order (events within an element keep their order).
+        changed.sort_by_key(|n| n.index());
+        for &el in &changed {
+            self.refresh_override(el);
+        }
+        changed
+    }
+
+    /// When the next frame is wanted: `now` plus `frame` while transitions run, `None` otherwise.
+    pub fn next_wakeup(&self, now: Instant, frame: std::time::Duration) -> Option<Instant> {
+        (self.running > 0).then(|| now + frame)
+    }
+}
+
+fn new_run(
+    p: Prop,
+    before: &AnimValue,
+    after: &AnimValue,
+    params: &Params,
+    now: Option<Instant>,
+) -> Option<Run> {
+    if params.duration.max(0.0) + params.delay <= 0.0 || !is_animatable(p) {
+        return None;
+    }
+    let interpolable = interpolate(before, after, 0.5).is_some();
+    if !interpolable && !params.allow_discrete {
+        return None;
+    }
+    let mut run = Run {
+        prop: p,
+        from: before.clone(),
+        to: after.clone(),
+        reversing_start: before.clone(),
+        factor: 1.0,
+        start: now,
+        delay: params.delay,
+        duration: params.duration,
+        timing: params.timing.clone(),
+        discrete: !interpolable,
+        current: before.clone(),
+        run_sent: false,
+        start_sent: false,
+    };
+    run.current = run.value(now);
+    Some(run)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tokenizer::tokenize;
+    use lode_dom::{Document, NodeId};
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-3
+    }
+
+    #[test]
+    fn timing_functions() {
+        assert!(close(TimingFunction::Linear.apply(0.3), 0.3));
+        let ease = TimingFunction::EASE;
+        assert!(close(ease.apply(0.0), 0.0));
+        assert!(close(ease.apply(1.0), 1.0));
+        // ease(0.5) is about 0.8024.
+        assert!(
+            (ease.apply(0.5) - 0.8024).abs() < 1e-3,
+            "{}",
+            ease.apply(0.5)
+        );
+        let ease_in = TimingFunction::CubicBezier(0.42, 0.0, 1.0, 1.0);
+        assert!(
+            (ease_in.apply(0.5) - 0.3153).abs() < 1e-3,
+            "{}",
+            ease_in.apply(0.5)
+        );
+        let s = TimingFunction::Steps(4, StepPosition::JumpEnd);
+        assert_eq!(s.apply(0.0), 0.0);
+        assert_eq!(s.apply(0.26), 0.25);
+        assert_eq!(s.apply(0.99), 0.75);
+        assert_eq!(s.apply(1.0), 1.0);
+        let s = TimingFunction::Steps(4, StepPosition::JumpStart);
+        assert_eq!(s.apply(0.0), 0.25);
+        assert_eq!(s.apply(0.8), 1.0);
+        let s = TimingFunction::Steps(2, StepPosition::JumpNone);
+        assert_eq!(s.apply(0.4), 0.0);
+        assert_eq!(s.apply(0.6), 1.0);
+        let s = TimingFunction::Steps(3, StepPosition::JumpBoth);
+        assert_eq!(s.apply(0.0), 0.25);
+        assert_eq!(s.apply(0.5), 0.5);
+    }
+
+    #[test]
+    fn parses_linear_easing() {
+        let t = parse_timing(&components(&tokenize("linear(0, 0.25 75%, 1)"))[0]).unwrap();
+        assert!(close(t.apply(0.75), 0.25));
+        assert!(close(t.apply(0.375), 0.125));
+        assert!(close(t.apply(0.875), 0.625));
+        let t = parse_timing(&components(&tokenize("linear(0, 0.5, 1)"))[0]).unwrap();
+        assert!(close(t.apply(0.25), 0.25));
+    }
+
+    #[test]
+    fn parses_the_shorthand() {
+        let v = parse(
+            "transition",
+            &tokenize("opacity 1s ease-in 200ms, margin 2s steps(2, jump-both) allow-discrete"),
+        )
+        .unwrap();
+        assert_eq!(v.len(), 5);
+        let mut s = TransitionStyle::default();
+        for (i, (_, x)) in v.iter().enumerate() {
+            s.set(i, x);
+        }
+        assert_eq!(s.duration, vec![1.0, 2.0]);
+        assert!(close(s.delay[0], 0.2));
+        assert_eq!(s.allow_discrete, vec![false, true]);
+        assert_eq!(
+            s.timing[1],
+            TimingFunction::Steps(2, StepPosition::JumpBoth)
+        );
+        let m = s.params(Prop::MarginLeft).unwrap();
+        assert_eq!(m.duration, 2.0);
+        assert!(s.params(Prop::Width).is_none());
+        assert!(parse("transition", &tokenize("1s 2s 3s")).is_none());
+        assert!(parse("transition", &tokenize("none 1s, opacity 1s")).is_none());
+        assert!(parse("transition-duration", &tokenize("-1s")).is_none());
+        assert!(
+            parse(
+                "transition-timing-function",
+                &tokenize("cubic-bezier(2, 0, 0, 1)")
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn colours_interpolate_premultiplied() {
+        let red = Color {
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let clear_blue = Color {
+            r: 0,
+            g: 0,
+            b: 255,
+            a: 0,
+        };
+        // Premultiplied: a transparent end contributes no colour, so the hue stays red.
+        let c = interpolate_color(red, clear_blue, 0.5);
+        assert_eq!((c.r, c.g, c.b, c.a), (255, 0, 0, 128));
+        let blue = Color {
+            r: 0,
+            g: 0,
+            b: 255,
+            a: 255,
+        };
+        let c = interpolate_color(red, blue, 0.5);
+        assert_eq!((c.r, c.g, c.b, c.a), (128, 0, 128, 255));
+    }
+
+    #[test]
+    fn lengths_interpolate() {
+        let a = AnimValue::Lpa(LengthPercentageAuto::Px(10.0));
+        let b = AnimValue::Lpa(LengthPercentageAuto::Percent(50.0));
+        match interpolate(&a, &b, 0.5).unwrap() {
+            AnimValue::Lpa(LengthPercentageAuto::Calc(c)) => {
+                assert_eq!(
+                    c.value,
+                    Linear {
+                        px: 5.0,
+                        percent: 25.0
+                    }
+                )
+            }
+            v => panic!("{v:?}"),
+        }
+        let auto = AnimValue::Lpa(LengthPercentageAuto::Auto);
+        assert!(interpolate(&a, &auto, 0.5).is_none());
+        let c = AnimValue::Lpa(LengthPercentageAuto::Px(30.0));
+        assert_eq!(
+            interpolate(&a, &c, 0.25),
+            Some(AnimValue::Lpa(LengthPercentageAuto::Px(15.0)))
+        );
+    }
+
+    #[test]
+    fn visibility_and_integers() {
+        let v = AnimValue::Visibility(Visibility::Visible);
+        let h = AnimValue::Visibility(Visibility::Hidden);
+        assert_eq!(interpolate(&v, &h, 0.9), Some(v.clone()));
+        assert_eq!(interpolate(&v, &h, 1.0), Some(h.clone()));
+        assert_eq!(interpolate(&h, &v, 0.0), Some(h.clone()));
+        assert_eq!(interpolate(&h, &v, 0.1), Some(v.clone()));
+        assert_eq!(
+            interpolate(&AnimValue::Integer(1), &AnimValue::Integer(4), 0.5),
+            Some(AnimValue::Integer(3))
+        );
+        assert!(interpolate(&AnimValue::ZIndex(None), &AnimValue::ZIndex(Some(3)), 0.5).is_none());
+    }
+
+    #[test]
+    fn transforms_interpolate() {
+        use TransformFunction as F;
+        let a = vec![F::Rotate(0.0)];
+        let b = vec![F::Rotate(90.0)];
+        assert_eq!(
+            interpolate_transform(&a, &b, 0.5),
+            Some(vec![F::Rotate(45.0)])
+        );
+        // `none` to a list interpolates from the identity functions.
+        let s = vec![F::Scale(3.0, 3.0)];
+        assert_eq!(
+            interpolate_transform(&[], &s, 0.5),
+            Some(vec![F::Scale(2.0, 2.0)])
+        );
+        // Mismatched lists go through matrices; the ends are exact.
+        let a = vec![F::Rotate(30.0), F::Scale(2.0, 1.0)];
+        let b = vec![F::Translate(
+            LengthPercentage::Px(10.0),
+            LengthPercentage::Px(0.0),
+        )];
+        let ma = to_matrix(&a).unwrap();
+        let F::Matrix(m0) = interpolate_transform(&a, &b, 0.0).unwrap()[0] else {
+            panic!()
+        };
+        assert!(
+            m0.iter().zip(ma).all(|(a, b)| close(*a, b)),
+            "{m0:?} {ma:?}"
+        );
+        let skewed = [1.0, 0.2, 0.7, 1.3, 4.0, 5.0];
+        let r = recompose(decompose(skewed).unwrap());
+        assert!(r.iter().zip(skewed).all(|(a, b)| close(*a, b)), "{r:?}");
+        // Percentages cannot become a matrix.
+        let pct = vec![F::Translate(
+            LengthPercentage::Percent(50.0),
+            LengthPercentage::Px(0.0),
+        )];
+        assert!(interpolate_transform(&a, &pct, 0.5).is_none());
+    }
+
+    fn sheet_doc() -> (Document, Vec<NodeId>) {
+        use lode_dom::Attribute;
+        let mut d = Document::new();
+        let root = d.root();
+        let mut add = |d: &mut Document, parent: NodeId, name: &str, class: &str| {
+            let n = d.create_element(name, vec![Attribute::new("class", class)]);
+            d.append_child(parent, n).unwrap();
+            n
+        };
+        let html = add(&mut d, root, "html", "");
+        let body = add(&mut d, html, "body", "");
+        let mut out = Vec::new();
+        // Four siblings with the same inputs, each with a child: they would all share.
+        for _ in 0..4 {
+            let p = add(&mut d, body, "div", "a");
+            let c = add(&mut d, p, "span", "b");
+            out.push(p);
+            out.push(c);
+        }
+        (d, out)
+    }
+
+    /// An element with animated values never takes or gives a shared result, and its children
+    /// (which inherit the animated colour) never share with the children of a twin without it.
+    #[test]
+    fn animated_elements_do_not_share_styles() {
+        let (doc, els) = sheet_doc();
+        let sheet = crate::parse_stylesheet(
+            ".a { color: rgb(0, 0, 0); width: 10px; transition: all 1s }",
+            crate::Origin::Author,
+        );
+        let vp = crate::Viewport {
+            width: 800.0,
+            height: 600.0,
+            device_pixel_ratio: 1.0,
+        };
+        let red = Color {
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        for animated in [0usize, 1, 3] {
+            let mut ov = Overrides::default();
+            ov.map.insert(
+                els[animated * 2],
+                vec![
+                    (Prop::Color, AnimValue::Color(red)),
+                    (Prop::Width, AnimValue::Lpa(LengthPercentageAuto::Px(50.0))),
+                ],
+            );
+            let styles = crate::compute_styles_animated(
+                &doc,
+                &[crate::user_agent_stylesheet(), &sheet],
+                vp,
+                &crate::ContainerSizes::default(),
+                &crate::NoFontMetrics,
+                &ov,
+            );
+            assert!(styles.has_transitions());
+            for i in 0..4 {
+                let (p, c) = (els[i * 2], els[i * 2 + 1]);
+                let want = if i == animated { red } else { Color::BLACK };
+                assert_eq!(
+                    styles.get(p).unwrap().color,
+                    want,
+                    "div {i}, animated {animated}"
+                );
+                assert_eq!(
+                    styles.get(c).unwrap().color,
+                    want,
+                    "span {i}, animated {animated}"
+                );
+                let w = if i == animated { 50.0 } else { 10.0 };
+                assert_eq!(styles.get(p).unwrap().width, LengthPercentageAuto::Px(w));
+                // The after-change values are kept for the animated element only.
+                assert_eq!(
+                    styles.anim_base(p, Prop::Color).is_some(),
+                    i == animated,
+                    "div {i}"
+                );
+            }
+            let el = els[animated * 2];
+            assert_eq!(
+                styles.anim_base(el, Prop::Color),
+                Some(&AnimValue::Color(Color::BLACK))
+            );
+        }
+    }
+
+    #[test]
+    fn shadows_pad_with_transparent() {
+        let s = BoxShadow {
+            offset_x: 10.0,
+            offset_y: 10.0,
+            blur: 4.0,
+            spread: 0.0,
+            color: Some(Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255,
+            }),
+            inset: false,
+        };
+        let out = interpolate_shadows(&[s.clone()], &[], 0.5).unwrap();
+        assert_eq!(out[0].offset_x, 5.0);
+        assert_eq!(out[0].color.unwrap().a, 128);
+        let mut inset = s.clone();
+        inset.inset = true;
+        assert!(interpolate_shadows(&[s], &[inset], 0.5).is_none());
+    }
+}

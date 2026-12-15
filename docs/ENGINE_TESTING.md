@@ -126,6 +126,21 @@ Run `cargo test -p lodestone --test script_storage --test script_fetch` for orig
 cookie visibility, asynchronous requests, cancellation, CSP, CORS and preflights. The HTTP
 transport tests in `lode-net` with `http-client` use loopback sockets.
 
+### CSS transitions and time
+
+Transitions are timed only by the `now` given to `View::pump`, never by the clock, so their
+tests are deterministic: they take one `Instant::now()` as an origin and pump at explicit
+offsets (`t0`, `t0 + 250 ms`, `t0 + 500 ms`, ...), never sleeping. A style change made with
+`View::mutate` (or by a script timer) starts its transitions at the `now` of the pump whose
+rendering update sees it. `crates/lodestone/tests/transitions.rs` renders frames at chosen
+times and checks pixels (the colour half way through a 1 s transition, a reversed transition,
+delays and `steps()`, opacity and width), the wakeup of one frame, and with scripting the order
+and details of `transitionrun` / `transitionstart` / `transitionend` / `transitioncancel` and
+the animated value `getComputedStyle` returns. `incremental_layout.rs` checks that every frame of
+a width transition equals a full style and layout with the same animated values (block reuse
+and the block cache stay exact) and that a finished transition leaves exactly the after-change
+style. Timing functions and interpolation have unit tests in `lode-css` (`transition.rs`).
+
 ### Reftests
 
 The engine renders a test page to RGBA and compares it with a committed PNG reference. Reference

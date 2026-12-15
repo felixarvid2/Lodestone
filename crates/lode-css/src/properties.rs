@@ -243,6 +243,11 @@ pub(crate) enum Prop {
     AccentColor,
     CaretColor,
     Appearance,
+    TransitionProperty,
+    TransitionDuration,
+    TransitionTimingFunction,
+    TransitionDelay,
+    TransitionBehavior,
     ColorScheme,
 }
 
@@ -446,6 +451,11 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::AccentColor,
     Prop::CaretColor,
     Prop::Appearance,
+    Prop::TransitionProperty,
+    Prop::TransitionDuration,
+    Prop::TransitionTimingFunction,
+    Prop::TransitionDelay,
+    Prop::TransitionBehavior,
     Prop::ColorScheme,
 ];
 
@@ -675,6 +685,8 @@ fn parse_size_lpa(toks: &[Token], max: bool) -> Option<Value> {
 /// A specified value for one longhand.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Value {
+    /// A `transition-*` longhand or the `transition` shorthand (see `transition.rs`).
+    Transition(crate::transition::TransitionValue),
     Display(Display),
     Color(ColorValue),
     /// `accent-color` / `caret-color`: `None` is `auto`.
@@ -1356,6 +1368,12 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "caret-color" => vec![Prop::CaretColor],
         "appearance" => vec![Prop::Appearance],
         "color-scheme" => vec![Prop::ColorScheme],
+        "transition-property" => vec![Prop::TransitionProperty],
+        "transition-duration" => vec![Prop::TransitionDuration],
+        "transition-timing-function" => vec![Prop::TransitionTimingFunction],
+        "transition-delay" => vec![Prop::TransitionDelay],
+        "transition-behavior" => vec![Prop::TransitionBehavior],
+        "transition" => crate::transition::TRANSITION_PROPS.to_vec(),
         "container-type" => vec![Prop::ContainerType],
         "container-name" => vec![Prop::ContainerName],
         "container" => vec![Prop::ContainerName, Prop::ContainerType],
@@ -5003,6 +5021,16 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::TextOverflow, Value::TextOverflow(v));
+        }
+        "transition-property"
+        | "transition-duration"
+        | "transition-timing-function"
+        | "transition-delay"
+        | "transition-behavior"
+        | "transition" => {
+            for (p, v) in crate::transition::parse(name, toks)? {
+                spec(out, p, Value::Transition(v));
+            }
         }
         "accent-color" | "caret-color" => {
             // `auto` or one colour (`currentcolor` and a relative colour resolve against the

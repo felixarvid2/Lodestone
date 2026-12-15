@@ -1,0 +1,285 @@
+//! CSS transitions (CSS Transitions Level 1) driven through `View::pump(now)` with explicit
+//! instants: no test sleeps or reads the clock for the transitions (the first `Instant::now()`
+//! is only an origin). Script tests run on a thread with a 256 MiB stack.
+
+use std::time::{Duration, Instant};
+
+use lodestone::{AllowAll, Engine, EngineConfig, Frame, Url, View, ViewConfig, ViewEvent};
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+fn big_stack(body: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(body)
+        .expect("spawn the script thread")
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+fn load(html: &str, scripting: bool) -> View {
+    let engine = Engine::new(EngineConfig {
+        scripting,
+        ..Default::default()
+    });
+    let mut v = engine.create_view(
+        ViewConfig {
+            width: 200,
+            height: 200,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    v.load_html(html, Url::parse("https://a.test/").unwrap());
+    v.drain_events();
+    v
+}
+
+fn px(f: &Frame, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * f.width + x) * 4) as usize;
+    [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2], f.rgba[i + 3]]
+}
+
+fn near(a: [u8; 4], b: [u8; 4]) -> bool {
+    a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 2)
+}
+
+fn set_style(v: &mut View, id: &str, style: &str) {
+    v.mutate(|d| {
+        let el = d.element_by_id(id).unwrap();
+        assert!(d.set_attribute(el, "style", style));
+    });
+}
+
+const BOX: &str = "height:50px;transition:background-color 1s linear";
+
+#[test]
+fn a_background_colour_is_half_way_at_half_the_duration() {
+    let mut v = load(
+        &format!("<body style='margin:0'><div id=a style='{BOX};background:rgb(255,0,0)'></div>"),
+        false,
+    );
+    let t0 = Instant::now();
+    assert_eq!(v.pump(t0).next_wakeup, None, "no transition yet");
+    set_style(&mut v, "a", &format!("{BOX};background:rgb(0,0,255)"));
+    let status = v.pump(t0);
+    // A running transition asks for the next frame, one frame later (never `now`).
+    let wake = status.next_wakeup.expect("a frame is wanted");
+    assert!(wake >= t0 + ms(16) && wake <= t0 + ms(17), "{wake:?}");
+    assert!(near(px(&v.render(), 10, 10), [255, 0, 0, 255]));
+    v.pump(t0 + ms(250));
+    assert!(
+        near(px(&v.render(), 10, 10), [191, 0, 64, 255]),
+        "{:?}",
+        px(&v.render(), 10, 10)
+    );
+    v.pump(t0 + ms(500));
+    assert!(
+        near(px(&v.render(), 10, 10), [128, 0, 128, 255]),
+        "{:?}",
+        px(&v.render(), 10, 10)
+    );
+    let status = v.pump(t0 + ms(1000));
+    assert!(near(px(&v.render(), 10, 10), [0, 0, 255, 255]));
+    assert_eq!(status.next_wakeup, None, "finished: no more frames");
+}
+
+#[test]
+fn colours_interpolate_premultiplied_by_alpha() {
+    let mut v = load(
+        &format!(
+            "<body style='margin:0;background:white'><div id=a style='{BOX};background:rgba(255,0,0,1)'></div>"
+        ),
+        false,
+    );
+    let t0 = Instant::now();
+    v.pump(t0);
+    set_style(&mut v, "a", &format!("{BOX};background:rgba(0,0,255,0)"));
+    v.pump(t0);
+    v.pump(t0 + ms(500));
+    // Half-transparent red over white (a transparent end adds no blue).
+    assert!(
+        near(px(&v.render(), 10, 10), [255, 127, 127, 255]),
+        "{:?}",
+        px(&v.render(), 10, 10)
+    );
+}
+
+#[test]
+fn a_reversed_transition_is_shortened() {
+    let style = "height:50px;transition:background-color 1s linear";
+    let mut v = load(
+        &format!("<body style='margin:0'><div id=a style='{style};background:rgb(0,0,0)'></div>"),
+        false,
+    );
+    let t0 = Instant::now();
+    v.pump(t0);
+    set_style(&mut v, "a", &format!("{style};background:rgb(200,0,0)"));
+    v.pump(t0);
+    v.pump(t0 + ms(250));
+    assert!(near(px(&v.render(), 10, 10), [50, 0, 0, 255]));
+    // Back to black a quarter of the way: the reverse takes a quarter of the duration.
+    set_style(&mut v, "a", &format!("{style};background:rgb(0,0,0)"));
+    v.pump(t0 + ms(250));
+    v.pump(t0 + ms(375));
+    assert!(
+        near(px(&v.render(), 10, 10), [25, 0, 0, 255]),
+        "{:?}",
+        px(&v.render(), 10, 10)
+    );
+    let status = v.pump(t0 + ms(500));
+    assert!(near(px(&v.render(), 10, 10), [0, 0, 0, 255]));
+    assert_eq!(status.next_wakeup, None);
+}
+
+#[test]
+fn delays_steps_and_no_transition_without_a_duration() {
+    let style = "height:50px;transition:background-color 1s steps(2) 500ms";
+    let mut v = load(
+        &format!(
+            "<body style='margin:0'><div id=a style='{style};background:rgb(0,0,0)'></div><div id=b style='height:50px;background:rgb(0,0,0)'></div>"
+        ),
+        false,
+    );
+    let t0 = Instant::now();
+    v.pump(t0);
+    set_style(&mut v, "a", &format!("{style};background:rgb(200,0,0)"));
+    set_style(&mut v, "b", "height:50px;background:rgb(0,200,0)");
+    v.pump(t0);
+    let f = v.render();
+    assert!(near(px(&f, 10, 10), [0, 0, 0, 255]));
+    // No `transition`: the new value at once.
+    assert!(near(px(&f, 10, 60), [0, 200, 0, 255]));
+    v.pump(t0 + ms(400));
+    assert!(
+        near(px(&v.render(), 10, 10), [0, 0, 0, 255]),
+        "still in the delay"
+    );
+    v.pump(t0 + ms(1100));
+    assert!(
+        near(px(&v.render(), 10, 10), [100, 0, 0, 255]),
+        "{:?}",
+        px(&v.render(), 10, 10)
+    );
+    v.pump(t0 + ms(1500));
+    assert!(near(px(&v.render(), 10, 10), [200, 0, 0, 255]));
+}
+
+#[test]
+fn opacity_and_width_transition() {
+    let style = "height:50px;background:rgb(0,0,0);transition:opacity 1s linear, width 1s linear";
+    let mut v = load(
+        &format!(
+            "<body style='margin:0;background:white'><div id=a style='{style};width:100px;opacity:1'></div>"
+        ),
+        false,
+    );
+    let t0 = Instant::now();
+    v.pump(t0);
+    set_style(&mut v, "a", &format!("{style};width:200px;opacity:0"));
+    v.pump(t0);
+    v.pump(t0 + ms(500));
+    let f = v.render();
+    assert!(
+        near(px(&f, 10, 10), [127, 127, 127, 255]),
+        "{:?}",
+        px(&f, 10, 10)
+    );
+    // 150px wide half way.
+    assert!(
+        near(px(&f, 145, 10), [127, 127, 127, 255]),
+        "{:?}",
+        px(&f, 145, 10)
+    );
+    assert!(
+        near(px(&f, 155, 10), [255, 255, 255, 255]),
+        "{:?}",
+        px(&f, 155, 10)
+    );
+}
+
+fn console(events: &[ViewEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ViewEvent::Console { message, .. } => Some(message.clone()),
+            ViewEvent::ScriptError { message } => Some(format!("error: {message}")),
+            _ => None,
+        })
+        .collect()
+}
+
+const LISTEN: &str = "var a = document.getElementById('a');\
+    ['transitionrun','transitionstart','transitionend','transitioncancel'].forEach(function (t) {\
+      a.addEventListener(t, function (e) {\
+        console.log(e.type + ' ' + e.propertyName + ' ' + e.elapsedTime + ' [' + e.pseudoElement + ']');\
+      });\
+    });";
+
+#[test]
+fn events_fire_in_order_with_their_details() {
+    big_stack(|| {
+        let mut v = load(
+            &format!(
+                "<div id=a style='opacity:0;transition:opacity 1s linear 200ms'></div>\
+                 <script>{LISTEN}\
+                 setTimeout(function () {{ a.style.opacity = '1'; }}, 100);\
+                 setTimeout(function () {{ console.log('mid ' + getComputedStyle(a).opacity); }}, 750);\
+                 </script>"
+            ),
+            true,
+        );
+        let t0 = Instant::now();
+        let mut log = Vec::new();
+        for t in [0, 100, 116, 350, 700, 800, 1400] {
+            v.pump(t0 + ms(t));
+            log.extend(console(&v.drain_events()));
+        }
+        assert_eq!(
+            log,
+            [
+                "transitionrun opacity 0 []",
+                "transitionstart opacity 0 []",
+                // Started at 100 ms with a 200 ms delay: 0.4 at 700 ms, read at 800 ms before
+                // that frame's update.
+                "mid 0.4",
+                "transitionend opacity 1 []",
+            ]
+        );
+    });
+}
+
+#[test]
+fn a_cancelled_transition_fires_transitioncancel() {
+    big_stack(|| {
+        let mut v = load(
+            &format!(
+                "<div id=a style='opacity:0;transition:opacity 1s linear'></div>\
+                 <script>{LISTEN}\
+                 setTimeout(function () {{ a.style.opacity = '1'; }}, 100);\
+                 setTimeout(function () {{ a.style.setProperty('transition-property', 'none'); }}, 600);\
+                 </script>"
+            ),
+            true,
+        );
+        let t0 = Instant::now();
+        let mut log = Vec::new();
+        for t in [0, 100, 116, 600, 616, 2000] {
+            let status = v.pump(t0 + ms(t));
+            log.extend(console(&v.drain_events()));
+            if t == 2000 {
+                assert_eq!(status.next_wakeup, None);
+            }
+        }
+        assert_eq!(
+            log,
+            [
+                "transitionrun opacity 0 []",
+                "transitionstart opacity 0 []",
+                "transitioncancel opacity 0.5 []",
+            ]
+        );
+    });
+}

@@ -133,6 +133,16 @@ impl DirtySet {
         self.mark(doc, doc.root(), LAYOUT_SELF);
     }
 
+    /// Requests recomputing the style of `node` alone (its animated values changed; see the
+    /// `transitions` module). Its children follow when what they inherit changed.
+    pub(crate) fn restyle_element(&mut self, doc: &Document, node: NodeId) {
+        if !doc.contains(node) {
+            return;
+        }
+        self.mark(doc, node, STYLE_SELF);
+        self.root(node);
+    }
+
     /// Requests restyling and laying out the whole document (the sheets are kept), for a web
     /// font that arrived: `ch` and `ex` resolve against it.
     pub(crate) fn restyle_all(&mut self) {
