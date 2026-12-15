@@ -749,11 +749,12 @@ the active page's origin and uses its current URL, including same-document URL c
 ### Script Fetch
 
 `fetch(urlOrRequest, init)` returns a promise. `Request` accepts a URL or another request,
-method, mode, credentials, headers, an abort signal and a string, `URLSearchParams`
-or `FormData` body. Multipart encoding in the bindings supports text fields. The core
-entry for binary file parts is `lode_js::dom::fetch::encode_form_data` (bounded on the
-encoded size; no JS `Blob`/`File` uses it yet), and the script Fetch host refuses any
-request body over 1 MiB before transport.
+method, mode, credentials, headers, an abort signal and a string, `URLSearchParams`,
+`FormData`, `Blob`, `File`, `ArrayBuffer`, typed array or `DataView` body. Fetch and
+XHR copy the source view's byte range and leave untyped bytes without an inferred MIME type.
+The core entry for multipart text and file parts is `lode_js::dom::fetch::encode_form_data`.
+A plain Blob part has the default filename `blob`. A filename argument overrides the name of
+a Blob or File part. The script Fetch host refuses any body over 1 MiB before transport.
 The supported methods are GET, HEAD, POST, PUT, PATCH and DELETE. Headers are ASCII and
 the host reserves credential and protocol fields. `Headers` accepts records and pairs,
 sorts and combines names for iteration, and makes received headers immutable.
@@ -766,7 +767,7 @@ A worker wakes the view when a result arrives. Each completion runs inside the d
 lease as a bounded task and drains microtasks. `AbortController`, `AbortSignal.abort` and
 `AbortSignal.timeout` support cancellation, the abort event, `reason` and `throwIfAborted`.
 The embedding page must have a web origin. See the [security model](../SECURITY_MODEL.md)
-for limits. Response streams read the buffered body. File parts and service workers remain unsupported.
+for limits. Response streams read the buffered body. Service workers remain unsupported.
 
 `XMLHttpRequest` supports asynchronous text and JSON requests through the same Fetch host.
 It dispatches `readystatechange` and `ProgressEvent` for `loadstart`, `progress`, `load`,

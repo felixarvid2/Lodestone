@@ -5,7 +5,7 @@
     const bind = fn => Function.call.bind(fn);
     const get = bind(WeakMap.prototype.get), set = bind(WeakMap.prototype.set);
     const str = String, lower = bind(String.prototype.toLowerCase), trim = bind(String.prototype.trim);
-    const sort = bind(Array.prototype.sort), copyBuffer = bind(ArrayBuffer.prototype.slice);
+    const sort = bind(Array.prototype.sort);
     // Internal lists (header and form entries) have no prototype and are only read and written
     // by index here, so that no page method, species constructor or index accessor sees them.
     const bare = Object.setPrototypeOf, tuple = (a, b) => {
@@ -43,7 +43,7 @@
         return s;
     };
     function bounded(text, n) {
-        if (text.length > n || encode(text).byteLength > n) throw new Type("Fetch size limit");
+        if (text.length > n || byteCount(encode(text)) > n) throw new Type("Fetch size limit");
         return text;
     }
     function headerName(name) {
@@ -182,24 +182,23 @@
     const customEntries=globalThis.__lodeFormEntries,FileCtor=File;
     const fileName=bind(Object.getOwnPropertyDescriptor(FileCtor.prototype,"name").get);
     const blobSize=bind(Object.getOwnPropertyDescriptor(BlobCtor.prototype,"size").get);
-    function field(v){
-        if(v!==null&&typeof v==="object"){
-            try{fileName(v);return v}catch{}
-            let blob=false;
-            try{blobSize(v);blob=true}catch{}
-            if(blob)throw new Type("Expected a File");
+    function field(v,filename,mustBeBlob){
+        if(blobBytes(v,"isBlob")){
+            const name=filename===undefined?undefined:bounded(str(filename),1048576);
+            return blobBytes(v,"asFile",undefined,name);
         }
+        if(mustBeBlob)throw new Type("Filename requires a Blob");
         return bounded(str(v),1048576);
     }
-    function formEdit(form, name, value, mode) {
+    function formEdit(form, name, value, mode, filename, mustBeBlob=false) {
         const data = required(formData,form);
         name = bounded(str(name),1048576);
-        const pair=mode==="delete"?null:bare([name,field(value)],null);
+        const pair=mode==="delete"?null:bare([name,field(value,filename,mustBeBlob)],null);
         const list=bare([],null),previous=data.list;
         let size=0,placed=false;
         function add(p){
             const v=p[1];
-            size+=p[0].length+(typeof v==="string"?v.length:blobSize(v));
+            size+=p[0].length+(typeof v==="string"?v.length:blobSize(v)+fileName(v).length+blobType(v).length);
             if(list.length>=1024||size>1048576)throw new Type("FormData limit");
             list[list.length]=p;
         }
@@ -246,7 +245,7 @@
             if(token(/^(button|reset|submit|image)$/,t))continue;
             if(t==="file"){
                 const files=c.files;
-                if(!files?.length)formEdit(fd,name,new FileCtor([],"",{__proto__:null,type:"application/octet-stream"}),"append");
+                if(!files?.length)formEdit(fd,name,blobBytes(new AB(0),"fromBytes","application/octet-stream","",0),"append");
                 else for(let j=0;j<files.length;j++)formEdit(fd,name,files[j],"append");
             }else if(c.localName==="select"){
                 const opts=c.selectedOptions;
@@ -275,13 +274,13 @@
                 dispatchForm(form,new FormDataEvent("formdata",{__proto__:null,bubbles:true,formData:this}));
             }finally{endForm(constructing,form)}
         }
-        append(k,v) {
-            if (arguments.length!==2) throw new Type("Only string fields are supported");
-            formEdit(this,k,v,"append");
+        append(k,v,filename=undefined) {
+            if (arguments.length<2) throw new Type("Missing form field");
+            formEdit(this,k,v,"append",filename,arguments.length>2);
         }
-        set(k,v) {
-            if (arguments.length!==2) throw new Type("Only string fields are supported");
-            formEdit(this,k,v,"set");
+        set(k,v,filename=undefined) {
+            if (arguments.length<2) throw new Type("Missing form field");
+            formEdit(this,k,v,"set",filename,arguments.length>2);
         }
         delete(k) {formEdit(this,k,"","delete");}
         get(k) {
@@ -340,14 +339,21 @@
         return headers;
     }
     const AB=ArrayBuffer,isView=AB.isView;
+    const getter=(p,k)=>bind(Object.getOwnPropertyDescriptor(p,k).get);
+    const bufferOf=getter(Object.getPrototypeOf(Bytes.prototype),"buffer");
+    const bufferLength=getter(AB.prototype,"byteLength");
+    function copyBuffer(buffer){
+        const copy=new Bytes(bufferLength(buffer));
+        setBytes(copy,new Bytes(buffer));
+        return bufferOf(copy);
+    }
     function upload(item,h){
-        if(item instanceof BlobCtor){
-            const parts=blobBytes(item),buffer=parts[1],type=parts[2];
+        if(blobBytes(item,"isBlob")){
+            const parts=blobBytes(item,true),buffer=parts[1],type=parts[2];
             if(type&&find(h,"content-type")===null)edit(h,"content-type",type,"set");
             return buffer;
         }
-        if(item instanceof AB)return copyBuffer(item,0);
-        if(isView(item))return copyBuffer(item.buffer,item.byteOffset,item.byteOffset+item.byteLength);
+        if(isView(item)||item instanceof AB)return uploadBytes(item);
         return extract(item,h);
     }
     const listenAbort=bind(EventTarget.prototype.addEventListener),removeAbort=bind(EventTarget.prototype.removeEventListener);
@@ -376,7 +382,7 @@
             }
             const out=new Bytes(total);let index=0;
             for(let i=0;i<pieces.length;i++){setBytes(out,pieces[i],index);index+=byteCount(pieces[i])}
-            return out.buffer;
+            return bufferOf(out);
         }catch(e){stop(e);throw e}
         finally{uploads--;removeAbort(signal,"abort",abort);api.release(reader)}
     }
@@ -389,7 +395,6 @@
         const h=fields===undefined && previous ? copied(get(headerData,previous.headers).list,"none") : new Headers(fields);
         const item=init.body;
         const keepalive=!!(init.keepalive??previous?.keepalive);
-        if(item instanceof BlobCtor&&!keepalive)throw new Type("Blob upload requires keepalive");
         const duplex=init.duplex;
         if(duplex!==undefined&&duplex!=="half")throw new Type("Invalid duplex");
         const supplied=item!=null&&typeof item==="object"&&streamApi().readable(item);
@@ -455,8 +460,8 @@
         if (body!=null && (status===204 || status===205 || status===304)) throw new Type("Status forbids a body");
         const headers=responseHeaders(init?.headers,false);
         if (json && find(headers,"content-type")===null) edit(headers,"content-type","application/json","set");
-        const value=body instanceof BlobCtor?body:upload(body,headers);
-        if (value instanceof BlobCtor && blobType(value) && find(headers,"content-type")===null)
+        const value=blobBytes(body,"isBlob")?body:upload(body,headers);
+        if (blobBytes(value,"isBlob") && blobType(value) && find(headers,"content-type")===null)
             edit(headers,"content-type",blobType(value),"set");
         set(responses,target,{__proto__:null,status,statusText,type:"default",url:"",redirected:false,
             headers,body:value,used:false});
@@ -507,8 +512,8 @@
                 start(c){s.controller=c},
                 async pull(c){
                     const body=consume(s,true);
-                    const bytes=body instanceof BlobCtor?new Bytes(await blobBuffer(body)):new Bytes(copyBuffer(body,0));
-                    if(bytes.byteLength)c.enqueue(bytes);
+                    const bytes=blobBytes(body,"isBlob")?new Bytes(await blobBuffer(body)):new Bytes(copyBuffer(body));
+                    if(byteCount(bytes))c.enqueue(bytes);
                     c.close();
                 },
                 cancel(){s.used=true;s.body=null}
@@ -518,22 +523,22 @@
     // The shared byte buffer is never exposed. A clone can be consumed independently.
     function consume(s,streamRead=false) {
         if (s.used || (!streamRead&&s.stream&&locked(s.stream))) throw new Type("Body already used");
-        if (s.body===null) return new Bytes(0).buffer;
+        if (s.body===null) return new AB(0);
         s.used=true;
         if(!streamRead&&s.controller)s.controller.close();
         const body=s.body;
         s.body=null;
-        return typeof body==="string" ? encode(body).buffer : body;
+        return typeof body==="string" ? bufferOf(encode(body)) : body;
     }
     function readText(s) {
         if(s.upload)return bufferStream(s).then(decodeText);
         const data=consume(s);
-        return data instanceof BlobCtor?blobText(data):decodeText(data);
+        return blobBytes(data,"isBlob")?blobText(data):decodeText(data);
     }
     function decodeText(bytes) {
         const dec=new Decoder();
         let text="", i=0;
-        while (i+524288<bytes.byteLength) {
+        while (i+524288<bufferLength(bytes)) {
             text+=decode(dec,new Bytes(bytes,i,524288),{stream:true});
             i+=524288;
         }
@@ -548,15 +553,15 @@
             },
             async blob(){
                 const s=required(store,this);
-                return new BlobCtor([s.upload?await bufferStream(s):consume(s)],{__proto__:null,type:find(s.headers,"content-type")??""});
+                return blobBytes(s.upload?await bufferStream(s):consume(s),"fromBytes",find(s.headers,"content-type")??"");
             },
             async bytes(){
                 const s=required(store,this),data=s.upload?await bufferStream(s):consume(s);
-                return new Bytes(data instanceof BlobCtor?await blobBuffer(data):copyBuffer(data,0));
+                return new Bytes(blobBytes(data,"isBlob")?await blobBuffer(data):copyBuffer(data));
             },
             async arrayBuffer(){
                 const s=required(store,this),data=s.upload?await bufferStream(s):consume(s);
-                return data instanceof BlobCtor?blobBuffer(data):copyBuffer(data,0);
+                return blobBytes(data,"isBlob")?blobBuffer(data):copyBuffer(data);
             }
         };
         for (const key of keys(methods))
@@ -618,6 +623,6 @@
         define(globalThis,name,{__proto__:null,value:api[name],configurable:true,writable:true});
     return response => {
         const bytes=consume(required(responses,response));
-        return {__proto__:null,text:decodeText(bytes),loaded:bytes.byteLength};
+        return {__proto__:null,text:decodeText(bytes),loaded:bufferLength(bytes)};
     };
 })(Request,fetch);

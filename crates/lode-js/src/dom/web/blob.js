@@ -7,7 +7,9 @@
     const min=Math.min, max=Math.max, trunc=Math.trunc, integer=n=>trunc(+n)||0;
     const only=(map,o)=>{const s=get(map,o); if(!s) throw new TypeError("Illegal invocation");return s};
     const lower=bind(String.prototype.toLowerCase), create=Object.create;
-    const mime=t=>{t=str(t);return /[^\x20-\x7e]/.test(t)?"":lower(t)};
+    const bufferOf=bind(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype),"buffer").get);
+    const test=bind(RegExp.prototype.test),Exception=DOMException;
+    const mime=t=>{t=str(t);return test(/[^\x20-\x7e]/,t)?"":lower(t)};
     class Blob {
         constructor(parts=[],options={}) {
             if (parts===null || typeof parts!=="object") throw new TypeError("Expected a sequence");
@@ -44,7 +46,7 @@
         }
         async text(){return decode(new Decode(),read(only(blobs,this).data))}
         async bytes(){return read(only(blobs,this).data)}
-        async arrayBuffer(){return read(only(blobs,this).data).buffer}
+        async arrayBuffer(){return bufferOf(read(only(blobs,this).data))}
         get [Symbol.toStringTag](){return "Blob"}
     }
     class File extends Blob {
@@ -69,11 +71,32 @@
         if (arguments.length<1) throw new TypeError("Missing argument");
         revokeURL(str(url));
     },writable:true,configurable:true});
-    // Only the native multipart encoder requests the upload budget.
-    return function(o,upload=false){
-        const s=get(blobs,o), f=get(files,o);
+    // Private operations for structured clone, Fetch and multipart encoding.
+    // Avoid exposing internal parts to a changed iterator or File superclass.
+    return function(o,mode,type,name,last){
+        const s=get(blobs,o),f=get(files,o);
+        if(mode==="isBlob")return !!s;
+        if(mode==="asFile"){
+            if(!s)return null;
+            if(f&&name===undefined)return o;
+            const out=create(File.prototype);
+            set(blobs,out,s); // Immutable data shared with the source, charged once.
+            set(files,out,{__proto__:null,name:name??"blob",last:f?.last??now()});
+            return out;
+        }
+        if(mode==="fromBytes"){
+            const file=name!==undefined,out=create(file?File.prototype:Blob.prototype);
+            const data=allocate();
+            try{
+                const size=append(data,s?s.data:o);
+                set(blobs,out,{__proto__:null,data,type:mime(type),size});
+                if(file)set(files,out,{__proto__:null,name,last});
+                return out;
+            }catch(e){discard(data);throw e}
+        }
         if(!s)return null;
-        if(s.size>(upload===true?1048576:65536))throw new DOMException("Clone size limit","QuotaExceededError");
-        return f?["File",read(s.data).buffer,s.type,f.name,f.last]:["Blob",read(s.data).buffer,s.type];
+        if(s.size>(mode===true?1048576:65536))throw new Exception("Clone size limit","QuotaExceededError");
+        const bytes=bufferOf(read(s.data));
+        return f?["File",bytes,s.type,f.name,f.last]:["Blob",bytes,s.type];
     };
 })

@@ -2534,8 +2534,7 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   Extend the string-only request entry to accept bounded Blob bodies for Fetch and XHR.
   Done in the core: `lode_js::dom::fetch::encode_form_data` (part count and encoded size caps,
   escaped names, checked types, random boundary) and the 1 MiB request body cap that
-  `ScriptFetch` checks in `normalize` and `start`. The bindings still send string bodies only:
-  wiring `Blob` bodies and `FormData` file parts to it is a task in part 22.
+  `ScriptFetch` checks in `normalize` and `start`. Part 22 connects the binary bindings.
 - [ ] (claude session) Add bounded upload and incremental download notifications to the
   script Fetch host. Account for `XMLHttpRequest.upload` listeners in the core CORS
   preflight decision before sending anything. Test redirects, cancellation, denied origins
@@ -2969,11 +2968,13 @@ transitions and animations are left out on purpose: they change the cascade and 
   sources parsed by the existing font loader under its caps, and `url()` sources fetched through
   the core's font fetch with its CORS rule unchanged. Faces from `@font-face` appear in the set,
   and a face that finishes loading relays out the page. Tests through `lodestone`.
-- [ ] (claimed: claude) Binary request bodies in the bindings: `Blob`, `File`, `ArrayBuffer`,
+- [x] (claimed: claude) Binary request bodies in the bindings: `Blob`, `File`, `ArrayBuffer`,
   typed array and `FormData` file-part bodies for `fetch` and `XMLHttpRequest`, through the
   core's `encode_form_data` and byte `Request::body` (the 1 MiB cap stays in the host). Tests
   through `lodestone` with the fake fetcher, including an oversized body refused before
   transport.
+  Fetch and XHR now snapshot native view ranges and support typed files, Blob fields and
+  filename overrides. Tests check the encoded cap and actual bytes received by the fetcher.
 
 ## Web platform, part 23
 

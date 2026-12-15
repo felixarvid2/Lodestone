@@ -990,17 +990,16 @@ fn response_blob_preserves_exposed_type_and_binary_data() {
             r#"
             (async()=>{
                 const r=await fetch("/bin"), b=await r.blob();
-                let denied;
-                try{new Request("/bin",{method:"POST",body:b})}catch(e){denied=e.name}
+                const request=new Request("/bin",{method:"POST",body:b});
                 const local=new Response(b), c=await local.clone().blob();
                 const bytes=new Uint8Array(await local.arrayBuffer());
-                console.log(c.type,c.size,(await c.bytes()).join("/"),r.bodyUsed,denied,bytes[2]);
+                console.log(c.type,c.size,(await c.bytes()).join("/"),r.bodyUsed,(await request.bytes()).join("/"),bytes[2]);
             })().catch(e=>console.log(e.name,e.message));
         "#,
         );
         assert_eq!(
             result,
-            ["application/octet-stream 3 255/0/254 true TypeError 254"]
+            ["application/octet-stream 3 255/0/254 true 255/0/254 254"]
         );
     });
 }
@@ -1655,4 +1654,123 @@ fn bounded_half_duplex_uploads_and_following_signals() {
         assert!(out.contains(&"TimeoutError".into()), "{out:?}");
         assert!(!m.calls().iter().any(|r| r.url.path() == "/deny"));
     })
+}
+
+#[test]
+fn binary_uploads_snapshot_views_files_and_blobs_for_fetch_and_xhr() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        mock.respond("https://a.test/bin", 200, &[], b"ok");
+        let result = run(
+            &mut v,
+            r#"
+          (async()=>{
+            const raw=new Uint8Array([9,0,255,128,8]),view=raw.subarray(1,4);
+            const blob=new Blob([view],{type:"APPLICATION/X-DATA"});
+            const file=new File([blob],"alpha.bin",{type:"image/png",lastModified:9});
+            const data=new FormData();
+            data.append("alpha",blob);data.set("beta",file,'other"\r\n.bin');
+            if(data.get("alpha").name!=="blob"||data.get("beta").lastModified!==9)throw Error("file");
+            const xhr=body=>new Promise((res,rej)=>{
+              const x=new XMLHttpRequest();x.open("POST","/bin");
+              x.setRequestHeader("Cookie","private");x.onload=()=>res();x.onerror=()=>rej(Error("xhr"));
+              x.send(body);
+            });
+            for(const b of [blob,file,raw.buffer,view,new DataView(raw.buffer,1,3),data]){
+              const r=new Request("/bin",{body:b,method:"POST"}),copy=r.clone();
+              await fetch(r);
+              if(!r.bodyUsed||!(await copy.bytes()).length)throw Error("used");
+              await xhr(b);
+            }
+            const request=new Request("/bin",{method:"POST",body:view});
+            raw.fill(42);
+            await fetch(request);
+            console.log("sent");
+          })().catch(e=>console.log(e.name,e.message));
+        "#,
+        );
+        assert_eq!(result, ["sent"]);
+        let calls = mock.calls();
+        assert_eq!(calls.len(), 14);
+        for (pair, expected) in calls[1..11].chunks_exact(2).zip([
+            (Some("application/x-data"), &[0, 255, 128][..]),
+            (Some("image/png"), &[0, 255, 128][..]),
+            (None, &[9, 0, 255, 128, 8][..]),
+            (None, &[0, 255, 128][..]),
+            (None, &[0, 255, 128][..]),
+        ]) {
+            for call in pair {
+                assert_eq!(call.body.as_deref(), Some(expected.1));
+                assert_eq!(call.content_type.as_deref(), expected.0);
+                assert_eq!(header(call, "cookie"), None);
+            }
+        }
+        for call in &calls[11..13] {
+            let boundary = call
+                .content_type
+                .as_deref()
+                .unwrap()
+                .strip_prefix("multipart/form-data; boundary=")
+                .unwrap();
+            let body = call.body.as_deref().unwrap();
+            assert!(body.ends_with(format!("--{boundary}--\r\n").as_bytes()));
+            for part in [
+                &b"filename=\"blob\"\r\nContent-Type: application/x-data\r\n\r\n\0\xff\x80"[..],
+                &b"filename=\"other%22%0D%0A.bin\"\r\nContent-Type: image/png\r\n\r\n\0\xff\x80"[..],
+            ] {
+                assert!(body.windows(part.len()).any(|x| x == part));
+            }
+        }
+        assert_eq!(calls[13].body.as_deref(), Some(&[0, 255, 128][..]));
+    });
+}
+
+#[test]
+fn binary_request_limits_and_policy_denials_precede_transport() {
+    big_stack(|| {
+        let (mut v, mock) =
+            setup("<meta http-equiv=content-security-policy content=\"connect-src 'self'\">");
+        mock.respond("https://a.test/bin", 200, &[], b"ok");
+        let result = run(
+            &mut v,
+            r#"
+          (async()=>{
+            const big=new Uint8Array(1048577),blob=new Blob([big.subarray(1)]),fd=new FormData();
+            fd.append("",blob,"");
+            let denied=0;
+            for(const body of [big,big.buffer,new DataView(big.buffer),fd]){
+                try{await fetch("/bin",{method:"POST",body})}catch(e){++denied}
+                await new Promise(resolve=>{
+                    const x=new XMLHttpRequest();x.open("POST","/bin");
+                    x.onerror=()=>++denied;x.onloadend=()=>resolve();
+                    try{x.send(body)}catch{++denied;resolve()}
+                });
+            }
+            try{await fetch("https://b.test/api",{method:"POST",body:new File(["a"],"f")})}catch(e){++denied}
+            try{await fetch("/bin",{method:"GET",body:blob})}catch(e){++denied}
+            await fetch("/bin",{method:"POST",body:blob,headers:{"Content-Type":"application/octet-stream"}});
+            console.log(denied);
+          })().catch(e=>console.log(e.name,e.message))
+        "#,
+        );
+        assert_eq!(result, ["10"]);
+        assert_eq!(mock.calls().len(), 2);
+        let last = &mock.calls()[1];
+        assert_eq!(last.body.as_ref().unwrap().len(), 1048576);
+        assert_eq!(
+            last.content_type.as_deref(),
+            Some("application/octet-stream")
+        );
+        let (mut v, mock) = setup("");
+        mock.respond(API, 200, &[ORIGIN], b"");
+        assert_eq!(
+            run(
+                &mut v,
+                r#"fetch("https://b.test/api",{method:"POST",body:new Blob(["x"],{type:"application/json"})}).then(()=>console.log("unexpected"),e=>console.log(e.name))"#
+            ),
+            ["TypeError"]
+        );
+        assert_eq!(mock.calls().len(), 2);
+        assert_eq!(mock.calls()[1].method, Method::Options);
+    });
 }

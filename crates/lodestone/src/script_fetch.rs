@@ -324,11 +324,8 @@ impl FetchHost for ScriptFetch {
             return Err(Failure::Network);
         }
         request.headers = headers::request(std::mem::take(&mut request.headers))?;
-        if request.body.is_some() && !request.headers.iter().any(|(k, _)| k == "content-type") {
-            request
-                .headers
-                .push(("content-type".into(), "text/plain;charset=UTF-8".into()));
-        }
+        // Body extraction supplies the MIME type for text, form data and typed
+        // blobs before the header guard. Raw binary data has no inferred type.
         Ok(())
     }
 
