@@ -1232,7 +1232,11 @@ leading-zero`, `none`, `square`), items with an `em` or a paragraph, and `flow-r
 edit inserts or removes list items and gives a `div` or `section` a class that makes it a block
 formatting context or not (its floats escape). With temporary counters, 100 debug iterations of
 seed 1 took 1240 kept list items and 38 `flow-root` container hits with floats in their subtree,
-0 failures.
+0 failures. On the final code (2026-12-15), `lode-fuzz relayout --iterations 2000` passes for
+seeds 1, 2, 3, 7 and 11 (0 failures), and with debug assertions (the box comparison on) 300
+iterations for seeds 3 and 7 (and, before the `flow-root` change, for seeds 1 and 2).
+`cargo test -p lode-layout -p lodestone -p lode-fuzz`, `cargo clippy` on the three crates with
+`-D warnings` and `cargo fmt --all --check` pass.
 
 ## Commands
 
