@@ -111,7 +111,9 @@ fn too_many() -> boa_engine::JsError {
 // reading its class: conversion can run script that changes the attribute.
 fn tokens(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (id, shared) = this_element(this)?;
-    let attr = if args.first().is_some_and(JsValue::to_boolean) {
+    let attr = if args.first().and_then(JsValue::as_number) == Some(2.) {
+        "rel"
+    } else if args.first().is_some_and(JsValue::to_boolean) {
         "for"
     } else {
         "class"

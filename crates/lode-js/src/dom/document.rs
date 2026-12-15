@@ -22,6 +22,12 @@ impl crate::JsContext {
             .as_ref()
             .is_some_and(|s| s.ready.replace(state) != state)
     }
+    /// Only the referrer actually chosen by the loader for the final request.
+    pub fn set_document_referrer(&mut self, url: Option<&url::Url>) {
+        if let Some(s) = &self.dom {
+            *s.referrer.borrow_mut() = url.map_or_else(String::new, |u| u.as_str().to_owned());
+        }
+    }
     /// The canonical name of the encoding used by the document loader.
     pub fn set_document_charset(&mut self, charset: &'static str) {
         if let Some(s) = &self.dom {
@@ -32,9 +38,32 @@ impl crate::JsContext {
 
 fn title(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     let (id, s) = this_document(this)?;
-    Ok(JsString::from(read(&s, id, Document::title)?.unwrap_or_default()).into())
+    Ok(JsString::from(
+        read(&s, id, |d| {
+            if let Some(svg) = svg_root(d, id) {
+                return d
+                    .children(svg)
+                    .find(|&n| d.is_element(n, "title") && d.namespace(n) == d.namespace(svg))
+                    .map(|n| d.text_content(n));
+            }
+            d.title()
+        })?
+        .unwrap_or_default(),
+    )
+    .into())
 }
 
+fn svg_root(d: &Document, id: lode_dom::NodeId) -> Option<lode_dom::NodeId> {
+    d.children(id)
+        .find(|&n| d.element(n).is_some())
+        .filter(|&n| {
+            d.is_element(n, "svg")
+                && d.element(n).is_some_and(|e| {
+                    e.namespace == lode_dom::Namespace::Svg
+                        || e.attr("xmlns") == Some("http://www.w3.org/2000/svg")
+                })
+        })
+}
 fn set_title(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (root, s) = this_document(this)?;
     let value = arg_string(args, 0, ctx)?;
@@ -43,19 +72,27 @@ fn set_title(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
     }
     let id = {
         let mut d = s.doc_mut()?;
-        let existing = collections::ElementsBelow::new(&d, root)
-            .find(|&n| d.is_html_element(n) && d.is_element(n, "title"));
+        let svg = svg_root(&d, root);
+        let existing = if let Some(svg) = svg {
+            d.children(svg)
+                .find(|&n| d.is_element(n, "title") && d.namespace(n) == d.namespace(svg))
+        } else {
+            collections::ElementsBelow::new(&d, root)
+                .find(|&n| d.is_html_element(n) && d.is_element(n, "title"))
+        };
         if let Some(id) = existing {
             id
         } else {
-            let Some(head) = d.head() else {
+            let Some(head) = svg.or_else(|| d.head()) else {
                 return Ok(JsValue::undefined());
             };
             if d.live_count() + 1 + usize::from(!value.is_empty()) > MAX_DOC_NODES {
                 return Err(s.exc("QuotaExceededError", "too many nodes"));
             }
-            let id = d.create_element("title", vec![]);
-            d.append_child(head, id)
+            let ns = d.namespace(head);
+            let id = d.create_element_in("title", ns, vec![]);
+            let before = svg.and_then(|n| d.node(n).first_child());
+            d.insert_before(head, id, before)
                 .map_err(|e| tree::dom_error(&s, e))?;
             id
         }
@@ -113,6 +150,23 @@ pub(super) fn members(b: &mut Builder<'_>) {
         )
         .into())
     });
+    getter(b, "referrer", |this, _, _| {
+        let (_, s) = this_document(this)?;
+        Ok(JsString::from(s.referrer.borrow().as_str()).into())
+    });
+    accessor(
+        b,
+        "domain",
+        |this, _, _| {
+            let (_, s) = this_document(this)?;
+            let url = navigation::document_url(&s);
+            Ok(JsString::from(url.as_ref().and_then(url::Url::host_str).unwrap_or("")).into())
+        },
+        |this, _, _| {
+            let (_, s) = this_document(this)?;
+            Err(s.exc("SecurityError", "Changing the origin is not supported"))
+        },
+    );
     getter(b, "characterSet", |t, _, _| {
         Ok(JsString::from(this_document(t)?.1.charset.get()).into())
     });

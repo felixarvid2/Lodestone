@@ -68,3 +68,36 @@ fn calendar_units_step_base_and_sanitization() {
 "###,
     );
 }
+#[test]
+fn hyperlinks_have_live_components_and_a_separate_rel_list() {
+    check(
+        r###"
+ for(const tag of ["a","area"]){
+ const el=d.createElement(tag);el.href="https://u:p@one.test:444/old?q=2#z";
+ ok(el.origin==="https://one.test:444"&&el.username==="u"&&el.password==="p"&&el.protocol==="https:","credentials");
+ el.hostname="two.test";el.port="443";el.pathname="new page";el.search="?q=3";el.hash="end";
+ ok(String(el)==="https://u:p@two.test/new%20page?q=3#end",String(el));
+ el.rel="next";const list=el.relList;list.add("external");el.className="x";
+ el.ping="/ping";el.download="out";el.text="next";
+ ok(list===el.relList&&el.rel==="next external"&&el.classList[0]==="x"&&el.getAttribute("ping")==="/ping"&&el.textContent==="next","reflection");
+ }
+"###,
+    );
+}
+#[test]
+fn inert_parsing_and_xml_serialization_of_html() {
+    check(
+        r###"
+ const inert=Document.parseHTMLUnsafe("<!doctype html><body><script>window.parsed=true</script><br><span>&nbsp;</span>");
+ ok(!globalThis.parsed&&inert.contentType==="text/html","inert");
+ const xml=new XMLSerializer().serializeToString(inert);
+ ok(xml.includes('<html xmlns="http://www.w3.org/1999/xhtml">')&&xml.includes("<br />")&&xml.includes("&#160;"),xml);
+ const table=d.createElement("table");table.setHTMLUnsafe("<tr><td>cell</td></tr>");
+ ok(table.getHTML()==="<tbody><tr><td>cell</td></tr></tbody>",table.getHTML());
+ throws("QuotaExceededError",()=>table.setHTMLUnsafe("x".repeat(16385)));
+ const svg=new DOMParser().parseFromString('<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>',"image/svg+xml");
+ svg.title="Logo";ok(svg.title==="Logo"&&svg.documentElement.firstChild.localName==="title","svg title "+svg.title);
+ svg.title="next";ok(svg.title==="next","replace title");
+"###,
+    );
+}

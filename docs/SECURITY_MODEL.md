@@ -1919,6 +1919,15 @@ ECMAScript time range of ±8,640,000,000,000,000 ms. Fractional seconds have
 at most three digits. Stepping uses arithmetic and a bounded year search,
 independent of the requested step count. Existing control size limits apply.
 
+### Document and hyperlink bindings
+
+HTML parsing and replacement reuse the 16 KiB input, tree depth, document and
+node limits. Serialization retains the 1 MiB output limit, including escaping
+and XML namespace declarations. Rel lists use the class token limits.
+The final request's already-filtered referrer is passed to the document.
+No navigation or additional network request is performed by link reflection.
+Setting document.domain always raises SecurityError.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in

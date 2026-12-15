@@ -182,6 +182,43 @@ macro_rules! common {
     };
 }
 
+macro_rules! hyperlink {
+    ($b:ident,$tag:literal) => {
+        reflect!($b, $tag, "rel", "rel");
+        reflect!($b, $tag, "referrerPolicy", "referrerpolicy");
+        reflect!($b, $tag, "hreflang", "hreflang");
+        reflect!($b, $tag, "type", "type");
+        reflect!($b, $tag, "ping", "ping");
+        reflect!($b, $tag, "download", "download");
+        reflect!($b, $tag, "target", "target");
+        accessor(
+            $b,
+            "href",
+            |this, _, _| {
+                let (_, s) = resource(this, $tag)?;
+                let Some(raw) = get(this, $tag, "href")? else {
+                    return Ok(JsString::from("").into());
+                };
+                let href = navigation::font_url(&s, &raw)
+                    .or_else(|| url::Url::parse(&raw).ok())
+                    .map_or(raw, Into::into);
+                Ok(JsString::from(href).into())
+            },
+            |this, args, ctx| {
+                let (id, s) = resource(this, $tag)?;
+                node::set_named_attribute(&s, id, "href", &arg_string(args, 0, ctx)?)?;
+                Ok(JsValue::undefined())
+            },
+        );
+    };
+}
+pub(super) fn anchor_members(b: &mut Builder<'_>) {
+    hyperlink!(b, "a");
+}
+pub(super) fn area_members(b: &mut Builder<'_>) {
+    hyperlink!(b, "area");
+}
+
 pub(super) fn link_members(b: &mut Builder<'_>) {
     common!(b, "link");
     reflect!(b, "link", "href", "href");

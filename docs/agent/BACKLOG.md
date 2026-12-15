@@ -2345,6 +2345,10 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   origin, referrer, CSP, cache and taint decisions in the loader and release dead image requests.
   Test decode before insertion, replacement of src while pending, and teardown.
 
+- [ ] (claude session) Expose content-visibility subtree skipping in CSS and layout, including
+  the skipped state of auto containers for checkVisibility({contentVisibilityAuto:true}).
+  Part 26 checks actual box presence, visibility and ancestor opacity. No skipped-layout
+  decision exists to expose yet.
 - [ ] (claude session) Route form target and submitter formtarget in the native navigation
   planner when host-approved browsing context targets are available. Keep the existing CSP,
   sandbox and navigation checks. Part 26 reflects the attributes in script and retains the

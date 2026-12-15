@@ -1143,6 +1143,17 @@ The editor still renders calendar fields as text. Numeric value conversion,
 validity and stepping share the step base. The value attribute supplies that
 base when min is absent. Number and range keyboard steps fire input and change.
 
+### Part 26 – documents and CSSOM View
+
+Document.parseHTMLUnsafe uses the inert DOMParser path. getHTML and
+setHTMLUnsafe use the element context without shadow roots. HTML and XML
+serialization use separate escaping for raw text and empty HTML elements.
+Link components, relList and ping reflect attributes. Ping never sends a request.
+checkVisibility reads current layout boxes and can check visibility and ancestor
+opacity. The contentVisibilityAuto option has no effect until layout can skip
+auto subtrees. CSSOM offsets, scroll geometry and point queries continue to use
+the view's layout and hit-test providers.
+
 ### What does not exist
 
 Synchronous cross-frame access (`contentDocument`, another window's

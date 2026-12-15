@@ -23,8 +23,8 @@
         if (!node) throw new OwnerError("Expected a DOMTokenList");
         return node;
     }
-    const forLists=new WeakMap(), isFor=new WeakMap();
-    const tokenAttribute = list=>find(isFor,list)?"for":"class";
+    const forLists=new WeakMap(),relLists=new WeakMap(),isFor=new WeakMap();
+    const tokenAttribute = list=>find(isFor,list)===2?"rel":find(isFor,list)?"for":"class";
     const items = list => apply(tokens, owner(list), [find(isFor,list),"list"]);
     // `[for, op, ...args]` without the array iterator or index setters a page can replace: the
     // list has no prototype and is filled by index.
@@ -66,7 +66,7 @@
     const create = Object.create;
     function classList() {return makeList(this,false)}
     function makeList(node,output) {
-        const cache=output?forLists:lists;
+        const cache=output===2?relLists:output?forLists:lists;
         get(node, "class"); // Check the receiver, even on a cache hit.
         let list = find(cache, node);
         if (list) return list;
@@ -153,6 +153,30 @@
         });
         save(maps,node,data);
         return data;
+    }
+    const URLCtor=URL;
+    const linkParts=["origin","protocol","username","password","host","hostname","port","pathname","search","hash"];
+    for(const p of [HTMLAnchorElement.prototype,HTMLAreaElement.prototype,HTMLLinkElement.prototype]){
+        define(p,"relList",{__proto__:null,get(){return makeList(this,2)},set(v){set(this,"rel",v)},enumerable:true,configurable:true});
+        if(p===HTMLLinkElement.prototype)continue;
+        const href=bind(descriptor(p,"href").get);
+        const parse=el=>{const s=href(el);try{return new URLCtor(s)}catch{return null}};
+        for(let i=0;i<linkParts.length;i++){
+            const k=linkParts[i];
+            define(p,k,{__proto__:null,configurable:true,enumerable:true,get(){
+                const u=parse(this);return u?u[k]:k==="protocol"?":":"";
+            },set(value){
+                value=stringify(value);const u=parse(this);if(!u)return;
+                if(k==="origin"){
+                    let other;try{other=new URLCtor(value)}catch{return}
+                    if(other.origin==="null")return;
+                    u.protocol=other.protocol;u.hostname=other.hostname;u.port=other.port;
+                }else u[k]=value;
+                set(this,"href",u.href);
+            }});
+        }
+        define(p,"text",{__proto__:null,get(){return this.textContent},set(v){this.textContent=stringify(v)},enumerable:true,configurable:true});
+        define(p,"toString",{__proto__:null,value:function(){return href(this)},configurable:true,writable:true});
     }
     define(HTMLOutputElement.prototype,"htmlFor",{__proto__:null,get(){return makeList(this,true)},set(v){set(this,"for",v)},configurable:true,enumerable:true});
     define(Element.prototype, "classList", {__proto__:null,get:classList, set(v){set(this,"class",v)}, configurable:true, enumerable:true});

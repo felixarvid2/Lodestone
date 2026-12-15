@@ -348,6 +348,13 @@ pub(super) fn element_members(b: &mut Builder<'_>) {
         |this, _, _| html(this, true),
         |this, args, ctx| set_html(this, args, ctx, Change::Outer),
     );
+    method(b, "getHTML", 0, |this, _, _| html(this, false));
+    method(b, "setHTMLUnsafe", 1, |this, args, ctx| {
+        if args.is_empty() {
+            return Err(type_error("Expected markup"));
+        }
+        set_html(this, args, ctx, Change::Inner)
+    });
     method(b, "insertAdjacentHTML", 2, adjacent_html);
     method(b, "insertAdjacentElement", 2, adjacent_element);
     method(b, "insertAdjacentText", 2, adjacent_text);

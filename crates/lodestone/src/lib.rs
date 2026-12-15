@@ -286,6 +286,7 @@ impl Engine {
             counters: DebugCounters::default(),
             header_refresh: None,
             header_modified: None,
+            document_referrer: None,
             header_referrer_policy: lode_net::ReferrerPolicy::Default,
             header_csp: lode_net::Csp::default(),
             next_is_xml: false,
@@ -1582,6 +1583,7 @@ pub struct View {
     /// The `Refresh` header of the document being committed, taken by `commit_page`.
     header_refresh: Option<String>,
     header_modified: Option<i64>,
+    document_referrer: Option<Url>,
     /// The `Referrer-Policy` header of the document being committed, taken by `build_page`.
     header_referrer_policy: lode_net::ReferrerPolicy,
     /// The `Content-Security-Policy` headers of the document being committed, taken by
@@ -3256,6 +3258,7 @@ impl View {
             Ok((text, encoding)) => {
                 self.header_refresh = doc.refresh.clone();
                 self.header_modified = doc.modified;
+                self.document_referrer = doc.document_referrer;
                 self.header_referrer_policy = doc.referrer_policy;
                 self.header_csp = doc.csp.clone();
                 self.next_is_xml = net::is_xml_kind(&doc.kind);
@@ -3472,6 +3475,7 @@ impl View {
         origin: Origin,
     ) -> (Page, usize, usize) {
         let xml = std::mem::take(&mut self.next_is_xml);
+        let referrer = self.document_referrer.take();
         let header_csp = std::mem::take(&mut self.header_csp);
         // Scripts run while the page is parsed (HTML only; an XHTML document runs none).
         let mut script = (self.engine_config.scripting && !xml)
@@ -3485,6 +3489,7 @@ impl View {
                 host.configure_view(self.hidden, self.max_touch);
                 host.online = self.online;
                 host.modified = self.header_modified.take();
+                host.document_referrer = referrer;
                 if let Some(old) = self
                     .page
                     .as_ref()
