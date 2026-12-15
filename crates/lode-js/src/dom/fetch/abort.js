@@ -14,6 +14,7 @@
     const Exception = DOMException, EventCtor = Event, timer = globalThis.setTimeout;
     const typeError = TypeError, rangeError = RangeError, finite = Number.isFinite;
     const bare = Object.setPrototypeOf;
+    const push = bind(Array.prototype.push), pop = bind(Array.prototype.pop);
     function state(signal) {
         const s = get(signals, signal);
         if (!s) throw new typeError("Expected an AbortSignal");
@@ -32,8 +33,13 @@
             const d=state(dependents[i]);d.reason=s.reason;d.source=null;
             cancel(dependents[i],s.reason);
         }
-        dispatch(signal, new EventCtor("abort"));
-        if(dependents)for(let i=0;i<dependents.length;i++)dispatch(dependents[i],new EventCtor("abort"));
+        // Pipe interruption is an internal abort step. Neither a synthetic
+        // event nor a page listener can start or suppress it.
+        const pipes=s.pipes;
+        s.pipes=null;
+        if(pipes)for(let i=0;i<pipes.length;i++)pipes[i](s.reason);
+        dispatch(signal, new EventCtor("abort",{__proto__:null}));
+        if(dependents)for(let i=0;i<dependents.length;i++)dispatch(dependents[i],new EventCtor("abort",{__proto__:null}));
     }
     // Allocate through the captured parent: a page can replace the class's [[Prototype]].
     function makeSignal() {
@@ -113,5 +119,22 @@
         dependents[dependents.length]=target;
         return target;
     }
-    return [AbortController, AbortSignal, signal => state(signal).reason, follow];
+    // Followers are aborted by their root. Charge all of them to that same
+    // list, and release a slot as soon as pipeTo settles without aborting.
+    function watchPipe(signal,stop){
+        const s=state(signal),root=s.source?state(s.source):s;
+        if(root.reason!==undefined){stop(root.reason);return null}
+        const pipes=root.pipes??=bare([],null);
+        if(pipes.length>=256)throw new Exception("Signal pipe limit","QuotaExceededError");
+        push(pipes,stop);
+        return ()=>{
+            if(root.pipes!==pipes)return;
+            for(let i=0;i<pipes.length;i++)if(pipes[i]===stop){
+                for(let j=i+1;j<pipes.length;j++)pipes[j-1]=pipes[j];
+                pop(pipes);
+                break;
+            }
+        };
+    }
+    return [AbortController, AbortSignal, signal => state(signal).reason, follow, watchPipe];
 })

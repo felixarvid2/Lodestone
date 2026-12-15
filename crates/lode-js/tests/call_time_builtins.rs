@@ -1121,3 +1121,117 @@ fn range_edit_plans_and_boundary_snapshots_are_private() {
         );
     })
 }
+
+#[test]
+fn stream_pipe_budget_follows_the_root_signal_and_recovers_on_settlement() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        c.eval(
+            r#"
+            const ac=new AbortController(), signal=ac.signal;
+            const follower=new Request("/follow",{signal}).signal;
+            const sources=[],pipes=[];
+            const start=()=>{for(let i=0;i<16;i++){
+                const source=new ReadableStream({start(c){sources.push(c)}});
+                const pipe=source.pipeTo(new WritableStream(),{signal});
+                pipes.push(pipe);
+            }};
+            true"#,
+        )
+        .unwrap();
+        for _ in 0..16 {
+            c.eval("start(); true").unwrap();
+        }
+        c.eval(
+            r#"
+            let result="";
+            const source=new ReadableStream({start(c){c.close()}});
+            const sink=new WritableStream();
+            source.pipeTo(sink,{signal:follower}).catch(e=>result=e.name);
+            true"#,
+        )
+        .unwrap();
+        assert_eq!(
+            text(c, "result+':'+source.locked+':'+sink.locked"),
+            "QuotaExceededError:false:false"
+        );
+        c.eval(
+            r#"
+            sources[128].close();
+            pipes[128].then(()=>source.pipeTo(sink,{signal:follower})).then(()=>result="ok");
+            true"#,
+        )
+        .unwrap();
+        assert_eq!(text(c, "result"), "ok");
+        for i in (0..256).step_by(16) {
+            c.eval(&format!(
+                "for(let k={i};k<{};k++)if(k!==128)sources[k].close();true",
+                i + 16
+            ))
+            .unwrap();
+        }
+        c.eval(
+            r#"
+            let received;
+            const pending=new ReadableStream().pipeTo(new WritableStream(),{signal:follower});
+            pending.catch(e=>received=e);ac.abort('parent');true"#,
+        )
+        .unwrap();
+        assert_eq!(text(c, "String(received)"), "parent");
+    });
+}
+
+#[test]
+fn stream_promise_chains_do_not_use_page_then_or_species() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        c.eval(
+            r#"
+            let result="pending",traps=0;
+            function unexpected(){traps++;throw Error("unexpected promise hook")}
+            (async()=>{
+                await 0;
+                try{
+                    Object.defineProperty(Promise,Symbol.species,{get:unexpected});
+                    Promise.prototype.then=unexpected;
+                    const messages=[];
+                    const r=ReadableStream.from(["a","b"]);
+                    const t=new TransformStream({transform(c,k){k.enqueue(c+"!")}});
+                    await r.pipeThrough(t).pipeTo(new WritableStream({write(v){messages.push(v)}}));
+                    result=messages.join("");
+                }catch(e){result=e.name+" "+e.message}
+            })();
+            true"#,
+        )
+        .unwrap();
+        assert_eq!(text(c, "result+'|'+traps"), "a!b!|0");
+    })
+}
+
+#[test]
+fn private_stream_jobs_do_not_escape_to_a_promise_constructor_getter() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        c.eval(r#"
+            let out="",hooks=0;
+            Object.defineProperty(Promise.prototype,"constructor",{configurable:true,
+                get(){hooks++;return Promise}});
+            const r=new ReadableStream({start(c){c.enqueue("x");c.close()}});
+            const transform=new TransformStream();
+            const w=new WritableStream({write(v){out+=v},close(){out+="/"}});
+            const done=r.pipeThrough(transform).pipeTo(w);
+            const a=new AbortController();
+            new Blob(["!"]).stream().pipeTo(new WritableStream({write(v){out+=v[0]}}),{signal:a.signal});
+            true"#).unwrap();
+        assert_eq!(
+            text(
+                c,
+                "[out.includes('x'),out.includes('33'),out.includes('/'),hooks,Object.hasOwn(done,'constructor')].join()"
+            ),
+            "true,true,true,0,false"
+        );
+    });
+}
