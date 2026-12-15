@@ -2940,3 +2940,105 @@ default when no host answers.
   documented as not supported. Caps on elements, nesting, `use` expansion, path segments and the
   rasterised area, and a `lode-fuzz` target registered in `lode-fuzz all`. Pixel tests. Inline
   `<svg>` in HTML documents is a later task.
+
+## Web platform, part 24
+
+Fourteen more tasks for the outside session that did parts 21 to 23. The rules of parts 20, 22 and
+23 apply: keep every limit of `lode-js`, cap what a script can grow and list the caps in
+`docs/SECURITY_MODEL.md`, **never change the security decision of a core** (add a
+`(claude session)` task to part 17 instead of working around one), do not edit
+`crates/lode-layout/src/box_reuse.rs` or `block_cache.rs`, and keep the relayout, restyle and script
+fuzzers at 0 failures. Shadow DOM and CSS animations stay out. Anything that reaches outside the
+page goes through a host `ViewEvent` and is refused by default when no host answers. A new
+dependency must pass `cargo deny` and be named in the PR.
+
+- [ ] (claimed: claude) Compression streams: `CompressionStream` and `DecompressionStream` for
+  `gzip`, `deflate` and `deflate-raw` on top of the existing streams, with `flate2` (already a
+  dependency). A cap on the decompressed size and the expansion ratio of one stream (a
+  decompression bomb errors the stream with a `TypeError`), and on queued chunks. Truncated or
+  corrupt input errors the stream. Tests in `lode-js`, including a bomb and `pipeThrough` with
+  `Response.body`.
+- [ ] (claimed: claude) Web Crypto `crypto.subtle`, a subset: `digest` (SHA-1, SHA-256, SHA-384,
+  SHA-512), HMAC (`generateKey`, `importKey`/`exportKey` as `raw` and `jwk`, `sign`, `verify`),
+  AES-GCM (`generateKey`, `importKey`/`exportKey` as `raw`, `encrypt`, `decrypt` with
+  `additionalData` and `tagLength`) and PBKDF2 (`importKey`, `deriveBits`, `deriveKey`).
+  `CryptoKey` with `extractable` enforced, and keys never readable except through `exportKey`.
+  Only in secure contexts (`undefined` elsewhere, as `isSecureContext` decides). Every other
+  algorithm rejects with `NotSupportedError`. Caps on input sizes and the PBKDF2 iteration count.
+  Test vectors from the specifications, in `lode-js`.
+- [ ] (claimed: claude) `URLPattern`: the constructor from a string with a base URL or from an
+  init dictionary, `test`, `exec` with the groups of every component, `ignoreCase`, and the
+  pattern syntax (named groups, regular-expression groups, wildcards, optional and repeated
+  groups). Caps on the pattern length and on the regular expressions it builds. The URL parsing
+  stays the `url` crate's. Tests from the WPT `urlpatterntestdata.json` cases that apply, in
+  `lode-js`.
+- [ ] (claimed: claude) Canvas 2D completion: `Path2D` (from SVG path data and the path methods,
+  `addPath` with a transform), `isPointInPath` and `isPointInStroke`, `createPattern` (repeat
+  modes, `setTransform`), `canvas.toBlob`, `createImageBitmap` from images, canvases, blobs and
+  `ImageData` (with the crop rectangle and `resizeWidth`/`resizeHeight`), `ImageBitmap` in
+  `drawImage` and `close`. Origin-clean tainting stays the core's: a bitmap of a tainted source
+  is tainted. Caps on path segments and bitmap area. Pixel tests through `lodestone`.
+- [ ] (claimed: claude) XML documents from script: `XMLSerializer.serializeToString` (namespaces
+  and prefixes kept, the HTML serializer for HTML documents), `DOMParser.parseFromString` for
+  `application/xml`, `text/xml`, `application/xhtml+xml` and `image/svg+xml` with the existing
+  `roxmltree` (an `XMLDocument`; a parse error gives a document with a `parsererror` element),
+  `document.implementation.createDocument`. Never resolves external entities, DTDs or anything
+  else outside the string. Caps on depth and size. Tests in `lode-js`.
+- [ ] (claimed: claude) ARIA reflection: every `ARIAMixin` attribute (`role`, `ariaLabel`,
+  `ariaHidden`, `ariaExpanded`, ... with the spec's nullable string reflection), the
+  element-reference ones (`ariaLabelledByElements`, `ariaDescribedByElements`,
+  `ariaControlsElements`, `ariaActiveDescendantElement`, ...) with the spec's scoping rules, and
+  ARIA defaults on `ElementInternals` from part 23. Tests in `lode-js`.
+- [ ] (claimed: claude) CSS Typed OM, a subset: `CSS.px()`, `CSS.percent()` and the other unit
+  factories, `CSSUnitValue`, `CSSKeywordValue`, `CSSMathSum` and the other math values with
+  `to()` and `toSum()` for absolute units, `CSSStyleValue.parse`, `element.attributeStyleMap`
+  (`get`, `set`, `append`, `delete`, `has`, `clear`, iteration) writing through the inline style
+  path, and `element.computedStyleMap()` read from the existing computed-value serializers.
+  Properties without a typed value return `CSSStyleValue` with their string. Tests through
+  `lodestone`.
+- [ ] (claimed: claude) Inline `<svg>` in HTML documents, drawn with the `lode-svg` crate of part
+  23: an `svg` element in the HTML namespace's foreign content is a replaced box sized as an
+  `<img>` of that SVG would be (attributes, `viewBox`, CSS `width`/`height`). It draws again when
+  its subtree changes (through the existing dirty marking). Presentation attributes and the
+  page's `style` attributes apply as in the image renderer. `<a>` links inside it are not
+  clickable yet (documented). Hit testing gives the `svg` element. `SVGElement` with `className`
+  (an `SVGAnimatedString`), `dataset` and `style`; `getBBox` on shapes. Scripts inside `svg`
+  follow the existing script rules. The renderer itself loads nothing. Pixel tests through
+  `lodestone`.
+- [ ] (claimed: claude) Touch events: a host touch input path on `View` (touch start, move, end
+  and cancel with an identifier and position), `TouchEvent`, `Touch` and `TouchList`
+  (`touches`, `targetTouches`, `changedTouches`), the pointer events with `pointerType`
+  `"touch"` from part 21's pointer path, the compatibility mouse events after a tap, a
+  `touch-action: none` element not scrolling, and `navigator.maxTouchPoints` from the view's
+  configuration (0 by default). Caps on active touches. Tests through `lodestone`.
+- [ ] (claimed: claude) Visibility and viewport: a host call that shows or hides a view,
+  `document.visibilityState` and `hidden` following it with `visibilitychange`; animation frame
+  callbacks paused and timers throttled to 1 Hz while hidden; `window.visualViewport` (`width`,
+  `height`, `offsetLeft`, `offsetTop`, `pageLeft`, `pageTop`, `scale` of 1, `resize` and
+  `scroll` events); the `scrollend` event; and smooth scrolling for `scroll-behavior: smooth`
+  and `behavior: "smooth"` in `scrollTo`, `scrollBy` and `scrollIntoView`, animated across
+  pumps. Tests through `lodestone`.
+- [ ] (claimed: claude) `cookieStore`: `get`, `getAll`, `set` and `delete` with the options
+  dictionaries and the `change` event, on top of the core's cookie jar with exactly the
+  decisions `document.cookie` gets (`HttpOnly` cookies are invisible, `Secure` needs a secure
+  context, the same third-party blocking, no access from opaque origins). The jar keeps its
+  caps. Tests through `lodestone`.
+- [ ] (claimed: claude) `navigator.sendBeacon` and `fetch` with `keepalive`: requests through
+  the script Fetch host with its CORS, CSP `connect-src`, request caps and embedder checks; a
+  beacon with a non-safelisted content type goes in `cors` mode. A cap of 64 KiB on the bytes of
+  pending keepalive requests per document; requests still pending when the document goes away
+  are sent (through the core) or dropped, whichever the core already supports (documented). Tests
+  through `lodestone` with the fake fetcher.
+- [ ] (claimed: claude) IndexedDB, in memory: `indexedDB.open` with versions and
+  `upgradeneeded`, `deleteDatabase`, `databases`; object stores with key paths and key
+  generators; indexes (`unique`, `multiEntry`); `get`, `getAll`, `getKey`, `put`, `add`,
+  `delete`, `clear`, `count`; cursors and key ranges; transactions with their scopes, modes,
+  auto-commit, `abort` and the request and transaction events; values through the
+  `structuredClone` of part 22. Databases are kept per origin as `localStorage` is, in memory for
+  the life of the engine; opaque origins get `SecurityError`. Caps on databases, stores, records
+  and bytes per origin, with `QuotaExceededError`. Tests in `lode-js` and through `lodestone`.
+- [ ] (claimed: claude) The custom highlight API: `Highlight` (a set of `Range`s and
+  `StaticRange`s with `priority` and `type`), `CSS.highlights` (a `HighlightRegistry`), and
+  `::highlight(name)` styles (`color`, `background-color`, `text-decoration`, `text-shadow`)
+  painted over the text in the ranges and below `::selection`. Changing a range or the
+  registry repaints. Caps on highlights and ranges. Pixel tests through `lodestone`.
