@@ -305,8 +305,11 @@ fn installing_is_not_blocked_by_a_csp_without_unsafe_eval_or_by_a_deadline() {
         assert_eq!(text(&mut c, "typeof ImageData"), "function");
 
         // A script past its deadline is stopped; the install it started does not hang or panic.
+        // No loop cap: on a fast machine a million empty iterations finish before 50 ms, and
+        // which limit fired first would depend on the load.
         let limits = Limits {
             deadline: Some(Duration::from_millis(50)),
+            loop_iteration_limit: u64::MAX,
             ..Limits::default()
         };
         let mut c = context(false, limits);
