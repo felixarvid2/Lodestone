@@ -142,7 +142,21 @@ and the block cache stay exact) and that a finished transition leaves exactly th
 style. Timing functions and interpolation have unit tests in `lode-css` (`transition.rs`).
 `an_edit_examines_only_the_restyled_transition_elements` checks through
 `Transitions::last_scanned` that an edit on a page with 300 transition elements examines only
-what the update restyled.
+what the update restyled. `a_pump_that_starts_a_transition_lays_out_once` counts layouts
+(`DebugCounters::relayouts`) and `FrameInvalidated` events: the update that starts a transition
+lays out once. `a_stylesheet_edit_starts_transitions_from_the_old_styles` and
+`a_media_change_starts_transitions_from_the_old_styles` check that a full restyle transitions
+from the replaced styles; `an_inherited_property_transitions_to_the_parents_after_change_value`
+(`lode-css`) that a child inheriting an animated `color` is not restarted each frame; and
+`transition_events` (`lode-js`, `dom_events.rs`) the `TransitionEvent` interface.
+
+The `relayout` and `restyle` fuzz targets (`lode-fuzz`) declare transitions of a few frames in
+some documents and `style` values (`RELAYOUT_TRANSITION_CSS`, `RESTYLE_TRANSITION_CSS`, `*
+{ transition: all ... }`) and advance time by seeded steps of a few milliseconds, pumping up to
+two frames without edits after each step; every frame must equal a full cascade (and, for
+`relayout`, a layout from scratch) with the same animated values.
+`relayout_exercises_the_layout_cache` and `restyle_exercises_transitions` check that frames
+with running transitions are compared at all.
 
 `measure_one_style_edit_in_a_page_with_transitions` (release, `--ignored`) changes the style of
 one plain element on a page with 800 links and buttons that have a `transition`; the measured

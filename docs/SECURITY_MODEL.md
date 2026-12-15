@@ -1517,10 +1517,18 @@ to 10^7 s and `steps()` to 10^6 steps. Time comes only from `View::pump(now)`:
 while transitions run, `next_wakeup` is one frame (1/60 s) after `now`, never
 `now` itself, so a page cannot make the embedder busy-loop with transitions.
 Each frame restyles only the elements with running transitions (and what
-inherits from them) and relayouts incrementally. After a rendering update only
+inherits from them) and relayouts incrementally. In a rendering update only
 the elements it restyled and those with running transitions are examined for new
 transitions (at most 65 536 noted between two updates; more fall back to one
-walk over the document). Elements taken out of the tree are noted (at most
+walk over the document), before the layout: the elements whose animated values
+changed are restyled once more (one incremental restyle of at most
+`MAX_RESTYLE_ROOTS` roots, else one full restyle) and the update lays out once,
+or, in a document with container queries, within its `MAX_STYLE_LAYOUT_PASSES`
+passes. After a full restyle the replaced styles are kept until the
+transitions are decided, as the before-change styles (one vector of shared
+pointers, no copies). The after-change values of animated inherited properties
+that the cascade passes down are at most one per inherited animatable property
+(five) per element. Elements taken out of the tree are noted (at most
 65 536 waiting at once) so that they come back without a before-change style.
 Interpolated lengths and
 numbers are clamped to the property's range (non-negative widths, paddings and
