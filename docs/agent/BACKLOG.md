@@ -3430,3 +3430,130 @@ multipart POST, respectively.
   `preventCancel`, `tee` with caps on the slower branch's queue, and `pipeTo` options (`signal`,
   `preventClose`, `preventAbort`, `preventCancel`). Follows the shim rules for the internal
   transformers. Tests in `lode-js`.
+
+## Web platform, part 27
+
+Twenty more tasks for the outside session that did parts 21 to 26. The rules of part 25 apply
+unchanged (limits, caps listed in `docs/SECURITY_MODEL.md`, no change to a core's security
+decision, no edits to `box_reuse.rs` or `block_cache.rs`, fuzzers at 0 failures, the shim and
+lazy-binding rules, `cargo deny` for a new dependency). Shadow DOM, CSS and Web animations,
+workers, WebSockets, `window.open` and anything that connects two script contexts (including the
+`storage` event between documents) stay out. Anything that reaches outside the page goes through a
+host `ViewEvent` and is refused by default when no host answers. Where a task needs layout, paint,
+input routing or a policy check in a core that the core cannot give, add a `(claude session)` task
+to part 17 and ship the script side behind it. A new binding that most pages never touch is
+installed lazily (see "Lazy bindings" in `docs/design/JS_GATE.md`), and a task that adds start
+cost reports the instruction count per page context before and after. The open part 25 and 26
+tasks come first.
+
+- [ ] (claimed: claude) Internationalization: Boa is built without `intl`, so `Intl` is missing and
+  `toLocaleString`/`localeCompare` fall back. Measure Boa's `intl_bundled` feature (binary size,
+  start cost, build time) and propose in the PR either enabling it or a lazily installed subset
+  (`Intl.DateTimeFormat`, `NumberFormat`, `Collator`, `PluralRules`, `Segmenter`,
+  `RelativeTimeFormat`, `ListFormat` for the root locale and the host's languages). Locale data
+  comes from the build, never from the network. Tests in `lode-js`.
+- [ ] (claimed: claude) XPath: `document.evaluate`, `XPathEvaluator`, `XPathExpression`, `XPathResult` (every
+  result type; iterators throw `InvalidStateError` after a mutation, snapshots do not),
+  `createExpression`, `createNSResolver`, an XPath 1.0 parser with the HTML-document lowercase
+  rules, and caps on expression length, nesting and node-set size. Tests in `lode-js`.
+- [ ] (claimed: claude) Document creation: `document.implementation` (`createHTMLDocument`, `createDocument`,
+  `createDocumentType`, `hasFeature`), `new Document()`, and documents from them that never run
+  scripts, load resources or match the view's media; `importNode`/`adoptNode` between them and the
+  page document; `document.open()`/`close()` on a parsed document as the spec says (listeners
+  removed, no navigation, a no-op during unload or inside a parser-blocking script). Caps on
+  live created documents. Tests in `lode-js` and `lodestone`.
+- [ ] (claimed: claude) Text and character data: `Node.normalize` and `Text.splitText` that update live ranges and
+  the selection as the spec says, `Text.wholeText`, the `CharacterData` methods
+  (`substringData`, `appendData`, `insertData`, `deleteData`, `replaceData`) with UTF-16 offsets
+  and `IndexSizeError`, and `Element.moveBefore` / `Node.moveBefore` (state-preserving moves:
+  focus, selection, `<details>` and `<dialog>` state kept, no removal or insertion reactions,
+  `HierarchyRequestError` cases). Tests in `lode-js`.
+- [ ] (claimed: claude) Text control selection: `setRangeText` with every `selectMode`, `selectionStart`/
+  `selectionEnd`/`selectionDirection` clamping and the `InvalidStateError` for types without a
+  selection, `select()`, the `select` and `selectionchange` events on `<input>` and `<textarea>`
+  (coalesced), and reflection of `inputMode`, `enterKeyHint`, `autocapitalize`, `autocorrect`
+  and `spellcheck`. Tests in `lode-js` and `lodestone`.
+- [ ] (claimed: claude) Invoker commands: `commandfor` and `command` on `<button>` (`show-modal`, `close`,
+  `request-close`, `toggle-popover`, `show-popover`, `hide-popover`, and custom `--` commands),
+  `CommandEvent` with `source` and `command`, the `commandForElement` and `command` reflection,
+  activation through click and keys from the view, and the interaction with form submission
+  (a button with `commandfor` does not submit). Builds on the dialog and popover tasks of part 26.
+  Tests through `lodestone`.
+- [ ] (claimed: claude) `hidden=until-found` and `beforematch`: the attribute's reflection (`hidden` as
+  `"until-found"`), revealing on fragment navigation and on `<details>` auto-expansion with the
+  `beforematch` event first, and find-in-page through a host `ViewEvent` (no host, no find). The
+  layout side (`content-visibility: hidden` for the element) goes through the core. Tests through
+  `lodestone`.
+- [ ] (claimed: claude) Media elements without playback: `HTMLMediaElement` resource selection over `src` and
+  `<source>` (`currentSrc`, `networkState`, `readyState`, `NETWORK_NO_SOURCE`), `canPlayType`
+  answering `""` for everything the engine cannot decode, `play()` rejecting with
+  `NotSupportedError`, `load()`, `error` with `MediaError`, the `loadstart`/`error`/`emptied`
+  event order, reflection of `controls`, `autoplay`, `loop`, `muted`, `preload`, `poster`,
+  `playsInline`, and `HTMLTrackElement` with `TextTrack`/`TextTrackList` and a capped WebVTT
+  parser (cues listed, `cuechange` never fired without playback). No media bytes are fetched
+  beyond what the core already loads. Tests in `lode-js` and `lodestone`.
+- [ ] (claimed: claude) Image element details: `img.decode()` (resolves after the core decodes, rejects with
+  `EncodingError` on a broken image), `complete` and `currentSrc` across `srcset`, `sizes` and
+  `<picture>` reselection on a viewport change, `x`/`y`, `fetchPriority` reflected only, and the
+  `Image()` constructor's width and height. Tests through `lodestone`.
+- [ ] (claimed: claude) Canvas 2D completeness, where missing: shadows (`shadowBlur`, `shadowColor`,
+  `shadowOffsetX`/`Y`), `createConicGradient`, text attributes (`letterSpacing`, `wordSpacing`,
+  `fontKerning`, `fontStretch`, `fontVariantCaps`, `textRendering`, `direction`) and full
+  `TextMetrics`, `filter` with the CSS filter functions the core paints, `reset()`,
+  `isContextLost()`, and `getContextAttributes()`. Paint goes through the core (part 17 task if
+  missing). Pixel tests.
+- [ ] (claimed: claude) Policy violation reports in the page: `SecurityPolicyViolationEvent` dispatched at the
+  element or document when the core's CSP blocks a script, style, image, connection, inline
+  script or `eval`, with the spec's fields (`blockedURI` reduced to the origin for cross-origin
+  redirects, `sample` only with `'report-sample'`), and `ReportingObserver` for `csp-violation`
+  and `deprecation` reports with a capped buffer. Nothing is sent over the network (`report-uri`
+  and `report-to` stay unsent). The core's decision does not change. Tests through `lodestone`.
+- [ ] (claimed: claude) Trusted Types: `trustedTypes.createPolicy`, `TrustedHTML`, `TrustedScript`,
+  `TrustedScriptURL`, the `default` policy, `isHTML`/`isScript`/`isScriptURL`, `emptyHTML`,
+  `emptyScript`, and enforcement of CSP `require-trusted-types-for 'script'` and `trusted-types`
+  at the HTML, script and script-URL sinks (`innerHTML`, `outerHTML`, `insertAdjacentHTML`,
+  `setHTMLUnsafe`, `document.write`, script `src` and text, string timers, `eval` through the
+  core's CSP hook). Enforcement only adds refusals. Directive parsing lives in the core (part 17
+  task if missing). Tests through `lodestone`.
+- [ ] (claimed: claude) The Sanitizer API: `Element.setHTML`, `ShadowRoot`-free `Document.parseHTML`, and
+  `Sanitizer` with its configuration (`elements`, `removeElements`, `replaceWithChildrenElements`,
+  `attributes`, `removeAttributes`, `comments`, `dataAttributes`) on top of a baseline that always
+  removes scripts, event handler attributes and `javascript:` URLs, whatever the configuration
+  says. Caps on input size and configuration length. Tests in `lode-js`, including a corpus of
+  known mutation-XSS inputs.
+- [ ] (claimed: claude) Registered custom properties: `CSS.registerProperty` and `@property` rules (`syntax`,
+  `inherits`, `initial-value`, the validity rules), `CSSPropertyRule` in the CSSOM, and the
+  typed computed value through `getComputedStyle`. Cascade and computed values go through
+  `lode-css` (part 17 task if missing). Tests in `lode-js` and a pixel test.
+- [ ] (claimed: claude) Typed OM completeness, where the current subset stops: `computedStyleMap()`,
+  `attributeStyleMap` `set`/`append`/`delete`/`clear`, `CSSStyleValue.parse`/`parseAll`,
+  `CSSNumericValue` arithmetic and `to`/`toSum` with unit conversion, `CSSMathValue` subclasses,
+  `CSSTransformValue` with `toMatrix()`, `CSSImageValue` and `CSSUnparsedValue`. Property grammar
+  stays in `lode-css`. Tests in `lode-js`.
+- [ ] (claimed: claude) Accessibility reflection: ARIA element reflection (`ariaLabelledByElements`,
+  `ariaDescribedByElements`, `ariaActiveDescendantElement`, `ariaControlsElements` and the rest,
+  scoped as the spec says), ARIA reflection on `ElementInternals` used as the default semantics of
+  custom elements, and `ariaNotify` handed to the host's accessibility bridge through a
+  `ViewEvent` (dropped without a host, capped in length and rate). Tests in `lode-js`.
+- [ ] (claimed: claude) Gamepads: `navigator.getGamepads()`, `gamepadconnected`/`gamepaddisconnected`, `Gamepad`
+  (`id`, `index`, `mapping`, `axes`, `buttons`, `timestamp`) and `vibrationActuator` through host
+  `ViewEvent`s, refused by default; secure contexts only; no gamepad is exposed until the page
+  has seen a button press from real input; capped snapshot size. Tests through `lodestone`.
+- [ ] (claimed: claude) Speech synthesis: `speechSynthesis` (`speak`, `cancel`, `pause`, `resume`, `getVoices`,
+  `pending`, `speaking`, `paused`, `voiceschanged`) and `SpeechSynthesisUtterance` with its
+  events, through host `ViewEvent`s, refused by default (utterances end with an `error` event
+  `not-allowed`); `speak` needs transient activation; caps on text length and queue size. Tests
+  through `lodestone`.
+- [ ] (claimed: claude) Fetch body and request gaps, where missing: `Response.json()` (static), `bytes()` on bodies,
+  `Request` `duplex: "half"` with a `ReadableStream` body sent whole (the core has no upload
+  streaming; capped like other bodies), `keepalive` with the spec's 64 KiB in-flight cap,
+  `Request.signal` following the init signal, and `AbortSignal.timeout` rejecting with
+  `TimeoutError`. Every check of the core's fetch stays the core's. Tests in `lode-js` and
+  `lodestone`.
+- [ ] (claimed: claude) Reflection audit: a generated table test over every HTML element interface the engine
+  exposes, checking each reflected attribute against the spec's rules (enumerated attributes with
+  missing and invalid value defaults, limited to known values, nullable enumerations, URL
+  reflection resolved against the base URL, non-negative and clamped integers, boolean
+  attributes), plus the missing interfaces it finds (`HTMLUnknownElement` for unknown tags,
+  `HTMLTimeElement.dateTime`, `HTMLDataElement.value`, `HTMLProgressElement` `value`/`max`/
+  `position`/`labels`, `HTMLMeterElement` `labels`). Tests in `lode-js`.
