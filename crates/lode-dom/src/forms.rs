@@ -504,7 +504,7 @@ fn is_form_associated(d: &ElementData) -> bool {
     html(d)
         && matches!(
             d.name.as_str(),
-            "button" | "fieldset" | "input" | "select" | "textarea"
+            "button" | "fieldset" | "input" | "select" | "textarea" | "object" | "output"
         )
 }
 
@@ -535,7 +535,7 @@ pub fn find_by_id(doc: &Document, near: NodeId, id: &str) -> Option<NodeId> {
 /// with DOM edits the nearest ancestor wins (the spec would use the one at insertion time).
 pub fn form_owner(doc: &Document, node: NodeId) -> Option<NodeId> {
     if let Some(d) = doc.element(node)
-        && is_form_associated(d)
+        && (is_form_associated(d) || doc.is_associated(node))
         && let Some(id) = d.attr("form")
     {
         return find_by_id(doc, node, id)
@@ -562,6 +562,7 @@ pub fn is_disabled(doc: &Document, node: NodeId) -> bool {
         return false;
     }
     match d.name.as_str() {
+        _ if doc.is_associated(node) => has_attr(d, "disabled") || in_disabled_fieldset(doc, node),
         "button" | "input" | "select" | "textarea" | "fieldset" => {
             has_attr(d, "disabled") || in_disabled_fieldset(doc, node)
         }
@@ -1336,7 +1337,7 @@ pub fn is_read_write(doc: &Document, node: NodeId) -> bool {
                 None
             }
         })
-        .unwrap_or(false)
+        .unwrap_or(doc.design_mode)
 }
 
 /// `:required` (`required == true`) or `:optional` (`false`): the `required` attribute applies
@@ -1402,7 +1403,10 @@ pub fn form_controls(doc: &Document, form: NodeId) -> Vec<NodeId> {
     for n in doc.descendants(root).take(MAX_FORM_ID_SCAN) {
         let Some(d) = doc.element(n) else { continue };
         if !html(d)
-            || !matches!(d.name.as_str(), "button" | "input" | "select" | "textarea")
+            || !(matches!(
+                d.name.as_str(),
+                "button" | "input" | "select" | "textarea" | "fieldset" | "object" | "output"
+            ) || doc.is_associated(n))
             || doc.in_template_contents(n)
             || form_owner(doc, n) != Some(form)
         {
@@ -1421,6 +1425,8 @@ impl Document {
     /// option and caret) to what its content attributes say, as the form reset algorithm does
     /// (HTML §4.10.18.4). A change is logged like the writes of `set_control_*`.
     pub fn reset_control(&mut self, node: NodeId) {
+        self.mark_interaction(node, false);
+        self.reset_reaction(node);
         self.form.carets.remove(&node);
         self.form.anchors.remove(&node);
         if self.form.values.remove(&node).is_some() {
@@ -1547,6 +1553,15 @@ pub fn entry_list(
             continue;
         }
         let name = d.attr("name").unwrap_or("");
+        if let Some(items) = doc.validation.associated.get(&n) {
+            for (key, value) in items {
+                let key = if key.is_empty() { name } else { key };
+                if !key.is_empty() {
+                    push(&mut out, key, value)?
+                }
+            }
+            continue;
+        }
         if name.is_empty() {
             continue;
         }

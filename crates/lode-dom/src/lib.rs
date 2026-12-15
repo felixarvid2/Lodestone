@@ -14,6 +14,7 @@
 pub mod canvas;
 pub mod custom;
 mod layers;
+pub mod validation;
 pub use layers::Layer;
 pub mod forms;
 mod observations;
@@ -299,6 +300,9 @@ impl std::error::Error for DomError {}
 #[non_exhaustive]
 pub enum Mutation {
     /// Script changed font set membership or requested a font.
+    Editing {
+        node: NodeId,
+    },
     Fonts {
         node: NodeId,
     },
@@ -379,6 +383,9 @@ pub struct Document {
     /// Counted pins, see [`Document::pin`].
     pins: HashMap<NodeId, u32>,
     canvases: HashMap<NodeId, canvas::Canvas>,
+    validation: validation::Registry,
+    edit_range: Option<positions::PositionHandle>,
+    design_mode: bool,
     canvas_epochs: HashMap<NodeId, u32>,
     layers: Vec<(NodeId, Layer)>,
     custom: Option<Box<custom::Registry>>,
@@ -418,6 +425,9 @@ impl Document {
             prune_at: MIN_CANDIDATE_PRUNE,
             pins: HashMap::new(),
             canvases: HashMap::new(),
+            validation: Default::default(),
+            edit_range: None,
+            design_mode: false,
             canvas_epochs: HashMap::new(),
             layers: vec![],
             custom: None,
@@ -755,6 +765,7 @@ impl Document {
         let ids: Vec<NodeId> = self.descendants(root).collect();
         for &id in &ids {
             self.canvases.remove(&id);
+            self.validation.forget(id);
             self.canvas_epochs.remove(&id);
             self.forget_upgrade(id);
             let n = &mut self.nodes[id.index()];

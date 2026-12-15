@@ -114,6 +114,11 @@ impl Target {
 /// The view's pointer bookkeeping.
 #[derive(Default)]
 pub(crate) struct PointerState {
+    pub(crate) drag: Option<crate::interaction::Drag>,
+    pub(crate) drag_canceled: bool,
+    pub(crate) pending_paste: bool,
+    pub(crate) boundary: crate::boundary::Boundary,
+    pub(crate) last_point: Option<(f32, f32)>,
     /// The element under the pointer and the one being pressed, kept here so that they can be
     /// applied to the document when a stylesheet that needs them appears.
     pub(crate) hover: Option<NodeId>,
@@ -248,15 +253,30 @@ impl View {
             return;
         }
         if self.over_scrollbar(x, y) {
+            self.update_boundaries(None, (x, y));
             // A scrollbar is no link or text: the default cursor, nothing hovered.
             self.set_hover(None);
             self.set_frame_pointer(PointerKind::Hover, None);
             self.report_pointer(None);
             return;
         }
+        if self.pointer.drag.is_some() {
+            let hit = self
+                .pointer_target(x, y)
+                .and_then(|t| t.dom_target(x, y))
+                .filter(|(p, _, _)| p.is_empty())
+                .map(|(_, n, _)| n);
+            if self.move_drag(hit, (x, y)) {
+                return;
+            }
+        }
         self.selection_drag(x, y);
+        if matches!(self.pointer.press, Some((PointerButton::Primary, _))) {
+            self.edit_place(x, y, true)
+        }
         self.forms_drag(x, y);
         let target = self.pointer_target(x, y);
+        self.update_boundaries(target.as_ref(), (x, y));
         self.set_hover(target.as_ref().map(|t| t.element));
         self.set_frame_pointer(
             PointerKind::Hover,
@@ -286,6 +306,7 @@ impl View {
             return;
         }
         let target = self.pointer_target(x, y);
+        self.update_boundaries(target.as_ref(), (x, y));
         self.set_hover(target.as_ref().map(|t| t.element));
         self.set_frame_pointer(
             PointerKind::Hover,
@@ -327,13 +348,24 @@ impl View {
                 target.as_ref().and_then(|t| t.frame.as_ref()),
             );
         }
+        self.pointer.drag_canceled = false;
+        self.drag_candidate(
+            dom_target
+                .as_ref()
+                .filter(|(p, _, _)| pressed && button == PointerButton::Primary && p.is_empty())
+                .map(|(_, n, _)| *n),
+            (x, y),
+        );
+        self.pointer.down_element = dom_target.map(|(path, node, _)| (path, node));
         if button == PointerButton::Primary {
-            self.pointer.down_element = dom_target.map(|(path, node, _)| (path, node));
             self.set_active(target.as_ref().map(|t| t.element));
             self.set_frame_pointer(
                 PointerKind::Active,
                 target.as_ref().and_then(|t| t.frame.as_ref()),
             );
+            if pressed {
+                self.edit_place(x, y, false);
+            }
             self.forms_press(target.as_ref().map(|t| t.element), x, y);
             self.details_press(x, y);
             self.pointer.image_press = target.as_ref().map(|t| t.element);
@@ -354,6 +386,7 @@ impl View {
         }
         self.selection_release(button);
         let target = self.pointer_target(x, y);
+        self.update_boundaries(target.as_ref(), (x, y));
         self.set_hover(target.as_ref().map(|t| t.element));
         self.set_frame_pointer(
             PointerKind::Hover,
@@ -361,17 +394,25 @@ impl View {
         );
         // Script sees `mouseup`, then the `click`; a canceled click keeps every default action
         // of the click (toggle, button, details, image document, link) from running.
-        let mut clicked = true;
         let dom_target = target
             .as_ref()
             .and_then(|t| t.dom_target(x, y))
             .filter(|(path, _, _)| self.press_allows(path));
         self.pointer.press_doc = None;
-        if let Some((path, node, point)) = dom_target {
+        let mut clicked = button != PointerButton::Primary
+            || !self.end_drag(
+                false,
+                dom_target
+                    .as_ref()
+                    .filter(|(p, _, _)| p.is_empty())
+                    .map(|(_, n, _)| *n),
+                (x, y),
+            );
+        if clicked && let Some((path, node, point)) = dom_target {
             self.dom_mouse_at(&path, "mouseup", node, point, button, modifiers);
-            if button == PointerButton::Primary {
+            if self.pointer.press.is_some_and(|(b, _)| b == button) {
                 let down = self.pointer.down_element.take();
-                clicked = self.dom_click(down, &path, node, point, modifiers);
+                clicked = self.dom_click(down, &path, node, point, modifiers, button);
             }
         }
         self.pointer.suppress_mouse = false;
@@ -418,7 +459,7 @@ impl View {
 
     /// Whether a `mousemove` or `mouseup` may go to the document at `path`: no press is in
     /// progress, or the press's `mousedown` went to that document.
-    fn press_allows(&self, path: &[NodeId]) -> bool {
+    pub(crate) fn press_allows(&self, path: &[NodeId]) -> bool {
         match &self.pointer.press_doc {
             Some(doc) => doc.as_deref() == Some(path),
             None => true,

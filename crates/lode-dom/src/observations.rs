@@ -30,6 +30,7 @@ impl Observation {
             | Mutation::Text { node }
             | Mutation::Canvas { node }
             | Mutation::TopLayer { node }
+            | Mutation::Editing { node }
             | Mutation::Fonts { node }
             | Mutation::Sheets { node }
             | Mutation::State { node } => node,
@@ -137,6 +138,7 @@ impl Document {
             } => (*parent, (added.len() + removed.len()) * size_of::<NodeId>()),
             Mutation::Canvas { .. }
             | Mutation::TopLayer { .. }
+            | Mutation::Editing { .. }
             | Mutation::Fonts { .. }
             | Mutation::Sheets { .. }
             | Mutation::State { .. } => return,

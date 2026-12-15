@@ -57,3 +57,32 @@ missing_debug_implementations = "warn"
 dbg_macro = "warn"
 todo = "warn"
 unimplemented = "warn"
+
+# Debug and test builds optimize the JavaScript parser. Each script context parses the DOM
+# bindings' JavaScript (about 180 KB) when it starts: unoptimized, that took about half a second,
+# so a page with 16 scripted frames needed ten seconds to load. Boa's parser is generic and is
+# instantiated from `lode-js`, so optimizing Boa alone cut that only to a third; `lode-js` gets
+# opt-level 1 (debug assertions and overflow checks stay on), Boa and the Unicode tables its
+# lexer reads opt-level 3. Together they load those 16 frames in about a second.
+[profile.dev.package.lode-js]
+opt-level = 1
+[profile.dev.package.boa_engine]
+opt-level = 3
+[profile.dev.package.boa_parser]
+opt-level = 3
+[profile.dev.package.boa_ast]
+opt-level = 3
+[profile.dev.package.boa_gc]
+opt-level = 3
+[profile.dev.package.boa_interner]
+opt-level = 3
+[profile.dev.package.boa_string]
+opt-level = 3
+[profile.dev.package.icu_collections]
+opt-level = 3
+[profile.dev.package.icu_properties]
+opt-level = 3
+[profile.dev.package.zerovec]
+opt-level = 3
+[profile.dev.package.potential_utf]
+opt-level = 3

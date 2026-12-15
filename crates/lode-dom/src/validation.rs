@@ -1,0 +1,330 @@
+//! Constraint validation shared by submission, selectors and DOM bindings.
+use super::{Document, Mutation, NodeId, forms as f};
+use std::collections::{HashMap, HashSet};
+
+// JS ValidityState uses these bits in the same order.
+pub const MISSING: u16 = 1;
+pub const TYPE: u16 = 2;
+pub const PATTERN: u16 = 4;
+pub const LONG: u16 = 8;
+pub const SHORT: u16 = 16;
+pub const UNDER: u16 = 32;
+pub const OVER: u16 = 64;
+pub const STEP: u16 = 128;
+pub const BAD: u16 = 256;
+pub const CUSTOM: u16 = 512;
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Registry {
+    errors: HashMap<NodeId, (u16, String)>,
+    touched: HashSet<NodeId>,
+    report: Option<NodeId>,
+    pub(super) associated: HashMap<NodeId, Vec<(String, String)>>,
+    states: HashMap<NodeId, HashSet<String>>,
+}
+
+impl Registry {
+    pub(super) fn forget(&mut self, n: NodeId) {
+        self.errors.remove(&n);
+        self.touched.remove(&n);
+        self.associated.remove(&n);
+        self.states.remove(&n);
+        if self.report == Some(n) {
+            self.report = None
+        }
+    }
+}
+fn email(s: &str) -> bool {
+    let Some((user, domain)) = s.split_once('@') else {
+        return false;
+    };
+    !user.is_empty()
+        && user
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".!#$%&'*+/=?^_`{|}~-".contains(&b))
+        && domain.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+impl Document {
+    pub fn associate_control(&mut self, id: NodeId) -> bool {
+        if self.validation.associated.len() >= 4096 {
+            return false;
+        }
+        self.validation.associated.entry(id).or_default();
+        self.record(Mutation::State { node: id });
+        true
+    }
+    pub fn is_associated(&self, id: NodeId) -> bool {
+        self.validation.associated.contains_key(&id)
+    }
+    pub fn set_custom_entries(&mut self, id: NodeId, items: Vec<(String, String)>) -> bool {
+        let size = |entries: &Vec<(String, String)>| {
+            entries
+                .iter()
+                .map(|(n, v)| n.len() + v.len() + 16)
+                .sum::<usize>()
+        };
+        let total = self
+            .validation
+            .associated
+            .iter()
+            .filter(|(k, _)| **k != id)
+            .map(|(_, v)| size(v))
+            .sum::<usize>();
+        if !self.is_associated(id) || items.len() > 1024 || total + size(&items) > 1 << 20 {
+            return false;
+        }
+        self.validation.associated.insert(id, items);
+        true
+    }
+    pub fn custom_state(&self, id: NodeId, name: &str) -> bool {
+        self.validation
+            .states
+            .get(&id)
+            .is_some_and(|s| s.contains(name))
+    }
+    pub fn change_custom_state(&mut self, id: NodeId, name: String, on: bool) -> bool {
+        if name.len() > 128
+            || (!self.validation.states.contains_key(&id) && self.validation.states.len() >= 4096)
+        {
+            return false;
+        }
+        let set = self.validation.states.entry(id).or_default();
+        if on && set.len() >= 64 && !set.contains(&name) {
+            return false;
+        }
+        let changed = if on {
+            set.insert(name)
+        } else {
+            set.remove(&name)
+        };
+        if changed {
+            self.record(Mutation::State { node: id })
+        }
+        true
+    }
+    pub fn set_validity(&mut self, id: NodeId, flags: u16, message: String) -> bool {
+        if flags == 0 {
+            self.validation.errors.remove(&id);
+        } else {
+            if message.len() > 4096
+                || (self.validation.errors.len() >= 4096
+                    && !self.validation.errors.contains_key(&id))
+            {
+                return false;
+            }
+            self.validation.errors.insert(id, (flags, message));
+        }
+        self.record(Mutation::State { node: id });
+        true
+    }
+    pub fn mark_interaction(&mut self, id: NodeId, on: bool) {
+        let changed = if on {
+            self.validation.touched.insert(id)
+        } else {
+            self.validation.touched.remove(&id)
+        };
+        if changed {
+            self.record(Mutation::State { node: id })
+        }
+    }
+    pub fn will_validate(&self, id: NodeId) -> bool {
+        let Some(e) = self.element(id) else {
+            return false;
+        };
+        if f::is_disabled(self, id) || self.ancestors(id).any(|p| self.is_element(p, "datalist")) {
+            return false;
+        }
+        let t = e.attr("type").unwrap_or("").to_ascii_lowercase();
+        let readonly = e.attr("readonly").is_some();
+        match e.name.as_str() {
+            "input" => {
+                !matches!(t.as_str(), "hidden" | "button" | "reset")
+                    && (!readonly
+                        || matches!(
+                            t.as_str(),
+                            "checkbox" | "radio" | "file" | "submit" | "image" | "range" | "color"
+                        ))
+            }
+            "select" => true,
+            "textarea" => !readonly,
+            "button" => !matches!(t.as_str(), "button" | "reset"),
+            _ => self.is_associated(id) && !readonly,
+        }
+    }
+    pub fn validity_flags(&self, id: NodeId) -> u16 {
+        let mut flags = self.validation.errors.get(&id).map_or(0, |p| p.0);
+        let Some(e) = self.element(id) else {
+            return flags;
+        };
+        let required = e.attr("required").is_some();
+        let typ = e.attr("type").unwrap_or("text").to_ascii_lowercase();
+        let mut flag = |b, test| {
+            if test {
+                flags |= b
+            }
+        };
+        match e.name.as_str() {
+            "select" => {
+                let selected = f::selected_options(self, id);
+                let placeholder = e.attr("multiple").is_none()
+                    && e.attr("size")
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(1)
+                        <= 1
+                    && selected.first().is_some_and(|&o| {
+                        self.node(o).parent() == Some(id)
+                            && f::options(self, id).first() == Some(&o)
+                            && f::option_value(self, o).is_empty()
+                    });
+                flag(MISSING, required && (selected.is_empty() || placeholder));
+                return flags;
+            }
+            "input" => match typ.as_str() {
+                "checkbox" => {
+                    flag(MISSING, required && !f::checkedness(self, id));
+                    return flags;
+                }
+                "radio" => {
+                    let group = f::radio_group(self, id);
+                    let needed = required
+                        || group.iter().any(|&n| {
+                            self.element(n)
+                                .is_some_and(|e| e.attr("required").is_some())
+                        });
+                    flag(
+                        MISSING,
+                        needed
+                            && !f::checkedness(self, id)
+                            && !group.iter().any(|&n| f::checkedness(self, n)),
+                    );
+                    return flags;
+                }
+                "file" => {
+                    flag(MISSING, required);
+                    return flags;
+                }
+                "submit" | "reset" | "image" | "button" | "hidden" | "range" | "color" => {
+                    return flags;
+                }
+                _ => {}
+            },
+            "textarea" => {}
+            _ => return flags,
+        }
+        let v = f::current_text(self, id);
+        flag(MISSING, required && v.is_empty());
+        if v.is_empty() {
+            return flags;
+        }
+        let attr = |k: &str| e.attr(k);
+        if e.name == "input" && typ == "number" {
+            if let Some(x) = f::parse_float(&v) {
+                let min = attr("min").and_then(f::parse_float);
+                flag(UNDER, min.is_some_and(|a| x < a));
+                flag(
+                    OVER,
+                    attr("max").and_then(f::parse_float).is_some_and(|a| x > a),
+                );
+                if !attr("step").is_some_and(|a| a.eq_ignore_ascii_case("any")) {
+                    let step = attr("step")
+                        .and_then(f::parse_float)
+                        .filter(|s| *s > 0.)
+                        .unwrap_or(1.);
+                    let base = min
+                        .or_else(|| attr("value").and_then(f::parse_float))
+                        .unwrap_or(0.);
+                    let n = (x - base) / step;
+                    flag(STEP, (n - n.round()).abs() > 1e-8);
+                }
+            } else {
+                flag(BAD, true)
+            }
+            return flags;
+        }
+        let len = v.encode_utf16().count();
+        flag(
+            SHORT,
+            attr("minlength")
+                .and_then(|a| a.parse::<usize>().ok())
+                .is_some_and(|min| len < min),
+        );
+        flag(
+            LONG,
+            attr("maxlength")
+                .and_then(|a| a.parse::<usize>().ok())
+                .is_some_and(|max| len > max),
+        );
+        if e.name == "input" {
+            if typ == "email" {
+                flag(
+                    TYPE,
+                    if attr("multiple").is_some() {
+                        !v.split(',').all(|s| email(s.trim()))
+                    } else {
+                        !email(&v)
+                    },
+                );
+            }
+            if typ == "url" {
+                flag(TYPE, url::Url::parse(&v).is_err());
+            }
+            if let Some(pat) = attr("pattern").filter(|p| p.len() <= 1024)
+                && let Ok(re) = regex_lite::RegexBuilder::new(&format!(r"\A(?:{pat})\z"))
+                    .size_limit(32768)
+                    .nest_limit(32)
+                    .build()
+            {
+                flag(PATTERN, v.len() > 65536 || !re.is_match(&v))
+            }
+        }
+        flags
+    }
+    pub fn matches_validity(&self, id: NodeId, valid: bool, user: bool) -> bool {
+        if user && !self.validation.touched.contains(&id) {
+            return false;
+        }
+        let ok = |n| !self.will_validate(n) || self.validity_flags(n) == 0;
+        if !user && self.is_element(id, "form") {
+            return f::form_controls(self, id).into_iter().all(ok) == valid;
+        }
+        if !user && self.is_element(id, "fieldset") {
+            return self.descendants(id).all(ok) == valid;
+        }
+        self.will_validate(id) && ok(id) == valid
+    }
+    pub fn validation_message(&self, id: NodeId) -> String {
+        if !self.will_validate(id) {
+            return String::new();
+        }
+        if let Some((_, s)) = self.validation.errors.get(&id) {
+            return s.clone();
+        }
+        match self.validity_flags(id).trailing_zeros() {
+            0 => "Please fill out this field.",
+            1 => "Please enter a valid value.",
+            2 => "Please match the requested format.",
+            3 => "Please shorten this text.",
+            4 => "Please lengthen this text.",
+            5 => "Value is below the minimum.",
+            6 => "Value exceeds the maximum.",
+            7 => "Please enter a valid step.",
+            8 => "Please enter a number.",
+            _ => "",
+        }
+        .into()
+    }
+    pub fn report_invalid(&mut self, id: NodeId) {
+        self.validation.report = Some(id)
+    }
+    pub fn take_invalid(&mut self) -> Option<NodeId> {
+        self.validation.report.take()
+    }
+}

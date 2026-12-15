@@ -32,6 +32,7 @@ pub(crate) type Tree = Rc<RefCell<WindowTree>>;
 #[derive(Default)]
 pub(crate) struct WindowTree {
     dialogs: u8,
+    permissions: Option<PermissionHandler>,
     next: WindowId,
     windows: HashMap<WindowId, Entry>,
     top: Option<WindowId>,
@@ -201,7 +202,39 @@ struct ContextWindows {
     own: WindowId,
 }
 
+type PermissionHandler = Rc<dyn Fn(&crate::ViewEvent) -> crate::WebDecision>;
+impl crate::View {
+    /// Install before loading. No handler means denial. The embedder should
+    /// check the requesting origin and approve only the presented action.
+    pub fn set_permission_handler(
+        &mut self,
+        handler: impl Fn(&crate::ViewEvent) -> crate::WebDecision + 'static,
+    ) {
+        self.windows.borrow_mut().permissions = Some(Rc::new(handler));
+    }
+}
 impl WindowsHost for ContextWindows {
+    fn has_permission_handler(&self) -> bool {
+        let t = self.tree.borrow();
+        t.permissions.is_some()
+            && t.windows
+                .get(&self.own)
+                .is_some_and(|e| !e.origin.is_opaque())
+    }
+    fn permission(&self, request: crate::WebRequest, emit: &dyn Fn(String)) -> crate::WebDecision {
+        let (origin, handler) = {
+            let t = self.tree.borrow();
+            let Some(entry) = t.windows.get(&self.own).filter(|e| !e.origin.is_opaque()) else {
+                return crate::WebDecision::Deny;
+            };
+            (entry.origin.ascii_serialization(), t.permissions.clone())
+        };
+        let Some(handler) = handler else {
+            return crate::WebDecision::Deny;
+        };
+        emit(origin.clone());
+        handler(&crate::ViewEvent::WebPermission { origin, request })
+    }
     fn reserve_dialog(&self) -> bool {
         let mut t = self.tree.borrow_mut();
         if t.dialogs >= 8 || !t.windows.contains_key(&self.own) {

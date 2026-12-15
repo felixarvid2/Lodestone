@@ -480,7 +480,7 @@ See the limits in [the security model](../SECURITY_MODEL.md).
 `submit` event with `submitter` synchronously. `submit()` skips that event. Successful
 controls and submitter overrides are captured before returning to the caller. The latest
 queued request runs on the next pump. `stop()` or a newer embedder navigation cancels it.
-Constraint validation and dedicated event constructors remain open.
+Interactive validation runs before the submit event.
 
 ### Web storage
 
@@ -678,8 +678,7 @@ operations deliver reactions synchronously after releasing document borrows.
 Parser-created elements are upgraded at the next script or event checkpoint.
 Successful construction updates `:defined`. The registry retains the wrapper
 of each attempted upgrade for this realm's lifetime, including failed attempts.
-Shadow DOM, customized built-ins (`is=`) and form-associated custom elements
-are unsupported.
+Shadow DOM and customized built-ins (`is=`) are unsupported.
 
 ### Simple dialogs
 
@@ -735,13 +734,55 @@ queries support common size and family shorthands, style, weight and Unicode ran
 Descriptor properties are read-only in this implementation. The existing font
 loader's limits on supported formats, local sources and font selection still apply.
 
+### Pointer boundaries
+
+Boundary events use the previous hit and its inclusive ancestors. The view rechecks the
+last pointer position after rendering, also when a stationary mouse crosses a moved
+element. Enter and leave do not bubble. Related targets stay inside the same document.
+Canceling a middle-button `auxclick` prevents default link activation.
+
+### Validation and form-associated elements
+
+`ValidityState` is live. A checked control receives a cancelable `invalid` event
+on failure. Interactive submission honors `novalidate` and `formnovalidate`.
+The first unsuppressed error gets focus and a `ValidationMessage` report.
+Direct `form.submit()` skips validation. Patterns use the regex-lite subset,
+with full-string matching. Time and date controls retain their text-field behavior.
+
+`static formAssociated` opts an autonomous element into form ownership, validation,
+reset and disabled callbacks. `attachInternals()` also exposes `states` for `:state()`.
+FormData retains files and form entry lists use the filename for text encodings.
+The navigation host still disallows multipart submissions. `formStateRestoreCallback`
+has no session-history integration.
+
+### Editing, data transfer and host permissions
+
+With scripting enabled, the top document edits contenteditable hosts and designMode using
+the live selection. Click, drag, Shift, arrows, Home and End work on rendered text and logical
+lines. The caret and selection are painted. Backspace, Delete, Enter and inserted text run
+cancelable beforeinput followed by input on success. execCommand supports insertText, delete,
+forwardDelete, insertParagraph and selectAll. It returns false for other commands. Paragraph
+splitting is basic, with a newline for plaintext-only. There is no rich text toolbar, IME or undo.
+
+Send InputEvent::Paste for an explicit paste, or Text immediately after Ctrl/Meta+V. Copy, cut
+and paste use string DataTransfer items. CopyRequested remains the host output. Within the page
+a primary pointer drag starts at four CSS pixels. Cancel dragover to accept a drop. Only dragstart
+can set the strings and only drop can read them after that. setDragImage is accepted without
+painting. Files and drags between applications, pages or frames are unsupported.
+
+Set View::set_permission_handler before loading to handle WebPermission events synchronously.
+Check the supplied origin and WebRequest and return WebDecision. The same request appears in
+the event queue. Without a handler, permission queries return denied and clipboard promises reject.
+Clipboard access is plain text. A read needs an explicit Text reply. Fullscreen needs Grant,
+uses the top layer and exits on Escape or exitFullscreen. A second top layer prevents entry.
+The host manages the OS window. PermissionStatus is a snapshot.
+
 ### What does not exist
 
 XHTML documents, synchronous cross-frame access (`contentDocument`, another window's
 `document` or globals: windows talk through `postMessage` only), `MessageEvent` as an interface
 (a `message` event is an `Event` with its members), indexed `window[0]`, the `signal`
-option of `addEventListener`, `SubmitEvent`, `mouseover` / `mouseout` / `mouseenter` /
-`mouseleave` events, touch events, writable `Attr` objects,
+option of `addEventListener`, `SubmitEvent`, touch events, writable `Attr` objects,
 named property access on general HTML collections outside forms and options, `Object.keys` on collections,
 string timer handlers (they throw), `rejectionhandled` / `unhandledrejection` events, a full developer console, and any process or sandbox boundary. `features.toml`
 lists JavaScript as "partial" (classic scripts behind an engine flag, off by default).

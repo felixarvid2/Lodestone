@@ -63,6 +63,7 @@ fn take(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let batch = s.doc_mut()?.take_reactions();
         for r in batch {
             let (id, kind, args) = match r {
+                Reaction::Reset(id) => (id, "formResetCallback", vec![]),
                 Reaction::Connected(id) => (id, "connectedCallback", vec![]),
                 Reaction::Disconnected(id) => (id, "disconnectedCallback", vec![]),
                 Reaction::Attribute(id, key, old, new) => (
@@ -103,6 +104,65 @@ pub(super) fn flush(ctx: &mut Context) -> JsResult<()> {
 
 pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     ctx.insert_data(Documents::default());
-    factory(ctx, include_str!("custom.js"), &[watch, name, take])?;
+    let source = format!(
+        "(function(w,n,t,...hooks){{({})(w,n,t,({})(...hooks))}})",
+        include_str!("custom.js"),
+        include_str!("validation.js")
+    );
+    factory(
+        ctx,
+        &source,
+        &[
+            watch,
+            name,
+            take,
+            validity,
+            super::forms::owner,
+            super::forms::collection,
+        ],
+    )?;
     Ok(())
+}
+
+fn validity(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
+    let op = args.get(1).and_then(JsValue::as_number).unwrap_or_default() as u32;
+    let text = || {
+        let text = args
+            .get(2)
+            .and_then(JsValue::as_string)
+            .ok_or_else(illegal)?;
+        if text.len() > 1 << 20 {
+            return Err(s.exc("QuotaExceededError", "Control data limit"));
+        }
+        Ok(text.to_std_string_lossy())
+    };
+    let mut doc = s.doc_mut()?;
+    let ok = match op {
+        0 => return Ok(doc.validity_flags(id).into()),
+        1 => return Ok(doc.will_validate(id).into()),
+        2 => return Ok(JsString::from(doc.validation_message(id)).into()),
+        3 => doc.set_validity(
+            id,
+            args.get(3).and_then(JsValue::as_number).unwrap_or_default() as u16,
+            text()?,
+        ),
+        4 => {
+            doc.report_invalid(id);
+            true
+        }
+        5 => doc.associate_control(id),
+        6 => doc.set_custom_entries(id, serde_json::from_str(&text()?).map_err(|_| illegal())?),
+        7 => doc.change_custom_state(id, text()?, args.get(3).is_some_and(JsValue::to_boolean)),
+        8 => return Ok(lode_dom::forms::is_disabled(&doc, id).into()),
+        9 => {
+            doc.mark_interaction(id, true);
+            true
+        }
+        _ => return Err(illegal()),
+    };
+    if !ok {
+        return Err(s.exc("QuotaExceededError", "Form control limit"));
+    }
+    Ok(JsValue::undefined())
 }

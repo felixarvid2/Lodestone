@@ -1012,3 +1012,352 @@ fn canvas_paints_and_reads_pixels_across_state_changes() {
         assert_eq!(messages(&settle(&mut v)), ["#000000 0,0,0,0"]);
     });
 }
+
+#[test]
+fn pointer_boundaries_rehit_after_layout_and_middle_activation() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            r#"<section id=s><div id=a></div><div id=b></div></section><script>
+        for(const n of ["s","a","b"]) for(const t of ["mouseenter","mouseleave","pointerout","pointerover","auxclick"]){
+            document.getElementById(n).addEventListener(t,e=>{if(e.target===e.currentTarget)
+                console.log(n,t,e.relatedTarget?.id??"-",e.bubbles,e.button)});
+        }</script>"#,
+        );
+        v.send_input(InputEvent::PointerMove { x: 10., y: 15. });
+        assert_eq!(
+            messages(&settle(&mut v)),
+            [
+                "a pointerover - true -1",
+                "s mouseenter - false 0",
+                "a mouseenter - false 0"
+            ]
+        );
+        assert!(v.evaluate_script("document.getElementById('a').style.display='none'"));
+        assert_eq!(
+            messages(&settle(&mut v)),
+            [
+                "a pointerout b true -1",
+                "a mouseleave b false 0",
+                "b pointerover a true -1",
+                "b mouseenter a false 0"
+            ]
+        );
+        let (button, modifiers) = (PointerButton::Middle, Modifiers::default());
+        v.send_input(InputEvent::PointerDown {
+            x: 10.,
+            y: 15.,
+            button,
+            modifiers,
+        });
+        v.send_input(InputEvent::PointerUp {
+            x: 10.,
+            y: 15.,
+            button,
+            modifiers,
+        });
+        assert_eq!(messages(&settle(&mut v)), ["b auxclick - true 1"]);
+    });
+}
+
+#[test]
+fn validation_blocks_submit_and_invalid_cancellation_suppresses_reporting() {
+    big_stack(|| {
+        let (mut v, events) = load(
+            true,
+            r#"<form><input id=x required><button>Send</button></form>
+        <script>
+        const f=document.forms[0],x=f.querySelector("input");
+        x.oninvalid=e=>console.log(e.type,e.bubbles,e.cancelable);
+        f.onsubmit=e=>{e.preventDefault();console.log("submit")};
+        f.requestSubmit();
+        </script>"#,
+        );
+        assert_eq!(messages(&events), ["invalid false true"]);
+        click_row(&mut v, 1);
+        let events = settle(&mut v);
+        assert_eq!(messages(&events), ["invalid false true"]);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, ViewEvent::ValidationMessage { .. }))
+        );
+        assert_eq!(v.focused_id().as_deref(), Some("x"));
+        assert!(v.evaluate_script("x.oninvalid=e=>e.preventDefault();f.requestSubmit();f.noValidate=true;f.requestSubmit()"));
+        let events = settle(&mut v);
+        assert_eq!(messages(&events), ["submit"]);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ViewEvent::ValidationMessage { .. }))
+        );
+    });
+}
+
+#[test]
+fn editable_selection_and_caret_paint_and_follow_trusted_input() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            r#"<div id=e contenteditable>abcd</div><script>
+        let e=document.getElementById("e");
+        e.onbeforeinput=ev=>{if(ev.data==="no")ev.preventDefault()};
+        e.oninput=ev=>console.log(ev.inputType,ev.data);
+        </script>"#,
+        );
+        let before = v.render();
+        click_at(&mut v, 1., 7.);
+        let caret = v.render();
+        assert!(before.rgba != caret.rgba);
+        v.send_input(InputEvent::Text { text: "no".into() });
+        key(&mut v, Key::Home);
+        key(&mut v, Key::ArrowRight);
+        v.send_input(InputEvent::Text { text: "Z".into() });
+        assert!(v.evaluate_script(
+            "console.log(e.textContent,getSelection().anchorOffset,e.isContentEditable)"
+        ));
+        let events = settle(&mut v);
+        assert_eq!(
+            messages(&events),
+            ["insertText Z", "aZbcd 2 true"],
+            "{events:?}"
+        );
+        key(&mut v, Key::Backspace);
+        key(&mut v, Key::Delete);
+        let unselected = v.render();
+        assert!(v.evaluate_script(
+            "document.execCommand('selectAll');console.log(getSelection().toString())"
+        ));
+        assert!(v.render().rgba != unselected.rgba);
+        key(&mut v, Key::End);
+        key(&mut v, Key::Enter);
+        v.send_input(InputEvent::Text { text: "two".into() });
+        assert!(v.evaluate_script(
+            "console.log(e.querySelector('p')?.textContent,document.execCommand('bold'))"
+        ));
+        let events = settle(&mut v);
+        assert_eq!(
+            messages(&events),
+            [
+                "deleteContentBackward null",
+                "deleteContentForward null",
+                "acd",
+                "insertParagraph null",
+                "insertText two",
+                "two false"
+            ],
+            "{events:?}"
+        );
+    });
+}
+#[test]
+fn editable_plaintext_and_design_mode() {
+    big_stack(|| {
+        let (mut v, events) = load(
+            true,
+            r#"<div id=a contenteditable=plaintext-only>ab<span contenteditable=false>q</span></div>
+        <script>
+        const a=document.getElementById('a');a.focus();
+        getSelection().collapse(a.firstChild,1);
+        document.execCommand('insertParagraph');
+        console.log(a.contentEditable,a.firstChild.data.length,a.lastChild.isContentEditable);
+        document.designMode='on';
+        console.log(document.designMode,document.body.isContentEditable);
+        </script>"#,
+        );
+        assert_eq!(
+            messages(&events),
+            ["plaintext-only 3 false", "on true"],
+            "{events:?}"
+        );
+        assert!(v.evaluate_script("document.designMode='off'"));
+    });
+}
+
+#[test]
+fn drag_store_changes_access_on_each_dispatch() {
+    big_stack(|| {
+        let (mut v, events) = load(
+            true,
+            r#"<div id=a draggable=true>source</div><div id=b>target</div><script>
+        let a=document.getElementById('a'),b=document.getElementById('b'),held;
+        a.ondragstart=e=>{let t=e.dataTransfer; t.setData('text','payload'); t.effectAllowed='copy';console.log(e instanceof DragEvent,a.draggable)};
+        a.ondrag=()=>console.log('drag');
+        b.ondragenter=()=>console.log('enter');
+        b.ondragover=e=>{held=e.dataTransfer;held.setData('text','wrong');console.log(held.types[0],held.getData('text')==='');e.preventDefault()};
+        b.ondrop=e=>{console.log(e.dataTransfer.getData('text'),held.getData('text')==='');held=e.dataTransfer};
+        a.ondragend=e=>console.log(e.dataTransfer.dropEffect,held.getData('text')==='');
+        </script>"#,
+        );
+        assert!(messages(&events).is_empty(), "{events:?}");
+        let button = PointerButton::Primary;
+        let modifiers = Modifiers::default();
+        v.send_input(InputEvent::PointerDown {
+            x: 10.,
+            y: 10.,
+            button,
+            modifiers,
+        });
+        v.send_input(InputEvent::PointerMove { x: 10., y: 70. });
+        v.send_input(InputEvent::PointerUp {
+            x: 10.,
+            y: 70.,
+            button,
+            modifiers,
+        });
+        let events = settle(&mut v);
+        assert_eq!(
+            messages(&events),
+            [
+                "true true",
+                "drag",
+                "enter",
+                "text/plain true",
+                "payload true",
+                "copy true"
+            ],
+            "{events:?}"
+        );
+    })
+}
+#[test]
+fn clipboard_text_and_cancelation_use_host_events() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            r#"<div contenteditable>abc</div><script>
+        let e=document.querySelector('div');
+        e.oncopy=ev=>{ev.clipboardData.setData('text','custom');ev.preventDefault()};
+        e.oncut=ev=>console.log(ev instanceof ClipboardEvent);
+        e.onpaste=ev=>{let v=ev.clipboardData.getData('text/plain');console.log(v);if(v==='stop')ev.preventDefault()};
+        e.oninput=ev=>console.log(ev.inputType,e.textContent);
+        </script>"#,
+        );
+        click_row(&mut v, 0);
+        let ctrl = |v: &mut View, c| {
+            v.send_input(InputEvent::Key {
+                key: Key::Char(c),
+                modifiers: Modifiers {
+                    ctrl: true,
+                    ..Default::default()
+                },
+                pressed: true,
+            })
+        };
+        ctrl(&mut v, 'a');
+        ctrl(&mut v, 'c');
+        ctrl(&mut v, 'x');
+        ctrl(&mut v, 'v');
+        v.send_input(InputEvent::Text {
+            text: "stop".into(),
+        });
+        v.send_input(InputEvent::Paste { text: "ok".into() });
+        let events = settle(&mut v);
+        let copy: Vec<_> = events
+            .iter()
+            .filter_map(|e| {
+                if let ViewEvent::CopyRequested { text } = e {
+                    Some(text.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(copy, ["custom", "abc"], "{events:?}");
+        assert_eq!(
+            messages(&events),
+            ["true", "deleteByCut ", "stop", "ok", "insertFromPaste ok"],
+            "{events:?}"
+        );
+    })
+}
+
+#[test]
+fn permission_host_requires_real_input_and_fullscreen_is_a_layer() {
+    big_stack(|| {
+        use lodestone::{WebDecision, WebRequest};
+        let engine = Engine::new(EngineConfig {
+            scripting: true,
+            ..Default::default()
+        });
+        let mock = std::sync::Arc::new(lode_net::MockFetcher::new());
+        mock.respond(url().as_str(),200,&[("Content-Type","text/html")],(r#"<!doctype html><style>body{margin:0}div{height:50px;background:red}div:fullscreen{background:blue}</style>
+        <div></div><script>
+        let d=document.querySelector('div');
+        document.onfullscreenchange=()=>console.log('changed',!!document.fullscreenElement);
+        d.onfullscreenerror=()=>console.log('blocked');
+        d.onclick=()=>d.requestFullscreen().catch(()=>{});
+        d.click();
+        navigator.clipboard.writeText('fake').catch(e=>console.log(e.name));
+        navigator.clipboard.readText().then(s=>console.log(s));
+        navigator.permissions.query({name:'geolocation'}).then(p=>console.log(p.state));
+        </script>"#).as_bytes());
+        let mut v = engine.create_view_with(
+            ViewConfig {
+                width: 200,
+                height: 200,
+                scale_factor: 1.,
+            },
+            lodestone::ViewServices {
+                delegate: Box::new(AllowAll),
+                fetcher: Some(mock),
+                policy: None,
+            },
+        );
+        v.set_permission_handler(|event| match event {
+            ViewEvent::WebPermission { origin, request } if origin == "https://a.test" => {
+                match request {
+                    WebRequest::ReadClipboard => WebDecision::Text("read".into()),
+                    WebRequest::Query(_) => WebDecision::Prompt,
+                    _ => WebDecision::Grant,
+                }
+            }
+            _ => WebDecision::Deny,
+        });
+        v.set_load_mode(lodestone::LoadMode::Immediate);
+        v.load_url(url().as_str());
+        let events = settle(&mut v);
+        let logs = messages(&events);
+        for k in ["blocked", "NotAllowedError", "read", "prompt"] {
+            assert!(logs.iter().any(|s| s == k), "{events:?}")
+        }
+        assert_eq!(px(&v.render(), 30, 30), RED);
+        click_row(&mut v, 0);
+        let events = settle(&mut v);
+        assert!(
+            messages(&events).contains(&"changed true".to_owned()),
+            "{events:?}"
+        );
+        assert_eq!(px(&v.render(), 100, 160), BLUE);
+        key(&mut v, Key::Escape);
+        let events = settle(&mut v);
+        assert!(
+            messages(&events).contains(&"changed false".to_owned()),
+            "{events:?}"
+        );
+        assert_eq!(px(&v.render(), 30, 30), RED);
+        v.evaluate_script("d.onclick=()=>navigator.clipboard.writeText('real')");
+        click_row(&mut v, 0);
+        let events = settle(&mut v);
+        assert!(events.iter().any(|e|matches!(e,ViewEvent::WebPermission{request:WebRequest::WriteClipboard(t),..} if t=="real")),"{events:?}");
+    })
+}
+#[test]
+fn permission_headless_denies_every_access() {
+    big_stack(|| {
+        let (_, events) = load(
+            true,
+            r#"<script>
+        navigator.permissions.query({name:'notifications'}).then(s=>console.log(s.state));
+        navigator.permissions.query({name:'unknown'}).catch(e=>console.log(e.name));
+        navigator.clipboard.readText().catch(e=>console.log(e.name));
+        navigator.clipboard.read().catch(e=>console.log(e.name));
+        console.log(document.fullscreenEnabled);
+        </script>"#,
+        );
+        let logs = messages(&events);
+        for k in ["denied", "TypeError", "NotAllowedError", "false"] {
+            assert!(logs.iter().any(|s| s == k), "{events:?}")
+        }
+    })
+}

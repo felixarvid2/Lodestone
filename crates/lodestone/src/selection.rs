@@ -741,7 +741,8 @@ impl Page {
 
     /// The mark of every fragment of the layout (by order of [`collect_runs`]) for the selection.
     fn compute_marks(&self) -> Vec<Option<TextSelection>> {
-        let Some(sel) = self.selection else {
+        let Some(sel) = crate::interaction::edit_selection(&self.document).or(self.selection)
+        else {
             return Vec::new();
         };
         compute_marks(&self.document, &self.styles, &self.layout, sel)
@@ -750,7 +751,10 @@ impl Page {
     /// Sets (or clears) the highlight marks of the layout from the selection; called before
     /// every display-list build.
     pub(crate) fn apply_selection_marks(&mut self) {
-        if self.selection.is_none() && !self.selection_marked {
+        if self.selection.is_none()
+            && !self.selection_marked
+            && self.document.edit_range().is_none()
+        {
             return;
         }
         let marks = self.compute_marks();

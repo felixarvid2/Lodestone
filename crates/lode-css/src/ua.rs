@@ -128,6 +128,9 @@ progress, meter {
 iframe { border: 2px inset; }
 dialog:not([open]), [popover]:not(:popover-open) { display: none }
 dialog:modal { position: fixed; inset: 0 }
+:fullscreen { position: fixed !important; inset: 0 !important; margin: 0 !important;
+              width: 100% !important; height: 100% !important; box-sizing: border-box !important }
+:fullscreen::backdrop { background: black }
 dialog::backdrop { display: block; position: fixed; inset: 0; background-color: rgba(0,0,0,0.3) }
 [popover] { position: fixed; inset: 0; margin: auto; width: fit-content; height: fit-content;
  border: solid; padding: 0.25em; background-color: white; color: black }

@@ -1,0 +1,155 @@
+//! Privileged operations are native capabilities. No property of a JS Event
+//! (including isTrusted) is consulted when deciding whether to call the host.
+use super::{HostEvent, HostEventKind, events::shared_of, this_element, wrap_opt};
+use boa_engine::{Context, JsResult, JsString, JsValue};
+use lode_dom::Layer;
+use std::cell::Cell;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Request {
+    Query(String),
+    ReadClipboard,
+    WriteClipboard(String),
+    Fullscreen,
+    LeaveFullscreen,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Decision {
+    #[default]
+    Deny,
+    Prompt,
+    Grant,
+    Text(String),
+}
+struct Access {
+    request: Box<dyn Fn(Request) -> Decision>,
+    fullscreen: bool,
+    input: Cell<bool>,
+    remaining: Cell<usize>,
+}
+impl crate::JsContext {
+    pub fn set_permission_handler(
+        &mut self,
+        fullscreen: bool,
+        request: impl Fn(Request) -> Decision + 'static,
+    ) {
+        self.ctx.insert_data(Access {
+            request: Box::new(request),
+            fullscreen,
+            input: Cell::new(false),
+            remaining: Cell::new(128),
+        });
+    }
+}
+pub(crate) fn trusted_dispatch(ctx: &Context, event: Option<&HostEvent>) {
+    if let Some(h) = ctx.get_data::<Access>() {
+        h.input.set(event.is_some_and(|e| match e.kind {
+            HostEventKind::Mouse => {
+                matches!(e.type_.as_str(), "mousedown" | "click") && e.button == 0
+            }
+            HostEventKind::Pointer => e.type_ == "pointerdown" && e.button == 0,
+            HostEventKind::Keyboard => {
+                e.type_ == "keydown" && e.key != "Escape" && !e.ctrl && !e.alt && !e.meta
+            }
+            _ => false,
+        }))
+    }
+}
+fn request(ctx: &Context, r: Request) -> Decision {
+    let Some(h) = ctx.get_data::<Access>() else {
+        return Decision::Deny;
+    };
+    if !matches!(r, Request::LeaveFullscreen) {
+        if h.remaining.get() == 0 {
+            return Decision::Deny;
+        }
+        h.remaining.set(h.remaining.get() - 1);
+    }
+    (h.request)(r)
+}
+fn permission(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let string = |i: usize| {
+        args.get(i)
+            .and_then(JsValue::as_string)
+            .map(|s| s.to_std_string_escaped())
+            .unwrap_or_default()
+    };
+    let enabled = ctx.get_data::<Access>().is_some_and(|h| h.fullscreen);
+    match string(0).as_str() {
+        "enabled" => Ok(enabled.into()),
+        "query" => {
+            let name = string(1);
+            let state = match request(ctx, Request::Query(name)) {
+                Decision::Grant => "granted",
+                Decision::Prompt => "prompt",
+                _ => "denied",
+            };
+            Ok(JsString::from(state).into())
+        }
+        "read" => Ok(match request(ctx, Request::ReadClipboard) {
+            Decision::Text(v) if v.len() <= 65536 => JsString::from(v).into(),
+            _ => JsValue::null(),
+        }),
+        "write" => {
+            if !ctx
+                .get_data::<Access>()
+                .is_some_and(|a| a.input.replace(false))
+            {
+                return Ok(false.into());
+            }
+            let text = string(1);
+            Ok((text.len() <= 65536
+                && request(ctx, Request::WriteClipboard(text)) == Decision::Grant)
+                .into())
+        }
+        "enter" => {
+            let Some(v) = args.get(1) else {
+                return Ok(false.into());
+            };
+            let (id, s) = this_element(v)?;
+            if !enabled
+                || !ctx
+                    .get_data::<Access>()
+                    .is_some_and(|h| h.input.replace(false))
+            {
+                return Ok(false.into());
+            }
+            {
+                let d = s.doc()?;
+                if !d.is_inclusive_ancestor(d.root(), id)
+                    || d.layer(id).is_some()
+                    || d.is_element(id, "dialog")
+                    || !d.top_layer().is_empty()
+                {
+                    return Ok(false.into());
+                }
+            }
+            if request(ctx, Request::Fullscreen) != Decision::Grant {
+                return Ok(false.into());
+            }
+            let ok = s.doc_mut()?.set_layer(id, Some(Layer::Fullscreen));
+            Ok(ok.into())
+        }
+        "current" | "leave" => {
+            let s = shared_of(ctx)?;
+            let id = s
+                .doc()?
+                .top_layer()
+                .iter()
+                .find(|p| p.1 == Layer::Fullscreen)
+                .map(|p| p.0);
+            if string(0) == "leave"
+                && let Some(n) = id
+            {
+                s.doc_mut()?.set_layer(n, None);
+                request(ctx, Request::LeaveFullscreen);
+            }
+            wrap_opt(&s, id)
+        }
+        _ => Ok(false.into()),
+    }
+}
+pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
+    super::platform::factory(ctx, include_str!("permissions.js"), &[permission])?;
+    Ok(())
+}

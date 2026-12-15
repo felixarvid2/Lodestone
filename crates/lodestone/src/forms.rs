@@ -394,6 +394,9 @@ impl View {
 
     /// The user changed the control `id`.
     fn control_changed(&mut self, id: NodeId) {
+        if let Some(p) = self.page.as_mut() {
+            p.document.mark_interaction(id, true);
+        }
         self.events.push_back(ViewEvent::FormControlChanged {
             node: NodeHandle::of(id),
         });

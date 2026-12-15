@@ -86,6 +86,8 @@ mod dialogs;
 mod document;
 mod errors;
 pub mod fonts;
+pub mod interaction;
+pub mod permissions;
 pub use document::ReadyState;
 mod event_handlers;
 mod event_types;
@@ -226,6 +228,9 @@ struct Protos {
     select: JsObject,
     option: JsObject,
     button: JsObject,
+    fieldset: JsObject,
+    output: JsObject,
+    object: JsObject,
     form: JsObject,
     script: JsObject,
     link: JsObject,
@@ -515,6 +520,9 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
                 "select" => &p.select,
                 "option" => &p.option,
                 "button" => &p.button,
+                "fieldset" => &p.fieldset,
+                "output" => &p.output,
+                "object" => &p.object,
                 "form" => &p.form,
                 "script" => &p.script,
                 "link" => &p.link,
@@ -668,5 +676,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     layers::install(ctx)?;
     canvas::install(ctx)?;
     fonts::install(ctx)?;
+    interaction::install(ctx)?;
+    permissions::install(ctx)?;
     Ok(shared)
 }

@@ -320,7 +320,7 @@ pub(super) fn option_members(b: &mut Builder<'_>) {
     );
 }
 
-fn collection(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+pub(super) fn collection(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     use super::collections::{Source, live_list};
     let (root, s) = this_element(args.first().ok_or_else(illegal)?)?;
     match args.get(1).and_then(JsValue::as_number) {
@@ -336,7 +336,7 @@ fn collection(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
     }
 }
 
-fn owner(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+pub(super) fn owner(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
     let form = read(&s, id, |d| {
         let control = if d.is_element(id, "option") {
@@ -369,7 +369,9 @@ fn focus(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
         let eligible = matches!(
             e.name.as_str(),
             "input" | "select" | "button" | "textarea" | "summary" | "dialog"
-        ) || (e.name == "a" && e.attr("href").is_some())
+        ) || d.edit_host(id) == Some(id)
+            || d.is_associated(id)
+            || (e.name == "a" && e.attr("href").is_some())
             || e.attr("tabindex").is_some();
         if d.inert(id)
             || !eligible

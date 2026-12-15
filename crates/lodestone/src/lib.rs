@@ -61,6 +61,7 @@
 //! see `docs/design/PHASE6_NETWORK_INPUT.md` M3.6).
 
 mod base_url;
+mod boundary;
 mod context;
 mod crossorigin;
 mod csp;
@@ -77,6 +78,7 @@ mod frame_script;
 mod frames;
 mod image_document;
 mod images;
+mod interaction;
 mod keyboard;
 mod pointer;
 mod referrer;
@@ -96,6 +98,7 @@ mod storage;
 mod stylesheets;
 mod submit;
 mod windows;
+pub use lode_js::dom::permissions::{Decision as WebDecision, Request as WebRequest};
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -647,6 +650,16 @@ impl NavigationId {
 /// output emits `FrameInvalidated`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ViewEvent {
+    /// Synchronously presented to the permission handler, then queued for the embedder.
+    WebPermission {
+        origin: String,
+        request: WebRequest,
+    },
+    /// The first invalid control whose invalid event was not canceled.
+    ValidationMessage {
+        node: NodeHandle,
+        message: String,
+    },
     /// A page requested a simple dialog. The headless answer has already been supplied.
     SimpleDialog {
         kind: &'static str,
@@ -798,6 +811,8 @@ pub enum InputEvent {
     /// `forms` module); ignored when no editable text control has focus. A space is sent as
     /// [`Key::Space`], and Backspace, Delete, Enter and the arrows as keys, not as text.
     Text { text: String },
+    /// A user paste supplied explicitly by the embedder.
+    Paste { text: String },
     /// Scroll the page (the viewport) by this many CSS pixels (positive = down), whatever is
     /// under the pointer; scroll containers are not involved (see [`InputEvent::WheelAt`]).
     Wheel { delta_y: f32 },
@@ -1077,7 +1092,9 @@ impl Page {
             &self.images.backgrounds,
             &self.subframes.paint_map(),
         );
-        if let Some(item) = forms::caret_item(&self.document, &self.styles, tree) {
+        if let Some(item) = forms::caret_item(&self.document, &self.styles, tree)
+            .or_else(|| interaction::edit_caret(&self.document, &self.styles, tree))
+        {
             self.display_list.items.push(item);
         }
         // The old bars went with the old list.
@@ -1751,7 +1768,8 @@ impl View {
             next_wakeup = Some(now);
         }
         self.flush_rendering(true);
-        if self.post_layout_scripts() {
+        let crossed = self.refresh_boundaries();
+        if self.post_layout_scripts() || crossed {
             // Callbacks can write styles, scroll, or schedule a task. Paint their
             // writes now and sample again on the next pump, never recursively.
             self.flush_rendering(true);
@@ -2218,9 +2236,12 @@ impl View {
         match event {
             InputEvent::Text { text } => {
                 // A canceled `keydown` swallows the text of its key.
-                if !self.dom_text_suppressed() {
-                    self.text_input(&text);
-                }
+                let paste = std::mem::take(&mut self.pointer.pending_paste);
+                self.insert_input(&text, paste);
+            }
+            InputEvent::Paste { text } => {
+                self.pointer.pending_paste = false;
+                self.insert_input(&text, true);
             }
             InputEvent::Wheel { delta_y } => {
                 if delta_y.is_finite() && self.dom_wheel(None, 0.0, delta_y) {
@@ -3590,6 +3611,15 @@ impl View {
     }
 
     fn flush_rendering(&mut self, notify: bool) {
+        if let Some(page) = self.page.as_mut()
+            && let Some(n) = page.document.take_invalid()
+            && page.document.contains(n)
+        {
+            self.events.push_back(ViewEvent::ValidationMessage {
+                node: NodeHandle::of(n),
+                message: page.document.validation_message(n),
+            });
+        }
         self.flush_rendering_inner(notify);
         // Images the update looked up may have been blocked by the resource policy.
         self.queue_blocked_images();
