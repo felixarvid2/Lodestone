@@ -354,17 +354,43 @@ impl JsContext {
         let Some(tracker) = self.rejections.clone() else {
             return Vec::new();
         };
-        tracker
-            .take()
+        let pending = tracker.take();
+        let (new, handled) = tracker.notifications();
+        let mut cancelled = Vec::new();
+        if self.dom.is_some() && (!new.is_empty() || !handled.is_empty()) && !self.is_poisoned() {
+            let mut rows = Vec::new();
+            for (p, late) in new
+                .into_iter()
+                .map(|p| (p, false))
+                .chain(handled.into_iter().map(|p| (p, true)))
+            {
+                let obj = p.clone().upcast();
+                if let Ok(promise) = JsPromise::from_object(obj.clone())
+                    && let PromiseState::Rejected(reason) = promise.state()
+                {
+                    let index = pending
+                        .iter()
+                        .position(|q| q == &p)
+                        .unwrap_or(pending.len());
+                    rows.push((obj, reason, late, index));
+                }
+            }
+            cancelled = self.notify_rejections(rows);
+        }
+        pending
             .into_iter()
-            .filter_map(|p| match JsPromise::from_object(p.upcast()).ok()?.state() {
-                // A string reason is shown as it is (the error display would quote it).
-                PromiseState::Rejected(reason) => Some(match reason.as_string() {
-                    Some(s) => s.to_std_string_escaped(),
-                    None => convert_error(BoaError::from_opaque(reason)).to_string(),
-                }),
-                _ => None,
-            })
+            .enumerate()
+            .filter(|(i, _)| !cancelled.contains(i))
+            .filter_map(
+                |(_, p)| match JsPromise::from_object(p.upcast()).ok()?.state() {
+                    // A string reason is shown as it is (the error display would quote it).
+                    PromiseState::Rejected(reason) => Some(match reason.as_string() {
+                        Some(s) => s.to_std_string_escaped(),
+                        None => convert_error(BoaError::from_opaque(reason)).to_string(),
+                    }),
+                    _ => None,
+                },
+            )
             .collect()
     }
 

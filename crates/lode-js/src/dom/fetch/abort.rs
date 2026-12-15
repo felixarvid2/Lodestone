@@ -8,6 +8,7 @@ use boa_engine::{
 
 use super::{bridge, illegal};
 
+#[derive(Clone)]
 pub(super) struct Signals {
     reason: JsObject,
     create: JsObject,
@@ -57,6 +58,9 @@ fn cancel(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
         return Err(illegal());
     };
     let signal = signal.as_object().ok_or_else(illegal)?;
+    if ctx.get_data::<super::Bridge>().is_none() {
+        return Ok(JsValue::undefined());
+    }
     let cancelled: Vec<_> = bridge(ctx)?
         .pending
         .borrow_mut()

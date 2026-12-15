@@ -1822,6 +1822,20 @@ tracking is bounded by the document's image nodes. No image bytes are exposed.
 Video posters can reuse an already decoded image with matching request mode.
 Media source and poster properties never start a request.
 
+### Task and rejection delivery, page locks and storage estimates
+
+The rejection tracker retains at most 128 unhandled, 128 notified and 128 late-handled
+promises per context. Events for unknown or muted origins are suppressed. Dispatch runs
+under the normal evaluation limits and reporting an error inside a handler cannot recurse.
+Signal composition accepts 128 inputs. A realm may queue 256 prioritized tasks, also
+charged against the ordinary timer limit, with delays up to 2,147,483,647 ms.
+Web Locks has 128 held and 128 pending requests with names up to 1,024 UTF-16 units.
+State belongs only to the realm and never crosses a document or frame boundary.
+Storage estimates consult the same origin check and backend quotas as Web Storage and
+IndexedDB. Hardware concurrency stays at 2, languages at en-US and en. The screen
+dimensions are the viewport rounded to 100 CSS pixels (minimum 100), depth 24.
+Connectivity is an explicit host hint and reveals no network probe.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in

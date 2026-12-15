@@ -651,3 +651,35 @@ fn user_timing_uses_the_loop_clock_and_bounded_snapshots() {
         "14,5,5/13,SyntaxError,2,QuotaExceededError,256,0"
     );
 }
+
+#[test]
+fn scheduler_uses_the_loop_clock_and_keeps_signal_priorities_live() {
+    std::thread::Builder::new()
+        .stack_size(128 << 20)
+        .spawn(|| {
+            let mut l = new_loop();
+            let d = lode_html::parse_document("<!doctype html>").document;
+            l.js_mut()
+                .attach_document(std::rc::Rc::new(std::cell::RefCell::new(d)))
+                .unwrap();
+            run(
+                &mut l,
+                r#"
+        const log=[], c=new TaskController();
+        c.signal.onprioritychange=e=>log.push(e.previousPriority);
+        scheduler.postTask(()=>log.push("normal"));
+        scheduler.postTask(()=>log.push("high"),{signal:c.signal});
+        scheduler.postTask(()=>log.push("later"),{delay:10});
+        c.setPriority("user-blocking");"#,
+            )
+            .result
+            .unwrap();
+            l.run_until_idle();
+            assert_eq!(log(&mut l), "user-visible,high,normal");
+            l.run_until(10);
+            assert_eq!(log(&mut l), "user-visible,high,normal,later");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

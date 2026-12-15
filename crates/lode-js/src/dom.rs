@@ -114,6 +114,7 @@ mod touch;
 pub use touch::TouchPoint;
 mod positions;
 mod reflection;
+mod reporting;
 mod scripts;
 mod sheets;
 pub mod storage;
@@ -685,8 +686,10 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     geometry::install(ctx)?;
     forms::install(ctx)?;
     platform::install(ctx)?;
+    reporting::install(ctx)?;
     touch::install(ctx)?;
     web::install_context(ctx)?;
+    fetch::install_signals(ctx)?;
     sheets::install(ctx, &lazy, &protos)?;
     custom::install(ctx)?;
     markup::xml::install(ctx)?;

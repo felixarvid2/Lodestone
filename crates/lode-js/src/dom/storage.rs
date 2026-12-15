@@ -64,6 +64,9 @@ mod indexed;
 pub use indexed::DatabaseArea;
 pub(super) use indexed::install as install_indexed;
 pub trait StorageHost {
+    fn estimate(&self) -> Result<(usize, usize), StorageError> {
+        Err(StorageError::Unavailable)
+    }
     fn databases(&self) -> Result<Rc<DatabaseArea>, StorageError> {
         Err(StorageError::Unavailable)
     }
@@ -83,6 +86,15 @@ pub trait StorageHost {
 struct Storage(#[unsafe_ignore_trace] Area);
 
 type Host = Rc<dyn StorageHost>;
+
+pub(super) fn estimate(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let s = events::shared_of(ctx)?;
+    let (usage, quota) = access(&s)?.estimate().map_err(|e| error(&s, e))?;
+    Ok(
+        boa_engine::object::builtins::JsArray::from_iter([JsValue::from(usage), quota.into()], ctx)
+            .into(),
+    )
+}
 
 fn access(s: &Shared) -> JsResult<Host> {
     s.storage

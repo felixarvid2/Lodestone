@@ -81,3 +81,36 @@ fn no_media_playback() {
 "#,
     );
 }
+#[test]
+fn lock_queue_and_signal_composition() {
+    check(
+        r#"
+ const locks=navigator.locks,log=[];
+ let done;
+ const a=locks.request("x", {mode:"shared"},l=>new Promise(r=>{log.push(l.mode);done=r}));
+ const b=locks.request("x",{mode:"shared"},l=>log.push("shared2"));
+ const exclusive=locks.request("x",l=>log.push(l.name));
+ const abort=new AbortController();
+ const queued=locks.request("x",{signal:abort.signal},()=>{}).catch(e=>e.name);
+ const all=AbortSignal.any([abort.signal,new AbortController().signal]);
+ abort.abort("stop");ok(all.reason==="stop"&&await queued==="AbortError","abort");
+ ok((await locks.query()).pending.length===1,"pending");
+ ok(await locks.request("x",{ifAvailable:true},l=>l)===null,"busy");
+ done(); await Promise.all([a,b,exclusive]);ok(log.join()==="shared,shared2,x","order");
+ const old=locks.request("x",()=>new Promise(()=>{})).catch(e=>e.name);
+ await locks.request("x",{steal:true},l=>ok(l instanceof Lock,"steal"));
+ ok(await old==="AbortError"&&(await locks.query()).held.length===0,"released");
+"#,
+    );
+}
+#[test]
+fn storage_and_orientation_without_grants() {
+    check(
+        r#"
+ ok(navigator.languages.join()==="en-US,en"&&navigator.hardwareConcurrency===2,"fixed");
+ ok(await navigator.storage.persist()===false&&await navigator.storage.persisted()===false,"persistence");
+ ok(await navigator.storage.estimate().catch(e=>e.name)==="SecurityError","unavailable");
+ ok(await screen.orientation.lock("landscape").catch(e=>e.name)==="NotSupportedError","rotation");
+"#,
+    );
+}

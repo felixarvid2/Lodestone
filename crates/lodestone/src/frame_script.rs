@@ -243,6 +243,7 @@ impl FrameRun {
         FrameRun {
             hidden: false,
             max_touch: 0,
+            online: true,
             deadline: Instant::now() + FRAME_PUMP_BUDGET,
             turn,
             oldest,
@@ -280,6 +281,7 @@ pub(crate) struct OneRun {
 pub(crate) struct FrameRun {
     pub hidden: bool,
     pub max_touch: u8,
+    pub online: bool,
     /// After this, frames that have not run in this pump wait for the next one.
     pub deadline: Instant,
     /// This run's number, and the turn the frames that waited longest last ran in: those go
@@ -342,8 +344,10 @@ impl FrameScript {
 
     pub(crate) fn update_visibility(&mut self, doc: &mut Document, run: &FrameRun) {
         if self.started {
+            self.host.update_online(doc, run.online);
             self.host.update_visibility(doc, run.hidden, run.max_touch);
         } else {
+            self.host.online = run.online;
             self.host.configure_view(run.hidden, run.max_touch);
         }
     }
