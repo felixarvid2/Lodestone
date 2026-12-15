@@ -855,7 +855,9 @@ Blob, with cropping and nearest-neighbour scaling. toBlob exports PNG with
 a null result for empty or oversized exports. A tainted canvas rejects export.
 
 An inline SVG is one replaced box with intrinsic dimensions from the image
-renderer. Descendant edits refresh its pixels. Hit testing returns the outer
+renderer. In roots without graphic shapes, direct `use` references to HTML
+elements in this document retain the previous bounded box layout.
+Descendant edits refresh the image. Hit testing returns the outer
 svg, so links inside are inert. Attributes and inline style use the SVG image
 subset. SVGElement exposes dataset, style, a live SVGAnimatedString className
 and local getBBox for shapes (percentage fallback viewport 300 × 150).

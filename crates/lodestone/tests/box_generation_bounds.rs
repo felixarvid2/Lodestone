@@ -113,3 +113,17 @@ fn many_run_in_boxes_render_like_inline_content() {
     assert!(count(&hostile, RED) > 0);
     assert_eq!(hostile.rgba, render(&run_in_page(2_000, false)).rgba);
 }
+
+#[test]
+fn svg_shapes_stay_in_the_isolated_renderer_with_a_reference_to_html() {
+    let frame = render(
+        r##"<!doctype html><style>body{margin:0}</style>
+        <div id="outside" style="width:10px;height:10px;background:green"></div>
+        <svg width="20" height="20" style="display:block">
+          <use href="#outside"/>
+          <rect x="10" width="10" height="10" fill="red"/>
+        </svg>"##,
+    );
+    assert_eq!(count(&frame, GREEN), 100);
+    assert_eq!(count(&frame, RED), 100);
+}
