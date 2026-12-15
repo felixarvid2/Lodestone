@@ -579,7 +579,8 @@ fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
     // The public wrappers retain these realm-private constructors. All requests
     // are still normalized here and started by the same FetchHost.
     // Pass XHR a private body reader so progress counts the original bytes,
-    // including invalid UTF-8, without a second copy or a new global.
+    // including invalid UTF-8, without a second copy. Progress events come from reader.js's
+    // constructor through the non-writable `__lodeProgressEvent` global.
     let source = concat!(
         "(function (beacon,blobBytes,encodeParts,streams) { const readXHR = ",
         include_str!("fetch/api.js"),

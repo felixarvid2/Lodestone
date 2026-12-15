@@ -195,6 +195,17 @@ fn a_lazy_install_gives_the_surface_of_an_eager_install() {
             text(&mut eager, src),
             "function,true,false,true,function,function,true,function,true"
         );
+
+        // A page that wraps or deletes a method before its first use and calls the saved
+        // original (polyfills, analytics) gets the binding, as with an eager install.
+        let src = "const p = HTMLCanvasElement.prototype, o = p.getContext, b = Blob.prototype.stream; \
+                   p.getContext = function (...a) { return o.apply(this, a) }; delete Blob.prototype.stream; \
+                   const c = document.querySelector('canvas'); \
+                   [typeof c.getContext('2d').fillRect, typeof b.call(new Blob(['x'])).getReader].join()";
+        for eager in [true, false] {
+            let mut c = context(eager, Limits::default());
+            assert_eq!(text(&mut c, src), "function,function", "eager: {eager}");
+        }
     });
 }
 

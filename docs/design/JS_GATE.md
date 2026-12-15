@@ -423,7 +423,9 @@ the page never sees it. Invariants, tested in `crates/lode-js/tests/lazy_binding
   through `expose` on the recorded global object. Built-ins its functions use later, when page
   code calls them, follow the call-time rule of [JS_BINDINGS.md](JS_BINDINGS.md) ("JavaScript
   shims"): any that receive an internal object come from the record too (`sheets.js`,
-  `storage/indexed.js`, `web/pattern.js`); an eager install has the same call-time behaviour. The test
+  `web/pattern.js`; `storage/indexed.js` not yet: its request and transaction records still reach
+  `Object.assign`, `push`, `shift` and `Map` methods, see the shim hardening item in the backlog);
+  an eager install has the same call-time behaviour. The test
   replaces `Function.prototype.call`, `bind` and `apply`, `Object.defineProperty` and the other
   `Object` and `Reflect` statics, `WeakMap` and `Map` methods, `Array.prototype.push`, `keys`,
   `values`, `entries`, `map`, `forEach`, the array iterator's `next`, `String.prototype.split`,

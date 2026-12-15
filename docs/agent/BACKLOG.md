@@ -2589,7 +2589,18 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `depth > 16` cap becomes `NaN`; only the JS recursion limit bounds nesting); a `<style>` swept
   from `held` while disconnected and later reconnected is not held again; `CSSPageRule`'s
   `selectorText` setter uses a page-replaceable `RegExp.prototype.test`; canvas `setTransform`
-  throws on non-finite values where the spec ignores them.
+  throws on non-finite values where the spec ignores them. From the reviews of part 3a and the
+  second lazy round: regex checks still call `RegExp.prototype.test`, which looks up the page's
+  `exec` (`fetch/api.js`, `fetch/xhr.js`, `web/blob.js`, `cookies.js`, `interaction.js`; the
+  natives re-validate headers) — capture `RegExp.prototype.exec` and add RegExp to the harness;
+  `Response.blob()` hands the shared body buffer to the `Blob` constructor's page-visible
+  iteration, so the page can change what a clone returns (also clone.js's history-state blob
+  bytes); FormData's 1 MiB cap reads `size` and `instanceof File` through page-replaceable paths
+  (the native encoder still caps); `new AbortSignal(key)` and the timeline's `new ctor()` run a
+  swappable parent; `interaction.js` `push`/`pop` on internal arrays; transfer.js calls
+  `setData`/`getData` as methods; `storage/indexed.js` passes request and transaction records to
+  `Object.assign`, `push`, `shift` and `Map` methods (a page can forge request results within its
+  own origin; the Rust quota holds).
 
 ## Engine work, part 18 (Claude sessions)
 

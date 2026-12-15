@@ -94,15 +94,16 @@
                 if (now) { def(t[i], k[i], d[i]); continue; }
                 for (let j = 0; j < n; j++) {
                     if (targets[j] !== t[i] || keys[j] !== k[i]) continue;
+                    // The stand-in forwards to `kept`, also when the page saved it and then
+                    // replaced or deleted the method (a wrapper calling the saved original).
+                    if (flags[j] & 4) kept[j] = d[i];
                     // A placeholder the page deleted or replaced keeps the page's choice, as after
                     // an eager install.
                     if (!ours(j)) break;
                     const cur = current(t[i], k[i]);
                     if (flags[j] & 4) {
-                        // The stand-in forwards to `kept`; the property gets the real function
-                        // when the page left it writable and configurable (same attributes: only
-                        // the value changes).
-                        kept[j] = d[i];
+                        // The property gets the real function when the page left it writable and
+                        // configurable (same attributes: only the value changes).
                         if (cur.configurable && cur.writable && has(d[i], "value")) {
                             def(t[i], k[i], d[i]);
                         }
