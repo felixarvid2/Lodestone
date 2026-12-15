@@ -964,9 +964,85 @@ fn lpa_non_negative(v: &LengthPercentageAuto) -> LengthPercentageAuto {
     }
 }
 
+/// `v` finite and within ±`MAX_LENGTH` (NaN is 0), as the cascade keeps every length.
+fn fin(v: f32) -> f32 {
+    if v.is_nan() {
+        0.0
+    } else {
+        v.clamp(-crate::cascade::MAX_LENGTH, crate::cascade::MAX_LENGTH)
+    }
+}
+
+fn fin_linear(l: Linear) -> Linear {
+    Linear {
+        px: fin(l.px),
+        percent: fin(l.percent),
+    }
+}
+
+fn fin_lp(l: &LengthPercentage) -> LengthPercentage {
+    match l {
+        LengthPercentage::Px(x) => LengthPercentage::Px(fin(*x)),
+        LengthPercentage::Percent(x) => LengthPercentage::Percent(fin(*x)),
+        LengthPercentage::Calc(c) => match plain_calc(c) {
+            Some((v, _)) => LengthPercentage::calc(calc_of(fin_linear(v))),
+            None => l.clone(),
+        },
+    }
+}
+
+fn fin_lpa(l: &LengthPercentageAuto) -> LengthPercentageAuto {
+    match l {
+        LengthPercentageAuto::Px(x) => LengthPercentageAuto::Px(fin(*x)),
+        LengthPercentageAuto::Percent(x) => LengthPercentageAuto::Percent(fin(*x)),
+        LengthPercentageAuto::Calc(c) => match plain_calc(c) {
+            Some((v, _)) => LengthPercentageAuto::calc(calc_of(fin_linear(v))),
+            None => l.clone(),
+        },
+        LengthPercentageAuto::Auto => LengthPercentageAuto::Auto,
+    }
+}
+
+/// `v` with every number finite and within ±`MAX_LENGTH`: an easing function may overshoot
+/// without bound (`cubic-bezier(0, 1e30, 1, 1)`), and no non-finite or huge value may leave the
+/// cascade.
+fn sanitize(v: &AnimValue) -> AnimValue {
+    use AnimValue as V;
+    use TransformFunction as F;
+    match v {
+        V::Number(n) => V::Number(fin(*n)),
+        V::Lpa(l) => V::Lpa(fin_lpa(l)),
+        V::Lp(l) => V::Lp(fin_lp(l)),
+        V::Transform(list) => V::Transform(
+            list.iter()
+                .map(|f| match f {
+                    F::Matrix(m) => F::Matrix(m.map(fin)),
+                    F::Translate(x, y) => F::Translate(fin_lp(x), fin_lp(y)),
+                    F::Scale(x, y) => F::Scale(fin(*x), fin(*y)),
+                    F::Rotate(r) => F::Rotate(fin(*r)),
+                    F::Skew(x, y) => F::Skew(fin(*x), fin(*y)),
+                })
+                .collect(),
+        ),
+        V::Shadows(list) => V::Shadows(
+            list.iter()
+                .map(|b| BoxShadow {
+                    offset_x: fin(b.offset_x),
+                    offset_y: fin(b.offset_y),
+                    blur: fin(b.blur),
+                    spread: fin(b.spread),
+                    ..*b
+                })
+                .collect(),
+        ),
+        o => o.clone(),
+    }
+}
+
 /// Writes `v` as the value of `p` in `s` (a value of another type is ignored).
 pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
     use AnimValue as V;
+    let v = &sanitize(v);
     let i = side_index(p);
     match (p, v) {
         (Prop::Color, V::Color(c)) => s.color = *c,
@@ -1451,7 +1527,13 @@ impl Run {
         } else {
             1.0
         };
-        self.timing.apply(x)
+        let y = self.timing.apply(x);
+        // An overshooting easing is kept within a sane range (`write` clamps the values too).
+        if y.is_finite() {
+            y.clamp(-1e6, 1e6)
+        } else {
+            0.0
+        }
     }
 
     fn value(&self, now: Option<Instant>) -> AnimValue {
@@ -2125,6 +2207,37 @@ mod tests {
                 Some(&AnimValue::Color(Color::BLACK))
             );
         }
+    }
+
+    #[test]
+    fn huge_easing_overshoot_stays_finite() {
+        let t =
+            parse_timing(components(&tokenize("cubic-bezier(0.5, 3e38, 0.5, 3e38)"))[0]).unwrap();
+        let mut run = new_run(
+            Prop::MarginLeft,
+            &AnimValue::Lpa(LengthPercentageAuto::Px(0.0)),
+            &AnimValue::Lpa(LengthPercentageAuto::Px(100.0)),
+            &Params {
+                duration: 1.0,
+                delay: 0.0,
+                timing: t,
+                allow_discrete: false,
+            },
+            None,
+        )
+        .unwrap();
+        let t0 = Instant::now();
+        run.start = Some(t0);
+        let v = run.value(Some(t0 + std::time::Duration::from_millis(500)));
+        let mut s = ComputedStyle::default();
+        write(&mut s, Prop::MarginLeft, &v);
+        match s.margin.left {
+            LengthPercentageAuto::Px(x) => assert!(x.is_finite() && x.abs() <= 1e7, "{x}"),
+            o => panic!("{o:?}"),
+        }
+        let huge = AnimValue::Transform(vec![TransformFunction::Scale(f32::INFINITY, f32::NAN)]);
+        write(&mut s, Prop::Transform, &huge);
+        assert_eq!(s.transform, vec![TransformFunction::Scale(1e7, 0.0)]);
     }
 
     #[test]

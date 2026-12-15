@@ -3651,6 +3651,7 @@ impl StyledDocument {
     pub fn forget_dead(&mut self, doc: &Document) {
         let live = |id: &NodeId| doc.contains(*id);
         self.anim_base.retain(|id, _| live(id));
+        self.before_change.retain(|id, _| live(id));
         self.pseudo.retain(|(id, _), _| live(id));
         self.first_letter.retain(|id, _| live(id));
         self.first_line.retain(|id, _| live(id));
