@@ -1981,7 +1981,13 @@ bodies each take at most 16,384 UTF-16 units. Registrations pass the constructed
 
 A native refusal queue carries up to 64 entries with 4,096-byte URLs. Redirects to another
 origin expose only its origin. Other non-HTTP schemes expose the scheme alone. Credentials
-and fragments are removed. A document retains 64 recent reports and 32 observers, each
+and fragments are removed. Reports share the refusing CSP text (up to the existing
+16 KiB header limit). Policy metadata never participates in constraint deduplication.
+The effective source list must opt in to samples, capped at 40 Unicode scalars per
+report. Muted or unattributed dynamic compilation discloses no source position or sample.
+Later inline-style checks use at most 4096 node and attribute visits per mutation batch,
+coalescing changes to the same node and style kind. Missing or over-limit metadata is
+omitted. A document retains 64 recent reports and 32 observers, each
 with 32 type filters and 64 pending reports. No report transmission runs. Trusted Types
 factories take 64 policies of up to 256 name units and 1,048,576 units per value. Brands grant
 no privileges. HTML sanitization uses the parser's 16 KiB input bound and up to 256 configuration

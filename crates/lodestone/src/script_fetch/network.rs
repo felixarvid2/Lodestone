@@ -84,6 +84,7 @@ impl Client {
                 source,
                 redirected,
                 csp.allows_url(Destination::Connect, url, source, redirected),
+                || csp.refused_url(Destination::Connect, url, source, redirected),
             )
             && self.policy.as_ref().is_none_or(|policy| {
                 policy.resource_request(&ResourceRequest {

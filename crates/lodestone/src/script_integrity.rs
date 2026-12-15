@@ -22,9 +22,13 @@ fn hash(name: &str, algorithm: &'static Algorithm, bytes: &[u8]) -> String {
     format!("{name}-{value}")
 }
 
-pub(crate) fn inline(csp: &Csp, nonce: Option<&str>, source: &str) -> bool {
+pub(crate) fn inline_refusal<'a>(
+    csp: &'a Csp,
+    nonce: Option<&str>,
+    source: &str,
+) -> Option<&'a lode_net::csp::Refusal> {
     let mut computed: Vec<String> = Vec::new();
-    csp.allows_inline_script_with(nonce, |token| {
+    csp.refused_inline_script_with(nonce, |token| {
         let Some((name, _)) = token.split_once('-') else {
             return false;
         };

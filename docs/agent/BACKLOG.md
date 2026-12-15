@@ -2354,10 +2354,11 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
 - [x] (claude session) Represent hidden=until-found as content-visibility: hidden in layout,
   preserving the element's box. Feed the view's fragment and host-approved beforematch reveal
   through the same skipped-subtree state, including matches split across text nodes.
-- [ ] (claude session) Preserve CSP reporting metadata at the exact refusing policy, including
+- [x] (claude session) Preserve CSP reporting metadata at the exact refusing policy, including
   original policy, report-sample opt-in, source locations and status. Expose bounded events for
   later style changes and eval failures. Supply samples only when authorized.
-  The script-side observer currently receives redacted refusal details. Do not send reports.
+  Report known eval positions only for attributed, unmuted callers. Unknown positions stay zero.
+  Use the final HTTP document status. Do not send reports.
 - [ ] (claude session) Parse trusted-types and require-trusted-types-for 'script' in the policy
   core. Expose policy creation and sink checks (HTML insertion and parsing, document.write,
   script source and text, string timers and dynamic compilation) to the bindings. Apply the
@@ -3511,7 +3512,7 @@ tasks come first.
   `TextMetrics`, `filter` with the CSS filter functions the core paints, `reset()`,
   `isContextLost()`, and `getContextAttributes()`. Paint goes through the core (part 17 task if
   missing). Pixel tests.
-- [ ] (claimed: claude) Policy violation reports in the page: `SecurityPolicyViolationEvent` dispatched at the
+- [x] (claimed: claude) Policy violation reports in the page: `SecurityPolicyViolationEvent` dispatched at the
   element or document when the core's CSP blocks a script, style, image, connection, inline
   script or `eval`, with the spec's fields (`blockedURI` reduced to the origin for cross-origin
   redirects, `sample` only with `'report-sample'`), and `ReportingObserver` for `csp-violation`

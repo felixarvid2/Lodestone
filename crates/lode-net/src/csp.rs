@@ -82,9 +82,38 @@ enum PortPattern {
     Port(u16),
 }
 
+/// Passive metadata for a refused load. An overflow sentinel carries no original
+/// policy or sample opt-in. It must still be reported as a refusal.
+#[derive(Clone, Default)]
+pub struct Refusal {
+    pub original_policy: std::sync::Arc<str>,
+    pub report_sample: bool,
+}
+
+impl std::fmt::Debug for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Refusal")
+            .field("policy_bytes", &self.original_policy.len())
+            .field("report_sample", &self.report_sample)
+            .finish_non_exhaustive()
+    }
+}
+
+// Metadata is not a constraint. In particular, re-reading a meta element with
+// different whitespace must not consume another slot in retain_constraints.
+#[derive(Clone, Debug, Default)]
+struct Observation(Refusal);
+impl PartialEq for Observation {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl Eq for Observation {}
+
 /// A parsed source list (the value of one directive).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct SourceList {
+    observation: Observation,
     sources: Vec<Source>,
     unsafe_inline: bool,
     unsafe_eval: bool,
@@ -99,11 +128,12 @@ impl SourceList {
         SourceList::default()
     }
 
-    fn parse(tokens: &[&str]) -> SourceList {
+    fn parse(tokens: &[&str], policy: &std::sync::Arc<str>) -> SourceList {
         if tokens.len() > MAX_SOURCES || tokens.iter().any(|t| t.len() > MAX_TOKEN_BYTES) {
             return SourceList::none();
         }
         let mut list = SourceList::default();
+        list.observation.0.original_policy = policy.clone();
         for token in tokens {
             list.add(token);
         }
@@ -119,16 +149,14 @@ impl SourceList {
             let lower = inner.to_ascii_lowercase();
             match lower.as_str() {
                 "none" => {}
+                "report-sample" => self.observation.0.report_sample = true,
                 "self" => self.sources.push(Source::SelfOrigin),
                 "unsafe-inline" => self.unsafe_inline = true,
                 // Script-only or unsupported keywords have no effect on style, image or font
                 // loads.
                 "unsafe-eval" => self.unsafe_eval = true,
                 "strict-dynamic" => self.strict_dynamic = true,
-                "wasm-unsafe-eval"
-                | "unsafe-hashes"
-                | "report-sample"
-                | "unsafe-allow-redirects" => {}
+                "wasm-unsafe-eval" | "unsafe-hashes" | "unsafe-allow-redirects" => {}
                 _ => {
                     if lower.starts_with("nonce-") {
                         // Case-sensitive value; base64 / base64url characters only.
@@ -439,6 +467,8 @@ impl Policy {
 
     fn parse(text: &str) -> Policy {
         let mut policy = Policy::default();
+        let original: std::sync::Arc<str> =
+            text.trim_matches(|c: char| c.is_ascii_whitespace()).into();
         let mut seen = 0usize;
         for part in text.split(';') {
             let mut tokens = part
@@ -475,7 +505,7 @@ impl Policy {
                     };
                     if slot.is_none() {
                         let tokens: Vec<&str> = tokens.collect();
-                        *slot = Some(SourceList::parse(&tokens));
+                        *slot = Some(SourceList::parse(&tokens, &original));
                     }
                     continue;
                 }
@@ -483,7 +513,7 @@ impl Policy {
                     // The first duplicate counts.
                     if policy.frame_ancestors.is_none() {
                         let tokens: Vec<&str> = tokens.collect();
-                        policy.frame_ancestors = Some(SourceList::parse(&tokens));
+                        policy.frame_ancestors = Some(SourceList::parse(&tokens, &original));
                     }
                     continue;
                 }
@@ -498,7 +528,7 @@ impl Policy {
             let tokens: Vec<&str> = tokens.collect();
             policy
                 .directives
-                .push((directive, SourceList::parse(&tokens)));
+                .push((directive, SourceList::parse(&tokens, &original)));
         }
         policy
     }
@@ -526,6 +556,11 @@ impl Policy {
         document: &Url,
         redirected: bool,
     ) -> bool {
+        self.url_list(destination)
+            .is_none_or(|l| l.matches(url, document, redirected))
+    }
+
+    fn url_list(&self, destination: Destination) -> Option<&SourceList> {
         let chain: &[Directive] = match destination {
             Destination::Style => &[Directive::StyleElem, Directive::Style, Directive::Default],
             Destination::Image => &[Directive::Img, Directive::Default],
@@ -533,22 +568,25 @@ impl Policy {
             Destination::Connect => &[Directive::Connect, Directive::Default],
             // CSP 3 §6.7.1: `frame-src`, else `child-src`, else `default-src`.
             Destination::Frame => &[Directive::Frame, Directive::Child, Directive::Default],
-            _ => return true,
+            _ => return None,
         };
         self.list(chain)
-            .is_none_or(|l| l.matches(url, document, redirected))
+    }
+
+    fn style_chain(inline: InlineStyle<'_>) -> &'static [Directive] {
+        match inline {
+            InlineStyle::Element { .. } => {
+                &[Directive::StyleElem, Directive::Style, Directive::Default]
+            }
+            InlineStyle::Attribute => &[Directive::StyleAttr, Directive::Style, Directive::Default],
+        }
     }
 
     fn allows_inline(&self, inline: InlineStyle<'_>) -> bool {
-        let (chain, element): (&[Directive], Option<Option<&str>>) = match inline {
-            InlineStyle::Element { nonce } => (
-                &[Directive::StyleElem, Directive::Style, Directive::Default],
-                Some(nonce),
-            ),
-            InlineStyle::Attribute => (
-                &[Directive::StyleAttr, Directive::Style, Directive::Default],
-                None,
-            ),
+        let chain = Self::style_chain(inline);
+        let element = match inline {
+            InlineStyle::Element { nonce } => Some(nonce),
+            InlineStyle::Attribute => None,
         };
         let Some(list) = self.list(chain) else {
             return true;
@@ -755,6 +793,58 @@ impl Csp {
             .all(|p| p.allows_url(destination, url, document, redirected))
     }
 
+    /// Passive detail for a resource request. Script loaders with a nonce or
+    /// integrity attribute use refused_script_url with those credentials.
+    pub fn refused_url(
+        &self,
+        destination: Destination,
+        url: &Url,
+        document: &Url,
+        redirected: bool,
+    ) -> Option<&Refusal> {
+        if destination == Destination::Script {
+            return self.refused_script_url(url, document, redirected, None, &[]);
+        }
+        self.policies
+            .iter()
+            .filter_map(|p| p.url_list(destination))
+            .find(|list| !list.matches(url, document, redirected))
+            .map(|list| &list.observation.0)
+    }
+
+    /// Disclosure is decided by the same effective style source list that refused the operation.
+    pub fn refused_style(&self, inline: InlineStyle<'_>) -> Option<&Refusal> {
+        self.policies
+            .iter()
+            .find(|p| !p.allows_inline(inline))
+            .and_then(|p| p.list(Policy::style_chain(inline)))
+            .map(|list| &list.observation.0)
+    }
+
+    /// Only used for reporting after a denied dynamic compilation or attribute.
+    pub fn script_reporting(&self, handler: bool) -> Option<&Refusal> {
+        self.policies.iter().find_map(|p| {
+            let script = p
+                .script_src
+                .as_ref()
+                .or_else(|| p.list(&[Directive::Default]));
+            let list = if handler {
+                p.script_src_attr.as_ref().or(script)
+            } else {
+                script
+            }?;
+            let blocked = if handler {
+                !list.unsafe_inline
+                    || list.strict_dynamic
+                    || !list.nonces.is_empty()
+                    || !list.hashes.is_empty()
+            } else {
+                !list.unsafe_eval
+            };
+            blocked.then_some(&list.observation.0)
+        })
+    }
+
     /// Form submission and its redirects are governed by form-action alone.
     /// This navigation directive has no default-src fallback (CSP 3 §6.4.1).
     pub fn allows_form_action(&self, url: &Url, document: &Url, redirected: bool) -> bool {
@@ -773,15 +863,26 @@ impl Csp {
     pub fn allows_inline_script_with(
         &self,
         nonce: Option<&str>,
-        mut matches_hash: impl FnMut(&str) -> bool,
+        matches_hash: impl FnMut(&str) -> bool,
     ) -> bool {
-        self.scripts.iter().all(|list| {
-            (list.unsafe_inline
+        self.refused_inline_script_with(nonce, matches_hash)
+            .is_none()
+    }
+
+    /// The first refusing effective source list, including an overflow sentinel.
+    pub fn refused_inline_script_with(
+        &self,
+        nonce: Option<&str>,
+        mut matches_hash: impl FnMut(&str) -> bool,
+    ) -> Option<&Refusal> {
+        self.scripts.iter().find_map(|list| {
+            let allowed = (list.unsafe_inline
                 && !list.strict_dynamic
                 && list.nonces.is_empty()
                 && list.hashes.is_empty())
                 || nonce.is_some_and(|n| list.nonces.iter().any(|v| v == n))
-                || list.hashes.iter().any(|hash| matches_hash(hash))
+                || list.hashes.iter().any(|hash| matches_hash(hash));
+            (!allowed).then_some(&list.observation.0)
         })
     }
 
@@ -796,13 +897,27 @@ impl Csp {
         nonce: Option<&str>,
         integrity: &[String],
     ) -> bool {
-        self.scripts.iter().all(|list| {
-            nonce.is_some_and(|n| list.nonces.iter().any(|v| v == n))
+        self.refused_script_url(url, document, redirected, nonce, integrity)
+            .is_none()
+    }
+
+    /// The first refusing effective source list, including an overflow sentinel.
+    pub fn refused_script_url(
+        &self,
+        url: &Url,
+        document: &Url,
+        redirected: bool,
+        nonce: Option<&str>,
+        integrity: &[String],
+    ) -> Option<&Refusal> {
+        self.scripts.iter().find_map(|list| {
+            let allowed = nonce.is_some_and(|n| list.nonces.iter().any(|v| v == n))
                 || (!integrity.is_empty()
                     && integrity
                         .iter()
                         .all(|h| list.hashes.contains(&canonical_hash(h))))
-                || (!list.strict_dynamic && list.matches(url, document, redirected))
+                || (!list.strict_dynamic && list.matches(url, document, redirected));
+            (!allowed).then_some(&list.observation.0)
         })
     }
 
@@ -1373,4 +1488,57 @@ mod tests {
             std::iter::repeat_n("script-src 'unsafe-inline'", MAX_POLICIES).collect();
         assert!(Csp::parse_headers([sixteen.join(",").as_str()]).allows_inline_script());
     }
+}
+
+#[test]
+fn reporting_preserves_constraints_and_observes_only_the_refusing_list() {
+    let first = "script-src 'nonce-abcd' 'unsafe-eval'; style-src 'unsafe-inline'; connect-src *";
+    let refusing = "default-src 'none'; script-src 'nonce-efgh' 'report-sample'; style-src-attr 'report-sample'";
+    let mut csp = Csp::parse_headers([first, refusing]);
+    let report = csp
+        .refused_inline_script_with(Some("abcd"), |_| false)
+        .unwrap();
+    assert_eq!(&*report.original_policy, refusing);
+    assert!(report.report_sample);
+    let other = csp.refused_inline_script_with(None, |_| false).unwrap();
+    assert_eq!(&*other.original_policy, first);
+    assert!(!other.report_sample);
+    assert!(
+        csp.refused_style(InlineStyle::Attribute)
+            .unwrap()
+            .report_sample
+    );
+    assert!(
+        !csp.refused_style(InlineStyle::Element { nonce: None })
+            .unwrap()
+            .report_sample
+    );
+    assert!(!csp.allows_eval());
+    assert!(csp.script_reporting(false).unwrap().report_sample);
+    let doc = Url::parse("https://one.test/doc").unwrap();
+    let blocked = csp
+        .refused_url(Destination::Connect, &doc, &doc, false)
+        .unwrap();
+    assert_eq!(&*blocked.original_policy, refusing);
+    assert!(!blocked.report_sample);
+    // Neither report-only keywords nor formatting may exhaust the constraint cap.
+    let original = csp.clone();
+    for i in 1..=MAX_POLICIES + 2 {
+        csp.retain_constraints(&Csp::parse_meta(&format!("script-src 'nonce-abcd' 'unsafe-eval'; style-src 'unsafe-inline'; connect-src *{} 'report-sample'"," ".repeat(i))));
+    }
+    assert_eq!(original, csp);
+}
+
+#[test]
+fn reporting_obeys_first_directive_and_overflow_without_echoing_oversized_policies() {
+    let policy = Csp::parse_meta(
+        "script-src-elem 'none'; script-src-elem 'report-sample'; script-src 'unsafe-eval'",
+    );
+    let r = policy.refused_inline_script_with(None, |_| false).unwrap();
+    assert!(!r.report_sample);
+    assert!(policy.allows_eval() && policy.script_reporting(false).is_none());
+    let huge = Csp::parse_headers([&*"X".repeat(MAX_HEADER_BYTES + 1)]);
+    let r = huge.refused_inline_script_with(None, |_| false).unwrap();
+    assert!(r.original_policy.is_empty() && !r.report_sample);
+    assert!(!huge.allows_eval() && !huge.allows_inline_handler());
 }

@@ -1777,3 +1777,125 @@ fn binary_request_limits_and_policy_denials_precede_transport() {
         assert_eq!(mock.calls()[1].method, Method::Options);
     });
 }
+
+#[test]
+fn local_csp_reports_keep_policy_status_and_limited_samples_without_sending() {
+    big_stack(|| {
+        let mock = Arc::new(MockFetcher::new());
+        let policy = "script-src 'nonce-abc123' 'report-sample'; style-src-elem 'report-sample'; style-src-attr 'none'; connect-src 'none'; report-uri /never";
+        mock.respond(PAGE,203,&[("Content-Type","text/html"),("Content-Security-Policy","script-src 'unsafe-eval' 'unsafe-inline'"),("Content-Security-Policy",policy)],
+        br#"<!doctype html><script nonce=abc123>
+            const events=[], reports=[];
+            const original=SecurityPolicyViolationEvent;
+            Object.setPrototypeOf(original,class extends Event{
+              constructor(){super("invalid");console.log("unexpected parent")}
+            });
+            document.addEventListener("securitypolicyviolation",e=>{
+                if(!(e instanceof original))console.log("bad event");
+                events.push(e);
+            });
+            new ReportingObserver(rows=>reports.push(...rows),{types:["csp-violation"]}).observe();
+            try{eval("1234567890123456789012345678901234567890truncated")}catch(e){console.log(e.name)}
+            fetch("/api").catch(e=>console.log(e.name));
+        </script>
+        <style>body{color:red}</style><div style="color:gold"></div>
+        <script>console.log("must not run")</script>"#);
+        let mut v = view(mock.clone(), None);
+        let out = wait(&mut v, 2);
+        assert_eq!(out, ["EvalError", "TypeError"]);
+        for _ in 0..3 {
+            v.pump(Instant::now());
+        }
+        let out = run(
+            &mut v,
+            r#"console.log(events.length,reports.length,
+          events.every(e=>e.statusCode===203),
+          reports.every(r=>r.body.statusCode===203&&r.body.originalPolicy===events[0].originalPolicy),
+          events.map(e=>e.effectiveDirective+"="+e.sample).sort().join("|"));
+          const dynamic=events.find(e=>e.blockedURI==="eval");
+          console.log(dynamic.originalPolicy,dynamic.sourceFile,dynamic.lineNumber>0,dynamic.columnNumber>0);"#,
+        );
+        assert_eq!(out,[
+          "5 5 true true connect-src=|script-src-elem=console.log(\"must not run\")|script-src=1234567890123456789012345678901234567890|style-src-attr=|style-src-elem=body{color:red}".to_owned(),
+          format!("{policy} https://a.test/dir/page?q=1 true true")
+        ]);
+        assert_eq!(mock.calls().len(), 1);
+    });
+}
+
+#[test]
+fn local_csp_reports_later_style_edits_and_elides_samples_by_default() {
+    big_stack(|| {
+        let (mut v, _) = setup(
+            r#"<!doctype html><meta http-equiv="Content-Security-Policy" content="style-src 'none'">
+        <script>const audit=[];document.addEventListener('securitypolicyviolation',e=>audit.push(e.effectiveDirective+'='+e.sample));
+        console.log('ready')</script><div>text</div>"#,
+        );
+        assert_eq!(wait(&mut v, 1), ["ready"]);
+        assert!(v.evaluate_script(
+            r#"
+          const sheet=document.createElement('style');sheet.textContent="div{display:none}";
+          document.head.appendChild(sheet);
+          const box=document.querySelector('div');box.setAttribute('style','color:red');
+          box.setAttribute('style','color:blue');
+        "#
+        ));
+        for _ in 0..3 {
+            v.pump(Instant::now());
+        }
+        assert_eq!(
+            run(
+                &mut v,
+                "console.log(audit.sort().join('|'), getComputedStyle(box).display)"
+            ),
+            ["style-src-attr=|style-src-elem= block"]
+        );
+        assert!(v.evaluate_script("sheet.firstChild.data='div{color:blue}'"));
+        for _ in 0..3 {
+            v.pump(Instant::now());
+        }
+        assert_eq!(run(&mut v, "console.log(audit.length)"), ["3"]);
+    });
+}
+
+#[test]
+fn local_csp_reports_keep_redirect_paths_and_muted_script_text_private() {
+    big_stack(|| {
+        let mock = Arc::new(MockFetcher::new());
+        mock.respond(PAGE,200,&[("Content-Type","text/html"),("Content-Security-Policy",
+            "connect-src 'self'; script-src 'nonce-abc123' https://b.test 'report-sample'; script-src-attr 'report-sample'")],
+            br#"<!doctype html><script nonce=abc123>
+              document.addEventListener('securitypolicyviolation',e=>{
+                  console.log(e.effectiveDirective,e.blockedURI,e.sample||'-',e.sourceFile||'-',e.documentURI);
+              });
+            </script><script src='https://b.test/foreign.js'></script>
+            <button onclick="alert(5)">test</button><script nonce=abc123>
+              document.querySelector("button").click();
+              fetch('/jump').catch(()=>{});
+            </script>"#);
+        mock.respond(
+            "https://b.test/foreign.js",
+            200,
+            &[("Content-Type", "text/javascript")],
+            b"try{eval('secret()')}catch{}",
+        );
+        mock.respond(
+            "https://a.test/jump",
+            302,
+            &[("Location", "https://b.test/unknown?private#frag")],
+            b"",
+        );
+        let mut v = view(mock.clone(), None);
+        let mut logs = wait(&mut v, 3);
+        logs.sort();
+        assert_eq!(
+            logs,
+            [
+                "connect-src https://b.test - - https://a.test/dir/page?q=1",
+                "script-src eval - - https://a.test/dir/page?q=1",
+                "script-src-attr inline alert(5) - https://a.test/dir/page?q=1"
+            ]
+        );
+        assert_eq!(mock.calls().len(), 3);
+    });
+}

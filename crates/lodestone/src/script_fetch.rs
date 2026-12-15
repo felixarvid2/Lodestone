@@ -149,9 +149,13 @@ impl ScriptFetch {
         let (csp, _) = self.policy.borrow().clone();
         if !csp.allows_url(Destination::Connect, &url, source, false) {
             if let Some(client) = &self.client {
-                client
-                    .reports
-                    .denied(Destination::Connect, &url, source, false)
+                client.reports.denied(
+                    Destination::Connect,
+                    &url,
+                    source,
+                    false,
+                    csp.refused_url(Destination::Connect, &url, source, false),
+                )
             }
             return Err(Failure::Network);
         }

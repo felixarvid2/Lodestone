@@ -291,6 +291,7 @@ impl Engine {
             document_referrer: None,
             header_referrer_policy: lode_net::ReferrerPolicy::Default,
             header_csp: lode_net::Csp::default(),
+            document_status: 0,
             next_is_xml: false,
             image_seed: None,
             refresh_streak: 0,
@@ -994,6 +995,7 @@ struct Page {
     favicon: Option<Url>,
     /// The page's Content Security Policy (see the `csp` module).
     csp: Arc<lode_net::Csp>,
+    style_reports: Option<csp::Reports>,
     /// The nested documents of the page's `<iframe>`s (see the `frames` module).
     subframes: frames::FrameSet,
     /// The frame document a pointer press inside it focused without focusing an element of it
@@ -1591,6 +1593,7 @@ pub struct View {
     /// The `Content-Security-Policy` headers of the document being committed, taken by
     /// `build_page` (see the `csp` module).
     header_csp: lode_net::Csp,
+    document_status: u16,
     /// The document being committed is XHTML, parsed as XML, taken by `build_page`.
     next_is_xml: bool,
     /// The image of the image document being committed, taken by `build_page` (see the
@@ -3274,6 +3277,7 @@ impl View {
                 self.document_referrer = doc.document_referrer;
                 self.header_referrer_policy = doc.referrer_policy;
                 self.header_csp = doc.csp.clone();
+                self.document_status = doc.status;
                 self.next_is_xml = net::is_xml_kind(&doc.kind);
                 self.commit_load(nav, doc.url.clone(), Rc::from(text), encoding);
                 LoadOutcome::Committed(doc.url)
@@ -3490,6 +3494,7 @@ impl View {
         let xml = std::mem::take(&mut self.next_is_xml);
         let referrer = self.document_referrer.take();
         let header_csp = std::mem::take(&mut self.header_csp);
+        let status = std::mem::take(&mut self.document_status);
         // Scripts run while the page is parsed (HTML only; an XHTML document runs none).
         let mut script = (self.engine_config.scripting && !xml)
             .then(|| script::ScriptHost::new(header_csp.clone()));
@@ -3498,6 +3503,7 @@ impl View {
             .then(|| windows::WindowTree::register(&self.windows, None, origin.clone()));
         let parsed = match script.as_mut() {
             Some(host) => {
+                host.document_status = status;
                 host.set_viewport(self.viewport.style_viewport());
                 host.configure_view(self.hidden, self.max_touch);
                 host.online = self.online;
@@ -3572,20 +3578,14 @@ impl View {
             .unwrap_or_default();
         if script.is_some() && !csp.is_empty() {
             for n in document.descendants(document.root()) {
-                if document.is_element(n, "style")
-                    && !csp::style_element_allowed(&csp, &document, n)
-                {
-                    reports.inline("style-src-elem");
-                }
-                if document
-                    .element(n)
-                    .is_some_and(|e| e.attr("style").is_some())
-                    && !csp.allows_inline(lode_net::InlineStyle::Attribute)
-                {
-                    reports.inline("style-src-attr");
-                }
+                reports.style(&csp, &document, n, false);
+                reports.style(&csp, &document, n, true);
             }
         }
+        let style_reports = (script.is_some()
+            && (!csp.allows_inline(lode_net::InlineStyle::Attribute)
+                || !csp.allows_inline(lode_net::InlineStyle::Element { nonce: None })))
+        .then(|| reports.clone());
         let policy = csp::wrap_reporting(&csp, self.net.policy.clone(), reports);
         // The parser built the tree without a log; from here on every change is recorded.
         document.enable_mutation_log();
@@ -3756,6 +3756,7 @@ impl View {
             refresh: None,
             favicon: None,
             csp,
+            style_reports,
             policy,
             subframes: frames::FrameSet::default(),
             focused_frame: None,
@@ -3975,6 +3976,9 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     }
     if page.document.has_pending_mutations() {
         let batch = page.document.take_mutations();
+        if let Some(reports) = &page.style_reports {
+            reports.changed_styles(&page.csp, &page.document, &batch);
+        }
         page.dirty.absorb(&page.document, &page.styles, &batch);
         transitions::note_removed(page, &batch);
         // A `<base>` that changed re-resolves images, sheets (dirtied with the `<base>`

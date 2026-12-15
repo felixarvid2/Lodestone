@@ -213,6 +213,8 @@ impl WakeHub {
 /// A fetched document body, before decoding.
 #[derive(Debug)]
 pub(crate) struct FetchedDocument {
+    /// Final HTTP status for passive, local CSP events.
+    pub status: u16,
     /// The URL of the final response (after redirects, fragment inherited): the page URL.
     pub url: Url,
     /// What the response is, after sniffing.
@@ -507,6 +509,7 @@ pub(crate) fn fetch_document(
         || declared_unrenderable
     {
         return Ok(FetchedDocument {
+            status: response.response.status,
             url: response.url.clone(),
             kind: DocumentType::Other(mime.clone().unwrap_or_default()),
             body: Vec::new(),
@@ -526,6 +529,7 @@ pub(crate) fn fetch_document(
         && (is_download_type(m) || xml_is_not_xhtml(m, &body))
     {
         return Ok(FetchedDocument {
+            status: response.response.status,
             url: response.url.clone(),
             body: Vec::new(),
             refresh: None,
@@ -538,6 +542,7 @@ pub(crate) fn fetch_document(
         });
     }
     Ok(FetchedDocument {
+        status: response.response.status,
         url: response.url.clone(),
         kind,
         body,

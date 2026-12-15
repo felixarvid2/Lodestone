@@ -354,6 +354,7 @@ pub(super) fn resolve(
 fn compile(shared: &Rc<Shared>, ctx: &mut Context, src: &str) -> Option<JsObject> {
     if !shared.events.inline_allowed() {
         shared.events.report_blocked();
+        super::reporting::handler_denied(ctx, src);
         return None;
     }
     let lim = shared.events.limits();
