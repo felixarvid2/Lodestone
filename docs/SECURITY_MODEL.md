@@ -2219,16 +2219,18 @@ these facts:
   Cross-origin `no-cors` responses expose no status, URL, headers or body. CORS responses
   expose only safelisted or explicitly allowed headers. Script can never read `Set-Cookie`.
 - **Fetch bounds.** Per page, 8 simultaneous requests, 256 total. Requests and constructed
-  responses accept up to 1 MiB of UTF-8 data, including any multipart overhead.
-  `FormData` stores up to 1024 text fields totaling at most 1 Mi UTF-16 code units.
+  responses accept up to 1 MiB of binary or UTF-8 data, including multipart overhead.
+  `FormData` stores at most 1024 fields with a combined budget of 1,048,576 units.
+  Text, names and media types count UTF-16 units and file contents count bytes.
   Binary `FormData` file parts have one core entry, `lode_js::dom::fetch::encode_form_data`:
   at most 1024 parts and 1 MiB for the encoded body (delimiters and part headers
   included), checked before the body is built. Names and file names escape `"`, CR and
   LF; a part type that is not printable ASCII becomes `application/octet-stream`; the
   boundary has 128 random bits, and a part that contains the delimiter is refused. The
   script Fetch host refuses every request body over 1 MiB (`MAX_REQUEST_BODY_BYTES`) in
-  `normalize` and again in `start`, before transport, whatever binding built it. No
-  script API passes file parts to it yet.
+  `normalize` and again in `start`, before transport, whatever binding built it.
+  Script File and Blob parts use this path. ArrayBuffer and view inputs are copied
+  from their native byte ranges. Multipart navigation still has its own restrictions.
   `XMLHttpRequest` uses the same Fetch host, cancellation, guards and filtered headers.
   It cannot make synchronous requests. Responses are capped at 2 MiB after decompression. Script header
   processing is limited to 128 pairs and 64 KiB. Workers return owned data to the realm.

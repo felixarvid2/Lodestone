@@ -500,6 +500,14 @@ pub(super) fn install_signals(ctx: &mut Context) -> JsResult<()> {
     Ok(())
 }
 
+/// Copy the native view range. Neither byte offsets nor species constructors
+/// on the input object participate in the snapshot.
+fn upload_bytes(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    use boa_engine::object::builtins::JsUint8Array;
+    let bytes = super::web::byte_source(a.first().ok_or_else(illegal)?, ctx)?;
+    JsUint8Array::from_iter(bytes, ctx)?.buffer(ctx)
+}
+
 fn encode_parts(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     use boa_engine::object::builtins::{JsArray, JsUint8Array};
     let fields = a[0].as_object().ok_or_else(illegal)?;
@@ -576,7 +584,7 @@ fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
     // including invalid UTF-8, without a second copy. Progress events come from reader.js's
     // constructor through the non-writable `__lodeProgressEvent` global.
     let source = concat!(
-        "(function (beacon,blobBytes,encodeParts,streams) { const readXHR = ",
+        "(function (beacon,blobBytes,encodeParts,streams,uploadBytes) { const readXHR = ",
         include_str!("fetch/api.js"),
         "\n",
         include_str!("fetch/xhr.js"),
@@ -598,6 +606,9 @@ fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
             .to_js_function(ctx.realm())
             .into(),
         streams.into(),
+        NativeFunction::from_fn_ptr(upload_bytes)
+            .to_js_function(ctx.realm())
+            .into(),
     ];
     factory
         .as_callable()

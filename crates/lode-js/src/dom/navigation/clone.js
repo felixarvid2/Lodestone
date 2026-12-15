@@ -18,7 +18,7 @@
     const viewOffset=getter(view,"byteOffset"), viewLength=getter(view,"byteLength");
     const boxes=[Number,String,Boolean,BigInt], unbox=boxes.map(c=>bind(c.prototype.valueOf));
     const errors=[Error,EvalError,RangeError,ReferenceError,SyntaxError,TypeError,URIError,AggregateError];
-    const M=Map,S=Set,R=RegExp,D=Date,B=Blob,F=File,O=Object,Exception=DOMException,define=Object.defineProperty;
+    const M=Map,S=Set,R=RegExp,D=Date,O=Object,Exception=DOMException,define=Object.defineProperty;
     const setProto=Object.setPrototypeOf;
     function inspect(o){
         const binary=blob(o);
@@ -53,8 +53,8 @@
                 case "Date":return new D(a[0]);
                 case "RegExp":return new R(a[0],a[1]);
                 case "Box":return O(a[0]);
-                case "Blob":return new B([a[0]],{__proto__:null,type:a[1]});
-                case "File":return new F([a[0]],a[2],{__proto__:null,type:a[1],lastModified:a[3]});
+                case "Blob":return blob(a[0],"fromBytes",a[1]);
+                case "File":return blob(a[0],"fromBytes",a[1],a[2],a[3]);
                 case "View":return new types[a[0]](a[1],a[2],a[3]);
                 case "Error":return a[0]===7?new errors[7]([],a[1]):new errors[a[0]](a[1]);
             }
