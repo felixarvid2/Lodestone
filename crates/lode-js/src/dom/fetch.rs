@@ -341,6 +341,9 @@ fn request_members(b: &mut Builder<'_>) {
 }
 
 fn response_members(b: &mut Builder<'_>) {
+    // Only the native, filtered response passes through this prototype.
+    // Promise resolution must not consult an inherited page thenable.
+    getter(b, "then", |_, _, _| Ok(JsValue::undefined()));
     macro_rules! field {
         ($name:literal,$get:expr) => {
             getter(b, $name, |this, _, _| {
@@ -551,6 +554,11 @@ fn encode_parts(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     Ok(JsArray::from_iter([buffer, JsString::from(content_type).into()], ctx).into())
 }
 
+pub(super) static XHR: super::lazy::Binding = super::lazy::Binding {
+    source: include_str!("fetch/xhr.js"),
+    hooks: &[],
+};
+
 fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
     let headers = interfaces::define(ctx, "Headers", None, header_members)?.proto;
     let response = interfaces::define(ctx, "Response", None, response_members)?.proto;
@@ -588,7 +596,7 @@ fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
         "(function (beacon,blobBytes,encodeParts,streams,uploadBytes) { const readXHR = ",
         include_str!("fetch/api.js"),
         "\n",
-        include_str!("fetch/xhr.js"),
+        include_str!("fetch/xhr_capture.js"),
         "\n})"
     );
     let streams = ctx
@@ -611,10 +619,17 @@ fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
             .to_js_function(ctx.realm())
             .into(),
     ];
-    factory
+    let xhr = factory
         .as_callable()
         .ok_or_else(illegal)?
         .call(&JsValue::undefined(), &args, ctx)?;
+    let global = ctx.global_object();
+    super::lazy::Lazy::of(ctx)?.defer_with(
+        ctx,
+        &XHR,
+        &[(&global, "XMLHttpRequest", super::lazy::HIDDEN)],
+        Some(xhr),
+    )?;
     let entry = NativeFunction::from_fn_ptr(deliver).to_js_function(ctx.realm());
     ctx.register_global_property(js_string!(DELIVER), entry, Attribute::NON_ENUMERABLE)?;
     Ok(())

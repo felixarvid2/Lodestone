@@ -73,6 +73,8 @@ static BINDINGS: &[&Binding] = &[
     &super::xpath::BINDING,
     &super::platform::ITERATORS,
     &super::platform::RANGES,
+    &super::platform::READER,
+    &super::fetch::XHR,
     &super::media::MEDIA,
     &super::extras::TRACKS,
     &super::extras::PERIPHERALS,

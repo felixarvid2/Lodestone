@@ -34,7 +34,13 @@
     let streamParts=null;
     const streamApi=()=>streamParts??=streams();
     const locked=s=>streamApi().locked(s);
-    const blobText=bind(BlobCtor.prototype.text), blobBuffer=bind(BlobCtor.prototype.arrayBuffer);
+    // Await uses the promise's constructor. Only fresh, private promises
+    // created here or returned by the original native methods pass through owned.
+    const PromiseCtor=Promise;
+    function owned(p){
+        define(p,"constructor",{__proto__:null,value:PromiseCtor,configurable:true});
+        return p;
+    }
     const blobType=bind(Object.getOwnPropertyDescriptor(BlobCtor.prototype,"type").get);
     const checkAbort = bind(AbortSignal.prototype.throwIfAborted);
     const headerData = new WeakMap(), formData = new WeakMap(), requests = new WeakMap(), responses = new WeakMap();
@@ -357,7 +363,7 @@
         if(isView(item)||item instanceof AB)return uploadBytes(item);
         return extract(item,h);
     }
-    const listenAbort=bind(EventTarget.prototype.addEventListener),removeAbort=bind(EventTarget.prototype.removeEventListener);
+    const viewKind=getter(Object.getPrototypeOf(Bytes.prototype),tag);
     const setBytes=bind(Bytes.prototype.set);
     const byteCount=bind(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Bytes.prototype),"byteLength").get);
     let uploads=0;
@@ -365,27 +371,32 @@
         const api=streamApi(),signal=s.raw.signal;
         if(s.used||locked(s.stream)||api.disturbed(s.stream)||uploads>=16)throw new Type("Unavailable request stream");
         checkAbort(signal);
-        const reader=api.reader(s.stream);
-        s.used=true;uploads++;
+        let reader,total=0;
         const pieces=bare([],null);
-        let total=0;
-        const stop=reason=>{try{api.cancel(reader,reason).catch(()=>{})}catch{}};
-        const abort=()=>{try{checkAbort(signal)}catch(e){stop(e)}};
+        async function stop(reason){
+            try{await owned(api.cancel(reader,reason))}catch{}
+        }
+        // Reserve the subscription before disturbing or locking the stream.
+        const unsubscribe=api.watch(signal,stop);
         try{
-            listenAbort(signal,"abort",abort);
+            reader=api.reader(s.stream);
+            s.used=true;uploads++;
             for(;;){
-                const part=await api.read(reader);checkAbort(signal);
+                const part=await owned(api.read(reader));checkAbort(signal);
                 if(part.done)break;
-                if(!isView(part.value)||!(part.value instanceof Bytes))throw new Type("Expected Uint8Array");
+                if(!isView(part.value)||viewKind(part.value)!=="Uint8Array")throw new Type("Expected Uint8Array");
                 const length=byteCount(part.value);
                 if(pieces.length>=4096||length>1048576-total)throw new Type("Request stream limit");
                 add(pieces,new Bytes(part.value));total+=length;
             }
             const out=new Bytes(total);let index=0;
             for(let i=0;i<pieces.length;i++){setBytes(out,pieces[i],index);index+=byteCount(pieces[i])}
-            return bufferOf(out);
-        }catch(e){stop(e);throw e}
-        finally{uploads--;removeAbort(signal,"abort",abort);api.release(reader)}
+            return {__proto__:null,data:bufferOf(out)};
+        }catch(e){if(reader)stop(e);throw e}
+        finally{
+            unsubscribe?.();
+            if(reader){uploads--;api.release(reader)}
+        }
     }
     function makeRequest(target,input,init,clone) {
         const previous=get(requests,input);
@@ -505,36 +516,37 @@
                 headers:responseHeaders({__proto__:null,location},true),body:null,used:false});
         }
     }
+    function snapshot(data){
+        return blobBytes(data,"isBlob")?blobBytes(data,true)[1]:copyBuffer(data);
+    }
     function bodyStream(s){
-            if(s.stream)return s.stream;
-            if(s.body===null)return null;
-            // Only already filtered, complete responses reach this point.
-            s.stream=new (streamApi().ReadableStream)({__proto__:null,type:"bytes",
-                start(c){s.controller=c},
-                async pull(c){
-                    const body=consume(s,true);
-                    const bytes=blobBytes(body,"isBlob")?new Bytes(await blobBuffer(body)):new Bytes(copyBuffer(body));
-                    if(byteCount(bytes))c.enqueue(bytes);
-                    c.close();
-                },
-                cancel(){s.used=true;s.body=null}
-            },{__proto__:null,highWaterMark:0});
-            return s.stream;
-        }
+        if(s.stream)return s.stream;
+        if(s.body===null)return null;
+        const api=streamApi();
+        // Only already filtered, complete responses reach this point.
+        s.stream=new api.ReadableStream({__proto__:null,type:"bytes",
+            start(c){s.controller=c},
+            pull(c){
+                const bytes=new Bytes(snapshot(consume(s,true)));
+                if(byteCount(bytes))api.enqueueByte(c,bytes);
+                api.finishByte(c);
+            },
+            cancel(){s.used=true;s.body=null}
+        },{__proto__:null,highWaterMark:0});
+        return s.stream;
+    }
     // The shared byte buffer is never exposed. A clone can be consumed independently.
     function consume(s,streamRead=false) {
         if (s.used || (!streamRead&&s.stream&&locked(s.stream))) throw new Type("Body already used");
         if (s.body===null) return new AB(0);
         s.used=true;
-        if(!streamRead&&s.controller)s.controller.close();
+        if(!streamRead&&s.controller)streamApi().finishByte(s.controller);
         const body=s.body;
         s.body=null;
         return typeof body==="string" ? bufferOf(encode(body)) : body;
     }
-    function readText(s) {
-        if(s.upload)return bufferStream(s).then(decodeText);
-        const data=consume(s);
-        return blobBytes(data,"isBlob")?blobText(data):decodeText(data);
+    function readText(data) {
+        return decodeText(blobBytes(data,"isBlob")?blobBytes(data,true)[1]:data);
     }
     function decodeText(bytes) {
         const dec=new Decoder();
@@ -547,22 +559,25 @@
     }
     function bodyMethods(proto,store,name) {
         const methods={
-            async text(){return readText(required(store,this))},
+            async text(){
+                const s=required(store,this);
+                return readText(s.upload?(await owned(bufferStream(s))).data:consume(s));
+            },
             async json(){
-                const text=readText(required(store,this));
-                return parse(typeof text==="string"?text:await text);
+                const s=required(store,this);
+                return parse(readText(s.upload?(await owned(bufferStream(s))).data:consume(s)));
             },
             async blob(){
                 const s=required(store,this);
-                return blobBytes(s.upload?await bufferStream(s):consume(s),"fromBytes",find(s.headers,"content-type")??"");
+                return blobBytes(s.upload?(await owned(bufferStream(s))).data:consume(s),"fromBytes",find(s.headers,"content-type")??"");
             },
             async bytes(){
-                const s=required(store,this),data=s.upload?await bufferStream(s):consume(s);
-                return new Bytes(blobBytes(data,"isBlob")?await blobBuffer(data):copyBuffer(data));
+                const s=required(store,this),data=s.upload?(await owned(bufferStream(s))).data:consume(s);
+                return new Bytes(snapshot(data));
             },
             async arrayBuffer(){
-                const s=required(store,this),data=s.upload?await bufferStream(s):consume(s);
-                return blobBytes(data,"isBlob")?blobBuffer(data):copyBuffer(data);
+                const s=required(store,this),data=s.upload?(await owned(bufferStream(s))).data:consume(s);
+                return snapshot(data);
             }
         };
         for (const key of keys(methods))
@@ -582,22 +597,26 @@
         410:"Gone",413:"Content Too Large",415:"Unsupported Media Type",418:"I'm a teapot",
         422:"Unprocessable Content",429:"Too Many Requests",500:"Internal Server Error",
         501:"Not Implemented",502:"Bad Gateway",503:"Service Unavailable",504:"Gateway Timeout"};
+    const xhrToken={__proto__:null};
     async function fetch(input,init=undefined) {
         if (!arguments.length) throw new Type("Expected a request or URL");
         const req=new Request(input,init),state=get(requests,req);
         let raw=state.raw;
         checkAbort(raw.signal);
         if(state.upload){
-            const payload=await bufferStream(state);
+            const payload=(await owned(bufferStream(state))).data;
             checkAbort(raw.signal);
             raw=new RawRequest(raw,{__proto__:null,body:payload});
         }
-        const result=await start(raw,undefined,state.keepalive);
+        const result=await owned(start(raw,undefined,state.keepalive));
         const status=result.status;
         const empty=raw.method==="HEAD" || status===0 || status===204 || status===205 || status===304;
-        return makeResponse({__proto__:null,status,statusText:phrases[status] || "",type:result.type,url:result.url,
+        const response=makeResponse({__proto__:null,status,statusText:phrases[status] || "",type:result.type,url:result.url,
             redirected:result.redirected,headers:immutable(hostHeaders(result.headers.entries(),"response")),
             body:empty ? null : result.takeBytes(),used:false});
+        // Resolving XHR's private promise must never consult a page-added
+        // Response.prototype.then. Public fetch still resolves with the Response.
+        return arguments[2]===xhrToken?{__proto__:null,response}:response;
     }
     define(navigator,"sendBeacon",{__proto__:null,configurable:true,writable:true,value:function sendBeacon(url,data=null){
         if(!arguments.length)throw new Type("Missing beacon URL");
@@ -622,8 +641,11 @@
     const api={Headers,FormData,FormDataEvent,Request,Response,fetch};
     for (const name of keys(api))
         define(globalThis,name,{__proto__:null,value:api[name],configurable:true,writable:true});
-    return response => {
-        const bytes=consume(required(responses,response));
-        return {__proto__:null,text:decodeText(bytes),loaded:bufferLength(bytes)};
+    return {__proto__:null,
+        send:(req,init)=>owned(fetch(req,init,xhrToken)),
+        read(response){
+            const bytes=consume(required(responses,response));
+            return {__proto__:null,text:decodeText(bytes),loaded:bufferLength(bytes)};
+        }
     };
 })(Request,fetch);

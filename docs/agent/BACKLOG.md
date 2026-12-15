@@ -2581,9 +2581,10 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   would put one context's objects within another's reach, and a fork costs upkeep), so the work
   goes on with lazy bindings. Open:
   the other bindings, which eager shims or Rust read when they install (the core
-  operations in walk and traversal, geometry, reader, fonts, idle, custom elements).
+  operations in walk and traversal, geometry, fonts, idle, custom elements).
   Streams, layout observers, media queries, screen, the TreeWalker and NodeIterator factories,
-  ranges, selection, caret position and highlights are now lazy. Reading viewport dimensions
+  ranges, selection, caret position, highlights, FileReader, ProgressEvent and XMLHttpRequest
+  are now lazy. Reading viewport dimensions
   does not install query objects. Editing saves the selection factories without calling them.
 - [x] (claude session) Shims without `Object.prototype` in Proxy handlers, descriptors and
   option tables, and the native collections' proxy built with a prototype-less handler (see
@@ -2623,9 +2624,11 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   entry point and does not expose its temporary URL or component records to page getters.
   Stream controllers, readers and writers check their brands. Built-in sources, transforms,
   tees and pipes use captured operations and keep private promises off page accessors. Signal
-  interruption is independent of event dispatch, with at most 256 pipes per root signal.
-  Left: `await`/`.then` on internal promises in fetch, XHR and file reader, and the remaining
-  uses of replaceable built-ins
+  interruption is independent of event dispatch, with at most 256 active subscriptions per
+  root signal shared by pipes and uploads. Fetch and XHR keep the original network promises,
+  response records and upload reads private. FileReader copies Blob bytes at the microtask
+  checkpoint without consulting page promise hooks.
+  Left: the remaining uses of replaceable built-ins
   (`.values()`, `.entries()`, `.forEach(`, `.sort(`, `Promise.all`, `Array.from(`).
 
 ## Engine work, part 18 (Claude sessions)

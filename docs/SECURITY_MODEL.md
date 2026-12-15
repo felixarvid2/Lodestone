@@ -1663,8 +1663,8 @@ Default stream queues allow 1024 chunks and 2 MiB of string or binary
 storage per stream. A view charges its backing buffer. Object chunks are
 counted by reference. Up to 1024 reads may be pending at once.
 
-A root abort signal and its request followers can interrupt at most 256 active stream
-pipes in total. A pipe over this limit rejects with `QuotaExceededError` before acquiring
+A root abort signal and its request followers share 256 active subscriptions across stream
+pipes and half-duplex uploads. An operation over this limit rejects with `QuotaExceededError` before acquiring
 locks. Completion and cancellation release the subscription. Interrupts use the private signal
 reason, independent of synthetic events, overridden listener methods and event propagation.
 Stream, reader, writer and controller brands are distinct. Built-in transforms and tees use
@@ -2030,6 +2030,8 @@ Fetch accepts up to 16 concurrent half-duplex body reads, each bounded to 4,096 
 and 1 MiB total. The body is buffered before passing to the core for validation and dispatch.
 Streaming bodies cannot use keepalive or no-cors. Keepalive and beacons share the existing
 65,536-byte in-flight budget. Each signal supports up to 256 dependent request signals.
+Upload interruption uses the same private subscription pool as stream pipes. The host
+receives bytes only after the read completes and the abort state is checked again.
 
 ### JavaScript evaluation gate (`lode-js`, D11)
 

@@ -1303,3 +1303,83 @@ fn trusted_type_info_uses_supported_handlers_and_checks_limits_after_reentry() {
         );
     });
 }
+
+#[test]
+fn reader_avoids_page_promise_hooks_and_abandoned_progress() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        c.eval(
+            r#"
+            let log="", hooks=0;
+            const replaced=()=>{hooks++;throw 1};
+            Promise.prototype.then=replaced;
+            Object.defineProperty(Promise.prototype,"constructor",{get:replaced});
+            Object.defineProperty(Promise,Symbol.species,{get:replaced});
+            Blob.prototype.arrayBuffer=replaced;
+            const b=new Blob(["hi"]),r=new FileReader();
+            Object.setPrototypeOf(ProgressEvent,class {constructor(){replaced()}});
+            r.onloadstart=function(e){
+                log+="S"+e.total;
+                if(e.total===3)r.abort();
+            };
+            r.onabort=()=>{log+="A"; r.readAsText(b)};
+            r.onprogress=e=>{log+="P"+e.loaded};
+            r.onload=e=>{log+="L"+r.result+(e instanceof ProgressEvent)};
+            r.onloadend=e=>{log+="E"+e.total};
+            r.readAsDataURL(new Blob(["abc"]));
+            true"#,
+        )
+        .unwrap();
+        assert_eq!(
+            text(c, "[log,hooks,r.readyState,r.error===null].join()"),
+            "S3AS2P2LhitrueE2,0,2,true"
+        );
+    });
+}
+
+#[test]
+fn reader_stops_after_progress_or_load_starts_another_read() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        c.eval(
+            r#"
+            const r=new FileReader(),b=new File(["!"],"a",{type:"text/plain"});
+            let log="";
+            r.onprogress=()=>{log+="P";r.onprogress=null;r.abort()};
+            r.onabort=()=>{log+="A";r.readAsDataURL(b)};
+            r.onload=()=>{log+="L"+r.result;r.onload=null;r.readAsArrayBuffer(b)};
+            r.onloadend=()=>{log+="E"+new Uint8Array(r.result)[0]};
+            r.readAsText(b);
+            try{r.readAsText(b)}catch(e){log+=e.name+"/"}
+            true"#,
+        )
+        .unwrap();
+        assert_eq!(
+            text(c, "log"),
+            "InvalidStateError/PALdata:text/plain;base64,IQ==E33"
+        );
+    });
+}
+
+#[test]
+fn only_a_progress_event_installs_the_reader_for_xhr() {
+    on_big_stack(|| {
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        let probe = r#"["FileReader","ProgressEvent","XMLHttpRequest"].map(
+            k=>typeof Object.getOwnPropertyDescriptor(globalThis,k).get
+        ).join()"#;
+        assert_eq!(text(c, probe), "function,function,function");
+        c.eval("const x=new XMLHttpRequest();x.open('GET','https://a.test/x');true")
+            .unwrap();
+        assert_eq!(text(c, probe), "function,function,undefined");
+        c.eval("x.onloadstart=()=>x.abort();x.send();true").unwrap();
+        assert_eq!(text(c, probe), "undefined,undefined,undefined");
+        let (mut l, _) = context();
+        let c = l.js_mut();
+        c.eval("new FileReader();true").unwrap();
+        assert_eq!(text(c, probe), "undefined,undefined,function");
+    });
+}
