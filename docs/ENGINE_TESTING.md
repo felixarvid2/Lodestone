@@ -1319,8 +1319,10 @@ checks counters and attributes reused with their new text (a counter changed bef
 the block before removed, an attribute changed, removed and set again; the texts compared), a
 counter out of scope refused and then reused once a reset brings it in scope, quoted paragraphs
 reused on their own (moved after a quote left open, and with a new open quote in front; the
-quote marks compared), and a container kept whole with counter and `attr()` text but not with a
-quote. `lodestone/src/incremental_layout.rs` (`generated_counters_quotes_and_attributes_follow_edits`)
+quote marks compared), a container kept whole with counter and `attr()` text but not with a
+quote, a check that fails after computing an open quote (the next paragraph keeps its quote
+depth; removing the restore makes it fail) and a container run of computed text alone, generated
+again (removing that guard makes it fail). `lodestone/src/incremental_layout.rs` (`generated_counters_quotes_and_attributes_follow_edits`)
 makes ten edits on numbered headings, quoted paragraphs, `q` elements and `attr()` notes (headings
 removed and inserted, a subheading inserted, attributes changed and removed, a quote left open
 before the quoted paragraphs, a quoted paragraph moved, a counter reset) and checks layout and

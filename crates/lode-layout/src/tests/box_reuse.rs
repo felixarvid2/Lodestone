@@ -971,6 +971,64 @@ fn generated_quotes_are_kept_on_their_own_and_computed_anew() {
     assert_eq!(reused(&d, &cache), 4);
 }
 
+/// A check that computes quotes and then fails puts the quote depth back: the block is generated
+/// again, which computes them again, and the blocks after it get the quotes of their place.
+#[test]
+fn a_failed_check_puts_the_quote_depth_back() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let open = || generated(vec![lode_css::ContentItem::OpenQuote]);
+    let close = || generated(vec![lode_css::ContentItem::CloseQuote]);
+    let p1 = d.el(body, "p", block());
+    d.text(p1, "a ");
+    let em = d.el(p1, "em", inline());
+    d.text(em, "b");
+    d.styles.set_pseudo(p1, PseudoElement::Before, open());
+    d.styles.set_pseudo(p1, PseudoElement::After, close());
+    let p2 = d.el(body, "p", block());
+    d.text(p2, "d");
+    d.styles.set_pseudo(p2, PseudoElement::Before, open());
+    d.styles.set_pseudo(p2, PseudoElement::After, close());
+    let cache = LayoutCache::with_block_reuse();
+    reused(&d, &cache);
+    assert_eq!(reused(&d, &cache), 2);
+    // The `em`'s new style allocation fails the first paragraph's check after its open quote
+    // was computed.
+    d.styles.set(em, inline());
+    assert_eq!(reused(&d, &cache), 1);
+    assert_eq!(block_text(&d, p2), "\u{201c}d\u{201d}");
+    assert_eq!(reused(&d, &cache), 2);
+}
+
+/// A run of inline content between a container's blocks that is only generated text computed
+/// again is generated again: the new text may be blank (a blank run gets no anonymous block).
+#[test]
+fn a_run_of_computed_generated_text_alone_is_generated_again() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let section = d.el(body, "section", block());
+    let p = d.el(section, "p", block());
+    d.text(p, "a");
+    let span = d.el(section, "span", inline());
+    d.doc.set_attribute(span, "title", "x");
+    d.styles.set_pseudo(
+        span,
+        PseudoElement::Before,
+        generated(vec![lode_css::ContentItem::Attr("title".into())]),
+    );
+    let q = d.el(section, "p", block());
+    d.text(q, "b");
+    let cache = LayoutCache::with_block_reuse();
+    reused(&d, &cache);
+    // The paragraphs; the section, whose run is only computed text, is generated again.
+    assert_eq!(reused(&d, &cache), 2);
+    // White space only: no anonymous block now.
+    assert!(d.doc.set_attribute(span, "title", " "));
+    assert_eq!(reused(&d, &cache), 2);
+    assert!(d.doc.set_attribute(span, "title", "y"));
+    assert_eq!(reused(&d, &cache), 2);
+}
+
 /// A kept container whose blocks read counters or attributes is kept whole; one whose block
 /// shows quotes is not, and the block is taken on its own.
 #[test]
