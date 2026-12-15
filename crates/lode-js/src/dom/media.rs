@@ -208,6 +208,14 @@ impl JsContext {
         {
             return Some(Err(error));
         }
+        if (old.width != current.width || old.height != current.height)
+            && let Err(error) = self.dispatch_event(
+                HostTarget::VisualViewport,
+                &HostEvent::new("resize", false, false),
+            )
+        {
+            return Some(Err(error));
+        }
         let state = self.ctx.get_data::<State>()?;
         if state.active.borrow().is_empty() {
             return Some(Ok(Value::Undefined));

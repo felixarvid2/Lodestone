@@ -184,6 +184,7 @@ pub trait LayoutHost {
         _: &mut Document,
         _: Option<NodeId>,
         _: [f32; 2],
+        _: Option<bool>,
     ) -> Result<(), LayoutError> {
         Ok(())
     }

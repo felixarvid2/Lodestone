@@ -143,6 +143,8 @@ pub(crate) enum Prop {
     TabSize,
     TextIndent,
     Visibility,
+    TouchAction,
+    ScrollBehavior,
     PointerEvents,
     Cursor,
     UserSelect,
@@ -352,6 +354,8 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::TabSize,
     Prop::TextIndent,
     Prop::Visibility,
+    Prop::TouchAction,
+    Prop::ScrollBehavior,
     Prop::PointerEvents,
     Prop::Cursor,
     Prop::UserSelect,
@@ -726,6 +730,8 @@ pub(crate) enum Value {
     /// `display: -webkit-box` (true) or any other `display` (false); `-webkit-box-orient: vertical`.
     Flag(bool),
     Visibility(Visibility),
+    TouchNone(bool),
+    SmoothScroll(bool),
     PointerEvents(PointerEvents),
     Cursor(Cursor),
     UserSelect(UserSelect),
@@ -1246,6 +1252,8 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "line-clamp" | "-webkit-line-clamp" => vec![Prop::LineClamp],
         "-webkit-box-orient" => vec![Prop::WebkitBoxOrient],
         "visibility" => vec![Prop::Visibility],
+        "touch-action" => vec![Prop::TouchAction],
+        "scroll-behavior" => vec![Prop::ScrollBehavior],
         "pointer-events" => vec![Prop::PointerEvents],
         "cursor" => vec![Prop::Cursor],
         "user-select" | "-webkit-user-select" => vec![Prop::UserSelect],
@@ -4462,6 +4470,22 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::Visibility, Value::Visibility(v));
+        }
+        "touch-action" => {
+            let v = match kw(one()?)?.as_str() {
+                "none" => true,
+                "auto" | "manipulation" => false,
+                _ => return None,
+            };
+            spec(out, Prop::TouchAction, Value::TouchNone(v));
+        }
+        "scroll-behavior" => {
+            let v = match kw(one()?)?.as_str() {
+                "smooth" => true,
+                "auto" => false,
+                _ => return None,
+            };
+            spec(out, Prop::ScrollBehavior, Value::SmoothScroll(v));
         }
         "pointer-events" => {
             let v = match kw(one()?)?.as_str() {

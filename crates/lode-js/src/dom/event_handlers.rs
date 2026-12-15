@@ -98,6 +98,12 @@ pub const HANDLER_EVENTS: &[&str] = &[
     "message",
     "resize",
     "scroll",
+    "scrollend",
+    "visibilitychange",
+    "touchstart",
+    "touchmove",
+    "touchend",
+    "touchcancel",
     "selectionchange",
     "readystatechange",
 ];

@@ -272,7 +272,7 @@ impl View {
             "mousemove" => Some("pointermove"),
             _ => None,
         };
-        if let Some(name) = pointer_type {
+        if let Some(name) = pointer_type.filter(|_| !self.touch_mouse) {
             let pointer = HostEvent {
                 kind: HostEventKind::Pointer,
                 type_: name.into(),

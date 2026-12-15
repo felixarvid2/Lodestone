@@ -2,6 +2,15 @@
 use super::{Native, illegal};
 use boa_engine::{Context, JsResult, JsString, JsValue, NativeFunction, Script, Source};
 struct Agent(&'static str);
+pub(super) struct ViewInfo {
+    pub hidden: bool,
+    touches: u8,
+}
+impl crate::JsContext {
+    pub(crate) fn configure_view(&mut self, hidden: bool, touches: u8) {
+        self.ctx.insert_data(ViewInfo { hidden, touches });
+    }
+}
 
 impl crate::JsContext {
     /// Set the fixed network identity before attaching a document.
@@ -29,10 +38,13 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     factory(
         ctx,
         include_str!("navigator.js"),
-        &[|_, _, ctx| {
-            let ua = ctx.get_data::<Agent>().map_or("Lodestone", |a| a.0);
-            Ok(JsString::from(ua).into())
-        }],
+        &[
+            |_, _, ctx| {
+                let ua = ctx.get_data::<Agent>().map_or("Lodestone", |a| a.0);
+                Ok(JsString::from(ua).into())
+            },
+            |_, _, ctx| Ok(u32::from(ctx.get_data::<ViewInfo>().map_or(0, |v| v.touches)).into()),
+        ],
     )?;
     factory(
         ctx,

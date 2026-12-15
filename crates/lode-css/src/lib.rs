@@ -2463,6 +2463,8 @@ pub struct ComputedStyle {
     pub visibility: Visibility,
     /// Inherited. `none` makes the element transparent to hit testing.
     pub pointer_events: PointerEvents,
+    pub touch_none: bool,
+    pub smooth_scroll: bool,
     /// Inherited.
     pub cursor: Cursor,
     /// `user-select` (inherited).
@@ -2821,6 +2823,8 @@ impl Default for ComputedStyle {
             webkit_box_vertical: false,
             visibility: Visibility::Visible,
             pointer_events: PointerEvents::Auto,
+            touch_none: false,
+            smooth_scroll: false,
             cursor: Cursor::Auto,
             user_select: UserSelect::Auto,
             text_transform: TextTransform::None,

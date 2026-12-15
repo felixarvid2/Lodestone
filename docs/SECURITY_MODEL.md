@@ -1736,6 +1736,20 @@ segments. The snapshot excludes scripts and foreignObject and respects blocked
 inline styles. It goes to the isolated SVG decoder under its existing limits
 and the shared decoded-image budget. No new resource loader is involved.
 
+### Touch, visibility and scrolling
+
+Touch input is opt-in. The default is zero active contacts, the maximum
+is 16 per view and per TouchList. Non-finite points, unmatched identifiers
+and contacts in subframes are ignored. Only the host input path can create
+trusted pointer and touch events. A single uncancelled tap within six CSS
+pixels may enter the existing mouse activation path. CSS touch-action none
+on the target or an ancestor suppresses panning.
+
+Hidden views stop animation frame callbacks and apply a 1,000 ms minimum
+timer interval. At most 32 scrolling boxes can animate at once, with
+additional requests falling back to instant scroll. Up to 256 scrollend
+targets are tracked, using the existing 128-box scroll delivery batches.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in

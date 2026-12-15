@@ -83,6 +83,8 @@ impl FrameRun {
     /// `oldest` go first.
     pub(crate) fn new(turn: u64, oldest: u64) -> Self {
         FrameRun {
+            hidden: false,
+            max_touch: 0,
             deadline: Instant::now() + FRAME_PUMP_BUDGET,
             turn,
             oldest,
@@ -116,6 +118,8 @@ pub(crate) struct OneRun {
 
 /// What one run of the scripts of a page's frames came to.
 pub(crate) struct FrameRun {
+    pub hidden: bool,
+    pub max_touch: u8,
     /// After this, frames that have not run in this pump wait for the next one.
     pub deadline: Instant,
     /// This run's number, and the turn the frames that waited longest last ran in: those go
@@ -161,6 +165,14 @@ impl FrameScript {
             parsed,
             started: false,
             last_turn: 0,
+        }
+    }
+
+    pub(crate) fn update_visibility(&mut self, doc: &mut Document, run: &FrameRun) {
+        if self.started {
+            self.host.update_visibility(doc, run.hidden, run.max_touch);
+        } else {
+            self.host.configure_view(run.hidden, run.max_touch);
         }
     }
 

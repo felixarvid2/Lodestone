@@ -1229,6 +1229,7 @@ pub enum HostTarget {
     Node(NodeId),
     /// `window`.
     Window,
+    VisualViewport,
 }
 
 /// Whether any item of `path` has a listener (or an `on*` content attribute) for `ty`.
@@ -1253,6 +1254,12 @@ pub(super) fn prepare_host(
             read(shared, id, |_| ())?;
             Recv::Key(Tk::Node(id))
         }
+        HostTarget::VisualViewport => Recv::Obj(
+            ctx.get_data::<super::geometry::Visual>()
+                .ok_or_else(illegal)?
+                .0
+                .clone(),
+        ),
         HostTarget::Window => {
             if let Some((id, _)) = event.message.as_ref().and_then(|m| m.data.route()) {
                 let Some(o) = super::channels::target(ctx, id) else {

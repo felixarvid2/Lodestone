@@ -131,15 +131,25 @@ pub(super) fn members(b: &mut Builder<'_>) {
             (s.scripting() && d.focus().is_some_and(|n| d.is_inclusive_ancestor(id, n))).into()
         })
     });
-    getter(b, "visibilityState", |t, _, _| {
-        Ok(JsString::from(if this_document(t)?.1.scripting() {
-            "visible"
-        } else {
-            "hidden"
-        })
+    getter(b, "visibilityState", |t, _, ctx| {
+        Ok(JsString::from(
+            if this_document(t)?.1.scripting()
+                && !ctx
+                    .get_data::<super::platform::ViewInfo>()
+                    .is_some_and(|v| v.hidden)
+            {
+                "visible"
+            } else {
+                "hidden"
+            },
+        )
         .into())
     });
-    getter(b, "hidden", |t, _, _| {
-        Ok((!this_document(t)?.1.scripting()).into())
+    getter(b, "hidden", |t, _, ctx| {
+        Ok((!this_document(t)?.1.scripting()
+            || ctx
+                .get_data::<super::platform::ViewInfo>()
+                .is_some_and(|v| v.hidden))
+        .into())
     });
 }

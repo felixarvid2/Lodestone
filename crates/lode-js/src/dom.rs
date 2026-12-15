@@ -108,6 +108,8 @@ pub mod navigation;
 mod node;
 pub(crate) mod observer;
 mod platform;
+mod touch;
+pub use touch::TouchPoint;
 mod positions;
 mod reflection;
 mod scripts;
@@ -678,6 +680,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     geometry::install(ctx)?;
     forms::install(ctx)?;
     platform::install(ctx)?;
+    touch::install(ctx)?;
     web::install_context(ctx)?;
     sheets::install(ctx)?;
     custom::install(ctx)?;

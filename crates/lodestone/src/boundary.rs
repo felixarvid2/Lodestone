@@ -107,6 +107,9 @@ impl View {
                 let changed = &b.nodes[..b.nodes.len() - common];
                 for prefix in ["pointer", "mouse"] {
                     let pointer = prefix == "pointer";
+                    if pointer && view.touch_mouse {
+                        continue;
+                    }
                     e.kind = if pointer {
                         HostEventKind::Pointer
                     } else {

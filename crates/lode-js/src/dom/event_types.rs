@@ -236,6 +236,8 @@ pub enum HostEventKind {
 /// engine handle. Members that do not belong to the `kind` are ignored.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HostEvent {
+    pub touch_pointer: Option<(i32, bool)>,
+    pub contacts: Option<(Vec<super::TouchPoint>, super::TouchPoint)>,
     pub kind: HostEventKind,
     /// The event type, for example `"click"`.
     pub type_: String,
@@ -297,6 +299,7 @@ pub(super) fn create_host_event(
     h: &HostEvent,
 ) -> JsResult<JsObject> {
     let kind = match h.kind {
+        HostEventKind::Event if h.contacts.is_some() => Kind::Ui,
         HostEventKind::Event => Kind::Event,
         HostEventKind::Error => Kind::Error,
         HostEventKind::Mouse => Kind::Mouse,
@@ -328,9 +331,13 @@ pub(super) fn create_host_event(
         st.page_y = h.client_y + h.scroll.1;
         (st.offset_x, st.offset_y) = h.offset.unwrap_or((h.client_x, h.client_y));
         if kind == Kind::Pointer {
-            st.pointer_id = 1;
-            st.pointer_type = "mouse".into();
-            st.is_primary = true;
+            (st.pointer_id, st.is_primary) = h.touch_pointer.unwrap_or((1, true));
+            st.pointer_type = if h.touch_pointer.is_some() {
+                "touch"
+            } else {
+                "mouse"
+            }
+            .into();
             st.width = 1.0;
             st.height = 1.0;
             st.pressure = if h.buttons == 0 { 0.0 } else { 0.5 };
@@ -389,6 +396,9 @@ pub(super) fn create_host_event(
             JsString::from(new.as_str()),
             ctx,
         )?;
+    }
+    if let Some((points, delta)) = &h.contacts {
+        super::touch::populate(shared, &obj, points, delta, ctx)?;
     }
     if let Some(init) = &h.message {
         super::windows::message_members(shared, &obj, init, ctx)?;

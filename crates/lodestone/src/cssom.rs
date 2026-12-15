@@ -705,12 +705,23 @@ impl LayoutHost for PageLease {
         doc: &mut Document,
         node: Option<NodeId>,
         [x, y]: [f32; 2],
+        behavior: Option<bool>,
     ) -> Result<(), LayoutError> {
         let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
         slot.as_mut().ok_or_else(gone)?.with_fresh_page(doc, |h| {
             let p = &mut h.page;
             let env = &mut h.env;
-            let viewport = node.is_none() || node == p.document.document_element();
+            let root = p.document.document_element();
+            let viewport = node.is_none() || node == root;
+            let smooth = behavior.unwrap_or_else(|| {
+                node.or(root)
+                    .and_then(|n| p.styles.get(n))
+                    .is_some_and(|s| s.smooth_scroll)
+            });
+            if p.smooth.request(node.filter(|_| !viewport), smooth, (x, y)) {
+                env.invalidate_frame(p);
+                return;
+            }
             if let Some(id) = node.filter(|_| !viewport) {
                 let old = p.offset(id);
                 if p.set_offset(id, (x, y)).is_none_or(|v| v == old) {
@@ -983,6 +994,7 @@ impl ParseHost {
 /// we compare the previous frame with the current one to coalesce scroll events.
 #[derive(Default)]
 pub(crate) struct ScrollState {
+    pub(crate) smooth: crate::smooth::Scrolls,
     pub(crate) y: f32,
     pub(crate) offsets: std::collections::HashMap<NodeId, (f32, f32)>,
 }
@@ -1047,10 +1059,23 @@ impl LayoutHost for ParseHost {
         doc: &mut Document,
         node: Option<NodeId>,
         [x, y]: [f32; 2],
+        behavior: Option<bool>,
     ) -> Result<(), LayoutError> {
         self.refresh(doc)?;
-        let (_, layout) = self.cache.as_ref().ok_or_else(gone)?;
+        let (styles, layout) = self.cache.as_ref().ok_or_else(gone)?;
         let mut scroll = self.scroll.borrow_mut();
+        let root = doc.document_element();
+        let smooth = behavior.unwrap_or_else(|| {
+            node.or(root)
+                .and_then(|n| styles.get(n))
+                .is_some_and(|s| s.smooth_scroll)
+        });
+        if scroll
+            .smooth
+            .request(node.filter(|n| Some(*n) != root), smooth, (x, y))
+        {
+            return Ok(());
+        }
         if let Some(id) = node.filter(|&n| Some(n) != doc.document_element()) {
             if let Some(c) = lode_layout::scroll_containers(layout)
                 .into_iter()
