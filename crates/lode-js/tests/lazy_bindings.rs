@@ -85,7 +85,8 @@ const NAMES: &str = r#"(() => {
         "TransformStream", "TransformStreamDefaultController", "TextEncoderStream",
         "TextDecoderStream", "CountQueuingStrategy", "ByteLengthQueuingStrategy",
         "CompressionStream", "DecompressionStream", "ResizeObserver", "IntersectionObserver", "TreeWalker",
-        "NodeIterator", "NodeFilter", "XPathExpression", "XPathEvaluator", "XPathResult"];
+        "NodeIterator", "NodeFilter", "matchMedia", "MediaQueryList", "MediaQueryListEvent",
+        "Screen", "ScreenOrientation", "XPathExpression", "XPathEvaluator", "XPathResult"];
     const flags = o => k => k + (Object.getOwnPropertyDescriptor(o, k).enumerable ? "+" : "-");
     const out = [], g = Object.getOwnPropertyNames(globalThis);
     out.push("global:" + g.map(flags(globalThis)).join(","));
@@ -109,15 +110,21 @@ const SHAPES: &str = r#"(() => {
         return k + "=" + v + "e" + d.enumerable + "c" + d.configurable;
     };
     const out = [], g = Object.getOwnPropertyNames(globalThis).slice(START, START+BATCH);
-    out.push("global:" + g.map(k => shape(globalThis, k)).join(","));
+    const offset = OFFSET, end = offset + CHUNK;
+    let more = false;
+    if (!offset) out.push("global:" + g.map(k => shape(globalThis, k)).join(","));
     for (const n of g) {
         const d = Object.getOwnPropertyDescriptor(globalThis, n);
         if (!("value" in d) || typeof d.value !== "function") continue;
         const p = Object.getOwnPropertyDescriptor(d.value, "prototype");
-        if (p && p.value && typeof p.value === "object")
-            out.push(n + ":" + Object.getOwnPropertyNames(p.value).map(k => shape(p.value, k)).join(","));
+        if (p && p.value && typeof p.value === "object") {
+            const keys = Object.getOwnPropertyNames(p.value);
+            if (keys.length > end) more = true;
+            if (!offset || keys.length > offset)
+                out.push(n + ":" + keys.slice(offset,end).map(k => shape(p.value, k)).join(","));
+        }
     }
-    return out.join("\n");
+    return (more ? "+" : ".") + out.join("\n");
 })()"#;
 
 /// Inspect the complete surface in bounded runs. Each run keeps the ordinary
@@ -126,14 +133,26 @@ fn shapes(c: &mut Page) -> Vec<String> {
     let count = text(c, "String(Object.getOwnPropertyNames(globalThis).length)")
         .parse::<usize>()
         .unwrap();
-    // CSSStyleDeclaration alone has hundreds of descriptors. Limit its neighbors
-    // without reducing coverage or changing the normal script deadline.
+    // CSSStyleDeclaration alone has hundreds of descriptors. Bound both the
+    // global batch and each prototype slice without skipping any descriptor.
     const BATCH: usize = 16;
-    let probe = SHAPES.replace("BATCH", &BATCH.to_string());
-    (0..count)
-        .step_by(BATCH)
-        .map(|start| text(c, &probe.replace("START", &start.to_string())))
-        .collect()
+    const CHUNK: usize = 96;
+    let probe = SHAPES
+        .replace("BATCH", &BATCH.to_string())
+        .replace("CHUNK", &CHUNK.to_string());
+    let mut results = Vec::new();
+    for start in (0..count).step_by(BATCH) {
+        let group = probe.replace("START", &start.to_string());
+        for offset in (0..).step_by(CHUNK) {
+            let page = text(c, &group.replace("OFFSET", &offset.to_string()));
+            let more = page.starts_with('+');
+            results.push(page);
+            if !more {
+                break;
+            }
+        }
+    }
+    results
 }
 
 /// Trigger all binding groups. Give each batch the same per-script deadline as
@@ -146,6 +165,7 @@ fn touch(c: &mut Page) {
         "typeof indexedDB + typeof URLPattern",
         "typeof WritableStream + typeof IntersectionObserver",
         "typeof XPathResult + typeof Intl + typeof TreeWalker",
+        "typeof matchMedia",
     ] {
         text(c, src);
     }
@@ -387,6 +407,11 @@ fn every_lazy_property_installs_and_forwards_on_get_and_set() {
             "const original = document.createTreeWalker; Document.prototype.createTreeWalker = 1; \
              String(original.call(document,document).root === document) + document.createTreeWalker",
             "TreeWalker = 1; typeof NodeFilter + TreeWalker",
+            "typeof matchMedia('all').matches + typeof screen.orientation",
+            "screen = 1; typeof screen + String(screen instanceof Screen)",
+            "const f=matchMedia; matchMedia=1; String(f('all') instanceof MediaQueryList)+matchMedia",
+            "delete window.Screen; typeof screen + typeof Screen",
+            "typeof __lodeMediaChange() + typeof MediaQueryList",
             // Boa's inline caches: a site that installed a binding is used again.
             "let r = ''; for (let i = 0; i < 3; i++) r += typeof new ImageData(1, 1) + typeof new URLPattern({}); r",
             "let r = 0; for (let i = 0; i < 3; i++) r += new CSSStyleSheet().cssRules.length + IDBKeyRange.only(i).lower; String(r)",
@@ -556,6 +581,7 @@ fn installing_never_calls_page_code() {
             "typeof response.body",
             "typeof ResizeObserver",
             "typeof TreeWalker",
+            "typeof MediaQueryList",
             "window.IntersectionObserver = 1",
             "__lodeLayoutObservers()",
         ] {

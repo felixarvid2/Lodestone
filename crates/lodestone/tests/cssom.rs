@@ -820,3 +820,43 @@ fn computed_shorthands_follow_layout_but_only_longhands_are_indexed() {
         );
     })
 }
+
+#[test]
+fn observer_batches_keep_private_state_out_of_page_methods_and_setters() {
+    big_stack(|| {
+        let (mut v, _) =
+            load("<style>body{margin:0}div{width:100px;height:40px}</style><div></div>");
+        assert!(
+            run(
+                &mut v,
+                r#"
+            const t=document.querySelector("div");
+            let calls=0;
+            function unexpected(){calls++;throw Error("page method called")}
+            Object.defineProperty(Array.prototype,"0",{set:unexpected,configurable:true});
+            Object.defineProperty(Array.prototype,Symbol.iterator,{value:unexpected});
+            Object.defineProperty(RegExp.prototype,Symbol.split,{value:unexpected});
+            for(let i=0;i<2;i++){
+                const proto=i?DOMRect.prototype:DOMRectReadOnly.prototype;
+                Object.defineProperty(proto,"width",{get:unexpected,configurable:true});
+                Object.defineProperty(proto,"left",{get:unexpected,configurable:true});
+                proto.toJSON=unexpected;
+            }
+            for(const k in {queue:1,thresholds:1,margin:1,root:1,rootMargin:1})
+                Object.defineProperty(Object.prototype,k,{set:unexpected,configurable:true});
+            const io=new IntersectionObserver(entries=>{
+                console.log(io.rootMargin,io.thresholds[0],entries[0].intersectionRatio,calls);
+            },{rootMargin:"1px 2% 3px",threshold:[0.75,0.25]});
+            const ro=new ResizeObserver(entries=>{
+                console.log(entries[0].contentBoxSize[0].inlineSize,calls);
+            });
+            io.observe(t);
+            ro.observe(t);
+            "#
+            )
+            .is_empty()
+        );
+        assert_eq!(sample(&mut v), ["1px 2% 3px 2% 0.25 1 0", "100 0"]);
+        assert!(sample(&mut v).is_empty());
+    });
+}
