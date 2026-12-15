@@ -1333,7 +1333,9 @@ or muted compilation has no source, location or sample. The parser has no source
 positions for blocked markup, so those fields remain empty or zero. Style changes
 are reported from the final connected DOM at a rendering update. Listeners receive
 the document event and observers receive the corresponding local report.
-Trusted Types provides the factory and brands. Enforcement of the two policy
+Trusted Types provides the factory and realm-local brands. The factory builds each value
+without invoking a constructor that page code can replace. Introspection uses the document's
+handler table and distinct attribute and element namespaces. Enforcement of the two policy
 directives is still a core task in part 17. Sanitizer removes foreign trees,
 active and raw-text containers, templates and custom elements even if explicitly requested.
 
