@@ -1416,3 +1416,88 @@ fn anonymous_blocks_are_reused_in_place() {
     assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
     let _ = p;
 }
+
+/// Containers that establish a block formatting context (`flow-root`, `overflow: hidden`) with a
+/// float inside: the layout cache does not reuse such a container whole (a float is in its
+/// formatting context), and every layout equals one from scratch when the float grows, moves,
+/// or escapes because its container stops being a block formatting context (it then reaches the
+/// paragraph after the container). The paragraph after a block formatting context, with no float
+/// left in the formatting context, is still reused.
+#[test]
+fn floats_in_block_formatting_contexts_are_laid_out_again() {
+    let floating = |w: f32| {
+        let mut s = block();
+        s.float = lode_css::Float::Left;
+        s.width = LPA::Px(w);
+        s.height = LPA::Px(30.);
+        s
+    };
+    let bfc = |overflow: bool| {
+        let mut s = block();
+        if overflow {
+            s.overflow_x = lode_css::Overflow::Hidden;
+            s.overflow_y = lode_css::Overflow::Hidden;
+        } else {
+            s.display = Display::FlowRoot;
+        }
+        s
+    };
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let mut containers = Vec::new();
+    let mut floats = Vec::new();
+    for overflow in [false, true] {
+        let c = d.el(body, "div", bfc(overflow));
+        let p = d.el(c, "p", block());
+        d.text(p, "first paragraph");
+        floats.push(d.el(c, "div", floating(40.)));
+        let p = d.el(c, "p", block());
+        d.text(p, "beside the float with enough words to wrap");
+        let p = d.el(body, "p", block());
+        d.text(p, "after the container");
+        containers.push(c);
+    }
+    let cache = LayoutCache::with_block_reuse();
+    let layout = |d: &Doc, cache: &LayoutCache| {
+        let (blocks, containers) = (cache.reused_blocks(), cache.reused_containers());
+        assert!(layout_cached_at(d, 200., cache) == uncached_at(d, 200.));
+        (
+            cache.reused_blocks() - blocks,
+            cache.reused_containers() - containers,
+        )
+    };
+    layout(&d, &cache);
+    // The first paragraph of each container and the paragraphs after them; no container whole.
+    let all = layout(&d, &cache);
+    assert_eq!(all, (4, 0));
+    type Edit = fn(&mut Doc, &[lode_dom::NodeId], &[lode_dom::NodeId]);
+    let edits: [(&str, Edit); 4] = [
+        ("the float grows", |d, _, f| {
+            d.styles.set(f[0], {
+                let mut s = block();
+                s.float = lode_css::Float::Left;
+                s.width = LPA::Px(90.);
+                s.height = LPA::Px(30.);
+                s
+            });
+        }),
+        ("the float moves before the first paragraph", |d, c, f| {
+            let first = d.doc.children(c[1]).next();
+            d.doc.detach(f[1]);
+            d.doc.insert_before(c[1], f[1], first).unwrap();
+        }),
+        ("the flow-root container stops being one", |d, c, _| {
+            d.styles.set(c[0], block());
+        }),
+        ("the clipping container stops clipping", |d, c, _| {
+            d.styles.set(c[1], block());
+        }),
+    ];
+    for (what, edit) in edits {
+        edit(&mut d, &containers, &floats);
+        let (_, whole) = layout(&d, &cache);
+        assert_eq!(whole, 0, "{what}");
+        let (_, whole) = layout(&d, &cache);
+        assert_eq!(whole, 0, "{what}");
+    }
+}
