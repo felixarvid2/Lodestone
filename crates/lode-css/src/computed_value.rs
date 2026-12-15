@@ -5,7 +5,7 @@
 //!
 //! [`computed_property_value`] turns one property of a [`ComputedStyle`] into the text a script
 //! reads (`"16px"`, `"rgb(255, 0, 0)"`, `"flex"`). The properties are the rows of [`PROPERTIES`];
-//! **adding one is adding one row** (the name and a function), plus a line in the unit test
+//! add one row in alphabetical order (the name and a function), plus a line in the unit test
 //! that checks the defaults. [`computed_property_names`] lists them in table order.
 //!
 //! # Used values
@@ -19,13 +19,11 @@
 //!
 //! # Deliberate limits
 //!
-//! - Only the rows of [`PROPERTIES`] are serialized. A property this crate computes but
-//!   [`computed_property_value`] has no row for (`box-shadow`, the `background-*` longhands other
-//!   than the colour, `grid-*`, `filter`, `clip-path`, `mask-*`, the font-variant and
-//!   font-synthesis longhands, the `text-emphasis-*`, scroll and column properties, `aspect-ratio`,
-//!   `content`, counters, ...) answers `None`, which `getPropertyValue` shows as the empty
-//!   string. That is a known gap, listed in `docs/features.toml`, not silent support.
-//! - Shorthands (`margin`, `border`, `background`, `font`, ...) are not serialized.
+//! - Longhands are listed in [`PROPERTIES`]. The named shorthands in
+//!   [`computed_shorthand_names`] return the empty string for incompatible components.
+//! - A grid exposes computed tracks, including fractional units and auto repeats.
+//!   The layout tree has no list of used pixel tracks for these queries.
+//! - Background and mask lists use the layer counts retained by the cascade.
 //! - `align-items` and `align-content` compute to `stretch` here whether the author wrote
 //!   `stretch` or nothing, and are reported as `normal` (what a page that wrote nothing reads);
 //!   `letter-spacing` and `word-spacing` report `normal` for 0 (the keyword is not kept).
@@ -39,6 +37,70 @@
 //! print).
 
 use std::fmt::Write as _;
+
+mod grid;
+mod images;
+mod shorthand;
+#[cfg(test)]
+mod specified;
+mod text;
+
+/// Quad-valued properties are reduced in clockwise order (CSS Values §7).
+fn quad([t, r, b, l]: [String; 4]) -> String {
+    if r != l {
+        format!("{t} {r} {b} {l}")
+    } else if t != b {
+        format!("{t} {r} {b}")
+    } else {
+        pair(t, r)
+    }
+}
+fn pair(a: String, b: String) -> String {
+    if a == b { a } else { format!("{a} {b}") }
+}
+fn scalar(v: f32) -> String {
+    number(f64::from(v))
+}
+
+/// Serialize a string or identifier according to CSSOM §2.1, including
+/// controls, initial digits and a hyphen followed by a digit.
+fn escape(s: &str, ident: bool) -> String {
+    let mut out = String::new();
+    if !ident {
+        out.push('"')
+    }
+    for (i, c) in s.chars().enumerate() {
+        if c == '\0' {
+            out.push('\u{fffd}')
+        } else if matches!(c, '\x01'..='\x1f' | '\x7f')
+            || (ident && c.is_ascii_digit() && (i == 0 || i == 1 && s.starts_with('-')))
+        {
+            let _ = write!(out, "\\{:x} ", c as u32);
+        } else {
+            if if ident {
+                s == "-" || c.is_ascii() && !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_')
+            } else {
+                matches!(c, '"' | '\\')
+            } {
+                out.push('\\')
+            }
+            out.push(c)
+        }
+    }
+    if !ident {
+        out.push('"')
+    }
+    out
+}
+fn string(s: &str) -> String {
+    escape(s, false)
+}
+fn ident(s: &str) -> String {
+    escape(s, true)
+}
+fn url(s: &str) -> String {
+    format!("url({})", string(s))
+}
 
 use crate::{
     AlignContent, AlignItems, BlendMode, BorderStyle, Clear, Color, ComputedStyle, Cursor,
@@ -443,15 +505,19 @@ fn inset(s: &ComputedStyle, u: Option<&UsedValues>, side: usize) -> String {
     })
 }
 
-fn radius(c: crate::CornerRadius, u: Option<&UsedValues>) -> String {
-    let (w, h) = u.map_or((0.0, 0.0), |u| u.border_box);
-    let one = |v: LengthPercentage, base: f32| match (u, v) {
+fn radius_axis(v: LengthPercentage, u: Option<&UsedValues>, base: f32) -> String {
+    match (u, v) {
         (Some(_), LengthPercentage::Percent(p)) => px(p / 100.0 * base),
         (Some(_), LengthPercentage::Calc(c)) => px(c.resolve(base)),
         (_, v) => lp(v),
-    };
-    let (a, b) = (one(c.horizontal, w), one(c.vertical, h));
-    if a == b { a } else { format!("{a} {b}") }
+    }
+}
+fn radius(c: crate::CornerRadius, u: Option<&UsedValues>) -> String {
+    let (w, h) = u.map_or((0.0, 0.0), |u| u.border_box);
+    pair(
+        radius_axis(c.horizontal, u, w),
+        radius_axis(c.vertical, u, h),
+    )
 }
 
 fn flex_basis(b: FlexBasis) -> String {
@@ -480,6 +546,9 @@ fn vertical_align(v: VerticalAlign) -> String {
 /// function that writes its resolved value. [`UsedValues`] is `Some` only for an element with a
 /// box of its own.
 pub static PROPERTIES: &[(&str, Serialize)] = &[
+    ("accent-color", |s, _| {
+        s.accent_color.map_or_else(|| "auto".into(), color)
+    }),
     ("align-content", |s, _| {
         match s.align_content {
             AlignContent::Stretch => "normal",
@@ -501,7 +570,58 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("align-self", |s, _| {
         s.align_self.map_or("auto", align_items).into()
     }),
+    ("appearance", |s, _| {
+        match s.appearance {
+            crate::Appearance::None => "none",
+            crate::Appearance::Auto => "auto",
+            crate::Appearance::Compat(c) => match c {
+                crate::CompatAppearance::Searchfield => "searchfield",
+                crate::CompatAppearance::Textarea => "textarea",
+                crate::CompatAppearance::PushButton => "push-button",
+                crate::CompatAppearance::SquareButton => "square-button",
+                crate::CompatAppearance::MenulistButton => "menulist-button",
+                crate::CompatAppearance::Button => "button",
+                crate::CompatAppearance::Textfield => "textfield",
+                crate::CompatAppearance::Checkbox => "checkbox",
+                crate::CompatAppearance::Radio => "radio",
+                crate::CompatAppearance::Menulist => "menulist",
+                crate::CompatAppearance::Listbox => "listbox",
+                crate::CompatAppearance::Meter => "meter",
+                crate::CompatAppearance::ProgressBar => "progress-bar",
+                crate::CompatAppearance::SliderHorizontal => "slider-horizontal",
+            },
+        }
+        .into()
+    }),
+    ("aspect-ratio", |s, _| text::ratio(s)),
+    ("background-attachment", |s, _| {
+        images::background(s, images::Layer::Attachment)
+    }),
+    ("background-clip", |s, _| {
+        images::background(s, images::Layer::Clip)
+    }),
     ("background-color", |s, _| color(s.background_color)),
+    ("background-image", |s, _| {
+        images::background(s, images::Layer::Image)
+    }),
+    ("background-origin", |s, _| {
+        images::background(s, images::Layer::Origin)
+    }),
+    ("background-position", |s, _| {
+        images::background(s, images::Layer::Position)
+    }),
+    ("background-position-x", |s, _| {
+        images::background(s, images::Layer::PositionX)
+    }),
+    ("background-position-y", |s, _| {
+        images::background(s, images::Layer::PositionY)
+    }),
+    ("background-repeat", |s, _| {
+        images::background(s, images::Layer::Repeat)
+    }),
+    ("background-size", |s, _| {
+        images::background(s, images::Layer::Size)
+    }),
     ("border-bottom-color", |s, _| color(s.border_color.bottom)),
     ("border-bottom-left-radius", |s, u| {
         radius(s.border_radius.bottom_left.clone(), u)
@@ -520,6 +640,11 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("border-image-outset", |s, _| images::border_outset(s)),
+    ("border-image-repeat", |s, _| images::border_repeat(s)),
+    ("border-image-slice", |s, _| images::border_slice(s)),
+    ("border-image-source", |s, _| images::border_source(s)),
+    ("border-image-width", |s, _| images::border_width(s)),
     ("border-left-color", |s, _| color(s.border_color.left)),
     ("border-left-style", |s, _| {
         border_style(s.border_style.left).into()
@@ -545,6 +670,14 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     }),
     ("border-top-width", |s, _| px(s.border_width.top)),
     ("bottom", |s, u| inset(s, u, 2)),
+    ("box-decoration-break", |s, _| {
+        match s.box_decoration_break {
+            crate::BoxDecorationBreak::Slice => "slice",
+            crate::BoxDecorationBreak::Clone => "clone",
+        }
+        .into()
+    }),
+    ("box-shadow", |s, _| images::box_shadow(s)),
     ("box-sizing", |s, _| {
         match s.box_sizing {
             crate::BoxSizing::ContentBox => "content-box",
@@ -559,6 +692,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("caret-color", |s, _| {
+        color(s.caret_color.unwrap_or(s.color))
+    }),
     ("clear", |s, _| {
         match s.clear {
             Clear::None => "none",
@@ -568,8 +704,72 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("clip-path", |s, _| images::clip(s)),
     ("color", |s, _| color(s.color)),
+    ("color-scheme", |s, _| {
+        match s.color_scheme {
+            crate::ColorScheme::Normal => "normal",
+            crate::ColorScheme::Light => "light",
+            crate::ColorScheme::Dark => "dark",
+            crate::ColorScheme::LightDark => "light dark",
+            crate::ColorScheme::DarkLight => "dark light",
+            crate::ColorScheme::OnlyLight => "only light",
+            crate::ColorScheme::OnlyDark => "only dark",
+        }
+        .into()
+    }),
+    ("column-count", |s, _| {
+        s.column_count
+            .map_or_else(|| "auto".into(), |v| v.to_string())
+    }),
+    ("column-fill", |s, _| {
+        match s.column_fill {
+            crate::ColumnFill::Balance => "balance",
+            crate::ColumnFill::Auto => "auto",
+        }
+        .into()
+    }),
     ("column-gap", |s, _| gap(s.column_gap.clone())),
+    ("column-rule-color", |s, _| color(s.column_rule_color)),
+    ("column-rule-style", |s, _| {
+        border_style(s.column_rule_style).into()
+    }),
+    ("column-rule-width", |s, _| px(s.column_rule_width)),
+    ("column-span", |s, _| {
+        match s.column_span {
+            crate::ColumnSpan::None => "none",
+            crate::ColumnSpan::All => "all",
+        }
+        .into()
+    }),
+    ("column-width", |s, _| {
+        s.column_width.map_or_else(|| "auto".into(), px)
+    }),
+    ("container-name", |s, _| {
+        if s.container_name.is_empty() {
+            "none".into()
+        } else {
+            s.container_name
+                .iter()
+                .map(|n| ident(n))
+                .collect::<Vec<_>>()
+                .join(" ")
+        }
+    }),
+    ("container-type", |s, _| {
+        match s.container_type {
+            crate::ContainerType::Normal => "normal",
+            crate::ContainerType::InlineSize => "inline-size",
+            crate::ContainerType::Size => "size",
+        }
+        .into()
+    }),
+    ("content", |s, _| text::content(s)),
+    ("counter-increment", |s, _| {
+        text::counters(&s.counter_increment)
+    }),
+    ("counter-reset", |s, _| text::counters(&s.counter_reset)),
+    ("counter-set", |s, _| text::counters(&s.counter_set)),
     ("cursor", |s, _| cursor(s.cursor).into()),
     ("direction", |s, _| {
         match s.direction {
@@ -586,6 +786,8 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("filter", |s, _| images::filters(s)),
+    ("fit-tolerance", |s, _| grid::tolerance(s)),
     ("flex-basis", |s, _| flex_basis(s.flex_basis.clone())),
     ("flex-direction", |s, _| {
         match s.flex_direction {
@@ -615,8 +817,21 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         .into()
     }),
     ("font-family", |s, _| font_family(s)),
+    ("font-feature-settings", |s, _| text::features(s)),
+    ("font-kerning", |s, _| {
+        match s.font_kerning {
+            crate::FontKerning::Auto => "auto",
+            crate::FontKerning::Normal => "normal",
+            crate::FontKerning::None => "none",
+        }
+        .into()
+    }),
     ("font-palette", |s, _| s.font_palette.as_str().to_owned()),
     ("font-size", |s, _| px(s.font_size)),
+    ("font-size-adjust", |s, _| match s.font_size_adjust {
+        crate::FontSizeAdjust::None => "none".into(),
+        crate::FontSizeAdjust::ExHeight(v) => scalar(v),
+    }),
     ("font-style", |s, _| match s.font_style {
         FontStyle::Normal => "normal".into(),
         FontStyle::Italic => "italic".into(),
@@ -625,7 +840,75 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         FontStyle::Oblique(d) => format!("oblique {}deg", number(f64::from(d))),
     }),
+    ("font-synthesis-small-caps", |s, _| {
+        if s.font_synthesis_small_caps {
+            "auto".into()
+        } else {
+            "none".into()
+        }
+    }),
+    ("font-synthesis-style", |s, _| {
+        if s.font_synthesis_style {
+            "auto".into()
+        } else {
+            "none".into()
+        }
+    }),
+    ("font-synthesis-weight", |s, _| {
+        if s.font_synthesis_weight {
+            "auto".into()
+        } else {
+            "none".into()
+        }
+    }),
+    ("font-variant-caps", |s, _| {
+        match s.font_variant_caps {
+            crate::FontVariantCaps::Normal => "normal",
+            crate::FontVariantCaps::SmallCaps => "small-caps",
+            crate::FontVariantCaps::AllSmallCaps => "all-small-caps",
+        }
+        .into()
+    }),
+    ("font-variant-ligatures", |s, _| {
+        text::ligatures(s.font_variant_ligatures)
+    }),
+    ("font-variant-numeric", |s, _| {
+        text::numeric(s.font_variant_numeric)
+    }),
     ("font-weight", |s, _| s.font_weight.to_string()),
+    ("grid-auto-columns", |s, _| {
+        grid::automatic(&s.grid_auto_columns)
+    }),
+    ("grid-auto-flow", |s, _| grid::flow(s.grid_auto_flow).into()),
+    ("grid-auto-rows", |s, _| grid::automatic(&s.grid_auto_rows)),
+    ("grid-column-end", |s, _| grid::line(&s.grid_column.end)),
+    ("grid-column-start", |s, _| grid::line(&s.grid_column.start)),
+    ("grid-lanes-direction", |s, _| grid::lanes(s)),
+    ("grid-row-end", |s, _| grid::line(&s.grid_row.end)),
+    ("grid-row-start", |s, _| grid::line(&s.grid_row.start)),
+    ("grid-template-areas", |s, _| grid::areas(s)),
+    ("grid-template-columns", |s, _| grid::columns(s)),
+    ("grid-template-rows", |s, _| grid::rows(s)),
+    ("hanging-punctuation", |s, _| {
+        let h = s.hanging_punctuation;
+        let mut parts: Vec<&str> = Vec::new();
+        if h.first {
+            parts.push("first");
+        }
+        match h.end {
+            crate::HangingEnd::Force => parts.push("force-end"),
+            crate::HangingEnd::Allow => parts.push("allow-end"),
+            crate::HangingEnd::None => {}
+        }
+        if h.last {
+            parts.push("last");
+        }
+        if parts.is_empty() {
+            "none".into()
+        } else {
+            parts.join(" ")
+        }
+    }),
     ("height", |s, u| match u {
         Some(u) => px(u.height),
         None => {
@@ -638,6 +921,27 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             Hyphens::None => "none",
         }
         .into()
+    }),
+    ("image-orientation", |s, _| {
+        match s.image_orientation {
+            crate::ImageOrientation::FromImage => "from-image",
+            crate::ImageOrientation::None => "none",
+        }
+        .into()
+    }),
+    ("image-rendering", |s, _| {
+        match s.image_rendering {
+            crate::ImageRendering::Auto => "auto",
+            crate::ImageRendering::Pixelated => "pixelated",
+            crate::ImageRendering::CrispEdges => "crisp-edges",
+        }
+        .into()
+    }),
+    ("initial-letter", |s, _| match s.initial_letter {
+        crate::InitialLetter::Normal => "normal".into(),
+        crate::InitialLetter::Drop { size, sink } => {
+            format!("{} {}", number(f64::from(size)), sink)
+        }
     }),
     ("isolation", |s, _| {
         if s.isolate { "isolate" } else { "auto" }.into()
@@ -657,11 +961,37 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("justify-items", |s, _| match s.justify_items {
+        AlignItems::Stretch => "normal".into(),
+        a => align_items(a).into(),
+    }),
+    ("justify-self", |s, _| {
+        s.justify_self.map_or("auto", align_items).into()
+    }),
     ("left", |s, u| inset(s, u, 3)),
     ("letter-spacing", |s, _| spacing(s.letter_spacing)),
+    ("line-break", |s, _| {
+        match s.line_break {
+            crate::LineBreak::Auto => "auto",
+            crate::LineBreak::Loose => "loose",
+            crate::LineBreak::Normal => "normal",
+            crate::LineBreak::Strict => "strict",
+            crate::LineBreak::Anywhere => "anywhere",
+        }
+        .into()
+    }),
+    ("line-clamp", |s, _| {
+        s.line_clamp
+            .map_or_else(|| "none".into(), |v| v.to_string())
+    }),
     ("line-height", |s, _| match s.line_height {
         LineHeight::Normal => "normal".into(),
         LineHeight::Px(v) => px(v),
+    }),
+    ("list-style-image", |s, _| {
+        s.list_style_image
+            .as_ref()
+            .map_or_else(|| "none".into(), |u| url(u))
     }),
     ("list-style-position", |s, _| {
         match s.list_style_position {
@@ -670,11 +1000,6 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
-    ("list-style-image", |s, _| {
-        s.list_style_image
-            .as_ref()
-            .map_or_else(|| "none".into(), |u| format!("url({u:?})"))
-    }),
     ("list-style-type", |s, _| {
         list_style_type(&s.list_style_type)
     }),
@@ -682,6 +1007,18 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("margin-left", |s, u| margin(s, u, 3)),
     ("margin-right", |s, u| margin(s, u, 1)),
     ("margin-top", |s, u| margin(s, u, 0)),
+    ("mask-clip", |s, _| images::mask(s, images::Layer::Clip)),
+    ("mask-composite", |s, _| {
+        images::mask(s, images::Layer::Composite)
+    }),
+    ("mask-image", |s, _| images::mask(s, images::Layer::Image)),
+    ("mask-mode", |s, _| images::mask(s, images::Layer::Mode)),
+    ("mask-origin", |s, _| images::mask(s, images::Layer::Origin)),
+    ("mask-position", |s, _| {
+        images::mask(s, images::Layer::Position)
+    }),
+    ("mask-repeat", |s, _| images::mask(s, images::Layer::Repeat)),
+    ("mask-size", |s, _| images::mask(s, images::Layer::Size)),
     ("max-height", |s, _| {
         size_keyword(s.size_keywords.max_height.clone()).unwrap_or_else(|| {
             match s.max_height.clone() {
@@ -716,12 +1053,22 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("object-position", |s, _| images::point(s.object_position)),
     ("opacity", |s, _| number(f64::from(s.opacity))),
     ("order", |s, _| s.order.to_string()),
     ("outline-color", |s, _| color(s.outline_color)),
     ("outline-offset", |s, _| px(s.outline_offset)),
     ("outline-style", |s, _| border_style(s.outline_style).into()),
     ("outline-width", |s, _| px(s.outline_width)),
+    ("overflow-clip-margin", |s, _| {
+        use crate::OverflowClipBox::*;
+        let prefix = match s.overflow_clip_box {
+            ContentBox => "content-box ",
+            PaddingBox => "",
+            BorderBox => "border-box ",
+        };
+        format!("{prefix}{}", px(s.overflow_clip_margin))
+    }),
     ("overflow-wrap", |s, _| {
         match s.overflow_wrap {
             OverflowWrap::Normal => "normal",
@@ -736,12 +1083,6 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("padding-left", |s, u| padding(s, u, 3)),
     ("padding-right", |s, u| padding(s, u, 1)),
     ("padding-top", |s, u| padding(s, u, 0)),
-    ("touch-action", |s, _| {
-        if s.touch_none { "none" } else { "auto" }.into()
-    }),
-    ("scroll-behavior", |s, _| {
-        if s.smooth_scroll { "smooth" } else { "auto" }.into()
-    }),
     ("pointer-events", |s, _| {
         match s.pointer_events {
             PointerEvents::Auto => "auto",
@@ -759,18 +1100,52 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("quotes", |s, _| text::quotes(s)),
     ("right", |s, u| inset(s, u, 1)),
     ("row-gap", |s, _| gap(s.row_gap.clone())),
-    ("table-layout", |s, _| {
-        match s.table_layout {
-            crate::TableLayout::Auto => "auto",
-            crate::TableLayout::Fixed => "fixed",
+    ("scroll-behavior", |s, _| {
+        if s.smooth_scroll { "smooth" } else { "auto" }.into()
+    }),
+    ("scroll-margin-bottom", |s, _| px(s.scroll_margin.bottom)),
+    ("scroll-margin-left", |s, _| px(s.scroll_margin.left)),
+    ("scroll-margin-right", |s, _| px(s.scroll_margin.right)),
+    ("scroll-margin-top", |s, _| px(s.scroll_margin.top)),
+    ("scroll-padding-bottom", |s, _| {
+        lpa(s.scroll_padding.bottom.clone())
+    }),
+    ("scroll-padding-left", |s, _| {
+        lpa(s.scroll_padding.left.clone())
+    }),
+    ("scroll-padding-right", |s, _| {
+        lpa(s.scroll_padding.right.clone())
+    }),
+    ("scroll-padding-top", |s, _| {
+        lpa(s.scroll_padding.top.clone())
+    }),
+    ("scrollbar-color", |s, _| match s.scrollbar_color {
+        crate::ScrollbarColor::Auto => "auto".into(),
+        crate::ScrollbarColor::Colors { thumb, track } => {
+            format!("{} {}", color(thumb), color(track))
+        }
+    }),
+    ("scrollbar-width", |s, _| {
+        match s.scrollbar_width {
+            crate::ScrollbarWidth::Auto => "auto",
+            crate::ScrollbarWidth::Thin => "thin",
+            crate::ScrollbarWidth::None => "none",
         }
         .into()
     }),
     ("tab-size", |s, _| match s.tab_size {
         TabSize::Count(n) => number(f64::from(n)),
         TabSize::Length(l) => px(l),
+    }),
+    ("table-layout", |s, _| {
+        match s.table_layout {
+            crate::TableLayout::Auto => "auto",
+            crate::TableLayout::Fixed => "fixed",
+        }
+        .into()
     }),
     ("text-align", |s, _| {
         match s.text_align {
@@ -780,6 +1155,18 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             TextAlign::End => "end",
             TextAlign::Center => "center",
             TextAlign::Justify => "justify",
+        }
+        .into()
+    }),
+    ("text-align-last", |s, _| {
+        match s.text_align_last {
+            crate::TextAlignLast::Auto => "auto",
+            crate::TextAlignLast::Left => "left",
+            crate::TextAlignLast::Right => "right",
+            crate::TextAlignLast::Start => "start",
+            crate::TextAlignLast::End => "end",
+            crate::TextAlignLast::Center => "center",
+            crate::TextAlignLast::Justify => "justify",
         }
         .into()
     }),
@@ -804,6 +1191,14 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             v.join(" ")
         }
     }),
+    ("text-decoration-skip-ink", |s, _| {
+        match s.text_decoration_skip_ink {
+            TextDecorationSkipInk::Auto => "auto",
+            TextDecorationSkipInk::None => "none",
+            TextDecorationSkipInk::All => "all",
+        }
+        .into()
+    }),
     ("text-decoration-style", |s, _| {
         match s.text_decoration_style {
             TextDecorationStyle::Solid => "solid",
@@ -814,40 +1209,27 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
-    ("text-decoration-skip-ink", |s, _| {
-        match s.text_decoration_skip_ink {
-            TextDecorationSkipInk::Auto => "auto",
-            TextDecorationSkipInk::None => "none",
-            TextDecorationSkipInk::All => "all",
-        }
-        .into()
-    }),
-    ("hanging-punctuation", |s, _| {
-        let h = s.hanging_punctuation;
-        let mut parts: Vec<&str> = Vec::new();
-        if h.first {
-            parts.push("first");
-        }
-        match h.end {
-            crate::HangingEnd::Force => parts.push("force-end"),
-            crate::HangingEnd::Allow => parts.push("allow-end"),
-            crate::HangingEnd::None => {}
-        }
-        if h.last {
-            parts.push("last");
-        }
-        if parts.is_empty() {
-            "none".into()
-        } else {
-            parts.join(" ")
+    ("text-decoration-thickness", |s, _| {
+        use crate::TextDecorationThickness::*;
+        match s.text_decoration_thickness {
+            Auto => "auto".into(),
+            FromFont => "from-font".into(),
+            Px(v) => px(v),
+            Em(v) => percent(v * 100.0),
         }
     }),
-    ("initial-letter", |s, _| match s.initial_letter {
-        crate::InitialLetter::Normal => "normal".into(),
-        crate::InitialLetter::Drop { size, sink } => {
-            format!("{} {}", number(f64::from(size)), sink)
-        }
+    ("text-emphasis-color", |s, _| {
+        color(s.text_emphasis_color.unwrap_or(s.color))
     }),
+    ("text-emphasis-position", |s, _| {
+        let p = s.text_emphasis_position;
+        format!(
+            "{} {}",
+            if p.under { "under" } else { "over" },
+            if p.left { "left" } else { "right" }
+        )
+    }),
+    ("text-emphasis-style", |s, _| text::emphasis(s)),
     ("text-indent", |s, _| lp(s.text_indent.clone())),
     ("text-overflow", |s, _| {
         match s.text_overflow {
@@ -856,6 +1238,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("text-shadow", |s, _| images::text_shadow(s)),
     ("text-transform", |s, _| {
         match s.text_transform {
             TextTransform::None => "none",
@@ -865,10 +1248,37 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("text-underline-offset", |s, _| {
+        use crate::TextUnderlineOffset::*;
+        match s.text_underline_offset {
+            Auto => "auto".into(),
+            Px(v) => px(v),
+            Em(v) => percent(v * 100.0),
+        }
+    }),
+    ("text-underline-position", |s, _| {
+        match s.text_underline_position {
+            crate::TextUnderlinePosition::Auto => "auto",
+            crate::TextUnderlinePosition::Under => "under",
+        }
+        .into()
+    }),
     ("text-wrap-mode", |s, _| {
         if s.wraps() { "wrap" } else { "nowrap" }.into()
     }),
+    ("text-wrap-style", |s, _| {
+        match s.text_wrap_style {
+            crate::TextWrapStyle::Auto => "auto",
+            crate::TextWrapStyle::Balance => "balance",
+            crate::TextWrapStyle::Pretty => "pretty",
+            crate::TextWrapStyle::Stable => "stable",
+        }
+        .into()
+    }),
     ("top", |s, u| inset(s, u, 0)),
+    ("touch-action", |s, _| {
+        if s.touch_none { "none" } else { "auto" }.into()
+    }),
     ("transform", |s, u| transform(s, u)),
     ("transform-origin", |s, u| transform_origin(s, u)),
     ("transition-behavior", |s, _| {
@@ -951,17 +1361,30 @@ pub fn computed_property_names() -> impl Iterator<Item = &'static str> {
     PROPERTIES.iter().map(|(n, _)| *n)
 }
 
-/// The resolved value of the longhand `name` (lower case) of `style`, or `None` when `name` is
-/// not a property this module serializes (see the module documentation for the gaps).
+/// Named shorthand accessors. CSSOM indexes only longhands in the declaration.
+pub fn computed_shorthand_names() -> impl Iterator<Item = &'static str> {
+    shorthand::SHORTHANDS.iter().map(|(name, _)| *name)
+}
+
+/// The resolved value of a supported longhand or shorthand. An unrepresentable
+/// shorthand is the empty string. An unknown property returns `None`.
 pub fn computed_property_value(
     style: &ComputedStyle,
     name: &str,
     used: Option<&UsedValues>,
 ) -> Option<String> {
-    PROPERTIES
-        .iter()
-        .find(|(n, _)| *n == name)
-        .map(|(_, f)| f(style, used))
+    longhand(style, name, used).or_else(|| {
+        shorthand::SHORTHANDS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, f)| f(style, used))
+    })
+}
+fn longhand(style: &ComputedStyle, name: &str, used: Option<&UsedValues>) -> Option<String> {
+    let index = PROPERTIES
+        .binary_search_by(|(key, _)| (*key).cmp(name))
+        .ok()?;
+    Some((PROPERTIES[index].1)(style, used))
 }
 
 /// Whether the display of `style` generates no box (`none` or `contents`): its values are the
@@ -1103,9 +1526,13 @@ mod tests {
             assert_eq!(name, name.to_ascii_lowercase());
             assert!(computed_property_value(&s, name, None).is_some(), "{name}");
         }
-        assert!(computed_property_names().count() > 90);
-        assert!(computed_property_value(&s, "box-shadow", None).is_none());
-        assert!(computed_property_value(&s, "margin", None).is_none());
+        assert!(computed_property_names().is_sorted());
+        assert!(computed_property_names().count() > 200);
+        for name in computed_shorthand_names() {
+            assert!(seen.insert(name), "duplicate {name}");
+            assert_eq!(name, name.to_ascii_lowercase());
+            assert!(!get(&s, name).is_empty(), "{name}");
+        }
         assert!(computed_property_value(&s, "nonsense", None).is_none());
     }
 
@@ -1113,6 +1540,99 @@ mod tests {
     fn defaults() {
         let s = ComputedStyle::default();
         for (name, want) in [
+            ("accent-color", "auto"),
+            ("appearance", "none"),
+            ("aspect-ratio", "auto"),
+            ("background-attachment", "scroll"),
+            ("background-clip", "border-box"),
+            ("background-image", "none"),
+            ("background-origin", "padding-box"),
+            ("background-position", "0% 0%"),
+            ("background-position-x", "0%"),
+            ("background-position-y", "0%"),
+            ("background-repeat", "repeat"),
+            ("background-size", "auto"),
+            ("border-image-outset", "0"),
+            ("border-image-repeat", "stretch"),
+            ("border-image-slice", "100%"),
+            ("border-image-source", "none"),
+            ("border-image-width", "1"),
+            ("box-decoration-break", "slice"),
+            ("box-shadow", "none"),
+            ("caret-color", "rgb(0, 0, 0)"),
+            ("clip-path", "none"),
+            ("color-scheme", "normal"),
+            ("column-count", "auto"),
+            ("column-fill", "balance"),
+            ("column-rule-color", "rgb(0, 0, 0)"),
+            ("column-rule-style", "none"),
+            ("column-rule-width", "3px"),
+            ("column-span", "none"),
+            ("column-width", "auto"),
+            ("container-name", "none"),
+            ("container-type", "normal"),
+            ("content", "normal"),
+            ("counter-increment", "none"),
+            ("counter-reset", "none"),
+            ("counter-set", "none"),
+            ("filter", "none"),
+            ("fit-tolerance", "normal"),
+            ("font-feature-settings", "normal"),
+            ("font-kerning", "auto"),
+            ("font-size-adjust", "none"),
+            ("font-synthesis-small-caps", "auto"),
+            ("font-synthesis-style", "auto"),
+            ("font-synthesis-weight", "auto"),
+            ("font-variant-caps", "normal"),
+            ("font-variant-ligatures", "normal"),
+            ("font-variant-numeric", "normal"),
+            ("grid-auto-columns", "auto"),
+            ("grid-auto-flow", "row"),
+            ("grid-auto-rows", "auto"),
+            ("grid-column-end", "auto"),
+            ("grid-column-start", "auto"),
+            ("grid-lanes-direction", "normal"),
+            ("grid-row-end", "auto"),
+            ("grid-row-start", "auto"),
+            ("grid-template-areas", "none"),
+            ("grid-template-columns", "none"),
+            ("grid-template-rows", "none"),
+            ("image-orientation", "from-image"),
+            ("image-rendering", "auto"),
+            ("justify-items", "normal"),
+            ("justify-self", "auto"),
+            ("line-break", "auto"),
+            ("line-clamp", "none"),
+            ("mask-clip", "border-box"),
+            ("mask-composite", "add"),
+            ("mask-image", "none"),
+            ("mask-mode", "match-source"),
+            ("mask-origin", "border-box"),
+            ("mask-position", "0% 0%"),
+            ("mask-repeat", "repeat"),
+            ("mask-size", "auto"),
+            ("object-position", "50% 50%"),
+            ("overflow-clip-margin", "0px"),
+            ("quotes", "auto"),
+            ("scroll-margin-bottom", "0px"),
+            ("scroll-margin-left", "0px"),
+            ("scroll-margin-right", "0px"),
+            ("scroll-margin-top", "0px"),
+            ("scroll-padding-bottom", "auto"),
+            ("scroll-padding-left", "auto"),
+            ("scroll-padding-right", "auto"),
+            ("scroll-padding-top", "auto"),
+            ("scrollbar-color", "auto"),
+            ("scrollbar-width", "auto"),
+            ("text-align-last", "auto"),
+            ("text-decoration-thickness", "auto"),
+            ("text-emphasis-color", "rgb(0, 0, 0)"),
+            ("text-emphasis-position", "over right"),
+            ("text-emphasis-style", "none"),
+            ("text-shadow", "none"),
+            ("text-underline-offset", "auto"),
+            ("text-underline-position", "auto"),
+            ("text-wrap-style", "auto"),
             ("display", "inline"),
             ("position", "static"),
             ("visibility", "visible"),

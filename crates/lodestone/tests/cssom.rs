@@ -775,3 +775,48 @@ fn visibility_options_see_ancestor_opacity_and_live_layout() {
         );
     });
 }
+
+#[test]
+fn computed_shorthands_follow_layout_but_only_longhands_are_indexed() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            r##"<style>
+        body{margin:0} #c{width:200px} #a{margin:10% 5%;padding:5px 8px; border: 2px solid red;
+        color:blue; box-shadow:1px 2px; background:linear-gradient(to right,red,blue) center/cover;
+        aspect-ratio:auto 16/9;grid-template-columns:20px 1fr;grid-column:span 2;
+        font-synthesis:weight; text-emphasis:open circle; column-rule:3px solid green;
+        scroll-margin:2px 3px; filter:brightness(1.5);counter-reset:step 5}
+        #a::before{content: 'x' counter(step);counter-increment:step}
+        </style><body><div id=c><div id=a>item</div></div>"##,
+        );
+        let lines = run(
+            &mut v,
+            r#"
+          const el=document.getElementById("a"),styles=getComputedStyle(el);
+          const props=Array.from({length:styles.length},(_,i)=>styles.item(i));
+          console.log(props.includes("margin"),props.includes("grid-template-columns"),
+            props.includes("background-image"),new Set(props).size===props.length,
+            props.every((p,i)=>!i||props[i-1]<p));
+          console.log(styles.margin,styles.padding,styles.border,styles.aspectRatio);
+          console.log(styles.backgroundImage,styles.getPropertyValue("BACKGROUND-SIZE"),styles.boxShadow);
+          console.log(styles.gridTemplateColumns,styles.gridColumn,styles["scroll-margin"],styles.filter);
+          console.log(styles.fontSynthesis,styles.textEmphasis,styles.columnRule,styles.counterReset);
+          const p=getComputedStyle(el,"::before"); console.log(p.content,p.counterIncrement);
+          el.style.marginLeft="22px"; el.style.borderTopColor="yellow"; el.style.filter="none";
+          console.log(styles.margin,styles.border==="",styles.filter);
+        "#,
+        );
+        assert_eq!(
+            lines,
+            [
+                "false true true true true",
+                "20px 10px 5px 8px 2px solid rgb(255, 0, 0) auto 16 / 9",
+                "linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255)) cover rgb(0, 0, 255) 1px 2px 0px 0px",
+                "20px 1fr span 2 2px 3px brightness(1.5)",
+                "weight open circle rgb(0, 0, 255) 3px solid rgb(0, 128, 0) step 5",
+                r#""x" counter(step) step 1"#,
+                "20px 10px 20px 22px true none",
+            ]
+        );
+    })
+}

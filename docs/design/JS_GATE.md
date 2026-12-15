@@ -616,10 +616,14 @@ get the partial document's layout (`ParseHost`): inline `<style>` applies, `<lin
 layouts (`MAX_PARSE_LAYOUTS`) of at most 4 000 000 nodes (`MAX_PARSE_LAYOUT_NODES`) are made per
 parse, then `QuotaExceededError`. Rects are viewport-relative (scroll applied, fixed boxes
 unscrolled), include transforms (bounding box, non-invertible ones ignored), and are zeros for
-boxless elements (`display: none`, `display: contents`, detached). Not done: serialization of
-`box-shadow`, `background-*` other than the colour, `grid-*`, `filter`, `clip-path`, `mask-*`,
-`font-variant` / `font-synthesis`, `text-emphasis`, scroll and column properties, `aspect-ratio`,
-`content`, counters and shorthands (they read as the empty string).
+boxless elements (`display: none`, `display: contents`, detached). Computed values cover shadows, layered
+backgrounds and masks, grid tracks and placement, filters and clipping, font features, emphasis,
+scroll and column properties, aspect ratios, generated content and counters. Named shorthands
+include margin, padding, borders, background, font, flex and grid. The indexed property list
+contains only longhands. A shorthand with incompatible components reads as the empty string.
+Grid reports the computed track list, retaining fr units and auto repeats. Layout has no
+per-track used-value list for CSSOM. Layers follow the lists retained by the cascade.
+Grid area serialization stops at 1 MiB.
 
 `getClientRects()` returns up to 16,384 viewport-relative fragments. Offset and client
 metrics use untransformed layout. Element scroll offsets support both axes and clamp

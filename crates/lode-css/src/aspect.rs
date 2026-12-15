@@ -26,7 +26,13 @@ fn number(t: &Token) -> Option<f64> {
 }
 
 /// `<ratio>` from `toks` (no whitespace): `Some(None)` is the degenerate `0 / 0`.
-fn parse_ratio(toks: &[&Token]) -> Option<Option<f32>> {
+/// Keep both terms for CSSOM, independently of the scalar used for sizing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Ratio {
+    pub value: f32,
+    pub terms: [f32; 2],
+}
+fn parse_ratio(toks: &[&Token]) -> Option<Option<Ratio>> {
     let (w, h) = match toks {
         [w] => (number(w)?, 1.0),
         [w, Token::Delim('/'), h] => (number(w)?, number(h)?),
@@ -42,12 +48,24 @@ fn parse_ratio(toks: &[&Token]) -> Option<Option<f32>> {
         return None;
     }
     let r = (w / h).clamp(f64::from(MIN_ASPECT_RATIO), f64::from(MAX_ASPECT_RATIO));
-    Some(Some(r as f32))
+    let value = r as f32;
+    let terms = [w as f32, h as f32];
+    let terms = if terms[0].is_finite()
+        && terms[1].is_finite()
+        && terms[0] / terms[1] == value
+        && terms[0] >= 1e-6
+        && terms[1] >= 1e-6
+    {
+        terms
+    } else {
+        [value, 1.0]
+    };
+    Some(Some(Ratio { value, terms }))
 }
 
 /// The specified `aspect-ratio`: the outer `None` is invalid, the inner one is `auto`; the flag
 /// says that `auto` came with a ratio (`auto && <ratio>`).
-pub(crate) fn parse_aspect_ratio(toks: &[Token]) -> Option<(Option<f32>, bool)> {
+pub(crate) fn parse_aspect_ratio(toks: &[Token]) -> Option<(Option<Ratio>, bool)> {
     let toks: Vec<&Token> = toks.iter().filter(|t| **t != Token::Whitespace).collect();
     let is_auto = |t: &Token| matches!(t, Token::Ident(s) if s.eq_ignore_ascii_case("auto"));
     match toks.as_slice() {

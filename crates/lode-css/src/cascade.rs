@@ -2431,11 +2431,16 @@ fn compute_element_into(
         Act::Value(Value::ContainerName(n)) => n.clone(),
         Act::Initial | Act::Value(_) => Vec::new(),
     };
-    (s.aspect_ratio, s.aspect_ratio_auto) = match act(cascaded, Prop::AspectRatio) {
-        Act::Inherit => (parent.aspect_ratio, parent.aspect_ratio_auto),
-        Act::Value(Value::AspectRatio(r, auto)) => (*r, *auto),
-        Act::Initial | Act::Value(_) => (None, false),
-    };
+    (s.aspect_ratio, s.aspect_ratio_auto, s.aspect_ratio_terms) =
+        match act(cascaded, Prop::AspectRatio) {
+            Act::Inherit => (
+                parent.aspect_ratio,
+                parent.aspect_ratio_auto,
+                parent.aspect_ratio_terms,
+            ),
+            Act::Value(Value::AspectRatio(Some(r), auto)) => (Some(r.value), *auto, r.terms),
+            Act::Initial | Act::Value(_) => (None, false, [0.0, 1.0]),
+        };
     s.filter = match act(cascaded, Prop::Filter) {
         Act::Inherit => parent.filter.clone(),
         Act::Value(Value::Filter(list)) => {

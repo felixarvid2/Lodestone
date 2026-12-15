@@ -880,7 +880,7 @@ pub(crate) enum Value {
     /// `image-orientation`.
     ImageOrientation(crate::ImageOrientation),
     /// `aspect-ratio`: `None` for `auto` (and the degenerate `0 / 0`), else width / height.
-    AspectRatio(Option<f32>, bool),
+    AspectRatio(Option<crate::aspect::Ratio>, bool),
     /// `container-type`.
     ContainerType(crate::ContainerType),
     /// `container-name`: empty for `none`.
