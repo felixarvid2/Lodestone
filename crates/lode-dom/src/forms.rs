@@ -40,7 +40,7 @@ pub struct FormState {
     selected: HashMap<NodeId, Vec<NodeId>>,
     detached_options: HashMap<NodeId, bool>,
     files: std::collections::HashSet<NodeId>,
-    edited: Option<NodeId>,
+    edited: Option<(NodeId, String)>,
     carets: HashMap<NodeId, usize>,
     anchors: HashMap<NodeId, usize>,
 }
@@ -58,7 +58,7 @@ impl FormState {
             !gone.contains(k) && (empty || !v.is_empty())
         });
         self.detached_options.retain(|k, _| !gone.contains(k));
-        self.edited = self.edited.filter(|n| !gone.contains(n));
+        self.edited = self.edited.take().filter(|(n, _)| !gone.contains(n));
         self.carets.retain(|k, _| !gone.contains(k));
         self.anchors.retain(|k, _| !gone.contains(k));
     }
@@ -259,16 +259,17 @@ impl Document {
     }
 
     /// A user edit to a text field is committed at blur or Enter.
-    pub fn mark_text_edit(&mut self, node: NodeId) {
-        self.form.edited = Some(node);
+    pub fn mark_text_edit(&mut self, node: NodeId, previous: String) {
+        if self.form.edited.as_ref().map(|e| e.0) != Some(node) {
+            self.form.edited = Some((node, previous));
+        }
     }
 
     pub fn commit_text_edit(&mut self, node: NodeId) -> bool {
-        if self.form.edited != Some(node) {
-            return false;
-        }
-        self.form.edited = None;
-        true
+        self.form
+            .edited
+            .take_if(|e| e.0 == node)
+            .is_some_and(|(_, original)| original != current_text(self, node))
     }
 
     /// Set a script selection and invalidate the selection paint.

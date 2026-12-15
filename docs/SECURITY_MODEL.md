@@ -1888,6 +1888,13 @@ non-opaque document change. A beforeunload handler can request a host
 confirmation only after trusted activation and with modals enabled. A
 missing answer permits navigation. Only an explicit Cancel keeps the page.
 
+### View input and autofocus
+
+Autofocus considers up to 10,000 eligible elements once per document, using one
+layout lookup for the whole candidate set. Change detection retains the initial
+bounded value of one text field until commit, script assignment or reset.
+Mouse boundary paths keep the existing limit of 128 elements per side.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in

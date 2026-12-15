@@ -101,21 +101,24 @@
         } finally { leave(resetting,this); }
     });
 
-    function move(node,focus) {
+    const reveal=bind(Element.prototype.scrollIntoView);
+    method(InputEvent.prototype,"getTargetRanges",function(){return []});
+    function move(node,focus,preventScroll) {
         const result = changeFocus(node,focus);
         if (!result) return;
         const old = result[0], next = focus ? node : null;
         if (old) {
             if (result[1]) dispatch(old,new E("change",{bubbles:true}));
-            dispatch(old,new F("blur",{relatedTarget:next}));
-            dispatch(old,new F("focusout",{relatedTarget:next,bubbles:true}));
+            dispatch(old,new F("blur",{__proto__:null,relatedTarget:next}));
+            dispatch(old,new F("focusout",{__proto__:null,relatedTarget:next,bubbles:true}));
         }
         if (next && active(document) === next) {
-            dispatch(next,new F("focus",{relatedTarget:old}));
+            if (!preventScroll) reveal(next,{__proto__:null,block:"nearest",inline:"nearest"});
+            dispatch(next,new F("focusin",{__proto__:null,relatedTarget:old,bubbles:true}));
             if (active(document) === next)
-                dispatch(next,new F("focusin",{relatedTarget:old,bubbles:true}));
+                dispatch(next,new F("focus",{__proto__:null,relatedTarget:old}));
         }
     }
-    method(HTMLElement.prototype,"focus",function () { move(this,true); });
+    method(HTMLElement.prototype,"focus",function (options) { move(this,true,!!options?.preventScroll); });
     method(HTMLElement.prototype,"blur",function () { move(this,false); });
 })

@@ -2089,3 +2089,112 @@ fn keypad_location_repeat_and_invalid_image_status() {
         );
     });
 }
+
+#[test]
+fn view_text_edit_events_can_cancel_and_reverting_is_not_a_change() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            r#"<input autofocus><textarea></textarea><script>
+ const t=document.querySelector("input");
+ for(const n of ["beforeinput","input","change"])document.addEventListener(n,e=>{
+ console.log(n,e.inputType??"-",String(e.data),e.cancelable,e.getTargetRanges?.().length??"-");
+ if(e.data==="x")e.preventDefault();
+ });
+ </script>"#,
+        );
+        for t in ["x", "z"] {
+            v.send_input(InputEvent::Text { text: t.into() });
+        }
+        key(&mut v, Key::Backspace);
+        key(&mut v, Key::Tab);
+        assert_eq!(
+            messages(&settle(&mut v)),
+            [
+                "beforeinput insertText x true 0",
+                "beforeinput insertText z true 0",
+                "input insertText z false 0",
+                "beforeinput deleteContentBackward null true 0",
+                "input deleteContentBackward null false 0"
+            ]
+        );
+        v.send_input(InputEvent::Paste { text: "hi".into() });
+        key(&mut v, Key::Tab);
+        v.evaluate_script("t.value='silent'");
+        assert_eq!(
+            messages(&settle(&mut v)),
+            [
+                "beforeinput insertFromPaste hi true 0",
+                "input insertFromPaste hi false 0",
+                "change - undefined false -"
+            ]
+        );
+    });
+}
+
+#[test]
+fn view_focus_filters_tab_stops_and_orders_related_events() {
+    big_stack(|| {
+        let (mut v, ev) = load(
+            true,
+            r#"<input id=a autofocus><button tabindex=1 disabled></button><div inert><input tabindex=2></div>
+ <input id=b tabindex=3><script>
+ for(const n of ["focusin","focus","blur","focusout"])document.addEventListener(n,e=>console.log(n,e.target.id,e.relatedTarget?.id??"-",e.target.matches(":focus-visible")),true)
+ </script>"#,
+        );
+        assert_eq!(messages(&ev), ["focusin a - false", "focus a - false"]);
+        key(&mut v, Key::Tab);
+        assert_eq!(
+            messages(&settle(&mut v)),
+            [
+                "blur a b false",
+                "focusout a b false",
+                "focusin b a true",
+                "focus b a true"
+            ]
+        );
+        v.evaluate_script("document.getElementById('a').focus({preventScroll:true})");
+        assert_eq!(
+            messages(&settle(&mut v)),
+            [
+                "blur b a false",
+                "focusout b a false",
+                "focusin a b false",
+                "focus a b false"
+            ]
+        );
+    });
+}
+
+#[test]
+fn view_enter_and_leave_precede_move_at_each_boundary() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            r#"<section id=s><div id=a></div></section><div id=b></div><script>
+ for(const name of ["pointerover","pointerenter","pointerout","pointerleave","mouseover","mouseenter","mouseout","mouseleave","mousemove","pointermove"])
+ document.addEventListener(name,e=>{if(e.target.id)console.log(e.target.id,name,e.relatedTarget?.id??"-",e.bubbles)},true);
+ </script>"#,
+        );
+        v.send_input(InputEvent::PointerMove { x: 10., y: 10. });
+        settle(&mut v);
+        v.send_input(InputEvent::PointerMove { x: 10., y: 75. });
+        assert_eq!(
+            messages(&settle(&mut v)),
+            [
+                "a pointerout b true",
+                "a pointerleave b false",
+                "s pointerleave b false",
+                "a mouseout b true",
+                "a mouseleave b false",
+                "s mouseleave b false",
+                "b pointerover a true",
+                "b pointerenter a false",
+                "b mouseover a true",
+                "b mouseenter a false",
+                "b pointermove - true",
+                "b mousemove - true"
+            ]
+        );
+    });
+}

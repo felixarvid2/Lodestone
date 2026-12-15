@@ -394,6 +394,9 @@ impl View {
 
     /// The user changed the control `id`.
     fn control_changed(&mut self, id: NodeId) {
+        self.notify_control(id, None);
+    }
+    fn notify_control(&mut self, id: NodeId, input: Option<(&str, Option<&str>)>) {
         if let Some(p) = self.page.as_mut() {
             p.document.mark_interaction(id, true);
         }
@@ -402,32 +405,25 @@ impl View {
         });
         self.state_changed();
         if self.dom_listening() {
-            let text = self.page.as_mut().is_some_and(|page| {
-                let d = &mut page.document;
-                if f::text_control(d, id).is_some() {
-                    d.mark_text_edit(id);
-                    true
-                } else {
-                    false
-                }
-            });
-            if let Some(data) = self.page.as_mut().and_then(|p| p.commit_data.take()) {
-                use lode_js::dom::{HostEvent, HostEventKind, HostTarget};
-                self.dom_dispatch(
-                    HostTarget::Node(id),
-                    &HostEvent {
-                        kind: HostEventKind::Input,
-                        input: Some(("insertFromComposition".into(), data)),
-                        ..HostEvent::new("input", true, false)
-                    },
-                );
+            if let Some((kind, data)) = input {
+                self.input_event(id, kind, data, false);
             } else {
                 self.control_event(id, "input");
-            }
-            if !text {
                 self.control_event(id, "change");
             }
         }
+    }
+
+    fn input_event(&mut self, id: NodeId, kind: &str, data: Option<&str>, before: bool) -> bool {
+        use lode_js::dom::{HostEvent, HostEventKind, HostTarget};
+        self.dom_dispatch(
+            HostTarget::Node(id),
+            &HostEvent {
+                kind: HostEventKind::Input,
+                input: Some((kind.into(), data.map(str::to_owned))),
+                ..HostEvent::new(if before { "beforeinput" } else { "input" }, true, before)
+            },
+        )
     }
 
     fn control_event(&mut self, node: NodeId, ty: &str) {
@@ -547,14 +543,23 @@ impl View {
                 if !self.editable(node) && !extend {
                     return false;
                 }
-                self.edit_text(node, &edit, extend);
+                self.edit_text(
+                    node,
+                    &edit,
+                    extend,
+                    if key == Key::Enter {
+                        "insertLineBreak"
+                    } else {
+                        "insertText"
+                    },
+                );
                 true
             }
         }
     }
 
     /// [`crate::InputEvent::Text`]: typed text for the focused editable text control.
-    pub(crate) fn text_input(&mut self, text: &str) {
+    pub(crate) fn text_input(&mut self, text: &str, kind: &str) {
         let Some((node, Control::Text { multiline, number })) = self.focused_control() else {
             return;
         };
@@ -563,14 +568,37 @@ impl View {
         }
         let ins = clean_insert(text, multiline, number);
         if !ins.is_empty() {
-            self.edit_text(node, &Edit::Insert(ins), false);
+            self.edit_text(node, &Edit::Insert(ins), false, kind);
         }
     }
 
     /// Applies `edit` to the control. `extend` (Shift) keeps the anchor, so the move selects;
     /// otherwise a selection is replaced by an insertion, removed by Backspace or Delete,
     /// collapsed by Left and Right, and dropped by the other moves.
-    fn edit_text(&mut self, node: NodeId, edit: &Edit, extend: bool) {
+    fn edit_text(&mut self, node: NodeId, edit: &Edit, extend: bool, kind: &str) {
+        let input = match edit {
+            Edit::Insert(s) => Some((kind, (kind != "insertLineBreak").then_some(s.as_str()))),
+            Edit::Delete => Some(("deleteContentForward", None)),
+            Edit::Backspace => Some((
+                if kind == "deleteByCut" {
+                    kind
+                } else {
+                    "deleteContentBackward"
+                },
+                None,
+            )),
+            _ => None,
+        };
+        // Listeners can change the selection, value, editability and focus.
+        // Re-read them after dispatch before applying the default edit.
+        if self.dom_listening()
+            && let Some((kind, data)) = input
+            && (!self.input_event(node, kind, data, true)
+                || !self.editable(node)
+                || !matches!(self.focused_control(),Some((id,Control::Text{..})) if id==node))
+        {
+            return;
+        }
         let Some(page) = self.page.as_mut() else {
             return;
         };
@@ -598,10 +626,11 @@ impl View {
         };
         let new_anchor = extend.then_some(anchor);
         if new != value {
+            doc.mark_text_edit(node, value);
             doc.set_control_value(node, &new);
             doc.set_control_caret(node, new_caret);
             page.reveal = Some(node);
-            self.control_changed(node);
+            self.notify_control(node, input);
         } else if new_caret != caret || new_anchor.unwrap_or(new_caret) != anchor {
             doc.set_control_caret(node, new_caret);
             doc.set_control_anchor(node, new_anchor);
@@ -654,7 +683,7 @@ impl View {
                 let text: String = value.chars().skip(s).take(e - s).collect();
                 self.events.push_back(ViewEvent::CopyRequested { text });
                 if cut && self.editable(node) {
-                    self.edit_text(node, &Edit::Backspace, false);
+                    self.edit_text(node, &Edit::Backspace, false, "deleteByCut");
                 }
                 true
             }

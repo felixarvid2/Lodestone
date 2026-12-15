@@ -22,6 +22,12 @@ impl Document {
             .map(|p| p.0)
     }
     pub fn inert(&self, id: NodeId) -> bool {
+        if std::iter::once(id)
+            .chain(self.ancestors(id))
+            .any(|n| self.element(n).is_some_and(|e| e.attr("inert").is_some()))
+        {
+            return true;
+        }
         for &(root, kind) in self.layers.iter().rev() {
             if self.is_inclusive_ancestor(root, id) {
                 return false;

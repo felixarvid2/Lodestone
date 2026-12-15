@@ -314,7 +314,14 @@ impl View {
             return;
         }
         if !self.edit_command(if paste { "paste" } else { "insertText" }, text, false) {
-            self.text_input(text)
+            self.text_input(
+                text,
+                if paste {
+                    "insertFromPaste"
+                } else {
+                    "insertText"
+                },
+            )
         }
     }
 }
@@ -389,7 +396,6 @@ impl View {
         }
     }
     pub fn ime_commit(&mut self, text: &str) {
-        use lode_js::dom::{HostEvent, HostEventKind, HostTarget};
         if text.len() > 65536 {
             return;
         }
@@ -397,20 +403,7 @@ impl View {
             return;
         };
         if !self.edit_command("insertFromComposition", text, false) {
-            let before = HostEvent {
-                kind: HostEventKind::Input,
-                input: Some(("insertFromComposition".into(), text.into())),
-                ..HostEvent::new("beforeinput", true, true)
-            };
-            if self.dom_dispatch(HostTarget::Node(n), &before) && self.ime_target() == Some(n) {
-                if let Some(p) = self.page.as_mut() {
-                    p.commit_data = Some(text.into())
-                }
-                self.text_input(text);
-                if let Some(p) = self.page.as_mut() {
-                    p.commit_data = None
-                }
-            }
+            self.text_input(text, "insertFromComposition");
         }
         if let Some(p) = self.page.as_mut()
             && p.composition.take() == Some(n)

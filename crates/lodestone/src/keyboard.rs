@@ -40,7 +40,7 @@
 //! The ring is the user-agent rule `:focus-visible { outline: 2px solid #1A73E8 }`. No
 //! `FocusChanged` event: the design does not name one; [`View::focused_id`] reports the state.
 //! Form controls (`input`, `textarea`, `select`, `button`) are focusable too. Not done:
-//! `accesskey`, `autofocus`, focus following a removed element, `tabindex` on scroll containers
+//! `accesskey`, focus following a removed element, `tabindex` on scroll containers
 //! (as focus targets), arrow-key navigation between focusable elements, and selection in a
 //! frame's document (Ctrl or Meta + A selects all of it, + C copies it).
 
@@ -57,7 +57,7 @@ use crate::{Page, View};
 pub const LINE_PX: f32 = 40.0;
 
 /// Most focusable elements Tab navigation looks at in one document (further ones are ignored).
-const MAX_FOCUSABLE: usize = 10_000;
+pub(crate) const MAX_FOCUSABLE: usize = 10_000;
 
 /// A key of an [`InputEvent::Key`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -89,7 +89,15 @@ pub(crate) fn tabindex(doc: &Document, node: NodeId) -> Option<i32> {
 
 /// Whether `node` is an element that can take focus.
 pub(crate) fn focusable(doc: &Document, node: NodeId) -> bool {
-    if doc.inert(node) {
+    if doc.inert(node)
+        || lode_dom::forms::is_disabled(doc, node)
+        || doc.element(node).is_some_and(|e| {
+            lode_dom::forms::input_type(e) == Some(lode_dom::forms::InputType::Hidden)
+        })
+        || std::iter::once(node)
+            .chain(doc.ancestors(node))
+            .any(|n| doc.element(n).is_some_and(|e| e.attr("hidden").is_some()))
+    {
         return false;
     }
     doc.element(node).is_some_and(|e| {
@@ -495,7 +503,7 @@ impl View {
     }
 
     /// The focused element and the iframes from the page down to its document.
-    fn focused_position(&self) -> Option<(Vec<NodeId>, NodeId)> {
+    pub(crate) fn focused_position(&self) -> Option<(Vec<NodeId>, NodeId)> {
         let page = self.page.as_ref()?;
         if let Some(node) = page.document.focus() {
             return Some((Vec::new(), node));

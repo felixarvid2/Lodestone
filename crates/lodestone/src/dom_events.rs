@@ -11,7 +11,7 @@
 //! | release | `pointerup`, `mouseup`, then (primary, pressed and released on the same element, or their closest common ancestor) `click`, then `dblclick` on a second click | link activation, a checkbox/radio toggle, a button's submit or reset, a `<details>` toggle, the click of an image document |
 //! | key down / up | `keydown` / `keyup` at the focused element (else `<body>`) | what the key would do, and the text of a character key until its `keyup` |
 //! | Enter on a focused link | `click` at the link | following it |
-//! | focus moved | `blur`, `focusout` at the old, `focus`, `focusin` at the new element | nothing |
+//! | focus moved | `blur`, `focusout` at the old, `focusin`, `focus` at the new element | nothing |
 //! | wheel | `wheel` | scrolling and scroll chaining |
 //! | a form is submitted (button click, Enter in a field) | `submit` at the form (bubbles, cancelable) | the whole submission: no request, no `FormSubmissionBlocked` |
 //! | a form is reset | `reset` at the form | the reset |
@@ -572,7 +572,10 @@ impl View {
             }
         }
         if let Some((path, n)) = &new {
-            for ty in ["focus", "focusin"] {
+            for ty in ["focusin", "focus"] {
+                if self.focused_position().as_ref() != Some(&(path.clone(), *n)) {
+                    break;
+                }
                 self.dom_event_at(path, *n, &event(ty, old.as_ref().map(|o| o.1)));
             }
         }
@@ -638,6 +641,31 @@ impl View {
 
     /// `load` at `window`, once per page, right before `LoadFinished`.
     pub(crate) fn dom_fire_load(&mut self) {
+        if let Some(page) = self.page.as_mut()
+            && !std::mem::replace(&mut page.autofocused, true)
+            && page.document.focus().is_none()
+            && page.focused_frame.is_none()
+        {
+            let d = &page.document;
+            let candidates: Vec<_> = d
+                .descendants(d.root())
+                .filter(|&n| {
+                    d.element(n).is_some_and(|e| e.attr("autofocus").is_some())
+                        && crate::keyboard::focusable(d, n)
+                        && page.styles.get(n).is_some_and(|s| {
+                            s.display != lode_css::Display::None
+                                && s.visibility == lode_css::Visibility::Visible
+                        })
+                })
+                .take(crate::keyboard::MAX_FOCUSABLE)
+                .collect();
+            if !candidates.is_empty() {
+                let rects = page.element_rects(&candidates.iter().copied().collect());
+                if let Some(id) = candidates.into_iter().find(|n| rects.contains_key(n)) {
+                    self.set_focus(Some(id), false);
+                }
+            }
+        }
         let Some(host) = self.page.as_mut().and_then(|p| p.script.as_mut()) else {
             return;
         };

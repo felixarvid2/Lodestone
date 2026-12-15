@@ -1103,6 +1103,15 @@ page-supplied prompt text. Last-modified dates are shown in UTC, using
 the response header when present and the context creation time otherwise.
 Focus requires a connected focused element and a visible scripted page.
 
+### Part 26 – view editing and focus
+
+Pointer and mouse boundary transitions precede movement, including a layout
+rehit at a stationary pointer. Form edits dispatch cancelable beforeinput
+before reading the current selection, then input on a value change. Text fields
+commit on blur or Enter. Script value assignments are silent. Focus moves
+deliver blur, focusout, focusin and focus in that order. Script focus reveals
+the control unless preventScroll is set. Autofocus runs once at page load.
+
 ### What does not exist
 
 Synchronous cross-frame access (`contentDocument`, another window's
