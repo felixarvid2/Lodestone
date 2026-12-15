@@ -1393,6 +1393,30 @@ fn svg_draw_image_preserves_the_loader_origin_decision() {
         "#,
         );
         assert_eq!(result, ["255,SecurityError,255"]);
+        let result = run(
+            &mut v,
+            r#"
+        (async()=>{
+            const img=document.getElementById("b");
+            const bm=await createImageBitmap(img,0,0,1,1,{resizeWidth:2});
+            const c=document.createElement("canvas"),g=c.getContext("2d");
+            g.drawImage(bm,0,0);
+            const copy=await createImageBitmap(c);
+            const pat=g.createPattern(copy,"repeat");
+            bm.close();copy.close();
+            c.width=8;g.fillStyle=pat;g.fillRect(0,0,8,8);
+            const failed=[];
+            for(const f of [()=>c.toBlob(()=>{}),()=>c.toDataURL(),()=>g.getImageData(0,0,1,1),()=>g.drawImage(bm,0,0)]){
+                try{f()}catch(e){failed.push(e.name)}
+            }
+            console.log(failed.join());
+        })().catch(e=>console.log(e.name,e.message));
+        "#,
+        );
+        assert_eq!(
+            result,
+            ["SecurityError,SecurityError,SecurityError,InvalidStateError"]
+        );
     })
 }
 
@@ -1503,4 +1527,39 @@ fn beacons_use_connect_src_and_cross_origin_json_needs_a_preflight() {
             }
         }
     });
+}
+
+#[test]
+fn canvas_path_geometry_bitmap_crops_pattern_axes_and_blob_roundtrip() {
+    big_stack(|| {
+        let (mut v, _) = setup("<canvas width=12 height=10></canvas>");
+        assert!(v.evaluate_script(r#"
+ (async()=>{
+ const c=document.querySelector("canvas"),g=c.getContext("2d");
+ const p=new Path2D("M0 0h6v6H0z"),q=new Path2D();q.addPath(p,{e:2,f:2});
+ g.lineWidth=2;
+ console.log(g.isPointInPath(q,4,4),g.isPointInPath(q,10,5),g.isPointInStroke(q,2,4),g.isPointInStroke(q,4,4));
+ g.fillStyle="red";g.fill(q);
+ const pix=(x,y)=>g.getImageData(x,y,1,1).data.join("/");
+ console.log(pix(3,4),pix(0,0));
+ const data=new ImageData(new Uint8ClampedArray([10,0,0,255,0,0,255,255]),2,1);
+ const img=await createImageBitmap(data,1,0,1,1,{resizeWidth:2,resizeHeight:2});
+ const pattern=g.createPattern(img,"repeat-x");pattern.setTransform({f:7});
+ img.close();g.fillStyle=pattern;g.fillRect(0,0,12,10);
+ console.log(img.width,pix(10,8),pix(10,6));
+ const blob=await new Promise(r=>c.toBlob(r));
+ const fromPng=await createImageBitmap(blob);g.clearRect(0,0,12,10);g.drawImage(fromPng,0,0);
+ console.log(blob.type,fromPng.width,pix(3,3),pix(10,8));
+ })().catch(e=>console.log("error",e.name,e.message));
+ "#));
+        assert_eq!(
+            wait(&mut v, 4),
+            [
+                "true false true false",
+                "255/0/0/255 0/0/0/0",
+                "0 0/0/255/255 0/0/0/0",
+                "image/png 12 255/0/0/255 0/0/255/255"
+            ]
+        );
+    })
 }

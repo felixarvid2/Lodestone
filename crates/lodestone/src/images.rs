@@ -182,6 +182,9 @@ pub(crate) struct PageImages {
     /// What the layout needs to know of each `<img>` element: its decoded image and density (an
     /// entry without an image is a load in flight). An element without an entry is broken.
     pub by_node: lode_layout::ImageMap,
+    inline_css: String,
+    inline: HashMap<NodeId, String>,
+    pub(crate) inline_revision: u64,
     pub stats: ImageStats,
     /// The images of `background-image: url()` layers, by the URL as written in the style (see
     /// [`lode_paint::BackgroundImages`]); a URL that gave no image is absent.
@@ -274,6 +277,9 @@ pub(crate) fn load_with_policy(
     let mut out = PageImages {
         referrer_policy,
         by_node: lode_layout::ImageMap::new(),
+        inline_css: String::new(),
+        inline: HashMap::new(),
+        inline_revision: 0,
         stats: ImageStats::default(),
         document_url: document_url.clone(),
         base: base.clone(),
@@ -370,13 +376,56 @@ impl PageImages {
     /// marked as loading), and nodes that are gone, are no longer an `<img>` or have nothing to
     /// load have no entry. Only the chosen URL of an element is looked up.
     /// The walk is linear in the document; a flush restyles the whole document anyway.
+    pub(crate) fn svg_sheets(&mut self, document: &Document, author: &[lode_css::Stylesheet]) {
+        let mut css = String::new();
+        for src in author
+            .iter()
+            .filter_map(|s| s.svg_presentation(self.viewport))
+        {
+            if css.len() + src.len() + 1 > 65536 {
+                break;
+            }
+            css.push_str(src);
+            css.push('\n');
+        }
+        if css != self.inline_css {
+            self.inline_css = css;
+            if !self.inline.is_empty() {
+                self.sync(document);
+            }
+        }
+    }
+
     pub(crate) fn sync(&mut self, document: &Document) {
         let mut live: HashMap<NodeId, Choice> = HashMap::new();
+        let mut inline = HashMap::new();
+        let mut budget = 2 << 20;
+        let mut roots = 0;
         let mut elements = 0;
         for id in document.descendants(document.root()) {
             let Some(el) = document.element(id) else {
                 continue;
             };
+            if el.namespace == lode_dom::Namespace::Svg
+                && el.name == "svg"
+                && roots < 64
+                && !document
+                    .node(id)
+                    .parent()
+                    .and_then(|p| document.element(p))
+                    .is_some_and(|p| p.namespace == lode_dom::Namespace::Svg)
+            {
+                roots += 1;
+                if let Some(xml) = lode_svg::inline::styled_source(
+                    document,
+                    id,
+                    false,
+                    &mut budget,
+                    &self.inline_css,
+                ) {
+                    inline.insert(id, xml);
+                }
+            }
             if el.name != "img" {
                 continue;
             }
@@ -417,7 +466,30 @@ impl PageImages {
             live.insert(id, choice);
         }
         self.stats.elements = elements;
-        self.by_node.retain(|id, _| live.contains_key(id));
+        if self.inline != inline {
+            self.inline_revision = self.inline_revision.wrapping_add(1);
+            for (id, old) in &self.inline {
+                if inline.get(id) != Some(old)
+                    && let Some(image) = self.by_node.remove(id).and_then(|e| e.image)
+                {
+                    self.stats.decoded_bytes -= image.byte_len();
+                }
+            }
+            for id in document.descendants(document.root()) {
+                if let Some(xml) = inline.get(&id)
+                    && !self.by_node.contains_key(&id)
+                    && let Ok(image) =
+                        lode_svg::decode(xml.as_bytes(), &decode_limits(self.stats.decoded_bytes))
+                {
+                    self.stats.decoded_bytes += image.byte_len();
+                    self.by_node
+                        .insert(id, lode_layout::ImageEntry::loaded(Arc::new(image), 1.0));
+                }
+            }
+            self.inline = inline;
+        }
+        self.by_node
+            .retain(|id, _| live.contains_key(id) || self.inline.contains_key(id));
         self.node_choice = live;
         self.refresh_counts();
     }

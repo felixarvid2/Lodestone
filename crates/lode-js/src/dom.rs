@@ -224,6 +224,7 @@ struct WrapCell {
 struct Protos {
     node: JsObject,
     element: JsObject,
+    svg_element: JsObject,
     html_element: JsObject,
     input: JsObject,
     textarea: JsObject,
@@ -538,6 +539,7 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
                 "template" => &p.template,
                 _ => &p.html_element,
             },
+            Some(NodeData::Element(e)) if e.namespace == Namespace::Svg => &p.svg_element,
             Some(NodeData::Element(_)) => &p.element,
             Some(NodeData::Text(_)) => &p.text,
             Some(NodeData::Comment(_)) => &p.comment,

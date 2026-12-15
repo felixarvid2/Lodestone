@@ -3793,6 +3793,7 @@ impl StyledDocument {
 /// A parsed stylesheet: rules in source order plus diagnostics for everything dropped.
 #[derive(Clone, Debug)]
 pub struct Stylesheet {
+    svg_presentation: Option<(std::sync::Arc<str>, Vec<MediaCondition>)>,
     pub(crate) origin: Origin,
     pub(crate) rules: Vec<parser::Rule>,
     /// The `@media` blocks of the sheet; rules refer to them by index.
@@ -3834,10 +3835,22 @@ impl Stylesheet {
     }
 }
 
+impl Stylesheet {
+    /// Flat presentation rules made available only to the SVG rasterizer.
+    pub fn svg_presentation(&self, viewport: Viewport) -> Option<&str> {
+        let (source, gates) = self.svg_presentation.as_ref()?;
+        gates
+            .iter()
+            .all(|gate| gate.matches(viewport))
+            .then_some(source.as_ref())
+    }
+}
+
 impl Default for Stylesheet {
     fn default() -> Self {
         Stylesheet {
             origin: Origin::Author,
+            svg_presentation: None,
             rules: Vec::new(),
             media: Vec::new(),
             layers: Vec::new(),
@@ -4046,6 +4059,13 @@ pub fn parse_stylesheet_with_base(
     let parsed = parser::parse_rules(source, &mut diagnostics, gates, base);
     Stylesheet {
         origin,
+        svg_presentation: (origin == Origin::Author
+            && source.len() <= 65536
+            && !source.contains('@')
+            && ["svg", "fill", "stroke", "transform"]
+                .iter()
+                .any(|k| source.contains(k)))
+        .then(|| (std::sync::Arc::from(source), gates.to_vec())),
         rules: parsed.rules,
         media: parsed.media,
         layers: parsed.layers,

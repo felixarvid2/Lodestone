@@ -530,10 +530,10 @@ impl Builder<'_> {
         // is a replaced element: no children, no `::before` / `::after`.
         let mark = self.check_mark(el);
         if mark.is_some()
-            || self
-                .doc
-                .element(el)
-                .is_some_and(|e| matches!(e.name.as_str(), "img" | "canvas"))
+            || self.doc.element(el).is_some_and(|e| {
+                matches!(e.name.as_str(), "img" | "canvas")
+                    || (e.namespace == lode_dom::Namespace::Svg && e.name == "svg")
+            })
         {
             let entry = self.images.get(&el);
             if mark.is_none()
@@ -1334,6 +1334,7 @@ impl Builder<'_> {
             // A replaced element is an atomic inline.
             Display::Inline
                 if matches!(e.name.as_str(), "img" | "canvas")
+                    || (e.namespace == lode_dom::Namespace::Svg && e.name == "svg")
                     || (e.namespace == lode_dom::Namespace::Html
                         && matches!(
                             e.name.as_str(),

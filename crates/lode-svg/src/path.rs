@@ -67,7 +67,10 @@ pub fn numbers(s: &str, limit: usize) -> Option<Vec<f32>> {
         out.push(scan.number()?);
     }
 }
-pub fn transform(mut s: &str) -> Option<Transform> {
+pub fn transform(s: &str) -> Option<Transform> {
+    sized_transform(s, (1., 1.))
+}
+pub fn sized_transform(mut s: &str, size: (f32, f32)) -> Option<Transform> {
     let mut t = Transform::identity();
     for _ in 0..32 {
         s = s.trim_start_matches(|c: char| c == ',' || c.is_ascii_whitespace());
@@ -76,11 +79,17 @@ pub fn transform(mut s: &str) -> Option<Transform> {
         }
         let (op, rest) = s.split_once('(')?;
         let (args, tail) = rest.split_once(')')?;
-        let a = numbers(args, 6)?;
+        let a = match op.trim() {
+            "translateX" => vec![crate::length(args, size.0)?],
+            "translateY" => vec![crate::length(args, size.1)?],
+            "rotate" => numbers(args.trim_end_matches("deg"), 6)?,
+            _ => numbers(args, 6)?,
+        };
         let part = match (op.trim(), a.as_slice()) {
             ("matrix", &[a, b, c, d, e, f]) => Transform::from_row(a, b, c, d, e, f),
             ("translate", &[x, y]) => Transform::from_translate(x, y),
-            ("translate", &[x]) => Transform::from_translate(x, 0.),
+            ("translateY", &[y]) => Transform::from_translate(0., y),
+            ("translate" | "translateX", &[x]) => Transform::from_translate(x, 0.),
             ("scale", &[x, y]) => Transform::from_scale(x, y),
             ("scale", &[x]) => Transform::from_scale(x, x),
             ("rotate", &[a]) => Transform::from_rotate(a),

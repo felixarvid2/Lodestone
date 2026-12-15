@@ -11,6 +11,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+lode-dom.workspace = true
 lode-image.workspace = true
 lode-css.workspace = true
 lode-text.workspace = true

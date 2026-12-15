@@ -1361,3 +1361,31 @@ fn permission_headless_denies_every_access() {
         }
     })
 }
+
+#[test]
+fn inline_svg_is_an_atomic_image_and_redraws() {
+    big_stack(|| {
+        let (mut v, events) = load(
+            true,
+            r#"<svg id=s viewBox="0 0 20 10" style="display:block;width:100px;height:50px"><rect id=r x="1" y="1" width="12" height="8" fill="red"/></svg>
+        <script>
+        let r=document.getElementById("r"), s=document.getElementById("s");
+        r.className.baseVal="shape";r.dataset.n="1";
+        let b=r.getBBox();
+        console.log(r instanceof SVGElement,r.className.animVal,r.dataset.n,b.x,b.y,b.width,b.height, document.elementFromPoint(25,25)===s);
+        </script>"#,
+        );
+        assert_eq!(
+            messages(&events),
+            ["true shape 1 1 1 12 8 true"],
+            "{events:?}"
+        );
+        assert_eq!(px(&v.render(), 25, 25), RED);
+        v.evaluate_script("r.setAttribute('fill','blue')");
+        settle(&mut v);
+        assert_eq!(px(&v.render(), 25, 25), BLUE);
+        v.evaluate_script("r.setAttribute('style','fill:red')");
+        settle(&mut v);
+        assert_eq!(px(&v.render(), 25, 25), RED);
+    })
+}

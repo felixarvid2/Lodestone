@@ -846,6 +846,21 @@ serialized in the realm's microtask queue. An abort rolls back schema and record
 Concurrent writes from different realms use revision checks and the stale writer aborts.
 Cross-connection blocked/versionchange coordination and durable persistence are unsupported.
 
+### Canvas paths and inline vector images
+
+Path2D accepts path strings and transformed paths. The context supports point
+tests, stroke tests and transformed repeat, repeat-x, repeat-y and no-repeat
+patterns. createImageBitmap accepts an image, bitmap, canvas, ImageData or
+Blob, with cropping and nearest-neighbour scaling. toBlob exports PNG with
+a null result for empty or oversized exports. A tainted canvas rejects export.
+
+An inline SVG is one replaced box with intrinsic dimensions from the image
+renderer. Descendant edits refresh its pixels. Hit testing returns the outer
+svg, so links inside are inert. Attributes and inline style use the SVG image
+subset. SVGElement exposes dataset, style, a live SVGAnimatedString className
+and local getBBox for shapes (percentage fallback viewport 300 × 150).
+HTML script handling is unchanged.
+
 ### What does not exist
 
 XHTML documents, synchronous cross-frame access (`contentDocument`, another window's
