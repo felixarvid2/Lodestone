@@ -15,7 +15,7 @@
     const define = Object.defineProperty, str = String, parse = JSON.parse;
     const timer = setTimeout, clear = clearTimeout, now = performance.now, min = Math.min;
     const slots = new WeakMap();
-    const isSafe = Number.isSafeInteger, digits = bind(RegExp.prototype.test);
+    const isSafe = Number.isSafeInteger, exec = bind(RegExp.prototype.exec);
     // The request and response are internal: read them with the getters of the shim's classes,
     // taken here, never with the page's.
     const field = (C, k) => bind(Object.getOwnPropertyDescriptor(C.prototype, k).get);
@@ -81,7 +81,7 @@
             transition(xhr,s,2);
             if (s.active!==active) return;
             const size=header(responseHeaders(response),"content-length");
-            if (size!==null && digits(/^[0-9]+$/,size) && isSafe(+size)) total=+size;
+            if (size!==null && exec(/^[0-9]+$/,size) && isSafe(+size)) total=+size;
             result=readXHR(response);
         } catch (_) {
             fail(xhr,s,active,"error");

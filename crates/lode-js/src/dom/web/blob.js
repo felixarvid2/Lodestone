@@ -8,8 +8,8 @@
     const only=(map,o)=>{const s=get(map,o); if(!s) throw new TypeError("Illegal invocation");return s};
     const lower=bind(String.prototype.toLowerCase), create=Object.create;
     const bufferOf=bind(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype),"buffer").get);
-    const test=bind(RegExp.prototype.test),Exception=DOMException;
-    const mime=t=>{t=str(t);return test(/[^\x20-\x7e]/,t)?"":lower(t)};
+    const exec=bind(RegExp.prototype.exec),Exception=DOMException;
+    const mime=t=>{t=str(t);return exec(/[^\x20-\x7e]/,t)?"":lower(t)};
     class Blob {
         constructor(parts=[],options={}) {
             if (parts===null || typeof parts!=="object") throw new TypeError("Expected a sequence");

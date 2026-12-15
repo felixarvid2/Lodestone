@@ -3,6 +3,9 @@
 (function(take,host,transfer,device){
     "use strict";
     const def=Object.defineProperty, bind=f=>Function.call.bind(f), str=String;
+    const bare=Object.setPrototypeOf,exec=bind(RegExp.prototype.exec);
+    const pop=bind(Array.prototype.pop),push=bind(Array.prototype.push);
+    const find=bind(Array.prototype.find),indexOf=bind(Array.prototype.indexOf);
     const attr=bind(Element.prototype.getAttribute), dispatch=bind(EventTarget.prototype.dispatchEvent);
     const doc=document, selection=document.getSelection(), E=DOMException;
     const editor=HTMLElement.prototype;
@@ -29,29 +32,29 @@
     }
     def(globalThis,"CompositionEvent",{__proto__:null,value:CompositionEvent,writable:true,configurable:true});
     function textNodes(root){
-        const nodes=[],stack=[root];let seen=0;
+        const nodes=bare([],null),stack=bare([root],null);let seen=0;
         while(stack.length){
-            const n=stack.pop();
+            const n=pop(stack);
             if(++seen>8192)throw new E("Editor subtree limit","QuotaExceededError");
-            if(n.nodeType===3){nodes.push(n);continue}
-            if(n.nodeType!==1 || host(n)!==root || /^(script|style|template|select|textarea)$/.test(n.localName))continue;
+            if(n.nodeType===3){push(nodes,n);continue}
+            if(n.nodeType!==1 || host(n)!==root || exec(/^(script|style|template|select|textarea)$/,n.localName))continue;
             for(let c=n.lastChild;c;c=c.previousSibling){
                 if(stack.length>=8192)throw new E("Editor subtree limit","QuotaExceededError");
-                stack.push(c);
+                push(stack,c);
             }
         }
         return nodes;
     }
-    function ends(nodes,root){
-        return [nodes[0]??root,0,nodes[nodes.length-1]??root,nodes[nodes.length-1]?.data.length??0];
-    }
     function move(el,cmd,extend){
         const nodes=textNodes(el);
         let n=selection.focusNode,x=selection.focusOffset;
-        if(cmd==="selectAll"){selection.setBaseAndExtent(...ends(nodes,el));return true}
+        if(cmd==="selectAll"){
+            const end=nodes[nodes.length-1];
+            selection.setBaseAndExtent(nodes[0]??el,0,end??el,end?.data.length??0);return true;
+        }
         if(!nodes.length)return false;
         const left=cmd==="left"||cmd==="up"||cmd==="home";
-        let i=nodes.indexOf(n);
+        let i=indexOf(nodes,n);
         if(i<0){i=left?0:nodes.length-1;n=nodes[i];x=left?0:n.data.length}
         if(!extend&&!selection.isCollapsed&&(cmd==="left"||cmd==="right")){
             const r=selection.getRangeAt(0);
@@ -82,7 +85,7 @@
         const p=doc.createElement("p");p.append(r.extractContents());
         if(!p.firstChild)p.append(doc.createElement("br"));
         if(split===el)el.append(p);else split.after(p);
-        selection.collapse(textNodes(el).find(t=>p.contains(t))??p,0);
+        selection.collapse(find(textNodes(el),t=>p.contains(t))??p,0);
     }
     const input={__proto__:null,insertFromComposition:"insertFromComposition",insertText:"insertText",insertParagraph:"insertParagraph",delete:"deleteContentBackward",
         forwardDelete:"deleteContentForward",paste:"insertFromPaste",cut:"deleteByCut"};
@@ -91,7 +94,7 @@
         if(!el||editing||value.length>65536)return false;
         const s=selection;
         if(!s.rangeCount||!el.contains(s.anchorNode)||!el.contains(s.focusNode)){
-            const end=textNodes(el).pop();s.collapse(end??el,end?.data.length??0);
+            const nodes=textNodes(el),end=nodes[nodes.length-1];s.collapse(end??el,end?.data.length??0);
         }
         if(!input[cmd])return move(el,cmd,extend);
         const kind=input[cmd], data=cmd==="insertText"||cmd==="insertFromComposition"||cmd==="paste"?value:null;

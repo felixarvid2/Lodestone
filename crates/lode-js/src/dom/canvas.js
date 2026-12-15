@@ -23,10 +23,12 @@
     const allFinite=a=>{for(let i=0;i<a.length;i++)if(!finite(a[i]))return false;return true;};
     const oneOf=(v,a)=>{for(let i=0;i<a.length;i++)if(a[i]===v)return true;return false;};
     const NONE=P.freeze({__proto__:null});
-    function matrix(t=NONE){
-        const m=bare([Number(t.a??t.m11??1),Number(t.b??t.m12??0),Number(t.c??t.m21??0),Number(t.d??t.m22??1),
-            Number(t.e??t.m41??0),Number(t.f??t.m42??0)]);
-        if(!allFinite(m))throw new T("Invalid matrix");return m;
+    function matrix(t=NONE,ignoreNonFinite=false){
+        const m=bare([+(t.a??t.m11??1),+(t.b??t.m12??0),+(t.c??t.m21??0),+(t.d??t.m22??1),
+            +(t.e??t.m41??0),+(t.f??t.m42??0)]);
+        if(allFinite(m))return m;
+        if(ignoreNonFinite)return null;
+        throw new T("Invalid matrix");
     }
     const backing=new P.WeakMap(),owners=new P.WeakMap();
     function source(o){return get(bitmaps,o)?.[0]??get(backing,o)??o}
@@ -311,7 +313,7 @@
             this.setTransform(i*a+k*b,j*a+l*b,i*c+k*d,j*c+l*d,i*e+k*f+m,j*e+l*f+n);
         }
         setTransform(a=1,b=0,c=0,d=1,e=0,f=0){
-            if(typeof a==="object"){state(this).d.matrix=matrix(a);return}
+            if(typeof a==="object"&&a!==null){const s=state(this),v=matrix(a,true);if(v)s.d.matrix=v;return}
             const m=bare([+a,+b,+c,+d,+e,+f]);if(allFinite(m))state(this).d.matrix=m;
         }
         getTransform(){

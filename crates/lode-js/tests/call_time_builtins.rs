@@ -165,6 +165,7 @@ const PATCH: &str = r#"(() => {
     each(Map.prototype, "Map.prototype.", ["get", "set", "has", "delete"]);
     each(WeakMap.prototype, "WeakMap.prototype.", ["get", "set", "has", "delete"]);
     each(Set.prototype, "Set.prototype.", ["add", "has", "delete"]);
+    each(RegExp.prototype, "RegExp.prototype.", ["test", "exec"]);
     each(String.prototype, "String.prototype.", ["split", "trim", "slice", "toLowerCase", "match", "replace"]);
     for (let i = 0; i < 100; i++) {
         define(Array.prototype, i, { __proto__: null, configurable: true,
@@ -837,5 +838,115 @@ fn private_upload_buffers_and_blob_parts_do_not_reach_page_hooks() {
             text(c, "answer"),
             "0,255,1|0,255,1|blob|new|f|1|text/plain|0,255,1|true|0"
         );
+    })
+}
+
+#[test]
+fn cssom_uses_the_receiving_interface_before_mutating_a_sheet() {
+    on_big_stack(|| {
+        let (mut el, _) = context();
+        let c = el.js_mut();
+        let result = text(
+            c,
+            r###"(()=>{
+        const s=new CSSStyleSheet();s.replaceSync("a {color: red} @media screen{b{display:block}} @page :left{margin:2px}");
+        const rule=s.cssRules[0], media=s.cssRules[1],page=s.cssRules[2];
+        const insert=CSSGroupingRule.prototype.insertRule;
+        const checks=[
+          ()=>insert.call(s,"b{}",0),
+          ()=>insert.call(rule,"c{}",0),
+          ()=>CSSStyleSheet.prototype.insertRule.call(media,"div{}"),
+          ()=>Object.getOwnPropertyDescriptor(CSSStyleRule.prototype,"selectorText").set.call(media,"d"),
+          ()=>Object.getOwnPropertyDescriptor(CSSMediaRule.prototype,"conditionText").get.call(rule),
+          ()=>Object.getOwnPropertyDescriptor(CSSRule.prototype,"cssText").get.call(s),
+          ()=>CSSRuleList.prototype.item.call(document.styleSheets,0),
+          ()=>CSSGroupingRule.prototype.deleteRule.call(s,0)
+        ];
+        let ok=0;
+        for(const f of checks)try{f()}catch(e){if(e.name==="TypeError")ok++}
+        insert.call(media,"em{}",0);
+        const selector=page.selectorText;
+        RegExp.prototype.exec=()=>null;
+        page.selectorText="@bad{ }";
+        return [ok,s.cssRules.length,media.cssRules.length,page.selectorText===selector].join();
+
+        })()"###,
+        );
+        assert_eq!(result, "8,3,2,true");
+    })
+}
+
+#[test]
+fn style_ownership_uses_the_document_even_when_page_properties_are_changed() {
+    on_big_stack(|| {
+        let (mut el, _) = context();
+        let c = el.js_mut();
+        let result = text(
+            c,
+            r###"(()=>{
+        const n=document.querySelector("style"),link=document.createElement("link");
+        link.rel="stylesheet";document.head.append(link);
+        let checked=0;
+        Object.defineProperty(HTMLLinkElement,Symbol.hasInstance,{value(){checked++;return false}});
+        for(const el of [n,link])Object.defineProperty(el,"isConnected",{get(){checked++;return false}});
+        const a=n.sheet,l=link.sheet;
+        let error;try{l.cssRules}catch(e){error=e.name}
+        return [a.cssRules.length,l.ownerNode===link,error,checked].join();
+
+        })()"###,
+        );
+        assert_eq!(result, "2,true,SecurityError,0");
+    })
+}
+
+#[test]
+fn typed_math_budget_uses_internal_values_and_canvas_ignores_nonfinite_transforms() {
+    on_big_stack(|| {
+        let (mut el, _) = context();
+        let c = el.js_mut();
+        let result = text(
+            c,
+            r###"(()=>{
+        const unit=CSS.px(-99),num=CSS.px(1),sum=new CSSMathSum(num,num,num);
+        Object.setPrototypeOf(unit,CSSMathSum.prototype);
+        let tree=new CSSMathSum(sum,sum,sum,sum);
+        let limit; try{for(let i=0;i<8;i++)tree=new CSSMathSum(unit,tree,tree)}catch(e){limit=e.name}
+        const ctx=document.querySelector("canvas").getContext("2d");
+        ctx.setTransform(1,0,0,1,7,5);
+        ctx.setTransform({a:Infinity});
+        ctx.setTransform(1,0,0,1,NaN,0);
+        const t=ctx.getTransform();
+        return [limit,t.e,t.f].join();
+
+        })()"###,
+        );
+        assert_eq!(result, "QuotaExceededError,7,5");
+    })
+}
+
+#[test]
+fn internal_signal_creation_and_validation_use_captured_intrinsics() {
+    on_big_stack(|| {
+        let (mut el, _) = context();
+        let c = el.js_mut();
+        let result = text(
+            c,
+            r###"(()=>{
+            let calls=0;
+            const target=EventTarget;
+            Object.setPrototypeOf(AbortSignal,class extends target {
+                constructor(){super();calls++}
+            });
+            RegExp.prototype.exec=function(){calls++;return null};
+            const headers=new Headers([["x-name","ok"]]);
+            const blob=new Blob([],{type:"bad\u0001"});
+            const controller=new AbortController(),s=AbortSignal.any([controller.signal]);
+            const r=new Request("https://x.test/",{signal:s});
+            controller.abort("stopped");
+            return [calls,headers.get("x-name"),blob.type,s instanceof AbortSignal,
+                s.aborted,r.signal.reason,AbortSignal.abort("now").reason,calls].join("|");
+        })()"###,
+        );
+        assert_eq!(result, "0|ok||true|true|stopped|now|0");
     })
 }

@@ -2,7 +2,7 @@
 // hook. A synthetic abort event never cancels a network request.
 (function (cancel) {
     "use strict";
-    const key = {};
+    const Target = EventTarget;
     const signals = new WeakMap();
     const controllers = new WeakMap();
     const bind = fn => Function.call.bind(fn);
@@ -35,12 +35,14 @@
         dispatch(signal, new EventCtor("abort"));
         if(dependents)for(let i=0;i<dependents.length;i++)dispatch(dependents[i],new EventCtor("abort"));
     }
-    class AbortSignal extends EventTarget {
-        constructor(token) {
-            if (token !== key) throw new typeError("Illegal constructor");
-            super();
-            set(signals, this, {__proto__: null, reason: undefined, handler: null});
-        }
+    // Allocate through the captured parent: a page can replace the class's [[Prototype]].
+    function makeSignal() {
+        const signal = bare(new Target(), AbortSignal.prototype);
+        set(signals, signal, {__proto__: null, reason: undefined, handler: null});
+        return signal;
+    }
+    class AbortSignal extends Target {
+        constructor() { throw new typeError("Illegal constructor"); }
         get aborted() { return state(this).reason !== undefined; }
         get reason() { return state(this).reason; }
         throwIfAborted() {
@@ -56,7 +58,7 @@
         }
         static any(iterable) {
             // The sources are internal: prototype-less, so that no index setter sees them.
-            const signal=new AbortSignal(key), sources=bare([],null);
+            const signal=makeSignal(), sources=bare([],null);
             for(const source of iterable){
                 if(sources.length>=128)throw new Exception("Signal limit","QuotaExceededError");
                 const reason=state(source).reason;
@@ -76,7 +78,7 @@
             return signal;
         }
         static abort(reason) {
-            const signal = new AbortSignal(key);
+            const signal = makeSignal();
             abort(signal, reason);
             return signal;
         }
@@ -85,7 +87,7 @@
             if (!finite(delay) || delay < 0 || delay > 2147483647) {
                 throw new rangeError("Invalid signal timeout");
             }
-            const signal = new AbortSignal(key);
+            const signal = makeSignal();
             timer(() => abort(signal, new Exception("Timed out", "TimeoutError")), delay);
             return signal;
         }
@@ -96,12 +98,12 @@
         return signal;
     }
     class AbortController {
-        constructor() { set(controllers, this, new AbortSignal(key)); }
+        constructor() { set(controllers, this, makeSignal()); }
         get signal() { return signalOf(this); }
         abort(reason) { abort(signalOf(this), reason); }
     }
     function follow(source){
-        const target=new AbortSignal(key);
+        const target=makeSignal();
         if(source===undefined)return target;
         const from=state(source),root=from.source??source,r=state(root);
         if(r.reason!==undefined){abort(target,r.reason);return target}

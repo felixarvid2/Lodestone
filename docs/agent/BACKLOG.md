@@ -2599,33 +2599,20 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   loading, cookie change, drag, clipboard, toggle and composition events fired without running a
   swapped parent (`tests/call_time_builtins.rs`, which now attaches a network, navigation and a
   cookie jar; drag, clipboard, toggle and composition events and subtle are not reachable from it).
-  Left: streams, `IndexedDB`, walk, `Range`/`Selection`, layout observers, media, URL, ARIA; the
-  `IndexedDB` version change event and the internal
-  transformers passed to a swappable parent in compression and streams; the blob parts array
-  handed to the `Blob` constructor by structured clone and `Response.blob()`; `await`/`.then` on
-  internal promises; patterns not yet swept in the remaining shims (`.values()`, `.entries()`,
-  `.forEach(`, `.sort(`, `Promise.all`, `Array.from(`). From the review: separate
-  state maps per CSSOM interface instead of one shared `states` map, a brand check instead of
-  `instanceof HTMLLinkElement` in `linked()`, and Typed OM's math size budget taking a negative
-  value from a `CSSUnitValue` whose prototype was swapped. From the review of the #265 merge
-  fixes: `state()` in `sheets.js` does not check the kind of record, so
-  `CSSGroupingRule.prototype.insertRule.call(sheet, ...)` runs with the sheet's record (the
-  `depth > 16` cap becomes `NaN`; only the JS recursion limit bounds nesting); a `<style>` swept
-  from `held` while disconnected and later reconnected is not held again; `CSSPageRule`'s
-  `selectorText` setter uses a page-replaceable `RegExp.prototype.test`; canvas `setTransform`
-  throws on non-finite values where the spec ignores them. From the reviews of part 3a and the
-  second lazy round: regex checks still call `RegExp.prototype.test`, which looks up the page's
-  `exec` (`fetch/api.js`, `fetch/xhr.js`, `web/blob.js`, `cookies.js`, `interaction.js`; the
-  natives re-validate headers) — capture `RegExp.prototype.exec` and add RegExp to the harness;
-  `Response.blob()` hands the shared body buffer to the `Blob` constructor's page-visible
-  iteration, so the page can change what a clone returns (also clone.js's history-state blob
-  bytes); FormData's 1 MiB cap reads `size` and `instanceof File` through page-replaceable paths
-  (the native encoder still caps); `new AbortSignal(key)` and the timeline's `new ctor()` run a
-  swappable parent; `interaction.js` `push`/`pop` on internal arrays; transfer.js calls
-  `setData`/`getData` as methods, and its drag code reads `el.isConnected` and the global
-  `Symbol` at call time (capture them); `storage/indexed.js` passes request and transaction records to
-  `Object.assign`, `push`, `shift` and `Map` methods (a page can forge request results within its
-  own origin; the Rust quota holds).
+  The follow-up review fixes separate CSSOM receivers and validate rule kinds, retain a
+  reconnected sheet owner after a sweep, count Typed OM expressions independently of their
+  writable units, and ignore non-finite canvas transforms. Fetch, XHR, Blob, cookies, CSS page
+  selectors and editing use captured RegExp exec. Abort signals and performance entries no
+  longer invoke a replaced parent. Editing keeps its traversal lists private and transfer uses
+  captured data methods, connectedness and iterator keys. Fetch clones and history no longer
+  pass shared bytes through Blob input iteration. FormData uses private Blob and File data.
+  Regression coverage in `call_time_builtins.rs`, `platform.rs`, `dom_events.rs` and `script_fetch.rs`.
+  Left: streams, `IndexedDB`, walk, `Range`/`Selection`, layout observers, media, URL, ARIA, the
+  `IndexedDB` version change event, internal transformers in compression and streams,
+  `await`/`.then` on internal promises and the remaining uses of replaceable built-ins
+  (`.values()`, `.entries()`, `.forEach(`, `.sort(`, `Promise.all`, `Array.from(`).
+  In particular `storage/indexed.js` passes request and transaction records to
+  `Object.assign`, `push`, `shift` and `Map` methods.
 
 ## Engine work, part 18 (Claude sessions)
 

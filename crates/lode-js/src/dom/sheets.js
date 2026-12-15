@@ -10,16 +10,29 @@
 // arrays, the adoptedStyleSheets target, a rule's inner style declaration)
 // reach only built-ins from `P`: state records and internal arrays have no
 // prototype, and no method is called on them (see JS_BINDINGS.md).
-(function (P, share, split, adopt, linkText, setLinkText, pageParts,property) {
+(function (P, share, split, adopt, linkText, setLinkText, pageParts,property,ownerKind) {
     "use strict";
-    const states=new P.WeakMap(), links=new P.WeakMap(), lists=new P.WeakMap(), adopted=new P.WeakMap();
+    const sheetsByObject=new P.WeakMap(),rulesByObject=new P.WeakMap();
+    const mediaByObject=new P.WeakMap(),ruleLists=new P.WeakMap(),sheetLists=new P.WeakMap();
+    const links=new P.WeakMap(), lists=new P.WeakMap(), adopted=new P.WeakMap();
     const get=P.weakMapGet, set=P.weakMapSet;
     const define=P.defineProperty, str=P.String, own=P.hasOwn, setProto=P.setPrototypeOf;
     const rget=P.reflectGet, rset=P.reflectSet, rdef=P.reflectDefineProperty, rdel=P.reflectDeleteProperty;
     const apply=P.reflectApply;
     const Exception=P.DOMException, Invalid=P.TypeError, ProxyCtor=P.Proxy, token={__proto__:null};
     const fail=name=>{throw new Exception(name,name);};
-    const state=o=>{const s=get(states,o);if(!s)throw new Invalid("Illegal invocation");return s;};
+    function record(map,o){
+        const s=get(map,o);
+        if(!s)throw new Invalid("Illegal invocation");
+        return s;
+    }
+    const sheetState=o=>record(sheetsByObject,o);
+    function state(o,kind){
+        const s=record(rulesByObject,o);
+        if(kind!==undefined&&(kind===CSSGroupingRule?!grouping(s.kind):s.kind!==kind))
+            throw new Invalid("Incompatible CSS rule");
+        return s;
+    }
     const prop=(o,k,get,set)=>share(o,k,{__proto__:null,get,set,enumerable:true,configurable:true});
     const expose=(k,value)=>share(P.global,k,{__proto__:null,value,writable:true,configurable:true});
     // Internal arrays have no prototype: a read past the end or a write of a new index runs no
@@ -29,30 +42,35 @@
     function insertAt(a,i,v){for(let j=a.length;j>i;j--)a[j]=a[j-1];a[i]=v;}
     function removeAt(a,i){const v=a[i];for(let j=i;j+1<a.length;j++)a[j]=a[j+1];a.length=a.length-1;return v;}
     function includes(a,v){for(let i=0;i<a.length;i++)if(a[i]===v)return true;return false;}
-    // A rule or list object, made without running a constructor: `super(...)` in a derived class
+    // A rule object, made without running a constructor: `super(...)` in a derived class
     // calls whatever the page made its parent, which must not get the state record.
-    const make=(Class,s)=>{const o=setProto({},Class.prototype);set(states,o,s);return o;};
+    const make=(Class,s)=>{const o=setProto({},Class.prototype);set(rulesByObject,o,s);return o;};
     const isIndex=k=>typeof k==="string" && k!=="4294967295" && str(k>>>0)===k;
     const cap=s=>{if(s.length>262144)fail("QuotaExceededError");return s;};
     class CSSRuleList {
         constructor(){throw new Invalid("Illegal constructor");}
-        get length(){return state(this).items().length;}
-        item(i){return state(this).items()[i>>>0]??null;}
-        [P.iterator](){return P.arrayValues(state(this).items());}
+        get length(){return record(ruleLists,this).items().length;}
+        item(i){return record(ruleLists,this).items()[i>>>0]??null;}
+        [P.iterator](){return P.arrayValues(record(ruleLists,this).items());}
     }
-    class StyleSheetList extends CSSRuleList {}
+    class StyleSheetList {
+        constructor(){throw new Invalid("Illegal constructor")}
+        get length(){return record(sheetLists,this).items().length}
+        item(i){return record(sheetLists,this).items()[i>>>0]??null}
+        [P.iterator](){return P.arrayValues(record(sheetLists,this).items())}
+    }
     function list(Class,items){
         const target=setProto({},Class.prototype);
         const obj=new ProxyCtor(target,{__proto__:null,get(t,k,r){
             if(isIndex(k))return items()[k>>>0];
             return rget(t,k,r);
         }});
-        set(states,obj,{__proto__:null,items});return obj;
+        set(Class===CSSRuleList?ruleLists:sheetLists,obj,{__proto__:null,items});return obj;
     }
     class MediaList {
-        constructor(t,read,write){if(t!==token)throw new Invalid("Illegal constructor");set(states,this,{__proto__:null,read,write});}
-        get mediaText(){return state(this).read();}
-        set mediaText(v){state(this).write(str(v));}
+        constructor(t,read,write){if(t!==token)throw new Invalid("Illegal constructor");set(mediaByObject,this,{__proto__:null,read,write});}
+        get mediaText(){return record(mediaByObject,this).read();}
+        set mediaText(v){record(mediaByObject,this).write(str(v));}
         get length(){return this.mediaText?this.mediaText.split(",").length:0;}
         item(i){return this.mediaText.split(",")[i>>>0]?.trim()||null;}
         toString(){return this.mediaText;}
@@ -63,7 +81,7 @@
         if(sheets.length>64)fail("QuotaExceededError");
         const values=array();
         for(let i=0;i<sheets.length;i++){
-            const s=state(sheets[i]);
+            const s=sheetState(sheets[i]);
             if(!s.constructed || s.doc!==doc)fail("NotAllowedError");
             if(s.disabled)continue;
             const css=text(s.rules);
@@ -133,8 +151,8 @@
     // accessor (on Object.prototype, a symbol, `constructor`) never receives the inner one.
     const members={__proto__:null,length:1,cssText:1,getPropertyValue:1,getPropertyPriority:1,
         setProperty:2,removeProperty:2,item:1};
-    function declaration(rule){
-        const s=state(rule);
+    function declaration(rule,kind){
+        const s=state(rule,kind);
         if(s.style)return s.style;
         // Reuse the engine's CSSStyleDeclaration parser and property mapping.
         const holder=P.createElement(s.sheet.doc,"span"), style=P.styleOf(holder);
@@ -161,22 +179,22 @@
         return s.style;
     }
     class CSSStyleRule extends CSSRule {
-        get selectorText(){return state(this).head;}
+        get selectorText(){return state(this,CSSStyleRule).head;}
         set selectorText(v){
-            const s=state(this), parts=split(cap(str(v)+" {}"));
+            const s=state(this,CSSStyleRule), parts=split(cap(str(v)+" {}"));
             if(parts.length!==4 || parts[0] || !parts[3])return;
             const old=s.head;s.head=parts[1];
             try{change(s.sheet);}catch(e){s.head=old;throw e;}
         }
-        get style(){return declaration(this);}
+        get style(){return declaration(this,CSSStyleRule);}
     }
     class CSSImportRule extends CSSRule {
-        get href(){return state(this).head.match(/(?:url\(\s*)?["']?([^"'\s)]+)["']?\)?/g)?.[1]?.replace(/^url\(|\)$|["']/g,"")??"";}
+        get href(){return state(this,CSSImportRule).head.match(/(?:url\(\s*)?["']?([^"'\s)]+)["']?\)?/g)?.[1]?.replace(/^url\(|\)$|["']/g,"")??"";}
         get styleSheet(){return null;}
     }
     class CSSFontFaceRule extends CSSRule {
         get style(){
-            const s=state(this),body=s.body;
+            const s=state(this,CSSFontFaceRule),body=s.body;
             if(!s.descriptors)s.descriptors=P.freeze({
                 cssText:body,getPropertyValue(k){
                     const decls=body.split(";");
@@ -192,47 +210,47 @@
         }
     }
     class CSSKeyframesRule extends CSSRule {
-        get name(){return state(this).head.slice(10).trim();}
-        get cssRules(){return state(this).list;}
+        get name(){return state(this,CSSKeyframesRule).head.slice(10).trim();}
+        get cssRules(){return state(this,CSSKeyframesRule).list;}
     }
     class CSSGroupingRule extends CSSRule {
-        get cssRules(){return state(this).list;}
-        insertRule(rule,i=0){return insert(state(this).sheet,this,rule,i);}
-        deleteRule(i){remove(state(this).sheet,this,i);}
+        get cssRules(){return state(this,CSSGroupingRule).list;}
+        insertRule(rule,i=0){return insert(state(this,CSSGroupingRule).sheet,this,rule,i);}
+        deleteRule(i){remove(state(this,CSSGroupingRule).sheet,this,i);}
     }
     class CSSMediaRule extends CSSGroupingRule{
-        get conditionText(){return state(this).head.slice(6).trim()}
-        get media(){return state(this).media}
+        get conditionText(){return state(this,CSSMediaRule).head.slice(6).trim()}
+        get media(){return state(this,CSSMediaRule).media}
     }
     class CSSSupportsRule extends CSSGroupingRule{
-        get conditionText(){return state(this).head.slice(9).trim()}
+        get conditionText(){return state(this,CSSSupportsRule).head.slice(9).trim()}
     }
     class CSSLayerBlockRule extends CSSGroupingRule{
-        get name(){return state(this).head.slice(6).trim()}
+        get name(){return state(this,CSSLayerBlockRule).head.slice(6).trim()}
     }
     class CSSLayerStatementRule extends CSSRule{
-        get nameList(){return P.freeze(state(this).head.slice(6).split(",").map(x=>x.trim()))}
+        get nameList(){return P.freeze(state(this,CSSLayerStatementRule).head.slice(6).split(",").map(x=>x.trim()))}
     }
     class CSSContainerRule extends CSSGroupingRule{
-        get conditionText(){return state(this).head.slice(10).trim()}
-        get containerName(){return /^(?!not\s)([^\s(]+)\s+/i.exec(this.conditionText)?.[1]??""}
+        get conditionText(){return state(this,CSSContainerRule).head.slice(10).trim()}
+        get containerName(){return P.regexpExec(/^(?!not\s)([^\s(]+)\s+/i,this.conditionText)?.[1]??""}
         get containerQuery(){return this.conditionText.slice(this.containerName.length).trim()}
     }
     class CSSPageRule extends CSSGroupingRule{
-        get selectorText(){return state(this).head.slice(5).trim()}
+        get selectorText(){return state(this,CSSPageRule).head.slice(5).trim()}
         set selectorText(v){
-            v=cap(str(v)).trim();
-            if(/[{};@]/.test(v))return;
-            const s=state(this),old=s.head;s.head="@page "+v;
+            v=P.trim(cap(str(v)));
+            if(P.regexpExec(/[{};@]/,v))return;
+            const s=state(this,CSSPageRule),old=s.head;s.head="@page "+v;
             try{change(s.sheet)}catch(e){s.head=old;throw e}
         }
-        get style(){return declaration(this)}
+        get style(){return declaration(this,CSSPageRule)}
     }
     class CSSPropertyRule extends CSSRule{
-        get name(){return state(this).descriptors[0]}
-        get syntax(){return state(this).descriptors[1]}
-        get inherits(){return state(this).descriptors[2]}
-        get initialValue(){return state(this).descriptors[3]}
+        get name(){return state(this,CSSPropertyRule).descriptors[0]}
+        get syntax(){return state(this,CSSPropertyRule).descriptors[1]}
+        get inherits(){return state(this,CSSPropertyRule).descriptors[2]}
+        get initialValue(){return state(this,CSSPropertyRule).descriptors[3]}
     }
     const groupings=[CSSGroupingRule,CSSMediaRule,CSSSupportsRule,CSSLayerBlockRule,CSSContainerRule,CSSPageRule];
     const grouping=Class=>{for(let i=0;i<groupings.length;i++)if(groupings[i]===Class)return true;return false;};
@@ -259,7 +277,7 @@
             const spec=keyframe?[CSSRule,8]:name==="layer"&&body===null?
                 [CSSLayerStatementRule,0]:P.mapGet(classes,name)??[CSSRule,0];
             const Class=spec[0],type=spec[1];
-            const info={__proto__:null,sheet:s,parent,type,head,body,depth};
+            const info={__proto__:null,sheet:s,parent,type,head,body,depth,kind:Class};
             if(Class===CSSPropertyRule){
                 info.descriptors=body===null?null:property(P.trim(P.cut(head,9)),body,false);
                 if(!info.descriptors){if(strict)fail("SyntaxError");continue}
@@ -305,31 +323,31 @@
             const s={__proto__:null,sheet:this,doc,constructed,owner,external,last:null,rules:array(),
                      disabled:constructed && !!options?.disabled,
                      mediaText:constructed?str(options?.media??""):""};
-            set(states,this,s);
+            set(sheetsByObject,this,s);
             s.list=list(CSSRuleList,()=>refresh(s));
             s.media=new MediaList(token,()=>owner?owner.getAttribute("media")??"":s.mediaText,v=>{
                 if(owner)owner.setAttribute("media",v);
                 else {s.mediaText=cap(v);change(s);}
             });
         }
-        get cssRules(){const s=state(this);refresh(s);return s.list;}
-        get ownerNode(){return state(this).owner;}
+        get cssRules(){const s=sheetState(this);refresh(s);return s.list;}
+        get ownerNode(){return sheetState(this).owner;}
         get type(){return "text/css";}
-        get href(){const s=state(this);if(!s.external)return null;
+        get href(){const s=sheetState(this);if(!s.external)return null;
             const raw=s.owner.getAttribute("href")??"";
             try{return new URL(raw,document.URL).href;}catch{return raw;}}
         get title(){return this.ownerNode?.getAttribute("title")||null;}
-        get media(){return state(this).media;}
-        get disabled(){const s=state(this);return s.owner?s.owner.hasAttribute("disabled"):s.disabled;}
+        get media(){return sheetState(this).media;}
+        get disabled(){const s=sheetState(this);return s.owner?s.owner.hasAttribute("disabled"):s.disabled;}
         set disabled(v){
-            const s=state(this);
+            const s=sheetState(this);
             if(s.owner)s.owner.toggleAttribute("disabled",!!v);
             else {s.disabled=!!v;change(s);}
         }
-        insertRule(rule,index=0){return insert(state(this),null,rule,index);}
-        deleteRule(index){remove(state(this),null,index);}
+        insertRule(rule,index=0){return insert(sheetState(this),null,rule,index);}
+        deleteRule(index){remove(sheetState(this),null,index);}
         replaceSync(source){
-            const s=state(this);
+            const s=sheetState(this);
             if(!s.constructed)fail("NotAllowedError");
             const old=s.rules;
             s.rules=parse(str(source),s,null,0,false);
@@ -352,12 +370,10 @@
     for(let i=0;i<kinds.length;i+=2)
         define(CSSRule,kinds[i],{__proto__:null,value:kinds[i+1],enumerable:true});
     function linked(node){
-        const external=node instanceof HTMLLinkElement;
-        if(!node.isConnected || (external && P.regexpExec(/(^|\s)stylesheet(\s|$)/i,str(node.rel))===null))return null;
-        if(!get(links,node)){
-            set(links,node,new CSSStyleSheet(token,node,external));
-            hold(node);
-        }
+        const kind=ownerKind(node);
+        if(!kind)return null;
+        if(!get(links,node))set(links,node,new CSSStyleSheet(token,node,kind===2));
+        if(!get(retained,node))hold(node);
         return get(links,node);
     }
     // Element wrappers are weak (dom.rs, "Identity"): a style or link element the page no longer
@@ -365,15 +381,20 @@
     // sheet's rule objects and their styles would be lost. `held` keeps the wrapper of each
     // connected owner with a sheet alive; owners that left the document are dropped from it once
     // it has doubled since the last sweep.
-    const held=array();
+    const held=array(),retained=new P.WeakMap();
     let sweepAt=16;
     function hold(node){
         if(held.length>=sweepAt){
             let n=0;
-            for(let i=0;i<held.length;i++)if(held[i].isConnected)held[n++]=held[i];
+            for(let i=0;i<held.length;i++){
+                const v=held[i];
+                if(ownerKind(v))held[n++]=v;
+                else set(retained,v,false);
+            }
             held.length=n;
             sweepAt=n*2>16?n*2:16;
         }
+        set(retained,node,true);
         push(held,node);
     }
     const owners=[P.HTMLStyleElementPrototype,P.HTMLLinkElementPrototype];

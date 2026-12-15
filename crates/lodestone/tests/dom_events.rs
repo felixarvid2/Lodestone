@@ -1101,6 +1101,14 @@ fn editable_selection_and_caret_paint_and_follow_trusted_input() {
             true,
             r#"<div id=e contenteditable>abcd</div><script>
         let e=document.getElementById("e");
+        // A page may replace Array methods between two trusted key events.
+        for(const name of ["push","pop","indexOf","find"]){
+            const original=Array.prototype[name];
+            Array.prototype[name]=function(...args){
+                if(Object.getPrototypeOf(this)===null)console.log("private editor list",name);
+                return Reflect.apply(original,this,args);
+            };
+        }
         e.onbeforeinput=ev=>{if(ev.data==="no")ev.preventDefault()};
         e.oninput=ev=>console.log(ev.inputType,ev.data);
         </script>"#,
@@ -1227,9 +1235,12 @@ fn clipboard_text_and_cancelation_use_host_events() {
             true,
             r#"<div contenteditable>abc</div><script>
         let e=document.querySelector('div');
-        e.oncopy=ev=>{ev.clipboardData.setData('text','custom');ev.preventDefault()};
+        const setText=Function.call.bind(DataTransfer.prototype.setData);
+        const getText=Function.call.bind(DataTransfer.prototype.getData);
+        DataTransfer.prototype.setData=DataTransfer.prototype.getData=()=>{throw Error("unexpected hook")};
+        e.oncopy=ev=>{setText(ev.clipboardData,'text','custom');ev.preventDefault()};
         e.oncut=ev=>console.log(ev instanceof ClipboardEvent);
-        e.onpaste=ev=>{let v=ev.clipboardData.getData('text/plain');console.log(v);if(v==='stop')ev.preventDefault()};
+        e.onpaste=ev=>{let v=getText(ev.clipboardData,'text/plain');console.log(v);if(v==='stop')ev.preventDefault()};
         e.oninput=ev=>console.log(ev.inputType,e.textContent);
         </script>"#,
         );
@@ -2299,6 +2310,8 @@ fn external_drop_keeps_files_protected_until_accepted() {
             true,
             r#"<div></div><script>
  const t=document.querySelector("div");let saved;
+ Object.defineProperty(t,"isConnected",{value:false});
+ globalThis.Symbol=null;
  t.ondragover=e=>{const d=e.dataTransfer;saved=d.items[1];console.log(d.types.join(),d.files.length,saved.getAsFile()===null);e.preventDefault()};
  t.ondrop=e=>{const d=e.dataTransfer;console.log(d.getData("text"),d.files[0].name,d.items[1].getAsFile().size,saved.getAsFile()===null)};
  </script>"#,

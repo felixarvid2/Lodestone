@@ -3,6 +3,8 @@
 (function(){
     "use strict";
     const def=Object.defineProperty, bind=f=>Function.call.bind(f), str=String, E=DOMException;
+    const iterator=Symbol.iterator,values=bind(Array.prototype.values);
+    const connected=bind(Object.getOwnPropertyDescriptor(Node.prototype,"isConnected").get);
     const dispatch=bind(EventTarget.prototype.dispatchEvent), attr=bind(Element.prototype.getAttribute);
     const slots=new WeakMap(), get=bind(WeakMap.prototype.get), set=bind(WeakMap.prototype.set);
     const put=(o,k,v)=>def(o,k,{__proto__:null,value:v,enumerable:true,configurable:true});
@@ -28,7 +30,7 @@
         getAsString(cb){
             const own=mode(this),t=own.t,k=own.k,s=mode(t);
             if(own.index>=0||!cb||!s||s.access==="protected"||s.access==="closed")return;
-            const v=t.getData(k);
+            const v=getData(t,k);
             queueMicrotask(()=>cb(v));
         }
     }
@@ -47,7 +49,7 @@
             if(type===undefined)throw new TypeError("Only strings supported");
             type=mime(type);
             if(position(mode(t).store.entries,type)>=0)throw new E("Duplicate type","NotSupportedError");
-            t.setData(type,data);return this[this.length-1];
+            setData(t,type,data);return this[this.length-1];
         }
         remove(i){
             const t=mode(this);
@@ -55,7 +57,7 @@
             if(this[i])t.clearData(this[i].type);
         }
         clear(){mode(this).clearData()}
-        [Symbol.iterator](){return Array.prototype.values.call(this)}
+        [iterator](){return values(this)}
     }
     class DataTransfer{
         constructor(){
@@ -104,6 +106,7 @@
         set dropEffect(v){if(among(effects,v))mode(this).effect=v}
         setDragImage(){}
     }
+    const getData=bind(DataTransfer.prototype.getData),setData=bind(DataTransfer.prototype.setData);
     const MouseCtor=MouseEvent, EventCtor=Event;
     // The events the bindings fire are made by the original parent constructor, with a
     // prototype-less init, so that a parent the page swaps never runs.
@@ -162,11 +165,11 @@
                 if(files)for(let i=0;i<files.length;i+=4)
                     drag.files[i/4]={__proto__:null,type:files[i+1],file:null};
                 leave(el,x,y);event(el,"dragover",x,y);
-                if(effect==="none"||!el.isConnected){leave(null,x,y);return false}
+                if(effect==="none"||!connected(el)){leave(null,x,y);return false}
                 // During protected events only the MIME type is available.
                 // Construct files only once dragover has accepted the drop.
                 if(files)for(let i=0;i<files.length;i+=4){
-                    const parts={__proto__:null,[Symbol.iterator](){
+                    const parts={__proto__:null,[iterator](){
                         let done=false;
                         return {__proto__:null,next(){
                             if(done)return {__proto__:null,done:true};
@@ -180,11 +183,11 @@
         }
         if(cmd==="copy"||cmd==="cut"||cmd==="clipboardPaste"){
             const paste=cmd==="clipboardPaste",t=new DataTransfer(),s=mode(t);
-            if(paste){t.setData("text",data);s.access="read"}
+            if(paste){setData(t,"text",data);s.access="read"}
             try{
                 const ok=dispatch(el??document.body??document,make(EventCtor,ClipboardEvent,"clipboardData",
                     paste?"paste":cmd,{__proto__:null,bubbles:true,cancelable:true,clipboardData:t}));
-                if(!ok)return t.getData("text");
+                if(!ok)return getData(t,"text");
             }finally{s.access="closed";sync(t)}
             return;
         }

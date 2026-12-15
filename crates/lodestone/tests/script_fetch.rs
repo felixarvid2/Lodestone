@@ -1328,6 +1328,9 @@ fn timeline_filters_cross_origin_sizes_and_delivers_buffered_entries() {
         assert_eq!(logs, ["true true first-paint,first-contentful-paint"]);
         assert!(v.evaluate_script(r#"
           let seen=0;
+          Object.setPrototypeOf(PerformanceResourceTiming,class extends PerformanceEntry {
+              constructor(){super();console.log("unexpected parent")}
+          });
           const po=new PerformanceObserver(list=>{
             for(const e of list.getEntriesByType('resource')){
                 console.log(e.name,e.transferSize,e.responseStatus,e instanceof PerformanceResourceTiming);

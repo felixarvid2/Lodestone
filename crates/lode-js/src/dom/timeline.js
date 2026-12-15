@@ -113,7 +113,8 @@
         for(let i=0;i<k.length;i++)def(o,k[i],{__proto__:null,value:props[k[i]],writable:true,enumerable:true,configurable:true});
         return o;
     };
-    const make=(ctor,props)=>freeze(fill(new ctor(),props));
+    const create=Object.create;
+    const make=(ctor,props)=>freeze(fill(create(ctor.prototype),props));
     function record(name,initiatorType,startTime,end,size,status){
         const nav=initiatorType==="navigation", responseEnd=max(startTime,end);
         const detail=status?responseEnd:0;
@@ -122,7 +123,7 @@
             secureConnectionStart:0,requestStart:status?startTime:0,responseStart:detail,redirectStart:0,redirectEnd:0,
             nextHopProtocol:"",transferSize:size,encodedBodySize:size,decodedBodySize:size,responseStatus:status,serverTiming:freeze([])};
         if(nav){
-            const entry=fill(fill(new PerformanceNavigationTiming(),obj),
+            const entry=fill(fill(create(PerformanceNavigationTiming.prototype),obj),
                 {__proto__:null,type:"navigate",redirectCount:0,unloadEventStart:0,unloadEventEnd:0});
             for(let i=0;i<milestoneNames.length;i++){const k=milestoneNames[i];def(entry,k,{__proto__:null,enumerable:true,get(){drain();return milestones[k]}})}
             def(entry,"duration",{__proto__:null,enumerable:true,get(){return this.loadEventEnd}});

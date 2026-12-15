@@ -110,9 +110,43 @@ fn set_link_text(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsV
 
 /// Installed lazily (see `lazy.rs`): nothing else reads these names while it installs, and Rust
 /// never calls into the binding.
+/// Classify a stylesheet owner from its DOM node. JS prototype changes and
+/// shadowed attributes cannot turn a link into an inline stylesheet.
+fn owner_kind(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (id, shared) = this_element(args.first().ok_or_else(illegal)?)?;
+    let doc = shared.doc()?;
+    let Some(el) = doc.element(id) else {
+        return Err(illegal());
+    };
+    if !doc.is_html_element(id) || !doc.ancestors(id).any(|p| p == doc.root()) {
+        return Ok(0.into());
+    }
+    let kind = match el.name.as_str() {
+        "style" => 1,
+        "link"
+            if el.attr("rel").is_some_and(|rel| {
+                rel.split_ascii_whitespace()
+                    .any(|k| k.eq_ignore_ascii_case("stylesheet"))
+            }) =>
+        {
+            2
+        }
+        _ => 0,
+    };
+    Ok(kind.into())
+}
+
 pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
     source: include_str!("sheets.js"),
-    hooks: &[split, adopt, link_text, set_link_text, page_parts, property],
+    hooks: &[
+        split,
+        adopt,
+        link_text,
+        set_link_text,
+        page_parts,
+        property,
+        owner_kind,
+    ],
 };
 
 pub(super) fn install(

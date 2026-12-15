@@ -5,6 +5,7 @@
     const mapGet=Function.call.bind(Map.prototype.get),mapSet=Function.call.bind(Map.prototype.set),mapHas=Function.call.bind(Map.prototype.has),mapDelete=Function.call.bind(Map.prototype.delete);
     const weakGet=Function.call.bind(WeakMap.prototype.get),weakSet=Function.call.bind(WeakMap.prototype.set),weakHas=Function.call.bind(WeakMap.prototype.has);
     const mapValues=Function.call.bind(Map.prototype.values),mapNext=Function.call.bind(Object.getPrototypeOf(new Map().values()).next);
+    const exec=Function.call.bind(RegExp.prototype.exec);
     const getProto=Object.getPrototypeOf,setProto=Object.setPrototypeOf;
     // The unit whose factor is 1 for `type` (the canonical one), if any.
     function canonical(type){
@@ -18,9 +19,13 @@
         return false;
     }
     const def=Object.defineProperty,str=String,css=globalThis.CSS??{},token={},slots=new WeakMap(),units=new Map();
+    // Keep unit magnitudes separate from the immutable expression cost.
+    // Page code can move a value between prototypes or borrow a setter.
+    const magnitudes=new WeakMap(), costs=new WeakMap(), freeze=Object.freeze;
+    const integer=Number.isSafeInteger, isFiniteNumber=Number.isFinite, numeric=Number, MakeMap=Map;
     const fail=()=>{throw new TypeError("Invalid or incompatible CSS value")};
     const limit=()=>{throw new DOMException("Typed OM limit","QuotaExceededError")};
-    const finite=v=>{v=Number(v);if(!Number.isFinite(v))fail();return v};
+    const finite=v=>{v=numeric(v);if(!isFiniteNumber(v))fail();return v};
     for(const [type,table] of Object.entries({
         length:{px:1,in:96,cm:96/2.54,mm:96/25.4,Q:96/101.6,pt:96/72,pc:16},
         angle:{deg:1,grad:.9,turn:360,rad:180/Math.PI},
@@ -30,7 +35,7 @@
         "svw svh svi svb svmin svmax lvw lvh lvi lvb lvmin lvmax dvw dvh dvi dvb dvmin dvmax cqw cqh cqi cqb cqmin cqmax").split(" "))
         mapSet(units,unit,{type:unit,unit,factor:1});
     const spec=u=>mapGet(units,str(u).toLowerCase())??fail();
-    const num=x=>x instanceof CSSNumericValue?x:new CSSUnitValue(x,"number");
+    const num=x=>weakHas(magnitudes,x)||weakHas(costs,x)?x:new CSSUnitValue(x,"number");
     class CSSStyleValue{
         constructor(t,text){if(t!==token&&!ours(new.target))fail();weakSet(slots,this,t===token?text:undefined)}
         static parse(k,v){
@@ -54,7 +59,7 @@
         }
         toSum(...wanted){
             if(wanted.length>32)limit();
-            const groups=new Map();
+            const groups=new MakeMap();
             for(const u of wanted){const v=spec(u);if(mapHas(groups,v.type))fail();mapSet(groups,v.type,new CSSUnitValue(0,u))}
             const parts=this instanceof CSSMathSum?this.values:[this];
             for(const p of parts){
@@ -79,13 +84,14 @@
         max(...v){return new CSSMathMax(this,...v)}
     }
     class CSSUnitValue extends CSSNumericValue{
-        constructor(value,unit){super();def(this,"unit",{__proto__:null,value:spec(unit).unit});this.value=value}
-        get value(){return weakGet(slots,this)}
-        set value(v){weakSet(slots,this,finite(v))}
+        constructor(value,unit){super();def(this,"unit",{__proto__:null,value:spec(unit).unit});weakSet(magnitudes,this,finite(value))}
+        get value(){if(!weakHas(magnitudes,this))fail();return weakGet(magnitudes,this)}
+        set value(v){if(!weakHas(magnitudes,this))fail();weakSet(magnitudes,this,finite(v))}
         toString(){return str(this.value)+(this.unit==="percent"?"%":this.unit==="number"?"":this.unit)}
     }
     function evaluate(t){
-        if(t instanceof CSSUnitValue){const u=spec(t.unit);return [u.type,t.value*u.factor]}
+        if(weakHas(magnitudes,t)){const u=spec(t.unit);return [u.type,weakGet(magnitudes,t)*u.factor]}
+        if(!weakHas(costs,t))fail();
         const a=t.values.map(evaluate);
         if(t.operator==="product"){
             let type="number",out=1;
@@ -106,13 +112,19 @@
     class CSSMathValue extends CSSNumericValue{
         constructor(op,values){
             super();
-            if(!values.length)fail();
-            if(values.length>32)limit();
-            const a=values.map(num);
-            const size=1+a.reduce((n,x)=>n+(x instanceof CSSMathValue?weakGet(slots,x):1),0);
-            if(!Number.isFinite(size)||size>128)limit();
-            weakSet(slots,this,size);
-            def(this,"operator",{__proto__:null,value:op});def(this,"values",{__proto__:null,value:Object.freeze(a)});
+            const n=values.length;
+            if(!integer(n)||n<1)fail();
+            if(n>32)limit();
+            const a=[];
+            let size=1;
+            for(let i=0;i<n;i++){
+                const v=num(values[i]);
+                size+=weakGet(costs,v)??1;
+                if(size>128)limit();
+                def(a,i,{__proto__:null,value:v,enumerable:true});
+            }
+            weakSet(costs,this,size);
+            def(this,"operator",{__proto__:null,value:op});def(this,"values",{__proto__:null,value:freeze(a)});
         }
         toString(){
             const a=this.values,op=this.operator;
@@ -132,16 +144,16 @@
         get lower(){return this.values[0]}get value(){return this.values[1]}get upper(){return this.values[2]}
     }
     function parse(v){
-        const s=v.trim(), m=/^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)([a-zA-Z]*|%)$/.exec(s);
+        const s=v.trim(), m=exec(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)([a-zA-Z]*|%)$/,s);
         if(m){
             const unit=m[2]==="%"?"percent":m[2]||"number";
             if(mapHas(units,unit.toLowerCase()))return new CSSUnitValue(+m[1],unit);
         }
-        if(/^[-a-zA-Z_][\w-]*$/.test(s)&&s.length<=4096)return new CSSKeywordValue(s);
+        if(exec(/^[-a-zA-Z_][\w-]*$/,s)&&s.length<=4096)return new CSSKeywordValue(s);
         return new CSSStyleValue(token,s);
     }
     function typed(k,v){
-        if(k.startsWith("--")||/var\(/i.test(v))return new CSSUnparsedValue([v]);
+        if(k.startsWith("--")||exec(/var\(/i,v))return new CSSUnparsedValue([v]);
         if(k==="transform"&&v.trim()!=="none"){
             try{
                 const parts=v.match(/[a-z][\w-]*\([^()]*\)/gi);
@@ -151,12 +163,12 @@
                 }
             }catch(e){if(e.name==="QuotaExceededError")throw e}
         }
-        if(/^\s*(url|(?:repeating-)?(?:linear|radial|conic)-gradient|image-set)\(/i.test(v))return new CSSImageValue(v);
+        if(exec(/^\s*(url|(?:repeating-)?(?:linear|radial|conic)-gradient|image-set)\(/i,v))return new CSSImageValue(v);
         return parse(v);
     }
     function many(k,v){
         if(!v)return [];
-        if(!v.includes(",")||/["'()]/.test(v)||k.startsWith("--"))return [typed(k,v)];
+        if(!v.includes(",")||exec(/["'()]/,v)||k.startsWith("--"))return [typed(k,v)];
         const parts=v.split(",",257);if(parts.length>256)limit();return parts.map(parse);
     }
     const decl=new WeakMap(),inline=new WeakMap(),computed=new WeakMap(),getComputed=getComputedStyle;

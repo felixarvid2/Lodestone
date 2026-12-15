@@ -2,6 +2,7 @@
 (function(snapshot){
     "use strict";
     const def=Object.defineProperty,str=String, queue=globalThis.queueMicrotask??(f=>Promise.resolve().then(f)),doc=document;
+    const exec=Function.call.bind(RegExp.prototype.exec), starts=Function.call.bind(String.prototype.startsWith);
     const write=Function.call.bind(Object.getOwnPropertyDescriptor(Document.prototype,"cookie").set);
     // The snapshot, the last list kept for change events and the lists built from them are
     // internal: read and written by index, never handed to a method the page can replace.
@@ -59,13 +60,13 @@
     function change(o,remove){
         list();
         const name=str(o.name),value=remove?"":str(o.value),path=str(o.path??"/");
-        if(o.name===undefined||(!remove&&o.value===undefined)||!name||/[\0-\x20\x7f;=]/.test(name)||
-           /[\0-\x1f\x7f;]/.test(value)||!path.startsWith("/")||/[\0-\x1f\x7f;]/.test(path)||o.partitioned)
+        if(o.name===undefined||(!remove&&o.value===undefined)||!name||exec(/[\0-\x20\x7f;=]/,name)||
+           exec(/[\0-\x1f\x7f;]/,value)||!starts(path,"/")||exec(/[\0-\x1f\x7f;]/,path)||o.partitioned)
             throw new TypeError("Invalid cookie");
         let text=name+"="+value+"; Path="+path;
         if(o.domain!=null){
             const domain=str(o.domain);
-            if(!/^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*$/.test(domain))throw new TypeError("Invalid domain");
+            if(!exec(/^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*$/,domain))throw new TypeError("Invalid domain");
             text+="; Domain="+domain;
         }
         const sameSite=str(o.sameSite??"strict").toLowerCase();
