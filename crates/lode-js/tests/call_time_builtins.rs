@@ -249,6 +249,13 @@ const EXERCISE: &str = r#"(() => {
         for (let i = 0; i < at.length; i++) keep(at[i]);
         return J(r, it, coll.item(1).textContent, coll.length);
     });
+    run("transfer records", () => {
+        const d=keep(new DataTransfer());
+        keep(d.items);d.setData("text","one");keep(d.items[0]);d.setData("text","two");keep(d.items[0]);
+        const msg=d.getData("text");
+        d.clearData();
+        return J(msg,d.items.length);
+    });
     run("private maps", () => {
         const t = (f) => { try { return f(); } catch (e) { return "threw " + e.name; } };
         const pattern = keep(new URLPattern({ pathname: "/a/:id" }));

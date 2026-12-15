@@ -930,12 +930,19 @@ Send InputEvent::Paste for an explicit paste, or Text immediately after Ctrl/Met
 and paste use string DataTransfer items. CopyRequested remains the host output. Within the page
 a primary pointer drag starts at four CSS pixels. Cancel dragover to accept a drop. Only dragstart
 can set the strings and only drop can read them after that. setDragImage is accepted without
-painting. Files and drags between applications, pages or frames are unsupported.
+painting. View::drop_external delivers only host-supplied text and file bytes.
+It requires a target in the current page that accepts dragover. Protected items
+do not expose file contents. No cross-frame drags or OS data access are implicit.
 
 Set View::set_permission_handler before loading to handle WebPermission events synchronously.
 Check the supplied origin and WebRequest and return WebDecision. The same request appears in
 the event queue. Without a handler, permission queries return denied and clipboard promises reject.
-Clipboard access is plain text. A read needs an explicit Text reply. Fullscreen needs Grant,
+A clipboard read needs an explicit Text or ClipboardPng reply. Writes use
+WriteClipboard or WriteClipboardPng with one preferred representation. User
+activation is single-use, local to the context and expires after five seconds.
+execCommand copy uses the same host grant. Print uses the dialog budget and
+host event. Print queries match during beforeprint and afterprint. The window
+continues to render the screen stylesheet. Fullscreen needs Grant,
 uses the top layer and exits on Escape or exitFullscreen. A second top layer prevents entry.
 The host manages the OS window. PermissionStatus is a snapshot.
 

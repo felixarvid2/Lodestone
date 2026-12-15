@@ -2362,9 +2362,8 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
 - [ ] (claude session) Carry the verified Timing-Allow-Origin result, including redirects,
   through all subresource loaders. Keep detailed cross-origin timings and sizes zero until
   every hop is accounted for. Provide the missing phase timestamps and byte counts.
-- [ ] (claude session) Define the lifetime, consumption and propagation of transient user
-  activation across native input dispatches and frame contexts. Clipboard writes and
-  fullscreen currently require both a live trusted input dispatch and a host grant.
+- [ ] (claude session) Define propagation of transient user activation across frame contexts.
+  Part 26 limits a gesture to its own context and consumes it once. Host grants still apply.
 - [x] (claude session) (tag: js-core) Wire `lode-js` into `lodestone` behind an opt-in `ViewConfig` flag (off by
   default): decide how the View shares its document with a script context (the
   `Rc<RefCell<Document>>` question in JS_GATE.md), run a script thread with a large explicit stack,

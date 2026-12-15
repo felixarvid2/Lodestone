@@ -1691,11 +1691,17 @@ invalid patterns are ignored. Validation shares the existing bounded control sca
 
 ### Editing, data transfer and host permissions
 
-Clipboard writes and fullscreen requests require an unconsumed dispatch of trusted primary
-input or a non-shortcut key press in the same context and a host grant. This activation is
-limited to the native dispatch, with no grace period or sharing across frames. Synthetic events
-cannot grant it. Opaque contexts cannot call the handler. Every embedding iframe must have
-allowfullscreen. Requests are capped at 128 per document and clipboard strings at 64 KiB.
+Clipboard writes, sharing and fullscreen require a host grant and an unconsumed
+primary pointer press or non-shortcut key press in the same context. The JS binding
+expires transient activation after five seconds of monotonic time. Compatibility
+mouse and click events do not renew it. Synthetic events cannot grant it. No token
+crosses frames. Opaque contexts cannot call the handler. Every embedding iframe
+must have allowfullscreen. Requests are capped at 128 per document and clipboard
+strings at 64 KiB. Clipboard writes accept one item with up to two representations.
+PNG bytes take precedence and are limited to 1 MiB. The binding checks the PNG
+signature only. Hosts must treat the bytes as untrusted. External drops take up
+to 512 KiB of UTF-8 and 32 host files totalling at most 1 MiB. File names and MIME
+types have the same 255-byte limits and path checks as file selection.
 A drag store has at most 64 items and 524288 UTF-16 code units. Earlier event facades close
 after dispatch. Editor traversal stops at 8192 nodes and a single insertion at 65536 code units.
 

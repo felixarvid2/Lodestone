@@ -11,13 +11,17 @@
     const effects=["none","copy","link","move"];
     const allowed=["none","copy","link","move","copyLink","copyMove","linkMove","all","uninitialized"];
     const permits=(s,k)=>s==="all"||s==="uninitialized"||s.toLowerCase().includes(k);
-    const empty=()=>({entries:[],allowed:"uninitialized"});
+    const bare=Object.setPrototypeOf,freeze=Object.freeze,includes=bind(Array.prototype.includes),FileCtor=File;
+    const empty=()=>({__proto__:null,entries:bare([],null),files:bare([],null),allowed:"uninitialized"});
     class DataTransferItem{
-        constructor(t,k){put(this,"kind","string");put(this,"type",k);set(slots,this,{t,k})}
-        getAsFile(){return null}
+        constructor(t,k,index=-1){put(this,"kind",index<0?"string":"file");put(this,"type",k);set(slots,this,{__proto__:null,t,k,index})}
+        getAsFile(){
+            const h=mode(this),s=mode(h.t);
+            return h.index>=0&&s.access==="read"?s.store.files[h.index]??null:null;
+        }
         getAsString(cb){
             const {t,k}=mode(this),s=mode(t);
-            if(!cb||!s||s.access==="protected"||s.access==="closed")return;
+            if(mode(this).index>=0||!cb||!s||s.access==="protected"||s.access==="closed")return;
             const v=t.getData(k);
             queueMicrotask(()=>cb(v));
         }
@@ -27,6 +31,7 @@
         for(let i=0;i<list.length;i++)delete list[i];
         let count=0;
         if(access!=="closed")for(let i=0;i<store.entries.length;i++)put(list,count++,new DataTransferItem(t,store.entries[i].type));
+        if(access!=="closed")for(let i=0;i<store.files.length;i++)put(list,count++,new DataTransferItem(t,store.files[i].type,i));
         put(list,"length",count);
     }
     class DataTransferItemList{
@@ -49,49 +54,60 @@
     class DataTransfer{
         constructor(){
             const list=new DataTransferItemList(this);
-            set(slots,this,{list,store:empty(),access:"write",effect:"none"});
+            set(slots,this,{__proto__:null,list,store:empty(),access:"write",effect:"none"});
         }
         get items(){return mode(this).list}
-        get files(){return []}
+        get files(){
+            const s=mode(this),out=[];
+            if(s.access==="read")for(let i=0;i<s.store.files.length;i++)put(out,i,s.store.files[i]);
+            return freeze(out);
+        }
         get types(){
             const s=mode(this);const types=[];
             if(s.access!=="closed")for(let i=0;i<s.store.entries.length;i++)put(types,i,s.store.entries[i].type);
-            return Object.freeze(types);
+            if(s.access!=="closed"&&s.store.files.length)put(types,types.length,"Files");
+            return freeze(types);
         }
         getData(k){
             k=mime(k);
             const s=mode(this);
             if(s.access!=="write"&&s.access!=="read")return "";
-            return s.store.entries.find(e=>e.type===k)?.value??"";
+            const a=s.store.entries;
+            for(let i=0;i<a.length;i++)if(a[i].type===k)return a[i].value;
+            return "";
         }
         setData(k,v){
             k=mime(k);v=str(v);
             const s=mode(this);if(s.access!=="write")return;
-            const a=s.store.entries,i=a.findIndex(e=>e.type===k);
-            if((i<0&&a.length>=64)||k.length>256||a.reduce((n,e,j)=>n+(i===j?0:e.value.length),v.length)>524288)
+            const a=s.store.entries;
+            let i=-1,total=v.length;
+            for(let j=0;j<a.length;j++)if(a[j].type===k)i=j;else total+=a[j].value.length;
+            if((i<0&&a.length>=64)||k.length>256||total>524288)
                 throw new E("Transfer limit","QuotaExceededError");
-            a[i<0?a.length:i]={type:k,value:v};sync(this);
+            a[i<0?a.length:i]={__proto__:null,type:k,value:v};sync(this);
         }
         clearData(k){
             const s=mode(this);if(s.access!=="write")return;
             k=k===undefined?undefined:mime(k);
-            s.store.entries=k===undefined?[]:s.store.entries.filter(e=>e.type!==k);sync(this);
+            const a=s.store.entries,b=bare([],null);
+            if(k!==undefined)for(let i=0;i<a.length;i++)if(a[i].type!==k)b[b.length]=a[i];
+            s.store.entries=b;sync(this);
         }
         get effectAllowed(){return mode(this).store.allowed}
-        set effectAllowed(v){const s=mode(this);if(s.access==="write"&&allowed.includes(v))s.store.allowed=v}
+        set effectAllowed(v){const s=mode(this);if(s.access==="write"&&includes(allowed,v))s.store.allowed=v}
         get dropEffect(){return mode(this).effect}
-        set dropEffect(v){if(effects.includes(v))mode(this).effect=v}
+        set dropEffect(v){if(includes(effects,v))mode(this).effect=v}
         setDragImage(){}
     }
     class DragEvent extends MouseEvent{
         constructor(type,init={}){
-            super(type,init);Object.setPrototypeOf(this,new.target.prototype);
+            super(type,init);bare(this,new.target.prototype);
             put(this,"dataTransfer",init.dataTransfer??null);
         }
     }
     class ClipboardEvent extends Event{
         constructor(type,init={}){
-            super(type,init);Object.setPrototypeOf(this,new.target.prototype);
+            super(type,init);bare(this,new.target.prototype);
             put(this,"clipboardData",init.clipboardData??null);
         }
     }
@@ -106,8 +122,9 @@
     function event(el,name,x,y,other){
         const t=new DataTransfer(),s=mode(t);
         s.store=drag;s.access=name==="dragstart"?"write":name==="drop"?"read":"protected";
-        s.effect=name==="dragover"||name==="dragenter"?
-            effects.slice(1).find(k=>permits(drag.allowed,k))??"none":effect;
+        if(name==="dragover"||name==="dragenter"){
+            for(let i=1;i<effects.length;i++)if(permits(drag.allowed,effects[i])){s.effect=effects[i];break}
+        }else s.effect=effect;
         sync(t);
         try{
             const ok=dispatch(el,new DragEvent(name,{bubbles:true,cancelable:name!=="dragend"&&name!=="dragleave",
@@ -122,7 +139,19 @@
         if(over)event(over,"dragleave",x,y,el);
         over=el;effect="none";
     }
-    return function(cmd,el,n,data,x,y){
+    return function(cmd,el,n,data,x,y,files){
+        if(cmd==="externalDrop"){
+            if(drag||!el)return false;
+            drag=empty();drag.allowed="copy";effect="none";over=null;
+            try{
+                if(data)drag.entries[0]={__proto__:null,type:"text/plain",value:data};
+                if(files)for(let i=0;i<files.length;i+=4)
+                    drag.files[i/4]=new FileCtor([files[i+3]],files[i],{__proto__:null,type:files[i+1],lastModified:files[i+2]});
+                leave(el,x,y);event(el,"dragover",x,y);
+                if(effect==="none"||!el.isConnected){leave(null,x,y);return false}
+                event(el,"drop",x,y);return true;
+            }finally{drag=null;over=null;effect="none"}
+        }
         if(cmd==="copy"||cmd==="cut"||cmd==="clipboardPaste"){
             const paste=cmd==="clipboardPaste",t=new DataTransfer(),s=mode(t);
             if(paste){t.setData("text",data);s.access="read"}

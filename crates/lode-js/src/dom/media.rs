@@ -18,6 +18,7 @@ const MAX_LISTS: usize = 256;
 
 pub(super) struct Query {
     condition: MediaCondition,
+    print: MediaCondition,
     order: u64,
     last: Cell<bool>,
 }
@@ -59,6 +60,7 @@ fn init(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     data.media
         .set(Query {
             condition,
+            print: MediaCondition::parse_print(&text),
             order,
             last,
         })
@@ -75,7 +77,12 @@ fn matches(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
         .downcast_ref::<EventTargetData>()
         .ok_or_else(illegal)?;
     let query = data.media.get().ok_or_else(illegal)?;
-    Ok(query.condition.matches(state(ctx)?.current.get()).into())
+    let q = if super::dialogs::printing(ctx) {
+        &query.print
+    } else {
+        &query.condition
+    };
+    Ok(q.matches(state(ctx)?.current.get()).into())
 }
 
 fn listening(shared: &super::Shared, object: &JsObject) -> bool {
