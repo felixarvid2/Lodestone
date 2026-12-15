@@ -1904,10 +1904,11 @@ on the documents that scripts can create and modify.
   an internal object: shims call originals captured before any page script and loop by index over
   prototype-less internal arrays and records (`tests/call_time_builtins.rs`). The
   `adoptedStyleSheets` array applies its quota, checks and sync to `defineProperty`, `delete` and
-  `length` writes as to assignments. Not covered: `canvas.js` still calls page-replaceable `Array`
-  methods on its internal path, stack and gradient arrays, and shims still call such built-ins on
-  objects the page already holds (see [design/JS_GATE.md](design/JS_GATE.md) for the stricter rules
-  of a lazy install).
+  `length` writes as to assignments, and the canvas option lists and the payload handed to the
+  painter (serialized with `JSON.stringify`, which reads `toJSON`) are out of reach too. Not
+  covered: shims still call such built-ins on objects the page already holds and on temporary
+  values that carry no binding state (strings, fresh regular expressions); see
+  [design/JS_GATE.md](design/JS_GATE.md) for the stricter rules of a lazy install.
 
 ### Scripting in `lodestone` (`lodestone::script`, `lode-html` script hook, D16)
 

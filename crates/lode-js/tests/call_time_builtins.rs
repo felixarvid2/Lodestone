@@ -22,7 +22,8 @@ fn on_big_stack<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) ->
 fn context() -> (JsContext, Rc<RefCell<Document>>) {
     let d = lode_html::parse_document(
         "<!doctype html><style>p { color: red } @media screen { b { color: blue } }</style>\
-         <body><p id=p class='a b' data-x=1 title=t>x</p><ul><li>1<li>2</ul>",
+         <body><p id=p class='a b' data-x=1 title=t>x</p><ul><li>1<li>2</ul>\
+         <canvas width=4 height=3></canvas>",
     )
     .document;
     let doc = Rc::new(RefCell::new(d));
@@ -104,6 +105,8 @@ const PATCH: &str = r#"(() => {
                 define(this, k, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true });
             } });
     }
+    for (const p of [Object.prototype, Array.prototype])
+        define(p, "toJSON", { __proto__: null, configurable: true, get() { note("toJSON get", this); } });
     define(Object.prototype, Symbol.toStringTag, { __proto__: null, configurable: true,
         get() { note("Object.prototype[Symbol.toStringTag] get", this); } });
     const ctor = CSSStyleDeclaration;
@@ -259,6 +262,34 @@ const EXERCISE: &str = r#"(() => {
             t(() => keep(CSS.px(5)).value), t(() => keep(CSSStyleValue.parse("width", "5px")).value),
             t(() => typeof indexedDB));
     });
+    run("canvas", () => {
+        const canvas = keep(document.querySelector("canvas")), ctx = keep(canvas.getContext("2d"));
+        ctx.lineCap = "round"; ctx.lineCap = "bogus"; ctx.lineWidth = 2; ctx.fillStyle = "red";
+        ctx.save(); ctx.translate(1, 1); ctx.scale(2, 1); ctx.rotate(0.5); ctx.restore();
+        ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(3, 0); ctx.arc(2, 1, 1, 0, 3); ctx.arcTo(0, 0, 1, 2, 1);
+        ctx.quadraticCurveTo(1, 1, 2, 2); ctx.bezierCurveTo(1, 1, 2, 2, 3, 1); ctx.rect(0, 0, 2, 2);
+        ctx.roundRect(0, 0, 3, 2, keep([1, 0.5])); ctx.ellipse(2, 1, 1, 0.5, 0, 0, 6); ctx.closePath();
+        ctx.fill(); ctx.stroke(); ctx.clip();
+        ctx.setLineDash(keep([1, 2, 3]));
+        const dash = keep(ctx.getLineDash());
+        const g = keep(ctx.createLinearGradient(0, 0, 4, 0));
+        g.addColorStop(1, "blue"); g.addColorStop(0, "red"); g.addColorStop(0.5, "green");
+        ctx.fillStyle = g; ctx.fillRect(0, 0, 4, 3); ctx.strokeRect(0, 0, 2, 2); ctx.clearRect(0, 0, 1, 1);
+        ctx.setTransform(1, 0, 0, 1, 1, 0); ctx.transform(2, 0, 0, 2, 0, 0);
+        const m = keep(ctx.getTransform()); ctx.resetTransform();
+        ctx.font = "12px serif"; ctx.fillText("hi", 0, 2);
+        const w = keep(ctx.measureText("hi")).width;
+        const path = keep(new Path2D("M0 0 L2 0 L2 2 Z")), more = keep(new Path2D());
+        more.addPath(path, { a: 1, b: 0, c: 0, d: 1, e: 1, f: 0 }); more.rect(0, 0, 1, 1);
+        ctx.fill(more); ctx.stroke(path);
+        const inside = ctx.isPointInPath(path, 1, 0.5), stroked = ctx.isPointInStroke(1, 1);
+        ctx.drawImage(canvas, 0, 0); ctx.drawImage(canvas, 0, 0, 2, 2);
+        const data = keep(ctx.getImageData(0, 0, 2, 1)); keep(data.data); ctx.putImageData(data, 1, 1);
+        let ds = "";
+        for (let i = 0; i < dash.length; i++) ds += dash[i] + " ";
+        return J(ctx.lineCap, ctx.lineWidth, ds, m.a, m.e, typeof w, inside, stroked, data.width,
+            ctx.fillStyle === g, canvas.toDataURL().slice(0, 22));
+    });
     globalThis.mine = mine;
     return out;
 })()"#;
@@ -376,7 +407,6 @@ fn adopted_style_sheets_check_and_sync_every_write() {
     });
 }
 
-
 /// A collection method never reads a property of its receiver to find the collection (a page
 /// `Proxy` passed as `this` would learn the key and could then read the object behind any
 /// collection), and a page accessor on a collection prototype gets the public collection.
@@ -417,3 +447,25 @@ fn collections_hand_out_neither_their_key_nor_their_target() {
     });
 }
 
+/// A page that makes `Array.prototype.includes` (or any other method) answer `true` does not get
+/// a value past the canvas option lists.
+#[test]
+fn canvas_option_lists_do_not_ask_page_methods() {
+    on_big_stack(|| {
+        let (mut c, _) = context();
+        let got = text(
+            &mut c,
+            r#"(() => {
+                Array.prototype.includes = () => true;
+                Array.prototype.some = () => true; Array.prototype.every = () => true;
+                const ctx = document.querySelector("canvas").getContext("2d");
+                ctx.lineCap = "bogus"; ctx.textAlign = "nowhere"; ctx.globalCompositeOperation = "xor";
+                ctx.setTransform(NaN, 0, 0, 1, 0, 0);
+                let threw = "no";
+                try { ctx.createPattern(ctx.canvas, "sideways"); } catch (e) { threw = e.name; }
+                return [ctx.lineCap, ctx.textAlign, ctx.globalCompositeOperation, ctx.getTransform().a, threw].join();
+            })()"#,
+        );
+        assert_eq!(got, "butt,start,source-over,1,SyntaxError");
+    });
+}

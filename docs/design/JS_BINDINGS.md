@@ -220,14 +220,16 @@ them:
   accessor on `Array.prototype` is never reached; an `ownKeys` trap returns such an array;
 - state records have no prototype (`{__proto__: null, ...}`), so that an accessor on
   `Object.prototype` neither sees the record nor supplies a missing field;
+- whatever goes to `JSON.stringify` (the canvas painter's payload) has no prototype, records and
+  arrays alike, since it reads `toJSON` of every object;
 - a function bound to an internal object, or called with it as `this`, is one of the shim's own
   (a member list decides which names are served from the target; the rest are read with the public
   receiver, as `sheets.js` does for a rule's style).
 
 Built-ins called on objects the page already has (an element, the public proxy, a page argument)
 need none of this. `crates/lode-js/tests/call_time_builtins.rs` replaces these built-ins with
-recording wrappers, uses the CSSOM, `classList`, `dataset`, `attributes`, inline style and
-collections, and checks that every object a page function received is one the page could reach,
+recording wrappers, uses the CSSOM, canvas, `classList`, `dataset`, `attributes`, inline style,
+collections, URLPattern, fonts, Typed OM and validation, and checks that every object a page function received is one the page could reach,
 and that the results are those of an unpatched context; extend it when adding a shim with
 internal state. `crates/lode-js/tests/inherited_traps.rs`
 puts recording trap functions and descriptor-key accessors on `Object.prototype` and exercises each

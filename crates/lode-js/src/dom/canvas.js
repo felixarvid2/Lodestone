@@ -3,7 +3,11 @@
 // Installed lazily (lazy.rs): until the function returns, read built-ins only
 // from the primordials record `P`, define on shared objects only through
 // `expose`, use descriptors without prototype and index own elements instead
-// of iterating.
+// of iterating. At call time, internal state (path commands, the drawing state
+// and its stack, gradient stops, option lists, the payload handed to `paint`)
+// lives in records and arrays without prototype that are changed by index, so
+// that no page-replaced Array method, iterator, index accessor or `toJSON` sees
+// them (see JS_BINDINGS.md).
 (function(P,expose,meta,valid,paint,pixels,svgPath,bitmap){
     "use strict";
     const def=P.defineProperty, stringify=P.stringify;
@@ -15,9 +19,14 @@
     const parse=P.parse,blobBuffer=P.blobArrayBuffer;
     // Call time only: the fallback (a context without an event loop) reads `Promise` then.
     const queue=P.queueMicrotask??(f=>Promise.resolve().then(f));
-    function matrix(t={}){
-        const m=[t.a??t.m11??1,t.b??t.m12??0,t.c??t.m21??0,t.d??t.m22??1,t.e??t.m41??0,t.f??t.m42??0].map(Number);
-        if(!m.every(finite))throw new T("Invalid matrix");return m;
+    const bare=a=>P.setPrototypeOf(a,null), fresh=()=>bare([]), push=(a,v)=>{a[a.length]=v;};
+    const allFinite=a=>{for(let i=0;i<a.length;i++)if(!finite(a[i]))return false;return true;};
+    const oneOf=(v,a)=>{for(let i=0;i<a.length;i++)if(a[i]===v)return true;return false;};
+    const NONE=P.freeze({__proto__:null});
+    function matrix(t=NONE){
+        const m=bare([Number(t.a??t.m11??1),Number(t.b??t.m12??0),Number(t.c??t.m21??0),Number(t.d??t.m22??1),
+            Number(t.e??t.m41??0),Number(t.f??t.m42??0)]);
+        if(!allFinite(m))throw new T("Invalid matrix");return m;
     }
     function source(o){return get(bitmaps,o)?.[0]??o}
     class ImageBitmap{
@@ -30,30 +39,40 @@
     }
     async function createImageBitmap(o,...args){
         if(args.length>5||args.length===2||args.length===3)throw new T("Invalid crop");
-        const crop=args.length>=4,options=args[crop?4:0]??{};
+        const crop=args.length>=4,options=(args.length>(crop?4:0)?args[crop?4:0]:undefined)??NONE;
         const w=options.resizeWidth??0,h=options.resizeHeight??0;
         if(options.resizeWidth!==undefined&&!(w>0)||options.resizeHeight!==undefined&&!(h>0))
             throw new RangeError("Empty bitmap");
-        const more=[crop,...(crop?args.slice(0,4).map(Number):[0,0,0,0]),+w,+h];
+        const call=(...head)=>{
+            const a=bare(head);
+            push(a,crop);
+            for(let i=0;i<4;i++)push(a,crop?Number(args[i]):0);
+            push(a,+w);push(a,+h);
+            return P.reflectApply(bitmap,undefined,a);
+        };
         let r;
-        if(o instanceof ImageData)r=bitmap("pixels",o.data,o.width,o.height,...more);
-        else if(o instanceof BlobCtor)r=bitmap("blob",await blobBuffer(o),o.type,null,...more);
-        else r=bitmap("image",source(o),null,null,...more);
+        if(o instanceof ImageData)r=call("pixels",o.data,o.width,o.height);
+        else if(o instanceof BlobCtor)r=call("blob",await blobBuffer(o),o.type,null);
+        else r=call("image",source(o),null,null);
         return new ImageBitmap(key,r);
     }
     class CanvasPattern{
         constructor(t,src,repeat){
             if(t!==key)throw new T("Illegal constructor");
-            set(patterns,this,{src,repeat,matrix:matrix()});
+            set(patterns,this,{__proto__:null,src,repeat,matrix:matrix()});
         }
         setTransform(t){get(patterns,this).matrix=matrix(t)}
     }
-    function mapped(list,m){
-        return list.map(([op,...coords])=>{
-            const v=[op];
-            for(let i=0;i<coords.length;i+=2)v.push(...point(m,coords[i],coords[i+1]));
-            return v;
-        });
+    // The commands of `path` with their points transformed by `m`.
+    function mapped(path,m){
+        const out=fresh();
+        for(let i=0;i<path.length;i++){
+            const c=path[i],v=fresh();
+            push(v,c[0]);
+            for(let j=1;j<c.length;j+=2){const q=point(m,c[j],c[j+1]);push(v,q[0]);push(v,q[1]);}
+            push(out,v);
+        }
+        return out;
     }
     function geometry(s,path){
         if(!get(paths,path))return s.path;
@@ -61,22 +80,28 @@
     }
     class Path2D{
         constructor(input){
-            const s={path:[],d:defaults()};set(paths,this,s);
+            const s={__proto__:null,path:fresh(),d:defaults()};set(paths,this,s);
             if(get(paths,input))this.addPath(input);
-            else if(input!==undefined&&str(input).trim())for(const [op,...coords] of parse(svgPath(str(input))))add(s,op,...coords);
+            else if(input!==undefined&&str(input).trim()){
+                const cmds=parse(svgPath(str(input)));
+                for(let i=0;i<cmds.length;i++)addList(s,cmds[i][0],cmds[i],1);
+            }
         }
         addPath(p,t){
             const s=get(paths,this),from=get(paths,p);
             if(!from)throw new T("Expected Path2D");
             if(from.path.length+s.path.length>8192)quota();
-            for(const [op,...coords] of mapped(from.path,matrix(t)))add(s,op,...coords);
+            const cmds=mapped(from.path,matrix(t));
+            for(let i=0;i<cmds.length;i++)addList(s,cmds[i][0],cmds[i],1);
         }
     }
     function hit(s,op,args){
-        const p=get(paths,args[0])?args.shift():null;
-        const x=+args[0],y=+args[1];
+        const skip=args.length&&get(paths,args[0])?1:0, p=skip?args[0]:null;
+        const x=+(args.length>skip?args[skip]:undefined),y=+(args.length>skip+1?args[skip+1]:undefined);
         if(!finite(x)||!finite(y))return false;
-        return draw(s,op,geometry(s,p),args[2]??"nonzero",{hit:[x,y]});
+        // `args` is the caller's rest array: read only its own elements.
+        const rule=args.length>skip+2?args[skip+2]:undefined;
+        return draw(s,op,geometry(s,p),rule??"nonzero",{__proto__:null,hit:bare([x,y])});
     }
     function fail(name){throw new E(name,name)}
     const quota=()=>fail("QuotaExceededError");
@@ -96,21 +121,21 @@
         }
     }
     function defaults(){
-        return {fillStyle:"#000000",strokeStyle:"#000000",lineWidth:1,lineCap:"butt",lineJoin:"miter",miterLimit:10,
-            lineDashOffset:0,dash:[],globalAlpha:1,globalCompositeOperation:"source-over",font:"10px sans-serif",
-            textAlign:"start",textBaseline:"alphabetic",matrix:[1,0,0,1,0,0],clips:[]};
+        return {__proto__:null,fillStyle:"#000000",strokeStyle:"#000000",lineWidth:1,lineCap:"butt",lineJoin:"miter",
+            miterLimit:10,lineDashOffset:0,dash:fresh(),globalAlpha:1,globalCompositeOperation:"source-over",
+            font:"10px sans-serif",textAlign:"start",textBaseline:"alphabetic",matrix:bare([1,0,0,1,0,0]),clips:fresh()};
     }
     function state(o){
         if(get(paths,o))return get(paths,o);
         const s=get(states,o);if(!s)throw new T("Illegal invocation");
         const epoch=meta(s.el)[2];
-        if(epoch!==s.epoch){s.epoch=epoch;s.d=defaults();s.stack=[];s.path=[];s.at=s.first=null}
+        if(epoch!==s.epoch){s.epoch=epoch;s.d=defaults();s.stack=fresh();s.path=fresh();s.at=s.first=null}
         return s;
     }
     class CanvasGradient{
         constructor(k,args,matrix){
             if(k!==key)throw new T("Illegal constructor");
-            set(gradients,this,{args,matrix,stops:[]});
+            set(gradients,this,{__proto__:null,args,matrix,stops:fresh()});
         }
         addColorStop(n,value){
             n=+n;value=str(value);
@@ -118,24 +143,30 @@
             if(!valid(value))fail("SyntaxError");
             const stops=get(gradients,this).stops;
             if(stops.length>=256)quota();
-            stops.push([n,value]);stops.sort((a,b)=>a[0]-b[0]);
+            // In offset order; a stop goes after those with the same offset.
+            let i=stops.length;
+            while(i>0&&stops[i-1][0]>n){stops[i]=stops[i-1];i--;}
+            stops[i]=bare([n,value]);
         }
     }
-    function point(m,x,y){return [m[0]*x+m[2]*y+m[4],m[1]*x+m[3]*y+m[5]]}
-    function add(s,op,...p){
+    function point(m,x,y){return bare([m[0]*x+m[2]*y+m[4],m[1]*x+m[3]*y+m[5]])}
+    function add(s,op,...p){addList(s,op,p,0)}
+    // Adds command `op` with the coordinates p[from], p[from + 1], ...
+    function addList(s,op,p,from){
         if(s.path.length>=8192)quota();
-        if(!p.every(finite))return;
-        const cmd=[op];for(let i=0;i<p.length;i+=2)cmd.push(...point(s.d.matrix,p[i],p[i+1]));
-        s.path.push(cmd);
+        for(let i=from;i<p.length;i++)if(!finite(p[i]))return;
+        const cmd=fresh();push(cmd,op);
+        for(let i=from;i<p.length;i+=2){const q=point(s.d.matrix,p[i],p[i+1]);push(cmd,q[0]);push(cmd,q[1]);}
+        push(s.path,cmd);
         if(op===4)s.at=s.first;
-        else {s.at=p.slice(-2);if(!op)s.first=s.at}
+        else {s.at=bare([p[p.length-2],p[p.length-1]]);if(!op)s.first=s.at}
     }
     function rect(s,x,y,w,h){
         add(s,0,x,y);add(s,1,x+w,y);add(s,1,x+w,y+h);add(s,1,x,y+h);add(s,4);
     }
     function ellipse(s,x,y,rx,ry,angle,start,end,ccw){
         if(rx<0||ry<0)fail("IndexSizeError");
-        if(![x,y,rx,ry,angle,start,end].every(finite))return;
+        if(!(finite(x)&&finite(y)&&finite(rx)&&finite(ry)&&finite(angle)&&finite(start)&&finite(end)))return;
         const tau=2*pi, c=Math.cos(angle),sn=Math.sin(angle);
         let delta=end-start;
         if(ccw)delta=delta<=-tau?-tau:delta>0?(delta%tau-tau)%tau:delta;
@@ -146,37 +177,39 @@
             add(s,s.at?1:0,x+c*a-sn*b,y+sn*a+c*b);
         }
     }
-    function draw(s,op,path,rule,more={},source){
+    // The payload and everything in it have no prototype: `stringify` reads `toJSON` of each object.
+    function draw(s,op,path,rule,more=undefined,source=undefined){
+        if(more===undefined)more={__proto__:null};
         const d=s.d,style=op==="stroke"?d.strokeStyle:d.fillStyle;
         const pattern=(op==="fill"||op==="stroke")&&!more.hit?get(patterns,style):null;
         if(pattern){source=pattern.src;more.pattern=pattern.matrix;more.repeat=pattern.repeat}
-        return paint(s.el,stringify({op,path,rule,style:pattern?null:get(gradients,style)??style,matrix:d.matrix,clips:d.clips,
+        return paint(s.el,stringify({__proto__:null,op,path,rule,style:pattern?null:get(gradients,style)??style,matrix:d.matrix,clips:d.clips,
             lineWidth:d.lineWidth,lineDashOffset:d.lineDashOffset,dash:d.dash,lineCap:d.lineCap,lineJoin:d.lineJoin,
             miterLimit:d.miterLimit,alpha:d.globalAlpha,...more}),source);
     }
     function rectangle(o,op,x,y,w,h){
-        const s=state(o),temp={d:s.d,path:[]};
+        const s=state(o),temp={__proto__:null,d:s.d,path:fresh()};
         rect(temp,+x,+y,+w,+h);draw(s,op,temp.path);
     }
     function text(s,value,x,y,op){
         const d=s.d,font=d.font,match=font.match(/([\d.]+)px\s+(.+)/i);
-        const info={text:str(value),size:match?+match[1]:10,family:match?match[2].replace(/['"]/g,""):"sans-serif",
+        const info={__proto__:null,text:str(value),size:match?+match[1]:10,family:match?match[2].replace(/['"]/g,""):"sans-serif",
             bold:/bold|[6-9]00/.test(font),italic:/italic|oblique/.test(font)};
-        const width=paint(s.el,stringify({...info,op:"measure"}));
+        const width=paint(s.el,stringify({__proto__:null,...info,op:"measure"}));
         if(op==="measure")return {width};
         if(d.textAlign==="center")x-=width/2;
         if(d.textAlign==="right"||d.textAlign==="end")x-=width;
         if(d.textBaseline==="top")y+=info.size*.8;
         if(d.textBaseline==="middle")y+=info.size*.3;
         if(d.textBaseline==="bottom")y-=info.size*.2;
-        draw(s,op,[],null,{...info,x,y});
+        draw(s,op,fresh(),null,{__proto__:null,...info,x,y});
     }
     class CanvasRenderingContext2D{
-        constructor(k,el){if(k!==key)throw new T("Illegal constructor");set(states,this,{el})}
+        constructor(k,el){if(k!==key)throw new T("Illegal constructor");set(states,this,{__proto__:null,el})}
         get canvas(){return state(this).el}
-        save(){const s=state(this);if(s.stack.length>=64)quota();s.stack.push({...s.d})}
-        restore(){const s=state(this);if(s.stack.length)s.d=s.stack.pop()}
-        beginPath(){const s=state(this);s.path=[];s.at=s.first=null}
+        save(){const s=state(this);if(s.stack.length>=64)quota();push(s.stack,{__proto__:null,...s.d})}
+        restore(){const s=state(this),n=s.stack.length;if(n){s.d=s.stack[n-1];s.stack.length=n-1}}
+        beginPath(){const s=state(this);s.path=fresh();s.at=s.first=null}
         moveTo(x,y){add(state(this),0,+x,+y)}
         lineTo(x,y){const s=state(this);add(s,s.at?1:0,+x,+y)}
         quadraticCurveTo(a,b,x,y){const s=state(this);if(!s.at)add(s,0,+a,+b);add(s,2,+a,+b,+x,+y)}
@@ -200,9 +233,11 @@
             ellipse(s,x+u,y+v,r,r,0,Math.atan2(b*t-v,a*t-u),Math.atan2(d*t-v,c*t-u),a*d-b*c>0);
         }
         roundRect(x,y,w,h,radii=0){
-            const list=Array.isArray(radii)?radii:[radii];
-            if(!list.length||list.length>4||list.some(r=>+r<0))throw new RangeError("Invalid radius");
-            let [a,b=a,c=a,d=b]=list.map(Number);
+            const given=Array.isArray(radii)?radii:[radii],n=given.length,r=fresh();
+            if(!n||n>4)throw new RangeError("Invalid radius");
+            for(let i=0;i<n;i++)if(+given[i]<0)throw new RangeError("Invalid radius");
+            for(let i=0;i<n;i++)r[i]=Number(given[i]);
+            let a=r[0],b=n>1?r[1]:a,c=n>2?r[2]:a,d=n>3?r[3]:b;
             const k=Math.min(1,Math.abs(w)/Math.max(a+b,c+d),Math.abs(h)/Math.max(a+d,b+c));
             a*=k;b*=k;c*=k;d*=k;
             this.moveTo(x+a,y);this.arcTo(x+w,y,x+w,y+h,b);this.arcTo(x+w,y+h,x,y+h,c);
@@ -214,39 +249,50 @@
         isPointInStroke(...args){return hit(state(this),"stroke",args)}
         createPattern(o,repeat="repeat"){
             repeat=repeat||"repeat";
-            if(!["repeat","repeat-x","repeat-y","no-repeat"].includes(repeat))fail("SyntaxError");
-            const [copy]=bitmap("image",source(o),null,null,false);
+            if(repeat!=="repeat"&&repeat!=="repeat-x"&&repeat!=="repeat-y"&&repeat!=="no-repeat")fail("SyntaxError");
+            const copy=bitmap("image",source(o),null,null,false)[0];
             return new CanvasPattern(key,copy,repeat);
         }
         clip(path,rule="nonzero"){
             const s=state(this);
             if(s.d.clips.length>=32)quota();
-            s.d.clips=s.d.clips.concat([[geometry(s,path).slice(),typeof path==="string"?path:rule]]);
+            // A new list: a saved state keeps the clips it had.
+            const old=s.d.clips,clips=fresh(),g=geometry(s,path),copy=fresh();
+            for(let i=0;i<old.length;i++)clips[i]=old[i];
+            for(let i=0;i<g.length;i++)copy[i]=g[i];
+            push(clips,bare([copy,typeof path==="string"?path:rule]));
+            s.d.clips=clips;
         }
         fillRect(x,y,w,h){rectangle(this,"fill",x,y,w,h)}
         strokeRect(x,y,w,h){rectangle(this,"stroke",x,y,w,h)}
         clearRect(x,y,w,h){rectangle(this,"clear",x,y,w,h)}
-        getLineDash(){return state(this).d.dash.slice()}
+        getLineDash(){
+            const dash=state(this).d.dash,out=[];
+            for(let i=0;i<dash.length;i++)def(out,i,{__proto__:null,value:dash[i],writable:true,enumerable:true,configurable:true});
+            return out;
+        }
         setLineDash(values){
-            let dash=[];for(const v of values){if(dash.length>=256)quota();if(+v<0||!finite(+v))return;dash.push(+v)}
-            if(dash.length%2)dash=dash.concat(dash);
+            const dash=fresh();
+            for(const v of values){if(dash.length>=256)quota();if(+v<0||!finite(+v))return;push(dash,+v)}
+            const n=dash.length;
+            if(n%2)for(let i=0;i<n;i++)push(dash,dash[i]);
             if(dash.length>256)quota();
             state(this).d.dash=dash;
         }
-        createLinearGradient(x,y,a,b){return new CanvasGradient(key,[+x,+y,+a,+b],state(this).d.matrix)}
+        createLinearGradient(x,y,a,b){return new CanvasGradient(key,bare([+x,+y,+a,+b]),state(this).d.matrix)}
         createRadialGradient(x,y,r,a,b,t){
             if(r<0||t<0)fail("IndexSizeError");
-            return new CanvasGradient(key,[+x,+y,+r,+a,+b,+t],state(this).d.matrix);
+            return new CanvasGradient(key,bare([+x,+y,+r,+a,+b,+t]),state(this).d.matrix);
         }
         transform(a,b,c,d,e,f){
-            const s=state(this),[i,j,k,l,m,n]=s.d.matrix;
+            const t=state(this).d.matrix,i=t[0],j=t[1],k=t[2],l=t[3],m=t[4],n=t[5];
             this.setTransform(i*a+k*b,j*a+l*b,i*c+k*d,j*c+l*d,i*e+k*f+m,j*e+l*f+n);
         }
         setTransform(a=1,b=0,c=0,d=1,e=0,f=0){
             if(typeof a==="object")({a=1,b=0,c=0,d=1,e=0,f=0}=a);
-            const m=[+a,+b,+c,+d,+e,+f];if(m.every(finite))state(this).d.matrix=m;
+            const m=bare([+a,+b,+c,+d,+e,+f]);if(allFinite(m))state(this).d.matrix=m;
         }
-        getTransform(){const [a,b,c,d,e,f]=state(this).d.matrix;return {a,b,c,d,e,f}}
+        getTransform(){const m=state(this).d.matrix;return {a:m[0],b:m[1],c:m[2],d:m[3],e:m[4],f:m[5]}}
         resetTransform(){this.setTransform()}
         translate(x,y){this.transform(1,0,0,1,x,y)}
         scale(x,y){this.transform(x,0,0,y,0,0)}
@@ -255,8 +301,10 @@
         strokeText(value,x,y){text(state(this),value,+x,+y,"stroke")}
         measureText(value){return text(state(this),value,0,0,"measure")}
         drawImage(image,...args){
-            if(![2,4,8].includes(args.length))throw new T("Expected 3, 5 or 9 arguments");
-            draw(state(this),"image",[],null,{image:args.map(Number)},source(image));
+            const n=args.length,box=fresh();
+            if(n!==2&&n!==4&&n!==8)throw new T("Expected 3, 5 or 9 arguments");
+            for(let i=0;i<n;i++)box[i]=Number(args[i]);
+            draw(state(this),"image",fresh(),null,{__proto__:null,image:box},source(image));
         }
         createImageData(w,h){return w instanceof ImageData?new ImageData(w.width,w.height):new ImageData(Math.abs(w),Math.abs(h))}
         getImageData(x,y,w,h){
@@ -278,7 +326,7 @@
     for(let i=0;i<plain.length+listed.length;i++){
         const name=i<plain.length?plain[i]:listed[i-plain.length];
         def(CanvasRenderingContext2D.prototype,name,{__proto__:null,configurable:true,get(){return state(this).d[name]},set(value){
-            if(options[name]){if(!options[name].includes(value))return}
+            if(options[name]){if(!oneOf(value,options[name]))return}
             else if(name==="font"){value=str(value);if(value.length>1024||!/[\d]px\s+/i.test(value))return}
             else if(name.endsWith("Style")){if(!get(gradients,value)&&!get(patterns,value)&&!valid(value))return}
             else {
