@@ -1193,29 +1193,30 @@ that avoids floats (`overflow` other than `visible`, which can take from the sam
 as roots), list items in the container cache (their markers are extra data), keying the incoming
 float state of a container, and `counter()` in `::before` and `::after` in box reuse. A box whose
 style has the `none` image layer of the `background` shorthand is not taken into the container
-cache (`simple` in `block_cache.rs`, for the memory accounting), so the floats of the measurement
-page below, styled `background:#ddd`, keep their `flow-root` containers out of it; the page shows
-the list items only. Same callgrind command (`LODE_MEASURE_PASSES=4`, the 12 measured passes),
-base fb4a82d (ca68033 with the new measurement page
-`measure_one_edit_in_a_page_with_lists_and_floats`: sections with an ordered list of four items
-with an `em`, an unordered list of three with inside markers, and a `flow-root` box and an
-`overflow: hidden` box each with an empty float and two paragraphs), after e77c351 (the later
-commits change comments, tests and the fuzz generator only):
+cache (`simple` in `block_cache.rs`, for the memory accounting), float or not. Same callgrind
+command (`LODE_MEASURE_PASSES=4`, the 12 measured passes), both binaries built from 94515aa's
+tests: before with the `lode-layout` sources of the start commit ca68033, after with those of
+this change. The new measurement page `measure_one_edit_in_a_page_with_lists_and_floats` has 100
+sections, each with an ordered list of four items with an `em`, an unordered list of three with
+inside markers, and a `flow-root` box and an `overflow: hidden` box each with an empty float
+(fixed size, a background color) and two paragraphs:
 
-| Measurement | total, before | after | change |
-|---|---|---|---|
-| `measure_one_edit_in_a_nested_page` | 56.80M | 56.89M | plus 0.16 percent |
-| `measure_one_edit_in_a_page_with_inline_elements` | 130.95M | 130.53M | minus 0.32 percent |
-| `measure_one_edit_in_a_mixed_inline_page` | 209.90M | 208.71M | minus 0.56 percent |
-| `measure_one_edit_in_a_page_with_breaks_and_atomic_inlines` | 200.14M | 199.81M | minus 0.17 percent |
-| `measure_one_edit_in_a_page_with_anonymous_blocks` | 846.11M | 846.39M | plus 0.03 percent |
-| `measure_one_edit_in_a_page_with_lists_and_floats` | 860.31M | 816.67M | minus 5.1 percent |
+| Measurement | total, before | after | change | blocks laid out, before | after |
+|---|---|---|---|---|---|
+| `measure_one_edit_in_a_nested_page` | 56.84M | 56.88M | plus 0.06 percent | 46 | 46 |
+| `measure_one_edit_in_a_page_with_inline_elements` | 130.93M | 130.55M | minus 0.29 percent | 142 | 142 |
+| `measure_one_edit_in_a_mixed_inline_page` | 209.89M | 208.73M | minus 0.55 percent | 142 | 142 |
+| `measure_one_edit_in_a_page_with_breaks_and_atomic_inlines` | 200.13M | 199.87M | minus 0.13 percent | 318 | 318 |
+| `measure_one_edit_in_a_page_with_anonymous_blocks` | 846.43M | 846.50M | plus 0.01 percent | 13234 | 13234 |
+| `measure_one_edit_in_a_page_with_lists_and_floats` | 858.82M | 704.28M | minus 18.0 percent | 21634 | 16834 |
 
-The first five pages have none of the new shapes; their changes (plus 0.16 to minus 0.56 percent)
-are within what code placement moves between builds, the nested page's 0.09 million being the
-list item and `flow-root` checks of `unwritten`, `whole_size` and the walk. On the new page box
-generation takes the boxes of the list items (seven per section) instead of generating them
-again; the same blocks are laid out (7212 over the 12 passes before and after, see above). `lode-layout/src/tests/
+The first five pages have none of the new shapes; their changes (plus 0.06 to minus 0.55
+percent) are within what code placement moves between builds (an earlier pair of builds, before
+the measurement page's floats lost the `background` shorthand, gave plus 0.16 percent for the
+nested page and minus 0.32, minus 0.56, minus 0.17 and plus 0.03 percent for the others). On the
+new page the `flow-root` boxes are reused whole (1600 fewer blocks laid out in each of the three
+edits, over their 4 passes) and box generation takes the boxes of the list items instead of
+generating them again. `lode-layout/src/tests/
 box_reuse.rs` checks list items reused and renumbered (an item removed and one inserted before
 the others, the marker texts checked) and the edits after which an item is generated again or
 reused with a new marker (`list-style-type`, `list-style-position`, a `counter-reset` on the
