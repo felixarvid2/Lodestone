@@ -7,7 +7,7 @@
 //! `Illegal invocation`. Constructors read their dictionary as WebIDL says (members in
 //! alphabetical order, parent dictionaries first) and honour `new.target`, so `class X extends
 //! Event` works. The members implemented are the basic ones; the full key table of
-//! `KeyboardEvent`, `movementX`, pointer capture and coalesced events are not included.
+//! `KeyboardEvent` and coalesced pointer events are not included.
 //!
 //! The host creates trusted events with [`HostEvent`] ([`crate::JsContext::dispatch_event`]).
 
@@ -94,6 +94,7 @@ pub(super) struct EvState {
     // MouseEvent
     pub screen_x: f64,
     pub screen_y: f64,
+    pub movement: (f64, f64),
     pub client_x: f64,
     pub client_y: f64,
     pub button: i16,
@@ -128,6 +129,8 @@ pub(super) struct EvState {
     pub location: u32,
     pub repeat: bool,
     pub composing: bool,
+    pub key_code: u32,
+    pub char_code: u32,
     // InputEvent
     pub data: Option<String>,
     pub input_type: String,
@@ -235,6 +238,7 @@ pub enum HostEventKind {
     Wheel,
     /// A `KeyboardEvent` (`keydown`, `keyup`).
     Keyboard,
+    Input,
     /// A `FocusEvent` (`focus`, `blur`).
     Focus,
 }
@@ -252,6 +256,7 @@ pub struct HostEvent {
     pub cancelable: bool,
     /// `UIEvent.detail` (the click count for mouse events).
     pub detail: i32,
+    pub movement: (f64, f64),
     pub client_x: f64,
     pub client_y: f64,
     pub screen_x: f64,
@@ -268,6 +273,7 @@ pub struct HostEvent {
     /// Wheel displacement in CSS pixels.
     pub delta: (f64, f64),
     pub composing: bool,
+    pub input: Option<(String, String)>,
     /// `KeyboardEvent.key`, `code`, `location` and `repeat`.
     pub key: String,
     pub code: String,
@@ -313,6 +319,7 @@ pub(super) fn create_host_event(
         HostEventKind::Wheel => Kind::Wheel,
         HostEventKind::Keyboard => Kind::Keyboard,
         HostEventKind::Focus => Kind::Focus,
+        HostEventKind::Input => Kind::Input,
     };
     let kind = if h.transition.is_some() {
         Kind::Transition
@@ -355,6 +362,7 @@ pub(super) fn create_host_event(
         } else if kind == Kind::Wheel {
             (st.delta_x, st.delta_y) = h.delta;
         }
+        st.movement = h.movement;
         st.client_x = h.client_x;
         st.client_y = h.client_y;
         st.screen_x = h.screen_x;
@@ -373,11 +381,46 @@ pub(super) fn create_host_event(
         st.elapsed_time = *elapsed;
     }
     if kind == Kind::Keyboard {
+        let k = h.key.as_str();
+        let code = match k {
+            "Enter" => 13,
+            "Backspace" => 8,
+            "Delete" => 46,
+            "Tab" => 9,
+            "Escape" => 27,
+            "PageUp" => 33,
+            "PageDown" => 34,
+            "End" => 35,
+            "Home" => 36,
+            "ArrowLeft" => 37,
+            "ArrowUp" => 38,
+            "ArrowRight" => 39,
+            "ArrowDown" => 40,
+            _ if k.chars().count() == 1 => k.chars().next().unwrap_or_default() as u32,
+            _ => 0,
+        };
+        if h.type_ == "keypress" {
+            st.char_code = code;
+            st.key_code = code
+        } else {
+            st.key_code = if h.composing {
+                229
+            } else if (97..=122).contains(&code) {
+                code - 32
+            } else {
+                code
+            }
+        }
         st.key = h.key.clone();
         st.code = h.code.clone();
         st.location = h.location;
         st.repeat = h.repeat;
         st.composing = h.composing;
+    }
+    if let Some((kind, data)) = &h.input {
+        st.input_type = kind.clone();
+        st.data = Some(data.clone());
+        st.composing = h.composing
     }
     let mut error = JsValue::null();
     if kind == Kind::Error
@@ -671,6 +714,10 @@ fn construct(
                     if let Some(v) = member(&d, "buttons", ctx)? {
                         st.buttons = v.to_u32(ctx)? as u16;
                     }
+                    st.movement = (
+                        num_member(&d, "movementX", ctx)?,
+                        num_member(&d, "movementY", ctx)?,
+                    );
                     st.client_x = num_member(&d, "clientX", ctx)?;
                     st.client_y = num_member(&d, "clientY", ctx)?;
                     related = related_member(&shared, &d, iface, ctx)?;
@@ -712,6 +759,12 @@ fn construct(
                     modifier_init(&d, &mut st, ctx)?;
                     st.code = str_member(&d, "code", ctx)?.unwrap_or_default();
                     st.composing = bool_member(&d, "isComposing", ctx)?;
+                    if let Some(v) = member(&d, "keyCode", ctx)? {
+                        st.key_code = v.to_u32(ctx)?
+                    }
+                    if let Some(v) = member(&d, "charCode", ctx)? {
+                        st.char_code = v.to_u32(ctx)?
+                    }
                     st.key = str_member(&d, "key", ctx)?.unwrap_or_default();
                     if let Some(v) = member(&d, "location", ctx)? {
                         st.location = v.to_u32(ctx)?;
@@ -934,6 +987,12 @@ macro_rules! modifier {
 fn mouse_event_members(b: &mut ConstructorBuilder<'_>) {
     mouse_num!(b, "screenX", screen_x);
     mouse_num!(b, "screenY", screen_y);
+    getter(b, "movementX", |this, _, _| {
+        with_kind(this, Kind::is_mouse, |_, s| s.movement.0.into())
+    });
+    getter(b, "movementY", |this, _, _| {
+        with_kind(this, Kind::is_mouse, |_, s| s.movement.1.into())
+    });
     mouse_num!(b, "clientX", client_x);
     mouse_num!(b, "clientY", client_y);
     mouse_num!(b, "x", client_x);
@@ -1091,6 +1150,19 @@ fn wheel_event_members(b: &mut ConstructorBuilder<'_>) {
     });
 }
 fn keyboard_event_members(b: &mut ConstructorBuilder<'_>) {
+    getter(b, "keyCode", |this, _, _| {
+        with_kind(this, |k| k == Kind::Keyboard, |_, s| s.key_code.into())
+    });
+    getter(b, "which", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Keyboard,
+            |_, s| s.char_code.max(s.key_code).into(),
+        )
+    });
+    getter(b, "charCode", |this, _, _| {
+        with_kind(this, |k| k == Kind::Keyboard, |_, s| s.char_code.into())
+    });
     for (name, v) in [
         ("DOM_KEY_LOCATION_STANDARD", 0),
         ("DOM_KEY_LOCATION_LEFT", 1),

@@ -1847,6 +1847,15 @@ bitmap and image budgets as canvas (16,384 per axis, 33,554,432 pixels).
 Only resizing or replacing the backing bitmap clears its taint. Transfers
 preserve taint on the returned image. PNG conversion checks readability.
 
+### Pointer and text input
+
+Only host pointer events create contacts, at most 32 per context, with
+one pending and one current capture each. Pointer lock consumes native
+activation, a permission request and an affirmative host response. Detached
+owners lose capture and lock. IME updates and commits accept at most 65,536
+UTF-8 bytes each and use the existing editor limits. Caret queries reuse the
+selection walk (at most 250,000 text fragments), without retaining a layout.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in

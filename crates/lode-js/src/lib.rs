@@ -438,6 +438,13 @@ impl JsContext {
         target: dom::HostTarget,
         event: &dom::HostEvent,
     ) -> Result<bool, JsError> {
+        self.deliver_input(target, event)
+    }
+    fn dispatch_single(
+        &mut self,
+        target: dom::HostTarget,
+        event: &dom::HostEvent,
+    ) -> Result<bool, JsError> {
         let Some(shared) = self.dom.clone() else {
             return Ok(true);
         };
@@ -645,7 +652,9 @@ impl JsContext {
             let muted = c.borrow().clone().filter(|l| l.muted);
             c.replace(muted)
         });
-        let r = self.drain_jobs_inner(deadline);
+        let r = self
+            .drain_jobs_inner(deadline)
+            .and_then(|_| self.flush_capture());
         if let (Some(c), Some(saved)) = (cell, saved) {
             c.replace(saved);
         }

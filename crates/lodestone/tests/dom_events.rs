@@ -1698,3 +1698,174 @@ fn transferred_canvas_is_visible_and_resizes() {
         assert_ne!(px(&v.render(), 25, 25), RED);
     });
 }
+
+#[test]
+fn captures_pointer_across_rows_and_releases_on_up_or_removal() {
+    big_stack(|| {
+        let (mut v, ev) = load(
+            true,
+            r#"<div id=a></div><div id=b></div><script>
+ const a=document.getElementById("a");
+ try{a.setPointerCapture(77)}catch(e){console.log(e.name)}
+ a.onpointerdown=e=>{a.setPointerCapture(e.pointerId);console.log(a.hasPointerCapture(e.pointerId))};
+ a.ongotpointercapture=e=>console.log("got",e.pointerId);
+ a.onpointermove=e=>console.log("move",e.movementY);
+ a.onpointerup=e=>console.log("up");
+ document.onlostpointercapture=e=>console.log("lost",a.hasPointerCapture(e.pointerId));
+ document.onpointerlockerror=()=>console.log("denied");
+ a.requestPointerLock().catch(()=>{});
+ </script>"#,
+        );
+        assert_eq!(messages(&ev), ["NotFoundError", "denied"]);
+        let down = || InputEvent::PointerDown {
+            x: 15.,
+            y: 10.,
+            button: PointerButton::Primary,
+            modifiers: Default::default(),
+        };
+        v.send_input(down());
+        v.send_input(InputEvent::PointerMove { x: 15., y: 72. });
+        v.send_input(InputEvent::PointerUp {
+            x: 15.,
+            y: 72.,
+            button: PointerButton::Primary,
+            modifiers: Default::default(),
+        });
+        assert_eq!(
+            messages(&settle(&mut v)),
+            ["true", "got 1", "move 62", "up", "lost false"]
+        );
+        v.send_input(down());
+        v.evaluate_script("a.remove()");
+        assert_eq!(messages(&settle(&mut v)), ["true", "got 1", "lost false"]);
+    });
+}
+
+#[test]
+fn composition_and_keypress_in_editors() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            r#"<input id=f><div id=e contenteditable>ab</div><button accesskey=z>go</button><script>
+ const f=document.getElementById("f"),e=document.getElementById("e");f.focus();
+ document.oncompositionstart=e=>console.log(e.type,e instanceof CompositionEvent);
+ document.oncompositionend=e=>console.log("end",e.data);
+ document.oncompositionupdate=e=>console.log(e.data);
+ document.oninput=e=>console.log(e.inputType,e.data,e.isComposing);
+ document.onkeydown=e=>console.log("down",e.keyCode,e.repeat,e.isComposing);
+ document.onkeypress=e=>console.log("press",e.charCode,e.which);
+ document.querySelector("button").onclick=()=>console.log("access");
+ </script>"#,
+        );
+        v.ime_preedit("a");
+        key(&mut v, Key::Char('a'));
+        v.ime_commit("å");
+        v.evaluate_script("console.log(f.value);e.focus()");
+        assert_eq!(
+            messages(&settle(&mut v)),
+            [
+                "compositionstart true",
+                "a",
+                "insertCompositionText a true",
+                "down 229 false true",
+                "insertFromComposition å false",
+                "end å",
+                "å"
+            ]
+        );
+        v.ime_commit("漢");
+        v.evaluate_script("console.log(e.textContent)");
+        key(&mut v, Key::Char('a'));
+        v.send_input(InputEvent::Key {
+            key: Key::Char('z'),
+            pressed: true,
+            modifiers: Modifiers {
+                alt: true,
+                ctrl: cfg!(target_os = "macos"),
+                ..Default::default()
+            },
+        });
+        assert_eq!(
+            messages(&settle(&mut v)),
+            [
+                "compositionstart true",
+                "insertFromComposition 漢 false",
+                "end 漢",
+                "ab漢",
+                "down 65 false false",
+                "press 97 97",
+                "down 90 false false",
+                "access"
+            ]
+        );
+        v.evaluate_script("f.focus()");
+        v.ime_preedit("x");
+        v.ime_cancel();
+        v.evaluate_script("console.log(f.value)");
+        assert_eq!(messages(&settle(&mut v)).last().unwrap(), "å");
+    });
+}
+
+fn hosted_page(
+    html: &str,
+    handler: impl Fn(&lodestone::WebRequest) -> lodestone::WebDecision + 'static,
+) -> View {
+    let engine = Engine::new(EngineConfig {
+        scripting: true,
+        ..Default::default()
+    });
+    let mock = std::sync::Arc::new(lode_net::MockFetcher::new());
+    mock.respond(
+        url().as_str(),
+        200,
+        &[("Content-Type", "text/html")],
+        html.as_bytes(),
+    );
+    let mut v = engine.create_view_with(
+        ViewConfig {
+            width: 200,
+            height: 200,
+            scale_factor: 1.,
+        },
+        lodestone::ViewServices {
+            delegate: Box::new(AllowAll),
+            fetcher: Some(mock),
+            policy: None,
+        },
+    );
+    v.set_permission_handler(move |event| match event {
+        ViewEvent::WebPermission { origin, request } if origin == "https://a.test" => {
+            handler(request)
+        }
+        _ => lodestone::WebDecision::Deny,
+    });
+    v.set_load_mode(lodestone::LoadMode::Immediate);
+    v.load_url(url().as_str());
+    v
+}
+#[test]
+fn pointer_lock_needs_a_real_click_and_permission() {
+    big_stack(|| {
+        use lodestone::{WebDecision, WebRequest};
+        let mut v = hosted_page(
+            r#"<!doctype html><style>body{margin:0}div{height:50px}</style><div></div><script>
+ const t=document.querySelector('div');
+ t.onclick=()=>t.requestPointerLock().catch(e=>console.log(e.name));
+ document.onpointerlockchange=()=>console.log(document.pointerLockElement===t);
+ t.click();
+ </script>"#,
+            |r| {
+                if matches!(r, WebRequest::PointerLock | WebRequest::LeavePointerLock) {
+                    WebDecision::Grant
+                } else {
+                    WebDecision::Deny
+                }
+            },
+        );
+        assert_eq!(messages(&settle(&mut v)), ["NotAllowedError"]);
+        click_row(&mut v, 0);
+        assert_eq!(messages(&settle(&mut v)), ["true"]);
+        v.evaluate_script("document.exitPointerLock()");
+        assert_eq!(messages(&settle(&mut v)), ["false"]);
+    });
+}

@@ -876,7 +876,7 @@ fn block_range(
 
 /// The selectable run closest to the document point: by vertical distance to its line, then by
 /// horizontal distance to the fragment.
-fn nearest_run(runs: &[Run<'_>], x: f32, y: f32) -> Option<usize> {
+pub(crate) fn nearest_run(runs: &[Run<'_>], x: f32, y: f32) -> Option<usize> {
     let mut best: Option<(usize, f32, f32)> = None;
     for (i, r) in runs.iter().enumerate() {
         if !r.selectable || r.len == 0 {

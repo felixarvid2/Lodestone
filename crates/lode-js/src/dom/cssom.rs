@@ -167,6 +167,13 @@ pub trait LayoutHost {
         Ok(vec![])
     }
 
+    fn caret(
+        &mut self,
+        _: &mut Document,
+        _: CaretQuery,
+    ) -> Result<Option<(NodeId, usize)>, LayoutError> {
+        Ok(None)
+    }
     /// Text fragments clipped to a pair of UTF-16 boundary offsets.
     fn text_rects(
         &mut self,
@@ -651,4 +658,17 @@ fn style_members(b: &mut Builder<'_>) {
             b.accessor(JsString::from(camel.as_str()), Some(get), Some(set), attr);
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaretUnit {
+    Character,
+    Word,
+    Line,
+    LineBoundary,
+}
+#[derive(Debug, Clone, Copy)]
+pub enum CaretQuery {
+    Point(f32, f32),
+    Move(NodeId, usize, bool, CaretUnit),
 }

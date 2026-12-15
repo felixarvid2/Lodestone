@@ -997,6 +997,8 @@ struct Page {
     /// module). Cleared when the page's or another document's element gets the focus.
     focused_frame: Option<Vec<lode_dom::NodeId>>,
     held_keys: Vec<Key>,
+    composition: Option<lode_dom::NodeId>,
+    commit_data: Option<String>,
     /// The page's place in the view's window tree; `None` without scripts.
     window: Option<windows::WindowHandle>,
     frame_env: frames::FrameEnv,
@@ -3668,6 +3670,8 @@ impl View {
             subframes: frames::FrameSet::default(),
             focused_frame: None,
             held_keys: Vec::new(),
+            composition: None,
+            commit_data: None,
             window,
             frames_reported: Default::default(),
             frames_blocked: Vec::new(),

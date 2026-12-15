@@ -269,6 +269,14 @@ impl View {
             self.frame_key(key, modifiers);
             return;
         }
+        if let Key::Char(c) = key
+            && modifiers.alt
+            && !modifiers.meta
+            && modifiers.ctrl == cfg!(target_os = "macos")
+            && self.access_key(c)
+        {
+            return;
+        }
         if key == Key::Escape && self.end_drag(true, None, (0., 0.)) {
             return;
         }

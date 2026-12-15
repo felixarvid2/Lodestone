@@ -1069,6 +1069,16 @@ rules round-trip through the sheet mutation path. Page rules have no print
 renderer. OffscreenCanvas runs on the page thread, with a transferred HTML
 canvas acting as the visible backing surface. No worker transfer is exposed.
 
+### Pointer, IME and selection
+
+Capture redirects pointer input within the current document. Pointer lock
+uses WebPermission and the embedder supplies motion. View::ime_preedit,
+ime_commit and ime_cancel report composition to the focused editor. The
+host displays preedit text until committed. Alt activates access keys
+(Control and Alt on macOS). Host key locations default to standard. Selection
+movement and point lookups operate on visible, selectable text runs in
+layout order. Vertical movement assumes horizontal, unidirectional text.
+
 ### What does not exist
 
 Synchronous cross-frame access (`contentDocument`, another window's

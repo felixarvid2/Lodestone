@@ -3,7 +3,7 @@
 (function(parse,supports){
     "use strict";
     const def=Object.defineProperty,F32=Float32Array,F64=Float64Array,finite=Number.isFinite,
-        T=TypeError,E=DOMException,str=String,rad=Math.PI/180,
+        T=TypeError,E=DOMException,Rect=DOMRect,str=String,rad=Math.PI/180,
         {sin,cos,tan,hypot,atan2,abs,min,max}=Math;
     const records=new WeakMap(),get=WeakMap.prototype.get.bind(records),set=WeakMap.prototype.set.bind(records);
     const empty={__proto__:null};
@@ -180,7 +180,7 @@
             const a=this.p1,b=this.p2,c=this.p3,d=this.p4;
             const x=min(a.x,b.x,c.x,d.x),y=min(a.y,b.y,c.y,d.y),
                 right=max(a.x,b.x,c.x,d.x),bottom=max(a.y,b.y,c.y,d.y);
-            return {x,y,left:x,top:y,right,bottom,width:right-x,height:bottom-y};
+            return new Rect(x,y,right-x,bottom-y);
         }
     }
     for(const C of [DOMMatrixReadOnly,DOMMatrix,DOMPointReadOnly,DOMPoint,DOMQuad])expose(globalThis,C.name,C);

@@ -21,6 +21,13 @@
         v=str(v).toLowerCase();if(v==="on"||v==="off")host(v==="on");
     }});
     const Input=InputEvent;
+    class CompositionEvent extends UIEvent{
+        constructor(type,options={__proto__:null}){
+            super(type,options);
+            def(this,"data",{__proto__:null,value:str(options?.data??""),enumerable:true});
+        }
+    }
+    def(globalThis,"CompositionEvent",{__proto__:null,value:CompositionEvent,writable:true,configurable:true});
     function textNodes(root){
         const nodes=[],stack=[root];let seen=0;
         while(stack.length){
@@ -77,7 +84,7 @@
         if(split===el)el.append(p);else split.after(p);
         selection.collapse(textNodes(el).find(t=>p.contains(t))??p,0);
     }
-    const input={insertText:"insertText",insertParagraph:"insertParagraph",delete:"deleteContentBackward",
+    const input={__proto__:null,insertFromComposition:"insertFromComposition",insertText:"insertText",insertParagraph:"insertParagraph",delete:"deleteContentBackward",
         forwardDelete:"deleteContentForward",paste:"insertFromPaste",cut:"deleteByCut"};
     let editing=false;
     function command(el,cmd,value,extend=false){
@@ -87,8 +94,8 @@
             const end=textNodes(el).pop();s.collapse(end??el,end?.data.length??0);
         }
         if(!input[cmd])return move(el,cmd,extend);
-        const kind=input[cmd], data=cmd==="insertText"||cmd==="paste"?value:null;
-        const event=type=>new Input(type,{bubbles:true,cancelable:type==="beforeinput",inputType:kind,data});
+        const kind=input[cmd], data=cmd==="insertText"||cmd==="insertFromComposition"||cmd==="paste"?value:null;
+        const event=type=>new Input(type,{__proto__:null,bubbles:true,cancelable:type==="beforeinput",inputType:kind,data});
         editing=true;
         try{
             if(!dispatch(el,event("beforeinput"))||host(el)!==el||!s.rangeCount)return false;
@@ -133,6 +140,17 @@
                 }
                 return result;
             }
+        if(cmd==="compositionstart"||cmd==="compositionupdate"||cmd==="compositionend"||cmd==="cancelComposition"){
+            const send=kind=>dispatch(el,new CompositionEvent(kind,{__proto__:null,bubbles:true,data}));
+            if(cmd==="compositionstart"||cmd==="compositionend")return send(cmd);
+            const cancel=cmd==="cancelComposition";
+            if(!cancel)send(cmd);
+            const inputType=cancel?"deleteCompositionText":"insertCompositionText";
+            for(const type of ["beforeinput","input"])
+                dispatch(el,new Input(type,{__proto__:null,bubbles:true,inputType,data,isComposing:true}));
+            return true;
+        }
+        if(cmd==="accesskey"){el.click();return true}
         if(cmd==="place"){
             if(extend&&selection.rangeCount&&el.contains(selection.anchorNode))selection.extend(n,x);
             else selection.setBaseAndExtent(n,x,n,x);
