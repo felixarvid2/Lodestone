@@ -2534,7 +2534,9 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   release, about 400M per frame for 16 frames), and the canvas and style sheet bindings now
   install on first use from a frozen record of built-ins taken before any page script (−11% per
   context; see "Lazy bindings" in `docs/design/JS_GATE.md`). Sharing parsed bindings between
-  contexts needs a change in Boa 0.22 (waits for the owner's decision on patching Boa). Open:
+  contexts needs a change in Boa 0.22; decided against patching Boa for now (shared compiled code
+  would put one context's objects within another's reach, and a fork costs upkeep), so the work
+  goes on with lazy bindings. Open:
   the other bindings, which eager shims or Rust read when they install (ranges, walk and
   traversal, geometry, reader, streams, fonts, idle, media, custom elements; layout observers
   need `performance.now` and `devicePixelRatio` in the record).
@@ -3069,3 +3071,166 @@ dependency must pass `cargo deny` and be named in the PR.
   `::highlight(name)` styles (`color`, `background-color`, `text-decoration`, `text-shadow`)
   painted over the text in the ranges and below `::selection`. Changing a range or the
   registry repaints. Caps on highlights and ranges. Pixel tests through `lodestone`.
+
+## Web platform, part 25
+
+Twenty more tasks for the outside session that did parts 21 to 24. The rules of parts 20 and 22 to
+24 apply: keep every limit of `lode-js`, cap what a script can grow and list the caps in
+`docs/SECURITY_MODEL.md`, **never change the security decision of a core** (add a
+`(claude session)` task to part 17 instead of working around one), do not edit
+`crates/lode-layout/src/box_reuse.rs` or `block_cache.rs`, and keep the relayout, restyle and script
+fuzzers at 0 failures. Shadow DOM, CSS animations, workers, WebSockets and anything that connects
+two script contexts stay out. Anything that reaches outside the page goes through a host
+`ViewEvent` and is refused by default when no host answers. New shim code follows "JavaScript
+shims" in `docs/design/JS_BINDINGS.md` (no `Object.prototype` in handlers, descriptors or option
+tables; no internal object handed to a built-in the page can replace), and code in a lazily
+installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy bindings" in
+`docs/design/JS_GATE.md`) also follows that section's install-time rules and extends
+`lode-js/tests/lazy_bindings.rs`. A new dependency must pass `cargo deny` and be named in the PR.
+
+- [ ] (claimed: claude) Table APIs: `HTMLTableElement` (`caption`, `tHead`, `tFoot`, `tBodies`,
+  `rows`, `createCaption`/`deleteCaption`, `createTHead`/`deleteTHead`, `createTFoot`/
+  `deleteTFoot`, `createTBody`, `insertRow`/`deleteRow` with `-1` and `IndexSizeError`),
+  `HTMLTableSectionElement` (`rows`, `insertRow`, `deleteRow`), `HTMLTableRowElement` (`cells`,
+  `rowIndex`, `sectionRowIndex`, `insertCell`, `deleteCell`) and `HTMLTableCellElement`
+  (`cellIndex`, `colSpan`/`rowSpan` clamped as the spec says, `headers`, `scope`, `abbr`). Live
+  collections in tree order across sections. Tests in `lode-js` and a pixel test of a table built
+  by script.
+- [ ] (claimed: claude) Select and option APIs: `HTMLSelectElement` (`options` as an
+  `HTMLOptionsCollection` with `add(before)`, `remove`, `length` setter (capped), indexed setter and
+  `selectedIndex`), `selectedIndex`, `selectedOptions`, `value`, `type`, `multiple`, `size`,
+  `item`/`namedItem`, `new Option(text, value, defaultSelected, selected)`,
+  `HTMLOptionElement` (`index`, `text`, `label`, `selected`, `defaultSelected`, `form`),
+  `HTMLOptGroupElement` and `HTMLDataListElement.options`. Selection changes repaint the control
+  and fire no events unless the user changed it. Tests through `lode-js` and `lodestone`.
+- [ ] (claimed: claude) Form and document collections: `form.elements` as an
+  `HTMLFormControlsCollection` whose `namedItem` returns a `RadioNodeList` (with `value` get and
+  set) for repeated names, named and indexed access on the form (`form.username`, `form[0]`,
+  shadowed by real properties as the spec says), `form.length`, `document.forms`, `images`,
+  `links`, `anchors`, `embeds`, `plugins` and `scripts` as live collections, and
+  `HTMLOutputElement` (`value`, `defaultValue`, `htmlFor`, `form`, `name`, `type`). Tests in
+  `lode-js`.
+- [ ] (claimed: claude) The image element from script: `new Image(width, height)`, `complete`,
+  `naturalWidth`/`naturalHeight`, `currentSrc` (the candidate the core chose from `srcset` and
+  `sizes`), `decode()` (resolves once decoded, rejects with `EncodingError` on a broken image or
+  when `src` changes first), and reflection of `srcset`, `sizes`, `loading`, `decoding`,
+  `crossOrigin`, `referrerPolicy` and `useMap`. `load` and `error` fire once per load, after the
+  core's decode. No change to how the core fetches or taints images. Tests through `lodestone`.
+- [ ] (claimed: claude) Media elements without playback: `HTMLMediaElement`,
+  `HTMLVideoElement` (`videoWidth`/`videoHeight` 0, `poster`) and `HTMLAudioElement`
+  (`new Audio(src)`) with reflection of `src`, `controls`, `autoplay`, `loop`, `muted`,
+  `defaultMuted`, `preload`, `crossOrigin`, `volume` (`IndexSizeError` outside 0 to 1),
+  `currentTime`, `paused`, `ended`, `readyState` and `networkState`. `canPlayType` returns `""`;
+  `play()` rejects with `NotSupportedError`; `load()` sets `error` to a `MediaError` with code 4
+  and fires `error` on the element. Nothing is fetched. `<video>` keeps its placeholder box (300×150
+  or the poster size when the poster is already an image). Tests in `lode-js`.
+- [ ] (claimed: claude) Error reporting: `reportError(e)`, `ErrorEvent` dispatched on `window` for
+  uncaught exceptions in scripts, timers, event listeners and microtasks (`message`, `filename`,
+  `lineno`, `colno`, `error`), the five-argument `onerror` handler where `return true` cancels, and
+  `unhandledrejection`/`rejectionhandled` with `PromiseRejectionEvent` if they are not there yet.
+  A classic script fetched from another origin without CORS reports a muted error ("Script error.",
+  no position, `error` null); if the loader does not expose that flag to the bindings, add a
+  `(claude session)` task for it and mute all external scripts until then. Errors thrown inside an
+  error handler do not recurse. Tests through `lodestone`.
+- [ ] (claimed: claude) Geometry interfaces: `DOMMatrixReadOnly`/`DOMMatrix` (2D and 3D, the
+  constructor from a sequence or a CSS transform string parsed by `lode-css` with `SyntaxError` on
+  relative units, `fromMatrix`, `fromFloat32Array`/`fromFloat64Array`, `multiply`, `translate`,
+  `scale`, `scale3d`, `rotate`, `rotateAxisAngle`, `rotateFromVector`, `skewX`/`skewY`,
+  `flipX`/`flipY`, `inverse`/`invertSelf` with NaN for singular matrices, the `*Self` variants,
+  `transformPoint`, `toFloat32Array`/`toFloat64Array`, `is2D`, `isIdentity`, `toString`),
+  `DOMPointReadOnly`/`DOMPoint` (`matrixTransform`, `fromPoint`) and `DOMQuad` (`fromRect`,
+  `fromQuad`, `getBounds`). Wire canvas `getTransform` and `setTransform(DOMMatrix)` to them
+  (`canvas.js` is lazy: follow its rules). Tests against spec examples.
+- [ ] (claimed: claude) Pointer capture and pointer lock: `setPointerCapture`,
+  `releasePointerCapture` and `hasPointerCapture` (`NotFoundError` for an unknown pointer id),
+  `gotpointercapture`/`lostpointercapture`, pointer events retargeted to the capturing element,
+  implicit release on `pointerup`/`pointercancel` and when the element leaves the document.
+  `requestPointerLock()` through a host `ViewEvent` with transient activation (refused without a
+  host), `document.pointerLockElement`, `exitPointerLock`, `pointerlockchange`/`pointerlockerror`
+  and `movementX`/`movementY` on mouse events. Tests through `lodestone`.
+- [ ] (claimed: claude) Composition and keyboard details: a host IME path on `View` (preedit
+  text, commit, cancel) that fires `compositionstart`/`compositionupdate`/`compositionend` as
+  `CompositionEvent`s, `beforeinput`/`input` with `isComposing` and the composition `inputType`s,
+  and inserts the committed text in text controls and `contenteditable`. `KeyboardEvent`
+  `getModifierState`, `repeat`, `location`, `isComposing` and the legacy `keypress`, `charCode`
+  and `keyCode`/`which` values. `accesskey` activation with the platform modifier. Tests through
+  `lodestone`.
+- [ ] (claimed: claude) The `CSS` namespace and grouping rules: `CSS.supports(property, value)`
+  and `CSS.supports(conditionText)` answered by the `lode-css` parser (the same answer as
+  `@supports`), `CSS.escape`, and CSSOM classes for `@supports`, `@layer` (block and statement),
+  `@container` and `@page` rules (`CSSSupportsRule`, `CSSLayerBlockRule`,
+  `CSSLayerStatementRule`, `CSSContainerRule`, `CSSPageRule`) with `conditionText`, `name`,
+  `nameList`, `containerName`/`containerQuery`, `selectorText` and `insertRule`/`deleteRule` on
+  grouping rules. `sheets.js` is lazy: follow its rules. Tests in `lode-js` and a restyle test
+  through `lodestone`.
+- [ ] (claimed: claude) `EventSource`: `text/event-stream` parsing (`data`, `event`, `id`, `retry`,
+  comments, CR/LF/CRLF, a BOM), `readyState`, `url`, `withCredentials` (the CORS mode it
+  implies), `open`, `message` and named events as `MessageEvent`s with `lastEventId` and `origin`,
+  and reconnection with a capped backoff and `Last-Event-ID`, all over the core's script-fetch entry
+  (CSP `connect-src`, mixed content and CORS stay the core's). If that entry cannot deliver a body
+  incrementally, add a `(claude session)` task to part 17 instead of buffering whole responses.
+  Caps on line length, event data size, buffered bytes and open sources per page; sources close on
+  teardown. Tests with a local server.
+- [ ] (claimed: claude) Host-mediated device APIs: `Notification` (`permission`,
+  `requestPermission` with transient activation, the constructor shown through a host
+  `ViewEvent`, `close`, `show`/`click`/`close`/`error` events), `navigator.geolocation`
+  (`getCurrentPosition`, `watchPosition`, `clearWatch`, `PositionOptions` with `timeout` and
+  `maximumAge`, `PERMISSION_DENIED` without a host), `navigator.share`/`canShare` (transient
+  activation, `AbortError` without a host) and `navigator.vibrate` (host, `false` without one).
+  Secure contexts only; `permissions.query` reports the host's answers. Caps on open
+  notifications and watches. Tests through `lodestone` with and without a host.
+- [ ] (claimed: claude) File inputs and pickers: `<input type=file>` with `files` (`FileList`),
+  `accept`, `multiple` and `webkitdirectory` reflection, a host file-picker `ViewEvent` on
+  activation (transient activation; nothing happens without a host), `change`, `input` and
+  `cancel` events, `File` objects from host bytes (`name`, `type`, `lastModified`), files in
+  `FormData` and multipart form submission if they are not there yet, and `showPicker()` for file,
+  date, time and color inputs (`NotAllowedError` without activation, `NotSupportedError` without a
+  host). Caps on file count and total bytes. Tests through `lodestone`.
+- [ ] (claimed: claude) Web Locks inside one page: `navigator.locks.request(name, options,
+  callback)` with `exclusive` and `shared` modes, `ifAvailable`, `steal`, `signal` (`AbortError`),
+  the lock held until the callback's promise settles, `navigator.locks.query()` and `LockManager`,
+  `Lock`. Scoped to the page's context (no sharing between frames or views); everything is released
+  on teardown. Caps on held and pending requests and name length. Tests in `lode-js`.
+- [ ] (claimed: claude) Storage, connection and screen: `navigator.storage` (`estimate` from the
+  storage cores' usage and quotas, `persist`/`persisted` resolving `false`), `navigator.onLine`
+  with `online`/`offline` events from a host call, `navigator.hardwareConcurrency` and
+  `navigator.languages` (fixed values, documented as anti-fingerprinting), and `window.screen`
+  (`width`, `height`, `availWidth`, `availHeight`, `colorDepth`, `pixelDepth`) plus
+  `screen.orientation` (`type`, `angle`, `change` event, `lock` rejecting) derived from the
+  viewport in coarse buckets. Tests in `lode-js` and through `lodestone`.
+- [ ] (claimed: claude) `OffscreenCanvas` on the page's own thread (no workers):
+  the constructor, `width`/`height` (resizing clears), `getContext('2d')` returning an
+  `OffscreenCanvasRenderingContext2D` that shares the canvas 2D implementation,
+  `transferToImageBitmap`, `convertToBlob` (PNG), and
+  `HTMLCanvasElement.transferControlToOffscreen` (the element then draws the offscreen bitmap and
+  its own `getContext` throws `InvalidStateError`). Taint follows the sources drawn. The same size
+  and memory caps as canvas. `canvas.js` is lazy: follow its rules. Pixel tests through
+  `lodestone`.
+- [ ] (claimed: claude) Abort and scheduling utilities: `AbortSignal.any`,
+  `AbortSignal.abort(reason)`, `throwIfAborted` (where missing), and the prioritized task
+  scheduling API: `scheduler.postTask` (`priority` `user-blocking`/`user-visible`/`background`,
+  `delay`, `signal`), `TaskController` and `TaskSignal` with `setPriority` and `prioritychange`,
+  and `scheduler.yield()`, mapped onto the event loop's task queue (higher priority first, FIFO
+  within a priority, never starving the rendering update). Caps on queued tasks. Tests in
+  `lode-js`.
+- [ ] (claimed: claude) Caret and selection from points: `document.caretPositionFromPoint(x, y)`
+  (`CaretPosition` with `offsetNode`, `offset` and `getClientRect`) and `caretRangeFromPoint`,
+  from the layout's hit testing on text runs; `Selection.modify('move' | 'extend', direction,
+  'character' | 'word' | 'line' | 'lineboundary')` using the layout's line boxes; and
+  `Selection.setBaseAndExtent`, `extend`, `collapseToStart`/`collapseToEnd` and
+  `containsNode` if missing. Tests through `lodestone` on wrapped text, bidi-free.
+- [ ] (claimed: claude) The Navigation API for same-document navigations: `navigation`
+  (`currentEntry`, `entries()`, `canGoBack`/`canGoForward`, `navigate`, `reload`, `back`,
+  `forward`, `traverseTo`, `updateCurrentEntry`), `NavigationHistoryEntry` (`url`, `key`, `id`,
+  `index`, `sameDocument`, `getState`), and the `navigate` event with `intercept()` (handler
+  promises, `scroll`, `focusReset`), `navigatesuccess`/`navigateerror` and
+  `currententrychange`, kept in step with `history` and `location`. Cross-document navigations go
+  through the existing navigation path unchanged. Caps on entries and state size. Tests through
+  `lodestone`.
+- [ ] (claimed: claude) Page lifecycle completion: `beforeunload` (a confirmation through a host
+  `ViewEvent` when a listener calls `preventDefault` or sets `returnValue`, only after a user
+  activation; navigation continues without a host), `pageshow`/`pagehide` with `persisted`
+  false, `unload`, `readystatechange` with `document.readyState` moving through `loading`,
+  `interactive` and `complete` in the right order relative to `DOMContentLoaded` and `load`,
+  `document.lastModified`, `window.name` (kept across same-origin navigations only), and
+  `document.hasFocus()`. Tests through `lodestone`.
