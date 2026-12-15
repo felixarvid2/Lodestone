@@ -2240,6 +2240,9 @@ fn run_fetch(
 }
 
 impl FrameDoc {
+    pub(crate) fn boundary_generation(&self) -> u64 {
+        self.images.generation()
+    }
     /// The link the focused element would follow on Enter, with the iframes down to this frame
     /// (see [`FrameSet::focused_link`]).
     fn focused_link(&self) -> Option<FrameLink> {

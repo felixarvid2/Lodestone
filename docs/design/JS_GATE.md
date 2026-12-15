@@ -735,13 +735,19 @@ queries support common size and family shorthands, style, weight and Unicode ran
 Descriptor properties are read-only in this implementation. The existing font
 loader's limits on supported formats, local sources and font selection still apply.
 
+### Pointer boundaries
+
+Boundary events use the previous hit and its inclusive ancestors. The view rechecks the
+last pointer position after rendering, also when a stationary mouse crosses a moved
+element. Enter and leave do not bubble. Related targets stay inside the same document.
+Canceling a middle-button `auxclick` prevents default link activation.
+
 ### What does not exist
 
 XHTML documents, synchronous cross-frame access (`contentDocument`, another window's
 `document` or globals: windows talk through `postMessage` only), `MessageEvent` as an interface
 (a `message` event is an `Event` with its members), indexed `window[0]`, the `signal`
-option of `addEventListener`, `SubmitEvent`, `mouseover` / `mouseout` / `mouseenter` /
-`mouseleave` events, touch events, writable `Attr` objects,
+option of `addEventListener`, `SubmitEvent`, touch events, writable `Attr` objects,
 named property access on general HTML collections outside forms and options, `Object.keys` on collections,
 string timer handlers (they throw), `rejectionhandled` / `unhandledrejection` events, a full developer console, and any process or sandbox boundary. `features.toml`
 lists JavaScript as "partial" (classic scripts behind an engine flag, off by default).

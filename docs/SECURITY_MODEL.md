@@ -1529,6 +1529,12 @@ same WebFont parser. URL sources go through the existing Font destination, polic
 CSP, CORS, credential and redirect checks. The registry only exposes descriptors
 and status to script, never a stylesheet's source URLs or the fetched bytes.
 
+### Pointer boundaries
+
+The view retains at most 128 element IDs for boundary events per pointer and
+checks the frame generation before reusing a target. Layout-induced crossings run
+at most once per pump.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in

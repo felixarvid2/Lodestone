@@ -3,7 +3,9 @@
 //!
 //! | Input | Events, in order | `preventDefault` stops |
 //! |---|---|---|
-//! | pointer move over an element | `pointermove`, `mousemove` (every move, no `mouseover`/`mouseenter`) | nothing |
+//! | pointer move over an element | `pointermove`, `mousemove` after boundary events | nothing |
+//! | target changes on input or after layout | pointer and mouse out, leave, over and enter with relatedTarget in the same document. Enter/leave do not bubble | nothing |
+//! | middle release | `pointerup`, `mouseup`, `auxclick` | opening a link |
 //! | primary/middle press | `pointerdown`, `mousedown` | the focus change and the selection the press would start |
 //! | secondary press | `pointerdown`, `mousedown`, `contextmenu` | `contextmenu` cancellation prevents the host menu |
 //! | release | `pointerup`, `mouseup`, then (primary, pressed and released on the same element, or their closest common ancestor) `click`, then `dblclick` on a second click | link activation, a checkbox/radio toggle, a button's submit or reset, a `<details>` toggle, the click of an image document |
@@ -83,7 +85,7 @@ fn button_number(button: PointerButton) -> i16 {
 }
 
 /// `MouseEvent.buttons` bit of `button`.
-fn button_bit(button: PointerButton) -> u16 {
+pub(crate) fn button_bit(button: PointerButton) -> u16 {
     match button {
         PointerButton::Primary => 1,
         PointerButton::Secondary => 2,
@@ -253,7 +255,7 @@ impl View {
             return true;
         }
         let held = match ty {
-            "mouseup" | "click" | "dblclick" => 0,
+            "mouseup" | "click" | "dblclick" | "auxclick" => 0,
             "mousemove" => self.pointer.press.map_or(0, |(b, _)| button_bit(b)),
             _ => button_bit(button),
         };
@@ -286,13 +288,18 @@ impl View {
                 return false;
             }
         }
-        if ty == "contextmenu" {
+        if matches!(ty, "contextmenu" | "auxclick") {
             event.kind = HostEventKind::Pointer;
         }
         self.dom_event_at(path, node, &event)
     }
 
-    fn event_position(&self, path: &[NodeId], (x, y): (f32, f32), event: &mut HostEvent) {
+    pub(crate) fn event_position(
+        &self,
+        path: &[NodeId],
+        (x, y): (f32, f32),
+        event: &mut HostEvent,
+    ) {
         if path.is_empty() {
             event.scroll = (0.0, self.scroll_y.into());
             event.offset = self.locate(x, y).map(|(_, (x, y), _)| (x.into(), y.into()));
@@ -380,7 +387,15 @@ impl View {
         up: NodeId,
         point: (f32, f32),
         modifiers: Modifiers,
+        button: PointerButton,
     ) -> bool {
+        let fire = |view: &mut Self, node| {
+            if button == PointerButton::Middle {
+                view.dom_mouse_at(path, "auxclick", node, point, button, modifiers)
+            } else {
+                view.primary_click(path, node, point, modifiers)
+            }
+        };
         let Some((down_path, down)) = down else {
             return true;
         };
@@ -393,7 +408,7 @@ impl View {
                 .as_ref()
                 .and_then(|p| p.subframes.common_ancestor(path, down, up));
             return match target {
-                Some(t) => self.primary_click(path, t, point, modifiers),
+                Some(t) => fire(self, t),
                 None => true,
             };
         }
@@ -411,7 +426,7 @@ impl View {
                 .find(|n| chain.contains(n))
         };
         match target {
-            Some(t) => self.primary_click(&[], t, point, modifiers),
+            Some(t) => fire(self, t),
             None => true,
         }
     }
@@ -521,7 +536,12 @@ impl View {
     }
 
     /// Dispatches `event` at the element `node` of the document at `path` (empty for the page).
-    fn dom_event_at(&mut self, path: &[NodeId], node: NodeId, event: &HostEvent) -> bool {
+    pub(crate) fn dom_event_at(
+        &mut self,
+        path: &[NodeId],
+        node: NodeId,
+        event: &HostEvent,
+    ) -> bool {
         if path.is_empty() {
             if !self.dom_listening() {
                 return true;

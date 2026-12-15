@@ -1012,3 +1012,50 @@ fn canvas_paints_and_reads_pixels_across_state_changes() {
         assert_eq!(messages(&settle(&mut v)), ["#000000 0,0,0,0"]);
     });
 }
+
+#[test]
+fn pointer_boundaries_rehit_after_layout_and_middle_activation() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            r#"<section id=s><div id=a></div><div id=b></div></section><script>
+        for(const n of ["s","a","b"]) for(const t of ["mouseenter","mouseleave","pointerout","pointerover","auxclick"]){
+            document.getElementById(n).addEventListener(t,e=>{if(e.target===e.currentTarget)
+                console.log(n,t,e.relatedTarget?.id??"-",e.bubbles,e.button)});
+        }</script>"#,
+        );
+        v.send_input(InputEvent::PointerMove { x: 10., y: 15. });
+        assert_eq!(
+            messages(&settle(&mut v)),
+            [
+                "a pointerover - true -1",
+                "s mouseenter - false 0",
+                "a mouseenter - false 0"
+            ]
+        );
+        assert!(v.evaluate_script("document.getElementById('a').style.display='none'"));
+        assert_eq!(
+            messages(&settle(&mut v)),
+            [
+                "a pointerout b true -1",
+                "a mouseleave b false 0",
+                "b pointerover a true -1",
+                "b mouseenter a false 0"
+            ]
+        );
+        let (button, modifiers) = (PointerButton::Middle, Modifiers::default());
+        v.send_input(InputEvent::PointerDown {
+            x: 10.,
+            y: 15.,
+            button,
+            modifiers,
+        });
+        v.send_input(InputEvent::PointerUp {
+            x: 10.,
+            y: 15.,
+            button,
+            modifiers,
+        });
+        assert_eq!(messages(&settle(&mut v)), ["b auxclick - true 1"]);
+    });
+}

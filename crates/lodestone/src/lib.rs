@@ -61,6 +61,7 @@
 //! see `docs/design/PHASE6_NETWORK_INPUT.md` M3.6).
 
 mod base_url;
+mod boundary;
 mod context;
 mod crossorigin;
 mod csp;
@@ -1751,7 +1752,8 @@ impl View {
             next_wakeup = Some(now);
         }
         self.flush_rendering(true);
-        if self.post_layout_scripts() {
+        let crossed = self.refresh_boundaries();
+        if self.post_layout_scripts() || crossed {
             // Callbacks can write styles, scroll, or schedule a task. Paint their
             // writes now and sample again on the next pump, never recursively.
             self.flush_rendering(true);
