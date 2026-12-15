@@ -73,6 +73,7 @@ fn set_input_value(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRes
     match ty {
         ty if ty.is_text_field() => {
             let text = forms::sanitize_input_value(&value, ty);
+            shared.doc_mut()?.commit_text_edit(id);
             shared.doc_mut()?.set_control_value(id, &text);
         }
         InputType::Range => {
@@ -158,6 +159,7 @@ pub(super) fn textarea_members(b: &mut Builder<'_>) {
         |this, args, ctx| {
             let (id, shared) = control(this, "textarea")?;
             let value = value_arg(&shared, args, ctx)?;
+            shared.doc_mut()?.commit_text_edit(id);
             shared.doc_mut()?.set_control_value(id, &value);
             Ok(JsValue::undefined())
         },

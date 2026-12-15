@@ -1000,7 +1000,7 @@ struct Page {
     activated: bool,
     held_keys: Vec<Key>,
     composition: Option<lode_dom::NodeId>,
-    commit_data: Option<String>,
+    autofocused: bool,
     /// The page's place in the view's window tree; `None` without scripts.
     window: Option<windows::WindowHandle>,
     frame_env: frames::FrameEnv,
@@ -3717,7 +3717,7 @@ impl View {
             activated: false,
             held_keys: Vec::new(),
             composition: None,
-            commit_data: None,
+            autofocused: false,
             window,
             frames_reported: Default::default(),
             frames_blocked: Vec::new(),

@@ -273,7 +273,7 @@ pub struct HostEvent {
     /// Wheel displacement in CSS pixels.
     pub delta: (f64, f64),
     pub composing: bool,
-    pub input: Option<(String, String)>,
+    pub input: Option<(String, Option<String>)>,
     /// `KeyboardEvent.key`, `code`, `location` and `repeat`.
     pub key: String,
     pub code: String,
@@ -421,7 +421,7 @@ pub(super) fn create_host_event(
     }
     if let Some((kind, data)) = &h.input {
         st.input_type = kind.clone();
-        st.data = Some(data.clone());
+        st.data = data.clone();
         st.composing = h.composing
     }
     let mut error = JsValue::null();
