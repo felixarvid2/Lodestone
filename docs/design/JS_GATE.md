@@ -831,6 +831,21 @@ CSS numeric factories, absolute conversions, math values and keyword values back
 style maps. The writable map uses the inline declaration path. The computed map reads the
 same live serialization as getComputedStyle. Complex property values retain CSS text.
 
+### Cookie Store, beacon and IndexedDB
+
+cookieStore reads visible entries from the HTTP jar. Its change event covers local changes
+and detects external changes on the next pump. As with document.cookie the jar may ignore a
+rejected assignment. Partitioned cookies are unsupported. sendBeacon reports queue acceptance.
+An unsafe content type uses CORS. Keepalive requests and beacons share the Fetch worker pool.
+Pending requests can be dropped when a page goes away. Neither interface guarantees delivery
+after navigation.
+
+IndexedDB is in memory only. Versions, upgrades, key paths, auto-increment, indexes, key
+ranges, cursors and scoped transactions use the part 22 structured clone codec. Work is
+serialized in the realm's microtask queue. An abort rolls back schema and record edits.
+Concurrent writes from different realms use revision checks and the stale writer aborts.
+Cross-connection blocked/versionchange coordination and durable persistence are unsupported.
+
 ### What does not exist
 
 XHTML documents, synchronous cross-frame access (`contentDocument`, another window's

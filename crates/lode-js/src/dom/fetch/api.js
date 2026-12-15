@@ -272,6 +272,17 @@
         h.raw=raw;
         return headers;
     }
+    const AB=ArrayBuffer,isView=AB.isView;
+    function upload(item,h){
+        if(item instanceof BlobCtor){
+            const [,buffer,type]=blobBytes(item);
+            if(type&&find(h,"content-type")===null)edit(h,"content-type",type,"set");
+            return buffer;
+        }
+        if(item instanceof AB)return copyBuffer(item,0);
+        if(isView(item))return copyBuffer(item.buffer,item.byteOffset,item.byteOffset+item.byteLength);
+        return extract(item,h);
+    }
     function makeRequest(target,input,init,clone) {
         const previous=get(requests,input);
         if (previous?.used) throw new Type("Body already used");
@@ -280,13 +291,14 @@
         const fields=init.headers;
         const h=new Headers(fields===undefined ? previous?.headers : fields);
         const item=init.body;
-        if (item instanceof BlobCtor) throw new Type('Binary uploads are not supported');
-        const body=item==null ? previous?.body ?? null : extract(item,h);
+        const keepalive=!!(init.keepalive??previous?.keepalive);
+        if(item instanceof BlobCtor&&!keepalive)throw new Type("Blob upload requires keepalive");
+        const body=item==null ? previous?.body ?? null : keepalive?upload(item,h):extract(item,h);
         const options={method:init.method,mode:init.mode,credentials:init.credentials,
             signal:init.signal,headers:get(headerData,h).list,body};
         const raw=new RawRequest(previous ? previous.raw : input,options);
         if (previous && item==null && body!==null && !clone) previous.used=true;
-        set(requests,target,{raw,headers:requestHeaders(raw),body,used:false});
+        set(requests,target,{raw,headers:requestHeaders(raw),body,used:false,keepalive});
     }
     class Request {
         constructor(input,init = undefined) {
@@ -305,7 +317,7 @@
         get referrer(){return "about:client"}
         get referrerPolicy(){return ""}
         get integrity(){return ""}
-        get keepalive(){return false}
+        get keepalive(){return required(requests,this).keepalive}
         get bodyUsed(){return required(requests,this).used}
         clone(){
             required(requests,this);
@@ -453,13 +465,23 @@
         if (!arguments.length) throw new Type("Expected a request or URL");
         const req=new Request(input,init), raw=get(requests,req).raw;
         checkAbort(raw.signal);
-        const result=await start(raw);
+        const result=await start(raw,undefined,get(requests,req).keepalive);
         const status=result.status;
         const empty=raw.method==="HEAD" || status===0 || status===204 || status===205 || status===304;
         return makeResponse({status,statusText:phrases[status] || "",type:result.type,url:result.url,
             redirected:result.redirected,headers:responseHeaders(result.headers.entries(),true),
             body:empty ? null : result.takeBytes(),used:false});
     }
+    define(navigator,"sendBeacon",{configurable:true,writable:true,value:function sendBeacon(url,data=null){
+        if(!arguments.length)throw new Type("Missing beacon URL");
+        try{
+            const r=new Request(url,{method:"POST",mode:"cors",credentials:"include",body:data,keepalive:true});
+            return beacon(get(requests,r).raw);
+        }catch(e){
+            if(e.name==="QuotaExceededError"||e.name==="RangeError")return false;
+            throw e;
+        }
+    }});
     const api={Headers,FormData,Request,Response,fetch};
     for (const name of keys(api))
         define(globalThis,name,{value:api[name],configurable:true,writable:true});

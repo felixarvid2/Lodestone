@@ -1690,6 +1690,30 @@ cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers
   keywords of 4096 units, up to 256 list entries per operation and 65536 units of joined
   input before inline declaration parsing. Normal inline style limits and CSP still apply.
 
+### Cookie Store, keepalive and IndexedDB
+
+The document cookie serializer supplies both the text and Cookie Store metadata. Selection,
+HttpOnly, path, domain, SameSite, transport and header size decisions are shared. Cookie Store
+actions use the active document URL only (up to 4096 units for a supplied URL). Set and delete
+go through the document setter and the existing 4096-byte jar limit. Events compare only
+visible entries. No extra storage host is supplied to frames.
+
+Beacon and keepalive share a 65536-byte pending body budget per document, charged in bytes
+after encoding and released on completion or abort. Request construction, header filtering,
+CORS safelisting, connect-src, redirect and embedder decisions belong to the script Fetch host.
+Dropping the host cancels pending requests as before.
+
+IndexedDB uses the same origin and engine lifetime as in-memory local storage. Up to 64 origins
+have separate areas. Each is capped at the configured storage byte quota or 2 MiB, whichever
+is lower, with up to 8 databases and 512 records in total. The 64 KiB structured clone limit
+applies separately to the schema and each record (including keys). Transactions commit a
+revision-checked replacement only after validation. Each database allows 16 object stores
+with 16 indexes per store. Names and key paths allow 256 UTF-16 units. Key-path lists allow
+16 paths, keys allow 8192 string or binary bytes, 256 components, arrays of length 32 and
+depth 8. Multi-entry indexes allow 128 values per record. Ordered scans stop at 4096 entries.
+A realm queues 64 operations or transactions. A transaction queues 256 requests at once and
+allows 2048 requests in total including cursor steps.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in

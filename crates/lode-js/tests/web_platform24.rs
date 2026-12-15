@@ -166,3 +166,15 @@ fn typed_om_converts_absolute_units_and_rejects_bad_values() {
  "#,
     );
 }
+#[test]
+fn indexeddb_keys_ranges_and_origin_gate() {
+    check(
+        r#"
+ const r=IDBKeyRange.bound([1,"a"],[3,"a"],false,true);
+ ok(r.includes([1,"a"])&&r.includes([2,"b"])&&!r.includes([3,"a"]),"array keys");
+ ok(indexedDB.cmp(1,new Date(1))===-1&&indexedDB.cmp(new Uint8Array([0,5]),new Uint8Array([0,4]))===1,"order");
+ throws("DataError",()=>IDBKeyRange.bound(5,2));
+ throws("SecurityError",()=>indexedDB.open("blocked"));
+ "#,
+    );
+}

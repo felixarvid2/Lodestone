@@ -1,5 +1,11 @@
 //! Document-independent globals, also installed in a standalone JS context.
 mod blob;
+pub(super) fn byte_source(v: &JsValue, ctx: &mut Context) -> JsResult<Vec<u8>> {
+    encoding::bytes(v, ctx)
+}
+pub(super) fn blob_bytes(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    blob::read_blob(a, ctx)
+}
 
 pub(super) fn data_url(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let b = encoding::bytes(args.first().ok_or_else(illegal)?, ctx)?;

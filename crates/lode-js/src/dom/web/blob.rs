@@ -144,6 +144,11 @@ fn revoke_url(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
     Ok(JsValue::undefined())
 }
 
+struct Reader(JsObject);
+pub(super) fn read_blob(a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let f = ctx.get_data::<Reader>().ok_or_else(illegal)?.0.clone();
+    f.call(&JsValue::undefined(), a, ctx)
+}
 pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     ctx.insert_data(Usage(Rc::default()));
     let blob = crate::dom::platform::factory(
@@ -151,5 +156,6 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
         include_str!("blob.js"),
         &[allocate, append, read, discard, object_url, revoke_url],
     )?;
+    ctx.insert_data(Reader(blob.as_callable().ok_or_else(illegal)?));
     crate::dom::navigation::install_copier(ctx, blob)
 }

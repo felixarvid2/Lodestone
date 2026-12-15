@@ -540,3 +540,152 @@ fn named_properties_preserve_origin_view_and_quota_boundaries() {
         );
     });
 }
+
+#[test]
+fn cookie_store_respects_the_script_filter_and_observes_committed_changes() {
+    big_stack(|| {
+        let jar = CookieJar::new();
+        let url = Url::parse(PAGE).unwrap();
+        jar.store_response(
+            &url,
+            &["secret=private; HttpOnly", "color=blue; Path=/dir; Secure"],
+        );
+        let mut v = view(
+            &engine(StorageConfig::default()),
+            Arc::new(CachingFetcher::new(Transport(jar.clone()))),
+        );
+        v.load_url(PAGE);
+        messages(&mut v);
+        let out = run(
+            &mut v,
+            r#"
+ (async()=>{
+ const log=[];cookieStore.onchange=e=>log.push(e.changed[0]?.value??"-"+e.deleted[0].name);
+ const c=await cookieStore.get({name:"color",url:location.href});
+ console.log(c.path,c.secure,(await cookieStore.getAll()).length,await cookieStore.get("secret")===null);
+ await cookieStore.set({name:"secret",value:"no",path:"/dir"});
+ await cookieStore.set("theme","blue");
+ await cookieStore.delete("theme");
+ console.log(log.join(),await cookieStore.get("theme")===null);
+ try{await cookieStore.getAll({url:"/other"})}catch(e){console.log(e.name)}
+ })().catch(e=>console.log(e.name,e.message));
+ "#,
+        );
+        assert_eq!(out, ["/dir true 1 true", "blue,-theme true", "TypeError"]);
+        assert!(
+            jar.cookie_header(&url, SiteContext::SameSite)
+                .unwrap()
+                .contains("secret=private")
+        );
+    });
+}
+
+#[test]
+fn indexeddb_upgrades_indexes_cursors_abort_and_origin_lifetime() {
+    big_stack(|| {
+        let e = engine(StorageConfig::default());
+        let mock = pages(&[PAGE, "https://b.test/"]);
+        let mut a = view(&e, mock.clone());
+        a.load_url(PAGE);
+        let first = run(
+            &mut a,
+            r#"
+ const req=indexedDB.open("catalog",2);
+ req.onerror=()=>console.log(req.error.name);
+ req.onupgradeneeded=e=>{
+   console.log(e.oldVersion,e.newVersion,req.transaction.mode);
+   const s=req.result.createObjectStore("items",{keyPath:"id",autoIncrement:true});
+   s.createIndex("tags","tags",{multiEntry:true});
+   s.createIndex("name","name",{unique:true});
+   const v={name:"first",tags:["a","a","b"],data:new Map([["k",7]])};
+   s.add(v);v.name="mutated";s.put({name:"second",tags:["b"]});
+ };
+ req.onsuccess=()=>{
+   const db=req.result;console.log(db.version,db.objectStoreNames.contains("items"));
+   const tx=db.transaction("items"),s=tx.objectStore("items");
+   s.index("tags").count("b").onsuccess=e=>console.log(e.target.result);
+   s.index("name").get("first").onsuccess=e=>console.log(e.target.result.id,e.target.result.data.get("k"));
+   const q=s.openCursor(IDBKeyRange.bound(1,2),"prev");
+   q.onsuccess=()=>{const c=q.result;if(c){console.log(c.key,c.value.name);c.continue()}};
+   tx.oncomplete=()=>{
+      const t=db.transaction(["items"],"readwrite");
+      t.objectStore("items").clear();t.abort();t.onabort=()=>console.log("abort");
+      const x=db.transaction("items","readwrite");
+      x.objectStore("items").add({name:"first"});
+      x.onabort=()=>console.log(x.error.name);
+   };
+ };
+ "#,
+        );
+        assert_eq!(
+            first,
+            [
+                "0 2 versionchange",
+                "2 true",
+                "2",
+                "1 7",
+                "2 second",
+                "1 first",
+                "abort",
+                "ConstraintError"
+            ]
+        );
+        let mut other = view(&e, mock);
+        other.load_url(PAGE);
+        assert_eq!(
+            run(
+                &mut other,
+                r#"
+ const q=indexedDB.open("catalog");
+ q.onsuccess=()=>{
+   const t=q.result.transaction("items"),s=t.objectStore("items");
+   s.getAllKeys().onsuccess=e=>console.log(e.target.result.join());
+   try{s.put({})}catch(e){console.log(e.name)}
+ };
+ const old=indexedDB.open("catalog",1);old.onerror=()=>console.log(old.error.name);
+ "#
+            ),
+            ["ReadOnlyError", "VersionError", "1,2"]
+        );
+        other.load_url("https://b.test/");
+        assert_eq!(
+            run(
+                &mut other,
+                "indexedDB.databases().then(d=>console.log(d.length))"
+            ),
+            ["0"]
+        );
+        assert_eq!(
+            run(
+                &mut a,
+                r#"indexedDB.deleteDatabase("catalog").onsuccess=e=>console.log(e.oldVersion)"#
+            ),
+            ["2"]
+        );
+        other.load_html(
+            "<script>try{indexedDB.open('db')}catch(e){console.log(e.name)}</script>",
+            Url::parse(PAGE).unwrap(),
+        );
+        assert_eq!(messages(&mut other), ["SecurityError"]);
+    });
+}
+#[test]
+fn indexeddb_failed_upgrade_is_atomic_and_does_not_spend_web_storage() {
+    big_stack(|| {
+        let e = engine(StorageConfig {
+            quota_bytes: 2048,
+            ..Default::default()
+        });
+        let mut v = view(&e, pages(&[PAGE]));
+        v.load_url(PAGE);
+        let lines = run(
+            &mut v,
+            r#"
+ const q=indexedDB.open("too-big");
+ q.onupgradeneeded=()=>q.result.createObjectStore("s").put("a".repeat(2000),"k");
+ q.onerror=()=>{localStorage.setItem("other","ok");indexedDB.databases().then(d=>console.log(q.error.name,d.length,localStorage.other))};
+ "#,
+        );
+        assert_eq!(lines, ["QuotaExceededError 0 ok"]);
+    });
+}

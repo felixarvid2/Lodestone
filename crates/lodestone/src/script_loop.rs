@@ -148,7 +148,13 @@ impl ScriptHost {
         {
             let observed = doc.has_observations();
             let _lease = Lease::new(&cell, doc);
-            if let Some(result) = el.js_mut().flush_timeline() {
+            if let Some(result) = el.js_mut().flush_cookie_changes() {
+                tick.ran = true;
+                note(el, result);
+            }
+            if !el.is_poisoned()
+                && let Some(result) = el.js_mut().flush_timeline()
+            {
                 tick.ran = true;
                 note(el, result);
             }

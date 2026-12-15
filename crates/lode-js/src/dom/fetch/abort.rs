@@ -64,6 +64,7 @@ fn cancel(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
         .collect();
     for (id, (_, functions)) in cancelled {
         bridge(ctx)?.host.abort(id);
+        bridge(ctx)?.keepalive.borrow_mut().remove(&id);
         functions
             .reject
             .call(&JsValue::undefined(), std::slice::from_ref(reason), ctx)?;
