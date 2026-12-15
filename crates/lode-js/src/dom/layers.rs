@@ -41,6 +41,9 @@ fn layer(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
         if action == 4. {
             return Ok(s.doc()?.inert(id).into());
         }
+        if s.doc()?.layer(id) == Some(Layer::Fullscreen) {
+            return Ok(5.into());
+        }
         let kind = match action as i32 {
             1 => Some(Layer::Modal),
             2 => Some(Layer::Auto),
@@ -55,6 +58,7 @@ fn layer(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
         Some(Layer::Modal) => 1,
         Some(Layer::Auto) => 2,
         Some(Layer::Manual) => 3,
+        Some(Layer::Fullscreen) => 5,
         None => 0,
     };
     Ok(value.into())

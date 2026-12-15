@@ -5,6 +5,7 @@ pub enum Layer {
     Modal,
     Auto,
     Manual,
+    Fullscreen,
 }
 impl Document {
     pub fn top_layer(&self) -> &[(NodeId, Layer)] {

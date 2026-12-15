@@ -253,6 +253,7 @@ pub(crate) enum State {
     Defined,
     Modal,
     PopoverOpen,
+    Fullscreen,
     Hover,
     Active,
     Link,
@@ -478,6 +479,7 @@ fn parse_compound(
                         "last-of-type" => Some(Pseudo::Nth(Nth::single(true, true))),
                         "only-of-type" => Some(Pseudo::Only { of_type: true }),
                         "modal" => Some(Pseudo::State(State::Modal)),
+                        "fullscreen" => Some(Pseudo::State(State::Fullscreen)),
                         "popover-open" => Some(Pseudo::State(State::PopoverOpen)),
                         "defined" => Some(Pseudo::State(State::Defined)),
                         "hover" => Some(Pseudo::State(State::Hover)),
@@ -2213,6 +2215,9 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
             } else {
                 e[0] == 1 && e[1] == 1
             }
+        }
+        Pseudo::State(State::Fullscreen) => {
+            el.doc.layer(el.node) == Some(lode_dom::Layer::Fullscreen)
         }
         Pseudo::State(State::Modal) => el.doc.layer(el.node) == Some(lode_dom::Layer::Modal),
         Pseudo::State(State::PopoverOpen) => matches!(

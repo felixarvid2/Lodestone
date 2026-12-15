@@ -94,7 +94,9 @@ pub(crate) fn focusable(doc: &Document, node: NodeId) -> bool {
     }
     doc.element(node).is_some_and(|e| {
         (e.name == "a" && e.attr("href").is_some()) || tabindex(doc, node).is_some()
-    }) || crate::forms::focusable_control(doc, node)
+    }) || doc.edit_host(node) == Some(node)
+        || doc.is_associated(node)
+        || crate::forms::focusable_control(doc, node)
         || crate::details::is_summary_widget(doc, node)
 }
 
@@ -265,6 +267,12 @@ impl View {
                 return;
             }
             self.frame_key(key, modifiers);
+            return;
+        }
+        if key == Key::Escape && self.end_drag(true, None, (0., 0.)) {
+            return;
+        }
+        if self.clipboard_key(key, modifiers) || self.edit_key(key, modifiers) {
             return;
         }
         // A focused form control takes its editing and toggling keys first (`forms` module).

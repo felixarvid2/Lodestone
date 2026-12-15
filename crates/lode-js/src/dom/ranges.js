@@ -1,6 +1,6 @@
 // The boundary points are in lode_dom. Snapshot the affected subtrees
 // before extracting so that live updates cannot change the traversal.
-(function (track, access, textRects) {
+(function (track, access, textRects, paintSelection) {
     "use strict";
     const states=new WeakMap(), selections=new WeakMap(), token={};
     const bind=f=>Function.call.bind(f), get=bind(WeakMap.prototype.get), set=bind(WeakMap.prototype.set);
@@ -35,6 +35,7 @@
     function state(r){const s=get(states,r);if(!s)throw new Invalid("Illegal invocation");return s;}
     const points=r=>access(state(r).handle);
     function changed(s){
+        paintSelection(s.doc,s.range?state(s.range).handle:null);
         if(s.queued)return;
         s.queued=true;
         resolve().then(()=>{s.queued=false;dispatch(s.doc,new E("selectionchange"));});
@@ -206,10 +207,20 @@
     class Selection {
         constructor(t,doc){if(t!==token)throw new Invalid("Illegal constructor");set(states,this,{doc,range:null,queued:false});}
         get rangeCount(){return state(this).range?1:0;}
-        get anchorNode(){return state(this).range?.startContainer??null;}
-        get focusNode(){return state(this).range?.endContainer??null;}
-        get anchorOffset(){return state(this).range?.startOffset??0;}
-        get focusOffset(){return state(this).range?.endOffset??0;}
+        get anchorNode(){const s=state(this);return (s.backward?s.range?.endContainer:s.range?.startContainer)??null}
+        get focusNode(){const s=state(this);return (s.backward?s.range?.startContainer:s.range?.endContainer)??null}
+        get anchorOffset(){const s=state(this);return (s.backward?s.range?.endOffset:s.range?.startOffset)??0}
+        get focusOffset(){const s=state(this);return (s.backward?s.range?.startOffset:s.range?.endOffset)??0}
+        setBaseAndExtent(a,x,b,y){
+            const s=state(this);
+            if(root(a)!==s.doc||root(b)!==s.doc)return;
+            x>>>=0;y>>>=0;valid(a,x);valid(b,y);
+            const r=s.range??new Range(token,s.doc);
+            s.backward=compare(a,x,b,y)>0;
+            if(s.backward)assign(r,b,y,a,x);else assign(r,a,x,b,y);
+            s.range=r;changed(s);
+        }
+        extend(b,y=0){if(!this.rangeCount)fail("InvalidStateError");this.setBaseAndExtent(this.anchorNode,this.anchorOffset,b,y)}
         get isCollapsed(){return state(this).range?.collapsed??true;}
         get type(){return this.rangeCount?(this.isCollapsed?"Caret":"Range"):"None";}
         getRangeAt(i){if((i>>>0)!==0||!this.rangeCount)fail("IndexSizeError");return state(this).range;}
@@ -217,7 +228,7 @@
             const s=state(this);
             if(!s.range && root(points(r)[0])===s.doc){s.range=r;changed(s);}
         }
-        removeAllRanges(){const s=state(this);if(s.range){s.range=null;changed(s);}}
+        removeAllRanges(){const s=state(this);if(s.range){s.range=null;s.backward=false;changed(s);}}
         empty(){this.removeAllRanges();}
         removeRange(r){if(state(this).range!==r)fail("NotFoundError");this.removeAllRanges();}
         collapse(n,x=0){
@@ -226,7 +237,7 @@
             if(root(n)!==s.doc)return;
             x>>>=0;valid(n,x);
             const r=new Range(token,s.doc);
-            assign(r,n,x,n,x);s.range=r;changed(s);
+            assign(r,n,x,n,x);s.backward=false;s.range=r;changed(s);
         }
         toString(){return state(this).range?.toString()??"";}
     }

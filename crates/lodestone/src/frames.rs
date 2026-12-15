@@ -254,13 +254,18 @@ pub(crate) struct Sandbox {
     /// The document keeps its origin (every sandbox on the way allows it).
     pub same_origin: bool,
     pub modals: bool,
+    pub fullscreen_blocked: bool,
 }
 
 impl Sandbox {
     /// The flags for a frame of `el` whose owner runs under `self`.
     pub(crate) fn for_frame(self, el: &lode_dom::ElementData) -> Sandbox {
+        let fullscreen_blocked = self.fullscreen_blocked || el.attr("allowfullscreen").is_none();
         let Some(attr) = el.attr("sandbox") else {
-            return self;
+            return Self {
+                fullscreen_blocked,
+                ..self
+            };
         };
         let has = |token: &str| {
             attr.split_ascii_whitespace()
@@ -269,6 +274,7 @@ impl Sandbox {
         let (scripts, same_origin) = (has("allow-scripts"), has("allow-same-origin"));
         if self.active {
             Sandbox {
+                fullscreen_blocked,
                 active: true,
                 scripts: self.scripts && scripts,
                 same_origin: self.same_origin && same_origin,
@@ -276,6 +282,7 @@ impl Sandbox {
             }
         } else {
             Sandbox {
+                fullscreen_blocked,
                 active: true,
                 scripts,
                 same_origin,
@@ -2766,6 +2773,7 @@ impl FrameDoc {
                 parsed_scripts,
             )
             .with_modals(!sandbox.active || sandbox.modals)
+            .with_fullscreen(!sandbox.fullscreen_blocked)
         });
         let csp = Arc::new(csp::document_csp(&document, header_csp));
         csp::apply_to_document(&csp, &mut document);

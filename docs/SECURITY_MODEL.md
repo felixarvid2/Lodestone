@@ -1544,6 +1544,16 @@ Form patterns use a linear matcher, 1,024 bytes of source, nesting 32 and 32 KiB
 compiled state. Pattern matching rejects values over 65,536 bytes. Unsupported or
 invalid patterns are ignored. Validation shares the existing bounded control scan.
 
+### Editing, data transfer and host permissions
+
+Clipboard writes and fullscreen requests require an unconsumed dispatch of trusted primary
+input or a non-shortcut key press in the same context and a host grant. This activation is
+limited to the native dispatch, with no grace period or sharing across frames. Synthetic events
+cannot grant it. Opaque contexts cannot call the handler. Every embedding iframe must have
+allowfullscreen. Requests are capped at 128 per document and clipboard strings at 64 KiB.
+A drag store has at most 64 items and 524288 UTF-16 code units. Earlier event facades close
+after dispatch. Editor traversal stops at 8192 nodes and a single insertion at 65536 code units.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in

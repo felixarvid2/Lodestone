@@ -199,6 +199,7 @@ pub(crate) struct ScriptHost {
     pub(crate) cell: Rc<RefCell<Document>>,
     pub(crate) out: Rc<Out>,
     pub(crate) modals: bool,
+    pub(crate) fullscreen: bool,
     /// The clock and the frame pacing of the loop, see `script_loop`.
     pub(crate) timing: crate::script_loop::Timing,
     /// The page lease for geometry and computed style (see the `cssom` module): empty between
@@ -349,6 +350,7 @@ impl ScriptHost {
             cell: Rc::new(RefCell::new(Document::new())),
             out: Rc::new(Out::default()),
             modals: true,
+            fullscreen: true,
             timing: crate::script_loop::Timing::default(),
             initial_scroll: Default::default(),
             reported_scroll: Default::default(),
@@ -844,11 +846,25 @@ impl ScriptHost {
     }
 
     /// The context, created (with its `console` and the document cell) on first use.
-    fn event_loop(&mut self) -> Option<&mut EventLoop> {
+    pub(crate) fn event_loop(&mut self) -> Option<&mut EventLoop> {
         if self.el.is_none() {
             let mut el = EventLoop::new(Limits::default(), LoopLimits::default());
             el.js_mut().set_font_registry(self.fonts.clone());
             el.js_mut().set_user_agent(lode_net::DEFAULT_USER_AGENT);
+            if let Some(windows) = self.windows.clone() {
+                let out = self.out.clone();
+                el.js_mut().set_permission_handler(
+                    self.fullscreen && windows.has_permission_handler(),
+                    move |req| {
+                        windows.permission(req.clone(), &|origin| {
+                            out.push(ViewEvent::WebPermission {
+                                origin,
+                                request: req.clone(),
+                            })
+                        })
+                    },
+                );
+            }
             if self.modals
                 && let Some(windows) = self.windows.clone()
             {
