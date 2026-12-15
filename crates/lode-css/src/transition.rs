@@ -304,7 +304,7 @@ impl TransitionStyle {
 
     /// The animatable properties some item names.
     fn tracked(&self, out: &mut Vec<Prop>) {
-        if self.property.iter().any(|t| *t == TransitionTarget::All) {
+        if self.property.contains(&TransitionTarget::All) {
             out.extend_from_slice(&ANIMATABLE);
             return;
         }
@@ -704,7 +704,8 @@ pub(crate) fn parse(name: &str, toks: &[Token]) -> Option<Vec<(Prop, TransitionV
                         }
                     } else if let Some(f) = parse_timing(part).filter(|_| timing.is_none()) {
                         timing = Some(f);
-                    } else if let Some(k) = ident_of(part) {
+                    } else {
+                        let k = ident_of(part)?;
                         match k.as_str() {
                             "allow-discrete" | "normal" if beh.is_none() => {
                                 beh = Some(k == "allow-discrete")
@@ -712,8 +713,6 @@ pub(crate) fn parse(name: &str, toks: &[Token]) -> Option<Vec<(Prop, TransitionV
                             _ if prop.is_none() => prop = Some(parse_target(&k)?),
                             _ => return None,
                         }
-                    } else {
-                        return None;
                     }
                 }
                 if prop == Some(TransitionTarget::None) && comps.len() > 1 {
@@ -945,7 +944,7 @@ pub(crate) fn read(s: &ComputedStyle, p: Prop) -> Option<AnimValue> {
                 .iter()
                 .map(|b| BoxShadow {
                     color: Some(b.color.unwrap_or(s.color)),
-                    ..b.clone()
+                    ..*b
                 })
                 .collect(),
         ),
@@ -1028,7 +1027,7 @@ pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
                 .iter()
                 .map(|b| BoxShadow {
                     blur: non_negative(b.blur),
-                    ..b.clone()
+                    ..*b
                 })
                 .collect()
         }
@@ -1344,9 +1343,9 @@ fn interpolate_shadows(a: &[BoxShadow], b: &[BoxShadow], p: f32) -> Option<Vec<B
             inset: other.inset,
         };
         let (x, y) = match (a.get(i), b.get(i)) {
-            (Some(x), Some(y)) => (x.clone(), y.clone()),
-            (Some(x), None) => (x.clone(), pad(x)),
-            (None, Some(y)) => (pad(y), y.clone()),
+            (Some(x), Some(y)) => (*x, *y),
+            (Some(x), None) => (*x, pad(x)),
+            (None, Some(y)) => (pad(y), *y),
             (None, None) => return None,
         };
         if x.inset != y.inset {
@@ -1889,11 +1888,11 @@ mod tests {
 
     #[test]
     fn parses_linear_easing() {
-        let t = parse_timing(&components(&tokenize("linear(0, 0.25 75%, 1)"))[0]).unwrap();
+        let t = parse_timing(components(&tokenize("linear(0, 0.25 75%, 1)"))[0]).unwrap();
         assert!(close(t.apply(0.75), 0.25));
         assert!(close(t.apply(0.375), 0.125));
         assert!(close(t.apply(0.875), 0.625));
-        let t = parse_timing(&components(&tokenize("linear(0, 0.5, 1)"))[0]).unwrap();
+        let t = parse_timing(components(&tokenize("linear(0, 0.5, 1)"))[0]).unwrap();
         assert!(close(t.apply(0.25), 0.25));
     }
 
@@ -2042,7 +2041,7 @@ mod tests {
         use lode_dom::Attribute;
         let mut d = Document::new();
         let root = d.root();
-        let mut add = |d: &mut Document, parent: NodeId, name: &str, class: &str| {
+        let add = |d: &mut Document, parent: NodeId, name: &str, class: &str| {
             let n = d.create_element(name, vec![Attribute::new("class", class)]);
             d.append_child(parent, n).unwrap();
             n
@@ -2143,10 +2142,10 @@ mod tests {
             }),
             inset: false,
         };
-        let out = interpolate_shadows(&[s.clone()], &[], 0.5).unwrap();
+        let out = interpolate_shadows(&[s], &[], 0.5).unwrap();
         assert_eq!(out[0].offset_x, 5.0);
         assert_eq!(out[0].color.unwrap().a, 128);
-        let mut inset = s.clone();
+        let mut inset = s;
         inset.inset = true;
         assert!(interpolate_shadows(&[s], &[inset], 0.5).is_none());
     }
