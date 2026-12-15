@@ -1856,6 +1856,24 @@ owners lose capture and lock. IME updates and commits accept at most 65,536
 UTF-8 bytes each and use the existing editor limits. Caret queries reuse the
 selection walk (at most 250,000 text fragments), without retaining a layout.
 
+### Host devices and pickers
+
+Secure-context device requests use WebPermission and the existing 128-request
+page budget. No host means no grant. Explicit notification permission, sharing,
+vibration and pickers consume trusted activation. A page may keep 16 open
+notifications (8,192 UTF-8 bytes of title, body and tag), 16 location watches
+(one poll per second and a single cached position), 65,536 UTF-8 bytes per
+share, or 99 vibration steps of at most 10,000 ms each. Position timeouts and
+maximum ages are unsigned milliseconds. Only credential-free HTTP(S) share
+links are offered to the embedder.
+
+Pickers accept 4,096 UTF-8 bytes of filters, at most 32 files and 1 MiB of
+file data per selection, 255 bytes per basename and type, or 128 bytes of
+date, time or color. No filesystem access occurs. Standard Blob storage
+limits still apply. The native multipart encoder enforces 1,024 parts and
+1 MiB including framing before the Fetch host checks a request. Native
+multipart form navigation still returns SubmissionBlocked::Multipart.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in

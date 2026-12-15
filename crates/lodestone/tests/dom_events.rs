@@ -1869,3 +1869,159 @@ fn pointer_lock_needs_a_real_click_and_permission() {
         assert_eq!(messages(&settle(&mut v)), ["false"]);
     });
 }
+
+#[test]
+fn devices_are_hosted_and_activation_is_consumed() {
+    big_stack(|| {
+        use lodestone::{WebDecision as D, WebRequest as R};
+        let mut v = hosted_page(
+            r#"<!doctype html><style>body{margin:0}button{height:50px;width:180px}</style>
+ <button>act</button><script>
+ const t=document.querySelector("button");
+ navigator.geolocation.getCurrentPosition(p=>console.log(p.coords.latitude,p.coords.longitude,p.coords.accuracy));
+ navigator.permissions.query({name:"notifications"}).then(p=>console.log(p.state));
+ Notification.requestPermission().then(x=>console.log("fake",x));
+ let step=0;
+ t.onclick=async()=>{
+ if(!step++){
+   console.log(await Notification.requestPermission());
+   const n=new Notification("hello",{body:"body"});n.onshow=()=>console.log("show");
+   n.onclick=()=>{console.log("click");n.close()};n.onclose=()=>console.log("close");
+ }else if(step===2){
+   console.log(navigator.canShare({text:"hi"}));await navigator.share({text:"hi"});console.log("shared")
+ }else console.log(navigator.vibrate([5,2,1]),navigator.vibrate(4));
+ };
+ </script>"#,
+            |r| match r {
+                R::Query(_)
+                | R::RequestNotifications
+                | R::ShowNotification { .. }
+                | R::CloseNotification(_)
+                | R::Share { .. }
+                | R::CanShare { .. }
+                | R::Vibrate(_) => D::Grant,
+                R::Position { .. } => D::Location {
+                    latitude_e7: 123000000,
+                    longitude_e7: 45000000,
+                    accuracy_mm: 4000,
+                },
+                _ => D::Deny,
+            },
+        );
+        let ev = settle(&mut v);
+        let out = messages(&ev);
+        for s in ["12.3 4.5 4", "granted", "fake denied"] {
+            assert!(out.iter().any(|e| e == s), "{ev:?}")
+        }
+        click_row(&mut v, 0);
+        let ev = settle(&mut v);
+        assert_eq!(messages(&ev), ["granted", "show"]);
+        let id = ev
+            .iter()
+            .find_map(|e| match e {
+                ViewEvent::WebPermission {
+                    request: R::ShowNotification { id, .. },
+                    ..
+                } => Some(*id),
+                _ => None,
+            })
+            .unwrap();
+        v.notification_clicked(id);
+        assert_eq!(messages(&settle(&mut v)), ["click", "close"]);
+        click_row(&mut v, 0);
+        assert_eq!(messages(&settle(&mut v)), ["true", "shared"]);
+        click_row(&mut v, 0);
+        assert_eq!(messages(&settle(&mut v)), ["true false"]);
+    });
+}
+#[test]
+fn activated_files_reach_formdata_with_metadata_and_bytes() {
+    big_stack(|| {
+        use lodestone::{PickedFile, WebDecision as D, WebRequest as R};
+        let mut v = hosted_page(
+            r#"<!doctype html><style>body{margin:0}input{width:160px;height:50px}</style>
+ <form><input type=file name=picture multiple accept="image/png"><input type=color></form>
+ <script>
+ const [i,c]=document.querySelectorAll("input");
+ try{i.showPicker()}catch(e){console.log(e.name)}
+ i.oninput=()=>console.log("input");
+ i.onchange=async()=>{
+ const f=new FormData(i.form).get("picture");
+ console.log(i.files instanceof FileList,i.files.item(0)===f,f.name,f.type,f.lastModified,(new Uint8Array(await f.arrayBuffer()))[1]);
+ const req=new Request("/upload",{method:"POST",body:new FormData(i.form)});
+ console.log(req.headers.get("content-type").startsWith("multipart/form-data"),new Uint8Array(await req.arrayBuffer()).includes(255));
+ };
+ c.onclick=()=>{c.showPicker();console.log(c.value)};
+ </script>"#,
+            |r| match r {
+                R::Picker {
+                    kind,
+                    accept,
+                    multiple: true,
+                    ..
+                } if kind == "file" && accept == "image/png" => D::Files(vec![PickedFile {
+                    name: "a.png".into(),
+                    content_type: "image/png".into(),
+                    last_modified: 31,
+                    bytes: vec![0, 255, 42],
+                }]),
+                R::Picker { kind, .. } if kind == "color" => D::Text("#ff1234".into()),
+                _ => D::Deny,
+            },
+        );
+        assert_eq!(messages(&settle(&mut v)), ["NotAllowedError"]);
+        click_row(&mut v, 0);
+        let ev = settle(&mut v);
+        assert_eq!(
+            messages(&ev),
+            ["input", "true true a.png image/png 31 255", "true true"],
+            "{ev:?}"
+        );
+        click_row(&mut v, 1);
+        assert_eq!(messages(&settle(&mut v)), ["#ff1234"]);
+    });
+}
+
+#[test]
+fn picker_denial_cancel_reset_and_caps() {
+    big_stack(|| {
+        use lodestone::{PickedFile, WebDecision as D, WebRequest as R};
+        let page = r#"<!doctype html><style>body{margin:0}button{width:140px;height:50px}</style>
+ <button>act</button><form><input type=file required></form>
+ <script>
+ const t=document.querySelector('input');t.addEventListener('cancel',()=>console.log("cancel"));
+ document.querySelector('button').onclick=()=>{try{t.showPicker()}catch(e){console.log(e.name)}};
+ </script>"#;
+        let mut v = hosted_page(page, |_| D::Deny);
+        settle(&mut v);
+        click_row(&mut v, 0);
+        assert_eq!(messages(&settle(&mut v)), ["NotSupportedError"]);
+        let count = std::cell::Cell::new(0);
+        let mut v = hosted_page(page, move |r| match r {
+            R::Picker { .. } => {
+                let n = count.get();
+                count.set(n + 1);
+                if n == 0 {
+                    D::Cancel
+                } else {
+                    D::Files(vec![PickedFile {
+                        name: "a".into(),
+                        content_type: String::new(),
+                        last_modified: 0,
+                        bytes: vec![0; if n == 1 { 1048577 } else { 0 }],
+                    }])
+                }
+            }
+            _ => D::Deny,
+        });
+        settle(&mut v);
+        for expected in ["cancel", "QuotaExceededError"] {
+            click_row(&mut v, 0);
+            assert_eq!(messages(&settle(&mut v)), [expected]);
+        }
+        click_row(&mut v, 0);
+        settle(&mut v);
+        v.evaluate_script("console.log(t.files.length,t.checkValidity()); t.form.reset();console.log(t.files.length,t.checkValidity())");
+        assert_eq!(messages(&settle(&mut v)), ["1 true", "0 false"]);
+    });
+}

@@ -1,6 +1,6 @@
 // Trusted input is consumed once. An editable selection uses live DOM
 // offsets (UTF-16), including after a scripted change to the same range.
-(function(take,host,transfer){
+(function(take,host,transfer,device){
     "use strict";
     const def=Object.defineProperty, bind=f=>Function.call.bind(f), str=String;
     const attr=bind(Element.prototype.getAttribute), dispatch=bind(EventTarget.prototype.dispatchEvent);
@@ -140,6 +140,7 @@
                 }
                 return result;
             }
+        if(cmd==="notice"||cmd==="picker")return device(cmd,el,x,data);
         if(cmd==="compositionstart"||cmd==="compositionupdate"||cmd==="compositionend"||cmd==="cancelComposition"){
             const send=kind=>dispatch(el,new CompositionEvent(kind,{__proto__:null,bubbles:true,data}));
             if(cmd==="compositionstart"||cmd==="compositionend")return send(cmd);

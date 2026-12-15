@@ -83,6 +83,7 @@ mod capture;
 mod collections;
 pub mod cssom;
 pub(crate) mod custom;
+mod devices;
 mod dialogs;
 mod document;
 mod errors;
