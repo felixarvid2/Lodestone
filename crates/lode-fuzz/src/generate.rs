@@ -2114,6 +2114,9 @@ fn relayout_bfc(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool, dept
                     ("<div class=fl2>", "</div>"),
                     ("<span class=fl>", "</span>"),
                     ("<div class=fr>", "</div>"),
+                    // Shrink-to-fit width.
+                    ("<div style=\"float:right\">", "</div>"),
+                    ("<b style=\"float:left;clear:left\">", "</b>"),
                 ]);
                 s.push_str(open);
                 s.push_str(&relayout_text(rng, greek));

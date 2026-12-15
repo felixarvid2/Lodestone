@@ -889,7 +889,8 @@ fn plain_container(b: &BoxNode, root: bool) -> Option<&[BoxNode]> {
 /// per item (the style of an inline box: font, padding, border, margin, background, outline,
 /// `vertical-align`, direction; of an atomic inline: see [`AtomicKey`]), and one more: the budget
 /// of inline box fragments of the pass, which the container entry takes on a hit (see
-/// `Container::inline_boxes`). No float and no out-of-flow box.
+/// `Container::inline_boxes`). No out-of-flow box, and no float but in the subtree of a
+/// `flow-root` root (see [`plain_leaf`]).
 struct TextBlock<'b> {
     own: Option<Leaf<'b>>,
     /// One [`plain_text`] item (`own`), or [`in_place_items`].
@@ -967,7 +968,9 @@ fn plain_atomic(a: &AtomicItem, block: &SharedStyle) -> bool {
     }
 }
 
-/// The text block of a box inside a plain container (also not a float or a spanner): see
+/// The text block of a box inside a plain container (not a spanner, and not a float unless
+/// `floats` says the entry's root is a `flow-root` block; there, not a block with `overflow`
+/// other than `visible` either, and laid out in place after the first float): see
 /// [`TextBlock`]. A block of one text item that is not laid out in its own frame (a link's text,
 /// with its underline) is laid out in place, and so is an anonymous block ([`anonymous_items`]).
 fn plain_leaf<'b, T: TextSystem>(
