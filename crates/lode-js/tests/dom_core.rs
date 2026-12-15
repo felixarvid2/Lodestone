@@ -328,7 +328,7 @@ fn prototype_chains_and_instanceof() {
 }
 
 #[test]
-fn constructors_are_illegal() {
+fn document_requires_new_and_abstract_constructors_are_illegal() {
     big_stack(|| {
         let f = fixture();
         let mut c = ctx_with(&f);
@@ -339,7 +339,6 @@ fn constructors_are_illegal() {
             "HTMLElement",
             "Text",
             "Comment",
-            "Document",
             "DocumentType",
             "HTMLCollection",
             "NodeList",
@@ -352,6 +351,14 @@ fn constructors_are_illegal() {
                 is(&mut c, &probe, "true:Illegal constructor");
             }
         }
+        yes(
+            &mut c,
+            "new Document() instanceof Document && new Document().documentElement === null",
+        );
+        yes(
+            &mut c,
+            "(() => { try { Document(); } catch(e) { return e instanceof TypeError; } return false; })()",
+        );
         // The thrown error reads naturally at the top level too.
         let m = thrown(&mut c, "new Node()");
         assert!(m.contains("Illegal constructor"), "{m}");
