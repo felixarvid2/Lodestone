@@ -3528,9 +3528,11 @@ impl View {
                 let mut parsed = lode_html::parse_document_with_script_and_preload_hook(
                     &html,
                     lode_html::ParserOptions { scripting: true },
-                    &mut |doc, node| host.script_ended(doc, node),
+                    &mut |doc, node| {
+                        host.guarded(doc, |host, doc| host.script_ended(doc, node));
+                    },
                 );
-                host.finish(&mut parsed.document);
+                host.guarded(&mut parsed.document, |host, doc| host.finish(doc));
                 parsed
             }
             None => net::parse_source(&html, xml, &url),

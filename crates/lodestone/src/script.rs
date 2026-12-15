@@ -1100,6 +1100,45 @@ impl ScriptHost {
         }
     }
 
+    /// Runs `f`, which may enter the document's JavaScript context, and stops a panic in it from
+    /// unwinding further. Boa 0.22 has engine bugs a page can reach (a stale inline-cache slot
+    /// indexed out of bounds, see "Lazy bindings" in `docs/design/JS_GATE.md`); the embedder must
+    /// not go down with the page. On a panic the context is poisoned the way a deadline poisons
+    /// it: it is dropped and never called again, scripting ends for this document, its script
+    /// and module loads are given up (as after a deadline), and an error is reported. Leases
+    /// taken inside `f` (the document cell, the layout slot) are given back by their guards while
+    /// the panic unwinds. `doc` is the document `f` runs against.
+    pub(crate) fn guarded<R>(
+        &mut self,
+        doc: &mut Document,
+        f: impl FnOnce(&mut Self, &mut Document) -> R,
+    ) -> Option<R> {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self, doc))) {
+            Ok(r) => Some(r),
+            Err(_) => {
+                self.poison_after_panic(doc);
+                None
+            }
+        }
+    }
+
+    /// Ends scripting after a panic inside the context: see [`ScriptHost::guarded`].
+    pub(crate) fn poison_after_panic(&mut self, doc: &mut Document) {
+        self.disabled = true;
+        // What a deadline gives up: pending script and module loads (and the pins of their
+        // elements), so the document's load can finish.
+        self.cancel_loads(doc);
+        if let Some(el) = self.el.take() {
+            // The engine's state may be broken. A panic while dropping it is caught here; a
+            // second panic while that one unwinds (another part of the context failing to drop)
+            // would abort the process, as any double panic does.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(el)));
+        }
+        self.out.error(
+            "script stopped: internal engine error; scripting is disabled for this page".into(),
+        );
+    }
+
     /// Ends scripting when the page has used up its script time.
     fn check_budget(&mut self) {
         if !self.disabled && self.spent > MAX_PAGE_SCRIPT_TIME {
