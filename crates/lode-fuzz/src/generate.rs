@@ -1749,6 +1749,10 @@ p:nth-last-of-type(2) { text-transform: uppercase } [data-k=b] { white-space: pr
 .lin { list-style-position: inside } .lsd { list-style-type: decimal-leading-zero }
 .lsn { list-style-type: none } .lsq { list-style: square }
 .bfc { display: flow-root } .ovc { overflow: hidden } .fl2 { float: left; width: 23px; height: 9px }
+.cs::after { content: \" \" counters(n, \".\") } .cn::before { content: counter(n, upper-roman) \" \" }
+.qq { quotes: \"<\" \">\" \"{\" \"}\" } .qq::before { content: open-quote attr(title) }
+.qq::after { content: close-quote } .nq::before { content: no-open-quote \"~\" }
+.nq::after { content: no-close-quote }
 ";
 
 /// Rules that put classes, ids and attributes left of descendant, child and sibling
@@ -1776,7 +1780,7 @@ pub const RELAYOUT_CLASSES: &[&str] = &[
     "ctr", "jus", "rtl", "hy", "pad", "w", "nar", "mb", "abs", "rel", "flt", "fln", "ul", "sh",
     "at", "atc", "atl", "atm", "fx", "fxc", "gr", "tb", "trw", "tc", "cr", "mc", "ovh", "vh",
     "olp", "mx", "lh", "ell", "fix", "stk", "bdr", "ba", "va", "sc", "lin", "lsd", "lsn", "lsq",
-    "bfc", "ovc",
+    "bfc", "ovc", "cs", "cn", "qq", "nq",
 ];
 
 /// Words for [`relayout_text`]: case mappings that depend on the language or change the length
@@ -1903,7 +1907,15 @@ fn relayout_mixed_run(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool
             // `::before` or `::after` strings from the sheet.
             s.push('<');
             s.push_str(tag);
-            s.push_str(rng.pick(&[" class=bef>", " class=aft>", " class=\"bef aft\">"]));
+            s.push_str(rng.pick(&[
+                " class=bef>",
+                " class=aft>",
+                " class=\"bef aft\">",
+                " class=q>",
+                " class=cn>",
+                " class=\"qq cs\" title=x>",
+                " class=nq>",
+            ]));
         } else {
             relayout_open(rng, s, tag, langs);
         }
@@ -1918,8 +1930,32 @@ fn relayout_block(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool, de
     match rng.below(if depth == 0 { 4 } else { 12 }) {
         // Plain text paragraphs, the common case and what the cache reuses.
         0..=2 => {
-            relayout_open(rng, s, "p", langs);
-            s.push_str(&relayout_text(rng, greek));
+            if rng.chance(15) {
+                // Generated text that reads counters, quotes and attributes (box generation
+                // keeps such blocks and computes their text again).
+                s.push_str(rng.pick(&[
+                    "<p class=cnt>",
+                    "<p class=\"q cn\">",
+                    "<p class=qq title=w>",
+                    "<p class=\"cs nq\">",
+                    "<p class=\"cnt at\" title=v>",
+                ]));
+                s.push_str(&relayout_text(rng, greek));
+                if rng.chance(40) {
+                    let (open, close) = *rng.pick(&[
+                        (" <q>", "</q> "),
+                        (" <em class=q>", "</em> "),
+                        (" <span class=cn>", "</span>"),
+                        (" <b class=qq title=z>", "</b> "),
+                    ]);
+                    s.push_str(open);
+                    s.push_str(&relayout_text(rng, greek));
+                    s.push_str(close);
+                }
+            } else {
+                relayout_open(rng, s, "p", langs);
+                s.push_str(&relayout_text(rng, greek));
+            }
             s.push_str("</p>");
         }
         3 => {
@@ -2051,6 +2087,8 @@ fn relayout_block(rng: &mut Rng, s: &mut String, langs: &[&str], greek: bool, de
                 "<div class=dc>",
                 "<div class=bef>",
                 "<div class=\"aft q\" title=t>",
+                "<div class=cr>",
+                "<section class=\"cr q\">",
             ]));
             for _ in 0..1 + rng.below(3) {
                 relayout_block(rng, s, langs, greek, depth - 1);

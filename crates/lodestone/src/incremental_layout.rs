@@ -286,6 +286,102 @@ fn list_items_and_floats_in_block_formatting_contexts_follow_edits() {
     assert!(v.page.as_ref().unwrap().layout_cache.reused_boxes() > 0);
 }
 
+/// Generated text that reads counters, quotes and attributes (`lode_layout` box reuse keeps
+/// such boxes and computes the text again at the box's place): headings numbered with
+/// `counter()` and `counters()`, quotes in paragraphs and in `q` elements, `attr()` text. The
+/// edits renumber, requote and change attributes before and inside kept blocks; every pass is
+/// checked against a layout from scratch, and kept boxes are reused.
+#[test]
+fn generated_counters_quotes_and_attributes_follow_edits() {
+    let mut v = loaded(
+        "<style>body{counter-reset:h} section{counter-reset:s} h2{counter-increment:h} \
+         h2::before{content:counter(h) \". \"} h3{counter-increment:s} \
+         h3::before{content:counters(h, \"-\") \".\" counter(s, lower-alpha) \" \"} \
+         .say::before{content:open-quote} .say::after{content:close-quote} \
+         .open::before{content:open-quote} \
+         q.t::after{content:\" (\" attr(title) \")\"} .note::after{content:\" [\" attr(data-n) \"]\"}\
+         </style>\
+         <section><h2>One</h2><h3>Alpha</h3><p class=say>said <q>inner</q></p>\
+         <h3>Beta</h3><p class=note data-n=1>a note</p></section>\
+         <section><h2>Two</h2><h3>Gamma</h3><p class=open>left open</p>\
+         <p class=say>quoted <q class=t title=x>with title</q></p><p>plain</p></section>\
+         <p id=last>after</p>",
+    );
+    type Edit = fn(&mut super::DomEditor<'_>);
+    let edits: [Edit; 10] = [
+        |d| {
+            // A heading removed: the later headings are renumbered.
+            let h2 = d.elements_by_tag("h2")[0];
+            d.detach(h2);
+        },
+        |d| {
+            let section = d.elements_by_tag("section")[0];
+            let h2 = d.create_element("h2");
+            let t = d.create_text("New");
+            d.append_child(h2, t);
+            let first = d.children(section)[0];
+            assert!(d.insert_before(section, h2, Some(first)));
+        },
+        |d| {
+            // A subheading inserted in front of the others.
+            let section = d.elements_by_tag("section")[1];
+            let h3 = d.create_element("h3");
+            let t = d.create_text("Pre");
+            d.append_child(h3, t);
+            let first = d.children(section)[1];
+            assert!(d.insert_before(section, h3, Some(first)));
+        },
+        |d| {
+            let q = d.elements_by_tag("q")[1];
+            d.set_attribute(q, "title", "a longer title");
+        },
+        |d| {
+            let p = d.elements_by_tag("p")[1];
+            d.set_attribute(p, "data-n", "22");
+        },
+        |d| {
+            // A quote left open before the quoted paragraphs: they nest one deeper.
+            let p = d.elements_by_tag("p")[0];
+            d.set_attribute(p, "class", "open");
+        },
+        |d| {
+            // A quoted paragraph moved into the other section.
+            let p = d.elements_by_tag("p")[3];
+            let section = d.elements_by_tag("section")[0];
+            assert!(d.append_child(section, p));
+        },
+        |d| {
+            let p = d.elements_by_tag("p")[2];
+            d.remove_attribute(p, "class");
+        },
+        |d| {
+            let q = d.elements_by_tag("q")[1];
+            d.remove_attribute(q, "title");
+        },
+        |d| {
+            let section = d.elements_by_tag("section")[1];
+            d.set_attribute(section, "style", "counter-reset:s 4");
+        },
+    ];
+    let reused = |v: &View| v.page.as_ref().map_or(0, |p| p.layout_cache.reused_boxes());
+    for (step, edit) in edits.into_iter().enumerate() {
+        v.mutate(edit);
+        v.pump(Instant::now());
+        verify(&v, step);
+        // A pass with nothing changed but a text far away, which reuses what is kept: the
+        // headings, quoted paragraphs and notes among them.
+        let before = reused(&v);
+        v.mutate(|d| {
+            let p = *d.elements_by_tag("p").last().unwrap();
+            let t = d.children(p)[0];
+            assert!(d.set_text(t, if step % 2 == 0 { "after 1" } else { "after 2" }));
+        });
+        v.pump(Instant::now());
+        verify(&v, step);
+        assert!(reused(&v) - before >= 8, "step {step}");
+    }
+}
+
 /// A `flow-root` container with floats (an empty one with a background color, and one of text)
 /// is reused whole by the layout cache when an edit after it leaves it in place; a float that
 /// changes is laid out again. Each pass equals a layout from scratch. (A box whose style has the
@@ -1658,6 +1754,34 @@ fn measure_one_edit_in_a_page_with_anonymous_blocks() {
             }
         }
         html.push_str(" Closing words.</div></section>");
+    }
+    measure_one_edit(&html);
+}
+
+#[test]
+#[ignore = "release-mode measurement, see ENGINE_TESTING.md"]
+fn measure_one_edit_in_a_page_with_generated_counters_and_quotes() {
+    // As `measure_one_edit_in_a_nested_page`, but the headings are numbered with `counter()`
+    // and `counters()`, some paragraphs are quoted (`open-quote`, `close-quote`, and a `q`
+    // element) and others end with `attr()` text.
+    let mut html = String::from(
+        "<style>section{margin:8px;padding:4px;counter-reset:p}h2{counter-increment:h}\
+         h2::before{content:counter(h) \". \"}p{counter-increment:p}\
+         .n::before{content:counters(h, \".\") \".\" counter(p) \" \"}\
+         .say::before{content:open-quote}.say::after{content:close-quote}\
+         .at::after{content:\" [\" attr(title) \"]\"}</style><body style=\"counter-reset:h\">",
+    );
+    for s in 0..100 {
+        html.push_str(&format!("<section><h2>Section {s}</h2>"));
+        for p in 0..8 {
+            let class = ["", " class=n", " class=say", " class=at title=t"][p % 4];
+            let quote = if p % 4 == 2 { " <q>quoted</q>" } else { "" };
+            html.push_str(&format!(
+                "<p{class}>Paragraph {p} of section {s}{quote} with enough words to wrap a \
+                 couple of lines.</p>"
+            ));
+        }
+        html.push_str("</section>");
     }
     measure_one_edit(&html);
 }

@@ -172,6 +172,29 @@ impl Counters {
             .clone()
     }
 
+    /// Whether a counter named `name` is in scope (so that [`Counters::render`] reads it without
+    /// instantiating one in the current frame).
+    pub fn in_scope(&self, name: &str) -> bool {
+        self.by_name.contains_key(name)
+    }
+
+    /// The bytes of computed generated text still allowed in this pass.
+    pub fn dynamic_room(&self) -> usize {
+        MAX_DYNAMIC_BYTES - self.dynamic_bytes
+    }
+
+    /// The quote depth and the computed text bytes so far: what [`Counters::render`] changes
+    /// when every counter it reads is in scope.
+    pub fn render_state(&self) -> (usize, usize) {
+        (self.quote_depth, self.dynamic_bytes)
+    }
+
+    /// Puts back a state of [`Counters::render_state`].
+    pub fn set_render_state(&mut self, (quote_depth, dynamic_bytes): (usize, usize)) {
+        self.quote_depth = quote_depth;
+        self.dynamic_bytes = dynamic_bytes;
+    }
+
     /// Applies the counter properties of an element that generates a box, and returns the
     /// value of its `list-item` counter afterwards (the number of its marker).
     pub fn apply(

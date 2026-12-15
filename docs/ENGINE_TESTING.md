@@ -1270,6 +1270,70 @@ iterations for seeds 3 and 7 (and, before the `flow-root` change, for seeds 1 an
 `cargo test -p lode-layout -p lodestone -p lode-fuzz`, `cargo clippy` on the three crates with
 `-D warnings` and `cargo fmt --all --check` pass.
 
+**Generated counters, quotes and attributes in kept boxes (2026-12-15).** `lode_layout::box_reuse`
+now keeps the `::before` and `::after` text of kept blocks and their inline elements also when
+`content` holds `counter()`, `counters()`, `attr()` or quotes (`open-quote`, `close-quote`,
+`no-open-quote`, `no-close-quote`), not only strings. The text is never compared: box generation
+computes it again when it takes the box (`Builder::generated_text`), from the counter and quote
+state at that point and the element's attributes, as it computes a fresh one, and writes it to
+the kept item; an item that is missing or left over (empty text has none) fails the check. Three
+rules make the computed text exact. A counter read must be in scope (reading one that is not
+instantiates it in the current counter frame, and the check enters no frames); in scope, reading
+changes nothing, and nothing below the root of a kept box changes a counter, so any order of the
+walk reads the values of the box's place. Quotes change the quote depth for what follows, so
+they are computed only in the walk of the kept root's own inline content, which is the first
+of the check and in tree order (`Builder::in_root_content`: the pseudo-element's element is the
+root or reached from it through `display: inline` elements only); a box holding quoted text is
+kept as a root only (`ROOT_ONLY` in the store, looked for only after a pass that computed quotes),
+like a list item. Computed text counts against the document's budget of computed text and is
+computed only while a whole string still fits, so the budget does not depend on the order. A
+failed check puts the quote depth and the budget back (`Builder::render_state`) before the box
+is generated; a run between a container's blocks that would be blank but for computed text is
+generated again. Still refused: a pseudo-element with counter properties of its own, an inline
+box, a first-line style or an image, `display` other than `inline`, and a container's own
+`::before` and `::after`. The layout container cache still refuses generated text, so such
+blocks are laid out again (the new page shows 4008 blocks laid out over each edit's 4 passes,
+before and after). Same callgrind command (`LODE_MEASURE_PASSES=4`, the 12 measured passes),
+one pair of release builds: before from the start commit d7e4ea2 with the new measurement page
+added, after this change. The new page `measure_one_edit_in_a_page_with_generated_counters_and_quotes`
+has 100 sections of a heading numbered with `counter()` and eight paragraphs, a quarter of them
+numbered with `counters()` and `counter()` of a counter each paragraph increments, a quarter
+quoted with `open-quote` and `close-quote` around a `q` element, and a quarter ending with
+`attr()` text:
+
+| Measurement | total, before | after | change |
+|---|---|---|---|
+| `measure_one_edit_in_a_nested_page` | 57.15M | 56.56M | minus 1.04 percent |
+| `measure_one_edit_in_a_page_with_inline_elements` | 130.60M | 130.38M | minus 0.17 percent |
+| `measure_one_edit_in_a_mixed_inline_page` | 225.09M | 224.97M | minus 0.05 percent |
+| `measure_one_edit_in_a_page_with_breaks_and_atomic_inlines` | 199.98M | 199.22M | minus 0.38 percent |
+| `measure_one_edit_in_a_page_with_anonymous_blocks` | 857.36M | 854.48M | minus 0.34 percent |
+| `measure_one_edit_in_a_page_with_lists_and_floats` | 710.75M | 709.64M | minus 0.16 percent |
+| `measure_one_edit_in_a_page_with_generated_counters_and_quotes` | 1 015.49M | 932.06M | minus 8.2 percent |
+
+The first six pages have none of the new shapes; their changes are within what code placement
+moves. A first version that marked quoted boxes by looking at every kept text item in every pass
+cost the pages with inline elements 0.3 to 0.4 percent (`Store::inline_size` plus 31 percent);
+the walk now looks only after a pass that computed quotes. `lode-layout/src/tests/box_reuse.rs`
+checks counters and attributes reused with their new text (a counter changed before the block and
+the block before removed, an attribute changed, removed and set again; the texts compared), a
+counter out of scope refused and then reused once a reset brings it in scope, quoted paragraphs
+reused on their own (moved after a quote left open, and with a new open quote in front; the
+quote marks compared), and a container kept whole with counter and `attr()` text but not with a
+quote. `lodestone/src/incremental_layout.rs` (`generated_counters_quotes_and_attributes_follow_edits`)
+makes ten edits on numbered headings, quoted paragraphs, `q` elements and `attr()` notes (headings
+removed and inserted, a subheading inserted, attributes changed and removed, a quote left open
+before the quoted paragraphs, a quoted paragraph moved, a counter reset) and checks layout and
+display list against a full layout after each, and that a pass after each reuses at least 8 boxes.
+`lode-fuzz relayout` now draws paragraphs numbered with `counter()` of a counter they increment,
+`counters()`, quotes with their own `quotes` pairs and `attr()`, `q` elements and inline elements
+with quotes, `no-open-quote`, `counter()` and `attr()` in them and in container runs, containers
+that reset the counter, and edits of `title`. With temporary counters, 100 debug iterations of
+seed 1 took 813 kept boxes whose check computed such text (each then compared with a box
+generated again, and the counter and quote state after both compared), 0 failures. On the
+final code, `lode-fuzz relayout --iterations 2000` passes for seeds 1, 2, 3, 7 and 11 (0
+failures), and with debug assertions 300 iterations for seeds 1 and 3.
+
 ## Commands
 
 ```sh
