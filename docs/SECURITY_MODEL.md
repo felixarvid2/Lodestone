@@ -1900,9 +1900,13 @@ on the documents that scripts can create and modify.
   `ImageData.data`) or let a canvas setter skip its validation (`tests/inherited_traps.rs`; rules in
   [design/JS_BINDINGS.md](design/JS_BINDINGS.md)). Built-ins a page replaces after the shims are
   installed (`Array.prototype` methods, iterators and index accessors, `Function.prototype.bind`,
-  `call` and `apply`, `Reflect` and `Object` statics, `Map`/`Set`/`WeakMap` methods) never receive
-  an internal object: shims call originals captured before any page script and loop by index over
-  prototype-less internal arrays and records (`tests/call_time_builtins.rs`). The
+  `call` and `apply`, `Reflect` and `Object` statics, `Map`/`Set`/`WeakMap` methods) and a
+  superclass a page swaps under a derived interface never receive an internal object from the
+  audited shims (CSSOM sheets and rules, collections, reflection, traversal, canvas, Typed OM,
+  fonts, SVG, patterns, validation, timeline, channels and the `IndexedDB` private maps): they call
+  originals captured before any page script and loop by index over prototype-less internal arrays
+  and records (`tests/call_time_builtins.rs`; timeline, channels and `IndexedDB` are not reachable
+  from that test's context). The other shims have not been audited for this yet. The
   `adoptedStyleSheets` array applies its quota, checks and sync to `defineProperty`, `delete` and
   `length` writes as to assignments, and the canvas option lists and the payload handed to the
   painter (serialized with `JSON.stringify`, which reads `toJSON`) are out of reach too. Not
