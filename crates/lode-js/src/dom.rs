@@ -687,12 +687,12 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
         global,
         Attribute::WRITABLE | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
     )?;
-    // Before any page script: the lazy bindings' primordials are captured here.
     platform::lifecycle(ctx)?;
     matrix::install(ctx)?;
-    let lazy = lazy::Lazy::new(ctx)?;
+    // Before any page script: the DOM's primordials for the lazy bindings are captured here.
+    let lazy = lazy::Lazy::extend_with_dom(ctx)?;
     media::install(ctx)?;
-    geometry::install(ctx)?;
+    geometry::install(ctx, &lazy)?;
     forms::install(ctx)?;
     platform::install(ctx)?;
     reporting::install(ctx)?;
@@ -711,6 +711,6 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     capture::install(ctx)?;
     timeline::install(ctx)?;
     channels::install(ctx)?;
-    storage::install_indexed(ctx)?;
+    storage::install_indexed(ctx, &lazy)?;
     Ok(shared)
 }

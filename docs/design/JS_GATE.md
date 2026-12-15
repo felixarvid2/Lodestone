@@ -81,6 +81,19 @@ the same thread cost somewhat more because the collector also marks what earlier
 | 16 `srcdoc` frames | 6 089M (-11%) | 9 001M (-10%) |
 | `attach_document` per context | 226M (-14%) | 337M (-14%) |
 
+Measured again the same way in release at 157229c (the commit that made canvas and style sheets
+lazy) in another build of the same VM, the figures do not reproduce: 450M for one page context,
+8 099M for the 16 frames, `attach_document` 313M per context (19 calls); the cause was not
+established. Against that baseline, with IndexedDB, streams with compression, `URLPattern`, the
+layout observers and (then) ranges lazy as well: 345M (-23%), 6 195M (-24%) and 234M (-25%).
+After merging the shim hardening and the highlights work (e805333: 475M, 8 557M and 340M), with
+ranges eager again (below): 390M (-18%), 7 071M (-17%) and 281M (-17%). Ported onto main at
+ae04cda, whose web platform parts 25 and 26 added more eager bindings and, to the lazy ones,
+`OffscreenCanvas`, `DOMMatrix` reads and the grouping, layer and page rules (ae04cda: 613M,
+11 054M and 458M, `attach_document` over its 19 calls): 526M (-14%), 9 451M (-14.5%) and 395M
+(-14%). The saving per context is that of before (about 87M per page context, 63M per
+`attach_document`); what is still eager has grown. Debug was not measured again.
+
 Of the release 16-frame load: `Script::parse` 66 percent (of which scope analysis 8 percent and Boa's AST
 optimizer about 1.3 percent), bytecode compilation of the shims 17 percent, garbage collection 11
 percent (the forced collection at the end of each document's parse alone is 8.5 percent of the
@@ -122,10 +135,9 @@ What Boa 0.22 allows for cutting this, checked against its source:
   `ProgressEvent`, `interaction.js` calls `document.getSelection()`, `ranges.js` binds the `Node`
   methods `walk.js` defines, `ranges.js` reads `DOMRect`) or are entered from Rust (`__lodeCustom`,
   `__lodeInput`, `__lodeFonts`, `__lodeIdle`, `__lodeMediaChange`), which forces them, or what
-  they depend on, to install early anyway. Two shims qualified and are now lazy: canvas and style
-  sheets (see "Lazy bindings" below). Layout observers would qualify too (Rust only calls into them
-  once an observer exists), but they capture `performance.now` and the `devicePixelRatio` getter,
-  which are defined after the primordials are taken; not done. The ceiling of the approach:
+  they depend on, to install early anyway. Six are now lazy, after the shims that read them were
+  changed to go through the host (see "Lazy bindings" below): canvas, style sheets, IndexedDB,
+  streams with compression, URL patterns and layout observers. The ceiling of the approach:
   parsing the rarely used shims (canvas, ranges, walk, traversal, streams, XHR, fonts, sheets,
   layout observers, custom elements, idle, reader, geometry, media) is about half of the 16-frame
   load before their bytecode compilation, but most of them first need the shims that read them
@@ -361,55 +373,133 @@ behind the opt-in `EngineConfig::scripting` flag (off by default; see "Wired in 
 
 ### Lazy bindings
 
-`dom::lazy` installs a trusted binding on first use instead of when the document is attached. Two
-are lazy: `canvas.js` (`HTMLCanvasElement.prototype` `width`, `height`, `getContext`, `toDataURL`,
-`toBlob`; the `CanvasRenderingContext2D`, `ImageData`, `CanvasGradient`, `Path2D`, `CanvasPattern`,
-`ImageBitmap` and `createImageBitmap` globals) and `sheets.js` (the
-CSSOM sheet and rule classes and `MediaList`; `sheet` and `disabled` of `<style>` and `<link>`;
-`document.styleSheets` and `adoptedStyleSheets`). At the point of the install sequence where the
-binding used to be evaluated, each of these properties gets a configurable placeholder accessor
-with the property's final enumerability (declared with the property in Rust and checked by the
-surface test). The first get or set of any of them parses and evaluates
-the binding, defines all of its properties and forwards the access to the real property (with the
-original receiver, so accessors and assignments behave as before). Invariants, tested in
-`crates/lode-js/tests/lazy_bindings.rs`:
+`dom::lazy` installs a trusted binding on first use instead of when the context is made or the
+document attached. Six are lazy (the properties each one defines on shared objects, in
+definition order, are listed with its `install` in Rust):
 
-- **No page code during an install.** `primordials.js` captures, per context and before any page
-  script (at the start of the lazy part of `dom::install`), a frozen, prototype-less record of the
-  built-ins the lazy bindings use (`Object.defineProperty` and friends, uncurried `WeakMap` and
-  `Map` methods, `Reflect.get`/`set`, `Symbol.iterator`, `Proxy`, the DOM prototypes they extend,
-  the global object). It is never stored on an object page code can reach: the host passes it to
-  `lazy.js` and to each binding as an argument. A lazy binding reads nothing else while it
-  installs: descriptors are prototype-less (`{__proto__: null, ...}`), loops index own elements of
-  array literals (no `for`-`of`, spread or destructuring), maps are filled through the uncurried
-  `Map.prototype.set`. Built-ins its functions use later, when page code calls them, follow the
-  call-time rule of [JS_BINDINGS.md](JS_BINDINGS.md) ("JavaScript shims"): any that receive an
-  internal object come from the record too (`sheets.js`); an eager install has the same call-time
-  behaviour. The test replaces
-  `Function.prototype.call`, `bind` and `apply`, `Object.defineProperty` and the other `Object` and
-  `Reflect` statics, `WeakMap` and `Map` methods, `Array.prototype.push`, `Symbol.iterator`,
-  `Array.from`, the `Symbol`, `Map`, `Proxy`, `WeakMap`, `String`, `TypeError`, `DOMException` and
-  DOM constructor globals, and puts throwing accessors for `get`, `set`, `value`, `writable`,
-  `enumerable`, `configurable`, `length` and indexes on `Object.prototype` and `Array.prototype`;
-  installing through every kind of placeholder (global read, prototype read, set) calls none of
-  them. Turning install-time reads of either binding back into global or prototype reads (tried
-  for several of each) fails that test.
+- `canvas.js`: `HTMLCanvasElement.prototype` `transferControlToOffscreen`, `width`, `height`,
+  `getContext`, `toDataURL`, `toBlob`; the `OffscreenCanvas`,
+  `OffscreenCanvasRenderingContext2D`, `CanvasRenderingContext2D`, `ImageData`,
+  `CanvasGradient`, `Path2D`, `CanvasPattern`, `ImageBitmap` and `createImageBitmap` globals.
+- `sheets.js`: the CSSOM sheet and rule classes (with the grouping, supports, layer, container
+  and page rules) and `MediaList`; `sheet` and `disabled` of `<style>` and `<link>`;
+  `document.styleSheets` and `adoptedStyleSheets`.
+- `storage/indexed.js`: the eleven `IDB*` interfaces and `indexedDB`.
+- `web/streams.js` with `web/compression.js` (one binding): `Blob.prototype.stream` and the
+  stream globals (`ReadableStream` and its readers and controllers, `WritableStream`,
+  `TransformStream`, the queuing strategies, `TextEncoderStream`, `TextDecoderStream`,
+  `CompressionStream`, `DecompressionStream`).
+- `web/pattern.js`: `URLPattern`.
+- `layout_observers.js`: `ResizeObserver` and `IntersectionObserver`.
+
+At the point of the install sequence where the binding used to be evaluated, each of these
+properties gets a configurable placeholder with the property's final enumerability (declared with
+the property in Rust and checked by the surface test): an accessor, without a setter for a
+read-only data property (`indexedDB`, so that an assignment fails as before without installing),
+or, for a method on a prototype, a data property holding a stand-in function (see the inline
+caches below). The first get or set of an accessor placeholder, or the first call of a stand-in,
+parses and evaluates the binding, defines all of its properties and forwards the access to the
+real property (with the original receiver, so accessors and assignments behave as before).
+Trusted code that needs a binding (fetch bodies need the streams, Rust delivers observations
+through `__lodeLayoutObservers`)
+gets an `ensure` function from `defer` that installs it and returns what the binding returned;
+the page never sees it. Invariants, tested in `crates/lode-js/tests/lazy_bindings.rs`:
+
+- **No page code during an install.** Two records of built-ins are taken per context before any
+  page script, frozen and prototype-less: `primordials.js` when the context is made (right after
+  `URL`, so it holds the language built-ins, `structuredClone`, `URL`, `Symbol.asyncIterator`,
+  `Object.defineProperty` and friends, uncurried `WeakMap` and `Map` methods, `Reflect.get`/`set`,
+  `Proxy`, the global object), and `primordials_dom.js` at the start of `dom::install`, a copy of
+  the first with the DOM values added (`EventTarget`, `Event`, `dispatchEvent`, `queueMicrotask`,
+  `Blob` and its bytes, the DOM prototypes, `DOMMatrix` (made by `matrix.js` just before), a
+  maker of `<canvas>` elements and `setAttribute`). A binding that needs values made later in the install
+  sequence (streams: `TextEncoder`, the compression natives' prototypes; layout observers:
+  `performance.now`, the `devicePixelRatio` getter) gets a third, per-binding record, evaluated by the host at the point where
+  the binding used to be installed (so before any page script as well). Records are never stored
+  on an object page code can reach: the host passes them to `lazy.js` and to each binding as
+  arguments. A lazy binding reads nothing else while it installs: descriptors are prototype-less
+  (`{__proto__: null, ...}`), loops index own elements of array literals (no `for`-`of`, spread or
+  destructuring), maps are filled through the uncurried `Map.prototype.set`, globals are defined
+  through `expose` on the recorded global object. Built-ins its functions use later, when page
+  code calls them, follow the call-time rule of [JS_BINDINGS.md](JS_BINDINGS.md) ("JavaScript
+  shims"): any that receive an internal object come from the record too (`sheets.js`,
+  `storage/indexed.js`, `web/pattern.js`); an eager install has the same call-time behaviour. The test
+  replaces `Function.prototype.call`, `bind` and `apply`, `Object.defineProperty` and the other
+  `Object` and `Reflect` statics, `WeakMap` and `Map` methods, `Array.prototype.push`, `keys`,
+  `values`, `entries`, `map`, `forEach`, the array iterator's `next`, `String.prototype.split`,
+  `Symbol.iterator` and `Symbol.asyncIterator`, `Array.from`, `Number.isFinite`, `Math.min`,
+  `max` and `round`, `Array.isArray`, `dispatchEvent`, `addEventListener`,
+  `getBoundingClientRect`, `Node.prototype.contains`, `compareDocumentPosition` and
+  `getRootNode`, the `Symbol`, `Map`, `Proxy`, `WeakMap`, `String`, `TypeError`, `DOMException`,
+  `URL`, `Uint8Array`, `ArrayBuffer`, `DataView`, `Blob`, `DOMRect`, `DOMRectReadOnly` and DOM
+  constructor globals (with throwing statics), replaces `Event`, `EventTarget`,
+  `structuredClone`, `queueMicrotask` and `Promise` with functions that have a throwing
+  `prototype` getter, and puts throwing accessors for `get`, `set`, `value`, `writable`,
+  `enumerable`, `configurable`, `length` and indexes on `Object.prototype` and
+  `Array.prototype`; installing through every kind of placeholder of every lazy binding (global
+  read, prototype read, set, stand-in call, a fetch body, `__lodeLayoutObservers`) calls none of
+  them. Turning install-time reads back into global or prototype reads (tried for several in each
+  binding: `EventTarget` instead of the recorded one, `new WeakMap()`, `for`-`of` over keys,
+  `[Symbol.asyncIterator]`, `Function.call.bind`, the `Blob.prototype` of the
+  global) fails that test. Not detected: a binding that keeps a value it
+  read from the page at install time without calling it (for example `String` instead of the
+  recorded `String`, or `Math.min`); the test only notices code that runs.
 - **The eager surface.** The binding hands each definition on a shared object to `expose`; the
   installer applies it after the binding has returned, with a complete descriptor, so the
   attributes are those of an eager install and the property keeps the place its placeholder had in
   the property order. A test compares the own property names (in order) of the global object and of
   every interface prototype before the first use, and names, kinds, attributes and value types
   after it, with an eager install (`set_eager_bindings`, for tests), including after page code
-  assigned, deleted, redefined or declared (`var`, `function`) the names first. A placeholder the
-  page deleted or replaced keeps the page's choice. A placeholder the page made non-configurable
-  (`Object.freeze` or `seal` of the prototype or the global before the first use) cannot be
-  redefined: it stays and serves the binding's definition (value, getter, setter; writes follow
-  the writability a frozen or sealed eager property would have), tested against an eager install.
-  What differs: until its first use a lazy property reads as an accessor (with getter and setter
-  functions) in `Object.getOwnPropertyDescriptor`, and a page that redefines it then with a partial
-  descriptor (`Object.defineProperty(window, "ImageData", {writable: false})`) turns it into a
-  data property holding `undefined`, where an eager install would keep the class. `typeof`, `in`,
-  `Object.keys`, `for`-`in` and the property order are the same.
+  assigned, deleted, redefined or declared (`var`, `function`, `class`) the names first. A
+  placeholder the page deleted or replaced keeps the page's choice. A placeholder the page made
+  non-configurable (`Object.freeze` or `seal` of the prototype or the global before the first use)
+  cannot be redefined: it stays and serves the binding's definition (value, getter, setter; writes
+  follow the writability a frozen or sealed eager property would have), tested against an eager
+  install. What differs: until its first use an accessor placeholder reads as an accessor (with
+  getter and setter functions) in `Object.getOwnPropertyDescriptor`, and a page that redefines it
+  then with a partial descriptor (`Object.defineProperty(window, "ImageData", {writable: false})`)
+  turns it into a data property holding `undefined`, where an eager install would keep the class;
+  until its first call a method on a prototype holds a stand-in (a different function object, with
+  another `name`, `length` and source text, not a constructor), which a page that kept it can still
+  call after the install; and the binding's properties on the global object, and on the object
+  whose placeholder was used first, stay accessors serving the definitions until the microtask
+  checkpoint after the script (see the inline caches). `typeof`, `in`, `Object.keys`, `for`-`in`
+  and the property order are the same.
+- **Boa's inline caches.** Boa 0.22 records, after a property get, the shape the object has then
+  together with the slot it found the property in before the get, and for a property found on the
+  prototype it keys the entry on the receiver's shape. A placeholder getter that redefines the
+  object it was found on therefore leaves an entry whose slot is wrong. It showed as
+  `class constructor cannot be invoked without 'new'` for `new ImageData` in a loop, as the wrong
+  property's value, and as a panic in Boa (index out of bounds in `vm/opcode/get/property.rs`).
+  Two rules avoid it. The installer does not redefine the placeholders of the object whose
+  placeholder is being read or written, nor those on the global object (a page getter on the
+  global may be running when a stand-in or a trusted `ensure` installs); it serves the definitions
+  from them and redefines them from a promise job (`later`, a native that queues a `PromiseJob`),
+  when no access is in progress. And a placeholder on an object other than the global never
+  changes between accessor and data property: a prototype's entries are keyed on the receivers'
+  shapes, which do not change when the prototype does. Methods on prototypes therefore have a data
+  placeholder holding a stand-in, whose value the install replaces (only the value changes), and
+  accessor placeholders on prototypes are replaced by accessors. The first lazy canvas had the problem:
+  after the script that installed the binding, `f = () => typeof c.getContext` read `"object"`.
+  The tests reuse a site that installed a binding in the same script (loops), in later scripts,
+  and from a page getter on the global; replacing at once instead of serving, converting a prototype's
+  placeholder to a data property, or converting the global's placeholders during an install that
+  a stand-in started, fails them (the last two with a panic in Boa). Not solved: an object whose
+  prototype is the global (`Object.create(window)`) caches the global's placeholder slot under its
+  own shape, so after the checkpoint `o.ImageData` reads a stale slot (`class constructor cannot be
+  invoked without 'new'`); the first lazy canvas and style sheets, which redefined at
+  once, had the same problem. It is an instance of a
+  Boa 0.22 bug that needs no lazy binding: page code that turns a prototype's accessor into a data
+  property after a site cached it reads a stale slot, and with enough properties on the prototype
+  panics (index out of bounds in `vm/opcode/get/property.rs`), so a page can already panic the
+  engine; it needs a fix in Boa (checking the prototype's shape in the prototype cache entry).
+  `lodestone` therefore catches a panic at every entry into a context (`ScriptHost::guarded`,
+  see "Engine panics stay inside the page" in `docs/SECURITY_MODEL.md`): the context is dropped,
+  scripting ends for that document only, and the view keeps running. Keeping the global's
+  placeholders as accessors for good would remove the lazy bindings' share of the trigger, but
+  not the bug, and the globals would then differ from an eager install in kind after their first
+  use (`Object.getOwnPropertyDescriptor(window, "ImageData").value` would stay `undefined`); not
+  done.
 - **All or nothing, and again after a failure.** Nothing shared changes until the binding has run
   to its end. An install that throws (the recursion limit, reached because the first use was deep
   in the page's calls) leaves the placeholders, and the next access installs again.
@@ -421,12 +511,27 @@ original receiver, so accessors and assignments behave as before). Invariants, t
   deadline before it reaches the first use and one stopped after an install; an install that
   starts after the deadline has passed is not tested (the deadline stops the script at its next
   check first).
-- **Per context.** Each context has its own record, placeholders and parsed binding; no
+- **Per context.** Each context has its own records, placeholders and parsed binding; no
   `JsObject`, `JsValue` or `Gc` crosses contexts.
-- **Rules for making another binding lazy:** nothing installed eagerly reads its names at install,
-  Rust does not call into it before page code could have created something with it, and its
-  install-time code follows the first invariant. Add its properties, in definition order, to its
-  `install` in Rust and the `lazy` list of the surface test.
+- **Rules for making another binding lazy:** nothing installed eagerly reads its names at install
+  (or it reads them through `ensure`, as `fetch/api.js` does), Rust does not call
+  into it before page code could have created something with it (or calls through `ensure`), its
+  install-time code follows the first invariant, and its methods on prototypes are declared
+  `METHOD`. Add its properties, in definition order, to its `install` in Rust and the `lazy` list
+  of the surface test, and a trigger for it to the hostile test.
+- **What stays eager, and why.** `ranges.js` (made lazy once, then eager again when it
+  merged with the highlights work: `StaticRange`, `Highlight`, `HighlightRegistry` and
+  `CSS.highlights` are installed with the ranges, read `window.CSS` at install and share the
+  ranges' private state; `interaction.js` also needs the document's selection), `walk.js` and
+  traversal (core DOM that other shims bind at
+  install), `geometry` (`DOMRect` and friends are read by ranges and observers at install and used
+  by layout code), `reader.js` and `xhr.js` (`reader.js` defines `ProgressEvent`, which `xhr.js`
+  reads at install; XHR shares fetch's request machinery), `fetch/api.js` (entered from Rust when
+  a response arrives), fonts, idle and media (entered from Rust by `__lodeFonts`,
+  `__lodeIdle`, `__lodeMediaChange` whatever the page does), and custom elements (`custom.js`
+  redefines the core `HTMLElement` constructor, `Element.prototype` `localName` and `tagName`
+  and `document.createElement`, so every page reaches it). Each would need its readers changed to
+  go through `ensure` first, or a split of the binding.
 
 ### Wired in (D16)
 

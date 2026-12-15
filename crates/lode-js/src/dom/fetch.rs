@@ -13,7 +13,7 @@ pub use form_body::{
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use boa_engine::{
-    Context, JsData, JsObject, JsResult, JsString, JsValue, NativeFunction,
+    Context, JsData, JsObject, JsResult, JsString, JsValue, NativeFunction, Script, Source,
     builtins::promise::ResolvingFunctions,
     js_string,
     object::{ConstructorBuilder, builtins::JsPromise},
@@ -581,13 +581,33 @@ fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
     // Pass XHR a private body reader so progress counts the original bytes,
     // including invalid UTF-8, without a second copy or a new global.
     let source = concat!(
-        "(function (beacon,blobBytes,encodeParts) { const readXHR = ",
+        "(function (beacon,blobBytes,encodeParts,streams) { const readXHR = ",
         include_str!("fetch/api.js"),
         "\n",
         include_str!("fetch/xhr.js"),
         "\n})"
     );
-    super::platform::factory(ctx, source, &[beacon, super::web::blob_bytes, encode_parts])?;
+    let streams = ctx
+        .get_data::<super::web::Streams>()
+        .map(|s| s.0.clone())
+        .ok_or_else(illegal)?;
+    let factory = Script::parse(Source::from_bytes(source), None, ctx)?.evaluate(ctx)?;
+    let args = [
+        NativeFunction::from_fn_ptr(beacon)
+            .to_js_function(ctx.realm())
+            .into(),
+        NativeFunction::from_fn_ptr(super::web::blob_bytes)
+            .to_js_function(ctx.realm())
+            .into(),
+        NativeFunction::from_fn_ptr(encode_parts)
+            .to_js_function(ctx.realm())
+            .into(),
+        streams.into(),
+    ];
+    factory
+        .as_callable()
+        .ok_or_else(illegal)?
+        .call(&JsValue::undefined(), &args, ctx)?;
     let entry = NativeFunction::from_fn_ptr(deliver).to_js_function(ctx.realm());
     ctx.register_global_property(js_string!(DELIVER), entry, Attribute::NON_ENUMERABLE)?;
     Ok(())

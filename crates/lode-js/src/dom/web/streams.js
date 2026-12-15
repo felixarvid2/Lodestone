@@ -1,14 +1,17 @@
 // Default (non-BYOB) streams. Queue storage limits are independent of
 // the strategy's advisory desiredSize, including for a zero size() result.
-(function(){
+// Installed lazily (lazy.rs), with compression.js: until the function returns, read built-ins
+// only from `C` (captured by web.rs before any page script), define on shared objects only
+// through `share`, use descriptors without prototype and index own elements instead of iterating.
+// Returns, for trusted code (fetch), the stream classes and `locked`.
+(function(record,share,C){
     "use strict";
-    const P=Promise, Type=TypeError, Err=DOMException, Bytes=Uint8Array, bind=f=>Function.call.bind(f);
-    const get=bind(WeakMap.prototype.get),set=bind(WeakMap.prototype.set),slots=new WeakMap();
-    const define=Object.defineProperty, resolve=P.resolve.bind(P), reject=P.reject.bind(P);
-    const view=ArrayBuffer.isView,AB=ArrayBuffer, finite=Number.isFinite, max=Math.max;
-    const desc=Object.getOwnPropertyDescriptor, typed=Object.getPrototypeOf(Bytes.prototype);
-    const backing=bind(desc(typed,"buffer").get), dataBacking=bind(desc(DataView.prototype,"buffer").get);
-    const byteLength=bind(desc(AB.prototype,"byteLength").get);
+    const P=C.Promise, Type=C.TypeError, Err=C.DOMException, Bytes=C.Uint8Array, bind=C.uncurry;
+    const get=C.weakMapGet,set=C.weakMapSet,slots=new C.WeakMap();
+    const define=C.defineProperty, resolve=C.resolve, reject=C.reject;
+    const view=C.isView,AB=C.ArrayBuffer, finite=C.isFinite, max=C.max;
+    const backing=C.typedBuffer, dataBacking=C.dataViewBuffer;
+    const byteLength=C.byteLength;
     const token={}, noop=()=>{}, err=()=>new Type("Invalid stream state");
     const limit=()=>new Err("Stream queue limit","QuotaExceededError");
     function state(o){const s=get(slots,o);if(!s)throw err();return s}
@@ -209,7 +212,7 @@
                 }
             };
         }
-        [Symbol.asyncIterator](){return this.values()}
+        [C.asyncIterator](){return this.values()}
     }
 
     class WritableStreamDefaultController{
@@ -338,14 +341,21 @@
     class ByteLengthQueuingStrategy extends CountQueuingStrategy{
         size(value){return value.byteLength}
     }
-    const bytes=bind(Blob.prototype.bytes);
-    define(Blob.prototype,"stream",{__proto__:null,writable:true,configurable:true,value:function stream(){
+    const bytes=C.blobBytes;
+    share(C.BlobPrototype,"stream",{__proto__:null,writable:true,configurable:true,value:function stream(){
         const file=this;
         return new ReadableStream({async pull(c){const b=await bytes(file);if(b.length)c.enqueue(b);c.close()}},{highWaterMark:0});
     }});
-    for(const ctor of [ReadableStream,ReadableStreamDefaultReader,ReadableStreamDefaultController,
+    const classes=[ReadableStream,ReadableStreamDefaultReader,ReadableStreamDefaultController,
         WritableStream,WritableStreamDefaultWriter,WritableStreamDefaultController,
         TransformStream,TransformStreamDefaultController,TextEncoderStream,TextDecoderStream,
-        CountQueuingStrategy,ByteLengthQueuingStrategy])
-        define(globalThis,ctor.name,{__proto__:null,value:ctor,writable:true,configurable:true});
+        CountQueuingStrategy,ByteLengthQueuingStrategy];
+    const names=["ReadableStream","ReadableStreamDefaultReader","ReadableStreamDefaultController",
+        "WritableStream","WritableStreamDefaultWriter","WritableStreamDefaultController",
+        "TransformStream","TransformStreamDefaultController","TextEncoderStream","TextDecoderStream",
+        "CountQueuingStrategy","ByteLengthQueuingStrategy"];
+    for(let i=0;i<classes.length;i++)
+        share(C.global,names[i],{__proto__:null,value:classes[i],writable:true,configurable:true});
+    const lockedGet=C.getOwnPropertyDescriptor(ReadableStream.prototype,"locked").get;
+    return {__proto__:null,ReadableStream,TransformStream,locked:s=>C.reflectApply(lockedGet,s,[])};
 })

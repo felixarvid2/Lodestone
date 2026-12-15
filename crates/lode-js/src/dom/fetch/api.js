@@ -15,7 +15,11 @@
     const encode = TextEncoder.prototype.encode.bind(new TextEncoder());
     const Decoder = TextDecoder, decode = bind(Decoder.prototype.decode), Bytes = Uint8Array;
     const BlobCtor = Blob, Params = URLSearchParams, params = bind(Params.prototype.toString);
-    const Stream=ReadableStream,locked=bind(Object.getOwnPropertyDescriptor(Stream.prototype,"locked").get);
+    // The streams are installed lazily: `streams` (web.rs) installs them on first use and returns
+    // the binding's own classes, whatever the page did to the globals.
+    let streamParts=null;
+    const streamApi=()=>streamParts??=streams();
+    const locked=s=>streamApi().locked(s);
     const blobText=bind(BlobCtor.prototype.text), blobBuffer=bind(BlobCtor.prototype.arrayBuffer);
     const blobType=bind(Object.getOwnPropertyDescriptor(BlobCtor.prototype,"type").get);
     const checkAbort = bind(AbortSignal.prototype.throwIfAborted);
@@ -390,7 +394,7 @@
             if(s.stream)return s.stream;
             if(s.body===null)return null;
             // Only already filtered, complete responses reach this point.
-            s.stream=new Stream({
+            s.stream=new (streamApi().ReadableStream)({
                 start(c){s.controller=c},
                 async pull(c){
                     const body=consume(s,true);

@@ -60,7 +60,7 @@ pub struct CookieInfo {
     pub expires: Option<i64>,
     pub same_site: &'static str,
 }
-mod indexed;
+pub(super) mod indexed;
 pub use indexed::DatabaseArea;
 pub(super) use indexed::install as install_indexed;
 pub trait StorageHost {
