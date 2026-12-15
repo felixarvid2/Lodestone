@@ -1953,8 +1953,8 @@ Locale handling uses the fixed navigator language en-US and UTC. No system or ne
 locale lookup runs. Locale lists take up to 64 names of 128 UTF-16 units. Formatting a list
 accepts 1,024 entries and 65,536 units. Segmentation accepts 65,536 units and 16,384 parts.
 XPath bounds each expression to 4,096 units, 512 tokens and 32 nesting levels, each set to
-4,096 nodes and traversal and pair comparison to 65,536 visits or pairs. String concatenation
-and translation work are bounded to 1,048,576 units or comparisons.
+4,096 nodes and traversal and pair comparison to 65,536 visits or pairs. Concatenation,
+substring, string-length and translation work are bounded to 1,048,576 units or comparisons.
 
 Created documents share the inert parser's 16-document budget. Doctype public and system
 identifiers share 16 KiB. Whole-text reads stop at 16 Mi UTF-16 units. State-preserving moves
@@ -1963,6 +1963,40 @@ query and reveals up to 256 ancestors. Headless views refuse search through this
 Media selection requests no playback bytes. Inline text tracks take up to 196,608 encoded
 units and 65,536 decoded units, 512 cues per track and 32 tracks per media list. At most 128
 image decode waits are queued. Only the image loader decides which candidate is decoded.
+
+### Canvas effects, CSS registrations and in-page reports
+
+Canvas filters and conic gradients use up to 2^24 pixels of temporary surface per layer.
+The CSS filter grammar and painter enforce their existing chain, blur and work limits.
+Filter strings take 1,024 bytes. Spacing accepts at most 32 characters of px text.
+Typed lists take 256 components and 65,536 units of serialized text. Script registrations
+share the 256-property ceiling and have 256 KiB of source per document. Names and descriptor
+bodies each take at most 16,384 UTF-16 units. Registrations pass the constructed sheet CSP gate.
+
+A native refusal queue carries up to 64 entries with 4,096-byte URLs. Redirects to another
+origin expose only its origin. Other non-HTTP schemes expose the scheme alone. Credentials
+and fragments are removed. A document retains 64 recent reports and 32 observers, each
+with 32 type filters and 64 pending reports. No report transmission runs. Trusted Types
+factories take 64 policies of up to 256 name units and 1,048,576 units per value. Brands grant
+no privileges. HTML sanitization uses the parser's 16 KiB input bound and up to 256 configuration
+names of 128 units each within a 16,384-unit configuration. The isolated tree is cleaned before
+import. No configuration enables foreign content, active markup, event attributes or script URLs.
+
+### Accessibility, peripherals, speech and stream uploads
+
+All host requests use the document permission handler and its 128-request budget.
+Announcements accept 1,024 bytes and eight messages per second. Headless announcements
+are dropped. Gamepads require a secure context and a host-confirmed physical button press.
+At most four slots with 128-byte IDs, 16 axes and 32 buttons are sampled. Axes and button
+values are clamped. Haptics need a reported actuator and an explicit grant and stop at
+5,000 ms. Speech accepts 32 voices with 128-byte names, 64-byte languages and 256-byte URIs.
+Each utterance takes at most 8,192 bytes of text. The queue holds 16 entries. Speaking
+consumes transient native activation. No synthetic event can supply it.
+
+Fetch accepts up to 16 concurrent half-duplex body reads, each bounded to 4,096 byte chunks
+and 1 MiB total. The body is buffered before passing to the core for validation and dispatch.
+Streaming bodies cannot use keepalive or no-cors. Keepalive and beacons share the existing
+65,536-byte in-flight budget. Each signal supports up to 256 dependent request signals.
 
 ### JavaScript evaluation gate (`lode-js`, D11)
 

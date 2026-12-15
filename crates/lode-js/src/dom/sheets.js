@@ -10,7 +10,7 @@
 // arrays, the adoptedStyleSheets target, a rule's inner style declaration)
 // reach only built-ins from `P`: state records and internal arrays have no
 // prototype, and no method is called on them (see JS_BINDINGS.md).
-(function (P, share, split, adopt, linkText, setLinkText, pageParts) {
+(function (P, share, split, adopt, linkText, setLinkText, pageParts,property) {
     "use strict";
     const states=new P.WeakMap(), links=new P.WeakMap(), lists=new P.WeakMap(), adopted=new P.WeakMap();
     const get=P.weakMapGet, set=P.weakMapSet;
@@ -228,6 +228,12 @@
         }
         get style(){return declaration(this)}
     }
+    class CSSPropertyRule extends CSSRule{
+        get name(){return state(this).descriptors[0]}
+        get syntax(){return state(this).descriptors[1]}
+        get inherits(){return state(this).descriptors[2]}
+        get initialValue(){return state(this).descriptors[3]}
+    }
     const groupings=[CSSGroupingRule,CSSMediaRule,CSSSupportsRule,CSSLayerBlockRule,CSSContainerRule,CSSPageRule];
     const grouping=Class=>{for(let i=0;i<groupings.length;i++)if(groupings[i]===Class)return true;return false;};
     const classes=new P.Map();
@@ -235,7 +241,7 @@
     P.mapSet(classes,"layer",[CSSLayerBlockRule,0]);P.mapSet(classes,"page",[CSSPageRule,6]);
     P.mapSet(classes,"",[CSSStyleRule,1]);P.mapSet(classes,"media",[CSSMediaRule,4]);
     P.mapSet(classes,"import",[CSSImportRule,3]);P.mapSet(classes,"font-face",[CSSFontFaceRule,5]);
-    P.mapSet(classes,"keyframes",[CSSKeyframesRule,7]);
+    P.mapSet(classes,"property",[CSSPropertyRule,0]);P.mapSet(classes,"keyframes",[CSSKeyframesRule,7]);
     function parse(css,s,parent,depth,strict){
         if(depth>16)fail("QuotaExceededError");
         const parts=split(cap(css)),out=array();
@@ -254,6 +260,10 @@
                 [CSSLayerStatementRule,0]:P.mapGet(classes,name)??[CSSRule,0];
             const Class=spec[0],type=spec[1];
             const info={__proto__:null,sheet:s,parent,type,head,body,depth};
+            if(Class===CSSPropertyRule){
+                info.descriptors=body===null?null:property(P.trim(P.cut(head,9)),body,false);
+                if(!info.descriptors){if(strict)fail("SyntaxError");continue}
+            }
             const rule=make(Class,info);
             // Not `instanceof`: a page may give the exposed classes a `Symbol.hasInstance`.
             if(grouping(Class)||type===7){
@@ -326,10 +336,18 @@
             try{change(s);}catch(e){s.rules=old;throw e;}
         }
     }
-    const exposed=[CSSGroupingRule,CSSSupportsRule,CSSLayerBlockRule,CSSLayerStatementRule,CSSContainerRule,CSSPageRule,
+    const exposed=[CSSGroupingRule,CSSSupportsRule,CSSLayerBlockRule,CSSLayerStatementRule,CSSContainerRule,CSSPageRule,CSSPropertyRule,
                     CSSRule,CSSRuleList,StyleSheetList,CSSStyleSheet,CSSStyleRule,CSSMediaRule,
                     CSSImportRule,CSSFontFaceRule,CSSKeyframesRule,MediaList];
     for(let i=0;i<exposed.length;i++)expose(exposed[i].name,exposed[i]);
+    share(P.css,"registerProperty",{__proto__:null,configurable:true,writable:true,value:function registerProperty(definition){
+        const {name,syntax="*",inherits,initialValue}=definition;
+        if(name===undefined||inherits===undefined)throw new P.TypeError("Required property descriptor");
+        const n=str(name),s=str(syntax),v=initialValue===undefined?null:str(initialValue);
+        if(!P.regexpExec(/^--[-_a-zA-Z0-9\u0080-\uffff]+$/,n)||P.regexpExec(/["\\;{}]/,s)||v!==null&&P.regexpExec(/[;{}\\]/,v))fail("SyntaxError");
+        const body='syntax:"'+s+'";inherits:'+!!inherits+';'+(v===null?"":"initial-value:"+v+";");
+        if(!property(n,body,true))fail("SyntaxError");
+    }});
     const kinds=["STYLE_RULE",1,"IMPORT_RULE",3,"MEDIA_RULE",4,"FONT_FACE_RULE",5,"KEYFRAMES_RULE",7,"PAGE_RULE",6,"SUPPORTS_RULE",12];
     for(let i=0;i<kinds.length;i+=2)
         define(CSSRule,kinds[i],{__proto__:null,value:kinds[i+1],enumerable:true});

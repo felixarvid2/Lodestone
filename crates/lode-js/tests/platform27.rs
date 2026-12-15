@@ -159,3 +159,108 @@ ok(p.labels[0]===label,"progress label");label.setAttribute("for","m");ok(meter.
 "###,
     );
 }
+#[test]
+fn canvas_filters_shadows_conic_text_and_reset() {
+    check(
+        r###"
+const c=d.createElement("canvas");c.width=32;c.height=32;
+const g=c.getContext("2d"),px=(x,y)=>g.getImageData(x,y,1,1).data;
+ok(!g.isContextLost()&&g.getContextAttributes().colorSpace==="srgb","state");
+g.shadowOffsetX=10;g.shadowColor="blue";g.fillStyle="red";g.fillRect(1,1,6,6);
+ok(px(12,2)[2]===255&&px(2,2)[0]===255,"shadow");
+g.reset();ok(px(12,2)[3]===0&&g.shadowOffsetX===0,"clear");
+g.filter="invert(100%)";g.filter="url(bad)";g.fillStyle="red";g.fillRect(1,1,6,6);
+ok(px(2,2)[1]===255&&px(2,2)[0]===0,"invert");
+g.filter="none";const gr=g.createConicGradient(0,16,16);
+gr.addColorStop(0,"red");gr.addColorStop(.5,"red");gr.addColorStop(.5,"blue");gr.addColorStop(1,"blue");
+g.fillStyle=gr;g.fillRect(0,0,32,32);ok(px(16,26)[0]===255&&px(16,5)[2]===255,"conic");
+const metrics=g.measureText("A B");g.letterSpacing="2px";g.wordSpacing="3px";
+ok(metrics instanceof TextMetrics&&metrics.actualBoundingBoxAscent>0&&metrics.fontBoundingBoxDescent>0&&g.measureText("A B").width>metrics.width+8,"spacing");"###,
+    );
+}
+#[test]
+fn sanitizer_cleans_before_import_and_after_html_recovery() {
+    check(
+        r###"
+const s=new Sanitizer({replaceWithChildrenElements:["aside"],removeElements:["i"],dataAttributes:true,comments:true});
+m.setHTML("<aside><b data-ok='1' onclick='void 0'>yes</b><i>x</i></aside><!--ok-->",{sanitizer:s});
+ok(m.firstChild.localName==="b"&&m.firstChild.dataset.ok==="1"&&m.textContent==="yes"&&m.lastChild.nodeType===8,"config");
+for(const html of ["<script>ignored</script><img onerror=ignored>","<a href='Jav&#9;ascript:void(0)'>x</a>",
+    "<math><mtext><table><mglyph><style><!--</style><img title='--><img onerror=ignored>'>",
+    "<svg><foreignObject><p><style><!--</style><img onload=ignored>","<noscript><p title='</noscript><img onerror=ignored>'>",
+    "<template><iframe srcdoc='test'></iframe></template>","<form><button formaction='javascript:void(0)'>x</button></form>"]){
+ const copy=Document.parseHTML(html,{sanitizer:{dataAttributes:true}});
+ const round=Document.parseHTMLUnsafe(''); for(const item of [copy.body.innerHTML,html]){
+    m.setHTML(item);round.body.innerHTML=m.innerHTML;
+    ok(!round.querySelector("script,iframe,style,svg,math,[onerror],[onload],[onclick],[formaction],[href]"),m.innerHTML);
+ }
+}
+m.setHTML("<u title='x' id='a'>ok</u><b>no</b>",{sanitizer:{elements:["u"],attributes:["title"]}});
+ok(m.innerHTML==='<u title="x">ok</u>',m.innerHTML);
+throws("QuotaExceededError",()=>new Sanitizer({elements:Array(257).fill("a")}));
+throws("QuotaExceededError",()=>m.setHTML("a".repeat(16385)));"###,
+    );
+}
+#[test]
+fn registrations_share_the_css_parser() {
+    check(
+        r###"
+const sheet=new CSSStyleSheet();sheet.insertRule('@property --base {syntax:"<length>";inherits:false;initial-value:5px;}');
+const r=sheet.cssRules[0];ok(r instanceof CSSPropertyRule&&r.name==="--base"&&r.syntax==="<length>"&&!r.inherits&&r.initialValue==="5px","property descriptors");
+const spec={name:"--weight",syntax:"<number>",inherits:true,initialValue:"2"};CSS.registerProperty(spec);
+throws("InvalidModificationError",()=>CSS.registerProperty(spec));
+throws("SyntaxError",()=>CSS.registerProperty({...spec,name:"--bad",initialValue:"red"}));
+throws("SyntaxError",()=>sheet.insertRule('@property --bad {syntax:"<length>";inherits:true;initial-value:1em}'));"###,
+    );
+}
+#[test]
+fn typed_property_maps_and_transform_values() {
+    check(
+        r###"
+const parsed=CSSStyleValue.parse("transform","translate(12px, 3px) scale(2)");
+ok(parsed instanceof CSSTransformValue&&parsed.length===2&&parsed.toMatrix().e===12&&parsed.toMatrix().a===2,"transform");
+ok(new CSSTransformValue([new CSSTranslate(CSS.px(7),CSS.px(2))]).toMatrix().e===7,"translate");
+const img=CSSStyleValue.parse("background-image","url(a.png)");ok(img instanceof CSSImageValue&&img instanceof CSSStyleValue,"image");
+const map=a.attributeStyleMap;map.set("--note",new CSSUnparsedValue(["hello"," world"]));ok(map.get("--note") instanceof CSSUnparsedValue,"unparsed");
+map.set("font-family","sans-serif");map.append("font-family","serif");ok(map.getAll("font-family").length===2,"append");
+map.delete("font-family");ok(!map.has("font-family"),"delete");map.clear();ok(!map.size,"clear");
+ok(CSS.in(1).add(CSS.px(4)).toSum("px").values[0].value===100,"sum");"###,
+    );
+}
+#[test]
+fn aria_references_are_scoped_and_notifications_bounded() {
+    check(
+        r###"
+a.ariaControlsElements=[b];ok(a.ariaControlsElements[0]===b,"scope");b.remove();ok(!a.ariaControlsElements.length,"disconnected");
+m.append(b);ok(a.ariaControlsElements[0]===b,"reconnected");a.setAttribute("aria-controls","b");ok(a.ariaControlsElements[0]===b,"id");
+class Note extends HTMLElement{constructor(){super();this.i=this.attachInternals()}}customElements.define("x-note",Note);
+const note=d.createElement("x-note");m.append(note);note.i.ariaLabel="default";note.i.ariaLabelledByElements=[b];note.ariaLabel="label";
+ok(note.i.ariaLabel==="default"&&note.i.ariaLabelledByElements[0]===b&&note.ariaLabel==="label","defaults");
+d.ariaNotify("done");a.ariaNotify("hello",{priority:"high"});
+throws("QuotaExceededError",()=>d.ariaNotify("x".repeat(1025)));
+ok(navigator.getGamepads().length===0,"no host");"###,
+    );
+}
+#[test]
+fn xpath_expanded_names_attributes_functions_and_order() {
+    check(
+        r###"
+ const xml=new DOMParser().parseFromString('<root xmlns:x="urn:example"><?alpha v?><?beta t?><item/><x:item first="a" x:second="b"/></root>',"application/xml");
+ const root=xml.documentElement,resolve=xml.createNSResolver(root),get=(q,t=0)=>xml.evaluate(q,xml,resolve,t);
+ ok(get("name(//processing-instruction('beta'))").stringValue==="beta","processing instruction target");
+ ok(get("count(//item)").numberValue===1&&get("count(//x:item)").numberValue===1,"expanded names");
+ ok(get("count(//x:*)").numberValue===1&&get("count(//@*)").numberValue===2,"wildcards");
+ ok(get("string(//@x:second)").stringValue==="b"&&get("local-name(//@x:second)").stringValue==="second","attribute lookup");
+ ok(get("namespace-uri(//@x:second)").stringValue==="urn:example","attribute namespace");
+ const attrs=get("//@x:second|//@first",7);ok(attrs.snapshotItem(0).name==="first"&&attrs.snapshotItem(1).name==="x:second","attribute order");
+ ok(xml.evaluate("count(//x:item)",xml,xml.createNSResolver(xml)).numberValue===1,"document resolver");
+ throws("NamespaceError",()=>get("//unknown:item"));throws("SyntaxError",()=>xml.createExpression("unknown()"));
+ throws("SyntaxError",()=>xml.createExpression("count()"));
+ ok(Number.isNaN(get("number('0x10')").numberValue),"decimal syntax");
+ ok(d.evaluate("count(id('b a a'))",d).numberValue===2,"multiple IDs");
+ ok(d.evaluate("string-length('😀')",d).numberValue===1,"Unicode scalar");
+ ok(d.evaluate("substring('😀🧭x',2,1)",d).stringValue==="🧭","scalar substring");
+ ok(d.evaluate("translate('😀aa','😀a','b')",d).stringValue==="b","scalar translation");
+"###,
+    );
+}

@@ -2492,3 +2492,175 @@ fn view_media_document_and_picture_lifecycle() {
         assert_eq!(messages(&settle(&mut v)), ["true true"]);
     })
 }
+
+#[test]
+fn policy_reports_use_actual_denials_and_brands_never_bypass_csp() {
+    big_stack(|| {
+        let (mut v, mut ev) = load(
+            true,
+            r#"<meta http-equiv="Content-Security-Policy" content="script-src 'nonce-abc'; style-src 'none'; img-src 'none'">
+        <script nonce=abc>
+        const policy=trustedTypes.createPolicy("default",{createHTML:s=>s,createScript:s=>s,createScriptURL:s=>s});
+        const markup=policy.createHTML("<b>safe</b>"),source=policy.createScript("console.log('ran')");
+        console.log(trustedTypes.isHTML(markup),trustedTypes.isHTML(Object.create(TrustedHTML.prototype)),
+          trustedTypes.isScript(source),policy===trustedTypes.defaultPolicy,trustedTypes.isScriptURL(policy.createScriptURL("/a")));
+        const box=document.createElement("div");box.innerHTML=markup;console.log(box.textContent);
+        const records=[];
+        document.addEventListener("securitypolicyviolation",e=>console.log(e.effectiveDirective,e.blockedURI,e.sample===""));
+        const observer=new ReportingObserver(a=>records.push(...a),{types:["csp-violation"]});observer.observe();
+        try{eval(String(source))}catch(e){console.log(e.name)}
+        </script>
+        <style>body{color:red}</style><script>console.log("ran")</script>
+        <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==">"#,
+        );
+        ev.extend(settle(&mut v));
+        v.evaluate_script("console.log(records.length>=4,records[0].type);observer.disconnect()");
+        ev.extend(settle(&mut v));
+        let m = messages(&ev);
+        for expected in [
+            "true false true true true",
+            "safe",
+            "EvalError",
+            "script-src eval true",
+            "script-src-elem inline true",
+            "style-src-elem inline true",
+            "img-src data true",
+            "true csp-violation",
+        ] {
+            assert!(m.iter().any(|s| s == expected), "{expected} in {m:?}");
+        }
+        assert!(!m.iter().any(|s| s == "ran"));
+    })
+}
+
+#[test]
+fn registered_property_initial_and_cascade_paint() {
+    big_stack(|| {
+        let (mut v, ev) = load(
+            true,
+            r#"<div style="background:var(--ink);--ink:wrong"></div><script>
+        CSS.registerProperty({name:"--ink",syntax:"<color>",inherits:false,initialValue:"red"});
+        const box=document.querySelector("div");console.log(!!getComputedStyle(box).getPropertyValue("--ink"));
+        </script>"#,
+        );
+        assert_eq!(messages(&ev), ["true"]);
+        assert_eq!(px(&v.render(), 10, 10), RED);
+        v.evaluate_script("box.attributeStyleMap.set('--ink','blue')");
+        settle(&mut v);
+        assert_eq!(px(&v.render(), 10, 10), BLUE);
+    })
+}
+
+#[test]
+fn gamepads_require_secure_host_input_and_snapshot_limits() {
+    big_stack(|| {
+        use lodestone::{GamepadSnapshot, WebDecision as D, WebRequest as R};
+        let body = r#"<script>
+        addEventListener("gamepadconnected",e=>console.log("connected",e.gamepad.index));
+        addEventListener("gamepaddisconnected",e=>console.log("gone",e.gamepad.connected));
+        console.log(navigator.getGamepads().length);
+        </script>"#;
+        let step = std::rc::Rc::new(std::cell::Cell::new(0));
+        let stage = step.clone();
+        let mut v = hosted_page(body, move |r| match r {
+            R::Gamepads => D::Gamepads(if stage.get() == 2 {
+                vec![]
+            } else {
+                vec![
+                    GamepadSnapshot {
+                        id: "pad".into(),
+                        standard: true,
+                        index: 0,
+                        buttons: vec![800],
+                        axes: vec![-1500, 500],
+                        vibration: true,
+                        button_press: stage.get() == 1,
+                        ..Default::default()
+                    },
+                    GamepadSnapshot {
+                        index: 1,
+                        buttons: vec![1000; 33],
+                        button_press: true,
+                        ..Default::default()
+                    },
+                ]
+            }),
+            R::GamepadPulse {
+                index: 0,
+                duration_ms: 5000,
+                strong: 1000,
+                ..
+            } => D::Grant,
+            _ => D::Deny,
+        });
+        assert_eq!(messages(&settle(&mut v)), ["0"]);
+        step.set(1);
+        v.gamepads_changed();
+        v.evaluate_script("const pads=navigator.getGamepads(),pad=pads[0];console.log(pads.length,pad.mapping,pad.axes[0],pad.buttons[0].pressed);pad.vibrationActuator.playEffect('dual-rumble',{duration:9000,strongMagnitude:2}).then(x=>console.log(x))");
+        assert_eq!(
+            messages(&settle(&mut v)),
+            ["connected 0", "1 standard -1 true", "complete"]
+        );
+        step.set(2);
+        v.gamepads_changed();
+        assert_eq!(messages(&settle(&mut v)), ["gone false"]);
+    })
+}
+#[test]
+fn speech_needs_real_activation_and_aria_notifications_are_rate_limited() {
+    big_stack(|| {
+        use lodestone::{SpeechVoice, WebDecision as D, WebRequest as R};
+        let body = r#"<style>body{margin:0}button{display:block;width:120px;height:50px}</style><button>Speak</button><script>
+        const s=speechSynthesis,u=new SpeechSynthesisUtterance("Hi");
+        s.onvoiceschanged=()=>console.log("changed");
+        console.log(s.getVoices().length);
+        u.onstart=()=>console.log("start",s.speaking);u.onend=e=>console.log(e.type,e.charIndex,s.speaking);
+        u.onerror=e=>console.log(e.error);
+        document.querySelector("button").onclick=()=>s.speak(u);
+        document.querySelector("button").click();
+        for(let i=0;i<10;i++)document.ariaNotify("hello",{priority:"high"});
+        </script>"#;
+        let count = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = count.clone();
+        let mut v = hosted_page(body, move |r| match r {
+            R::SpeechVoices => D::Voices(vec![SpeechVoice {
+                name: "voice".into(),
+                lang: "en".into(),
+                uri: "local".into(),
+                local: true,
+                default: true,
+            }]),
+            R::Speak { text, .. } if text == "Hi" => D::Grant,
+            R::AriaNotify { text, high: true } if text == "hello" => {
+                seen.set(seen.get() + 1);
+                D::Grant
+            }
+            _ => D::Deny,
+        });
+        assert_eq!(messages(&settle(&mut v)), ["1", "changed", "not-allowed"]);
+        assert_eq!(count.get(), 8);
+        click_at(&mut v, 5., 5.);
+        assert_eq!(messages(&settle(&mut v)), ["start true", "end 2 false"]);
+        let mut no = hosted_page(body, |_| D::Deny);
+        settle(&mut no);
+        click_at(&mut no, 5., 5.);
+        assert_eq!(messages(&settle(&mut no)), ["not-allowed"]);
+    })
+}
+
+#[test]
+fn deprecations_are_local_buffered_and_separate_from_csp_reports() {
+    big_stack(|| {
+        let (mut v, mut ev) = load(
+            true,
+            r#"<body><script>
+        const observer=new ReportingObserver(r=>console.log(r[0].type,r[0].body.id),{types:["deprecation"]});
+        observer.observe();document.execCommand("unsupported");
+        </script>"#,
+        );
+        ev.extend(settle(&mut v));
+        assert_eq!(messages(&ev), ["deprecation DocumentExecCommand"]);
+        v.evaluate_script("observer.disconnect();const late=new ReportingObserver(()=>{}, {buffered:true,types:['deprecation']});late.observe();console.log(late.takeRecords().length,late.takeRecords().length)");
+        assert_eq!(messages(&settle(&mut v)), ["1 0"]);
+    })
+}

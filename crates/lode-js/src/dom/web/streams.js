@@ -587,6 +587,11 @@
     for(let i=0;i<classes.length;i++)
         share(C.global,names[i],{__proto__:null,value:classes[i],writable:true,configurable:true});
     const lockedGet=C.getOwnPropertyDescriptor(ReadableStream.prototype,"locked").get;
+    const tee=ReadableStream.prototype.tee,reader=ReadableStream.prototype.getReader,read=ReadableStreamDefaultReader.prototype.read,
+          stopUpload=ReadableStreamDefaultReader.prototype.cancel,releaseUpload=ReadableStreamDefaultReader.prototype.releaseLock;
     return {__proto__:null,ReadableStream,TransformStream,locked:s=>C.reflectApply(lockedGet,s,[]),
+        readable:s=>s!=null&&get(slots,s)?.stream===s,disturbed:s=>!!state(s).disturbed,
+        tee:s=>C.reflectApply(tee,s,[]),reader:s=>C.reflectApply(reader,s,[]),
+        read:r=>C.reflectApply(read,r,[]),cancel:(r,e)=>C.reflectApply(stopUpload,r,[e]),release:r=>C.reflectApply(releaseUpload,r,[]),
         enqueue:enqueueOutput};
 })

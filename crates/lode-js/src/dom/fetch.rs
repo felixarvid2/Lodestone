@@ -296,13 +296,7 @@ fn construct(new_target: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRes
         return Err(type_error("Request requires new"));
     }
     let (data, signal) = parse(args, ctx)?;
-    let signal = match signal {
-        Some(s) => {
-            Signals::reason(&s, ctx)?;
-            s
-        }
-        None => Signals::create(ctx)?,
-    };
+    let signal = Signals::create(ctx, signal)?;
     let headers = headers(ctx, &data.headers)?;
     Ok(JsObject::from_proto_and_data(
         bridge(ctx)?.request.clone(),

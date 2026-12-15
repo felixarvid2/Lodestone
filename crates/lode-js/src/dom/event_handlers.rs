@@ -126,6 +126,9 @@ pub const HANDLER_EVENTS: &[&str] = &[
     "beforematch",
     "emptied",
     "loadstart",
+    "securitypolicyviolation",
+    "gamepadconnected",
+    "gamepaddisconnected",
     "selectionchange",
     "readystatechange",
 ];

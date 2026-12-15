@@ -36,7 +36,7 @@
         static parse(k,v){
             k=str(k);v=str(v);
             if(!valid(k,v))throw new DOMException("Invalid declaration","SyntaxError");
-            return parse(v);
+            return typed(k,v);
         }
         static parseAll(k,v){const typed=this.parse(k,v);return many(str(k),str(typed))}
         toString(){return weakGet(slots,this)}
@@ -67,7 +67,9 @@
                 const target=mapGet(groups,type);
                 target.value+=x/spec(target.unit).factor;
             }
-            return new CSSMathSum(...groups.values());
+            const result=[];
+            for(const it=mapValues(groups);;){const entry=mapNext(it);if(entry.done)break;result.push(entry.value)}
+            return new CSSMathSum(...result);
         }
         add(...v){return new CSSMathSum(this,...v)}
         sub(...v){return new CSSMathSum(this,...v.map(x=>new CSSMathNegate(x)))}
@@ -138,9 +140,23 @@
         if(/^[-a-zA-Z_][\w-]*$/.test(s)&&s.length<=4096)return new CSSKeywordValue(s);
         return new CSSStyleValue(token,s);
     }
+    function typed(k,v){
+        if(k.startsWith("--")||/var\(/i.test(v))return new CSSUnparsedValue([v]);
+        if(k==="transform"&&v.trim()!=="none"){
+            try{
+                const parts=v.match(/[a-z][\w-]*\([^()]*\)/gi);
+                if(parts&&parts.join("").replace(/\s/g,"")===v.replace(/\s/g,"")){
+                    if(parts.length>256)limit();
+                    return new CSSTransformValue(parts.map(t=>new CSSMatrixComponent(new DOMMatrix(t))));
+                }
+            }catch(e){if(e.name==="QuotaExceededError")throw e}
+        }
+        if(/^\s*(url|(?:repeating-)?(?:linear|radial|conic)-gradient|image-set)\(/i.test(v))return new CSSImageValue(v);
+        return parse(v);
+    }
     function many(k,v){
         if(!v)return [];
-        if(!v.includes(",")||/["'()]/.test(v)||k.startsWith("--"))return [parse(v)];
+        if(!v.includes(",")||/["'()]/.test(v)||k.startsWith("--"))return [typed(k,v)];
         const parts=v.split(",",257);if(parts.length>256)limit();return parts.map(parse);
     }
     const decl=new WeakMap(),inline=new WeakMap(),computed=new WeakMap(),getComputed=getComputedStyle;

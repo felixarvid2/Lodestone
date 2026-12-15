@@ -148,7 +148,13 @@ impl ScriptHost {
         {
             let observed = doc.has_observations() || doc.has_detail_toggles();
             let _lease = Lease::new(&cell, doc);
-            if let Some(result) = el.js_mut().flush_cookie_changes() {
+            if let Some(result) = el.js_mut().flush_policy_reports(self.reports.take()) {
+                tick.ran = true;
+                note(el, result);
+            }
+            if !el.is_poisoned()
+                && let Some(result) = el.js_mut().flush_cookie_changes()
+            {
                 tick.ran = true;
                 note(el, result);
             }

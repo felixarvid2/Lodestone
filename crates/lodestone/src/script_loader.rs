@@ -49,6 +49,7 @@ pub(crate) type Completion = (NodeId, Outcome);
 
 /// One script fetch, classic or module, as a worker runs it.
 pub(crate) struct Request {
+    pub(crate) reports: crate::csp::Reports,
     pub(crate) document: Url,
     pub(crate) origin: Origin,
     pub(crate) fetcher: Arc<dyn Fetcher>,
@@ -64,12 +65,18 @@ pub(crate) struct Request {
 impl Request {
     fn allowed(&self, url: &Url, redirected: bool) -> bool {
         valid_url(url)
-            && self.csp.allows_script_url(
+            && self.reports.observe(
+                Destination::Script,
                 url,
                 &self.document,
                 redirected,
-                self.nonce.as_deref(),
-                &self.hashes,
+                self.csp.allows_script_url(
+                    url,
+                    &self.document,
+                    redirected,
+                    self.nonce.as_deref(),
+                    &self.hashes,
+                ),
             )
             && self.policy.as_ref().is_none_or(|policy| {
                 policy.resource_request(&ResourceRequest {
@@ -152,6 +159,7 @@ struct Pending {
 }
 
 pub(crate) struct Loader {
+    reports: crate::csp::Reports,
     pool: Arc<WorkerPool>,
     hub: Arc<WakeHub>,
     origin: Origin,
@@ -177,6 +185,7 @@ impl Loader {
         }
         let (tx, rx) = mpsc::channel();
         Some(Self {
+            reports: net.reports.clone(),
             pool: net.pool.clone(),
             hub: net.hub.clone(),
             origin,
@@ -233,6 +242,7 @@ impl Loader {
             origin: self.origin.clone(),
             fetcher: self.fetcher.clone(),
             policy: self.policy.clone(),
+            reports: self.reports.clone(),
             csp: csp.clone(),
             nonce: el.attr("nonce").map(str::to_owned),
             hashes: script_integrity::parse(el.attr("integrity").unwrap_or("")).ok_or(())?,

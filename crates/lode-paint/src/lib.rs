@@ -11446,3 +11446,22 @@ mod mask_tests;
 
 #[cfg(test)]
 mod snap_tests;
+
+/// Paint a single premultiplied Canvas layer within the regular filter budget.
+pub fn filter_canvas(layer: &mut tiny_skia::Pixmap, filters: &[lode_css::FilterFunction]) -> bool {
+    let pixels = u64::from(layer.width()) * u64::from(layer.height());
+    if pixels > MAX_FILTER_PIXELS
+        || pixels.saturating_mul(filter::passes(filters)) > MAX_FILTER_WORK
+    {
+        return false;
+    }
+    filter::apply(layer, filters, 1.);
+    true
+}
+/// Sample a sorted Canvas conic gradient in the same colour space as a CSS gradient.
+pub fn canvas_conic_pixel(
+    stops: &[(f32, [f32; 4])],
+    position: f32,
+) -> tiny_skia::PremultipliedColorU8 {
+    gradient::conic_pixel(stops, position)
+}

@@ -39,6 +39,52 @@ impl crate::JsContext {
     }
 }
 pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
+    ctx.insert_data(Violations::default());
     factory(ctx, include_str!("reporting.js"), &[batch, canceled])?;
     Ok(())
+}
+
+#[derive(Default)]
+struct Violations(RefCell<Vec<(&'static str, String)>>);
+pub(super) fn deprecated_exec(ctx: &Context) {
+    if let Some(q) = ctx.get_data::<Violations>()
+        && q.0.borrow().len() < 64
+    {
+        q.0.borrow_mut()
+            .push(("deprecation", "DocumentExecCommand".into()));
+    }
+}
+pub(crate) fn eval_denied(ctx: &Context) {
+    if let Some(q) = ctx.get_data::<Violations>()
+        && q.0.borrow().len() < 64
+    {
+        q.0.borrow_mut().push(("script-src", "eval".into()));
+    }
+}
+impl crate::JsContext {
+    pub fn flush_policy_reports(
+        &mut self,
+        rows: Vec<(&'static str, String)>,
+    ) -> Option<Result<crate::Value, crate::JsError>> {
+        let q = self.ctx.get_data::<Violations>()?;
+        let room = 64usize.saturating_sub(q.0.borrow().len());
+        q.0.borrow_mut().extend(
+            rows.into_iter()
+                .filter(|(k, s)| k.len() <= 64 && s.len() <= 4096)
+                .take(room),
+        );
+        if q.0.borrow().is_empty() {
+            return None;
+        }
+        Some(self.eval("__lodePolicy()"))
+    }
+}
+pub(super) fn take_reports(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let rows = ctx.get_data::<Violations>().ok_or_else(illegal)?.0.take();
+    let mut out: Vec<JsValue> = Vec::with_capacity(rows.len() * 2);
+    for (k, s) in rows {
+        out.push(boa_engine::JsString::from(k).into());
+        out.push(boa_engine::JsString::from(s.as_str()).into());
+    }
+    Ok(JsArray::from_iter(out, ctx).into())
 }

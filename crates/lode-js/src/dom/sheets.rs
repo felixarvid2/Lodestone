@@ -112,7 +112,7 @@ fn set_link_text(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsV
 /// never calls into the binding.
 pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
     source: include_str!("sheets.js"),
-    hooks: &[split, adopt, link_text, set_link_text, page_parts],
+    hooks: &[split, adopt, link_text, set_link_text, page_parts, property],
 };
 
 pub(super) fn install(
@@ -121,6 +121,10 @@ pub(super) fn install(
     protos: &super::Protos,
 ) -> JsResult<()> {
     let global = ctx.global_object();
+    let css = global
+        .get(boa_engine::js_string!("CSS"), ctx)?
+        .as_object()
+        .ok_or_else(illegal)?;
     let (style, link, doc) = (&protos.style_element, &protos.link, &protos.document);
     lazy.defer(
         ctx,
@@ -138,6 +142,8 @@ pub(super) fn install(
             (&global, "CSSLayerStatementRule", super::lazy::HIDDEN),
             (&global, "CSSContainerRule", super::lazy::HIDDEN),
             (&global, "CSSPageRule", super::lazy::HIDDEN),
+            (&global, "CSSPropertyRule", super::lazy::HIDDEN),
+            (&css, "registerProperty", super::lazy::METHOD),
             (&global, "CSSRule", super::lazy::HIDDEN),
             (&global, "CSSRuleList", super::lazy::HIDDEN),
             (&global, "StyleSheetList", super::lazy::HIDDEN),
@@ -151,4 +157,45 @@ pub(super) fn install(
         ],
     )?;
     Ok(())
+}
+
+fn property(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let s = events::shared_of(ctx)?;
+    let arg = |i: usize| {
+        args.get(i)
+            .and_then(JsValue::as_string)
+            .filter(|v| v.len() <= 16384)
+            .map(|v| v.to_std_string_lossy())
+            .ok_or_else(|| quota(ctx))
+    };
+    let name = arg(0)?;
+    let body = arg(1)?;
+    let Some((n, syntax, inherits, initial)) = lode_css::property_descriptors(&name, &body) else {
+        return Ok(JsValue::null());
+    };
+    if args[2].to_boolean() {
+        let mut d = s.doc_mut()?;
+        let entries = d.registered_properties();
+        if entries.iter().any(|(key, _)| key == &n) {
+            return Err(s.exc("InvalidModificationError", "Property already registered"));
+        }
+        let source = format!("@property {name}{{{body}}}");
+        if entries.len() >= lode_css::MAX_REGISTRATIONS
+            || entries.iter().map(|(_, rule)| rule.len()).sum::<usize>() + source.len() > 262144
+        {
+            return Err(quota(ctx));
+        }
+        d.register_property(n, source);
+        return Ok(true.into());
+    }
+    Ok(JsArray::from_iter(
+        [
+            JsValue::from(JsString::from(n)),
+            JsString::from(syntax).into(),
+            inherits.into(),
+            initial.map_or_else(JsValue::null, |v| JsString::from(v).into()),
+        ],
+        ctx,
+    )
+    .into())
 }

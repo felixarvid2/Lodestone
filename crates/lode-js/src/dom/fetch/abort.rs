@@ -44,10 +44,14 @@ impl Signals {
         get.call(&JsValue::undefined(), &[signal.clone().into()], ctx)
     }
 
-    pub(super) fn create(ctx: &mut Context) -> JsResult<JsObject> {
+    pub(super) fn create(ctx: &mut Context, source: Option<JsObject>) -> JsResult<JsObject> {
         let create = bridge(ctx)?.signals.create.clone();
         create
-            .call(&JsValue::undefined(), &[], ctx)?
+            .call(
+                &JsValue::undefined(),
+                &[source.map_or_else(JsValue::undefined, JsValue::from)],
+                ctx,
+            )?
             .as_object()
             .ok_or_else(illegal)
     }

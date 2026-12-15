@@ -10,20 +10,33 @@
     function push(a,n){if(a.length>=4096)limit();a[a.length]=n}
     const parent=n=>n.ownerElement??n.parentNode;
     function root(n){let up;while((up=parent(n)))n=up;return n}
+    // Attribute nodes belong to their owner's element, just after the element
+    // and before its children. Use document attribute order to break ties.
     function order(a,b){
         if(a===b)return 0;
         const x=a.ownerElement??a,y=b.ownerElement??b;
-        return x===y?(a===x?-1:1):x.compareDocumentPosition(y)&2?1:-1;
+        if(x!==y)return x.compareDocumentPosition(y)&2?1:-1;
+        if(a===x||b===x)return a===x?-1:1;
+        const names=x.getAttributeNames();
+        for(let i=0;i<names.length;i++){
+            if(names[i]===a.name)return -1;
+            if(names[i]===b.name)return 1;
+        }
+        return 0;
     }
     function unique(a){
         const seen=new P.WeakMap(),out=list();
         for(let i=0;i<a.length;i++)if(!get(seen,a[i])){set(seen,a[i],true);push(out,a[i])}
         return P.sort(out,order);
     }
+    function namespace(n){
+        if(n.nodeType===2&&n.prefix!==null)return n.ownerElement?.lookupNamespaceURI(n.prefix)??n.namespaceURI;
+        return n.namespaceURI??null;
+    }
     function value(n){return n.nodeType===9?n.documentElement?.textContent??"":n.value!==undefined&&n.ownerElement?n.value:n.textContent??n.nodeValue??""}
     function string(x){return arr(x)?x.length?value(x[0]):"":str(x)}
     function bool(x){return arr(x)?!!x.length:!!x}
-    function number(x){if(typeof x==="boolean")return +x;const s=P.trim(string(x));return s?+s:NaN}
+    function number(x){if(typeof x==="boolean")return +x;const s=P.trim(string(x));return P.regexpExec(/^-?(?:\d+(?:\.\d*)?|\.\d+)$/,s)?+s:NaN}
     function check(x){if(!arr(x))fail("TypeError");return x}
     function test(op,x,y){
         if(arr(x)||arr(y)){
@@ -58,11 +71,17 @@
         ancestor:1,"ancestor-or-self":1,following:1,preceding:1,"following-sibling":1,"preceding-sibling":1};
     function visit(c){if(--c.budget<0)limit()}
     function axis(c,n,k,match){
-        const a=list(),add=x=>{visit(c);if(match(x))push(a,x)};
+        const a=list(),add=x=>{visit(c);if(x.nodeType!==10&&match(x))push(a,x)};
         if(k==="self")add(n);
         else if(k==="parent"){if(parent(n))add(parent(n))}
         else if(k==="attribute"){
-            const attrs=n.attributes;if(attrs)for(let i=0;i<attrs.length;i++)add(attrs[i]);
+            const attrs=n.attributes;if(attrs)for(let i=0;i<attrs.length;i++){
+                const a=attrs[i];
+                if(a&&a.namespaceURI!=="http://www.w3.org/2000/xmlns/")add(a);
+            }
+        }else if(n.nodeType===2&&(k==="child"||k==="descendant"||k==="descendant-or-self"||
+                k==="following-sibling"||k==="preceding-sibling")){
+            if(k==="descendant-or-self")add(n);
         }else if(k==="ancestor"||k==="ancestor-or-self"){
             for(let t=k==="ancestor"?parent(n):n;t;t=parent(t))add(t);
         }else if(k==="child"){for(let t=n.firstChild;t;t=t.nextSibling)add(t)}
@@ -94,6 +113,23 @@
         }
         return a;
     }
+    // Validate function names and arities even on unvisited branches.
+    const arity={__proto__:null,position:0,last:0,true:0,false:0,count:1,boolean:1,not:1,sum:1,
+        floor:1,ceiling:1,round:1,contains:2,"starts-with":2,"substring-before":2,
+        "substring-after":2,translate:3,id:1,lang:1,string:-1,number:-1,"string-length":-1,
+        "normalize-space":-1,name:-1,"local-name":-1,"namespace-uri":-1};
+    function validateCall(name,n){
+        if(name==="concat"?n<2:name==="substring"?n!==2&&n!==3:arity[name]===-1?n>1:arity[name]!==n)bad();
+    }
+    // XPath counts Unicode scalar values. DOM offsets and JS strings use UTF-16.
+    function next(x,i){
+        return x[i]>="\ud800"&&x[i]<="\udbff"&&i+1<x.length&&x[i+1]>="\udc00"&&x[i+1]<="\udfff"?i+2:i+1;
+    }
+    function offset(x,n){
+        let i=0;
+        while(i<x.length&&n>0){i=next(x,i);n--}
+        return i;
+    }
     function call(name,args,c,n,pos,last){
         const v=list();
         for(let i=0;i<args.length;i++)v[i]=args[i](c,n,pos,last);
@@ -112,7 +148,11 @@
             case "floor":return P.mathFloor(number(v[0]));
             case "ceiling":return P.mathCeil(number(v[0]));
             case "round":return P.mathRound(number(v[0]));
-            case "string-length":return s().length;
+            case "string-length":{
+                const x=s();if(x.length>1048576)limit();
+                let len=0;for(let i=0;i<x.length;i=next(x,i))len++;
+                return len;
+            }
             case "contains":return index(s(),string(v[1]))>=0;
             case "starts-with":return index(s(),string(v[1]))===0;
             case "normalize-space":{
@@ -126,22 +166,44 @@
             }
             case "substring":{
                 const x=s(),i=P.mathRound(number(v[1]))-1,j=v.length>2?i+P.mathRound(number(v[2])):x.length;
-                return j>0&&i===i?cut(x,i<0?0:i,j):"";
+                if(x.length>1048576)limit();
+                return j>0&&i===i?cut(x,offset(x,i),offset(x,j)):"";
             }
             case "translate":{
                 const x=s(),y=string(v[1]),z=string(v[2]);let out="";
+                if(!y.length)return x;
                 if(x.length*y.length>1048576)limit();
-                for(let i=0;i<x.length;i++){const j=index(y,x[i]);out+=j<0?x[i]:z[j]??""}
+                for(let i=0;i<x.length;){
+                    const end=next(x,i),ch=cut(x,i,end),j=index(y,ch);
+                    if(j<0)out+=ch;
+                    else{
+                        let p=0;
+                        for(let k=0;k<j&&p<z.length;k=next(y,k))p=next(z,p);
+                        if(p<z.length)out+=cut(z,p,next(z,p));
+                    }
+                    if(out.length>1048576)limit();
+                    i=end;
+                }
                 return out;
             }
             case "name":case "local-name":{
                 const x=first();if(!x)return "";
-                if(x.ownerElement)return x.name;
+                if(x.ownerElement)return name==="local-name"?x.localName:x.name;
+                if(x.nodeType===7)return x.nodeName;
                 if(x.nodeType!==1)return "";
                 return name==="name"&&x.ownerDocument.contentType!=="text/html"?x.nodeName:x.localName;
             }
-            case "namespace-uri":return first()?.namespaceURI??"";
-            case "id":{const d=n.ownerDocument??n;return one(d.getElementById(s()))}
+            case "namespace-uri":{const x=first();return x?namespace(x)??"":""}
+            case "id":{
+                const d=n.ownerDocument??n,out=list(),ids=arr(v[0])?v[0]:oneValue(s());
+                for(let i=0;i<ids.length;i++){
+                    const text=arr(v[0])?value(ids[i]):ids[i],token=/[^ \t\r\n]+/g;
+                    let m;while((m=P.regexpExec(token,text))){
+                        visit(c);const el=d.getElementById(m[0]);if(el)push(out,el);
+                    }
+                }
+                return unique(out);
+            }
             case "lang":{
                 const lang=P.lower(s());
                 for(let t=n;t;t=parent(t)){
@@ -175,24 +237,31 @@
                 const k=tokens[i++];if(!k)bad();
                 if(eat("(")){
                     if(kinds[k]===undefined)bad();
-                    if(k==="processing-instruction"&&tokens[i]!==")")i++;
-                    expect(")");match=x=>!kinds[k]||x.nodeType===kinds[k];
+                    let target=null;
+                    if(k==="processing-instruction"&&tokens[i]!==")"){
+                        const literal=tokens[i++];
+                        if(!literal||literal[0]!=="'"&&literal[0]!=='"')bad();
+                        target=cut(literal,1,-1);
+                    }
+                    expect(")");match=x=>(!kinds[k]||x.nodeType===kinds[k])&&(target===null||x.nodeName===target);
                 }else{
                     if(k!=="*"&&!P.regexpExec(/^[a-zA-Z_\u0080-\uffff]/,k))bad();
                     const j=index(k,":"),prefix=j<0?null:cut(k,0,j),name=cut(k,j+1);
                     let uri=null;
                     if(prefix!==null){
-                        uri=typeof resolver==="function"?resolver(prefix):resolver?.lookupNamespaceURI(prefix);
+                        const r=resolver?.nodeType===9?resolver.documentElement:resolver;
+                        uri=typeof resolver==="function"?resolver(prefix):r?.lookupNamespaceURI?.(prefix);
                         if(uri==null)fail("NamespaceError");
                     }
                     match=x=>{
                         const attribute=axisName==="attribute";
                         if(attribute?!x.ownerElement:x.nodeType!==1)return false;
-                        const actual=attribute?x.name:x.localName;
-                        if(uri!==null&&x.namespaceURI!==uri)return false;
-                        if(name==="*")return true;
+                        if(name==="*"&&prefix===null)return true;
+                        const actual=x.localName,ns=namespace(x);
                         const html=(attribute?x.ownerElement:x).ownerDocument?.contentType==="text/html";
-                        return html?P.lower(actual)===P.lower(name):cut(actual,index(actual,":")+1)===name;
+                        if(uri!==null)return ns===uri&&(name==="*"||actual===name);
+                        if(html&&(attribute?ns===null:ns==="http://www.w3.org/1999/xhtml"))return P.lower(actual)===P.lower(name);
+                        return ns===null&&actual===name;
                     };
                 }
             }
@@ -206,10 +275,11 @@
             if(eat("-")){const sub=expression(7,depth+1);f=(c,n,p,l)=>-number(sub(c,n,p,l))}
             else if(eat("(")){f=expression(1,depth+1);expect(")")}
             else if(t[0]==="'"||t[0]==='"'){i++;const v=cut(t,1,-1);f=()=>v}
-            else if(+t===+t){i++;f=()=>+t}
+            else if(P.regexpExec(/^(?:[0-9]|\.[0-9])/,t)){i++;f=()=>+t}
             else if(tokens[i+1]==="("&&kinds[t]===undefined){
                 i+=2;const args=list();
                 if(!eat(")")){do{push(args,expression(1,depth+1))}while(eat(","));expect(")")}
+                validateCall(t,args.length);
                 f=(c,n,p,l)=>call(t,args,c,n,p,l);
             }else if(t==="/"||t==="//"){
                 f=(c,n)=>one(root(n));
@@ -256,14 +326,15 @@
         const run=expression(1,0);if(i!==tokens.length)bad();return run;
     }
     function evaluate(run,n,type,result){
-        const version=revision(n),c={__proto__:null,budget:65536};
+        if(n==null)fail("TypeError");
+        const origin=n.ownerElement??n,version=revision(origin),c={__proto__:null,budget:65536};
         let v=run(c,n,1,1);
         type=+type||0;
         if(!type)type=arr(v)?4:typeof v==="number"?1:typeof v==="string"?2:3;
         if(type<1||type>9||type%1)throw new P.TypeError();
         v=type===1?number(v):type===2?string(v):type===3?bool(v):check(v);
         const obj=get(slots,result)?.kind==="result"?result:new XPathResult(key);
-        set(slots,obj,{__proto__:null,kind:"result",type,v,n,version,i:0});return obj;
+        set(slots,obj,{__proto__:null,kind:"result",type,v,n:origin,version,i:0});return obj;
     }
     function result(o,a,b=a){const s=state(o);if(s.kind!=="result"||s.type<a||s.type>b)fail("TypeError");return s}
     class XPathResult{

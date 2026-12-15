@@ -12,6 +12,7 @@
     record.Blob = Blob;
     record.blobArrayBuffer = base.uncurry(Blob.prototype.arrayBuffer);
     record.Event = Event;
+    record.sendWindow=base.bind(globalThis.dispatchEvent,globalThis);
     record.track=HTMLTrackElement.prototype;
     record.media=HTMLMediaElement.prototype;
     record.decodeURIText=decodeURIComponent;
@@ -42,6 +43,8 @@
     record.attribute = base.uncurry(Element.prototype.setAttribute);
     // Made by matrix.js, which runs before this.
     record.DOMMatrix = DOMMatrix;
+    record.css=CSS;
+    record.styleValue=CSSStyleValue;
     record.styleOf = base.uncurry(base.getOwnPropertyDescriptor(Element.prototype, "style").get);
     return base.freeze(record);
 })

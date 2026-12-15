@@ -92,6 +92,7 @@ struct Module {
 
 /// The network side, absent on a page without a transport (inline modules still run then).
 struct Net {
+    reports: crate::csp::Reports,
     pool: Arc<WorkerPool>,
     hub: Arc<WakeHub>,
     origin: Origin,
@@ -174,6 +175,7 @@ impl Modules {
             .map(|fetcher| {
                 let (tx, rx) = mpsc::channel();
                 Net {
+                    reports: net.reports.clone(),
                     pool: net.pool.clone(),
                     hub: net.hub.clone(),
                     origin,
@@ -487,6 +489,7 @@ impl Modules {
             origin: net.origin.clone(),
             fetcher: net.fetcher.clone(),
             policy: net.policy.clone(),
+            reports: net.reports.clone(),
             csp: options.csp.clone(),
             nonce: options.nonce.clone(),
             hashes,

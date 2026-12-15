@@ -102,7 +102,9 @@ mod stylesheets;
 mod submit;
 mod transitions;
 mod windows;
-pub use lode_js::dom::permissions::{Decision as WebDecision, PickedFile, Request as WebRequest};
+pub use lode_js::dom::permissions::{
+    Decision as WebDecision, GamepadSnapshot, PickedFile, Request as WebRequest, SpeechVoice,
+};
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -2354,6 +2356,17 @@ impl View {
         }
     }
 
+    /// Notify the page of a host-side input or voice availability change.
+    /// Only the permission handler can supply the actual data.
+    pub fn gamepads_changed(&mut self) {
+        self.run_in_page(|host, doc| host.run_page_script(doc, "navigator.getGamepads()"));
+        self.wake();
+    }
+    pub fn speech_voices_changed(&mut self) {
+        self.run_in_page(|host, doc| host.run_page_script(doc, "speechSynthesis.getVoices()"));
+        self.wake();
+    }
+
     /// Change visibility without starting a navigation or changing focus.
     pub fn set_visible(&mut self, visible: bool) {
         if self.hidden == visible {
@@ -3502,19 +3515,21 @@ impl View {
                 }
                 host.charset = encoding.name();
                 host.windows = window.as_ref().map(windows::WindowHandle::context);
+                let mut script_net = self.net.script_net();
+                script_net.reports = host.reports.clone();
                 host.loader = script_loader::Loader::new(
-                    &self.net.script_net(),
+                    &script_net,
                     origin.clone(),
                     self.header_referrer_policy,
                 );
                 host.modules = Some(script_modules::Modules::new(
-                    &self.net.script_net(),
+                    &script_net,
                     origin.clone(),
                     self.header_referrer_policy,
                 ));
                 host.storage = Some(Rc::new(storage::PageStorage::new(self, origin.clone())));
                 host.fetch = Some(Rc::new(script_fetch::ScriptFetch::new(
-                    &self.net.script_net(),
+                    &script_net,
                     origin.clone(),
                     self.header_referrer_policy,
                 )));
@@ -3551,7 +3566,27 @@ impl View {
         }
         let csp = Arc::new(csp);
         csp::apply_to_document(&csp, &mut document);
-        let policy = csp::wrap(&csp, self.net.policy.clone());
+        let reports = script
+            .as_ref()
+            .map(|s| s.reports.clone())
+            .unwrap_or_default();
+        if script.is_some() && !csp.is_empty() {
+            for n in document.descendants(document.root()) {
+                if document.is_element(n, "style")
+                    && !csp::style_element_allowed(&csp, &document, n)
+                {
+                    reports.inline("style-src-elem");
+                }
+                if document
+                    .element(n)
+                    .is_some_and(|e| e.attr("style").is_some())
+                    && !csp.allows_inline(lode_net::InlineStyle::Attribute)
+                {
+                    reports.inline("style-src-attr");
+                }
+            }
+        }
+        let policy = csp::wrap_reporting(&csp, self.net.policy.clone(), reports);
         // The parser built the tree without a log; from here on every change is recorded.
         document.enable_mutation_log();
         // A script that read layout while parsing turned the log on early: what it recorded is

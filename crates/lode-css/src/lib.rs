@@ -3665,12 +3665,15 @@ impl StyledDocument {
     /// element `id`, as CSS text (CSSOM: what `getPropertyValue("--x")` returns), or `None`
     /// when the element has no such property (or the guaranteed-invalid value).
     pub fn custom_property(&self, id: NodeId, name: &str) -> Option<String> {
-        let hasher = &self.inc.as_ref()?.hasher;
-        let (g, map) = self.vars.get(id.index())?.as_ref()?;
-        if *g != id.generation() {
-            return None;
-        }
-        let slot = map.get(std::hash::BuildHasher::hash_one(hasher, name), name)?;
+        let inc = self.inc.as_ref()?;
+        self.get(id)?;
+        let slot = self
+            .vars
+            .get(id.index())?
+            .as_ref()
+            .filter(|(g, _)| *g == id.generation())
+            .and_then(|(_, map)| map.get(std::hash::BuildHasher::hash_one(&inc.hasher, name), name))
+            .or_else(|| inc.registry.get(name).map(|r| &r.initial))?;
         slot.as_ref().map(|t| computed_value::tokens_text(t))
     }
     /// The style of the generated box of `which` on element `id`, if it generates one.
@@ -4465,4 +4468,74 @@ pub fn canvas_color(text: &str) -> Option<Color> {
         return None;
     }
     values::parse_single_color(&tokenizer::tokenize(text)).map(|c| c.resolve(Color::BLACK, false))
+}
+
+/// Parse the Canvas 2D filter state with the same bounded grammar as CSS.
+/// No URL filters or external resources.
+pub fn canvas_filter(text: &str, font_size: f32) -> Option<Vec<FilterFunction>> {
+    use crate::cascade::{Resolved, resolve_calc};
+    use crate::filter::SpecFilter;
+    use crate::values::{Ctx, Lp};
+    if text.len() > 1024 {
+        return None;
+    }
+    let ctx = Ctx::new(font_size.clamp(1., 4096.), 16., Viewport::default());
+    let px = |v: &Lp| match v {
+        Lp::Len(l) => l.resolve(&ctx),
+        Lp::Percent(_) => 0.,
+        Lp::Calc(c) => match resolve_calc(c, &ctx) {
+            Resolved::Px(x) => x,
+            Resolved::Percent(_) => 0.,
+            Resolved::Calc(c) => c.resolve(0.),
+        },
+    };
+    Some(
+        filter::parse_filter(&tokenizer::tokenize(text))?
+            .iter()
+            .map(|f| match f {
+                SpecFilter::Plain(f) => *f,
+                SpecFilter::Blur(b) => FilterFunction::Blur(px(b).max(0.)),
+                SpecFilter::DropShadow { color, x, y, blur } => FilterFunction::DropShadow {
+                    offset_x: px(x),
+                    offset_y: px(y),
+                    blur: px(blur).max(0.),
+                    color: Some(color.resolve(Color::BLACK, false)),
+                },
+            })
+            .collect(),
+    )
+}
+
+/// Validated @property descriptors for CSSOM. Validation is the stylesheet parser's,
+/// including initial-value independence and the supported syntax grammar.
+pub fn property_descriptors(
+    name: &str,
+    body: &str,
+) -> Option<(String, String, bool, Option<String>)> {
+    use tokenizer::Token;
+    let tokens = tokenizer::tokenize(body);
+    let (name, reg) =
+        registered::parse_property_rule(&tokenizer::tokenize(name), &tokens, &mut Vec::new())?;
+    let mut syntax = None;
+    let mut initial = None;
+    let mut i = 0;
+    while i < tokens.len() {
+        let end = parser::find_semicolon(&tokens, i);
+        let decl = custom::trim_whitespace(&tokens[i..end]);
+        i = end + 1;
+        if let Some((Token::Ident(key), rest)) = decl.split_first()
+            && let Some((Token::Colon, value)) = custom::trim_whitespace(rest).split_first()
+        {
+            let v = custom::trim_whitespace(value);
+            if key.eq_ignore_ascii_case("syntax")
+                && let [Token::String(s)] = v
+            {
+                syntax = Some(s.clone())
+            }
+            if key.eq_ignore_ascii_case("initial-value") {
+                initial = Some(computed_value::tokens_text(v))
+            }
+        }
+    }
+    Some((name.to_string(), syntax?, reg.inherits, initial))
 }

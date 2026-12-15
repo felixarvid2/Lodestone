@@ -178,6 +178,7 @@ impl Drop for Lease<'_> {
 
 /// The script state of one page.
 pub(crate) struct ScriptHost {
+    pub(crate) reports: crate::csp::Reports,
     pub(crate) hidden: bool,
     max_touch: u8,
     pub(crate) online: bool,
@@ -338,6 +339,7 @@ fn has_handler_attribute(doc: &Document) -> bool {
 impl ScriptHost {
     pub(crate) fn new(header_csp: Csp) -> Self {
         ScriptHost {
+            reports: Default::default(),
             ready: lode_js::dom::ReadyState::Loading,
             charset: "UTF-8",
             viewport: lode_css::Viewport::default(),
@@ -508,6 +510,7 @@ impl ScriptHost {
             doc.element(script).and_then(|el| el.attr("nonce")),
             source,
         ) {
+            self.reports.inline("script-src-elem");
             if !self.blocked_reported {
                 self.blocked_reported = true;
                 self.out
@@ -1291,6 +1294,9 @@ impl ScriptHost {
     pub(crate) fn report_events(&mut self, reports: lode_js::dom::EventReports) {
         for message in reports.errors {
             self.out.task_error(message);
+        }
+        if reports.handler_blocked {
+            self.reports.inline("script-src-attr");
         }
         if reports.handler_blocked && !std::mem::replace(&mut self.blocked_reported, true) {
             self.out

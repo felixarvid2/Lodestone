@@ -1290,6 +1290,36 @@ tracked in part 17. Media reports unsupported playback and can list inline WebVT
 a text node or a percent-encoded text/vtt data URL. No playback clock or external track fetch
 runs. Image status, reselection and completion use the view's existing image loader.
 
+### Canvas, CSSOM and local security notifications
+
+Canvas 2D supports raster shadows, the painter's filter functions, conic gradients and text
+measurements from bundled glyph outlines. Baselines for the em square and hanging text are
+estimated. Letter and word spacing take px, stretch scales glyphs horizontally and feature
+selection depends on font support. Typed transforms use DOMMatrix. Registered descriptors
+use the stylesheet parser, with script registrations following the other author sheets through
+the constructed stylesheet gate. Style queries fall back to the computed registered initial value.
+
+SecurityPolicyViolationEvent and ReportingObserver deliver local script, style, image,
+connection and compilation denials. The observer also records use of the deprecated
+execCommand API. Missing per-policy metadata and samples stay empty.
+Trusted Types provides the factory and brands. The engine does not yet enforce Trusted Types
+directives. Both core contracts are tracked in part 17. Sanitizer removes foreign trees,
+active and raw-text containers, templates and custom elements even if explicitly requested.
+
+### Host integrations and upload streams
+
+ARIA references are filtered to the same root. ElementInternals defaults remain separate
+from author attributes. The embedding application receives ariaNotify, speech and gamepad
+requests as WebPermission events. Gamepad samples use fixed-point thousandths and a real
+button press flag. The host can notify a view using gamepads_changed and speech_voices_changed.
+The headless host provides no devices or voices and speech yields a not-allowed error. The
+synchronous host grant acknowledges speech. Completion is delivered at a microtask checkpoint.
+There is no hardware driver, speech clock or synthesized audio in the engine.
+
+Request signals follow the source's reason independently of event cancellation. Byte reads
+return copies. Upload streams require duplex half, consume Uint8Array chunks once and
+finish before dispatch. Fetch policy, CORS, forbidden headers and transport stay in the core.
+
 ### What does not exist
 
 Synchronous cross-frame access (`contentDocument`, another window's

@@ -4,10 +4,12 @@
     const bind=f=>Function.call.bind(f), str=String, freeze=Object.freeze, ElementCtor=Element;
     const attr=bind(Element.prototype.getAttribute), put=bind(Element.prototype.setAttribute),
         remove=bind(Element.prototype.removeAttribute),root=bind(Node.prototype.getRootNode);
+    const define=Object.defineProperty,bare=Object.setPrototypeOf,make=Object.create;
+    function append(a,v){define(a,a.length,{__proto__:null,value:v,enumerable:true,writable:true,configurable:true})}
     const slots=new WeakMap(),get=bind(WeakMap.prototype.get),set=bind(WeakMap.prototype.set);
     function state(target){
         let s=get(slots,target);
-        if(!s){s=Object.create(null);set(slots,target,s)}
+        if(!s){s=make(null);set(slots,target,s)}
         return s;
     }
     const names=("Atomic AutoComplete BrailleLabel BrailleRoleDescription Busy Checked ColCount ColIndex "+
@@ -59,24 +61,26 @@
                     let items=s["@"+key];
                     if(items&&value===""){
                         const scope=root(el);
-                        items=items.filter(v=>root(v)===scope);
+                        const result=[];
+                        for(let i=0;i<items.length;i++)if(root(items[i])===scope)append(result,items[i]);
+                        items=result;
                     }else{
                         delete s["@"+key];
                         if(one)return resolve(el,value);
                         items=[];
                         for(const id of value.trim().split(/[ \n\t\r\f]+/,256)){
-                            const ref=resolve(el,id);if(ref)items.push(ref);
+                            const ref=resolve(el,id);if(ref)append(items,ref);
                         }
                     }
                     return one?items[0]??null:freeze(items);
                 },
                 set(v){
                     if(v==null){write(this,key,null);return}
-                    const items=[];
+                    const items=bare([],null);
                     for(const ref of one?[v]:v){
                         if(!(ref instanceof ElementCtor))throw new TypeError("Expected Element");
                         if(items.length>=256)throw new DOMException("ARIA references","QuotaExceededError");
-                        items.push(ref);
+                        items[items.length]=ref;
                     }
                     write(this,key,"");state(this)["@"+key]=items;
                 }

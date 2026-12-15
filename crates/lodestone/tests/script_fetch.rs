@@ -1601,3 +1601,58 @@ fn canvas_path_geometry_bitmap_crops_pattern_axes_and_blob_roundtrip() {
         );
     })
 }
+
+#[test]
+fn bounded_half_duplex_uploads_and_following_signals() {
+    big_stack(|| {
+        let (mut v, m) = setup("<p>streams</p>");
+        m.respond("https://a.test/upload", 200, &[], b"ok");
+        assert!(v.evaluate_script(r#"
+        const make=()=>new ReadableStream({start(c){c.enqueue(new Uint8Array([0,1]));c.enqueue(new Uint8Array([255]));c.close()}});
+        const ac=new AbortController();ac.signal.addEventListener("abort",e=>e.stopImmediatePropagation());const r=new Request('/upload',{method:'POST',duplex:'half',signal:ac.signal,body:make()});
+        console.log(r.duplex,r.signal!==ac.signal,r.bodyUsed);
+        const clone=r.clone();clone.bytes().then(b=>console.log(b.join("/"),clone.bodyUsed));
+        fetch(r).then(resp=>resp.bytes()).then(b=>console.log(b.join("/"),r.bodyUsed)).catch(e=>console.log(e.message));
+        "#));
+        let out = wait(&mut v, 3);
+        assert!(
+            out.contains(&"half true false".into())
+                && out.contains(&"0/1/255 true".into())
+                && out.contains(&"111/107 true".into()),
+            "{out:?}"
+        );
+        assert_eq!(
+            m.calls().last().unwrap().body.as_deref(),
+            Some([0, 1, 255].as_slice())
+        );
+        assert_eq!(
+            run(
+                &mut v,
+                r#"
+        ac.abort("gone");console.log(r.signal.reason,clone.signal.reason);
+        for(const opts of [{},{duplex:"full"},{duplex:"half",keepalive:true},{duplex:"half",mode:"no-cors"}]){
+            try{new Request('/deny',{method:"POST",body:make(),...opts})}catch(e){console.log(e.name)}
+        }"#
+            ),
+            [
+                "gone gone",
+                "TypeError",
+                "TypeError",
+                "TypeError",
+                "TypeError"
+            ]
+        );
+        assert!(v.evaluate_script(r#"
+        for(const val of ["bad",new Uint8Array(1048577)])fetch('/deny',{method:'POST',duplex:"half",body:new ReadableStream({start(c){c.enqueue(val);c.close()}})}).catch(e=>console.log(e.name));
+        fetch('/deny',{method:'POST',duplex:"half",signal:AbortSignal.timeout(5),body:new ReadableStream()}).catch(e=>console.log(e.name));
+        "#));
+        let out = wait(&mut v, 3);
+        assert_eq!(
+            out.iter().filter(|s| *s == "TypeError").count(),
+            2,
+            "{out:?}"
+        );
+        assert!(out.contains(&"TimeoutError".into()), "{out:?}");
+        assert!(!m.calls().iter().any(|r| r.url.path() == "/deny"));
+    })
+}

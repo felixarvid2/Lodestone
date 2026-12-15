@@ -455,6 +455,7 @@ pub(crate) fn append_constructed(
         sheets.extend(
             doc.adopted_styles()
                 .iter()
+                .chain(doc.registered_properties().iter().map(|(_, rule)| rule))
                 .map(|text| lode_css::parse_stylesheet_with_base(text, Origin::Author, &[], base)),
         );
     }
