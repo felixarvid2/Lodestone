@@ -286,6 +286,38 @@ fn list_items_and_floats_in_block_formatting_contexts_follow_edits() {
     assert!(v.page.as_ref().unwrap().layout_cache.reused_boxes() > 0);
 }
 
+/// A `flow-root` container with floats (an empty one with a background color, and one of text)
+/// is reused whole by the layout cache when an edit after it leaves it in place; a float that
+/// changes is laid out again. Each pass equals a layout from scratch. (A box whose style has the
+/// `none` image layer of the `background` shorthand is not taken into the cache, float or not.)
+#[test]
+fn flow_root_containers_with_floats_are_reused_whole() {
+    let mut v = loaded(
+        "<style>.bfc{display:flow-root} .f{float:left;width:40px;height:30px;\
+         margin:0 8px 4px 0;background-color:#ddd} .g{float:right} .w{width:60px}</style>\
+         <div class=bfc><div class=f></div><p>beside the float with enough words to wrap \
+         around it</p><span class=g>right</span><p>another paragraph</p></div><p>x</p>",
+    );
+    let mut hits = Vec::new();
+    for step in 0..4 {
+        let before = reused_containers(&v);
+        v.mutate(|d| {
+            if step == 2
+                && let Some(&f) = d.elements_by_tag("div").get(1)
+            {
+                d.set_attribute(f, "class", "f w");
+            }
+            let p = *d.elements_by_tag("p").last().unwrap();
+            let t = d.children(p)[0];
+            assert!(d.set_text(t, if step % 2 == 0 { "y" } else { "x" }));
+        });
+        v.pump(Instant::now());
+        verify(&v, step);
+        hits.push(reused_containers(&v) - before);
+    }
+    assert_eq!(hits, [1, 1, 0, 1]);
+}
+
 /// Kept boxes of whole containers (`lode_layout` box reuse): edits inside a kept subtree and
 /// around it that change what its boxes would be, mostly without changing the styles of the
 /// elements on the way (pseudo-elements, `::first-letter`, counters and list numbers read after
