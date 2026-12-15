@@ -1,6 +1,6 @@
 //! The event interfaces: `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `PointerEvent`,
-//! `WheelEvent`, `KeyboardEvent`,
-//! `FocusEvent` and `InputEvent` (DOM Standard §2.2; UI Events; Clipboard and Input Events).
+//! `WheelEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent` and `TransitionEvent` (DOM Standard
+//! §2.2; UI Events; Clipboard and Input Events; CSS Transitions 1 §6.1).
 //!
 //! One native type, [`EventData`], backs every event object; its [`Kind`] says which interface
 //! the object is an instance of, so a getter of `MouseEvent.prototype` on a plain `Event` throws
@@ -39,6 +39,7 @@ pub(super) enum Kind {
     Keyboard,
     Focus,
     Input,
+    Transition,
 }
 
 impl Kind {
@@ -130,6 +131,10 @@ pub(super) struct EvState {
     // InputEvent
     pub data: Option<String>,
     pub input_type: String,
+    // TransitionEvent
+    pub property_name: String,
+    pub elapsed_time: f64,
+    pub pseudo_element: String,
 }
 
 /// The native data of every event object.
@@ -193,6 +198,7 @@ pub(super) struct EventProtos {
     pub keyboard: JsObject,
     pub focus: JsObject,
     pub input: JsObject,
+    pub transition: JsObject,
 }
 
 impl EventProtos {
@@ -208,6 +214,7 @@ impl EventProtos {
             Kind::Keyboard => &self.keyboard,
             Kind::Focus => &self.focus,
             Kind::Input => &self.input,
+            Kind::Transition => &self.transition,
         }
     }
 }
@@ -272,9 +279,8 @@ pub struct HostEvent {
     pub hash_urls: Option<(String, String)>,
     /// What a `message` event carries (`data`, `origin`, `source`).
     pub message: Option<super::windows::MessageEventInit>,
-    /// A transition event's `propertyName` and `elapsedTime` (seconds); `pseudoElement` is
-    /// always empty. Set as own data properties of a plain `Event` (there is no
-    /// `TransitionEvent` interface object).
+    /// A transition event's `propertyName` and `elapsedTime` (seconds): the event is a
+    /// `TransitionEvent` (whatever `kind` says), with an empty `pseudoElement`.
     pub transition: Option<(String, f64)>,
 }
 
@@ -304,6 +310,11 @@ pub(super) fn create_host_event(
         HostEventKind::Wheel => Kind::Wheel,
         HostEventKind::Keyboard => Kind::Keyboard,
         HostEventKind::Focus => Kind::Focus,
+    };
+    let kind = if h.transition.is_some() {
+        Kind::Transition
+    } else {
+        kind
     };
     let related = match h.related {
         Some(id) if kind.is_mouse() || kind == Kind::Focus => wrap(shared, id)?.as_object(),
@@ -350,6 +361,10 @@ pub(super) fn create_host_event(
         st.alt = h.alt;
         st.meta = h.meta;
     }
+    if let Some((name, elapsed)) = &h.transition {
+        st.property_name = name.clone();
+        st.elapsed_time = *elapsed;
+    }
     if kind == Kind::Keyboard {
         st.key = h.key.clone();
         st.code = h.code.clone();
@@ -392,19 +407,6 @@ pub(super) fn create_host_event(
     }
     if let Some(init) = &h.message {
         super::windows::message_members(shared, &obj, init, ctx)?;
-    }
-    if let Some((name, elapsed)) = &h.transition {
-        obj.create_data_property_or_throw(
-            boa_engine::js_string!("propertyName"),
-            JsString::from(name.as_str()),
-            ctx,
-        )?;
-        obj.create_data_property_or_throw(boa_engine::js_string!("elapsedTime"), *elapsed, ctx)?;
-        obj.create_data_property_or_throw(
-            boa_engine::js_string!("pseudoElement"),
-            JsString::from(""),
-            ctx,
-        )?;
     }
     if h.type_ == "submit" {
         let value = super::wrap_opt(shared, h.submitter)?;
@@ -635,6 +637,12 @@ fn construct(
             if let Some(v) = member(&d, "detail", ctx)? {
                 detail = v;
             }
+        }
+        // `TransitionEventInit`, in WebIDL order.
+        Kind::Transition => {
+            st.elapsed_time = finite_member(&d, "elapsedTime", 0.0, ctx)?;
+            st.property_name = str_member(&d, "propertyName", ctx)?.unwrap_or_default();
+            st.pseudo_element = str_member(&d, "pseudoElement", ctx)?.unwrap_or_default();
         }
         Kind::Ui
         | Kind::Mouse
@@ -1122,6 +1130,30 @@ fn focus_event_members(b: &mut ConstructorBuilder<'_>) {
     });
 }
 
+fn transition_event_members(b: &mut ConstructorBuilder<'_>) {
+    getter(b, "propertyName", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Transition,
+            |_, st| js_str(&st.property_name),
+        )
+    });
+    getter(b, "elapsedTime", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Transition,
+            |_, st| JsValue::from(st.elapsed_time),
+        )
+    });
+    getter(b, "pseudoElement", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Transition,
+            |_, st| js_str(&st.pseudo_element),
+        )
+    });
+}
+
 fn input_event_members(b: &mut ConstructorBuilder<'_>) {
     getter(b, "data", |this, _, _| {
         with_kind(
@@ -1255,6 +1287,14 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<EventProtos> {
         Some((&ui_c, &ui_p)),
         input_event_members,
     )?;
+    let (_, transition_p) = define(
+        ctx,
+        "TransitionEvent",
+        ctor!(Kind::Transition, "TransitionEvent"),
+        1,
+        Some((&event_c, &event_p)),
+        transition_event_members,
+    )?;
     Ok(EventProtos {
         event: event_p,
         custom: custom_p,
@@ -1266,6 +1306,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<EventProtos> {
         keyboard: keyboard_p,
         focus: focus_p,
         input: input_p,
+        transition: transition_p,
     })
 }
 

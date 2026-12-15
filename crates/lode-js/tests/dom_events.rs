@@ -1652,3 +1652,58 @@ fn pointer_and_wheel_inherit_mouse_fields_and_dispatch_path() {
         );
     });
 }
+
+#[test]
+fn transition_events() {
+    big_stack(|| {
+        let (f, mut c) = ready();
+        // The constructor reads `TransitionEventInit` (defaults 0 and empty strings).
+        yes(
+            &mut c,
+            "var t = new TransitionEvent('transitionend', { propertyName: 'width', \
+               elapsedTime: 0.5, pseudoElement: '::after', bubbles: true }); \
+             t instanceof Event && t instanceof TransitionEvent && !(t instanceof UIEvent) \
+             && t.propertyName === 'width' && t.elapsedTime === 0.5 \
+             && t.pseudoElement === '::after' && t.bubbles && t.type === 'transitionend'",
+        );
+        yes(
+            &mut c,
+            "var t0 = new TransitionEvent('transitionrun'); t0.propertyName === '' \
+             && t0.elapsedTime === 0 && t0.pseudoElement === '' && !t0.bubbles \
+             && TransitionEvent.length === 1 \
+             && Object.getPrototypeOf(TransitionEvent.prototype) === Event.prototype",
+        );
+        assert!(
+            thrown(&mut c, "new TransitionEvent('x', { elapsedTime: NaN })").contains("finite")
+        );
+        assert!(thrown(&mut c, "new TransitionEvent()").contains("TypeError"));
+        assert!(
+            thrown(
+                &mut c,
+                "Object.getOwnPropertyDescriptor(TransitionEvent.prototype, 'propertyName')\
+                 .get.call(new Event('x'))"
+            )
+            .contains("Illegal invocation")
+        );
+        // `class X extends TransitionEvent` works.
+        yes(
+            &mut c,
+            "class T extends TransitionEvent {}; var x = new T('a', { propertyName: 'color' }); \
+             x instanceof T && x.propertyName === 'color'",
+        );
+        // The host's transition events are `TransitionEvent` objects: the members are getters
+        // on the prototype, not own properties.
+        c.eval(
+            "log.length = 0; byId('btn').addEventListener('transitionend', function (e) { \
+               log.push(e instanceof TransitionEvent, e.propertyName, e.elapsedTime, \
+                 JSON.stringify(e.pseudoElement), e.hasOwnProperty('propertyName'), e.isTrusted); });",
+        )
+        .unwrap();
+        let te = HostEvent {
+            transition: Some(("opacity".into(), 0.25)),
+            ..host_event("transitionend", true, false)
+        };
+        assert_eq!(c.dispatch_event(HostTarget::Node(f.btn), &te), Ok(true));
+        is(&mut c, "log.join()", "true,opacity,0.25,\"\",false,true");
+    });
+}
