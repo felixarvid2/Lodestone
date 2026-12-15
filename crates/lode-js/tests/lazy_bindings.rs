@@ -119,9 +119,8 @@ const SHAPES: &str = r#"(() => {
     return out.join("\n");
 })()"#;
 
-/// Uses every lazy binding once, so that all of them are installed.
-// Inspect the complete surface in bounded runs. Each run keeps the ordinary
-// page deadline, including on contended debug builds.
+/// Inspect the complete surface in bounded runs. Each run keeps the ordinary
+/// page deadline, including on contended debug builds.
 fn shapes(c: &mut Page) -> Vec<String> {
     let count = text(c, "String(Object.getOwnPropertyNames(globalThis).length)")
         .parse::<usize>()
@@ -132,8 +131,20 @@ fn shapes(c: &mut Page) -> Vec<String> {
         .collect()
 }
 
-const TOUCH: &str = "typeof Gamepad + typeof CSSTransformValue + typeof TrustedHTML + typeof ReportingObserver + typeof Sanitizer + typeof TextTrack + typeof ImageData + typeof CSSRule + typeof indexedDB + typeof URLPattern + \
-                     typeof WritableStream + typeof IntersectionObserver + typeof XPathResult + typeof Intl";
+/// Trigger all binding groups. Give each batch the same per-script deadline as
+/// a normal page, independently of how many groups the engine exposes.
+fn touch(c: &mut Page) {
+    for src in [
+        "typeof Gamepad + typeof CSSTransformValue + typeof TrustedHTML",
+        "typeof ReportingObserver + typeof Sanitizer + typeof TextTrack",
+        "typeof ImageData + typeof CSSRule",
+        "typeof indexedDB + typeof URLPattern",
+        "typeof WritableStream + typeof IntersectionObserver",
+        "typeof XPathResult + typeof Intl",
+    ] {
+        text(c, src);
+    }
+}
 
 #[test]
 fn a_lazy_install_gives_the_surface_of_an_eager_install() {
@@ -162,8 +173,8 @@ fn a_lazy_install_gives_the_surface_of_an_eager_install() {
             ),
             "function"
         );
-        lazy.eval(TOUCH).unwrap();
-        eager.eval(TOUCH).unwrap();
+        touch(&mut lazy);
+        touch(&mut eager);
         assert_eq!(shapes(&mut lazy), shapes(&mut eager));
 
         // The properties on the object the first use was on become data properties at the
@@ -381,8 +392,8 @@ fn every_lazy_property_installs_and_forwards_on_get_and_set() {
             // Reading the placeholder's getter only works in the lazy context.
             if !src.starts_with("const g") {
                 assert_eq!(lazy.eval(src), want, "{src}");
-                lazy.eval(TOUCH).unwrap();
-                eager.eval(TOUCH).unwrap();
+                touch(&mut lazy);
+                touch(&mut eager);
                 assert_eq!(shapes(&mut lazy), shapes(&mut eager), "{src}");
             } else {
                 assert_eq!(lazy.eval(src), Ok(Value::String("functionfunction".into())));
@@ -569,7 +580,7 @@ fn installing_never_calls_page_code() {
 fn an_install_that_fails_runs_again_and_leaves_no_partial_surface() {
     on_big_stack(|| {
         let mut eager = context(true, Limits::default());
-        eager.eval(TOUCH).unwrap();
+        touch(&mut eager);
         let mut lazy = context(false, Limits::default());
         // The deepest call that still fits the recursion limit without the binding...
         let declare = "function plain(n) { return n ? plain(n - 1) : 1 } \
@@ -594,7 +605,7 @@ fn an_install_that_fails_runs_again_and_leaves_no_partial_surface() {
             }
         }
         assert_eq!(ok, Some(Value::String("function".into())));
-        lazy.eval(TOUCH).unwrap();
+        touch(&mut lazy);
         assert_eq!(shapes(&mut lazy), shapes(&mut eager));
         assert_eq!(
             text(
