@@ -1761,6 +1761,24 @@ pub struct HangingPunctuation {
     pub end: HangingEnd,
 }
 
+/// The largest `initial-letter` size or sink, in lines (see [SECURITY_MODEL.md](docs/SECURITY_MODEL.md)
+/// for the cap). Values above it are clamped at parse time.
+pub const MAX_INITIAL_LETTER_LINES: u32 = 1_000_000;
+
+/// `initial-letter` (CSS Inline Layout 3 §3.1), not inherited. A drop cap sizes the first
+/// letter of a block to span lines and sinks it, with the following lines wrapping around it
+/// like a float. Only `::first-letter` rules are supported (not the first child of a block).
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub enum InitialLetter {
+    /// No drop cap.
+    #[default]
+    Normal,
+    /// A drop cap: `size` is the number of lines the letter spans (at least 1, clamped to
+    /// [`MAX_INITIAL_LETTER_LINES`]) and `sink` the number of lines it sinks (at least 1,
+    /// clamped to [`MAX_INITIAL_LETTER_LINES`]).
+    Drop { size: f32, sink: u32 },
+}
+
 /// A computed `text-decoration-thickness`. Percentages compute to [`Self::Em`] (a fraction of
 /// 1em of the font the line is drawn with); lengths compute to px.
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
@@ -2605,6 +2623,8 @@ pub struct ComputedStyle {
     pub text_decoration_skip_ink: TextDecorationSkipInk,
     /// `hanging-punctuation` (inherited).
     pub hanging_punctuation: HangingPunctuation,
+    /// `initial-letter` (CSS Inline Layout 3 §3.1) on `::first-letter`, not inherited.
+    pub initial_letter: InitialLetter,
     /// Inherited. `text-emphasis-style`.
     pub text_emphasis_style: TextEmphasisStyle,
     /// Inherited. `text-emphasis-color`; `None` is `currentcolor` (the element's own `color`).
@@ -2894,6 +2914,7 @@ impl Default for ComputedStyle {
             text_underline_position: TextUnderlinePosition::Auto,
             text_decoration_skip_ink: TextDecorationSkipInk::Auto,
             hanging_punctuation: HangingPunctuation::default(),
+            initial_letter: InitialLetter::Normal,
             text_emphasis_style: TextEmphasisStyle::None,
             text_emphasis_color: None,
             text_emphasis_position: TextEmphasisPosition::default(),
@@ -3574,6 +3595,7 @@ impl StyledDocument {
                 | Prop::TextDecorationColor
                 | Prop::TextDecorationStyle
                 | Prop::TextDecorationThickness => decoration = true,
+                Prop::InitialLetter => s.initial_letter = fl.initial_letter,
                 Prop::BackgroundColor
                 | Prop::BackgroundImage
                 | Prop::BackgroundSize

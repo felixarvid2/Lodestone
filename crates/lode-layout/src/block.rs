@@ -209,6 +209,25 @@ impl Floats {
             .reduce(f32::min)
     }
 
+    /// Adds the synthetic float of a drop cap (`initial-letter`, see `inline`): its box is
+    /// `w` wide and `h` high at `(x, y)` on the left side. It shortens the lines that follow
+    /// in the same inline formatting context (which owns a copy of the floats) and counts
+    /// towards [`MAX_FLOATS`]; when the list is full it is not added.
+    pub(crate) fn add_initial(&mut self, x: f32, y: f32, w: f32, h: f32) {
+        if self.rects.len() >= MAX_FLOATS {
+            return;
+        }
+        let w = non_negative(finite(w));
+        let y = finite(y);
+        self.rects.push(FloatRect {
+            side: Float::Left,
+            x: finite(x),
+            width: w,
+            top: y,
+            bottom: finite(y + non_negative(finite(h))),
+        });
+    }
+
     /// The bottom margin edge of the lowest float: the height a block formatting context grows
     /// to include (CSS 2.1 §10.6.7). `None` without floats.
     pub(crate) fn lowest_bottom(&self) -> Option<f32> {

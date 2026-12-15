@@ -1163,8 +1163,46 @@ fn compute_element(
     cq: crate::container::CqUnits,
     fonts: &dyn crate::FontMetricsSource,
 ) -> (ComputedStyle, Extra) {
+    compute_element_inner(cascaded, parent, pextra, rem, vp, cq, fonts, false)
+}
+
+/// [`compute_element`] for a `::first-letter` style: `initial-letter` applies only to it
+/// (the engine does not support the property on a block container's first inline child).
+fn compute_element_letter(
+    cascaded: &[Option<DeclValue>; PROP_COUNT],
+    parent: &ComputedStyle,
+    pextra: &Extra,
+    rem: f32,
+    vp: Viewport,
+    cq: crate::container::CqUnits,
+    fonts: &dyn crate::FontMetricsSource,
+) -> (ComputedStyle, Extra) {
+    compute_element_inner(cascaded, parent, pextra, rem, vp, cq, fonts, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_element_inner(
+    cascaded: &[Option<DeclValue>; PROP_COUNT],
+    parent: &ComputedStyle,
+    pextra: &Extra,
+    rem: f32,
+    vp: Viewport,
+    cq: crate::container::CqUnits,
+    fonts: &dyn crate::FontMetricsSource,
+    initial_letter: bool,
+) -> (ComputedStyle, Extra) {
     let mut s = ComputedStyle::default();
-    let x = compute_element_into(&mut s, cascaded, parent, pextra, rem, vp, cq, fonts);
+    let x = compute_element_into(
+        &mut s,
+        cascaded,
+        parent,
+        pextra,
+        rem,
+        vp,
+        cq,
+        fonts,
+        initial_letter,
+    );
     (s, x)
 }
 
@@ -1181,6 +1219,7 @@ fn compute_element_into(
     vp: Viewport,
     cq: crate::container::CqUnits,
     fonts: &dyn crate::FontMetricsSource,
+    initial_letter: bool,
 ) -> Extra {
     let mut x = Extra::default();
 
@@ -1624,6 +1663,15 @@ fn compute_element_into(
         Act::Inherit => parent.hanging_punctuation,
         Act::Value(Value::HangingPunctuation(v)) => *v,
         Act::Initial | Act::Value(_) => crate::HangingPunctuation::default(),
+    };
+    s.initial_letter = if initial_letter {
+        match act(cascaded, Prop::InitialLetter) {
+            Act::Inherit => parent.initial_letter,
+            Act::Value(Value::InitialLetter(v)) => *v,
+            Act::Initial | Act::Value(_) => crate::InitialLetter::Normal,
+        }
+    } else {
+        crate::InitialLetter::Normal
     };
     s.text_decorations = accumulate_decorations(
         &parent.text_decorations,
@@ -2551,9 +2599,9 @@ const MARKER_PROPS: [Prop; 21] = [
 /// The properties that apply to `::first-letter` (CSS Pseudo-Elements 4 §2.2) among the supported
 /// ones: the font properties, `color`, the background, margin, padding and border properties,
 /// `text-decoration`, `text-decoration-skip-ink`, `text-shadow`, `vertical-align`,
-/// `text-transform`, `line-height`, `letter-spacing` and `word-spacing`. (`float` and
-/// `initial-letter` are not supported.)
-pub(crate) const FIRST_LETTER_PROPS: [Prop; 61] = [
+/// `text-transform`, `line-height`, `letter-spacing`, `word-spacing` and `initial-letter`.
+/// (`float` is not supported.)
+pub(crate) const FIRST_LETTER_PROPS: [Prop; 62] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -2615,6 +2663,7 @@ pub(crate) const FIRST_LETTER_PROPS: [Prop; 61] = [
     Prop::BorderTopRightRadius,
     Prop::BorderBottomRightRadius,
     Prop::BorderBottomLeftRadius,
+    Prop::InitialLetter,
 ];
 
 /// The properties that apply to `::first-line` (CSS Pseudo-Elements 4 §2.1) among the supported
@@ -3566,7 +3615,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 // Computed in the allocation it is stored in (see `compute_element_into`).
                 let mut style = crate::SharedStyle::new(ComputedStyle::default());
                 let extra = compute_element_into(
-                    &mut style, &cascaded, parent, pextra, rem, vp, cq_units, fonts,
+                    &mut style, &cascaded, parent, pextra, rem, vp, cq_units, fonts, false,
                 );
                 *next_id += 1;
                 let source = (shareable && clean).then_some(var_used);
@@ -3915,10 +3964,19 @@ impl<'a, 'o> Pass<'a, 'o> {
                     }
                 }
                 let (ps, _) =
-                    compute_element(&allowed, &style, &extra, rem, vp, cq.units(vp), fonts);
+                    compute_element_letter(&allowed, &style, &extra, rem, vp, cq.units(vp), fonts);
                 // On the first line the letter inherits from the first-line style.
                 let in_line = frame.as_ref().map(|f| {
-                    compute_element(&allowed, &f.style, &f.extra, rem, vp, cq.units(vp), fonts).0
+                    compute_element_letter(
+                        &allowed,
+                        &f.style,
+                        &f.extra,
+                        rem,
+                        vp,
+                        cq.units(vp),
+                        fonts,
+                    )
+                    .0
                 });
                 spare.give(pc);
                 spare.give(allowed);

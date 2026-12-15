@@ -94,6 +94,11 @@ In place or being built:
     are kept small by moving cold branches and large temporaries into separate `#[inline(never)]`
     functions and by boxing state that lives across the recursion (`BlockState`, `BlockResult`,
     the flex and grid state). New code on that path must do the same. **Implemented**
+  - Drop caps (`initial-letter`, `lode_layout::inline`): `size` and `sink` are clamped to
+    `MAX_INITIAL_LETTER_LINES` (1 000 000) at parse time, the scaled font size is capped at
+    `MAX_FONT_SIZE` (10 000 px), and the synthetic float counts towards `MAX_FLOATS` (dropped
+    when the list is full). A cap is created once per inline formatting context, never grows a
+    block's height, and exists only in left-to-right text without bidi. **Implemented**
   - Floats: at most 128 floats laid out per block formatting context (`lode_layout::block::MAX_FLOATS`); further
     ones are laid out in flow like a block. Each float is placed by scanning the floats laid out
     before it in that block, so one block spends at most 128 x 128 placement steps; a move down

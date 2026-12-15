@@ -215,7 +215,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `::before` text counts, plain block children entered; not inline-blocks, tables, flex/grid, list
     items); the allowed properties are font, color, line-height, text-transform, letter/word-spacing,
     text-decoration, text-shadow, vertical-align, background, margin, padding, border and
-    border-radius; no `float` drop caps, and punctuation of scripts beyond Latin, General Punctuation, CJK
+    border-radius and `initial-letter`; no `float` drop caps, and punctuation of scripts beyond Latin, General Punctuation, CJK
     and fullwidth forms is not recognised.
     `::first-line` (also `:first-line`; CSS Pseudo 4 §2.1, CSS 2.1 §5.12.1) styles the first
     formatted line of a block container (`block`, `list-item`, `flow-root`, `inline-block`,
@@ -967,7 +967,20 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   flow (CSS 2.1 §10.6.7): an auto content height grows to the bottom margin edge of the lowest
   one, unless it has a definite height or size containment (the floats then overflow it), and
   `min-height` / `max-height` clamp the grown height (§10.7).
-- Not supported: `float` drop caps.
+- `initial-letter: normal | <number [1,∞]> <integer [1,∞]>?` on `::first-letter` (CSS Inline
+  Layout 3 §3.1): **Implemented** (partial), not inherited. Only `::first-letter` rules apply
+  (not a block container's first inline child); an omitted sink is the integer floor of the size;
+  size and sink are clamped to `MAX_INITIAL_LETTER_LINES` (1 000 000). Layout scales the letter's
+  font so its ascent and descent span `size` lines of the block's first line (the used font size
+  is capped at `MAX_FONT_SIZE`, so a huge cap spans fewer lines), places it so its bottom is
+  `sink` lines below the top of the first line (a sink smaller than the size raises it above the
+  block), and wraps the following lines beside it like a left float (`Floats::add_initial`): line
+  breaking still counts the cap on the first line, and the synthetic float is local to the inline
+  formatting context (nested blocks do not wrap beside it), counts towards `MAX_FLOATS`, and is
+  left out of the line height and the block's height. Only a left-to-right line without bidi text;
+  a `::first-letter` box's padding, border or background stays on the line, not on the cap.
+  Tests: `lode-css/tests/css.rs`, `lode-layout/src/tests.rs` (Ahem metrics), and
+  `lodestone/tests/first_letter.rs` (Ahem pixels). Not supported: `float` drop caps.
 - `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
   `right` and `top` over `bottom`): **Implemented**. The box and its descendants are offset after
   layout without affecting siblings. Inline elements (their text, background and border on every

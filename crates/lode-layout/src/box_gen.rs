@@ -2756,6 +2756,9 @@ fn shared_text_style(style: &SharedStyle, alpha: f32) -> SharedStyle {
 fn text_style(style: &ComputedStyle, alpha: f32) -> ComputedStyle {
     let mut s = ComputedStyle::inherit_from(style);
     s.opacity = alpha;
+    // `initial-letter` is not inherited, but the text item of a `::first-letter` box must
+    // keep the cap the pseudo-element's rule set (layout shapes and places it).
+    s.initial_letter = style.initial_letter;
     s
 }
 

@@ -207,7 +207,10 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   context), lines are shortened around them (also in nested blocks), boxes that establish a block
   formatting context are narrowed to fit beside them and are as tall as the floats they contain
   (unless the height is definite or size-contained), and `clear` moves a box below the floats it
-  clears.
+  clears. `initial-letter` drop caps (`::first-letter`) size the letter to span `size` lines and
+  sink it `sink` lines from the top of the block's first line, with the following lines wrapping
+  beside it like a left float in the same inline formatting context (left-to-right text without
+  bidi; the letter does not grow a short block; the used font size is capped at `MAX_FONT_SIZE`).
   (`relative`, `sticky`, `absolute` and
   `fixed` are implemented; `fixed` stays in the viewport, but in an `<iframe>` document it scrolls with the frame), no
   replaced elements other than `<img>` and `<iframe>` (nested documents without scripts; links inside a frame navigate it by `target`, the pointer's `:hover` / `:active` and a press's focus apply there, its focus takes the scroll keys, Enter and Tab across the page's and every frame's focusables, a frame's own scroll covers both axes (wheel and ArrowLeft / ArrowRight, its viewport and scroll containers; it chains horizontally to the page's containers only), and with `EngineConfig::show_scrollbars` a frame shows its own overlay scrollbars for its document's scroll and its scroll containers, no frame history, see `docs/ENGINE_ROADMAP.md`). Multi-column layout (`column-count`, `column-width`, `columns`, `column-gap`, `column-rule*`,

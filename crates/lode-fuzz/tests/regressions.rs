@@ -672,3 +672,25 @@ fn restyle_template_contents_keep_the_ancestor_path() {
     // ancestor path, so the full cascade lost `ul ul` for the list after the template.
     lode_fuzz::fuzz_restyle(b"></ol>></l></ol><ul><template><e>h</template><ul>");
 }
+
+/// `initial-letter` drop caps (CSS Inline Layout 3 §3.1): huge and fractional sizes and
+/// sinks, several cap pieces, right-to-left and bidi text, and a cap in nested blocks stay
+/// bounded and panic-free.
+#[test]
+fn initial_letter_hostile_drop_caps() {
+    let css = "p{font-size:16px;line-height:16px;width:100px;margin:0}\
+               p::first-letter{initial-letter:1000000 1000000}\
+               q{font-size:16px;line-height:16px;width:100px;margin:0}\
+               q::first-letter{initial-letter:2.5}\
+               r{display:block;direction:rtl;width:100px}\
+               r::first-letter{initial-letter:3;color:red}\
+               s{display:block;unicode-bidi:bidi-override;direction:rtl;width:100px}\
+               s::first-letter{initial-letter:400 200;padding:0 4px}";
+    let long = "word ".repeat(200);
+    let body = format!(
+        "<p>{long}</p><q>{long}</q><r>{long}</r><s>{long}</s>\
+         <div><div><p style='width:50px'>{long}</p></div></div>"
+    );
+    run_all("initial letter huge", &page(css, &body));
+    fuzz_css(css.as_bytes());
+}

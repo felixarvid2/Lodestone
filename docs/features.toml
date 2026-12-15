@@ -106,7 +106,7 @@ note = "`:hover` and `:active` (the element under the pointer or being pressed, 
 [[category.feature]]
 name = "Pseudo-elements (`::before`, `::after`, `::marker`, `::first-letter`, `::first-line`)"
 status = "partial"
-note = "`::before` and `::after` with `content` of strings, counters, `attr()` and quotes (no images); `::marker` (color, font, white-space, text-transform, letter-spacing, content, custom properties; outside and inside); `::first-letter` of block containers (punctuation, `::before` text, nested blocks; no float drop caps); `::first-line` of block containers and their first block child (font, color, background-color, line-height, text-transform, spacing, text-decoration, text-shadow; a bigger font moves the break; no other background properties or vertical-align); `::selection` (color and background-color only)"
+note = "`::before` and `::after` with `content` of strings, counters, `attr()` and quotes (no images); `::marker` (color, font, white-space, text-transform, letter-spacing, content, custom properties; outside and inside); `::first-letter` of block containers (punctuation, `::before` text, nested blocks; `initial-letter` drop caps, see its entry; no float drop caps); `::first-line` of block containers and their first block child (font, color, background-color, line-height, text-transform, spacing, text-decoration, text-shadow; a bigger font moves the break; no other background properties or vertical-align); `::selection` (color and background-color only)"
 
 [[category]]
 name = "CSS cascade and values"
@@ -510,6 +510,11 @@ demo = "typography"
 name = "`hanging-punctuation`"
 status = "partial"
 note = "`first`, `last`, `force-end`, `allow-end` hang an opening bracket or quote, a closing one, and a stop or comma outside the line box (not counted in alignment or justification); line breaking still counts the hanging character; first and last line of the block only; none in right-to-left or bidi lines"
+
+[[category.feature]]
+name = "`initial-letter` drop caps (`::first-letter`)"
+status = "partial"
+note = "`normal | <number [1,∞]> <integer [1,∞]>?` on `::first-letter` only (not a block container's first inline child); the sink defaults to the floor of the size; size and sink capped at 1 000 000 lines; the letter's font is scaled to span `size` lines of the block's first line (used font size capped at `MAX_FONT_SIZE`), placed so its bottom is `sink` lines down, and the following lines wrap beside it like a left float in the same inline formatting context (left-to-right without bidi; the cap does not grow a short block; line breaking still counts it on line 1; no wrap beside it in nested blocks; a `::first-letter` box's padding or background stays on the line)"
 
 [[category.feature]]
 name = "Bidirectional text (RTL)"

@@ -7630,3 +7630,88 @@ fn hanging_punctuation_parses_and_inherits() {
     assert!(s.get(inner).unwrap().hanging_punctuation.first);
     assert!(!s.get(own).unwrap().hanging_punctuation.first);
 }
+
+// ---------- initial-letter ----------
+
+#[test]
+fn initial_letter_parses_computes_and_clamps() {
+    use lode_css::{InitialLetter as I, MAX_INITIAL_LETTER_LINES};
+    // It applies to `::first-letter` only: not on the element itself.
+    let (mut d, _, _, body) = skeleton("p { initial-letter: 2 2 }");
+    let p = el(&mut d, body, "p", &[]);
+    let s = styled(&d);
+    assert_eq!(s.get(p).unwrap().initial_letter, I::Normal);
+    // The `::first-letter` style keeps it (a sink below one line is invalid).
+    let (mut d, _, _, body) = skeleton(
+        "p::first-letter { initial-letter: 2.5 }\
+         p#a::first-letter { initial-letter: 3 1 }",
+    );
+    let p = el(&mut d, body, "p", &[]);
+    let a = el(&mut d, body, "p", &[("id", "a")]);
+    let s = styled(&d);
+    let fl = s.first_letter_style(p, s.get(p).unwrap()).unwrap();
+    assert_eq!(fl.initial_letter, I::Drop { size: 2.5, sink: 2 });
+    let fl = s.first_letter_style(a, s.get(a).unwrap()).unwrap();
+    assert_eq!(fl.initial_letter, I::Drop { size: 3.0, sink: 1 });
+    // Serialized as computed (the sink is the floor of an omitted one).
+    let fl = |decl: &str| {
+        let (mut d, _, _, body) = skeleton(&format!("p::first-letter{{{decl}}}"));
+        let p = el(&mut d, body, "p", &[]);
+        let s = styled(&d);
+        s.first_letter_style(p, s.get(p).unwrap())
+            .unwrap()
+            .initial_letter
+    };
+    let get = |v: &str| fl(&format!("initial-letter: {v}"));
+    assert_eq!(get("normal"), I::Normal);
+    assert_eq!(get("2"), I::Drop { size: 2.0, sink: 2 });
+    assert_eq!(get("1.5"), I::Drop { size: 1.5, sink: 1 });
+    assert_eq!(
+        get("2000000"),
+        I::Drop {
+            size: MAX_INITIAL_LETTER_LINES as f32,
+            sink: MAX_INITIAL_LETTER_LINES
+        }
+    );
+    assert_eq!(
+        get("2 2000000"),
+        I::Drop {
+            size: 2.0,
+            sink: MAX_INITIAL_LETTER_LINES
+        }
+    );
+    // Invalid values leave the previous declaration.
+    for v in [
+        "", "--1", "0", "0.5", "2 0", "2 0.5", "2 2.5", "2 -1", "2 2 2", "normal 2", "2 normal",
+        "2px", "auto", "2 foo", "calc(2)",
+    ] {
+        assert_eq!(
+            fl(&format!("initial-letter: 2 2; initial-letter: {v}")),
+            I::Drop { size: 2.0, sink: 2 },
+            "{v:?}"
+        );
+    }
+    for v in ["initial", "inherit", "unset"] {
+        assert_eq!(get(v), I::Normal, "{v}");
+    }
+}
+
+#[test]
+fn initial_letter_serializes_computed() {
+    use lode_css::InitialLetter as I;
+    let mut s = one("initial-letter: normal");
+    assert_eq!(
+        computed_property_value(&s, "initial-letter", None).as_deref(),
+        Some("normal")
+    );
+    s.initial_letter = I::Drop { size: 2.0, sink: 2 };
+    assert_eq!(
+        computed_property_value(&s, "initial-letter", None).as_deref(),
+        Some("2 2")
+    );
+    s.initial_letter = I::Drop { size: 2.5, sink: 2 };
+    assert_eq!(
+        computed_property_value(&s, "initial-letter", None).as_deref(),
+        Some("2.5 2")
+    );
+}
