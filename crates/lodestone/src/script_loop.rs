@@ -148,6 +148,10 @@ impl ScriptHost {
         {
             let observed = doc.has_observations();
             let _lease = Lease::new(&cell, doc);
+            if let Some(result) = el.js_mut().flush_timeline() {
+                tick.ran = true;
+                note(el, result);
+            }
             if observed {
                 let result = el.js_mut().flush_observers();
                 tick.ran = true;
@@ -169,7 +173,15 @@ impl ScriptHost {
                     break;
                 }
                 let task = match self.fetch.as_ref().and_then(|f| f.next()) {
-                    Some(done) => el.deliver_fetch(done).ok(),
+                    Some(done) => {
+                        let outcome = el.deliver_fetch(done).ok();
+                        if !el.is_poisoned()
+                            && let Some(result) = el.js_mut().flush_timeline()
+                        {
+                            note(el, result)
+                        }
+                        outcome
+                    }
                     None => el.run_next_task(),
                 };
                 let Some(report) = task else { break };

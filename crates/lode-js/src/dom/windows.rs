@@ -10,7 +10,7 @@
 //! `event.source === iframe.contentWindow` holds.
 //!
 //! `postMessage` copies the message as plain data (the history-state copy: no functions, DOM
-//! nodes, accessors or transfer list) and hands it with the parsed `targetOrigin` to the
+//! nodes or accessors, with a separate port transfer list) and hands it with the parsed `targetOrigin` to the
 //! [`WindowsHost`]. The host owns everything else: which window an id stands for, the origin
 //! check at delivery, and the delivery itself as a task of the target's own event loop (the host
 //! dispatches a `message` [`HostEvent`](super::HostEvent) with a [`MessageEventInit`]).
@@ -47,9 +47,26 @@ pub enum TargetOrigin {
 
 /// A message: a plain-data copy made in the sender's context, read in the target's.
 #[derive(Clone, Debug)]
-pub struct Message(HistoryState);
+pub struct Message(
+    pub(super) HistoryState,
+    pub(super) Vec<u64>,
+    Option<(u64, bool)>,
+);
 
 impl Message {
+    pub fn ports(&self) -> &[u64] {
+        &self.1
+    }
+    pub fn route(&self) -> Option<(u64, bool)> {
+        self.2
+    }
+    pub fn to(mut self, id: u64, broadcast: bool) -> Self {
+        self.2 = Some((id, broadcast));
+        self
+    }
+    pub(super) fn with_ports(data: HistoryState, ports: Vec<u64>) -> Self {
+        Self(data, ports, None)
+    }
     fn same(&self, other: &Message) -> bool {
         self.0.same(&other.0)
     }
@@ -72,6 +89,15 @@ impl PartialEq for MessageEventInit {
 
 /// The host's side: the window tree as one context may see it, and the outbox.
 pub trait WindowsHost {
+    fn open_ports(&self, _name: Option<String>) -> Option<(u64, u64)> {
+        None
+    }
+    fn start_port(&self, _id: u64) {}
+    fn close_port(&self, _id: u64) {}
+    fn send_port(&self, _id: u64, _message: Message) {}
+    fn receive_ports(&self, _ports: &[u64]) -> bool {
+        false
+    }
     /// Reserve one page-wide simple dialog slot.
     fn permission(
         &self,
@@ -110,7 +136,7 @@ pub(super) struct Windows {
     stubs: HashMap<WindowId, JsObject>,
 }
 
-fn host_of(s: &Shared) -> Option<Rc<dyn WindowsHost>> {
+pub(super) fn host_of(s: &Shared) -> Option<Rc<dyn WindowsHost>> {
     s.windows.borrow().host.clone()
 }
 
@@ -221,7 +247,12 @@ fn post_message(target: WindowId, args: &[JsValue], ctx: &mut Context) -> JsResu
                 .map_err(|_| s.exc("SyntaxError", format!("invalid targetOrigin {text:?}")))?,
         ),
     };
-    let data = Message(HistoryState::copy(&message, &s.protos.dom_exception, ctx)?);
+    let list = if let Some(o) = args.get(1).and_then(JsValue::as_object) {
+        o.get(js_string!("transfer"), ctx)?
+    } else {
+        args.get(2).cloned().unwrap_or_default()
+    };
+    let data = super::channels::copy(&s, &message, &list, None, ctx)?;
     if let Some(host) = host_of(&s) {
         host.post(target, target_origin, data);
     }
@@ -325,7 +356,8 @@ pub(super) fn message_members(
     init: &MessageEventInit,
     ctx: &mut Context,
 ) -> JsResult<()> {
-    let data = init.data.0.read(ctx)?;
+    let transferred = super::channels::receive(s, init.data.ports(), ctx)?;
+    let data = init.data.0.read_with_ports(ctx, &transferred)?;
     event.create_data_property_or_throw(js_string!("data"), data, ctx)?;
     event.create_data_property_or_throw(
         js_string!("origin"),
@@ -338,7 +370,10 @@ pub(super) fn message_members(
     };
     event.create_data_property_or_throw(js_string!("source"), source, ctx)?;
     event.create_data_property_or_throw(js_string!("lastEventId"), js_string!(""), ctx)?;
-    let ports = boa_engine::object::builtins::JsArray::new(ctx)?;
+    let ports = boa_engine::object::builtins::JsArray::from_iter(
+        transferred.into_iter().map(JsValue::from),
+        ctx,
+    );
     ports.set_integrity_level(IntegrityLevel::Frozen, ctx)?;
     event.create_data_property_or_throw(js_string!("ports"), ports, ctx)?;
     Ok(())

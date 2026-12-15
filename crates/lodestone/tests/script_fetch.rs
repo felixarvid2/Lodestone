@@ -1237,3 +1237,127 @@ fn internals_supply_text_file_and_entry_list_values() {
         assert_eq!(result, ["42 a.txt a,b"]);
     });
 }
+
+#[test]
+fn timeline_observer_registered_in_the_head_sees_the_completed_navigation() {
+    big_stack(|| {
+        let (mut v, _) = setup(
+            r#"<script>
+          const early=performance.getEntriesByType("navigation")[0];
+          let loaded=false;
+          addEventListener("load",()=>{loaded=true});
+          new PerformanceObserver(list=>{
+              const a=list.getEntries();
+              const t=a[0];
+              console.log(a.length,t===early,loaded,t.domInteractive<=t.domContentLoadedEventStart,
+                t.domContentLoadedEventEnd<=t.domComplete,t.domComplete<=t.loadEventStart,
+                t.duration===t.loadEventEnd);
+          }).observe({type:"navigation"});
+        </script>"#,
+        );
+        assert_eq!(wait(&mut v, 1), ["1 true true true true true true"]);
+        let logs = run(
+            &mut v,
+            r#"
+          new PerformanceObserver(list=>console.log(list.getEntries().length))
+            .observe({type:"navigation",buffered:true})
+        "#,
+        );
+        assert_eq!(logs, ["1"]);
+    });
+}
+
+#[test]
+fn timeline_filters_cross_origin_sizes_and_delivers_buffered_entries() {
+    big_stack(|| {
+        let (mut v, m) = setup("<p>visible</p><script>console.log('ready')</script>");
+        m.respond(
+            API,
+            200,
+            &[ORIGIN, ("Timing-Allow-Origin", "*")],
+            b"private",
+        )
+        .respond("https://a.test/own", 200, &[], b"abc");
+        assert_eq!(wait(&mut v, 1), ["ready"]);
+        let _ = v.render();
+        let logs = run(
+            &mut v,
+            r#"
+          const nav=performance.getEntriesByType('navigation')[0];
+          console.log(nav instanceof PerformanceNavigationTiming,nav.name.includes('/dir/page'),
+            performance.getEntriesByType('paint').map(e=>e.name).join());
+        "#,
+        );
+        assert_eq!(logs, ["true true first-paint,first-contentful-paint"]);
+        assert!(v.evaluate_script(r#"
+          let seen=0;
+          const po=new PerformanceObserver(list=>{
+            for(const e of list.getEntriesByType('resource')){
+                console.log(e.name,e.transferSize,e.responseStatus,e instanceof PerformanceResourceTiming);
+                seen++;
+            }
+          });
+          po.observe({entryTypes:['resource']});
+          performance.setResourceTimingBufferSize(1);
+          performance.onresourcetimingbufferfull=()=>console.log('full');
+          fetch('/own').then(()=>fetch('https://b.test/api'));
+        "#));
+        let logs = wait(&mut v, 3);
+        for k in [
+            "https://a.test/own 3 200 true",
+            "https://b.test/api 0 0 true",
+            "full",
+        ] {
+            assert!(logs.iter().any(|s| s == k), "{logs:?}");
+        }
+        let logs = run(
+            &mut v,
+            r#"
+          po.disconnect();
+          const buff=new PerformanceObserver(list=>console.log(list.getEntriesByName('https://a.test/own').length,seen));
+          buff.observe({type:'resource',buffered:true});
+        "#,
+        );
+        assert_eq!(logs, ["1 2"]);
+    })
+}
+#[test]
+fn timeline_includes_sheet_script_and_user_marks() {
+    big_stack(|| {
+        let m = Arc::new(MockFetcher::new());
+        m.respond(
+            PAGE,
+            200,
+            &[("Content-Type", "text/html")],
+            b"<link rel=stylesheet href='/test.css'><script src='/test.js'></script>",
+        );
+        m.respond(
+            "https://a.test/test.css",
+            200,
+            &[("Content-Type", "text/css")],
+            b"body{color:red}",
+        )
+        .respond(
+            "https://a.test/test.js",
+            200,
+            &[("Content-Type", "text/javascript")],
+            b"console.log('ready')",
+        );
+        let mut v = view(m, None);
+        assert_eq!(wait(&mut v, 1), ["ready"]);
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while v.pending_subresources() > 0 {
+            assert!(Instant::now() < deadline);
+            v.pump(Instant::now());
+        }
+        v.pump(Instant::now());
+        let logs = run(
+            &mut v,
+            r#"
+          new PerformanceObserver(l=>console.log(l.getEntries().length,performance.getEntriesByType('resource').map(e=>e.initiatorType).sort().join())).observe({entryTypes:['mark','measure']});
+          performance.mark('a'); performance.measure('m','a')
+        "#,
+        );
+        assert_eq!(logs, ["2 link,script"]);
+    })
+}

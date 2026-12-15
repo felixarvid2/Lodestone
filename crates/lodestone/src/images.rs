@@ -207,6 +207,7 @@ pub(crate) struct PageImages {
     queue: VecDeque<QueuedFetch>,
     in_flight: usize,
     /// URLs the resource policy blocked since the last [`PageImages::take_blocked`].
+    pub(crate) timings: Vec<Url>,
     blocked: Vec<Url>,
     /// Whether the page was started with a seeded image (an image document).
     pub(crate) seeded: bool,
@@ -281,6 +282,7 @@ pub(crate) fn load_with_policy(
         loading: HashSet::new(),
         queue: VecDeque::new(),
         in_flight: 0,
+        timings: Vec::new(),
         blocked: Vec::new(),
         seeded: false,
     };
@@ -469,6 +471,9 @@ impl PageImages {
         let mut image = None;
         match result.outcome {
             ImageOutcome::Decoded(decoded, clean) => {
+                if self.timings.len() < 256 {
+                    self.timings.push(url.clone())
+                }
                 // The workers ran in parallel, so the budgets are checked again here.
                 if self.encoded_total <= limits::MAX_SUBRESOURCE_TOTAL_BYTES
                     && self.stats.decoded_bytes.saturating_add(decoded.byte_len())

@@ -62,12 +62,14 @@ enum Value {
     BigInt(JsBigInt),
     Text(Vec<u16>),
     Ref(usize),
+    Port(usize),
 }
 
 struct Writer<'a> {
     proto: &'a JsObject,
     left: usize,
     ids: HashMap<JsObject, usize>,
+    ports: &'a [JsObject],
     todo: Vec<(JsObject, usize)>,
     depth: usize,
     items: usize,
@@ -115,6 +117,9 @@ impl Writer<'_> {
             && !o.is_callable()
             && JsProxy::from_object(o.clone()).is_err()
         {
+            if let Some(i) = self.ports.iter().position(|p| JsObject::equals(p, &o)) {
+                return Ok(Value::Port(i));
+            }
             if self.depth >= 64 && !self.ids.contains_key(&o) {
                 return Err(exception(
                     self.proto,
@@ -249,7 +254,17 @@ impl HistoryState {
         proto: &JsObject,
         ctx: &mut Context,
     ) -> JsResult<Self> {
+        Self::copy_with_ports(value, proto, ctx, &[])
+    }
+
+    pub(in crate::dom) fn copy_with_ports(
+        value: &JsValue,
+        proto: &JsObject,
+        ctx: &mut Context,
+        ports: &[JsObject],
+    ) -> JsResult<Self> {
         let mut writer = Writer {
+            ports,
             proto,
             left: MAX_STATE_BYTES,
             ids: HashMap::new(),
@@ -271,6 +286,13 @@ impl HistoryState {
     }
 
     pub(in crate::dom) fn read(&self, ctx: &mut Context) -> JsResult<JsValue> {
+        self.read_with_ports(ctx, &[])
+    }
+    pub(in crate::dom) fn read_with_ports(
+        &self,
+        ctx: &mut Context,
+        ports: &[JsObject],
+    ) -> JsResult<JsValue> {
         let mut objects = Vec::with_capacity(self.0.nodes.len());
         for node in &self.0.nodes {
             let o = if let Some(bytes) = &node.bytes {
@@ -295,6 +317,11 @@ impl HistoryState {
                 Value::BigInt(n) => n.clone().into(),
                 Value::Text(s) => JsString::from(s.as_slice()).into(),
                 Value::Ref(idx) => objects[*idx].clone().into(),
+                Value::Port(idx) => ports
+                    .get(*idx)
+                    .cloned()
+                    .map(JsValue::from)
+                    .unwrap_or_default(),
             }
         };
         // Buffers and arrays exist before views. Populate containers and

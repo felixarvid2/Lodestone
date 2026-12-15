@@ -32,6 +32,8 @@ pub(crate) type Tree = Rc<RefCell<WindowTree>>;
 #[derive(Default)]
 pub(crate) struct WindowTree {
     dialogs: u8,
+    next_port: u64,
+    ports: HashMap<u64, Port>,
     permissions: Option<PermissionHandler>,
     next: WindowId,
     windows: HashMap<WindowId, Entry>,
@@ -39,6 +41,13 @@ pub(crate) struct WindowTree {
     queue: VecDeque<Work>,
 }
 
+/// Ownership is absent while a capability travels in a queued message.
+struct Port {
+    owner: Option<WindowId>,
+    peer: Option<u64>,
+    name: Option<String>,
+    started: bool,
+}
 struct Entry {
     parent: Option<WindowId>,
     /// The iframe element in the parent's document that shows this window.
@@ -101,6 +110,7 @@ impl Drop for WindowHandle {
     fn drop(&mut self) {
         let mut tree = self.tree.borrow_mut();
         tree.windows.remove(&self.id);
+        tree.ports.retain(|_, p| p.owner != Some(self.id));
         if tree.top == Some(self.id) {
             tree.top = None;
         }
@@ -132,6 +142,8 @@ impl WindowTree {
         );
         if parent.is_none() {
             t.dialogs = 0;
+            t.ports.clear();
+            t.queue.clear();
             t.top = Some(id);
         }
         WindowHandle {
@@ -147,13 +159,32 @@ impl WindowTree {
     }
 
     pub(crate) fn has_work(&self) -> bool {
-        !self.queue.is_empty()
+        self.queue.iter().any(|w| self.ready(w))
+    }
+    pub(crate) fn ready(&self, w: &Work) -> bool {
+        if let Work::Message { data, .. } = w
+            && let Some((id, _)) = data.route()
+            && let Some(p) = self.ports.get(&id)
+        {
+            return p.started && p.owner.is_some();
+        }
+        true
     }
 
     /// Takes the work of one pump.
     pub(crate) fn take_work(&mut self) -> Vec<Work> {
-        let n = self.queue.len().min(MAX_DELIVERED_PER_PUMP);
-        self.queue.drain(..n).collect()
+        let mut work = vec![];
+        for _ in 0..self.queue.len() {
+            let Some(w) = self.queue.pop_front() else {
+                break;
+            };
+            if work.len() < MAX_DELIVERED_PER_PUMP && self.ready(&w) {
+                work.push(w)
+            } else {
+                self.queue.push_back(w)
+            }
+        }
+        work
     }
 
     /// Puts back work whose target is not ready yet (its parsed scripts have not run).
@@ -163,6 +194,32 @@ impl WindowTree {
                 self.queue.push_front(w);
             }
         }
+        // Reclaim transfers dropped on wrong targetOrigin, a gone context,
+        // queue overflow, or delivery without a listener.
+        let mut transit = std::collections::HashSet::new();
+        for w in &self.queue {
+            if let Work::Message { data, .. } = w {
+                transit.extend(data.ports().iter().copied())
+            }
+        }
+        self.ports
+            .retain(|id, p| p.owner.is_some() || transit.contains(id));
+    }
+    fn detach(&mut self, source: WindowId, ids: &[u64]) -> bool {
+        if !ids.iter().all(|id| {
+            self.ports
+                .get(id)
+                .is_some_and(|p| p.owner == Some(source) && p.name.is_none())
+        }) {
+            return false;
+        }
+        for id in ids {
+            if let Some(p) = self.ports.get_mut(id) {
+                p.owner = None;
+                p.started = false
+            }
+        }
+        true
     }
 
     /// The `message` event for `work` if its target still exists and its origin matches.
@@ -177,7 +234,11 @@ impl WindowTree {
         else {
             return None;
         };
-        let entry = self.windows.get(target)?;
+        let target = match data.route() {
+            Some((id, _)) => self.ports.get(&id)?.owner?,
+            None => *target,
+        };
+        let entry = self.windows.get(&target)?;
         let allowed = match target_origin {
             TargetOrigin::Any => true,
             TargetOrigin::Sender => sender_origin.same_origin(&entry.origin),
@@ -185,11 +246,15 @@ impl WindowTree {
         };
         allowed.then(|| {
             (
-                *target,
+                target,
                 MessageEventInit {
                     data: data.clone(),
-                    origin: sender_origin.ascii_serialization(),
-                    source: Some(*sender),
+                    origin: if matches!(data.route(), Some((_, false))) {
+                        String::new()
+                    } else {
+                        sender_origin.ascii_serialization()
+                    },
+                    source: data.route().is_none().then_some(*sender),
                 },
             )
         })
@@ -214,6 +279,111 @@ impl crate::View {
     }
 }
 impl WindowsHost for ContextWindows {
+    fn open_ports(&self, name: Option<String>) -> Option<(u64, u64)> {
+        let mut t = self.tree.borrow_mut();
+        let broadcast = name.is_some();
+        let n = if broadcast { 1 } else { 2 };
+        if name.as_ref().is_some_and(|s| s.len() > 1024)
+            || t.ports.len() + n > 128
+            || !t.windows.contains_key(&self.own)
+        {
+            return None;
+        }
+        let a = t.next_port.checked_add(1)?;
+        let b = t.next_port.checked_add(n as u64)?;
+        t.next_port = b;
+        for id in a..=b {
+            t.ports.insert(
+                id,
+                Port {
+                    owner: Some(self.own),
+                    started: broadcast,
+                    peer: (!broadcast).then_some(if id == a { b } else { a }),
+                    name: name.clone(),
+                },
+            );
+        }
+        Some((a, b))
+    }
+    fn close_port(&self, id: u64) {
+        let mut t = self.tree.borrow_mut();
+        if t.ports.get(&id).is_some_and(|p| p.owner == Some(self.own)) {
+            t.ports.remove(&id);
+        }
+    }
+    fn start_port(&self, id: u64) {
+        if let Some(p) = self
+            .tree
+            .borrow_mut()
+            .ports
+            .get_mut(&id)
+            .filter(|p| p.owner == Some(self.own))
+        {
+            p.started = true
+        }
+    }
+    fn receive_ports(&self, ids: &[u64]) -> bool {
+        let mut t = self.tree.borrow_mut();
+        if !ids
+            .iter()
+            .all(|id| t.ports.get(id).is_some_and(|p| p.owner.is_none()))
+        {
+            return false;
+        }
+        for id in ids {
+            if let Some(p) = t.ports.get_mut(id) {
+                p.owner = Some(self.own)
+            }
+        }
+        true
+    }
+    fn send_port(&self, id: u64, data: Message) {
+        let mut t = self.tree.borrow_mut();
+        let Some(p) = t.ports.get(&id).filter(|p| p.owner == Some(self.own)) else {
+            return;
+        };
+        let Some(origin) = t.windows.get(&self.own).map(|w| w.origin.clone()) else {
+            return;
+        };
+        let broadcast = p.name.is_some();
+        let targets = if let Some(peer) = p.peer {
+            vec![peer]
+        } else {
+            if origin.is_opaque() || !data.ports().is_empty() {
+                return;
+            }
+            t.ports
+                .iter()
+                .filter_map(|(&k, q)| {
+                    let receiver = t.windows.get(&q.owner?)?;
+                    (k != id
+                        && q.name == p.name
+                        && !receiver.origin.is_opaque()
+                        && origin.same_origin(&receiver.origin))
+                    .then_some(k)
+                })
+                .collect()
+        };
+        if !t.detach(self.own, data.ports()) {
+            return;
+        }
+        for to in targets {
+            if !t.ports.contains_key(&to) || data.ports().contains(&to) {
+                continue;
+            }
+            t.push(Work::Message {
+                target: self.own,
+                target_origin: if broadcast {
+                    TargetOrigin::Sender
+                } else {
+                    TargetOrigin::Any
+                },
+                sender: self.own,
+                sender_origin: origin.clone(),
+                data: data.clone().to(to, broadcast),
+            });
+        }
+    }
     fn has_permission_handler(&self) -> bool {
         let t = self.tree.borrow();
         t.permissions.is_some()
@@ -282,6 +452,9 @@ impl WindowsHost for ContextWindows {
         let Some(sender_origin) = tree.windows.get(&self.own).map(|e| e.origin.clone()) else {
             return;
         };
+        if !tree.detach(self.own, data.ports()) {
+            return;
+        }
         tree.push(Work::Message {
             target,
             target_origin,

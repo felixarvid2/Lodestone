@@ -1880,6 +1880,10 @@ impl View {
                 held.push(item);
                 break;
             }
+            if !self.windows.borrow().ready(&item) {
+                held.push(item);
+                continue;
+            }
             let (window, target, event) = match &item {
                 windows::Work::Message { .. } => {
                     let Some((window, init)) = self.windows.borrow().message_for(&item) else {
@@ -1935,6 +1939,21 @@ impl View {
     /// Runs the current page's due timers and animation frame (see the `script_loop` module),
     /// queues the events they reported, and returns when the loop wants a pump again.
     fn script_tick(&mut self, now: Instant) -> Option<Instant> {
+        if let Some(p) = self.page.as_mut()
+            && let Some(el) = p.script.as_mut().and_then(|h| h.el.as_mut())
+        {
+            for (kind, list) in [
+                ("img", &mut p.images.timings),
+                ("link", &mut p.sheet_cache.timings),
+                ("css", &mut p.fonts.timings),
+            ] {
+                for url in list.drain(..) {
+                    if matches!(url.scheme(), "http" | "https") {
+                        el.js_mut().record_timing(url.as_str(), kind)
+                    }
+                }
+            }
+        }
         // Through the page lease (see `cssom`), so that timer and frame callbacks can read
         // geometry and computed style; the lease delivers the script's events when it ends.
         let tick = self.run_in_page(|host, doc| host.tick(doc, now))?;
@@ -2462,6 +2481,27 @@ impl View {
                 lode_paint::rasterize(&list, &self.fonts, w, h, scale)
             }
         };
+        if let Some(p) = self.page.as_mut().filter(|p| p.render_block.is_none())
+            && let Some(h) = p.script.as_mut()
+            && let Some(el) = h.el.as_mut()
+        {
+            if !h.painted[0] {
+                h.painted[0] = true;
+                el.js_mut().record_timing("first-paint", "paint");
+            }
+            if !h.painted[1]
+                && p.display_list.items.iter().any(|d| {
+                    matches!(
+                        d,
+                        lode_paint::DisplayItem::Image { .. }
+                            | lode_paint::DisplayItem::Text { .. }
+                    )
+                })
+            {
+                h.painted[1] = true;
+                el.js_mut().record_timing("first-contentful-paint", "paint");
+            }
+        }
         Frame {
             width: image.width,
             height: image.height,
