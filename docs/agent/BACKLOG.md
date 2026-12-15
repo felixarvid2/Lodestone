@@ -2363,8 +2363,8 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   core. Expose policy creation and sink checks (HTML insertion and parsing, document.write,
   script source and text, string timers and dynamic compilation) to the bindings. Apply the
   default policy through those checks. A trusted value must never override a CSP denial.
-- [ ] (claude session) Extend the page image loader to track detached Image objects created by
-  script. Its current sync pass discovers connected images only. Keep the candidate selection,
+- [x] (claude session) Extend the page image loader to track detached Image objects created by
+  script. The same sync pass discovers connected and detached images. Keep the candidate selection,
   origin, referrer, CSP, cache and taint decisions in the loader and release dead image requests.
   Test decode before insertion, replacement of src while pending, and teardown.
 

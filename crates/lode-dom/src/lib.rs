@@ -385,6 +385,8 @@ pub struct Document {
     prune_at: usize,
     /// Counted pins, see [`Document::pin`].
     pins: HashMap<NodeId, u32>,
+    // Weak ids in creation order. Never root an image merely to load it.
+    script_images: Vec<NodeId>,
     canvases: HashMap<NodeId, canvas::Canvas>,
     validation: validation::Registry,
     edit_range: Option<positions::PositionHandle>,
@@ -431,6 +433,7 @@ impl Document {
             candidates: Vec::new(),
             prune_at: MIN_CANDIDATE_PRUNE,
             pins: HashMap::new(),
+            script_images: Vec::new(),
             canvases: HashMap::new(),
             validation: Default::default(),
             edit_range: None,
@@ -701,10 +704,45 @@ impl Document {
             }
             Some(_) => {
                 self.pins.remove(&id);
+                if !self.script_images.is_empty() && self.is_element(id, "img") {
+                    self.script_images.retain(|n| *n != id);
+                }
                 true
             }
             None => false,
         }
+    }
+
+    /// Opt an image created by script into detached source selection. No
+    /// fetch is initiated here. A full list leaves normal connected loading
+    /// available. A connected image can make room for a detached one.
+    pub fn track_script_image(&mut self, id: NodeId) {
+        const MAX_SCRIPT_IMAGES: usize = 128;
+        if !self.is_html_element(id)
+            || !self.is_element(id, "img")
+            || self.script_images.contains(&id)
+        {
+            return;
+        }
+        if self.script_images.len() >= MAX_SCRIPT_IMAGES {
+            let mut ids = std::mem::take(&mut self.script_images);
+            ids.retain(|&n| self.is_pinned(n) && !self.is_inclusive_ancestor(self.root(), n));
+            self.script_images = ids;
+        }
+        if self.script_images.len() < MAX_SCRIPT_IMAGES {
+            self.script_images.push(id);
+        }
+    }
+
+    /// Visible to the active document's image loader, even before insertion.
+    /// Stale, unpinned and inert template content can never initiate requests.
+    pub fn detached_image_candidates(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.script_images.iter().copied().filter(|&n| {
+            self.is_pinned(n)
+                && self.get(n).is_some()
+                && !self.is_inclusive_ancestor(self.root(), n)
+                && !self.in_template_contents(n)
+        })
     }
 
     /// Whether `id` holds at least one pin.
@@ -2128,6 +2166,30 @@ mod tests {
         assert_eq!(d.live_count(), before + 1);
         assert_eq!(d.collect(), 0);
         assert!(d.get(d.root()).is_some());
+    }
+
+    #[test]
+    fn detached_script_images_are_weak_bounded_and_exclude_template_contents() {
+        let mut d = Document::new();
+        let template = d.create_template_contents();
+        let mut ids = vec![];
+        for _ in 0..129 {
+            let n = el(&mut d, "img");
+            assert!(d.pin(n));
+            d.track_script_image(n);
+            ids.push(n);
+        }
+        assert_eq!(d.detached_image_candidates().count(), 128);
+        d.append_child(template, ids[0]).unwrap();
+        assert_eq!(d.detached_image_candidates().next(), Some(ids[1]));
+        assert!(d.unpin(ids[1]));
+        d.collect();
+        assert!(d.get(ids[1]).is_none());
+        let replacement = el(&mut d, "img");
+        assert!(d.pin(replacement));
+        assert!(!d.detached_image_candidates().any(|n| n == replacement));
+        d.track_script_image(replacement);
+        assert_eq!(d.detached_image_candidates().last(), Some(replacement));
     }
 
     #[test]

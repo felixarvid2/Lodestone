@@ -1163,9 +1163,12 @@ collapsed whitespace.
 
 Tables, select controls, forms and document collections use the live document.
 Image metadata is supplied by the page loader after synchronization, including
-the chosen URL and density-corrected size. As with other image requests in this
-engine a detached Image needs to be inserted before loading. Decode promises
-are serviced at a rendering update. Video has a 300 by 150 fallback box, audio
+the chosen URL and density-corrected size. Images created by `new Image()` or
+`document.createElement("img")` in the active page can load before insertion.
+The document tracks up to 128 script-created images weakly. Connected candidates
+have priority, and inserting a decoded image with the same choice does not fire
+a second load. Replacing the selected source invalidates an outstanding decode.
+Decode promises are serviced at a rendering update. Video has a 300 by 150 fallback box, audio
 and video have no playback. The script Fetch host only completes a buffered
 body. EventSource awaits incremental delivery (backlog part 17).
 

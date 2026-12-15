@@ -1832,8 +1832,15 @@ are taken from these rules.
 Table lists are pinned live views bounded by the DOM. An options length or indexed
 creation is limited to 10,000 options. Radio lists use the existing bounded form
 owner search. Output token lists use the same limits as classList.
-Up to 128 pending decode promises are retained per context. The image loader
-reports one terminal event per synchronized choice in batches of 128. Event
+Up to 128 pending decode promises are retained per context. The active document
+also tracks up to 128 weak image IDs created by script for detached source
+selection. Untracked images can load normally on insertion. Unpinned nodes
+and template contents are excluded. The page loader serves connected images
+first and applies its existing origin, CSP, CORS, referrer, byte and request
+limits. An abandoned detached request still consumes a request attempt. A
+running fetch occupies its slot until cancellation is acknowledged. Shared
+requests continue for other consumers. The image loader reports one terminal
+event per synchronized choice in batches of 128. Event
 tracking is bounded by the document's image nodes. No image bytes are exposed.
 Video posters can reuse an already decoded image with matching request mode.
 Media source and poster properties never start a request.

@@ -97,7 +97,7 @@ use crate::{ResourceDecision, ResourcePolicy, ResourceRequest};
 pub struct ImageStats {
     /// `<img>` elements with a `src` attribute.
     pub elements: usize,
-    /// Distinct URLs looked up (the resource map's size, plus the pending ones).
+    /// Resource map entries, pending URLs and abandoned detached fetches charged to this page.
     pub urls: usize,
     /// Decodes that succeeded.
     pub decoded: usize,
@@ -130,6 +130,7 @@ pub(crate) struct ImageNet {
 /// A worker's answer for one image URL.
 pub(crate) struct ImageResult {
     generation: u64,
+    request: u64,
     /// The URL as the page looked it up (before a mixed-content upgrade).
     url: Url,
     cors: CrossOrigin,
@@ -208,6 +209,8 @@ pub(crate) struct PageImages {
     /// compares against the live document anyway, so a stale entry cannot attach to a new node.
     node_choice: HashMap<NodeId, Choice>,
     reported: HashSet<NodeId>,
+    /// Non-owning ids. The wrapper, not the loader, keeps the node alive.
+    detached: Vec<NodeId>,
     invalid: HashSet<NodeId>,
     /// What responsive source selection looks at: the viewport in CSS px and the device pixel
     /// ratio.
@@ -215,12 +218,15 @@ pub(crate) struct PageImages {
     net: Option<ImageNet>,
     /// Identifies this page's results among those of earlier pages of the view.
     generation: u64,
-    /// Cancels the running fetches; cancelled when the page is dropped.
-    cancel: CancelToken,
+    /// Running jobs occupy a slot until the worker acknowledges cancellation.
+    /// A replacement may select the same URL again before the old job returns.
+    active: HashMap<u64, (Key, CancelToken)>,
+    /// Only requests used exclusively by detached images may be retired early.
+    exclusive: HashSet<Key>,
+    abandoned: usize,
     /// URLs queued or running (not yet in `resources`).
     loading: HashSet<Key>,
     queue: VecDeque<QueuedFetch>,
-    in_flight: usize,
     /// URLs the resource policy blocked since the last [`PageImages::take_blocked`].
     pub(crate) timings: Vec<Url>,
     blocked: Vec<Url>,
@@ -238,7 +244,9 @@ impl std::fmt::Debug for PageImages {
 
 impl Drop for PageImages {
     fn drop(&mut self) {
-        self.cancel.cancel();
+        for (_, cancel) in self.active.values() {
+            cancel.cancel()
+        }
     }
 }
 
@@ -293,15 +301,17 @@ pub(crate) fn load_with_policy(
         encoded_total: 0,
         node_choice: HashMap::new(),
         reported: HashSet::new(),
+        detached: Vec::new(),
         invalid: HashSet::new(),
         viewport,
         backgrounds: lode_paint::BackgroundImages::default(),
         net,
         generation: next_generation(),
-        cancel: CancelToken::new(),
+        active: HashMap::new(),
+        exclusive: HashSet::new(),
+        abandoned: 0,
         loading: HashSet::new(),
         queue: VecDeque::new(),
-        in_flight: 0,
         timings: Vec::new(),
         blocked: Vec::new(),
         seeded: false,
@@ -414,6 +424,11 @@ impl PageImages {
         }
     }
 
+    /// A collected wrapper can disappear without any DOM mutation.
+    pub(crate) fn lost_detached_image(&self, document: &Document) -> bool {
+        self.detached.iter().any(|&n| !document.is_pinned(n))
+    }
+
     pub(crate) fn sync(&mut self, document: &Document) {
         let mut invalid = HashSet::new();
         let mut live: HashMap<NodeId, Choice> = HashMap::new();
@@ -421,7 +436,13 @@ impl PageImages {
         let mut budget = 2 << 20;
         let mut roots = 0;
         let mut elements = 0;
-        for id in document.descendants(document.root()) {
+        let detached: Vec<_> = document.detached_image_candidates().collect();
+        // Give connected images priority within the existing resource limits.
+        for (id, is_detached) in document
+            .descendants(document.root())
+            .map(|id| (id, false))
+            .chain(detached.iter().copied().map(|id| (id, true)))
+        {
             let Some(el) = document.element(id) else {
                 continue;
             };
@@ -464,7 +485,14 @@ impl PageImages {
                 }
                 continue;
             };
+            let network = matches!(choice.url.scheme(), "http" | "https");
+            if !is_detached && network && !self.exclusive.is_empty() {
+                self.exclusive.remove(&(choice.url.clone(), choice.cors));
+            }
             if self.node_choice.get(&id) != Some(&choice) {
+                let private = (is_detached && network)
+                    .then(|| (choice.url.clone(), choice.cors))
+                    .filter(|key| !self.loading.contains(key));
                 match self.image_of(
                     &choice.url,
                     choice.cors,
@@ -484,9 +512,27 @@ impl PageImages {
                         self.by_node.remove(&id);
                     }
                 }
+                if let Some(key) = private
+                    && self.loading.contains(&key)
+                {
+                    self.exclusive.insert(key);
+                }
             }
             live.insert(id, choice);
         }
+        if !self.exclusive.is_empty() {
+            let mut obsolete = std::mem::take(&mut self.exclusive);
+            for id in &detached {
+                if let Some(c) = live.get(id)
+                    && matches!(c.url.scheme(), "http" | "https")
+                    && let Some(key) = obsolete.take(&(c.url.clone(), c.cors))
+                {
+                    self.exclusive.insert(key);
+                }
+            }
+            self.retire_detached(&obsolete);
+        }
+        self.detached = detached;
         self.stats.elements = elements;
         if self.inline != inline {
             self.inline_revision = self.inline_revision.wrapping_add(1);
@@ -549,6 +595,12 @@ impl PageImages {
             .resources
             .get(&key)
             .and_then(Option::as_ref)
+            .filter(|loaded| {
+                self.by_node
+                    .get(&id)
+                    .and_then(|v| v.image.as_ref())
+                    .is_some_and(|i| Arc::ptr_eq(i, loaded))
+            })
             .map(|i| {
                 let scale = |v: u32| (v as f32 / c.density) as u32;
                 (scale(i.width()), scale(i.height()))
@@ -568,7 +620,10 @@ impl PageImages {
             return Vec::new();
         }
         let mut out = Vec::new();
-        for n in doc.descendants(doc.root()) {
+        for n in doc
+            .descendants(doc.root())
+            .chain(self.detached.iter().copied().filter(|&n| doc.is_pinned(n)))
+        {
             if self.reported.contains(&n) {
                 continue;
             }
@@ -577,7 +632,7 @@ impl PageImages {
                 if self.loading.contains(&key) {
                     continue;
                 }
-                self.resources.get(&key).is_some_and(Option::is_some)
+                self.by_node.get(&n).is_some_and(|e| e.image.is_some())
             } else if self.invalid.contains(&n) {
                 false
             } else {
@@ -598,7 +653,7 @@ impl PageImages {
     }
 
     fn refresh_counts(&mut self) {
-        self.stats.urls = self.resources.len() + self.loading.len();
+        self.stats.urls = self.resources.len() + self.loading.len() + self.abandoned;
         self.stats.pending = self.loading.len();
     }
 
@@ -617,13 +672,32 @@ impl PageImages {
         std::mem::take(&mut self.blocked)
     }
 
+    fn retire_detached(&mut self, obsolete: &HashSet<Key>) {
+        if obsolete.is_empty() {
+            return;
+        }
+        for (key, token) in self.active.values() {
+            if obsolete.contains(key) {
+                token.cancel()
+            }
+        }
+        self.queue
+            .retain(|q| !obsolete.contains(&(q.url.clone(), q.cors)));
+        for key in obsolete {
+            if self.loading.remove(key) {
+                self.abandoned += 1
+            }
+        }
+    }
+
     /// Gives up every pending fetch (`View::stop`): running ones are cancelled, queued ones
     /// dropped, and all of them stay broken images.
     pub(crate) fn cancel_pending(&mut self) {
-        self.cancel.cancel();
-        self.cancel = CancelToken::new();
+        for (_, (_, cancel)) in self.active.drain() {
+            cancel.cancel()
+        }
+        self.exclusive.clear();
         self.queue.clear();
-        self.in_flight = 0;
         for key in std::mem::take(&mut self.loading) {
             for (node, choice) in &self.node_choice {
                 if (&choice.url, choice.cors) == (&key.0, key.1) {
@@ -640,11 +714,19 @@ impl PageImages {
     /// again). A result of another page or of a URL no longer pending is ignored.
     pub(crate) fn apply(&mut self, result: ImageResult) -> bool {
         let key = (result.url.clone(), result.cors);
-        if result.generation != self.generation || !self.loading.remove(&key) {
+        if result.generation != self.generation {
             return false;
         }
-        self.in_flight = self.in_flight.saturating_sub(1);
+        let Some((_, token)) = self.active.remove(&result.request) else {
+            return false;
+        };
         self.encoded_total = self.encoded_total.saturating_add(result.encoded);
+        if token.is_cancelled() || !self.loading.remove(&key) {
+            self.dispatch();
+            self.refresh_counts();
+            return false;
+        }
+        self.exclusive.remove(&key);
         let url = result.url;
         let mut image = None;
         match result.outcome {
@@ -715,8 +797,8 @@ impl PageImages {
         if self.loading.contains(&key) {
             return None;
         }
-        let over_cap =
-            self.resources.len() + self.loading.len() >= limits::MAX_SUBRESOURCE_REQUESTS;
+        let over_cap = self.resources.len() + self.loading.len() + self.abandoned
+            >= limits::MAX_SUBRESOURCE_REQUESTS;
         let loaded = if over_cap {
             None
         } else if matches!(url.scheme(), "http" | "https") {
@@ -849,7 +931,7 @@ impl PageImages {
 
     /// Submits queued fetches while fewer than `MAX_CONCURRENT_FETCHES_PER_VIEW` run.
     fn dispatch(&mut self) {
-        while self.in_flight < limits::MAX_CONCURRENT_FETCHES_PER_VIEW {
+        while self.active.len() < limits::MAX_CONCURRENT_FETCHES_PER_VIEW {
             let Some(net) = &self.net else {
                 break;
             };
@@ -859,12 +941,14 @@ impl PageImages {
             let Some(next) = self.queue.pop_front() else {
                 break;
             };
+            let request = next_generation();
+            let token = CancelToken::new();
             let job = fetch_job(
                 fetcher,
                 net.policy.clone(),
                 (Arc::clone(&net.hub), net.tx.clone()),
-                self.cancel.clone(),
-                self.generation,
+                token.clone(),
+                (self.generation, request),
                 (
                     self.document_url.clone(),
                     net.top_url.clone(),
@@ -875,10 +959,13 @@ impl PageImages {
                 decode_limits(self.stats.decoded_bytes),
             );
             match net.pool.submit(job) {
-                Ok(()) => self.in_flight += 1,
+                Ok(()) => {
+                    self.active.insert(request, ((next.url, next.cors), token));
+                }
                 Err(_) => {
                     // The pool is full or gone: the image stays broken.
                     self.loading.remove(&(next.url.clone(), next.cors));
+                    self.exclusive.remove(&(next.url.clone(), next.cors));
                     self.resources.insert((next.url, next.cors), None);
                     self.stats.failed += 1;
                 }
@@ -925,7 +1012,7 @@ fn fetch_job(
     policy: Option<Arc<dyn ResourcePolicy>>,
     (hub, tx): (Arc<WakeHub>, Sender<ImageResult>),
     cancel: CancelToken,
-    generation: u64,
+    (generation, request): (u64, u64),
     (document_url, top_url, (url, cors), fetch_url, referrer_policy): (
         Url,
         Option<Url>,
@@ -950,16 +1037,23 @@ fn fetch_job(
         }))
         .unwrap_or((0, ImageOutcome::Failed));
         // The page may be gone; a failed send is fine.
-        if !cancel.is_cancelled()
-            && tx
-                .send(ImageResult {
-                    generation,
-                    url,
-                    cors,
-                    encoded,
-                    outcome,
-                })
-                .is_ok()
+        // Return a completion even on cancellation, releasing this worker's slot.
+        // Do not retain decoded pixels after cancellation.
+        let outcome = if cancel.is_cancelled() {
+            ImageOutcome::Failed
+        } else {
+            outcome
+        };
+        if tx
+            .send(ImageResult {
+                generation,
+                request,
+                url,
+                cors,
+                encoded,
+                outcome,
+            })
+            .is_ok()
         {
             hub.wake();
         }
@@ -1057,6 +1151,9 @@ pub(crate) fn load_backgrounds(images: &mut PageImages, tree: &lode_layout::Layo
         let Some(url) = resolve(&images.base, &style_url) else {
             continue;
         };
+        if !images.exclusive.is_empty() {
+            images.exclusive.remove(&(url.clone(), CrossOrigin::None));
+        }
         if let Some(image) = images.image_of(&url, CrossOrigin::None, images.referrer_policy) {
             images.backgrounds.insert(style_url, image);
         }
