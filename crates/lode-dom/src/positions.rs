@@ -77,7 +77,7 @@ impl Document {
         .count()
     }
 
-    pub(crate) fn before_remove(&mut self, node: NodeId, parent: NodeId) {
+    pub(crate) fn before_remove(&mut self, node: NodeId, parent: NodeId, preserve: bool) {
         if self.positions.0.is_empty() {
             return;
         }
@@ -88,7 +88,7 @@ impl Document {
             match position {
                 Position::Range(points) => {
                     for point in points {
-                        if self.is_inclusive_ancestor(node, point.0) {
+                        if !preserve && self.is_inclusive_ancestor(node, point.0) {
                             *point = (parent, *index.get_or_insert_with(|| self.child_index(node)));
                         } else if point.0 == parent
                             && point.1 > *index.get_or_insert_with(|| self.child_index(node))

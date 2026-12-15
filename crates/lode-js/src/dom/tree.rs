@@ -279,6 +279,24 @@ fn insert_before(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<
     Ok(args[0].clone())
 }
 
+fn move_before(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (parent, shared) = this_wrapper(this)?;
+    if args.len() < 2 {
+        return Err(type_error("moveBefore needs a node and reference"));
+    }
+    let node = arg_node(&shared, &args[0], "node")?;
+    let child = arg_node_opt(&shared, args.get(1), "reference")?;
+    let mut doc = shared.doc_mut()?;
+    live(&shared, &doc, &[Some(parent), Some(node), child])?;
+    if is_kind(&doc, node, Kind::Doctype) {
+        return Err(shared.exc("HierarchyRequestError", "Cannot move a doctype"));
+    }
+    validate(&doc, parent, node, child, false).map_err(|f| fail(&shared, f))?;
+    doc.move_before(parent, node, child)
+        .map_err(|e| dom_error(&shared, e))?;
+    Ok(JsValue::undefined())
+}
+
 fn remove_child(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     let (parent, shared) = this_wrapper(this)?;
     let arg = args.first().cloned().unwrap_or_default();
@@ -430,6 +448,11 @@ pub(super) fn set_text_content(
 
 /// `Node.prototype`: the mutation methods.
 pub(super) fn node_members(b: &mut Builder<'_>) {
+    super::getter(b, "baseURI", |t, _, _| {
+        let (_, s) = this_wrapper(t)?;
+        let url = super::navigation::base_uri(&s);
+        Ok(boa_engine::JsString::from(url.as_ref().map_or("about:blank", |u| u.as_str())).into())
+    });
     method(b, "cloneNode", 0, copy::clone_node);
     method(b, "normalize", 0, copy::normalize);
     method(b, "appendChild", 1, append_child);

@@ -513,6 +513,13 @@ pub(super) fn font_url(s: &Shared, input: &str) -> Option<Url> {
     resolve(s, &navigation.as_ref()?.borrow(), input).ok()
 }
 
+pub(super) fn base_uri(s: &Shared) -> Option<Url> {
+    let navigation = s.navigation.borrow();
+    let n = navigation.as_ref()?.borrow();
+    let d = s.doc().ok()?;
+    Some((n.base)(&d, &n.url))
+}
+
 pub(super) fn document_url(s: &Shared) -> Option<Url> {
     Some(s.navigation.borrow().as_ref()?.borrow().url.clone())
 }

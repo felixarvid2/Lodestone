@@ -1274,6 +1274,22 @@ writes complete scalars. TextEncoderStream joins surrogate pairs split across
 chunks. Text and compression transforms construct their internal transformer
 through captured bindings.
 
+### Documents, language, media and controls
+
+The lazy Intl subset uses embedded English formatting, deterministic comparisons and Unicode
+segmentation. Locale negotiation resolves to en-US. Full ICU tailoring, calendars and time
+zones are outside this subset. XPath supports HTML case folding, predicates, axes, scalar
+expressions, namespace resolvers and all ten result kinds. There are no variables or namespace
+axis. Iterators observe document revisions independently of the observer queue.
+
+Created documents have no browsing context. Opening a document resets listeners and children
+without navigating. Controls coalesce selection notifications. Command buttons dispatch a
+cancelable event from both pointer and keyboard activation. Fragment navigation and
+host-approved single-text-node searches reveal hidden ancestors. Layout's skipped boxes are
+tracked in part 17. Media reports unsupported playback and can list inline WebVTT cues from
+a text node or a percent-encoded text/vtt data URL. No playback clock or external track fetch
+runs. Image status, reselection and completion use the view's existing image loader.
+
 ### What does not exist
 
 Synchronous cross-frame access (`contentDocument`, another window's

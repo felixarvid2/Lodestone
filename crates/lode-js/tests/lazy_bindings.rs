@@ -71,7 +71,7 @@ fn text(c: &mut Page, src: &str) -> String {
 /// Own property names, in order, of the global object and of the prototype of every global
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
-    const lazy = ["CanvasRenderingContext2D", "ImageData", "CanvasGradient", "Path2D", "CanvasPattern",
+    const lazy = ["CanvasRenderingContext2D", "TextTrack", "TextTrackList", "VTTCue", "TextTrackCueList", "ImageData", "CanvasGradient", "Path2D", "CanvasPattern",
         "ImageBitmap", "OffscreenCanvas", "OffscreenCanvasRenderingContext2D", "CSSGroupingRule",
         "CSSSupportsRule", "CSSLayerBlockRule", "CSSLayerStatementRule", "CSSContainerRule",
         "CSSPageRule", "CSSRule", "CSSRuleList",
@@ -84,7 +84,7 @@ const NAMES: &str = r#"(() => {
         "WritableStream", "WritableStreamDefaultWriter", "WritableStreamDefaultController",
         "TransformStream", "TransformStreamDefaultController", "TextEncoderStream",
         "TextDecoderStream", "CountQueuingStrategy", "ByteLengthQueuingStrategy",
-        "CompressionStream", "DecompressionStream", "ResizeObserver", "IntersectionObserver"];
+        "CompressionStream", "DecompressionStream", "ResizeObserver", "IntersectionObserver", "XPathExpression", "XPathEvaluator", "XPathResult"];
     const flags = o => k => k + (Object.getOwnPropertyDescriptor(o, k).enumerable ? "+" : "-");
     const out = [], g = Object.getOwnPropertyNames(globalThis);
     out.push("global:" + g.map(flags(globalThis)).join(","));
@@ -120,8 +120,8 @@ const SHAPES: &str = r#"(() => {
 })()"#;
 
 /// Uses every lazy binding once, so that all of them are installed.
-const TOUCH: &str = "typeof ImageData + typeof CSSRule + typeof indexedDB + typeof URLPattern + \
-                     typeof WritableStream + typeof IntersectionObserver";
+const TOUCH: &str = "typeof TextTrack + typeof ImageData + typeof CSSRule + typeof indexedDB + typeof URLPattern + \
+                     typeof WritableStream + typeof IntersectionObserver + typeof XPathResult + typeof Intl";
 
 #[test]
 fn a_lazy_install_gives_the_surface_of_an_eager_install() {
@@ -507,7 +507,10 @@ fn installing_never_calls_page_code() {
             "window.TextDecoderStream = 1",
             "typeof ReadableStream",
             "typeof ReadableStreamBYOBReader",
+            "typeof TextTrack",
             "typeof DecompressionStream",
+            "typeof XPathResult",
+            "typeof Intl",
             "typeof blob.stream",
             "blob.stream()",
             "blob.constructor.prototype.stream = 1",

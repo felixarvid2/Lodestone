@@ -788,7 +788,8 @@ pub fn is_submit_button(d: &ElementData) -> bool {
         "input" => input_type(d) == Some(InputType::Submit),
         "button" => {
             let t = d.attr("type").unwrap_or("").trim();
-            !(t.eq_ignore_ascii_case("button") || t.eq_ignore_ascii_case("reset"))
+            d.attr("commandfor").is_none()
+                && !(t.eq_ignore_ascii_case("button") || t.eq_ignore_ascii_case("reset"))
         }
         _ => false,
     }

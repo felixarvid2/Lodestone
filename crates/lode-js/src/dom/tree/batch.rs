@@ -253,6 +253,7 @@ fn insert(
 }
 
 pub(in crate::dom) fn parent_members(b: &mut Builder<'_>) {
+    method(b, "moveBefore", 2, super::move_before);
     method(b, "append", 0, |t, a, c| apply(t, a, c, Op::Append));
     method(b, "prepend", 0, |t, a, c| apply(t, a, c, Op::Prepend));
     method(b, "replaceChildren", 0, |t, a, c| apply(t, a, c, Op::All));

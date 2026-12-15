@@ -266,11 +266,157 @@ impl View {
         fragment.map_or(0.0, |f| self.scroll_to_fragment(&f))
     }
 
+    // Snapshot ids, then validate them again after every beforematch handler.
+    fn reveal_until_found(&mut self, node: NodeId) {
+        let Some(page) = self.page.as_ref() else {
+            return;
+        };
+        let doc = &page.document;
+        let path: Vec<_> = std::iter::once(node)
+            .chain(doc.ancestors(node))
+            .take(256)
+            .collect();
+        let mut changed = false;
+        for id in path {
+            let Some(page) = self.page.as_ref() else {
+                return;
+            };
+            let doc = &page.document;
+            if doc.get(node).is_none()
+                || doc.get(id).is_none()
+                || !doc.is_inclusive_ancestor(id, node)
+            {
+                break;
+            }
+            let hidden = doc
+                .element(id)
+                .and_then(|e| e.attr("hidden"))
+                .is_some_and(|v| v.eq_ignore_ascii_case("until-found"));
+            let details = doc.is_details(id)
+                && id != node
+                && doc.element(id).is_some_and(|e| e.attr("open").is_none())
+                && !doc
+                    .first_summary(id)
+                    .is_some_and(|s| doc.is_inclusive_ancestor(s, node));
+            if !hidden && !details {
+                continue;
+            }
+            if hidden {
+                self.dom_event_at(
+                    &[],
+                    id,
+                    &lode_js::dom::HostEvent::new("beforematch", true, false),
+                );
+            }
+            let Some(page) = self.page.as_mut() else {
+                return;
+            };
+            let doc = &mut page.document;
+            if doc.get(node).is_none()
+                || doc.get(id).is_none()
+                || !doc.is_inclusive_ancestor(doc.root(), node)
+                || !doc.is_inclusive_ancestor(id, node)
+            {
+                break;
+            }
+            if hidden {
+                if !doc
+                    .element(id)
+                    .and_then(|e| e.attr("hidden"))
+                    .is_some_and(|v| v.eq_ignore_ascii_case("until-found"))
+                {
+                    break;
+                }
+                doc.remove_attribute(id, "hidden");
+            }
+            if details {
+                doc.set_attribute(id, "open", "");
+            }
+            changed = true;
+        }
+        if changed {
+            self.state_changed();
+            self.flush_rendering(false);
+        }
+    }
+
+    /// The embedding application supplies the search and must explicitly grant it.
+    /// Search only text nodes in the current document. No data leaves the view.
+    pub fn find_in_page(&mut self, query: &str) -> bool {
+        if query.is_empty() || query.len() > 1024 {
+            return false;
+        }
+        let Some(host) = self
+            .page
+            .as_ref()
+            .and_then(|p| p.script.as_ref())
+            .and_then(|s| s.windows.clone())
+        else {
+            return false;
+        };
+        let origin = std::cell::RefCell::new(None);
+        let request = crate::WebRequest::FindInPage;
+        let grant = host.permission(request.clone(), &|s| {
+            origin.replace(Some(s));
+        });
+        if let Some(origin) = origin.into_inner() {
+            self.events
+                .push_back(ViewEvent::WebPermission { origin, request })
+        }
+        if grant != crate::WebDecision::Grant {
+            return false;
+        }
+        let Some(page) = self.page.as_ref() else {
+            return false;
+        };
+        let d = &page.document;
+        let needle = query.to_lowercase();
+        let mut remaining = 1usize << 20;
+        let Some(target) = d.descendants(d.root()).take_while(|&n|{
+            if let lode_dom::NodeData::Text(t)=d.data(n){
+                let Some(left)=remaining.checked_sub(t.len()) else{return false};
+                remaining=left;
+            }
+            true
+        }).find(|&n| {
+            matches!(d.data(n),lode_dom::NodeData::Text(t) if t.to_lowercase().contains(&needle))
+                && !d.in_template_contents(n)
+                && !d.ancestors(n).any(|a| {
+                    d.element(a).is_some_and(|e| {
+                        matches!(e.name.as_str(), "script" | "style" | "head")
+                            || e.attr("hidden")
+                                .is_some_and(|s| !s.eq_ignore_ascii_case("until-found"))
+                    })
+                })
+        }) else {
+            return false;
+        };
+        self.reveal_until_found(target);
+        let Some(page) = self.page.as_ref() else {
+            return false;
+        };
+        let mut positions = HashMap::new();
+        if let Some(root) = page.layout.root.as_ref() {
+            collect_positions(root, &mut positions)
+        }
+        let Some(&y) = positions.get(&target) else {
+            return false;
+        };
+        self.set_scroll(y);
+        true
+    }
+
     /// Aligns the fragment's target to the top of each scroll container around it and returns
     /// the page offset that does the same for the viewport (`0` for no target).
     fn scroll_to_fragment(&mut self, fragment: &str) -> f32 {
         let Some(page) = self.page.as_ref() else {
             return 0.0;
+        };
+        if let Some(target) = indicated_element(&page.document, fragment) {
+            self.reveal_until_found(target);
+        }
+        let Some(page) = self.page.as_ref() else {
+            return 0.;
         };
         let Some((node, y)) = fragment_target(&page.document, &page.layout, fragment) else {
             return 0.0;

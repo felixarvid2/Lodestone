@@ -166,7 +166,45 @@
             return v==="show"||v==="hide"?v:"toggle";
         },function(v){set(this,"popovertargetaction",v)});
     }
+    const buttonProto=HTMLButtonElement.prototype,targets=new WeakMap(),lower=bind(String.prototype.toLowerCase),starts=bind(String.prototype.startsWith);
+    const commands={__proto__:null,"show-modal":1,close:1,"request-close":1,"show-popover":1,"hide-popover":1,"toggle-popover":1};
+    function command(button){
+        const raw=attr(button,"command")??"";
+        if(starts(raw,"--"))return raw;
+        const k=lower(raw);return commands[k]?k:"";
+    }
+    function targetOf(button){
+        const id=attr(button,"commandfor");
+        return id===null?null:id?button.ownerDocument.getElementById(id):get(targets,button)??null;
+    }
+    prop(buttonProto,"command",function(){return command(this)},function(v){set(this,"command",v)});
+    prop(buttonProto,"commandForElement",function(){return targetOf(this)},function(v){
+        if(v!=null&&v.nodeType!==1)throw new TypeError("Expected Element");
+        save(targets,this,v);
+        if(v==null)remove(this,"commandfor");else set(this,"commandfor","");
+    });
+    function CommandEvent(type,init){
+        if(!new.target)throw new TypeError("Expected new");
+        const e=construct(E,[type,init],new.target);
+        setProto(e,new.target.prototype);
+        def(e,"command",{__proto__:null,value:str(init?.command??"")});
+        def(e,"source",{__proto__:null,value:init?.source??null});
+        return e;
+    }
+    setProto(CommandEvent.prototype,E.prototype);
+    def(globalThis,"CommandEvent",{__proto__:null,value:CommandEvent,writable:true,configurable:true});
+    function invoke(button){
+        const el=targetOf(button),k=command(button);
+        if(!k||!el||!el.isConnected||button.disabled||el.ownerDocument!==button.ownerDocument)return;
+        if(!starts(k,"--")&&(k.endsWith("popover")?!mode(el):el.localName!=="dialog"))return;
+        if(!send(el,new CommandEvent("command",{__proto__:null,cancelable:true,command:k,source:button})))return;
+        if(k==="show-modal"){if(!el.open)openDialog(el,true)}
+        else if(k==="close"||k==="request-close")close(el,button.value,k==="request-close");
+        else if(!starts(k,"--"))pop(el,k==="show-popover"||k==="toggle-popover"&&!layer(el),button);
+    }
     function activate(target,event){
+        const invoker=closest(target,"button[commandfor]");
+        if(invoker){invoke(invoker);return true}
         const button=closest(target,"button[popovertarget],input[popovertarget]");
         const el=button&&popTarget(button);
         if(!el||!mode(el)||button.disabled){

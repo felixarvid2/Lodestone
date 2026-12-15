@@ -17,13 +17,35 @@
     def(doc,"dir",{__proto__:null,configurable:true,enumerable:true,
         get(){return this.documentElement?.dir??""},set(value){const root=this.documentElement;if(root)root.dir=value}});
     const create=(d,ns,name)=>op("create",d,str(ns??""),str(name));
-    const implementation=Object.freeze({
-        createDocument(ns,name,doctype=null){
-            if(doctype!==null)throw new DOMException("Doctype import unavailable","NotSupportedError");
-            const d=op("new");if(name)d.appendChild(create(d,ns,name));return d;
+    const impls=new WeakMap(),bind=f=>Function.call.bind(f),read=bind(WeakMap.prototype.get),save=bind(WeakMap.prototype.set);
+    for(const k of ["name","publicId","systemId"])def(DocumentType.prototype,k,{__proto__:null,configurable:true,get(){return op(k,this)}});
+    def(doc,"doctype",{__proto__:null,configurable:true,get(){return op("doctypeOf",this)}});
+    method(doc,"open",function(){return op("open",this)});
+    method(doc,"close",function(){return op("close",this)});
+    const implKey={__proto__:null};
+    class DOMImplementation{
+        constructor(t,d){if(t!==implKey)throw new TypeError();save(impls,this,d)}
+        hasFeature(){return true}
+        createHTMLDocument(title){
+            const d=parse(parser,"<!doctype html><html><head></head><body></body></html>","text/html");
+            if(title!==undefined)d.title=str(title);
+            return d;
         }
-    });
-    def(Document.prototype,"implementation",{__proto__:null,value:implementation});
+        createDocumentType(q,p="",s=""){return op("doctype",read(impls,this),str(q),str(p),str(s))}
+        createDocument(ns,name,doctype=null){
+            if(doctype!==null&&doctype.nodeType!==10)throw new TypeError("Expected doctype");
+            const d=op("new"),root=name?create(d,ns,name):null;
+            if(doctype)d.appendChild(d.adoptNode(doctype));
+            if(root)d.appendChild(root);
+            return d;
+        }
+    }
+    method(globalThis,"DOMImplementation",DOMImplementation);
+    def(doc,"implementation",{__proto__:null,get(){
+        let impl=read(impls,this);
+        if(!impl){impl=new DOMImplementation(implKey,this);save(impls,this,impl)}
+        return impl;
+    }});
     def(Document.prototype,"contentType",{__proto__:null,get(){return op("mime",this)}});
     method(Document.prototype,"createElementNS",function(ns,name){return create(this,ns,name)});
     const E=Element.prototype;

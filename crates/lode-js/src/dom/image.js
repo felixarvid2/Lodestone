@@ -18,11 +18,18 @@
     for(const [k,i] of [["currentSrc",0],["naturalWidth",1],["naturalHeight",2]])
         prop(k,function(){return status(this)?.[i]??(i===0?"":0)});
     for(const [k,i] of [["width",1],["height",2]])
-        prop(k,function(){return get(this,k)===null?status(this)?.[i]??0:get(this,k)>>>0},function(v){set(this,k,v>>>0)});
+        prop(k,function(){return get(this,k)===null?status(this)?.[i]??0:Math.max(0,parseInt(get(this,k),10)||0)>>>0},function(v){set(this,k,v>>>0)});
+    prop("fetchPriority",function(){const v=lower(get(this,"fetchpriority")??"");return v==="high"||v==="low"?v:"auto"},function(v){set(this,"fetchpriority",v)});
+    const rect=bind(Element.prototype.getBoundingClientRect);
+    for(const k of ["x","y"])prop(k,function(){
+        if(!this.isConnected)return 0;
+        const r=rect(this);return Math.round(k==="x"?r.left+window.scrollX:r.top+window.scrollY);
+    });
     prop("complete",function(){return status(this)?.[3]??(!get(this,"src")&&!get(this,"srcset"))});
     function Image(w,h){const img=create("img");if(w!==undefined)img.width=w;if(h!==undefined)img.height=h;return img}
     Image.prototype=p;define(window,"Image",{__proto__:null,value:Image,writable:true,configurable:true});
-    let queue=[];
+    const bare=Object.setPrototypeOf,empty=()=>bare([],null);
+    let queue=empty();
     function settle(r){
         const n=r.node,s=status(n);
         if(get(n,"src")!==r.src||get(n,"srcset")!==r.set||(r.url&&s?.[0]!==r.url)){
@@ -43,7 +50,7 @@
     }});
     define(window,"__lodeImages",{__proto__:null,value:function(){
         if(!gate())return false;
-        const batch=queue;queue=[];gate(false);
+        const batch=queue;queue=empty();gate(false);
         for(let i=0;i<batch.length;i++)settle(batch[i]);
         return queue.length!==batch.length;
     }});
