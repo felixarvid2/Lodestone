@@ -1049,6 +1049,17 @@ are serviced at a rendering update. Video has a 300 by 150 fallback box, audio
 and video have no playback. The script Fetch host only completes a buffered
 body. EventSource awaits incremental delivery (backlog part 17).
 
+### Reporting, priorities, locks and the screen
+
+reportError uses the existing window error dispatcher. A rejection remaining unhandled
+at a task boundary may fire unhandledrejection, followed by rejectionhandled on later
+handling while retained. Reporting is suppressed when the origin is unknown or muted.
+Scheduler jobs with equal priority retain FIFO order among due jobs and run as separate
+event-loop tasks. LockManager arbitrates only within one realm. Storage estimates sum
+local, session and indexed usage. Persistence requests return false. View::set_online
+sets a connectivity hint, and screen orientation follows coarse viewport dimensions.
+No orientation lock is available.
+
 ### What does not exist
 
 Synchronous cross-frame access (`contentDocument`, another window's
@@ -1056,7 +1067,7 @@ Synchronous cross-frame access (`contentDocument`, another window's
 (a `message` event is an `Event` with its members), indexed `window[0]`, the `signal`
 option of `addEventListener`, `SubmitEvent`, writable `Attr` objects,
 named property access on general HTML collections outside forms and options, `Object.keys` on collections,
-string timer handlers (they throw), `rejectionhandled` / `unhandledrejection` events, a full developer console, and any process or sandbox boundary. `features.toml`
+string timer handlers (they throw), a full developer console, and any process or sandbox boundary. `features.toml`
 lists JavaScript as "partial" (classic scripts behind an engine flag, off by default).
 
 ## Reproduce

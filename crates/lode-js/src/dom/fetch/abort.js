@@ -11,7 +11,7 @@
     const dispatch = bind(EventTarget.prototype.dispatchEvent);
     const listen = bind(EventTarget.prototype.addEventListener);
     const remove = bind(EventTarget.prototype.removeEventListener);
-    const Exception = DOMException, EventCtor = Event, timer = setTimeout;
+    const Exception = DOMException, EventCtor = Event, timer = globalThis.setTimeout;
     const typeError = TypeError, rangeError = RangeError, finite = Number.isFinite;
     function state(signal) {
         const s = get(signals, signal);
@@ -43,6 +43,26 @@
             if (s.handler) remove(this, "abort", s.handler);
             s.handler = typeof value === "function" ? value : null;
             if (s.handler) listen(this, "abort", s.handler);
+        }
+        static any(iterable) {
+            const signal=new AbortSignal(key), sources=[];
+            for(const source of iterable){
+                if(sources.length>=128)throw new Exception("Signal limit","QuotaExceededError");
+                const reason=state(source).reason;
+                if(reason!==undefined){abort(signal,reason);return signal}
+                sources[sources.length]=source;
+            }
+            const relay=()=>{
+                for(let i=0;i<sources.length;i++){
+                    const reason=state(sources[i]).reason;
+                    if(reason===undefined)continue;
+                    for(let j=0;j<sources.length;j++)remove(sources[j],"abort",relay);
+                    abort(signal,reason);
+                    break;
+                }
+            };
+            for(let i=0;i<sources.length;i++)listen(sources[i],"abort",relay);
+            return signal;
         }
         static abort(reason) {
             const signal = new AbortSignal(key);

@@ -25,6 +25,9 @@ pub struct DatabaseArea {
     databases: RefCell<BTreeMap<Vec<u16>, Database>>,
 }
 impl DatabaseArea {
+    pub fn usage(&self) -> usize {
+        self.databases.borrow().values().map(|d| d.bytes).sum()
+    }
     pub fn new(quota: usize) -> Self {
         Self {
             limit: quota.min(2 * 1024 * 1024),

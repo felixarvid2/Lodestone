@@ -203,7 +203,7 @@ impl ScriptHost {
                 .timing
                 .last_frame
                 .is_none_or(|last| now >= last + FRAME_INTERVAL);
-            if !more_now
+            if (!more_now || el.has_scheduler_work())
                 && !el.is_poisoned()
                 && frame_due
                 && !self.hidden

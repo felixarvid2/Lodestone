@@ -1653,3 +1653,31 @@ fn video_placeholder_uses_no_network() {
         assert_eq!(v.image_stats().urls, 0);
     })
 }
+
+#[test]
+fn connectivity_and_rounded_screen_follow_the_view() {
+    big_stack(|| {
+        let (mut v, ev) = load(
+            true,
+            r#"<script>
+        navigator.storage.estimate().catch(e=>console.log(e.name));
+        console.log(navigator.onLine,screen.width,screen.height,screen.orientation.type);
+        screen.orientation.onchange=()=>console.log(screen.orientation.type,screen.width);
+        onoffline=()=>console.log("offline",navigator.onLine);ononline=()=>console.log("online");
+        </script>"#,
+        );
+        assert!(messages(&ev).contains(&"SecurityError".into()), "{ev:?}");
+        v.set_online(false);
+        v.set_online(false);
+        v.set_online(true);
+        v.resize(ViewConfig {
+            width: 534,
+            height: 222,
+            scale_factor: 1.,
+        });
+        assert_eq!(
+            messages(&settle(&mut v)),
+            ["offline false", "online", "landscape-primary 500"]
+        );
+    })
+}

@@ -180,6 +180,7 @@ impl Drop for Lease<'_> {
 pub(crate) struct ScriptHost {
     pub(crate) hidden: bool,
     max_touch: u8,
+    pub(crate) online: bool,
     ready: lode_js::dom::ReadyState,
     pub(crate) charset: &'static str,
     viewport: lode_css::Viewport,
@@ -339,6 +340,7 @@ impl ScriptHost {
             viewport: lode_css::Viewport::default(),
             hidden: false,
             max_touch: 0,
+            online: true,
             el: None,
             fonts: lode_js::dom::fonts::Registry::new(
                 crate::fonts::MAX_DECLARED_FACES,
@@ -859,6 +861,25 @@ impl ScriptHost {
         }
     }
 
+    pub(crate) fn update_online(&mut self, doc: &mut Document, online: bool) {
+        if self.online == online {
+            return;
+        }
+        self.online = online;
+        if let Some(el) = self.el.as_mut() {
+            el.js_mut().set_online(online);
+            self.dispatch(
+                doc,
+                lode_js::dom::HostTarget::Window,
+                &lode_js::dom::HostEvent::new(
+                    if online { "online" } else { "offline" },
+                    false,
+                    false,
+                ),
+            );
+        }
+    }
+
     pub(crate) fn update_visibility(&mut self, doc: &mut Document, hidden: bool, max_touch: u8) {
         let changed = hidden != self.hidden;
         if changed || self.max_touch != max_touch {
@@ -887,6 +908,7 @@ impl ScriptHost {
             el.js_mut().set_font_registry(self.fonts.clone());
             el.js_mut().set_user_agent(lode_net::DEFAULT_USER_AGENT);
             el.configure_view(self.hidden, self.max_touch);
+            el.js_mut().set_online(self.online);
             if let Some(windows) = self.windows.clone() {
                 el.js_mut().set_secure_context(windows.secure_context());
                 let out = self.out.clone();

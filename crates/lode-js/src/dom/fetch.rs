@@ -495,6 +495,17 @@ fn deliver(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::undefined())
 }
 
+pub(super) fn install_signals(ctx: &mut Context) -> JsResult<()> {
+    let signals = Signals::install(ctx)?;
+    ctx.insert_data(signals);
+    super::platform::factory(
+        ctx,
+        include_str!("tasks.js"),
+        &[crate::event_loop::scheduled],
+    )?;
+    Ok(())
+}
+
 fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
     let headers = interfaces::define(ctx, "Headers", None, header_members)?.proto;
     let response = interfaces::define(ctx, "Response", None, response_members)?.proto;
@@ -507,7 +518,7 @@ fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
         request.constructor(),
         Attribute::WRITABLE | Attribute::CONFIGURABLE,
     )?;
-    let signals = Signals::install(ctx)?;
+    let signals = ctx.get_data::<Signals>().cloned().ok_or_else(illegal)?;
     ctx.insert_data(Bridge {
         host,
         signals,

@@ -3128,7 +3128,7 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   `play()` rejects with `NotSupportedError`; `load()` sets `error` to a `MediaError` with code 4
   and fires `error` on the element. Nothing is fetched. `<video>` keeps its placeholder box (300×150
   or the poster size when the poster is already an image). Tests in `lode-js`.
-- [ ] (claimed: claude) Error reporting: `reportError(e)`, `ErrorEvent` dispatched on `window` for
+- [x] (claimed: claude) Error reporting: `reportError(e)`, `ErrorEvent` dispatched on `window` for
   uncaught exceptions in scripts, timers, event listeners and microtasks (`message`, `filename`,
   `lineno`, `colno`, `error`), the five-argument `onerror` handler where `return true` cancels, and
   `unhandledrejection`/`rejectionhandled` with `PromiseRejectionEvent` if they are not there yet.
@@ -3190,12 +3190,12 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   `FormData` and multipart form submission if they are not there yet, and `showPicker()` for file,
   date, time and color inputs (`NotAllowedError` without activation, `NotSupportedError` without a
   host). Caps on file count and total bytes. Tests through `lodestone`.
-- [ ] (claimed: claude) Web Locks inside one page: `navigator.locks.request(name, options,
+- [x] (claimed: claude) Web Locks inside one page: `navigator.locks.request(name, options,
   callback)` with `exclusive` and `shared` modes, `ifAvailable`, `steal`, `signal` (`AbortError`),
   the lock held until the callback's promise settles, `navigator.locks.query()` and `LockManager`,
   `Lock`. Scoped to the page's context (no sharing between frames or views); everything is released
   on teardown. Caps on held and pending requests and name length. Tests in `lode-js`.
-- [ ] (claimed: claude) Storage, connection and screen: `navigator.storage` (`estimate` from the
+- [x] (claimed: claude) Storage, connection and screen: `navigator.storage` (`estimate` from the
   storage cores' usage and quotas, `persist`/`persisted` resolving `false`), `navigator.onLine`
   with `online`/`offline` events from a host call, `navigator.hardwareConcurrency` and
   `navigator.languages` (fixed values, documented as anti-fingerprinting), and `window.screen`
@@ -3210,7 +3210,7 @@ installed binding (`canvas.js`, `sheets.js` and any binding listed under "Lazy b
   its own `getContext` throws `InvalidStateError`). Taint follows the sources drawn. The same size
   and memory caps as canvas. `canvas.js` is lazy: follow its rules. Pixel tests through
   `lodestone`.
-- [ ] (claimed: claude) Abort and scheduling utilities: `AbortSignal.any`,
+- [x] (claimed: claude) Abort and scheduling utilities: `AbortSignal.any`,
   `AbortSignal.abort(reason)`, `throwIfAborted` (where missing), and the prioritized task
   scheduling API: `scheduler.postTask` (`priority` `user-blocking`/`user-visible`/`background`,
   `delay`, `signal`), `TaskController` and `TaskSignal` with `setPriority` and `prioritychange`,
