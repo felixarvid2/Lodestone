@@ -1418,13 +1418,13 @@ fn anonymous_blocks_are_reused_in_place() {
 }
 
 /// Containers that establish a block formatting context (`flow-root`, `overflow: hidden`) with a
-/// float inside: the layout cache does not reuse such a container whole (a float is in its
-/// formatting context), and every layout equals one from scratch when the float grows, moves,
-/// or escapes because its container stops being a block formatting context (it then reaches the
-/// paragraph after the container). The paragraph after a block formatting context, with no float
-/// left in the formatting context, is still reused.
+/// float inside. A `flow-root` container is reused whole (its floats are its own, and none is
+/// around it); an `overflow: hidden` one is not (yet), nor is a container that stops being a
+/// block formatting context (its float then reaches the paragraph after it). Every layout equals
+/// one from scratch, also when the float grows or moves. The paragraph after a container, with
+/// no float left in the formatting context, is reused.
 #[test]
-fn floats_in_block_formatting_contexts_are_laid_out_again() {
+fn floats_in_flow_root_containers_are_reused_whole() {
     let floating = |w: f32| {
         let mut s = block();
         s.float = lode_css::Float::Left;
@@ -1467,37 +1467,62 @@ fn floats_in_block_formatting_contexts_are_laid_out_again() {
         )
     };
     layout(&d, &cache);
-    // The first paragraph of each container and the paragraphs after them; no container whole.
+    // The first paragraph of each container (laid out before the float, in its own frame) and
+    // the paragraphs after them; the `flow-root` container whole.
     let all = layout(&d, &cache);
-    assert_eq!(all, (4, 0));
+    assert_eq!(all, (4, 1));
     type Edit = fn(&mut Doc, &[lode_dom::NodeId], &[lode_dom::NodeId]);
-    let edits: [(&str, Edit); 4] = [
-        ("the float grows", |d, _, f| {
-            d.styles.set(f[0], {
-                let mut s = block();
-                s.float = lode_css::Float::Left;
-                s.width = LPA::Px(90.);
-                s.height = LPA::Px(30.);
-                s
-            });
-        }),
-        ("the float moves before the first paragraph", |d, c, f| {
-            let first = d.doc.children(c[1]).next();
-            d.doc.detach(f[1]);
-            d.doc.insert_before(c[1], f[1], first).unwrap();
-        }),
-        ("the flow-root container stops being one", |d, c, _| {
-            d.styles.set(c[0], block());
-        }),
-        ("the clipping container stops clipping", |d, c, _| {
-            d.styles.set(c[1], block());
-        }),
+    // Each edit, and the containers reused whole by the layout after it and the one after that.
+    let edits: [(&str, Edit, [u64; 2]); 5] = [
+        (
+            "the float grows",
+            |d, _, f| {
+                d.styles.set(f[0], {
+                    let mut s = block();
+                    s.float = lode_css::Float::Left;
+                    s.width = LPA::Px(90.);
+                    s.height = LPA::Px(30.);
+                    s
+                });
+            },
+            [0, 1],
+        ),
+        (
+            "the float moves before the first paragraph",
+            |d, c, f| {
+                let first = d.doc.children(c[1]).next();
+                d.doc.detach(f[1]);
+                d.doc.insert_before(c[1], f[1], first).unwrap();
+            },
+            [1, 1],
+        ),
+        (
+            "the float of the flow-root container moves first",
+            |d, c, f| {
+                let first = d.doc.children(c[0]).next();
+                d.doc.detach(f[0]);
+                d.doc.insert_before(c[0], f[0], first).unwrap();
+            },
+            [0, 1],
+        ),
+        (
+            "the flow-root container stops being one",
+            |d, c, _| {
+                d.styles.set(c[0], block());
+            },
+            [0, 0],
+        ),
+        (
+            "the clipping container stops clipping",
+            |d, c, _| {
+                d.styles.set(c[1], block());
+            },
+            [0, 0],
+        ),
     ];
-    for (what, edit) in edits {
+    for (what, edit, whole) in edits {
         edit(&mut d, &containers, &floats);
-        let (_, whole) = layout(&d, &cache);
-        assert_eq!(whole, 0, "{what}");
-        let (_, whole) = layout(&d, &cache);
-        assert_eq!(whole, 0, "{what}");
+        assert_eq!(layout(&d, &cache).1, whole[0], "{what}");
+        assert_eq!(layout(&d, &cache).1, whole[1], "{what}");
     }
 }
