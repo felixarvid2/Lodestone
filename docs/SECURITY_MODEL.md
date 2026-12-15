@@ -1714,6 +1714,28 @@ depth 8. Multi-entry indexes allow 128 values per record. Ordered scans stop at 
 A realm queues 64 operations or transactions. A transaction queues 256 requests at once and
 allows 2048 requests in total including cursor steps.
 
+### Paths, bitmaps and inline SVG
+
+Path2D uses the SVG parser with a 65,536-byte path source and 8,192 segments,
+also enforced for composition. Bitmap crops and resizes have a 16,384 px side,
+4,194,304 pixels each and 16,777,216 live pixels per realm including pattern
+snapshots. Blob input and PNG export are bounded by 1 MiB, raster decoding
+by 64 MiB of allocation. Native handles carry origin cleanliness through
+cropping, resizing, pattern creation and drawing. Closing a bitmap releases
+its charge. No JS property can mark a snapshot clean.
+
+At most 64 outer SVG roots are serialized per page pass. The snapshot budget
+is 2 MiB total, 1 MiB per root, depth 48, 4,096 visited nodes and 128 attributes
+per element. Only flat author sheets approved by the loader are considered
+for SVG presentation rules, up to 64 KiB per sheet and 64 KiB per snapshot
+before escaping. Media gates still apply. The image rules limit remains 128.
+Numeric nth-of-type matches are limited to 128 within 256 sibling visits.
+Pattern tiles charge the renderer's existing layer and expansion budgets.
+Shape measurement uses 64 KiB, 128 XML nodes and 8,192 path
+segments. The snapshot excludes scripts and foreignObject and respects blocked
+inline styles. It goes to the isolated SVG decoder under its existing limits
+and the shared decoded-image budget. No new resource loader is involved.
+
 ### JavaScript evaluation gate (`lode-js`, D11)
 
 `crates/lode-js` was an evaluation crate; `lodestone` now depends on it behind the opt-in

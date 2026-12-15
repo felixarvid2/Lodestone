@@ -164,7 +164,7 @@ pub(super) fn paint(
     };
     let alpha = number(&v["alpha"]).clamp(0., 1.);
     let matrix = transform(&v["matrix"]);
-    if let Some(src) = source {
+    if let Some(src) = source.filter(|_| v["op"] == "image") {
         let args = &v["image"];
         let mut a: Vec<_> = args
             .as_array()
@@ -219,37 +219,53 @@ pub(super) fn paint(
     let mut paint = Paint::default();
     if v["op"] == "clear" {
         paint.blend_mode = sk::BlendMode::Clear
+    } else if let Some(src) = source {
+        let tr = matrix.pre_concat(transform(&v["pattern"]));
+        let Some(inv) = tr.invert() else { return };
+        let Some(tile) = sk::PixmapRef::from_bytes(src.rgba(), src.width(), src.height()) else {
+            return;
+        };
+        let repeat = v["repeat"].as_str().unwrap_or_default();
+        if repeat != "repeat" {
+            if mask.is_none() {
+                let Some(mut m) = Mask::new(canvas.width, canvas.height) else {
+                    return;
+                };
+                m.data_mut().fill(255);
+                mask = Some(m);
+            }
+            if let Some(m) = mask.as_mut() {
+                for (i, pixel) in m.data_mut().iter_mut().enumerate() {
+                    if *pixel == 0 {
+                        continue;
+                    }
+                    let mut q = Point::from_xy(
+                        (i % canvas.width as usize) as f32 + 0.5,
+                        (i / canvas.width as usize) as f32 + 0.5,
+                    );
+                    inv.map_point(&mut q);
+                    if (repeat != "repeat-x" && !(0.0..src.width() as f32).contains(&q.x))
+                        || (repeat != "repeat-y" && !(0.0..src.height() as f32).contains(&q.y))
+                    {
+                        *pixel = 0
+                    }
+                }
+            }
+        }
+        paint.shader = sk::Pattern::new(
+            tile,
+            sk::SpreadMode::Repeat,
+            sk::FilterQuality::Nearest,
+            alpha,
+            tr,
+        );
     } else if let Some(shader) = shader(&v["style"], alpha) {
         paint.shader = shader
     } else {
         return;
     }
     if v["op"] == "stroke" {
-        let scale = matrix.sx.hypot(matrix.ky).clamp(0.0001, 10000.);
-        let mut stroke = sk::Stroke {
-            width: (number(&v["lineWidth"]) * scale).clamp(0.0001, 16384.),
-            line_cap: match v["lineCap"].as_str() {
-                Some("square") => sk::LineCap::Square,
-                Some("round") => sk::LineCap::Round,
-                _ => sk::LineCap::Butt,
-            },
-            line_join: match v["lineJoin"].as_str() {
-                Some("round") => sk::LineJoin::Round,
-                Some("bevel") => sk::LineJoin::Bevel,
-                _ => sk::LineJoin::Miter,
-            },
-            miter_limit: number(&v["miterLimit"]).clamp(1., 10000.),
-            ..Default::default()
-        };
-        if let Some(d) = v["dash"]
-            .as_array()
-            .filter(|v| !v.is_empty() && v.len() <= 256)
-        {
-            stroke.dash = sk::StrokeDash::new(
-                d.iter().map(|x| number(x) * scale).collect(),
-                number(&v["lineDashOffset"]) * scale,
-            );
-        }
+        let stroke = stroke(v, matrix);
         pix.stroke_path(&p, &paint, &stroke, Transform::identity(), mask.as_ref());
     } else {
         pix.fill_path(
@@ -260,4 +276,62 @@ pub(super) fn paint(
             mask.as_ref(),
         );
     }
+}
+
+fn stroke(v: &Value, matrix: Transform) -> sk::Stroke {
+    let scale = matrix.sx.hypot(matrix.ky).clamp(0.0001, 10000.);
+    let mut stroke = sk::Stroke {
+        width: (number(&v["lineWidth"]) * scale).clamp(0.0001, 16384.),
+        line_cap: match v["lineCap"].as_str() {
+            Some("square") => sk::LineCap::Square,
+            Some("round") => sk::LineCap::Round,
+            _ => sk::LineCap::Butt,
+        },
+        line_join: match v["lineJoin"].as_str() {
+            Some("round") => sk::LineJoin::Round,
+            Some("bevel") => sk::LineJoin::Bevel,
+            _ => sk::LineJoin::Miter,
+        },
+        miter_limit: number(&v["miterLimit"]).clamp(1., 10000.),
+        ..Default::default()
+    };
+    if let Some(d) = v["dash"]
+        .as_array()
+        .filter(|v| !v.is_empty() && v.len() <= 256)
+    {
+        stroke.dash = sk::StrokeDash::new(
+            d.iter().map(|x| number(x) * scale).collect(),
+            number(&v["lineDashOffset"]) * scale,
+        );
+    }
+
+    stroke
+}
+
+/// Probe the same fill rule or stroked path at a pixel centered on the query.
+/// A canvas clip and paint transparency do not participate in geometry tests.
+pub(super) fn hit(v: &Value) -> bool {
+    let Some(p) = path(&v["path"]) else {
+        return false;
+    };
+    let offset = Transform::from_translate(0.5 - number(&v["hit"][0]), 0.5 - number(&v["hit"][1]));
+    let Some(mut pix) = sk::Pixmap::new(1, 1) else {
+        return false;
+    };
+    let paint = Paint {
+        anti_alias: false,
+        ..Default::default()
+    };
+    if v["op"] == "stroke" {
+        pix.stroke_path(
+            &p,
+            &paint,
+            &stroke(v, transform(&v["matrix"])),
+            offset,
+            None,
+        )
+    } else {
+        pix.fill_path(&p, &paint, rule(&v["rule"]), offset, None)
+    }
+    pix.data()[3] != 0
 }

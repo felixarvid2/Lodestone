@@ -368,6 +368,8 @@ css/CSS2/normal-flow/height-015.xht
 css/CSS2/normal-flow/height-029.xht
 css/CSS2/normal-flow/height-083.xht
 css/CSS2/normal-flow/height-applies-to-004.xht
+css/CSS2/normal-flow/inline-block-replaced-width-008.xht
+css/CSS2/normal-flow/inline-replaced-width-002.xht
 css/CSS2/normal-flow/inline-table-002a.xht
 css/CSS2/normal-flow/margin-collapse-min-height-003.html
 css/CSS2/normal-flow/max-height-048.xht
@@ -395,8 +397,10 @@ css/CSS2/normal-flow/width-101.xht
 css/CSS2/positioning/absolute-non-replaced-width-025.xht
 css/CSS2/positioning/absolute-replaced-width-003a.xht
 css/CSS2/positioning/absolute-replaced-width-029.xht
+css/CSS2/positioning/absolute-replaced-width-038.xht
 css/CSS2/positioning/absolute-replaced-width-055.xht
 css/CSS2/positioning/absolute-replaced-width-064.xht
+css/CSS2/positioning/absolute-replaced-width-066.xht
 css/CSS2/positioning/abspos-002.xht
 css/CSS2/positioning/abspos-width-003.xht
 css/CSS2/positioning/abspos-width-004.xht
@@ -540,6 +544,7 @@ css/css-backgrounds/background-size/vector/wide--cover--nonpercent-width-omitted
 css/css-backgrounds/background-size/vector/zero-height-ratio-auto-5px.html
 css/css-backgrounds/background-size/vector/zero-height-ratio-cover.html
 css/css-backgrounds/background-size/vector/zero-ratio-no-dimensions-auto-auto.html
+css/css-backgrounds/box-shadow-svg-root-fixed-position.html
 css/css-backgrounds/box-shadow-table-border-collapse-001.html
 css/css-cascade/all-prop-001.html
 css/css-cascade/all-prop-002.html
